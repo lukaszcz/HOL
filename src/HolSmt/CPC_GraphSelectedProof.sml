@@ -96,14 +96,9 @@ struct
                 in proof end
             end
         in visit root end
-      val count_sources = length canonical+length obligations
-      val definitions = List.mapPartial (fn node => case G.view graph node of
-          G.Constant _ => SOME 5 | G.Application _ => SOME 7 | _ => NONE)
-        (G.block_reachable graph all)
-      val context = if null definitions then 1 else
-        List.foldl (op +) 0 definitions+3*(length definitions-1)
-      val _ = if context+4+3*count_sources <= template_limit then () else
-        raise Adapter
+      (* Reuse the admission bound while its graph validation is current.
+         Metered graphs still charge for this traversal. *)
+      val _ = A.recheck_bound admission
       val certificate = C.discover graph scope
         {roots = all,premises = canonical @ List.map #2 obligations,
          target = falsehood,template_limit = template_limit,

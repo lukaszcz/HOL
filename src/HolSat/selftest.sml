@@ -590,6 +590,35 @@ local
           (fn conf => (GEN_SAT conf; false)
             handle SAT_cex th => checked expected th)
       end)
+  val _ = control "ordinary DPLL preserves clausal refutations and models"
+    (fn () =>
+      let
+        val goal = ``~(p /\ (~p \/ q) /\ ~q)``
+        val invalid = ``~(p /\ (~p \/ q))``
+        val (cnfv,_,lfn,clauses) = def_cnf.to_cnf false (mk_neg invalid)
+        val (_,initial,_,_) = dpll.prepareDPLL (cnfv,lfn,clauses)
+        val expected = case dpll.CoreDPLL initial of
+            dpll.Sat f => concl (dpll.mk_model_thm cnfv lfn invalid f)
+          | dpll.Unsat _ => raise Fail "expected a DPLL countermodel"
+      in
+        cnfv = NONE andalso Redblackmap.numItems lfn = 0 andalso
+        measured (internal (set_term goal base_config))
+          (fn conf => checked goal (GEN_SAT conf)) andalso
+        measured (internal (set_term invalid base_config))
+          (fn conf => (GEN_SAT conf; false)
+            handle SAT_cex th => checked expected th)
+      end)
+  val _ = control "ordinary DPLL rejects inconsistent prepared clauses"
+    (fn () =>
+      let
+        val goal = ``~(p /\ ~p)``
+        val (cnfv,_,lfn,clauses) = def_cnf.to_cnf false (mk_neg goal)
+        val (literal,_) = Array.sub (clauses,0)
+        val _ = Array.update (clauses,0,(literal,TRUTH))
+      in
+        (dpll.DPLL_TAUT_PREPARED goal cnfv lfn clauses; false)
+        handle HOL_ERR error => Feedback.top_function_of error = "MP"
+      end)
   val _ = control "proof-only missing-solver CNF and compound SAT contracts"
     (fn () => measured (internal (config cnf))
         (fn conf => checked (mk_neg cnf) (GEN_SAT_PROVE_ONLY conf)) andalso
@@ -1033,6 +1062,28 @@ local
            in rejected andalso contents path = expected path andalso
               parsed ~~ expected_term andalso
               Portable.pointer_eq (short_neg,wide_neg) andalso streamed
+           end) ()
+      end)
+
+  val _ = control "DIMACS reader preserves clause order and association"
+    (fn () =>
+      let
+        open dimacsTools
+        val path = OS.FileSys.tmpName ()
+        fun put text =
+          let val out = TextIO.openOut path
+          in with_cleanup (fn () => TextIO.closeOut out)
+               (fn () => TextIO.output (out,text)) () end
+        val expected = mk_conj (intToPrefixedLiteral 2,
+          mk_conj (intToPrefixedLiteral (~3),intToPrefixedLiteral 1))
+      in with_cleanup (fn () => clean_files [path]) (fn () =>
+           let val _ = put "p cnf 3 3\n2 0\n-3 0\n1 0\n"
+               val (numbered,_,_) = genReadDimacs path
+               val plain = readDimacs path
+               val _ = put "p cnf 0 0\n"
+               val empty =
+                 (readDimacs path; false) handle readDimacsError => true
+           in numbered ~~ expected andalso plain ~~ expected andalso empty
            end) ()
       end)
 

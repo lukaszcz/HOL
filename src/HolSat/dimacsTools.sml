@@ -540,7 +540,9 @@ fun read_dimacs scan filename =
  in  with_cleanup (fn () => TextIO.closeIn ins)
        (fn () =>
          case TextIO.scanStream scan ins of
-             SOME (cs,state,sva) => (list_mk_conj (List.rev cs),state,sva)
+             SOME (last::earlier,state,sva) =>
+               (List.foldl mk_conj last earlier,state,sva)
+           | SOME ([],state,sva) => (list_mk_conj [],state,sva)
            | NONE => raise readDimacsError) ()
  end;
 

@@ -95,11 +95,11 @@ struct
             raise ERR "compile" "catalogue compilation already consumed"
           val originals = catalogue_originals work catalogue
           val facts = catalogue_facts work catalogue
-          val rows = catalogue_rows work catalogue
+          val rows = Vector.fromList (catalogue_rows work catalogue)
           val _ = if length originals = length facts then () else
             raise ERR "compile" "fixed catalogue incidence mismatch"
           fun schemas index rule whole =
-            let val metadata = Ctx.describe_for work (List.nth (rows,index))
+            let val metadata = Ctx.describe_for work (Vector.sub (rows,index))
                 val fixed = #fixed_variables metadata
                 val free = List.filter (fn node =>
                   not (List.exists (fn variable => guarded owner (fn () =>
