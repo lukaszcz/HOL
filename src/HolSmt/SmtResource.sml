@@ -404,6 +404,10 @@ struct
             else seek (skipped + 1) rest
     in seek 0 current end
 
+  local
+    exception Exceeded
+    exception TreeComplete of int
+  in
   (* Preserve the binder-inclusive unfolded-tree metric, but compute each
      shared compound node's size once.  Summaries saturate at limit + 1;
      neither sharing nor memoization changes admission.  Keep the raw-size
@@ -416,16 +420,7 @@ struct
   fun term_nodes_up_to limit root =
     if limit < 1 then 1
     else
-    let
-      exception Exceeded
-      exception TreeComplete of int
-      datatype action = Visit of Term.term * bool
-        | Finish of Term.term * int * Term.term * Term.term
-      val maximum_buckets = 4093
-      val buckets = ref (Array.array
-        (32, [] : (Term.term * int * int) list))
-      val entries = ref 0
-      val observed = ref 0
+    (let
       (* A pending term is paired with whether it lies under a binder whose
          raw size was checked.  A binder there needs no check of its own:
          its body is already within the budget, and if it is over what is
@@ -439,20 +434,33 @@ struct
             let
               val count = !tree_count + 1
               val _ = if count <= limit then () else raise Exceeded
-              val children =
+              val pending =
                 if Term.is_comb term then
                   let val (left, right) = Term.dest_comb term
-                  in [(left, fits), (right, fits)] end
+                  in (left, fits) :: (right, fits) :: rest end
                 else if Term.is_abs term then
                   if fits orelse Option.isSome
                        (SmtReplayImport.bounded_raw_size
                           (limit - count + 1) term)
                   then
                     let val (binder, body) = Term.dest_abs term
-                    in [(binder, true), (body, true)] end
+                    in (binder, true) :: (body, true) :: rest end
                   else raise Exceeded
-                else []
-            in tree_pending := children @ rest; tree_count := count end
+                else rest
+            in tree_pending := pending; tree_count := count end
+      (* Small clauses usually finish before the DAG cache is needed.
+         For large terms keep the same bounded collision fallback, with
+         the tree visitor resuming where this prefix ends. *)
+      fun start 0 = ()
+        | start remaining = (tree_step (); start (remaining - 1))
+      val _ = start 64
+      datatype action = Visit of Term.term * bool
+        | Finish of Term.term * int * Term.term * Term.term
+      val maximum_buckets = 4093
+      val buckets = ref (Array.array
+        (32, [] : (Term.term * int * int) list))
+      val entries = ref 0
+      val observed = ref 0
       val hint = pointer_bucket maximum_buckets
       fun find term code =
         (tree_step ();
@@ -522,10 +530,9 @@ struct
                 else raise Exceeded
               val _ = save term code (1 + left_size + right_size)
             in loop pending end
-    in
-      loop [Visit (root, false)] handle Exceeded => limit + 1
-        | TreeComplete size => size
-    end
+    in loop [Visit (root, false)] end
+    handle Exceeded => limit + 1 | TreeComplete size => size)
+  end
 
   fun check_resource_goal category case_id goal =
     let val limit = max_term_nodes_for category in

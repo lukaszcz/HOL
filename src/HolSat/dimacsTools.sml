@@ -312,6 +312,22 @@ fun write_dimacs fname clause_count var_count sva write_clauses =
       val cnfname = case fname of SOME path => path | NONE => tmp ^ ".cnf"
       fun write_file () =
           let
+            (* Repeated literals share their decimal strings. Bound the
+               cache so sparse headers do not allocate space for every ID. *)
+            val spellings =
+                Array.array (Int.min (Array.length sva,4096),NONE)
+            fun spelling (literal as (negative,number)) =
+                if number >= Array.length spellings then
+                  LiteralToString literal
+                else
+                  case Array.sub (spellings,number) of
+                      SOME (pos,neg) => if negative then neg else pos
+                    | NONE =>
+                        let val pos = Int.toString number
+                            val neg = "-" ^ pos
+                            val _ =
+                                Array.update (spellings,number,SOME (pos,neg))
+                        in if negative then neg else pos end
             val outstr = TextIO.openOut cnfname
             fun out s = TextIO.output (outstr,s)
             fun flush parts = out (String.concat (List.rev parts))
@@ -322,7 +338,7 @@ fun write_dimacs fname clause_count var_count sva write_clauses =
                 if count = chunk_size then (flush parts; ([],0))
                 else (parts,count)
             fun add_literal (literal,(parts,count)) =
-                emit (" " :: LiteralToString literal :: parts) (count+1)
+                emit (" " :: spelling literal :: parts) (count+1)
             fun add_clause (literals,buffer) =
                 let val (parts,count) =
                       List.foldl add_literal buffer literals

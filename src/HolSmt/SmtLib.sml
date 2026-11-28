@@ -3349,7 +3349,9 @@ local
     memo_bitvector : 'term -> (unit -> bool) -> bool
   }
 
-  fun feature_analysis_with (operations : 'term feature_operations) =
+  fun feature_analysis_with_heads
+      (head_of, head_and_arguments, emitted_type_term)
+      (operations : 'term feature_operations) =
     let
       val {type_of,is_var,is_comb,is_abs,dest_comb,dest_abs,strip_comb,
            is_all_distinct,dest_all_distinct,dest_list,constant_name,
@@ -3407,10 +3409,10 @@ local
             (fn () => false)))
       fun is_smtfp_bits_application tm = shape
         (fn () =>
-          let val (head,args) = strip_comb tm
+          let val (head,args) = head_and_arguments tm
               val (theory,name) = constant_name head
           in theory = "smtfloat" andalso name = "smtfp_bits" andalso
-            List.length args = 3 end)
+            List.length (args ()) = 3 end)
         (fn () => false)
       (* FP constructor literal fields do not independently require BV. *)
       fun has_nonconstructor_bitvector tm = memo_bitvector tm (fn () =>
@@ -3418,7 +3420,7 @@ local
           let val (_,fields) = strip_comb tm
           in not (List.all is_word_literal fields) end
         else if type_contains_word (type_of tm) orelse
-          test_constant is_bv_const (#1 (strip_comb tm)) then true
+          test_constant is_bv_const (head_of tm) then true
         else if is_comb tm then
           let val (rator,rand) = dest_comb tm
           in has_nonconstructor_bitvector rator orelse
@@ -3450,7 +3452,9 @@ local
                     (List.exists predicate o constructor_field_types) family
               | NONE => false)
           fun emitted_types predicate =
-            subterm_types predicate orelse field_types_have predicate
+            List.exists
+              (fn tm => emitted_type_term tm andalso predicate (type_of tm))
+              all_subterms orelse field_types_have predicate
           val quantifiers = (#generated_forall state) () orelse
             List.exists has_quantifier terms
           val bitvectors = List.exists has_nonconstructor_bitvector terms
@@ -3458,22 +3462,22 @@ local
           val integers =
             emitted_types type_contains_int orelse
             List.exists (fn tm => (test_constant is_int_arith_const)
-              (Lib.fst (strip_comb tm))) all_subterms
+              (head_of tm)) all_subterms
           val reals =
             emitted_types type_contains_real orelse
             List.exists (fn tm => (test_constant is_real_arith_const)
-              (Lib.fst (strip_comb tm))) all_subterms
+              (head_of tm)) all_subterms
           val floating_point =
             emitted_types type_contains_fp orelse
             List.exists (fn tm => (test_constant is_fp_const)
-              (Lib.fst (strip_comb tm))) all_subterms
+              (head_of tm)) all_subterms
           val strings =
             emitted_types type_contains_string orelse
             emitted_types
               (type_contains
                 (fn ty => Type.compare (ty, reglan_ty) = EQUAL)) orelse
             List.exists (fn tm => (test_constant is_string_const)
-              (Lib.fst (strip_comb tm))) all_subterms
+              (head_of tm)) all_subterms
           fun thy_const_named theory names tm =
             case optional constant_name tm of
               SOME (Thy, Name) =>
@@ -3503,7 +3507,7 @@ local
           val sequences = (#sequence_emission state) () andalso
             (subterm_types is_native_sequence_type orelse
              List.exists (fn tm =>
-               let val head = Lib.fst (strip_comb tm) in
+               let val head = head_of tm in
                  is_native_sequence_const head andalso
                  not (has_recursive_list_signature (type_of head))
                end) all_subterms)
@@ -3512,15 +3516,15 @@ local
           val sets = (#has_set_terms state) () orelse
             (#native_set_backend state) () orelse
             List.exists (fn tm => is_native_set_const
-              (Lib.fst (strip_comb tm))) all_subterms
+              (head_of tm)) all_subterms
           (* Checked preprocessing can lower native bag operations to count
              applications.  The native cvc5 backend still emits Bag sorts. *)
           val bags = (#has_bag_terms state) () orelse
             (#native_bag_backend state) () orelse
             List.exists (fn tm => is_native_bag_const
-              (Lib.fst (strip_comb tm))) all_subterms
+              (head_of tm)) all_subterms
           fun term_is_native_string_surface tm =
-            let val (rator, _) = strip_comb tm
+            let val rator = head_of tm
             in
               (test_constant is_native_string_const) rator orelse
               type_contains_string (type_of tm) orelse
@@ -3537,7 +3541,7 @@ local
             List.exists is_injected_string all_subterms
           fun term_contains_datatype tm =
             let
-              val (rator, _) = strip_comb tm
+              val rator = head_of tm
             in
               not (term_is_native_string_surface tm) andalso
               not (strings andalso
@@ -3582,7 +3586,7 @@ local
               type_contains_datatype (type_of tm))
           val nonlinear =
             List.exists (fn tm => (test_constant is_nonlinear_arith_const)
-              (Lib.fst (strip_comb tm))) all_subterms
+              (head_of tm)) all_subterms
           val has_uninterpreted_type =
             type_exists (fn ty => not (type_contains_datatype ty))
           fun range_after 0 ty = ty
@@ -3633,6 +3637,34 @@ local
        has_nonconstructor_bitvector=has_nonconstructor_bitvector,
        infer=infer}
     end
+
+  fun feature_analysis_with (operations : 'term feature_operations) =
+    let
+      val strip_comb = #strip_comb operations
+      fun head_and_arguments tm =
+        let val (head,args) = strip_comb tm in (head,fn () => args) end
+    in feature_analysis_with_heads
+      (#1 o strip_comb, head_and_arguments, fn _ => true) operations end
+
+  (* Inventory passes visit the left spine consecutively. Reuse the head
+     for the same term and the next operator without retaining every prefix. *)
+  fun ordered_application_head () =
+    let
+      val recent = ref NONE
+      fun walk tm = if Term.is_comb tm then walk (Term.rator tm) else tm
+      fun next tm =
+        if Term.is_comb tm then
+          let
+            val head = case !recent of
+                SOME (current,operator,head) =>
+                  if Portable.pointer_eq (tm,current) orelse
+                     Portable.pointer_eq (tm,operator) then head
+                  else walk tm
+              | NONE => walk tm
+            val _ = recent := SOME (tm,Term.rator tm,head)
+          in head end
+        else tm
+    in next end
 
   fun term_feature_operations memo_quantifier memo_bitvector :
       Term.term feature_operations =
@@ -3690,7 +3722,15 @@ local
             if Term.is_comb term andalso branches (Term.dest_comb term)
             then remember term compute else compute ()
         end
-      val analysis = feature_analysis_with
+      val head_of = ordered_application_head ()
+      fun head_and_arguments tm =
+        (head_of tm,fn () => #2 (boolSyntax.strip_comb tm))
+      (* Each emitted-type predicate descends into function ranges. The
+         visited operator's type already covers an application's type. The
+         literal ALL_DISTINCT encoding skips its operator, but returns Bool,
+         which satisfies none of these predicates. *)
+      val analysis = feature_analysis_with_heads
+        (head_of, head_and_arguments, not o Term.is_comb)
         (term_feature_operations (new_memo ()) (new_memo ()))
       val remember = remember_recent_compounds ()
       val inventory = ref []

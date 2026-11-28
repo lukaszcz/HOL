@@ -4072,15 +4072,27 @@ let
   val {queries = finite_queries, ...} = typecheck_script_string_with_options
     {dict_logic = NONE, solver = SOME "cvc5", elaborate_datatypes = false}
     ("(set-logic ALL)\n" ^
+     "(define-const base Bool true)\n" ^
      "(declare-const s (Set Int))\n(check-sat)\n" ^
+     "(push 2)\n(check-sat)\n(pop 2)\n(check-sat)\n" ^
      "(declare-const flag Bool)\n(check-sat)\n" ^
      "(declare-const b (Bag Int))\n(check-sat)\n" ^
      "(push 1)\n(declare-const t (Set Int))\n(check-sat)\n" ^
      "(pop 1)\n(check-sat)\n")
   val () = case finite_queries of
-      [QueryCheckSat first, QueryCheckSat repeated, QueryCheckSat extended,
+      [QueryCheckSat first, QueryCheckSat empty_push,
+       QueryCheckSat empty_pop, QueryCheckSat repeated, QueryCheckSat extended,
        QueryCheckSat pushed, QueryCheckSat popped] =>
-        (assert (Portable.pointer_eq (#transfer_hypotheses first,
+        (List.app (fn snapshot =>
+           assert (Portable.pointer_eq (#assertions first,
+               #assertions snapshot) andalso
+             Portable.pointer_eq (#local_definitions first,
+               #local_definitions snapshot) andalso
+             Portable.pointer_eq (#transfer_hypotheses first,
+               #transfer_hypotheses snapshot),
+             "empty scope transition copied the check-sat snapshot"))
+           [empty_push, empty_pop];
+         assert (Portable.pointer_eq (#transfer_hypotheses first,
              #transfer_hypotheses repeated),
            "dictionary-only change copied finite hypotheses");
          assert (List.map (List.length o #transfer_hypotheses)
