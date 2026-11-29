@@ -26,7 +26,9 @@ sig
      stopped with Timeout.TIMEOUT (the wall time passed) once that thread
      has used [budget] of CPU time, or [backstop_factor] times [budget] of
      wall time has passed; a non-positive budget raises it before [f]
-     runs.  An interrupt it didn't send (an outer limit's) is passed on. *)
+     runs.  A call that reached its limit raises TIMEOUT even if [f]
+     returned or failed meanwhile.  An interrupt it didn't send (an outer
+     limit's) is passed on. *)
   val apply_within_budget : Time.time -> ('a -> 'b) -> 'a -> 'b
 
   (* the wall backstop of [apply_within_budget], in multiples of its budget *)

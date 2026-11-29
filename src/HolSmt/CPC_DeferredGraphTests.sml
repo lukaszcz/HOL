@@ -2,7 +2,7 @@
    search, or production hooks: all native laws below are kernel
    reflexivity/SPEC, followed by the graph's actual contradiction resolution.
    Scope-pop controls reuse CPC_CompactReplayTests' checked fixtures.
-   Only the separately exported deadline() sleeps; run() stays fast. *)
+   Only the separately exported deadline() runs long; run() stays fast. *)
 structure CPC_DeferredGraphTests =
 struct
   open HolKernel Parse boolLib bossLib
@@ -306,14 +306,17 @@ struct
       (fn Timeout.TIMEOUT actual => Portable.pointer_eq (duration,actual)
         | _ => false) () end
   (* Opt-in slow control: unlike timeout(), no exception is injected here.
-     The production ten-second entailment timer must interrupt the callback
-     before its eleven-second sleep returns. Not part of run(). *)
+     The production ten-second entailment limit, of the thread's CPU time,
+     must interrupt the callback before it has computed for eleven seconds.
+     Not part of run(). *)
   fun deadline () = test "CPC real forced entailment deadline" (fn () =>
     world (fn e =>
       let
         val returned = ref false
+        fun compute clock =
+          if SmtThreadClock.seconds clock >= 11.0 then () else compute clock
         fun slow e pair =
-          (OS.Process.sleep (Time.fromSeconds 11);
+          (compute (SmtThreadClock.start ());
            returned := true;
            force_closed e pair)
         val _ = require "deadline control requires the ten-second policy"

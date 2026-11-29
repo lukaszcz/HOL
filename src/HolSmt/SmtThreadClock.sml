@@ -115,7 +115,10 @@ fun seconds ({started, process, source} : clock) =
    [lock] against the caller having finished; the caller marks itself
    finished with interrupts deferred, so no interrupt lands after the
    call returns.  As in Timeout.apply, an interrupt this call didn't
-   send (an outer deadline's) is passed on, not turned into TIMEOUT.
+   send (an outer deadline's) is passed on, not turned into TIMEOUT.  A
+   call whose watcher fired raises TIMEOUT whatever the work did: Poly/ML
+   merges pending interrupts, so a nested call that fired too may have
+   taken this call's interrupt as its own.
    The watcher is a thread of its own rather than an Event_Timer
    request because a timer event cannot request another: the timer runs
    its events under the lock [Event_Timer.request] takes.
@@ -185,9 +188,7 @@ fun apply_within_budget budget work argument =
           val _ = Mutex.unlock lock
           val test = Exn.capture Thread_Attributes.expose_interrupt ()
         in
-          if fired andalso
-             (Exn.is_interrupt_exn result orelse Exn.is_interrupt_exn test)
-          then raise Timeout.TIMEOUT (Time.- (stop, started))
+          if fired then raise Timeout.TIMEOUT (Time.- (stop, started))
           else (Exn.release test; Exn.release result)
         end)
 

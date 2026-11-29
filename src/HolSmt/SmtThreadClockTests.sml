@@ -17,6 +17,17 @@ struct
   fun seconds s = Time.fromReal s
   fun idle s () = (OS.Process.sleep (seconds s); true)
   fun spin n = spin (n + 1) : bool
+  (* computes until the calling thread has used [s] seconds of CPU time,
+     with interrupts deferred, so that every limit that fires meanwhile
+     finds its interrupt pending at the end *)
+  fun burn s () =
+    let
+      val clock = Clock.start ()
+      fun loop () = Clock.seconds clock >= s orelse loop ()
+    in
+      Thread_Attributes.with_attributes Thread_Attributes.no_interrupts
+        (fn _ => loop ())
+    end
   fun times_out f =
     (ignore (f ()); false) handle Timeout.TIMEOUT _ => true
   (* waits on a condition nothing signals: only an interrupt ends it *)
@@ -43,6 +54,13 @@ struct
     elapsed >= Clock.backstop_factor * budget
   fun in_contract budget {used, elapsed} =
     used >= budget - Clock.tick orelse past_backstop budget elapsed
+  (* A call the budget stopped has used not much more than its budget: the
+     watcher reads the clock at least every slice of the budget left.  The
+     bound is well under the backstop, so that a call only the backstop
+     stopped, having computed all along, fails it. *)
+  val overrun = 5.0
+  fun near_budget budget (stop as {used, ...}) =
+    in_contract budget stop andalso used <= overrun * budget
 
   fun run () =
     let
@@ -52,19 +70,20 @@ struct
           (case run_within 0.05 (idle 0.3) () of
                Returned b => b
              | Stopped s => in_contract 0.05 s))
-      (* not before its budget, unless the backstop came first *)
       val _ = test "a call that computes stops at its CPU budget" (fn () =>
-        require "stopped a computing call outside its budget"
+        require "stopped a computing call away from its budget"
           (case run_within 0.2 spin 0 of
                Returned _ => false
-             | Stopped s => in_contract 0.2 s))
+             | Stopped s => near_budget 0.2 s))
       (* work that never ends by itself, under a budget of several ticks,
-         which the CPU time used before the work blocks can't reach *)
+         which the CPU time used before the work blocks can't reach; where
+         the clock is the process's (no /proc), other threads' CPU time may
+         stop it before the backstop *)
       val _ = test "a call that waits stops at the wall backstop" (fn () =>
-        require "a blocked call was not stopped at the backstop"
+        require "a blocked call was stopped outside its contract"
           (case run_within 0.05 block () of
                Returned _ => false
-             | Stopped {elapsed, ...} => past_backstop 0.05 elapsed))
+             | Stopped s => in_contract 0.05 s))
       val _ = test "a spent budget raises before the work starts" (fn () =>
         let val started = ref false in
           require "a spent budget ran the work"
@@ -72,11 +91,25 @@ struct
                within Time.zeroTime (fn () => (started := true; true)) ())
              andalso not (!started))
         end)
+      (* both watchers fire while the work defers interrupts, and the
+         inner call takes the one pending interrupt *)
+      val _ = test "a nested call that fired stops the outer call" (fn () =>
+        require "the outer call returned past its budget"
+          (times_out (fn () =>
+             within (seconds 0.05) (fn () =>
+               within (seconds 0.05) (burn 0.5) ()
+               handle Timeout.TIMEOUT _ => true) ())))
       (* a METIS rung past its CPU time fails with a HOL_ERR, which the
          replay ladders take as the rung failing *)
-      val _ = test "a METIS rung past its limit raises HOL_ERR" (fn () =>
-        require "with_metis_limit did not turn its timeout into HOL_ERR"
-          ((ignore (SmtResource.with_metis_limit spin 0); false)
-           handle Feedback.HOL_ERR _ => true))
+      val _ = test "a METIS rung stops at its limit with HOL_ERR" (fn () =>
+        let
+          val clock = Clock.start ()
+          val limit = Time.toReal SmtResource.max_metis_time
+        in
+          require "with_metis_limit did not stop at its limit with HOL_ERR"
+            ((ignore (SmtResource.with_metis_limit spin 0); false)
+             handle Feedback.HOL_ERR _ =>
+               Clock.seconds clock <= overrun * limit)
+        end)
     in () end
 end

@@ -34,7 +34,11 @@ New features
     variables, realized once on the source terms, and checked against the
     original goal and tags.  It uses only the public interface of the
     unchanged standard and experimental kernels, with no kernel extension,
-    axiom or oracle, and keeps HolSmt's fixed resource limits.  `Holmake`
+    axiom or oracle, and keeps HolSmt's fixed resource limits.  The step,
+    bit-blast, entailment and Metis limits of checked replay count the
+    replaying thread's CPU time, not wall-clock or process time, with a
+    wall-clock backstop of 20 times each limit, so a replay on a loaded
+    machine still gets its budget of computation.  `Holmake`
     in `src/HolSmt` also builds `smtreplayheap`, which preloads the replay
     libraries for proof drivers and the sharded selftest.
 
