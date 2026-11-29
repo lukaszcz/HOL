@@ -70,6 +70,27 @@ struct
           (case run_within 0.05 (idle 0.3) () of
                Returned b => b
              | Stopped s => in_contract 0.05 s))
+      (* where /proc has the thread's own CPU time, another thread's
+         computation spends none of the caller's budget; the process's clock
+         would stop the waiting call near its budget *)
+      val _ =
+        if not (OS.FileSys.access ("/proc/thread-self/stat",
+                                   [OS.FileSys.A_READ])
+                handle OS.SysErr _ => false)
+        then ()
+        else test "another thread's CPU time spends no budget" (fn () =>
+          let
+            val stop = ref false
+            fun busy n = if !stop then n else busy (n + 1)
+            val _ = Thread.fork (fn () => ignore (busy 0), [])
+            val outcome = Exn.capture (run_within 0.05 (idle 0.3)) ()
+            val _ = stop := true
+          in
+            require "another thread's CPU time stopped a waiting call"
+              (case Exn.release outcome of
+                   Returned b => b
+                 | Stopped {elapsed, ...} => past_backstop 0.05 elapsed)
+          end)
       val _ = test "a call that computes stops at its CPU budget" (fn () =>
         require "stopped a computing call away from its budget"
           (case run_within 0.2 spin 0 of
