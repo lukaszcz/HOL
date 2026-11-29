@@ -127,7 +127,7 @@ struct
             ((ignore (SmtResource.with_metis_limit
                         (quiet (metisLib.METIS_PROVE [])) goal); false)
              handle e as Feedback.HOL_ERR _ =>
-               String.isSubstring "METIS exceeded" (General.exnMessage e)
+               String.isSubstring "METIS exceeded" (Feedback.exn_to_string e)
                andalso Clock.seconds clock <= overrun * limit)
         end)
     in () end
