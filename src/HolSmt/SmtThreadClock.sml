@@ -184,16 +184,20 @@ fun apply_within_budget budget work argument =
           (* after the watcher's last decision, so that a TIMEOUT it sent
              at the backstop reports at least the backstop *)
           val stop = Time.now ()
+          val fired = !state = Fired
           (* the caller checks the limit too, so that work that reached it
              before the watcher's next reading stops all the same *)
-          val fired =
-            !state = Fired orelse seconds clock >= limit orelse reached stop
+          val spent = seconds clock >= limit orelse reached stop
           val _ = state := Finished
           val _ = ConditionVar.signal wake
           val _ = Mutex.unlock lock
           val test = Exn.capture Thread_Attributes.expose_interrupt ()
+          (* an interrupt the watcher didn't send is an outer limit's *)
+          val interrupted =
+            Exn.is_interrupt_exn result orelse Exn.is_interrupt_exn test
         in
-          if fired then raise Timeout.TIMEOUT (Time.- (stop, started))
+          if fired orelse (spent andalso not interrupted)
+          then raise Timeout.TIMEOUT (Time.- (stop, started))
           else (Exn.release test; Exn.release result)
         end)
 

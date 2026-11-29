@@ -545,7 +545,8 @@ Checked replay keeps the original call-site resource limits defined in
 and 10 seconds per FloatingPoint bit-blast step; 2,000,000 term nodes and
 90 seconds per bit-vector replay step; 8,192 DAG nodes and 30 seconds per
 skeleton replay attempt; and 10 seconds per deferred hypothesis entailment.
-Each Metis replay rung gets 1 second.  These times count the replaying
+The Metis rungs of the string, array, datatype, regular-language and
+sequence provers get 1 second each.  These times count the replaying
 thread's CPU time, read from `/proc/thread-self/stat` (where that can't be
 read, as on macOS, the lesser of wall-clock and process CPU time), and a
 call that computes nothing is stopped after 20 times its limit of

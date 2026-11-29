@@ -12,9 +12,10 @@ struct
   fun array_fastpath name component prove t =
     Library.require_fastpath component t (profile name prove) t
 
-  (* METIS on the array-replay path runs with a time/inference bound so that
-     a hard or ultimately-unprovable goal cannot hang proof reconstruction
-     (shared by checked proof replay). *)
+  (* METIS on the array-replay path runs under the shared replay limit, 1 s
+     of the replaying thread's CPU time, so that a hard or unprovable goal
+     cannot hang proof reconstruction; past it the rung fails with a
+     HOL_ERR. *)
   val with_metis_limit = SmtResource.with_metis_limit
 
   fun unsupported t =

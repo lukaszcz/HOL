@@ -11,11 +11,10 @@ struct
 
   val with_metis_limit = SmtResource.with_metis_limit
 
-  (* METIS's inference limit meters its proof search, not its
-     clausification, which is exponential in the nesting of conditionals
-     and case expressions.  A replay rung gives METIS only targets up to
-     this many nodes; the bound is above every target METIS proves in
-     HolSmt's tests and examples. *)
+  (* Clausification is exponential in the nesting of conditionals and case
+     expressions, so a replay rung gives METIS only targets up to this many
+     nodes rather than spend its second of CPU time clausifying; the bound
+     is above every target METIS proves in HolSmt's tests and examples. *)
   val metis_max_target_nodes = 1000
   fun metis_admits t =
     SmtResource.term_nodes_up_to metis_max_target_nodes t <=
