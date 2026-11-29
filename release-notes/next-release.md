@@ -36,9 +36,11 @@ New features
     unchanged standard and experimental kernels, with no kernel extension,
     axiom or oracle, and keeps HolSmt's fixed resource limits.  The step,
     bit-blast, entailment and Metis limits of checked replay count the
-    replaying thread's CPU time, not wall-clock or process time, with a
-    wall-clock backstop of 20 times each limit, so a replay on a loaded
-    machine still gets its budget of computation.  `Holmake`
+    replaying thread's CPU time, not wall-clock or process time (where
+    `/proc/thread-self/stat` can't be read, as on macOS, the lesser of
+    the two), with a wall-clock backstop of 20 times each limit, so a
+    replay on a loaded machine still gets its budget of computation.
+    `Holmake`
     in `src/HolSmt` also builds `smtreplayheap`, which preloads the replay
     libraries for proof drivers and the sharded selftest.
 

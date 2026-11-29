@@ -111,5 +111,24 @@ struct
              handle Feedback.HOL_ERR _ =>
                Clock.seconds clock <= overrun * limit)
         end)
+      (* METIS itself, on a goal of combinatory logic it can't prove and
+         whose search for a proof grows without end *)
+      val _ = test "a METIS search stops at its limit with HOL_ERR" (fn () =>
+        let
+          val goal = Parse.Term [QUOTE
+            ("(!x y. ap (ap k x) y = x) /\\ \
+             \(!x y z. ap (ap (ap s x) y) z = ap (ap x z) (ap y z)) ==> \
+             \(k:'a = s)")]
+          val quiet = HOLFlags.with_flags [(metisTools.metis_trace, 0)]
+          val clock = Clock.start ()
+          val limit = Time.toReal SmtResource.max_metis_time
+        in
+          require "a METIS search was not stopped at its CPU limit"
+            ((ignore (SmtResource.with_metis_limit
+                        (quiet (metisLib.METIS_PROVE [])) goal); false)
+             handle e as Feedback.HOL_ERR _ =>
+               String.isSubstring "METIS exceeded" (General.exnMessage e)
+               andalso Clock.seconds clock <= overrun * limit)
+        end)
     in () end
 end

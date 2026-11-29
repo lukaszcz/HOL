@@ -63,8 +63,10 @@ type clock = {started : Time.time, process : Timer.cpu_timer,
               source : source ref}
 
 (* The wall clock starts before the first reading of the ticks and is read
-   after each later one, so that it spans at least the time they do: a
-   reading at 100 ticks a second is then never more than a tick ahead. *)
+   after each later one, so that it spans at least the time they do.  Linux
+   truncates utime and stime to ticks separately, so their sum lags the
+   thread's CPU time by up to two ticks, and a reading at 100 ticks a
+   second is then never more than two ticks ahead. *)
 fun start_reading file =
   let
     val started = Time.now ()
@@ -92,7 +94,7 @@ fun seconds ({started, process, source} : clock) =
            is the nearest real to its decimal: 50 ticks are 0.5 *)
         Stat (file, ticks) =>
           (let val reading = real (stat_ticks file - ticks) / 100.0 in
-             if reading > wall () + tick
+             if reading > wall () + 2.0 * tick
              then (source := Process; process_seconds ())
              else reading
            end
@@ -182,7 +184,10 @@ fun apply_within_budget budget work argument =
           (* after the watcher's last decision, so that a TIMEOUT it sent
              at the backstop reports at least the backstop *)
           val stop = Time.now ()
-          val fired = !state = Fired
+          (* the caller checks the limit too, so that work that reached it
+             before the watcher's next reading stops all the same *)
+          val fired =
+            !state = Fired orelse seconds clock >= limit orelse reached stop
           val _ = state := Finished
           val _ = ConditionVar.signal wake
           val _ = Mutex.unlock lock

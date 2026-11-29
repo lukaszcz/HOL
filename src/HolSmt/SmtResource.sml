@@ -1032,16 +1032,17 @@ struct
   fun with_bitblast_step_time case_id f x =
     with_resource_step_time "FloatingPoint" case_id f x
 
-  (* METIS replay rungs: at most 5000 inferences and 1 s of the replaying
-     thread's CPU time.  METIS's own time limit reads the process's CPU
-     time, which garbage collection and other threads add to.  Past the
-     limit the rung fails with a HOL_ERR, so the next rung runs. *)
-  val metis_limit : mlibMeter.limit = {time = NONE, infs = SOME 5000}
+  (* METIS replay rungs: 1 s of the replaying thread's CPU time.  Past it
+     the rung fails with a HOL_ERR, so the next rung runs.  METIS's own
+     limits are off: its meter reads the process's CPU time, which garbage
+     collection and other threads add to, and it is read only between
+     slices of 4/3 s of that time, so it can't hold the rung to a number of
+     inferences either. *)
   val max_metis_time = Time.fromSeconds 1
 
   fun with_metis_limit f x =
     within_cpu_time max_metis_time
-      (Lib.with_flag (metisTools.limit, metis_limit) f) x
+      (Lib.with_flag (metisTools.limit, mlibMeter.unlimited) f) x
     handle Timeout.TIMEOUT _ =>
       raise ERR "with_metis_limit" "METIS exceeded 1 s of CPU time"
 

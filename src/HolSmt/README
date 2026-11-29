@@ -545,11 +545,15 @@ Checked replay keeps the original call-site resource limits defined in
 and 10 seconds per FloatingPoint bit-blast step; 2,000,000 term nodes and
 90 seconds per bit-vector replay step; 8,192 DAG nodes and 30 seconds per
 skeleton replay attempt; and 10 seconds per deferred hypothesis entailment.
-A breach fails with an explicit resource diagnostic, never an accepted
-theorem.  A checked tactic either returns a theorem for the original goal
-or fails: with an enumerated unsupported or resource-gated diagnostic, or
-because the solver reports `sat`, `unknown` or an error.  No checked path
-falls back to an oracle.
+Each Metis replay rung gets 1 second.  These times count the replaying
+thread's CPU time, read from `/proc/thread-self/stat` (where that can't be
+read, as on macOS, the lesser of wall-clock and process CPU time), and a
+call that computes nothing is stopped after 20 times its limit of
+wall-clock time.  A breach fails with an explicit resource diagnostic, never
+an accepted theorem.  A checked tactic either returns a theorem for the
+original goal or fails: with an enumerated unsupported or resource-gated
+diagnostic, or because the solver reports `sat`, `unknown` or an error.  No
+checked path falls back to an oracle.
 
 The `smtreplayheap` built by `Holmake` preloads these replay libraries (not
 solver entry points or workload state) for drivers and the sharded
