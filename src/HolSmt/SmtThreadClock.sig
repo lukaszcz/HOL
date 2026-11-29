@@ -1,0 +1,35 @@
+(* Copyright (c) 2026 The HOL4 contributors. *)
+signature SmtThreadClock =
+sig
+
+  (* A clock of the CPU time one thread uses.  Linux reports a thread's
+     CPU time in /proc/<pid>/task/<tid>/stat; where that file can't be
+     read (macOS has no /proc), the clock reads the lesser of the wall time
+     and the process's CPU time. *)
+  type clock
+
+  (* [start ()] starts a clock of the calling thread's CPU time. *)
+  val start : unit -> clock
+
+  (* [start_reading file] is [start ()] reading the stat file [file]; NONE,
+     or a file that can't be read, gives the process clock. *)
+  val start_reading : string option -> clock
+
+  (* [seconds clock] is the CPU seconds the clock's thread has used since
+     the clock started, to a tick; any thread may read it. *)
+  val seconds : clock -> real
+
+  (* the resolution of a thread's clock, in seconds *)
+  val tick : real
+
+  (* [apply_within_budget budget f x] is [f x], run on the calling thread,
+     stopped with Timeout.TIMEOUT (the wall time passed) once that thread
+     has used [budget] of CPU time, or [backstop_factor] times [budget] of
+     wall time has passed; a non-positive budget raises it before [f]
+     runs.  An interrupt it didn't send (an outer limit's) is passed on. *)
+  val apply_within_budget : Time.time -> ('a -> 'b) -> 'a -> 'b
+
+  (* the wall backstop of [apply_within_budget], in multiples of its budget *)
+  val backstop_factor : real
+
+end

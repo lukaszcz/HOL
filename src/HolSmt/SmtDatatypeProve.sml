@@ -9,13 +9,13 @@ struct
 
   fun profile name f x = Profile.profile_with_exn_name name f x
 
-  val metis_limit : mlibMeter.limit = {time = SOME 1.0, infs = SOME 5000}
-  fun with_metis_limit f = Lib.with_flag (metisTools.limit, metis_limit) f
+  val with_metis_limit = SmtResource.with_metis_limit
 
-  (* metis_limit meters METIS's proof search, not its clausification, which
-     is exponential in the nesting of conditionals and case expressions.  A
-     replay rung gives METIS only targets up to this many nodes; the bound
-     is above every target METIS proves in HolSmt's tests and examples. *)
+  (* METIS's inference limit meters its proof search, not its
+     clausification, which is exponential in the nesting of conditionals
+     and case expressions.  A replay rung gives METIS only targets up to
+     this many nodes; the bound is above every target METIS proves in
+     HolSmt's tests and examples. *)
   val metis_max_target_nodes = 1000
   fun metis_admits t =
     SmtResource.term_nodes_up_to metis_max_target_nodes t <=

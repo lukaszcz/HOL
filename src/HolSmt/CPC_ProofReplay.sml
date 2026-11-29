@@ -22259,7 +22259,8 @@ local
               ("extra hypothesis is not a conditional " ^
                "arithmetic consequence"))))))
       fun remove_hyp (hyp, result) =
-        Timeout.apply SmtResource.max_hypothesis_entailment_time
+        SmtResource.within_cpu_time
+          SmtResource.max_hypothesis_entailment_time
           (fn () => Drule.PROVE_HYP (prove_hyp hyp) result) ()
         handle Feedback.HOL_ERR holerr =>
           if SmtResource.is_resource_gate holerr then
@@ -23471,7 +23472,7 @@ in
                  Int.toString (Portable.HOLSusp.force cost) ^ " begin"))
               val instance = cpc_fp_term_substitution
                 substitutions hypothesis
-              val proof = Timeout.apply
+              val proof = SmtResource.within_cpu_time
                 SmtResource.max_hypothesis_entailment_time
                 (fn () => SmtSkeletonProve.exact_conclusion instance
                   (replay_trust_admitted_mode true
@@ -23711,7 +23712,7 @@ in
               val _ = dependency_memo :=
                 Redblackmap.insert (!dependency_memo, target, proof)
             in proof end
-      fun discharge (hypothesis, result) = Timeout.apply
+      fun discharge (hypothesis, result) = SmtResource.within_cpu_time
         SmtResource.max_hypothesis_entailment_time (fn () =>
         let
           val _ = trace_checked (fn () =>

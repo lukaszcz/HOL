@@ -1016,13 +1016,33 @@ struct
   fun check_bitblast_goal case_id goal =
     check_resource_goal "FloatingPoint" case_id goal
 
+  (* The replay limits count the CPU time of the replaying thread, with a
+     wall backstop, rather than wall time: on a machine that runs other
+     work, or swaps, wall-time limits stopped replays that had used a
+     tenth of their budget. *)
+  fun within_cpu_time budget f x =
+    SmtThreadClock.apply_within_budget budget f x
+
   fun with_resource_step_time category case_id f x =
-    Timeout.apply (max_step_time_for category) f x
+    within_cpu_time (max_step_time_for category) f x
     handle Timeout.TIMEOUT _ =>
       raise_gate "with_bitblast_step_time"
         (step_time_diagnostic_for category case_id)
 
   fun with_bitblast_step_time case_id f x =
     with_resource_step_time "FloatingPoint" case_id f x
+
+  (* METIS replay rungs: at most 5000 inferences and 1 s of the replaying
+     thread's CPU time.  METIS's own time limit reads the process's CPU
+     time, which garbage collection and other threads add to.  Past the
+     limit the rung fails with a HOL_ERR, so the next rung runs. *)
+  val metis_limit : mlibMeter.limit = {time = NONE, infs = SOME 5000}
+  val max_metis_time = Time.fromSeconds 1
+
+  fun with_metis_limit f x =
+    within_cpu_time max_metis_time
+      (Lib.with_flag (metisTools.limit, metis_limit) f) x
+    handle Timeout.TIMEOUT _ =>
+      raise ERR "with_metis_limit" "METIS exceeded 1 s of CPU time"
 
 end

@@ -68,8 +68,7 @@ struct
      smtstringTheory.smt_in_re_equiv_eq]
 
   fun metis facts target =
-    Lib.with_flag (metisTools.limit,
-      {time = SOME 1.0, infs = SOME 5000} : mlibMeter.limit)
+    SmtResource.with_metis_limit
       (HOLFlags.with_flags [(metisTools.metis_trace, 0)]
         (metisLib.METIS_PROVE facts)) target
 
