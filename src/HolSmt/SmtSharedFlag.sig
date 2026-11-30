@@ -12,7 +12,8 @@ sig
   (* [with_setting s f x] is [f x] with the setting [s] in force.  The
      first of the threads inside [with_setting s] at once saves the flag
      and sets it, the last to leave restores the saved value, even when
-     [f x] raises or is interrupted. *)
+     [f x] raises or is interrupted.  A thread killed inside counts as
+     gone from the next time another thread enters or leaves. *)
   val with_setting : setting -> ('a -> 'b) -> 'a -> 'b
 
   (* Feedback.emit_MESG and Feedback.emit_WARNING off *)

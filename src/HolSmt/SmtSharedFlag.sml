@@ -11,17 +11,34 @@ struct
 
   fun new name (flag, value) : setting =
     let
-      (* the number of threads inside, and the flag's value before the
-         first of them entered *)
-      val state = Synchronized.var ("SmtSharedFlag " ^ name) (0, NONE)
+      (* the threads inside, once per entry, and the flag's value before
+         the first of them entered *)
+      val state = Synchronized.var ("SmtSharedFlag " ^ name) ([], NONE)
+      (* A thread killed inside (Thread.kill runs no handlers) never
+         leaves: the next thread to enter or leave drops it. *)
+      val live = List.filter Thread.isActive
+      fun remove_one _ [] = []
+        | remove_one t (u :: us) =
+            if Thread.equal (t, u) then us else u :: remove_one t us
       fun enter () =
-        Synchronized.change state
-          (fn (0, _) => (1, SOME (!flag before flag := value))
-            | (n, saved) => (n + 1, saved))
+        let val self = Thread.self ()
+        in
+          Synchronized.change state
+            (fn (inside, saved) =>
+                case (live inside, saved) of
+                    ([], NONE) => ([self], SOME (!flag before flag := value))
+                  | ([], SOME old) => (flag := value; ([self], SOME old))
+                  | (others, saved) => (self :: others, saved))
+        end
       fun leave () =
-        Synchronized.change state
-          (fn (1, SOME old) => (flag := old; (0, NONE))
-            | (n, saved) => (n - 1, saved))
+        let val self = Thread.self ()
+        in
+          Synchronized.change state
+            (fn (inside, saved) =>
+                case (live (remove_one self inside), saved) of
+                    ([], SOME old) => (flag := old; ([], NONE))
+                  | (rest, saved) => (rest, saved))
+        end
     in
       {enter = enter, leave = leave}
     end
