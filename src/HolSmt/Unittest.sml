@@ -3807,7 +3807,7 @@ let
   val same2 = SmtLib_Datatypes.define_datatype same2_decl
   val _ = assert (#hol_types same1 <> #hol_types same2,
     "different datatype structures with the same SMT name reused a HOL type")
-  val active_count = List.length (#active (!SmtLib_Datatypes.cache))
+  val active_count = List.length (#active (SmtLib_Datatypes.cache ()))
   val type_order = SmtLib_Datatypes.cached_type_names ()
   fun check_alias ({selectors, hol_types, ...} : SmtLib_Datatypes.elaboration) =
     let
@@ -3832,7 +3832,7 @@ let
     end
   val _ = List.app (fn _ => List.app check_cache_hit
       [(same1_decl, same1), (same2_decl, same2)]) (List.tabulate (20, Lib.I))
-  val _ = assert (List.length (#active (!SmtLib_Datatypes.cache)) =
+  val _ = assert (List.length (#active (SmtLib_Datatypes.cache ())) =
       active_count, "datatype cache hits accumulated registrations")
   val _ = assert (SmtLib_Datatypes.cached_type_names () = type_order,
     "datatype cache hits changed type dependency precedence")
@@ -3849,8 +3849,12 @@ let
      context: defining it again outside the pin defines it here. *)
   val pinned_decl = datatype_command
     "(declare-datatype PinnedA1 ((pinMk (y Int))))"
+  fun defined_count () = List.length (#defined (SmtLib_Datatypes.cache ()))
+  val before_pin = defined_count ()
   val _ = Context.with_context (Context.snapshot ())
     SmtLib_Datatypes.define_datatype pinned_decl
+  val _ = assert (defined_count () = before_pin,
+    "a datatype defined inside a released pin stayed in the live cache")
   val outside_ty = hd (#hol_types (SmtLib_Datatypes.define_datatype
     pinned_decl))
   val _ = assert (Theory.uptodate_type outside_ty andalso

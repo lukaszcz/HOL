@@ -74,9 +74,17 @@ struct
 
   (* Type dependencies follow declaration order. Selector name collisions
      prefer the most recently requested group. Store each group once in
-     both orders so repeated elaborations cannot accumulate lookup rows. *)
-  val cache = ref
-    {defined = [] : cache_entry list, active = [] : cache_entry list}
+     both orders so repeated elaborations cannot accumulate lookup rows.
+     The cache lives in the context, like the types it names: a group
+     defined in a pinned context (Context.with_context) is dropped with
+     the pin, and another context defines its own. *)
+  type cache = {defined : cache_entry list, active : cache_entry list}
+  val cache_slot : cache Context.Data.slot = Context.Data.new {
+    name = "SmtLib_Datatypes.cache",
+    empty = {defined = [], active = []},
+    pp = fn {defined, ...} : cache =>
+      Int.toString (length defined) ^ " SMT-LIB datatype groups"}
+  fun cache () = Context.Data.get cache_slot (Context.snapshot ())
 
   fun node (P.Located {node, ...}) = node
 
@@ -276,19 +284,11 @@ struct
     (selector = selector_smt orelse selector = selector_hol) andalso
     (constructor = constructor_smt orelse constructor = constructor_hol)
 
-  (* A group defined in another context (another thread's pin, or a pin
-     since released) has types this context doesn't hold: it gives no
-     names and no cache hits here. *)
-  fun in_context (entry : cache_entry) =
-    List.all Theory.uptodate_type (#hol_types (#result entry))
-  fun active_here () = List.filter in_context (#active (!cache))
-  fun defined_here () = List.filter in_context (#defined (!cache))
-
   fun lookup_selector selector constructor =
     Lib.get_first
       (fn {selectors, ...} =>
          List.find (selector_matches selector constructor) selectors)
-      (active_here ())
+      (#active (cache ()))
 
   fun entries TypeName ({types, ...} : name_map) = types
     | entries ConstructorName {constructors, ...} = constructors
@@ -368,7 +368,7 @@ struct
 
   fun cached_type_names () =
     List.concat (List.map (fn {result, ...} => #types (#names result))
-      (defined_here ()))
+      (#defined (cache ())))
 
   fun build_names_and_asts group =
     let
@@ -446,7 +446,8 @@ struct
       val (names, asts, selectors, _, _) =
         List.foldl one (base_names, [], [],
           List.concat (List.map (fn {selectors, ...} =>
-            List.map #selector_hol selectors) (#defined (!cache))), []) group
+            List.map #selector_hol selectors) (#defined (cache ()))), [])
+          group
     in
       (List.rev asts, names, selectors, ctor_names)
     end
@@ -489,8 +490,9 @@ struct
         tyinfos = tyinfos, selectors = selectors, constructors = constructors}
       val entry = {key = key, result = result, selectors = selectors,
         constructors = constructors}
-      val {defined, active} = !cache
-      val _ = cache := {defined = entry :: defined, active = entry :: active}
+      val {defined, active} = cache ()
+      val _ = Context.Data.write cache_slot
+        {defined = entry :: defined, active = entry :: active}
     in
       result
     end
@@ -498,30 +500,29 @@ struct
   fun lookup_or_define_group (group : datatype_group) =
     let
       val key = group_key group
-      val {defined, active} = !cache
-      fun hit (entry : cache_entry) = #key entry = key andalso in_context entry
+      val {defined, active} = cache ()
       (* Rebuild the prefix only when a cached group was found. *)
       fun take_cached [] = NONE
-        | take_cached (entry :: rest) =
-            if hit entry then SOME (entry, rest)
+        | take_cached ((entry : cache_entry) :: rest) =
+            if #key entry = key then SOME (entry, rest)
             else case take_cached rest of
                 NONE => NONE
               | SOME (found, remaining) => SOME (found, entry :: remaining)
     in
       case active of
         entry :: rest =>
-          if hit entry then #result entry
+          if #key entry = key then #result entry
           else (case take_cached rest of
               NONE => define_new_group key group
             | SOME (found, remaining) =>
-                (cache := {defined = defined,
+                (Context.Data.write cache_slot {defined = defined,
                    active = found :: entry :: remaining};
                  #result found))
       | [] => define_new_group key group
     end
 
-  (* Defining looks a group up in [cache] and defines it if missing: two
-     threads must not define the same group twice. *)
+  (* Defining looks a group up in the cache and defines it if missing:
+     two threads in one context must not define the same group twice. *)
   val elaboration = Lock.new "SmtLib_Datatypes.elaboration"
   fun define_datatype_group group =
     Lock.synchronized elaboration (fn () => lookup_or_define_group group)
@@ -584,7 +585,7 @@ struct
         let val name = const_name ctor in
           name = constructor orelse List.exists (fn {constructors, ...} =>
             List.exists (fn {smt, hol} => constructor = smt andalso name = hol)
-              constructors) (active_here ())
+              constructors) (#active (cache ()))
         end
       val target =
         case List.find matches constructors of

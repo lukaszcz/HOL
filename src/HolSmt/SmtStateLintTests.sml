@@ -33,8 +33,6 @@ struct
      "setting: operator availability, registered when files load"),
     ("HolSmt/SmtLib.sml", "include_theorems",
      "setting: whether to send theorems, set by a user between calls"),
-    ("HolSmt/SmtLib_Datatypes.sml", "cache",
-     "datatypes defined so far, used under the elaboration lock"),
     ("HolSmt/SmtLib_Logics.sml", "dialect_dictionary_registrations",
      "setting: dialect dictionaries, registered when files load"),
     ("HolSmt/SmtLib_Logics.sml", "default_dialect_dictionary_registrations",
