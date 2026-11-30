@@ -85668,8 +85668,11 @@ val _ = run_postlude 443 "thread-cpu-time-limits" SmtThreadClockTests.run
 
 (* Checked calls on three threads at once, each in its own order, end as
    the same calls run one at a time do, and leave HOL's global flags as
-   they found them. *)
-val _ = run_postlude 444 "concurrent-checked-calls" (fn () =>
+   they found them.  Metis's limit and Grobner's verbosity start away from
+   the values HolSmt sets for a call, so a setting left in place shows. *)
+val _ = run_postlude 444 "concurrent-checked-calls"
+  (Lib.with_flag (metisTools.limit, {time = NONE, infs = SOME 1000000})
+  (Lib.with_flag (Grobner.verbose, true) (fn () =>
   let
     val solvers =
       (if Z3.is_v4_configured () then [HolSmtLib.Z3_TAC] else []) @
@@ -85742,7 +85745,7 @@ val _ = run_postlude 444 "concurrent-checked-calls" (fn () =>
     List.app check results;
     if flags () = flags_before then ()
     else raise Fail "a global flag differs after the concurrent calls"
-  end)
+  end)))
 
 val () =
   let

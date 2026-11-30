@@ -487,21 +487,28 @@ struct
       result
     end
 
+  (* A group defined in another context (another thread's pin, or a pin
+     since released) has types this context doesn't hold, so it is no hit
+     here. *)
+  fun in_context (entry : cache_entry) =
+    List.all Theory.uptodate_type (#hol_types (#result entry))
+
   fun lookup_or_define_group (group : datatype_group) =
     let
       val key = group_key group
       val {defined, active} = !cache
+      fun hit (entry : cache_entry) = #key entry = key andalso in_context entry
       (* Rebuild the prefix only when a cached group was found. *)
       fun take_cached [] = NONE
-        | take_cached ((entry : cache_entry) :: rest) =
-            if #key entry = key then SOME (entry, rest)
+        | take_cached (entry :: rest) =
+            if hit entry then SOME (entry, rest)
             else case take_cached rest of
                 NONE => NONE
               | SOME (found, remaining) => SOME (found, entry :: remaining)
     in
       case active of
         entry :: rest =>
-          if #key entry = key then #result entry
+          if hit entry then #result entry
           else (case take_cached rest of
               NONE => define_new_group key group
             | SOME (found, remaining) =>

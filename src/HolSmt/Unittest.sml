@@ -3845,6 +3845,17 @@ let
      scrutinee = Term.mk_var ("same", hd (#hol_types same1))}
   val _ = assert (Term.type_of same1_selector = intSyntax.int_ty,
     "an older group's selector builder used a newer group's selector")
+  (* A group defined inside a pin, since released, is not in the live
+     context: defining it again outside the pin defines it here. *)
+  val pinned_decl = datatype_command
+    "(declare-datatype PinnedA1 ((pinMk (y Int))))"
+  val _ = Context.with_context (Context.snapshot ())
+    SmtLib_Datatypes.define_datatype pinned_decl
+  val outside_ty = hd (#hol_types (SmtLib_Datatypes.define_datatype
+    pinned_decl))
+  val _ = assert (Theory.uptodate_type outside_ty andalso
+    Option.isSome (TypeBase.fetch outside_ty),
+    "a datatype defined inside a released pin was reused outside it")
 
   val pair_decl = define_one
     ("(declare-datatype MaybePairA1 " ^

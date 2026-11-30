@@ -196,6 +196,14 @@ struct
                else ()
            | (_, Id "end") => pop ()
            | (_, Id "fn") => #fnbody (top ()) := true
+           | (_, Id "and") =>
+               (* a sibling binding: an fn body before it has ended *)
+               if declaring () then
+                 (#fnbody (top ()) := false;
+                  if module_level () then
+                    naming := (!(#decl (top ())) = "val")
+                  else ())
+               else ()
            | (_, Id w) =>
                if member w declarations andalso declaring () then
                  (#decl (top ()) := w; #fnbody (top ()) := false;
