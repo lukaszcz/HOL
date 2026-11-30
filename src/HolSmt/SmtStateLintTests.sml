@@ -6,9 +6,10 @@
    library file allocates when it is loaded (outside a fn or fun body),
    unless allowed below with why threads may share it.  Per-call state is
    a ThreadCell instead, and a shared counter a Synchronized.var.  It reads
-   tokens, not types: a ref passed as a function value (List.map ref xs)
-   and a fn body that runs at load (List.tabulate (n, fn _ => ref 0)) go
-   unreported; the library uses neither. *)
+   tokens, not types: a ref passed as a function value (List.map ref xs),
+   a fn body that runs at load (List.tabulate (n, fn _ => ref 0)) and a
+   case arm after one whose value is an unbracketed fn go unreported; the
+   library uses none of them. *)
 structure SmtStateLintTests =
 struct
 
@@ -196,6 +197,7 @@ struct
                else ()
            | (_, Id "end") => pop ()
            | (_, Id "fn") => #fnbody (top ()) := true
+           | (_, Id "else") => #fnbody (top ()) := false
            | (_, Id "and") =>
                (* a sibling binding: an fn body before it has ended *)
                if declaring () then

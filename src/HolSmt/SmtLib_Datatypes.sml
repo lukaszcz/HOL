@@ -276,11 +276,19 @@ struct
     (selector = selector_smt orelse selector = selector_hol) andalso
     (constructor = constructor_smt orelse constructor = constructor_hol)
 
+  (* A group defined in another context (another thread's pin, or a pin
+     since released) has types this context doesn't hold: it gives no
+     names and no cache hits here. *)
+  fun in_context (entry : cache_entry) =
+    List.all Theory.uptodate_type (#hol_types (#result entry))
+  fun active_here () = List.filter in_context (#active (!cache))
+  fun defined_here () = List.filter in_context (#defined (!cache))
+
   fun lookup_selector selector constructor =
     Lib.get_first
       (fn {selectors, ...} =>
          List.find (selector_matches selector constructor) selectors)
-      (#active (!cache))
+      (active_here ())
 
   fun entries TypeName ({types, ...} : name_map) = types
     | entries ConstructorName {constructors, ...} = constructors
@@ -360,7 +368,7 @@ struct
 
   fun cached_type_names () =
     List.concat (List.map (fn {result, ...} => #types (#names result))
-      (#defined (!cache)))
+      (defined_here ()))
 
   fun build_names_and_asts group =
     let
@@ -487,12 +495,6 @@ struct
       result
     end
 
-  (* A group defined in another context (another thread's pin, or a pin
-     since released) has types this context doesn't hold, so it is no hit
-     here. *)
-  fun in_context (entry : cache_entry) =
-    List.all Theory.uptodate_type (#hol_types (#result entry))
-
   fun lookup_or_define_group (group : datatype_group) =
     let
       val key = group_key group
@@ -582,7 +584,7 @@ struct
         let val name = const_name ctor in
           name = constructor orelse List.exists (fn {constructors, ...} =>
             List.exists (fn {smt, hol} => constructor = smt andalso name = hol)
-              constructors) (#active (!cache))
+              constructors) (active_here ())
         end
       val target =
         case List.find matches constructors of

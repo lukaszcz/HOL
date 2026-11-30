@@ -3856,6 +3856,16 @@ let
   val _ = assert (Theory.uptodate_type outside_ty andalso
     Option.isSome (TypeBase.fetch outside_ty),
     "a datatype defined inside a released pin was reused outside it")
+  (* A newer group of the same SMT name, defined inside a pin, doesn't
+     resolve a field sort outside it. *)
+  val _ = Context.with_context (Context.snapshot ())
+    SmtLib_Datatypes.define_datatype
+    (datatype_command "(declare-datatype PinnedA1 ((pinMk (y Bool))))")
+  val user_ty = hd (#hol_types (define_one
+    "(declare-datatype PinUserA1 ((useMk (p PinnedA1))))"))
+  val _ = assert (constructor_args (Term.type_of
+      (hd (TypeBase.constructors_of user_ty))) = [outside_ty],
+    "a field sort resolved to a datatype defined inside a released pin")
 
   val pair_decl = define_one
     ("(declare-datatype MaybePairA1 " ^
