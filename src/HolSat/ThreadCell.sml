@@ -63,7 +63,8 @@ fun carry () =
     fn f =>
       let
         val own = ThreadLocal.get slot
-        fun restore () = ThreadLocal.set (slot, getOpt (own, new_row ()))
+        fun restore () =
+          ThreadLocal.set (slot, case own of SOME r => r | NONE => new_row ())
         (* Installed inside the protected part, so an interrupt can't
            leave this thread on the caller's row. *)
         fun run () = (ThreadLocal.set (slot, cells); f ())

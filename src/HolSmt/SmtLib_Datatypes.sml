@@ -487,7 +487,7 @@ struct
       result
     end
 
-  fun define_datatype_group (group : datatype_group) =
+  fun lookup_or_define_group (group : datatype_group) =
     let
       val key = group_key group
       val {defined, active} = !cache
@@ -510,6 +510,12 @@ struct
                  #result found))
       | [] => define_new_group key group
     end
+
+  (* Defining looks a group up in [cache] and defines it if missing: two
+     threads must not define the same group twice. *)
+  val elaboration = Lock.new "SmtLib_Datatypes.elaboration"
+  fun define_datatype_group group =
+    Lock.synchronized elaboration (fn () => lookup_or_define_group group)
 
   fun define_datatype (name : string located, decl : datatype_decl) =
     define_datatype_group [(name, decl)]
@@ -666,14 +672,9 @@ struct
       parser_result_of_group group (define_datatypes (bindings, decls))
     end
 
-  (* Elaborating looks a group up in [cache] and defines it if missing:
-     two threads must not define the same group twice. *)
-  val elaboration = Lock.new "SmtLib_Datatypes.elaboration"
-  fun elaborating f x = Lock.synchronized elaboration (fn () => f x)
-
   val _ = P.install_datatype_elaborator {
-    define_datatype = elaborating define_datatype_for_parser,
-    define_datatypes = elaborating define_datatypes_for_parser
+    define_datatype = define_datatype_for_parser,
+    define_datatypes = define_datatypes_for_parser
   }
 
 end

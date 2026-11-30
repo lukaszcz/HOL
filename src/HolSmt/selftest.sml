@@ -85706,8 +85706,16 @@ val _ = run_postlude 444 "concurrent-checked-calls" (fn () =>
     (* thread k starts at its own call and goes round *)
     fun order k = List.tabulate (n, fn i => (i + k * n div threads) mod n)
     val finished = Synchronized.var "concurrent-checked-calls" []
+    (* every thread waits here until all have started, so their calls
+       overlap *)
+    val started = Synchronized.var "concurrent-checked-calls start" 0
+    fun all_started () =
+      (Synchronized.change started (fn m => m + 1);
+       Synchronized.guarded_access started
+         (fn m => if m = threads then SOME ((), m) else NONE))
     fun run k () =
       let
+        val () = all_started ()
         val result = Exn.capture (Context.with_context context (fn () =>
           List.map (fn i => (i, outcome i)) (order k))) ()
       in

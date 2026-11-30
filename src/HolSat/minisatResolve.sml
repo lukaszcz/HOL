@@ -232,11 +232,12 @@ fun resolveClause lfn sva cl piv rth0 c1i =
       val n0 = (piv mod 2 = 0)
       val v = mk_resolution_var lfn sva (piv div 2)
       val rth  = resolve v n0 rth0 rth1
-      val _ = (counter () :=(!(counter ()))+1)
+      val steps = counter ()
+      val _ = steps := !steps + 1
       val _ =
-        if !(counter ()) mod 50000 = 0 then
+        if !steps mod 50000 = 0 then
           sat_tracer () (fn () =>
-            "resolution steps=" ^ Int.toString (!(counter ())))
+            "resolution steps=" ^ Int.toString (!steps))
         else ()
     in rth end
 

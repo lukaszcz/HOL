@@ -234,6 +234,8 @@ struct
           result
         end) x
 
+  (* Profile's counters are process-wide: phases that calls on other
+     threads run meanwhile count in this call's summary too. *)
   fun emit_profile_summary () =
     case !(current_e0_invocation ()) of
       NONE => ()

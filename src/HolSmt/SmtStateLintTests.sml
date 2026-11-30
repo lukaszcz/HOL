@@ -5,7 +5,10 @@
    accident.  run fails on any ref, array, mutable table or suspension a
    library file allocates when it is loaded (outside a fn or fun body),
    unless allowed below with why threads may share it.  Per-call state is
-   a ThreadCell instead, and a shared counter a Synchronized.var. *)
+   a ThreadCell instead, and a shared counter a Synchronized.var.  It reads
+   tokens, not types: a ref passed as a function value (List.map ref xs)
+   and a fn body that runs at load (List.tabulate (n, fn _ => ref 0)) go
+   unreported; the library uses neither. *)
 structure SmtStateLintTests =
 struct
 
@@ -136,7 +139,7 @@ struct
                   then List.nth (parts, length parts - 2) else ""
     in
       w = "ref" orelse w = "Unsynchronized.ref" orelse
-      (String.isSuffix "Array" owner andalso
+      ((String.isSuffix "Array" owner orelse owner = "Array2") andalso
        member last ["array", "tabulate", "fromList"]) orelse
       (String.isSuffix "Susp" owner andalso last = "delay") orelse
       member last ["mkTable", "mkPolyTable"]

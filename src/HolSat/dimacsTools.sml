@@ -240,8 +240,8 @@ fun LiteralToString(b,n) =
 
 
 (*
-** Refererence containing name of temporary file used
-** for last invocation of a SAT solver
+** Name of the temporary file used for the last invocation of a SAT
+** solver on this thread
 *)
 
 val tmp_name = ThreadCell.new (fn () => "undefined");
