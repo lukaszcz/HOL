@@ -971,6 +971,9 @@ local
 
   val cpc_fp_private_proof_limit = 8
 
+  (* Per thread: a proof's private markers are found only on the thread
+     that parsed it, or one running under that thread's ThreadCell.carry.
+     Replaying it elsewhere finds no entry, as for an evicted proof. *)
   val cpc_fp_private_proofs =
     ThreadCell.new (fn () => ([] : cpc_fp_private_proof_entry list))
 

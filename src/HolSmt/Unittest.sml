@@ -3836,6 +3836,15 @@ let
       active_count, "datatype cache hits accumulated registrations")
   val _ = assert (SmtLib_Datatypes.cached_type_names () = type_order,
     "datatype cache hits changed type dependency precedence")
+  (* A group's selector builder keeps to its own group once another group
+     with the same SMT names has become the newest. *)
+  val same1_parser = SmtLib_Datatypes.define_datatype_for_parser same1_decl
+  val _ = SmtLib_Datatypes.define_datatype same2_decl
+  val same1_selector = #mk_selector_case same1_parser
+    {selector = "x", constructor = "sameMk",
+     scrutinee = Term.mk_var ("same", hd (#hol_types same1))}
+  val _ = assert (Term.type_of same1_selector = intSyntax.int_ty,
+    "an older group's selector builder used a newer group's selector")
 
   val pair_decl = define_one
     ("(declare-datatype MaybePairA1 " ^

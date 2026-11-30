@@ -85695,9 +85695,12 @@ val _ = run_postlude 444 "concurrent-checked-calls" (fn () =>
       handle e => "raised " ^ Feedback.exn_to_string e
     fun flags () =
       (!Feedback.emit_MESG, !Feedback.emit_WARNING,
-       !Globals.max_print_depth, !Grobner.verbose)
+       !Globals.max_print_depth, !Grobner.verbose,
+       mlibMeter.limit_to_string (!metisTools.limit))
     val flags_before = flags ()
     val sequential = List.tabulate (n, outcome)
+    val _ = List.app (fn out => if out = "proved" then () else
+      raise Fail ("one at a time: " ^ out)) sequential
     val context = Context.snapshot ()
     val threads = 3
     (* thread k starts at its own call and goes round *)
@@ -85725,6 +85728,9 @@ val _ = run_postlude 444 "concurrent-checked-calls" (fn () =>
         List.app (ignore o same) outcomes
       end
   in
+    if null solvers then
+      print "(Neither Z3 nor cvc5 configured: no concurrent calls ran.)\n"
+    else ();
     List.app check results;
     if flags () = flags_before then ()
     else raise Fail "a global flag differs after the concurrent calls"

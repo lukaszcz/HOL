@@ -270,17 +270,17 @@ struct
       (Term.list_mk_comb (ctor, vars), vars)
     end
 
+  fun selector_matches selector constructor
+      ({selector_smt, selector_hol, constructor_smt, constructor_hol, ...}
+        : selector_info) =
+    (selector = selector_smt orelse selector = selector_hol) andalso
+    (constructor = constructor_smt orelse constructor = constructor_hol)
+
   fun lookup_selector selector constructor =
-    let
-      fun matches
-          ({selector_smt, selector_hol, constructor_smt, constructor_hol, ...}
-            : selector_info) =
-        (selector = selector_smt orelse selector = selector_hol) andalso
-        (constructor = constructor_smt orelse constructor = constructor_hol)
-    in
-      Lib.get_first (fn {selectors, ...} => List.find matches selectors)
-        (#active (!cache))
-    end
+    Lib.get_first
+      (fn {selectors, ...} =>
+         List.find (selector_matches selector constructor) selectors)
+      (#active (!cache))
 
   fun entries TypeName ({types, ...} : name_map) = types
     | entries ConstructorName {constructors, ...} = constructors
@@ -528,12 +528,13 @@ struct
         decls))
     end
 
-  fun mk_selector_case ({selector, constructor, scrutinee} : selector_case) =
+  fun selector_case_with lookup
+      ({selector, constructor, scrutinee} : selector_case) =
     let
       val info = option_get
         ("unknown datatype selector '" ^ selector ^ "' for constructor '" ^
          constructor ^ "'")
-        (lookup_selector selector constructor)
+        (lookup selector constructor)
       val ty = Term.type_of scrutinee
       val result_ty =
         (case find_constructor ty (#constructor_hol info) of
@@ -557,6 +558,8 @@ struct
       TypeBase.mk_case (scrutinee,
         List.map branch (constructors_of_type ty))
     end
+
+  val mk_selector_case = selector_case_with lookup_selector
 
   fun mk_tester_case ({constructor, scrutinee} : tester_case) =
     let
@@ -644,7 +647,10 @@ struct
       {types = ListPair.map type_entry (group, hol_types),
        constructors = entries,
        selectors = selector_entries selectors,
-       mk_selector_case = mk_selector_case,
+       (* The group's own selectors: another thread may since have made a
+          newer group with the same SMT names active. *)
+       mk_selector_case = selector_case_with (fn selector => fn constructor =>
+         List.find (selector_matches selector constructor) selectors),
        mk_tester_case = mk_tester_case}
     end
 
