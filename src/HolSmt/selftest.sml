@@ -23305,8 +23305,8 @@ in
   val _ = run_postlude 138 "postlude-0213-line-21542" (fn () =>
     let
       val _ = ordinary_controls ()
-      val previous = !O.observer
-      val retained = !O.retained
+      val previous = !(O.observer ())
+      val retained = !(O.retained ())
       val theorem = Thm.ASSUME (Term.mk_var ("observed_p", Type.bool))
       fun inputs () : O.inputs =
         {domain = "profile-control", identifier = "local",
@@ -23317,10 +23317,10 @@ in
       fun invoke () = O.run inputs project action
       fun with_observer observe body =
         let
-          val saved = !O.observer
-          val _ = O.observer := observe
+          val saved = !(O.observer ())
+          val _ = O.observer () := observe
           val result = Exn.capture body ()
-          val _ = O.observer := saved
+          val _ = O.observer () := saved
         in Exn.release result end
       fun controls () =
         let
@@ -23452,8 +23452,8 @@ in
           val _ = Profile.reset_all ()
         in () end
       val result = Exn.capture controls ()
-      val _ = O.observer := previous
-      val _ = O.retained := retained
+      val _ = O.observer () := previous
+      val _ = O.retained () := retained
       val _ = Exn.release result
     in () end)
 end;
