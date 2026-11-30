@@ -114,25 +114,22 @@ fun term_heads tm =
 
 fun check_operator_availability_unless ignore occurs {solver, version} =
   let
+    val target_series = Susp.delay (fn () =>
+      Option.mapPartial Library.version_series version)
     fun available ({solver = registered_solver, versions, ...}
                    : operator_availability) =
       solver = registered_solver andalso
-      (case version of NONE => false
-       | SOME target_version =>
-           (case Library.version_series target_version of
-              NONE => false
-            | SOME target_series =>
-                List.exists (fn registered =>
-                  Library.version_series registered = SOME target_series)
-                  versions))
+      (case Susp.force target_series of
+         NONE => false
+       | SOME series => List.exists (fn registered =>
+           Library.version_series registered = SOME series) versions)
     fun check ({hol_head, operator, ...} : operator_availability) =
       if not (ignore hol_head) andalso occurs hol_head andalso
-         not (List.exists available (List.filter
-           (fn ({hol_head = candidate, operator = candidate_name, ...}
-                : operator_availability) =>
+         not (List.exists (fn entry as
+           {hol_head = candidate, operator = candidate_name, ...} =>
              Term.same_const hol_head candidate andalso
-             operator = candidate_name)
-           (!operator_availabilities))) then
+             operator = candidate_name andalso available entry)
+           (!operator_availabilities)) then
         raise Feedback.mk_HOL_ERR "SmtLib" "check_goal_operator_availability"
           ("SMT-LIB operator '" ^ operator ^ "' is unavailable for solver '" ^
            solver ^ "'" ^
@@ -2550,13 +2547,15 @@ local
 
   val term_sequence_eligibility = sequence_eligibility_with {
     constant_name = fn tm =>
-      case Lib.total Term.dest_thy_const tm of
-        SOME {Thy, Name, ...} => SOME (Thy, Name)
-      | NONE => NONE,
+      if Term.is_const tm then
+        Option.map (fn {Thy, Name, ...} => (Thy, Name))
+          (Lib.total Term.dest_thy_const tm)
+      else NONE,
     type_of = Term.type_of,
     is_extract = fn tm => Option.isSome (Lib.total dest_seq_extract_shape tm),
     is_at = fn tm => Option.isSome (Lib.total dest_seq_at_shape tm),
-    is_word_num = Lib.can wordsSyntax.dest_w2n
+    is_word_num = fn tm => Term.is_comb tm andalso
+      Term.same_const wordsSyntax.w2n_tm (Term.rator tm)
   }
 
   (* List types alone remain ordinary HOL datatypes: only a supported stock
@@ -2566,8 +2565,13 @@ local
      terms that have no direct Seq counterpart. *)
   fun native_sequence_subterms subterms =
     let
+      (* Both totalized shapes begin with a fully applied COND. *)
+      fun conditional 0 tm = Term.same_const boolSyntax.conditional tm
+        | conditional remaining tm = Term.is_comb tm andalso
+            conditional (remaining - 1) (Term.rator tm)
       val totalized =
-        List.filter (#totalized term_sequence_eligibility) subterms
+        List.filter (fn tm => conditional 3 tm andalso
+          (#totalized term_sequence_eligibility) tm) subterms
       fun membership terms =
         let val index = Susp.delay (fn () =>
           HOLset.addList (Term.empty_tmset, terms ()))
@@ -2584,11 +2588,9 @@ local
                 membership (fn () => totalized))
       val supported =
         (#supported term_sequence_eligibility) is_totalized_part
-      fun native_sequence_parts tm =
-        List.all (#native_part term_sequence_eligibility)
-          (Library.subterms tm)
+      (* Only named constants reach native_parts, so there are no children. *)
       val selects_seq = (#selects_seq term_sequence_eligibility)
-        {native_parts=native_sequence_parts,
+        {native_parts= #native_part term_sequence_eligibility,
          is_totalized_whole=is_totalized_whole}
       val has_unconverted_word_num = #is_word_num term_sequence_eligibility
     in
@@ -9023,14 +9025,11 @@ in
      unfolding = HolSmtTheory.smt_bvsmod_def}
   ]
 
-  fun definition_for_record record =
+  fun definition_for_record
+      (record as EncodedSymbol {hol_term, arity = emitted_arity, ...}) =
     let
       fun matches ({emitted_head, arity, ...} : emitted_definition_spec) =
-        case record of
-          EncodedSymbol {hol_term, arity = emitted_arity, ...} =>
-            arity = emitted_arity andalso
-            Term.same_const emitted_head hol_term
-        | _ => false
+        arity = emitted_arity andalso Term.same_const emitted_head hol_term
       fun attach ({replay_head, unfolding, ...} : emitted_definition_spec) =
         EmittedDefinition {emitted_symbol = record,
           replay_head = replay_head, unfolding = unfolding}
@@ -9041,6 +9040,7 @@ in
       | _ => raise ERR "definition_for_record"
           "duplicate emitted-definition registry entry"
     end
+    | definition_for_record _ = NONE
 
   fun emitted_definitions_for_records records =
     List.mapPartial definition_for_record records

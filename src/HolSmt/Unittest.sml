@@ -32563,6 +32563,33 @@ fun string_prove_structured_failures () =
           ``(xs : bool list) = xs``)
   end
 
+fun string_sequence_guard_shared_terms () =
+  let
+    val sequence = ``string_guard_payload : num list``
+    val wrapped = Term.mk_comb (``SmtStr``, sequence)
+    val string_equality = boolSyntax.mk_eq (wrapped, wrapped)
+    val sequence_equality = boolSyntax.mk_eq (sequence, sequence)
+    fun diamond 0 term = term
+      | diamond depth term = diamond (depth - 1)
+          (boolSyntax.mk_conj (term, term))
+    fun offset_diamond 0 term = term
+      | offset_diamond depth term = offset_diamond (depth - 1)
+          (boolSyntax.mk_conj (boolSyntax.mk_neg term,
+            boolSyntax.mk_imp (boolSyntax.T, term)))
+    val guard = SmtStringProve.check_seq_type
+    fun rejects name term =
+      expect_hol_error_contains name "shape=non-string-sequence"
+        (fn () => guard term)
+  in
+    guard (diamond 32 string_equality);
+    guard (offset_diamond 32 string_equality);
+    guard (Term.mk_abs (sequence, boolSyntax.T));
+    rejects "shared String payload outside SmtStr"
+      (boolSyntax.mk_conj (string_equality, sequence_equality));
+    rejects "sequence in a binder body"
+      (Term.mk_abs (sequence, sequence_equality))
+  end
+
 fun z3_string_th_lemma_dispatch_success () =
 let
   val proforma = replay_z3_proof_string
@@ -42292,6 +42319,8 @@ let
       string_regex_char_representation_bridge_success),
     ("string_prove_structured_failures",
       string_prove_structured_failures),
+    ("string_sequence_guard_shared_terms",
+      string_sequence_guard_shared_terms),
     ("z3_string_th_lemma_dispatch_success",
       z3_string_th_lemma_dispatch_success),
     ("z3_char_th_lemma_bit_decomposition_success",
