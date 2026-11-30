@@ -122,6 +122,16 @@ preprocessing removes before translation, as context).  The original-source
 graph routes, which take their sources before translating, refuse a
 translation that left one out.
 
+HolSmt calls may run on several threads at once.  Each thread keeps its own
+per-call state (HolSat's `ThreadCell`), and the feedback, Metis limit,
+Grobner and print-depth flags a call sets are counted settings shared by
+the calls inside them (`SmtSharedFlag`).  Settings a user sets between
+calls (`include_theorems`, the solver timeout, dialect registrations) stay
+global.  HOL's trace flags, among them the `metis_trace` HolSmt sets, live
+in the context: run each concurrent call in its own pinned context
+(`Context.with_context`), or an interleaved save and restore on the shared
+live context can leave a trace changed.
+
 Array extensionality (`arrays_ext`) derives the differing choice-index
 reads from the array disequality premise in HOL, including array-encoded
 sets; the certificate conclusion is checked against that theorem.
