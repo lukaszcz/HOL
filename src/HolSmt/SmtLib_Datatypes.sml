@@ -660,9 +660,14 @@ struct
       parser_result_of_group group (define_datatypes (bindings, decls))
     end
 
+  (* Elaborating looks a group up in [cache] and defines it if missing:
+     two threads must not define the same group twice. *)
+  val elaboration = Lock.new "SmtLib_Datatypes.elaboration"
+  fun elaborating f x = Lock.synchronized elaboration (fn () => f x)
+
   val _ = P.install_datatype_elaborator {
-    define_datatype = define_datatype_for_parser,
-    define_datatypes = define_datatypes_for_parser
+    define_datatype = elaborating define_datatype_for_parser,
+    define_datatypes = elaborating define_datatypes_for_parser
   }
 
 end

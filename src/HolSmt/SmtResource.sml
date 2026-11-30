@@ -50,13 +50,14 @@ struct
      replay_snapshot_message : string option ref,
      profile_baseline : (string * Profile.call_info) list}
 
-  val current_e0_invocation = ref (NONE : e0_invocation option)
-  val last_e0_message_count = ref 0
-  val last_e0_profile_names = ref ([] : string list)
-  val last_e0_replay_snapshot = ref (NONE : string option)
-  val last_e0_replay_snapshot_count = ref 0
+  val current_e0_invocation =
+    ThreadCell.new (fn () => (NONE : e0_invocation option))
+  val last_e0_message_count = ThreadCell.new (fn () => 0)
+  val last_e0_profile_names = ThreadCell.new (fn () => ([] : string list))
+  val last_e0_replay_snapshot = ThreadCell.new (fn () => (NONE : string option))
+  val last_e0_replay_snapshot_count = ThreadCell.new (fn () => 0)
 
-  fun e0_enabled () = Option.isSome (!current_e0_invocation)
+  fun e0_enabled () = Option.isSome (!(current_e0_invocation ()))
 
   fun is_resource_gate holerr =
     Feedback.top_structure_of holerr = "SmtResource" andalso
@@ -89,16 +90,17 @@ struct
           if terminal_diagnostic_exception exn then raise exn
           else nonterminal original
 
-  val e0_diagnostic_hook = ref (NONE : (string -> unit) option)
+  val e0_diagnostic_hook =
+    ThreadCell.new (fn () => (NONE : (string -> unit) option))
 
   fun invoke_e0_diagnostic_hook site =
-    case !e0_diagnostic_hook of NONE => () | SOME hook => hook site
+    case !(e0_diagnostic_hook ()) of NONE => () | SOME hook => hook site
 
   fun with_e0_diagnostic_hook_for_test hook action input =
     let
-      val previous = !e0_diagnostic_hook
-      fun restore () = e0_diagnostic_hook := previous
-      fun work () = (e0_diagnostic_hook := SOME hook; action input)
+      val previous = !(e0_diagnostic_hook ())
+      fun restore () = e0_diagnostic_hook () := previous
+      fun work () = (e0_diagnostic_hook () := SOME hook; action input)
     in
       Portable.finally restore work ()
     end
@@ -111,24 +113,24 @@ struct
          replay_snapshot_message = ref NONE,
          profile_baseline = Profile.results ()}
       fun restore () =
-        (last_e0_message_count := !(#messages invocation);
-         last_e0_replay_snapshot :=
+        (last_e0_message_count () := !(#messages invocation);
+         last_e0_replay_snapshot () :=
            !(#replay_snapshot_message invocation);
-         last_e0_replay_snapshot_count :=
+         last_e0_replay_snapshot_count () :=
            (if !(#replay_snapshot_emitted invocation) then 1 else 0);
-         current_e0_invocation := NONE)
+         current_e0_invocation () := NONE)
       fun work () =
-        (last_e0_profile_names := [];
-         last_e0_replay_snapshot := NONE;
-         last_e0_replay_snapshot_count := 0;
-         current_e0_invocation := SOME invocation;
+        (last_e0_profile_names () := [];
+         last_e0_replay_snapshot () := NONE;
+         last_e0_replay_snapshot_count () := 0;
+         current_e0_invocation () := SOME invocation;
          action input)
     in
       Portable.finally restore work ()
     end
 
   fun with_e0_invocation action input =
-    case !current_e0_invocation of
+    case !(current_e0_invocation ()) of
       SOME _ => action input
     | NONE =>
         if OS.Process.getEnv "HOL4_SMT_E0_PROFILE" <> SOME "1" then
@@ -138,7 +140,7 @@ struct
   (* Deterministic diagnostics fixtures use the same invocation lifecycle
      without changing the process environment. *)
   fun with_e0_invocation_for_test action input =
-    case !current_e0_invocation of
+    case !(current_e0_invocation ()) of
       SOME _ => action input
     | NONE => start_e0_invocation action input
 
@@ -149,7 +151,7 @@ struct
     else String.substring (text, 0, maximum - 3) ^ "..."
 
   fun emit_e0 message =
-    (case !current_e0_invocation of
+    (case !(current_e0_invocation ()) of
        NONE => ()
      | SOME {messages, ...} =>
          if !messages < max_e0_messages then
@@ -177,7 +179,7 @@ struct
          (4096 - String.size message_open - String.size prefix -
           String.size message_close - String.size "\n") message
      in
-       case !current_e0_invocation of
+       case !(current_e0_invocation ()) of
          NONE => ()
        | SOME {replay_snapshot_emitted, replay_snapshot_message, ...} =>
            if !replay_snapshot_emitted then ()
@@ -233,7 +235,7 @@ struct
         end) x
 
   fun emit_profile_summary () =
-    case !current_e0_invocation of
+    case !(current_e0_invocation ()) of
       NONE => ()
     | SOME {profile_baseline, ...} =>
       let
@@ -260,7 +262,7 @@ struct
           List.exists (fn time => Time.compare (time, Time.zeroTime) <> EQUAL)
             [usr, sys, gc, real]
         val results = List.filter observed (List.map delta (Profile.results ()))
-        val _ = last_e0_profile_names := List.map Lib.fst results
+        val _ = last_e0_profile_names () := List.map Lib.fst results
         val sorted = Listsort.sort
           (fn ((_, left), (_, right)) =>
             Time.compare (#real right, #real left)) results
@@ -280,10 +282,10 @@ struct
       end handle exn =>
         if terminal_diagnostic_exception exn then raise exn else ()
 
-  fun last_e0_replay_snapshot_for_test () = !last_e0_replay_snapshot
+  fun last_e0_replay_snapshot_for_test () = !(last_e0_replay_snapshot ())
 
   fun exhaust_e0_message_quota_for_test () =
-    case !current_e0_invocation of
+    case !(current_e0_invocation ()) of
       NONE => ()
     | SOME {messages, ...} => messages := max_e0_messages
 
@@ -1040,9 +1042,12 @@ struct
      inferences either. *)
   val max_metis_time = Time.fromSeconds 1
 
+  val metis_unlimited =
+    SmtSharedFlag.new "metisTools.limit" (metisTools.limit, mlibMeter.unlimited)
+
   fun with_metis_limit f x =
     within_cpu_time max_metis_time
-      (Lib.with_flag (metisTools.limit, mlibMeter.unlimited) f) x
+      (SmtSharedFlag.with_setting metis_unlimited f) x
     handle Timeout.TIMEOUT _ =>
       raise ERR "with_metis_limit" "METIS exceeded 1 s of CPU time"
 

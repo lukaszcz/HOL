@@ -2302,15 +2302,15 @@ local
 
   val max_def_axiom_cache_entries = 2048
   val current_def_axiom_cache =
-    ref (NONE : def_axiom_cache_state option)
-  val def_axiom_cache_boundary_depth = ref 0
+    ThreadCell.new (fn () => (NONE : def_axiom_cache_state option))
+  val def_axiom_cache_boundary_depth = ThreadCell.new (fn () => 0)
   val empty_def_axiom_cache_statistics : def_axiom_cache_statistics =
     {enabled = false, limit = max_def_axiom_cache_entries,
      lookups = 0, hits = 0, misses = 0, inserts = 0,
      capacity_refusals = 0, failures = 0, skeleton_attempts = 0,
      entries = 0, peak_entries = 0}
   val last_def_axiom_cache_statistics =
-    ref empty_def_axiom_cache_statistics
+    ThreadCell.new (fn () => empty_def_axiom_cache_statistics)
 
   fun new_def_axiom_cache limit : def_axiom_cache_state =
     {limit = Int.max (0, limit),
@@ -2342,7 +2342,7 @@ local
 
   fun live_def_axiom_cache () =
     if Library.no_fastpath () then NONE
-    else case !current_def_axiom_cache of
+    else case !(current_def_axiom_cache ()) of
       NONE => NONE
     | SOME cache => (fence_def_axiom_cache cache; SOME cache)
 
@@ -2374,7 +2374,7 @@ local
 
   fun current_def_axiom_cache_statistics () =
     case live_def_axiom_cache () of
-      NONE => !last_def_axiom_cache_statistics
+      NONE => !(last_def_axiom_cache_statistics ())
     | SOME cache => def_axiom_cache_statistics true cache
 
   fun current_def_axiom_cache_text () =
@@ -2385,9 +2385,9 @@ local
 
   fun detach_def_axiom_cache () =
     let
-      val detached = !current_def_axiom_cache
-      val _ = current_def_axiom_cache := NONE
-      val _ = def_axiom_cache_boundary_depth := 0
+      val detached = !(current_def_axiom_cache ())
+      val _ = current_def_axiom_cache () := NONE
+      val _ = def_axiom_cache_boundary_depth () := 0
     in
       detached
     end
@@ -2395,16 +2395,16 @@ local
   fun finish_def_axiom_cache NONE =
         (SmtResource.invoke_e0_diagnostic_hook
            "def-axiom-cache-summary";
-         last_def_axiom_cache_statistics :=
+         last_def_axiom_cache_statistics () :=
            empty_def_axiom_cache_statistics)
     | finish_def_axiom_cache (SOME cache) =
         (SmtResource.invoke_e0_diagnostic_hook
            "def-axiom-cache-summary";
-         last_def_axiom_cache_statistics :=
+         last_def_axiom_cache_statistics () :=
            def_axiom_cache_statistics true cache)
 
   fun with_def_axiom_cache_boundary_for limit replay input =
-    if !def_axiom_cache_boundary_depth > 0 then
+    if !(def_axiom_cache_boundary_depth ()) > 0 then
       (ignore (live_def_axiom_cache ()); replay input)
     else
       let
@@ -2415,9 +2415,9 @@ local
           (case fresh of
              SOME cache => def_axiom_cache_statistics true cache
            | NONE => empty_def_axiom_cache_statistics)
-        val _ = last_def_axiom_cache_statistics := initial_statistics
-        val _ = current_def_axiom_cache := fresh
-        val _ = def_axiom_cache_boundary_depth := 1
+        val _ = last_def_axiom_cache_statistics () := initial_statistics
+        val _ = current_def_axiom_cache () := fresh
+        val _ = def_axiom_cache_boundary_depth () := 1
         fun clear () =
           finish_def_axiom_cache (detach_def_axiom_cache ())
         val outcome = Exn.capture replay input
@@ -2540,10 +2540,13 @@ local
   type proof_step_state =
     {id : int, rule : string, status : string,
      local_info : local_structure option}
-  val active_proof_step = ref (NONE : proof_step_state option)
-  val latest_proof_step = ref (NONE : proof_step_state option)
-  val first_failed_proof_step = ref (NONE : proof_step_state option)
-  val replay_completed_steps = ref 0
+  val active_proof_step =
+    ThreadCell.new (fn () => (NONE : proof_step_state option))
+  val latest_proof_step =
+    ThreadCell.new (fn () => (NONE : proof_step_state option))
+  val first_failed_proof_step =
+    ThreadCell.new (fn () => (NONE : proof_step_state option))
+  val replay_completed_steps = ThreadCell.new (fn () => 0)
 
   datatype measured_route =
       MeasuredDefAxiom
@@ -2736,8 +2739,9 @@ local
      diagnostic_errors = ref 0}
 
   val current_replay_measurement =
-    ref (NONE : replay_measurement option)
-  val last_replay_measurement_summary = ref "measurement_enabled=false"
+    ThreadCell.new (fn () => (NONE : replay_measurement option))
+  val last_replay_measurement_summary =
+    ThreadCell.new (fn () => "measurement_enabled=false")
 
   fun measured_route statistics MeasuredDefAxiom = #def_axiom statistics
     | measured_route statistics MeasuredSkeletonCongruence =
@@ -2877,24 +2881,25 @@ local
       Int.toString (!(#diagnostic_errors statistics))
 
   fun current_replay_measurement_text () =
-    case !current_replay_measurement of
-      NONE => !last_replay_measurement_summary
+    case !(current_replay_measurement ()) of
+      NONE => !(last_replay_measurement_summary ())
     | SOME statistics => replay_measurement_text statistics
 
   fun reset_replay_measurement () =
-    (last_replay_measurement_summary := "measurement_enabled=false";
-     current_replay_measurement :=
+    (last_replay_measurement_summary () := "measurement_enabled=false";
+     current_replay_measurement () :=
        if SmtResource.e0_enabled () then SOME (new_replay_measurement ())
        else NONE)
 
   fun detach_replay_measurement () =
-    let val detached = !current_replay_measurement
-    in current_replay_measurement := NONE; detached end
+    let val detached = !(current_replay_measurement ())
+    in current_replay_measurement () := NONE; detached end
 
   fun finish_replay_measurement NONE = ()
     | finish_replay_measurement (SOME statistics) =
         (SmtResource.invoke_e0_diagnostic_hook "measurement-summary";
-         last_replay_measurement_summary := replay_measurement_text statistics)
+         last_replay_measurement_summary () :=
+           replay_measurement_text statistics)
 
   fun terminal_diagnostic_exception exn =
     SmtResource.terminal_diagnostic_exception exn
@@ -2912,7 +2917,7 @@ local
      #sampled_coverage_complete route_statistics := false)
 
   fun record_measured_target route target =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => ()
     | SOME statistics =>
         let
@@ -3066,7 +3071,7 @@ local
 
   fun record_skeleton_metrics
       (metrics : SmtSkeletonProve.metrics) =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => ()
     | SOME statistics =>
         let val skeleton = #skeleton statistics
@@ -3275,7 +3280,7 @@ local
     end
 
   fun observe_skeleton_sat_target target =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => ()
     | SOME statistics =>
         if record_sat_shape_target (#sat_shapes statistics) target then ()
@@ -3283,7 +3288,7 @@ local
           !(#diagnostic_errors statistics) + 1
 
   fun observe_skeleton_sat_completion (_, elapsed) =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => ()
     | SOME statistics =>
         if record_sat_shape_completion (#sat_shapes statistics) elapsed then ()
@@ -3291,7 +3296,7 @@ local
           !(#diagnostic_errors statistics) + 1
 
   fun observe_skeleton_node_cache event =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => ()
     | SOME statistics =>
         let val skeleton = #skeleton statistics
@@ -3320,32 +3325,32 @@ local
     {id = id, rule = rule, status = status, local_info = local_info}
 
   fun set_latest_proof_step id rule status local_info =
-    (latest_proof_step := SOME
+    (latest_proof_step () := SOME
       (proof_step_state id rule status local_info);
-     if (!replay_completed_steps < 20 orelse
-         !replay_completed_steps >= 350 andalso
-         !replay_completed_steps < 700) andalso
+     if (!(replay_completed_steps ()) < 20 orelse
+         !(replay_completed_steps ()) >= 350 andalso
+         !(replay_completed_steps ()) < 700) andalso
         OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
        (Feedback.HOL_MESG
          ("Z3 replay step: id=" ^ Int.toString id ^
           " rule=" ^ rule ^ " status=" ^ status ^
-          " completed=" ^ Int.toString (!replay_completed_steps));
+          " completed=" ^ Int.toString (!(replay_completed_steps ())));
         TextIO.flushOut TextIO.stdOut)
      else ())
 
   fun track_proof_step_with_local id rule local_info action input =
     let
-      val previous_step = !active_proof_step
-      fun restore () = active_proof_step := previous_step
+      val previous_step = !(active_proof_step ())
+      fun restore () = active_proof_step () := previous_step
       fun fail exn =
-        (case !first_failed_proof_step of
+        (case !(first_failed_proof_step ()) of
            NONE =>
-             first_failed_proof_step := SOME
+             first_failed_proof_step () := SOME
                (proof_step_state id rule "failure" local_info)
          | SOME _ => ();
          raise exn)
       fun work () =
-        (active_proof_step := SOME
+        (active_proof_step () := SOME
            (proof_step_state id rule "active" local_info);
          set_latest_proof_step id rule "start" local_info;
          action input handle exn => fail exn)
@@ -3371,7 +3376,7 @@ local
               SOME (SmtResource.bounded_graph_digest (maximum + 1) target)
             else NONE
           val proof_id =
-            case !active_proof_step of
+            case !(active_proof_step ()) of
               SOME {id, ...} => Int.toString id
             | NONE => "root-or-unbound"
           val digest_text =
@@ -3415,24 +3420,24 @@ local
         in () end
 
   fun replay_snapshot_step () =
-    case !first_failed_proof_step of
+    case !(first_failed_proof_step ()) of
       SOME {id, rule, status, ...} => SOME (id, rule, status)
     | NONE =>
-        case !active_proof_step of
+        case !(active_proof_step ()) of
           SOME {id, rule, ...} => SOME (id, rule, "active")
         | NONE =>
-            case !latest_proof_step of
+            case !(latest_proof_step ()) of
               SOME {id, rule, status, ...} => SOME (id, rule, status)
             | NONE => NONE
 
   fun replay_snapshot_local () =
-    case !first_failed_proof_step of
+    case !(first_failed_proof_step ()) of
       SOME {local_info, ...} => local_info
     | NONE =>
-        case !active_proof_step of
+        case !(active_proof_step ()) of
           SOME {local_info, ...} => local_info
         | NONE =>
-            case !latest_proof_step of
+            case !(latest_proof_step ()) of
               SOME {local_info, ...} => local_info
             | NONE => NONE
 
@@ -3441,9 +3446,10 @@ local
         SOME (proof_step_state id rule status NONE)
 
   fun clear_replay_local_structures () =
-    (active_proof_step := clear_step_local (!active_proof_step);
-     latest_proof_step := clear_step_local (!latest_proof_step);
-     first_failed_proof_step := clear_step_local (!first_failed_proof_step))
+    (active_proof_step () := clear_step_local (!(active_proof_step ()));
+     latest_proof_step () := clear_step_local (!(latest_proof_step ()));
+     first_failed_proof_step () :=
+       clear_step_local (!(first_failed_proof_step ())))
 
   fun replay_local_structure_count () =
     let
@@ -3451,8 +3457,8 @@ local
         | present (SOME {local_info = NONE, ...}) = 0
         | present (SOME {local_info = SOME _, ...}) = 1
     in
-      present (!active_proof_step) + present (!latest_proof_step) +
-      present (!first_failed_proof_step)
+      present (!(active_proof_step ())) + present (!(latest_proof_step ())) +
+      present (!(first_failed_proof_step ()))
     end
 
   fun emit_replay_snapshot exn =
@@ -3502,20 +3508,20 @@ local
          (fn () => emit_replay_snapshot exn)
          (fn original => raise original))
 
-  val replay_measurement_boundary_depth = ref 0
+  val replay_measurement_boundary_depth = ThreadCell.new (fn () => 0)
 
   fun with_fresh_e0_replay_boundary_for duration replay input =
-    if !replay_measurement_boundary_depth > 0 then
+    if !(replay_measurement_boundary_depth ()) > 0 then
       with_e0_replay_boundary_for duration replay input
     else
       let
-        val _ = replay_measurement_boundary_depth := 1
-        val _ = active_proof_step := NONE
-        val _ = latest_proof_step := NONE
-        val _ = first_failed_proof_step := NONE
+        val _ = replay_measurement_boundary_depth () := 1
+        val _ = active_proof_step () := NONE
+        val _ = latest_proof_step () := NONE
+        val _ = first_failed_proof_step () := NONE
         val _ = reset_replay_measurement ()
         fun run () =
-          case !current_replay_measurement of
+          case !(current_replay_measurement ()) of
             NONE => with_e0_replay_boundary_for duration replay input
           | SOME _ => SmtSkeletonProve.with_sat_observers
               (SOME observe_skeleton_sat_target)
@@ -3524,7 +3530,7 @@ local
         fun clear () =
           let
             val detached = detach_replay_measurement ()
-            val _ = replay_measurement_boundary_depth := 0
+            val _ = replay_measurement_boundary_depth () := 0
             val _ = clear_replay_local_structures ()
           in
             finish_replay_measurement detached
@@ -4103,7 +4109,7 @@ local
       (fn target =>
         let
           fun trace_stage stage =
-            if !replay_completed_steps < 20 andalso
+            if !(replay_completed_steps ()) < 20 andalso
                OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
               (Feedback.HOL_MESG ("Z3 def-axiom: " ^ stage);
                TextIO.flushOut TextIO.stdOut)
@@ -4122,7 +4128,7 @@ local
                 in
                   case profile "def-axiom(1)(skeleton-worker)"
                       (SmtSkeletonProve.with_node_cache_observer
-                        (case !current_replay_measurement of
+                        (case !(current_replay_measurement ()) of
                            NONE => NONE
                          | SOME _ => SOME observe_skeleton_node_cache)
                         (fn () => SmtSkeletonProve.attempt_with_owners
@@ -4286,7 +4292,7 @@ local
       fun same left right = Portable.pointer_eq (left,right) orelse
         order (left,right)=EQUAL
       fun trace_guard stage =
-        if !replay_completed_steps >= 550 andalso
+        if !(replay_completed_steps ()) >= 550 andalso
            OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
           (Feedback.HOL_MESG ("Z3 guarded axiom: " ^ stage);
            TextIO.flushOut TextIO.stdOut)
@@ -4496,8 +4502,8 @@ local
           "packed reconstruction does not match the target"
     in theorem end
 
-  val packed_atom_residue_observer = ref
-    (NONE : (Term.term -> unit) option)
+  val packed_atom_residue_observer = ThreadCell.new (fn () =>
+    (NONE : (Term.term -> unit) option))
 
   fun rewrite_fp_packed_atom_internal field_schema
       (context : fp_context) target =
@@ -5363,7 +5369,7 @@ local
                     val conversion=reduce complete
                     val final=boolSyntax.rhs (Thm.concl conversion)
                     val _=Option.app (fn observe=>observe final)
-                      (!packed_atom_residue_observer)
+                      (!(packed_atom_residue_observer ()))
                     val proved=SmtResource.profile_phase "z3/fp-packed/sat"
                       (fn () => SmtReplayWordProgram.prove_in (#sat context)
                         (#hole context) complete (fn () =>
@@ -8513,7 +8519,7 @@ local
   (case rewrite_pure_boolean_schema state target of
      SOME theorem => (state,theorem)
    | NONE => let
-    val trace = !replay_completed_steps < 100 andalso
+    val trace = !(replay_completed_steps ()) < 100 andalso
       OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1"
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: begin";
@@ -9920,11 +9926,11 @@ local
         val mode = OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE"
       in
         if mode = SOME "full" orelse mode = SOME "1" andalso
-            !replay_completed_steps < 700 then
+            !(replay_completed_steps ()) < 700 then
           (Feedback.HOL_MESG
             ("Z3 FP lemma: " ^ stage ^ " nodes=" ^
              Int.toString (SmtResource.dag_nodes_up_to 1025 t') ^
-             " completed=" ^ Int.toString (!replay_completed_steps) ^
+             " completed=" ^ Int.toString (!(replay_completed_steps ())) ^
              (case Lib.total boolSyntax.dest_eq t of
                 SOME (left, right) =>
                   " heads=" ^ traced_head left ^ "," ^ traced_head right
@@ -10867,17 +10873,17 @@ local
                   val proof = update_proof_steps proof steps
                   val _ =
                     set_latest_proof_step id rule "end" local_info
-                  val _ = replay_completed_steps :=
-                    !replay_completed_steps + 1
+                  val _ = replay_completed_steps () :=
+                    !(replay_completed_steps ()) + 1
                   val _ =
-                    if !replay_completed_steps mod 100 = 0 andalso
+                    if !(replay_completed_steps ()) mod 100 = 0 andalso
                        (case OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" of
                           SOME "1" => true
                         | SOME "full" => true
                         | _ => false) then
                       (Feedback.HOL_MESG
                         ("Z3 replay progress: completed=" ^
-                         Int.toString (!replay_completed_steps) ^
+                         Int.toString (!(replay_completed_steps ())) ^
                          " id=" ^ Int.toString id ^
                          " rule=" ^ rule);
                        TextIO.flushOut TextIO.stdOut)
@@ -11589,13 +11595,13 @@ in
   fun def_axiom_cache_statistics_for_test () =
     current_def_axiom_cache_statistics ()
   fun def_axiom_cache_retained_entries_for_test () =
-    case !current_def_axiom_cache of
+    case !(current_def_axiom_cache ()) of
       NONE => 0
     | SOME cache => !(#cardinality cache)
   fun replay_local_structure_count_for_test () =
     replay_local_structure_count ()
   fun replay_measurement_state_size_for_test () =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => 0
     | SOME statistics =>
         Redblackmap.numItems (!(#targets (#def_axiom statistics))) +
@@ -11974,7 +11980,7 @@ in
     val theorems = with_def_axiom_cache_boundary_for limit replay ()
   in
     {theorems = theorems,
-     statistics = !last_def_axiom_cache_statistics,
+     statistics = !(last_def_axiom_cache_statistics ()),
      retained_entries = def_axiom_cache_retained_entries_for_test ()}
   end
 
@@ -11988,7 +11994,7 @@ in
        handle Fail "def-axiom cache fixture failure" => true)
   in
     {failed = failed,
-     statistics = !last_def_axiom_cache_statistics,
+     statistics = !(last_def_axiom_cache_statistics ()),
      retained_entries = def_axiom_cache_retained_entries_for_test ()}
   end
 
@@ -12010,7 +12016,7 @@ in
          else raise Feedback.HOL_ERR holerr)
   in
     {gated = gated,
-     statistics = !last_def_axiom_cache_statistics,
+     statistics = !(last_def_axiom_cache_statistics ()),
      retained_entries = def_axiom_cache_retained_entries_for_test ()}
   end
 
@@ -12023,7 +12029,7 @@ in
        ignore (def_axiom_for_test outer_target))
     val _ = with_def_axiom_cache_boundary_for limit outer ()
   in
-    {statistics = !last_def_axiom_cache_statistics,
+    {statistics = !(last_def_axiom_cache_statistics ()),
      retained_entries = def_axiom_cache_retained_entries_for_test ()}
   end
 
@@ -12032,7 +12038,7 @@ in
     fun replay () =
       let
         val first = def_axiom_for_test target
-        val cache = valOf (!current_def_axiom_cache)
+        val cache = valOf (!(current_def_axiom_cache ()))
         val bad = {target = target, theorem = Thm.ASSUME target}
         val _ = #entries cache := Redblackmap.insert
           (!(#entries cache), target, bad)
@@ -12043,7 +12049,7 @@ in
     val theorems = with_def_axiom_cache_boundary_for 8 replay ()
   in
     {theorems = theorems,
-     statistics = !last_def_axiom_cache_statistics,
+     statistics = !(last_def_axiom_cache_statistics ()),
      retained_entries = def_axiom_cache_retained_entries_for_test ()}
   end
 
@@ -12053,7 +12059,7 @@ in
   let
     fun replay () =
       (if force_invocation_truncation then
-         (case !current_replay_measurement of
+         (case !(current_replay_measurement ()) of
             NONE => ()
           | SOME statistics =>
               #total_sampled_observations statistics :=
@@ -12071,7 +12077,7 @@ in
        handle Fail "measurement fixture failure" => true)
   in
     {failed = failed,
-     summary = !last_replay_measurement_summary,
+     summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12095,7 +12101,7 @@ in
     val result = SmtResource.with_e0_invocation_for_test
       (with_fresh_e0_replay_boundary_for (Time.fromSeconds 5) replay) ()
   in
-    {result = result, summary = !last_replay_measurement_summary,
+    {result = result, summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12111,7 +12117,7 @@ in
     val _ = SmtResource.with_e0_invocation_for_test
       (with_fresh_e0_replay_boundary_for (Time.fromSeconds 30) replay) ()
   in
-    {summary = !last_replay_measurement_summary,
+    {summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12125,7 +12131,7 @@ in
     val _ = SmtResource.with_e0_invocation_for_test
       (with_fresh_e0_replay_boundary_for (Time.fromSeconds 30) replay) ()
   in
-    {summary = !last_replay_measurement_summary,
+    {summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12144,7 +12150,7 @@ in
   in
     {observer_calls = !target_calls,
      completion_observer_calls = !completion_calls, theorem = theorem,
-     summary = !last_replay_measurement_summary,
+     summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12159,7 +12165,7 @@ in
        handle exn => General.exnName exn = General.exnName raised)
   in
     {propagated = propagated,
-     summary = !last_replay_measurement_summary,
+     summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12173,7 +12179,7 @@ in
     val _ = SmtResource.with_e0_invocation_for_test
       (with_fresh_e0_replay_boundary_for (Time.fromSeconds 5) outer) ()
   in
-    {summary = !last_replay_measurement_summary,
+    {summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12194,7 +12200,7 @@ in
        handle Fail "partial cache fixture" => true)
   in
     {failed = failed,
-     summary = !last_replay_measurement_summary,
+     summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12262,11 +12268,11 @@ in
 
   fun e0_disabled_measurement_for_test target =
   let
-    val _ = current_replay_measurement := NONE
-    val _ = last_replay_measurement_summary := "measurement_enabled=false"
+    val _ = current_replay_measurement () := NONE
+    val _ = last_replay_measurement_summary () := "measurement_enabled=false"
     val _ = record_measured_target MeasuredDefAxiom target
   in
-    {summary = !last_replay_measurement_summary,
+    {summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12286,7 +12292,7 @@ in
   fun check_proof_impl definitions (asl, g, proof) : Thm.thm =
   SmtSeqProve.with_admission_errors (fn () =>
   let
-    val _ = replay_completed_steps := 0
+    val _ = replay_completed_steps () := 0
     val _ = if Library.trace () > 1 then
         Feedback.HOL_MESG "HolSmtLib: checking Z3 proof"
       else ()

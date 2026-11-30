@@ -1952,28 +1952,28 @@ struct
      them doubled such replays.  A nested scope starts empty and the outer
      one is restored on every exit; outside a scope nothing is shared.  Node
      results stay per call: they depend on the node conversion. *)
-  val shared_schemas = ref (NONE : context option)
+  val shared_schemas = ThreadCell.new (fn () => (NONE : context option))
 
   fun with_shared_schemas action input =
     let
-      val outer = !shared_schemas
-      fun restore () = shared_schemas := outer
+      val outer = !(shared_schemas ())
+      fun restore () = shared_schemas () := outer
     in
-      shared_schemas := SOME (new_context_with_local_laws true);
+      shared_schemas () := SOME (new_context_with_local_laws true);
       (action input before restore ())
       handle error => (restore (); raise error)
     end
 
   fun clear_shared_schemas () =
-    case !shared_schemas of
+    case !(shared_schemas ()) of
       NONE => ()
-    | SOME _ => shared_schemas := SOME (new_context_with_local_laws true)
+    | SOME _ => shared_schemas () := SOME (new_context_with_local_laws true)
 
   (* The word and bit schemas, and their entry count, are the replay's;
      everything else, the proof schemas and frontier programs with their
      own count included, stays the call's. *)
   fun schema_sharing_context (fresh : context) : context =
-    case !shared_schemas of
+    case !(shared_schemas ()) of
       NONE => fresh
     | SOME shared =>
       let
@@ -2196,7 +2196,7 @@ struct
           fun timed () = SmtResource.profile_phase
             "skeleton/sat-search+checking" prove ()
           val law = phase "sat" (fn () =>
-            case !SmtSkeletonProve.sat_completion_observer of
+            case !(SmtSkeletonProve.sat_completion_observer ()) of
               NONE => timed ()
             | SOME observer =>
                 let val started = Time.now ()

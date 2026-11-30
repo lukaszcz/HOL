@@ -56,7 +56,7 @@ local
       fun run _ (cnf,outfile) =
         (calls := !calls + 1;
          paths := [cnf,outfile,outfile^".proof",outfile^".stats"] @
-           (case input of NONE => [!dimacsTools.tmp_name] | SOME _ => []);
+           (case input of NONE => [!(dimacsTools.tmp_name ())] | SOME _ => []);
          put outfile "UNSAT\n";
          put (outfile^".proof") "sentinel proof";
          put (outfile^".stats") "sentinel stats";
@@ -142,7 +142,7 @@ local
       fun run _ (cnf,outfile) =
         (calls := !calls + 1;
          paths := [cnf,outfile,outfile^".proof",outfile^".stats"] @
-           (case input of NONE => [!dimacsTools.tmp_name] | SOME _ => []);
+           (case input of NONE => [!(dimacsTools.tmp_name ())] | SOME _ => []);
          ready := exists cnf;
          put outfile answer;
          put (outfile^".proof") "sentinel proof";
@@ -598,11 +598,11 @@ local
       sat_only (set_term F base_config))
   val _ = control "missing solvers do not write generated DIMACS"
     (fn () =>
-      let val previous = !dimacsTools.tmp_name
+      let val previous = !(dimacsTools.tmp_name ())
           val conf = internal (set_term valid base_config)
       in checked valid (GEN_SAT conf) andalso
          checked valid (GEN_SAT_PROVE_ONLY conf) andalso
-         !dimacsTools.tmp_name = previous
+         !(dimacsTools.tmp_name ()) = previous
       end)
   val _ = control "DPLL negative units preserve the model and refutation"
     (fn () =>
@@ -824,11 +824,11 @@ local
   val _ = control "explicit certificate reuses DIMACS numbering without a file"
     (fn () =>
       let
-        val previous = !dimacsTools.tmp_name
+        val previous = !(dimacsTools.tmp_name ())
         (* The first clause numbers q before p. Resolve p, then q. *)
         val bytes = [2,0,2,0,4,3,0,6,1,0,7,4,2,2,1,0]
       in trace_proves bytes ``(p \/ q) /\ (~p /\ ~q)`` andalso
-         !dimacsTools.tmp_name = previous
+         !(dimacsTools.tmp_name ()) = previous
       end)
   val _ = control "binary resolution: malformed/incomplete traces reject"
     (fn () => List.all (fn bytes => bad_trace bytes cnf)

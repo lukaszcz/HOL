@@ -54,15 +54,20 @@ struct
      No policy callback runs inside a walk, so retirement and epoch changes
      are checked again after every callback. Marks are private metadata and
      confer no work entitlement or admission. *)
-  val validation_generation = ref (0 : IntInf.int)
-  val validation_depth = ref 0
+  val validation_generation =
+    Synchronized.var "SmtReplayOwnedTransport.validation_generation"
+      (0 : IntInf.int)
+  val validation_depth = ThreadCell.new (fn () => 0)
+  val walk_generation = ThreadCell.new (fn () => (0 : IntInf.int))
   fun validate_once seen operation =
     let
-      val _ = if !validation_depth = 0 then
-        validation_generation := !validation_generation + 1 else ()
-      val generation = !validation_generation
-      val _ = validation_depth := !validation_depth + 1
-      fun leave () = validation_depth := !validation_depth - 1
+      val _ = if !(validation_depth ()) = 0 then
+        walk_generation () := Synchronized.change_result
+          validation_generation (fn n => (n + 1, n + 1))
+        else ()
+      val generation = !(walk_generation ())
+      val _ = validation_depth () := !(validation_depth ()) + 1
+      fun leave () = validation_depth () := !(validation_depth ()) - 1
     in
       ((if !seen = generation then () else
           (operation ();seen := generation));

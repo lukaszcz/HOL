@@ -65,13 +65,9 @@ structure SVM = Redblackmap
 
 val var_to_string = fst o dest_var
 
-val ttt0 = ref T
-val ttt1 = ref T
-
 fun rbmcomp (t0,t1) =
     Term.compare(t0,t1)
-    handle Out_of_memory =>
-           (ttt0:=t0;ttt1:=t1; print "rbmcomp\n"; raise Out_of_memory)
+    handle Out_of_memory => (print "rbmcomp\n"; raise Out_of_memory)
 
 
 
@@ -248,7 +244,7 @@ fun LiteralToString(b,n) =
 ** for last invocation of a SAT solver
 *)
 
-val tmp_name = ref "undefined";
+val tmp_name = ThreadCell.new (fn () => "undefined");
 
 (*
 ** termToDimacsFile t, where t is in CNF,
@@ -338,7 +334,7 @@ fun write_dimacs fname clause_count var_count sva write_clauses =
                            out (Int.toString clause_count); out "\n")
                   val (svm,buffer) = write_clauses add_clause ([],0)
                 in flush (#1 buffer); TextIO.flushOut outstr; svm end) ()
-          in tmp_name := tmp; (tmp,cnfname,svm,sva) end
+          in tmp_name () := tmp; (tmp,cnfname,svm,sva) end
     in write_file () handle e =>
          (ignore (Exn.capture clean_files
             (if isSome fname then [tmp] else [cnfname,tmp]));

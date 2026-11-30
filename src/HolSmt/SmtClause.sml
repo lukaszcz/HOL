@@ -13,19 +13,20 @@ struct
      selected_proof_returns:IntInf.int ref,inst_calls:IntInf.int ref,
      schema_raw_nodes:IntInf.int ref,index_hits:IntInf.int ref,
      index_misses:IntInf.int ref}
-  val clause_meter : clause_meter option ref = ref NONE
-  fun observe select = case !clause_meter of NONE => ()
+  val clause_meter : unit -> clause_meter option ref =
+    ThreadCell.new (fn () => NONE)
+  fun observe select = case !(clause_meter ()) of NONE => ()
     | SOME fields => let val cell = select fields in cell := !cell+1 end
   fun with_clause_statistics action =
-    let val _ = case !clause_meter of NONE => () | SOME _ =>
+    let val _ = case !(clause_meter ()) of NONE => () | SOME _ =>
           raise ERR "with_clause_statistics" "observation reentry"
         val fields : clause_meter =
           {clause_objects=ref 0,clause_accesses=ref 0,
            selected_proof_returns=ref 0,inst_calls=ref 0,
            schema_raw_nodes=ref 0,index_hits=ref 0,index_misses=ref 0}
-        val _ = clause_meter := SOME fields
+        val _ = clause_meter () := SOME fields
         val outcome = Exn.capture action ()
-        val _ = clause_meter := NONE
+        val _ = clause_meter () := NONE
         val counts : clause_statistics =
           {clause_objects= !(#clause_objects fields),
            clause_accesses= !(#clause_accesses fields),
@@ -41,7 +42,7 @@ struct
   fun rule3 operation first second third =
     returned (operation first second third)
   fun observed_inst substitutions proof =
-    (case !clause_meter of NONE =>
+    (case !(clause_meter ()) of NONE =>
         SmtReplayRuleObservation.INST substitutions proof
       | SOME fields =>
         let

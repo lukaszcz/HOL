@@ -36,8 +36,9 @@ local
     {inst : IntInf.int ref,inst_type : IntInf.int ref,
      steps : IntInf.int ref,premises : IntInf.int ref,
      hits : IntInf.int ref,misses : IntInf.int ref}
-  val operation_observation = ref (NONE : operation_fields option)
-  fun observe_operation select = case !operation_observation of NONE => ()
+  val operation_observation =
+    ThreadCell.new (fn () => (NONE : operation_fields option))
+  fun observe_operation select = case !(operation_observation ()) of NONE => ()
     | SOME fields => let val count = select fields
                     in count := !count + 1 end
   fun observed_inst substitution theorem =
@@ -46,14 +47,14 @@ local
     (observe_operation #inst_type;Thm.INST_TYPE substitution theorem)
   fun with_operation_statistics_internal action =
     let
-      val _ = case !operation_observation of NONE => ()
+      val _ = case !(operation_observation ()) of NONE => ()
         | SOME _ => raise ERR "operation_statistics" "observation reentry"
       val fields : operation_fields =
         {inst = ref 0,inst_type = ref 0,steps = ref 0,premises = ref 0,
          hits = ref 0,misses = ref 0}
-      val _ = operation_observation := SOME fields
+      val _ = operation_observation () := SOME fields
       val outcome = Exn.capture action ()
-      val _ = operation_observation := NONE
+      val _ = operation_observation () := NONE
     in case outcome of Exn.Exn primary => raise primary
        | Exn.Res result =>
          (result,{inst_calls = !(#inst fields),
@@ -75,7 +76,8 @@ local
        flag = resolution_profile_flag, ...} =
     HOLFlags.create_btrace
       ({group = "CPC", name = "resolution_profile"}, false)
-  val resolution_profile_counts = ref ([] : (string * int) list)
+  val resolution_profile_counts =
+    ThreadCell.new (fn () => ([] : (string * int) list))
   fun resolution_profile name action input =
     if resolution_profile_enabled () then
       profile ("CPC(resolution-detail:" ^ name ^ ")") action input
@@ -88,7 +90,9 @@ local
           | add ((key, value) :: rest) =
               if key = name then (key, value + amount) :: rest
               else (key, value) :: add rest
-      in resolution_profile_counts := add (!resolution_profile_counts) end
+      in
+        resolution_profile_counts () := add (!(resolution_profile_counts ()))
+      end
 
 
   val max_exact_provenance_dag_nodes = 256
@@ -6718,8 +6722,8 @@ local
      limit : int, count : int,
      entries : (Term.term * Term.term * Thm.thm) list}
   val max_word_graph_tautology_entries = 2048
-  val word_graph_tautology_cache = ref
-    (NONE : word_graph_tautology_memo option)
+  val word_graph_tautology_cache = ThreadCell.new (fn () =>
+    (NONE : word_graph_tautology_memo option))
 
   fun new_word_graph_tautology_cache limit =
     if Library.no_fastpath () then NONE
@@ -6729,7 +6733,7 @@ local
   (* Restoring a context can change tables without changing retirement
      epochs. Fence before inspecting keys, including restored checkpoints. *)
   fun live_word_graph_tautology_cache () =
-    case !word_graph_tautology_cache of
+    case !(word_graph_tautology_cache ()) of
       NONE => NONE
     | SOME (memo as {owner, signature_witness, limit, ...}) =>
         let val current = word_graph_signature () in
@@ -6739,7 +6743,7 @@ local
             let
               val empty = SOME {owner = owner, signature_witness = current,
                 limit = limit, count = 0, entries = []}
-              val _ = word_graph_tautology_cache := empty
+              val _ = word_graph_tautology_cache () := empty
             in empty end
         end
 
@@ -6774,7 +6778,7 @@ local
                           count >= limit orelse List.exists same entries orelse
                           not (SmtReplayAttempt.new_live_check () target)
                       then ()
-                      else word_graph_tautology_cache := SOME
+                      else word_graph_tautology_cache () := SOME
                         {owner = owner,
                          signature_witness = current_signature,
                          limit = limit, count = count + 1,
@@ -8506,17 +8510,18 @@ local
      premises, while any proof that actually needs the rewrite still fails. *)
   val smtfp_eq_components_law = smtfloatTheory.smtfp_eq_components
 
-  val fp_canonical_fact_laws = ref
+  val fp_canonical_fact_laws = ThreadCell.new (fn () =>
     (Redblackmap.mkDict Type.compare :
-      (Type.hol_type, Term.term * Thm.thm) Redblackmap.dict)
-  val fp_atom_lowerings = ref
+      (Type.hol_type, Term.term * Thm.thm) Redblackmap.dict))
+  val fp_atom_lowerings = ThreadCell.new (fn () =>
     (Redblackmap.mkDict Term.compare :
-      (Term.term, Thm.thm) Redblackmap.dict)
-  val fp_boolean_atom_normalizations = ref
+      (Term.term, Thm.thm) Redblackmap.dict))
+  val fp_boolean_atom_normalizations = ThreadCell.new (fn () =>
     (Redblackmap.mkDict Term.compare :
-      (Term.term, Thm.thm) Redblackmap.dict)
-  val fp_atom_bridge_laws = ref ([] : Thm.thm list)
-  val private_fp_bridge_observer = ref (NONE : (Term.term -> unit) option)
+      (Term.term, Thm.thm) Redblackmap.dict))
+  val fp_atom_bridge_laws = ThreadCell.new (fn () => ([] : Thm.thm list))
+  val private_fp_bridge_observer =
+    ThreadCell.new (fn () => (NONE : (Term.term -> unit) option))
 
   val rounding_partition_law =
     smtfloatReplayRoundingTheory.smtfp_rounding_onehot
@@ -10690,7 +10695,7 @@ local
               val _ = trace_bridge "sources retained"
               (* Test-only: observe the schema the local laws see, i.e. the
                  target with every abstracted source replaced. *)
-              val _ = case !private_fp_bridge_observer of
+              val _ = case !(private_fp_bridge_observer ()) of
                   NONE => ()
                 | SOME observe => observe (abstract_sources target)
               val schematic_sources = !sources
@@ -10837,7 +10842,7 @@ local
                       val cacheable = atom andalso List.null
                         source_substitutions
                       val cached = if cacheable then
-                          Redblackmap.peek (!fp_atom_lowerings, term)
+                          Redblackmap.peek (!(fp_atom_lowerings ()), term)
                         else NONE
                       val result =
                         case cached of
@@ -10874,8 +10879,8 @@ local
                       val _ = if cacheable then
                           (case result of
                              SOME theorem =>
-                               fp_atom_lowerings := Redblackmap.insert
-                                 (!fp_atom_lowerings, term, theorem)
+                               fp_atom_lowerings () := Redblackmap.insert
+                                 (!(fp_atom_lowerings ()), term, theorem)
                            | NONE => ())
                         else ()
                     in result end
@@ -11033,7 +11038,7 @@ local
                            realized DAGs stay in the pointer-local memo. *)
                         val cacheable = native_cache_key current
                         val cached = if cacheable then Redblackmap.peek
-                            (!fp_boolean_atom_normalizations,current)
+                            (!(fp_boolean_atom_normalizations ()),current)
                           else NONE
                       in case cached of
                            SOME theorem =>
@@ -11082,9 +11087,9 @@ local
                           val _ = Array.update (memo,index,
                             (current,theorem)::Array.sub (memo,index))
                           val _ = if cacheable then
-                            fp_boolean_atom_normalizations :=
+                            fp_boolean_atom_normalizations () :=
                               Redblackmap.insert
-                                (!fp_boolean_atom_normalizations,
+                                (!(fp_boolean_atom_normalizations ()),
                                  current,theorem)
                             else ()
                         in theorem end
@@ -11135,7 +11140,7 @@ local
                   in specialize_local (canonical_fact variable) end
                 else case if Term.is_var source then
                     Redblackmap.peek
-                      (!fp_canonical_fact_laws, Term.type_of source)
+                      (!(fp_canonical_fact_laws ()), Term.type_of source)
                   else NONE of
                   SOME (generic_source, theorem) =>
                     observed_inst
@@ -11156,8 +11161,8 @@ local
                     (Thm.EQ_MP lowered (Thm.EQ_MP beta base))
                   val _ =
                     if Term.is_var source then
-                      fp_canonical_fact_laws := Redblackmap.insert
-                        (!fp_canonical_fact_laws, Term.type_of source,
+                      fp_canonical_fact_laws () := Redblackmap.insert
+                        (!(fp_canonical_fact_laws ()), Term.type_of source,
                          (source, theorem))
                     else ()
                 in theorem end
@@ -11267,10 +11272,10 @@ local
                  | NONE => cached rest)
           val candidates = List.filter
             (fn theorem => compatible 8 (Thm.concl theorem) target)
-            (!fp_atom_bridge_laws)
+            (!(fp_atom_bridge_laws ()))
           val _ = report ("cache candidates=" ^
             Int.toString (List.length candidates) ^ "/" ^
-            Int.toString (List.length (!fp_atom_bridge_laws)))
+            Int.toString (List.length (!(fp_atom_bridge_laws ()))))
         in
           case cached candidates of
             SOME proof => (report "cache hit"; proof)
@@ -11289,8 +11294,8 @@ local
                   if boolSyntax.is_eq (Thm.concl proof) then
                     [Thm.SYM proof]
                   else []
-                val _ = fp_atom_bridge_laws :=
-                  proof :: (symmetric @ !fp_atom_bridge_laws)
+                val _ = fp_atom_bridge_laws () :=
+                  proof :: (symmetric @ !(fp_atom_bridge_laws ()))
               in proof end
         end
       fun replay_fp_contextual () =
@@ -12924,9 +12929,9 @@ local
       (SmtDatatypeProve.datatype_prove_with_admission admit)
       (expect_one_arg "datatype_eq" args)
 
-  val resolution_literal_normalizations = ref
+  val resolution_literal_normalizations = ThreadCell.new (fn () =>
     (Redblackmap.mkDict Term.compare :
-      (Term.term, Thm.thm) Redblackmap.dict)
+      (Term.term, Thm.thm) Redblackmap.dict))
 
   (* Recognition retains checked leaf bridges but does not construct the
      recursive implication proof.  All tables belong to this one target and
@@ -13333,7 +13338,8 @@ local
       fun normalize_literal term =
         if compact_resolution () then
           raise ERR "resolution" "pure word aliases require a retained recipe"
-        else case Redblackmap.peek (!resolution_literal_normalizations, term) of
+        else case Redblackmap.peek
+                    (!(resolution_literal_normalizations ()), term) of
           SOME theorem => theorem
         | NONE =>
             let
@@ -13343,9 +13349,9 @@ local
                  handle Conv.UNCHANGED =>
                    (SmtWordGraph.normalize term
                     handle Conv.UNCHANGED => Thm.REFL term))
-              val _ = resolution_literal_normalizations :=
+              val _ = resolution_literal_normalizations () :=
                 Redblackmap.insert
-                  (!resolution_literal_normalizations, term, theorem)
+                  (!(resolution_literal_normalizations ()), term, theorem)
             in theorem end
       (* A routing hint for alpha equality. Free names separate clauses
          that have the same shape, and binder bodies stay opaque. *)
@@ -19707,7 +19713,7 @@ local
       val premise_steps = List.map
         (find_step "replay_step" state) premises
       val prems = List.map step_theorem premise_steps
-      val _ = case !operation_observation of NONE => ()
+      val _ = case !(operation_observation ()) of NONE => ()
         | SOME fields => #premises fields := !(#premises fields) +
             IntInf.fromInt (List.length premise_steps)
       fun opaque theorem =
@@ -21783,7 +21789,7 @@ local
       val profile_to = profile_bound "HOL4_CPC_PROFILE_TO"
       val profile_step_count = ref 0
       val _ = if Option.isSome profile_from then
-        resolution_profile_counts := [] else ()
+        resolution_profile_counts () := [] else ()
       val trace_level = cpc_trace_level ()
       val trace_steps = trace_level <> TraceOff
       val traced_steps = ref 0
@@ -22046,7 +22052,7 @@ local
           (Feedback.HOL_MESG ("CPC resolution counters: " ^
              String.concatWith " " (List.map
                (fn (name, count) => name ^ "=" ^ Int.toString count)
-               (!resolution_profile_counts)));
+               (!(resolution_profile_counts ()))));
            TextIO.flushOut TextIO.stdOut)
     in Portable.finally report (fn () => loop initial commands) () end
 
@@ -22278,34 +22284,34 @@ local
     end
 
   fun reset_fp_memos () =
-    (fp_canonical_fact_laws := Redblackmap.mkDict Type.compare;
-     fp_atom_lowerings := Redblackmap.mkDict Term.compare;
-     fp_boolean_atom_normalizations := Redblackmap.mkDict Term.compare;
-     fp_atom_bridge_laws := [])
+    (fp_canonical_fact_laws () := Redblackmap.mkDict Type.compare;
+     fp_atom_lowerings () := Redblackmap.mkDict Term.compare;
+     fp_boolean_atom_normalizations () := Redblackmap.mkDict Term.compare;
+     fp_atom_bridge_laws () := [])
 
   (* An assignment's checked bridges share hints, but rejected assignments
      must not retain normalization intermediates for the next candidate.
      Restore the parent on either exit; word hints and Work are untouched. *)
   fun with_fp_assignment_memos action input =
     let
-      val facts = !fp_canonical_fact_laws
-      val lowerings = !fp_atom_lowerings
-      val booleans = !fp_boolean_atom_normalizations
-      val bridges = !fp_atom_bridge_laws
+      val facts = !(fp_canonical_fact_laws ())
+      val lowerings = !(fp_atom_lowerings ())
+      val booleans = !(fp_boolean_atom_normalizations ())
+      val bridges = !(fp_atom_bridge_laws ())
       fun restore () =
-        (fp_canonical_fact_laws := facts;
-         fp_atom_lowerings := lowerings;
-         fp_boolean_atom_normalizations := booleans;
-         fp_atom_bridge_laws := bridges)
+        (fp_canonical_fact_laws () := facts;
+         fp_atom_lowerings () := lowerings;
+         fp_boolean_atom_normalizations () := booleans;
+         fp_atom_bridge_laws () := bridges)
       fun run () =
         (reset_fp_memos ();
          CPC_ProofParser.with_cpc_shell_scope action input)
     in Portable.finally restore run () end
 
   fun reset_replay_memos limit =
-    (resolution_literal_normalizations := Redblackmap.mkDict Term.compare;
+    (resolution_literal_normalizations () := Redblackmap.mkDict Term.compare;
      reset_fp_memos ();
-     word_graph_tautology_cache := new_word_graph_tautology_cache limit;
+     word_graph_tautology_cache () := new_word_graph_tautology_cache limit;
      SmtWordGraph.clear_shared_schemas ())
 
 
@@ -23207,10 +23213,10 @@ in
 
   fun with_private_fp_bridge_observer_for_test observer action =
     let
-      val previous = !private_fp_bridge_observer
-      val _ = private_fp_bridge_observer := SOME observer
+      val previous = !(private_fp_bridge_observer ())
+      val _ = private_fp_bridge_observer () := SOME observer
       val result = Exn.capture action ()
-      val _ = private_fp_bridge_observer := previous
+      val _ = private_fp_bridge_observer () := previous
     in Exn.release result end
 
   (* A successful witness search already owns proofs of the instantiated
@@ -23787,19 +23793,19 @@ in
      laws, and neither a normal exit nor an exception may retain this replay. *)
   fun with_replay_memos_for limit action input =
     let
-      val literals = !resolution_literal_normalizations
-      val facts = !fp_canonical_fact_laws
-      val lowerings = !fp_atom_lowerings
-      val booleans = !fp_boolean_atom_normalizations
-      val bridges = !fp_atom_bridge_laws
-      val words = !word_graph_tautology_cache
+      val literals = !(resolution_literal_normalizations ())
+      val facts = !(fp_canonical_fact_laws ())
+      val lowerings = !(fp_atom_lowerings ())
+      val booleans = !(fp_boolean_atom_normalizations ())
+      val bridges = !(fp_atom_bridge_laws ())
+      val words = !(word_graph_tautology_cache ())
       fun restore () =
-        (resolution_literal_normalizations := literals;
-         fp_canonical_fact_laws := facts;
-         fp_atom_lowerings := lowerings;
-         fp_boolean_atom_normalizations := booleans;
-         fp_atom_bridge_laws := bridges;
-         word_graph_tautology_cache := words)
+        (resolution_literal_normalizations () := literals;
+         fp_canonical_fact_laws () := facts;
+         fp_atom_lowerings () := lowerings;
+         fp_boolean_atom_normalizations () := booleans;
+         fp_atom_bridge_laws () := bridges;
+         word_graph_tautology_cache () := words)
       (* Word schemas are shared within this replay only. *)
       fun run () = SmtWordGraph.with_shared_schemas
         (fn input => (reset_replay_memos limit; action input)) input
@@ -23829,17 +23835,18 @@ in
         val facts = Redblackmap.insert
           (Redblackmap.mkDict Type.compare,Type.bool,(term,law))
         val bridges = [law]
-        val _ = resolution_literal_normalizations := terms
-        val _ = fp_canonical_fact_laws := facts
-        val _ = fp_atom_lowerings := terms
-        val _ = fp_boolean_atom_normalizations := terms
-        val _ = fp_atom_bridge_laws := bridges
+        val _ = resolution_literal_normalizations () := terms
+        val _ = fp_canonical_fact_laws () := facts
+        val _ = fp_atom_lowerings () := terms
+        val _ = fp_boolean_atom_normalizations () := terms
+        val _ = fp_atom_bridge_laws () := bridges
         fun retained () =
-          Portable.pointer_eq (!resolution_literal_normalizations,terms)
-          andalso Portable.pointer_eq (!fp_canonical_fact_laws,facts)
-          andalso Portable.pointer_eq (!fp_atom_lowerings,terms)
-          andalso Portable.pointer_eq (!fp_boolean_atom_normalizations,terms)
-          andalso Portable.pointer_eq (!fp_atom_bridge_laws,bridges)
+          Portable.pointer_eq (!(resolution_literal_normalizations ()),terms)
+          andalso Portable.pointer_eq (!(fp_canonical_fact_laws ()),facts)
+          andalso Portable.pointer_eq (!(fp_atom_lowerings ()),terms)
+          andalso
+            Portable.pointer_eq (!(fp_boolean_atom_normalizations ()),terms)
+          andalso Portable.pointer_eq (!(fp_atom_bridge_laws ()),bridges)
       in action retained end) ()
 
   local
@@ -23859,12 +23866,12 @@ in
       val _ = if trace then
         trace_check ("release command hints: literals=" ^
           Int.toString
-            (Redblackmap.numItems (!resolution_literal_normalizations)) ^
-          " words=" ^ Int.toString (case !word_graph_tautology_cache of
+            (Redblackmap.numItems (!(resolution_literal_normalizations ()))) ^
+          " words=" ^ Int.toString (case !(word_graph_tautology_cache ()) of
             NONE => 0 | SOME {count,...} => count) ^ " fp=" ^
-          Int.toString (Redblackmap.numItems (!fp_atom_lowerings)) ^ "/" ^
+          Int.toString (Redblackmap.numItems (!(fp_atom_lowerings ()))) ^ "/" ^
           Int.toString
-            (Redblackmap.numItems (!fp_boolean_atom_normalizations)))
+            (Redblackmap.numItems (!(fp_boolean_atom_normalizations ()))))
         else ()
       val _ = reset_replay_memos max_word_graph_tautology_entries
       val thm = profile "CPC(check:fp_private_abbreviations)"
