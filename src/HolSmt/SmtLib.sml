@@ -114,25 +114,22 @@ fun term_heads tm =
 
 fun check_operator_availability_unless ignore occurs {solver, version} =
   let
+    val target_series = Susp.delay (fn () =>
+      Option.mapPartial Library.version_series version)
     fun available ({solver = registered_solver, versions, ...}
                    : operator_availability) =
       solver = registered_solver andalso
-      (case version of NONE => false
-       | SOME target_version =>
-           (case Library.version_series target_version of
-              NONE => false
-            | SOME target_series =>
-                List.exists (fn registered =>
-                  Library.version_series registered = SOME target_series)
-                  versions))
+      (case Susp.force target_series of
+         NONE => false
+       | SOME series => List.exists (fn registered =>
+           Library.version_series registered = SOME series) versions)
     fun check ({hol_head, operator, ...} : operator_availability) =
       if not (ignore hol_head) andalso occurs hol_head andalso
-         not (List.exists available (List.filter
-           (fn ({hol_head = candidate, operator = candidate_name, ...}
-                : operator_availability) =>
+         not (List.exists (fn entry as
+           {hol_head = candidate, operator = candidate_name, ...} =>
              Term.same_const hol_head candidate andalso
-             operator = candidate_name)
-           (!operator_availabilities))) then
+             operator = candidate_name andalso available entry)
+           (!operator_availabilities)) then
         raise Feedback.mk_HOL_ERR "SmtLib" "check_goal_operator_availability"
           ("SMT-LIB operator '" ^ operator ^ "' is unavailable for solver '" ^
            solver ^ "'" ^
@@ -1721,26 +1718,30 @@ local
         else ()
     | _ => ()
 
+  fun finite_evidence_from same current index evidence =
+    let fun seek _ [] = NONE
+          | seek index (saved::rest) =
+              if same (current,saved) then SOME {saved=saved,index=index}
+              else seek (index+1) rest
+    in seek (index:IntInf.int) evidence end
+
+  fun first_finite_evidence same current =
+    finite_evidence_from same current 0
+
   (* One registry and one decision programme serve native and graph syntax.
      shadow_same is restricted to the old lexical evidence-shadow check;
      all actual finite-evidence membership uses the carrier's own equality.
      Memo contexts include every evidence list and lexical bound stack. *)
   fun backend_selection_parts
       (operations:'term backend_selection_operations)
-      (report:'term finite_report -> unit) =
+      (report:'term finite_report -> unit) first_evidence =
     let
-      val {view,type_of,strip_comb,same,shadow_same,free_variables,
+      val {view,type_of,strip_comb,shadow_same,free_variables,
            same_const,is_empty_set,is_univ_set,is_empty_bag,
            is_parsed_bag_literal,set_element_type,bag_element_type,
-           memoize} = operations
+           memoize,...} = operations
       fun member equal current =
         List.exists (fn saved => equal (current,saved))
-      fun first_evidence current evidence =
-        let fun seek _ [] = NONE
-              | seek index (saved::rest) =
-                  if same (current,saved) then SOME {saved=saved,index=index}
-                  else seek (index+1) rest
-        in seek (0:IntInf.int) evidence end
       fun accepted family evidence subject branch =
         (report {family=family,evidence=evidence,subject=subject,
           branch=branch};true)
@@ -2006,7 +2007,8 @@ local
     end
 
   fun backend_selection_with_finite_trace operations report =
-    #2 (backend_selection_parts operations report)
+    #2 (backend_selection_parts operations report
+      (first_finite_evidence (#same operations)))
 
   (* Reports describe successful finite branches only, inside the existing
      memo thunk, after all selected child decisions. They are syntax DATA,
@@ -2036,6 +2038,48 @@ local
       (fn _ => fn _ => fn _ => fn compute => compute ())
   val uncached_term_backend_selection as (_,term_backend_selection) =
     backend_selection_parts term_backend_selection_operations (fn _ => ())
+      (first_finite_evidence (#same term_backend_selection_operations))
+
+  (* Within one native selection, recursive checks reuse the evidence list.
+     Keep its first entry for each alpha-equivalence class. *)
+  fun new_term_finite_evidence () =
+    let
+      val indexes = ref []
+      val prefix_length = 16
+      fun build index evidence =
+        let
+          fun collect _ table [] = table
+            | collect index table (saved::rest) =
+                collect (index+1)
+                  (Redblackmap.insertWith (fn (original,_) => original)
+                    (table,saved,{saved=saved,index=index})) rest
+        in
+          collect (index:IntInf.int) (Redblackmap.mkDict Term.compare) evidence
+        end
+      fun lookup current evidence =
+        let
+          (* Build only after a second lookup passes the short prefix. *)
+          fun tail index rest =
+            case List.find (fn (saved,_) =>
+                Portable.pointer_eq (saved,evidence)) (!indexes) of
+              SOME (_,table) =>
+                Redblackmap.peek (Portable.HOLSusp.force table,current)
+            | NONE =>
+                (indexes := (evidence,Portable.HOLSusp.delay
+                   (fn () => build index rest)) :: !indexes;
+                 finite_evidence_from
+                   (fn (left,right) => Term.aconv left right)
+                   current index rest)
+          fun scan _ [] = NONE
+            | scan index (entries as saved::rest) =
+                if index = prefix_length then
+                  tail (IntInf.fromInt index) entries
+                else if Term.aconv current saved then
+                  SOME {saved=saved,index=IntInf.fromInt index}
+                else scan (index+1) rest
+        in scan 0 evidence end
+    in lookup
+    end
 
   fun application_fork compound (operator,operand) =
     compound operand andalso Term.is_comb operator andalso
@@ -2081,6 +2125,7 @@ local
           end
     in backend_selection_parts
          (term_backend_selection_operations_with memoize) (fn _ => ())
+         (new_term_finite_evidence ())
     end
 
   fun finite_set_hypothesis current =
@@ -2505,13 +2550,15 @@ local
 
   val term_sequence_eligibility = sequence_eligibility_with {
     constant_name = fn tm =>
-      case Lib.total Term.dest_thy_const tm of
-        SOME {Thy, Name, ...} => SOME (Thy, Name)
-      | NONE => NONE,
+      if Term.is_const tm then
+        Option.map (fn {Thy, Name, ...} => (Thy, Name))
+          (Lib.total Term.dest_thy_const tm)
+      else NONE,
     type_of = Term.type_of,
     is_extract = fn tm => Option.isSome (Lib.total dest_seq_extract_shape tm),
     is_at = fn tm => Option.isSome (Lib.total dest_seq_at_shape tm),
-    is_word_num = Lib.can wordsSyntax.dest_w2n
+    is_word_num = fn tm => Term.is_comb tm andalso
+      Term.same_const wordsSyntax.w2n_tm (Term.rator tm)
   }
 
   (* List types alone remain ordinary HOL datatypes: only a supported stock
@@ -2521,8 +2568,13 @@ local
      terms that have no direct Seq counterpart. *)
   fun native_sequence_subterms subterms =
     let
+      (* Both totalized shapes begin with a fully applied COND. *)
+      fun conditional 0 tm = Term.same_const boolSyntax.conditional tm
+        | conditional remaining tm = Term.is_comb tm andalso
+            conditional (remaining - 1) (Term.rator tm)
       val totalized =
-        List.filter (#totalized term_sequence_eligibility) subterms
+        List.filter (fn tm => conditional 3 tm andalso
+          (#totalized term_sequence_eligibility) tm) subterms
       fun membership terms =
         let val index = Susp.delay (fn () =>
           HOLset.addList (Term.empty_tmset, terms ()))
@@ -2539,11 +2591,9 @@ local
                 membership (fn () => totalized))
       val supported =
         (#supported term_sequence_eligibility) is_totalized_part
-      fun native_sequence_parts tm =
-        List.all (#native_part term_sequence_eligibility)
-          (Library.subterms tm)
+      (* Only named constants reach native_parts, so there are no children. *)
       val selects_seq = (#selects_seq term_sequence_eligibility)
-        {native_parts=native_sequence_parts,
+        {native_parts= #native_part term_sequence_eligibility,
          is_totalized_whole=is_totalized_whole}
       val has_unconverted_word_num = #is_word_num term_sequence_eligibility
     in
@@ -7807,9 +7857,8 @@ local
      predicate from an implication.  Match the raw result first, abstract
      its actual consequent context, and only then invoke the theorem-backed
      higher-order rewrite. *)
-  fun instantiate_guarded_context theorem consequent occurrence =
+  fun instantiate_guarded_context theorem raw_pattern consequent occurrence =
     let
-      val (_, raw_pattern) = guarded_context_pattern theorem
       val theorem = Drule.INST_TY_TERM
         (Term.match_term raw_pattern occurrence) theorem
       val (predicate, _) = guarded_context_pattern theorem
@@ -7853,15 +7902,15 @@ local
           let
             val (_, consequent) = boolSyntax.dest_imp tm
             val occurrences = Library.subterms consequent
-            fun first_instantiation _ [] = NONE
-              | first_instantiation theorem (occurrence :: rest) =
-                  let
-                    val (_, raw_pattern) = guarded_context_pattern theorem
-                  in
+            fun first_instantiation theorem =
+              let
+                val (_, raw_pattern) = guarded_context_pattern theorem
+                fun scan [] = NONE
+                  | scan (occurrence :: rest) =
                     if FCNet.can_match_term raw_pattern occurrence then
                       let
                         val instantiated = instantiate_guarded_context
-                          theorem consequent occurrence
+                          theorem raw_pattern consequent occurrence
                         val (lhs, _) =
                           boolSyntax.dest_eq (Thm.concl instantiated)
                       in
@@ -7869,14 +7918,13 @@ local
                           SOME (Drule.INST_TY_TERM
                             (Term.match_term lhs tm) instantiated)
                         else
-                          first_instantiation theorem rest
+                          scan rest
                       end
-                    else
-                      first_instantiation theorem rest
-                  end
+                    else scan rest
+              in scan occurrences end
             fun first_theorem [] = NONE
               | first_theorem (theorem :: rest) =
-                  (case first_instantiation theorem occurrences of
+                  (case first_instantiation theorem of
                      SOME instantiated => SOME instantiated
                    | NONE => first_theorem rest)
           in
@@ -7901,11 +7949,11 @@ local
           Conv.BETA_RULE (Thm.AP_TERM context transfer)
         end
 
-      fun ground_instantiation _ [] = NONE
-        | ground_instantiation theorem (occurrence :: rest) =
-            let
-              val pattern = ground_pattern theorem
-            in
+      fun ground_instantiation theorem occurrences =
+        let
+          val pattern = ground_pattern theorem
+          fun scan [] = NONE
+            | scan (occurrence :: rest) =
               if FCNet.can_match_term pattern occurrence then
                 let
                   val instantiated = Drule.INST_TY_TERM
@@ -7927,14 +7975,14 @@ local
                           SOME (lift_transfer tm occurrence transfer)
                         end
                       else
-                        ground_instantiation theorem rest
+                        scan rest
                     end
                   else
-                    ground_instantiation theorem rest
+                    scan rest
                 end
               else
-                ground_instantiation theorem rest
-            end
+                scan rest
+        in scan occurrences end
 
       fun ground_theorem _ [] = NONE
         | ground_theorem occurrences (theorem :: rest) =
@@ -8987,14 +9035,11 @@ in
      unfolding = HolSmtTheory.smt_bvsmod_def}
   ]
 
-  fun definition_for_record record =
+  fun definition_for_record
+      (record as EncodedSymbol {hol_term, arity = emitted_arity, ...}) =
     let
       fun matches ({emitted_head, arity, ...} : emitted_definition_spec) =
-        case record of
-          EncodedSymbol {hol_term, arity = emitted_arity, ...} =>
-            arity = emitted_arity andalso
-            Term.same_const emitted_head hol_term
-        | _ => false
+        arity = emitted_arity andalso Term.same_const emitted_head hol_term
       fun attach ({replay_head, unfolding, ...} : emitted_definition_spec) =
         EmittedDefinition {emitted_symbol = record,
           replay_head = replay_head, unfolding = unfolding}
@@ -9005,6 +9050,7 @@ in
       | _ => raise ERR "definition_for_record"
           "duplicate emitted-definition registry entry"
     end
+    | definition_for_record _ = NONE
 
   fun emitted_definitions_for_records records =
     List.mapPartial definition_for_record records

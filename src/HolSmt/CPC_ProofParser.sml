@@ -5859,8 +5859,10 @@ end
         in result end
       fun sort raw = graph_parse_sort (#backend (#reader terms)) tokens
         (#parse_sort terms) (#sort_dictionary terms) raw
+      (* Keep the normalized raw syntax when this pass changes no children. *)
       fun graph_application raw = case raw of
-          RawList (RawAtom "_" :: RawAtom name :: indices) =>
+          RawList ((prefix as RawAtom "_") ::
+            (arguments as (marker as RawAtom name) :: indices)) =>
             if name = "BitVec" orelse name = "FloatingPoint" then
               let
                 val arity = if name = "BitVec" then 1 else 2
@@ -5870,22 +5872,28 @@ end
                    higher-order application form. The installed marker
                    recipe admits every literal/value index and its width
                    before constructing the authoritative HOL type. *)
-              in RawList (RawAtom "_" :: RawAtom name ::
-                List.map graph_application indices) end
-            else if indexed name then raw
-            else RawList (RawAtom "@" ::
-              List.map graph_application (RawAtom name :: indices))
+              in rebuild_application
+                (fn entries => prefix :: marker :: entries) indices end
+            else if indexed name then Lib.SAME
+            else Lib.DIFF (RawList (RawAtom "@" :: applications arguments))
         | RawList (RawAtom "_" :: arguments) =>
-            RawList (RawAtom "@" :: List.map graph_application arguments)
+            Lib.DIFF (RawList (RawAtom "@" :: applications arguments))
         | RawList ((head as RawList (RawAtom "_" :: _)) :: arguments) =>
-            RawList (head :: List.map graph_application arguments)
-        | RawList entries => RawList (List.map graph_application entries)
-        | RawAtom _ => raw
+            rebuild_application (fn entries => head :: entries) arguments
+        | RawList entries => rebuild_application Lib.I entries
+        | RawAtom _ => Lib.SAME
+      and rebuild_application prepend entries =
+        case Lib.delta_map graph_application entries of
+          Lib.SAME => Lib.SAME
+        | Lib.DIFF entries => Lib.DIFF (RawList (prepend entries))
+      and applications entries =
+        Lib.delta_apply (Lib.delta_map graph_application) entries
       fun parse raw : 'a F.constructed_term = (#locate locations) (
         case raw of
           RawList [RawAtom "@var", RawAtom name, ty] =>
             (#private_variable terms) (cpc_var_name name, sort ty)
-        | _ => tokens (graph_application (normalize_cpc_testers indexed raw))
+        | _ => tokens (Lib.delta_apply graph_application
+            (normalize_cpc_testers indexed raw))
             (#parse_from terms))
       fun raw_list context raw = case raw of RawList entries => entries
         | _ => error (context ^ " must be parenthesized")

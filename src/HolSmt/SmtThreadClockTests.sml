@@ -62,8 +62,43 @@ struct
   fun near_budget budget (stop as {used, ...}) =
     in_contract budget stop andalso used <= overrun * budget
 
+  fun check_stat_readings () =
+    let
+      val prefix = "42 (worker )\n(pool) x) S\t1 2 3 4 5 6 7 8 9 10 "
+      val path = OS.FileSys.tmpName ()
+      fun put text = SolverSpec.with_output_file path
+        (fn stream => TextIO.output (stream,text))
+    in
+      SolverSpec.complete_owned (fn () => OS.FileSys.remove path)
+        (fn () =>
+          let
+            val _ = put (prefix ^ "+100suffix 200 ignored\n")
+            val clock = Clock.start_reading (SOME path)
+            val _ = put (prefix ^ "98\t201 ignored\n")
+            (* A negative change in the fixture distinguishes the stat
+               reading from the nonnegative fallback clock. *)
+            val _ = require "unexpected stat reading"
+              (Real.== (Clock.seconds clock, ~0.01))
+            val _ = put (prefix ^ "98")
+            val _ = require "truncated stat did not use the process clock"
+              (Clock.seconds clock >= 0.0)
+            val _ = put (prefix ^ "98 invalid")
+            val fallback = Clock.start_reading (SOME path)
+            val _ = require "invalid stat did not use the process clock"
+              (Clock.seconds clock >= 0.0)
+            val _ = put (prefix ^ "99 199")
+            val _ = require "stat clock did not recover its original baseline"
+              (Real.== (Clock.seconds clock, ~0.02))
+          in
+            require "invalid initial stat selected the stat clock"
+              (Clock.seconds fallback >= 0.0)
+          end) ()
+    end
+
   fun run () =
     let
+      val _ = test "stat readings preserve field parsing and fallback"
+        check_stat_readings
       (* unless the backstop stops it first *)
       val _ = test "a call that waits runs past its CPU budget" (fn () =>
         require "stopped a waiting call before the backstop"

@@ -180,7 +180,7 @@ struct
              | NONE =>
                  (checked := Redblackmap.insert (!checked,id,1);
                   (case step id of Z.Rule {rule,conclusion,...} =>
-                     if handler rule = "asserted" then
+                     if #replay_handler rule = "asserted" then
                        canonical := #node conclusion :: !canonical else ()
                    | _ => ());
                   preflight (List.map Visit (all_dependencies id) @
@@ -193,21 +193,23 @@ struct
               (top_seen := Redblackset.add (!top_seen,id);
                case step id of
                  Z.Rule {rule,conclusion,premises,...} =>
-                   (if handler rule = "hypothesis" then
+                   (if #replay_handler rule = "hypothesis" then
                       canonical := #node conclusion :: !canonical else ();
                     top_sources
-                      ((if handler rule = "lemma" then [] else premises) @
-                       rest))
+                      (if #replay_handler rule = "lemma" then rest
+                       else premises @ rest))
                | Z.Alias other => top_sources (other :: rest)
                | Z.Bind _ => top_sources rest)
       val _ = top_sources [#root proof]
       val canonical_ids = Redblackset.addList
         (Redblackset.empty Int.compare,List.map G.node_id (!canonical))
-      fun block_sources root local_assumptions local_hypotheses =
+      fun block_sources root local_node local_hypotheses =
         let
           val seen = ref (Redblackset.empty Z.compare_id)
-          val allowed = Redblackset.addList
-            (canonical_ids,List.map G.node_id local_assumptions)
+          fun allowed node =
+            let val id = G.node_id node
+            in Redblackset.member (canonical_ids,id) orelse
+              Option.isSome (local_node id) end
           fun collect [] sources = List.rev sources
             | collect (id :: rest) sources =
                 if Redblackset.member (!seen,id) then collect rest sources
@@ -217,12 +219,12 @@ struct
                      Z.Rule {rule,conclusion,premises,...} =>
                        let
                          val node = #node conclusion
+                         val name = #replay_handler rule
                          val source =
-                           (handler rule = "asserted" orelse
-                            handler rule = "hypothesis") andalso
-                           (Redblackset.member (allowed,G.node_id node) orelse
-                            (local_hypotheses andalso
-                             handler rule = "hypothesis"))
+                           (name = "asserted" orelse name = "hypothesis")
+                           andalso
+                           (allowed node orelse
+                            (local_hypotheses andalso name = "hypothesis"))
                        in collect (premises @ rest)
                          (if source then node :: sources else sources) end
                    | Z.Alias other => collect (other :: rest) sources
@@ -256,7 +258,21 @@ struct
           val inner = case completion of BinderEquality _ => true
             | Pointwise => true
             | Ordinary _ => false
-          val raw_sources = block_sources root local_assumptions inner @
+          val local_node = case local_assumptions of
+              [] => (fn _ => NONE)
+            | [only] =>
+                let val id = G.node_id only
+                in fn query => if id = query then SOME only else NONE end
+            | _ =>
+                let
+                  val index = Portable.HOLSusp.delay (fn () =>
+                    List.foldl (fn (node,table) =>
+                      Redblackmap.insert (table,G.node_id node,node))
+                      (Redblackmap.mkDict Int.compare) local_assumptions)
+                in fn id =>
+                  Redblackmap.peek (Portable.HOLSusp.force index,id)
+                end
+          val raw_sources = block_sources root local_node inner @
             (if inner then [] else local_assumptions)
           val reconciliation = if root = #root proof andalso
               List.null local_assumptions andalso
@@ -272,7 +288,9 @@ struct
           fun derived node =
             Redblackset.member (processed_ids,G.node_id node)
           fun local_source node =
-            List.exists (fn saved => saved = node) local_assumptions orelse
+            (* A local assumption originates in the replay graph.
+               Compare the owner as well as the ID of a queried node. *)
+            local_node (G.node_id node) = SOME node orelse
             (inner andalso not (Redblackset.member
               (canonical_ids,G.node_id node)))
           val initial_sources = case preprocessing of
@@ -409,15 +427,18 @@ struct
               val _ = if C.root result = #node term then () else
                 raise ERR "discover" "recorded clause constructor mismatch"
             in result end
+          fun has_bind premises = List.exists (fn id => case step id of
+              Z.Bind _ => true | _ => false) premises
           fun dependencies id = case step id of
               Z.Rule {rule,premises,...} =>
-                if handler rule = "lemma" orelse
-                    handler rule = "quant-intro" orelse
-                    ((handler rule = "nnf-pos" orelse
-                      handler rule = "nnf-neg") andalso
-                     List.exists (fn id => case step id of
-                       Z.Bind _ => true | _ => false) premises)
-                then [] else premises
+                let
+                  val name = #replay_handler rule
+                  val cut = name = "lemma" orelse
+                    name = "quant_intro" orelse name = "quant-intro" orelse
+                    ((name = "nnf_pos" orelse name = "nnf-pos" orelse
+                      name = "nnf_neg" orelse name = "nnf-neg") andalso
+                     has_bind premises)
+                in if cut then [] else premises end
             | Z.Alias other => [other]
             | Z.Bind _ => raise ERR "discover"
                 "scoped proof-bind requires its bounded consumer adapter"
@@ -484,9 +505,7 @@ struct
                       val node = #node conclusion
                       val name = handler rule
                       val bound_nnf = (name = "nnf-pos" orelse
-                        name = "nnf-neg") andalso List.exists
-                          (fn id => case step id of Z.Bind _ => true
-                            | _ => false) premises
+                        name = "nnf-neg") andalso has_bind premises
                       val _ = G.validate_scope graph (#scope conclusion)
                       val _ = if G.scope_visible graph scope
                           (G.node_scope graph node) then () else

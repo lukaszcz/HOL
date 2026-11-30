@@ -5869,15 +5869,18 @@ local
   fun ensure message yes = if yes then testutils.OK ()
     else testutils.die message
   fun refuses action = (action ();false) handle Feedback.HOL_ERR _ => true
-  fun fixture changed_assumption changed_goal duplicates : case_data =
+  fun fixture_with_extra extra changed_assumption changed_goal duplicates
+      : case_data =
     let
       val graph = G.new () val scope = G.root_scope graph
       val p = Term.mk_var ("gp_consumer_original_p",Type.bool)
+      val (symbols,extra_assumptions) = extra p
       fun change yes = if yes then boolSyntax.mk_conj (p,boolSyntax.T) else p
       val assumption = change changed_assumption
       val goal = change changed_goal
-      val assumptions = if duplicates then [assumption,assumption]
-                        else [assumption]
+      val assumptions = assumption ::
+        (if duplicates then assumption :: extra_assumptions
+         else extra_assumptions)
       val original = S.new graph scope maximum
         {goal = goal,assumptions = assumptions}
       fun conversion node = C.graph_schema_conversion graph scope
@@ -5887,7 +5890,7 @@ local
         {import_limit = maximum,revisit = false,check_type = fn _ => (),
          conversion = conversion}
       val options : F.options =
-        {graph = graph,scope = scope,logic = "ALL",sources = [("p",p)],
+        {graph = graph,scope = scope,logic = "ALL",sources = ("p",p) :: symbols,
          sorts = Redblackmap.mkDict String.compare,binder_lists = [],
          import_limit = maximum,literal_limit = maximum,binder_limit = maximum,
          recipe_limits = {template_limit = maximum,index_limit = maximum,
@@ -5896,6 +5899,7 @@ local
          ascribed = fn _ => fn _ => fn _ => NONE}
     in {graph = graph,scope = scope,original = original,validation = validation,
         options = options,goal = goal,assumption = assumption,p = p} end
+  val fixture = fixture_with_extra (fn _ => ([],[]))
   fun parsed (f : case_data) script action =
     let val input = TextIO.openString script
         val packet = Z.create_packet (#options f) "4.15.3" input
@@ -5941,6 +5945,24 @@ in
     "((proof (unit-resolution \
     \(lemma (unit-resolution (asserted p) (hypothesis (not p)) false) p) \
     \(asserted (not p)) false)))"
+
+  val _ = testutils.tprint "Parsed GP discharges multiple lemma-local Hyps"
+  val _ = let
+      val q = Term.mk_var ("gp_consumer_original_q",Type.bool)
+      val f = fixture_with_extra (fn p => ([("q",q)],
+        [boolSyntax.mk_disj (p,q),boolSyntax.mk_neg q])) false false false
+      val result = parsed f
+        "((proof (unit-resolution \
+        \(lemma (unit-resolution (asserted (or p q)) \
+        \(hypothesis (not p)) (hypothesis (not q)) false) (or p q)) \
+        \(asserted (not p)) (asserted (not q)) false)))" (check f)
+      val _ = S.check_goal (#original f) result
+      val hypotheses = Thm.hyp result
+      fun retained term = List.exists (Term.aconv term) hypotheses
+    in ensure "lemma-local hypotheses changed original Source authority"
+      (length hypotheses = 2 andalso
+       retained (boolSyntax.mk_disj (#p f,q)) andalso
+       retained (boolSyntax.mk_neg q)) end
 
   val _ = testutils.tprint "Parsed GP rejects an assertion outside query facts"
   val _ = let val f = fixture true true false

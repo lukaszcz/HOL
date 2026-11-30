@@ -264,13 +264,19 @@ struct
         (* A maximum replacement weight bounds EVERY partially substituted
            prefix, not just the fully resolved conjunction.  Large images of
            unused early variables are never passed to local Term.subst. *)
-        fun weight images v =
-          case List.find (fn ((a : assignment),_) =>
-                            Term.term_eq (#redex a) v) images of
-            NONE => NONE
-          | SOME (_,b) => SOME
-              (Int.max (small (raw v),
-                        case b of Small n => n | _ => budget+1))
+        fun weight images =
+          let
+            val indexed = List.foldl
+              (fn (((a : assignment), bound), index) =>
+                Redblackmap.insert (index,#redex a,bound))
+              (Redblackmap.mkDict Term.compare) images
+          in
+            fn v => case Redblackmap.peek (indexed,v) of
+              NONE => NONE
+            | SOME bound => SOME
+                (Int.max (small (raw v),
+                          case bound of Small n => n | _ => budget+1))
+          end
         val sources = List.map (fn ((d : definition),_,_) => #source d) group
         val proofs = List.map (fn ((d : definition),_,_) => #proof d) group
         val source_cost = sum (List.map

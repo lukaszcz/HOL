@@ -527,7 +527,9 @@ local
                val _ = begin_token 0
            in SOME (string_lit start []) end
        | SOME c =>
-           let val start = token_start ()
+           (* Plain atoms only need a start position for a located token. *)
+           let val start = if track_locations then token_start ()
+                           else unlocated_pos
                val _ = advance ()
                val _ = begin_token 1
            in SOME (atom start [c]) end)

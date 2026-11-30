@@ -9117,6 +9117,23 @@ in
     cvc_function_text);
   assert (contains "set.card" cvc_card_text,
     "finite cvc5 CARD did not emit set.card:\n" ^ cvc_card_text);
+  let
+    val prefix = List.tabulate (16, fn i =>
+      Term.mk_var ("finite_prefix_" ^ Int.toString i, Term.type_of s))
+    val assumptions = List.map pred_setSyntax.mk_finite (prefix @ [s])
+    val conclusion = member (pred_setSyntax.mk_union (s,t))
+    val finite_text = cvc (assumptions @ [pred_setSyntax.mk_finite t],
+      conclusion)
+    val missing_text = cvc (assumptions, conclusion)
+  in
+    assert (contains "(set.member " finite_text andalso
+        contains "(set.union " finite_text andalso
+        not (contains "(Array Int Bool)" finite_text),
+      "late cvc5 finiteness evidence did not enable native Sets");
+    assert (contains "(Array Int Bool)" missing_text andalso
+        not (contains "(set.member " missing_text),
+      "missing cvc5 finiteness evidence did not select array Sets")
+  end;
   assert (contains "((Set Int)) Bool" cvc_set_argument_text andalso
       not (contains "((Array Int Bool)) Bool" cvc_set_argument_text),
     "native cvc5 Set function arguments lost their collection sort:\n" ^
@@ -32580,6 +32597,33 @@ fun string_prove_structured_failures () =
           ``(xs : bool list) = xs``)
   end
 
+fun string_sequence_guard_shared_terms () =
+  let
+    val sequence = ``string_guard_payload : num list``
+    val wrapped = Term.mk_comb (``SmtStr``, sequence)
+    val string_equality = boolSyntax.mk_eq (wrapped, wrapped)
+    val sequence_equality = boolSyntax.mk_eq (sequence, sequence)
+    fun diamond 0 term = term
+      | diamond depth term = diamond (depth - 1)
+          (boolSyntax.mk_conj (term, term))
+    fun offset_diamond 0 term = term
+      | offset_diamond depth term = offset_diamond (depth - 1)
+          (boolSyntax.mk_conj (boolSyntax.mk_neg term,
+            boolSyntax.mk_imp (boolSyntax.T, term)))
+    val guard = SmtStringProve.check_seq_type
+    fun rejects name term =
+      expect_hol_error_contains name "shape=non-string-sequence"
+        (fn () => guard term)
+  in
+    guard (diamond 32 string_equality);
+    guard (offset_diamond 32 string_equality);
+    guard (Term.mk_abs (sequence, boolSyntax.T));
+    rejects "shared String payload outside SmtStr"
+      (boolSyntax.mk_conj (string_equality, sequence_equality));
+    rejects "sequence in a binder body"
+      (Term.mk_abs (sequence, sequence_equality))
+  end
+
 fun z3_string_th_lemma_dispatch_success () =
 let
   val proforma = replay_z3_proof_string
@@ -42347,6 +42391,8 @@ let
       string_regex_char_representation_bridge_success),
     ("string_prove_structured_failures",
       string_prove_structured_failures),
+    ("string_sequence_guard_shared_terms",
+      string_sequence_guard_shared_terms),
     ("z3_string_th_lemma_dispatch_success",
       z3_string_th_lemma_dispatch_success),
     ("z3_char_th_lemma_bit_decomposition_success",

@@ -118,6 +118,9 @@ fun root_projection ({projections,assumption,...} : root_context) index =
 val A = mk_var("A",bool)
 val B = mk_var("B",bool)
 val AND_INV_IMP2 = SPEC_ALL AND_INV_IMP
+(* The dual clause always concludes an implication to F. *)
+val NEGATED_LAST_LITERAL =
+    LAND_CONV NOT_NOT_CONV (mk_imp (mk_neg (mk_neg A), F))
 in
 fun root_context clauseth = make_root_context true clauseth
 fun sparse_root_context clauseth = make_root_context false clauseth
@@ -144,7 +147,8 @@ fun dualise lfn roots orc clauseth ci =
               in dualise' (UNDISCH th1) end
             else
               UNDISCH (if is_neg c
-                       then CONV_RULE (LAND_CONV NOT_NOT_CONV) th
+                       then EQ_MP (INST [A |-> dest_neg c]
+                                       NEGATED_LAST_LITERAL) th
                        else MP (INST [A |-> c] AND_INV2) th)
             end
         val (t1,th1) = Array.sub(clauseth,orc) (* t, [tm] |- t') *)

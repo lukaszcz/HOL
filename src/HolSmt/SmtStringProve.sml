@@ -74,7 +74,12 @@ struct
     SmtResource.contains (is_named_const names) t
 
   fun list_element_type tm =
-    Lib.total listSyntax.dest_list_type (Term.type_of tm)
+    let val ty = Term.type_of tm in
+      if Type.is_vartype ty then NONE
+      else case Type.dest_thy_type ty of
+          {Thy = "list", Tyop = "list", Args = [element]} => SOME element
+        | _ => NONE
+    end
 
   (* Z3 uses the seq rule for both String and its polymorphic Seq extension.
      Phase 4 String has its own type.  Its constructor payload is an
@@ -82,27 +87,62 @@ struct
      native SmtSeqProve replayer. *)
   fun check_seq_type t =
     let
-      fun is_smtstr_value tm =
-        case boolSyntax.strip_comb tm of
-          (head, [_]) =>
-            Term.is_const head andalso
-            let val {Thy, Name, ...} = Term.dest_thy_const head
-            in Thy = "smtstring" andalso Name = "SmtStr" end
-        | _ => false
-      fun contains_sequence tm =
-        if is_smtstr_value tm then
-          false
-        else if Option.isSome (list_element_type tm) then
-          true
+      (* Probe at depth intervals, and save a completed absence only when
+         its descent reached another probe. Short subtrees take bounded
+         direct work, and the first such absence allocates the memo. *)
+      val interval = 8
+      val probes = ref 0w0
+      val memo = ref NONE
+      fun table () =
+        case !memo of SOME saved => saved
+        | NONE =>
+            let val saved = SmtPointerTable.new
+              {hint = SmtReplayImport.pointer_bucket 6,
+               initial = 67, ceiling = 4093}
+            in memo := SOME saved; saved end
+      fun smtstr head =
+        Term.is_const head andalso
+        (case Term.dest_thy_const head of
+           {Thy = "smtstring", Name = "SmtStr", ...} => true
+         | _ => false)
+      fun contains_sequence remaining tm =
+        if remaining > 0 orelse
+           not (Term.is_comb tm orelse Term.is_abs tm) then inspect remaining tm
         else
-          (let val (rator, rand) = Term.dest_comb tm
-           in contains_sequence rator orelse contains_sequence rand end
-           handle Feedback.HOL_ERR _ =>
-             (let val (_, body) = Term.dest_abs tm
-              in contains_sequence body end
-              handle Feedback.HOL_ERR _ => false))
+          let
+            val checkpoint = Word.+ (!probes, 0w1)
+            val _ = probes := checkpoint
+            fun uncached () =
+              if inspect interval tm then true
+              else
+                (if !probes = checkpoint then ()
+                 else SmtPointerTable.insert (table ()) tm ();
+                 false)
+          in
+            case !memo of
+              NONE => uncached ()
+            | SOME absent =>
+                (case SmtPointerTable.lookup absent tm of
+                   SOME () => false
+                 | NONE => uncached ())
+          end
+      and inspect remaining tm =
+        if Term.is_comb tm then
+          let
+            val (rator, rand) = Term.dest_comb tm
+            val next = remaining - 1
+          in not (smtstr rator) andalso
+             (Option.isSome (list_element_type tm) orelse
+              (contains_sequence next rator orelse contains_sequence next rand
+               handle Feedback.HOL_ERR _ => false))
+          end
+        else if Option.isSome (list_element_type tm) then true
+        else if Term.is_abs tm then
+          (contains_sequence (remaining - 1) (#2 (Term.dest_abs tm))
+           handle Feedback.HOL_ERR _ => false)
+        else false
     in
-      if contains_sequence t then nonstring_seq_error t else ()
+      if contains_sequence interval t then nonstring_seq_error t else ()
     end
 
   (* ':smtstr' is a type definition rather than a datatype, so evaluation
