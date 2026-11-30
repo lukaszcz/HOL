@@ -160,7 +160,8 @@ struct
             ("term-size observed=" ^ Int.toString observed ^
              " maximum=" ^ Int.toString limit)
       in
-        case (Timeout.apply SmtResource.max_bitblast_step_time
+        case (SmtResource.within_cpu_time
+            SmtResource.max_bitblast_step_time
             (fn input =>
                FastpathSuccess (fastpath input)
                handle timeout as Timeout.TIMEOUT _ =>
