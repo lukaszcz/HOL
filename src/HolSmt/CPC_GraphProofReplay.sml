@@ -271,7 +271,8 @@ struct
         abort_after error
           [fn () => observer (ForcedAbort {serial = occurrence})]
       fun with_entailment_time operation =
-        Timeout.apply SmtResource.max_hypothesis_entailment_time operation ()
+        SmtResource.within_cpu_time
+          SmtResource.max_hypothesis_entailment_time operation ()
       fun validate_owned work =
         let val _ = Option.app (fn count => count := !count+1)
               validate_owned_count

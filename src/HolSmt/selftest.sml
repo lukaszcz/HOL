@@ -85663,9 +85663,11 @@ val _ = run_postlude 442 "drop-untranslatable-replay" (fn () =>
         ``REVERSE (xs:num list) = ys``, ``(x:num) < y``, ``(x:num) <= y``)]
   end)
 
+val _ = run_postlude 443 "thread-cpu-time-limits" SmtThreadClockTests.run
+
 val () =
   let
-    val expected = 443
+    val expected = 444
     val selected = length (keep_shard shard_k shard_n
       (List.tabulate (expected, fn index => index)))
     val _ = if !postlude_seen = expected andalso

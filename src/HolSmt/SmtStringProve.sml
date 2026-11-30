@@ -26,9 +26,8 @@ struct
         end) t
 
   (* Keep future first-order string rungs under the shared replay bound. *)
-  val metis_limit : mlibMeter.limit = {time = SOME 1.0, infs = SOME 5000}
   fun with_metis_limit f =
-    Lib.with_flag (metisTools.limit, metis_limit)
+    SmtResource.with_metis_limit
       (HOLFlags.with_flags [(metisTools.metis_trace, 0)] f)
 
   fun unsupported theory t =
