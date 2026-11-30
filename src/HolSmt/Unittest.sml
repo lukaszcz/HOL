@@ -41038,6 +41038,7 @@ let
     ("bag_named_obligations", bag_named_obligations),
     ("library_shared_term_walks", library_shared_term_walks),
     ("smt_pointer_table", smt_pointer_table),
+    ("module_state_lint", SmtStateLintTests.run),
     ("public_wrapper_finalization", SmtPublicWrapperTests.run),
     ("rulematch_shared_contract", SmtLib_RuleMatchContractTests.run),
     ("cpc_compact_selected_dispatch", CPC_CompactReplayTests.run),
