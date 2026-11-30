@@ -441,13 +441,15 @@ local
   (* CPC's n-ary [and] elaborates to [list_mk_conj], hence to this
      right-associated HOL shape.  Unlike source-occurrence provenance, these
      operand boundaries are present in the checked theorem itself. *)
-  fun right_associated_conjuncts term =
-    let val (left, right) = boolSyntax.dest_conj term in
-      left ::
-      (case Lib.total boolSyntax.dest_conj right of
-         SOME _ => right_associated_conjuncts right
-       | NONE => [right])
-    end
+  fun right_associated_conjunct term index =
+    let
+      val root = boolSyntax.dest_conj term
+      fun select 0 (left, _) = left
+        | select n (_, right) =
+            case Lib.total boolSyntax.dest_conj right of
+                SOME pair => select (n - 1) pair
+              | NONE => if n = 1 then right else raise Subscript
+    in if index < 0 then raise Subscript else select index root end
 
   (* Sharing in recovered metadata follows actual term pointers. For an
      atomic result there is no table to allocate. *)
@@ -3621,8 +3623,7 @@ local
             "CPC conjunction provenance arity must be positive"
       fun recover_without_provenance provenance =
         let
-          val conjunct = List.nth (right_associated_conjuncts conjunction,
-                                   index)
+          val conjunct = right_associated_conjunct conjunction index
             handle Feedback.HOL_ERR _ => raise ERR "and_elim"
               ("CPC and_elim premise has no recoverable conjunction: " ^
                provenance_shape provenance)

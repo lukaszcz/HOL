@@ -9083,6 +9083,23 @@ in
     cvc_function_text);
   assert (contains "set.card" cvc_card_text,
     "finite cvc5 CARD did not emit set.card:\n" ^ cvc_card_text);
+  let
+    val prefix = List.tabulate (16, fn i =>
+      Term.mk_var ("finite_prefix_" ^ Int.toString i, Term.type_of s))
+    val assumptions = List.map pred_setSyntax.mk_finite (prefix @ [s])
+    val conclusion = member (pred_setSyntax.mk_union (s,t))
+    val finite_text = cvc (assumptions @ [pred_setSyntax.mk_finite t],
+      conclusion)
+    val missing_text = cvc (assumptions, conclusion)
+  in
+    assert (contains "(set.member " finite_text andalso
+        contains "(set.union " finite_text andalso
+        not (contains "(Array Int Bool)" finite_text),
+      "late cvc5 finiteness evidence did not enable native Sets");
+    assert (contains "(Array Int Bool)" missing_text andalso
+        not (contains "(set.member " missing_text),
+      "missing cvc5 finiteness evidence did not select array Sets")
+  end;
   assert (contains "((Set Int)) Bool" cvc_set_argument_text andalso
       not (contains "((Array Int Bool)) Bool" cvc_set_argument_text),
     "native cvc5 Set function arguments lost their collection sort:\n" ^

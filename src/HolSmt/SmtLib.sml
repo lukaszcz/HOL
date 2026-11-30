@@ -1718,26 +1718,30 @@ local
         else ()
     | _ => ()
 
+  fun finite_evidence_from same current index evidence =
+    let fun seek _ [] = NONE
+          | seek index (saved::rest) =
+              if same (current,saved) then SOME {saved=saved,index=index}
+              else seek (index+1) rest
+    in seek (index:IntInf.int) evidence end
+
+  fun first_finite_evidence same current =
+    finite_evidence_from same current 0
+
   (* One registry and one decision programme serve native and graph syntax.
      shadow_same is restricted to the old lexical evidence-shadow check;
      all actual finite-evidence membership uses the carrier's own equality.
      Memo contexts include every evidence list and lexical bound stack. *)
   fun backend_selection_parts
       (operations:'term backend_selection_operations)
-      (report:'term finite_report -> unit) =
+      (report:'term finite_report -> unit) first_evidence =
     let
-      val {view,type_of,strip_comb,same,shadow_same,free_variables,
+      val {view,type_of,strip_comb,shadow_same,free_variables,
            same_const,is_empty_set,is_univ_set,is_empty_bag,
            is_parsed_bag_literal,set_element_type,bag_element_type,
-           memoize} = operations
+           memoize,...} = operations
       fun member equal current =
         List.exists (fn saved => equal (current,saved))
-      fun first_evidence current evidence =
-        let fun seek _ [] = NONE
-              | seek index (saved::rest) =
-                  if same (current,saved) then SOME {saved=saved,index=index}
-                  else seek (index+1) rest
-        in seek (0:IntInf.int) evidence end
       fun accepted family evidence subject branch =
         (report {family=family,evidence=evidence,subject=subject,
           branch=branch};true)
@@ -2003,7 +2007,8 @@ local
     end
 
   fun backend_selection_with_finite_trace operations report =
-    #2 (backend_selection_parts operations report)
+    #2 (backend_selection_parts operations report
+      (first_finite_evidence (#same operations)))
 
   (* Reports describe successful finite branches only, inside the existing
      memo thunk, after all selected child decisions. They are syntax DATA,
@@ -2033,6 +2038,48 @@ local
       (fn _ => fn _ => fn _ => fn compute => compute ())
   val uncached_term_backend_selection as (_,term_backend_selection) =
     backend_selection_parts term_backend_selection_operations (fn _ => ())
+      (first_finite_evidence (#same term_backend_selection_operations))
+
+  (* Within one native selection, recursive checks reuse the evidence list.
+     Keep its first entry for each alpha-equivalence class. *)
+  fun new_term_finite_evidence () =
+    let
+      val indexes = ref []
+      val prefix_length = 16
+      fun build index evidence =
+        let
+          fun collect _ table [] = table
+            | collect index table (saved::rest) =
+                collect (index+1)
+                  (Redblackmap.insertWith (fn (original,_) => original)
+                    (table,saved,{saved=saved,index=index})) rest
+        in
+          collect (index:IntInf.int) (Redblackmap.mkDict Term.compare) evidence
+        end
+      fun lookup current evidence =
+        let
+          (* Build only after a second lookup passes the short prefix. *)
+          fun tail index rest =
+            case List.find (fn (saved,_) =>
+                Portable.pointer_eq (saved,evidence)) (!indexes) of
+              SOME (_,table) =>
+                Redblackmap.peek (Portable.HOLSusp.force table,current)
+            | NONE =>
+                (indexes := (evidence,Portable.HOLSusp.delay
+                   (fn () => build index rest)) :: !indexes;
+                 finite_evidence_from
+                   (fn (left,right) => Term.aconv left right)
+                   current index rest)
+          fun scan _ [] = NONE
+            | scan index (entries as saved::rest) =
+                if index = prefix_length then
+                  tail (IntInf.fromInt index) entries
+                else if Term.aconv current saved then
+                  SOME {saved=saved,index=IntInf.fromInt index}
+                else scan (index+1) rest
+        in scan 0 evidence end
+    in lookup
+    end
 
   fun application_fork compound (operator,operand) =
     compound operand andalso Term.is_comb operator andalso
@@ -2078,6 +2125,7 @@ local
           end
     in backend_selection_parts
          (term_backend_selection_operations_with memoize) (fn _ => ())
+         (new_term_finite_evidence ())
     end
 
   fun finite_set_hypothesis current =
@@ -7797,9 +7845,8 @@ local
      predicate from an implication.  Match the raw result first, abstract
      its actual consequent context, and only then invoke the theorem-backed
      higher-order rewrite. *)
-  fun instantiate_guarded_context theorem consequent occurrence =
+  fun instantiate_guarded_context theorem raw_pattern consequent occurrence =
     let
-      val (_, raw_pattern) = guarded_context_pattern theorem
       val theorem = Drule.INST_TY_TERM
         (Term.match_term raw_pattern occurrence) theorem
       val (predicate, _) = guarded_context_pattern theorem
@@ -7843,15 +7890,15 @@ local
           let
             val (_, consequent) = boolSyntax.dest_imp tm
             val occurrences = Library.subterms consequent
-            fun first_instantiation _ [] = NONE
-              | first_instantiation theorem (occurrence :: rest) =
-                  let
-                    val (_, raw_pattern) = guarded_context_pattern theorem
-                  in
+            fun first_instantiation theorem =
+              let
+                val (_, raw_pattern) = guarded_context_pattern theorem
+                fun scan [] = NONE
+                  | scan (occurrence :: rest) =
                     if FCNet.can_match_term raw_pattern occurrence then
                       let
                         val instantiated = instantiate_guarded_context
-                          theorem consequent occurrence
+                          theorem raw_pattern consequent occurrence
                         val (lhs, _) =
                           boolSyntax.dest_eq (Thm.concl instantiated)
                       in
@@ -7859,14 +7906,13 @@ local
                           SOME (Drule.INST_TY_TERM
                             (Term.match_term lhs tm) instantiated)
                         else
-                          first_instantiation theorem rest
+                          scan rest
                       end
-                    else
-                      first_instantiation theorem rest
-                  end
+                    else scan rest
+              in scan occurrences end
             fun first_theorem [] = NONE
               | first_theorem (theorem :: rest) =
-                  (case first_instantiation theorem occurrences of
+                  (case first_instantiation theorem of
                      SOME instantiated => SOME instantiated
                    | NONE => first_theorem rest)
           in
@@ -7891,11 +7937,11 @@ local
           Conv.BETA_RULE (Thm.AP_TERM context transfer)
         end
 
-      fun ground_instantiation _ [] = NONE
-        | ground_instantiation theorem (occurrence :: rest) =
-            let
-              val pattern = ground_pattern theorem
-            in
+      fun ground_instantiation theorem occurrences =
+        let
+          val pattern = ground_pattern theorem
+          fun scan [] = NONE
+            | scan (occurrence :: rest) =
               if FCNet.can_match_term pattern occurrence then
                 let
                   val instantiated = Drule.INST_TY_TERM
@@ -7917,14 +7963,14 @@ local
                           SOME (lift_transfer tm occurrence transfer)
                         end
                       else
-                        ground_instantiation theorem rest
+                        scan rest
                     end
                   else
-                    ground_instantiation theorem rest
+                    scan rest
                 end
               else
-                ground_instantiation theorem rest
-            end
+                scan rest
+        in scan occurrences end
 
       fun ground_theorem _ [] = NONE
         | ground_theorem occurrences (theorem :: rest) =

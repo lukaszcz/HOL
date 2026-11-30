@@ -42,17 +42,23 @@ fun read_closed file =
 fun stat_ticks file =
   let
     val text = read_closed file
-    (* field 2, the command name, is in parentheses and may hold spaces *)
-    val (_, rest) = Substring.splitr (fn c => c <> #")") (Substring.full text)
-    val fields = String.tokens Char.isSpace (Substring.string rest)
-    fun field n = valOf (Int.fromString (List.nth (fields, n - 3)))
+    (* Field 2 may contain spaces and parentheses. Start after the last
+       closing parenthesis, and skip fields 3 through 13. *)
+    val rest = Substring.taker (fn c => c <> #")") (Substring.full text)
+    fun next fields =
+      Substring.splitl (not o Char.isSpace)
+        (Substring.dropl Char.isSpace fields)
+    fun skip 0 fields = fields
+      | skip n fields = skip (n - 1) (#2 (next fields))
+    fun field token = valOf (Int.fromString (Substring.string token))
+    val (utime, rest) = next (skip 11 rest)
+    val (stime, _) = next rest
   in
-    field 14 + field 15
+    field utime + field stime
   end
   (* A record that can't be parsed, or a read that fails with a system
      error, is an unreadable file, and the clock takes the process's. *)
   handle e as OS.SysErr _ => unreadable file e
-       | e as Subscript => unreadable file e
        | e as Option => unreadable file e
 
 val tick = 0.01

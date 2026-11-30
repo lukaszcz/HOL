@@ -400,7 +400,8 @@ fun clausify assumption lfn v body clauses =
       val proof = EQ_MP (INST expanded gate_thm) (REFL source)
       val with_assumption = MP (DISCH (concl assumption) proof) assumption
     in
-      zip (List.map compact compact_clauses) (CONJUNCTS with_assumption) @
+      (* Each gate yields at most five right-associated clauses. *)
+      zip (List.map compact compact_clauses) (NTL_CONJUNCTSR with_assumption) @
         clauses
     end
 end
