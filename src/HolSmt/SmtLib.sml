@@ -4010,6 +4010,9 @@ local
     let
       val recent = ref boolSyntax.T
       val previous = ref boolSyntax.T
+      val empty = boolSyntax.T
+      val history = Portable.HOLSusp.delay
+        (fn () => Array.array (256,(empty,empty,empty,empty)))
       val symbols = ref (Redblackset.empty (Lib.pair_compare (Term.compare,
         Lib.pair_compare (String.compare, Int.compare))))
       val records = ref []
@@ -4038,27 +4041,45 @@ local
         end
       fun compound tm = Term.is_comb tm orelse Term.is_abs tm
       val branching = application_fork compound
-      (* Publish after visiting children so a sibling can hit. *)
-      fun remember tm visit =
+      (* Sample branch depths and retain a short history at each sampled
+         depth. Only a pointer match can skip a completed visit. *)
+      fun remember depth tm visit =
         if Portable.pointer_eq (tm,!recent) orelse
            Portable.pointer_eq (tm,!previous) then ()
-        else (visit (); previous := !recent; recent := tm)
-      fun walk root tm =
+        else
+          let fun finish () = (visit (); previous := !recent; recent := tm)
+          in
+            if depth < 4 orelse depth mod 4 <> 0 then finish ()
+            else
+              let
+                val table = Portable.HOLSusp.force history
+                val index = depth div 4 mod Array.length table
+                val (a,b,c,d) = Array.sub (table,index)
+              in
+                if Portable.pointer_eq (tm,a) orelse
+                   Portable.pointer_eq (tm,b) orelse
+                   Portable.pointer_eq (tm,c) orelse
+                   Portable.pointer_eq (tm,d) then ()
+                else (finish (); Array.update (table,index,(tm,a,b,c)))
+              end
+          end
+      fun walk root depth tm =
         if Term.is_comb tm then
           let
             val (rator,rand) = Term.dest_comb tm
+            val branch = root orelse branching (rator,rand)
+            val next = if branch then depth + 1 else depth
             fun visit () =
-              (observe tm; walk false rator; walk false rand)
+              (observe tm; walk false next rator; walk false next rand)
           in
-            if root orelse branching (rator,rand) then remember tm visit
-            else visit ()
+            if branch then remember depth tm visit else visit ()
           end
         else if Term.is_abs tm then
           let fun visit () =
-            (observe tm; walk false (Lib.snd (Term.dest_abs tm)))
-          in if root then remember tm visit else visit () end
+            (observe tm; walk false depth (Lib.snd (Term.dest_abs tm)))
+          in if root then remember depth tm visit else visit () end
         else observe tm
-      val _ = List.app (walk true) terms
+      val _ = List.app (walk true 0) terms
     in (!records,!strings) end
 
   (* Only final emitted datatype blocks authorize grouped type records. *)

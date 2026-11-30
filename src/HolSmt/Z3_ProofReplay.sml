@@ -5782,8 +5782,7 @@ local
   let
     val names = List.filter (fn variable =>
       HOLset.member (#var_set state, variable)) (Term.free_vars target)
-    fun contains variable term =
-      List.exists (Term.aconv variable) (Term.free_vars term)
+    val subterms = Portable.HOLSusp.delay (fn () => Library.subterms target)
     fun orient (name, residue) =
       if Library.is_def_oriented (#var_set state) (name, residue) then
         boolSyntax.mk_eq (name, residue)
@@ -5821,15 +5820,19 @@ local
         (state_define state [definition], theorem)
       end
     fun ordinary_candidates name =
-      List.map (fn residue => (name, residue))
-        (List.filter (fn residue =>
-          Type.compare (Term.type_of residue, Term.type_of name) = EQUAL andalso
-          not (Term.aconv residue name) andalso not (contains name residue))
-          (Library.subterms target))
+      let val occurs = Term.var_occurs name in
+        List.map (fn residue => (name, residue))
+          (List.filter (fn residue =>
+            Type.compare (Term.type_of residue, Term.type_of name) = EQUAL
+            andalso not (Term.aconv residue name) andalso not (occurs residue))
+            (Portable.HOLSusp.force subterms))
+      end
     fun equality_with_name name equation =
       let val (left, right) = boolSyntax.dest_eq equation in
-        if Term.aconv left name andalso not (contains name right) then right
-        else if Term.aconv right name andalso not (contains name left) then left
+        if Term.aconv left name andalso not (Term.var_occurs name right)
+        then right
+        else if Term.aconv right name andalso not (Term.var_occurs name left)
+        then left
         else raise ERR "z3_intro_def_general" "equality has another name"
       end
     fun conditional_candidate name =
@@ -5938,9 +5941,9 @@ local
     val _ = if Term.type_of lvar = Term.type_of rvar then ()
       else raise ERR "abs_congruence" "lambda binder type mismatch"
     val var =
-      if not (List.exists (Term.term_eq lvar) (Term.free_vars r)) then
+      if not (Term.var_occurs lvar r) then
         lvar
-      else if not (List.exists (Term.term_eq rvar) (Term.free_vars l)) then
+      else if not (Term.var_occurs rvar l) then
         rvar
       else
         Term.genvar (Term.type_of lvar)
@@ -12804,11 +12807,11 @@ in
         (conclusion :: premise_terms @ variable_terms)
       (* No fresh variable authority. Bind only the original actual parsed
          solver-variable nodes; ordinary Source variables keep their role. *)
-      val known = List.foldl (fn (node,set) => HOLset.addList (set,
-        Term.free_vars (ReplayGraph.representative graph node)))
+      val known = List.foldl (fn (node,set) =>
+        Term.FVL [ReplayGraph.representative graph node] set)
         Term.empty_tmset (law :: #vars proof)
       val _ = List.app (fn term => if HOLset.isSubset
-        (HOLset.addList (Term.empty_tmset,Term.free_vars term),known)
+        (Term.FVL [term] Term.empty_tmset,known)
         then () else raise Conv.UNCHANGED) recorded
       val original_nodes = case named_definitions of SOME nodes => nodes
         | NONE =>

@@ -132,7 +132,12 @@ fun sparse_root_context clauseth = make_root_context false clauseth
    where t = (x0 \/ ... \/ xn) and t' = (p0 \/ ... \/ pn),
    i.e. the "expanded" t
 *)
-fun dualise lfn roots orc clauseth ci =
+local
+fun root_entry clauseth orc ci =
+    Array.sub (clauseth,orc)
+    handle Subscript => failwith("dualise"^(int_to_string (ci))^"\n")
+
+fun dualise_entry lfn roots orc (t1,th1) =
     let
       fun dualise' th =
           let
@@ -151,8 +156,6 @@ fun dualise lfn roots orc clauseth ci =
                                        NEGATED_LAST_LITERAL) th
                        else MP (INST [A |-> c] AND_INV2) th)
             end
-        val (t1,th1) = Array.sub(clauseth,orc) (* t, [tm] |- t') *)
-            handle Subscript => failwith("dualise"^(int_to_string (ci))^"\n")
         val res =
             if RBM.numItems lfn = 0 then
               (* original problem in CNF, so th1 is [tm] |- t *)
@@ -168,6 +171,30 @@ fun dualise lfn roots orc clauseth ci =
                      hypothesis instead of accumulating one per root. *)
               in dualise' th2 end
      in res end
+in
+fun dualise lfn roots orc clauseth ci =
+    dualise_entry lfn roots orc (root_entry clauseth orc ci)
+
+(* Retain one root beyond the last-use releases. Public replay callers may
+   update the clause array, so validate the entry itself on every hit. *)
+fun cached_root_preparation lfn roots clauseth cl =
+    let
+      val last_origin = ref ~1
+      val last_entry = ref (T,TRUTH)
+      val last_dual = ref TRUTH
+      fun prepare orc ci =
+          let
+            val entry = root_entry clauseth orc ci
+            val th =
+                if orc = !last_origin andalso
+                   Portable.pointer_eq (entry,!last_entry) then !last_dual
+                else
+                  let val dual = dualise_entry lfn roots orc entry
+                  in last_origin := orc; last_entry := entry;
+                     last_dual := dual; dual end
+          in Dynarray.update (cl,ci,th) end
+    in prepare end
+end
 
 fun finish_compact_cnf_with prove_premise conjunction lfn th =
     if RBM.numItems lfn = 0 then th

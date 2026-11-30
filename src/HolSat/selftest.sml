@@ -987,6 +987,28 @@ local
          replay [68,0,0] bad_index
       end)
 
+  val _ = control "repeated root uses a replaced clause entry"
+    (fn () =>
+      let
+        val p = mk_var ("p",bool)
+        val q = mk_var ("q",bool)
+        val premise = mk_conj (p,q)
+        val clauses = Array.fromList [(p,ASSUME p)]
+        val lfn = Redblackmap.mkDict Term.var_compare
+        val results = Dynarray.array (2,TRUTH)
+        val prepare = minisatResolve.cached_root_preparation lfn
+          minisatResolve.empty_root_context clauses results
+        val _ = prepare 0 0
+        val _ = Array.update (clauses,0,(p,CONJUNCT1 (ASSUME premise)))
+        val _ = prepare 0 1
+        val first = Dynarray.sub (results,0)
+        val second = Dynarray.sub (results,1)
+      in concl first ~~ F andalso concl second ~~ F andalso
+         HOLset.member (hypset first,p) andalso
+         HOLset.member (hypset second,premise) andalso
+         not (HOLset.member (hypset second,p))
+      end)
+
   val _ = control "proof-only file input with sparse DIMACS numbers"
     (fn () =>
       let

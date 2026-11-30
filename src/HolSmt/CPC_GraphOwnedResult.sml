@@ -64,13 +64,14 @@ struct
       val _ = inspect (actual :: expected :: reported :: antecedents @
         [original_law,aligned_law,alpha_law])
         handle Conv.UNCHANGED => raise Adapter
-      val names = List.map (G.representative graph) variables
+      val names = HOLset.addList (Term.empty_tmset,
+        List.map (G.representative graph) variables)
       fun same_variables term =
-        let val free = Term.free_vars term in
-          length free = length names andalso
-          List.all (fn name => List.exists (Term.aconv name) free) names andalso
-          List.all (fn name => List.exists (Term.aconv name) names) free end
-      val _ = if same_variables actual andalso same_variables reported then ()
+        HOLset.equal (Term.FVL [term] Term.empty_tmset,names)
+      val _ = if HOLset.numItems names = length variables andalso
+          same_variables actual andalso
+          (Portable.pointer_eq (actual,reported) orelse same_variables reported)
+        then ()
         else raise ERR "align" "result changed exact owned free-ID inventory"
       val _ = Library.check_oracle_tags "CPC_GraphOwnedResult" "align" theorem
       val aligned = Thm.EQ_MP (Thm.ALPHA actual expected) theorem
