@@ -4919,14 +4919,29 @@ local
             Portable.pointer_eq (typecheck_frame_finite_sets old_frame,
               typecheck_frame_finite_sets new_frame)
         | same_payloads _ = false
-      fun discard_retired (old: typecheck_state option,
-                           next: typecheck_state option) =
+      (* Empty scopes do not contribute to the assertion snapshot. Follow
+         only the changed side of a push or pop to the shared stack tail. *)
+      fun added_empty_frames original frames =
+        Portable.pointer_eq (original, frames) orelse
+        case frames of
+          frame :: rest =>
+            List.null (typecheck_frame_assertions frame) andalso
+            List.null (typecheck_frame_local_definitions frame) andalso
+            List.null (typecheck_frame_finite_sets frame) andalso
+            added_empty_frames original rest
+        | [] => false
+      fun discard_retired command (old: typecheck_state option,
+                                   next: typecheck_state option) =
         case (!previous, old, next) of
           (NONE, _, _) => ()
         | (SOME _, SOME {frames = before_frames, ...},
                    SOME {frames = after_frames, ...}) =>
             if Portable.pointer_eq (before_frames, after_frames) orelse
-               same_payloads (before_frames, after_frames) then ()
+               (case node_of command of
+                  CmdPush _ => added_empty_frames before_frames after_frames
+                | CmdPop _ => added_empty_frames after_frames before_frames
+                | _ => same_payloads (before_frames, after_frames))
+            then ()
             else previous := NONE
         | _ => previous := NONE
     in
@@ -7771,7 +7786,7 @@ local
              | _ =>
                  let
                    val next = check command state
-                   val _ = discard_retired (state, next)
+                   val _ = discard_retired command (state, next)
                  in loop rest next end)
     in
       loop script NONE

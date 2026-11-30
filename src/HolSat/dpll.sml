@@ -245,13 +245,16 @@ fun dpll_taut t cnfv lfn clauses =
     (* Keep the original conjunction and split order. Generated definitional
        clauses are disjunctions or literals. For callers supplying equality
        clauses, preserve the assumptions that mk_satmap may inspect. *)
-    if RBM.numItems lfn <> 0 andalso Array.length clauses <> 0 andalso
+    if Array.length clauses <> 0 andalso
        not (Array.exists (is_eq o fst) clauses) then
       let val cnf = reverse_conjunction fst mk_conj clauses
+          fun prove_cnf () =
+              reverse_conjunction snd (fn (left,right) => CONJ left right)
+                clauses
       in case CoreDPLL (ASSUME cnf) of
-             Unsat th => minisatResolve.finish_compact_cnf_with
-               (fn () => reverse_conjunction snd
-                 (fn (left,right) => CONJ left right) clauses) cnf lfn th
+             Unsat th =>
+               if RBM.numItems lfn = 0 then MP (DISCH cnf th) (prove_cnf ())
+               else minisatResolve.finish_compact_cnf_with prove_cnf cnf lfn th
            | Sat f => mk_model_thm cnfv lfn t f
       end
     else

@@ -2102,33 +2102,42 @@ local
      CPC also spells higher-order application (_ f x).  Normalize nested
      occurrences to the shared parser's @ spelling, retaining genuine
      indexed identifiers and the heads of indexed operator applications. *)
-  fun normalize_cpc_testers indexed raw =
-    case raw of
-      RawList [RawAtom "is", RawAtom constructor, scrutinee] =>
-        RawList
-          [RawList [RawAtom "_", RawAtom "is", RawAtom constructor],
-           normalize_cpc_testers indexed scrutinee]
-    | RawList [RawAtom "set.insert",
-        RawList (RawAtom "@list" :: (elements as _ :: _)), set] =>
-        (* CPC packs the variadic element operands in a syntax-only list. *)
-        RawList (RawAtom "set.insert" ::
-          List.map (normalize_cpc_testers indexed) (elements @ [set]))
-    | RawList [RawAtom "and"] => RawAtom "true"
-    | RawList [RawAtom "or"] => RawAtom "false"
-    | RawList [RawAtom "and", operand] =>
-        normalize_cpc_testers indexed operand
-    | RawList [RawAtom "or", operand] =>
-        normalize_cpc_testers indexed operand
-    | RawList (RawAtom "_" :: (operands as RawAtom name :: _)) =>
-        if indexed name then raw
-        else RawList (RawAtom "@" ::
-          List.map (normalize_cpc_testers indexed) operands)
-    | RawList (RawAtom "_" :: operands) =>
-        RawList (RawAtom "@" :: List.map (normalize_cpc_testers indexed) operands)
-    | RawList ((head as RawList (RawAtom "_" :: _)) :: operands) =>
-        RawList (head :: List.map (normalize_cpc_testers indexed) operands)
-    | RawList entries => RawList (List.map (normalize_cpc_testers indexed) entries)
-    | RawAtom _ => raw
+  fun normalize_cpc_testers indexed =
+    let
+      fun normalize raw = case raw of
+          RawList [RawAtom "is", RawAtom constructor, scrutinee] =>
+            Lib.DIFF (RawList
+              [RawList [RawAtom "_", RawAtom "is", RawAtom constructor],
+               normalized scrutinee])
+        | RawList [RawAtom "set.insert",
+            RawList (RawAtom "@list" :: (elements as _ :: _)), set] =>
+            (* CPC packs the variadic element operands in a syntax-only list. *)
+            Lib.DIFF (RawList (RawAtom "set.insert" ::
+              normalized_list (elements @ [set])))
+        | RawList [RawAtom "and"] => Lib.DIFF (RawAtom "true")
+        | RawList [RawAtom "or"] => Lib.DIFF (RawAtom "false")
+        | RawList [RawAtom "and", operand] =>
+            Lib.DIFF (normalized operand)
+        | RawList [RawAtom "or", operand] =>
+            Lib.DIFF (normalized operand)
+        | RawList (RawAtom "_" :: (operands as RawAtom name :: _)) =>
+            if indexed name then Lib.SAME
+            else Lib.DIFF (RawList (RawAtom "@" :: normalized_list operands))
+        | RawList (RawAtom "_" :: operands) =>
+            Lib.DIFF (RawList (RawAtom "@" :: normalized_list operands))
+        | RawList ((head as RawList (RawAtom "_" :: _)) :: operands) =>
+            (case Lib.delta_map normalize operands of
+               Lib.SAME => Lib.SAME
+             | Lib.DIFF operands => Lib.DIFF (RawList (head :: operands)))
+        | RawList entries =>
+            (case Lib.delta_map normalize entries of
+               Lib.SAME => Lib.SAME
+             | Lib.DIFF entries => Lib.DIFF (RawList entries))
+        | RawAtom _ => Lib.SAME
+      and normalized raw = Lib.delta_apply normalize raw
+      and normalized_list entries =
+        Lib.delta_apply (Lib.delta_map normalize) entries
+    in normalized end
 
   fun read_raw_term get_token =
     let
@@ -2151,7 +2160,7 @@ local
     in List.rev (collect (raw, [])) end
 
   (* Replay a buffered tree without allocating a flat list of its tokens. *)
-  fun raw_token_stream raw exhausted =
+  fun raw_token_stream_using enter_list raw exhausted =
     let
       val pending = ref [raw]
       val parents = ref []
@@ -2159,12 +2168,16 @@ local
         case !pending of
           RawAtom token :: siblings => (pending := siblings; token)
         | RawList children :: siblings =>
-            (parents := siblings :: !parents; pending := children; "(")
+            (enter_list children;
+             parents := siblings :: !parents; pending := children; "(")
         | [] => (case !parents of
             siblings :: rest => (parents := rest; pending := siblings; ")")
           | [] => exhausted ())
       fun finished () = null (!pending) andalso null (!parents)
     in (next, finished) end
+
+  fun raw_token_stream raw exhausted =
+    raw_token_stream_using (fn _ => ()) raw exhausted
 
   (* Shared syntax-only validation; no term elaboration or mutable
      parser dictionaries enter this check. *)
@@ -2528,12 +2541,6 @@ local
       | RawList [] => raw_error "empty term"
     in validate_raw raw end
 
-  fun raw_contains_let raw =
-    case raw of
-      RawAtom _ => false
-    | RawList (RawAtom "let" :: _) => true
-    | RawList entries => List.exists raw_contains_let entries
-
   fun exact_application head operands =
     ApplicationProvenance (head, operands)
 
@@ -2666,7 +2673,10 @@ local
   (* Stream tokens from the normalized tree's list tails. *)
   fun elaborate_normalized_term dicts_ref raw =
     let
-      val (next_token, finished) = raw_token_stream raw
+      val contains_let = ref false
+      fun enter_list (RawAtom "let" :: _) = contains_let := true
+        | enter_list _ = ()
+      val (next_token, finished) = raw_token_stream_using enter_list raw
         (fn () => raise ERR "parse_located_term"
           "internal CPC occurrence token stream exhausted")
       val parsed_term = parse_term dicts_ref next_token
@@ -2680,7 +2690,7 @@ local
          The conversion is proof-producing; aliases consequently store the
          same normalized term/provenance pair as direct commands. *)
     in
-      if raw_contains_let raw then
+      if !contains_let then
         boolSyntax.rhs (Thm.concl
           (Conv.DEPTH_CONV pairLib.let_CONV parsed_term))
         handle Conv.UNCHANGED => parsed_term

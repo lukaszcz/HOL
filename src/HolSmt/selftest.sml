@@ -2769,10 +2769,36 @@ val _ = fixture (fn {proof,prepare,type_calls,...} =>
    ensure "duplicate ID reached type work" (!type_calls = 0)))
 val _ = OK ()
 
+val _ = tprint "Indexed contra keeps the first matching premise occurrences"
+val _ = fixture (fn {proof,prepare,...} =>
+  let
+    val commands = #commands proof
+    val duplicate = case List.nth (commands,1) of
+        Parser.GraphAssume (_,value) => Parser.GraphAssume ("@n2",value)
+      | _ => raise Fail "source fixture lacks the denied goal"
+    val fillers = List.tabulate (64,fn _ => "@eq")
+    fun change premises =
+      List.take (commands,length commands-1) @ [duplicate,
+        step_change unchanged (fn _ => premises) false (List.last commands)]
+    val prepared = prepare
+      (change (fillers @ ["@one","@p","@n2","@n"])) 2000000
+    val _ = case A.recipe (A.root prepared) of
+        A.Contradiction (positive,negative) =>
+          ensure "indexed contra reordered equal premises"
+            (A.occurrence positive = 4 andalso A.occurrence negative = 5)
+      | _ => raise Fail "expected native contra recipe"
+    val rejected = (ignore (prepare (change fillers) 2000000);false)
+      handle Feedback.HOL_ERR error => Feedback.message_of error =
+        "native contra lacks exact opposite facts"
+  in ensure "indexed contra changed the missing-opposite diagnostic" rejected
+  end)
+val _ = OK ()
+
 val _ = tprint "Prepared core recipes retain exact owner scope and limits"
 val _ = fixture
   (fn {graph,scope,proof,sources,check_type,type_calls,...} =>
-  let val admission = A.prepare
+  let val child = G.new_scope graph scope []
+      val admission = A.prepare
         {graph = graph,scope = scope,proof = proof,sources = sources,
          template_limit = 2000000,check_type = check_type}
       val wrong = G.new ()
@@ -2781,8 +2807,16 @@ val _ = fixture
          template_limit = limit,check_type = check_type}
   in ensure "valid core did not admit types" (!type_calls > 0);
      bind graph 2000000;
+     ensure "fresh admission repeated bound validation"
+       (#node_accesses (#2 (G.with_node_statistics graph scope
+         (fn () => A.recheck_bound admission))) = 0);
      ensure "wrong graph accepted" (refuses (fn () => bind wrong 2000000));
      ensure "different limit accepted" (refuses (fn () => bind graph 1));
+     G.close_scope graph child;
+     ensure "scope retirement skipped bound validation"
+       (#node_accesses (#2 (G.with_node_statistics graph scope
+         (fn () => A.recheck_bound admission))) > 0);
+     bind graph 2000000;
      G.close_scope graph scope;
      ensure "retired scope accepted" (refuses (fn () => A.validate admission))
   end)

@@ -22,7 +22,21 @@ struct
     {graph : G.graph,scope : G.scope,proof : Parser.graph_proof,
      sources : S.sources,canonical : G.node list,root : fact,
      all : G.node list,obligations : (int * G.node) list,
-     limit : int,check_type : Type.hol_type -> unit}
+     limit : int,check_type : Type.hol_type -> unit,
+     bound_revision : IntInf.int option}
+
+  fun check_bound graph nodes source_count limit =
+    let
+      (* Definitions weigh 5 or 7 and each joining conjunction weighs 3.
+         Start at ~3 so the first definition has no conjunction overhead. *)
+      fun add (node,amount) = case G.view graph node of
+          G.Constant _ => amount + 8
+        | G.Application _ => amount + 10
+        | _ => amount
+      val context = IntInf.max (1,List.foldl add ~3 nodes)
+      val required = context+4+3*IntInf.fromInt source_count
+    in if required <= IntInf.fromInt limit then () else raise Adapter end
+
   fun prepare {graph,scope,proof : Parser.graph_proof,sources,
                template_limit,check_type} =
     let
@@ -153,17 +167,53 @@ struct
                    | _ => raise Defer UnsupportedCommand)
                 else if handler = CPC_Proof.HContra then
                   let val premises = List.map find (#premises step)
-                      fun choose [] = raise ERR "command"
-                            "native contra lacks exact opposite facts"
+                      fun missing () = raise ERR "command"
+                        "native contra lacks exact opposite facts"
+                      fun negation fact =
+                        case Rules.operands graph boolSyntax.negation 1
+                            (node fact) of
+                          SOME [body] => SOME body
+                        | _ => NONE
+                      fun choose [] = missing ()
                         | choose (positive :: rest) =
                             case List.find (fn negative =>
-                              case Rules.operands graph boolSyntax.negation 1
-                                  (node negative) of
-                                SOME [body] => body = node positive
-                              | _ => false) premises of
+                              case negation negative of
+                                SOME body => body = node positive
+                              | NONE => false) premises of
                                 SOME negative => (positive,negative)
                               | NONE => choose rest
-                      val pair = choose premises
+                      (* Look for the first positive as before. If it has
+                         no opposite, this scan has already seen every
+                         possible negative in premise order. *)
+                      fun indexed first rest =
+                        let
+                          fun next _ [] = missing ()
+                            | next index (positive :: tail) =
+                                (case Redblackmap.peek
+                                    (index,G.node_id (node positive)) of
+                                   SOME (body,negative) =>
+                                     if body = node positive then
+                                       (positive,negative)
+                                     else next index tail
+                                 | NONE => next index tail)
+                          fun scan index [] = next index rest
+                            | scan index (negative :: tail) =
+                                (case negation negative of
+                                   NONE => scan index tail
+                                 | SOME body =>
+                                     if body = node first then (first,negative)
+                                     else let val id = G.node_id body in
+                                       scan (if Redblackmap.inDomain (index,id)
+                                         then index else Redblackmap.insert
+                                           (index,id,(body,negative))) tail
+                                     end)
+                        in scan (Redblackmap.mkDict Int.compare) premises end
+                      val pair = case premises of
+                          first :: (rest as _ :: _ :: _) =>
+                            if Option.isSome
+                                (G.unpriced_validation_revision graph scope)
+                            then indexed first rest else choose premises
+                        | _ => choose premises
                       val _ = declared step falsehood
                   in new_fact {node = falsehood,
                     recipe = Contradiction pair} end
@@ -178,22 +228,15 @@ struct
       val all = falsehood :: canonical @ List.map #2 obligations @
         !independent @
         List.rev (!fact_nodes)
+      val bound_revision = G.unpriced_validation_revision graph scope
       val nodes = G.block_reachable graph all
-      val definitions = List.mapPartial (fn node => case G.view graph node of
-          G.Constant _ => SOME (5 : IntInf.int)
-        | G.Application _ => SOME 7 | _ => NONE) nodes
-      val context = if null definitions then 1 else
-        List.foldl (op +) 0 definitions +
-        3 * IntInf.fromInt (length definitions-1)
-      val required = context+4+3*IntInf.fromInt
-        (length canonical+length obligations)
-      val _ = if required <= IntInf.fromInt template_limit then () else
-        raise Adapter
+      val _ = check_bound graph nodes
+        (length canonical+length obligations) template_limit
       val _ = List.app (check_type o G.type_of graph) nodes
     in Plan {graph = graph,scope = scope,proof = proof,sources = sources,
       canonical = canonical,root = root,all = all,
       obligations = obligations,limit = template_limit,
-      check_type = check_type} end
+      check_type = check_type,bound_revision = bound_revision} end
     handle Defer _ => raise Adapter
   fun validate (Plan {graph,scope,canonical,sources,...}) =
     (G.validate_scope graph scope;
@@ -208,6 +251,16 @@ struct
         Portable.pointer_eq (old,sources) andalso limit = template_limit
         andalso Portable.pointer_eq (check,check_type) then () else
        raise ERR "bind" "wrong packet owner or recipe")
+  fun bound_is_current (Plan {graph,scope,bound_revision,...}) =
+    case bound_revision of
+      SOME revision =>
+        G.unpriced_validation_revision graph scope = SOME revision
+    | NONE => false
+  fun recheck_bound
+      (plan as Plan {graph,all,canonical,obligations,limit,...}) =
+    if bound_is_current plan then () else
+      check_bound graph (G.block_reachable graph all)
+        (length canonical+length obligations) limit
   fun root (plan as Plan {root,...}) = (validate plan;root)
   fun roots (plan as Plan {all,...}) = (validate plan;all)
   fun obligations (plan as Plan {obligations,...}) =
