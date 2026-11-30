@@ -1049,6 +1049,9 @@ struct
      inferences either. *)
   val max_metis_time = Time.fromSeconds 1
 
+  (* metisTools.limit is global: while any thread is in a timed rung,
+     METIS calls on other threads run without a limit their caller set.
+     A per-thread limit needs a change in src/metis. *)
   val metis_unlimited =
     SmtSharedFlag.new "metisTools.limit" (metisTools.limit, mlibMeter.unlimited)
 
