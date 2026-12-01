@@ -12,7 +12,7 @@ struct
      goal : G.source, assumptions : G.source list,
      assumption_nodes : G.node list Portable.HOLSusp.susp,
      assumption_index : G.node vector Portable.HOLSusp.susp,
-     denied : G.source, allowed : Term.term list Array.array,
+     denied : G.source, denied_representative : Term.term,
      ordinary : Term.term list Array.array,work_claimed : bool ref}
     | OriginalSources of A.source_binding
 
@@ -21,15 +21,12 @@ struct
         A.source_binding_require_ready binding
 
 
-  val buckets = 4093
-  val hint = SmtReplayImport.pointer_bucket 4 buckets
-  fun put table term =
-    let val index = hint term in
-      Array.update (table, index, term :: Array.sub (table, index))
-    end
+  fun hint table term =
+    SmtReplayImport.pointer_bucket 4 (Array.length table) term
+
   fun member table term =
     List.exists (fn saved => Portable.pointer_eq (term, saved))
-      (Array.sub (table, hint term))
+      (Array.sub (table, hint table term))
 
   fun clean theorem =
     let val (oracles, _) = Tag.dest_tag (Thm.tag theorem) in
@@ -44,6 +41,34 @@ struct
         Vector.fromList (Portable.HOLSusp.force nodes))
     in (nodes,index) end
 
+  fun retain_sources graph scope count (imported : G.source list) =
+    let
+      val goal = List.hd imported
+      val assumptions = List.take (List.tl imported,count)
+      val denied = List.last imported
+      (* An odd bucket count avoids collisions from the common low bits
+         of variable routing hints. *)
+      val ordinary = Array.array (2 * Int.min (count,2046) + 1, [])
+      val _ = List.app (fn source =>
+        let
+          val term = G.representative graph (#node source)
+          val index = hint ordinary term
+        in
+          Array.update (ordinary,index,term :: Array.sub (ordinary,index))
+        end)
+        assumptions
+      val denied_representative = G.representative graph (#node denied)
+      val _ = List.app (fn source =>
+        if clean (#bridge source) then () else
+          raise ERR "new" "unexpected source bridge tags")
+        (goal :: denied :: assumptions)
+      val (nodes,index) = assumption_views assumptions
+    in Sources {graph = graph, scope = scope, goal = goal,
+      assumptions = assumptions, denied = denied,
+      assumption_nodes = nodes, assumption_index = index,
+      denied_representative = denied_representative, ordinary = ordinary,
+      work_claimed = ref false} end
+
   fun new graph scope maximum {goal, assumptions} =
     let
       val _ = G.validate_scope graph scope
@@ -57,25 +82,7 @@ struct
       (* Per-source miss counts share one prospective memo, preserving
          the original sequential import's cross-source sharing credit. *)
       val imported = List.map G.execute_import plans
-      val goal_source = List.hd imported
-      val assumption_sources = List.take (List.tl imported,length assumptions)
-      val denied = List.last imported
-      val allowed = Array.array (buckets, [])
-      val ordinary = Array.array (buckets, [])
-      val _ = List.app (fn source =>
-        let val term = G.representative graph (#node source) in
-          put ordinary term; put allowed term
-        end) assumption_sources
-      val _ = put allowed (G.representative graph (#node denied))
-      val _ = List.app (fn source =>
-        if clean (#bridge source) then () else
-          raise ERR "new" "unexpected source bridge tags")
-        (goal_source :: denied :: assumption_sources)
-      val (nodes,index) = assumption_views assumption_sources
-    in Sources {graph = graph, scope = scope, goal = goal_source,
-      assumptions = assumption_sources, denied = denied,
-      assumption_nodes = nodes, assumption_index = index,
-      allowed = allowed, ordinary = ordinary,work_claimed = ref false} end
+    in retain_sources graph scope (length assumptions) imported end
 
   fun owning_graph (sources as Sources {graph,...}) =
     (active sources;graph)
@@ -186,17 +193,20 @@ struct
         #bridge (#goal (A.source_binding_sources binding))
 
 
-  fun check_hypotheses operation table theorem =
-    if List.all (member table) (Thm.hyp theorem) then () else
+  fun check_hypotheses operation permitted theorem =
+    if List.all permitted (Thm.hyp theorem) then () else
       raise ERR operation "hypothesis is not a retained permitted source"
 
-  fun check_contradiction (sources as Sources {allowed, ...}) theorem =
+  fun check_contradiction
+      (sources as Sources {denied_representative,ordinary,...}) theorem =
     (active sources;
      if Portable.pointer_eq (Thm.concl theorem, boolSyntax.F) orelse
         (Term.is_const (Thm.concl theorem) andalso
          Term.same_const (Thm.concl theorem) boolSyntax.F) then ()
      else raise ERR "check_contradiction" "replay did not prove F";
-     check_hypotheses "check_contradiction" allowed theorem;
+     check_hypotheses "check_contradiction"
+       (fn term => Portable.pointer_eq (term,denied_representative) orelse
+          member ordinary term) theorem;
      if clean theorem then () else
        raise ERR "check_contradiction" "unexpected replay tags")
     | check_contradiction (OriginalSources binding) theorem =
@@ -207,7 +217,7 @@ struct
     (active sources;
      if Portable.pointer_eq (Thm.concl theorem, #original goal) then () else
        raise ERR "check_goal" "source conclusion was not retained exactly";
-     check_hypotheses "check_goal" ordinary theorem;
+     check_hypotheses "check_goal" (member ordinary) theorem;
      if clean theorem then () else
        raise ERR "check_goal" "unexpected replay tags")
     | check_goal (OriginalSources binding) theorem =
@@ -238,25 +248,7 @@ struct
       (* Per-source miss counts share one prospective memo, preserving
          the original sequential import's cross-source sharing credit. *)
       val imported = List.map G.execute_import_with_policy plans
-      val goal_source = List.hd imported
-      val assumption_sources = List.take (List.tl imported,length assumptions)
-      val denied = List.last imported
-      val allowed = Array.array (buckets, [])
-      val ordinary = Array.array (buckets, [])
-      val _ = List.app (fn source =>
-        let val term = G.representative graph (#node source) in
-          put ordinary term; put allowed term
-        end) assumption_sources
-      val _ = put allowed (G.representative graph (#node denied))
-      val _ = List.app (fn source =>
-        if clean (#bridge source) then () else
-          raise ERR "new" "unexpected source bridge tags")
-        (goal_source :: denied :: assumption_sources)
-      val (nodes,index) = assumption_views assumption_sources
-    in Sources {graph = graph, scope = scope, goal = goal_source,
-      assumptions = assumption_sources, denied = denied,
-      assumption_nodes = nodes, assumption_index = index,
-      allowed = allowed, ordinary = ordinary,work_claimed = ref false} end
+    in retain_sources graph scope (length assumptions) imported end
 
 
   (* This Source object exists before acquisition and remains the SAME

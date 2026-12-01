@@ -7671,6 +7671,20 @@ let
   val shared_leaf = leaf ()
   val shared_records = encoding_records (wrap (shared_leaf,shared_leaf))
   val separate_records = encoding_records (wrap (leaf (),leaf ()))
+  fun shared_layers 0 (a,b,c) = boolSyntax.mk_conj (a,wrap (b,c))
+    | shared_layers n (a,b,c) = shared_layers (n - 1)
+        (boolSyntax.mk_conj (a,b),boolSyntax.mk_disj (b,c),
+         boolSyntax.mk_imp (c,a))
+  fun copy_applications tm =
+    if Term.is_comb tm then
+      let val (operator,operand) = Term.dest_comb tm
+      in Term.mk_comb (copy_applications operator,copy_applications operand)
+      end
+    else tm
+  val shared = shared_layers 7
+    (shared_leaf,``(x:int) <= y``,``(s:smtstr) = u``)
+  val shared_dag_records = encoding_records shared
+  val expanded_records = encoding_records (copy_applications shared)
   val has_strings = List.exists
     (fn SmtLib.HOLTheoryEncoding {smt_theory="UnicodeStrings",...} => true
       | _ => false) shared_records
@@ -7680,7 +7694,8 @@ in
   assert (has_term_decl, "translation records did not include array term declaration");
   assert (has_encoded_symbol, "translation records did not include encoded symbol");
   assert (has_strings, "shared records did not include the String encoding");
-  assert (ListPair.allEq same_record (shared_records,separate_records),
+  assert (ListPair.allEq same_record (shared_records,separate_records) andalso
+    ListPair.allEq same_record (shared_dag_records,expanded_records),
     "sharing changed the ordered encoding records")
 end
 

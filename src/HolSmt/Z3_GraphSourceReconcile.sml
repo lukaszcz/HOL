@@ -22,12 +22,18 @@ struct
 
   fun active (Plan {graph,scope,originals,original_nodes,
                     source_nodes,replay,...}) =
-    (G.validate_scope graph scope;
-     need (List.map #node (S.reconciliation_sources originals) =
-       original_nodes) "original Source portfolio changed";
-     List.app (fn node => need
-       (G.scope_visible graph scope (G.node_scope graph node))
-       "foreign or retired reconciliation node") (source_nodes @ replay))
+    let
+      fun visible node = need
+        (G.scope_visible graph scope (G.node_scope graph node))
+        "foreign or retired reconciliation node"
+    in
+      G.validate_scope graph scope;
+      need (ListPair.allEq (fn (source, node) => #node source = node)
+        (S.reconciliation_sources originals, original_nodes))
+        "original Source portfolio changed";
+      List.app visible source_nodes;
+      List.app visible replay
+    end
 
   fun prepare graph scope
       {sources = originals,replay,views,
@@ -332,12 +338,15 @@ struct
       block =
     let
       val validated = ref NONE
+      fun prefix [] _ = true
+        | prefix (node :: nodes) (current :: rest) =
+            node = current andalso prefix nodes rest
+        | prefix _ [] = false
       fun validate () =
         let
           val _ = active plan
           val current = P.sources block
-        in need (length current >= length source_nodes andalso
-            List.take (current,length source_nodes) = source_nodes)
+        in need (prefix source_nodes current)
             "reconciliation block changed original occurrence portfolio"
         end
       fun validate_for_use () =

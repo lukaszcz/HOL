@@ -3812,10 +3812,8 @@ local
       val all_subterms = List.rev (!inventory)
     in (#infer analysis) state regime
       all_subterms terms
-      (fn predicate => Redblackmap.foldl
-        (fn (ty,_,found) => found orelse predicate ty) false tydict)
-      (fn predicate => Redblackmap.foldl
-        (fn (key,_,found) => found orelse predicate key) false tmdict)
+      (fn predicate => Redblackmap.existsi (predicate o Lib.fst) tydict)
+      (fn predicate => Redblackmap.existsi (predicate o Lib.fst) tmdict)
     end
 
   fun infer_features regime terms tydict tmdict =
@@ -4016,6 +4014,9 @@ local
     let
       val recent = ref boolSyntax.T
       val previous = ref boolSyntax.T
+      val empty = boolSyntax.T
+      val history = Portable.HOLSusp.delay
+        (fn () => Array.array (256,(empty,empty,empty,empty)))
       val symbols = ref (Redblackset.empty (Lib.pair_compare (Term.compare,
         Lib.pair_compare (String.compare, Int.compare))))
       val records = ref []
@@ -4044,27 +4045,45 @@ local
         end
       fun compound tm = Term.is_comb tm orelse Term.is_abs tm
       val branching = application_fork compound
-      (* Publish after visiting children so a sibling can hit. *)
-      fun remember tm visit =
+      (* Sample branch depths and retain a short history at each sampled
+         depth. Only a pointer match can skip a completed visit. *)
+      fun remember depth tm visit =
         if Portable.pointer_eq (tm,!recent) orelse
            Portable.pointer_eq (tm,!previous) then ()
-        else (visit (); previous := !recent; recent := tm)
-      fun walk root tm =
+        else
+          let fun finish () = (visit (); previous := !recent; recent := tm)
+          in
+            if depth < 4 orelse depth mod 4 <> 0 then finish ()
+            else
+              let
+                val table = Portable.HOLSusp.force history
+                val index = depth div 4 mod Array.length table
+                val (a,b,c,d) = Array.sub (table,index)
+              in
+                if Portable.pointer_eq (tm,a) orelse
+                   Portable.pointer_eq (tm,b) orelse
+                   Portable.pointer_eq (tm,c) orelse
+                   Portable.pointer_eq (tm,d) then ()
+                else (finish (); Array.update (table,index,(tm,a,b,c)))
+              end
+          end
+      fun walk root depth tm =
         if Term.is_comb tm then
           let
             val (rator,rand) = Term.dest_comb tm
+            val branch = root orelse branching (rator,rand)
+            val next = if branch then depth + 1 else depth
             fun visit () =
-              (observe tm; walk false rator; walk false rand)
+              (observe tm; walk false next rator; walk false next rand)
           in
-            if root orelse branching (rator,rand) then remember tm visit
-            else visit ()
+            if branch then remember depth tm visit else visit ()
           end
         else if Term.is_abs tm then
           let fun visit () =
-            (observe tm; walk false (Lib.snd (Term.dest_abs tm)))
-          in if root then remember tm visit else visit () end
+            (observe tm; walk false depth (Lib.snd (Term.dest_abs tm)))
+          in if root then remember depth tm visit else visit () end
         else observe tm
-      val _ = List.app (walk true) terms
+      val _ = List.app (walk true 0) terms
     in (!records,!strings) end
 
   (* Only final emitted datatype blocks authorize grouped type records. *)
@@ -7006,15 +7025,22 @@ local
      their assertion, with identical native chunk and byte order. *)
   fun outbound_query_script (output:'doc output_operations)
       {logic,assertions:('doc list * 'doc) list} =
-    let val text = #text output val concat = #concat output
-        fun assertion (declarations,expression) = declarations @
-          [concat [text "(assert ",expression,text ")\n"]]
-    in [text ("(set-logic " ^ logic ^ ")\n"),
-      text ("(set-info :source |Automatically generated from HOL4 by " ^
-        "SmtLib.goal_to_SmtLib.\n"),
-      text "Copyright (c) 2011 Tjark Weber. All rights reserved.|)\n",
-      text "(set-info :smt-lib-version 2.7)\n"] @
-      List.concat (List.map assertion assertions) @ [text "(check-sat)\n"]
+    let
+      val text = #text output
+      val concat = #concat output
+      val set_logic = text ("(set-logic " ^ logic ^ ")\n")
+      val source = text ("(set-info :source |Automatically generated " ^
+        "from HOL4 by SmtLib.goal_to_SmtLib.\n")
+      val copyright =
+        text "Copyright (c) 2011 Tjark Weber. All rights reserved.|)\n"
+      val version = text "(set-info :smt-lib-version 2.7)\n"
+      fun assertion ((declarations,expression),reversed) =
+        let val command = concat [text "(assert ",expression,text ")\n"]
+        in command :: List.revAppend (declarations,reversed) end
+      val body = List.foldl assertion
+        [version,copyright,source,set_logic] assertions
+    in
+      List.rev (text "(check-sat)\n" :: body)
     end
 
   fun outbound_query_tail (output:'doc output_operations) get_proof =
@@ -7265,15 +7291,16 @@ local
       else
         let val (acc, smtlibs) = Lib.foldl_map translate ((tydict, tmdict), ts)
         in (acc, ts, smtlibs, []) end
-    val (acc, negated) = translate (acc, boolSyntax.mk_neg t)
-    val terms = ts @ [boolSyntax.mk_neg t]
+    val denied = boolSyntax.mk_neg t
+    val (acc, negated) = translate (acc, denied)
+    val terms = ts @ [denied]
     val smtlibs = smtlibs @ [negated]
     val (tydict, tmdict) = acc
     val features =
       infer_features regime terms tydict tmdict
     (* QF_AX allows constants and free sorts, but no non-nullary UF. *)
-    val has_nonnullary_uf = Redblackmap.foldl
-      (fn ((_,arity),_,found) => found orelse arity > 0) false tmdict
+    val has_nonnullary_uf = Redblackmap.existsi
+      (fn ((_,arity),_) => arity > 0) tmdict
     val {logic=selected_logic,reason} =
       outbound_select_logic_with_uf regime has_nonnullary_uf policy features
     (* Metadata is public lazily, so retain the query's collection state for

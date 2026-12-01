@@ -134,17 +134,11 @@ struct
           val _ = if Redblackset.numItems expected_ids =
               List.length source_variables then () else
             raise ERR "discover" "duplicate Source free-variable ID"
-          fun different_terms [] = ()
-            | different_terms (variable :: rest) =
-                (if List.exists (Term.aconv variable) rest then
-                   raise ERR "discover" "ambiguous Source variable spelling"
-                 else ();different_terms rest)
-          val _ = different_terms variables
-          val actual_free = Term.free_vars original
-          val _ = if List.length actual_free = List.length variables andalso
-              List.all (fn variable =>
-                List.exists (Term.aconv variable) variables) actual_free
-            then ()
+          val names = HOLset.addList (Term.empty_tmset,variables)
+          val _ = if HOLset.numItems names = List.length variables then ()
+            else raise ERR "discover" "ambiguous Source variable spelling"
+          val actual_free = Term.FVL [original] Term.empty_tmset
+          val _ = if HOLset.equal (actual_free,names) then ()
             else raise ERR "discover"
               "original typed free-variable set differs"
           fun exact_ids node = case G.free_variable_nodes graph node of

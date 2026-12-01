@@ -1535,14 +1535,14 @@ struct
   fun free_variable_nodes_using
       {compare,visit,excluded_items,visited_key,variable} g root =
     let
-      val initial = Redblackset.empty compare
+      val initial = (Redblackset.empty compare,[])
       fun loop [] _ variables =
             SOME (List.map #2 (Redblackmap.listItems variables))
-        | loop ((node,excluded)::rest) visited variables =
+        | loop ((node,context as (excluded,exclusions))::rest) visited
+            variables =
           let
             val _ = visit ()
             val fields = entry g node
-            val exclusions = Redblackset.listItems excluded
             val _ = excluded_items exclusions
             val key = (node_id node,exclusions)
           in if Redblackset.member (visited,key) then
@@ -1562,10 +1562,13 @@ struct
                             Redblackmap.insert
                               (variables,node_id node,node)))
                 | Application (left,right) =>
-                    next ((left,excluded)::(right,excluded)::rest) variables
+                    next ((left,context)::(right,context)::rest) variables
                 | AdmittedBinder {binder,body,...} =>
-                    next ((body,Redblackset.add
-                      (excluded,node_id binder))::rest) variables
+                    let val bound = Redblackset.add (excluded,node_id binder)
+                        (* All descendants in this binder context can share
+                           the same ordered IDs in their visited keys. *)
+                        val context = (bound,Redblackset.listItems bound)
+                    in next ((body,context)::rest) variables end
                 | Constant _ => next rest variables
               end
           end

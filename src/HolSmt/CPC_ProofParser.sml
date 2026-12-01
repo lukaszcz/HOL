@@ -16,30 +16,30 @@ local
   type dicts = SmtLib_Parser.dicts
 
   val term_intern_bucket_count = 4093
-  val cpc_term_intern = ThreadCell.new (fn () =>
-    (Array.array (term_intern_bucket_count, [] : Term.term list)))
-  val cpc_shell_parents =
-    ThreadCell.new (fn () => ([] : Term.term list Array.array list))
   datatype intern_order =
       Empty
     | Latest of Term.term
     | HasShallowEntries of Term.term list * Term.term list
-  val cpc_intern_order = ThreadCell.new (fn () => Empty)
+  fun new_term_intern () =
+    {table = Array.array (term_intern_bucket_count, [] : Term.term list),
+     order = ref Empty}
+  val cpc_term_intern = ThreadCell.new new_term_intern
+  val cpc_shell_parents =
+    ThreadCell.new (fn () => ([] : Term.term list Array.array list))
 
-  fun reset_term_intern () =
-    (cpc_intern_order () := Empty;
-     cpc_term_intern () := Array.array (term_intern_bucket_count, []))
+  fun reset_term_intern () = cpc_term_intern () := new_term_intern ()
 
   fun with_cpc_intern_state action input =
     let
-      val parent = !(cpc_term_intern ())
+      val cell = cpc_term_intern ()
+      val parent as {table, order} = !cell
+      val parent_order = !order
       val parents = !(cpc_shell_parents ())
-      val parent_order = !(cpc_intern_order ())
       fun restore () =
-        (cpc_term_intern () := parent;
-         cpc_shell_parents () := parents;
-         cpc_intern_order () := parent_order)
-      fun run () = action (parent, parents) input
+        (order := parent_order;
+         cell := parent;
+         cpc_shell_parents () := parents)
+      fun run () = action (table, parents) input
     in Portable.finally restore run () end
 
   (* Replay alternatives can share the caller's parsed shells without
@@ -112,33 +112,35 @@ local
       (int, (Term.term * Term.term) list) Redblackmap.dict
 
   fun intern_cpc_term term =
-    let
+    if Term.is_abs term then term
+    else let
+      val {table, order} = !(cpc_term_intern ())
       fun lookup bucket candidate = List.find (same_intern_candidate candidate)
-        (Array.sub (!(cpc_term_intern ()), bucket))
+        (Array.sub (table, bucket))
       fun insert bucket candidate =
         let
-          val entries = Array.sub (!(cpc_term_intern ()), bucket)
+          val entries = Array.sub (table, bucket)
           val _ =
-            case !(cpc_intern_order ()) of
+            case !order of
               HasShallowEntries _ => ()
             (* Publish order first. An interrupted insert can leave an
                unpublished tag, which also has no parent in this table. *)
-            | _ => cpc_intern_order () := Latest candidate
+            | _ => order := Latest candidate
         in
-          Array.update (!(cpc_term_intern ()), bucket, candidate :: entries);
+          Array.update (table, bucket, candidate :: entries);
           candidate
         end
       (* Bottom-up insertion puts each parent after its children. A new
          application over the most recently inserted child cannot already be
          in this table. Shell-only inserts can violate that order. *)
       fun uses_latest (operator, operand) =
-        case !(cpc_intern_order ()) of
+        case !order of
           Latest child => Portable.pointer_eq (operator, child) orelse
             Portable.pointer_eq (operand, child)
         | _ => false
       fun lookup_pointer bucket candidate =
         List.find (fn saved => Portable.pointer_eq (saved, candidate))
-          (Array.sub (!(cpc_term_intern ()), bucket))
+          (Array.sub (table, bucket))
       (* A raw shared child can be rebuilt to a different representative.
          Keep those results until the current traversal finishes. *)
       val rebuilt_terms = ref empty_rebuilt_terms
@@ -155,7 +157,7 @@ local
          unresolved child per shell. A clean table guarantees that the
          saved shell uses its canonical children all the way down. *)
       fun match_recent bucket candidate =
-        case !(cpc_intern_order ()) of
+        case !order of
           Latest _ =>
             let
               fun same_child left right =
@@ -178,7 +180,7 @@ local
                   if same_child fl fr then follow entries spare (xl, xr)
                   else same_child xl xr andalso follow entries spare (fl, fr)
                 end
-              val entries = Array.sub (!(cpc_term_intern ()), bucket)
+              val entries = Array.sub (table, bucket)
             in
               case entries of
                 saved :: _ =>
@@ -188,8 +190,7 @@ local
             end
         | _ => NONE
       fun intern outer candidate =
-        if Term.is_abs candidate then candidate
-        else let val bucket = term_intern_hash candidate in
+        let val bucket = term_intern_hash candidate in
           if Term.is_comb candidate then
             let
               val children as (operator, operand) = Term.dest_comb candidate
@@ -208,8 +209,8 @@ local
                 SOME saved => saved
               | NONE =>
                 let
-                  val operator' = intern false operator
-                  val operand' = intern false operand
+                  val operator' = intern_child operator
+                  val operand' = intern_child operand
                   val rebuilt =
                     if Portable.pointer_eq (operator, operator') andalso
                        Portable.pointer_eq (operand, operand') then candidate
@@ -238,6 +239,8 @@ local
               SOME saved => saved
             | NONE => insert bucket candidate
         end
+      and intern_child candidate =
+        if Term.is_abs candidate then candidate else intern false candidate
     in intern true term end
 
   (* Intern only this shell, never canonicalizing or rebuilding children.
@@ -248,14 +251,15 @@ local
     if Term.is_abs candidate then candidate
     else
       let
+        val {table, order} = !(cpc_term_intern ())
         val same_candidate = same_intern_candidate candidate
         val bucket = term_intern_hash candidate
-        val entries = Array.sub (!(cpc_term_intern ()), bucket)
+        val entries = Array.sub (table, bucket)
         (* Consecutive inserted shells can each contain the preceding shell.
            No member of this chain can itself contain the latest shell.
            Keep searching older entries, which may predate their children. *)
         val older =
-          case (!(cpc_intern_order ()), entries) of
+          case (!order, entries) of
             (HasShallowEntries (installed, tail), latest :: _) =>
               if Portable.pointer_eq (installed, entries) andalso
                  Term.is_comb candidate then
@@ -281,8 +285,8 @@ local
              | NONE =>
                  let val updated = candidate :: entries in
                    (* Mark the table shallow before publishing the entry. *)
-                   cpc_intern_order () := HasShallowEntries (updated, older);
-                   Array.update (!(cpc_term_intern ()), bucket, updated);
+                   order := HasShallowEntries (updated, older);
+                   Array.update (table, bucket, updated);
                    candidate
                  end)
       end
@@ -5781,41 +5785,51 @@ end
                      if key=symbol_key token then NONE else walk rest)
             in walk names end
       fun resolve environment
-          (whole as P.ConstructionOccurrence {value,role,token,children}) =
+          (P.ConstructionOccurrence {value,role,token,children}) =
         let
+          val arity = List.length children
           val _ = B.syntax_spend backend
-            (1 + IntInf.fromInt (List.length children))
+            (1 + IntInf.fromInt arity)
           fun rebuild children = P.ConstructionOccurrence
             {value=value,role=role,token=token,children=children}
+          fun resolve_children environment =
+            (* Keep delta_map's recursion bounded for wide operators. *)
+            if arity > 32 then Lib.DIFF
+              (rebuild (List.map (Lib.delta_apply (resolve environment))
+                children))
+            else
+              case Lib.delta_map (resolve environment) children of
+                Lib.SAME => Lib.SAME
+              | Lib.DIFF children => Lib.DIFF (rebuild children)
         in case role of
             P.ConstructionAtom =>
-              (case lookup token environment of NONE => whole
-               | SOME (stamp,occurrence) => P.ConstructionOccurrence
+              (case lookup token environment of NONE => Lib.SAME
+               | SOME (stamp,occurrence) => Lib.DIFF
+                   (P.ConstructionOccurrence
                    {value=value,role=P.ConstructionReference stamp,
-                    token=token,children=[occurrence]})
+                    token=token,children=[occurrence]}))
           | P.ConstructionLet names =>
               let
-                val rhs = List.map (resolve environment)
+                val rhs = List.map (Lib.delta_apply (resolve environment))
                   (List.take (children,List.length names))
                 (* Elaboration substitutes values, not occurrence roles.
                    Keep a term LET's lexical uses atomic; in particular a
                    use of c cannot supply the immediate slots of its RHS.
                    RHSs see the outer frame (simultaneous LET). *)
-                val body = resolve (extend (List.map #1 names) environment)
+                val body = Lib.delta_apply
+                  (resolve (extend (List.map #1 names) environment))
                   (List.last children)
-              in rebuild (rhs @ [body]) end
+              in Lib.DIFF (rebuild (rhs @ [body])) end
           | P.ConstructionBinder {variables,...} =>
               let val masks = List.concat (List.map (fn (key,name,_) =>
                     [key,symbol_key name]) variables)
-              in rebuild (List.map (resolve (extend masks environment))
-                children)
-              end
-          | _ => rebuild (List.map (resolve environment) children)
+              in resolve_children (extend masks environment) end
+          | _ => resolve_children environment
         end
       fun locate (term:'a F.constructed_term) : 'a F.constructed_term =
         {node= #node term,scope= #scope term,
          source_syntax= #source_syntax term,binder_blocks= #binder_blocks term,
-         occurrence=resolve empty (#occurrence term)}
+         occurrence=Lib.delta_apply (resolve empty) (#occurrence term)}
       fun define (name,term:'a F.constructed_term) =
         definitions := Redblackmap.insert
           (!definitions,symbol_key name,binding (#occurrence term))

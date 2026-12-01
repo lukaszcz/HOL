@@ -126,15 +126,21 @@ val print_all_term = HOLFlags.with_bflags[(show_types,true)]print_term;
 
 exception literalToIntError;
 local
-fun number_literal svm sva literal negative atom =
-    if type_of atom = bool then
-      let val (number,svm') = lookup_sat_var svm sva atom
-      in ((negative,number),svm') end
+fun number_atom svm sva negative atom =
+    let val (number,svm') = lookup_sat_var svm sva atom
+    in ((negative,number),svm') end
+
+fun check_literal_type literal negative atom =
+    if type_of atom = bool then ()
     else
       (print "``"; print_all_term literal;
        print (if negative then "`` is not a literal"
               else "``\n is not a clause or literal\n");
        raise literalToIntError)
+
+fun number_literal svm sva literal negative atom =
+    (check_literal_type literal negative atom;
+     number_atom svm sva negative atom)
 in
 fun literalToInt svm sva literal =
     if is_comb literal then
@@ -264,24 +270,26 @@ fun fold_numbered_clause sva collect clause initial svm =
                 let val (head,left) = dest_comb operator in
                   if same_const disjunction head then
                     walk right (left :: pending) numbered svm
-                  else add literal false literal pending numbered svm
+                  else add false literal pending numbered svm
                 end
               else if same_const negation operator then
-                add literal true right pending numbered svm
-              else add literal false literal pending numbered svm
+                add true right pending numbered svm
+              else add false literal pending numbered svm
             end
-          else add literal false literal pending numbered svm
-      and add literal negative atom pending numbered svm =
+          else add false literal pending numbered svm
+      and add negative atom pending numbered svm =
           let
-            val (number,svm') = number_literal svm sva literal negative atom
+            val (number,svm') = number_atom svm sva negative atom
             val numbered' = collect (number,numbered)
           in
             case pending of
                 [] => (numbered',svm')
               | next :: rest => walk next rest numbered' svm'
           end
-    (* Visit from the right to preserve the existing variable numbering. *)
-    in walk clause [] initial svm end
+    (* Boolean disjunction and negation guarantee Boolean operands.
+       Visit from the right to preserve the existing variable numbering. *)
+    in check_literal_type clause false clause;
+       walk clause [] initial svm end
 
 fun number_clause sva clause svm =
     fold_numbered_clause sva (op ::) clause [] svm
@@ -308,22 +316,23 @@ fun write_dimacs fname clause_count var_count sva write_clauses =
       val cnfname = case fname of SOME path => path | NONE => tmp ^ ".cnf"
       fun write_file () =
           let
-            (* Repeated literals share their decimal strings. Bound the
-               cache so sparse headers do not allocate space for every ID. *)
-            val spellings =
-                Array.array (Int.min (Array.length sva,4096),NONE)
-            fun spelling (literal as (negative,number)) =
-                if number >= Array.length spellings then
-                  LiteralToString literal
+            (* Cache the trailing space with the spelling so each cached
+               occurrence takes one slot in the output buffer. *)
+            val capacity = Int.min (Array.length sva,4096)
+            val spellings = Array.array (capacity,NONE)
+            fun prepend (literal as (negative,number)) parts =
+                if number >= capacity then
+                  " " :: LiteralToString literal :: parts
                 else
-                  case Array.sub (spellings,number) of
-                      SOME (pos,neg) => if negative then neg else pos
-                    | NONE =>
-                        let val pos = Int.toString number
-                            val neg = "-" ^ pos
-                            val _ =
-                                Array.update (spellings,number,SOME (pos,neg))
-                        in if negative then neg else pos end
+                  let val (pos,neg) =
+                        case Array.sub (spellings,number) of
+                            SOME pair => pair
+                          | NONE =>
+                              let val pos = Int.toString number ^ " "
+                                  val pair = (pos,"-" ^ pos)
+                              in Array.update (spellings,number,SOME pair);
+                                 pair end
+                  in (if negative then neg else pos) :: parts end
             val outstr = TextIO.openOut cnfname
             fun out s = TextIO.output (outstr,s)
             fun flush parts = out (String.concat (List.rev parts))
@@ -334,7 +343,7 @@ fun write_dimacs fname clause_count var_count sva write_clauses =
                 if count = chunk_size then (flush parts; ([],0))
                 else (parts,count)
             fun add_literal (literal,(parts,count)) =
-                emit (" " :: spelling literal :: parts) (count+1)
+                emit (prepend literal parts) (count+1)
             fun add_clause (literals,buffer) =
                 let val (parts,count) =
                       List.foldl add_literal buffer literals

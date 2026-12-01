@@ -17,7 +17,7 @@ val clause_limit = 2048;
 fun refute source_clauses =
  let
   val variables=ref (Redblackmap.mkDict Term.compare)
-  val reverse=ref (Redblackmap.mkDict Int.compare)
+  val atoms_rev=ref []
   val known_atoms=Array.array (257,NONE)
   val atom_bucket=SmtReplayImport.pointer_bucket 2 (Array.length known_atoms)
   fun primitive term =
@@ -34,7 +34,7 @@ fun refute source_clauses =
    | NONE=>let val id=Redblackmap.numItems (!variables)+1
                val _=if id<=512 then () else decline "variables"
                val _=variables:=Redblackmap.insert (!variables,term,id)
-               val _=reverse:=Redblackmap.insert (!reverse,id,term)
+               val _=atoms_rev:=term :: !atoms_rev
            in id end
   (* A Boolean variable meets the atom bounds by construction. For other
      atoms, reuse admission only on a physical match in the hinted slot. *)
@@ -71,10 +71,12 @@ fun refute source_clauses =
     in List.map (signed_id variable) literals end)
   val true_id=variable boolSyntax.T
   val false_id=variable boolSyntax.F
+  val atoms=Vector.fromList (List.rev (!atoms_rev))
+  fun atom n=Vector.sub (atoms,n-1)
   val work=ref 0
   fun tick ()=if !work>=200000 then decline "work" else work:= !work+1
   fun sign n=if n<0 then ~1 else 1
-  val nvars=Redblackmap.numItems (!variables)+1
+  val nvars=Vector.length atoms+1
   val values=Array.array (nvars,0)
   val remaining=Array.tabulate (Array.length clauses,
     fn i=>length (Array.sub (clauses,i)))
@@ -119,10 +121,9 @@ fun refute source_clauses =
       if value=0 then n else n+1) 0 values
     val _=if !model_size<=200000 div assignment_count then ()
       else decline "model-witness"
-    val atoms=Redblackmap.listItems (!reverse)
     fun add_name (variable,names) =
       Redblackset.add (names,#1 (Term.dest_var variable))
-    val avoid=ref (List.foldl (fn ((_,atom),names)=>
+    val avoid=ref (Vector.foldl (fn (atom,names)=>
       List.foldl add_name names (Term.free_vars atom))
       (Redblackset.empty String.compare) atoms)
     (* Let the kernel skip constant names. The set also excludes source
@@ -134,16 +135,14 @@ fun refute source_clauses =
            variant (Term.mk_var (name ^ "'",ty))
          else variable
       end
-    fun fresh (n,atom) =
+    fun fresh i =
       let val v=variant (Term.genvar Type.bool)
           val _=avoid:=add_name (v,!avoid)
-      in (n,atom,v) end
-    val bindings=List.map fresh atoms
-    val proxies=List.foldl (fn ((n,_,v),table)=>
-      Redblackmap.insert (table,n,v))
-      (Redblackmap.mkDict Int.compare) bindings
-    fun placeholder atom=Redblackmap.find
-      (proxies,Redblackmap.find (!variables,atom))
+      in (i+1,Vector.sub (atoms,i),v) end
+    val bindings=List.tabulate (Vector.length atoms,fresh)
+    val proxies=Vector.fromList (List.map #3 bindings)
+    fun placeholder source=Vector.sub
+      (proxies,Redblackmap.find (!variables,source)-1)
     (* Only disjunctions are clause structure. The body of a negative
        literal stays one atom, even when its source contains connectives. *)
     fun encode term=if boolSyntax.is_disj term then
@@ -228,11 +227,11 @@ fun refute source_clauses =
       val right=search (assign (~best))
       val _=restore base
      in Split (best,left,right) end
-  val initial=Array.foldri (fn (i,lits,queue)=>
-    if length lits<=1 then i::queue else queue) [] clauses
+  val initial=Array.foldri (fn (i,count,queue)=>
+    if count<=1 then i::queue else queue) [] remaining
   val plan=search (assign true_id @ assign (~false_id) @ initial)
-  fun term lit=let val atom=Redblackmap.find (!reverse,Int.abs lit)
-               in if lit<0 then boolSyntax.mk_neg atom else atom end
+  fun term lit=let val source=atom (Int.abs lit)
+               in if lit<0 then boolSyntax.mk_neg source else source end
   (* Replay visits only literals already admitted while compiling clauses. *)
   fun compiled_literal term =
     signed_id (fn atom => Redblackmap.find (!variables,atom)) term

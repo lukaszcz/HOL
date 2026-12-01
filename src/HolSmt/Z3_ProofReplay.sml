@@ -5815,8 +5815,7 @@ local
   let
     val names = List.filter (fn variable =>
       HOLset.member (#var_set state, variable)) (Term.free_vars target)
-    fun contains variable term =
-      List.exists (Term.aconv variable) (Term.free_vars term)
+    val subterms = Portable.HOLSusp.delay (fn () => Library.subterms target)
     fun orient (name, residue) =
       if Library.is_def_oriented (#var_set state) (name, residue) then
         boolSyntax.mk_eq (name, residue)
@@ -5854,15 +5853,19 @@ local
         (state_define state [definition], theorem)
       end
     fun ordinary_candidates name =
-      List.map (fn residue => (name, residue))
-        (List.filter (fn residue =>
-          Type.compare (Term.type_of residue, Term.type_of name) = EQUAL andalso
-          not (Term.aconv residue name) andalso not (contains name residue))
-          (Library.subterms target))
+      let val occurs = Term.var_occurs name in
+        List.map (fn residue => (name, residue))
+          (List.filter (fn residue =>
+            Type.compare (Term.type_of residue, Term.type_of name) = EQUAL
+            andalso not (Term.aconv residue name) andalso not (occurs residue))
+            (Portable.HOLSusp.force subterms))
+      end
     fun equality_with_name name equation =
       let val (left, right) = boolSyntax.dest_eq equation in
-        if Term.aconv left name andalso not (contains name right) then right
-        else if Term.aconv right name andalso not (contains name left) then left
+        if Term.aconv left name andalso not (Term.var_occurs name right)
+        then right
+        else if Term.aconv right name andalso not (Term.var_occurs name left)
+        then left
         else raise ERR "z3_intro_def_general" "equality has another name"
       end
     fun conditional_candidate name =
@@ -5971,9 +5974,9 @@ local
     val _ = if Term.type_of lvar = Term.type_of rvar then ()
       else raise ERR "abs_congruence" "lambda binder type mismatch"
     val var =
-      if not (List.exists (Term.term_eq lvar) (Term.free_vars r)) then
+      if not (Term.var_occurs lvar r) then
         lvar
-      else if not (List.exists (Term.term_eq rvar) (Term.free_vars l)) then
+      else if not (Term.var_occurs rvar l) then
         rvar
       else
         Term.genvar (Term.type_of lvar)
@@ -11178,8 +11181,7 @@ local
           (fn (entry, _) => case prove_self_word_identity entry of
               SOME proof => (entries, (definition, proof) :: laws)
             | NONE => (entry :: entries, laws))
-      val (entries, identities) = List.foldl identity ([], [])
-        (List.filter is_oriented originals)
+      val (entries, identities) = List.foldl identity ([], []) originals
       val active = HOLset.addList (Term.empty_tmset,
         List.map (fn (definition, _, _, _, _) => definition) entries)
       val graph = G.new ()
@@ -11212,8 +11214,7 @@ local
             val () = opened := Redblackmap.insert
               (!opened, G.node_id node, saved)
           in saved end
-      val nodes = List.map (open_node o #node) imported
-      val sources = List.take (nodes, List.length originals)
+      val sources = List.map (open_node o #node) imported
       val needed = List.mapPartial (fn (original, node) =>
         if HOLset.member (active, original) then SOME node else NONE)
         (ListPair.zip (originals, sources))
@@ -11223,7 +11224,7 @@ local
          applies the one final substitution to the ordinary theorem below;
          unrelated retained binders gain no new opening quota. The public
          remove_hyps/goal checks retain their original authority. *)
-      val roots = nodes @ allocated
+      val roots = sources @ allocated
       fun exact node proof = Thm.EQ_MP
         (Thm.ALPHA (Thm.concl proof) (G.representative graph node)) proof
       val identity_table = List.foldl (fn ((term, proof), table) =>
@@ -11330,17 +11331,19 @@ local
          spelling. Reuse it in native images rather than cloning its DAG and
          forcing PROVE_HYP to compare two unfolded trees. This chooses syntax
          only; every discharge still has its own checked theorem below. *)
-      val original_vector = Vector.fromList originals
       val native_images = ref (if not large_original then
           Redblackmap.mkDict Int.compare
-        else List.foldl (fn (row : E.definition, table) =>
-          if R.node resolution (#residue row) <> #residue row then table
-          else let
-            val (left, right) = boolSyntax.dest_eq
-              (Vector.sub (original_vector, #occurrence row))
-            val term = if #name_on_left row then right else left
-          in Redblackmap.insert (table, G.node_id (#residue row), term) end)
-          (Redblackmap.mkDict Int.compare) (E.definitions environment))
+        else let
+          val original_vector = Vector.fromList originals
+        in List.foldl (fn (row : E.definition, table) =>
+            if R.node resolution (#residue row) <> #residue row then table
+            else let
+              val (left, right) = boolSyntax.dest_eq
+                (Vector.sub (original_vector, #occurrence row))
+              val term = if #name_on_left row then right else left
+            in Redblackmap.insert (table, G.node_id (#residue row), term) end)
+            (Redblackmap.mkDict Int.compare) (E.definitions environment)
+        end)
       fun native node = if not large_original then G.representative graph node
         else case Redblackmap.peek (!native_images, G.node_id node) of
           SOME term => term
@@ -11406,11 +11409,12 @@ local
          keeps their irrelevant bindings out of the native input traversal.
          Ineligible shapes use the unchanged one-shot path, never a refusal.
          Both paths instantiate the input at most once. *)
-      val retained = HOLset.listItems (HOLset.difference
-        (Thm.hypset discharged_thm,
-         HOLset.addList (Term.empty_tmset, originals)))
       val projection = if not large_original then NONE else
-        Z3_DefinitionProjection.prepare
+        let
+          val retained = HOLset.listItems (HOLset.difference
+            (Thm.hypset discharged_thm,
+             HOLset.addList (Term.empty_tmset, originals)))
+        in Z3_DefinitionProjection.prepare
           {assignments = substitutions, definitions = List.map
              (fn (original, source, proof) =>
                {source = original, proof = proof,
@@ -11418,6 +11422,7 @@ local
                   (Option.valOf (G.free_variable_nodes graph source))})
              witnessed,
            retained = retained, conclusion = Thm.concl discharged_thm}
+        end
       val (substitution, proofs) = case projection of NONE =>
           (substitutions, hyp_thms)
         | SOME plan => (Z3_DefinitionProjection.substitutions plan,
@@ -12838,11 +12843,11 @@ in
         (conclusion :: premise_terms @ variable_terms)
       (* No fresh variable authority. Bind only the original actual parsed
          solver-variable nodes; ordinary Source variables keep their role. *)
-      val known = List.foldl (fn (node,set) => HOLset.addList (set,
-        Term.free_vars (ReplayGraph.representative graph node)))
+      val known = List.foldl (fn (node,set) =>
+        Term.FVL [ReplayGraph.representative graph node] set)
         Term.empty_tmset (law :: #vars proof)
       val _ = List.app (fn term => if HOLset.isSubset
-        (HOLset.addList (Term.empty_tmset,Term.free_vars term),known)
+        (Term.FVL [term] Term.empty_tmset,known)
         then () else raise Conv.UNCHANGED) recorded
       val original_nodes = case named_definitions of SOME nodes => nodes
         | NONE =>
