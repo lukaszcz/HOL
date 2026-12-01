@@ -94,7 +94,7 @@ struct
      closes with bounded checked METIS. *)
   fun set_extensional_prove t =
     with_metis_limit (fn () =>
-      Tactical.prove (t,
+      Tactical.default_prover (t,
         Tactical.THEN
           (bossLib.RW_TAC (bossLib.srw_ss()) (set_rewrites_for t),
           bossLib.METIS_TAC []))) ()
@@ -143,7 +143,7 @@ struct
 
   fun general_array_prove t =
     with_metis_limit (fn () =>
-      Tactical.prove (t,
+      Tactical.default_prover (t,
         Tactical.THEN (bossLib.RW_TAC array_ss [
             combinTheory.UPDATE_def,
             combinTheory.APPLY_UPDATE_THM,

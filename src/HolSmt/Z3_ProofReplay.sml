@@ -1834,6 +1834,32 @@ local
   val ground_subterm_eval_max_calls = 8
   val ground_subterm_eval_steps_per_call = 100000
 
+  (* [with_eval_steps n f x]: [f x] in which this thread's EVAL stops
+     rewriting after [n] rewrites in all, as bossLib.EVALn does, keeping
+     what it has rewritten.
+     EVALn installs its counting stopper in computeLib.stoppers, one ref
+     for the whole process, for the extent of the call: every other
+     thread's evaluation is cut at the same count meanwhile, and two
+     interleaved calls can leave a spent stopper installed.  This one is
+     installed once, when this structure loads, counts per thread, and
+     defers to the stopper found there. *)
+  local
+    val steps_left : int ref Thread_Data.var = Thread_Data.var ()
+    val previous = !computeLib.stoppers
+    fun previous_stop head =
+      case previous of SOME f => f head | NONE => false
+    fun stop head =
+      case Thread_Data.get steps_left of
+          SOME left =>
+            if !left <= 0 then true
+            else (left := !left - 1; previous_stop head)
+        | NONE => previous_stop head
+    val () = computeLib.stoppers := SOME stop
+  in
+    fun with_eval_steps n f x =
+      Thread_Data.setmp steps_left (SOME (ref n)) f x
+  end
+
   (* One bounded pass over an arithmetic obligation.  At an open node the
      conversion visits each immediate child once.  At a closed compound it
      spends one EVAL budget: a changed compound is selected and its children
@@ -1864,7 +1890,8 @@ local
                Int.toString ground_subterm_eval_max_calls ^
                " closed-compound attempts")
           val _ = calls := !calls + 1
-          val th = bossLib.EVALn ground_subterm_eval_steps_per_call tm
+          val th = with_eval_steps ground_subterm_eval_steps_per_call
+            bossLib.EVAL tm
           val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl th)
         in
           if lhs ~~ rhs then raise Conv.UNCHANGED else th
@@ -4279,7 +4306,7 @@ local
       SmtResource.with_resource_step_time category case_id
         (fn target =>
           (SmtResource.check_resource_goal category case_id target;
-           Tactical.prove (target,
+           Tactical.default_prover (target,
              Tactical.REPEAT Tactic.COND_CASES_TAC THEN
              Tactical.REPEAT (POP_ASSUM MP_TAC) THEN
              Tactic.CONV_TAC Library.replay_BBLAST_CONV))) target
@@ -9230,7 +9257,7 @@ local
          the actual simplification and propositional phases inside the
          complete converter; no speculative word-equality shortcut
          precedes this route. *)
-      profile "th_lemma[bv](3)(COND_BBLAST)" Tactical.prove (t,
+      profile "th_lemma[bv](3)(COND_BBLAST)" Tactical.default_prover (t,
         Tactical.THEN
           (COND_REWRITE_TAC, Tactic.CONV_TAC PROFILED_BBLAST_CONV))
   end
@@ -9636,7 +9663,7 @@ local
           exact
         end
       fun contextual_arith_prove target =
-        Tactical.prove (target,
+        Tactical.default_prover (target,
           Tactical.THEN
             (Tactical.REPEAT Tactic.STRIP_TAC,
              Tactical.THEN
@@ -9659,7 +9686,7 @@ local
             | _ => raise ERR "conditional_endpoint_prove"
                 "not a one-guard endpoint clause"
         in
-          Tactical.prove (target,
+          Tactical.default_prover (target,
             Tactical.THEN
               (Tactical.REPEAT Tactic.STRIP_TAC,
                Tactical.THEN
@@ -11563,6 +11590,7 @@ in
     ground_subterm_eval_max_nodes
   val ground_subterm_eval_max_calls_for_test =
     ground_subterm_eval_max_calls
+  val with_eval_steps_for_test = with_eval_steps
   fun new_fp_field_cache_for_test () = #field_law (new_fp_context ())
   fun new_fp_node_index_for_test () = #node_id (new_fp_context ())
   fun new_fp_conversion_caches_for_test () =

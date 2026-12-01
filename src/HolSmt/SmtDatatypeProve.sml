@@ -1144,9 +1144,9 @@ struct
       (* Retry simplification, never an entire split search: each branch
          must retain its original initial-subterm split budget. *)
       else if fallback then with_exported_rewrites (fn ss =>
-        Tactical.prove (t,datatype_split_fixpoint_tac ss thms cap (ref 0)
-          budget))
-      else Tactical.prove (t,
+        Tactical.default_prover (t,
+          datatype_split_fixpoint_tac ss thms cap (ref 0) budget))
+      else Tactical.default_prover (t,
         datatype_split_fixpoint_tac numLib.std_ss thms cap (ref 0) budget)
     end
 
@@ -1168,7 +1168,7 @@ struct
           if ty = Type.bool orelse not (has_constructors ty) then
             raise ERR "acyclicity_prove" "not a datatype equality"
           else
-            Tactical.prove (boolSyntax.mk_neg eq,
+            Tactical.default_prover (boolSyntax.mk_neg eq,
               Tactical.EVERY [
                 Tactic.DISCH_TAC,
                 Tactic.ASSUME_TAC (Thm.AP_TERM size_fn (Thm.ASSUME eq)),
