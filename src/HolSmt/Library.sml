@@ -939,13 +939,18 @@ struct
         end
       val theta = List.map (fn theorem =>
         {redex = variable theorem, residue = theorem}) definitions
+      val definition_count = List.length definitions
 
       (* SUBST_CONV first replaces template variables by fresh holes using
          Term.subst. Both kernels' substitution maps keep the last supplied
          entry for a duplicate redex; only that hole selects a theorem in
-         SUBST. Search in that order, without inspecting unused residues. *)
-      val prospective_rules = List.rev (List.map (fn {redex,residue} =>
-        (redex, boolSyntax.rhs (Thm.concl residue), ref NONE)) theta)
+         SUBST. Prepending puts each name's candidates in that order. *)
+      val prospective_rules = List.map (fn {redex,residue} =>
+        (redex, boolSyntax.rhs (Thm.concl residue), ref NONE)) theta
+      val prospective_names = Susp.delay (fn () =>
+        List.foldl (fn (rule as (redex,_,_),index) =>
+          extend_dict ((#1 (Term.dest_var redex),rule),index))
+          (Redblackmap.mkDict String.compare) prospective_rules)
       fun residue_size (rhs, cached) = case !cached of SOME size => size
         | NONE =>
             let val size = case
@@ -988,10 +993,16 @@ struct
             | selected variable ((redex,rhs,cached)::rest) =
                 if same_variable variable redex then residue_size (rhs,cached)
                 else selected variable rest
+          fun candidates variable =
+            case prospective_rules of
+              [] => []
+            | [_] => prospective_rules
+            | _ => Option.getOpt (Redblackmap.peek
+                (Susp.force prospective_names,#1 (Term.dest_var variable)),[])
           fun walk shadowed term =
             if Term.is_var term then
               if List.exists (fn bound => same_variable bound term) shadowed
-              then 1 else selected term prospective_rules
+              then 1 else selected term (candidates term)
             else if Term.is_comb term then
               let val (operator,operand) = Term.dest_comb term
                   val left = walk shadowed operator
@@ -1120,7 +1131,7 @@ struct
           and discover_binder node =
             let
               val term = G.representative graph node
-              val theorem = binder (List.length definitions) term
+              val theorem = binder definition_count term
               val right = boolSyntax.rhs (Thm.concl theorem)
             in
               if Portable.pointer_eq (term,right) then
@@ -1160,7 +1171,7 @@ struct
                                   binder_refusal () else ()
                         val step = Drule.SUBST_CONV theta term term
                         val right = boolSyntax.rhs (Thm.concl step)
-                      in ignore (binder (List.length definitions) right) end
+                      in ignore (binder definition_count right) end
                   | _ => ()
                 val _ = probed := Redblackset.add (!probed,G.node_id node)
               in () end
@@ -1281,7 +1292,7 @@ struct
         end
     in
       if List.null definitions then Thm.REFL target
-      else normalize (List.length definitions) target
+      else normalize definition_count target
     end
   end
 

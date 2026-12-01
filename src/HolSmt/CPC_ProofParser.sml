@@ -5763,41 +5763,51 @@ end
                      if key=symbol_key token then NONE else walk rest)
             in walk names end
       fun resolve environment
-          (whole as P.ConstructionOccurrence {value,role,token,children}) =
+          (P.ConstructionOccurrence {value,role,token,children}) =
         let
+          val arity = List.length children
           val _ = B.syntax_spend backend
-            (1 + IntInf.fromInt (List.length children))
+            (1 + IntInf.fromInt arity)
           fun rebuild children = P.ConstructionOccurrence
             {value=value,role=role,token=token,children=children}
+          fun resolve_children environment =
+            (* Keep delta_map's recursion bounded for wide operators. *)
+            if arity > 32 then Lib.DIFF
+              (rebuild (List.map (Lib.delta_apply (resolve environment))
+                children))
+            else
+              case Lib.delta_map (resolve environment) children of
+                Lib.SAME => Lib.SAME
+              | Lib.DIFF children => Lib.DIFF (rebuild children)
         in case role of
             P.ConstructionAtom =>
-              (case lookup token environment of NONE => whole
-               | SOME (stamp,occurrence) => P.ConstructionOccurrence
+              (case lookup token environment of NONE => Lib.SAME
+               | SOME (stamp,occurrence) => Lib.DIFF
+                   (P.ConstructionOccurrence
                    {value=value,role=P.ConstructionReference stamp,
-                    token=token,children=[occurrence]})
+                    token=token,children=[occurrence]}))
           | P.ConstructionLet names =>
               let
-                val rhs = List.map (resolve environment)
+                val rhs = List.map (Lib.delta_apply (resolve environment))
                   (List.take (children,List.length names))
                 (* Elaboration substitutes values, not occurrence roles.
                    Keep a term LET's lexical uses atomic; in particular a
                    use of c cannot supply the immediate slots of its RHS.
                    RHSs see the outer frame (simultaneous LET). *)
-                val body = resolve (extend (List.map #1 names) environment)
+                val body = Lib.delta_apply
+                  (resolve (extend (List.map #1 names) environment))
                   (List.last children)
-              in rebuild (rhs @ [body]) end
+              in Lib.DIFF (rebuild (rhs @ [body])) end
           | P.ConstructionBinder {variables,...} =>
               let val masks = List.concat (List.map (fn (key,name,_) =>
                     [key,symbol_key name]) variables)
-              in rebuild (List.map (resolve (extend masks environment))
-                children)
-              end
-          | _ => rebuild (List.map (resolve environment) children)
+              in resolve_children (extend masks environment) end
+          | _ => resolve_children environment
         end
       fun locate (term:'a F.constructed_term) : 'a F.constructed_term =
         {node= #node term,scope= #scope term,
          source_syntax= #source_syntax term,binder_blocks= #binder_blocks term,
-         occurrence=resolve empty (#occurrence term)}
+         occurrence=Lib.delta_apply (resolve empty) (#occurrence term)}
       fun define (name,term:'a F.constructed_term) =
         definitions := Redblackmap.insert
           (!definitions,symbol_key name,binding (#occurrence term))

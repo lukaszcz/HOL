@@ -3806,10 +3806,8 @@ local
       val all_subterms = List.rev (!inventory)
     in (#infer analysis) state regime
       all_subterms terms
-      (fn predicate => Redblackmap.foldl
-        (fn (ty,_,found) => found orelse predicate ty) false tydict)
-      (fn predicate => Redblackmap.foldl
-        (fn (key,_,found) => found orelse predicate key) false tmdict)
+      (fn predicate => Redblackmap.existsi (predicate o Lib.fst) tydict)
+      (fn predicate => Redblackmap.existsi (predicate o Lib.fst) tmdict)
     end
 
   fun infer_features regime terms tydict tmdict =
@@ -7276,15 +7274,16 @@ local
       else
         let val (acc, smtlibs) = Lib.foldl_map translate ((tydict, tmdict), ts)
         in (acc, ts, smtlibs, []) end
-    val (acc, negated) = translate (acc, boolSyntax.mk_neg t)
-    val terms = ts @ [boolSyntax.mk_neg t]
+    val denied = boolSyntax.mk_neg t
+    val (acc, negated) = translate (acc, denied)
+    val terms = ts @ [denied]
     val smtlibs = smtlibs @ [negated]
     val (tydict, tmdict) = acc
     val features =
       infer_features regime terms tydict tmdict
     (* QF_AX allows constants and free sorts, but no non-nullary UF. *)
-    val has_nonnullary_uf = Redblackmap.foldl
-      (fn ((_,arity),_,found) => found orelse arity > 0) false tmdict
+    val has_nonnullary_uf = Redblackmap.existsi
+      (fn ((_,arity),_) => arity > 0) tmdict
     val {logic=selected_logic,reason} =
       outbound_select_logic_with_uf regime has_nonnullary_uf policy features
     (* Metadata is public lazily, so retain the query's collection state for
