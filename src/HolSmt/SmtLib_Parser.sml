@@ -5408,18 +5408,19 @@ local
 
   and function_signature_mismatch_detail name arg_sorts signatures =
     let
-      val arity_matches =
-        List.filter
+      val arity = List.length arg_sorts
+      val arity_match =
+        List.find
           (fn {domain, ...}: function_signature =>
-            List.length domain = List.length arg_sorts)
+            List.length domain = arity)
           signatures
     in
-      case arity_matches of
-        [] =>
+      case arity_match of
+        NONE =>
           "function arity mismatch: wrong number of arguments for '" ^ name ^
           "': actual sorts " ^
           sort_list_to_string arg_sorts
-      | {domain, ...} :: _ =>
+      | SOME {domain, ...} =>
           "argument sort mismatch for '" ^ name ^ "': expected sorts " ^
           sort_list_to_string domain ^ ", actual sorts " ^
           sort_list_to_string arg_sorts
@@ -5430,18 +5431,22 @@ local
       val arg_terms = List.map checked_term args
       val arg_sorts = List.map checked_sort args
       val arg_surface = List.map checked_surface_sort args
-      val arity_matches =
-        List.filter
-          (fn {domain, ...}: function_signature =>
-            List.length domain = List.length arg_sorts)
-          signatures
-      val exact = Lib.get_first
-        (instantiate_signature context arg_sorts arg_surface) arity_matches
+      val arity = List.length args
+      fun search [] matching_arity = (NONE, matching_arity)
+        | search ((candidate : function_signature) :: rest) matching_arity =
+            if List.length (#domain candidate) <> arity then
+              search rest matching_arity
+            else
+              case instantiate_signature context arg_sorts arg_surface
+                  candidate of
+                NONE => search rest true
+              | some => (some, true)
+      val (exact, matching_arity) = search signatures false
       fun map_signature ({domain, range_surface, ...}: function_signature) =
         List.null domain andalso
         (case range_surface of MapSort _ => true | _ => false)
       fun ranked_underapplication ({domain, ...}: function_signature) =
-        List.length arg_sorts < List.length domain
+        arity < List.length domain
       fun mismatch () =
         let
           val actual =
@@ -5464,7 +5469,7 @@ local
             surface_sort = range_surface
           }
       | NONE =>
-          if not (List.null arity_matches) then mismatch ()
+          if matching_arity then mismatch ()
           else
             (case List.find map_signature signatures of
                SOME {tm, range, range_surface, ...} =>

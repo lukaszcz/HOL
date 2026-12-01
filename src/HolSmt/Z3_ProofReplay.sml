@@ -11154,8 +11154,7 @@ local
           (fn (entry, _) => case prove_self_word_identity entry of
               SOME proof => (entries, (definition, proof) :: laws)
             | NONE => (entry :: entries, laws))
-      val (entries, identities) = List.foldl identity ([], [])
-        (List.filter is_oriented originals)
+      val (entries, identities) = List.foldl identity ([], []) originals
       val active = HOLset.addList (Term.empty_tmset,
         List.map (fn (definition, _, _, _, _) => definition) entries)
       val graph = G.new ()
@@ -11188,8 +11187,7 @@ local
             val () = opened := Redblackmap.insert
               (!opened, G.node_id node, saved)
           in saved end
-      val nodes = List.map (open_node o #node) imported
-      val sources = List.take (nodes, List.length originals)
+      val sources = List.map (open_node o #node) imported
       val needed = List.mapPartial (fn (original, node) =>
         if HOLset.member (active, original) then SOME node else NONE)
         (ListPair.zip (originals, sources))
@@ -11199,7 +11197,7 @@ local
          applies the one final substitution to the ordinary theorem below;
          unrelated retained binders gain no new opening quota. The public
          remove_hyps/goal checks retain their original authority. *)
-      val roots = nodes @ allocated
+      val roots = sources @ allocated
       fun exact node proof = Thm.EQ_MP
         (Thm.ALPHA (Thm.concl proof) (G.representative graph node)) proof
       val identity_table = List.foldl (fn ((term, proof), table) =>
@@ -11306,17 +11304,19 @@ local
          spelling. Reuse it in native images rather than cloning its DAG and
          forcing PROVE_HYP to compare two unfolded trees. This chooses syntax
          only; every discharge still has its own checked theorem below. *)
-      val original_vector = Vector.fromList originals
       val native_images = ref (if not large_original then
           Redblackmap.mkDict Int.compare
-        else List.foldl (fn (row : E.definition, table) =>
-          if R.node resolution (#residue row) <> #residue row then table
-          else let
-            val (left, right) = boolSyntax.dest_eq
-              (Vector.sub (original_vector, #occurrence row))
-            val term = if #name_on_left row then right else left
-          in Redblackmap.insert (table, G.node_id (#residue row), term) end)
-          (Redblackmap.mkDict Int.compare) (E.definitions environment))
+        else let
+          val original_vector = Vector.fromList originals
+        in List.foldl (fn (row : E.definition, table) =>
+            if R.node resolution (#residue row) <> #residue row then table
+            else let
+              val (left, right) = boolSyntax.dest_eq
+                (Vector.sub (original_vector, #occurrence row))
+              val term = if #name_on_left row then right else left
+            in Redblackmap.insert (table, G.node_id (#residue row), term) end)
+            (Redblackmap.mkDict Int.compare) (E.definitions environment)
+        end)
       fun native node = if not large_original then G.representative graph node
         else case Redblackmap.peek (!native_images, G.node_id node) of
           SOME term => term
@@ -11382,11 +11382,12 @@ local
          keeps their irrelevant bindings out of the native input traversal.
          Ineligible shapes use the unchanged one-shot path, never a refusal.
          Both paths instantiate the input at most once. *)
-      val retained = HOLset.listItems (HOLset.difference
-        (Thm.hypset discharged_thm,
-         HOLset.addList (Term.empty_tmset, originals)))
       val projection = if not large_original then NONE else
-        Z3_DefinitionProjection.prepare
+        let
+          val retained = HOLset.listItems (HOLset.difference
+            (Thm.hypset discharged_thm,
+             HOLset.addList (Term.empty_tmset, originals)))
+        in Z3_DefinitionProjection.prepare
           {assignments = substitutions, definitions = List.map
              (fn (original, source, proof) =>
                {source = original, proof = proof,
@@ -11394,6 +11395,7 @@ local
                   (Option.valOf (G.free_variable_nodes graph source))})
              witnessed,
            retained = retained, conclusion = Thm.concl discharged_thm}
+        end
       val (substitution, proofs) = case projection of NONE =>
           (substitutions, hyp_thms)
         | SOME plan => (Z3_DefinitionProjection.substitutions plan,
