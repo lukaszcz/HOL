@@ -74,10 +74,13 @@ struct
   datatype partial_discovery = PartialDiscovery of
     {owner : unit ref,scope : scope,original : node,
      recipe : partial_recipe option,guard : unit -> unit}
+  (* [held] caches the distinct row node scopes once every row passed;
+     only their visibility can change in a legacy graph. *)
   datatype discovery_heads = DiscoveryHeads of
     {owner : unit ref,identity : unit ref,scope : scope,
      epoch : int,symbols : int,
-     rows : (node * KernelSig.kernelid * int) list}
+     rows : (node * KernelSig.kernelid * int) list,
+     held : scope list option ref}
   datatype selected_partial_discovery = SelectedPartialDiscovery of
     {heads : discovery_heads,plan : partial_discovery}
   datatype opaque_profile = OpaqueProfile of
@@ -127,10 +130,14 @@ struct
                 exact_raw : native_raw ref}
   (* Exactly one authoritative semantic representation per graph.
      FixedStorage metadata IDs below are a separate, unchanged API. *)
+  type frame = {parent : scope option, active : bool ref,
+                bindings : ((string * int), node) Redblackmap.dict}
   type legacy_index_state =
     {types:(type_key,int) Redblackmap.dict ref,
      keys:(key,node) Redblackmap.dict ref,
      entries:(int * entry) option array,
+     frames:(int * frame * IntInf.int) array,
+     metrics:(int,(IntInf.int * IntInf.int) option) Redblackmap.dict ref,
      recent:(Type.hol_type * int) list ref}
   type paid_index_state =
     {owner:unit ref,root:scope,meter:R.scope_meter,epoch:int,symbols:int,
@@ -139,8 +146,6 @@ struct
      empty_placeholders:Term.term R.int_map}
   datatype semantic_indices = LegacyIndices of legacy_index_state
     | PaidIndices of paid_index_state
-  type frame = {parent : scope option, active : bool ref,
-                bindings : ((string * int), node) Redblackmap.dict}
   datatype node_observation = NodeObservation of
     {creations : IntInf.int ref,accesses : IntInf.int ref,
      hits : IntInf.int ref,misses : IntInf.int ref}
@@ -220,6 +225,9 @@ struct
   fun new () : graph =
     let val owner = ref ()
         val root_active = ref true
+        val vacant = {parent = NONE,active = ref false,
+          bindings = Redblackmap.mkDict
+            (pair_compare String.compare Int.compare)}
     in
       {owner = owner, next = ref 0, next_scope = ref 1,
        node_observation = ref NONE,
@@ -235,7 +243,13 @@ struct
        indices = LegacyIndices
          {keys=ref (Redblackmap.mkDict key_compare),
           types=ref (Redblackmap.mkDict type_compare),
-          entries=Array.array (256,NONE),recent=ref []},
+          entries=Array.array (256,NONE),
+          (* 256 scope hints keyed by the low 8 ID bits; each vacant
+             slot holds an ID that never maps to that slot. The third
+             field is the retirement count at which check_scope last
+             completed for that scope, ~1 if never. *)
+          frames=Array.tabulate (256,fn slot => (slot+1,vacant,~1)),
+          metrics=ref (Redblackmap.mkDict Int.compare),recent=ref []},
        imports = Array.array (4093, []),
        native_raw_geometry = ref [],
        binders = ref (Redblackmap.mkDict Int.compare),
@@ -258,14 +272,29 @@ struct
          (pair_compare Int.compare Int.compare))}
     end
   fun root_scope (g : graph) = Scope {owner = #owner g, id = 0}
+  (* Slot of an ID in the 256-entry legacy hints: [id mod 256]. *)
+  fun hint_slot id = Word.toIntX (Word.andb (Word.fromInt id,0w255))
+  fun legacy_scope_frame (g : graph) frames slot id =
+    case R.peek_int (!(#scopes g),id) of
+        SOME frame => (Array.update (frames,slot,(id,frame,~1));frame)
+      | NONE => raise ERR "scope" "unknown scope"
   fun scope_frame (g : graph) (Scope {owner,id}) =
     case #indices g of
-        LegacyIndices _ =>
+        LegacyIndices state =>
           if owner <> #owner g then
             raise ERR "scope" "scope belongs to a different graph"
-          else (case R.peek_int (!(#scopes g),id) of
-              SOME frame => frame
-            | NONE => raise ERR "scope" "unknown scope")
+          else
+            let
+              (* Legacy scopes only append and a frame is never replaced,
+                 so a direct-mapped hint (256 slots) is exact when its
+                 complete ID matches. The persistent map stays
+                 authoritative; paid programmes stay unchanged. *)
+              val frames = #frames state
+              val slot = hint_slot id
+              val (saved,frame,_) = Array.sub (frames,slot)
+            in if saved = id then frame
+               else legacy_scope_frame g frames slot id
+            end
       | PaidIndices p =>
           let val meter= #meter p
               val _=R.scope_meter_charge meter 64
@@ -438,7 +467,30 @@ struct
           raise ERR "scope" "scope is closed"
         else ()
       end
-    | _ =>
+    | Scope {owner,id} =>
+      (case #indices g of
+          LegacyIndices state =>
+            let
+              (* A legacy frame's active cell is cleared only by
+                 close_scope, which also advances scope_retirements, and
+                 parent links never change. A walk that completed at the
+                 current count therefore still succeeds. *)
+              val frames = #frames state
+              val slot = hint_slot id
+              val retirements = !(#scope_retirements g)
+              val (saved,_,checked) = Array.sub (frames,slot)
+            in
+              if saved = id andalso checked = retirements andalso
+                 owner = #owner g then ()
+              else
+                (check_scope_frame g scope;
+                 case Array.sub (frames,slot) of (held,frame,_) =>
+                   if held = id then
+                     Array.update (frames,slot,(id,frame,retirements))
+                   else ())
+            end
+        | PaidIndices _ => check_scope_frame g scope)
+  and check_scope_frame g scope =
     let val {parent,active,...} = scope_frame g scope in
       if not (!active) then raise ERR "scope" "scope is closed"
       else case parent of NONE => () | SOME parent => check_scope g parent
@@ -529,6 +581,10 @@ struct
         val next = !(#scope_retirements g) + 1
     in validation_change g;
        #active frame := false;#scope_retirements g := next end
+  fun legacy_entry (g : graph) entries slot id =
+    case R.peek_int (!(#nodes g),id) of
+        SOME result => (Array.update (entries,slot,SOME (id,result));result)
+      | NONE => raise ERR "node" "unknown node"
   fun entry (g : graph) (Node {owner,id}) : entry =
     case #indices g of
         LegacyIndices state =>
@@ -540,18 +596,12 @@ struct
                  with both owner and complete ID checked on every hit. No
                  lookup grows/copies a backing table. The persistent map
                  remains authoritative; paid programmes stay unchanged. *)
-              val slot = id mod Array.length (#entries state)
-              val found = if id < 0 then NONE
-                else case Array.sub (#entries state,slot) of
-                    SOME (saved,result) => if saved=id then SOME result
-                      else NONE
-                  | NONE => NONE
-              val result = case found of SOME result => result
-                | NONE => case R.peek_int (!(#nodes g),id) of
-                    SOME result =>
-                      (Array.update (#entries state,slot,SOME (id,result));
-                       result)
-                  | NONE => raise ERR "node" "unknown node"
+              val entries = #entries state
+              val slot = hint_slot id
+              val result = case Array.sub (entries,slot) of
+                  SOME (saved,result) => if saved=id then result
+                    else legacy_entry g entries slot id
+                | NONE => legacy_entry g entries slot id
             in observe_node g #accesses;result end
       | PaidIndices p =>
           let val meter= #meter p
@@ -3062,7 +3112,7 @@ struct
     in result end
 
   fun validate_discovery_heads (g : graph) caller
-      (DiscoveryHeads {owner,scope,epoch,symbols,rows,...}) =
+      (DiscoveryHeads {owner,scope,epoch,symbols,rows,held=cache,...}) =
     let val _ = if owner = #owner g then () else
           raise ERR "validate_discovery_heads" "foreign graph selection"
         val _ = check_scope g caller val _ = check_scope g scope
@@ -3077,7 +3127,25 @@ struct
                  type_id g node = ty then () else
                raise ERR "validate_discovery_heads" "held head changed"
            | _ => raise ERR "validate_discovery_heads" "head is not constant")
-    in List.app held rows end
+        fun distinct ((node,_,_),seen) =
+          let val current = node_scope g node
+          in if List.exists (fn s => s = current) seen then seen
+             else current :: seen end
+    in
+      (* Legacy node entries are immutable, so after one complete pass
+         only row scope visibility can change. Observed access counts and
+         paid graphs keep the original per-row checks. *)
+      case (#indices g,!(#node_observation g)) of
+          (LegacyIndices _,NONE) =>
+            (case !cache of
+                SOME scopes =>
+                  if List.all (scope_visible g scope) scopes then ()
+                  else List.app held rows
+              | NONE =>
+                  (List.app held rows;
+                   cache := SOME (List.foldl distinct [] rows)))
+        | _ => List.app held rows
+    end
 
   fun record_discovery_heads (g : graph) scope {heads,maximum,step} =
     let
@@ -3101,7 +3169,7 @@ struct
            raise ERR "record_discovery_heads" "scope/epoch/action retired";
          validate_discovery_heads g scope (DiscoveryHeads
            {owner= #owner g,identity=identity,scope=scope,epoch=epoch,
-            symbols=symbols,rows= !rows}))
+            symbols=symbols,rows= !rows,held=ref NONE}))
       fun visit node =
         let val _ = valid () val _ = usable g scope node
             val _ = if !remaining > 0 then remaining := !remaining-1 else
@@ -3116,7 +3184,8 @@ struct
       fun build () =
         let val _ = List.app visit heads val _ = valid ()
         in DiscoveryHeads {owner= #owner g,identity=identity,scope=scope,
-          epoch=epoch,symbols=symbols,rows=List.rev (!rows)} end
+          epoch=epoch,symbols=symbols,rows=List.rev (!rows),
+          held=ref NONE} end
       val answer = build () handle primary =>
         (running := false;#partial_running g := NONE;raise primary)
       val _ = running := false val _ = #partial_running g := NONE
@@ -4935,9 +5004,16 @@ struct
     | PolicyMetricJoin of node * int * node list
   (* Memoize real owned constructors, then sum each child incidence. No
      cached saturated int is an exact metric or a caller-supplied bound. *)
-  fun policy_node_metrics g root =
+  fun policy_node_metrics (g : graph) root =
     let
-      val memo=ref (Redblackmap.mkDict Int.compare)
+      (* Legacy views are immutable and acyclic, so completed metrics of
+         this graph's nodes stay exact across calls. Paid or observed
+         graphs and foreign roots keep the original per-call memo. *)
+      val memo=case (#indices g,!(#node_observation g),root) of
+          (LegacyIndices state,NONE,Node {owner,...}) =>
+            if owner = #owner g then #metrics state
+            else ref (Redblackmap.mkDict Int.compare)
+        | _ => ref (Redblackmap.mkDict Int.compare)
       val pending=ref (Redblackset.empty Int.compare)
       fun save current result =
         (memo := Redblackmap.insert (!memo,node_id current,result);

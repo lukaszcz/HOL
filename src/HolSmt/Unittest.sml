@@ -35289,6 +35289,47 @@ in
     boolTheory.TRUTH ([], boolSyntax.F)
 end
 
+(* Legacy-graph hint caches: a checked scope stays checked only until the
+   next retirement, and observed node accesses never see a warm cache. *)
+local structure G = SmtReplayGraph in
+fun replay_graph_legacy_cache_contracts () =
+let
+  val g = G.new ()
+  val root = G.root_scope g
+  val parent = G.new_scope g root []
+  val child = G.new_scope g parent []
+  val sibling = G.new_scope g root []
+  val first = G.scope_retirement_epoch g child
+  val _ = assert (G.scope_retirement_epoch g child = first,
+    "repeated scope check changed the retirement epoch")
+  val _ = G.close_scope g sibling
+  val _ = assert (G.scope_retirement_epoch g child = first + 1,
+    "unrelated retirement was not counted for a live scope")
+  val _ = G.close_scope g parent
+  val _ = expect_hol_error_contains "closed ancestor" "scope is closed"
+    (fn () => G.scope_retirement_epoch g child)
+  val t = G.constant g root boolSyntax.T
+  val node = G.application g root (G.constant g root boolSyntax.negation,t)
+  val heads = G.record_discovery_heads g root
+    {heads = [t],maximum = 1,step = fn () => ()}
+  fun accesses action =
+    #node_accesses (#2 (G.with_node_statistics g root action))
+  fun same_when_warm label action =
+    let val cold = accesses action
+        val _ = action ()
+    in
+      assert (cold > 0 andalso accesses action = cold,
+        label ^ " node accesses changed after an unobserved warm call")
+    end
+in
+  same_when_warm "discovery heads"
+    (fn () => G.validate_discovery_heads g root heads);
+  same_when_warm "node metrics" (fn () => ignore
+    (G.unfolded_nodes_with_policy g G.RawNodes
+       SmtReplayResourcePolicy.Uncapped node))
+end
+end
+
 (*****************************************************************************)
 (* actually perform tests                                                    *)
 (*****************************************************************************)
@@ -42527,6 +42568,8 @@ let
       solver_spec_rejects_bad_proof_theorem),
     (* Retires private canaries to test both declaration epochs. *)
     ("graph_native_import_geometry", SmtReplayNativeGeometryTests.run),
+    ("replay_graph_legacy_cache_contracts",
+      replay_graph_legacy_cache_contracts),
     ("source_condition_builder_contract",
       SmtReplaySourceConditionTests.run),
     ("sparse_output_schedule", sparse_output_schedule),
