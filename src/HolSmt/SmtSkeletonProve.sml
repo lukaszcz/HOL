@@ -58,41 +58,42 @@ struct
     | NodeCacheReanchorTime of Time.time
 
   val node_cache_observer =
-    ref (NONE : (node_cache_event -> unit) option)
+    ThreadCell.new (fn () => (NONE : (node_cache_event -> unit) option))
 
-  val sat_target_observer = ref (NONE : (term -> unit) option)
+  val sat_target_observer =
+    ThreadCell.new (fn () => (NONE : (term -> unit) option))
   val sat_completion_observer =
-    ref (NONE : ((term * Time.time) -> unit) option)
+    ThreadCell.new (fn () => (NONE : ((term * Time.time) -> unit) option))
 
   fun with_node_cache_observer observer action input =
     let
-      val previous = !node_cache_observer
-      fun restore () = node_cache_observer := previous
-      fun run () = (node_cache_observer := observer; action input)
+      val previous = !(node_cache_observer ())
+      fun restore () = node_cache_observer () := previous
+      fun run () = (node_cache_observer () := observer; action input)
     in
       Portable.finally restore run ()
     end
 
   fun observe_node_cache event =
-    case !node_cache_observer of
+    case !(node_cache_observer ()) of
       NONE => ()
     | SOME observer => observer event
 
   fun observe_sat_target target =
-    case !sat_target_observer of
+    case !(sat_target_observer ()) of
       NONE => ()
     | SOME observer => observer target
 
   fun with_sat_observers target_observer completion_observer action input =
     let
-      val previous_target = !sat_target_observer
-      val previous_completion = !sat_completion_observer
+      val previous_target = !(sat_target_observer ())
+      val previous_completion = !(sat_completion_observer ())
       fun restore () =
-        (sat_target_observer := previous_target;
-         sat_completion_observer := previous_completion)
+        (sat_target_observer () := previous_target;
+         sat_completion_observer () := previous_completion)
       fun run () =
-        (sat_target_observer := target_observer;
-         sat_completion_observer := completion_observer;
+        (sat_target_observer () := target_observer;
+         sat_completion_observer () := completion_observer;
          action input)
     in
       Portable.finally restore run ()
@@ -2063,7 +2064,7 @@ struct
         (fn () => #dag_nodes sat_measure)
         (fn () => SmtCircuitSat.prove_cnf (cnf, symbolic (node_id root)))
       val cnf_theorem =
-        case !sat_completion_observer of
+        case !(sat_completion_observer ()) of
           NONE => phase "skeleton/sat-search+checking"
             prove ()
         | SOME observer =>

@@ -24,16 +24,16 @@ fun sat_tracer () =
       (fn message => (Feedback.HOL_MESG ("HOL SAT: " ^ message ());
                       TextIO.flushOut TextIO.stdOut))
     else (fn _ => ())
-val replay_counts = ref ([] : (string * int) list)
+val replay_counts = ThreadCell.new (fn () => ([] : (string * int) list))
 fun count name amount =
     if not (sat_profile ()) then () else
       let val prior = case List.find (fn (saved, _) => saved = name)
-          (!replay_counts) of SOME (_, value) => value | NONE => 0 in
-        replay_counts := (name, prior + amount) ::
-          List.filter (fn (saved, _) => saved <> name) (!replay_counts)
+          (!(replay_counts ())) of SOME (_, value) => value | NONE => 0 in
+        replay_counts () := (name, prior + amount) ::
+          List.filter (fn (saved, _) => saved <> name) (!(replay_counts ()))
       end
-fun reset_replay_counts () = replay_counts := []
-fun get_replay_counts () = !replay_counts
+fun reset_replay_counts () = replay_counts () := []
+fun get_replay_counts () = !(replay_counts ())
 
 fun l2hh (h0::h1::t) = (h0,h1,t)
   | l2hh _ = raise Match
@@ -225,7 +225,7 @@ fun resolve v n0 rth0 rth1 =
         val th = PROVE_HYP th' (if n0 then rth1 else rth0)
      in th end
 
-val counter = ref 0
+val counter = ThreadCell.new (fn () => 0)
 
 (* resolve c0 against c1 wrt v *)
 fun resolveClause lfn sva cl piv rth0 c1i =
@@ -236,11 +236,12 @@ fun resolveClause lfn sva cl piv rth0 c1i =
       val n0 = (piv mod 2 = 0)
       val v = mk_resolution_var lfn sva (piv div 2)
       val rth  = resolve v n0 rth0 rth1
-      val _ = (counter:=(!counter)+1)
+      val steps = counter ()
+      val _ = steps := !steps + 1
       val _ =
-        if !counter mod 50000 = 0 then
+        if !steps mod 50000 = 0 then
           sat_tracer () (fn () =>
-            "resolution steps=" ^ Int.toString (!counter))
+            "resolution steps=" ^ Int.toString (!steps))
         else ()
     in rth end
 

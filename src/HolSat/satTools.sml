@@ -79,24 +79,25 @@ fun isSuccess s = Process.isSuccess s
 type solver_statistics = {external_calls : int,internal_calls : int}
 local
 type solver_meter = {external_calls : int ref,internal_calls : int ref}
-val solver_meter : solver_meter option ref = ref NONE
+val solver_meter : unit -> solver_meter option ref =
+  ThreadCell.new (fn () => NONE)
 in
 fun with_solver_statistics action =
   let
-    val _ = case !solver_meter of NONE => () | SOME _ =>
+    val _ = case !(solver_meter ()) of NONE => () | SOME _ =>
       raise Feedback.mk_HOL_ERR "satTools" "with_solver_statistics"
         "observation reentry"
     val fields : solver_meter =
       {external_calls = ref 0,internal_calls = ref 0}
-    val _ = solver_meter := SOME fields
+    val _ = solver_meter () := SOME fields
     val result = Exn.capture action ()
-    val _ = solver_meter := NONE
+    val _ = solver_meter () := NONE
     val observed : solver_statistics =
       {external_calls = !(#external_calls fields),
        internal_calls = !(#internal_calls fields)}
   in (Exn.release result,observed) end
 fun count_call field =
-    case !solver_meter of NONE => ()
+    case !(solver_meter ()) of NONE => ()
        | SOME fields => let val r = field fields in r := !r + 1 end
 fun sat_sysl command =
     (count_call #external_calls; SatProcess.system command)

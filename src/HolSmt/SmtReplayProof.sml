@@ -19,8 +19,9 @@ struct
     {graph : G.graph,edges : IntInf.int ref,fixed : IntInf.int ref,
      generic : IntInf.int ref,inst : IntInf.int ref,
      hits : IntInf.int ref,misses : IntInf.int ref}
-  val proof_observation = ref (NONE : proof_observation option)
-  fun observe_proof graph select = case !proof_observation of NONE => ()
+  val proof_observation =
+    ThreadCell.new (fn () => (NONE : proof_observation option))
+  fun observe_proof graph select = case !(proof_observation ()) of NONE => ()
     | SOME (ProofObservation fields) =>
         if Portable.pointer_eq (graph,#graph fields) then
           let val cell = select fields in cell := !cell+1 end
@@ -33,16 +34,16 @@ struct
       val limits = W.semantic_limits work
       fun valid () = W.validate work graph root sources limits
       val _ = valid ()
-      val _ = case !proof_observation of NONE => ()
+      val _ = case !(proof_observation ()) of NONE => ()
         | SOME _ => raise ERR "with_proof_statistics" "observation reentry"
       val fields = {graph = graph,edges = ref (0 : IntInf.int),
         fixed = ref (0 : IntInf.int),generic = ref (0 : IntInf.int),
         inst = ref (0 : IntInf.int),hits = ref (0 : IntInf.int),
         misses = ref (0 : IntInf.int)}
-      val _ = proof_observation := SOME (ProofObservation fields)
+      val _ = proof_observation () := SOME (ProofObservation fields)
       val outcome = Exn.capture (fn () =>
         let val result = action () val _ = valid () in result end) ()
-      val _ = proof_observation := NONE
+      val _ = proof_observation () := NONE
     in case outcome of Exn.Exn primary => raise primary
       | Exn.Res result =>
         let

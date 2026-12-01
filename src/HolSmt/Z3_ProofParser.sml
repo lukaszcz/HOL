@@ -172,8 +172,7 @@ local
   val z3_char_width = Arbnum.fromInt 18
   val z3_char_index_ty = fcpLib.index_type z3_char_width
   val z3_char_ty = wordsSyntax.mk_word_type z3_char_index_ty
-  val z3_char_result_terms = ref ([] : Term.term list)
-  val z3_seen_char_sort = ref false
+  val z3_char_result_terms = ThreadCell.new (fn () => ([] : Term.term list))
 
   fun is_z3_char c =
     (case Lib.total boolSyntax.dest_cond c of
@@ -182,7 +181,7 @@ local
      | NONE =>
          (case Lib.total boolSyntax.strip_comb c of
             SOME (head, _) =>
-              List.exists (Term.aconv head) (!z3_char_result_terms)
+              List.exists (Term.aconv head) (!(z3_char_result_terms ()))
           | NONE => false))
 
   fun z3_char_to_num c = wordsSyntax.mk_w2n c
@@ -451,7 +450,7 @@ local
 
   fun z3_char_type _ indices args =
     if List.null indices andalso List.null args then
-      (z3_seen_char_sort := true; z3_char_ty)
+      z3_char_ty
     else SmtLib_Theories.decline "<z3_string_tydict.Char>" "no arguments expected"
 
   val z3_string_tydict = Library.dict_from_list [
@@ -1429,9 +1428,9 @@ local
     (* Resolve once, here: everything downstream -- rule lookup, gating and
        diagnostics -- then works with a tested anchor. *)
     val z3_version = resolve_version z3_version
-    val _ = z3_char_result_terms := []
+    val _ = z3_char_result_terms () := []
     val string_witnesses = z3_string_witness_specs z3_version
-    val _ = z3_char_result_terms :=
+    val _ = z3_char_result_terms () :=
       List.mapPartial (fn (_, witness) =>
         if Type.compare (z3_result_type (Term.type_of witness), z3_char_ty) =
            EQUAL then SOME witness else NONE) string_witnesses

@@ -3807,7 +3807,7 @@ let
   val same2 = SmtLib_Datatypes.define_datatype same2_decl
   val _ = assert (#hol_types same1 <> #hol_types same2,
     "different datatype structures with the same SMT name reused a HOL type")
-  val active_count = List.length (#active (!SmtLib_Datatypes.cache))
+  val active_count = List.length (#active (SmtLib_Datatypes.cache ()))
   val type_order = SmtLib_Datatypes.cached_type_names ()
   fun check_alias ({selectors, hol_types, ...} : SmtLib_Datatypes.elaboration) =
     let
@@ -3832,10 +3832,44 @@ let
     end
   val _ = List.app (fn _ => List.app check_cache_hit
       [(same1_decl, same1), (same2_decl, same2)]) (List.tabulate (20, Lib.I))
-  val _ = assert (List.length (#active (!SmtLib_Datatypes.cache)) =
+  val _ = assert (List.length (#active (SmtLib_Datatypes.cache ())) =
       active_count, "datatype cache hits accumulated registrations")
   val _ = assert (SmtLib_Datatypes.cached_type_names () = type_order,
     "datatype cache hits changed type dependency precedence")
+  (* A group's selector builder keeps to its own group once another group
+     with the same SMT names has become the newest. *)
+  val same1_parser = SmtLib_Datatypes.define_datatype_for_parser same1_decl
+  val _ = SmtLib_Datatypes.define_datatype same2_decl
+  val same1_selector = #mk_selector_case same1_parser
+    {selector = "x", constructor = "sameMk",
+     scrutinee = Term.mk_var ("same", hd (#hol_types same1))}
+  val _ = assert (Term.type_of same1_selector = intSyntax.int_ty,
+    "an older group's selector builder used a newer group's selector")
+  (* A group defined inside a pin, since released, is not in the live
+     context: defining it again outside the pin defines it here. *)
+  val pinned_decl = datatype_command
+    "(declare-datatype PinnedA1 ((pinMk (y Int))))"
+  fun defined_count () = List.length (#defined (SmtLib_Datatypes.cache ()))
+  val before_pin = defined_count ()
+  val _ = Context.with_context (Context.snapshot ())
+    SmtLib_Datatypes.define_datatype pinned_decl
+  val _ = assert (defined_count () = before_pin,
+    "a datatype defined inside a released pin stayed in the live cache")
+  val outside_ty = hd (#hol_types (SmtLib_Datatypes.define_datatype
+    pinned_decl))
+  val _ = assert (Theory.uptodate_type outside_ty andalso
+    Option.isSome (TypeBase.fetch outside_ty),
+    "a datatype defined inside a released pin was reused outside it")
+  (* A newer group of the same SMT name, defined inside a pin, doesn't
+     resolve a field sort outside it. *)
+  val _ = Context.with_context (Context.snapshot ())
+    SmtLib_Datatypes.define_datatype
+    (datatype_command "(declare-datatype PinnedA1 ((pinMk (y Bool))))")
+  val user_ty = hd (#hol_types (define_one
+    "(declare-datatype PinUserA1 ((useMk (p PinnedA1))))"))
+  val _ = assert (constructor_args (Term.type_of
+      (hd (TypeBase.constructors_of user_ty))) = [outside_ty],
+    "a field sort resolved to a datatype defined inside a released pin")
 
   val pair_decl = define_one
     ("(declare-datatype MaybePairA1 " ^
@@ -41073,6 +41107,42 @@ fun sparse_output_schedule () =
   end
 end
 
+(* Counted shared settings: the flag stays set until the last thread
+   inside leaves, and a thread killed inside doesn't keep it set. *)
+fun shared_flag_counting () =
+let
+  val flag = ref 0
+  val setting = SmtSharedFlag.new "shared_flag_counting" (flag, 1)
+  fun until p = if p () then () else
+    (OS.Process.sleep (Time.fromMilliseconds 1); until p)
+  (* a thread inside the setting until [go] is set *)
+  fun holder () =
+    let
+      val go = Synchronized.var "go" false
+      val inside = Synchronized.var "inside" false
+      val t = Thread.fork (fn () =>
+        SmtSharedFlag.with_setting setting (fn () =>
+          (Synchronized.change inside (K true);
+           until (fn () => Synchronized.value go))) (), [])
+    in
+      until (fn () => Synchronized.value inside);
+      (t, fn () => Synchronized.change go (K true))
+    end
+  fun gone t = until (fn () => not (Thread.isActive t))
+  val (a, release_a) = holder ()
+  val (b, release_b) = holder ()
+  val () = assert (!flag = 1, "the setting is not in force inside")
+  val () = (release_a (); gone a)
+  val () = assert (!flag = 1, "the first to leave restored the flag")
+  val () = (release_b (); gone b)
+  val () = assert (!flag = 0, "the last to leave did not restore the flag")
+  val (k, _) = holder ()
+  val () = (Thread.kill k; gone k)
+  val () = SmtSharedFlag.with_setting setting (fn () => ()) ()
+in
+  assert (!flag = 0, "a thread killed inside kept the flag set")
+end
+
 fun run_unittests () =
 let
   val () = print "Running unit tests...\n\n"
@@ -41094,6 +41164,8 @@ let
     ("bag_named_obligations", bag_named_obligations),
     ("library_shared_term_walks", library_shared_term_walks),
     ("smt_pointer_table", smt_pointer_table),
+    ("module_state_lint", SmtStateLintTests.run),
+    ("shared_flag_counting", shared_flag_counting),
     ("public_wrapper_finalization", SmtPublicWrapperTests.run),
     ("rulematch_shared_contract", SmtLib_RuleMatchContractTests.run),
     ("cpc_compact_selected_dispatch", CPC_CompactReplayTests.run),

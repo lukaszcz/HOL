@@ -15,9 +15,9 @@ struct
      one_premise_returns:IntInf.int ref,
      two_premise_returns:IntInf.int ref,
      three_premise_returns:IntInf.int ref}
-  val meter : meter option ref = ref NONE
+  val meter : unit -> meter option ref = ThreadCell.new (fn () => NONE)
   fun observe action =
-    let val _ = case !meter of NONE => () | SOME _ =>
+    let val _ = case !(meter ()) of NONE => () | SOME _ =>
           raise Feedback.mk_HOL_ERR "SmtReplayRuleObservation"
             "with_statistics" "observation reentry"
         val fields : meter =
@@ -28,9 +28,9 @@ struct
            one_premise_returns=ref 0,
            two_premise_returns=ref 0,
            three_premise_returns=ref 0}
-        val _ = meter := SOME fields
+        val _ = meter () := SOME fields
         val outcome = Exn.capture action ()
-        val _ = meter := NONE
+        val _ = meter () := NONE
         val counts : statistics =
           {selected_returns= !(#selected_returns fields),
            theorem_operand_edges= !(#theorem_operand_edges fields),
@@ -47,7 +47,7 @@ struct
      theorem-argument arity, after the unchanged rule returns successfully.
      Repeated theorem arguments are repeated edges, not distinct identities. *)
   fun returned edges proof =
-    (case !meter of NONE => () | SOME fields =>
+    (case !(meter ()) of NONE => () | SOME fields =>
        let val arity = case edges of
              0 => #zero_premise_returns fields
            | 1 => #one_premise_returns fields
@@ -68,7 +68,7 @@ struct
   fun DISCH a b = returned 1 (Thm.DISCH a b)
   fun SPEC a b =
     let val proof = Thm.SPEC a b in
-      case !meter of NONE => proof
+      case !(meter ()) of NONE => proof
       | SOME fields =>
           (#spec_returns fields := !(#spec_returns fields) + 1;
            returned 1 proof)

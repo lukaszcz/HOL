@@ -260,7 +260,8 @@ fun auto_tac (_, t) (_ : Context.t) =
       handle Conv.UNCHANGED =>
         Thm.REFL t
     val t' = boolSyntax.rhs (Thm.concl t_eq_t')
-    fun quiet f x = Feedback.quiet_messages f x
+    fun quiet f x =
+      SmtSharedFlag.with_setting SmtSharedFlag.quiet_messages f x
     val t'_thm = quiet bossLib.DECIDE t'
       handle Feedback.HOL_ERR _ =>
         quiet (bossLib.METIS_PROVE []) t'
@@ -23326,8 +23327,8 @@ in
   val _ = run_postlude 138 "postlude-0213-line-21542" (fn () =>
     let
       val _ = ordinary_controls ()
-      val previous = !O.observer
-      val retained = !O.retained
+      val previous = !(O.observer ())
+      val retained = !(O.retained ())
       val theorem = Thm.ASSUME (Term.mk_var ("observed_p", Type.bool))
       fun inputs () : O.inputs =
         {domain = "profile-control", identifier = "local",
@@ -23338,10 +23339,10 @@ in
       fun invoke () = O.run inputs project action
       fun with_observer observe body =
         let
-          val saved = !O.observer
-          val _ = O.observer := observe
+          val saved = !(O.observer ())
+          val _ = O.observer () := observe
           val result = Exn.capture body ()
-          val _ = O.observer := saved
+          val _ = O.observer () := saved
         in Exn.release result end
       fun controls () =
         let
@@ -23473,8 +23474,8 @@ in
           val _ = Profile.reset_all ()
         in () end
       val result = Exn.capture controls ()
-      val _ = O.observer := previous
-      val _ = O.retained := retained
+      val _ = O.observer () := previous
+      val _ = O.retained () := retained
       val _ = Exn.release result
     in () end)
 end;
@@ -85687,9 +85688,90 @@ val _ = run_postlude 442 "drop-untranslatable-replay" (fn () =>
 
 val _ = run_postlude 443 "thread-cpu-time-limits" SmtThreadClockTests.run
 
+(* Checked calls on three threads at once, each in its own order, end as
+   the same calls run one at a time do, and leave HOL's global flags as
+   they found them.  Metis's limit and Grobner's verbosity start away from
+   the values HolSmt sets for a call, so a setting left in place shows. *)
+val _ = run_postlude 444 "concurrent-checked-calls"
+  (Lib.with_flag (metisTools.limit, {time = NONE, infs = SOME 1000000})
+  (Lib.with_flag (Grobner.verbose, true) (fn () =>
+  let
+    val solvers =
+      (if Z3.is_v4_configured () then [HolSmtLib.Z3_TAC] else []) @
+      (if CVC.is_configured () then [HolSmtLib.CVC_TAC] else [])
+    val goals = [
+      ``(p ==> q) /\ (q ==> p) <=> (p = q)``,
+      ``(x:int) + y = y + x``,
+      ``((x:int) + y = 0) = (x = ~y)``,
+      ``(x:real) <= 0 ==> (abs x = ~x)``,
+      ``LENGTH ((xs : int list) ++ ys) = LENGTH xs + LENGTH ys``,
+      ``(x : bool) IN (s UNION t) <=> x IN (t UNION s)``]
+    val calls = Vector.fromList (List.concat
+      (List.map (fn t => List.map (fn tac => (tac, t)) solvers) goals))
+    val n = Vector.length calls
+    fun outcome i =
+      let
+        val (tac, t) = Vector.sub (calls, i)
+        val th = Tactical.TAC_PROOF (([], t), tac)
+      in
+        if null (Thm.hyp th) andalso Thm.concl th ~~ t then "proved"
+        else "proved " ^ Hol_pp.thm_to_string th
+      end
+      handle e => "raised " ^ Feedback.exn_to_string e
+    fun flags () =
+      (!Feedback.emit_MESG, !Feedback.emit_WARNING,
+       !Globals.max_print_depth, !Grobner.verbose,
+       mlibMeter.limit_to_string (!metisTools.limit))
+    val flags_before = flags ()
+    val sequential = List.tabulate (n, outcome)
+    val _ = List.app (fn out => if out = "proved" then () else
+      raise Fail ("one at a time: " ^ out)) sequential
+    val context = Context.snapshot ()
+    val threads = 3
+    (* thread k starts at its own call and goes round *)
+    fun order k = List.tabulate (n, fn i => (i + k * n div threads) mod n)
+    val finished = Synchronized.var "concurrent-checked-calls" []
+    (* every thread waits here until all have started, so their calls
+       overlap *)
+    val started = Synchronized.var "concurrent-checked-calls start" 0
+    fun all_started () =
+      (Synchronized.change started (fn m => m + 1);
+       Synchronized.guarded_access started
+         (fn m => if m = threads then SOME ((), m) else NONE))
+    fun run k () =
+      let
+        val () = all_started ()
+        val result = Exn.capture (Context.with_context context (fn () =>
+          List.map (fn i => (i, outcome i)) (order k))) ()
+      in
+        Synchronized.change finished (fn done => (k, result) :: done)
+      end
+    val _ = List.tabulate (threads, fn k => Thread.fork (run k, []))
+    val results = Synchronized.guarded_access finished
+      (fn done => if length done = threads then SOME (done, done) else NONE)
+    fun check (k, result) =
+      let
+        val outcomes = Exn.release result
+        fun same (i, out) =
+          out = List.nth (sequential, i) orelse
+          raise Fail ("thread " ^ Int.toString k ^ ", call " ^
+            Int.toString i ^ ": " ^ out ^ "; one at a time: " ^
+            List.nth (sequential, i))
+      in
+        List.app (ignore o same) outcomes
+      end
+  in
+    if null solvers then
+      print "(Neither Z3 nor cvc5 configured: no concurrent calls ran.)\n"
+    else ();
+    List.app check results;
+    if flags () = flags_before then ()
+    else raise Fail "a global flag differs after the concurrent calls"
+  end)))
+
 val () =
   let
-    val expected = 444
+    val expected = 445
     val selected = length (keep_shard shard_k shard_n
       (List.tabulate (expected, fn index => index)))
     val _ = if !postlude_seen = expected andalso

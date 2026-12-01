@@ -353,8 +353,8 @@ structure Z3 = struct
   fun quiet f =
     HOLFlags.with_flags [(metisTools.metis_trace, 0)]
       (fn () =>
-        Feedback.quiet_messages
-          (fn () => Feedback.quiet_warnings (fn () => f ()) ()) ()) ()
+        SmtSharedFlag.with_setting SmtSharedFlag.quiet_messages
+          (SmtSharedFlag.with_setting SmtSharedFlag.quiet_warnings f) ()) ()
 
   val unsupported_proof_symbol_diagnostic =
     "Z3_PROOF_SYMBOL_UNSUPPORTED"
