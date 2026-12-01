@@ -41157,9 +41157,12 @@ let
        OS.Process.sleep (Time.fromSeconds 600))) (), [])
   val () = until (fn () => Synchronized.value inside)
   val got = Synchronized.var "got" false
+  val waiting = Synchronized.var "waiting" false
   val _ = Thread.fork (fn () =>
-    SmtSharedFlag.with_lock lock (fn () => Synchronized.change got (K true))
-      (), [])
+    (Synchronized.change waiting (K true);
+     SmtSharedFlag.with_lock lock (fn () => Synchronized.change got (K true))
+       ()), [])
+  val () = until (fn () => Synchronized.value waiting)
   val () = OS.Process.sleep (Time.fromMilliseconds 200)
   val () = assert (not (Synchronized.value got),
     "the waiter took the lock from a live holder")
@@ -41186,16 +41189,19 @@ let
     "three steps evaluated FACT 6 fully")
   val other = Synchronized.var "eval_steps_per_thread" NONE
   val context = Context.snapshot ()
-  val () = with_steps 0 (fn () =>
+  val _ = with_steps 0 (fn () =>
     let
       val _ = Thread.fork (fn () =>
         Synchronized.change other
           (K (SOME (Exn.capture
              (Context.with_context context bossLib.EVAL) tm))), [])
     in
-      Synchronized.guarded_access other
+      Synchronized.timed_access other
+        (K (SOME (Time.+ (Time.now (), Time.fromSeconds 120))))
         (fn NONE => NONE | SOME r => SOME ((), SOME r))
     end) ()
+  val () = assert (Option.isSome (Synchronized.value other),
+    "the other thread's EVAL did not finish within 120 s")
 in
   assert (result (Exn.release (Option.valOf (Synchronized.value other)))
             ~~ ``720:num``,
@@ -41235,8 +41241,11 @@ let
       Synchronized.change finished (fn done => result :: done)
     end
   val _ = List.tabulate (2, fn k => Thread.fork (run k, []))
-  val results = Synchronized.guarded_access finished
+  val results = Synchronized.timed_access finished
+    (K (SOME (Time.+ (Time.now (), Time.fromSeconds 120))))
     (fn done => if length done = 2 then SOME (done, done) else NONE)
+  val results = case results of SOME done => done
+    | NONE => raise Fail "FAIL: BBLAST_CONV threads did not finish in 120 s"
 in
   List.app (fn result => assert (Exn.release result,
     "BBLAST_CONV on two threads differed from one at a time")) results

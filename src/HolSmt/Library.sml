@@ -495,12 +495,11 @@ struct
       else
         (nodes := !nodes + 1;
          if Term.is_comb tm then
-           let val (head, args) = boolSyntax.strip_comb tm
-           in
-             Term.list_mk_comb
-               (if Term.is_abs head then cut depth head else head,
-                List.map (cut (depth - 1)) args)
-           end
+           (* one application at a time, so the node cap also bounds a
+              long spine: an argument is a level deeper, its function
+              is not *)
+           let val (rator, rand) = Term.dest_comb tm
+           in Term.mk_comb (cut depth rator, cut (depth - 1) rand) end
          else if Term.is_abs tm then
            let val (v, body) = Term.dest_abs tm
            in Term.mk_abs (v, cut (depth - 1) body) end
