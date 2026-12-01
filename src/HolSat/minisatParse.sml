@@ -314,7 +314,7 @@ clauseth: root clause vector. clauseth[i] is i'th root clause from original
           problem
 *)
 fun replayProof sva nr fname solver vc clauseth lfn proof =
-    let val _ = (minisatResolve.counter:=0)
+    let val _ = (minisatResolve.counter () :=0)
         (* One environment check per replay, not per message. *)
         val sat_trace = sat_tracer ()
         fun trace message = sat_trace (fn () => message)

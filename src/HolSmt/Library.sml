@@ -63,7 +63,7 @@ struct
 
   fun prove (tm, tac) =
     HOLFlags.with_flags [(metisTools.metis_trace, 0)]
-      (fn () => Feedback.quiet_messages
+      (fn () => SmtSharedFlag.with_setting SmtSharedFlag.quiet_messages
         (fn () => Tactical.prove_in (proof_context ()) (tm, tac)) ()) ()
 
   (* Ordinary blastLib deliberately retains its upstream sparse-multiply
@@ -470,9 +470,12 @@ struct
   (* Clearing the grammar adds every live constant on its own name.
      Both immutable signatures determine that set: a type retirement can
      hide constants without changing the term signature. *)
-  val simpler = ref (NONE : (term_grammar.grammar *
+  val simpler = ThreadCell.new (fn () => (NONE : (term_grammar.grammar *
     Type_dtype.holty KernelSig.symboltable * int KernelSig.symboltable *
-    term_grammar.grammar) option)
+    term_grammar.grammar) option))
+  val print_depth =
+    SmtSharedFlag.new "max_print_depth" (Globals.max_print_depth, 15)
+
   fun term_to_string tm =
   let
     val context = Context.snapshot ()
@@ -482,10 +485,10 @@ struct
     fun clear () =
       let val cleared = term_grammar.clear_overloads grammar
       in
-        simpler := SOME (grammar, termsig, typesig, cleared);
+        simpler () := SOME (grammar, termsig, typesig, cleared);
         cleared
       end
-    val simpler_grammar = case !simpler of
+    val simpler_grammar = case !(simpler ()) of
         SOME (old_grammar, old_termsig, old_typesig, cleared) =>
           if Portable.pointer_eq (old_grammar, grammar) andalso
              Portable.pointer_eq (old_termsig, termsig) andalso
@@ -493,7 +496,7 @@ struct
           then cleared else clear ()
       | NONE => clear ()
   in
-    Lib.with_flag(Globals.max_print_depth, 15)
+    SmtSharedFlag.with_setting print_depth
       (Parse.term_to_string_by_grammar
         (Parse.get_type_grammar context, simpler_grammar))
         tm

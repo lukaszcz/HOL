@@ -390,7 +390,7 @@ fun prove_schema bit field_law word_law source =
   val generic=Profile.profile_with_exn_name "program/boolean-sat" reusable ()
   val _=Option.app (fn observe=>observe
     (target,Time.- (Time.now (),started)))
-    (!SmtSkeletonProve.sat_completion_observer)
+    (!(SmtSkeletonProve.sat_completion_observer ()))
   val theorem=Profile.profile_with_exn_name "program/sat-instantiation"
     (Thm.INST (!reverse)) generic
 

@@ -4319,8 +4319,9 @@ local
 
   val empty_surface_aliases : surface_alias_table =
     Redblackmap.mkDict String.compare
-  val surface_aliases = ref empty_surface_aliases
-  val surface_alias_frames = ref ([] : surface_alias_table list)
+  val surface_aliases = ThreadCell.new (fn () => empty_surface_aliases)
+  val surface_alias_frames =
+    ThreadCell.new (fn () => ([] : surface_alias_table list))
 
   fun with_shadowed_surface_aliases names f =
     let
@@ -4328,9 +4329,9 @@ local
         case Redblackmap.peek (aliases, name) of
           NONE => aliases
         | SOME _ => #1 (Redblackmap.remove (aliases, name))
-      val aliases = List.foldl remove (!surface_aliases) names
+      val aliases = List.foldl remove (!(surface_aliases ())) names
     in
-      Portable.with_flag (surface_aliases, aliases) f ()
+      Portable.with_flag (surface_aliases (), aliases) f ()
     end
 
   fun is_set_surface surface =
@@ -5011,7 +5012,8 @@ local
             (typecheck_frame_tmdict top)
             (typecheck_frame_sigdict top)
         in
-          surface_alias_frames := !surface_aliases :: !surface_alias_frames;
+          surface_alias_frames () :=
+            !(surface_aliases ()) :: !(surface_alias_frames ());
           push_typecheck_frames (n - 1)
             {logic = logic, frames = frame :: frames, queries = queries,
              surface_flags = surface_flags}
@@ -5027,10 +5029,10 @@ local
              else
                let
                  val _ =
-                   case !surface_alias_frames of
+                   case !(surface_alias_frames ()) of
                      aliases :: older =>
-                       (surface_aliases := aliases;
-                        surface_alias_frames := older)
+                       (surface_aliases () := aliases;
+                        surface_alias_frames () := older)
                    | [] => raise ERR "pop" "surface alias scope underflow"
                in
                  pop_typecheck_frames (n - 1)
@@ -5250,7 +5252,7 @@ local
         in
           case node_of ast of
             SortIdentifier name =>
-              (case Redblackmap.peek (!surface_aliases, name) of
+              (case Redblackmap.peek (!(surface_aliases ()), name) of
                  SOME (params, body) =>
                    instantiate_alias_surface params [] body
                | NONE => RigidSort (checked_type checked ast))
@@ -5266,7 +5268,7 @@ local
                    | _ => raise ERR "surface_sort_of_ast"
                        "impossible Array arity")
                 else
-                  case Redblackmap.peek (!surface_aliases, name) of
+                  case Redblackmap.peek (!(surface_aliases ()), name) of
                     SOME (params, body) =>
                       instantiate_alias_surface params
                         (surfaces checked args) body
@@ -6694,8 +6696,8 @@ local
         else
           SmtLib_Theories.decline ("<" ^ alias_name ^ ">") "wrong number of arguments"
     in
-      surface_aliases := Redblackmap.insert
-        (!surface_aliases, alias_name, (param_tys, body_surface));
+      surface_aliases () := Redblackmap.insert
+        (!(surface_aliases ()), alias_name, (param_tys, body_surface));
       Library.extend_dict ((alias_name, parsefn), tydict)
     end
 
@@ -6987,7 +6989,7 @@ local
       fun alias_contains_collection name =
         if shadows_alias name then false
         else
-          case Redblackmap.peek (!surface_aliases, name) of
+          case Redblackmap.peek (!(surface_aliases ()), name) of
             SOME (_, surface) => contains_collection_surface surface
           | NONE => false
       fun contains_collection sort =
@@ -7425,8 +7427,8 @@ local
               raise ERR "typecheck_script"
                 "duplicate set-logic: set-logic issued more than once"
             val logic_name = located_string_node logic
-            val _ = surface_aliases := empty_surface_aliases
-            val _ = surface_alias_frames := []
+            val _ = surface_aliases () := empty_surface_aliases
+            val _ = surface_alias_frames () := []
             val (tydict, tmdict) = parsedicts_for logic_name
           in
             finish (new_typecheck_state_with_queries logic_name tydict tmdict
@@ -7668,8 +7670,8 @@ local
               let
                 val logic = visible_logic (#logic command_state)
                 val (tydict, tmdict) = parsedicts_for logic
-                val _ = surface_aliases := empty_surface_aliases
-                val _ = surface_alias_frames := []
+                val _ = surface_aliases () := empty_surface_aliases
+                val _ = surface_alias_frames () := []
               in
                 finish (new_typecheck_state_with_queries logic tydict tmdict
                   [])

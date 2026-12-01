@@ -12,8 +12,8 @@ structure SolverSpec = struct
   fun quiet f x =
     HOLFlags.with_flags [(metisTools.metis_trace, 0)]
       (fn () =>
-        Feedback.quiet_messages
-          (fn () => Feedback.quiet_warnings (fn () => f x) ()) ()) ()
+        SmtSharedFlag.with_setting SmtSharedFlag.quiet_messages
+          (SmtSharedFlag.with_setting SmtSharedFlag.quiet_warnings f) x) ()
 
   datatype result = SAT of string option  (* model, should perhaps be a thm *)
                   | UNSAT of Thm.thm option  (* assumptions |- conclusion *)
@@ -298,7 +298,8 @@ structure SolverSpec = struct
      the respective SMT solver; simp_tac must produce at most one subgoal *)
   fun simplify simp_tac goal =
   let
-    val context = Feedback.quiet_warnings (fn () => Context.snapshot()) ()
+    val context = SmtSharedFlag.with_setting SmtSharedFlag.quiet_warnings
+      Context.snapshot ()
     val (new_goal, validation) = case simp_tac goal context of
         ([], validation) =>
         (* apply the SMT solver anyway, but to the trivial goal ``T`` *)

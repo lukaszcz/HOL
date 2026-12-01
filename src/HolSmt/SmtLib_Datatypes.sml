@@ -74,9 +74,17 @@ struct
 
   (* Type dependencies follow declaration order. Selector name collisions
      prefer the most recently requested group. Store each group once in
-     both orders so repeated elaborations cannot accumulate lookup rows. *)
-  val cache = ref
-    {defined = [] : cache_entry list, active = [] : cache_entry list}
+     both orders so repeated elaborations cannot accumulate lookup rows.
+     The cache lives in the context, like the types it names: a group
+     defined in a pinned context (Context.with_context) is dropped with
+     the pin, and another context defines its own. *)
+  type cache = {defined : cache_entry list, active : cache_entry list}
+  val cache_slot : cache Context.Data.slot = Context.Data.new {
+    name = "SmtLib_Datatypes.cache",
+    empty = {defined = [], active = []},
+    pp = fn {defined, ...} : cache =>
+      Int.toString (length defined) ^ " SMT-LIB datatype groups"}
+  fun cache () = Context.Data.get cache_slot (Context.snapshot ())
 
   fun node (P.Located {node, ...}) = node
 
@@ -270,17 +278,17 @@ struct
       (Term.list_mk_comb (ctor, vars), vars)
     end
 
+  fun selector_matches selector constructor
+      ({selector_smt, selector_hol, constructor_smt, constructor_hol, ...}
+        : selector_info) =
+    (selector = selector_smt orelse selector = selector_hol) andalso
+    (constructor = constructor_smt orelse constructor = constructor_hol)
+
   fun lookup_selector selector constructor =
-    let
-      fun matches
-          ({selector_smt, selector_hol, constructor_smt, constructor_hol, ...}
-            : selector_info) =
-        (selector = selector_smt orelse selector = selector_hol) andalso
-        (constructor = constructor_smt orelse constructor = constructor_hol)
-    in
-      Lib.get_first (fn {selectors, ...} => List.find matches selectors)
-        (#active (!cache))
-    end
+    Lib.get_first
+      (fn {selectors, ...} =>
+         List.find (selector_matches selector constructor) selectors)
+      (#active (cache ()))
 
   fun entries TypeName ({types, ...} : name_map) = types
     | entries ConstructorName {constructors, ...} = constructors
@@ -360,7 +368,7 @@ struct
 
   fun cached_type_names () =
     List.concat (List.map (fn {result, ...} => #types (#names result))
-      (#defined (!cache)))
+      (#defined (cache ())))
 
   fun build_names_and_asts group =
     let
@@ -438,7 +446,8 @@ struct
       val (names, asts, selectors, _, _) =
         List.foldl one (base_names, [], [],
           List.concat (List.map (fn {selectors, ...} =>
-            List.map #selector_hol selectors) (#defined (!cache))), []) group
+            List.map #selector_hol selectors) (#defined (cache ()))), [])
+          group
     in
       (List.rev asts, names, selectors, ctor_names)
     end
@@ -481,16 +490,17 @@ struct
         tyinfos = tyinfos, selectors = selectors, constructors = constructors}
       val entry = {key = key, result = result, selectors = selectors,
         constructors = constructors}
-      val {defined, active} = !cache
-      val _ = cache := {defined = entry :: defined, active = entry :: active}
+      val {defined, active} = cache ()
+      val _ = Context.Data.write cache_slot
+        {defined = entry :: defined, active = entry :: active}
     in
       result
     end
 
-  fun define_datatype_group (group : datatype_group) =
+  fun lookup_or_define_group (group : datatype_group) =
     let
       val key = group_key group
-      val {defined, active} = !cache
+      val {defined, active} = cache ()
       (* Rebuild the prefix only when a cached group was found. *)
       fun take_cached [] = NONE
         | take_cached ((entry : cache_entry) :: rest) =
@@ -505,11 +515,17 @@ struct
           else (case take_cached rest of
               NONE => define_new_group key group
             | SOME (found, remaining) =>
-                (cache := {defined = defined,
+                (Context.Data.write cache_slot {defined = defined,
                    active = found :: entry :: remaining};
                  #result found))
       | [] => define_new_group key group
     end
+
+  (* Defining looks a group up in the cache and defines it if missing:
+     two threads in one context must not define the same group twice. *)
+  val elaboration = Lock.new "SmtLib_Datatypes.elaboration"
+  fun define_datatype_group group =
+    Lock.synchronized elaboration (fn () => lookup_or_define_group group)
 
   fun define_datatype (name : string located, decl : datatype_decl) =
     define_datatype_group [(name, decl)]
@@ -528,12 +544,13 @@ struct
         decls))
     end
 
-  fun mk_selector_case ({selector, constructor, scrutinee} : selector_case) =
+  fun selector_case_with lookup
+      ({selector, constructor, scrutinee} : selector_case) =
     let
       val info = option_get
         ("unknown datatype selector '" ^ selector ^ "' for constructor '" ^
          constructor ^ "'")
-        (lookup_selector selector constructor)
+        (lookup selector constructor)
       val ty = Term.type_of scrutinee
       val result_ty =
         (case find_constructor ty (#constructor_hol info) of
@@ -558,6 +575,8 @@ struct
         List.map branch (constructors_of_type ty))
     end
 
+  val mk_selector_case = selector_case_with lookup_selector
+
   fun mk_tester_case ({constructor, scrutinee} : tester_case) =
     let
       val ty = Term.type_of scrutinee
@@ -566,7 +585,7 @@ struct
         let val name = const_name ctor in
           name = constructor orelse List.exists (fn {constructors, ...} =>
             List.exists (fn {smt, hol} => constructor = smt andalso name = hol)
-              constructors) (#active (!cache))
+              constructors) (#active (cache ()))
         end
       val target =
         case List.find matches constructors of
@@ -644,7 +663,10 @@ struct
       {types = ListPair.map type_entry (group, hol_types),
        constructors = entries,
        selectors = selector_entries selectors,
-       mk_selector_case = mk_selector_case,
+       (* The group's own selectors: another thread may since have made a
+          newer group with the same SMT names active. *)
+       mk_selector_case = selector_case_with (fn selector => fn constructor =>
+         List.find (selector_matches selector constructor) selectors),
        mk_tester_case = mk_tester_case}
     end
 

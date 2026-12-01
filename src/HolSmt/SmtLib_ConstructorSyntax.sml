@@ -17,7 +17,8 @@
 structure SmtLib_ConstructorSyntax :> SmtLib_ConstructorSyntax =
 struct
   val ERR = Feedback.mk_HOL_ERR "SmtLib_ConstructorSyntax"
-  val serial = ref (0 : IntInf.int)
+  val serial = Synchronized.var "SmtLib_ConstructorSyntax.serial"
+    (0 : IntInf.int)
 
   (* Select the public opening convention, not a kernel/configuration name.
      Some kernels freshen even a differently typed free namesake; others
@@ -51,7 +52,7 @@ struct
     private_bindings
   fun make ty node =
     let
-      val id = !serial
+      val id = Synchronized.change_result serial (fn id => (id, id + 1))
       val private_bindings = case node of
           PrivateBinding _ => true
         | Application (f,x) => has_private_bindings f orelse
@@ -61,7 +62,6 @@ struct
         | Template {operands,...} => List.exists has_private_bindings operands
         | _ => false
     in
-      serial := id + 1;
       Syntax {id=id, ty=ty, node=node, private_bindings=private_bindings}
     end
   datatype view = Variable of Term.term | Atom of Term.term
