@@ -162,7 +162,7 @@ struct
       fun handler (rule : Z3_Proof.proof_rule) = String.translate
         (fn #"_" => "-" | character => String.str character)
         (#replay_handler rule)
-      fun all_dependencies id = case step id of
+      fun all_dependencies command = case command of
           Z.Rule {premises,...} => premises
         | Z.Alias other => [other]
         | Z.Bind {body,...} => [body]
@@ -178,13 +178,15 @@ struct
                SOME 2 => preflight rest
              | SOME _ => raise ERR "discover" "cyclic tagged proof graph"
              | NONE =>
-                 (checked := Redblackmap.insert (!checked,id,1);
-                  (case step id of Z.Rule {rule,conclusion,...} =>
+                 let
+                   val _ = checked := Redblackmap.insert (!checked,id,1)
+                   val command = step id
+                   val _ = case command of Z.Rule {rule,conclusion,...} =>
                      if #replay_handler rule = "asserted" then
                        canonical := #node conclusion :: !canonical else ()
-                   | _ => ());
-                  preflight (List.map Visit (all_dependencies id) @
-                    Finish id :: rest)))
+                   | _ => ()
+                 in preflight (List.map Visit (all_dependencies command) @
+                   Finish id :: rest) end)
       val _ = preflight [Visit (#root proof)]
       val top_seen = ref (Redblackset.empty Z.compare_id)
       fun top_sources [] = ()

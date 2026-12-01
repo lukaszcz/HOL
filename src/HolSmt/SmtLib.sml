@@ -7025,15 +7025,22 @@ local
      their assertion, with identical native chunk and byte order. *)
   fun outbound_query_script (output:'doc output_operations)
       {logic,assertions:('doc list * 'doc) list} =
-    let val text = #text output val concat = #concat output
-        fun assertion (declarations,expression) = declarations @
-          [concat [text "(assert ",expression,text ")\n"]]
-    in [text ("(set-logic " ^ logic ^ ")\n"),
-      text ("(set-info :source |Automatically generated from HOL4 by " ^
-        "SmtLib.goal_to_SmtLib.\n"),
-      text "Copyright (c) 2011 Tjark Weber. All rights reserved.|)\n",
-      text "(set-info :smt-lib-version 2.7)\n"] @
-      List.concat (List.map assertion assertions) @ [text "(check-sat)\n"]
+    let
+      val text = #text output
+      val concat = #concat output
+      val set_logic = text ("(set-logic " ^ logic ^ ")\n")
+      val source = text ("(set-info :source |Automatically generated " ^
+        "from HOL4 by SmtLib.goal_to_SmtLib.\n")
+      val copyright =
+        text "Copyright (c) 2011 Tjark Weber. All rights reserved.|)\n"
+      val version = text "(set-info :smt-lib-version 2.7)\n"
+      fun assertion ((declarations,expression),reversed) =
+        let val command = concat [text "(assert ",expression,text ")\n"]
+        in command :: List.revAppend (declarations,reversed) end
+      val body = List.foldl assertion
+        [version,copyright,source,set_logic] assertions
+    in
+      List.rev (text "(check-sat)\n" :: body)
     end
 
   fun outbound_query_tail (output:'doc output_operations) get_proof =

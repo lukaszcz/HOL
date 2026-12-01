@@ -410,15 +410,18 @@ local
              SOME c => (lookahead := NextChar c; SOME c)
            | NONE => (lookahead := EndOfInput; NONE))
 
+    (* Consume the byte already returned by peek without looking it up
+       again. EOF stays cached and never advances the source position. *)
+    fun consume c =
+      (lookahead := NeedChar;
+       index := !index + 1;
+       if c = #"\n" then (line := !line + 1; column := 1)
+       else column := !column + 1)
+
     fun advance () =
       case peek () of
         NONE => NONE
-      | SOME c =>
-          (lookahead := NeedChar;
-           index := !index + 1;
-           if c = #"\n" then (line := !line + 1; column := 1)
-           else column := !column + 1;
-           SOME c)
+      | next as SOME c => (consume c; next)
 
     fun skip_comment () =
       case advance () of
@@ -428,10 +431,10 @@ local
 
     fun skip_space_and_comments () =
       case peek () of
-        SOME #" " => (ignore (advance ()); skip_space_and_comments ())
-      | SOME #"\t" => (ignore (advance ()); skip_space_and_comments ())
-      | SOME #"\n" => (ignore (advance ()); skip_space_and_comments ())
-      | SOME #"\r" => (ignore (advance ()); skip_space_and_comments ())
+        SOME #" " => (consume #" "; skip_space_and_comments ())
+      | SOME #"\t" => (consume #"\t"; skip_space_and_comments ())
+      | SOME #"\n" => (consume #"\n"; skip_space_and_comments ())
+      | SOME #"\r" => (consume #"\r"; skip_space_and_comments ())
       | SOME #";" => (skip_comment (); skip_space_and_comments ())
       | _ => ()
 
@@ -463,7 +466,7 @@ local
           if c = #" " orelse c = #"\t" orelse c = #"\n" orelse
              c = #"\r" orelse c = #"(" orelse c = #")" orelse c = #";"
           then token AtomToken start chars
-          else (ignore (advance ()); atom start (add_token_char c chars))
+          else (consume c; atom start (add_token_char c chars))
 
     fun quoted_symbol start chars =
       case advance () of
@@ -492,7 +495,7 @@ local
       | SOME #"\"" =>
           (case peek () of
              SOME #"\"" =>
-               (ignore (advance ());
+               (consume #"\"";
                 string_lit start (add_token_char #"\"" chars))
            | _ => token StringToken start chars)
       (* SMT-LIB 2.6 string literals have no backslash escapes; the only
@@ -500,37 +503,37 @@ local
          other character (backslash included) is taken literally. *)
       | SOME c => string_lit start (add_token_char c chars)
 
-    fun punctuation (tok as Token {text, ...}) =
+    fun punctuation c (tok as Token {text, ...}) =
       if track_locations then
         let
           val start = token_start ()
-          val _ = advance ()
+          val _ = consume c
         in
           SOME (Token {text = text, kind = AtomToken, loc = token_span start})
         end
-      else (ignore (advance ()); SOME tok)
+      else (consume c; SOME tok)
   in
     fn () =>
       (skip_space_and_comments ();
        case peek () of
          NONE => NONE
-       | SOME #"(" => punctuation open_paren
-       | SOME #")" => punctuation close_paren
+       | SOME #"(" => punctuation #"(" open_paren
+       | SOME #")" => punctuation #")" close_paren
        | SOME #"|" =>
            let val start = token_start ()
-               val _ = advance ()
+               val _ = consume #"|"
                val _ = begin_token 0
            in SOME (quoted_symbol start []) end
        | SOME #"\"" =>
            let val start = token_start ()
-               val _ = advance ()
+               val _ = consume #"\""
                val _ = begin_token 0
            in SOME (string_lit start []) end
        | SOME c =>
            (* Plain atoms only need a start position for a located token. *)
            let val start = if track_locations then token_start ()
                            else unlocated_pos
-               val _ = advance ()
+               val _ = consume c
                val _ = begin_token 1
            in SOME (atom start [c]) end)
   end
