@@ -53,6 +53,47 @@ struct
         Exn.release result
       end) ()
 
+  (* A lock around state HOL keeps for the whole process (a fixed file
+     name, say).  The holder, if any; a holder killed inside
+     (Thread.kill runs no handlers) never lets go or signals, so waiters
+     look again every 50 ms and take it from a holder no longer
+     active. *)
+  type lock = Thread.thread option Synchronized.var
+
+  fun new_lock name : lock = Synchronized.var ("SmtSharedFlag " ^ name) NONE
+
+  val lock_poll = Time.fromMilliseconds 50
+
+  fun with_lock (lock : lock) f x =
+    let
+      val self = Thread.self ()
+      fun mine (SOME holder) = Thread.equal (holder, self)
+        | mine NONE = false
+      fun take (SOME holder) =
+            if Thread.isActive holder then NONE else SOME ((), SOME self)
+        | take NONE = SOME ((), SOME self)
+      fun acquire () =
+        case Synchronized.timed_access lock
+               (fn _ => SOME (Time.+ (Time.now (), lock_poll))) take of
+            SOME () => ()
+          | NONE => acquire ()
+      fun release () =
+        Synchronized.change lock
+          (fn holder => if mine holder then NONE else holder)
+    in
+      if mine (Synchronized.value lock) then f x
+      else
+        Thread_Attributes.uninterruptible (fn restore_attributes => fn () =>
+          let
+            val () = Thread_Attributes.with_attributes
+              Thread_Attributes.test_interrupts (fn _ => acquire ())
+            val result = Exn.capture (restore_attributes f) x
+            val () = release ()
+          in
+            Exn.release result
+          end) ()
+    end
+
   val quiet_messages = new "emit_MESG" (Feedback.emit_MESG, false)
   val quiet_warnings = new "emit_WARNING" (Feedback.emit_WARNING, false)
 

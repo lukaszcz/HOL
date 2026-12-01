@@ -41158,6 +41158,136 @@ in
   assert (!flag = 0, "a thread killed inside kept the flag set")
 end
 
+(* A waiter blocked on a SmtSharedFlag lock takes it once its holder is
+   killed inside (Thread.kill runs no handlers, so nothing lets go). *)
+fun shared_lock_killed_holder () =
+let
+  val lock = SmtSharedFlag.new_lock "shared_lock_killed_holder"
+  fun until p = if p () then () else
+    (OS.Process.sleep (Time.fromMilliseconds 1); until p)
+  val inside = Synchronized.var "inside" false
+  val holder = Thread.fork (fn () =>
+    SmtSharedFlag.with_lock lock (fn () =>
+      (Synchronized.change inside (K true);
+       OS.Process.sleep (Time.fromSeconds 600))) (), [])
+  val () = until (fn () => Synchronized.value inside)
+  val got = Synchronized.var "got" false
+  val waiting = Synchronized.var "waiting" false
+  val _ = Thread.fork (fn () =>
+    (Synchronized.change waiting (K true);
+     SmtSharedFlag.with_lock lock (fn () => Synchronized.change got (K true))
+       ()), [])
+  val () = until (fn () => Synchronized.value waiting)
+  val () = OS.Process.sleep (Time.fromMilliseconds 200)
+  val () = assert (not (Synchronized.value got),
+    "the waiter took the lock from a live holder")
+  val () = Thread.kill holder
+  val deadline = Time.+ (Time.now (), Time.fromSeconds 10)
+  val () = until (fn () =>
+    Synchronized.value got orelse Time.> (Time.now (), deadline))
+in
+  assert (Synchronized.value got,
+    "the waiter did not take the lock from a killed holder")
+end
+
+(* Replay's bounded EVAL counts rewrites per thread: it cuts this thread's
+   evaluation where bossLib.EVALn does, and no other thread's. *)
+fun eval_steps_per_thread () =
+let
+  val tm = ``arithmetic$FACT (6:num)``
+  val with_steps = Z3_ProofReplay.with_eval_steps_for_test
+  fun result th = boolSyntax.rhs (Thm.concl th)
+  val cut = with_steps 3 bossLib.EVAL tm
+  val () = assert (result cut ~~ result (bossLib.EVALn 3 tm),
+    "three steps did not end where EVALn 3 does")
+  val () = assert (not (result cut ~~ ``720:num``),
+    "three steps evaluated FACT 6 fully")
+  val other = Synchronized.var "eval_steps_per_thread" NONE
+  val context = Context.snapshot ()
+  val _ = with_steps 0 (fn () =>
+    let
+      val _ = Thread.fork (fn () =>
+        Synchronized.change other
+          (K (SOME (Exn.capture
+             (Context.with_context context bossLib.EVAL) tm))), [])
+    in
+      Synchronized.timed_access other
+        (K (SOME (Time.+ (Time.now (), Time.fromSeconds 120))))
+        (fn NONE => NONE | SOME r => SOME ((), SOME r))
+    end) ()
+  val () = assert (Option.isSome (Synchronized.value other),
+    "the other thread's EVAL did not finish within 120 s")
+in
+  assert (result (Exn.release (Option.valOf (Synchronized.value other)))
+            ~~ ``720:num``,
+    "another thread's EVAL was cut while this one counted")
+end
+
+(* BBLAST_CONV on two threads at once gives what it gives on one:
+   blastLib's literal memo, forgotten at each call, is per thread. *)
+fun bblast_two_threads () =
+let
+  val goals = [``(0xA5w:word16) && x = x && 0xA5w``,
+               ``(0xF0w:word8) || x <> 0w``,
+               ``((x:word32) && 0xFFFF0000w) >>> 16 <=+ 0xFFFFw``,
+               ``(0x1234w:word16) + 0xEDCCw = 0w``]
+  val expected = List.map (Thm.concl o blastLib.BBLAST_CONV) goals
+  val n = length goals
+  val context = Context.snapshot ()
+  val finished = Synchronized.var "bblast_two_threads" []
+  val started = Synchronized.var "bblast_two_threads start" 0
+  fun all_started () =
+    (Synchronized.change started (fn m => m + 1);
+     Synchronized.guarded_access started
+       (fn m => if m = 2 then SOME ((), m) else NONE))
+  fun same k r i =
+    let val j = (i + k + r) mod n
+    in
+      Thm.concl (blastLib.BBLAST_CONV (List.nth (goals, j))) ~~
+      List.nth (expected, j)
+    end
+  fun run k () =
+    let
+      val () = all_started ()
+      val result = Exn.capture (Context.with_context context (fn () =>
+        List.all I (List.concat (List.tabulate (25, fn r =>
+          List.tabulate (n, same k r)))))) ()
+    in
+      Synchronized.change finished (fn done => result :: done)
+    end
+  val _ = List.tabulate (2, fn k => Thread.fork (run k, []))
+  val results = Synchronized.timed_access finished
+    (K (SOME (Time.+ (Time.now (), Time.fromSeconds 120))))
+    (fn done => if length done = 2 then SOME (done, done) else NONE)
+  val results = case results of SOME done => done
+    | NONE => raise Fail "FAIL: BBLAST_CONV threads did not finish in 120 s"
+in
+  List.app (fn result => assert (Exn.release result,
+    "BBLAST_CONV on two threads differed from one at a time")) results
+end
+
+(* Library.term_to_string cuts deep and huge terms itself, leaving HOL's
+   max_print_depth, which every thread prints under, alone. *)
+fun term_to_string_cut () =
+let
+  val depth_before = !Globals.max_print_depth
+  fun double 0 t = t
+    | double k t = double (k - 1) (intSyntax.mk_plus (t, t))
+  (* 2^60 leaves as a tree *)
+  val huge = Library.term_to_string (double 60 ``x:int``)
+  val small = Library.term_to_string ``(x:int) + 1``
+  (* the cut copy keeps at most 10000 nodes; the depth cut alone would
+     keep 2^15 additions *)
+  val additions =
+    length (String.fields (fn c => c = #"_") huge) - 1
+in
+  assert (String.isSubstring "..." huge, "a deep term printed whole");
+  assert (additions <= 10000, "a huge term printed past the node cap");
+  assert (not (String.isSubstring "..." small), "a small term printed cut");
+  assert (!Globals.max_print_depth = depth_before,
+    "printing changed max_print_depth")
+end
+
 fun run_unittests () =
 let
   val () = print "Running unit tests...\n\n"
@@ -41181,6 +41311,10 @@ let
     ("smt_pointer_table", smt_pointer_table),
     ("module_state_lint", SmtStateLintTests.run),
     ("shared_flag_counting", shared_flag_counting),
+    ("shared_lock_killed_holder", shared_lock_killed_holder),
+    ("eval_steps_per_thread", eval_steps_per_thread),
+    ("bblast_two_threads", bblast_two_threads),
+    ("term_to_string_cut", term_to_string_cut),
     ("public_wrapper_finalization", SmtPublicWrapperTests.run),
     ("rulematch_shared_contract", SmtLib_RuleMatchContractTests.run),
     ("cpc_compact_selected_dispatch", CPC_CompactReplayTests.run),

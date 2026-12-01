@@ -61,10 +61,15 @@ struct
            end)
     end
 
+  (* Tactical.prove reports a failed proof with Feedback.MESG_to_string
+     set, for every thread, while it prints; with calls on several threads
+     that setting can be left in place.  Tactical.default_prover reports
+     nothing, so HolSmt's library code proves with it. *)
   fun prove (tm, tac) =
     HOLFlags.with_flags [(metisTools.metis_trace, 0)]
       (fn () => SmtSharedFlag.with_setting SmtSharedFlag.quiet_messages
-        (fn () => Tactical.prove_in (proof_context ()) (tm, tac)) ()) ()
+        (fn () =>
+          Tactical.default_prover_in (proof_context ()) (tm, tac)) ()) ()
 
   (* Ordinary blastLib deliberately retains its upstream sparse-multiply
      converter. Its arithmetic normal form need not have a dense literal as
@@ -461,11 +466,14 @@ struct
      they were to be printed out fully, and in fact the default HOL
      pretty-printers do suffer from apparent hangs when printing such terms.
 
-     To prevent this from happening, this function temporarily sets
-     `max_print_depth` so that sub-terms deeper than some value get abbreviated
-     with the string "...", therefore preventing the full gigantic term tree
-     from being traversed. It also removes non-trivial overloads, since some of
-     them are also causing the pretty-printer to appear to hang when printing
+     To prevent this from happening, this function prints a copy of the term
+     in which sub-terms deeper than [print_max_depth], and every sub-term
+     past the first [print_max_nodes] nodes, are a variable named "...",
+     therefore preventing the full gigantic term tree from being traversed.
+     (HOL's `max_print_depth` would do the first, but it is one flag for the
+     whole process, which other threads print under.)  Numerals are kept
+     whole.  It also removes non-trivial overloads, since some of them are
+     also causing the pretty-printer to appear to hang when printing
      terms. *)
   (* Clearing the grammar adds every live constant on its own name.
      Both immutable signatures determine that set: a type retirement can
@@ -473,8 +481,32 @@ struct
   val simpler = ThreadCell.new (fn () => (NONE : (term_grammar.grammar *
     Type_dtype.holty KernelSig.symboltable * int KernelSig.symboltable *
     term_grammar.grammar) option))
-  val print_depth =
-    SmtSharedFlag.new "max_print_depth" (Globals.max_print_depth, 15)
+
+  val print_max_depth = 15
+  val print_max_nodes = 10000
+
+  fun print_cut tm =
+  let
+    val nodes = ref 0
+    fun cut depth tm =
+      if numSyntax.is_numeral tm then tm
+      else if depth <= 0 orelse !nodes >= print_max_nodes then
+        Term.mk_var ("...", Term.type_of tm)
+      else
+        (nodes := !nodes + 1;
+         if Term.is_comb tm then
+           (* one application at a time, so the node cap also bounds a
+              long spine: an argument is a level deeper, its function
+              is not *)
+           let val (rator, rand) = Term.dest_comb tm
+           in Term.mk_comb (cut depth rator, cut (depth - 1) rand) end
+         else if Term.is_abs tm then
+           let val (v, body) = Term.dest_abs tm
+           in Term.mk_abs (v, cut (depth - 1) body) end
+         else tm)
+  in
+    cut print_max_depth tm
+  end
 
   fun term_to_string tm =
   let
@@ -495,11 +527,14 @@ struct
              Portable.pointer_eq (old_typesig, typesig)
           then cleared else clear ()
       | NONE => clear ()
+    (* the raw backend, as Parse.term_to_string_by_grammar uses, given
+       here rather than set in Parse.current_backend for every thread *)
+    val printer = term_pp.pp_term simpler_grammar
+      (Parse.get_type_grammar context) PPBackEnd.raw_terminal
+    fun pretty t =
+      #1 (Option.valOf (smpp.lower (printer t) term_pp_utils.dflt_pinfo))
   in
-    SmtSharedFlag.with_setting print_depth
-      (Parse.term_to_string_by_grammar
-        (Parse.get_type_grammar context, simpler_grammar))
-        tm
+    Lib.ppstring pretty (print_cut tm)
   end
 
   (* the same as above, but print a theorem instead *)
@@ -1779,10 +1814,20 @@ struct
            handle OS.SysErr _ => true)
       | NONE => false
 
+  (* SOSLib writes its CSDP parameters to one fixed file, param.csdp in
+     the temporary directory, for every call: a call starting while
+     another's CSDP reads that file truncates it under it.  So one SOS
+     call at a time. *)
+  val sos_lock = SmtSharedFlag.new_lock "SOSLib param.csdp"
+
+  fun sos f x = SmtSharedFlag.with_lock sos_lock f x
+
+  fun sos_tac tac goal ctxt = sos (fn () => tac goal ctxt) ()
+
   fun wrap_csdp_missing f x =
     if env_csdp_missing () then raise_csdp_missing ()
     else
-      f x
+      sos f x
       handle Feedback.HOL_ERR holerr =>
         if String.isSubstring "CSDP not found" (Feedback.message_of holerr)
         then raise_csdp_missing ()
@@ -2161,10 +2206,10 @@ struct
     if term_contains_real_ty term then
       NLArith.NLA_TAC goal ctxt
       handle Feedback.HOL_ERR _ =>
-      SOSLib.REAL_SOS_TAC goal ctxt
+      sos_tac SOSLib.REAL_SOS_TAC goal ctxt
     else
-      SOSLib.INT_SOS_TAC goal ctxt
+      sos_tac SOSLib.INT_SOS_TAC goal ctxt
       handle Feedback.HOL_ERR _ =>
-      SOSLib.NUM_SOS_RULE_TAC goal ctxt
+      sos_tac SOSLib.NUM_SOS_RULE_TAC goal ctxt
 
 end

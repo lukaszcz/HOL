@@ -668,7 +668,7 @@ struct
                 (prove_alias_metis symbolic_lemmas) target))
                (fn () =>
               with_metis_limit (fn () =>
-                Tactical.prove (target,
+                Tactical.default_prover (target,
                   Tactical.THEN
                     (bossLib.RW_TAC
                        (simpLib.++
@@ -964,7 +964,7 @@ struct
               reconstruct a fact. *)
            profile "regex(4)(normalized-metis)"
              (fn target => with_metis_limit (fn () =>
-               Tactical.prove (target,
+               Tactical.default_prover (target,
                  Tactical.THEN
                    (bossLib.RW_TAC
                       (simpLib.++
@@ -1659,7 +1659,7 @@ struct
           val proved =
             SmtResource.or_else (fn () =>
             profile "char(1)(bitblast)"
-              (fn t => Tactical.prove (t, Library.replay_BBLAST_TAC))
+              (fn t => Tactical.default_prover (t, Library.replay_BBLAST_TAC))
               normalized_target)
               (fn () =>
                profile "char(2)(unsupported)" (unsupported "char")
