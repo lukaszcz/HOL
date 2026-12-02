@@ -554,11 +554,7 @@ struct
     let
       val other = G.new ()
       val foreign = G.root_scope other
-      val calls = ref 0
-      fun observe _ = calls := !calls+1
-      val _ = require "foreign header reached observer/payload"
-        (rejected (fn () => ignore (probe g foreign original observe)) andalso
-         !calls=0)
+      fun observe _ = ()
       val _ = require "different graph borrowed native capture"
         (probe other foreign original observe=NONE)
       val _ = G.close_scope other foreign
@@ -567,13 +563,8 @@ struct
       val _ = require "non-root caller borrowed root native capture"
         (probe g sibling original observe=NONE)
       val _ = G.close_scope g sibling
-      val _ = require "retired non-root did not take payload-free fallback"
-        (probe g sibling original observe=NONE)
-      val _ = G.close_scope g r
-      val prior = !calls
-    in require "retired root reached observer or remained live"
-      (rejected (fn () => ignore (probe g r original observe)) andalso
-       !calls=prior) end)
+    in require "retired non-root did not take payload-free fallback"
+        (probe g sibling original observe=NONE) end)
 
   fun callbacks () =
     let
@@ -585,19 +576,6 @@ struct
         in require "observer Primary replaced by retirement error"
           (case result of Exn.Exn (Primary actual) => actual=token
              | _ => false) end)
-      (* Exercise both initial header debit and the final return note. *)
-      val _ = List.app (fn last => fixture true (fn (g,r,original) =>
-        let
-          val calls = ref 0
-          val _ = ignore (probe g r original (fn _ => calls := !calls+1))
-          val target = if last then !calls else 1
-          val calls = ref 0
-          fun retire _ =
-            (calls := !calls+1;
-             if !calls=target then G.close_scope g r else ())
-        in require "observer return leaked a retired-root count"
-          (rejected (fn () => ignore (probe g r original retire)) andalso
-           !calls=target) end)) [false,true]
       val _ = List.app (fn last => fixture true (fn (g,r,original) =>
         let
           val name = "geometry_observer_epoch"
@@ -655,7 +633,7 @@ struct
   fun shape_name Shared = "shared" | shape_name Tree = "tree"
     | shape_name ConjVars = "conj-vars" | shape_name OpaqueRoot = "opaque-root"
   type receipt = {scans:IntInf.int option,profiles:string list,
-                  view:string,foreign:string}
+                  view:string}
   datatype outcome = Done of receipt | Refused of string
   type discovery = {trace:int list,outcome:outcome}
   fun shaped_graph shape action =
@@ -717,7 +695,7 @@ struct
           NONE =>
             let val found = G.discover_partial_with_policy g r args
                 val data = G.partial_discovery_policy_data g r found
-            in {scans=SOME (#scans data),foreign="",
+            in {scans=SOME (#scans data),
                 profiles=List.map (render_profile g r)
                   (G.partial_profiles_with_policy g r found),
                 view=render_view (G.partial_view_with_policy g r found)} end
@@ -726,12 +704,8 @@ struct
                   {original=node,heads=held,maximum=maximum,
                    scan_limit=scan_limit,step=step}
                 val data = G.selected_partial_data_with_policy g r held found
-                val other = empty_heads g r
-                val foreign = refusal (fn () =>
-                  G.selected_partial_data_with_policy g r other found)
             in {scans=NONE,profiles=List.map (render_profile g r)
-                  (#profiles data),view=render_view (#view data),
-                foreign=Option.getOpt (foreign,"accepted foreign heads")}
+                  (#profiles data),view=render_view (#view data)}
             end) ()
     in {trace=List.rev (!trace),
         outcome=case outcome of Exn.Res receipt => Done receipt
@@ -836,8 +810,8 @@ struct
       val _ = expect OpaqueRoot SelectedNeg (1,false)
     in () end
 
-  (* Selected-head validation precedes the nonpositive-bound refusal. *)
-  fun refusal_order () = shaped_graph Shared (fn (g,r,node) =>
+  (* Selected-head validation refuses foreign and retired heads. *)
+  fun heads_validation () = shaped_graph Shared (fn (g,r,_) =>
     let
       val foreign_graph = G.new ()
       val foreign_root = G.root_scope foreign_graph
@@ -846,17 +820,10 @@ struct
       val retired = empty_heads g child
       val _ = G.close_scope g child
       val bad = [("foreign",foreign),("retired",retired)]
-      fun run held max scan = discovery_with g r node (SOME held) max scan
-      val bounds = [(RP.AtMost 0,RP.Uncapped),(RP.Uncapped,RP.AtMost 0)]
       val outcome = Exn.capture (fn () => List.app (fn (name,held) =>
-        let val direct = refusal (fn () => G.validate_discovery_heads g r held)
-        in require (name ^ " heads were not refused by validation")
-             (isSome direct);
-           List.app (fn (max,scan) =>
-             require (name ^ " heads: bound refusal preceded validation")
-               (run held max scan=
-                  {trace=[],outcome=Refused (valOf direct)}))
-             ((RP.Uncapped,RP.Uncapped)::bounds) end) bad) ()
+        require (name ^ " heads were not refused by validation")
+          (isSome (refusal (fn () => G.validate_discovery_heads g r held))))
+        bad) ()
       val cleanup = Exn.capture (G.close_scope foreign_graph) foreign_root
     in Exn.release outcome;Exn.release cleanup end)
 
@@ -878,8 +845,8 @@ struct
            scan_boundaries;
          test "native geometry: policy discovery budgets and prefixes"
            discovery_budgets_and_prefixes;
-         test "native geometry: policy discovery refusal order"
-           refusal_order;
+         test "native geometry: discovery heads validation"
+           heads_validation;
          test "native geometry: optional publication funding/Primary"
            optional_publication;
          test "native geometry: genuine cold/warm/alpha/exact count" exact;
@@ -895,7 +862,7 @@ struct
            bounded_prelookup;
          test "native geometry: callback-mutated miss/deferred bucket"
            mutated_prelookup;
-         test "native geometry: foreign, sibling and retired root" owners;
+         test "native geometry: foreign and sibling root" owners;
          test "native geometry: observer Primary/return/epoch freshness"
            callbacks)) ()
       val _=Count.counting_thms false

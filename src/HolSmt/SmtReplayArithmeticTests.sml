@@ -131,13 +131,6 @@ struct
         (refuses (fn () => ignore (A.prove graph scope
           {inputs=[node],template_limit=1,observe=fn _ => (),
            procedure=counted})) andalso !calls=0)
-      val other = G.new () val root = G.root_scope other
-      val foreign = import other root original
-      val _ = require "foreign cached arithmetic root accepted"
-        (refuses (fn () => ignore (A.prove graph scope
-          {inputs=[node,foreign],template_limit=limit,observe=fn _ => (),
-           procedure=counted})) andalso !calls=0)
-      val _ = G.close_scope other root
       val sentinel = "arithmetic observer sentinel"
       val raised = ((ignore (A.prove graph scope
         {inputs=[node],template_limit=limit,

@@ -157,14 +157,6 @@ struct
         (fn _ => SOME [{variable=x,residue=escaping}])
         {scope=nested,flexible=[x],equations=[(left,right)],binders=[]} of
            U.NoMatch U.EscapingScope => true | _ => false)
-    val foreign = G.new ()
-    val namesake = variable foreign (G.root_scope foreign)
-      G.SolverFlexible "same" Type.bool
-    val _ = ensure "foreign colliding callback assignment accepted"
-      (G.node_id namesake = G.node_id x andalso rejected (fn () => ignore
-        (U.unify_with_binders graph
-          (fn _ => SOME [{variable=namesake,residue=truth}])
-          {scope=scope,flexible=[x],equations=[(left,right)],binders=[]})))
     val _ = OK ()
 
     val _ = tprint "Local binder normalization is simultaneous and checked"

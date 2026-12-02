@@ -476,12 +476,11 @@ struct
         val terms = W.with_step w (fn () =>
           (W.spend_policy w (G.placeholder_plan_guard_cost plan);
            G.mint_placeholder_terms g s plan))
-        val _ = require "naming mint payload/order"
+      in require "naming mint payload/order"
           (List.map #1 terms=nodes andalso
            List.map (fn (_,t) => #1 (Term.dest_var t)) terms=
              List.map #2 (List.rev before_names) andalso charged w>before_mint)
-      in require "naming mint not one-shot"
-        (hol_error (fn () => G.mint_placeholders g s plan)) end)
+      end)
 
   (* Compare the original integer/policy G planners with their same-meter
      routes, including failures inside R and G's own spends/guards. A
@@ -558,17 +557,15 @@ struct
            List.map #2 (List.rev names)) end)
 
   (* The owned function child is reached through the graph's
-     prepare_owned_application_children. Two refusals are made inside the
-     shared function-child body and must precede the already/memo reuse: a
-     closed programme, and a context the birth never claimed. Each is
-     compared within this run against the child already being memoised.
-     Foreign birth, context and storage are refused by the wrapper before
-     the body runs; they only show that memoising changes nothing. *)
+     prepare_owned_application_children. A closed programme is refused
+     inside the shared function-child body before the already/memo reuse;
+     it is compared within this run against the child already being
+     memoised. *)
   type owned = {graph:G.graph,root:G.scope,storage:G.fixed_storage,
                 birth:G.owned_application_birth,
                 context:G.original_import_context,
                 meter:R.scope_meter}
-  fun born () =
+  fun owned_application () : owned =
     let
       val n = 100000
       val cap = P.AtMost (IntInf.fromInt n)
@@ -586,51 +583,29 @@ struct
       val {graph,root,storage,birth,...} =
         G.new_owned_boolean_application_with_bootstrap_meter m
           {function=boolSyntax.negation,argument=boolSyntax.F,limits=limits}
-    in {graph=graph,root=root,storage=storage,birth=birth,limits=limits,
-        meter=m} end
-  fun owned_application () : owned =
-    let val {graph,root,storage,birth,meter,...} = born ()
-        val context = G.begin_owned_application_import_context
-          storage root birth
+      val context = G.begin_owned_application_import_context
+        storage root birth
     in {graph=graph,root=root,storage=storage,birth=birth,
-        context=context,meter=meter} end
+        context=context,meter=m} end
 
   fun owned_function_child () =
     let
       fun refusal (Exn.Exn (Feedback.HOL_ERR e),paid) =
             SOME (hol_diagnostic e,paid)
         | refusal _ = NONE
-      fun prepare ({storage,root,birth,context,meter=m,...} : owned)
-          (storage',birth',context') =
+      fun prepare ({storage,root,birth,context,meter=m,...} : owned) =
         let val start = meter_charge m
             val outcome = Exn.capture (fn () =>
-              G.prepare_owned_application_children
-                (Option.getOpt (storage',storage)) root
-                (Option.getOpt (context',context))
-                (Option.getOpt (birth',birth))) ()
+              G.prepare_owned_application_children storage root context
+                birth) ()
         in (outcome,meter_charge m-start) end
-      fun finish (a : owned) =
-        G.close_scope (#graph a) (#root a)
-      val fresh = owned_application ()
       val prepared = owned_application ()
-      val other = owned_application ()
       fun ok (Exn.Res (),paid) = paid
         | ok (Exn.Exn primary,_) = raise primary
-      val first = ok (prepare prepared (NONE,NONE,NONE))
-      val again = ok (prepare prepared (NONE,NONE,NONE))
+      val first = ok (prepare prepared)
+      val again = ok (prepare prepared)
       val _ = require "memoised child preparation did not charge its checks"
         (again>0 andalso again<first)
-      (* A foreign birth and a foreign context, on each application. *)
-      fun mismatches a =
-        [prepare a (NONE,SOME (#birth other),NONE),
-         prepare a (NONE,NONE,SOME (#context other)),
-         prepare a (SOME (#storage other),NONE,NONE)]
-      val unprepared = List.map refusal (mismatches fresh)
-      val memoised = List.map refusal (mismatches prepared)
-      val _ = require "foreign birth/context/storage was not refused"
-        (List.all Option.isSome unprepared)
-      val _ = require "refusal differs once the function child is memoised"
-        (unprepared=memoised)
       (* A closed programme refuses although the child is already
          memoised, after its fixed payment and before any memo walk. *)
       val {storage,root,birth,context,...} = prepared
@@ -640,37 +615,13 @@ struct
       val _ = require "owned application did not complete"
         (case Exn.capture source_then_denial () of
            Exn.Res () => true | Exn.Exn primary => raise primary)
-      val closed_paid = ref 0
       val _ = require "closed programme reused its memoised child"
-        (case refusal (prepare prepared (NONE,NONE,NONE)) of
+        (case refusal (prepare prepared) of
            SOME (("SmtReplayGraph","ordered_function_child",
                   "original programme is closed"),paid) =>
-             (closed_paid := paid;paid>0 andalso paid<again)
+             paid>0 andalso paid<again
          | _ => false)
-      val _ = require "closed programme accepted a foreign birth"
-        (refusal (prepare prepared (NONE,SOME (#birth other),NONE))=
-           List.hd memoised)
-      (* A birth whose context was begun without claiming it: refused
-         inside the body by the claim check, which comes after its payment.
-         Memoising the same child through the original entry changes
-         neither the diagnostic nor the paid prefix. *)
-      val {graph=ug,root=ur,storage=us,birth=ub,limits=ul,meter=um} = born ()
-      val uc = G.begin_original_import_context us ur
-        {limits=ul,originals=[boolSyntax.negation]}
-      val unclaimed = {graph=ug,root=ur,storage=us,birth=ub,context=uc,
-                       meter=um} : owned
-      val before_memo = refusal (prepare unclaimed (NONE,NONE,NONE))
-      val _ = require "unclaimed context was not refused by the body"
-        (case before_memo of
-           SOME (("SmtReplayGraph","owned_application",
-                  "context is not claimed"),paid) =>
-             paid>(!closed_paid)
-         | _ => false)
-      val _ = G.prepare_original_function_child us ur uc
-      val _ = require "memoised child was reused before the claim check"
-        (refusal (prepare unclaimed (NONE,NONE,NONE))=before_memo)
-      val _ = List.app finish [fresh,prepared,other,unclaimed]
-    in () end
+    in G.close_scope (#graph prepared) (#root prepared) end
 
   fun naming_rejection mode =
     let

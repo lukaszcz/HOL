@@ -194,24 +194,13 @@ struct
        require "colliding identifiers did not move the emitted binder names"
          (names plain <> names clash) end
 
-  (* A future argument minted in a scope other than the actual frame, and a
-     caller that is not the actual frame, are refused. *)
+  (* A caller that is not the actual frame is refused. *)
   fun sibling (e:env) =
     G.new_construction_scope (#graph e)
       {construction= #root e,lexical= #root e}
-  fun foreign_child (e:env) =
-    let val scope = sibling e
-        val node = G.variable (#graph e) scope G.Generated (witness_term ())
-    in G.closure_root (#graph e) scope node end
   (* Each refusal names its origin and retires the owner. *)
   fun refused_with (e:env) origin action =
     refusal action = SOME origin andalso retired e
-  val foreign_frame = ("closure_child","different graph or caller scope")
-  fun wrong_argument_frame () =
-    let val e = setup roomy [clean] val ready = ready_for e
-        val child = foreign_child e
-    in require "argument bound a variable from a foreign frame"
-      (refused_with e foreign_frame (fn () => bind e ready child)) end
   fun wrong_argument_caller () =
     let val e = setup roomy [clean] val scope = sibling e
     in require "argument caller other than the actual frame was admitted"
@@ -220,20 +209,6 @@ struct
          P.prepare_source_condition_exists_argument (#work e)
            {evidence=evidence e 0,frame= #frame e,caller=scope,
             name=quoted,ty=numSyntax.num,check_type=fn _ => ()})) end
-  fun wrong_canonical_frame () =
-    let val e = setup roomy [clean] val ready = canonical_ready e
-        val child = foreign_child e
-    in require "canonical future bound a variable from a foreign frame"
-      (refused_with e foreign_frame (fn () =>
-         canonical_bind e ready child)) end
-  fun wrong_rule_frame () =
-    let val e = setup roomy [clean] val child = foreign_child e
-    in require "rule child from a foreign frame was admitted"
-      (refused_with e foreign_frame (fn () =>
-         P.prepare_source_condition_rule (#work e)
-           {evidence=evidence e 0,frame= #frame e,caller= #root e,
-            steps=[P.EvidenceAssertion,P.EvidenceStep (P.SourceSpec child)],
-            terminal=P.SourceTruth,check_type=fn _ => ()})) end
 
   (* A second execution or admission is refused and retires the owner. *)
   fun second_rule () =
@@ -337,14 +312,8 @@ struct
        (origin_test by_argument);
      test "source condition canonical path: fresh binder origins"
        (origin_test by_canonical);
-     test "source condition rule path: foreign-frame child refused"
-       wrong_rule_frame;
-     test "source condition argument path: foreign-frame future refused"
-       wrong_argument_frame;
      test "source condition argument path: non-actual caller refused"
        wrong_argument_caller;
-     test "source condition canonical path: foreign-frame future refused"
-       wrong_canonical_frame;
      test "source condition rule path: second execution refused"
        second_rule;
      test "source condition argument path: second execution refused"

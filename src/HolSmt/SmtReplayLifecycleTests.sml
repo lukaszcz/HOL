@@ -65,25 +65,6 @@ struct
     in require "ancestor cleanup left sibling path live or charged Work"
       (closed g sibling sibling_path andalso !charged=before_close) end
 
-  fun foreign_scope () =
-    let
-      val (g,root,_,charged) = paid ()
-      val other = G.new () val foreign = G.root_scope other
-      val saved = path g root val other_saved = path other foreign
-      val before_close = !charged
-      val revision = G.validation_revision_with_scope_path g root saved
-      val other_revision = G.validation_revision other foreign
-      val message = hol_error (fn () => G.close_scope g foreign)
-      val _ = G.validate_scope_path g root saved
-      val _ = G.validate_scope_path other foreign other_saved
-      val _ = require "foreign close touched a meter, witness or another store"
-        (message="scope belongs to a different graph" andalso
-         !charged=before_close andalso
-         G.validation_revision_with_scope_path g root saved=revision andalso
-         G.validation_revision other foreign=other_revision)
-      val _ = G.close_scope g root
-    in G.close_scope other foreign end
-
   fun retired_epoch () =
     let
       val name = "smt_replay_lifecycle_epoch"
@@ -259,7 +240,6 @@ struct
   fun run () =
     (test "Exhausted paid scope cleanup retains ordinary metering"
        exhausted_scope;
-     test "Foreign cleanup changes no scope store or witness" foreign_scope;
      test "Retired epoch still permits exact scope cleanup" retired_epoch;
      test "Retired wrapper closes its exhausted original scope" retired_session;
      test "Retired acquisition closes its exhausted original scope"

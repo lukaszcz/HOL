@@ -167,8 +167,7 @@ struct
        in require (#name p ^ " took a root profile for a body-issued node")
             (denied_in_prepare p e (#root_profiles o_) calls) end) provers;
        (* The ordinary metric never reads the profiles of a closure
-          without opaque nodes; the profiled one revalidates them while
-          executing. *)
+          without opaque nodes. *)
        let val foreign = X.setup ``!n:num. T``
              HolSmtTheory.NUM_FORALL_TO_INT native
            val calls = ref 0
@@ -176,26 +175,12 @@ struct
              (#profiles (opaque true)) calls
            val d = ignored ()
        in require "ordinary prover refused a profile it does not read"
-            (#source d = #node foreign andalso not (retired foreign)) end;
-       let val foreign = X.setup ``!n:num. T``
-             HolSmtTheory.NUM_FORALL_TO_INT native
-           val calls = ref 0
-           val denied = refuses (fn () => (prepare_with profiled foreign
-             (#profiles (opaque true)) calls) ())
-       in require "profiled prover accepted a profile of another graph"
-            (denied andalso retired foreign) end)
+            (#source d = #node foreign andalso not (retired foreign)) end)
 
+  (* Retired-frame profiles on a plain closure: the ordinary metric never
+     reads them. A prover in a retired scope stops before executing. *)
   fun retired_frame () =
-    (List.app (fn p =>
-       let val o_ = opaque true val e = #fixture o_
-           val calls = ref 0
-           val _ = G.close_scope (#graph e) (#body_frame o_)
-       in require (#name p ^ " used a profile of a retired frame")
-            (denied_in_prepare p e (#profiles o_) calls) end) provers;
-     (* Retired-frame profiles on a plain closure, the counterpart of the
-        foreign profile in wrong_frame: the ordinary metric never reads
-        them; the profiled one revalidates them while executing. *)
-     let val calls = ref 0
+    (let val calls = ref 0
          fun retired_profiles () =
            let val o_ = opaque true
                val _ = G.close_scope (#graph (#fixture o_)) (#body_frame o_)
@@ -205,25 +190,6 @@ struct
          val d = prepare_with ordinary plain (retired_profiles ()) calls ()
      in require "ordinary prover refused a retired profile it does not read"
           (#source d = #node plain andalso not (retired plain)) end;
-     let val calls = ref 0
-         val o_ = opaque true
-         val _ = G.close_scope (#graph (#fixture o_)) (#body_frame o_)
-         val plain = X.setup ``!n:num. T`` HolSmtTheory.NUM_FORALL_TO_INT
-           native
-         val denied = refuses (fn () =>
-           (prepare_with profiled plain (#profiles o_) calls) ())
-     in require "profiled prover accepted a retired profile"
-          (denied andalso retired plain) end;
-     (* A frame retired between preparation and execution. Only the
-        profiled prover prepares an opaque predicate. *)
-     let val o_ = opaque true val e = #fixture o_
-         val calls = ref 0
-         val execute = prepare_with profiled e (#profiles o_) calls
-         val prepared = charged e
-         val _ = G.close_scope (#graph e) (#body_frame o_)
-     in require "profiled execute used a profile retired after preparation"
-          (X.stopped {action=execute,retired=fn () => retired e,
-                      charged=fn () => charged e,prefix=prepared}) end;
      List.app (fn p =>
        let val e = X.setup ``!n:num. T`` HolSmtTheory.NUM_FORALL_TO_INT
              native

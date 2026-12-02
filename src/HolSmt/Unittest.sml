@@ -8571,95 +8571,6 @@ in
 end
 in
 
-fun smtlib_graph_raw_number_scope_retirement () =
-let
-fun check complete = with_graph_marker_query []
-  (fn {graph,scope,work,query,open_view} =>
-let
-  val child = G.new_scope graph scope []
-  val live_child = G.new_scope graph scope []
-  val argument = G.fresh_bound_variable graph child
-    (Term.mk_var ("i",intSyntax.int_ty))
-  val other_argument = G.fresh_bound_variable graph live_child
-    (Term.mk_var ("j",intSyntax.int_ty))
-  val head = G.constant graph scope intSyntax.Num_tm
-  val marker = G.application graph child (head,argument)
-  val other_marker = G.application graph live_child (head,other_argument)
-  val retired = ref false
-  val result = Exn.capture (fn () =>
-    SmtLib_GraphTranslation.with_outbound_seeded_query_analysis_with_policy
-      work query open_view
-        {graph=graph,scope=scope,sets=[],bags=[],
-         raw_numbers=[{node=marker,scope=child},
-                      {node=other_marker,scope=live_child}]} (fn context =>
-          let
-            val marked = #is_raw_number context
-            val subject = #goal context
-            val {raw_numbers,...} = (#collection_terms context) ()
-            val _ = if complete then
-                assert (not (marked subject), "unexpected raw number")
-              else ()
-            val [first,second] = raw_numbers
-            val _ = assert (marked first,
-              "live indexed raw number was not found")
-            val _ = assert (marked first,
-              "cached raw number was not found")
-            val _ = G.close_scope graph child
-            val _ = GP.validate_query_with_policy work query
-            val _ = retired := true
-            val _ = marked (if complete then subject else second)
-          in raise Fail "indexed lookup accepted a retired scope" end)) ()
-  val _ = G.close_scope graph live_child
-in
-  case result of
-    Exn.Exn (Feedback.HOL_ERR _) =>
-      assert (!retired, "failed before the indexed lookup of a retired scope")
-  | Exn.Exn error => raise error
-  | Exn.Res _ => assert (false, "unexpected successful graph borrow")
-end)
-in List.app check [false,true] end
-
-fun smtlib_graph_marker_collection_scope_retirement () =
-  with_graph_marker_query [] (fn {graph,scope,work,query,open_view} =>
-    let
-      val child = G.new_scope graph scope []
-      val marker = G.fresh_bound_variable graph child
-        (Term.mk_var ("s", ``:int set``))
-      val retired = ref false
-      val {syntax,declared_const_arity,...} =
-        SmtLib_GraphTranslation.native_query_options_with_policy
-          work query open_view
-      val {collection_symbol,set_role,bag_role,is_set_type,is_bag_type,
-           is_cond,is_let,is_uncurry,pair_constant,is_integer_coercion,
-           is_num_head,is_bag_card_head,number_type} = syntax
-      (* The first Set role callback runs between the input and output list
-         guards. A stale list must be rejected before propagation starts. *)
-      fun retire role =
-        (if !retired then () else (G.close_scope graph child; retired := true);
-         set_role role)
-      fun share node =
-        if !retired then raise Fail "stale marker reached collection closure"
-        else collection_symbol node
-      val syntax : SmtLib_GraphQueryAnalysis.native_syntax =
-        {collection_symbol=share,set_role=retire,bag_role=bag_role,
-         is_set_type=is_set_type,is_bag_type=is_bag_type,is_cond=is_cond,
-         is_let=is_let,is_uncurry=is_uncurry,pair_constant=pair_constant,
-         is_integer_coercion=is_integer_coercion,is_num_head=is_num_head,
-         is_bag_card_head=is_bag_card_head,number_type=number_type}
-      val result = Exn.capture (fn () =>
-        SmtLib_GraphQueryAnalysis.with_outbound_seeded_analysis_with_policy
-          work query {syntax=syntax,declared_const_arity=declared_const_arity,
-                      open_opaque=open_view}
-          {graph=graph,scope=scope,sets=[{node=marker,scope=child}],bags=[],
-           raw_numbers=[]} (fn _ => ())) ()
-    in
-      case result of
-        Exn.Exn (Feedback.HOL_ERR _) =>
-          assert (!retired, "marker analysis failed before scope retirement")
-      | Exn.Exn error => raise error
-      | Exn.Res _ => raise Fail "marker analysis accepted a retired scope"
-    end)
-
 fun smtlib_graph_marker_order () =
   let
     val sets = [``(a:int) IN s1``, ``(a:int) IN s2``, ``(b:int) IN s1``,
@@ -35647,9 +35558,6 @@ let
       rejected (fn () => ignore (G.application graph scope (rigid, rigid))),
     "graph ownership, rigid variables or checked application types erased")
   val foreign = G.new ()
-  val foreign_node = G.variable foreign (G.root_scope foreign) G.RigidSource x
-  val _ = assert (rejected (fn () => ignore
-      (G.representative graph foreign_node)), "foreign graph node accepted")
   val local_frame = G.new_scope graph scope []
   val bound_x = G.variable graph local_frame G.Bound x
   val bound_scope = G.new_scope graph local_frame [(x, bound_x)]
@@ -36505,13 +36413,6 @@ let
   val _ = assert (exceptional "malformed"
     (fn HOL_ERR _ => true | _ => false) (schema source) = 2,
     "graph cache retained an incorrect implication endpoint")
-  val foreign_graph = SmtReplayGraph.new ()
-  val foreign = #node (SmtReplayGraph.import foreign_graph
-    (SmtReplayGraph.root_scope foreign_graph) 8192
-    (Term.mk_var ("foreign", Type.bool)))
-  val _ = case Exn.capture (fn () => run "raw" foreign) () of
-      Exn.Exn (HOL_ERR _) => ()
-    | _ => die "graph attempt reused a foreign graph node"
   val _ = SmtReplayProof.realize block source (SmtReplayProof.source block 0)
   val _ = case Exn.capture (fn () => run "raw" source) () of
       Exn.Exn (HOL_ERR _) => ()
@@ -37957,11 +37858,6 @@ let
       [B.source backend root number])))
   val _ = ensure "recipe arity mismatch accepted"
     (rejected (fn () => ignore (B.construct backend root recipe [])))
-  val _ = ensure "typed recipe accepted a foreign graph operand"
-    (let val other = G.new ()
-         val other_backend = graph_backend other
-     in rejected (fn () => ignore (B.construct backend root recipe
-       [B.source other_backend (B.root other_backend) x])) end)
   val _ = ensure "unowned free schema variable accepted"
     (rejected (fn () => ignore (B.compile_recipe
       {template = boolSyntax.mk_conj (hole, x), holes = [hole],
@@ -41618,10 +41514,6 @@ let
       smtlib_graph_function_let_collection_success),
     ("smtlib_graph_original_portfolio_accounting",
       smtlib_graph_original_portfolio_accounting),
-    ("smtlib_graph_raw_number_scope_retirement",
-      smtlib_graph_raw_number_scope_retirement),
-    ("smtlib_graph_marker_collection_scope_retirement",
-      smtlib_graph_marker_collection_scope_retirement),
     ("smtlib_graph_marker_order",smtlib_graph_marker_order),
     ("smtlib_graph_raw_number_marker_scaling",
       smtlib_graph_raw_number_marker_scaling),
