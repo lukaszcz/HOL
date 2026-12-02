@@ -39157,6 +39157,9 @@ in
          "Skeleton" "word-graph-terminal-callback" 0 1;
        unexpected)
       handle exn => exn
+    fun same_hol_error (Feedback.HOL_ERR expected) (Feedback.HOL_ERR actual) =
+          Portable.pointer_eq (actual,expected)
+      | same_hol_error _ _ = false
     fun expect label injected matches =
       let
         fun normalize term conversions =
@@ -39208,16 +39211,11 @@ in
   in
     expect "resource"
       resource
-      (fn Feedback.HOL_ERR holerr =>
+      (fn exn as Feedback.HOL_ERR holerr =>
           SmtResource.is_resource_gate holerr andalso
-          (case resource of
-             Feedback.HOL_ERR expected => Portable.pointer_eq (holerr,expected)
-           | _ => false)
+          same_hol_error resource exn
         | _ => false);
-    expect "HOL_ERR" unexpected
-      (fn Feedback.HOL_ERR holerr =>
-          Feedback.top_function_of holerr = "word_graph_terminal_callback"
-        | _ => false);
+    expect "HOL_ERR" unexpected (same_hol_error unexpected);
     expect "Fail" (Fail "word graph terminal")
       (fn Fail _ => true | _ => false);
     expect "Timeout" (Timeout.TIMEOUT Time.zeroTime)
