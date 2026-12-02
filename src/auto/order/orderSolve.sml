@@ -149,9 +149,6 @@ fun outgoing_edges edges =
     #2 (List.foldl add (0, Termtab.empty) edges)
   end
 
-fun outgoing_index edges =
-  Portable.HOLSusp.delay (fn () => outgoing_edges edges)
-
 structure TermGraph = Graph(
   type key = term
   val ord = Term.compare
@@ -175,6 +172,16 @@ fun cyclic_components edges =
   in
     #2 (List.foldl index (0, Termtab.empty) (TermGraph.strong_conn graph))
   end
+
+type graph_indexes =
+  {outgoing : (int * edge) list Termtab.table Portable.HOLSusp.susp,
+   components : int Termtab.table Portable.HOLSusp.susp}
+
+(* Each crossing search decides when it needs the component index. Prepared
+   queries that keep the same edges can share the result. *)
+fun graph_indexes edges : graph_indexes =
+  {outgoing = Portable.HOLSusp.delay (fn () => outgoing_edges edges),
+   components = Portable.HOLSusp.delay (fn () => cyclic_components edges)}
 
 (* A scan can use a newly reached node at later edges in the same round.
    Earlier edges must wait for the next round. Schedule just the edges
@@ -310,7 +317,8 @@ fun reachable work transitivity edges outgoing observe source =
           rounds (if Option.isSome (#max_nodes work) then 2 else 0) empty
         end
 
-fun reach_from work transitive distinctions edges outgoing =
+fun reach_from work transitive distinctions edges
+      ({outgoing, components} : graph_indexes) =
   let
     (* Share the rule across ordinary traversals, and instantiate it only
        when a composed path is used. Metered traversals keep the original
@@ -351,15 +359,16 @@ fun reach_from work transitive distinctions edges outgoing =
               fun many_distinctions () =
                 (ignore (List.drop (distinctions, 16)); true)
                 handle Subscript => false
-              val components =
+              val crossing_components =
                 Portable.HOLSusp.delay (fn () =>
-                  if many_distinctions () then SOME (cyclic_components edges)
+                  if many_distinctions () then
+                    SOME (Portable.HOLSusp.force components)
                   else NONE)
               fun has_edges tm =
                 Option.isSome
                   (Termtab.lookup (Portable.HOLSusp.force outgoing) tm)
               fun same_cycle source target =
-                case Portable.HOLSusp.force components of
+                case Portable.HOLSusp.force crossing_components of
                     NONE => true
                   | SOME table =>
                       (case Termtab.lookup table source of
@@ -488,15 +497,15 @@ fun equality_lookup (work : work) equalities =
 
 fun close _ _ (_, _, []) _ = NONE
   | close work (context : orderData.context)
-      (edges, equalities, distinctions) prepared_outgoing =
+      (edges, equalities, distinctions) prepared_indexes =
   let
-    val outgoing =
-      case prepared_outgoing of
-          NONE => outgoing_index edges
-        | SOME index => index
+    val indexes =
+      case prepared_indexes of
+          NONE => graph_indexes edges
+        | SOME indexes => indexes
     val {reach_crossing, ...} =
       reach_from work (#transitive (#axioms context)) distinctions edges
-        outgoing
+        indexes
     val lookup = equality_lookup work equalities
     fun one (x, y, distinction) =
       let
@@ -522,11 +531,11 @@ fun close _ _ (_, _, []) _ = NONE
    goal that carries no totality -- [transitive R] and two steps -- is
    reachable this way and no other. *)
 fun prove_literal work context
-      (edges, equalities, distinctions) outgoing target =
+      (edges, equalities, distinctions) indexes target =
   let
     val {reflexive, transitive, ...} = #axioms (context : orderData.context)
     val {reach_crossing, reach_one} =
-      reach_from work transitive [] edges outgoing
+      reach_from work transitive [] edges indexes
     fun weak (x, y) =
       if aconv x y then
         Option.map
@@ -546,7 +555,7 @@ fun prove_literal work context
                  NONE => NONE
                | SOME path =>
                    (case refute_equation work context
-                           (edges, equalities, distinctions) outgoing
+                           (edges, equalities, distinctions) indexes
                            (x, y) of
                         NONE => NONE
                       | SOME apart =>
@@ -558,14 +567,14 @@ fun prove_literal work context
                           end))
       | orderData.Distinct pair =>
           refute_equation work context
-            (edges, equalities, distinctions) outgoing pair
+            (edges, equalities, distinctions) indexes pair
   end
 
 (* [x <> y] is proved by adding the equation and refuting the graph.
    Adding it does not create a distinction, so ordinary calls can skip
    the expansion when there are none. *)
 and refute_equation work context
-      (edges, equalities, distinctions) outgoing (x, y) =
+      (edges, equalities, distinctions) indexes (x, y) =
   if null distinctions andalso Option.isSome (#max_nodes work) then NONE
   else
     let
@@ -574,13 +583,14 @@ and refute_equation work context
       val facts = [{literal = orderData.Equal (x, y), theorem = assumed}]
       val (extra_edges, extra_equalities, _) =
         expand work context facts
-      val (extended, index) =
+      val (extended, prepared_indexes) =
         case extra_edges of
-            [] => (edges, SOME outgoing)
+            [] => (edges, SOME indexes)
           | _ => (edges @ extra_edges, NONE)
       val closed =
         close work context
-          (extended, extra_equalities @ equalities, distinctions) index
+          (extended, extra_equalities @ equalities, distinctions)
+          prepared_indexes
     in
       Option.map (fn refutation => NOT_INTRO (DISCH equation refutation))
         closed
@@ -591,12 +601,11 @@ fun prepare (work : work) context theorems =
     val read = orderData.facts_of (#meter work) context
     val supplied = List.concat (List.map read theorems)
     val parts = expand work context supplied
-    (* Queries that keep the supplied edges share their outgoing index. *)
-    val outgoing = outgoing_index (#1 parts)
+    val indexes = graph_indexes (#1 parts)
     (* Only metered refutation expands the supplied facts again. *)
     val retained = if Option.isSome (#max_nodes work) then [] else supplied
   in
-    {read = read, supplied = retained, parts = parts, outgoing = outgoing}
+    {read = read, supplied = retained, parts = parts, indexes = indexes}
   end
 
 fun count_nodes limit (edges, _, _) =
@@ -616,14 +625,14 @@ fun attempt (work : work) context base term =
     val _ = normalization work
     val equation = orderData.reduce context term
     val target = rhs (concl equation)
-    val ({read, supplied, parts, outgoing}, nodes) = base ()
+    val ({read, supplied, parts, indexes}, nodes) = base ()
     val (edges, equalities, distinctions) = parts
     fun carry theorem = EQ_MP (SYM equation) theorem
   in
     case nodes of
         NONE => NONE
       | SOME nodes =>
-          (case Option.mapPartial (prove_literal work context parts outgoing)
+          (case Option.mapPartial (prove_literal work context parts indexes)
                   (orderData.literal_of_term context target) of
                SOME theorem => SOME (carry theorem)
              | NONE =>
@@ -649,12 +658,13 @@ fun attempt (work : work) context base term =
                                (extra_edges @ edges,
                                 extra_equalities @ equalities,
                                 extra_distinctions @ distinctions)
-                             val index =
-                               if null extra_edges then SOME outgoing
+                             val prepared_indexes =
+                               if null extra_edges then SOME indexes
                                else NONE
                            in
                              Option.mapPartial
-                               (fn _ => close work context extended index)
+                               (fn _ =>
+                                 close work context extended prepared_indexes)
                                (bounded_nodes maximum nodes extra_edges)
                            end
                  in

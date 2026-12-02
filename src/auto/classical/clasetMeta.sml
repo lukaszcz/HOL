@@ -198,9 +198,6 @@ fun new_tymeta store =
    terms repeatedly -- a unification walks a pair node by node, a goal is
    rendered once per rule query -- so the terms that changed are the rare
    ones. *)
-fun unchanged_list (originals, results) =
-  ListPair.allEq Portable.pointer_eq (originals, results)
-
 fun norm_ty store ty =
   let
     fun recurse current =
@@ -214,10 +211,17 @@ fun norm_ty store ty =
           else
             let
               val {Thy, Tyop, Args} = dest_thy_type current
-              val args = map recurse Args
+              fun normalize_arg arg =
+                let val normalized = recurse arg
+                in
+                  if Portable.pointer_eq (arg, normalized) then Lib.SAME
+                  else Lib.DIFF normalized
+                end
             in
-              if unchanged_list (Args, args) then current
-              else mk_thy_type {Thy = Thy, Tyop = Tyop, Args = args}
+              case Lib.delta_map normalize_arg Args of
+                  Lib.SAME => current
+                | Lib.DIFF args =>
+                    mk_thy_type {Thy = Thy, Tyop = Tyop, Args = args}
             end
   in
     if Redblackmap.numItems (#ty_bindings store) = 0 then ty
@@ -616,14 +620,15 @@ fun bind_ty (tymeta, ty) store =
       else
         let
           val residue = norm_ty store ty
+          val variables = type_vars residue
           val occurs = List.exists
             (fn variable => tymeta_name variable = SOME name)
-            (type_vars residue)
+            variables
           val owned = List.all
             (fn variable =>
               not (is_tymeta variable) orelse
               owned_tymeta store variable)
-            (type_vars residue)
+            variables
         in
           if occurs orelse not owned then NONE
           else

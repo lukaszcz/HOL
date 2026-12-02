@@ -45,8 +45,11 @@ fun unify_types store config pair =
   let
     fun recurse current (raw_left, raw_right) =
       let
+        (* Rebuilding a stale type operator can fail even on shared input. *)
         val left = norm_type current raw_left
-        val right = norm_type current raw_right
+        val right =
+          if Portable.pointer_eq (raw_left, raw_right) then left
+          else norm_type current raw_right
       in
         if left = right then SOME current
         else if flexible_type config left then

@@ -3330,6 +3330,9 @@ fun transport_name cs from =
   clasetLib.fresh_rule_name_indexed
     {prefix = "__clasimp_transport_", from = from} cs
 
+fun support_preserved original derived =
+  HOLset.isSubset (Thm.hypset derived, Thm.hypset original)
+
 (* Keep the original declaration and add a certified view for the
    simpset's representation. Exclude a rule's own rewrite statement or
    an equivalence of which the rule is one direction. *)
@@ -3396,10 +3399,6 @@ fun transport_claset_rules_with filter normal_form budget policy ss rules cs =
         val _ = searchBudget.charge budget searchBudget.Candidate
         val theorem = clasetLib.transport_rule_theorem source
         val derived = Conv.CONV_RULE (conversion theorem) theorem
-        fun support_preserved () =
-          List.all
-            (fn assumption => boolSyntax.tmem assumption (hyp theorem))
-            (hyp derived)
       in
         if aconv (concl derived) (concl theorem) orelse
            aconv (concl derived) boolSyntax.T then state
@@ -3407,7 +3406,7 @@ fun transport_claset_rules_with filter normal_form budget policy ss rules cs =
           case clasetLib.prepare_transported_rule source derived of
               NONE => state
             | SOME admit =>
-                if not (support_preserved ()) then state
+                if not (support_preserved theorem derived) then state
                 else
                   let
                     val current = Option.getOpt (added, cs)
@@ -3725,9 +3724,6 @@ fun transport_bound_facts viewed
     val local_policy =
       {charge=charge,keep_abstraction= #keep_abstraction policy}
     val prepared = simpLib.prepare_child_first local_policy basis
-    fun supported original derived = List.all
-      (fn assumption => boolSyntax.tmem assumption (hyp original))
-      (hyp derived)
     fun candidate theorem =
       let
         val specialised = Drule.SPEC_ALL theorem
@@ -3744,14 +3740,14 @@ fun transport_bound_facts viewed
             val right' = boolSyntax.rhs
               (concl (#normalize prepared assumptions right))
             val body = List.foldl
-              (fn (premise,th) => Thm.MP th (Thm.ASSUME premise))
-              specialised premises
+              (fn (assumption,th) => Thm.MP th assumption)
+              specialised assumptions
             val derived = Thm.TRANS (Thm.SYM normal) body
             val discharged = List.foldr
               (fn (premise,th) => Thm.DISCH premise th) derived premises
           in
             if aconv left' right' orelse
-               not (supported specialised discharged) then NONE
+               not (support_preserved specialised discharged) then NONE
             else SOME (List.foldl
               (fn (assumption,th) => Drule.ADD_ASSUM assumption th)
               discharged (hyp specialised))
@@ -3784,7 +3780,7 @@ fun transport_bound_facts viewed
       in
         if aconv (concl theorem) (concl (#theorem view)) orelse
            aconv (concl theorem) boolSyntax.T orelse
-           not (supported (#theorem view) theorem) then NONE
+           not (support_preserved (#theorem view) theorem) then NONE
         else SOME derived
       end
       handle FactViewLimit => NONE | HOL_ERR _ => NONE

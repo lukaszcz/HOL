@@ -1963,6 +1963,29 @@ val _ =
          (#types dependency_deps,
           HOLset.singleton Type.compare dependency_ty2))
 
+val _ =
+  check
+    ("aesop type dependencies reflect normalization without term metas",
+     fn () =>
+       let
+         val (marker, store) = clasetMeta.new_tymeta clasetMeta.empty
+         val (residue, store) = clasetMeta.new_tymeta store
+         val bound = valOf (clasetMeta.bind_ty (marker, residue) store)
+         val variable = Term.mk_var ("aesop_type_dependency", marker)
+         val retained = boolSyntax.mk_eq (variable, variable)
+         val erased = Term.mk_comb
+           (Term.mk_abs (variable, boolSyntax.T), variable)
+         fun dependencies store goal =
+           #types (aesopTree.dependencies_of store (tree_cgoal [] [] goal))
+         fun has_only marker dependencies =
+           HOLset.equal (dependencies, HOLset.singleton Type.compare marker)
+       in
+         has_only marker (dependencies clasetMeta.empty retained) andalso
+         has_only residue (dependencies bound retained) andalso
+         HOLset.isEmpty (dependencies clasetMeta.empty erased) andalso
+         HOLset.isEmpty (dependencies bound erased)
+       end)
+
 val (assigned_meta, bookkeeping_store1) =
   clasetMeta.new_meta
     {allow = [], ty = Type.bool} clasetMeta.empty

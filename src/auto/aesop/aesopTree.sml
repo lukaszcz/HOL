@@ -132,22 +132,19 @@ fun empty_dependencies () =
   {terms = HOLset.empty clasetMeta.meta_compare,
    types = HOLset.empty Type.compare}
 
-(* [clasetMeta.norm] follows both term and type bindings transitively.
-   Taking free metavariables after that walk therefore caches precisely the
-   unassigned dependency frontier of the goal. *)
-fun dependencies_with store normalize_formula normalize_type
+fun marked_types tm = List.filter clasetMeta.is_tymeta (type_vars_in_term tm)
+
+fun formula_dependencies store tm =
+  (clasetMeta.metas_of_normalized store tm, marked_types tm)
+
+fun dependencies_with collect_formula normalize_type
       ({params, asl, w} : cgoal) =
   let
     fun formula (tm, {terms, types} : dependencies) =
-      let val normalized = normalize_formula tm
+      let val (term_deps, type_deps) = collect_formula tm
       in
-        {terms =
-           HOLset.addList
-             (terms, clasetMeta.metas_of_normalized store normalized),
-         types =
-           HOLset.addList
-             (types, List.filter clasetMeta.is_tymeta
-                       (type_vars_in_term normalized))}
+        {terms = HOLset.addList (terms, term_deps),
+         types = HOLset.addList (types, type_deps)}
       end
     val {terms, types = formula_types} =
       formula (w, List.foldl formula (empty_dependencies ()) asl)
@@ -163,7 +160,26 @@ fun dependencies_with store normalize_formula normalize_type
   end
 
 fun dependencies_of store =
-  dependencies_with store (clasetMeta.norm store) (clasetMeta.norm_type store)
+  let
+    val norm = clasetMeta.norm store
+    (* Without term metavariables or type markers, normalization cannot
+       introduce a dependency. A marker can disappear under normalization,
+       even when the store does not own it. *)
+    fun type_dependencies tm =
+      case marked_types tm of
+          [] => ([], [])
+        | marked =>
+            let val normalized = norm tm
+            in
+              ([], if Portable.pointer_eq (tm, normalized) then marked
+                   else marked_types normalized)
+            end
+    val collect_formula =
+      if clasetMeta.has_term_metas store then formula_dependencies store o norm
+      else type_dependencies
+  in
+    dependencies_with collect_formula (clasetMeta.norm_type store)
+  end
 
 fun sets_overlap (left, right) =
   let
@@ -1037,7 +1053,8 @@ fun install_rapp parent_id
             val cgoal = cgoal_under child_store (#cgoal source_goal)
             (* This already normalized both the formulas and each
                parameter's type in the child store. *)
-            val deps = dependencies_with child_store Lib.I Lib.I cgoal
+            val deps = dependencies_with (formula_dependencies child_store)
+              Lib.I cgoal
           in
             (cgoal, deps, SOME original, #forwarded source_goal)
           end)

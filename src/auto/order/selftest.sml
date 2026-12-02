@@ -466,6 +466,42 @@ val _ =
 
 val _ =
   check
+    ("prepared cycle indexes stay with their own edges",
+     fn () =>
+       let
+         fun apart x y =
+           boolSyntax.mk_neg
+             (boolSyntax.mk_eq (List.nth (long_order_nodes, x),
+                               List.nth (long_order_nodes, y)))
+         fun cycle start count =
+           List.tabulate
+             (count, fn i =>
+               long_order_edge (start + i) (start + (i + 1) mod count))
+         (* After adding the equation 0 = 20, the early crossings still
+            miss. Only the last distinction lies in the enlarged cycle. *)
+         val facts = map Thm.ASSUME
+           (long_order_axiom :: cycle 0 20 @ cycle 20 20 @ cycle 40 5 @
+            List.tabulate (19, fn i => apart i (40 + i mod 5)) @ [apart 1 21])
+         val contexts = orderData.contexts_unmetered facts
+         val prepared = orderSolve.prepare_using contexts facts
+         fun open_base () =
+           (ignore (prepared boolSyntax.F); false)
+           handle Feedback.HOL_ERR _ => true
+         val target = apart 0 20
+       in
+         open_base () andalso
+         let
+           val fresh = orderSolve.prove_using contexts facts target
+           val reused = prepared target
+         in
+           Term.aconv (Thm.concl reused) target andalso
+           Lib.list_eq Term.aconv (Thm.hyp fresh) (Thm.hyp reused) andalso
+           open_base ()
+         end
+       end)
+
+val _ =
+  check
     ("a budgeted invocation proves beyond the unbudgeted graph cap",
      fn () =>
        case orderSolve.prove_with_budget

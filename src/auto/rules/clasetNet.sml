@@ -163,8 +163,7 @@ fun filter_at {pat, patvars} keep net =
 fun join left [] = left
   | join left right = left @ right
 
-fun follow checkpoint measured walk (tm, bvars) rest
-      (NODE (_, edges)) suffix =
+fun follow_measured checkpoint walk (tm, bvars) rest (NODE (_, edges)) suffix =
   let
     val vbranch =
       case edge checkpoint V edges of
@@ -174,14 +173,47 @@ fun follow checkpoint measured walk (tm, bvars) rest
       case edge checkpoint label edges of
           NONE => vbranch
         | SOME node =>
-            (* Pass wildcard matches down as the suffix for exact matches.
-               Measured walks still charge for the historical joins. *)
-            if measured then
-              appendMeasured checkpoint (walk more node []) vbranch
-            else walk more node vbranch
+            appendMeasured checkpoint (walk more node []) vbranch
   in
     case query_label checkpoint bvars tm of
         NONE => vbranch
+      | SOME Lam =>
+          let val (bvar, body) = dest_abs tm
+          in exact Lam ((body, bvar :: bvars) :: rest)
+          end
+      | SOME Cmb =>
+          let val (rator, rand) = dest_comb tm
+          in exact Cmb ((rator, bvars) :: (rand, bvars) :: rest)
+          end
+      | SOME label => exact label rest
+  end
+
+fun follow_plain walk (tm, bvars) rest (NODE (_, edges)) suffix =
+  let
+    fun wildcard [] = suffix
+      | wildcard ((V, node) :: _) = walk rest node suffix
+      | wildcard (_ :: more) = wildcard more
+    fun exact label tasks =
+      let
+        fun seek_exact suffix [] = suffix
+          | seek_exact suffix ((key, node) :: more) =
+              if key = label then walk tasks node suffix
+              else seek_exact suffix more
+        (* Scan each edge at most once. Visit the wildcard subtree first
+           so schematic queries run in their original order, then pass
+           its answers down as the exact subtree's suffix. *)
+        fun seek_both [] = suffix
+          | seek_both ((V, node) :: more) =
+              seek_exact (walk rest node suffix) more
+          | seek_both ((key, node) :: more) =
+              if key = label then walk tasks node (wildcard more)
+              else seek_both more
+      in
+        seek_both edges
+      end
+  in
+    case query_label no_checkpoint bvars tm of
+        NONE => wildcard edges
       | SOME Lam =>
           let val (bvar, body) = dest_abs tm
           in exact Lam ((body, bvar :: bvars) :: rest)
@@ -201,7 +233,7 @@ fun match tm net =
       | walk (_ :: rest) (NODE (_, [(V, child)])) suffix =
           walk rest child suffix
       | walk ((task, bvars) :: rest) node suffix =
-          follow no_checkpoint false walk
+          follow_plain walk
             (eta_contract task, bvars) rest node suffix
   in
     walk [(tm, [])] net []
@@ -257,8 +289,10 @@ fun unify_with checkpoint measured schematic q net =
           if measured then
             concat_map (fn child => walk rest child []) (skip_one_m node)
           else skip_unmeasured (walk rest) 1 node suffix
+        else if measured then
+          follow_measured checkpoint walk (tm, bvars) rest node suffix
         else
-          follow checkpoint measured walk (tm, bvars) rest node suffix
+          follow_plain walk (tm, bvars) rest node suffix
       end
   in
     walk [(q, [])] net []
