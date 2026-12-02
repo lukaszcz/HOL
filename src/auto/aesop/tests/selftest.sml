@@ -3921,7 +3921,7 @@ val _ =
 fun closes_goal tactic goal =
   null (residual tactic goal) handle HOL_ERR _ => false
 
-(* The same eta-matching pin as clasimp/selftest.sml, on aesop's own
+(* The same eta-matching pin as clasimp/tests/selftest.sml, on aesop's own
    simpset: the two derive separately, so one carrying ETA_ss says
    nothing about the other. *)
 val eta_matching_rule =

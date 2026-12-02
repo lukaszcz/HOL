@@ -7,21 +7,8 @@ INCLUDES = $(HOLDIR)/src/auto/rules \
            $(HOLDIR)/src/simp/src \
            $(HOLDIR)/src/metis
 
-all: $(DEFAULT_TARGETS) selftest.exe
+# The test suite lives in tests/, which includes this directory.
+all: $(DEFAULT_TARGETS)
 .PHONY: all
 
 clasimpLib.uo: forceScheduler.uo
-iffTestSupport.uo: clasimpLib.uo
-selftest.uo: clasimpLib.uo forceScheduler.uo iffTestSupport.uo
-
-selftest.exe: selftest.uo clasimpLib.uo forceScheduler.uo iffTestSupport.uo
-	$(HOLMOSMLC) -o $@ $<
-
-ifdef HOLSELFTESTLEVEL
-all: clasimp-selftest.log
-
-clasimp-selftest.log: selftest.exe
-	$(tee ./selftest.exe 2>&1,$@)
-endif
-
-EXTRA_CLEANS = selftest.exe clasimp-selftest.log

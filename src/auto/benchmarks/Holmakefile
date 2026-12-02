@@ -1,6 +1,6 @@
 INCLUDES = ../rules ../classical ../blast ../linarith ../clasimp ../aesop \
-           ../linarith/instances ../seeds ../../integer ../../real \
-           ../../rational ../../num/reduce/src ../../simp/src
+           ../linarith/instances ../linarith/tests ../seeds ../../integer \
+           ../../real ../../rational ../../num/reduce/src ../../simp/src
 
 all: $(DEFAULT_TARGETS) selftest.exe focus.exe genparity.exe guards.exe
 .PHONY: all

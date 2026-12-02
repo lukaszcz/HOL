@@ -1,7 +1,8 @@
 (* Test support shared by the suites that exercise linear arithmetic,
    and not part of linarithLib's surface.  Two of them are the
    Arith_Examples strength corpora: selftest.sml here runs the 34
-   num/bool goals; instances/selftest.sml runs all 54 translations.
+   num/bool goals; linarith/instances/tests/selftest.sml runs all 54
+   translations.
    Those 34 goals are stated here, along with the driver and the
    canonical numbering both suites are checked against, so that the one
    proposition each stands for is written once.  What cannot be shared

@@ -34,6 +34,11 @@ src/auto/benchmarks
 # they stay below the pre-boss block.
 src/auto/examples
 
+!src/auto/linarith/tests
+!src/auto/linarith/instances/tests
+!src/auto/clasimp/tests
+!src/auto/aesop/tests
+!src/auto/seeds/tests
 !src/auto/rules/theory_tests
 !src/auto/linarith/theory_tests
 !src/auto/clasimp/theory_tests

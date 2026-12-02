@@ -45,26 +45,30 @@ reports `expected close delimiter` at the attribute.
 Theory scripts live in `rules/`, `linarith/`, `linarith/instances/`,
 `linarith/theory_tests/` and `aesop/theory_tests/`; in `classical/`,
 `blast/`, `clasimp/` and `aesop/` plain `Holmake` compiles nothing and
-exits 0 even on type errors.  Build `selftest.exe` there.
+exits 0 even on type errors.  Build `selftest.exe` (in `tests/` for
+`clasimp/` and `aesop/`).
 
 Per-directory: plain `Holmake` inside `src/auto/rules/` and
 `src/auto/linarith/` works — their Holmakefiles pin
 `HOLHEAP = $(HOLDIR)/bin/hol.state0` themselves.
 `src/auto/linarith/instances/` is post-boss and must *not* be given
-that heap; plain `Holmake` is right there too.  Every directory builds
-`selftest.exe`; run it directly, or set `HOLSELFTESTLEVEL` to tee into
-the directory's log — `ntactical-selftest.log` in `rules/`,
-`linarith-selftest.log` in `linarith/`,
-`linarith-instances-selftest.log` in `linarith/instances/`,
+that heap; plain `Holmake` is right there too.  Every test suite builds
+`selftest.exe`: in the directory itself, or in its `tests/` subdirectory
+for `linarith/`, `linarith/instances/`, `clasimp/`, `aesop/` and
+`seeds/`.  Run it directly, or set `HOLSELFTESTLEVEL` to tee into the
+suite's log — `ntactical-selftest.log` in `rules/`,
+`linarith-selftest.log` in `linarith/tests/`,
+`linarith-instances-selftest.log` in `linarith/instances/tests/`,
 `<dir>-selftest.log` elsewhere.
 Cross-theory persistence scenarios live in `rules/theory_tests/` with
 their own Holmakefile (diamond merges, reload idempotence, batched
 delta replay); `linarith/theory_tests/` holds the round-trip scenarios
 for the `[arith]`/`[arith_split]` tables.
 
-The library directories are registered in `SRCRELNAMES` in
-`src/parallel_builds/core/Holmakefile`, so `bin/build -F` exercises them;
-`benchmarks/` and `examples/` are built only by `upto-auto`.
+The library directories are registered in `SRCRELNAMES` and the `tests/`
+suites in `SRCTESTDIRS` in `src/parallel_builds/core/Holmakefile`, so
+`bin/build -F` exercises them; `benchmarks/` and `examples/` are built
+only by `upto-auto`.
 
 ## Architecture
 
@@ -126,9 +130,12 @@ belongs to the parallel build band.
 
 ## Testing Guidelines
 
-- Write tests in the changed directory's `selftest.sml` (`testutils`);
-  persistence/attribute changes also get `theory_tests/` scenarios
-  (child-theory visibility, diamond merge, reload idempotence).
+- Write tests in the changed directory's test suite (`selftest.sml`, or
+  `tests/selftest.sml` where `tests/` exists; `testutils`).  A module
+  only tests use belongs in a `tests/` subdirectory, never in the
+  library directory.  Persistence/attribute changes also get
+  `theory_tests/` scenarios (child-theory visibility, diamond merge,
+  reload idempotence).
 - Tactic tests: run successes through `Tactical.VALID`; assert exact
   residual goals for non-closing (`SAFE_TAC`-style) tactics; add
   negative cases (safe tactics must refuse unsafe steps); no theory or
