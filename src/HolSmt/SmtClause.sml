@@ -13,19 +13,20 @@ struct
      selected_proof_returns:IntInf.int ref,inst_calls:IntInf.int ref,
      schema_raw_nodes:IntInf.int ref,index_hits:IntInf.int ref,
      index_misses:IntInf.int ref}
-  val clause_meter : clause_meter option ref = ref NONE
-  fun observe select = case !clause_meter of NONE => ()
+  val clause_meter : unit -> clause_meter option ref =
+    ThreadCell.new (fn () => NONE)
+  fun observe select = case !(clause_meter ()) of NONE => ()
     | SOME fields => let val cell = select fields in cell := !cell+1 end
   fun with_clause_statistics action =
-    let val _ = case !clause_meter of NONE => () | SOME _ =>
+    let val _ = case !(clause_meter ()) of NONE => () | SOME _ =>
           raise ERR "with_clause_statistics" "observation reentry"
         val fields : clause_meter =
           {clause_objects=ref 0,clause_accesses=ref 0,
            selected_proof_returns=ref 0,inst_calls=ref 0,
            schema_raw_nodes=ref 0,index_hits=ref 0,index_misses=ref 0}
-        val _ = clause_meter := SOME fields
+        val _ = clause_meter () := SOME fields
         val outcome = Exn.capture action ()
-        val _ = clause_meter := NONE
+        val _ = clause_meter () := NONE
         val counts : clause_statistics =
           {clause_objects= !(#clause_objects fields),
            clause_accesses= !(#clause_accesses fields),
@@ -41,7 +42,7 @@ struct
   fun rule3 operation first second third =
     returned (operation first second third)
   fun observed_inst substitutions proof =
-    (case !clause_meter of NONE =>
+    (case !(clause_meter ()) of NONE =>
         SmtReplayRuleObservation.INST substitutions proof
       | SOME fields =>
         let
@@ -70,25 +71,26 @@ struct
         else hash 0 tm
   type occurrence = {literal : Term.term, negative : bool, atom : Term.term}
   datatype clause = Clause of
-    {occurrences : occurrence list, thm : Thm.thm,
+    {literals : Term.term list, thm : Thm.thm,
      index : (int, (Term.term * int) list) Redblackmap.dict}
   fun term [] = boolSyntax.F
     | term [literal] = literal
     | term (literal :: rest) = boolSyntax.mk_disj (literal, term rest)
-  fun literals (Clause {occurrences, ...}) =
-    (observe #clause_accesses;List.map #literal occurrences)
+  fun literals (Clause {literals, ...}) = (observe #clause_accesses;literals)
   fun theorem (Clause {thm, ...}) = (observe #clause_accesses;thm)
   fun occurrence literal =
     case Lib.total boolSyntax.dest_neg literal of
       SOME atom => {literal = literal, negative = true, atom = atom}
     | NONE => {literal = literal, negative = false, atom = literal}
+  fun check_endpoint endpoint thm =
+    (if same endpoint (Thm.concl thm) then ()
+     else raise ERR "from_literals" "clause/theorem endpoint mismatch";
+     Library.check_oracle_tags "SmtClause" "clause" thm)
   fun from_literals literals thm =
     let
       val _ = List.all (fn tm => Term.type_of tm = Type.bool) literals orelse
         raise ERR "from_literals" "non-Boolean literal occurrence"
-      val _ = same (term literals) (Thm.concl thm) orelse
-        raise ERR "from_literals" "clause/theorem endpoint mismatch"
-      val _ = Library.check_oracle_tags "SmtClause" "clause" thm
+      val _ = check_endpoint (term literals) thm
       (* Prepend from right to left so lookup can stop at the first
          matching source occurrence, including in duplicate-heavy clauses. *)
       fun add (literal, (position, index)) =
@@ -100,8 +102,13 @@ struct
       val (_, index) = List.foldr add
         (List.length literals, Redblackmap.mkDict Int.compare) literals
     in observe #clause_objects;
-      Clause {occurrences = List.map occurrence literals,
-      thm = thm, index = index} end
+      Clause {literals = literals, thm = thm, index = index} end
+  (* The occurrence list and its Boolean types were checked when indexed.
+     Check the replacement theorem against that same typed endpoint. *)
+  fun replace_theorem (Clause {literals,thm = previous,index}) thm =
+    (check_endpoint (Thm.concl previous) thm;
+     observe #clause_objects;
+     Clause {literals = literals,thm = thm,index = index})
   fun find literal (Clause {index, ...}) =
     let val key = hash 6 literal in
       let val _ = observe #clause_accesses
@@ -211,19 +218,18 @@ struct
         let
           val {negative, atom, ...} = occurrence pivot
           val opposite = if negative then atom else boolSyntax.mk_neg atom
+          fun retain projection clause =
+            (observe #clause_accesses;
+             replace_theorem clause
+               ((rule1 projection) ((rule2 SmtReplayRuleObservation.CONJ)
+                 (theorem first) (theorem second))))
         in
           case resolve opposite first second of
             SOME result => result
           | NONE =>
               if not (contains pivot first) then
-                from_literals (literals first)
-                  ((rule1 SmtReplayRuleObservation.CONJUNCT1)
-                    ((rule2 SmtReplayRuleObservation.CONJ)
-                      (theorem first) (theorem second)))
-              else from_literals (literals second)
-                ((rule1 SmtReplayRuleObservation.CONJUNCT2)
-                  ((rule2 SmtReplayRuleObservation.CONJ)
-                    (theorem first) (theorem second)))
+                retain SmtReplayRuleObservation.CONJUNCT1 first
+              else retain SmtReplayRuleObservation.CONJUNCT2 second
         end
 
   (* Reordering, contraction and weakening are checked by mapping each
@@ -273,7 +279,7 @@ struct
             List.map same boolSyntax.F find destination source_literals
         in
           if List.all Option.isSome mapping then
-            SOME (from_literals target
+            SOME (replace_theorem destination
               (derive source_literals mapping source_thm))
           else NONE
         end
@@ -450,19 +456,21 @@ struct
   structure Graph = SmtReplayGraph
   val _ = SmtReplayInvocationWork.validate
   datatype owned_witness = OwnedWitness of
-    {work:W.portfolio,clause:clause,graph:Graph.graph,scope:Graph.scope,
-     sources:Source.sources,limits:W.limits,epoch:int,symbols:int}
-  fun retain_with_work work clause =
+    {work:W.portfolio,thm:Thm.thm,occurrences:occurrence list,
+     graph:Graph.graph,scope:Graph.scope,sources:Source.sources,
+     limits:W.limits,epoch:int,symbols:int}
+  fun retain_with_work work (Clause {literals,thm,...}) =
     let val sources = W.original_sources work
         val graph = Source.owning_graph sources
         val scope = Source.owning_scope sources
         val limits = W.semantic_limits work
         val _ = W.validate work graph scope sources limits
-    in OwnedWitness {work = work,clause = clause,graph = graph,scope = scope,
+    in OwnedWitness {work = work,thm = thm,
+      occurrences = List.map occurrence literals,graph = graph,scope = scope,
       sources = sources,limits = limits,epoch = Type.type_epoch (),
       symbols = Term.term_epoch ()} end
   fun description_for expected (OwnedWitness
-      {work,clause = Clause {thm,occurrences,...},graph,scope,sources,limits,
+      {work,thm,occurrences,graph,scope,sources,limits,
        epoch,symbols}) =
     ((if Portable.pointer_eq (expected,work) then () else
         raise ERR "description_for" "different original Work";

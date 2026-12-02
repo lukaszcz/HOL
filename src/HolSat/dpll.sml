@@ -97,6 +97,25 @@ val simplify_constants =
 
 fun search prove_units initial =
   let
+    (* Rewriting preserves the initial hypotheses. Variables fixed there
+       cannot become schematic in later unit proofs. *)
+    val fixed_atom =
+        if prove_units then
+          let
+            val vars = Portable.HOLSusp.delay (fn () => hyp_frees initial)
+            val types = Portable.HOLSusp.delay (fn () => Thm.hyp_tyvars initial)
+            fun fixed_var v =
+              HOLset.member (Portable.HOLSusp.force vars,v)
+            fun fixed_type ty =
+              HOLset.member (Portable.HOLSusp.force types,ty)
+            fun fixed atom =
+              if is_var atom then fixed_var atom
+              else
+                not (isSome (HOLset.find (not o fixed_var)
+                  (Term.FVL [atom] Term.empty_tmset))) andalso
+                List.all fixed_type (Term.type_vars_in_term atom)
+          in fixed end
+        else K false
     fun project (Left,th) = CONJUNCT1 th
       | project (Right,th) = CONJUNCT2 th
     fun combine v l_false r_false =
@@ -109,9 +128,8 @@ fun search prove_units initial =
           case find_split true c of
               Unit (_,path) => prove_unit path
             | Choice _ => raise Fail "DPLL unit projection"
-        (* Keep the chosen equality as a hypothesis on the model path.
-           If that branch refutes, the unit proves the equality and there
-           is no need to rewrite the CNF with the opposite assignment. *)
+        (* Rewrite with just the assignment hypothesis. On refutation, the
+           unit proof discharges it without rewriting the opposite branch. *)
         fun force_unit atom value prove_equality =
           case recurse (split_branch atom value th) of
               Refutation refutation =>
@@ -131,7 +149,7 @@ fun search prove_units initial =
                   let val atom = dest_neg clause in
                     if is_T atom orelse is_F atom then
                       recurse (simplify_constants th)
-                    else if prove_units then
+                    else if prove_units andalso not (fixed_atom atom) then
                       recurse (REWRITE_RULE [EQF_INTRO (prove ())] th)
                     else force_unit atom boolSyntax.F (EQF_INTRO o prove)
                   end
@@ -227,13 +245,16 @@ fun dpll_taut t cnfv lfn clauses =
     (* Keep the original conjunction and split order. Generated definitional
        clauses are disjunctions or literals. For callers supplying equality
        clauses, preserve the assumptions that mk_satmap may inspect. *)
-    if RBM.numItems lfn <> 0 andalso Array.length clauses <> 0 andalso
+    if Array.length clauses <> 0 andalso
        not (Array.exists (is_eq o fst) clauses) then
       let val cnf = reverse_conjunction fst mk_conj clauses
+          fun prove_cnf () =
+              reverse_conjunction snd (fn (left,right) => CONJ left right)
+                clauses
       in case CoreDPLL (ASSUME cnf) of
-             Unsat th => minisatResolve.finish_compact_cnf_with
-               (fn () => reverse_conjunction snd
-                 (fn (left,right) => CONJ left right) clauses) cnf lfn th
+             Unsat th =>
+               if RBM.numItems lfn = 0 then MP (DISCH cnf th) (prove_cnf ())
+               else minisatResolve.finish_compact_cnf_with prove_cnf cnf lfn th
            | Sat f => mk_model_thm cnfv lfn t f
       end
     else

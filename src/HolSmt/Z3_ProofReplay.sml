@@ -1834,6 +1834,32 @@ local
   val ground_subterm_eval_max_calls = 8
   val ground_subterm_eval_steps_per_call = 100000
 
+  (* [with_eval_steps n f x]: [f x] in which this thread's EVAL stops
+     rewriting after [n] rewrites in all, as bossLib.EVALn does, keeping
+     what it has rewritten.
+     EVALn installs its counting stopper in computeLib.stoppers, one ref
+     for the whole process, for the extent of the call: every other
+     thread's evaluation is cut at the same count meanwhile, and two
+     interleaved calls can leave a spent stopper installed.  This one is
+     installed once, when this structure loads, counts per thread, and
+     defers to the stopper found there. *)
+  local
+    val steps_left : int ref Thread_Data.var = Thread_Data.var ()
+    val previous = !computeLib.stoppers
+    fun previous_stop head =
+      case previous of SOME f => f head | NONE => false
+    fun stop head =
+      case Thread_Data.get steps_left of
+          SOME left =>
+            if !left <= 0 then true
+            else (left := !left - 1; previous_stop head)
+        | NONE => previous_stop head
+    val () = computeLib.stoppers := SOME stop
+  in
+    fun with_eval_steps n f x =
+      Thread_Data.setmp steps_left (SOME (ref n)) f x
+  end
+
   (* One bounded pass over an arithmetic obligation.  At an open node the
      conversion visits each immediate child once.  At a closed compound it
      spends one EVAL budget: a changed compound is selected and its children
@@ -1864,7 +1890,8 @@ local
                Int.toString ground_subterm_eval_max_calls ^
                " closed-compound attempts")
           val _ = calls := !calls + 1
-          val th = bossLib.EVALn ground_subterm_eval_steps_per_call tm
+          val th = with_eval_steps ground_subterm_eval_steps_per_call
+            bossLib.EVAL tm
           val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl th)
         in
           if lhs ~~ rhs then raise Conv.UNCHANGED else th
@@ -2111,6 +2138,17 @@ local
       wordsLib.WORD_EVAL_CONV target
     else raise ERR "assertion_word_literal_conv" "not a literal word cast"
 
+  (* Z3 echoes an indexed character as a one-character string literal. *)
+  val assertion_char_head = Term.prim_mk_const
+    {Thy = "smtstring", Name = "smtstr_char"}
+  val assertion_char_rewrite = Conv.REWR_CONV smtstringTheory.smtstr_char_def
+  fun assertion_char_literal_conv target =
+    if Term.is_comb target andalso
+       Term.same_const (Term.rator target) assertion_char_head andalso
+       numSyntax.is_numeral (Term.rand target) then
+      assertion_char_rewrite target
+    else raise ERR "assertion_char_literal_conv" "not a character literal"
+
   (* The Z3 set encoding writes membership as select and INSERT and DELETE
      as stores, which parse back as application and update.  Always toward
      that form: the reverse direction would match any Boolean
@@ -2128,6 +2166,7 @@ local
   val assertion_encoding_conv =
     Conv.QCONV (Conv.DEPTH_CONV (Conv.FIRST_CONV
       (ALL_DISTINCT_CONV :: assertion_word_literal_conv ::
+       assertion_char_literal_conv ::
        List.map Conv.REWR_CONV
          (wordsTheory.w2w_id :: assertion_unit_rewrites @
           assertion_set_rewrites @ assertion_sequence_rewrites))))
@@ -2290,15 +2329,15 @@ local
 
   val max_def_axiom_cache_entries = 2048
   val current_def_axiom_cache =
-    ref (NONE : def_axiom_cache_state option)
-  val def_axiom_cache_boundary_depth = ref 0
+    ThreadCell.new (fn () => (NONE : def_axiom_cache_state option))
+  val def_axiom_cache_boundary_depth = ThreadCell.new (fn () => 0)
   val empty_def_axiom_cache_statistics : def_axiom_cache_statistics =
     {enabled = false, limit = max_def_axiom_cache_entries,
      lookups = 0, hits = 0, misses = 0, inserts = 0,
      capacity_refusals = 0, failures = 0, skeleton_attempts = 0,
      entries = 0, peak_entries = 0}
   val last_def_axiom_cache_statistics =
-    ref empty_def_axiom_cache_statistics
+    ThreadCell.new (fn () => empty_def_axiom_cache_statistics)
 
   fun new_def_axiom_cache limit : def_axiom_cache_state =
     {limit = Int.max (0, limit),
@@ -2330,7 +2369,7 @@ local
 
   fun live_def_axiom_cache () =
     if Library.no_fastpath () then NONE
-    else case !current_def_axiom_cache of
+    else case !(current_def_axiom_cache ()) of
       NONE => NONE
     | SOME cache => (fence_def_axiom_cache cache; SOME cache)
 
@@ -2362,7 +2401,7 @@ local
 
   fun current_def_axiom_cache_statistics () =
     case live_def_axiom_cache () of
-      NONE => !last_def_axiom_cache_statistics
+      NONE => !(last_def_axiom_cache_statistics ())
     | SOME cache => def_axiom_cache_statistics true cache
 
   fun current_def_axiom_cache_text () =
@@ -2373,9 +2412,9 @@ local
 
   fun detach_def_axiom_cache () =
     let
-      val detached = !current_def_axiom_cache
-      val _ = current_def_axiom_cache := NONE
-      val _ = def_axiom_cache_boundary_depth := 0
+      val detached = !(current_def_axiom_cache ())
+      val _ = current_def_axiom_cache () := NONE
+      val _ = def_axiom_cache_boundary_depth () := 0
     in
       detached
     end
@@ -2383,16 +2422,16 @@ local
   fun finish_def_axiom_cache NONE =
         (SmtResource.invoke_e0_diagnostic_hook
            "def-axiom-cache-summary";
-         last_def_axiom_cache_statistics :=
+         last_def_axiom_cache_statistics () :=
            empty_def_axiom_cache_statistics)
     | finish_def_axiom_cache (SOME cache) =
         (SmtResource.invoke_e0_diagnostic_hook
            "def-axiom-cache-summary";
-         last_def_axiom_cache_statistics :=
+         last_def_axiom_cache_statistics () :=
            def_axiom_cache_statistics true cache)
 
   fun with_def_axiom_cache_boundary_for limit replay input =
-    if !def_axiom_cache_boundary_depth > 0 then
+    if !(def_axiom_cache_boundary_depth ()) > 0 then
       (ignore (live_def_axiom_cache ()); replay input)
     else
       let
@@ -2403,9 +2442,9 @@ local
           (case fresh of
              SOME cache => def_axiom_cache_statistics true cache
            | NONE => empty_def_axiom_cache_statistics)
-        val _ = last_def_axiom_cache_statistics := initial_statistics
-        val _ = current_def_axiom_cache := fresh
-        val _ = def_axiom_cache_boundary_depth := 1
+        val _ = last_def_axiom_cache_statistics () := initial_statistics
+        val _ = current_def_axiom_cache () := fresh
+        val _ = def_axiom_cache_boundary_depth () := 1
         fun clear () =
           finish_def_axiom_cache (detach_def_axiom_cache ())
         val outcome = Exn.capture replay input
@@ -2528,10 +2567,13 @@ local
   type proof_step_state =
     {id : int, rule : string, status : string,
      local_info : local_structure option}
-  val active_proof_step = ref (NONE : proof_step_state option)
-  val latest_proof_step = ref (NONE : proof_step_state option)
-  val first_failed_proof_step = ref (NONE : proof_step_state option)
-  val replay_completed_steps = ref 0
+  val active_proof_step =
+    ThreadCell.new (fn () => (NONE : proof_step_state option))
+  val latest_proof_step =
+    ThreadCell.new (fn () => (NONE : proof_step_state option))
+  val first_failed_proof_step =
+    ThreadCell.new (fn () => (NONE : proof_step_state option))
+  val replay_completed_steps = ThreadCell.new (fn () => 0)
 
   datatype measured_route =
       MeasuredDefAxiom
@@ -2724,8 +2766,9 @@ local
      diagnostic_errors = ref 0}
 
   val current_replay_measurement =
-    ref (NONE : replay_measurement option)
-  val last_replay_measurement_summary = ref "measurement_enabled=false"
+    ThreadCell.new (fn () => (NONE : replay_measurement option))
+  val last_replay_measurement_summary =
+    ThreadCell.new (fn () => "measurement_enabled=false")
 
   fun measured_route statistics MeasuredDefAxiom = #def_axiom statistics
     | measured_route statistics MeasuredSkeletonCongruence =
@@ -2865,24 +2908,25 @@ local
       Int.toString (!(#diagnostic_errors statistics))
 
   fun current_replay_measurement_text () =
-    case !current_replay_measurement of
-      NONE => !last_replay_measurement_summary
+    case !(current_replay_measurement ()) of
+      NONE => !(last_replay_measurement_summary ())
     | SOME statistics => replay_measurement_text statistics
 
   fun reset_replay_measurement () =
-    (last_replay_measurement_summary := "measurement_enabled=false";
-     current_replay_measurement :=
+    (last_replay_measurement_summary () := "measurement_enabled=false";
+     current_replay_measurement () :=
        if SmtResource.e0_enabled () then SOME (new_replay_measurement ())
        else NONE)
 
   fun detach_replay_measurement () =
-    let val detached = !current_replay_measurement
-    in current_replay_measurement := NONE; detached end
+    let val detached = !(current_replay_measurement ())
+    in current_replay_measurement () := NONE; detached end
 
   fun finish_replay_measurement NONE = ()
     | finish_replay_measurement (SOME statistics) =
         (SmtResource.invoke_e0_diagnostic_hook "measurement-summary";
-         last_replay_measurement_summary := replay_measurement_text statistics)
+         last_replay_measurement_summary () :=
+           replay_measurement_text statistics)
 
   fun terminal_diagnostic_exception exn =
     SmtResource.terminal_diagnostic_exception exn
@@ -2900,7 +2944,7 @@ local
      #sampled_coverage_complete route_statistics := false)
 
   fun record_measured_target route target =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => ()
     | SOME statistics =>
         let
@@ -3054,7 +3098,7 @@ local
 
   fun record_skeleton_metrics
       (metrics : SmtSkeletonProve.metrics) =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => ()
     | SOME statistics =>
         let val skeleton = #skeleton statistics
@@ -3263,7 +3307,7 @@ local
     end
 
   fun observe_skeleton_sat_target target =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => ()
     | SOME statistics =>
         if record_sat_shape_target (#sat_shapes statistics) target then ()
@@ -3271,7 +3315,7 @@ local
           !(#diagnostic_errors statistics) + 1
 
   fun observe_skeleton_sat_completion (_, elapsed) =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => ()
     | SOME statistics =>
         if record_sat_shape_completion (#sat_shapes statistics) elapsed then ()
@@ -3279,7 +3323,7 @@ local
           !(#diagnostic_errors statistics) + 1
 
   fun observe_skeleton_node_cache event =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => ()
     | SOME statistics =>
         let val skeleton = #skeleton statistics
@@ -3308,32 +3352,32 @@ local
     {id = id, rule = rule, status = status, local_info = local_info}
 
   fun set_latest_proof_step id rule status local_info =
-    (latest_proof_step := SOME
+    (latest_proof_step () := SOME
       (proof_step_state id rule status local_info);
-     if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" andalso
-        (!replay_completed_steps < 20 orelse
-         !replay_completed_steps >= 350 andalso
-         !replay_completed_steps < 700) then
+     if (!(replay_completed_steps ()) < 20 orelse
+         !(replay_completed_steps ()) >= 350 andalso
+         !(replay_completed_steps ()) < 700) andalso
+        OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
        (Feedback.HOL_MESG
          ("Z3 replay step: id=" ^ Int.toString id ^
           " rule=" ^ rule ^ " status=" ^ status ^
-          " completed=" ^ Int.toString (!replay_completed_steps));
+          " completed=" ^ Int.toString (!(replay_completed_steps ())));
         TextIO.flushOut TextIO.stdOut)
      else ())
 
   fun track_proof_step_with_local id rule local_info action input =
     let
-      val previous_step = !active_proof_step
-      fun restore () = active_proof_step := previous_step
+      val previous_step = !(active_proof_step ())
+      fun restore () = active_proof_step () := previous_step
       fun fail exn =
-        (case !first_failed_proof_step of
+        (case !(first_failed_proof_step ()) of
            NONE =>
-             first_failed_proof_step := SOME
+             first_failed_proof_step () := SOME
                (proof_step_state id rule "failure" local_info)
          | SOME _ => ();
          raise exn)
       fun work () =
-        (active_proof_step := SOME
+        (active_proof_step () := SOME
            (proof_step_state id rule "active" local_info);
          set_latest_proof_step id rule "start" local_info;
          action input handle exn => fail exn)
@@ -3359,7 +3403,7 @@ local
               SOME (SmtResource.bounded_graph_digest (maximum + 1) target)
             else NONE
           val proof_id =
-            case !active_proof_step of
+            case !(active_proof_step ()) of
               SOME {id, ...} => Int.toString id
             | NONE => "root-or-unbound"
           val digest_text =
@@ -3403,24 +3447,24 @@ local
         in () end
 
   fun replay_snapshot_step () =
-    case !first_failed_proof_step of
+    case !(first_failed_proof_step ()) of
       SOME {id, rule, status, ...} => SOME (id, rule, status)
     | NONE =>
-        case !active_proof_step of
+        case !(active_proof_step ()) of
           SOME {id, rule, ...} => SOME (id, rule, "active")
         | NONE =>
-            case !latest_proof_step of
+            case !(latest_proof_step ()) of
               SOME {id, rule, status, ...} => SOME (id, rule, status)
             | NONE => NONE
 
   fun replay_snapshot_local () =
-    case !first_failed_proof_step of
+    case !(first_failed_proof_step ()) of
       SOME {local_info, ...} => local_info
     | NONE =>
-        case !active_proof_step of
+        case !(active_proof_step ()) of
           SOME {local_info, ...} => local_info
         | NONE =>
-            case !latest_proof_step of
+            case !(latest_proof_step ()) of
               SOME {local_info, ...} => local_info
             | NONE => NONE
 
@@ -3429,9 +3473,10 @@ local
         SOME (proof_step_state id rule status NONE)
 
   fun clear_replay_local_structures () =
-    (active_proof_step := clear_step_local (!active_proof_step);
-     latest_proof_step := clear_step_local (!latest_proof_step);
-     first_failed_proof_step := clear_step_local (!first_failed_proof_step))
+    (active_proof_step () := clear_step_local (!(active_proof_step ()));
+     latest_proof_step () := clear_step_local (!(latest_proof_step ()));
+     first_failed_proof_step () :=
+       clear_step_local (!(first_failed_proof_step ())))
 
   fun replay_local_structure_count () =
     let
@@ -3439,8 +3484,8 @@ local
         | present (SOME {local_info = NONE, ...}) = 0
         | present (SOME {local_info = SOME _, ...}) = 1
     in
-      present (!active_proof_step) + present (!latest_proof_step) +
-      present (!first_failed_proof_step)
+      present (!(active_proof_step ())) + present (!(latest_proof_step ())) +
+      present (!(first_failed_proof_step ()))
     end
 
   fun emit_replay_snapshot exn =
@@ -3490,20 +3535,20 @@ local
          (fn () => emit_replay_snapshot exn)
          (fn original => raise original))
 
-  val replay_measurement_boundary_depth = ref 0
+  val replay_measurement_boundary_depth = ThreadCell.new (fn () => 0)
 
   fun with_fresh_e0_replay_boundary_for duration replay input =
-    if !replay_measurement_boundary_depth > 0 then
+    if !(replay_measurement_boundary_depth ()) > 0 then
       with_e0_replay_boundary_for duration replay input
     else
       let
-        val _ = replay_measurement_boundary_depth := 1
-        val _ = active_proof_step := NONE
-        val _ = latest_proof_step := NONE
-        val _ = first_failed_proof_step := NONE
+        val _ = replay_measurement_boundary_depth () := 1
+        val _ = active_proof_step () := NONE
+        val _ = latest_proof_step () := NONE
+        val _ = first_failed_proof_step () := NONE
         val _ = reset_replay_measurement ()
         fun run () =
-          case !current_replay_measurement of
+          case !(current_replay_measurement ()) of
             NONE => with_e0_replay_boundary_for duration replay input
           | SOME _ => SmtSkeletonProve.with_sat_observers
               (SOME observe_skeleton_sat_target)
@@ -3512,7 +3557,7 @@ local
         fun clear () =
           let
             val detached = detach_replay_measurement ()
-            val _ = replay_measurement_boundary_depth := 0
+            val _ = replay_measurement_boundary_depth () := 0
             val _ = clear_replay_local_structures ()
           in
             finish_replay_measurement detached
@@ -4091,8 +4136,8 @@ local
       (fn target =>
         let
           fun trace_stage stage =
-            if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" andalso
-               !replay_completed_steps < 20 then
+            if !(replay_completed_steps ()) < 20 andalso
+               OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
               (Feedback.HOL_MESG ("Z3 def-axiom: " ^ stage);
                TextIO.flushOut TextIO.stdOut)
             else ()
@@ -4110,7 +4155,7 @@ local
                 in
                   case profile "def-axiom(1)(skeleton-worker)"
                       (SmtSkeletonProve.with_node_cache_observer
-                        (case !current_replay_measurement of
+                        (case !(current_replay_measurement ()) of
                            NONE => NONE
                          | SOME _ => SOME observe_skeleton_node_cache)
                         (fn () => SmtSkeletonProve.attempt_with_owners
@@ -4261,7 +4306,7 @@ local
       SmtResource.with_resource_step_time category case_id
         (fn target =>
           (SmtResource.check_resource_goal category case_id target;
-           Tactical.prove (target,
+           Tactical.default_prover (target,
              Tactical.REPEAT Tactic.COND_CASES_TAC THEN
              Tactical.REPEAT (POP_ASSUM MP_TAC) THEN
              Tactic.CONV_TAC Library.replay_BBLAST_CONV))) target
@@ -4274,8 +4319,8 @@ local
       fun same left right = Portable.pointer_eq (left,right) orelse
         order (left,right)=EQUAL
       fun trace_guard stage =
-        if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" andalso
-           !replay_completed_steps >= 550 then
+        if !(replay_completed_steps ()) >= 550 andalso
+           OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
           (Feedback.HOL_MESG ("Z3 guarded axiom: " ^ stage);
            TextIO.flushOut TextIO.stdOut)
         else ()
@@ -4484,8 +4529,8 @@ local
           "packed reconstruction does not match the target"
     in theorem end
 
-  val packed_atom_residue_observer = ref
-    (NONE : (Term.term -> unit) option)
+  val packed_atom_residue_observer = ThreadCell.new (fn () =>
+    (NONE : (Term.term -> unit) option))
 
   fun rewrite_fp_packed_atom_internal field_schema
       (context : fp_context) target =
@@ -5351,7 +5396,7 @@ local
                     val conversion=reduce complete
                     val final=boolSyntax.rhs (Thm.concl conversion)
                     val _=Option.app (fn observe=>observe final)
-                      (!packed_atom_residue_observer)
+                      (!(packed_atom_residue_observer ()))
                     val proved=SmtResource.profile_phase "z3/fp-packed/sat"
                       (fn () => SmtReplayWordProgram.prove_in (#sat context)
                         (#hole context) complete (fn () =>
@@ -5770,8 +5815,7 @@ local
   let
     val names = List.filter (fn variable =>
       HOLset.member (#var_set state, variable)) (Term.free_vars target)
-    fun contains variable term =
-      List.exists (Term.aconv variable) (Term.free_vars term)
+    val subterms = Portable.HOLSusp.delay (fn () => Library.subterms target)
     fun orient (name, residue) =
       if Library.is_def_oriented (#var_set state) (name, residue) then
         boolSyntax.mk_eq (name, residue)
@@ -5809,15 +5853,19 @@ local
         (state_define state [definition], theorem)
       end
     fun ordinary_candidates name =
-      List.map (fn residue => (name, residue))
-        (List.filter (fn residue =>
-          Type.compare (Term.type_of residue, Term.type_of name) = EQUAL andalso
-          not (Term.aconv residue name) andalso not (contains name residue))
-          (Library.subterms target))
+      let val occurs = Term.var_occurs name in
+        List.map (fn residue => (name, residue))
+          (List.filter (fn residue =>
+            Type.compare (Term.type_of residue, Term.type_of name) = EQUAL
+            andalso not (Term.aconv residue name) andalso not (occurs residue))
+            (Portable.HOLSusp.force subterms))
+      end
     fun equality_with_name name equation =
       let val (left, right) = boolSyntax.dest_eq equation in
-        if Term.aconv left name andalso not (contains name right) then right
-        else if Term.aconv right name andalso not (contains name left) then left
+        if Term.aconv left name andalso not (Term.var_occurs name right)
+        then right
+        else if Term.aconv right name andalso not (Term.var_occurs name left)
+        then left
         else raise ERR "z3_intro_def_general" "equality has another name"
       end
     fun conditional_candidate name =
@@ -5926,9 +5974,9 @@ local
     val _ = if Term.type_of lvar = Term.type_of rvar then ()
       else raise ERR "abs_congruence" "lambda binder type mismatch"
     val var =
-      if not (List.exists (Term.term_eq lvar) (Term.free_vars r)) then
+      if not (Term.var_occurs lvar r) then
         lvar
-      else if not (List.exists (Term.term_eq rvar) (Term.free_vars l)) then
+      else if not (Term.var_occurs rvar l) then
         rvar
       else
         Term.genvar (Term.type_of lvar)
@@ -8501,8 +8549,8 @@ local
   (case rewrite_pure_boolean_schema state target of
      SOME theorem => (state,theorem)
    | NONE => let
-    val trace = OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" andalso
-      !replay_completed_steps < 100
+    val trace = !(replay_completed_steps ()) < 100 andalso
+      OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1"
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: begin";
        TextIO.flushOut TextIO.stdOut) else ()
@@ -9212,7 +9260,7 @@ local
          the actual simplification and propositional phases inside the
          complete converter; no speculative word-equality shortcut
          precedes this route. *)
-      profile "th_lemma[bv](3)(COND_BBLAST)" Tactical.prove (t,
+      profile "th_lemma[bv](3)(COND_BBLAST)" Tactical.default_prover (t,
         Tactical.THEN
           (COND_REWRITE_TAC, Tactic.CONV_TAC PROFILED_BBLAST_CONV))
   end
@@ -9618,7 +9666,7 @@ local
           exact
         end
       fun contextual_arith_prove target =
-        Tactical.prove (target,
+        Tactical.default_prover (target,
           Tactical.THEN
             (Tactical.REPEAT Tactic.STRIP_TAC,
              Tactical.THEN
@@ -9641,7 +9689,7 @@ local
             | _ => raise ERR "conditional_endpoint_prove"
                 "not a one-guard endpoint clause"
         in
-          Tactical.prove (target,
+          Tactical.default_prover (target,
             Tactical.THEN
               (Tactical.REPEAT Tactic.STRIP_TAC,
                Tactical.THEN
@@ -9904,25 +9952,27 @@ local
         else "compound"
       end
     fun trace_fp stage =
-      if (OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "full" orelse
-          OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" andalso
-          !replay_completed_steps < 700) then
-        (Feedback.HOL_MESG
-          ("Z3 FP lemma: " ^ stage ^ " nodes=" ^
-           Int.toString (SmtResource.dag_nodes_up_to 1025 t') ^
-           " completed=" ^ Int.toString (!replay_completed_steps) ^
-           (case Lib.total boolSyntax.dest_eq t of
-              SOME (left, right) =>
-                " heads=" ^ traced_head left ^ "," ^ traced_head right
-            | NONE => " head=" ^ traced_head t) ^
-           (if stage = "begin" andalso
-               OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "full" andalso
-               Option.isSome (SmtReplayImport.bounded_raw_size 3000 t') then
-              " target=" ^ SmtResource.bounded_text 2500
-                (Library.term_to_string t')
-            else ""));
-         TextIO.flushOut TextIO.stdOut)
-      else ()
+      let
+        val mode = OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE"
+      in
+        if mode = SOME "full" orelse mode = SOME "1" andalso
+            !(replay_completed_steps ()) < 700 then
+          (Feedback.HOL_MESG
+            ("Z3 FP lemma: " ^ stage ^ " nodes=" ^
+             Int.toString (SmtResource.dag_nodes_up_to 1025 t') ^
+             " completed=" ^ Int.toString (!(replay_completed_steps ())) ^
+             (case Lib.total boolSyntax.dest_eq t of
+                SOME (left, right) =>
+                  " heads=" ^ traced_head left ^ "," ^ traced_head right
+              | NONE => " head=" ^ traced_head t) ^
+             (if stage = "begin" andalso mode = SOME "full" andalso
+                 Option.isSome (SmtReplayImport.bounded_raw_size 3000 t') then
+                " target=" ^ SmtResource.bounded_text 2500
+                  (Library.term_to_string t')
+              else ""));
+           TextIO.flushOut TextIO.stdOut)
+        else ()
+      end
     fun symbolic_fp target =
       SmtFpProve.fp_prove_with_decompositions_and_arith
         arith_prove [] target
@@ -10853,17 +10903,17 @@ local
                   val proof = update_proof_steps proof steps
                   val _ =
                     set_latest_proof_step id rule "end" local_info
-                  val _ = replay_completed_steps :=
-                    !replay_completed_steps + 1
+                  val _ = replay_completed_steps () :=
+                    !(replay_completed_steps ()) + 1
                   val _ =
-                    if (OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" =
-                        SOME "1" orelse
-                        OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" =
-                        SOME "full") andalso
-                       !replay_completed_steps mod 100 = 0 then
+                    if !(replay_completed_steps ()) mod 100 = 0 andalso
+                       (case OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" of
+                          SOME "1" => true
+                        | SOME "full" => true
+                        | _ => false) then
                       (Feedback.HOL_MESG
                         ("Z3 replay progress: completed=" ^
-                         Int.toString (!replay_completed_steps) ^
+                         Int.toString (!(replay_completed_steps ())) ^
                          " id=" ^ Int.toString id ^
                          " rule=" ^ rule);
                        TextIO.flushOut TextIO.stdOut)
@@ -11131,8 +11181,7 @@ local
           (fn (entry, _) => case prove_self_word_identity entry of
               SOME proof => (entries, (definition, proof) :: laws)
             | NONE => (entry :: entries, laws))
-      val (entries, identities) = List.foldl identity ([], [])
-        (List.filter is_oriented originals)
+      val (entries, identities) = List.foldl identity ([], []) originals
       val active = HOLset.addList (Term.empty_tmset,
         List.map (fn (definition, _, _, _, _) => definition) entries)
       val graph = G.new ()
@@ -11165,8 +11214,7 @@ local
             val () = opened := Redblackmap.insert
               (!opened, G.node_id node, saved)
           in saved end
-      val nodes = List.map (open_node o #node) imported
-      val sources = List.take (nodes, List.length originals)
+      val sources = List.map (open_node o #node) imported
       val needed = List.mapPartial (fn (original, node) =>
         if HOLset.member (active, original) then SOME node else NONE)
         (ListPair.zip (originals, sources))
@@ -11176,7 +11224,7 @@ local
          applies the one final substitution to the ordinary theorem below;
          unrelated retained binders gain no new opening quota. The public
          remove_hyps/goal checks retain their original authority. *)
-      val roots = nodes @ allocated
+      val roots = sources @ allocated
       fun exact node proof = Thm.EQ_MP
         (Thm.ALPHA (Thm.concl proof) (G.representative graph node)) proof
       val identity_table = List.foldl (fn ((term, proof), table) =>
@@ -11283,17 +11331,19 @@ local
          spelling. Reuse it in native images rather than cloning its DAG and
          forcing PROVE_HYP to compare two unfolded trees. This chooses syntax
          only; every discharge still has its own checked theorem below. *)
-      val original_vector = Vector.fromList originals
       val native_images = ref (if not large_original then
           Redblackmap.mkDict Int.compare
-        else List.foldl (fn (row : E.definition, table) =>
-          if R.node resolution (#residue row) <> #residue row then table
-          else let
-            val (left, right) = boolSyntax.dest_eq
-              (Vector.sub (original_vector, #occurrence row))
-            val term = if #name_on_left row then right else left
-          in Redblackmap.insert (table, G.node_id (#residue row), term) end)
-          (Redblackmap.mkDict Int.compare) (E.definitions environment))
+        else let
+          val original_vector = Vector.fromList originals
+        in List.foldl (fn (row : E.definition, table) =>
+            if R.node resolution (#residue row) <> #residue row then table
+            else let
+              val (left, right) = boolSyntax.dest_eq
+                (Vector.sub (original_vector, #occurrence row))
+              val term = if #name_on_left row then right else left
+            in Redblackmap.insert (table, G.node_id (#residue row), term) end)
+            (Redblackmap.mkDict Int.compare) (E.definitions environment)
+        end)
       fun native node = if not large_original then G.representative graph node
         else case Redblackmap.peek (!native_images, G.node_id node) of
           SOME term => term
@@ -11359,11 +11409,12 @@ local
          keeps their irrelevant bindings out of the native input traversal.
          Ineligible shapes use the unchanged one-shot path, never a refusal.
          Both paths instantiate the input at most once. *)
-      val retained = HOLset.listItems (HOLset.difference
-        (Thm.hypset discharged_thm,
-         HOLset.addList (Term.empty_tmset, originals)))
       val projection = if not large_original then NONE else
-        Z3_DefinitionProjection.prepare
+        let
+          val retained = HOLset.listItems (HOLset.difference
+            (Thm.hypset discharged_thm,
+             HOLset.addList (Term.empty_tmset, originals)))
+        in Z3_DefinitionProjection.prepare
           {assignments = substitutions, definitions = List.map
              (fn (original, source, proof) =>
                {source = original, proof = proof,
@@ -11371,6 +11422,7 @@ local
                   (Option.valOf (G.free_variable_nodes graph source))})
              witnessed,
            retained = retained, conclusion = Thm.concl discharged_thm}
+        end
       val (substitution, proofs) = case projection of NONE =>
           (substitutions, hyp_thms)
         | SOME plan => (Z3_DefinitionProjection.substitutions plan,
@@ -11543,6 +11595,7 @@ in
     ground_subterm_eval_max_nodes
   val ground_subterm_eval_max_calls_for_test =
     ground_subterm_eval_max_calls
+  val with_eval_steps_for_test = with_eval_steps
   fun new_fp_field_cache_for_test () = #field_law (new_fp_context ())
   fun new_fp_node_index_for_test () = #node_id (new_fp_context ())
   fun new_fp_conversion_caches_for_test () =
@@ -11575,13 +11628,13 @@ in
   fun def_axiom_cache_statistics_for_test () =
     current_def_axiom_cache_statistics ()
   fun def_axiom_cache_retained_entries_for_test () =
-    case !current_def_axiom_cache of
+    case !(current_def_axiom_cache ()) of
       NONE => 0
     | SOME cache => !(#cardinality cache)
   fun replay_local_structure_count_for_test () =
     replay_local_structure_count ()
   fun replay_measurement_state_size_for_test () =
-    case !current_replay_measurement of
+    case !(current_replay_measurement ()) of
       NONE => 0
     | SOME statistics =>
         Redblackmap.numItems (!(#targets (#def_axiom statistics))) +
@@ -11960,7 +12013,7 @@ in
     val theorems = with_def_axiom_cache_boundary_for limit replay ()
   in
     {theorems = theorems,
-     statistics = !last_def_axiom_cache_statistics,
+     statistics = !(last_def_axiom_cache_statistics ()),
      retained_entries = def_axiom_cache_retained_entries_for_test ()}
   end
 
@@ -11974,7 +12027,7 @@ in
        handle Fail "def-axiom cache fixture failure" => true)
   in
     {failed = failed,
-     statistics = !last_def_axiom_cache_statistics,
+     statistics = !(last_def_axiom_cache_statistics ()),
      retained_entries = def_axiom_cache_retained_entries_for_test ()}
   end
 
@@ -11996,7 +12049,7 @@ in
          else raise Feedback.HOL_ERR holerr)
   in
     {gated = gated,
-     statistics = !last_def_axiom_cache_statistics,
+     statistics = !(last_def_axiom_cache_statistics ()),
      retained_entries = def_axiom_cache_retained_entries_for_test ()}
   end
 
@@ -12009,7 +12062,7 @@ in
        ignore (def_axiom_for_test outer_target))
     val _ = with_def_axiom_cache_boundary_for limit outer ()
   in
-    {statistics = !last_def_axiom_cache_statistics,
+    {statistics = !(last_def_axiom_cache_statistics ()),
      retained_entries = def_axiom_cache_retained_entries_for_test ()}
   end
 
@@ -12018,7 +12071,7 @@ in
     fun replay () =
       let
         val first = def_axiom_for_test target
-        val cache = valOf (!current_def_axiom_cache)
+        val cache = valOf (!(current_def_axiom_cache ()))
         val bad = {target = target, theorem = Thm.ASSUME target}
         val _ = #entries cache := Redblackmap.insert
           (!(#entries cache), target, bad)
@@ -12029,7 +12082,7 @@ in
     val theorems = with_def_axiom_cache_boundary_for 8 replay ()
   in
     {theorems = theorems,
-     statistics = !last_def_axiom_cache_statistics,
+     statistics = !(last_def_axiom_cache_statistics ()),
      retained_entries = def_axiom_cache_retained_entries_for_test ()}
   end
 
@@ -12039,7 +12092,7 @@ in
   let
     fun replay () =
       (if force_invocation_truncation then
-         (case !current_replay_measurement of
+         (case !(current_replay_measurement ()) of
             NONE => ()
           | SOME statistics =>
               #total_sampled_observations statistics :=
@@ -12057,7 +12110,7 @@ in
        handle Fail "measurement fixture failure" => true)
   in
     {failed = failed,
-     summary = !last_replay_measurement_summary,
+     summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12081,7 +12134,7 @@ in
     val result = SmtResource.with_e0_invocation_for_test
       (with_fresh_e0_replay_boundary_for (Time.fromSeconds 5) replay) ()
   in
-    {result = result, summary = !last_replay_measurement_summary,
+    {result = result, summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12097,7 +12150,7 @@ in
     val _ = SmtResource.with_e0_invocation_for_test
       (with_fresh_e0_replay_boundary_for (Time.fromSeconds 30) replay) ()
   in
-    {summary = !last_replay_measurement_summary,
+    {summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12111,7 +12164,7 @@ in
     val _ = SmtResource.with_e0_invocation_for_test
       (with_fresh_e0_replay_boundary_for (Time.fromSeconds 30) replay) ()
   in
-    {summary = !last_replay_measurement_summary,
+    {summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12130,7 +12183,7 @@ in
   in
     {observer_calls = !target_calls,
      completion_observer_calls = !completion_calls, theorem = theorem,
-     summary = !last_replay_measurement_summary,
+     summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12145,7 +12198,7 @@ in
        handle exn => General.exnName exn = General.exnName raised)
   in
     {propagated = propagated,
-     summary = !last_replay_measurement_summary,
+     summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12159,7 +12212,7 @@ in
     val _ = SmtResource.with_e0_invocation_for_test
       (with_fresh_e0_replay_boundary_for (Time.fromSeconds 5) outer) ()
   in
-    {summary = !last_replay_measurement_summary,
+    {summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12180,7 +12233,7 @@ in
        handle Fail "partial cache fixture" => true)
   in
     {failed = failed,
-     summary = !last_replay_measurement_summary,
+     summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12248,11 +12301,11 @@ in
 
   fun e0_disabled_measurement_for_test target =
   let
-    val _ = current_replay_measurement := NONE
-    val _ = last_replay_measurement_summary := "measurement_enabled=false"
+    val _ = current_replay_measurement () := NONE
+    val _ = last_replay_measurement_summary () := "measurement_enabled=false"
     val _ = record_measured_target MeasuredDefAxiom target
   in
-    {summary = !last_replay_measurement_summary,
+    {summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
@@ -12272,7 +12325,7 @@ in
   fun check_proof_impl definitions (asl, g, proof) : Thm.thm =
   SmtSeqProve.with_admission_errors (fn () =>
   let
-    val _ = replay_completed_steps := 0
+    val _ = replay_completed_steps () := 0
     val _ = if Library.trace () > 1 then
         Feedback.HOL_MESG "HolSmtLib: checking Z3 proof"
       else ()
@@ -12790,11 +12843,11 @@ in
         (conclusion :: premise_terms @ variable_terms)
       (* No fresh variable authority. Bind only the original actual parsed
          solver-variable nodes; ordinary Source variables keep their role. *)
-      val known = List.foldl (fn (node,set) => HOLset.addList (set,
-        Term.free_vars (ReplayGraph.representative graph node)))
+      val known = List.foldl (fn (node,set) =>
+        Term.FVL [ReplayGraph.representative graph node] set)
         Term.empty_tmset (law :: #vars proof)
       val _ = List.app (fn term => if HOLset.isSubset
-        (HOLset.addList (Term.empty_tmset,Term.free_vars term),known)
+        (Term.FVL [term] Term.empty_tmset,known)
         then () else raise Conv.UNCHANGED) recorded
       val original_nodes = case named_definitions of SOME nodes => nodes
         | NONE =>

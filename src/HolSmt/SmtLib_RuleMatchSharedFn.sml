@@ -158,21 +158,38 @@ struct
 
   (* Peel the forall, conjunction and implication routes off a rule root. *)
   fun leaves owner caller whole =
-    let fun peel binders conditions operations value =
+    let
+      (* Adjacent leaves can share the same binder and condition prefixes. *)
+      fun reverse_cache () =
+        let
+          val recent = ref ([],[])
+          fun restore items =
+            let val (previous,result) = !recent in
+              if Portable.pointer_eq (previous,items) then result
+              else
+                let val result = List.rev items
+                in recent := (items,result); result end
+            end
+        in restore end
+      val restore_binders = reverse_cache ()
+      val restore_conditions = reverse_cache ()
+      fun peel binders conditions operations value collected =
           case unary owner "bool" "!" value of
             SOME predicate => (case #shape (data predicate) of
               Lam {binder,body,...} =>
-                peel (binders @ [binder]) conditions
-                  (operations @ [Specialize binder]) body
+                peel (binder :: binders) conditions
+                  (Specialize binder :: operations) body collected
             | _ => raise A.err caller "forall has no genuine lambda")
           | NONE => (case binary owner "bool" "/\\" value of
               SOME (l,r) =>
-                peel binders conditions (operations @ [Select true]) l @
-                peel binders conditions (operations @ [Select false]) r
+                let val collected = peel binders conditions
+                  (Select true :: operations) l collected
+                in peel binders conditions (Select false :: operations) r
+                  collected end
             | NONE => (case binary owner "min" "==>" value of
                 SOME (condition,body) =>
-                  peel binders (conditions @ [condition])
-                    (operations @ [Undisch]) body
+                  peel binders (condition :: conditions)
+                    (Undisch :: operations) body collected
               | NONE =>
                   let val (terminal,left,right) =
                     case binary owner "min" "=" value of
@@ -180,10 +197,11 @@ struct
                     | NONE => (case unary owner "bool" "~" value of
                         SOME p => (A.Negative,p,NONE)
                       | NONE => (A.Positive,value,NONE))
-                  in [{binders = binders,conditions = conditions,left = left,
-                       right = right,terminal = terminal,
-                       operations = operations}] end))
-    in peel [] [] [] whole end
+                  in {binders = restore_binders binders,
+                      conditions = restore_conditions conditions,left = left,
+                      right = right,terminal = terminal,
+                      operations = List.rev operations} :: collected end))
+    in List.rev (peel [] [] [] whole []) end
 
   fun compile_rules owner {caller,scope,original_changed,length_mismatch,
       originals,facts,validate_fact,per_rule} =

@@ -9,12 +9,11 @@ struct
 
   fun profile name f x = Profile.profile_with_exn_name name f x
 
-  val metis_limit : mlibMeter.limit = {time = SOME 1.0, infs = SOME 5000}
-  fun with_metis_limit f = Lib.with_flag (metisTools.limit, metis_limit) f
+  val with_metis_limit = SmtResource.with_metis_limit
 
-  (* metis_limit meters METIS's proof search, not its clausification, which
-     is exponential in the nesting of conditionals and case expressions.  A
-     replay rung gives METIS only targets up to this many nodes; the bound
+  (* Clausification is exponential in the nesting of conditionals and case
+     expressions, so a replay rung gives METIS only targets up to this many
+     nodes rather than spend its second of CPU time clausifying; the bound
      is above every target METIS proves in HolSmt's tests and examples. *)
   val metis_max_target_nodes = 1000
   fun metis_admits t =
@@ -996,7 +995,7 @@ struct
       if not fallback then raise primary
       else with_exported_rewrites (fn ss => prove ss thms)
 
-  fun datatype_simp_with_fallback fallback t =
+  fun datatype_simp_with_rewrites rewrites fallback t =
     let
       val _ = admit t
       (* Enum disjointness needs only two small representation equations,
@@ -1008,7 +1007,7 @@ struct
           | Conv.UNCHANGED => NONE)
         (HolKernel.find_terms boolSyntax.is_eq t)
       fun ordinary () =
-        let val thms = datatype_rewrite_thms t
+        let val thms = rewrites ()
         in if List.null thms then unsupported t
            else with_rewrite_fallback fallback
              (fn ss => fn facts => simpLib.SIMP_PROVE ss facts t) thms
@@ -1019,7 +1018,8 @@ struct
         handle Feedback.HOL_ERR _ => ordinary ())
     end
 
-  fun datatype_simp_prove t = datatype_simp_with_fallback true t
+  fun datatype_simp_prove t =
+    datatype_simp_with_rewrites (fn () => datatype_rewrite_thms t) true t
 
   fun constructor_headed tm =
     let
@@ -1134,10 +1134,10 @@ struct
                   datatype_split_fixpoint_tac ss thms cap splits (budget - 1))
                  simplified))) goal)
 
-  fun exhaustiveness_with_fallback fallback t =
+  fun exhaustiveness_with_rewrites rewrites fallback t =
     let
       val _ = admit t
-      val thms = datatype_rewrite_thms t
+      val thms = rewrites ()
       val budget = List.length (datatype_split_terms t)
       val cap = exhaustiveness_split_cap t
     in
@@ -1145,11 +1145,14 @@ struct
       (* Retry simplification, never an entire split search: each branch
          must retain its original initial-subterm split budget. *)
       else if fallback then with_exported_rewrites (fn ss =>
-        Tactical.prove (t,datatype_split_fixpoint_tac ss thms cap (ref 0)
-          budget))
-      else Tactical.prove (t,
+        Tactical.default_prover (t,
+          datatype_split_fixpoint_tac ss thms cap (ref 0) budget))
+      else Tactical.default_prover (t,
         datatype_split_fixpoint_tac numLib.std_ss thms cap (ref 0) budget)
     end
+
+  fun exhaustiveness_with_fallback fallback t =
+    exhaustiveness_with_rewrites (fn () => datatype_rewrite_thms t) fallback t
 
   fun exhaustiveness_prove t = exhaustiveness_with_fallback true t
 
@@ -1169,7 +1172,7 @@ struct
           if ty = Type.bool orelse not (has_constructors ty) then
             raise ERR "acyclicity_prove" "not a datatype equality"
           else
-            Tactical.prove (boolSyntax.mk_neg eq,
+            Tactical.default_prover (boolSyntax.mk_neg eq,
               Tactical.EVERY [
                 Tactic.DISCH_TAC,
                 Tactic.ASSUME_TAC (Thm.AP_TERM size_fn (Thm.ASSUME eq)),
@@ -1268,11 +1271,16 @@ struct
         val _ = profile "datatype(fragment-precondition)"
           require_datatype_fragment t
         val immediate = not (constructor_only t)
+        (* These rungs start from the same term. Reuse its checked rewrite
+           facts after a successful collection and retry failed collections. *)
+        val collected = Susp.delay (fn () => datatype_rewrite_thms t)
+        fun rewrites () = Susp.force collected
         fun simplify fallback =
-          profile "datatype(simp)" (datatype_simp_with_fallback fallback) t
+          profile "datatype(simp)"
+            (datatype_simp_with_rewrites rewrites fallback) t
           handle Feedback.HOL_ERR _ =>
           profile "datatype(exhaustiveness)"
-            (exhaustiveness_with_fallback fallback) t
+            (exhaustiveness_with_rewrites rewrites fallback) t
         fun finish () =
           if use_metis then profile "datatype(metis)" metis_datatype_prove t
           else unsupported t

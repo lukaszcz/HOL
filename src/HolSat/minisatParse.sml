@@ -137,36 +137,46 @@ fun getIntRoot next first = first :: rev (fold_root next (op ::) first [])
    So this is faster (time and space) than building the clause term from the
    proof log.
 *)
-fun addClause next lfn roots cl sva vc clauseth lit1 id =
+fun read_root next prepare lit1 id =
     let val orc = (rshift lit1)-1
           (*-1 because right now orc's in proof log start at 1*)
-        val length = fold_root next (fn (_, length) => length + 1) (next ()) 1
-        val _ = if not (sat_profile ()) then () else
-          (count "root-clauses" 1;
-           count "root-literal-occurrences" length)
-    in prepareRootClause lfn roots orc clauseth cl id
+        val first = next ()
+        val _ = if sat_profile () then
+          let val length = fold_root next (fn (_, n) => n + 1) first 1 in
+            count "root-clauses" 1;
+            count "root-literal-occurrences" length
+          end
+          else fold_root next (fn _ => ()) first ()
+    in prepare orc id
     end
+
+fun addClause next lfn roots cl sva vc clauseth =
+    read_root next
+      (fn orc => prepareRootClause lfn roots orc clauseth cl)
 
 (* SML equivalent of  C-style eval of v&1=0 *)
 fun isRoot v =
     Word.compare(Word.andb(Word.fromInt v,Word.fromInt 1),(Word.fromInt 0)) =
     EQUAL
 
-fun readTrace_using next ended consume advance
-                    lfn roots cl sva vc clauseth id =
+fun read_trace next ended consume advance add_root lfn cl sva id =
     if ended () then id
     else
       let val tmp = next ()
-          fun continue id = readTrace_using next ended consume advance
-                                lfn roots cl sva vc clauseth id
+          fun continue id = read_trace next ended consume advance add_root
+                                lfn cl sva id
       in
         if isRoot tmp then
-          (addClause next lfn roots cl sva vc clauseth tmp id;
+          (add_root tmp id;
            advance id; continue (id+1))
         else if addBranch_using next (consume id) lfn cl sva tmp id then
           (advance id; continue (id+1))
         else continue id
       end
+
+fun readTrace_using next ended consume advance lfn roots cl sva vc clauseth =
+    read_trace next ended consume advance
+      (addClause next lfn roots cl sva vc clauseth) lfn cl sva
 
 fun readTrace next ended consume =
     readTrace_using next ended (consume_branch o consume)
@@ -248,6 +258,8 @@ fun read_live_trace path lfn make_roots sva vc clauseth fin =
       val {next,ended} = if bytes > 0 then buffered_input fin
         else {next=fn () => sat_getint fin,
               ended=fn () => BinIO.endOfStream fin}
+      val add_root =
+          read_root next (cached_root_preparation lfn roots clauseth cl)
       fun release ci =
           if Portable.pointer_eq (Dynarray.sub (cl,ci),TRUTH) then ()
           else (Dynarray.update (cl,ci,TRUTH); count "last-use-releases" 1)
@@ -275,8 +287,8 @@ fun read_live_trace path lfn make_roots sva vc clauseth fin =
                       else ()
                   val consume_all = consume_branch consume
                 in (fn _ => consume_all, advance) end
-    in (readTrace_using next ended consume advance
-          lfn roots cl sva vc clauseth 0,roots,cl) end
+    in (read_trace next ended consume advance add_root
+          lfn cl sva 0,roots,cl) end
 
 (*build the clause/chain list *)
 fun parseTrace make_roots sva fname solver vc clauseth lfn proof =
@@ -302,7 +314,7 @@ clauseth: root clause vector. clauseth[i] is i'th root clause from original
           problem
 *)
 fun replayProof sva nr fname solver vc clauseth lfn proof =
-    let val _ = (minisatResolve.counter:=0)
+    let val _ = (minisatResolve.counter () :=0)
         (* One environment check per replay, not per message. *)
         val sat_trace = sat_tracer ()
         fun trace message = sat_trace (fn () => message)

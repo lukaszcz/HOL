@@ -14,7 +14,7 @@ struct
     {inputs : inputs, elapsed : Time.time, user : Time.time,
      system : Time.time, gc : Time.time,
      outcome : string, result : Thm.thm option}
-  val observer = ref (NONE : (observation -> unit) option)
+  val observer = ThreadCell.new (fn () => (NONE : (observation -> unit) option))
   fun outcome result = case result of
       Exn.Res _ => "success"
     | Exn.Exn (Feedback.HOL_ERR error) =>
@@ -26,7 +26,7 @@ struct
     | Exn.Exn (Timeout.TIMEOUT _) => "timeout"
     | Exn.Exn error => General.exnName error
   fun run inputs project action =
-    case !observer of
+    case !(observer ()) of
       NONE => action ()
     | SOME observe =>
         let
@@ -54,8 +54,8 @@ struct
      unfolded syntax during atom collection, defeating shared DAG inputs.
      A Poly/ML harness can save one self-contained state containing these
      observations; retention is opt-in and caller-controlled. *)
-  val retained = ref ([] : observation list)
-  fun retain observation = retained := observation :: !retained
-  fun observations () = List.rev (!retained)
-  fun clear () = retained := []
+  val retained = ThreadCell.new (fn () => ([] : observation list))
+  fun retain observation = retained () := observation :: !(retained ())
+  fun observations () = List.rev (!(retained ()))
+  fun clear () = retained () := []
 end

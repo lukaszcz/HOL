@@ -12,13 +12,13 @@ struct
      carrier here so each arithmetic invocation can unwrap its own callback
      without exposing that callback's payload to intermediate alternatives. *)
   exception TerminalAdmission of exn
-  val admission_scopes = ref 0
+  val admission_scopes = ThreadCell.new (fn () => 0)
   fun with_admission_errors f =
     let
-      val outer = !admission_scopes = 0
-      val _ = admission_scopes := !admission_scopes + 1
+      val outer = !(admission_scopes ()) = 0
+      val _ = admission_scopes () := !(admission_scopes ()) + 1
       val result = Exn.capture f ()
-      val _ = admission_scopes := !admission_scopes - 1
+      val _ = admission_scopes () := !(admission_scopes ()) - 1
     in case result of
         Exn.Exn (TerminalAdmission primary) =>
           if outer then raise primary else raise TerminalAdmission primary
@@ -30,7 +30,7 @@ struct
   fun propagate_admission_error (primary as TerminalAdmission _) =
         raise primary
     | propagate_admission_error primary =
-        if !admission_scopes = 0 then raise primary
+        if !(admission_scopes ()) = 0 then raise primary
         else raise TerminalAdmission primary
 
   fun has_numeric_operand graph scope {inputs,observe} =

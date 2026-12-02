@@ -109,6 +109,29 @@ proved membership, update, constant-array and subset rewrites. The bridge
 accepts only alpha-equivalent normalized terms; it never assumes the echoed
 form.
 
+`SmtLib.drop_untranslatable_assumptions`, set for the calling thread with
+`Thread_Data.setmp` (off by default), makes the Z3 and cvc5 translations
+leave out each assumption they cannot take (a missing solver operator, a
+refused term, a cvc5 `card` (set or bag cardinality) the array encoding
+lacks, or a bound function over a cvc5 collection) instead of failing the
+goal.  Encoding choices are still made from the whole goal, and the
+conclusion is never dropped.  The translation records the assumptions it
+left out, and replay is given only the translated assumptions the solver
+was sent (cvc5 replay also keeps the goal's `FINITE` assumptions, which
+preprocessing removes before translation, as context).  The original-source
+graph routes, which take their sources before translating, refuse a
+translation that left one out.
+
+HolSmt calls may run on several threads at once.  Each thread keeps its own
+per-call state (HolSat's `ThreadCell`), and the feedback, Metis limit,
+Grobner and print-depth flags a call sets are counted settings shared by
+the calls inside them (`SmtSharedFlag`).  Settings a user sets between
+calls (`include_theorems`, the solver timeout, dialect registrations) stay
+global.  HOL's trace flags, among them the `metis_trace` HolSmt sets, live
+in the context: run each concurrent call in its own pinned context
+(`Context.with_context`), or an interleaved save and restore on the shared
+live context can leave a trace changed.
+
 Array extensionality (`arrays_ext`) derives the differing choice-index
 reads from the array disequality premise in HOL, including array-encoded
 sets; the certificate conclusion is checked against that theorem.
@@ -230,6 +253,12 @@ Sets and Z3-only sequence higher-order operators; cvc5 1.3.4 has native
 finite `set.*`/`bag.*` and its cvc5-only sequence operations.  In particular,
 `seq.fold_left` is unavailable on Z3 4.11.2 and available from 4.12.4 (it is
 a parser-side alias only: the printer always emits `seq.foldl`).
+
+For compatibility with older HolSmt input, the solver-neutral reader accepts
+`set.intersect` wherever `set.inter` is available.  Both spellings build
+HOL set intersection and take two or more sets of the same sort.
+Solver-specific input and output use `set.inter` for cvc5 and
+`intersection` for Z3.
 
 Z3 4.14.1 rejects `Array` under seven non-QF logic names that HolSmt can infer:
 `ALIRA`, `ANIA`, `ANIRA`, `AUFDTLIA`, `AUFDTLIRA`, `AUFDTNIRA`, and
@@ -525,12 +554,19 @@ Checked replay keeps the original call-site resource limits defined in
 `SmtResource.sml`: 32 MiB of proof text before parsing; 200,000 term nodes
 and 10 seconds per FloatingPoint bit-blast step; 2,000,000 term nodes and
 90 seconds per bit-vector replay step; 8,192 DAG nodes and 30 seconds per
-skeleton replay attempt; and 10 seconds per deferred hypothesis entailment.
-A breach fails with an explicit resource diagnostic, never an accepted
-theorem.  A checked tactic either returns a theorem for the original goal
-or fails: with an enumerated unsupported or resource-gated diagnostic, or
-because the solver reports `sat`, `unknown` or an error.  No checked path
-falls back to an oracle.
+skeleton replay attempt; 10 seconds per deferred hypothesis entailment;
+and 1 second per Metis rung of the string, array, datatype,
+regular-language and sequence provers.  All of these times count the
+replaying thread's CPU time, read from `/proc/thread-self/stat` (where that
+can't be read, as on macOS, the lesser of wall-clock and process CPU time),
+and a call that computes nothing is stopped after 20 times its limit of
+wall-clock time.  A breach fails with an explicit resource diagnostic, never
+an accepted theorem, except in a fast path or a Metis rung: a fast path
+past its limit refuses the step and a Metis rung past its second fails,
+and replay goes on to its next procedure.  A checked tactic either returns
+a theorem for the original goal or fails: with an enumerated unsupported
+or resource-gated diagnostic, or because the solver reports `sat`,
+`unknown` or an error.  No checked path falls back to an oracle.
 
 The `smtreplayheap` built by `Holmake` preloads these replay libraries (not
 solver entry points or workload state) for drivers and the sharded

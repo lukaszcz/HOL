@@ -322,6 +322,7 @@ structure CVC = struct
       val (goal, validation) = SolverSpec.simplify (SmtLib.CVC_SIMP_TAC true) goal
       val (translation, strings) =
         goal_to_SmtLib_with_get_proof_translation goal
+      val goal = SmtLib.sent_goal translation goal
       val arrays_exp = List.exists
         (fn text => String.isSubstring "(as const (Array" text) strings
     in
@@ -333,15 +334,17 @@ structure CVC = struct
      output is useful when those tools are invoked directly, but it makes a
      routine CVC_TAC proof unnecessarily noisy.  Keep all backend chatter
      suppressed inside the checked solver boundary. *)
+  val grobner_quiet =
+    SmtSharedFlag.new "Grobner.verbose" (Grobner.verbose, false)
   fun quiet_replay replay input =
-    Lib.with_flag (Grobner.verbose, false)
+    SmtSharedFlag.with_setting grobner_quiet
       (HOLFlags.with_flags [(metisTools.metis_trace, 0)] replay) input
 
   fun quiet f =
     HOLFlags.with_flags [(metisTools.metis_trace, 0)]
       (fn () =>
-        Feedback.quiet_messages
-          (fn () => Feedback.quiet_warnings (fn () => f ()) ()) ()) ()
+        SmtSharedFlag.with_setting SmtSharedFlag.quiet_messages
+          (SmtSharedFlag.with_setting SmtSharedFlag.quiet_warnings f) ()) ()
 
   fun checked_post proof_name command_stem parse replay
       (data as ((original_goal, goal, validation, finite_hyps),

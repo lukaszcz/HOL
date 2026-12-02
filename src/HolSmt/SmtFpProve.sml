@@ -336,7 +336,7 @@ struct
                if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
                else tautLib.TAUT_PROVE residue
                  handle Feedback.HOL_ERR _ =>
-                   Tactical.prove (residue, Tactical.THEN
+                   Tactical.default_prover (residue, Tactical.THEN
                      (COND_REWRITE_TAC, Library.replay_BBLAST_TAC))
            in
              Thm.EQ_MP (Thm.SYM normalized) residue_thm

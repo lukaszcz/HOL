@@ -10,6 +10,48 @@ val _ =
 
 val _ = print "Testing HolSmtLib\n"
 
+val _ =
+  let
+    val cases =
+        [(``SUC (w2n (w:word8)) = 0``, true),
+         (``(f:word8 -> num -> bool) w n``, true),
+         (``!(w:word8). w2n w = 0``, true),
+         (``SUC (LENGTH (xs:word8 list)) = 0``, false),
+         (``LENGTH (REPLICATE n (w:word8)) = 0``, true),
+         (``(f:(word8 -> bool) -> num) (\w. T) = 0``, true)]
+    fun check (term, expected) =
+      Library.exists_subterm SmtLib.num_meets_word term = expected andalso
+      SmtLib.goal_entangles_num_and_word ([], term) = expected
+    fun successors 0 term = term
+      | successors n term =
+          successors (n-1) (Term.mk_comb (numSyntax.suc_tm,term))
+    val numeric = boolSyntax.mk_eq
+      (successors 4096 numSyntax.zero_tm, numSyntax.zero_tm)
+    fun double 0 term = term
+      | double depth term =
+          double (depth-1) (boolSyntax.mk_conj (term,term))
+    val words = ``(w:word8) = v``
+    val mixed = boolSyntax.mk_conj (numeric, words)
+    val word_dag = double 50 words
+    fun type_dag 0 ty = ty
+      | type_dag depth ty =
+          let val child = type_dag (depth-1) ty
+          in Type.mk_type ("fun", [child, child]) end
+  in
+    testutils.tprint "Numeric and word entanglement preserves prefix barriers";
+    if List.all check cases andalso
+       not (SmtLib.goal_entangles_num_and_word ([], double 50 mixed)) andalso
+       not (SmtLib.goal_mentions_num ([], word_dag)) andalso
+       not (SmtLib.goal_mentions_num_or_int_literal ([], word_dag)) andalso
+       not (SmtLib.goal_mentions_num ([], ``(-2:int) = 0``)) andalso
+       SmtLib.goal_mentions_num_or_int_literal ([], ``(-2:int) = 0``) andalso
+       SmtLib.goal_mentions_num ([], ``\n:num. T``) andalso
+       not (SmtLib.type_mentions_num (type_dag 50 bool)) andalso
+       SmtLib.type_mentions_num (type_dag 50 numSyntax.num) then
+      testutils.OK ()
+    else testutils.die "numeric and word entanglement changed"
+  end
+
 (* Cond_rewr's conditional form, CONJ_DISCH ants th, of a theorem th
    concluding c = T, read through the exported IMP_EQ_CANON.  BOUNDED
    keeps a boolean-variable c as the left-hand side. *)
@@ -218,7 +260,8 @@ fun auto_tac (_, t) (_ : Context.t) =
       handle Conv.UNCHANGED =>
         Thm.REFL t
     val t' = boolSyntax.rhs (Thm.concl t_eq_t')
-    fun quiet f x = Feedback.quiet_messages f x
+    fun quiet f x =
+      SmtSharedFlag.with_setting SmtSharedFlag.quiet_messages f x
     val t'_thm = quiet bossLib.DECIDE t'
       handle Feedback.HOL_ERR _ =>
         quiet (bossLib.METIS_PROVE []) t'
@@ -496,6 +539,9 @@ val graph_expect_thm = expect_thm
         STRLEN s = STRLEN t + STRLEN u``, [thm_Z3, thm_CVC]),
 
     (* Native SMT-LIB Unicode strings exercise checked Z3 replay end to end. *)
+    (``~((smtstring$smtstr_concat x y = smtstring$SmtStr [97; 98; 99] /\
+          smtstring$smtstr_len x = 2) /\ smtstring$smtstr_len y = 2)``,
+      [thm_Z3p_v4]),
     (``smtstring$smtstr_len
          (smtstring$smtstr_concat
             (smtstring$SmtStr [97]) (smtstring$SmtStr [98])) =
@@ -508,6 +554,9 @@ val graph_expect_thm = expect_thm
       [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smt_in_re (smtstring$SmtStr [97])
        (smtstring$reglan_to_re (smtstring$SmtStr [97]))``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``~(smtstring$smt_in_re (smtstring$SmtStr [97]) r /\
+         ~smtstring$smt_in_re (smtstring$SmtStr [97]) r)``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smtstr_to_int (smtstring$SmtStr [49; 50]) = 12``,
       [thm_Z3p_v4]),
@@ -2720,10 +2769,36 @@ val _ = fixture (fn {proof,prepare,type_calls,...} =>
    ensure "duplicate ID reached type work" (!type_calls = 0)))
 val _ = OK ()
 
+val _ = tprint "Indexed contra keeps the first matching premise occurrences"
+val _ = fixture (fn {proof,prepare,...} =>
+  let
+    val commands = #commands proof
+    val duplicate = case List.nth (commands,1) of
+        Parser.GraphAssume (_,value) => Parser.GraphAssume ("@n2",value)
+      | _ => raise Fail "source fixture lacks the denied goal"
+    val fillers = List.tabulate (64,fn _ => "@eq")
+    fun change premises =
+      List.take (commands,length commands-1) @ [duplicate,
+        step_change unchanged (fn _ => premises) false (List.last commands)]
+    val prepared = prepare
+      (change (fillers @ ["@one","@p","@n2","@n"])) 2000000
+    val _ = case A.recipe (A.root prepared) of
+        A.Contradiction (positive,negative) =>
+          ensure "indexed contra reordered equal premises"
+            (A.occurrence positive = 4 andalso A.occurrence negative = 5)
+      | _ => raise Fail "expected native contra recipe"
+    val rejected = (ignore (prepare (change fillers) 2000000);false)
+      handle Feedback.HOL_ERR error => Feedback.message_of error =
+        "native contra lacks exact opposite facts"
+  in ensure "indexed contra changed the missing-opposite diagnostic" rejected
+  end)
+val _ = OK ()
+
 val _ = tprint "Prepared core recipes retain exact owner scope and limits"
 val _ = fixture
   (fn {graph,scope,proof,sources,check_type,type_calls,...} =>
-  let val admission = A.prepare
+  let val child = G.new_scope graph scope []
+      val admission = A.prepare
         {graph = graph,scope = scope,proof = proof,sources = sources,
          template_limit = 2000000,check_type = check_type}
       val wrong = G.new ()
@@ -2732,8 +2807,16 @@ val _ = fixture
          template_limit = limit,check_type = check_type}
   in ensure "valid core did not admit types" (!type_calls > 0);
      bind graph 2000000;
+     ensure "fresh admission repeated bound validation"
+       (#node_accesses (#2 (G.with_node_statistics graph scope
+         (fn () => A.recheck_bound admission))) = 0);
      ensure "wrong graph accepted" (refuses (fn () => bind wrong 2000000));
      ensure "different limit accepted" (refuses (fn () => bind graph 1));
+     G.close_scope graph child;
+     ensure "scope retirement skipped bound validation"
+       (#node_accesses (#2 (G.with_node_statistics graph scope
+         (fn () => A.recheck_bound admission))) > 0);
+     bind graph 2000000;
      G.close_scope graph scope;
      ensure "retired scope accepted" (refuses (fn () => A.validate admission))
   end)
@@ -5786,15 +5869,18 @@ local
   fun ensure message yes = if yes then testutils.OK ()
     else testutils.die message
   fun refuses action = (action ();false) handle Feedback.HOL_ERR _ => true
-  fun fixture changed_assumption changed_goal duplicates : case_data =
+  fun fixture_with_extra extra changed_assumption changed_goal duplicates
+      : case_data =
     let
       val graph = G.new () val scope = G.root_scope graph
       val p = Term.mk_var ("gp_consumer_original_p",Type.bool)
+      val (symbols,extra_assumptions) = extra p
       fun change yes = if yes then boolSyntax.mk_conj (p,boolSyntax.T) else p
       val assumption = change changed_assumption
       val goal = change changed_goal
-      val assumptions = if duplicates then [assumption,assumption]
-                        else [assumption]
+      val assumptions = assumption ::
+        (if duplicates then assumption :: extra_assumptions
+         else extra_assumptions)
       val original = S.new graph scope maximum
         {goal = goal,assumptions = assumptions}
       fun conversion node = C.graph_schema_conversion graph scope
@@ -5804,7 +5890,7 @@ local
         {import_limit = maximum,revisit = false,check_type = fn _ => (),
          conversion = conversion}
       val options : F.options =
-        {graph = graph,scope = scope,logic = "ALL",sources = [("p",p)],
+        {graph = graph,scope = scope,logic = "ALL",sources = ("p",p) :: symbols,
          sorts = Redblackmap.mkDict String.compare,binder_lists = [],
          import_limit = maximum,literal_limit = maximum,binder_limit = maximum,
          recipe_limits = {template_limit = maximum,index_limit = maximum,
@@ -5813,6 +5899,7 @@ local
          ascribed = fn _ => fn _ => fn _ => NONE}
     in {graph = graph,scope = scope,original = original,validation = validation,
         options = options,goal = goal,assumption = assumption,p = p} end
+  val fixture = fixture_with_extra (fn _ => ([],[]))
   fun parsed (f : case_data) script action =
     let val input = TextIO.openString script
         val packet = Z.create_packet (#options f) "4.15.3" input
@@ -5858,6 +5945,24 @@ in
     "((proof (unit-resolution \
     \(lemma (unit-resolution (asserted p) (hypothesis (not p)) false) p) \
     \(asserted (not p)) false)))"
+
+  val _ = testutils.tprint "Parsed GP discharges multiple lemma-local Hyps"
+  val _ = let
+      val q = Term.mk_var ("gp_consumer_original_q",Type.bool)
+      val f = fixture_with_extra (fn p => ([("q",q)],
+        [boolSyntax.mk_disj (p,q),boolSyntax.mk_neg q])) false false false
+      val result = parsed f
+        "((proof (unit-resolution \
+        \(lemma (unit-resolution (asserted (or p q)) \
+        \(hypothesis (not p)) (hypothesis (not q)) false) (or p q)) \
+        \(asserted (not p)) (asserted (not q)) false)))" (check f)
+      val _ = S.check_goal (#original f) result
+      val hypotheses = Thm.hyp result
+      fun retained term = List.exists (Term.aconv term) hypotheses
+    in ensure "lemma-local hypotheses changed original Source authority"
+      (length hypotheses = 2 andalso
+       retained (boolSyntax.mk_disj (#p f,q)) andalso
+       retained (boolSyntax.mk_neg q)) end
 
   val _ = testutils.tprint "Parsed GP rejects an assertion outside query facts"
   val _ = let val f = fixture true true false
@@ -21233,7 +21338,7 @@ in
         {logic = #logic base,regime = #regime base,tydict = #tydict base,
          tmdict = #tmdict base,records = fn () =>
            (calls := !calls+1;W.close (Option.valOf (!held));
-            SmtLib.translation_records base)}
+            SmtLib.translation_records base),dropped = #dropped base}
       val denied = refuses (fn () =>
         SmtCheckedGraph.admit_translation_with_work invocation translation)
       val closed = refuses (fn () => S.owning_scope (Option.valOf (!source)))
@@ -22458,7 +22563,8 @@ in
         {logic = #logic translation,regime = #regime translation,
          tydict = #tydict translation,tmdict = #tmdict translation,
          records = fn () => (calls := !calls+1;
-           SmtLib.translation_records translation)}
+           SmtLib.translation_records translation),
+         dropped = #dropped translation}
       val denied = refusal (fn () => E.describe_for copy goal receipt)
     in ensure "public records callback manufactured declaration authority"
       (denied andalso !calls = 0) end
@@ -23221,8 +23327,8 @@ in
   val _ = run_postlude 138 "postlude-0213-line-21542" (fn () =>
     let
       val _ = ordinary_controls ()
-      val previous = !O.observer
-      val retained = !O.retained
+      val previous = !(O.observer ())
+      val retained = !(O.retained ())
       val theorem = Thm.ASSUME (Term.mk_var ("observed_p", Type.bool))
       fun inputs () : O.inputs =
         {domain = "profile-control", identifier = "local",
@@ -23233,10 +23339,10 @@ in
       fun invoke () = O.run inputs project action
       fun with_observer observe body =
         let
-          val saved = !O.observer
-          val _ = O.observer := observe
+          val saved = !(O.observer ())
+          val _ = O.observer () := observe
           val result = Exn.capture body ()
-          val _ = O.observer := saved
+          val _ = O.observer () := saved
         in Exn.release result end
       fun controls () =
         let
@@ -23368,8 +23474,8 @@ in
           val _ = Profile.reset_all ()
         in () end
       val result = Exn.capture controls ()
-      val _ = O.observer := previous
-      val _ = O.retained := retained
+      val _ = O.observer () := previous
+      val _ = O.retained () := retained
       val _ = Exn.release result
     in () end)
 end;
@@ -85545,9 +85651,127 @@ val _ = run_postlude 441 "num-function-arguments" (fn () =>
        ("CVC_TAC", CVC.is_configured (), HolSmtLib.CVC_TAC)]
   end)
 
+(* Under SmtLib.drop_untranslatable_assumptions, the checked tactics prove
+   a goal past an assumption the translation left out (Z3 has no seq.rev;
+   cvc5's array sets have no card), with a checked theorem of the goal; over
+   num, the dropped assumption is one the num-to-int transfer handled. *)
+val _ = run_postlude 442 "drop-untranslatable-replay" (fn () =>
+  let
+    fun prove (name, configured, tac, dropped, needed, conclusion) =
+      if not configured then () else
+      let
+        val goal = ([boolSyntax.mk_conj (needed, dropped), needed], conclusion)
+        val _ = testutils.tprint (name ^ " proves past a dropped assumption")
+        val thm = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+          (SOME true) Tactical.TAC_PROOF (goal, tac)
+      in
+        if Thm.concl thm ~~ conclusion andalso
+           List.all (fn h => List.exists (Term.aconv h) (#1 goal))
+             (Thm.hyp thm)
+        then
+          (Library.check_oracle_tags (Option.getOpt (Thm.getCT (), "-"))
+             "dropped assumption" thm;
+           testutils.OK ())
+        else testutils.die ("unexpected theorem: " ^ Hol_pp.thm_to_string thm)
+      end
+    val int_needed = ``(x:int) < y``
+    val int_conclusion = ``(x:int) <= y``
+  in
+    List.app prove
+      [("Z3_TAC", Z3.is_configured (), HolSmtLib.Z3_TAC,
+        ``REVERSE (xs:int list) = ys``, int_needed, int_conclusion),
+       ("CVC_TAC", CVC.is_configured (), HolSmtLib.CVC_TAC,
+        ``CARD (s:int set) = 3``, int_needed, int_conclusion),
+       ("Z3_TAC over num", Z3.is_configured (), HolSmtLib.Z3_TAC,
+        ``REVERSE (xs:num list) = ys``, ``(x:num) < y``, ``(x:num) <= y``)]
+  end)
+
+val _ = run_postlude 443 "thread-cpu-time-limits" SmtThreadClockTests.run
+
+(* Checked calls on three threads at once, each in its own order, end as
+   the same calls run one at a time do, and leave HOL's global flags as
+   they found them.  Metis's limit and Grobner's verbosity start away from
+   the values HolSmt sets for a call, so a setting left in place shows. *)
+val _ = run_postlude 444 "concurrent-checked-calls"
+  (Lib.with_flag (metisTools.limit, {time = NONE, infs = SOME 1000000})
+  (Lib.with_flag (Grobner.verbose, true) (fn () =>
+  let
+    val solvers =
+      (if Z3.is_v4_configured () then [HolSmtLib.Z3_TAC] else []) @
+      (if CVC.is_configured () then [HolSmtLib.CVC_TAC] else [])
+    val goals = [
+      ``(p ==> q) /\ (q ==> p) <=> (p = q)``,
+      ``(x:int) + y = y + x``,
+      ``((x:int) + y = 0) = (x = ~y)``,
+      ``(x:real) <= 0 ==> (abs x = ~x)``,
+      ``LENGTH ((xs : int list) ++ ys) = LENGTH xs + LENGTH ys``,
+      ``(x : bool) IN (s UNION t) <=> x IN (t UNION s)``]
+    val calls = Vector.fromList (List.concat
+      (List.map (fn t => List.map (fn tac => (tac, t)) solvers) goals))
+    val n = Vector.length calls
+    fun outcome i =
+      let
+        val (tac, t) = Vector.sub (calls, i)
+        val th = Tactical.TAC_PROOF (([], t), tac)
+      in
+        if null (Thm.hyp th) andalso Thm.concl th ~~ t then "proved"
+        else "proved " ^ Hol_pp.thm_to_string th
+      end
+      handle e => "raised " ^ Feedback.exn_to_string e
+    fun flags () =
+      (!Feedback.emit_MESG, !Feedback.emit_WARNING,
+       !Globals.max_print_depth, !Grobner.verbose,
+       mlibMeter.limit_to_string (!metisTools.limit))
+    val flags_before = flags ()
+    val sequential = List.tabulate (n, outcome)
+    val _ = List.app (fn out => if out = "proved" then () else
+      raise Fail ("one at a time: " ^ out)) sequential
+    val context = Context.snapshot ()
+    val threads = 3
+    (* thread k starts at its own call and goes round *)
+    fun order k = List.tabulate (n, fn i => (i + k * n div threads) mod n)
+    val finished = Synchronized.var "concurrent-checked-calls" []
+    (* every thread waits here until all have started, so their calls
+       overlap *)
+    val started = Synchronized.var "concurrent-checked-calls start" 0
+    fun all_started () =
+      (Synchronized.change started (fn m => m + 1);
+       Synchronized.guarded_access started
+         (fn m => if m = threads then SOME ((), m) else NONE))
+    fun run k () =
+      let
+        val () = all_started ()
+        val result = Exn.capture (Context.with_context context (fn () =>
+          List.map (fn i => (i, outcome i)) (order k))) ()
+      in
+        Synchronized.change finished (fn done => (k, result) :: done)
+      end
+    val _ = List.tabulate (threads, fn k => Thread.fork (run k, []))
+    val results = Synchronized.guarded_access finished
+      (fn done => if length done = threads then SOME (done, done) else NONE)
+    fun check (k, result) =
+      let
+        val outcomes = Exn.release result
+        fun same (i, out) =
+          out = List.nth (sequential, i) orelse
+          raise Fail ("thread " ^ Int.toString k ^ ", call " ^
+            Int.toString i ^ ": " ^ out ^ "; one at a time: " ^
+            List.nth (sequential, i))
+      in
+        List.app (ignore o same) outcomes
+      end
+  in
+    if null solvers then
+      print "(Neither Z3 nor cvc5 configured: no concurrent calls ran.)\n"
+    else ();
+    List.app check results;
+    if flags () = flags_before then ()
+    else raise Fail "a global flag differs after the concurrent calls"
+  end)))
+
 val () =
   let
-    val expected = 442
+    val expected = 445
     val selected = length (keep_shard shard_k shard_n
       (List.tabulate (expected, fn index => index)))
     val _ = if !postlude_seen = expected andalso

@@ -58,41 +58,42 @@ struct
     | NodeCacheReanchorTime of Time.time
 
   val node_cache_observer =
-    ref (NONE : (node_cache_event -> unit) option)
+    ThreadCell.new (fn () => (NONE : (node_cache_event -> unit) option))
 
-  val sat_target_observer = ref (NONE : (term -> unit) option)
+  val sat_target_observer =
+    ThreadCell.new (fn () => (NONE : (term -> unit) option))
   val sat_completion_observer =
-    ref (NONE : ((term * Time.time) -> unit) option)
+    ThreadCell.new (fn () => (NONE : ((term * Time.time) -> unit) option))
 
   fun with_node_cache_observer observer action input =
     let
-      val previous = !node_cache_observer
-      fun restore () = node_cache_observer := previous
-      fun run () = (node_cache_observer := observer; action input)
+      val previous = !(node_cache_observer ())
+      fun restore () = node_cache_observer () := previous
+      fun run () = (node_cache_observer () := observer; action input)
     in
       Portable.finally restore run ()
     end
 
   fun observe_node_cache event =
-    case !node_cache_observer of
+    case !(node_cache_observer ()) of
       NONE => ()
     | SOME observer => observer event
 
   fun observe_sat_target target =
-    case !sat_target_observer of
+    case !(sat_target_observer ()) of
       NONE => ()
     | SOME observer => observer target
 
   fun with_sat_observers target_observer completion_observer action input =
     let
-      val previous_target = !sat_target_observer
-      val previous_completion = !sat_completion_observer
+      val previous_target = !(sat_target_observer ())
+      val previous_completion = !(sat_completion_observer ())
       fun restore () =
-        (sat_target_observer := previous_target;
-         sat_completion_observer := previous_completion)
+        (sat_target_observer () := previous_target;
+         sat_completion_observer () := previous_completion)
       fun run () =
-        (sat_target_observer := target_observer;
-         sat_completion_observer := completion_observer;
+        (sat_target_observer () := target_observer;
+         sat_completion_observer () := completion_observer;
          action input)
     in
       Portable.finally restore run ()
@@ -1897,12 +1898,15 @@ struct
          Library.check_oracle_tags "SmtSkeletonProve"
            "schematic SAT certificate" theorem;
          exact_conclusion target theorem)
-      fun find [] _ = NONE
-        | find ((entry as (saved, theorem, _)) :: rest) prior =
+      val current = !(#proofs context)
+      fun find _ [] = NONE
+        | find skipped ((entry as (saved, theorem, _)) :: rest) =
             if term_order (saved, target) = EQUAL then
-              ( #proofs context := entry :: List.revAppend (prior, rest);
-                SOME theorem)
-            else find rest (entry :: prior)
+              (if skipped = 0 then ()
+               else #proofs context :=
+                 entry :: (List.take (current, skipped) @ rest);
+               SOME theorem)
+            else find (skipped + 1) rest
       fun retain theorem =
         (#refresh_caches context ();
         (* Never publish a certificate captured across a signature change.
@@ -1920,15 +1924,20 @@ struct
             if cost > maximum orelse
                 not (new_cache_live_check () (Thm.concl theorem)) then ()
             else
-              let val (oldest_first,nodes) = fit
-                    (List.rev (!(#proofs context))) (!(#nodes context))
+              let val nodes = !(#nodes context)
+                  val proofs = !(#proofs context)
+                  val (older, nodes) =
+                      if nodes + cost <= maximum then (proofs, nodes)
+                      else
+                        let val (oldest_first, nodes) =
+                              fit (List.rev proofs) nodes
+                        in (List.rev oldest_first, nodes) end
               in
-                #proofs context := (target,theorem,cost) ::
-                  List.rev oldest_first;
+                #proofs context := (target,theorem,cost) :: older;
                 #nodes context := nodes+cost
               end
           end)
-      val theorem = case find (!(#proofs context)) [] of
+      val theorem = case find 0 current of
           SOME theorem => phase "skeleton/schematic-certificate-hit"
             validate theorem
         | NONE => let val theorem = validate (prove ())
@@ -2055,7 +2064,7 @@ struct
         (fn () => #dag_nodes sat_measure)
         (fn () => SmtCircuitSat.prove_cnf (cnf, symbolic (node_id root)))
       val cnf_theorem =
-        case !sat_completion_observer of
+        case !(sat_completion_observer ()) of
           NONE => phase "skeleton/sat-search+checking"
             prove ()
         | SOME observer =>
@@ -2109,16 +2118,17 @@ struct
         (work := !work + 1;
          if !work <= limit then ()
          else raise ERR "clause_frontier_prove" "Boolean frontier too large")
-      fun clauses term =
-        (tick ();
-         if boolSyntax.is_disj term then
-           let val (left, right) = boolSyntax.dest_disj term
-           in clauses left @ clauses right end
-         else [term])
+      fun clauses [] reversed = List.rev reversed
+        | clauses (term :: pending) reversed =
+            (tick ();
+             if boolSyntax.is_disj term then
+               let val (left, right) = boolSyntax.dest_disj term
+               in clauses (left :: right :: pending) reversed end
+             else clauses pending (term :: reversed))
       fun base term =
         if boolSyntax.is_neg term then base (boolSyntax.dest_neg term)
         else term
-      val literals = clauses target
+      val literals = clauses [target] []
       val candidates = List.filter
         (fn term => case skeleton_children term of
            SOME (_ :: _) => true | _ => false) (List.map base literals)
@@ -2253,14 +2263,20 @@ struct
           val _ = Library.check_oracle_tags "SmtSkeletonProve"
             "clause-frontier" exact
         in exact end
-      fun try [] = raise ERR "clause_frontier_prove"
-            "no tautological Boolean frontier"
-        | try (candidate :: rest) = attempt candidate
-            handle Feedback.HOL_ERR _ => try rest
+      (* Keep ordering failures outside the per-attempt HOL_ERR handler;
+         the indexed caller may need to restart with the semantic order. *)
+      val all_candidates = HOLset.addList (empty_terms, candidates)
+      fun try exposed next =
+        attempt exposed handle Feedback.HOL_ERR _ => next ()
+      fun try_candidates _ [] = try all_candidates (fn () =>
+            raise ERR "clause_frontier_prove"
+              "no tautological Boolean frontier")
+        | try_candidates seen (candidate :: rest) =
+            if HOLset.member (seen, candidate) then try_candidates seen rest
+            else try (HOLset.add (empty_terms, candidate)) (fn () =>
+              try_candidates (HOLset.add (seen, candidate)) rest)
     in
-      try (empty_terms ::
-        List.map (fn term => HOLset.add (empty_terms, term)) candidates @
-        [HOLset.addList (empty_terms, candidates)])
+      try empty_terms (fn () => try_candidates empty_terms candidates)
     end
 
   in

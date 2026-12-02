@@ -142,17 +142,35 @@ struct
             else (tree_pending := rest;
               if Term.is_abs term then
                 tree_free := Term.FVL [term] (!tree_free) else ())
-      val buckets = Array.array (4093, [] : Term.term list)
+      val bucket_count = 4093
+      (* Keep short traversals allocation-light. Use the same slot and
+         newest-first bucket order before and after allocating the array. *)
+      datatype cache = Sparse of int * (int * Term.term) list
+        | Dense of Term.term list Array.array
+      val cache = ref (Sparse (0,[]))
+      fun store buckets (slot,term) =
+        Array.update (buckets,slot,term :: Array.sub (buckets,slot))
       fun seen term =
         let
           val _ = tree_step ()
-          val slot = pointer_bucket 4 (Array.length buckets) term
-          val saved = Array.sub (buckets, slot)
+          val slot = pointer_bucket 4 bucket_count term
+          fun same other = (tree_step ();Portable.pointer_eq (term,other))
         in
-          if List.exists (fn other =>
-              (tree_step ();Portable.pointer_eq (term, other))) saved
-          then true
-          else (Array.update (buckets, slot, term :: saved); false)
+          case !cache of
+            Dense buckets =>
+              if List.exists same (Array.sub (buckets,slot)) then true
+              else (store buckets (slot,term); false)
+          | Sparse (count,rows) =>
+              if List.exists (fn (key,other) => key = slot andalso same other)
+                  rows then true
+              else if count < 8 then
+                (cache := Sparse (count+1,(slot,term) :: rows); false)
+              else
+                let
+                  val buckets = Array.array (bucket_count,[])
+                  val _ = List.app (store buckets) (List.rev rows)
+                  val _ = store buckets (slot,term)
+                in cache := Dense buckets; false end
         end
       fun walk [] free = free
         | walk (term :: rest) free =

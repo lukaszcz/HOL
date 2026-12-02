@@ -19,9 +19,10 @@ struct
     {graph : G.graph,created : IntInf.int ref,size : IntInf.int ref,
      applied : IntInf.int ref,applied_size : IntInf.int ref,
      inst : IntInf.int ref}
-  val schema_observation = ref (NONE : schema_observation option)
+  val schema_observation =
+    ThreadCell.new (fn () => (NONE : schema_observation option))
   fun observe_schema graph count size inst application =
-    case !schema_observation of NONE => ()
+    case !(schema_observation ()) of NONE => ()
     | SOME (SchemaObservation fields) =>
         if Portable.pointer_eq (graph,#graph fields) then
           (if application then
@@ -34,20 +35,20 @@ struct
   fun with_schema_statistics graph scope action =
     let
       val _ = G.validate_scope graph scope
-      val _ = case !schema_observation of NONE => ()
+      val _ = case !(schema_observation ()) of NONE => ()
         | SOME _ => raise ERR "with_schema_statistics" "observation reentry"
       val fields = {graph = graph,created = ref (0 : IntInf.int),
         size = ref (0 : IntInf.int),applied = ref (0 : IntInf.int),
         applied_size = ref (0 : IntInf.int),inst = ref (0 : IntInf.int)}
       val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
-      val _ = schema_observation := SOME (SchemaObservation fields)
+      val _ = schema_observation () := SOME (SchemaObservation fields)
       val outcome = Exn.capture (fn () =>
         let val result = action () val _ = G.validate_scope graph scope
             val _ = if Type.type_epoch () = epoch andalso
                 Term.term_epoch () = symbols then () else
               raise ERR "with_schema_statistics" "observation epoch retired"
         in result end) ()
-      val _ = schema_observation := NONE
+      val _ = schema_observation () := NONE
     in case outcome of Exn.Exn primary => raise primary
       | Exn.Res result =>
         let

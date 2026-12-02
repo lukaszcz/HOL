@@ -435,6 +435,12 @@ fun num_args_relativization_success () =
     check ("bare occurrence num argument no-op",
       ``!s :num -> bool. 2 IN s``,
       ``!s :num -> bool. 2 IN s``);
+    check ("mixed applied and bare num argument no-op",
+      ``!f :num -> bool. f 1 /\ (f 2 /\ H f)``,
+      ``!f :num -> bool. f 1 /\ (f 2 /\ H f)``);
+    check ("shadowed bare num argument relativization",
+      ``!f :num -> bool. f 1 /\ (!f :num -> bool. H f)``,
+      ``!f :int -> bool. f 1 /\ (!f :num -> bool. H f)``);
     (* A lifted argument that is a num binder becomes its int binder,
        not ABS of it. *)
     check_conv SmtLib.NUM_TO_INT_CONV ("lifted num binder argument",
@@ -2725,6 +2731,115 @@ in
      SmtLib.CVC_SIMP_TAC true, SmtLib.CVC_SIMP_TAC false]
 end
 
+fun num_transfer_assumptions_do_not_rewrite_each_other_success () =
+let
+  val equality = ``(n:num) = m``
+  val application_equality = ``f (n:num) = f (m:num)``
+  val lifted_equality = ``(k:num->int) n = r n``
+  val lifted_application = ``(p:int->bool) ((k:num->int) (n:num))``
+  val held = ``0 <= (n:int)``
+  fun arguments_differ [] [] = false
+    | arguments_differ (left :: left_tail) (right :: right_tail) =
+        not (Term.aconv left right) orelse
+        arguments_differ left_tail right_tail
+    | arguments_differ _ _ = false
+  fun transferred_applied_equality tm =
+    case Lib.total boolSyntax.dest_eq tm of
+        SOME (left, right) =>
+          let
+            val (left_head, left_args) = boolSyntax.strip_comb left
+            val (right_head, right_args) = boolSyntax.strip_comb right
+          in
+            if Term.is_var left_head andalso
+               Term.aconv left_head right_head andalso
+               not (List.null left_args) andalso
+               length left_args = length right_args andalso
+               arguments_differ left_args right_args andalso
+               not (SmtLib.goal_mentions_num ([], tm)) then
+              SOME (left_args, right_args)
+            else
+              NONE
+          end
+      | NONE => NONE
+  fun is_lifted_equality tm =
+    case Lib.total boolSyntax.dest_eq tm of
+        SOME (left, right) =>
+          let
+            val (left_head, left_args) = boolSyntax.strip_comb left
+            val (right_head, right_args) = boolSyntax.strip_comb right
+          in
+            Term.is_var left_head andalso Term.is_var right_head andalso
+            not (Term.aconv left_head right_head) andalso
+            length left_args = 1 andalso length right_args = 1 andalso
+            not (SmtLib.goal_mentions_num ([], tm))
+          end
+      | NONE => false
+  fun is_lifted_application tm =
+    let
+      val (head, args) = boolSyntax.strip_comb tm
+    in
+      Term.is_var head andalso
+      case args of
+          [argument] =>
+            let
+              val (inner_head, inner_args) = boolSyntax.strip_comb argument
+            in
+              Term.is_var inner_head andalso length inner_args = 1 andalso
+              not (SmtLib.goal_mentions_num ([], tm))
+            end
+        | _ => false
+    end
+  fun check assumptions =
+    let
+      val ((asl, _), _) = SolverSpec.simplify SmtLib.NUM_TO_INT_TAC
+        (assumptions, ``g (n:num) = h (m:num)``)
+      val ((standalone_asl, _), _) = SolverSpec.simplify SmtLib.NUM_TO_INT_TAC
+        ([equality], ``g (n:num) = h (m:num)``)
+      val asl_text = String.concatWith "; "
+        (List.map Hol_pp.term_to_string asl)
+      val standalone_equalities = List.filter (fn candidate =>
+        Lib.can boolSyntax.dest_eq candidate) standalone_asl
+      val transferred = List.find (fn tm =>
+        case transferred_applied_equality tm of NONE => false | SOME _ => true)
+        asl
+    in
+      case transferred of
+          NONE =>
+            assert (false,
+              "num transfer let one premise rewrite another to true: " ^
+              asl_text)
+        | SOME tm =>
+            case transferred_applied_equality tm of
+                NONE =>
+                  assert (false,
+                    "num transfer lost its transferred application equality: " ^
+                    asl_text)
+              | SOME _ =>
+                  let
+                    fun retains_argument_equality candidate =
+                      not (Term.aconv candidate tm) andalso
+                      List.exists (fn expected => Term.aconv candidate expected)
+                        standalone_equalities
+                  in
+                    assert (List.exists retains_argument_equality asl,
+                      "num transfer dropped the equality between transferred " ^
+                      "arguments: " ^ asl_text)
+                  end;
+      assert (List.exists is_lifted_equality asl,
+        "num transfer dropped a lifted equality premise: " ^ asl_text);
+      assert (List.exists is_lifted_application asl,
+        "num transfer dropped a lifted application premise: " ^ asl_text);
+      assert (Lib.op_mem Term.aconv held asl,
+        "num transfer rewrote a held integer bound")
+    end
+in
+  List.app check
+    [[equality, held, application_equality, lifted_equality,
+      lifted_application],
+     [application_equality, equality, held, lifted_application,
+      lifted_equality]]
+end
+
 fun num_bridge_axioms_retired_success () =
 let
   val text = transferred_smtlib_text ``(1:int) + 2 = 3``
@@ -3692,7 +3807,7 @@ let
   val same2 = SmtLib_Datatypes.define_datatype same2_decl
   val _ = assert (#hol_types same1 <> #hol_types same2,
     "different datatype structures with the same SMT name reused a HOL type")
-  val active_count = List.length (#active (!SmtLib_Datatypes.cache))
+  val active_count = List.length (#active (SmtLib_Datatypes.cache ()))
   val type_order = SmtLib_Datatypes.cached_type_names ()
   fun check_alias ({selectors, hol_types, ...} : SmtLib_Datatypes.elaboration) =
     let
@@ -3717,10 +3832,44 @@ let
     end
   val _ = List.app (fn _ => List.app check_cache_hit
       [(same1_decl, same1), (same2_decl, same2)]) (List.tabulate (20, Lib.I))
-  val _ = assert (List.length (#active (!SmtLib_Datatypes.cache)) =
+  val _ = assert (List.length (#active (SmtLib_Datatypes.cache ())) =
       active_count, "datatype cache hits accumulated registrations")
   val _ = assert (SmtLib_Datatypes.cached_type_names () = type_order,
     "datatype cache hits changed type dependency precedence")
+  (* A group's selector builder keeps to its own group once another group
+     with the same SMT names has become the newest. *)
+  val same1_parser = SmtLib_Datatypes.define_datatype_for_parser same1_decl
+  val _ = SmtLib_Datatypes.define_datatype same2_decl
+  val same1_selector = #mk_selector_case same1_parser
+    {selector = "x", constructor = "sameMk",
+     scrutinee = Term.mk_var ("same", hd (#hol_types same1))}
+  val _ = assert (Term.type_of same1_selector = intSyntax.int_ty,
+    "an older group's selector builder used a newer group's selector")
+  (* A group defined inside a pin, since released, is not in the live
+     context: defining it again outside the pin defines it here. *)
+  val pinned_decl = datatype_command
+    "(declare-datatype PinnedA1 ((pinMk (y Int))))"
+  fun defined_count () = List.length (#defined (SmtLib_Datatypes.cache ()))
+  val before_pin = defined_count ()
+  val _ = Context.with_context (Context.snapshot ())
+    SmtLib_Datatypes.define_datatype pinned_decl
+  val _ = assert (defined_count () = before_pin,
+    "a datatype defined inside a released pin stayed in the live cache")
+  val outside_ty = hd (#hol_types (SmtLib_Datatypes.define_datatype
+    pinned_decl))
+  val _ = assert (Theory.uptodate_type outside_ty andalso
+    Option.isSome (TypeBase.fetch outside_ty),
+    "a datatype defined inside a released pin was reused outside it")
+  (* A newer group of the same SMT name, defined inside a pin, doesn't
+     resolve a field sort outside it. *)
+  val _ = Context.with_context (Context.snapshot ())
+    SmtLib_Datatypes.define_datatype
+    (datatype_command "(declare-datatype PinnedA1 ((pinMk (y Bool))))")
+  val user_ty = hd (#hol_types (define_one
+    "(declare-datatype PinUserA1 ((useMk (p PinnedA1))))"))
+  val _ = assert (constructor_args (Term.type_of
+      (hd (TypeBase.constructors_of user_ty))) = [outside_ty],
+    "a field sort resolved to a datatype defined inside a released pin")
 
   val pair_decl = define_one
     ("(declare-datatype MaybePairA1 " ^
@@ -3938,12 +4087,15 @@ let
     parse_smtlib_state
       ("(set-logic QF_UF)\n" ^
        "(declare-const a Bool)\n" ^
+       "(declare-const b Bool)\n" ^
        "(define-fun id ((p Bool)) Bool p)\n" ^
        "(assert a)\n" ^
        "(check-sat)\n" ^
        "(declare-fun unused (Bool) Bool)\n" ^
        "(check-sat-assuming (a))\n" ^
+       "(check-sat-assuming (b))\n" ^
        "(push 1)\n" ^
+       "(define-fun later () Bool true)\n" ^
        "(assert false)\n" ^
        "(check-sat)\n" ^
        "(pop 1)\n" ^
@@ -3954,15 +4106,27 @@ let
   val {queries = finite_queries, ...} = typecheck_script_string_with_options
     {dict_logic = NONE, solver = SOME "cvc5", elaborate_datatypes = false}
     ("(set-logic ALL)\n" ^
+     "(define-const base Bool true)\n" ^
      "(declare-const s (Set Int))\n(check-sat)\n" ^
+     "(push 2)\n(check-sat)\n(pop 2)\n(check-sat)\n" ^
      "(declare-const flag Bool)\n(check-sat)\n" ^
      "(declare-const b (Bag Int))\n(check-sat)\n" ^
      "(push 1)\n(declare-const t (Set Int))\n(check-sat)\n" ^
      "(pop 1)\n(check-sat)\n")
   val () = case finite_queries of
-      [QueryCheckSat first, QueryCheckSat repeated, QueryCheckSat extended,
+      [QueryCheckSat first, QueryCheckSat empty_push,
+       QueryCheckSat empty_pop, QueryCheckSat repeated, QueryCheckSat extended,
        QueryCheckSat pushed, QueryCheckSat popped] =>
-        (assert (Portable.pointer_eq (#transfer_hypotheses first,
+        (List.app (fn snapshot =>
+           assert (Portable.pointer_eq (#assertions first,
+               #assertions snapshot) andalso
+             Portable.pointer_eq (#local_definitions first,
+               #local_definitions snapshot) andalso
+             Portable.pointer_eq (#transfer_hypotheses first,
+               #transfer_hypotheses snapshot),
+             "empty scope transition copied the check-sat snapshot"))
+           [empty_push, empty_pop];
+         assert (Portable.pointer_eq (#transfer_hypotheses first,
              #transfer_hypotheses repeated),
            "dictionary-only change copied finite hypotheses");
          assert (List.map (List.length o #transfer_hypotheses)
@@ -3973,8 +4137,8 @@ let
     | _ => die "unexpected sequence of finite check-sat queries"
 in
   case queries of
-    [QueryCheckSat first, QueryCheckSat repeated, QueryCheckSat pushed,
-     QueryCheckSat popped, QueryCheckSat reset] =>
+    [QueryCheckSat first, QueryCheckSat repeated, QueryCheckSat other,
+     QueryCheckSat pushed, QueryCheckSat popped, QueryCheckSat reset] =>
       (assert (Portable.pointer_eq (#assertions first, #assertions repeated),
          "repeated check copied the assertions");
        assert (List.length (#local_definitions first) = 1 andalso
@@ -3984,6 +4148,14 @@ in
        assert (null (#assumptions first) andalso
          List.exists (term_is_var_named "a") (#assumptions repeated),
          "repeated check did not record its assumptions");
+       let val terms = query_fragment_terms
+             (List.map QueryCheckSat [first, repeated, other, pushed])
+           fun variable name = Term.mk_var (name, Type.bool)
+           val (a, b, p) = (variable "a", variable "b", variable "p")
+       in assert (ListPair.allEq (fn (left, right) => Term.aconv left right)
+             (terms, [p, p, a, a, b, p, p, boolSyntax.T, a, boolSyntax.F]),
+           "fragment terms duplicated snapshots or omitted a query change")
+       end;
        assert (case #assertions pushed of
            [outer, inner] => term_is_var_named "a" outer andalso
              Term.term_eq inner boolSyntax.F
@@ -4140,8 +4312,11 @@ let
     parse_smtlib_state
       ("(set-logic ALL)\n" ^
        "(define-sort WordPair (T) (Array T (_ BitVec 8)))\n" ^
-       "(declare-const a (Array Int (_ BitVec 8)))\n" ^
-       "(assert (= (select a 0) #x00))\n" ^
+       "(define-sort KeepSort (WordPair) WordPair)\n" ^
+       "(declare-const a (WordPair (KeepSort Int)))\n" ^
+       "(define-fun first ((a (WordPair Int))) (_ BitVec 8)\n" ^
+       "  (select (as a (WordPair Int)) 0))\n" ^
+       "(assert (and (= (select a 0) #x00) (= (first a) #x00)))\n" ^
        "(exit)\n")
   val {assertions = fp_assertions, ...} =
     parse_smtlib_state
@@ -4425,6 +4600,24 @@ fun typechecked_single_assertion script =
     [assertion] => assertion
   | _ => die "expected exactly one typechecked assertion"
 
+fun smtlib_reglan_sort_arguments () =
+  let
+    fun script sort =
+      "(set-logic QF_SLIA)\n(declare-const r " ^ sort ^ ")\n" ^
+      "(assert (str.in_re \"a\" r))\n(check-sat)\n"
+    fun check sort =
+      let val argument = Term.rand (typechecked_single_assertion (script sort))
+      in assert (Type.compare (Term.type_of argument,
+           SmtLib_Theories.reglan_ty) = EQUAL,
+         "RegLan spelling did not produce the Unicode regular-language sort")
+      end
+  in
+    List.app check ["RegLan", "(RegLan String)"];
+    expect_hol_error_contains "non-String RegLan sort argument"
+      "RegLan sort argument must be String"
+      (fn () => ignore (typechecked_single_assertion (script "(RegLan Bool)")))
+  end
+
 fun smtlib_lambda_abstraction_alpha_success () =
 let
   val state = SmtLib_Parser.typecheck_script_string
@@ -4586,6 +4779,28 @@ in
     "apply lost map provenance or existing Int-to-Real coercions")
 end
 
+fun smtlib_apply_deep_underscore_success () =
+let
+  fun check operator =
+    let
+      val nested =
+        String.concat (List.tabulate (25, fn _ => "(" ^ operator ^ " f ") @
+          ("0" :: List.tabulate (25, fn _ => ")")))
+    in
+      SmtLib_Parser.typecheck_script_string
+        ("(set-logic ALL)\n" ^
+         "(declare-const f (-> Int Int))\n" ^
+         "(assert (= " ^ nested ^ " 0))\n")
+    end
+  val state = check "_"
+  val expected = check "@"
+in
+  assert (Term.aconv (hd (#assertions state)) (hd (#assertions expected)),
+    "deep underscore applications differ from explicit @ applications");
+  assert (#apply_operator_used (#surface_flags state),
+    "nested apply operator surface event was not recorded")
+end
+
 fun smtlib_apply_indexed_ambiguity_success () =
 let
   val state = SmtLib_Parser.typecheck_script_string
@@ -4601,13 +4816,33 @@ let
     | NONE => die "indexed ambiguity script lost BitVec variable w"
   val word8 = wordsSyntax.mk_word_type
     (fcpLib.index_type (Arbnum.fromInt 8))
+  fun check_extract indices other =
+    ignore (SmtLib_Parser.typecheck_script_string
+      ("(set-logic QF_BV)\n" ^
+       "(declare-const w (_ BitVec 8))\n" ^
+       "(assert (= ((_ extract " ^ indices ^ ") w) " ^ other ^ "))\n"))
 in
   assert (Term.type_of assertion = Type.bool,
     "indexed extract ambiguity pin did not produce Bool");
   assert (Type.compare (Term.type_of w, word8) = EQUAL,
     "(_ BitVec 8) no longer denotes the expected word sort");
   assert (not (#apply_operator_used (#surface_flags state)),
-    "indexed identifiers were misclassified as the _ apply operator")
+    "indexed identifiers were misclassified as the _ apply operator");
+  check_extract "7 0" "w";
+  check_extract "7 7" "#b0";
+  expect_hol_error_contains "extract with reversed indices"
+    "could not resolve indexed symbol 'extract'"
+    (fn () => check_extract "3 5" "w");
+  expect_hol_error_contains "extract above the operand width"
+    "could not resolve indexed symbol 'extract'"
+    (fn () => check_extract "8 1" "w");
+  expect_hol_error_contains "extract with a negative upper index"
+    "could not resolve indexed symbol 'extract'"
+    (fn () => ignore (SmtLib_Parser.typecheck_script_string
+      "(set-logic QF_BV)\n(assert (= ((_ extract -1 0) #b1) #b1))\n"));
+  expect_hol_error_contains "extract with a negative lower index"
+    "could not resolve indexed symbol 'extract'"
+    (fn () => check_extract "0 -1" "#b00")
 end
 
 fun smtlib_indexed_metadata_after_reset () =
@@ -5043,7 +5278,21 @@ fun smtlib_logic_fragment_diagnostics () =
           let val child = shared_sum (depth - 1)
           in intSyntax.mk_plus (child, child) end
     val shared_int_atom = intSyntax.mk_less (shared_sum 28, ``y:int``)
+    val chain_depth = 100
+    val equality_chain = List.foldl (fn (_, body) =>
+      "(= true " ^ body ^ " true)") "true"
+      (List.tabulate (chain_depth, Lib.I))
+    val {assertions = chain_assertions, ...} = parse_smtlib_state
+      (script "QF_UF" ("(assert " ^ equality_chain ^ ")\n"))
+    val application_visits = ref 0
+    fun count_application term =
+      (if Term.is_comb term then application_visits := !application_visits + 1
+       else ();
+       SmtLib_Logics.term_children term)
+    val () = SmtLib_Logics.walk_terms count_application chain_assertions
   in
+    assert (!application_visits = 6 * chain_depth,
+      "fragment scan revisited a chainable equality operand after eviction");
     expect_no_term_fragment "shared Boolean assertion" "QF_UF" shared_assertion;
     expect_term_fragment "quantifier after shared Boolean assertion" "QF_UF"
       (boolSyntax.mk_conj (shared_assertion, ``!n:num. n = n``))
@@ -5052,6 +5301,21 @@ fun smtlib_logic_fragment_diagnostics () =
       "difference logic atom shape";
     expect_term_fragment "shared pure integer atom" "QF_BV" shared_int_atom
       "integer atom";
+    (let
+       val arguments = List.tabulate (128, fn i =>
+         Term.mk_var ("arg" ^ Int.toString i, Type.bool))
+       fun apply_bools range =
+         let val sort = List.foldl
+               (fn (_, result) => Type.--> (Type.bool, result)) range arguments
+         in Term.list_mk_comb (Term.mk_var ("wide", sort), arguments) end
+     in
+       expect_no_term_fragment "wide Boolean application" "QF_UF"
+         (apply_bools Type.bool);
+       expect_term_fragment "datatype in a partial application sort" "QF_UF"
+         (apply_bools (Type.--> (oneSyntax.one_ty, Type.bool))) "datatype sort";
+       expect_term_fragment "integer sort on an unused abstraction binder"
+         "QF_UF" ``\unused:int. T`` "integer term sort"
+     end);
     expect_fragment_with_options "nested Seq datatype unavailable"
       all_elaborated "QF_S"
       (script "QF_S"
@@ -5579,8 +5843,10 @@ in
     "indexed floating-point conversion metadata was not preserved");
   assert (metadata_is_official string_sort,
     "String sort metadata is not marked official");
-  assert (not (List.null (#parametric_sorts (#attributes reglan_sort))),
-    "RegLan metadata did not preserve its parameter");
+  assert (metadata_is_official reglan_sort andalso
+          #declarations reglan_sort = ["(RegLan 0)"] andalso
+          null (#parametric_sorts (#attributes reglan_sort)),
+    "RegLan metadata did not record the standard nullary sort");
   assert (#left_associative (#attributes concat_symbol),
     "str.++ metadata did not record left associativity");
   assert (#chainable (#attributes str_lt) andalso
@@ -6243,6 +6509,11 @@ end
 
 fun smtlib_set_dialect_builders_success () =
 let
+  val neutral_options = {
+    dict_logic = NONE,
+    solver = NONE,
+    elaborate_datatypes = false
+  }
   val z3_options = {
     dict_logic = NONE,
     solver = SOME "Z3",
@@ -6305,14 +6576,10 @@ let
           String.isPrefix "smtlib_" (Lib.fst (Term.dest_var tm))) actual),
         label ^ " retained an smtlib_* placeholder")
     end
-  fun reject options label text =
-    let
-      val rejected =
-        ((ignore (typecheck options text); false)
-         handle Feedback.HOL_ERR _ => true)
-    in
-      assert (rejected, label ^ " was accepted in the wrong dialect")
-    end
+  fun rejection_message options label text =
+    (ignore (typecheck options text); die (label ^ " was accepted"))
+    handle Feedback.HOL_ERR error => Feedback.message_of error
+  fun reject options label text = ignore (rejection_message options label text)
   val filter_x = Term.mk_var ("set_filter_x", intSyntax.int_ty)
   val all_x = Term.mk_var ("set_all_x", intSyntax.int_ty)
   val some_x = Term.mk_var ("set_some_x", intSyntax.int_ty)
@@ -6322,6 +6589,27 @@ let
     "(declare-const s (Set Int))\n" ^
     "(assert (set.member 0 s))\n" ^
     "(check-sat)\n"
+  val legacy_intersection_script =
+    "(set-logic ALL)\n\
+     \(declare-const s (Set Int))\n\
+     \(assert (= (set.intersect s s) s))\n"
+  fun reject_mixed_nested_sorts operator =
+    let
+      val application = "(" ^ operator ^ " ss sa)"
+      val body =
+        if operator = "set.subset" then application
+        else "(= " ^ application ^ " ss)"
+      val message = rejection_message neutral_options operator
+        ("(set-logic ALL)\n\
+         \(declare-const ss (Set (Set Int)))\n\
+         \(declare-const sa (Set (Array Int Bool)))\n\
+         \(assert " ^ body ^ ")\n")
+    in
+      assert (contains (operator ^ " arguments must have the same surface sort")
+        message, operator ^ " had the wrong diagnostic: " ^ message)
+    end
+  val declared_intersection = Term.mk_var ("set.intersect",
+    Type.--> (intSyntax.int_ty, Type.bool))
   val cvc5_state = typecheck cvc5_options cvc5_script
   val finite_hypotheses =
     case #queries cvc5_state of
@@ -6381,6 +6669,46 @@ in
        s));
   assert_builder "cvc5 set.inter" cvc5_options "(= (set.inter s t) s)"
     (boolSyntax.mk_eq (pred_setSyntax.mk_inter (s, t), s));
+  assert_builder "neutral legacy set.intersect" neutral_options
+    "(= (set.intersect s t) s)"
+    (boolSyntax.mk_eq (pred_setSyntax.mk_inter (s, t), s));
+  assert_builder "neutral n-ary legacy set.intersect" neutral_options
+    ("(= (ite true (set.intersect bs (set.singleton true) " ^
+     "(as set.empty (Set Bool))) bs) bs)")
+    (boolSyntax.mk_eq (boolSyntax.mk_cond (boolSyntax.T,
+       pred_setSyntax.mk_inter (pred_setSyntax.mk_inter
+         (bs, pred_setSyntax.mk_insert (boolSyntax.T, bool_empty)), bool_empty),
+       bs), bs));
+  reject neutral_options "neutral legacy set.intersect with Array operand"
+    "(set-logic ALL)\n\
+     \(declare-const s (Set Int))\n\
+     \(declare-const a (Array Int Bool))\n\
+     \(assert (= (set.intersect s a) s))\n";
+  reject neutral_options "legacy set.intersect with mixed element sorts"
+    "(set-logic ALL)\n\
+     \(declare-const s (Set Int))\n\
+     \(declare-const b (Set Bool))\n\
+     \(assert (= (set.intersect s b) s))\n";
+  reject neutral_options "unary legacy set.intersect"
+    "(set-logic ALL)\n\
+     \(declare-const s (Set Int))\n\
+     \(assert (= (set.intersect s) s))\n";
+  List.app reject_mixed_nested_sorts
+    ["set.inter", "set.intersect", "set.union", "set.minus", "set.subset"];
+  let
+    val state = typecheck neutral_options
+      "(set-logic ALL)\n\
+       \(declare-fun set.intersect (Int) Bool)\n\
+       \(assert (set.intersect 0))\n"
+  in
+    case #assertions state of
+      [tm] => assert
+        (Term.aconv tm (Term.mk_comb (declared_intersection, zero)),
+         "neutral set.intersect did not resolve its declared signature")
+    | _ => die "declared set.intersect test did not produce one assertion"
+  end;
+  reject cvc5_options "cvc5 legacy set.intersect" legacy_intersection_script;
+  reject z3_options "Z3 legacy set.intersect" legacy_intersection_script;
   assert_builder "cvc5 set.minus" cvc5_options "(= (set.minus s t) s)"
     (boolSyntax.mk_eq (pred_setSyntax.mk_diff (s, t), s));
   assert_builder "cvc5 set.subset" cvc5_options "(set.subset s t)"
@@ -7343,6 +7671,20 @@ let
   val shared_leaf = leaf ()
   val shared_records = encoding_records (wrap (shared_leaf,shared_leaf))
   val separate_records = encoding_records (wrap (leaf (),leaf ()))
+  fun shared_layers 0 (a,b,c) = boolSyntax.mk_conj (a,wrap (b,c))
+    | shared_layers n (a,b,c) = shared_layers (n - 1)
+        (boolSyntax.mk_conj (a,b),boolSyntax.mk_disj (b,c),
+         boolSyntax.mk_imp (c,a))
+  fun copy_applications tm =
+    if Term.is_comb tm then
+      let val (operator,operand) = Term.dest_comb tm
+      in Term.mk_comb (copy_applications operator,copy_applications operand)
+      end
+    else tm
+  val shared = shared_layers 7
+    (shared_leaf,``(x:int) <= y``,``(s:smtstr) = u``)
+  val shared_dag_records = encoding_records shared
+  val expanded_records = encoding_records (copy_applications shared)
   val has_strings = List.exists
     (fn SmtLib.HOLTheoryEncoding {smt_theory="UnicodeStrings",...} => true
       | _ => false) shared_records
@@ -7352,7 +7694,8 @@ in
   assert (has_term_decl, "translation records did not include array term declaration");
   assert (has_encoded_symbol, "translation records did not include encoded symbol");
   assert (has_strings, "shared records did not include the String encoding");
-  assert (ListPair.allEq same_record (shared_records,separate_records),
+  assert (ListPair.allEq same_record (shared_records,separate_records) andalso
+    ListPair.allEq same_record (shared_dag_records,expanded_records),
     "sharing changed the ordered encoding records")
 end
 
@@ -8533,6 +8876,100 @@ in
 end
 end
 
+(* With SmtLib.drop_untranslatable_assumptions set, a solver translation
+   leaves out each assumption it cannot translate, encoded under the choices
+   made for the whole goal, and still refuses an untranslatable
+   conclusion. *)
+fun smtlib_drop_untranslatable_assumptions_success () =
+let
+  fun text_of result = String.concat (Lib.snd result)
+  fun z3 goal = Z3.goal_to_SmtLib_translation_for_version (SOME "4.15.3") goal
+  fun cvc goal = CVC.goal_to_SmtLib_translation goal
+  fun dropping f x =
+    Thread_Data.setmp SmtLib.drop_untranslatable_assumptions (SOME true) f x
+  (* native Seq for an int list, where Z3 has no seq.rev *)
+  val reversed = ``REVERSE (xs:int list) = ys``
+  (* MEM selects the algebraic list encoding for the whole goal *)
+  val member = ``MEM (1:int) zs``
+  (* Z3 has no set.card; cvc5's array sets have none *)
+  val card = ``CARD (s:int set) = 3``
+  (* refused by Z3, and the goal's only higher-order trigger *)
+  val card_lambda = ``CARD (s:int set) = 3 /\ (f = \x:int. x + 1)``
+  val applied = ``(f:int -> int) 1 = 2``
+  (* cvc5 refuses a bound function applied to a set *)
+  val bound = ``!set_f:int set -> bool.
+    (if c then set_f else set_g) s /\ (0:int) IN s``
+  val needed = ``(x:int) < y``
+  val conclusion = ``(x:int) <= y``
+  (* a forced first-order translation refuses a surviving lambda inside
+     translate_term, after the preflight passed and an option datatype the
+     kept assumption also uses came first *)
+  fun first_order goal =
+    SmtLib.goal_to_SmtLib_translation_with_regime SmtLib.FirstOrder NONE goal
+  val option_then_lambda = ``(o1:bool option) = NONE /\
+    (H:(int -> int) -> bool) (\x. x + 1)``
+  val option_needed = ``(o2:bool option) = SOME T /\ (x:int) < y``
+  fun refused f goal = (ignore (f goal); false)
+    handle Feedback.HOL_ERR _ => true
+  (* the declarations and assertions, without the logic the whole goal
+     selects *)
+  fun body result = List.filter (fn line =>
+      String.isPrefix "(assert" line orelse String.isPrefix "(declare" line)
+    (String.tokens (fn c => c = #"\n") (text_of result))
+  fun same_as_without f asm =
+    body (dropping f ([asm, needed], conclusion)) =
+    body (f ([needed], conclusion))
+  fun logic_of f goal = contains "(set-logic ALL)" (text_of (f goal))
+in
+  assert (refused z3 ([reversed, needed], conclusion),
+    "Z3 translated seq.rev");
+  assert (refused cvc ([card, needed], conclusion),
+    "cvc5 translated set.card without finiteness");
+  assert (same_as_without z3 reversed,
+    "Z3 did not drop exactly the REVERSE assumption");
+  assert (same_as_without z3 card,
+    "Z3 did not drop exactly the CARD assumption");
+  assert (same_as_without cvc card,
+    "cvc5 did not drop exactly the CARD assumption");
+  assert (refused cvc ([bound, needed], conclusion),
+    "cvc5 translated a bound function over a Set");
+  expect_hol_error_contains "first-order surviving lambda"
+    "unsupported higher-order rator expression"
+    (fn () => ignore
+      (first_order ([option_then_lambda, option_needed], conclusion)));
+  assert (text_of (dropping first_order
+        ([option_then_lambda, option_needed], conclusion)) =
+      text_of (first_order ([option_needed], conclusion)),
+    "an assumption translate_term refused was not dropped exactly");
+  (* the bound function makes the regime higher-order, which declares
+     constants with declare-const *)
+  assert (List.filter (String.isPrefix "(assert")
+      (body (dropping cvc ([bound, needed], conclusion))) =
+    List.filter (String.isPrefix "(assert") (body (cvc ([needed], conclusion))),
+    "cvc5 did not drop exactly the bound-function assumption");
+  assert (case SmtLib.sent_goal
+        (Lib.fst (dropping z3 ([reversed, needed], conclusion)))
+        ([reversed, needed], conclusion) of
+      ([kept], _) => Term.aconv kept needed
+    | _ => false,
+    "replay was not given exactly the assumptions sent");
+  assert (logic_of (dropping z3) ([card_lambda, applied, needed], conclusion)
+    andalso not (logic_of z3 ([applied, needed], conclusion)) andalso
+    not (contains "lambda"
+      (text_of (dropping z3 ([card_lambda, applied, needed], conclusion)))),
+    "the regime was not chosen from the whole goal");
+  assert (text_of (dropping z3 ([reversed, member, needed], conclusion)) =
+    text_of (z3 ([reversed, member, needed], conclusion)) andalso
+    not (contains "seq."
+      (text_of (dropping z3 ([reversed, member, needed], conclusion)))),
+    "REVERSE beside MEM was not kept in the algebraic encoding");
+  assert (text_of (dropping z3 ([member, needed], conclusion)) =
+    text_of (z3 ([member, needed], conclusion)),
+    "dropping changed a goal with nothing to drop");
+  assert (refused (dropping z3) ([needed], card),
+    "an untranslatable conclusion was not refused")
+end
+
 fun smtlib_native_set_translation_success () =
 let
   fun text_of result = String.concat (Lib.snd result)
@@ -8570,6 +9007,15 @@ let
     ([], ``(x:int) IN ((s:int set) UNION (t:int set))``)
   val cvc_quantified_fallback_text = cvc
     ([], ``!s t:int set. (x:int) IN (s UNION t)``)
+  val evidence = [pred_setSyntax.mk_finite s,pred_setSyntax.mk_finite t]
+  val shared_set = Lib.funpow 5 (fn set => pred_setSyntax.mk_union (set,set))
+    (pred_setSyntax.mk_union (s,t))
+  val shared_goal = member shared_set
+  val cvc_shared_native = cvc (evidence,shared_goal)
+  val cvc_shared_fallback = cvc ([],shared_goal)
+  val cvc_shared_shadow = cvc (evidence,boolSyntax.mk_conj
+    (shared_goal,boolSyntax.mk_forall (s,shared_goal)))
+  val cvc_shared_native_again = cvc (evidence,shared_goal)
   val cvc_surface_text = cvc
     ([``FINITE (s:int set)``, ``FINITE (t:int set)``],
      boolSyntax.list_mk_conj native_surface_atoms)
@@ -8639,6 +9085,12 @@ in
       contains "(forall ((set_x" cvc_fallback_text,
     "non-finite cvc5 set translation did not use quantified arrays:\n" ^
     cvc_fallback_text);
+  assert (contains "set.union" cvc_shared_native andalso
+      cvc_shared_native = cvc_shared_native_again andalso
+      List.all (fn text => contains "(Array Int Bool)" text andalso
+        not (contains "set.union" text))
+        [cvc_shared_fallback,cvc_shared_shadow],
+    "shared cvc5 Set changed backend across evidence or binder scopes");
   (ignore (SmtLib_Parser.typecheck_script_string_with_options
       {dict_logic = NONE, solver = SOME "cvc5",
        elaborate_datatypes = false}
@@ -8680,6 +9132,23 @@ in
     cvc_function_text);
   assert (contains "set.card" cvc_card_text,
     "finite cvc5 CARD did not emit set.card:\n" ^ cvc_card_text);
+  let
+    val prefix = List.tabulate (16, fn i =>
+      Term.mk_var ("finite_prefix_" ^ Int.toString i, Term.type_of s))
+    val assumptions = List.map pred_setSyntax.mk_finite (prefix @ [s])
+    val conclusion = member (pred_setSyntax.mk_union (s,t))
+    val finite_text = cvc (assumptions @ [pred_setSyntax.mk_finite t],
+      conclusion)
+    val missing_text = cvc (assumptions, conclusion)
+  in
+    assert (contains "(set.member " finite_text andalso
+        contains "(set.union " finite_text andalso
+        not (contains "(Array Int Bool)" finite_text),
+      "late cvc5 finiteness evidence did not enable native Sets");
+    assert (contains "(Array Int Bool)" missing_text andalso
+        not (contains "(set.member " missing_text),
+      "missing cvc5 finiteness evidence did not select array Sets")
+  end;
   assert (contains "((Set Int)) Bool" cvc_set_argument_text andalso
       not (contains "((Array Int Bool)) Bool" cvc_set_argument_text),
     "native cvc5 Set function arguments lost their collection sort:\n" ^
@@ -14106,6 +14575,7 @@ end
    antecedent builds no conjunction constructor; two build one. *)
 fun cpc_process_scope_boundary_matches_plain () =
 let
+  open CPC_Proof
   val a = Term.mk_var ("scope_a", Type.bool)
   val b = Term.mk_var ("scope_b", Type.bool)
   val r = Term.mk_var ("scope_r", Type.bool)
@@ -14118,7 +14588,7 @@ let
      result = {thm = theorem,
                located = {term = Thm.concl theorem, provenance = provenance},
                clause = NONE}}
-  fun check_with r label antecedents incoming expected =
+  fun check_result r label antecedents incoming expected =
     let
       val premise = Thm.ASSUME
         (List.foldr boolSyntax.mk_imp r antecedents)
@@ -14134,9 +14604,25 @@ let
                 (Thm.hypset theorem, Thm.hypset plain)) andalso
               Tag.dest_tag (Thm.tag plain) = Tag.dest_tag (Thm.tag theorem),
         label ^ ": plain and boundary theorems differ");
-      assert (provenance = expected,
+      assert (expected provenance,
         label ^ ": unexpected boundary provenance")
     end
+  fun check_with r label antecedents incoming expected =
+    check_result r label antecedents incoming (fn actual => actual = expected)
+  (* A wrapper distinguishes the two outgoing occurrences, so skipping
+     pointer-identical siblings alone cannot flatten this shared DAG. *)
+  fun share 0 node = node
+    | share n node = share (n - 1)
+        (ApplicationProvenance ("f",
+          [ApplicationProvenance ("g", [node]), node]))
+  val dag = share 30 AtomicProvenance
+  val marked = BinderBlockProvenance ("forall", 1,
+    ConjunctionProvenance (ParsedConjunction, [dag, dag]))
+  fun retains_marked (ApplicationProvenance ("=>", [
+        BinderBlockProvenance ("forall", 1,
+          ConjunctionProvenance (ParsedConjunction, [left, right])), _])) =
+      Portable.pointer_eq (left, dag) andalso Portable.pointer_eq (right, dag)
+    | retains_marked _ = false
 in
   check_with boolSyntax.F "one antecedent, F result" [a]
     (imp_prov (pa, pr)) (CPC_Proof.ApplicationProvenance ("not", [pa]));
@@ -14149,7 +14635,15 @@ in
     (imp_prov (pa, body));
   check_with r "two antecedents" [a, b] (imp_prov (pa, imp_prov (pb, pr)))
     (imp_prov (CPC_Proof.ConjunctionProvenance
-                 (CPC_Proof.ProcessScopeConjunction, [pa, pb]), body))
+                 (CPC_Proof.ProcessScopeConjunction, [pa, pb]), body));
+  check_with r "opaque shared occurrence" [a] dag
+    (imp_prov (AtomicProvenance, body));
+  check_with r "opaque shared occurrence with a conjunction" [a]
+    (ApplicationProvenance ("f", [dag, marked]))
+    (imp_prov (UnavailableProvenance
+      "actual scope antecedent has no retained child boundary", body));
+  check_result r "exact binder and conjunction after scope" [a]
+    (imp_prov (marked, pr)) retains_marked
 end
 
 fun cpc_concat_unify_and_re_unfold_pos_replay_success () =
@@ -14800,11 +15294,21 @@ let
       \ :rule cong :premises (@p1) :args ((ite c re.none re.none))))")
   val membership = CPC_ProofReplay.replay_root_for_test
     (parse_cpc_proof_string
-      "((assume @p1 (= re.none (re.union re.none re.none))) \
+      "((assume @p1 (= (re.union re.none re.none) re.none)) \
       \ (step @p2 (= (str.in_re \"a\" re.none) \
       \               (str.in_re \"a\" (re.union re.none re.none))) \
       \ :rule cong :premises (@p1) \
       \ :args ((str.in_re \"a\" re.none))))")
+  fun changed_membership conclusion =
+    CPC_ProofReplay.replay_root_for_test (parse_cpc_proof_string
+      ("((declare-const s String) (declare-const t String) \
+       \ (assume @p1 (= t s)) \
+       \ (assume @p2 (= (re.union re.none re.none) re.none)) \
+       \ (step @p3 " ^ conclusion ^
+       " :rule cong :premises (@p1 @p2) :args ((str.in_re s re.none))))"))
+  val explicit_membership = changed_membership
+    "(= (str.in_re s re.none) (str.in_re t (re.union re.none re.none)))"
+  val omitted_membership = changed_membership ""
   val distinct = parse_cpc_proof_string
     "((assume @p (distinct re.none (re.union re.none re.none))))"
   val distinct_symm = CPC_ProofReplay.replay_root_for_test
@@ -14826,7 +15330,7 @@ let
   val omitted_conditional = CPC_ProofReplay.replay_root_for_test
     (parse_cpc_proof_string
       "((declare-const c Bool) (declare-const d Bool) \
-      \ (assume @p0 (= c d)) \
+      \ (assume @p0 (= d c)) \
       \ (assume @p1 (= re.none (re.union re.none re.none))) \
       \ (assume @p2 (= re.none (re.inter re.none re.none))) \
       \ (step @p3 :rule nary_cong :premises (@p0 @p1 @p2) \
@@ -14851,6 +15355,10 @@ in
   expect_conclusion "CPC RegLan membership consumer" membership
     ``smt_in_re (SmtStr [97]) ^left =
       smt_in_re (SmtStr [97]) ^middle``;
+  List.app (fn (label, theorem) => expect_conclusion label theorem
+    ``smt_in_re s ^left = smt_in_re t ^middle``)
+    [("CPC explicit membership changes both operands", explicit_membership),
+     ("CPC omitted membership changes both operands", omitted_membership)];
   expect_conclusion "CPC negated RegLan symm" distinct_symm
     ``~reglan_equiv ^middle ^left``;
   expect_conclusion "CPC omitted RegLan star congruence" omitted_star
@@ -14874,10 +15382,11 @@ end
 fun cpc_reglan_nonrespectful_congruence_rejected () =
 let
   fun reject label proof =
-    (ignore (CPC_ProofReplay.replay_root_for_test
-       (parse_cpc_proof_string proof));
-     die ("CPC accepted non-respectful RegLan context: " ^ label))
-    handle Feedback.HOL_ERR _ => ()
+    let val parsed = parse_cpc_proof_string proof in
+      expect_hol_error_contains label
+        "no respectful RegLan congruence law matches"
+        (fn () => ignore (CPC_ProofReplay.replay_root_for_test parsed))
+    end
 in
   reject "RegLan result"
     "((declare-fun f (RegLan) RegLan) \
@@ -18670,6 +19179,30 @@ in
       {term = ``F``, provenance = CPC_Proof.AtomicProvenance})
 end
 
+fun cpc_proof_replay_shared_provenance_diagnostic () =
+let
+  open CPC_Proof
+  val premise = Thm.ASSUME ``p:bool``
+  val prefix = "CPC and_elim premise has no recoverable conjunction: "
+  fun diagnostic provenance =
+    (ignore (CPC_ProofReplay.replay_and_elim_provenance_for_test
+       premise provenance 0 NONE);
+     die "FAIL: and_elim accepted a non-conjunction")
+    handle Feedback.HOL_ERR holerr => Feedback.message_of holerr
+  fun share 0 node = node
+    | share n node = share (n - 1) (ApplicationProvenance ("f", [node, node]))
+  val one = ApplicationProvenance ("f",
+    [AtomicProvenance, AmbiguousProvenance "example"])
+  val large = diagnostic (share 30 AtomicProvenance)
+in
+  assert (diagnostic one = prefix ^ "application(f,atom,ambiguous(example))",
+    "CPC short occurrence diagnostic changed");
+  assert (String.isPrefix (prefix ^ "application(f,application(f,") large
+      andalso String.size large = String.size prefix + 4096
+      andalso String.isSuffix "..." large,
+    "CPC shared occurrence diagnostic was not truncated at its byte cap")
+end
+
 fun cpc_proof_replay_large_conjunction_provenance_success () =
 let
   val names = List.tabulate (300, fn n => "boundary" ^ Int.toString n)
@@ -19526,6 +20059,29 @@ in
       "CPC private marker index changed retained proof metadata")) ()
 end
 
+local
+  structure C = SmtLib_ConstructorSyntax
+in
+fun constructor_source_alpha_short_circuit () =
+let
+  val atom = C.native boolSyntax.T
+  val conjunction = C.native boolSyntax.conjunction
+  fun share 0 body = body
+    | share n body =
+        share (n - 1) (C.application (C.application (conjunction, body), body))
+  val body = share 24 atom
+  val f = C.variable (Term.mk_var ("f", Type.--> (Type.bool, Type.bool)))
+  val g = C.variable (Term.mk_var ("g", Type.--> (Type.bool, Type.bool)))
+  val spent = ref (0 : IntInf.int)
+  fun charge work = spent := !spent + work
+in
+  assert (not (C.aconv charge (C.application (f, body),
+                               C.application (g, body))),
+    "source alpha compared terms with distinct free application heads");
+  assert (!spent < 128, "source alpha visited operands after a head mismatch")
+end
+end
+
 (* Retained proof metadata, not the most recent parse or a name prefix,
    selects the real native TRUST deferral used by the graph force tests. *)
 fun cpc_fp_private_proof_scope_success () =
@@ -20261,6 +20817,7 @@ let
     (Term.prim_mk_const {Thy = "HolSmt", Name = name}, args)
   val aliases =
     [(``(x:int) <> y``, ``ALL_DISTINCT [x:int; y]``),
+     (``smtstr_char 65 = s``, ``SmtStr [65] = s``),
      (``(x:int) <> y``, ``ALL_DISTINCT [x:int; y] /\ T``),
      (``(x:int) <> y \/ y <> z``,
       ``(ALL_DISTINCT [x:int; y] /\ T) \/
@@ -20315,7 +20872,10 @@ in
     val first = boolSyntax.mk_conj (p, ``q:bool``)
     val second = boolSyntax.mk_conj (p, ``r:bool``)
   in check [second, not_p, first] [not_p, first] end;
-  List.app check_encoding aliases
+  List.app check_encoding aliases;
+  expect_hol_error_contains "asserted literal with a different character"
+    Z3_ProofReplay.asserted_membership_diagnostic
+    (fn () => check_encoding (``smtstr_char 65 = s``, ``SmtStr [66] = s``))
 end
 
 fun z3_asserted_regrouping_rejects_new_atom () =
@@ -21300,6 +21860,37 @@ in
       profile_call_count
         "CPC(remove_extra_hyps:canonical_assumption)_OK" = 1,
     "CPC canonical rung did not discharge the hypothesis")
+end
+
+fun cpc_canonical_rung_indexed_hypotheses () =
+let
+  val domain = intSyntax.int_ty
+  fun equation suffix =
+    let
+      val ty = Type.--> (domain, domain)
+      val left = Term.mk_var ("left" ^ suffix, ty)
+      val right = Term.mk_var ("right" ^ suffix, ty)
+      val arg = Term.mk_var ("arg", domain)
+      val eta_left = Term.mk_abs (arg, Term.mk_comb (left, arg))
+    in
+      (boolSyntax.mk_eq (right, left), boolSyntax.mk_eq (left, right),
+       boolSyntax.mk_eq (eta_left, right))
+    end
+  val first as (hyp1, _, _) = equation "1"
+  val second as (hyp2, _, _) = equation "2"
+  (* Visit the last source first, then look up a source already indexed. *)
+  val ((early, early_source, _), (late, late_source, late_duplicate)) =
+    if Term.compare (hyp1, hyp2) = LESS then (first, second)
+    else (second, first)
+  val input = Thm.CONJ (Thm.ASSUME early) (Thm.ASSUME late)
+  val theorem = CPC_ProofReplay.remove_hyps_for_test
+    ([late_source, late_duplicate, early_source], boolSyntax.F, input)
+in
+  check_oracle_tags "CPC indexed canonical hypotheses" theorem;
+  assert (Term.aconv (Thm.concl theorem) (Thm.concl input) andalso
+      HOLset.equal (Thm.hypset theorem,
+        HOLset.addList (Term.empty_tmset, [early_source, late_source])),
+    "CPC canonical lookup lost a source or selected a later duplicate")
 end
 
 (* An extra hypothesis that only a proof from the whole context discharges. *)
@@ -32021,6 +32612,33 @@ fun string_prove_structured_failures () =
           ``(xs : bool list) = xs``)
   end
 
+fun string_sequence_guard_shared_terms () =
+  let
+    val sequence = ``string_guard_payload : num list``
+    val wrapped = Term.mk_comb (``SmtStr``, sequence)
+    val string_equality = boolSyntax.mk_eq (wrapped, wrapped)
+    val sequence_equality = boolSyntax.mk_eq (sequence, sequence)
+    fun diamond 0 term = term
+      | diamond depth term = diamond (depth - 1)
+          (boolSyntax.mk_conj (term, term))
+    fun offset_diamond 0 term = term
+      | offset_diamond depth term = offset_diamond (depth - 1)
+          (boolSyntax.mk_conj (boolSyntax.mk_neg term,
+            boolSyntax.mk_imp (boolSyntax.T, term)))
+    val guard = SmtStringProve.check_seq_type
+    fun rejects name term =
+      expect_hol_error_contains name "shape=non-string-sequence"
+        (fn () => guard term)
+  in
+    guard (diamond 32 string_equality);
+    guard (offset_diamond 32 string_equality);
+    guard (Term.mk_abs (sequence, boolSyntax.T));
+    rejects "shared String payload outside SmtStr"
+      (boolSyntax.mk_conj (string_equality, sequence_equality));
+    rejects "sequence in a binder body"
+      (Term.mk_abs (sequence, sequence_equality))
+  end
+
 fun z3_string_th_lemma_dispatch_success () =
 let
   val proforma = replay_z3_proof_string
@@ -34702,6 +35320,15 @@ let
   fun prod (left, right) = Type.mk_type ("prod", [left, right])
   val funs = shared Type.--> 40
   val prods = shared prod 40
+  fun fibonacci 0 (current, _) = current
+    | fibonacci n (current, previous) =
+        fibonacci (n - 1) (Type.--> (current, previous), current)
+  val shared_funs = fibonacci 40 (Type.bool, Type.alpha)
+  val visits = ref 0
+  val has_feature = Library.type_contains_pure (fn _ =>
+    (visits := !visits + 1;
+     assert (!visits <= 84, "pure type traversal revisited shared arguments");
+     false)) shared_funs
   val fp = ``:smt_rounding``
   fun false_flag () = false
   val state : SmtLib.outbound_feature_state =
@@ -34731,9 +35358,37 @@ in
   assert (has_fp (prod (Type.bool, fp))
       andalso within_mutator_seconds 2 has_fp (Type.--> (funs, fp))
       andalso not (within_mutator_seconds 2 has_fp funs)
+      andalso not (within_mutator_seconds 2 has_fp shared_funs)
       andalso not (has_fp Type.alpha),
     "datatype traversal changed its floating-point feature");
+  assert (not has_feature, "pure type traversal found an absent feature");
   assert (!calls = 3, "generic type_contains skipped an occurrence")
+end
+
+fun native_feature_shared_branches () =
+let
+  val x = Term.mk_var ("feature_left", Type.bool)
+  val y = Term.mk_var ("feature_right", Type.bool)
+  fun shared 0 (left, _) = left
+    | shared n (left, right) =
+        shared (n - 1) (boolSyntax.mk_conj (left, right), left)
+  fun off () = false
+  val state : SmtLib.outbound_feature_state =
+    {generated_forall = off, sequence_emission = off, has_set_terms = off,
+     native_set_backend = off, has_bag_terms = off, native_bag_backend = off}
+  fun infer root = SmtLib.outbound_infer_features_with_state
+    state SmtLib.FirstOrder [root] (Redblackmap.mkDict Type.compare)
+    (Redblackmap.mkDict (Lib.pair_compare (Term.compare, Int.compare)))
+  val root = shared 26 (x, y)
+  val expected = infer (shared 4 (x, y))
+  val actual = within_mutator_seconds 2 infer root
+  val SmtLib.LogicFeatures {quantifiers, ...} =
+    infer (boolSyntax.mk_conj (root, boolSyntax.mk_forall (x, x)))
+in
+  assert (actual = expected,
+    "native inference changed the features of shared Boolean branches");
+  assert (quantifiers,
+    "native inference missed a feature after shared Boolean branches")
 end
 
 fun binder_opening_resource_success () =
@@ -37277,6 +37932,24 @@ let
   val _ = ensure "duplicate typed operand holes accepted"
     (rejected (fn () => ignore (B.compile_recipe
       {template = hole, holes = [hole, hole], template_limit = 100})))
+  val _ =
+    let
+      fun variables prefix = List.tabulate (12, fn i =>
+        Term.mk_var (prefix ^ Int.toString i, Type.bool))
+      val holes = variables "wide_hole"
+      val operands = variables "wide_operand"
+      val template = boolSyntax.list_mk_conj (List.rev holes)
+      fun compile holes = B.compile_recipe
+        {template = template, holes = holes, template_limit = 100}
+      val result = B.construct backend root (compile holes)
+        (List.map (B.source backend root) operands)
+    in
+      ensure "wide recipe changed operand indices"
+        (Term.aconv (G.representative graph result)
+          (boolSyntax.list_mk_conj (List.rev operands)));
+      ensure "wide recipe accepted duplicate typed operand holes"
+        (rejected (fn () => ignore (compile (holes @ [hd holes]))))
+    end
   val _ = ensure "opaque unknown binder body treated as admitted"
     (let val retained = B.source backend root (Term.mk_abs (x, x))
      in rejected (fn () => ignore (B.abstraction backend root
@@ -40454,6 +41127,172 @@ fun sparse_output_schedule () =
   end
 end
 
+(* Counted shared settings: the flag stays set until the last thread
+   inside leaves, and a thread killed inside doesn't keep it set. *)
+fun shared_flag_counting () =
+let
+  val flag = ref 0
+  val setting = SmtSharedFlag.new "shared_flag_counting" (flag, 1)
+  fun until p = if p () then () else
+    (OS.Process.sleep (Time.fromMilliseconds 1); until p)
+  (* a thread inside the setting until [go] is set *)
+  fun holder () =
+    let
+      val go = Synchronized.var "go" false
+      val inside = Synchronized.var "inside" false
+      val t = Thread.fork (fn () =>
+        SmtSharedFlag.with_setting setting (fn () =>
+          (Synchronized.change inside (K true);
+           until (fn () => Synchronized.value go))) (), [])
+    in
+      until (fn () => Synchronized.value inside);
+      (t, fn () => Synchronized.change go (K true))
+    end
+  fun gone t = until (fn () => not (Thread.isActive t))
+  val (a, release_a) = holder ()
+  val (b, release_b) = holder ()
+  val () = assert (!flag = 1, "the setting is not in force inside")
+  val () = (release_a (); gone a)
+  val () = assert (!flag = 1, "the first to leave restored the flag")
+  val () = (release_b (); gone b)
+  val () = assert (!flag = 0, "the last to leave did not restore the flag")
+  val (k, _) = holder ()
+  val () = (Thread.kill k; gone k)
+  val () = SmtSharedFlag.with_setting setting (fn () => ()) ()
+in
+  assert (!flag = 0, "a thread killed inside kept the flag set")
+end
+
+(* A waiter blocked on a SmtSharedFlag lock takes it once its holder is
+   killed inside (Thread.kill runs no handlers, so nothing lets go). *)
+fun shared_lock_killed_holder () =
+let
+  val lock = SmtSharedFlag.new_lock "shared_lock_killed_holder"
+  fun until p = if p () then () else
+    (OS.Process.sleep (Time.fromMilliseconds 1); until p)
+  val inside = Synchronized.var "inside" false
+  val holder = Thread.fork (fn () =>
+    SmtSharedFlag.with_lock lock (fn () =>
+      (Synchronized.change inside (K true);
+       OS.Process.sleep (Time.fromSeconds 600))) (), [])
+  val () = until (fn () => Synchronized.value inside)
+  val got = Synchronized.var "got" false
+  val waiting = Synchronized.var "waiting" false
+  val _ = Thread.fork (fn () =>
+    (Synchronized.change waiting (K true);
+     SmtSharedFlag.with_lock lock (fn () => Synchronized.change got (K true))
+       ()), [])
+  val () = until (fn () => Synchronized.value waiting)
+  val () = OS.Process.sleep (Time.fromMilliseconds 200)
+  val () = assert (not (Synchronized.value got),
+    "the waiter took the lock from a live holder")
+  val () = Thread.kill holder
+  val deadline = Time.+ (Time.now (), Time.fromSeconds 10)
+  val () = until (fn () =>
+    Synchronized.value got orelse Time.> (Time.now (), deadline))
+in
+  assert (Synchronized.value got,
+    "the waiter did not take the lock from a killed holder")
+end
+
+(* Replay's bounded EVAL counts rewrites per thread: it cuts this thread's
+   evaluation where bossLib.EVALn does, and no other thread's. *)
+fun eval_steps_per_thread () =
+let
+  val tm = ``arithmetic$FACT (6:num)``
+  val with_steps = Z3_ProofReplay.with_eval_steps_for_test
+  fun result th = boolSyntax.rhs (Thm.concl th)
+  val cut = with_steps 3 bossLib.EVAL tm
+  val () = assert (result cut ~~ result (bossLib.EVALn 3 tm),
+    "three steps did not end where EVALn 3 does")
+  val () = assert (not (result cut ~~ ``720:num``),
+    "three steps evaluated FACT 6 fully")
+  val other = Synchronized.var "eval_steps_per_thread" NONE
+  val context = Context.snapshot ()
+  val _ = with_steps 0 (fn () =>
+    let
+      val _ = Thread.fork (fn () =>
+        Synchronized.change other
+          (K (SOME (Exn.capture
+             (Context.with_context context bossLib.EVAL) tm))), [])
+    in
+      Synchronized.timed_access other
+        (K (SOME (Time.+ (Time.now (), Time.fromSeconds 120))))
+        (fn NONE => NONE | SOME r => SOME ((), SOME r))
+    end) ()
+  val () = assert (Option.isSome (Synchronized.value other),
+    "the other thread's EVAL did not finish within 120 s")
+in
+  assert (result (Exn.release (Option.valOf (Synchronized.value other)))
+            ~~ ``720:num``,
+    "another thread's EVAL was cut while this one counted")
+end
+
+(* BBLAST_CONV on two threads at once gives what it gives on one:
+   blastLib's literal memo, forgotten at each call, is per thread. *)
+fun bblast_two_threads () =
+let
+  val goals = [``(0xA5w:word16) && x = x && 0xA5w``,
+               ``(0xF0w:word8) || x <> 0w``,
+               ``((x:word32) && 0xFFFF0000w) >>> 16 <=+ 0xFFFFw``,
+               ``(0x1234w:word16) + 0xEDCCw = 0w``]
+  val expected = List.map (Thm.concl o blastLib.BBLAST_CONV) goals
+  val n = length goals
+  val context = Context.snapshot ()
+  val finished = Synchronized.var "bblast_two_threads" []
+  val started = Synchronized.var "bblast_two_threads start" 0
+  fun all_started () =
+    (Synchronized.change started (fn m => m + 1);
+     Synchronized.guarded_access started
+       (fn m => if m = 2 then SOME ((), m) else NONE))
+  fun same k r i =
+    let val j = (i + k + r) mod n
+    in
+      Thm.concl (blastLib.BBLAST_CONV (List.nth (goals, j))) ~~
+      List.nth (expected, j)
+    end
+  fun run k () =
+    let
+      val () = all_started ()
+      val result = Exn.capture (Context.with_context context (fn () =>
+        List.all I (List.concat (List.tabulate (25, fn r =>
+          List.tabulate (n, same k r)))))) ()
+    in
+      Synchronized.change finished (fn done => result :: done)
+    end
+  val _ = List.tabulate (2, fn k => Thread.fork (run k, []))
+  val results = Synchronized.timed_access finished
+    (K (SOME (Time.+ (Time.now (), Time.fromSeconds 120))))
+    (fn done => if length done = 2 then SOME (done, done) else NONE)
+  val results = case results of SOME done => done
+    | NONE => raise Fail "FAIL: BBLAST_CONV threads did not finish in 120 s"
+in
+  List.app (fn result => assert (Exn.release result,
+    "BBLAST_CONV on two threads differed from one at a time")) results
+end
+
+(* Library.term_to_string cuts deep and huge terms itself, leaving HOL's
+   max_print_depth, which every thread prints under, alone. *)
+fun term_to_string_cut () =
+let
+  val depth_before = !Globals.max_print_depth
+  fun double 0 t = t
+    | double k t = double (k - 1) (intSyntax.mk_plus (t, t))
+  (* 2^60 leaves as a tree *)
+  val huge = Library.term_to_string (double 60 ``x:int``)
+  val small = Library.term_to_string ``(x:int) + 1``
+  (* the cut copy keeps at most 10000 nodes; the depth cut alone would
+     keep 2^15 additions *)
+  val additions =
+    length (String.fields (fn c => c = #"_") huge) - 1
+in
+  assert (String.isSubstring "..." huge, "a deep term printed whole");
+  assert (additions <= 10000, "a huge term printed past the node cap");
+  assert (not (String.isSubstring "..." small), "a small term printed cut");
+  assert (!Globals.max_print_depth = depth_before,
+    "printing changed max_print_depth")
+end
+
 fun run_unittests () =
 let
   val () = print "Running unit tests...\n\n"
@@ -40475,6 +41314,12 @@ let
     ("bag_named_obligations", bag_named_obligations),
     ("library_shared_term_walks", library_shared_term_walks),
     ("smt_pointer_table", smt_pointer_table),
+    ("module_state_lint", SmtStateLintTests.run),
+    ("shared_flag_counting", shared_flag_counting),
+    ("shared_lock_killed_holder", shared_lock_killed_holder),
+    ("eval_steps_per_thread", eval_steps_per_thread),
+    ("bblast_two_threads", bblast_two_threads),
+    ("term_to_string_cut", term_to_string_cut),
     ("public_wrapper_finalization", SmtPublicWrapperTests.run),
     ("rulematch_shared_contract", SmtLib_RuleMatchContractTests.run),
     ("cpc_compact_selected_dispatch", CPC_CompactReplayTests.run),
@@ -40583,6 +41428,7 @@ let
       checked_smt_tac_rejects_unsat_without_theorem),
     ("library_type_contains_nested_arguments_success",
       library_type_contains_nested_arguments_success),
+    ("native_feature_shared_branches", native_feature_shared_branches),
     ("smtlib_string_literal_codec_success",
       smtlib_string_literal_codec_success),
     ("smtlib_string_literal_typecheck_success",
@@ -40652,6 +41498,8 @@ let
       num_transfer_assumption_free_var_success),
     ("num_transfer_duplicate_assumptions_success",
       num_transfer_duplicate_assumptions_success),
+    ("num_transfer_assumptions_do_not_rewrite_each_other_success",
+      num_transfer_assumptions_do_not_rewrite_each_other_success),
     ("num_bridge_axioms_retired_success",
       num_bridge_axioms_retired_success),
     ("int_literal_mentions_no_num_success",
@@ -40764,6 +41612,8 @@ let
       smtlib_lambda_surface_syntax_hygiene),
     ("smtlib_apply_operators_success",
       smtlib_apply_operators_success),
+    ("smtlib_apply_deep_underscore_success",
+      smtlib_apply_deep_underscore_success),
     ("smtlib_apply_indexed_ambiguity_success",
       smtlib_apply_indexed_ambiguity_success),
     ("smtlib_indexed_metadata_after_reset",
@@ -40798,6 +41648,7 @@ let
       smtlib_core_arith_array_bv_symbol_coverage_success),
     ("smtlib_advanced_symbol_coverage_success",
       smtlib_advanced_symbol_coverage_success),
+    ("smtlib_reglan_sort_arguments", smtlib_reglan_sort_arguments),
     ("smtlib_first_order_dictionary_guard",
       smtlib_first_order_dictionary_guard),
     ("smtlib_arith_array_parse_signatures_success",
@@ -40857,6 +41708,8 @@ let
     ("smtlib_seq_set_bag_feature_inference_success",
       smtlib_seq_set_bag_feature_inference_success),
     ("smtlib_indexed_collection_closure", smtlib_indexed_collection_closure),
+    ("smtlib_drop_untranslatable_assumptions_success",
+      smtlib_drop_untranslatable_assumptions_success),
     ("smtlib_native_set_translation_success",
       smtlib_native_set_translation_success),
     ("smtlib_graph_function_let_collection_success",
@@ -41173,6 +42026,8 @@ let
       cpc_context_proof_hypothesis_success),
     ("cpc_canonical_rung_hypothesis_success",
       cpc_canonical_rung_hypothesis_success),
+    ("cpc_canonical_rung_indexed_hypotheses",
+      cpc_canonical_rung_indexed_hypotheses),
     ("smt_replay_canon_transport_hypothesis",
       smt_replay_canon_transport_hypothesis),
     ("cpc_arrays_select_const_set_success",
@@ -41208,6 +42063,8 @@ let
       cpc_proof_replay_cong_consumes_premises_success),
     ("cpc_proof_replay_and_elim_success",
       cpc_proof_replay_and_elim_success),
+    ("cpc_proof_replay_shared_provenance_diagnostic",
+      cpc_proof_replay_shared_provenance_diagnostic),
     ("cpc_proof_replay_large_conjunction_provenance_success",
       cpc_proof_replay_large_conjunction_provenance_success),
     ("cpc_proof_replay_boolean_rewrites_success",
@@ -41240,6 +42097,8 @@ let
       cpc_boolean_circuit_shared_projection_success),
     ("cpc_true_elim_shared_normal_form", cpc_true_elim_shared_normal_form),
     ("cpc_fp_private_alpha_index", cpc_fp_private_alpha_index),
+    ("constructor_source_alpha_short_circuit",
+      constructor_source_alpha_short_circuit),
     ("cpc_fp_private_proof_scope_success",
       cpc_fp_private_proof_scope_success),
     ("cpc_fp_private_witness_search_success",
@@ -41686,6 +42545,8 @@ let
       string_regex_char_representation_bridge_success),
     ("string_prove_structured_failures",
       string_prove_structured_failures),
+    ("string_sequence_guard_shared_terms",
+      string_sequence_guard_shared_terms),
     ("z3_string_th_lemma_dispatch_success",
       z3_string_th_lemma_dispatch_success),
     ("z3_char_th_lemma_bit_decomposition_success",

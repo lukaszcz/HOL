@@ -16,29 +16,30 @@ local
   type dicts = SmtLib_Parser.dicts
 
   val term_intern_bucket_count = 4093
-  val cpc_term_intern = ref
-    (Array.array (term_intern_bucket_count, [] : Term.term list))
-  val cpc_shell_parents = ref ([] : Term.term list Array.array list)
   datatype intern_order =
       Empty
     | Latest of Term.term
     | HasShallowEntries of Term.term list * Term.term list
-  val cpc_intern_order = ref Empty
+  fun new_term_intern () =
+    {table = Array.array (term_intern_bucket_count, [] : Term.term list),
+     order = ref Empty}
+  val cpc_term_intern = ThreadCell.new new_term_intern
+  val cpc_shell_parents =
+    ThreadCell.new (fn () => ([] : Term.term list Array.array list))
 
-  fun reset_term_intern () =
-    (cpc_intern_order := Empty;
-     cpc_term_intern := Array.array (term_intern_bucket_count, []))
+  fun reset_term_intern () = cpc_term_intern () := new_term_intern ()
 
   fun with_cpc_intern_state action input =
     let
-      val parent = !cpc_term_intern
-      val parents = !cpc_shell_parents
-      val parent_order = !cpc_intern_order
+      val cell = cpc_term_intern ()
+      val parent as {table, order} = !cell
+      val parent_order = !order
+      val parents = !(cpc_shell_parents ())
       fun restore () =
-        (cpc_term_intern := parent;
-         cpc_shell_parents := parents;
-         cpc_intern_order := parent_order)
-      fun run () = action (parent, parents) input
+        (order := parent_order;
+         cell := parent;
+         cpc_shell_parents () := parents)
+      fun run () = action (table, parents) input
     in Portable.finally restore run () end
 
   (* Replay alternatives can share the caller's parsed shells without
@@ -46,7 +47,7 @@ local
   fun with_cpc_shell_scope action =
     with_cpc_intern_state (fn (parent, parents) => fn input =>
       (reset_term_intern ();
-       cpc_shell_parents := parent :: parents;
+       cpc_shell_parents () := parent :: parents;
        action input))
 
   fun term_intern_hash term =
@@ -111,33 +112,35 @@ local
       (int, (Term.term * Term.term) list) Redblackmap.dict
 
   fun intern_cpc_term term =
-    let
+    if Term.is_abs term then term
+    else let
+      val {table, order} = !(cpc_term_intern ())
       fun lookup bucket candidate = List.find (same_intern_candidate candidate)
-        (Array.sub (!cpc_term_intern, bucket))
+        (Array.sub (table, bucket))
       fun insert bucket candidate =
         let
-          val entries = Array.sub (!cpc_term_intern, bucket)
+          val entries = Array.sub (table, bucket)
           val _ =
-            case !cpc_intern_order of
+            case !order of
               HasShallowEntries _ => ()
             (* Publish order first. An interrupted insert can leave an
                unpublished tag, which also has no parent in this table. *)
-            | _ => cpc_intern_order := Latest candidate
+            | _ => order := Latest candidate
         in
-          Array.update (!cpc_term_intern, bucket, candidate :: entries);
+          Array.update (table, bucket, candidate :: entries);
           candidate
         end
       (* Bottom-up insertion puts each parent after its children. A new
          application over the most recently inserted child cannot already be
          in this table. Shell-only inserts can violate that order. *)
       fun uses_latest (operator, operand) =
-        case !cpc_intern_order of
+        case !order of
           Latest child => Portable.pointer_eq (operator, child) orelse
             Portable.pointer_eq (operand, child)
         | _ => false
       fun lookup_pointer bucket candidate =
         List.find (fn saved => Portable.pointer_eq (saved, candidate))
-          (Array.sub (!cpc_term_intern, bucket))
+          (Array.sub (table, bucket))
       (* A raw shared child can be rebuilt to a different representative.
          Keep those results until the current traversal finishes. *)
       val rebuilt_terms = ref empty_rebuilt_terms
@@ -154,7 +157,7 @@ local
          unresolved child per shell. A clean table guarantees that the
          saved shell uses its canonical children all the way down. *)
       fun match_recent bucket candidate =
-        case !cpc_intern_order of
+        case !order of
           Latest _ =>
             let
               fun same_child left right =
@@ -177,7 +180,7 @@ local
                   if same_child fl fr then follow entries spare (xl, xr)
                   else same_child xl xr andalso follow entries spare (fl, fr)
                 end
-              val entries = Array.sub (!cpc_term_intern, bucket)
+              val entries = Array.sub (table, bucket)
             in
               case entries of
                 saved :: _ =>
@@ -187,8 +190,7 @@ local
             end
         | _ => NONE
       fun intern outer candidate =
-        if Term.is_abs candidate then candidate
-        else let val bucket = term_intern_hash candidate in
+        let val bucket = term_intern_hash candidate in
           if Term.is_comb candidate then
             let
               val children as (operator, operand) = Term.dest_comb candidate
@@ -207,8 +209,8 @@ local
                 SOME saved => saved
               | NONE =>
                 let
-                  val operator' = intern false operator
-                  val operand' = intern false operand
+                  val operator' = intern_child operator
+                  val operand' = intern_child operand
                   val rebuilt =
                     if Portable.pointer_eq (operator, operator') andalso
                        Portable.pointer_eq (operand, operand') then candidate
@@ -237,6 +239,8 @@ local
               SOME saved => saved
             | NONE => insert bucket candidate
         end
+      and intern_child candidate =
+        if Term.is_abs candidate then candidate else intern false candidate
     in intern true term end
 
   (* Intern only this shell, never canonicalizing or rebuilding children.
@@ -247,14 +251,15 @@ local
     if Term.is_abs candidate then candidate
     else
       let
+        val {table, order} = !(cpc_term_intern ())
         val same_candidate = same_intern_candidate candidate
         val bucket = term_intern_hash candidate
-        val entries = Array.sub (!cpc_term_intern, bucket)
+        val entries = Array.sub (table, bucket)
         (* Consecutive inserted shells can each contain the preceding shell.
            No member of this chain can itself contain the latest shell.
            Keep searching older entries, which may predate their children. *)
         val older =
-          case (!cpc_intern_order, entries) of
+          case (!order, entries) of
             (HasShallowEntries (installed, tail), latest :: _) =>
               if Portable.pointer_eq (installed, entries) andalso
                  Term.is_comb candidate then
@@ -275,13 +280,13 @@ local
         case List.find same_candidate older of
           SOME saved => saved
         | NONE =>
-            (case parent (!cpc_shell_parents) of
+            (case parent (!(cpc_shell_parents ())) of
                SOME saved => saved
              | NONE =>
                  let val updated = candidate :: entries in
                    (* Mark the table shallow before publishing the entry. *)
-                   cpc_intern_order := HasShallowEntries (updated, older);
-                   Array.update (!cpc_term_intern, bucket, updated);
+                   order := HasShallowEntries (updated, older);
+                   Array.update (table, bucket, updated);
                    candidate
                  end)
       end
@@ -292,34 +297,35 @@ local
   (* @list is CPC's compact representation for a list of binders or
      resolution annotations.  It is not an SMT-LIB term, so retain only the
      binder-list payload needed when it is referenced by a later quantifier. *)
-  val cpc_list_definitions = ref (Redblackmap.mkDict String.compare)
-  val cpc_list_names = ref ([] : string list)
+  val cpc_list_definitions =
+    ThreadCell.new (fn () => (Redblackmap.mkDict String.compare))
+  val cpc_list_names = ThreadCell.new (fn () => ([] : string list))
 
   (* Definitions are syntax aliases.  Keep their exact occurrence tree so an
      alias use retains CPC's operand boundaries without consulting HOL-term
      identity.  This dictionary is used only while parsing the current proof;
      every command receives its own copied provenance value. *)
-  val cpc_term_provenances = ref
+  val cpc_term_provenances = ThreadCell.new (fn () =>
     (Redblackmap.mkDict String.compare :
-      (string, term_provenance) Redblackmap.dict)
+      (string, term_provenance) Redblackmap.dict))
 
   (* HOL represents a flat source forall block and the corresponding nested
      source foralls by the same term. Index by alpha equivalence and retain
      the first occurrence. A second distinct immediate block size makes the
      term ambiguous to the term-only parameterized-skolem callback. *)
-  val cpc_forall_blocks = ref
+  val cpc_forall_blocks = ThreadCell.new (fn () =>
     (Redblackmap.mkDict Term.compare :
-      (Term.term, Term.term * int option) Redblackmap.dict)
+      (Term.term, Term.term * int option) Redblackmap.dict))
 
   fun record_forall_block (term, size) =
-    case Redblackmap.peek (!cpc_forall_blocks, term) of
-      NONE => cpc_forall_blocks := Redblackmap.insert
-        (!cpc_forall_blocks, term, (term, SOME size))
+    case Redblackmap.peek (!(cpc_forall_blocks ()), term) of
+      NONE => cpc_forall_blocks () := Redblackmap.insert
+        (!(cpc_forall_blocks ()), term, (term, SOME size))
     | SOME (_, NONE) => ()
     | SOME (candidate, SOME previous) =>
         if size = previous then () else
-          cpc_forall_blocks := Redblackmap.insert
-            (!cpc_forall_blocks, candidate, (candidate, NONE))
+          cpc_forall_blocks () := Redblackmap.insert
+            (!(cpc_forall_blocks ()), candidate, (candidate, NONE))
 
   fun record_cpc_binder_block (name, size, term) =
     if name = "forall" then record_forall_block (term, size) else ()
@@ -328,18 +334,23 @@ local
      syntax and baseline theory names denote separate user symbols.  Keep the
      baseline, source/query, and proof-declaration provenances separate.
      Thus a proof cannot shadow a builtin or duplicate its own declaration. *)
-  val cpc_reserved_symbols = ref (HOLset.empty String.compare)
-  val cpc_source_term_symbols = ref (HOLset.empty String.compare)
-  val cpc_source_sort_symbols = ref (HOLset.empty String.compare)
-  val cpc_proof_term_symbols = ref (HOLset.empty String.compare)
-  val cpc_proof_sort_symbols = ref (HOLset.empty String.compare)
+  val cpc_reserved_symbols =
+    ThreadCell.new (fn () => (HOLset.empty String.compare))
+  val cpc_source_term_symbols =
+    ThreadCell.new (fn () => (HOLset.empty String.compare))
+  val cpc_source_sort_symbols =
+    ThreadCell.new (fn () => (HOLset.empty String.compare))
+  val cpc_proof_term_symbols =
+    ThreadCell.new (fn () => (HOLset.empty String.compare))
+  val cpc_proof_sort_symbols =
+    ThreadCell.new (fn () => (HOLset.empty String.compare))
 
   fun set_member set item = HOLset.member (set, item)
 
   fun quoted_symbol_key token =
     case SmtLib_Parser.proof_quoted_symbol_token token of
       SOME name =>
-        if set_member (!cpc_reserved_symbols) name then token else name
+        if set_member (!(cpc_reserved_symbols ())) name then token else name
     | NONE => token
 
   (* Provenance follows the same semantic key as term elaboration.  In
@@ -348,47 +359,51 @@ local
   fun provenance_key name = quoted_symbol_key name
 
   fun add_term_provenance name provenance =
-    cpc_term_provenances := Redblackmap.insert
-      (!cpc_term_provenances, provenance_key name, provenance)
+    cpc_term_provenances () := Redblackmap.insert
+      (!(cpc_term_provenances ()), provenance_key name, provenance)
 
   fun lookup_term_provenance name =
-    SOME (Redblackmap.find (!cpc_term_provenances, provenance_key name))
+    SOME (Redblackmap.find (!(cpc_term_provenances ()), provenance_key name))
     handle Redblackmap.NotFound => NONE
 
   fun add_cpc_list name terms =
     let val key = provenance_key name in
-      cpc_list_definitions := Redblackmap.insert
-        (!cpc_list_definitions, key, terms);
-      cpc_list_names := key :: !cpc_list_names
+      cpc_list_definitions () := Redblackmap.insert
+        (!(cpc_list_definitions ()), key, terms);
+      cpc_list_names () := key :: !(cpc_list_names ())
     end
 
   fun lookup_cpc_list name =
     SOME (Redblackmap.find
-      (!cpc_list_definitions, provenance_key name))
+      (!(cpc_list_definitions ()), provenance_key name))
     handle Redblackmap.NotFound => NONE
 
-  val cpc_fp_private_parse_avoid = ref ([] : Term.term list)
-  val cpc_fp_private_name_index = ref (HOLset.empty String.compare)
-  val cpc_fp_private_allocated = ref Term.empty_varset
-  val cpc_source_variables = ref (Redblackmap.mkDict Term.var_compare)
-  val cpc_source_images = ref Term.empty_varset
-  val cpc_reserved_source_scope = ref ([] : Term.term list)
+  val cpc_fp_private_parse_avoid =
+    ThreadCell.new (fn () => ([] : Term.term list))
+  val cpc_fp_private_name_index =
+    ThreadCell.new (fn () => (HOLset.empty String.compare))
+  val cpc_fp_private_allocated = ThreadCell.new (fn () => Term.empty_varset)
+  val cpc_source_variables =
+    ThreadCell.new (fn () => (Redblackmap.mkDict Term.var_compare))
+  val cpc_source_images = ThreadCell.new (fn () => Term.empty_varset)
+  val cpc_reserved_source_scope =
+    ThreadCell.new (fn () => ([] : Term.term list))
 
   fun reserve_cpc_name term =
-    cpc_fp_private_parse_avoid := term :: !cpc_fp_private_parse_avoid
+    cpc_fp_private_parse_avoid () := term :: !(cpc_fp_private_parse_avoid ())
 
   fun cpc_occupied_names () =
-    case !cpc_fp_private_parse_avoid of
-      [] => !cpc_fp_private_name_index
+    case !(cpc_fp_private_parse_avoid ()) of
+      [] => !(cpc_fp_private_name_index ())
     | pending =>
         (* Ordinary declarations only queue names. Index pending
            reservations when a caller needs to choose a fresh name. *)
         let
           val names = List.foldl
             (fn (term, names) => HOLset.add (names, #1 (Term.dest_var term)))
-            (!cpc_fp_private_name_index) pending
-          val _ = cpc_fp_private_name_index := names
-          val _ = cpc_fp_private_parse_avoid := []
+            (!(cpc_fp_private_name_index ())) pending
+          val _ = cpc_fp_private_name_index () := names
+          val _ = cpc_fp_private_parse_avoid () := []
         in names end
 
   fun cpc_variant variable =
@@ -414,19 +429,19 @@ local
      cannot alias an earlier collision's renamed image. *)
   fun cpc_source_variable specification =
     let val original = Term.mk_var specification in
-      case Redblackmap.peek (!cpc_source_variables, original) of
+      case Redblackmap.peek (!(cpc_source_variables ()), original) of
         SOME variable => variable
       | NONE =>
           let
             val variable =
-              if HOLset.member (!cpc_fp_private_allocated, original) orelse
-                 HOLset.member (!cpc_source_images, original)
+              if HOLset.member (!(cpc_fp_private_allocated ()), original) orelse
+                 HOLset.member (!(cpc_source_images ()), original)
               then cpc_variant original
               else original
-            val _ = cpc_source_variables := Redblackmap.insert
-              (!cpc_source_variables, original, variable)
-            val _ = cpc_source_images :=
-              HOLset.add (!cpc_source_images, variable)
+            val _ = cpc_source_variables () := Redblackmap.insert
+              (!(cpc_source_variables ()), original, variable)
+            val _ = cpc_source_images () :=
+              HOLset.add (!(cpc_source_images ()), variable)
             val _ = reserve_cpc_name variable
           in variable end
     end
@@ -508,7 +523,7 @@ local
      Ordinary non-FP parsing does no source traversal: each scope collects
      and memoizes its variables only when a private marker is requested. *)
   val cpc_fp_private_source_avoid =
-    ref ((fn () => []) : unit -> Term.term list)
+    ThreadCell.new (fn () => ((fn () => []) : unit -> Term.term list))
 
   fun cpc_fp_private_source_vars terms =
     let
@@ -539,7 +554,7 @@ local
 
   fun with_cpc_fp_private_source_terms terms action input =
     let
-      val saved = !cpc_fp_private_source_avoid
+      val saved = !(cpc_fp_private_source_avoid ())
       val cached = ref NONE
       fun avoid () =
         case !cached of
@@ -549,10 +564,10 @@ local
               val variables = cpc_fp_private_source_vars terms @ saved ()
               val _ = cached := SOME variables
             in variables end
-      val _ = cpc_fp_private_source_avoid := avoid
+      val _ = cpc_fp_private_source_avoid () := avoid
     in
       Portable.finally
-        (fn () => cpc_fp_private_source_avoid := saved) action input
+        (fn () => cpc_fp_private_source_avoid () := saved) action input
     end
 
   fun fresh_cpc_fp_private_marker ty =
@@ -561,18 +576,18 @@ local
          declarations and earlier private allocations are reserved directly.
          Do not rescan a constructed witness operand (possibly an opaque
          binder) just to rediscover those names. *)
-      val sources = (!cpc_fp_private_source_avoid) ()
+      val sources = (!(cpc_fp_private_source_avoid ())) ()
       (* Source scopes memoize this exact variable list. Retain it once,
          not once per marker (which would grow avoids quadratically). *)
       val _ =
-        if Portable.pointer_eq (sources,!cpc_reserved_source_scope) then
+        if Portable.pointer_eq (sources,!(cpc_reserved_source_scope ())) then
           ()
         else List.app reserve_cpc_name sources
-      val _ = cpc_reserved_source_scope := sources
+      val _ = cpc_reserved_source_scope () := sources
       val marker = cpc_variant (Term.genvar ty)
       val _ = reserve_cpc_name marker
-      val _ = cpc_fp_private_allocated :=
-        HOLset.add (!cpc_fp_private_allocated, marker)
+      val _ = cpc_fp_private_allocated () :=
+        HOLset.add (!(cpc_fp_private_allocated ()), marker)
     in marker end
 
   fun add_term (dicts_ref : dicts ref) name tm =
@@ -828,13 +843,14 @@ local
   }
 
   val cpc_fp_private_bindings_ref =
-    ref ([] : cpc_fp_private_binding list)
+    ThreadCell.new (fn () => ([] : cpc_fp_private_binding list))
 
   val cpc_fp_private_buckets =
-    ref (NONE : (int, cpc_fp_private_binding list) Redblackmap.dict option)
+    ThreadCell.new (fn () =>
+      (NONE : (int, cpc_fp_private_binding list) Redblackmap.dict option))
 
   val cpc_fp_private_unbound_markers_ref =
-    ref ([] : (Term.term * string) list)
+    ThreadCell.new (fn () => ([] : (Term.term * string) list))
 
   (* Keys retain only the no-op observer; queries supply their own work
      gate. Preserve typed variable identity, including separately allocated
@@ -926,21 +942,22 @@ local
   fun no_private_identity_observation () = ()
   fun empty_private_identity_index () =
     HOLset.empty private_identity_compare
-  val cpc_fp_private_identity_index = ref (empty_private_identity_index ())
+  val cpc_fp_private_identity_index =
+    ThreadCell.new (fn () => (empty_private_identity_index ()))
   fun register_cpc_fp_private_identity marker =
-    cpc_fp_private_identity_index := HOLset.add
-      (!cpc_fp_private_identity_index,
+    cpc_fp_private_identity_index () := HOLset.add
+      (!(cpc_fp_private_identity_index ()),
        (marker,no_private_identity_observation))
   fun is_cpc_fp_private_marker_observed observe term =
     (observe ();
      Term.is_var term andalso HOLset.member
-       (!cpc_fp_private_identity_index,(term,observe)))
+       (!(cpc_fp_private_identity_index ()),(term,observe)))
   fun is_cpc_fp_private_marker term =
     is_cpc_fp_private_marker_observed no_private_identity_observation term
 
-  fun cpc_fp_private_bindings () = !cpc_fp_private_bindings_ref
+  fun cpc_fp_private_bindings () = !(cpc_fp_private_bindings_ref ())
   fun cpc_fp_private_unbound_markers () =
-    !cpc_fp_private_unbound_markers_ref
+    !(cpc_fp_private_unbound_markers_ref ())
 
   (* Only syntactic FP metadata is retained here, never replay results or
      theorem authority. An entry keeps the parsed proof record to recognise
@@ -958,31 +975,34 @@ local
 
   val cpc_fp_private_proof_limit = 8
 
+  (* Per thread: a proof's private markers are found only on the thread
+     that parsed it, or one running under that thread's ThreadCell.carry.
+     Replaying it elsewhere finds no entry, as for an evicted proof. *)
   val cpc_fp_private_proofs =
-    ref ([] : cpc_fp_private_proof_entry list)
+    ThreadCell.new (fn () => ([] : cpc_fp_private_proof_entry list))
 
   fun same_cpc_fp_private_proof (saved : proof) (proof : proof) =
     if List.null (#commands proof) then Portable.pointer_eq (saved, proof)
     else Portable.pointer_eq (#commands saved, #commands proof)
 
   fun retain_cpc_fp_private_proof proof =
-    if List.null (!cpc_fp_private_bindings_ref) andalso
-       List.null (!cpc_fp_private_unbound_markers_ref) then ()
+    if List.null (!(cpc_fp_private_bindings_ref ())) andalso
+       List.null (!(cpc_fp_private_unbound_markers_ref ())) then ()
     else
       let
         val others = List.filter
           (fn {proof = saved, ...} : cpc_fp_private_proof_entry =>
              not (same_cpc_fp_private_proof saved proof))
-          (!cpc_fp_private_proofs)
+          (!(cpc_fp_private_proofs ()))
         val kept =
           if length others < cpc_fp_private_proof_limit then others
           else List.take (others, cpc_fp_private_proof_limit - 1)
       in
-        cpc_fp_private_proofs := {
+        cpc_fp_private_proofs () := {
           proof = proof,
-          bindings = !cpc_fp_private_bindings_ref,
-          unbound = !cpc_fp_private_unbound_markers_ref,
-          identities = !cpc_fp_private_identity_index
+          bindings = !(cpc_fp_private_bindings_ref ()),
+          unbound = !(cpc_fp_private_unbound_markers_ref ()),
+          identities = !(cpc_fp_private_identity_index ())
         } :: kept
       end
 
@@ -990,24 +1010,24 @@ local
     let
       fun matches ({proof = saved, ...} : cpc_fp_private_proof_entry) =
         same_cpc_fp_private_proof saved proof
-      val saved_bindings = !cpc_fp_private_bindings_ref
-      val saved_buckets = !cpc_fp_private_buckets
-      val saved_unbound = !cpc_fp_private_unbound_markers_ref
-      val saved_identities = !cpc_fp_private_identity_index
+      val saved_bindings = !(cpc_fp_private_bindings_ref ())
+      val saved_buckets = !(cpc_fp_private_buckets ())
+      val saved_unbound = !(cpc_fp_private_unbound_markers_ref ())
+      val saved_identities = !(cpc_fp_private_identity_index ())
       val (bindings, unbound, identities) =
-        case List.find matches (!cpc_fp_private_proofs) of
+        case List.find matches (!(cpc_fp_private_proofs ())) of
           SOME {bindings, unbound, identities, ...} =>
             (bindings, unbound, identities)
         | NONE => ([], [], empty_private_identity_index ())
-      val _ = cpc_fp_private_bindings_ref := bindings
-      val _ = cpc_fp_private_buckets := NONE
-      val _ = cpc_fp_private_unbound_markers_ref := unbound
-      val _ = cpc_fp_private_identity_index := identities
+      val _ = cpc_fp_private_bindings_ref () := bindings
+      val _ = cpc_fp_private_buckets () := NONE
+      val _ = cpc_fp_private_unbound_markers_ref () := unbound
+      val _ = cpc_fp_private_identity_index () := identities
       fun restore () =
-        (cpc_fp_private_bindings_ref := saved_bindings;
-         cpc_fp_private_buckets := saved_buckets;
-         cpc_fp_private_unbound_markers_ref := saved_unbound;
-         cpc_fp_private_identity_index := saved_identities)
+        (cpc_fp_private_bindings_ref () := saved_bindings;
+         cpc_fp_private_buckets () := saved_buckets;
+         cpc_fp_private_unbound_markers_ref () := saved_unbound;
+         cpc_fp_private_identity_index () := saved_identities)
     in Portable.finally restore action input end
 
   fun cpc_fp_private_abbreviation token sort_marker source =
@@ -1016,11 +1036,11 @@ local
       (* The bounded hash ignores binder bodies. Alpha conversion still
          decides whether two sources in a bucket denote the same marker. *)
       val bucket = Option.map (fn table => (table, term_intern_hash source))
-        (!cpc_fp_private_buckets)
+        (!(cpc_fp_private_buckets ()))
       val candidates = case bucket of
           SOME (table, index) =>
             Option.getOpt (Redblackmap.peek (table, index), [])
-        | NONE => !cpc_fp_private_bindings_ref
+        | NONE => !(cpc_fp_private_bindings_ref ())
       fun same ({marker, kind, source = saved} : cpc_fp_private_binding) =
         kind = token andalso
         Type.compare (Term.type_of marker, ty) = EQUAL
@@ -1034,10 +1054,10 @@ local
             val marker = fresh_cpc_fp_private_marker ty
             val binding = {marker = marker, kind = token, source = source}
           in
-            cpc_fp_private_bindings_ref :=
-              binding :: !cpc_fp_private_bindings_ref;
+            cpc_fp_private_bindings_ref () :=
+              binding :: !(cpc_fp_private_bindings_ref ());
             Option.app (fn (table, index) =>
-              cpc_fp_private_buckets := SOME
+              cpc_fp_private_buckets () := SOME
                 (Redblackmap.insert (table, index, binding :: candidates)))
               bucket;
             register_cpc_fp_private_identity marker;
@@ -1054,8 +1074,8 @@ local
           let
             val marker = fresh_cpc_fp_private_marker (Term.type_of sort_marker)
           in
-            cpc_fp_private_unbound_markers_ref :=
-              (marker, token) :: !cpc_fp_private_unbound_markers_ref;
+            cpc_fp_private_unbound_markers_ref () :=
+              (marker, token) :: !(cpc_fp_private_unbound_markers_ref ());
             register_cpc_fp_private_identity marker;
             marker
           end
@@ -1394,7 +1414,7 @@ local
         "malformed @array_deq_diff application"
 
   fun immediate_forall_block where_ quantified =
-    case Redblackmap.peek (!cpc_forall_blocks, quantified) of
+    case Redblackmap.peek (!(cpc_forall_blocks ()), quantified) of
       SOME (candidate, SOME size) => (candidate, size)
     | SOME (_, NONE) => cpc_skolem_error where_
         "source FORALL binder-block metadata is ambiguous"
@@ -2067,7 +2087,8 @@ local
                   else raise ERR "parse_term"
                     ("undefined CPC @list alias " ^ binders ^
                      " (known aliases: " ^
-                     String.concatWith ", " (List.rev (!cpc_list_names)) ^ ")")
+                     String.concatWith ", "
+                       (List.rev (!(cpc_list_names ()))) ^ ")")
             end
           else ordinary ["(", marked_head]
         end
@@ -2088,33 +2109,42 @@ local
      CPC also spells higher-order application (_ f x).  Normalize nested
      occurrences to the shared parser's @ spelling, retaining genuine
      indexed identifiers and the heads of indexed operator applications. *)
-  fun normalize_cpc_testers indexed raw =
-    case raw of
-      RawList [RawAtom "is", RawAtom constructor, scrutinee] =>
-        RawList
-          [RawList [RawAtom "_", RawAtom "is", RawAtom constructor],
-           normalize_cpc_testers indexed scrutinee]
-    | RawList [RawAtom "set.insert",
-        RawList (RawAtom "@list" :: (elements as _ :: _)), set] =>
-        (* CPC packs the variadic element operands in a syntax-only list. *)
-        RawList (RawAtom "set.insert" ::
-          List.map (normalize_cpc_testers indexed) (elements @ [set]))
-    | RawList [RawAtom "and"] => RawAtom "true"
-    | RawList [RawAtom "or"] => RawAtom "false"
-    | RawList [RawAtom "and", operand] =>
-        normalize_cpc_testers indexed operand
-    | RawList [RawAtom "or", operand] =>
-        normalize_cpc_testers indexed operand
-    | RawList (RawAtom "_" :: (operands as RawAtom name :: _)) =>
-        if indexed name then raw
-        else RawList (RawAtom "@" ::
-          List.map (normalize_cpc_testers indexed) operands)
-    | RawList (RawAtom "_" :: operands) =>
-        RawList (RawAtom "@" :: List.map (normalize_cpc_testers indexed) operands)
-    | RawList ((head as RawList (RawAtom "_" :: _)) :: operands) =>
-        RawList (head :: List.map (normalize_cpc_testers indexed) operands)
-    | RawList entries => RawList (List.map (normalize_cpc_testers indexed) entries)
-    | RawAtom _ => raw
+  fun normalize_cpc_testers indexed =
+    let
+      fun normalize raw = case raw of
+          RawList [RawAtom "is", RawAtom constructor, scrutinee] =>
+            Lib.DIFF (RawList
+              [RawList [RawAtom "_", RawAtom "is", RawAtom constructor],
+               normalized scrutinee])
+        | RawList [RawAtom "set.insert",
+            RawList (RawAtom "@list" :: (elements as _ :: _)), set] =>
+            (* CPC packs the variadic element operands in a syntax-only list. *)
+            Lib.DIFF (RawList (RawAtom "set.insert" ::
+              normalized_list (elements @ [set])))
+        | RawList [RawAtom "and"] => Lib.DIFF (RawAtom "true")
+        | RawList [RawAtom "or"] => Lib.DIFF (RawAtom "false")
+        | RawList [RawAtom "and", operand] =>
+            Lib.DIFF (normalized operand)
+        | RawList [RawAtom "or", operand] =>
+            Lib.DIFF (normalized operand)
+        | RawList (RawAtom "_" :: (operands as RawAtom name :: _)) =>
+            if indexed name then Lib.SAME
+            else Lib.DIFF (RawList (RawAtom "@" :: normalized_list operands))
+        | RawList (RawAtom "_" :: operands) =>
+            Lib.DIFF (RawList (RawAtom "@" :: normalized_list operands))
+        | RawList ((head as RawList (RawAtom "_" :: _)) :: operands) =>
+            (case Lib.delta_map normalize operands of
+               Lib.SAME => Lib.SAME
+             | Lib.DIFF operands => Lib.DIFF (RawList (head :: operands)))
+        | RawList entries =>
+            (case Lib.delta_map normalize entries of
+               Lib.SAME => Lib.SAME
+             | Lib.DIFF entries => Lib.DIFF (RawList entries))
+        | RawAtom _ => Lib.SAME
+      and normalized raw = Lib.delta_apply normalize raw
+      and normalized_list entries =
+        Lib.delta_apply (Lib.delta_map normalize) entries
+    in normalized end
 
   fun read_raw_term get_token =
     let
@@ -2137,7 +2167,7 @@ local
     in List.rev (collect (raw, [])) end
 
   (* Replay a buffered tree without allocating a flat list of its tokens. *)
-  fun raw_token_stream raw exhausted =
+  fun raw_token_stream_using enter_list raw exhausted =
     let
       val pending = ref [raw]
       val parents = ref []
@@ -2145,12 +2175,16 @@ local
         case !pending of
           RawAtom token :: siblings => (pending := siblings; token)
         | RawList children :: siblings =>
-            (parents := siblings :: !parents; pending := children; "(")
+            (enter_list children;
+             parents := siblings :: !parents; pending := children; "(")
         | [] => (case !parents of
             siblings :: rest => (parents := rest; pending := siblings; ")")
           | [] => exhausted ())
       fun finished () = null (!pending) andalso null (!parents)
     in (next, finished) end
+
+  fun raw_token_stream raw exhausted =
+    raw_token_stream_using (fn _ => ()) raw exhausted
 
   (* Shared syntax-only validation; no term elaboration or mutable
      parser dictionaries enter this check. *)
@@ -2514,12 +2548,6 @@ local
       | RawList [] => raw_error "empty term"
     in validate_raw raw end
 
-  fun raw_contains_let raw =
-    case raw of
-      RawAtom _ => false
-    | RawList (RawAtom "let" :: _) => true
-    | RawList entries => List.exists raw_contains_let entries
-
   fun exact_application head operands =
     ApplicationProvenance (head, operands)
 
@@ -2652,7 +2680,10 @@ local
   (* Stream tokens from the normalized tree's list tails. *)
   fun elaborate_normalized_term dicts_ref raw =
     let
-      val (next_token, finished) = raw_token_stream raw
+      val contains_let = ref false
+      fun enter_list (RawAtom "let" :: _) = contains_let := true
+        | enter_list _ = ()
+      val (next_token, finished) = raw_token_stream_using enter_list raw
         (fn () => raise ERR "parse_located_term"
           "internal CPC occurrence token stream exhausted")
       val parsed_term = parse_term dicts_ref next_token
@@ -2666,7 +2697,7 @@ local
          The conversion is proof-producing; aliases consequently store the
          same normalized term/provenance pair as direct commands. *)
     in
-      if raw_contains_let raw then
+      if !contains_let then
         boolSyntax.rhs (Thm.concl
           (Conv.DEPTH_CONV pairLib.let_CONV parsed_term))
         handle Conv.UNCHANGED => parsed_term
@@ -2835,10 +2866,10 @@ local
         (Library.undo_look_ahead tokens get_token) (!dicts_ref)
       val (tydict, tmdict) = !dicts_ref
       val {key, name, parse, ...} = declaration
-      val source_symbol = set_member (!cpc_source_term_symbols) key
-      val proof_symbol = set_member (!cpc_proof_term_symbols) key
-      val builtin_symbol = set_member (!cpc_reserved_symbols) key orelse
-        set_member (!cpc_reserved_symbols) name
+      val source_symbol = set_member (!(cpc_source_term_symbols ())) key
+      val proof_symbol = set_member (!(cpc_proof_term_symbols ())) key
+      val builtin_symbol = set_member (!(cpc_reserved_symbols ())) key orelse
+        set_member (!(cpc_reserved_symbols ())) name
       fun incompatible () = raise ERR "parse_declaration"
         ("incompatible redeclaration of CPC symbol " ^ name)
     in
@@ -2860,8 +2891,8 @@ local
       else
         (dicts_ref :=
            (tydict, Library.extend_dict ((key, parse), tmdict));
-         cpc_proof_term_symbols :=
-           HOLset.add (!cpc_proof_term_symbols, key))
+         cpc_proof_term_symbols () :=
+           HOLset.add (!(cpc_proof_term_symbols ()), key))
     end
 
   val parse_declare_const = false
@@ -2913,10 +2944,10 @@ local
       val declaration = parse_declare_sort
         (Library.undo_look_ahead tokens get_token) (!dicts_ref)
       val {key, name, arity, parse, dicts = (tydict, tmdict)} = declaration
-      val source_symbol = set_member (!cpc_source_sort_symbols) key
-      val proof_symbol = set_member (!cpc_proof_sort_symbols) key
-      val builtin_symbol = set_member (!cpc_reserved_symbols) key orelse
-        set_member (!cpc_reserved_symbols) name
+      val source_symbol = set_member (!(cpc_source_sort_symbols ())) key
+      val proof_symbol = set_member (!(cpc_proof_sort_symbols ())) key
+      val builtin_symbol = set_member (!(cpc_reserved_symbols ())) key orelse
+        set_member (!(cpc_reserved_symbols ())) name
     in
       if builtin_symbol then
         raise ERR "parse_declaration"
@@ -2937,8 +2968,8 @@ local
       else
         (dicts_ref :=
            (Library.extend_dict ((key, parse), tydict), tmdict);
-         cpc_proof_sort_symbols :=
-           HOLset.add (!cpc_proof_sort_symbols, key))
+         cpc_proof_sort_symbols () :=
+           HOLset.add (!(cpc_proof_sort_symbols ()), key))
     end
 
   type datatype_selector = {
@@ -3335,11 +3366,11 @@ local
 
   fun validate_datatype_declarations dicts_ref declarations =
     validate_datatype_declarations_using
-      {reserved = !cpc_reserved_symbols,
-       source_terms = !cpc_source_term_symbols,
-       source_sorts = !cpc_source_sort_symbols,
-       proof_terms = !cpc_proof_term_symbols,
-       proof_sorts = !cpc_proof_sort_symbols} dicts_ref declarations
+      {reserved = !(cpc_reserved_symbols ()),
+       source_terms = !(cpc_source_term_symbols ()),
+       source_sorts = !(cpc_source_sort_symbols ()),
+       proof_terms = !(cpc_proof_term_symbols ()),
+       proof_sorts = !(cpc_proof_sort_symbols ())} dicts_ref declarations
 
   fun parse_declare_datatype_command dicts_ref get_token =
     let
@@ -3424,14 +3455,14 @@ local
       val key = cpc_symbol_key "parse_define" marked_name
       val name = cpc_symbol_name "parse_define" marked_name
       val _ =
-        if set_member (!cpc_reserved_symbols) key orelse
-           set_member (!cpc_reserved_symbols) name then
+        if set_member (!(cpc_reserved_symbols ())) key orelse
+           set_member (!(cpc_reserved_symbols ())) name then
           raise ERR "parse_define"
             ("CPC definition may not shadow builtin symbol " ^ name)
-        else if set_member (!cpc_proof_term_symbols) key then
+        else if set_member (!(cpc_proof_term_symbols ())) key then
           raise ERR "parse_define"
             ("duplicate CPC declaration or definition of symbol " ^ name)
-        else if set_member (!cpc_source_term_symbols) key orelse
+        else if set_member (!(cpc_source_term_symbols ())) key orelse
                 Option.isSome (Redblackmap.peek (#2 (!dicts_ref), key)) then
           raise ERR "parse_define"
             ("CPC definition may not redefine source symbol " ^ name)
@@ -3504,8 +3535,8 @@ local
               add_term_provenance key provenance
             end
         | NONE => ()
-      val _ = cpc_proof_term_symbols :=
-        HOLset.add (!cpc_proof_term_symbols, key)
+      val _ = cpc_proof_term_symbols () :=
+        HOLset.add (!(cpc_proof_term_symbols ()), key)
     in
       ()
     end
@@ -4255,41 +4286,42 @@ local
   (* These lookup tables are only needed while elaborating a proof. The
      command spine already retains its terms and occurrence provenance. *)
   fun clear_parse_tables () =
-    (cpc_list_definitions := Redblackmap.mkDict String.compare;
-     cpc_list_names := [];
-     cpc_fp_private_parse_avoid := [];
-     cpc_fp_private_name_index := HOLset.empty String.compare;
-     cpc_fp_private_buckets := NONE;
-     cpc_fp_private_allocated := Term.empty_varset;
-     cpc_source_variables := Redblackmap.mkDict Term.var_compare;
-     cpc_source_images := Term.empty_varset;
-     cpc_reserved_source_scope := [];
-     cpc_term_provenances := Redblackmap.mkDict String.compare;
-     cpc_source_sort_symbols := HOLset.empty String.compare;
-     cpc_source_term_symbols := HOLset.empty String.compare;
-     cpc_proof_sort_symbols := HOLset.empty String.compare;
-     cpc_proof_term_symbols := HOLset.empty String.compare)
+    (cpc_list_definitions () := Redblackmap.mkDict String.compare;
+     cpc_list_names () := [];
+     cpc_fp_private_parse_avoid () := [];
+     cpc_fp_private_name_index () := HOLset.empty String.compare;
+     cpc_fp_private_buckets () := NONE;
+     cpc_fp_private_allocated () := Term.empty_varset;
+     cpc_source_variables () := Redblackmap.mkDict Term.var_compare;
+     cpc_source_images () := Term.empty_varset;
+     cpc_reserved_source_scope () := [];
+     cpc_term_provenances () := Redblackmap.mkDict String.compare;
+     cpc_source_sort_symbols () := HOLset.empty String.compare;
+     cpc_source_term_symbols () := HOLset.empty String.compare;
+     cpc_proof_sort_symbols () := HOLset.empty String.compare;
+     cpc_proof_term_symbols () := HOLset.empty String.compare)
 
   fun parse_stream_impl (dicts : dicts) version instream : proof =
     let
       (* Resolve once, here: everything downstream -- rule lookup, gating and
          diagnostics -- then works with a tested version. *)
       val version = resolve_version version
-      val _ = cpc_fp_private_bindings_ref := []
-      val _ = cpc_fp_private_buckets := SOME (Redblackmap.mkDict Int.compare)
-      val _ = cpc_fp_private_unbound_markers_ref := []
-      val _ = cpc_fp_private_identity_index := empty_private_identity_index ()
+      val _ = cpc_fp_private_bindings_ref () := []
+      val _ = cpc_fp_private_buckets () := SOME (Redblackmap.mkDict Int.compare)
+      val _ = cpc_fp_private_unbound_markers_ref () := []
+      val _ =
+        cpc_fp_private_identity_index () := empty_private_identity_index ()
       val _ = reset_term_intern ()
       (* The standalone skolem test helper also looks up this metadata. *)
-      val _ = cpc_forall_blocks := Redblackmap.mkDict Term.compare
-      val _ = cpc_reserved_symbols := legacy_reserved_symbols
+      val _ = cpc_forall_blocks () := Redblackmap.mkDict Term.compare
+      val _ = cpc_reserved_symbols () := legacy_reserved_symbols
       fun source_keys dictionary = Redblackmap.foldl
         (fn (key, _, set) =>
           if set_member legacy_reserved_symbols key then set
           else HOLset.add (set, key))
         (HOLset.empty String.compare) dictionary
-      val _ = cpc_source_sort_symbols := source_keys (#1 dicts)
-      val _ = cpc_source_term_symbols := source_keys (#2 dicts)
+      val _ = cpc_source_sort_symbols () := source_keys (#1 dicts)
+      val _ = cpc_source_term_symbols () := source_keys (#2 dicts)
       val known_ids = ref (HOLset.empty String.compare)
       val scope_snapshots = ref ([] : string HOLset.set list)
       val seen_steps = ref (Redblackmap.mkDict String.compare)
@@ -4340,18 +4372,18 @@ in
      or starts a fresh table in parse_stream_with_version before replay. *)
   fun with_cpc_checked_post_scope action input =
     let
-      val forall_blocks = !cpc_forall_blocks
-      val bindings = !cpc_fp_private_bindings_ref
-      val buckets = !cpc_fp_private_buckets
-      val unbound = !cpc_fp_private_unbound_markers_ref
-      val identities = !cpc_fp_private_identity_index
+      val forall_blocks = !(cpc_forall_blocks ())
+      val bindings = !(cpc_fp_private_bindings_ref ())
+      val buckets = !(cpc_fp_private_buckets ())
+      val unbound = !(cpc_fp_private_unbound_markers_ref ())
+      val identities = !(cpc_fp_private_identity_index ())
       fun restore () =
-        (cpc_forall_blocks := forall_blocks;
-         cpc_fp_private_bindings_ref := bindings;
-         cpc_fp_private_buckets := buckets;
-         cpc_fp_private_unbound_markers_ref := unbound;
-         cpc_fp_private_identity_index := identities)
-      fun run _ () = (cpc_shell_parents := []; action input)
+        (cpc_forall_blocks () := forall_blocks;
+         cpc_fp_private_bindings_ref () := bindings;
+         cpc_fp_private_buckets () := buckets;
+         cpc_fp_private_unbound_markers_ref () := unbound;
+         cpc_fp_private_identity_index () := identities)
+      fun run _ () = (cpc_shell_parents () := []; action input)
     in Portable.finally restore (with_cpc_intern_state run) () end
 
   fun parse_stream_with_version dicts version instream =
@@ -5753,41 +5785,51 @@ end
                      if key=symbol_key token then NONE else walk rest)
             in walk names end
       fun resolve environment
-          (whole as P.ConstructionOccurrence {value,role,token,children}) =
+          (P.ConstructionOccurrence {value,role,token,children}) =
         let
+          val arity = List.length children
           val _ = B.syntax_spend backend
-            (1 + IntInf.fromInt (List.length children))
+            (1 + IntInf.fromInt arity)
           fun rebuild children = P.ConstructionOccurrence
             {value=value,role=role,token=token,children=children}
+          fun resolve_children environment =
+            (* Keep delta_map's recursion bounded for wide operators. *)
+            if arity > 32 then Lib.DIFF
+              (rebuild (List.map (Lib.delta_apply (resolve environment))
+                children))
+            else
+              case Lib.delta_map (resolve environment) children of
+                Lib.SAME => Lib.SAME
+              | Lib.DIFF children => Lib.DIFF (rebuild children)
         in case role of
             P.ConstructionAtom =>
-              (case lookup token environment of NONE => whole
-               | SOME (stamp,occurrence) => P.ConstructionOccurrence
+              (case lookup token environment of NONE => Lib.SAME
+               | SOME (stamp,occurrence) => Lib.DIFF
+                   (P.ConstructionOccurrence
                    {value=value,role=P.ConstructionReference stamp,
-                    token=token,children=[occurrence]})
+                    token=token,children=[occurrence]}))
           | P.ConstructionLet names =>
               let
-                val rhs = List.map (resolve environment)
+                val rhs = List.map (Lib.delta_apply (resolve environment))
                   (List.take (children,List.length names))
                 (* Elaboration substitutes values, not occurrence roles.
                    Keep a term LET's lexical uses atomic; in particular a
                    use of c cannot supply the immediate slots of its RHS.
                    RHSs see the outer frame (simultaneous LET). *)
-                val body = resolve (extend (List.map #1 names) environment)
+                val body = Lib.delta_apply
+                  (resolve (extend (List.map #1 names) environment))
                   (List.last children)
-              in rebuild (rhs @ [body]) end
+              in Lib.DIFF (rebuild (rhs @ [body])) end
           | P.ConstructionBinder {variables,...} =>
               let val masks = List.concat (List.map (fn (key,name,_) =>
                     [key,symbol_key name]) variables)
-              in rebuild (List.map (resolve (extend masks environment))
-                children)
-              end
-          | _ => rebuild (List.map (resolve environment) children)
+              in resolve_children (extend masks environment) end
+          | _ => resolve_children environment
         end
       fun locate (term:'a F.constructed_term) : 'a F.constructed_term =
         {node= #node term,scope= #scope term,
          source_syntax= #source_syntax term,binder_blocks= #binder_blocks term,
-         occurrence=resolve empty (#occurrence term)}
+         occurrence=Lib.delta_apply (resolve empty) (#occurrence term)}
       fun define (name,term:'a F.constructed_term) =
         definitions := Redblackmap.insert
           (!definitions,symbol_key name,binding (#occurrence term))
@@ -5831,8 +5873,10 @@ end
         in result end
       fun sort raw = graph_parse_sort (#backend (#reader terms)) tokens
         (#parse_sort terms) (#sort_dictionary terms) raw
+      (* Keep the normalized raw syntax when this pass changes no children. *)
       fun graph_application raw = case raw of
-          RawList (RawAtom "_" :: RawAtom name :: indices) =>
+          RawList ((prefix as RawAtom "_") ::
+            (arguments as (marker as RawAtom name) :: indices)) =>
             if name = "BitVec" orelse name = "FloatingPoint" then
               let
                 val arity = if name = "BitVec" then 1 else 2
@@ -5842,22 +5886,28 @@ end
                    higher-order application form. The installed marker
                    recipe admits every literal/value index and its width
                    before constructing the authoritative HOL type. *)
-              in RawList (RawAtom "_" :: RawAtom name ::
-                List.map graph_application indices) end
-            else if indexed name then raw
-            else RawList (RawAtom "@" ::
-              List.map graph_application (RawAtom name :: indices))
+              in rebuild_application
+                (fn entries => prefix :: marker :: entries) indices end
+            else if indexed name then Lib.SAME
+            else Lib.DIFF (RawList (RawAtom "@" :: applications arguments))
         | RawList (RawAtom "_" :: arguments) =>
-            RawList (RawAtom "@" :: List.map graph_application arguments)
+            Lib.DIFF (RawList (RawAtom "@" :: applications arguments))
         | RawList ((head as RawList (RawAtom "_" :: _)) :: arguments) =>
-            RawList (head :: List.map graph_application arguments)
-        | RawList entries => RawList (List.map graph_application entries)
-        | RawAtom _ => raw
+            rebuild_application (fn entries => head :: entries) arguments
+        | RawList entries => rebuild_application Lib.I entries
+        | RawAtom _ => Lib.SAME
+      and rebuild_application prepend entries =
+        case Lib.delta_map graph_application entries of
+          Lib.SAME => Lib.SAME
+        | Lib.DIFF entries => Lib.DIFF (RawList (prepend entries))
+      and applications entries =
+        Lib.delta_apply (Lib.delta_map graph_application) entries
       fun parse raw : 'a F.constructed_term = (#locate locations) (
         case raw of
           RawList [RawAtom "@var", RawAtom name, ty] =>
             (#private_variable terms) (cpc_var_name name, sort ty)
-        | _ => tokens (graph_application (normalize_cpc_testers indexed raw))
+        | _ => tokens (Lib.delta_apply graph_application
+            (normalize_cpc_testers indexed raw))
             (#parse_from terms))
       fun raw_list context raw = case raw of RawList entries => entries
         | _ => error (context ^ " must be parenthesized")

@@ -57,27 +57,29 @@ struct
       Doc (references,Let (name,value,body))
     end
 
-  datatype frame = Documents of doc list | Bytes of string
+  datatype frame = Documents of doc list | Document of doc | Bytes of string
 
   fun render sink document =
     let
-      fun visit [] = ()
-        | visit (Bytes fragment :: pending) = (sink fragment;visit pending)
-        | visit (Documents [] :: pending) = visit pending
-        | visit (Documents (Doc (_,current) :: remaining) :: pending) =
-            case current of
-              Text fragment =>
-                (sink fragment;visit (Documents remaining :: pending))
-            | Reference name =>
-                (sink name;visit (Documents remaining :: pending))
-            | Concat children =>
-                visit (Documents children :: Documents remaining :: pending)
-            | Let (name,value,body) =>
-                (sink ("(let ((" ^ name ^ " ");
-                 visit (Documents [value] :: Bytes ")) " ::
-                   Documents [body] :: Bytes ")" ::
-                   Documents remaining :: pending))
+      fun resume [] = ()
+        | resume (Bytes fragment :: pending) = (sink fragment;resume pending)
+        | resume (Documents documents :: pending) = visit documents pending
+        | resume (Document child :: pending) = render_one child [] pending
+      and visit [] pending = resume pending
+        | visit (child :: remaining) pending =
+            render_one child remaining pending
+      and render_one (Doc (_,current)) remaining pending =
+        case current of
+          Text fragment => (sink fragment;visit remaining pending)
+        | Reference name => (sink name;visit remaining pending)
+        | Concat children => visit children (defer remaining pending)
+        | Let (name,value,body) =>
+            (sink ("(let ((" ^ name ^ " ");
+             render_one value [] (Bytes ")) " :: Document body :: Bytes ")" ::
+               defer remaining pending))
+      and defer [] pending = pending
+        | defer remaining pending = Documents remaining :: pending
     in
-      visit [Documents [document]]
+      render_one document [] []
     end
 end

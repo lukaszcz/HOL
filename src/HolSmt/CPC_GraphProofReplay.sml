@@ -58,8 +58,9 @@ struct
      assembly_hits : IntInf.int,assembly_misses : IntInf.int}
   datatype assembly_observation = AssemblyObservation of
     {graph : G.graph,hits : IntInf.int ref,misses : IntInf.int ref}
-  val assembly_observation = ref (NONE : assembly_observation option)
-  fun observe_assembly graph hit = case !assembly_observation of NONE => ()
+  val assembly_observation =
+    ThreadCell.new (fn () => (NONE : assembly_observation option))
+  fun observe_assembly graph hit = case !(assembly_observation ()) of NONE => ()
     | SOME (AssemblyObservation fields) =>
         if Portable.pointer_eq (graph,#graph fields) then
           let val cell = if hit then #hits fields else #misses fields
@@ -271,7 +272,8 @@ struct
         abort_after error
           [fn () => observer (ForcedAbort {serial = occurrence})]
       fun with_entailment_time operation =
-        Timeout.apply SmtResource.max_hypothesis_entailment_time operation ()
+        SmtResource.within_cpu_time
+          SmtResource.max_hypothesis_entailment_time operation ()
       fun validate_owned work =
         let val _ = Option.app (fn count => count := !count+1)
               validate_owned_count
@@ -5038,14 +5040,14 @@ struct
          GP.validate_with_work work preprocessing))
       fun run () =
         let
-          val _ = case !assembly_observation of NONE => ()
+          val _ = case !(assembly_observation ()) of NONE => ()
             | SOME _ => raise ERR "observed_replay" "observation reentry"
           val fields = {graph = graph,hits = ref (0 : IntInf.int),
                         misses = ref (0 : IntInf.int)}
-          val _ = assembly_observation := SOME (AssemblyObservation fields)
+          val _ = assembly_observation () := SOME (AssemblyObservation fields)
           val outcome = Exn.capture (fn () =>
             check_contradiction_preprocessed_with_work_using work input) ()
-          val _ = assembly_observation := NONE
+          val _ = assembly_observation () := NONE
         in (Exn.release outcome,(!(#hits fields),!(#misses fields))) end
       val ((((theorem,(hits,misses)),schemas),proofs),nodes) =
         protected (fn () => G.with_node_statistics graph scope (fn () =>
