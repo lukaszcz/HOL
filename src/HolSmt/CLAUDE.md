@@ -28,13 +28,16 @@ cvc5, Yices) with checked proof reconstruction.
 ```sh
 cd src/HolSmt
 Holmake <module>.uo    # compile one changed module, e.g. Z3_ProofReplay.uo
-Holmake                # library, both heaps, selftest.exe and drivers
+Holmake                # library, both heaps and drivers
+cd tests && Holmake    # test suite: selftest.exe and smttestheap
 ```
 
-Plain `Holmake` works here (no `--holstate` needed).  `Holmake` also builds
-the `smtheap` HOL heap and the conformance driver objects.  The external
-validation repository invokes those drivers directly with `bin/hol run`; no
-generated shell wrappers are kept in this source tree.  Style:
+Plain `Holmake` works here (no `--holstate` needed).  `tests/` holds the
+whole test suite and every module only tests reach; nothing in this
+directory may depend on it.  `Holmake` also builds the `smtheap` HOL heap
+and the conformance driver objects.  The external validation repository
+invokes those drivers directly with `bin/hol run`; no generated shell
+wrappers are kept in this source tree.  Style:
 `tools/h4pedant` from the repo root (no tabs, no trailing whitespace,
 < 80 columns).
 
@@ -54,8 +57,8 @@ Validation assets (corpora, coverage, runner scripts) live in the separate
   `$HOLSMT_VALIDATION_DIR/tools/run_selftest.sh --keep-going` — the sharded
   functional selftest.  **Never run `selftest.exe` directly/unsharded**: a
   single process exceeds 200 GB RSS and gets OOM-killed.  Deterministic
-  no-solver regressions go in `Unittest.sml`; solver-backed goals in
-  `selftest.sml` (testutils conventions).
+  no-solver regressions go in `tests/Unittest.sml`; solver-backed goals in
+  `tests/selftest.sml` (testutils conventions).
 - **G2** when the *emitted SMT-LIB* changes:
   `run_conformance_suite.py` with the relevant `--mode` flags.
 - **G3** closing a large piece of work: full selftest with both solvers +
@@ -121,7 +124,8 @@ proofs are assembled over them and realized once on the source terms.
 Only the public interface of the unchanged stock kernels is used — never
 add kernel operations, private kernel access, axioms or global graph
 constants, and never treat graph IDs/hashes/pointer equality as proof.
-`smtreplayheap` preloads these libraries for drivers and selftest shards.
+`smtreplayheap` preloads these libraries for drivers; `tests/smttestheap`
+adds the test-only modules for selftest shards.
 
 **Theory re-provers (shared by both replay engines):** arithmetic th-lemmas
 go through the `arith_prove` ladder (linear deciders, then the nonlinear SOS
@@ -138,8 +142,9 @@ theorems.
 
 Adding a Z3 proof rule touches, in order: corpus evidence
 (`record_z3_proof_corpus.py`), `Z3_Proof.sml` registry, `Z3_ProofParser.sml`
-(only for new premise shapes), `Z3_ProofReplay.sml` handler, `Unittest.sml`
-coverage, then the coverage manifest — the full checklist is in `README`.
+(only for new premise shapes), `Z3_ProofReplay.sml` handler,
+`tests/Unittest.sml` coverage, then the coverage manifest — the full
+checklist is in `README`.
 
 ## Support contract
 

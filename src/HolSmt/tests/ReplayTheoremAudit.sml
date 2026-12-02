@@ -476,10 +476,10 @@ let
   val candidates =
     List.mapPartial (fn candidate => candidate)
       [Option.map under (OS.Process.getEnv "HOLSMT_ROOT"),
-       SOME (OS.FileSys.getDir ()),
+       SOME (OS.Path.concat (OS.FileSys.getDir (), OS.Path.parentArc)),
        Option.map under (OS.Process.getEnv "HOLDIR")]
   fun is_source_directory directory =
-    readable (OS.Path.concat (directory, "Unittest.sml"))
+    readable (OS.Path.concat (directory, "HolSmtLib.sml"))
 in
   case List.find is_source_directory candidates of
     SOME directory => directory
@@ -593,16 +593,8 @@ in
 end
 
 fun consumer_files directory =
-let
-  val audit_sources =
-    ["ReplayTheoremAudit.sml", "Unittest.sml", "selftest.sml"]
-  fun is_consumer name =
-    String.isSuffix ".sml" name andalso
-    not (List.exists (fn audit_source => name = audit_source) audit_sources)
-in
   Listsort.sort String.compare
-    (List.filter is_consumer (directory_entries directory))
-end
+    (List.filter (String.isSuffix ".sml") (directory_entries directory))
 
 fun fold_qualified_references add tokens initial =
 let

@@ -10,14 +10,13 @@ CPC_ProofParser.sml     Parser for untrusted cvc5 CPC proof text.
 CPC_ProofReplay.sml     Kernel-checked replay of supported CPC rules.
 Holmakefile             Makefile for Holmake.  Also builds the smtheap HOL
                         heap, the preloaded smtreplayheap for proof drivers,
-                        selftest.exe, and smtfloat-diff.exe.
+                        and smtfloat-diff.exe.
 HolSmtLib.{sig,sml}     Entry point into HolSmtLib. Provides GENERIC_SMT_TAC
                         and derived tactics to call SMT solvers.
 HolSmtScript.sml        Various theorems for HolSmtLib.
 examples/               Runnable, end-user-oriented HolSmt examples.
 Library.sml             Common auxiliary functions, tracing.
 README                  This file.
-selftest.sml            HolSmtLib tests.
 SmtLib_Datatypes.sml    Shared SMT-LIB datatype translation support.
 SmtLib_Logics.sml       SMT-LIB 2 logics.
 SmtLib_Parser.sml       Parsing of SMT-LIB 2 benchmarks.
@@ -33,7 +32,10 @@ SmtStringProve.sml      Checked proofs for SMT-LIB String and RegLan operations.
 SmtResource.sml         Fixed checked-replay resource budget and diagnostics.
 SolverSpec.sml          Definition of SMT solvers.
 TRUSTED_CODE_BASE.md    Higher-order trusted-translation note.
-Unittest.{sig,sml}      Unit tests for HolSmtLib.
+tests/                  The test suite: selftest.sml, Unittest.{sig,sml},
+                        *Tests.sml, fixtures and the modules only tests
+                        reach.  Its Holmakefile builds selftest.exe, the
+                        smttestheap and the selftest shard logs.
 Yices.sml               Functions to invoke the Yices SMT solver.
 Z3.sml                  Functions to invoke the Z3 SMT solver.
 Z3_ProformaThms.sml     Proforma theorems, used for Z3 proof reconstruction.
@@ -46,13 +48,10 @@ SmtCheckedGraph.{sig,sml} Typed-graph entry points for checked Z3 and cvc5
 SmtReplay*.{sig,sml}    HolSmt-owned typed semantic graphs: source import,
                         occurrences, compact proof assembly, one-shot
                         realization, scoped caches and work accounting.
-SmtLib_Graph*, SmtLib_Owned*, SmtLib_Carrier*
+SmtLib_Graph*, SmtLib_Carrier*
                         Graph-native parsing, preprocessing and theory-law
                         support for checked replay.
-Z3_Graph*, CPC_Graph*, *OwnedValue*
-                        Graph-based Z3 and cvc5 CPC proof replay.
-*Tests.sml              Deterministic replay regressions, run from
-                        Unittest.sml and selftest.sml.
+Z3_Graph*, CPC_Graph*   Graph-based Z3 and cvc5 CPC proof replay.
 cvc_cpc_tac_driver.sml  cvc5 CPC conformance driver.
 smtfloatLib.{sig,sml}   Floating-point syntax and evaluation support.
 smtfloatScript.sml      Floating-point theory (smtfloatTheory).
@@ -269,8 +268,8 @@ logic.  Z3 4.14.1 is the exact tested anchor for this minor-series runtime
 policy.
 Use `$HOLSMT_VALIDATION_DIR/tools/verify_z3_versions.sh` to download representative Z3
 releases, run the proof-corpus gate, checked nonlinear replay smoke test and
-full `src/HolSmt/selftest.exe` checks, and record the exact versions verified
-in a JSON report.  Full nonlinear real replay checks require CSDP (`coinor-csdp`, or
+full `src/HolSmt/tests/selftest.exe` checks, and record the exact versions
+verified in a JSON report.  Full nonlinear real replay checks require CSDP (`coinor-csdp`, or
 `HOL4_CSDP_EXECUTABLE`) just as the Docker CI jobs do.
 The validation commands operate on installed official release binaries; source
 builds and patched solver binaries are outside the supported configuration.
@@ -569,8 +568,8 @@ or resource-gated diagnostic, or because the solver reports `sat`,
 `unknown` or an error.  No checked path falls back to an oracle.
 
 The `smtreplayheap` built by `Holmake` preloads these replay libraries (not
-solver entry points or workload state) for drivers and the sharded
-selftest.
+solver entry points or workload state) for drivers; the sharded selftest
+uses `tests/smttestheap`, which adds the test-only replay modules.
 
 Trusted-code-base boundary and soundness audit:
 
@@ -603,7 +602,7 @@ For a theorem-producing result, the trusted path is:
   wraps them with `SmtStr`, and encodes native string literals for the
   printer.  The decoder/encoder and their choice of SMT-LIB escape
   representation are trusted translation code, with deterministic round-trip
-  and range checks in `Unittest.sml`.
+  and range checks in `tests/Unittest.sml`.
 - Native HOL strings are first rewritten through the proved `str_inj`
   injectivity and operator-transfer theorems, including `STRLEN` after
   natural-to-integer transfer.  Injected HOL string literals retain their
@@ -676,10 +675,10 @@ CI and regression gate:
 
 The HolSmt selftest target is the CI gate for this boundary:
 
-- `selftest.sml` checks that theorem-producing Z3 proof tests return the
+- `tests/selftest.sml` checks that theorem-producing Z3 proof tests return the
   requested theorem and have no unexpected oracle or axiom tags.
 - `Z3.sml` checks tags immediately after `Z3_SMT_Prover` replay.
-- `Unittest.sml` contains deterministic regressions for the tag gate,
+- `tests/Unittest.sml` contains deterministic regressions for the tag gate,
   parser/typechecker audit edges, and `sat`/`unknown` negative outcomes.
 
 Any accepted `Z3_TAC` theorem with an unexpected oracle tag is a test failure.
@@ -848,7 +847,8 @@ heap and drivers with:
   bin/Holmake -C src/HolSmt
 
 The external validation runner should invoke the drivers directly through
-the own-build `smtreplayheap`, as do the Holmake selftest shards. On Poly/ML,
+the own-build `smtreplayheap`; the Holmake selftest shards use
+`tests/smttestheap`, built on top of it.  On Poly/ML,
 `.uo` files are source-loading manifests: starting from `smtheap` recompiles
 the replay libraries in every process. Build `smtreplayheap` incrementally
 in each tree/kernel; never copy a heap from another build. It preloads only
@@ -1063,8 +1063,8 @@ Adding support for a new Z3 proof rule:
   4. Add the checked replay handler in `src/HolSmt/Z3_ProofReplay.sml`, or add
      an explicit unsupported diagnostic if the proof certificate does not yet
      expose enough evidence for sound replay.
-  5. Add deterministic coverage in `src/HolSmt/Unittest.sml` and, when the raw
-     proof extraction rules change, in
+  5. Add deterministic coverage in `src/HolSmt/tests/Unittest.sml` and, when
+     the raw proof extraction rules change, in
      `$HOLSMT_VALIDATION_DIR/tools/tests/test_record_z3_proof_corpus.py`.
   6. Update the expected proof-rule manifest or corpus fixture only after the
      parser/replay status is intentional.

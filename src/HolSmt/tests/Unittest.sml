@@ -3672,7 +3672,7 @@ fun holsmtlib_z3_tac_datatype_flag_leakage_guard () =
 let
   fun existing path = OS.FileSys.access (path, [OS.FileSys.A_READ])
   val path =
-    if existing "HolSmtLib.sml" then "HolSmtLib.sml"
+    if existing "../HolSmtLib.sml" then "../HolSmtLib.sml"
     else "src/HolSmt/HolSmtLib.sml"
   val source = read_text_file path
 in
