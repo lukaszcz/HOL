@@ -1114,29 +1114,29 @@ struct
             "word-graph-schema-output"
             (boolSyntax.rhs (Thm.concl theorem))
           val allowed = Term.free_vars schematic
-          val seen = ref ([] : (term * unit) list)
+          (* A scan may cover one bit even when the input circuit is large. *)
+          val seen = SmtPointerTable.new
+            {hint = SmtResource.pointer_bucket, initial = 17,
+             ceiling = bucket_count}
           fun visit term =
-            case SmtPointerTable.peek (!seen) term of
-              SOME () => true
-            | NONE =>
-                let
-                  val _ = seen := (term, ()) :: !seen
-                  val locally_closed =
-                    if word_relation term then false
-                    else if is_word_projection term then
-                      let val word = Lib.fst (wordsSyntax.dest_index term)
-                      in
-                        if Term.is_var word andalso
-                           List.exists (fn variable =>
-                             Term.aconv variable word) allowed orelse
-                          wordsSyntax.is_word_literal word then true
-                        else false
-                      end
-                    else true
-                in
-                  locally_closed andalso
-                  List.all visit (SmtResource.term_children term)
-                end
+            if not (SmtPointerTable.mark seen term) then true
+            else let
+              val locally_closed =
+                if word_relation term then false
+                else if is_word_projection term then
+                  let val word = Lib.fst (wordsSyntax.dest_index term)
+                  in
+                    if Term.is_var word andalso
+                       List.exists (fn variable =>
+                         Term.aconv variable word) allowed orelse
+                      wordsSyntax.is_word_literal word then true
+                    else false
+                  end
+                else true
+            in
+              locally_closed andalso
+              List.all visit (SmtResource.term_children term)
+            end
         in visit (boolSyntax.rhs (Thm.concl theorem)) end
 
       fun relation_conversion term =
@@ -1952,28 +1952,28 @@ struct
      them doubled such replays.  A nested scope starts empty and the outer
      one is restored on every exit; outside a scope nothing is shared.  Node
      results stay per call: they depend on the node conversion. *)
-  val shared_schemas = ref (NONE : context option)
+  val shared_schemas = ThreadCell.new (fn () => (NONE : context option))
 
   fun with_shared_schemas action input =
     let
-      val outer = !shared_schemas
-      fun restore () = shared_schemas := outer
+      val outer = !(shared_schemas ())
+      fun restore () = shared_schemas () := outer
     in
-      shared_schemas := SOME (new_context_with_local_laws true);
+      shared_schemas () := SOME (new_context_with_local_laws true);
       (action input before restore ())
       handle error => (restore (); raise error)
     end
 
   fun clear_shared_schemas () =
-    case !shared_schemas of
+    case !(shared_schemas ()) of
       NONE => ()
-    | SOME _ => shared_schemas := SOME (new_context_with_local_laws true)
+    | SOME _ => shared_schemas () := SOME (new_context_with_local_laws true)
 
   (* The word and bit schemas, and their entry count, are the replay's;
      everything else, the proof schemas and frontier programs with their
      own count included, stays the call's. *)
   fun schema_sharing_context (fresh : context) : context =
-    case !shared_schemas of
+    case !(shared_schemas ()) of
       NONE => fresh
     | SOME shared =>
       let
@@ -2196,7 +2196,7 @@ struct
           fun timed () = SmtResource.profile_phase
             "skeleton/sat-search+checking" prove ()
           val law = phase "sat" (fn () =>
-            case !SmtSkeletonProve.sat_completion_observer of
+            case !(SmtSkeletonProve.sat_completion_observer ()) of
               NONE => timed ()
             | SOME observer =>
                 let val started = Time.now ()
@@ -2221,9 +2221,6 @@ struct
 
   fun prove_graph_using_in (context : context) node_conversion target =
     let
-      val input = SmtResource.dag_nodes_up_to maximum target
-      val _ = SmtResource.check_dag_size_for
-        "BitVector" "word-circuit-replay" input
       val graph = G.new ()
       val scope = G.root_scope graph
       val source = #node (G.import graph scope maximum target)
@@ -2258,14 +2255,12 @@ struct
   (* Retain the cheap completed-schema route for shallow word identities.
      The whole schema proof (word lowering AND SAT) closes on holes. Its
      typed root law is itself the complete compact proof, so no unused
-     operand-interior definitions need to be assembled. *)
+     operand-interior definitions need to be assembled. The callers check
+     the target's DAG size before selecting this proof path. *)
   fun prove_using_in (context : context) node_conversion target =
     let
       val _ = #refresh_caches context ()
       val context = proof_context context
-      val input = SmtResource.dag_nodes_up_to maximum target
-      val _ = SmtResource.check_dag_size_for
-        "BitVector" "word-circuit-replay" input
       exception WidePrefix
       fun root_schema () =
         let

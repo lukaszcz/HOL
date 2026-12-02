@@ -329,8 +329,7 @@ struct
       val _ = inventory roots
       val all_subterms = List.rev (!ordered)
       val features = (#infer analysis) state regime all_subterms roots
-        (fn predicate => Redblackmap.foldl
-          (fn (ty,_,found) => found orelse predicate ty) false types)
+        (fn predicate => Redblackmap.existsi (predicate o Lib.fst) types)
         (fn predicate => List.exists predicate declarations)
       val _ = List.app guard roots
       val _ = List.app (guard o #1) declarations

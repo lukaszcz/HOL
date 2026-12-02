@@ -26,9 +26,8 @@ struct
         end) t
 
   (* Keep future first-order string rungs under the shared replay bound. *)
-  val metis_limit : mlibMeter.limit = {time = SOME 1.0, infs = SOME 5000}
   fun with_metis_limit f =
-    Lib.with_flag (metisTools.limit, metis_limit)
+    SmtResource.with_metis_limit
       (HOLFlags.with_flags [(metisTools.metis_trace, 0)] f)
 
   fun unsupported theory t =
@@ -75,7 +74,12 @@ struct
     SmtResource.contains (is_named_const names) t
 
   fun list_element_type tm =
-    Lib.total listSyntax.dest_list_type (Term.type_of tm)
+    let val ty = Term.type_of tm in
+      if Type.is_vartype ty then NONE
+      else case Type.dest_thy_type ty of
+          {Thy = "list", Tyop = "list", Args = [element]} => SOME element
+        | _ => NONE
+    end
 
   (* Z3 uses the seq rule for both String and its polymorphic Seq extension.
      Phase 4 String has its own type.  Its constructor payload is an
@@ -83,27 +87,62 @@ struct
      native SmtSeqProve replayer. *)
   fun check_seq_type t =
     let
-      fun is_smtstr_value tm =
-        case boolSyntax.strip_comb tm of
-          (head, [_]) =>
-            Term.is_const head andalso
-            let val {Thy, Name, ...} = Term.dest_thy_const head
-            in Thy = "smtstring" andalso Name = "SmtStr" end
-        | _ => false
-      fun contains_sequence tm =
-        if is_smtstr_value tm then
-          false
-        else if Option.isSome (list_element_type tm) then
-          true
+      (* Probe at depth intervals, and save a completed absence only when
+         its descent reached another probe. Short subtrees take bounded
+         direct work, and the first such absence allocates the memo. *)
+      val interval = 8
+      val probes = ref 0w0
+      val memo = ref NONE
+      fun table () =
+        case !memo of SOME saved => saved
+        | NONE =>
+            let val saved = SmtPointerTable.new
+              {hint = SmtReplayImport.pointer_bucket 6,
+               initial = 67, ceiling = 4093}
+            in memo := SOME saved; saved end
+      fun smtstr head =
+        Term.is_const head andalso
+        (case Term.dest_thy_const head of
+           {Thy = "smtstring", Name = "SmtStr", ...} => true
+         | _ => false)
+      fun contains_sequence remaining tm =
+        if remaining > 0 orelse
+           not (Term.is_comb tm orelse Term.is_abs tm) then inspect remaining tm
         else
-          (let val (rator, rand) = Term.dest_comb tm
-           in contains_sequence rator orelse contains_sequence rand end
-           handle Feedback.HOL_ERR _ =>
-             (let val (_, body) = Term.dest_abs tm
-              in contains_sequence body end
-              handle Feedback.HOL_ERR _ => false))
+          let
+            val checkpoint = Word.+ (!probes, 0w1)
+            val _ = probes := checkpoint
+            fun uncached () =
+              if inspect interval tm then true
+              else
+                (if !probes = checkpoint then ()
+                 else SmtPointerTable.insert (table ()) tm ();
+                 false)
+          in
+            case !memo of
+              NONE => uncached ()
+            | SOME absent =>
+                (case SmtPointerTable.lookup absent tm of
+                   SOME () => false
+                 | NONE => uncached ())
+          end
+      and inspect remaining tm =
+        if Term.is_comb tm then
+          let
+            val (rator, rand) = Term.dest_comb tm
+            val next = remaining - 1
+          in not (smtstr rator) andalso
+             (Option.isSome (list_element_type tm) orelse
+              (contains_sequence next rator orelse contains_sequence next rand
+               handle Feedback.HOL_ERR _ => false))
+          end
+        else if Option.isSome (list_element_type tm) then true
+        else if Term.is_abs tm then
+          (contains_sequence (remaining - 1) (#2 (Term.dest_abs tm))
+           handle Feedback.HOL_ERR _ => false)
+        else false
     in
-      if contains_sequence t then nonstring_seq_error t else ()
+      if contains_sequence interval t then nonstring_seq_error t else ()
     end
 
   (* ':smtstr' is a type definition rather than a datatype, so evaluation
@@ -297,35 +336,32 @@ struct
 
   fun is_symbolic_string_goal t = mentions_any symbolic_string_names t
 
-  (* Refute inconsistent concat decompositions by exposing their finite list
-     representations.  The simplifier considers exactly the constructor
-     splits present in the literal/unit lists in the goal, so the work is
-     bounded by those input lengths rather than a recorded 2+2-versus-3
-     theorem. *)
+  (* Refute inconsistent string equalities by taking lengths. Z3 supplies
+     these equalities as conjuncts or as successive premises of a clause. *)
   fun bounded_concat_split_refute t =
     let
-      val (antecedent, consequence) = boolSyntax.dest_imp t
-      val _ = Term.aconv consequence boolSyntax.F orelse
+      val (antecedents, consequence) = boolSyntax.strip_imp_only t
+      val _ = not (null antecedents) andalso
+        Term.aconv consequence boolSyntax.F orelse
         raise ERR "bounded_concat_split_refute"
-          "concat split goal does not conclude false"
-      val antecedent_thm = Thm.ASSUME antecedent
+          "expected hypotheses implying false"
       val length_tm = Term.prim_mk_const
         {Thy = "smtstring", Name = "smtstr_len"}
-      fun length_equality conjunct =
-        let
-          val equality = simpLib.SIMP_RULE boolSimps.bool_ss
-            [smtstringz3Theory.seq_eq_def]
-            (Library.conj_elim (antecedent_thm, conjunct))
-          val length_equality = Thm.AP_TERM length_tm equality
-        in
-          simpLib.SIMP_RULE
-            (simpLib.++ (bossLib.srw_ss(), numSimps.REDUCE_ss))
-            [smtstringz3Theory.seq_unit_length,
-             smtstringTheory.smtstr_len_concat]
-            length_equality
-        end
-      val length_equalities =
-        List.map length_equality (boolSyntax.strip_conj antecedent)
+      fun length_equality premise =
+        Thm.AP_TERM length_tm (simpLib.SIMP_RULE boolSimps.bool_ss
+          [smtstringz3Theory.seq_eq_def] premise)
+      val congruences =
+        List.concat (List.map (List.map length_equality o
+          Drule.CONJUNCTS o Thm.ASSUME) antecedents)
+      val normalize_length = simpLib.SIMP_RULE
+        (simpLib.++ (simpLib.++ (bossLib.srw_ss(), numSimps.REDUCE_ss),
+                     wordsLib.WORD_ss))
+        [smtstringz3Theory.char_word18_w2n_n2w,
+         smtstringz3Theory.seq_nth_i_mod_2exp18,
+         smtstringz3Theory.seq_nth_i_bound,
+         smtstringz3Theory.seq_unit_length,
+         smtstringTheory.smtstr_len_concat]
+      val length_equalities = List.map normalize_length congruences
       val contradiction = Tactical.TAC_PROOF
         ((List.map Thm.concl length_equalities, boolSyntax.F),
          intLib.ARITH_TAC)
@@ -333,7 +369,8 @@ struct
         (fn (premise, proof) => Drule.PROVE_HYP premise proof)
         contradiction length_equalities
     in
-      Thm.DISCH antecedent contradiction
+      List.foldr (fn (premise, proof) => Thm.DISCH premise proof)
+        contradiction antecedents
     end
 
   (* Certificate numerals select one length schema and four position schemas.
@@ -631,7 +668,7 @@ struct
                 (prove_alias_metis symbolic_lemmas) target))
                (fn () =>
               with_metis_limit (fn () =>
-                Tactical.prove (target,
+                Tactical.default_prover (target,
                   Tactical.THEN
                     (bossLib.RW_TAC
                        (simpLib.++
@@ -927,7 +964,7 @@ struct
               reconstruct a fact. *)
            profile "regex(4)(normalized-metis)"
              (fn target => with_metis_limit (fn () =>
-               Tactical.prove (target,
+               Tactical.default_prover (target,
                  Tactical.THEN
                    (bossLib.RW_TAC
                       (simpLib.++
@@ -1622,7 +1659,7 @@ struct
           val proved =
             SmtResource.or_else (fn () =>
             profile "char(1)(bitblast)"
-              (fn t => Tactical.prove (t, Library.replay_BBLAST_TAC))
+              (fn t => Tactical.default_prover (t, Library.replay_BBLAST_TAC))
               normalized_target)
               (fn () =>
                profile "char(2)(unsupported)" (unsupported "char")

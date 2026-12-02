@@ -1295,7 +1295,7 @@ struct
       SmtResource.with_resource_step_time "Bag" "bag-condition-splitting"
         (fn t =>
           (admit t;with_rewrites (bag_rewrites_for t)
-            (fn {convert,simp,full_simp,...} => Tactical.prove (t,
+            (fn {convert,simp,full_simp,...} => Tactical.default_prover (t,
               Tactical.THEN (simp,
                 Tactical.THEN (Tactical.REPEAT (goal Tactic.STRIP_TAC),
                   Tactical.THEN

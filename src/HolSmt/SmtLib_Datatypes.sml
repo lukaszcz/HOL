@@ -74,9 +74,17 @@ struct
 
   (* Type dependencies follow declaration order. Selector name collisions
      prefer the most recently requested group. Store each group once in
-     both orders so repeated elaborations cannot accumulate lookup rows. *)
-  val cache = ref
-    {defined = [] : cache_entry list, active = [] : cache_entry list}
+     both orders so repeated elaborations cannot accumulate lookup rows.
+     The cache lives in the context, like the types it names: a group
+     defined in a pinned context (Context.with_context) is dropped with
+     the pin, and another context defines its own. *)
+  type cache = {defined : cache_entry list, active : cache_entry list}
+  val cache_slot : cache Context.Data.slot = Context.Data.new {
+    name = "SmtLib_Datatypes.cache",
+    empty = {defined = [], active = []},
+    pp = fn {defined, ...} : cache =>
+      Int.toString (length defined) ^ " SMT-LIB datatype groups"}
+  fun cache () = Context.Data.get cache_slot (Context.snapshot ())
 
   fun node (P.Located {node, ...}) = node
 
@@ -94,6 +102,8 @@ struct
 
   fun member x xs = List.exists (fn y => x = y) xs
 
+  val empty_avoid = Redblackset.empty String.compare
+
   fun first_existing used base n =
     let val candidate = if n = 0 then base else base ^ "_" ^ Int.toString n
     in
@@ -101,24 +111,45 @@ struct
       else candidate
     end
 
+  fun fresh_name_avoiding used avoid base =
+    first_existing (fn name => avoid name orelse used name) base 0
+
   fun fresh_name used avoid base =
-    first_existing (fn name => member name avoid orelse used name) base 0
+    fresh_name_avoiding used (fn name => member name avoid) base
+
+  fun fresh_indexed_name used avoid base =
+    fresh_name_avoiding used (fn name => Redblackset.member (avoid, name)) base
 
   fun type_name_used name = not (List.null (Type.decls name))
 
   fun const_name_used name = not (List.null (Term.decls name))
 
+  fun type_name_base smt = "smtlib_dt_" ^ sanitize smt
+  fun const_name_base prefix smt = prefix ^ sanitize smt
+
   fun fresh_type_name avoid smt =
-    fresh_name type_name_used avoid ("smtlib_dt_" ^ sanitize smt)
+    fresh_name type_name_used avoid (type_name_base smt)
 
   fun fresh_const_name avoid prefix smt =
-    fresh_name const_name_used avoid (prefix ^ sanitize smt)
+    fresh_name const_name_used avoid (const_name_base prefix smt)
 
   fun assoc_smt smt pairs =
     Option.map #hol (List.find (fn {smt = n, ...} => n = smt) pairs)
 
   fun assoc_hol hol (pairs : name_pair list) =
     Option.map #smt (List.find (fn {hol = n, ...} => n = hol) pairs)
+
+  fun name_lookup key value (pairs : name_pair list) =
+    case pairs of
+      _ :: _ :: _ :: _ :: _ =>
+        let
+          (* Insert the first occurrence last to preserve list lookup order. *)
+          val index = List.foldr (fn (pair, table) =>
+            Redblackmap.insert (table, key pair, value pair))
+            (Redblackmap.mkDict String.compare) pairs
+        in fn name => Redblackmap.peek (index, name) end
+    | _ => fn name =>
+        Option.map value (List.find (fn pair => key pair = name) pairs)
 
   fun add_name kind ({types, constructors, selectors, testers} : name_map)
       pair =
@@ -204,17 +235,17 @@ struct
     | _ => raise ERR "sort_to_pretype"
         "FloatingPoint sort expects exponent and significand indices"
 
-  fun sort_to_pretype type_names params sort =
+  fun sort_to_pretype_with lookup_type lookup_param sort =
     let
-      fun self s = sort_to_pretype type_names params s
+      fun self s = sort_to_pretype_with lookup_type lookup_param s
       fun sort_name name args =
-        case assoc_smt name params of
+        case lookup_param name of
           SOME hol_param =>
             if List.null args then PD.dVartype hol_param
             else raise ERR "sort_to_pretype"
               ("type parameter '" ^ name ^ "' used with arguments")
         | NONE =>
-            (case assoc_smt name type_names of
+            (case lookup_type name of
                SOME hol_ty =>
                  PD.dTyop {Tyop = hol_ty, Thy = NONE, Args = args}
              | NONE =>
@@ -246,6 +277,10 @@ struct
           else sort_name (node head) (List.map self args)
     end
 
+  fun sort_to_pretype type_names params =
+    sort_to_pretype_with (fn name => assoc_smt name type_names)
+      (fn name => assoc_smt name params)
+
   fun constructor_args ty =
     case Lib.total Type.dom_rng ty of
       NONE => []
@@ -270,17 +305,17 @@ struct
       (Term.list_mk_comb (ctor, vars), vars)
     end
 
+  fun selector_matches selector constructor
+      ({selector_smt, selector_hol, constructor_smt, constructor_hol, ...}
+        : selector_info) =
+    (selector = selector_smt orelse selector = selector_hol) andalso
+    (constructor = constructor_smt orelse constructor = constructor_hol)
+
   fun lookup_selector selector constructor =
-    let
-      fun matches
-          ({selector_smt, selector_hol, constructor_smt, constructor_hol, ...}
-            : selector_info) =
-        (selector = selector_smt orelse selector = selector_hol) andalso
-        (constructor = constructor_smt orelse constructor = constructor_hol)
-    in
-      Lib.get_first (fn {selectors, ...} => List.find matches selectors)
-        (#active (!cache))
-    end
+    Lib.get_first
+      (fn {selectors, ...} =>
+         List.find (selector_matches selector constructor) selectors)
+      (#active (cache ()))
 
   fun entries TypeName ({types, ...} : name_map) = types
     | entries ConstructorName {constructors, ...} = constructors
@@ -295,11 +330,11 @@ struct
       fun alloc ((name, _), (avoid, names)) =
         let
           val smt = node name
-          val hol = fresh_type_name avoid smt
+          val hol = fresh_indexed_name type_name_used avoid (type_name_base smt)
         in
-          (hol :: avoid, {smt = smt, hol = hol} :: names)
+          (Redblackset.add (avoid, hol), {smt = smt, hol = hol} :: names)
         end
-      val (_, names) = List.foldl alloc ([], []) group
+      val (_, names) = List.foldl alloc (empty_avoid, []) group
     in
       List.rev names
     end
@@ -310,12 +345,11 @@ struct
         let
           val smt = node param
           val base = "'smtlib_dt_" ^ sanitize smt
-          fun used name = member name avoid
-          val hol = fresh_name used avoid base
+          val hol = fresh_indexed_name (Lib.K false) avoid base
         in
-          (hol :: avoid, {smt = smt, hol = hol} :: names)
+          (Redblackset.add (avoid, hol), {smt = smt, hol = hol} :: names)
         end
-      val (_, names) = List.foldl alloc ([], []) params
+      val (_, names) = List.foldl alloc (empty_avoid, []) params
     in
       List.rev names
     end
@@ -329,57 +363,73 @@ struct
           P.DatatypeConstructor (name, _, _) =>
             let
               val smt = node name
-              val hol = fresh_const_name avoid "smtlib_dt_ctor_" smt
+              val hol = fresh_indexed_name const_name_used avoid
+                (const_name_base "smtlib_dt_ctor_" smt)
             in
-              (hol :: avoid, {smt = smt, hol = hol} :: names)
+              (Redblackset.add (avoid, hol), {smt = smt, hol = hol} :: names)
             end
       val constructors = List.concat (List.map constructors_of_decl group)
-      val (_, names) = List.foldl alloc ([], []) constructors
+      val (_, names) = List.foldl alloc (empty_avoid, []) constructors
     in
       List.rev names
     end
 
-  fun elaborate_decl type_names ctor_names decl =
+  fun elaborate_decl_with lookup_type lookup_constructor decl =
     case node decl of
       P.DatatypeDecl (params, constructors) =>
         let
           val param_names = allocate_params params
+          val lookup_param = name_lookup #smt #hol param_names
           fun selector_pretype selector =
             case node selector of
               P.DatatypeSelector (_, sort) =>
-                sort_to_pretype type_names param_names sort
+                sort_to_pretype_with lookup_type lookup_param sort
           fun constructor constructor =
             case node constructor of
               P.DatatypeConstructor (name, _, selectors) =>
                 (option_get ("missing constructor name map for " ^ node name)
-                   (assoc_smt (node name) ctor_names),
+                   (lookup_constructor (node name)),
                  List.map selector_pretype selectors)
         in
           (param_names, PD.Constructors (List.map constructor constructors))
         end
 
+  fun elaborate_decl type_names ctor_names =
+    elaborate_decl_with (name_lookup #smt #hol type_names)
+      (name_lookup #smt #hol ctor_names)
+
   fun cached_type_names () =
     List.concat (List.map (fn {result, ...} => #types (#names result))
-      (#defined (!cache)))
+      (#defined (cache ())))
 
   fun build_names_and_asts group =
     let
       val type_names = allocate_type_names group
-      val available_type_names = type_names @ cached_type_names ()
+      val lookup_type = name_lookup #smt #hol type_names
+      val cached_types = cached_type_names ()
+      fun lookup_available_type name =
+        case lookup_type name of
+          SOME hol => SOME hol
+        | NONE => assoc_smt name cached_types
       val ctor_names = allocate_constructors group
+      val lookup_constructor = name_lookup #smt #hol ctor_names
       val base_names =
         List.foldl (fn (pair, acc) => add_name TypeName acc pair)
           empty_name_map type_names
       val base_names =
         List.foldl (fn (pair, acc) => add_name ConstructorName acc pair)
           base_names ctor_names
+      val previous_selectors = List.concat (List.map (fn {selectors, ...} =>
+        List.map #selector_hol selectors) (#defined (cache ())))
+      fun selector_used name =
+        member name previous_selectors orelse const_name_used name
       fun one ((name, decl), (names, asts, selector_infos, selector_avoid,
             tester_avoid)) =
         let
           val hol_ty = option_get ("missing type name map for " ^ node name)
-            (assoc_smt (node name) type_names)
+            (lookup_type (node name))
           val (param_names, form) =
-            elaborate_decl available_type_names ctor_names decl
+            elaborate_decl_with lookup_available_type lookup_constructor decl
           fun constructor_data constructor =
             case node constructor of
               P.DatatypeConstructor (ctor_name, tester, selectors) =>
@@ -387,11 +437,12 @@ struct
                   val ctor_smt = node ctor_name
                   val ctor_hol = option_get
                     ("missing constructor name map for " ^ ctor_smt)
-                    (assoc_smt ctor_smt ctor_names)
+                    (lookup_constructor ctor_smt)
                   val tester_smt =
                     (case node tester of P.DatatypeTester t => "is " ^ node t)
-                  val tester_hol = fresh_name const_name_used tester_avoid
-                    ("smtlib_dt_is_" ^ sanitize ctor_smt)
+                  val tester_hol =
+                    fresh_indexed_name const_name_used tester_avoid
+                      ("smtlib_dt_is_" ^ sanitize ctor_smt)
                 in
                   (ctor_smt, ctor_hol, tester_smt, tester_hol, selectors)
                 end
@@ -400,7 +451,7 @@ struct
               P.DatatypeDecl (_, constructors) =>
                 List.map constructor_data constructors
           fun add_tester ((_, _, tester_smt, tester_hol, _), (avoid, acc)) =
-            (tester_hol :: avoid,
+            (Redblackset.add (avoid, tester_hol),
              add_name TesterName acc {smt = tester_smt, hol = tester_hol})
           val (tester_avoid, names) =
             List.foldl add_tester (tester_avoid, names) constructor_datas
@@ -412,14 +463,14 @@ struct
                   P.DatatypeSelector (selector_name, _) =>
                     let
                       val smt = node selector_name
-                      val hol = fresh_name const_name_used avoid
+                      val hol = fresh_indexed_name selector_used avoid
                         ("smtlib_dt_sel_" ^ sanitize smt)
                       val info = {
                         selector_smt = smt, selector_hol = hol,
                         constructor_smt = ctor_smt,
                         constructor_hol = ctor_hol, field_index = i}
                     in
-                      (i + 1, hol :: avoid,
+                      (i + 1, Redblackset.add (avoid, hol),
                        add_name SelectorName names {smt = smt, hol = hol},
                        info :: infos)
                     end
@@ -436,9 +487,7 @@ struct
            selector_avoid, tester_avoid)
         end
       val (names, asts, selectors, _, _) =
-        List.foldl one (base_names, [], [],
-          List.concat (List.map (fn {selectors, ...} =>
-            List.map #selector_hol selectors) (#defined (!cache))), []) group
+        List.foldl one (base_names, [], [], empty_avoid, empty_avoid) group
     in
       (List.rev asts, names, selectors, ctor_names)
     end
@@ -481,16 +530,17 @@ struct
         tyinfos = tyinfos, selectors = selectors, constructors = constructors}
       val entry = {key = key, result = result, selectors = selectors,
         constructors = constructors}
-      val {defined, active} = !cache
-      val _ = cache := {defined = entry :: defined, active = entry :: active}
+      val {defined, active} = cache ()
+      val _ = Context.Data.write cache_slot
+        {defined = entry :: defined, active = entry :: active}
     in
       result
     end
 
-  fun define_datatype_group (group : datatype_group) =
+  fun lookup_or_define_group (group : datatype_group) =
     let
       val key = group_key group
-      val {defined, active} = !cache
+      val {defined, active} = cache ()
       (* Rebuild the prefix only when a cached group was found. *)
       fun take_cached [] = NONE
         | take_cached ((entry : cache_entry) :: rest) =
@@ -505,11 +555,17 @@ struct
           else (case take_cached rest of
               NONE => define_new_group key group
             | SOME (found, remaining) =>
-                (cache := {defined = defined,
+                (Context.Data.write cache_slot {defined = defined,
                    active = found :: entry :: remaining};
                  #result found))
       | [] => define_new_group key group
     end
+
+  (* Defining looks a group up in the cache and defines it if missing:
+     two threads in one context must not define the same group twice. *)
+  val elaboration = Lock.new "SmtLib_Datatypes.elaboration"
+  fun define_datatype_group group =
+    Lock.synchronized elaboration (fn () => lookup_or_define_group group)
 
   fun define_datatype (name : string located, decl : datatype_decl) =
     define_datatype_group [(name, decl)]
@@ -528,12 +584,13 @@ struct
         decls))
     end
 
-  fun mk_selector_case ({selector, constructor, scrutinee} : selector_case) =
+  fun selector_case_with lookup
+      ({selector, constructor, scrutinee} : selector_case) =
     let
       val info = option_get
         ("unknown datatype selector '" ^ selector ^ "' for constructor '" ^
          constructor ^ "'")
-        (lookup_selector selector constructor)
+        (lookup selector constructor)
       val ty = Term.type_of scrutinee
       val result_ty =
         (case find_constructor ty (#constructor_hol info) of
@@ -558,6 +615,8 @@ struct
         List.map branch (constructors_of_type ty))
     end
 
+  val mk_selector_case = selector_case_with lookup_selector
+
   fun mk_tester_case ({constructor, scrutinee} : tester_case) =
     let
       val ty = Term.type_of scrutinee
@@ -566,7 +625,7 @@ struct
         let val name = const_name ctor in
           name = constructor orelse List.exists (fn {constructors, ...} =>
             List.exists (fn {smt, hol} => constructor = smt andalso name = hol)
-              constructors) (#active (!cache))
+              constructors) (#active (cache ()))
         end
       val target =
         case List.find matches constructors of
@@ -589,14 +648,7 @@ struct
       fun type_entry ((name, _), hol_type) =
         {smt_name = node name, hol_type = hol_type}
 
-      val lookup_name =
-        case constructors of
-          _ :: _ :: _ :: _ :: _ =>
-            let val names = List.foldr (fn ({hol, smt}, table) =>
-                  Redblackmap.insert (table, hol, smt))
-                  (Redblackmap.mkDict String.compare) constructors
-            in fn name => Redblackmap.peek (names, name) end
-        | _ => fn name => assoc_hol name constructors
+      val lookup_name = name_lookup #hol #smt constructors
 
       fun constructor_entry hol_type ctor =
         let
@@ -644,7 +696,10 @@ struct
       {types = ListPair.map type_entry (group, hol_types),
        constructors = entries,
        selectors = selector_entries selectors,
-       mk_selector_case = mk_selector_case,
+       (* The group's own selectors: another thread may since have made a
+          newer group with the same SMT names active. *)
+       mk_selector_case = selector_case_with (fn selector => fn constructor =>
+         List.find (selector_matches selector constructor) selectors),
        mk_tester_case = mk_tester_case}
     end
 

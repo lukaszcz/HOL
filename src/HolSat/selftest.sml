@@ -56,7 +56,7 @@ local
       fun run _ (cnf,outfile) =
         (calls := !calls + 1;
          paths := [cnf,outfile,outfile^".proof",outfile^".stats"] @
-           (case input of NONE => [!dimacsTools.tmp_name] | SOME _ => []);
+           (case input of NONE => [!(dimacsTools.tmp_name ())] | SOME _ => []);
          put outfile "UNSAT\n";
          put (outfile^".proof") "sentinel proof";
          put (outfile^".stats") "sentinel stats";
@@ -142,7 +142,7 @@ local
       fun run _ (cnf,outfile) =
         (calls := !calls + 1;
          paths := [cnf,outfile,outfile^".proof",outfile^".stats"] @
-           (case input of NONE => [!dimacsTools.tmp_name] | SOME _ => []);
+           (case input of NONE => [!(dimacsTools.tmp_name ())] | SOME _ => []);
          ready := exists cnf;
          put outfile answer;
          put (outfile^".proof") "sentinel proof";
@@ -312,12 +312,14 @@ local
       callback_case NONE "SAT -1 -2 0\n" NONE NONE GEN_SAT
         (fn Exn.Exn satTools.satCheckError => true | _ => false))
 
-  val _ = control "SAT model checking keeps the last equality for an atom"
+  val _ = control "SAT model checking handles duplicate and nested atoms"
     (fn () =>
       let
         val first = ``(f : (bool -> bool) -> bool) (\x. x)``
         val second = ``(f : (bool -> bool) -> bool) (\y. y)``
         val negative = mk_neg second
+        val inner = ``~(p:bool)``
+        val outer = ``(g:bool -> bool) p``
         fun checks model goal =
             let val th = satTools.satCheck model goal
             in null (hyp th) andalso
@@ -325,7 +327,10 @@ local
             end
       in checks [first, second] first andalso
          checks [first, negative] (mk_neg first) andalso
-         checks [negative, first] second
+         checks [negative, first] second andalso
+         checks [inner, outer] (mk_conj (outer,inner)) andalso
+         checks [mk_conj (first,negative), outer]
+           (mk_conj (mk_neg first,outer))
       end)
 
   val _ = control "SAT observation scopes retire on failure and reject reentry"
@@ -585,6 +590,35 @@ local
           (fn conf => (GEN_SAT conf; false)
             handle SAT_cex th => checked expected th)
       end)
+  val _ = control "ordinary DPLL preserves clausal refutations and models"
+    (fn () =>
+      let
+        val goal = ``~(p /\ (~p \/ q) /\ ~q)``
+        val invalid = ``~(p /\ (~p \/ q))``
+        val (cnfv,_,lfn,clauses) = def_cnf.to_cnf false (mk_neg invalid)
+        val (_,initial,_,_) = dpll.prepareDPLL (cnfv,lfn,clauses)
+        val expected = case dpll.CoreDPLL initial of
+            dpll.Sat f => concl (dpll.mk_model_thm cnfv lfn invalid f)
+          | dpll.Unsat _ => raise Fail "expected a DPLL countermodel"
+      in
+        cnfv = NONE andalso Redblackmap.numItems lfn = 0 andalso
+        measured (internal (set_term goal base_config))
+          (fn conf => checked goal (GEN_SAT conf)) andalso
+        measured (internal (set_term invalid base_config))
+          (fn conf => (GEN_SAT conf; false)
+            handle SAT_cex th => checked expected th)
+      end)
+  val _ = control "ordinary DPLL rejects inconsistent prepared clauses"
+    (fn () =>
+      let
+        val goal = ``~(p /\ ~p)``
+        val (cnfv,_,lfn,clauses) = def_cnf.to_cnf false (mk_neg goal)
+        val (literal,_) = Array.sub (clauses,0)
+        val _ = Array.update (clauses,0,(literal,TRUTH))
+      in
+        (dpll.DPLL_TAUT_PREPARED goal cnfv lfn clauses; false)
+        handle HOL_ERR error => Feedback.top_function_of error = "MP"
+      end)
   val _ = control "proof-only missing-solver CNF and compound SAT contracts"
     (fn () => measured (internal (config cnf))
         (fn conf => checked (mk_neg cnf) (GEN_SAT_PROVE_ONLY conf)) andalso
@@ -593,11 +627,11 @@ local
       sat_only (set_term F base_config))
   val _ = control "missing solvers do not write generated DIMACS"
     (fn () =>
-      let val previous = !dimacsTools.tmp_name
+      let val previous = !(dimacsTools.tmp_name ())
           val conf = internal (set_term valid base_config)
       in checked valid (GEN_SAT conf) andalso
          checked valid (GEN_SAT_PROVE_ONLY conf) andalso
-         !dimacsTools.tmp_name = previous
+         !(dimacsTools.tmp_name ()) = previous
       end)
   val _ = control "DPLL negative units preserve the model and refutation"
     (fn () =>
@@ -700,9 +734,61 @@ local
           (Redblackmap.mkDict Term.var_compare) (Array.fromList []))) andalso
         refute F andalso measured (internal (config invalid)) sat_only andalso
         refute nonunit andalso refute negative_units andalso
+        measured (internal (config ``~p /\ ~q /\ (~r \/ s)``)) sat_only andalso
         refute positive_units andalso
         measured (internal (set_term valid base_config))
           (fn conf => checked valid (GEN_SAT_PROVE_ONLY conf))
+      end)
+  val _ = control "proof-only DPLL preserves negative unit hypotheses and tags"
+    (fn () =>
+      let
+        val source = ``~(P (x:'a):bool) /\ (P x \/ y) /\ ~y``
+        val marker = ``marker:bool``
+        val (_,_,lfn,clauses) = def_cnf.explicit_cnf NONE (mk_neg source)
+        val oracle = tag (mk_oracle_thm "dpll_test_oracle" ([],T))
+        val axiom = Tag.ax_tag (Nonce.mk "dpll_test_axiom")
+        val tagged = Array.tabulate (Array.length clauses, fn i =>
+          let val (clause,th) = Array.sub (clauses,i) in
+            (clause, if i = 0 then add_tag (oracle,ADD_ASSUM marker th)
+                     else add_tag (axiom,th))
+          end)
+      in
+        case dpll.DPLL_REFUTE lfn tagged of
+            SOME th =>
+              let val (oracles,axioms) = Tag.dest_tag (tag th)
+              in concl th ~~ F andalso length (hyp th) = 2 andalso
+                 List.exists (aconv marker) (hyp th) andalso
+                 List.exists (aconv source) (hyp th) andalso
+                 List.exists (fn name => name = "dpll_test_oracle") oracles
+                 andalso axioms = #2 (Tag.dest_tag axiom)
+              end
+          | NONE => false
+      end)
+  val _ = control "proof-only DPLL rewrites schematic negative units"
+    (fn () =>
+      let
+        val universal = ``!(x:bool). ~(P x)``
+        val (x,_) = dest_forall universal
+        val term_unit = SPEC x (ASSUME universal)
+        val term_instance = ASSUME ``(P:bool->bool) y``
+        val parameter = Type.mk_vartype "'a"
+        val atom = mk_comb (boolSyntax.mk_arb (Type.--> (parameter,bool)),
+                            boolSyntax.mk_arb parameter)
+        val type_unit = SPEC atom (ASSUME ``!b:bool. ~b``)
+        val type_instance = ASSUME (Term.inst [parameter |-> bool] atom)
+        val lfn = Redblackmap.mkDict Term.var_compare
+        fun refutes unit instance =
+          let val clauses = Array.fromList (List.map (fn th => (concl th,th))
+                [unit,instance])
+          in
+            case dpll.DPLL_REFUTE lfn clauses of
+                SOME th => concl th ~~ F andalso
+                  HOLset.equal (hypset th,
+                    HOLset.union (hypset unit,hypset instance))
+              | NONE => false
+          end
+      in refutes term_unit term_instance andalso
+         refutes type_unit type_instance
       end)
   val _ = control "ordinary missing-proof checked UNSAT/model contracts"
     (fn () => measured
@@ -764,6 +850,15 @@ local
       trace_proves (roots @ backward) cnf andalso
       trace_proves (roots @ forward) ``(p \/ p) /\ ~p`` andalso
       trace_proves (roots @ [3,0] @ forward) cnf)
+  val _ = control "explicit certificate reuses DIMACS numbering without a file"
+    (fn () =>
+      let
+        val previous = !(dimacsTools.tmp_name ())
+        (* The first clause numbers q before p. Resolve p, then q. *)
+        val bytes = [2,0,2,0,4,3,0,6,1,0,7,4,2,2,1,0]
+      in trace_proves bytes ``(p \/ q) /\ (~p /\ ~q)`` andalso
+         !(dimacsTools.tmp_name ()) = previous
+      end)
   val _ = control "binary resolution: malformed/incomplete traces reject"
     (fn () => List.all (fn bytes => bad_trace bytes cnf)
       [[], [128], [2,0], [2,0,0], [0,0,0], [6,0,0],
@@ -892,6 +987,28 @@ local
          replay [68,0,0] bad_index
       end)
 
+  val _ = control "repeated root uses a replaced clause entry"
+    (fn () =>
+      let
+        val p = mk_var ("p",bool)
+        val q = mk_var ("q",bool)
+        val premise = mk_conj (p,q)
+        val clauses = Array.fromList [(p,ASSUME p)]
+        val lfn = Redblackmap.mkDict Term.var_compare
+        val results = Dynarray.array (2,TRUTH)
+        val prepare = minisatResolve.cached_root_preparation lfn
+          minisatResolve.empty_root_context clauses results
+        val _ = prepare 0 0
+        val _ = Array.update (clauses,0,(p,CONJUNCT1 (ASSUME premise)))
+        val _ = prepare 0 1
+        val first = Dynarray.sub (results,0)
+        val second = Dynarray.sub (results,1)
+      in concl first ~~ F andalso concl second ~~ F andalso
+         HOLset.member (hypset first,p) andalso
+         HOLset.member (hypset second,premise) andalso
+         not (HOLset.member (hypset second,p))
+      end)
+
   val _ = control "proof-only file input with sparse DIMACS numbers"
     (fn () =>
       let
@@ -967,6 +1084,28 @@ local
            in rejected andalso contents path = expected path andalso
               parsed ~~ expected_term andalso
               Portable.pointer_eq (short_neg,wide_neg) andalso streamed
+           end) ()
+      end)
+
+  val _ = control "DIMACS reader preserves clause order and association"
+    (fn () =>
+      let
+        open dimacsTools
+        val path = OS.FileSys.tmpName ()
+        fun put text =
+          let val out = TextIO.openOut path
+          in with_cleanup (fn () => TextIO.closeOut out)
+               (fn () => TextIO.output (out,text)) () end
+        val expected = mk_conj (intToPrefixedLiteral 2,
+          mk_conj (intToPrefixedLiteral (~3),intToPrefixedLiteral 1))
+      in with_cleanup (fn () => clean_files [path]) (fn () =>
+           let val _ = put "p cnf 3 3\n2 0\n-3 0\n1 0\n"
+               val (numbered,_,_) = genReadDimacs path
+               val plain = readDimacs path
+               val _ = put "p cnf 0 0\n"
+               val empty =
+                 (readDimacs path; false) handle readDimacsError => true
+           in numbered ~~ expected andalso plain ~~ expected andalso empty
            end) ()
       end)
 

@@ -24,16 +24,16 @@ fun sat_tracer () =
       (fn message => (Feedback.HOL_MESG ("HOL SAT: " ^ message ());
                       TextIO.flushOut TextIO.stdOut))
     else (fn _ => ())
-val replay_counts = ref ([] : (string * int) list)
+val replay_counts = ThreadCell.new (fn () => ([] : (string * int) list))
 fun count name amount =
     if not (sat_profile ()) then () else
       let val prior = case List.find (fn (saved, _) => saved = name)
-          (!replay_counts) of SOME (_, value) => value | NONE => 0 in
-        replay_counts := (name, prior + amount) ::
-          List.filter (fn (saved, _) => saved <> name) (!replay_counts)
+          (!(replay_counts ())) of SOME (_, value) => value | NONE => 0 in
+        replay_counts () := (name, prior + amount) ::
+          List.filter (fn (saved, _) => saved <> name) (!(replay_counts ()))
       end
-fun reset_replay_counts () = replay_counts := []
-fun get_replay_counts () = !replay_counts
+fun reset_replay_counts () = replay_counts () := []
+fun get_replay_counts () = !(replay_counts ())
 
 fun l2hh (h0::h1::t) = (h0,h1,t)
   | l2hh _ = raise Match
@@ -118,6 +118,9 @@ fun root_projection ({projections,assumption,...} : root_context) index =
 val A = mk_var("A",bool)
 val B = mk_var("B",bool)
 val AND_INV_IMP2 = SPEC_ALL AND_INV_IMP
+(* The dual clause always concludes an implication to F. *)
+val NEGATED_LAST_LITERAL =
+    LAND_CONV NOT_NOT_CONV (mk_imp (mk_neg (mk_neg A), F))
 in
 fun root_context clauseth = make_root_context true clauseth
 fun sparse_root_context clauseth = make_root_context false clauseth
@@ -129,7 +132,12 @@ fun sparse_root_context clauseth = make_root_context false clauseth
    where t = (x0 \/ ... \/ xn) and t' = (p0 \/ ... \/ pn),
    i.e. the "expanded" t
 *)
-fun dualise lfn roots orc clauseth ci =
+local
+fun root_entry clauseth orc ci =
+    Array.sub (clauseth,orc)
+    handle Subscript => failwith("dualise"^(int_to_string (ci))^"\n")
+
+fun dualise_entry lfn roots orc (t1,th1) =
     let
       fun dualise' th =
           let
@@ -144,11 +152,10 @@ fun dualise lfn roots orc clauseth ci =
               in dualise' (UNDISCH th1) end
             else
               UNDISCH (if is_neg c
-                       then CONV_RULE (LAND_CONV NOT_NOT_CONV) th
+                       then EQ_MP (INST [A |-> dest_neg c]
+                                       NEGATED_LAST_LITERAL) th
                        else MP (INST [A |-> c] AND_INV2) th)
             end
-        val (t1,th1) = Array.sub(clauseth,orc) (* t, [tm] |- t') *)
-            handle Subscript => failwith("dualise"^(int_to_string (ci))^"\n")
         val res =
             if RBM.numItems lfn = 0 then
               (* original problem in CNF, so th1 is [tm] |- t *)
@@ -164,6 +171,30 @@ fun dualise lfn roots orc clauseth ci =
                      hypothesis instead of accumulating one per root. *)
               in dualise' th2 end
      in res end
+in
+fun dualise lfn roots orc clauseth ci =
+    dualise_entry lfn roots orc (root_entry clauseth orc ci)
+
+(* Retain one root beyond the last-use releases. Public replay callers may
+   update the clause array, so validate the entry itself on every hit. *)
+fun cached_root_preparation lfn roots clauseth cl =
+    let
+      val last_origin = ref ~1
+      val last_entry = ref (T,TRUTH)
+      val last_dual = ref TRUTH
+      fun prepare orc ci =
+          let
+            val entry = root_entry clauseth orc ci
+            val th =
+                if orc = !last_origin andalso
+                   Portable.pointer_eq (entry,!last_entry) then !last_dual
+                else
+                  let val dual = dualise_entry lfn roots orc entry
+                  in last_origin := orc; last_entry := entry;
+                     last_dual := dual; dual end
+          in Dynarray.update (cl,ci,th) end
+    in prepare end
+end
 
 fun finish_compact_cnf_with prove_premise conjunction lfn th =
     if RBM.numItems lfn = 0 then th
@@ -221,10 +252,11 @@ fun resolve v n0 rth0 rth1 =
         val th = PROVE_HYP th' (if n0 then rth1 else rth0)
      in th end
 
-val counter = ref 0
+val counter = ThreadCell.new (fn () => 0)
 
+local
 (* resolve c0 against c1 wrt v *)
-fun resolveClause lfn sva cl piv rth0 c1i =
+fun resolve_clause steps lfn sva cl piv rth0 c1i =
     let
       val rth1 = getClause cl c1i
       (* piv is the pivot lit in c1i. if piv mode 2 = 0, then must be
@@ -232,26 +264,32 @@ fun resolveClause lfn sva cl piv rth0 c1i =
       val n0 = (piv mod 2 = 0)
       val v = mk_resolution_var lfn sva (piv div 2)
       val rth  = resolve v n0 rth0 rth1
-      val _ = (counter:=(!counter)+1)
+      val _ = steps := !steps + 1
       val _ =
-        if !counter mod 50000 = 0 then
+        if !steps mod 50000 = 0 then
           sat_tracer () (fn () =>
-            "resolution steps=" ^ Int.toString (!counter))
+            "resolution steps=" ^ Int.toString (!steps))
         else ()
     in rth end
+in
+
+fun resolveClause lfn sva cl piv rth0 c1i =
+    resolve_clause (counter ()) lfn sva cl piv rth0 c1i
 
 fun resolveChain lfn sva cl (nl,lnl) rci =
     let val ((_,c0i),(vi,c1i),nlt) = l2hh nl
         val r0 = getClause cl c0i
-        val r1 = resolveClause lfn sva cl vi r0 c1i
+        val resolve_step = resolve_clause (counter ()) lfn sva cl
+        val r1 = resolve_step vi r0 c1i
         val res = List.foldl (fn ((vi,ci),th) =>
-                                 resolveClause lfn sva cl vi th ci) r1 nlt
+                                 resolve_step vi th ci) r1 nlt
         (* This diagnostic counts surviving literals and the root context
            together because dual clauses carry both as hypotheses. *)
         val _ = if not (sat_profile ()) then () else
           count "derived-dual-hypotheses" (HOLset.numItems (hypset res))
         val _ = Dynarray.update(cl,rci,res)
     in () end
+end
 
 end
 end

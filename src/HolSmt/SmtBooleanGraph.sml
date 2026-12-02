@@ -9,8 +9,9 @@ struct
       {first_insertions:IntInf.int ref,focus_visits:IntInf.int ref,
        cache_hits:IntInf.int ref,cache_misses:IntInf.int ref,
        selected_proof_returns:IntInf.int ref}
-    val focus_meter : focus_meter option ref = ref NONE
-    fun observe select = case !focus_meter of NONE => ()
+    val focus_meter : unit -> focus_meter option ref =
+      ThreadCell.new (fn () => NONE)
+    fun observe select = case !(focus_meter ()) of NONE => ()
       | SOME fields => let val cell = select fields in cell := !cell+1 end
     fun returned proof = (observe #selected_proof_returns;proof)
     fun rule1 operation arg = returned (operation arg)
@@ -21,14 +22,14 @@ struct
        cache_hits:IntInf.int,cache_misses:IntInf.int,
        selected_proof_returns:IntInf.int}
     fun with_boolean_statistics action =
-      let val _ = case !focus_meter of NONE => () | SOME _ =>
+      let val _ = case !(focus_meter ()) of NONE => () | SOME _ =>
             raise ERR "with_boolean_statistics" "observation reentry"
           val fields : focus_meter =
             {first_insertions=ref 0,focus_visits=ref 0,cache_hits=ref 0,
              cache_misses=ref 0,selected_proof_returns=ref 0}
-          val _ = focus_meter := SOME fields
+          val _ = focus_meter () := SOME fields
           val outcome = Exn.capture action ()
-          val _ = focus_meter := NONE
+          val _ = focus_meter () := NONE
           val counts : boolean_statistics =
             {first_insertions= !(#first_insertions fields),
              focus_visits= !(#focus_visits fields),

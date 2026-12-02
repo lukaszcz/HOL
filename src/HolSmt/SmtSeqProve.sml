@@ -45,8 +45,7 @@ struct
       SmtResource.contains_with_pruning is_smtstr_value sequence_head t
     end
 
-  val metis_limit : mlibMeter.limit = {time = SOME 1.0, infs = SOME 5000}
-  fun with_metis_limit f = Lib.with_flag (metisTools.limit, metis_limit) f
+  val with_metis_limit = SmtResource.with_metis_limit
 
   val list_rewrites = [
     listTheory.APPEND,

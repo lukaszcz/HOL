@@ -8,17 +8,17 @@ struct
     {inst_calls:IntInf.int ref,inst_type_calls:IntInf.int ref,
      schema_raw_nodes:IntInf.int ref,schema_inc_nodes:IntInf.int ref,
      schema_annotation_nodes:IntInf.int ref}
-  val meter : meter option ref = ref NONE
+  val meter : unit -> meter option ref = ThreadCell.new (fn () => NONE)
   fun with_statistics action =
-    let val _ = case !meter of NONE => () | SOME _ =>
+    let val _ = case !(meter ()) of NONE => () | SOME _ =>
           raise Feedback.mk_HOL_ERR "SmtReplayInstanceObservation"
             "with_statistics" "observation reentry"
         val fields : meter =
           {inst_calls=ref 0,inst_type_calls=ref 0,schema_raw_nodes=ref 0,
            schema_inc_nodes=ref 0,schema_annotation_nodes=ref 0}
-        val _ = meter := SOME fields
+        val _ = meter () := SOME fields
         val outcome = Exn.capture action ()
-        val _ = meter := NONE
+        val _ = meter () := NONE
         val counts : statistics =
           {inst_calls= !(#inst_calls fields),
            inst_type_calls= !(#inst_type_calls fields),
@@ -76,12 +76,12 @@ struct
     in {raw= !(#schema_raw_nodes fields),
         inc= !(#schema_inc_nodes fields),
         annotations= !(#schema_annotation_nodes fields)} end
-  fun inst substitutions theorem = case !meter of
+  fun inst substitutions theorem = case !(meter ()) of
       NONE => Thm.INST substitutions theorem
     | SOME fields =>
         (#inst_calls fields := !(#inst_calls fields)+1;
          input fields theorem;Thm.INST substitutions theorem)
-  fun inst_type substitutions theorem = case !meter of
+  fun inst_type substitutions theorem = case !(meter ()) of
       NONE => Thm.INST_TYPE substitutions theorem
     | SOME fields =>
         (#inst_type_calls fields := !(#inst_type_calls fields)+1;

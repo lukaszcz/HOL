@@ -205,7 +205,19 @@ fun initialise check_sat_model complete_model infile is_cnf tm =
        else (cnfv,vc,input,ntm,lfn,clauseth)
     end
 
-fun GEN_SAT_WITH check_sat_model conf =
+(* ZChaff and its post-processor read and write resolve_trace and
+   zc2hs_trace by fixed names in the working directory, so ZChaff calls
+   run one at a time.  A nested call on the thread that holds the lock
+   runs inside it. *)
+val zchaff_files = Lock.new "minisatProve.zchaff_files"
+val holding_zchaff_files = ThreadCell.new (fn () => false)
+fun with_zchaff_files solver f =
+    if getSolverName solver <> "zchaff" orelse !(holding_zchaff_files ())
+    then f ()
+    else Lock.synchronized zchaff_files
+           (fn () => with_flag (holding_zchaff_files (), true) f ())
+
+fun gen_sat_with check_sat_model conf =
     let val (tm,solver,infile,proof,is_cnf,is_proved) = dest_config conf
         val complete_model = check_sat_model andalso not (isSome proof)
                              andalso getSolverTrue solver
@@ -277,21 +289,33 @@ fun GEN_SAT_WITH check_sat_model conf =
             case input of
                 SOME files => solve files
               | NONE =>
-                  let val (tmpname,in_name,sva,svm) = profile_stage "dimacs"
-                            (generateDimacs (SOME vc) tm (SOME clauseth))
-                            (SOME nr)
-                  in with_cleanup
-                       (fn () => cleanup_solver_files trace_files solver
-                                                      tmpname in_name)
-                       solve (in_name,sva,
-                              if complete_model then SOME svm else NONE)
-                  end
+                  if isSome proof andalso not (isSome (getSolverPostExe solver))
+                  then
+                    let val sva = profile_stage "dimacs"
+                          (number_dimacs_clauses vc) clauseth
+                    in with_cleanup (fn () => clean_files trace_files)
+                         solve ("",sva,NONE)
+                    end
+                  else
+                    let val (tmpname,in_name,sva,svm) = profile_stage "dimacs"
+                              (generateDimacs (SOME vc) tm (SOME clauseth))
+                              (SOME nr)
+                    in with_cleanup
+                         (fn () => cleanup_solver_files trace_files solver
+                                                        tmpname in_name)
+                         solve (in_name,sva,
+                                if complete_model then SOME svm else NONE)
+                    end
           else with_cleanup (fn () => clean_files trace_files)
                             solve_internal ()
       in check_endpoint ntm th
       end)
       handle initexp (ntm, th) => check_endpoint ntm th
     end
+
+fun GEN_SAT_WITH check_sat_model conf =
+    with_zchaff_files (#2 (dest_config conf))
+      (fn () => gen_sat_with check_sat_model conf)
 
 fun GEN_SAT conf = GEN_SAT_WITH true conf
 fun GEN_SAT_PROVE_ONLY conf =

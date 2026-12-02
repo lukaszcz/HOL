@@ -12,11 +12,11 @@ struct
   fun array_fastpath name component prove t =
     Library.require_fastpath component t (profile name prove) t
 
-  (* METIS on the array-replay path runs with a time/inference bound so that
-     a hard or ultimately-unprovable goal cannot hang proof reconstruction
-     (shared by checked proof replay). *)
-  val metis_limit : mlibMeter.limit = {time = SOME 1.0, infs = SOME 5000}
-  fun with_metis_limit f = Lib.with_flag (metisTools.limit, metis_limit) f
+  (* METIS on the array-replay path runs under the shared replay limit, 1 s
+     of the replaying thread's CPU time, so that a hard or unprovable goal
+     cannot hang proof reconstruction; past it the rung fails with a
+     HOL_ERR. *)
+  val with_metis_limit = SmtResource.with_metis_limit
 
   fun unsupported t =
     raise ERR "array_prove"
@@ -94,7 +94,7 @@ struct
      closes with bounded checked METIS. *)
   fun set_extensional_prove t =
     with_metis_limit (fn () =>
-      Tactical.prove (t,
+      Tactical.default_prover (t,
         Tactical.THEN
           (bossLib.RW_TAC (bossLib.srw_ss()) (set_rewrites_for t),
           bossLib.METIS_TAC []))) ()
@@ -143,7 +143,7 @@ struct
 
   fun general_array_prove t =
     with_metis_limit (fn () =>
-      Tactical.prove (t,
+      Tactical.default_prover (t,
         Tactical.THEN (bossLib.RW_TAC array_ss [
             combinTheory.UPDATE_def,
             combinTheory.APPLY_UPDATE_THM,

@@ -61,10 +61,15 @@ struct
            end)
     end
 
+  (* Tactical.prove reports a failed proof with Feedback.MESG_to_string
+     set, for every thread, while it prints; with calls on several threads
+     that setting can be left in place.  Tactical.default_prover reports
+     nothing, so HolSmt's library code proves with it. *)
   fun prove (tm, tac) =
     HOLFlags.with_flags [(metisTools.metis_trace, 0)]
-      (fn () => Feedback.quiet_messages
-        (fn () => Tactical.prove_in (proof_context ()) (tm, tac)) ()) ()
+      (fn () => SmtSharedFlag.with_setting SmtSharedFlag.quiet_messages
+        (fn () =>
+          Tactical.default_prover_in (proof_context ()) (tm, tac)) ()) ()
 
   (* Ordinary blastLib deliberately retains its upstream sparse-multiply
      converter. Its arithmetic normal form need not have a dense literal as
@@ -160,7 +165,8 @@ struct
             ("term-size observed=" ^ Int.toString observed ^
              " maximum=" ^ Int.toString limit)
       in
-        case (Timeout.apply SmtResource.max_bitblast_step_time
+        case (SmtResource.within_cpu_time
+            SmtResource.max_bitblast_step_time
             (fn input =>
                FastpathSuccess (fastpath input)
                handle timeout as Timeout.TIMEOUT _ =>
@@ -460,18 +466,48 @@ struct
      they were to be printed out fully, and in fact the default HOL
      pretty-printers do suffer from apparent hangs when printing such terms.
 
-     To prevent this from happening, this function temporarily sets
-     `max_print_depth` so that sub-terms deeper than some value get abbreviated
-     with the string "...", therefore preventing the full gigantic term tree
-     from being traversed. It also removes non-trivial overloads, since some of
-     them are also causing the pretty-printer to appear to hang when printing
+     To prevent this from happening, this function prints a copy of the term
+     in which sub-terms deeper than [print_max_depth], and every sub-term
+     past the first [print_max_nodes] nodes, are a variable named "...",
+     therefore preventing the full gigantic term tree from being traversed.
+     (HOL's `max_print_depth` would do the first, but it is one flag for the
+     whole process, which other threads print under.)  Numerals are kept
+     whole.  It also removes non-trivial overloads, since some of them are
+     also causing the pretty-printer to appear to hang when printing
      terms. *)
   (* Clearing the grammar adds every live constant on its own name.
      Both immutable signatures determine that set: a type retirement can
      hide constants without changing the term signature. *)
-  val simpler = ref (NONE : (term_grammar.grammar *
+  val simpler = ThreadCell.new (fn () => (NONE : (term_grammar.grammar *
     Type_dtype.holty KernelSig.symboltable * int KernelSig.symboltable *
-    term_grammar.grammar) option)
+    term_grammar.grammar) option))
+
+  val print_max_depth = 15
+  val print_max_nodes = 10000
+
+  fun print_cut tm =
+  let
+    val nodes = ref 0
+    fun cut depth tm =
+      if numSyntax.is_numeral tm then tm
+      else if depth <= 0 orelse !nodes >= print_max_nodes then
+        Term.mk_var ("...", Term.type_of tm)
+      else
+        (nodes := !nodes + 1;
+         if Term.is_comb tm then
+           (* one application at a time, so the node cap also bounds a
+              long spine: an argument is a level deeper, its function
+              is not *)
+           let val (rator, rand) = Term.dest_comb tm
+           in Term.mk_comb (cut depth rator, cut (depth - 1) rand) end
+         else if Term.is_abs tm then
+           let val (v, body) = Term.dest_abs tm
+           in Term.mk_abs (v, cut (depth - 1) body) end
+         else tm)
+  in
+    cut print_max_depth tm
+  end
+
   fun term_to_string tm =
   let
     val context = Context.snapshot ()
@@ -481,21 +517,24 @@ struct
     fun clear () =
       let val cleared = term_grammar.clear_overloads grammar
       in
-        simpler := SOME (grammar, termsig, typesig, cleared);
+        simpler () := SOME (grammar, termsig, typesig, cleared);
         cleared
       end
-    val simpler_grammar = case !simpler of
+    val simpler_grammar = case !(simpler ()) of
         SOME (old_grammar, old_termsig, old_typesig, cleared) =>
           if Portable.pointer_eq (old_grammar, grammar) andalso
              Portable.pointer_eq (old_termsig, termsig) andalso
              Portable.pointer_eq (old_typesig, typesig)
           then cleared else clear ()
       | NONE => clear ()
+    (* the raw backend, as Parse.term_to_string_by_grammar uses, given
+       here rather than set in Parse.current_backend for every thread *)
+    val printer = term_pp.pp_term simpler_grammar
+      (Parse.get_type_grammar context) PPBackEnd.raw_terminal
+    fun pretty t =
+      #1 (Option.valOf (smpp.lower (printer t) term_pp_utils.dflt_pinfo))
   in
-    Lib.with_flag(Globals.max_print_depth, 15)
-      (Parse.term_to_string_by_grammar
-        (Parse.get_type_grammar context, simpler_grammar))
-        tm
+    Lib.ppstring pretty (print_cut tm)
   end
 
   (* the same as above, but print a theorem instead *)
@@ -938,13 +977,18 @@ struct
         end
       val theta = List.map (fn theorem =>
         {redex = variable theorem, residue = theorem}) definitions
+      val definition_count = List.length definitions
 
       (* SUBST_CONV first replaces template variables by fresh holes using
          Term.subst. Both kernels' substitution maps keep the last supplied
          entry for a duplicate redex; only that hole selects a theorem in
-         SUBST. Search in that order, without inspecting unused residues. *)
-      val prospective_rules = List.rev (List.map (fn {redex,residue} =>
-        (redex, boolSyntax.rhs (Thm.concl residue), ref NONE)) theta)
+         SUBST. Prepending puts each name's candidates in that order. *)
+      val prospective_rules = List.map (fn {redex,residue} =>
+        (redex, boolSyntax.rhs (Thm.concl residue), ref NONE)) theta
+      val prospective_names = Susp.delay (fn () =>
+        List.foldl (fn (rule as (redex,_,_),index) =>
+          extend_dict ((#1 (Term.dest_var redex),rule),index))
+          (Redblackmap.mkDict String.compare) prospective_rules)
       fun residue_size (rhs, cached) = case !cached of SOME size => size
         | NONE =>
             let val size = case
@@ -987,10 +1031,16 @@ struct
             | selected variable ((redex,rhs,cached)::rest) =
                 if same_variable variable redex then residue_size (rhs,cached)
                 else selected variable rest
+          fun candidates variable =
+            case prospective_rules of
+              [] => []
+            | [_] => prospective_rules
+            | _ => Option.getOpt (Redblackmap.peek
+                (Susp.force prospective_names,#1 (Term.dest_var variable)),[])
           fun walk shadowed term =
             if Term.is_var term then
               if List.exists (fn bound => same_variable bound term) shadowed
-              then 1 else selected term prospective_rules
+              then 1 else selected term (candidates term)
             else if Term.is_comb term then
               let val (operator,operand) = Term.dest_comb term
                   val left = walk shadowed operator
@@ -1119,7 +1169,7 @@ struct
           and discover_binder node =
             let
               val term = G.representative graph node
-              val theorem = binder (List.length definitions) term
+              val theorem = binder definition_count term
               val right = boolSyntax.rhs (Thm.concl theorem)
             in
               if Portable.pointer_eq (term,right) then
@@ -1159,7 +1209,7 @@ struct
                                   binder_refusal () else ()
                         val step = Drule.SUBST_CONV theta term term
                         val right = boolSyntax.rhs (Thm.concl step)
-                      in ignore (binder (List.length definitions) right) end
+                      in ignore (binder definition_count right) end
                   | _ => ()
                 val _ = probed := Redblackset.add (!probed,G.node_id node)
               in () end
@@ -1280,7 +1330,7 @@ struct
         end
     in
       if List.null definitions then Thm.REFL target
-      else normalize (List.length definitions) target
+      else normalize definition_count target
     end
   end
 
@@ -1399,24 +1449,50 @@ struct
   (*  proof replay)                                                          *)
   (***************************************************************************)
 
+  (* Pure feature tests can reuse recent negative results for shared type
+     arguments. A fixed pointer cache avoids structural comparisons of
+     large types and keeps unshared spines linear. *)
+  fun type_contains_pure_with children pred root =
+    pred root orelse
+    (case children root of
+       [] => false
+     | args =>
+         let
+           (* The root cannot recur as a proper child of a HOL type. *)
+           val newest = ref root
+           val previous = ref root
+           fun visit ty =
+             if Portable.pointer_eq (ty, !newest) orelse
+                Portable.pointer_eq (ty, !previous) then false
+             else pred ty orelse
+               (case children ty of
+                  [] => false
+                | args =>
+                    any args orelse
+                    (previous := !newest; newest := ty; false))
+           and any [] = false
+             | any (first :: rest) = visit first orelse remaining first rest
+           and remaining _ [] = false
+             | remaining prior (child :: rest) =
+                 (not (Portable.pointer_eq (prior, child)) andalso visit child)
+                 orelse remaining child rest
+         in any args end)
+
   (* Does [ty], a function component, or a native sequence element type
      satisfy [pred]? Other arguments, such as word widths, do not contribute
-     features here. The built-in predicates need only test a shared child
-     once. Preserve occurrence-by-occurrence calls for arbitrary predicates. *)
+     features here. Preserve occurrence-by-occurrence calls for arbitrary
+     predicates. *)
   local
-    fun contains skip_duplicate pred root =
-      let
-        fun visit ty = pred ty orelse
-          (case Lib.total Type.dest_type ty of
-             SOME ("fun", [dom, rng]) => visit dom orelse
-               (not (skip_duplicate andalso Portable.pointer_eq (dom, rng))
-                andalso visit rng)
-           | SOME ("list", [element]) => visit element
-           | _ => false)
-      in visit root end
+    fun feature_children ty =
+      case Lib.total Type.dest_type ty of
+        SOME ("fun", args as [_, _]) => args
+      | SOME ("list", args as [_]) => args
+      | _ => []
   in
-  fun type_contains pred ty = contains false pred ty
-  fun type_contains_pure pred ty = contains true pred ty
+  fun type_contains pred =
+    let fun visit ty = pred ty orelse List.exists visit (feature_children ty)
+    in visit end
+  fun type_contains_pure pred = type_contains_pure_with feature_children pred
 
   fun type_contains_int ty =
     type_contains_pure (fn ty => Type.compare (ty, intSyntax.int_ty) = EQUAL) ty
@@ -1475,7 +1551,8 @@ struct
       (fn (_, subterm) => if predicate subterm then SOME () else NONE) tm)
 
   local
-  fun exists_subterm_with_sharing descend_abs test_app test_abs test_atom tm =
+  fun exists_subterm_pruned
+        descend_abs skip_app test_app test_abs test_atom tm =
     let
       fun compound term = Term.is_comb term orelse Term.is_abs term
       val recent = ref boolSyntax.T
@@ -1486,6 +1563,7 @@ struct
       fun walk fork [] finish = finish ()
         | walk fork (term :: rest) finish =
             if Term.is_comb term then
+              if skip_app term then walk fork rest finish else
               test_app term orelse
               (let val (rator, rand) = Term.dest_comb term
                in if compound rand then follow fork term rator rand rest finish
@@ -1502,8 +1580,9 @@ struct
             (* Visiting the rator already checks its immediate children.
                This also handles diamonds over large unshared bases. *)
             if compound lhs orelse compound head then
-              if Portable.pointer_eq (lhs, rand) orelse
-                  Portable.pointer_eq (head, rand) then
+              if (Portable.pointer_eq (lhs, rand) orelse
+                  Portable.pointer_eq (head, rand)) andalso
+                 not (skip_app rator) then
                 walk fork (rator :: rest) finish
               else fork term rator rand rest finish
             else walk fork (rator :: rand :: rest) finish
@@ -1547,10 +1626,17 @@ struct
          is idempotent and quantifier detection may end either walk early. *)
       quick 32768 [tm] handle PauseQuick pending => race pending
     end
+
+  fun exists_subterm_with_sharing descend_abs =
+    exists_subterm_pruned descend_abs (fn _ => false)
   in
   (* Predicates must give the same answer wherever a subterm is visited. *)
   fun exists_shared_subterm predicate =
     exists_subterm_with_sharing true predicate predicate predicate
+
+  fun exists_shared_atom skip_app predicate =
+    exists_subterm_pruned true skip_app (fn _ => false)
+      (predicate o Term.bvar) predicate
 
   (* Rewrites contributed by the rows of a goal-directed fact table whose
      head constant occurs in the goal. Identify constants by theory and name,
@@ -1594,6 +1680,72 @@ struct
       fun real_type term = contains_real (Term.type_of term)
     in exists_subterm_with_sharing false (fn _ => false) real_type real_type tm
     end
+
+  local
+    fun word_type tm = type_contains_word (Term.type_of tm)
+    (* Application types are ranges of function types. Atoms and binder
+       annotations suffice to rule out a word anywhere in the term. *)
+    val has_word_type = exists_subterm_with_sharing true (fn _ => false)
+      (word_type o Term.bvar) word_type
+    fun is_num ty = Type.compare (ty, numSyntax.num) = EQUAL
+  in
+  fun term_entangles_num_and_word tm =
+    has_word_type tm andalso
+    let
+      exception Entangled
+      val memo = Portable.HOLSusp.delay (fn () => SmtPointerTable.new
+        {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093})
+      fun compound t = Term.is_comb t orelse Term.is_abs t
+      (* An application's prefix supplies the head and the accumulated
+         argument properties. The LENGTH barrier applies to the entire
+         spine, but its argument still needs its own entanglement check. *)
+      fun scan t =
+        if Term.is_comb t then
+          let val (f,x) = Term.dest_comb t in
+            if compound x andalso
+               (Term.is_abs f orelse
+                (Term.is_comb f andalso
+                 (compound (Term.rator f) orelse compound (Term.rand f))))
+            then
+              let val table = Portable.HOLSusp.force memo in
+                case SmtPointerTable.lookup table t of
+                  SOME result => result
+                | NONE =>
+                    let val result = application f x in
+                      SmtPointerTable.insert table t result; result
+                    end
+              end
+            else application f x
+          end
+        else
+          let
+            val ty = Term.type_of t
+            val word = type_contains_word ty
+            val length = same_const listSyntax.length_tm t
+            val _ = if Term.is_abs t then ignore (scan (Term.body t)) else ()
+          in
+            {ty=ty,word_below=word andalso not length,length_head=length,
+             head_has_word=word,word_args=false,num_args=false}
+          end
+      and application f x =
+        let
+          val {ty=fty,length_head,head_has_word,word_args,num_args,...} = scan f
+          val {ty=xty,word_below,...} = scan x
+          val (_,ty) = Type.dom_rng fty
+          val word_args = word_args orelse word_below
+          val num_args = num_args orelse is_num xty
+          val word_below = not length_head andalso
+            (word_args orelse (head_has_word andalso type_contains_word ty))
+        in
+          if (is_num ty andalso word_below) orelse
+             (head_has_word andalso num_args)
+          then raise Entangled
+          else
+            {ty=ty,word_below=word_below,length_head=length_head,
+             head_has_word=head_has_word,word_args=word_args,num_args=num_args}
+        end
+    in (ignore (scan tm); false) handle Entangled => true end
+  end
   end
 
   (***************************************************************************)
@@ -1662,10 +1814,20 @@ struct
            handle OS.SysErr _ => true)
       | NONE => false
 
+  (* SOSLib writes its CSDP parameters to one fixed file, param.csdp in
+     the temporary directory, for every call: a call starting while
+     another's CSDP reads that file truncates it under it.  So one SOS
+     call at a time. *)
+  val sos_lock = SmtSharedFlag.new_lock "SOSLib param.csdp"
+
+  fun sos f x = SmtSharedFlag.with_lock sos_lock f x
+
+  fun sos_tac tac goal ctxt = sos (fn () => tac goal ctxt) ()
+
   fun wrap_csdp_missing f x =
     if env_csdp_missing () then raise_csdp_missing ()
     else
-      f x
+      sos f x
       handle Feedback.HOL_ERR holerr =>
         if String.isSubstring "CSDP not found" (Feedback.message_of holerr)
         then raise_csdp_missing ()
@@ -2044,10 +2206,10 @@ struct
     if term_contains_real_ty term then
       NLArith.NLA_TAC goal ctxt
       handle Feedback.HOL_ERR _ =>
-      SOSLib.REAL_SOS_TAC goal ctxt
+      sos_tac SOSLib.REAL_SOS_TAC goal ctxt
     else
-      SOSLib.INT_SOS_TAC goal ctxt
+      sos_tac SOSLib.INT_SOS_TAC goal ctxt
       handle Feedback.HOL_ERR _ =>
-      SOSLib.NUM_SOS_RULE_TAC goal ctxt
+      sos_tac SOSLib.NUM_SOS_RULE_TAC goal ctxt
 
 end

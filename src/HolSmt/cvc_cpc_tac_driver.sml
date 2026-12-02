@@ -25,32 +25,6 @@ fun cvc_cpc_conjunction [] = boolSyntax.T
   | cvc_cpc_conjunction (tm :: tms) =
       List.foldl (fn (next, acc) => boolSyntax.mk_conj (acc, next)) tm tms
 
-(* 'define-fun' bodies reach the solver through 'local_definitions', so the
-   fragment gate has to see them too, or a quantifier or nonlinear product
-   buried in a macro escapes the check.  Only the definiens and the
-   parameters are benchmark constructs: the universal closure and the
-   definiendum application are artefacts of the equational encoding, and
-   handing those to the gate would report every parameterised macro as a
-   quantified formula and as an uninterpreted application. *)
-fun cvc_cpc_definition_terms definition =
-  let
-    val (vars, body) = boolSyntax.strip_forall definition
-    val definiens =
-      Lib.snd (boolSyntax.dest_eq body)
-        handle Feedback.HOL_ERR _ => body
-  in
-    definiens :: vars
-  end
-
-fun cvc_cpc_query_fragment_terms queries =
-  List.concat (List.map (fn query =>
-    case query of
-      SmtLib_Parser.QueryCheckSat
-        {assumptions, assertions, local_definitions, ...} =>
-          List.concat (List.map cvc_cpc_definition_terms local_definitions) @
-          assertions @ assumptions
-    | _ => []) queries)
-
 fun cvc_cpc_goal queries =
   let
     val check_sat =
@@ -86,19 +60,12 @@ fun cvc_cpc_run path expected_logic =
     val _ = HOLFlags.set_flag (Library.trace_flag, 0)
     val script = SmtLib_Parser.parse_script_file path
     val (state, scoped_parse_error) =
-      (SmtLib_Parser.typecheck_script_with_options
-         {dict_logic = NONE, solver = SOME "cvc5",
-          elaborate_datatypes = true} script, NONE)
-      handle Feedback.HOL_ERR holerr =>
-        (SmtLib_Parser.typecheck_script_with_options
-           {dict_logic = SOME "ALL", solver = SOME "cvc5",
-            elaborate_datatypes = true} script,
-         SOME holerr)
+      SmtLib_Parser.typecheck_script_for_checked_driver "cvc5" script
     val observed_logic = #logic state
     val fragment_diagnostic =
       SmtLib_Logics.fragment_violation_diagnostic observed_logic
         (#surface_flags state)
-        (cvc_cpc_query_fragment_terms (#queries state))
+        (SmtLib_Parser.query_fragment_terms (#queries state))
     val _ =
       if observed_logic <> expected_logic then
         raise Feedback.mk_HOL_ERR "CVC_CPC_TAC_Driver" "cvc_cpc_run"

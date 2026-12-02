@@ -50,13 +50,14 @@ struct
      replay_snapshot_message : string option ref,
      profile_baseline : (string * Profile.call_info) list}
 
-  val current_e0_invocation = ref (NONE : e0_invocation option)
-  val last_e0_message_count = ref 0
-  val last_e0_profile_names = ref ([] : string list)
-  val last_e0_replay_snapshot = ref (NONE : string option)
-  val last_e0_replay_snapshot_count = ref 0
+  val current_e0_invocation =
+    ThreadCell.new (fn () => (NONE : e0_invocation option))
+  val last_e0_message_count = ThreadCell.new (fn () => 0)
+  val last_e0_profile_names = ThreadCell.new (fn () => ([] : string list))
+  val last_e0_replay_snapshot = ThreadCell.new (fn () => (NONE : string option))
+  val last_e0_replay_snapshot_count = ThreadCell.new (fn () => 0)
 
-  fun e0_enabled () = Option.isSome (!current_e0_invocation)
+  fun e0_enabled () = Option.isSome (!(current_e0_invocation ()))
 
   fun is_resource_gate holerr =
     Feedback.top_structure_of holerr = "SmtResource" andalso
@@ -89,16 +90,17 @@ struct
           if terminal_diagnostic_exception exn then raise exn
           else nonterminal original
 
-  val e0_diagnostic_hook = ref (NONE : (string -> unit) option)
+  val e0_diagnostic_hook =
+    ThreadCell.new (fn () => (NONE : (string -> unit) option))
 
   fun invoke_e0_diagnostic_hook site =
-    case !e0_diagnostic_hook of NONE => () | SOME hook => hook site
+    case !(e0_diagnostic_hook ()) of NONE => () | SOME hook => hook site
 
   fun with_e0_diagnostic_hook_for_test hook action input =
     let
-      val previous = !e0_diagnostic_hook
-      fun restore () = e0_diagnostic_hook := previous
-      fun work () = (e0_diagnostic_hook := SOME hook; action input)
+      val previous = !(e0_diagnostic_hook ())
+      fun restore () = e0_diagnostic_hook () := previous
+      fun work () = (e0_diagnostic_hook () := SOME hook; action input)
     in
       Portable.finally restore work ()
     end
@@ -111,24 +113,24 @@ struct
          replay_snapshot_message = ref NONE,
          profile_baseline = Profile.results ()}
       fun restore () =
-        (last_e0_message_count := !(#messages invocation);
-         last_e0_replay_snapshot :=
+        (last_e0_message_count () := !(#messages invocation);
+         last_e0_replay_snapshot () :=
            !(#replay_snapshot_message invocation);
-         last_e0_replay_snapshot_count :=
+         last_e0_replay_snapshot_count () :=
            (if !(#replay_snapshot_emitted invocation) then 1 else 0);
-         current_e0_invocation := NONE)
+         current_e0_invocation () := NONE)
       fun work () =
-        (last_e0_profile_names := [];
-         last_e0_replay_snapshot := NONE;
-         last_e0_replay_snapshot_count := 0;
-         current_e0_invocation := SOME invocation;
+        (last_e0_profile_names () := [];
+         last_e0_replay_snapshot () := NONE;
+         last_e0_replay_snapshot_count () := 0;
+         current_e0_invocation () := SOME invocation;
          action input)
     in
       Portable.finally restore work ()
     end
 
   fun with_e0_invocation action input =
-    case !current_e0_invocation of
+    case !(current_e0_invocation ()) of
       SOME _ => action input
     | NONE =>
         if OS.Process.getEnv "HOL4_SMT_E0_PROFILE" <> SOME "1" then
@@ -138,7 +140,7 @@ struct
   (* Deterministic diagnostics fixtures use the same invocation lifecycle
      without changing the process environment. *)
   fun with_e0_invocation_for_test action input =
-    case !current_e0_invocation of
+    case !(current_e0_invocation ()) of
       SOME _ => action input
     | NONE => start_e0_invocation action input
 
@@ -149,7 +151,7 @@ struct
     else String.substring (text, 0, maximum - 3) ^ "..."
 
   fun emit_e0 message =
-    (case !current_e0_invocation of
+    (case !(current_e0_invocation ()) of
        NONE => ()
      | SOME {messages, ...} =>
          if !messages < max_e0_messages then
@@ -177,7 +179,7 @@ struct
          (4096 - String.size message_open - String.size prefix -
           String.size message_close - String.size "\n") message
      in
-       case !current_e0_invocation of
+       case !(current_e0_invocation ()) of
          NONE => ()
        | SOME {replay_snapshot_emitted, replay_snapshot_message, ...} =>
            if !replay_snapshot_emitted then ()
@@ -232,8 +234,10 @@ struct
           result
         end) x
 
+  (* Profile's counters are process-wide: phases that calls on other
+     threads run meanwhile count in this call's summary too. *)
   fun emit_profile_summary () =
-    case !current_e0_invocation of
+    case !(current_e0_invocation ()) of
       NONE => ()
     | SOME {profile_baseline, ...} =>
       let
@@ -260,7 +264,7 @@ struct
           List.exists (fn time => Time.compare (time, Time.zeroTime) <> EQUAL)
             [usr, sys, gc, real]
         val results = List.filter observed (List.map delta (Profile.results ()))
-        val _ = last_e0_profile_names := List.map Lib.fst results
+        val _ = last_e0_profile_names () := List.map Lib.fst results
         val sorted = Listsort.sort
           (fn ((_, left), (_, right)) =>
             Time.compare (#real right, #real left)) results
@@ -280,10 +284,10 @@ struct
       end handle exn =>
         if terminal_diagnostic_exception exn then raise exn else ()
 
-  fun last_e0_replay_snapshot_for_test () = !last_e0_replay_snapshot
+  fun last_e0_replay_snapshot_for_test () = !(last_e0_replay_snapshot ())
 
   fun exhaust_e0_message_quota_for_test () =
-    case !current_e0_invocation of
+    case !(current_e0_invocation ()) of
       NONE => ()
     | SOME {messages, ...} => messages := max_e0_messages
 
@@ -394,15 +398,20 @@ struct
      structural equality or context-dependent classifier as a cache key. *)
   fun recent_pointer_lookup cache key =
     let
+      val current = !cache
       fun seek _ [] = NONE
-        | seek previous ((entry as (saved, value)) :: rest) =
+        | seek skipped ((entry as (saved, value)) :: rest) =
             if Portable.pointer_eq (key, saved) then
-              (if List.null previous then ()
-               else cache := entry :: List.revAppend (previous, rest);
+              (if skipped = 0 then ()
+               else cache := entry :: (List.take (current, skipped) @ rest);
                SOME value)
-            else seek (entry :: previous) rest
-    in seek [] (!cache) end
+            else seek (skipped + 1) rest
+    in seek 0 current end
 
+  local
+    exception Exceeded
+    exception TreeComplete of int
+  in
   (* Preserve the binder-inclusive unfolded-tree metric, but compute each
      shared compound node's size once.  Summaries saturate at limit + 1;
      neither sharing nor memoization changes admission.  Keep the raw-size
@@ -415,16 +424,7 @@ struct
   fun term_nodes_up_to limit root =
     if limit < 1 then 1
     else
-    let
-      exception Exceeded
-      exception TreeComplete of int
-      datatype action = Visit of Term.term * bool
-        | Finish of Term.term * int * Term.term * Term.term
-      val maximum_buckets = 4093
-      val buckets = ref (Array.array
-        (32, [] : (Term.term * int * int) list))
-      val entries = ref 0
-      val observed = ref 0
+    (let
       (* A pending term is paired with whether it lies under a binder whose
          raw size was checked.  A binder there needs no check of its own:
          its body is already within the budget, and if it is over what is
@@ -438,20 +438,33 @@ struct
             let
               val count = !tree_count + 1
               val _ = if count <= limit then () else raise Exceeded
-              val children =
+              val pending =
                 if Term.is_comb term then
                   let val (left, right) = Term.dest_comb term
-                  in [(left, fits), (right, fits)] end
+                  in (left, fits) :: (right, fits) :: rest end
                 else if Term.is_abs term then
                   if fits orelse Option.isSome
                        (SmtReplayImport.bounded_raw_size
                           (limit - count + 1) term)
                   then
                     let val (binder, body) = Term.dest_abs term
-                    in [(binder, true), (body, true)] end
+                    in (binder, true) :: (body, true) :: rest end
                   else raise Exceeded
-                else []
-            in tree_pending := children @ rest; tree_count := count end
+                else rest
+            in tree_pending := pending; tree_count := count end
+      (* Small clauses usually finish before the DAG cache is needed.
+         For large terms keep the same bounded collision fallback, with
+         the tree visitor resuming where this prefix ends. *)
+      fun start 0 = ()
+        | start remaining = (tree_step (); start (remaining - 1))
+      val _ = start 64
+      datatype action = Visit of Term.term * bool
+        | Finish of Term.term * int * Term.term * Term.term
+      val maximum_buckets = 4093
+      val buckets = ref (Array.array
+        (32, [] : (Term.term * int * int) list))
+      val entries = ref 0
+      val observed = ref 0
       val hint = pointer_bucket maximum_buckets
       fun find term code =
         (tree_step ();
@@ -521,10 +534,9 @@ struct
                 else raise Exceeded
               val _ = save term code (1 + left_size + right_size)
             in loop pending end
-    in
-      loop [Visit (root, false)] handle Exceeded => limit + 1
-        | TreeComplete size => size
-    end
+    in loop [Visit (root, false)] end
+    handle Exceeded => limit + 1 | TreeComplete size => size)
+  end
 
   fun check_resource_goal category case_id goal =
     let val limit = max_term_nodes_for category in
@@ -1015,13 +1027,40 @@ struct
   fun check_bitblast_goal case_id goal =
     check_resource_goal "FloatingPoint" case_id goal
 
+  (* The replay limits count the CPU time of the replaying thread, with a
+     wall backstop, rather than wall time: on a machine that runs other
+     work, or swaps, wall-time limits stopped replays that had used a
+     tenth of their budget. *)
+  fun within_cpu_time budget f x =
+    SmtThreadClock.apply_within_budget budget f x
+
   fun with_resource_step_time category case_id f x =
-    Timeout.apply (max_step_time_for category) f x
+    within_cpu_time (max_step_time_for category) f x
     handle Timeout.TIMEOUT _ =>
       raise_gate "with_bitblast_step_time"
         (step_time_diagnostic_for category case_id)
 
   fun with_bitblast_step_time case_id f x =
     with_resource_step_time "FloatingPoint" case_id f x
+
+  (* METIS replay rungs: 1 s of the replaying thread's CPU time.  Past it
+     the rung fails with a HOL_ERR, so the next rung runs.  METIS's own
+     limits are off: its meter reads the process's CPU time, which garbage
+     collection and other threads add to, and it is read only between
+     slices of 4/3 s of that time, so it can't hold the rung to a number of
+     inferences either. *)
+  val max_metis_time = Time.fromSeconds 1
+
+  (* metisTools.limit is global: while any thread is in a timed rung,
+     METIS calls on other threads run without a limit their caller set.
+     A per-thread limit needs a change in src/metis. *)
+  val metis_unlimited =
+    SmtSharedFlag.new "metisTools.limit" (metisTools.limit, mlibMeter.unlimited)
+
+  fun with_metis_limit f x =
+    within_cpu_time max_metis_time
+      (SmtSharedFlag.with_setting metis_unlimited f) x
+    handle Timeout.TIMEOUT _ =>
+      raise ERR "with_metis_limit" "METIS exceeded 1 s of CPU time"
 
 end
