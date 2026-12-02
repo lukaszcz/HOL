@@ -36,8 +36,7 @@ sig
         {kind : searchBudget.kind, usage : searchBudget.usage}
 
   (* The full splitting search shares one invocation budget with every
-     nested certificate search and guard proof.  A proof is returned
-     only after replay and reconstruction validate the original term. *)
+     nested certificate search and guard proof. *)
   (* The explicit context composes inside another proof without
      installing an ambient context override. *)
   val LINARITH_PROVE_BUDGETED_IN :

@@ -754,38 +754,35 @@ fun append_negated_tac (assumptions, conclusion) _ =
 
 fun justification_tac_with checkpoint justification
       (assumptions, goal) ctxt =
-  if not (Term.aconv goal boolSyntax.F) then
-    raise ERR "justification_tac" "goal is not false"
-  else
-    let
-      val level = traceUtil.level_of linarithData.tracer ctxt
-      (* Validate the whole context before charging replay. Use ASSUME
-         for the kernel's diagnostic if a premise is malformed. *)
-      val _ =
-        List.app (fn tm =>
-          if Term.type_of tm = Type.bool then () else ignore (Thm.ASSUME tm))
-          assumptions
-      val terms = Vector.fromList assumptions
-      val proved = Array.array (Vector.length terms, NONE)
-      fun assumption index =
-        case Array.sub (proved, index) of
-            SOME theorem => theorem
-          | NONE =>
-              let
-                val theorem = Thm.ASSUME (Vector.sub (terms, index))
-              in
-                Array.update (proved, index, SOME theorem);
-                theorem
-              end
-      fun trace_assumptions () =
-        linarithData.trace_items level 1 "Assumptions:"
-          (Parse.thm_to_string o Thm.ASSUME) assumptions
-    in
-      Tactic.ACCEPT_TAC
-        (mkthm_with checkpoint level assumption trace_assumptions
-           justification)
-        (assumptions, goal) ctxt
-    end
+  let
+    val level = traceUtil.level_of linarithData.tracer ctxt
+    (* Validate the whole context before charging replay. Use ASSUME
+       for the kernel's diagnostic if a premise is malformed. *)
+    val _ =
+      List.app (fn tm =>
+        if Term.type_of tm = Type.bool then () else ignore (Thm.ASSUME tm))
+        assumptions
+    val terms = Vector.fromList assumptions
+    val proved = Array.array (Vector.length terms, NONE)
+    fun assumption index =
+      case Array.sub (proved, index) of
+          SOME theorem => theorem
+        | NONE =>
+            let
+              val theorem = Thm.ASSUME (Vector.sub (terms, index))
+            in
+              Array.update (proved, index, SOME theorem);
+              theorem
+            end
+    fun trace_assumptions () =
+      linarithData.trace_items level 1 "Assumptions:"
+        (Parse.thm_to_string o Thm.ASSUME) assumptions
+  in
+    Tactic.ACCEPT_TAC
+      (mkthm_with checkpoint level assumption trace_assumptions
+         justification)
+      (assumptions, goal) ctxt
+  end
 
 fun refute_tac_with checkpoint split_neq justifications =
   let
@@ -882,8 +879,7 @@ fun fwd_prove_budgeted_in ctxt budget config theorems conclusion =
       | RefutationReady tactic =>
           let
             val _ = charge ()
-            val (goals, validation) =
-              Tactical.VALID tactic (hypotheses, conclusion) ctxt
+            val (goals, validation) = tactic (hypotheses, conclusion) ctxt
             val _ =
               if null goals then ()
               else raise ERR "fwd_prove_budgeted_in"

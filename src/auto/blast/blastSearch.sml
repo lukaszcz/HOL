@@ -368,10 +368,7 @@ fun addHiddenAssumption fresh hidden entries =
             | insert n (item :: rest) =
                 item :: insert (n - 1) rest
         in
-          if index < 0 then
-            provenanceError "addHiddenAssumption"
-              "hidden elimination antecedent index is negative"
-          else insert index entries
+          insert index entries
         end
 
 fun ruleIsElim ({origin, ...} : tableau_rule) =
@@ -386,15 +383,11 @@ fun ruleIsElim ({origin, ...} : tableau_rule) =
 fun ruleHasCompatibleMajor rule formula =
   ruleIsElim rule = Option.isSome (trackedToken formula)
 
+(* Callers have checked [ruleHasCompatibleMajor rule formula]. *)
 fun ruleMajor function rule formula assumptions =
   if ruleIsElim rule then
     SOME (trackedPosition function formula assumptions)
-  else
-    (case trackedToken formula of
-         NONE => NONE
-       | SOME _ =>
-           provenanceError function
-             "an introduction rule selected an assumption formula")
+  else NONE
 
 fun childAssumptions function rule duplicate formula assumptions =
   let

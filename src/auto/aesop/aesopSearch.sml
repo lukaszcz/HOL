@@ -1333,8 +1333,7 @@ fun extract tree =
 fun REPLAY_TAC tree goal ctxt =
   let
     val grounded = extract tree
-    val result as (goals, _) =
-      Tactical.VALID (clasetReplay.REPLAY_TAC grounded) goal ctxt
+    val result as (goals, _) = clasetReplay.REPLAY_TAC grounded goal ctxt
     val _ =
       if null goals then ()
       else

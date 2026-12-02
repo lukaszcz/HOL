@@ -155,8 +155,7 @@ fun ORDER_TAC theorems =
 
 fun ORDER_PROVE tm =
   let
-    val (goals, validation) =
-      Tactical.VALID (ORDER_TAC []) ([], tm) (Context.snapshot())
+    val (goals, validation) = ORDER_TAC [] ([], tm) (Context.snapshot())
   in
     if null goals then validation []
     else raise ERR "ORDER_PROVE" "unsolved goals"

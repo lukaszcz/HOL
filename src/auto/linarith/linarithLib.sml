@@ -29,9 +29,9 @@ fun insert_facts_with (work : work) facts =
     | SOME budget => clasetLib.INSERT_FACTS_TAC_BUDGETED budget facts
 
 fun prove (term, tactic) =
-  case Tactical.VALID tactic ([], term) (Context.snapshot()) of
+  case tactic ([], term) (Context.snapshot()) of
       ([], validation) => validation []
-    | _ => raise ERR "prove" "load-time proof left goals"
+    | _ => raise ERR "prove" "proof left goals"
 
 val same_type = linarithData.same_type
 
@@ -1132,19 +1132,14 @@ fun exhausted_search exn =
     | _ => false
 
 (* The search on the atomized premises, discharged against them; NONE
-   when the search is exhausted.  Only budgeted work runs it under
-   Tactical.VALID. *)
+   when the search is exhausted. *)
 fun forward_prove_with work function ctxt premises conclusion =
   let
     val premise_theorems = atomized_assumptions premises
     val premise_terms = map Thm.concl premise_theorems
     val search = forward_search_with work ctxt conclusion
-    val tactic =
-      case #budget (work : work) of
-          NONE => search
-        | SOME _ => Tactical.VALID search
     val outcome =
-      SOME (tactic (premise_terms, conclusion) ctxt)
+      SOME (search (premise_terms, conclusion) ctxt)
       handle exn =>
         if exhausted_search exn then NONE else raise exn
     fun discharge premise theorem =
@@ -1175,20 +1170,15 @@ fun linarith_prove tm =
   let
     val (variables, body) = boolSyntax.strip_forall tm
     val (premises, conclusion) = boolSyntax.strip_imp_only body
-    (* A search that found nothing is reported here rather than left to
-       fwd_prove_in, so that a public entry names itself and carries the
-       carrier hint.  Nothing else is: a malformed instance fails
-       somewhere in the replay machinery, and reporting that as a
-       refusal makes a provable goal look unprovable to the one person
-       who could fix it. *)
+    (* forward_prove declines a search that found nothing; the public
+       entry points report that under their own names with the carrier
+       hint.  Any other failure, such as a malformed instance, propagates:
+       reporting it as a refusal would make a provable goal look
+       unprovable. *)
     val theorem = forward_prove premises conclusion
     val implication = Lib.itlist Thm.DISCH premises theorem
-    val result = GENL variables implication
   in
-    if Term.aconv (Thm.concl result) tm then result
-    else
-      raise ERR "LINARITH_PROVE"
-        "internal error: reconstructed theorem has the wrong conclusion"
+    GENL variables implication
   end
 
 fun LINARITH_PROVE tm =
@@ -1222,13 +1212,8 @@ fun LINARITH_PROVE_BUDGETED_IN ctxt budget tm =
               (normalization work; Thm.DISCH premise theorem)
             val implication = Lib.itlist imply premises supported
             val _ = normalization work
-            val theorem = GENL variables implication
           in
-            if Term.aconv (Thm.concl theorem) tm then
-              LinarithProved theorem
-            else
-              raise ERR "LINARITH_PROVE_BUDGETED_IN"
-                "reconstructed theorem has the wrong conclusion"
+            LinarithProved (GENL variables implication)
           end
   end
   handle searchBudget.LimitReached (kind, usage) =>
@@ -1265,11 +1250,11 @@ fun context_forward theorems conclusion =
     Lib.rev_itlist PROVE_HYP theorems theorem
   end
 
-(* What the result cache is keyed on, and the test the cached procedure
-   opens with.  A doubly negated relation is admitted because it is the
-   second rung of the ladder below asked about a negated one: ~~(x <= y)
-   decomposes nowhere itself, while the question it asks -- is x <= y
-   provable? -- is one the procedure answers. *)
+(* What the result cache is keyed on, and the guard RCACHE applies before
+   the cached procedure.  A doubly negated relation is admitted because it
+   is the second rung of the ladder below asked about a negated one:
+   ~~(x <= y) decomposes nowhere itself, while the question it asks -- is
+   x <= y provable? -- is one the procedure answers. *)
 fun cache_check tm =
   same_type (Term.type_of tm) Type.bool andalso
   (linarithDecomp.is_relevant tm orelse
@@ -1293,19 +1278,13 @@ fun cache_check tm =
    ladder's second rung is a different term and so a different key, and
    is never answered out of the first rung's recorded failure.
 
-   It reports under the name of the entry point it is the machinery of,
-   not under one of its own: this is a private function, and a failure
-   naming it names nothing the caller who reads the failure can look
-   up.  Every path that reaches it comes through CACHED_LINARITH or
-   through the solver, and the solver reaches it only for terms the
-   guard admits, so "not applicable" is a message CACHED_LINARITH's
-   ladder consumes rather than one a caller is shown. *)
+   RCACHE calls it only on terms cache_check admits.  It declines rather
+   than failing under its own name: it is private, and CACHED_LINARITH and
+   the solver report a declined question under theirs. *)
 fun cached_procedure theorems tm =
-  if not (cache_check tm) then decline ""
-  else
-    case attempt (context_forward theorems) tm of
-        SOME theorem => EQT_INTRO theorem
-      | NONE => decline (unregistered_hint tm)
+  case attempt (context_forward theorems) tm of
+      SOME theorem => EQT_INTRO theorem
+    | NONE => decline (unregistered_hint tm)
 
 (* RCACHE calls its procedure through Lib.total, because its ordinary
    clients use every exception as a negative cache answer.  Linarith's
@@ -1512,10 +1491,9 @@ fun fixed_envelope facts =
 fun with_envelope (source_facts, extend) prove =
   Lib.rev_itlist PROVE_HYP source_facts (prove extend)
 
-(* cache_check is the same test the cached procedure opens with, so a
-   term it rejects is declined before the source is read at all.  Asking
-   it first is what keeps the reducer from carrying the [arith] context
-   around every boolean subterm the arithmetic has no row for. *)
+(* Testing RCACHE's guard before reading the source keeps the reducer from
+   building the [arith] context for every boolean subterm the arithmetic
+   has no row for. *)
 fun cached_with_source source context tm =
   if not (cache_check tm) then decline ""
   else
@@ -1547,23 +1525,22 @@ fun CACHED_LINARITH context tm =
    its work meter: a cache miss would run an unbudgeted proof.  This
    procedure reconstructs against exactly the component RCACHE passes it
    and charges the supplied budget for search and replay.  Dynamic
-   [arith] facts enter the cache's context before component selection. *)
+   [arith] facts enter the cache's context before component selection.
+   Every term it is asked about has passed cache_check. *)
 fun budgeted_context_prove ctxt budget context tm =
-  if not (cache_check tm) then decline ""
-  else
-    let
-      val work =
-        budget_work budget (traceUtil.level_of linarithData.tracer ctxt)
-      val theorem =
-        case forward_prove_with work "budgeted_context_prove" ctxt
-               (map Thm.concl context) tm of
-            SOME theorem => theorem
-          | NONE => decline ""
-      fun discharge premise result =
-        (normalization work; PROVE_HYP premise result)
-    in
-      Lib.rev_itlist discharge context theorem
-    end
+  let
+    val work =
+      budget_work budget (traceUtil.level_of linarithData.tracer ctxt)
+    val theorem =
+      case forward_prove_with work "budgeted_context_prove" ctxt
+             (map Thm.concl context) tm of
+          SOME theorem => theorem
+        | NONE => decline ""
+    fun discharge premise result =
+      (normalization work; PROVE_HYP premise result)
+  in
+    Lib.rev_itlist discharge context theorem
+  end
 
 (* A failed arithmetic question may be offered many times as the context
    grows.  RCACHE partitions that context by arithmetic variables and

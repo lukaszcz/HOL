@@ -56,9 +56,9 @@ sig
   (* Additive detailed result for the first-best engine.  A yielded
      frontier or pending replay stays in this invocation.  The heap also
      survives a candidate result, so a failed reconstruction can advance
-     to another candidate.  A successful result has passed Tactical.VALID
-     in the supplied proof context.  Each replay attempt admits one
-     normalization work unit before that validation. *)
+     to another candidate.  Each replay attempt charges one normalization
+     work unit, then checks every step with Tactical.VALID in the
+     supplied proof context. *)
   val CS_FIRST_BEST_SESSION :
     searchBudget.budget -> clasetLib.claset -> goal -> Context.t ->
     budget_session

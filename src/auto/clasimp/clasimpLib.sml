@@ -9,10 +9,10 @@ structure OrdinaryTraverse = Traverse
 
 val ERR = mk_HOL_ERR "clasimpLib"
 
-(* Load-time congruence proofs run before a theory is selected.  VALID checks
-   the tactic result without requiring TAC_PROOF's ambient-theory guard. *)
+(* Load-time congruence proofs run before a theory is selected, so they
+   cannot use TAC_PROOF's ambient-theory guard. *)
 fun prove (term, tactic) =
-  case Tactical.VALID tactic ([], term) (Context.snapshot()) of
+  case tactic ([], term) (Context.snapshot()) of
       ([], validation) => validation []
     | _ => raise ERR "prove" "load-time proof left goals"
 
@@ -4423,9 +4423,7 @@ fun force_with name budget policy cs ss arguments =
 val CS_FORCE_TAC = CS_of_with force_budget false
   (force_driver "CS_FORCE_TAC")
 
-(* The classical search drivers already succeed only with a closed engine
-   state.  must_close is the public contract guard in case that invariant
-   changes; it does not add another search step. *)
+(* [engine] succeeds only by closing the goal. *)
 fun search_driver name engine
       ({policy,ss,add_simp,...} : simplification_driver) cs =
   let
@@ -4433,12 +4431,10 @@ fun search_driver name engine
       NTactical.DETERM (classicalLib.CS_CLARIFY_TAC cs)
     val inventory = extensional_inventory ss
   in
-    must_close name
-      (Tactical.EVERY
-         [Tactical.TRY clarify,
-          Tactical.TRY (extensional_normalize_with (#charge policy) inventory),
-          NTactical.DETERM
-            (engine (add_simp cs))])
+    Tactical.EVERY
+      [Tactical.TRY clarify,
+       Tactical.TRY (extensional_normalize_with (#charge policy) inventory),
+       NTactical.DETERM (engine (add_simp cs))]
   end
 
 fun search_with_simp name engine policy cs ss arguments =

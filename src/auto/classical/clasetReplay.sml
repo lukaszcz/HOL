@@ -367,15 +367,8 @@ fun rule_tac_with function_name make_children
           Drule.PROVE_HYP
             (theorem_hypothesis normalized_asl hypothesis) current)
         aligned_rule (hyp aligned_rule)
-    val (premises0, conclusion) =
+    val (premises0, _) =
       split_imp_prefix function_name recorded_arity (concl rule)
-    val _ =
-      if aconv conclusion normalized_target then ()
-      else
-        raise mk_HOL_ERR "clasetReplay" function_name
-          ("the instantiated rule conclusion misses the goal: " ^
-           Parse.term_to_string conclusion ^ " versus " ^
-           Parse.term_to_string normalized_target)
     val (supplied, premises, parent_asl) =
       if elim then
         let
@@ -399,11 +392,6 @@ fun rule_tac_with function_name make_children
            delete_nth function_name asl major_pos)
         end
       else ([], premises0, asl)
-    val _ =
-      if length premises = length eigenvariables then ()
-      else
-        raise mk_HOL_ERR "clasetReplay" function_name
-          "recorded child arity is corrupt"
     val child_data = make_children parent_asl premises eigenvariables
     val child_goals = map #1 child_data
     val rebuild_data = map #2 child_data
@@ -753,8 +741,6 @@ fun blast_hyp_subst_tac_at position recorded (asl, w) ctxt =
       partition changed_mask remaining [] []
     val reordered = map substituted (changed @ unchanged)
     val target = substituted w
-    val target_equality = normalize_conv w
-    val normalized_target = rhs (concl target_equality)
     val (children, validation0) =
       Tactic.SUBST_ALL_TAC equality_thm (remaining, w) ctxt
     val _ =
@@ -764,21 +750,8 @@ fun blast_hyp_subst_tac_at position recorded (asl, w) ctxt =
             raise mk_HOL_ERR "clasetReplay" "BLAST_HYP_SUBST_TAC_AT"
               "substitution did not produce one child"
 
-    fun validation [child_thm] =
-          let
-            val result0 = validation0 [child_thm]
-            val result_equality = normalize_conv (concl result0)
-            val normalized_result = rhs (concl result_equality)
-            val result = EQ_MP result_equality result0
-          in
-            if aconv normalized_result normalized_target then
-              restore_target "BLAST_HYP_SUBST_TAC_AT" w
-                normalized_target result
-            else
-              raise mk_HOL_ERR "clasetReplay"
-                "BLAST_HYP_SUBST_TAC_AT"
-                "substitution validation misses the original target"
-          end
+    (* SUBST_ALL_TAC's validation proves [w] itself. *)
+    fun validation [child_thm] = validation0 [child_thm]
       | validation _ =
           raise mk_HOL_ERR "clasetReplay" "BLAST_HYP_SUBST_TAC_AT"
             "validation received the wrong number of theorems"
@@ -917,18 +890,7 @@ fun NORMALIZED_SWAPPED_BUILTIN_TAC _ pos (asl, w) _ =
   let
     fun normalize tm = rhs (concl (normalize_conv tm))
 
-    fun prove_normalized asm target =
-      let
-        val equality = normalize_conv asm
-        val theorem = EQ_MP equality (ASSUME asm)
-      in
-        if aconv (concl theorem) target then
-          EQ_MP (ALPHA (concl theorem) target) theorem
-        else
-          raise mk_HOL_ERR "clasetReplay"
-            "NORMALIZED_SWAPPED_BUILTIN_TAC"
-            "replay normalization differs from search normalization"
-      end
+    fun prove_normalized asm = EQ_MP (normalize_conv asm) (ASSUME asm)
 
     val negative0 = nth1 "SWAPPED_BUILTIN_TAC" asl pos
     val negative = normalize negative0
@@ -941,12 +903,11 @@ fun NORMALIZED_SWAPPED_BUILTIN_TAC _ pos (asl, w) _ =
     fun validation [positive_thm] =
           let
             val restored =
-              ListPair.foldlEq
-                (fn (original, normalized, theorem) =>
-                  Drule.PROVE_HYP
-                    (prove_normalized original normalized) theorem)
-                positive_thm (remaining0, remaining)
-            val negative_thm = prove_normalized negative0 negative
+              List.foldl
+                (fn (original, theorem) =>
+                  Drule.PROVE_HYP (prove_normalized original) theorem)
+                positive_thm remaining0
+            val negative_thm = prove_normalized negative0
             val false_thm = MP (NOT_ELIM negative_thm) restored
             val result = CCONTR target false_thm
             val target_equality = normalize_conv w

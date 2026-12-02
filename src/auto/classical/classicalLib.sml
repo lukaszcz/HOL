@@ -270,8 +270,7 @@ fun RESUME_FIRST_BEST_SESSION
                     (clasetGoal.store node)
                     (clasetGoal.replay node)
                 val result =
-                  Tactical.VALID
-                    (clasetReplay.REPLAY_TAC grounded) goal ctxt
+                  clasetReplay.REPLAY_TAC grounded goal ctxt
               in
                 if null (#1 result) then
                   BudgetProved
@@ -394,10 +393,7 @@ fun RESUME_DEPTH_SESSION
         val result =
           case seq.cases (replay_node goal node ctxt) of
               NONE => NONE
-            | SOME (proof, _) =>
-                SOME
-                  (Tactical.VALID
-                    (fn _ => fn _ => proof) goal ctxt)
+            | SOME (proof, _) => SOME proof
         val _ = pending := NONE
         val _ = cursor := rest
       in

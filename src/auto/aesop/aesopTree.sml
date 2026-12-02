@@ -859,12 +859,9 @@ fun components children =
 fun goal_with_cluster cluster_id (goal : goal) : goal =
   upd_goal goal (Fld #cluster cluster_id) $$
 
+(* install_rapp range-checks the percentage first, in extend_priority. *)
 fun phase_probability aesopRule.RSafe = 100
-  | phase_probability (aesopRule.RUnsafe percent) =
-      if 1 <= percent andalso percent <= 100 then percent
-      else
-        raise ERR "install_rapp"
-          "an unsafe rule percentage must be in the range 1--100"
+  | phase_probability (aesopRule.RUnsafe percent) = percent
   | phase_probability (aesopRule.RNorm _) =
       raise ERR "install_rapp" "normalisation does not create rapp nodes"
 

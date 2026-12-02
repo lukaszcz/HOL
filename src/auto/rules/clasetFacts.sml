@@ -171,7 +171,6 @@ fun match_view (entry : fact) pattern site =
        theorem = instance, support = support}
   end
   handle HOL_ERR _ => NONE
-       | Match => NONE
 
 fun quantified_body term =
   if boolSyntax.is_forall term then #2 (boolSyntax.strip_forall term) else term

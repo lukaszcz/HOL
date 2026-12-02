@@ -70,8 +70,6 @@ fun application ctxt rule node =
           not (aesopTree.changed node next)
         then Inapplicable
         else Applied {record = record, node = next}
-  handle HOL_ERR _ => Inapplicable
-       | Match => Inapplicable
 
 fun finish id reversed_records iterations node tree =
   let val records = List.rev reversed_records

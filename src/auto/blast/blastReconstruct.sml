@@ -97,7 +97,7 @@ fun perform_with ctxt cs goal ({script, ...} : proof) =
           clasetReplay.ground (clasetGoal.store final)
             (clasetGoal.replay final)
         val result as (residuals, _) =
-          Tactical.VALID (clasetReplay.REPLAY_TAC grounded) goal ctxt
+          clasetReplay.REPLAY_TAC grounded goal ctxt
         val _ =
           if null residuals then ()
           else
