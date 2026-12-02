@@ -39195,7 +39195,8 @@ in
                  if matches exn then ()
                  else die ("word graph changed terminal " ^ name ^
                    " exception: " ^
-                   (case exn of Feedback.HOL_ERR _ => Feedback.exn_to_string exn
+                   (case exn of
+                      Feedback.HOL_ERR _ => Feedback.exn_to_string exn
                     | _ => General.exnMessage exn))
              | Exn.Res _ => die ("word graph swallowed terminal " ^ name));
             assert (!calls = 1,
