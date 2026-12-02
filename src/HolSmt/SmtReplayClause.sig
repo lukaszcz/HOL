@@ -42,16 +42,14 @@ sig
     policy_occurrences
   (* Actual constructor/rator definitions required by the bridge. Names
      include opaque atoms as DATA; they are not extra ordinary roots. *)
-  val roots_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    policy_occurrences -> SmtReplayGraph.node list
-  val recorded_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    policy_occurrences -> literal list
+  val roots_with_policy_for : policy_occurrences -> SmtReplayGraph.node list
+  val recorded_with_policy_for : policy_occurrences -> literal list
 
   type policy_clause
   type policy_resolution
-  (* All three operations own their actual Work action. Edges remain
+  (* Both resolution phases own their actual Work action. Edges remain
      genuine named current-Block edges; no raw proof callback is accepted. *)
-  val from_source_with_policy : SmtReplayInvocationWork.portfolio ->
+  val from_source_with_policy :
     SmtReplayProof.block -> policy_occurrences -> SmtReplayProof.edge ->
     policy_clause
   val prepare_resolution_with_policy : SmtReplayInvocationWork.portfolio ->
@@ -68,7 +66,7 @@ sig
     SmtReplayOwnedScopeReceipt.receipt ->
     {head:SmtLib_GraphFrontend.term,units:SmtLib_GraphFrontend.term list,
      target:SmtLib_GraphFrontend.term} -> policy_raw_occurrences
-  val raw_roots_with_policy_for : SmtReplayInvocationWork.portfolio ->
+  val raw_roots_with_policy_for :
     policy_raw_occurrences -> SmtReplayGraph.node list
   (* Owns one action. Existing execute_resolution_with_policy consumes the
      genuine same plan; no public raw theorem or unowned fallback input. *)

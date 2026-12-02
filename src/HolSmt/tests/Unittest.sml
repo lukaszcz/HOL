@@ -8444,7 +8444,7 @@ let
       val scope = G.root_scope graph
       val sources = S.new_with_policy graph scope limit
         {assumptions=[],goal=goal}
-      val work = W.begin_with_policy graph scope sources
+      val work = W.begin_with_policy sources
         {limits={input_limit=limit,output_limit=limit,template_limit=limit},
          work_limit=limit}
       fun run () =
@@ -8454,7 +8454,7 @@ let
             {assumptions=assumptions,goal= #node (S.goal_source sources),
              denied=denied}
           val query = GP.prepare_query_with_policy work
-            (GP.from_portfolio_with_policy work validation)
+            (GP.from_portfolio validation)
           fun open_view caller node = ignore
             (G.record_opened_view_with_policy graph caller limit node)
           val analysis =
@@ -8468,8 +8468,7 @@ let
               G.representative graph node ~~ ``(f:int -> int set) a``)
               (#sets analysis),
             "function-valued let lost its authentic application marker");
-          List.app (fn {scope,node} =>
-            (G.validate_scope graph scope; ignore (G.type_of graph node)))
+          List.app (fn {node,...} => ignore (G.type_of graph node))
             (#sets analysis)
         end
       val result = Exn.capture run ()
@@ -8483,70 +8482,6 @@ in
     (P:(int set) -> bool) (f a)``
 end
 
-fun smtlib_graph_original_portfolio_accounting () =
-let
-  val limit = SmtReplayResourcePolicy.Uncapped
-  fun with_portfolio plain work_limit check =
-    let
-      val graph = G.new ()
-      val scope = G.root_scope graph
-      val sources = S.new_with_policy graph scope limit
-        {assumptions=[boolSyntax.T,boolSyntax.T],goal=boolSyntax.F}
-      val work = W.begin_with_policy graph scope sources
-        {limits={input_limit=limit,output_limit=limit,template_limit=limit},
-         work_limit=work_limit}
-      fun run () =
-        let
-          val {assumptions,denied} = if plain then
-              let val original = V.original graph scope sources
-              in {assumptions=[original 0,original 1],denied=original 2} end
-            else V.originals_with_policy work
-          val value = V.validate_portfolio_with_policy work
-            {assumptions=assumptions,denied=denied,
-             goal= #node (S.goal_source sources)}
-        in check graph scope (fn () => W.audit_policy work)
-             (fn () => V.validate_with_policy work value) end
-      val result = Exn.capture run ()
-      val _ = W.close work
-      val _ = G.close_scope graph scope
-    in Exn.release result end
-  fun check plain =
-    let
-      val (initial,fee) = with_portfolio plain limit
-        (fn graph => fn scope => fn audit => fn validate =>
-          let
-            val initial = #charged (audit ())
-            fun accesses () = #node_accesses
-              (#2 (G.with_node_statistics graph scope validate))
-            val warm = accesses ()
-            val fee = #charged (audit ()) - initial
-            val child = G.new_scope graph scope []
-            val _ = G.close_scope graph child
-            val cold = accesses ()
-          in
-            assert (fee > 1 andalso warm < cold,
-              "original portfolio did not refresh after scope retirement");
-            assert (#charged (audit ()) = initial + 2*fee,
-              "original portfolio warm and cold charges differ");
-            (initial,fee)
-          end)
-      fun refuse partial = with_portfolio plain
-        (SmtReplayResourcePolicy.AtMost (initial+partial))
-        (fn _ => fn _ => fn audit =>
-          fn validate =>
-            let
-              val exhausted = (validate (); false)
-                handle Feedback.HOL_ERR error =>
-                  Feedback.message_of error =
-                    "original cumulative work allowance exhausted"
-              val {charged,retired} = audit ()
-            in assert (exhausted andalso retired andalso
-                 charged = initial+partial,
-                 "original portfolio changed the refused debit prefix")
-            end)
-    in List.app refuse [0,fee-1] end
-in List.app check [true,false] end
-
 local
 fun with_graph_marker_query assumptions action =
 let
@@ -8555,14 +8490,14 @@ let
   val scope = G.root_scope graph
   val sources = S.new_with_policy graph scope limit
     {assumptions=assumptions,goal=boolSyntax.F}
-  val work = W.begin_with_policy graph scope sources
+  val work = W.begin_with_policy sources
     {limits={input_limit=limit,output_limit=limit,template_limit=limit},
      work_limit=limit}
   val {assumptions,denied} = V.originals_with_policy work
   val validation = V.validate_portfolio_with_policy work
     {assumptions=assumptions,goal= #node (S.goal_source sources),denied=denied}
   val query = GP.prepare_query_with_policy work
-    (GP.from_portfolio_with_policy work validation)
+    (GP.from_portfolio validation)
   fun open_view caller node = ignore
     (G.record_opened_view_with_policy graph caller limit node)
 in
@@ -8614,9 +8549,9 @@ fun smtlib_graph_raw_number_marker_scaling () =
             boolSyntax.mk_conj (conjunction lo mid, conjunction mid hi)
           end
       in with_graph_marker_query [conjunction 0 width]
-        (fn {graph,scope,work,query,open_view} =>
+        (fn {graph,work,query,open_view,...} =>
           let
-            val (result,counts) = G.with_node_statistics graph scope (fn () =>
+            val (result,counts) = G.with_node_statistics graph (fn () =>
               SmtLib_GraphTranslation.analyse_native_query_with_policy
                 work query open_view)
             val markers = List.map (G.representative graph o #node)
@@ -26385,7 +26320,7 @@ let
     val converted = SmtReplayCanonGraph.graph_conversion graph scope false
       (fn node => if node = source then SOME saved else NONE) source
     val (direct,counts) = SmtReplayCanonGraph.with_schema_statistics
-      graph scope (fn () =>
+      graph (fn () =>
         SmtReplayCanonGraph.realize_boolean_root_schema graph scope converted)
     val direct = case direct of SOME theorem => theorem
       | NONE => die "closed Boolean root schema declined direct realization"
@@ -26427,7 +26362,7 @@ let
     val continued = SmtReplayCanonGraph.graph_conversion graph scope true
       (fn node => if node = negated then SOME negation else NONE) negated
     val (declined,counts) = SmtReplayCanonGraph.with_schema_statistics
-      graph scope (fn () => List.map
+      graph (fn () => List.map
         (SmtReplayCanonGraph.realize_boolean_root_schema graph scope)
         [numeric_plan,leaf unused_numeric,leaf unused_boolean,continued])
     val _ = assert (List.all (not o Option.isSome) declined andalso
@@ -35200,31 +35135,24 @@ in
     boolTheory.TRUTH ([], boolSyntax.F)
 end
 
-(* Legacy-graph hint caches: a checked scope stays checked only until the
-   next retirement, and observed node accesses never see a warm cache. *)
+(* Legacy-graph hint caches: every retirement advances the retirement
+   epoch, and observed node accesses never see a warm cache. *)
 local structure G = SmtReplayGraph in
 fun replay_graph_legacy_cache_contracts () =
 let
   val g = G.new ()
   val root = G.root_scope g
-  val parent = G.new_scope g root []
-  val child = G.new_scope g parent []
   val sibling = G.new_scope g root []
-  val first = G.scope_retirement_epoch g child
-  val _ = assert (G.scope_retirement_epoch g child = first,
-    "repeated scope check changed the retirement epoch")
+  val first = G.scope_retirement_epoch g
+  val _ = assert (G.scope_retirement_epoch g = first,
+    "repeated read changed the retirement epoch")
   val _ = G.close_scope g sibling
-  val _ = assert (G.scope_retirement_epoch g child = first + 1,
-    "unrelated retirement was not counted for a live scope")
-  val _ = G.close_scope g parent
-  val _ = expect_hol_error_contains "closed ancestor" "scope is closed"
-    (fn () => G.scope_retirement_epoch g child)
+  val _ = assert (G.scope_retirement_epoch g = first + 1,
+    "a retirement was not counted")
   val t = G.constant g root boolSyntax.T
   val node = G.application g root (G.constant g root boolSyntax.negation,t)
-  val heads = G.record_discovery_heads g root
-    {heads = [t],maximum = 1,step = fn () => ()}
   fun accesses action =
-    #node_accesses (#2 (G.with_node_statistics g root action))
+    #node_accesses (#2 (G.with_node_statistics g action))
   fun same_when_warm label action =
     let val cold = accesses action
         val _ = action ()
@@ -35233,8 +35161,6 @@ let
         label ^ " node accesses changed after an unobserved warm call")
     end
 in
-  same_when_warm "discovery heads"
-    (fn () => G.validate_discovery_heads g root heads);
   same_when_warm "node metrics" (fn () => ignore
     (G.unfolded_nodes_with_policy g G.RawNodes
        SmtReplayResourcePolicy.Uncapped node))
@@ -35557,7 +35483,6 @@ let
       rejected (fn () => ignore (G.equality graph (rigid, typed))) andalso
       rejected (fn () => ignore (G.application graph scope (rigid, rigid))),
     "graph ownership, rigid variables or checked application types erased")
-  val foreign = G.new ()
   val local_frame = G.new_scope graph scope []
   val bound_x = G.variable graph local_frame G.Bound x
   val bound_scope = G.new_scope graph local_frame [(x, bound_x)]
@@ -35607,15 +35532,10 @@ let
   val occurrence = G.Occurrence {node = #node a, scope = scope,
                                 role = G.Context,
                                 children = [atom, leaf, atom]}
-  val _ = G.validate_occurrence graph occurrence
   val leaves = G.occurrence_leaves occurrence
   val _ = assert (List.map (fn G.Occurrence {node, ...} => node) leaves =
       [#node a, rigid, #node a],
     "compound source leaf flattened or repeated occurrence removed")
-  val _ = assert (rejected (fn () => G.validate_occurrence graph
-      (G.Occurrence {node = rigid, scope = G.root_scope foreign,
-                     role = G.Atom, children = []})),
-    "foreign occurrence scope accepted")
   fun occ node scope role children = G.Occurrence
     {node = node,scope = scope,role = role,children = children}
   fun nodes tree = List.map (fn G.Occurrence {node,...} => node)
@@ -35626,34 +35546,12 @@ let
   val split = occ connective scope G.Conjunction [leaf,leaf]
   val boundary = occ connective scope G.ProofBoundary [split]
   val let_body = occ connective scope G.Let [atom,split]
-  val _ = List.app (G.validate_occurrence graph) [split,boundary,let_body]
   val _ = assert (nodes split = [rigid,rigid] andalso
       nodes boundary = [connective] andalso
       nodes let_body = [rigid,rigid] andalso
       nodes (occ rigid scope G.Context []) = [] andalso
       nodes (occ rigid scope G.Clause []) = [],
     "recorded proof/let boundaries, empty containers or duplicates lost")
-  val _ = List.app (fn malformed => assert
-    (rejected (fn () => G.validate_occurrence graph malformed),
-     "malformed recorded occurrence tree accepted"))
-    [occ rigid scope G.Atom [leaf],
-     occ connective scope G.Conjunction [leaf],
-     occ connective scope G.Disjunction [leaf,leaf],
-     occ connective scope G.Conjunction [atom,leaf],
-     occ rigid scope G.Let [],occ rigid scope G.Let [atom],
-     occ bound_x scope G.Atom [],
-     occ rigid scope G.Context [occ bound_x local_frame G.Atom []],
-     occ bound_x unbound_scope G.Atom [],
-     occ rigid unbound_scope G.ProofBoundary
-       [occ rigid local_frame G.Atom []]]
-  val scoped_leaf = occ bound_x local_frame G.Atom []
-  val scoped_proof = occ rigid scope G.ProofBoundary [scoped_leaf]
-  val _ = G.validate_occurrence graph scoped_proof
-  val _ = G.close_scope graph local_frame
-  val _ = assert (rejected (fn () => G.validate_occurrence graph
-      (occ bound_x scope G.Atom [])) andalso
-      rejected (fn () => G.validate_occurrence graph scoped_proof),
-    "retired node or nested proof scope revived by active occurrence scope")
   val names = G.new ()
   val name_scope = G.root_scope names
   val collision = G.variable names name_scope G.RigidSource
@@ -36248,10 +36146,7 @@ let
           List.length (Thm.hyp result) = 1 andalso
           ptr (hd (Thm.hyp result)) (G.representative graph (#node source)),
         "compact realization changed exact endpoint or compound source leaf");
-      check_oracle_tags "compact replay realization" result;
-      assert (rejected (fn () => ignore (P.name block target)) andalso
-          rejected (fn () => ignore (P.realize block target derived)),
-        "realized block remained available for expanded substitution")
+      check_oracle_tags "compact replay realization" result
     end
   val _ = List.app (compact 0) [1,16,256,1024,4096]
   val _ = compact 80 32
@@ -36315,12 +36210,6 @@ let
   in assert (rejected (fn () => ignore
       (P.checked block (Thm.REFL foreign))),
     "compact guard confused same-spelling variables of different Types") end
-  val other_block = P.freeze negative
-    {scope = negative_scope, roots = [node], sources = [node],
-     template_limit = 100}
-  val _ = assert (rejected (fn () => ignore
-      (P.theorem other_block (P.source block 0))),
-    "proof edge reused across independent compact blocks")
   val definition = boolSyntax.mk_eq (y, boolSyntax.mk_conj (x, x))
   val assumption = Thm.ASSUME definition
   val _ = assert (rejected (fn () => ignore (Thm.GEN x assumption)),
@@ -36357,7 +36246,7 @@ let
        SmtReplayProof.checked block (Thm.DISCH name (Thm.ASSUME name))
      end)
   fun cache enabled capacity = SmtReplayAttempt.new_graph
-    {block = block, enabled = enabled, capacity = capacity}
+    {enabled = enabled, capacity = capacity}
   val memo = cache true 8
   fun run label node = #run memo
     {procedure = label, source = node, target = node, prove = schema node}
@@ -36396,7 +36285,7 @@ let
     (fn () => raise HolSatLib.SAT_satisfiable ()) = 2,
     "graph SAT exception suppressed repeated proof search")
   (* This payload is deliberately outside the frozen block. It must escape
-     untouched, without checked-edge validation or negative retention. *)
+     untouched, without negative retention. *)
   val opaque_cex = Thm.ASSUME
     (Term.mk_var ("graph_attempt_opaque_cex", Type.bool))
   val _ = assert (exceptional "counterexample"
@@ -36410,45 +36299,6 @@ let
     (fn Timeout.TIMEOUT _ => true | _ => false)
     (fn () => raise Timeout.TIMEOUT Time.zeroTime) = 2,
     "graph terminal failure was cached")
-  val _ = assert (exceptional "malformed"
-    (fn HOL_ERR _ => true | _ => false) (schema source) = 2,
-    "graph cache retained an incorrect implication endpoint")
-  val _ = SmtReplayProof.realize block source (SmtReplayProof.source block 0)
-  val _ = case Exn.capture (fn () => run "raw" source) () of
-      Exn.Exn (HOL_ERR _) => ()
-    | _ => die "graph attempt reused a realized proof block"
-
-  (* Check activity after a successful callback, even with reuse off. An
-     exceptional callback must instead escape unchanged, even if it retired
-     the block: a secondary ownership error must not mask its exception. *)
-  val _ = List.app (fn (enabled, exceptional) =>
-    let
-      val graph = SmtReplayGraph.new ()
-      val scope = SmtReplayGraph.root_scope graph
-      val node = #node (SmtReplayGraph.import graph scope 8192
-        (Term.mk_var ("graph_attempt_callback", Type.bool)))
-      val block = SmtReplayProof.freeze graph
-        {scope = scope, roots = [node], sources = [node],
-         template_limit = 10000}
-      val name = SmtReplayProof.name block node
-      val edge = SmtReplayProof.checked block
-        (Thm.DISCH name (Thm.ASSUME name))
-      val memo = SmtReplayAttempt.new_graph
-        {block = block, enabled = enabled, capacity = 8}
-      val result = Exn.capture (fn () => #run memo
-        {procedure = "retiring-callback", source = node, target = node,
-         prove = fn () =>
-           (ignore (SmtReplayProof.realize block node
-              (SmtReplayProof.source block 0));
-            if exceptional then raise HolSatLib.SAT_cex opaque_cex
-            else edge)}) ()
-      val correct = if exceptional then
-          (case result of Exn.Exn (HolSatLib.SAT_cex theorem) =>
-             Portable.pointer_eq (theorem, opaque_cex) | _ => false)
-        else (case result of Exn.Exn (HOL_ERR _) => true | _ => false)
-    in assert (correct andalso #retained (#statistics memo ()) = 0,
-      "graph retiring callback published an edge or masked its exception") end)
-    [(true, false), (false, false), (true, true), (false, true)]
 in () end
 
 local
@@ -36586,39 +36436,13 @@ let
       (Thm.add_tag (axiom_tag,completed))))
   val _ = OK ()
 
-  val _ = tprint "Source admission validates scope ownership and Boolean types"
-  val foreign = G.new ()
-  val _ = ensure "foreign source scope was accepted"
-    (reject "scope belongs to a different graph"
-      (fn () => ignore (S.new graph (G.root_scope foreign) 8192
-        {goal = goal,assumptions = []})))
+  val _ = tprint "Source admission validates Boolean types"
   val _ = ensure "non-Boolean source goal was accepted"
     (reject "non-Boolean source goal or assumption"
       (fn () => ignore (S.new graph scope 8192
         {goal = Term.mk_var ("typed",Type.mk_vartype "'a"),assumptions = []})))
   val _ = OK ()
 
-  val _ = tprint "Source finalization rejects a popped replay frame"
-  val frame = G.new_scope graph scope []
-  val local_sources = S.new graph frame 8192
-    {goal = boolSyntax.T,assumptions = []}
-  val _ = S.canonical_goal local_sources
-  val local_denied = G.representative graph (S.denied_goal_node local_sources)
-  val local_contradiction = Thm.MP (Thm.NOT_ELIM (Thm.ASSUME local_denied))
-    boolTheory.TRUTH
-  val _ = S.check_contradiction local_sources local_contradiction
-  val _ = G.close_scope graph frame
-  fun closed action = (action ();false) handle Feedback.HOL_ERR _ => true
-  val _ = ensure "popped source frame was still usable"
-    (List.all closed
-      [fn () => ignore (S.canonical_goal local_sources),
-       fn () => ignore (S.assumption_nodes local_sources),
-       fn () => ignore (S.denied_goal_node local_sources),
-       fn () => ignore (S.goal_bridge local_sources),
-       fn () => S.check_contradiction local_sources local_contradiction,
-       fn () => ignore (S.close_contradiction local_sources local_contradiction),
-       fn () => S.check_goal local_sources boolTheory.TRUTH])
-  val _ = OK ()
 
 
 in () end
@@ -36638,8 +36462,8 @@ local
   structure NC = SmtReplayNativeContract
   structure Core = SmtReplayOwnedLargeProofCore
 in
-(* Legacy recipes need no realized witness to incur replay guard work. *)
-fun replay_processed_validation_cost_success () =
+(* Guard payment is bookkeeping inside an owned action. *)
+fun replay_work_guard_payment_success () =
 let
   fun require text yes = if yes then () else raise Fail text
   fun test label action =
@@ -36649,8 +36473,6 @@ let
         val _=Count.counting_thms false
     in Exn.release result;testutils.OK () end
   fun charged w = #charged (W.audit_policy w)
-  fun refused action = (action ();NONE)
-    handle Feedback.HOL_ERR detail => SOME (Feedback.message_of detail)
   val limits : RP.semantic_policy =
     {input_limit=RP.AtMost 10000,output_limit=RP.AtMost 10000,
      template_limit=RP.AtMost 10000}
@@ -36658,255 +36480,23 @@ let
     let val g=G.new () val r=G.root_scope g
         val s=S.new_with_policy g r (RP.AtMost 10000)
           {goal=boolSyntax.T,assumptions=[]}
-        val w=W.begin_with_policy g r s
+        val w=W.begin_with_policy s
           {limits=limits,work_limit=RP.AtMost allowance}
     in {g=g,r=r,s=s,w=w} end
-  fun recipe g r depth =
-    let fun term 0 = boolSyntax.T
-          | term n = boolSyntax.mk_conj
-              (Term.mk_var ("guard_row_" ^ Int.toString n,Type.bool),
-               term (n-1))
-        val node= #node (G.import g r 10000 (term depth))
-        val rows=ref 0
-        val plan=C.graph_conversion g r false
-          (fn _ => (rows:= !rows+1;NONE)) node
-    (* Policy Work without a wrapper: dispatch8, map quote4+8*rows,
-       reverse terminal1 cold; paid dispatch8 covers warm empty slots. *)
-    in (plan,13+8*IntInf.fromInt (!rows)) end
-  fun leave w amount =
-    case W.remaining_policy w of
-        RP.AtMost n => W.with_step w
-          (fn () => W.spend_policy w (n-amount))
-      | _ => raise Fail "finite guard fixture lost its allowance"
-  fun verify w plan cold warm =
-    let val prior=charged w val native=Count.thm_count ()
-        val _=C.validate_conversion_with_policy w plan
-        val middle=charged w
-        val _=W.with_step w
-          (fn () => C.validate_conversion_with_policy w plan)
-    in require "map projection lost cold/warm payment or admitted native work"
-      (middle=prior+cold andalso charged w=middle+warm andalso
-       not (#retired (W.audit_policy w)) andalso
-       Count.thm_count ()=native) end
 in
-  test "Legacy NONE-slot maps pay exact cold/warm costs at both sizes"
-    (fn () => List.app (fn size =>
-      let val e=setup 1000000
-          val (plan,fee)=recipe (#g e) (#r e) size
-      in verify (#w e) plan fee 8;W.close (#w e) end) [1,128]);
-  test "Checked schema and shared sequence pay exact cold/warm occurrences"
-    (fn () =>
-      let val e=setup 1000000 val g= #g e val r= #r e val w= #w e
-          val hole=Term.mk_var ("guard_schema_hole",Type.bool)
-          val law=Thm.CONJUNCT1 (Thm.CONJUNCT2
-            (Thm.SPEC hole boolTheory.AND_CLAUSES))
-          val operand= #node (G.import g r 10000 boolSyntax.T)
-          val schema=C.checked_graph_schema g r
-            {theorem=law,holes=[hole],operands=[operand],template_limit=100}
-          val plan=C.graph_schema_leaf g r {schema=schema,observe=fn()=>()}
-          val identity=C.graph_identity g r {observe=fn()=>()} operand
-          val sequence=C.graph_sequence g r
-            {first=plan,second=identity,observe=fn()=>()}
-          val shared=C.graph_sequence g r
-            {first=sequence,second=identity,observe=fn()=>()}
-          (* plan is warm before shared: two sequence dispatches16,
-             plan8, identity21 then8 cold; all three leaves8 warm. *)
-      in verify w plan 21 8;verify w shared 53 40;W.close w end);
-  test "Processed GP owner guards pay duplicate assumptions on every call"
-    (fn () =>
-      let val g=G.new () val r=G.root_scope g
-          val p=Term.mk_var ("guard_processed_p",Type.bool)
-          val original=boolSyntax.mk_conj (p,boolSyntax.T)
-          val s=S.new g r 10000
-            {goal=original,assumptions=[original,original]}
-          val w=W.begin_with_policy g r s
-            {limits=limits,work_limit=RP.AtMost 1000000}
-          val hole=Term.mk_var ("guard_processed_hole",Type.bool)
-          val law=Thm.CONJUNCT1 (Thm.CONJUNCT2
-            (Thm.SPEC hole boolTheory.AND_CLAUSES))
-          val operand= #node (G.import g r 10000 p)
-          val schema=C.checked_graph_schema g r
-            {theorem=law,holes=[hole],operands=[operand],template_limit=100}
-          val validation=GP.discover_from_sources g r s
-            {import_limit=10000,revisit=false,check_type=fn _=>(),
-             conversion=fn node =>
-               if node=C.graph_schema_source schema then SOME schema
-               else NONE}
-          val prior=charged w val native=Count.thm_count ()
-          val _=GP.validate_with_policy w validation
-          val middle=charged w
-          val _=W.with_step w (fn()=>GP.validate_with_policy w validation)
-          (* Each of three distinct five-row maps costs53 cold,8 warm;
-             two assumption links2 each and the list terminal1 add5. *)
-      in require "GP owner guard omitted legacy rows/duplicate occurrences"
-        (middle=prior+164 andalso charged w=middle+29 andalso
-         Count.thm_count ()=native);W.close w end);
-  test "Full cold validation admits exactly its fee, not one unit less"
-    (fn () =>
-      let val exact=setup 1000000 val short=setup 1000000
-          val (a,fee)=recipe (#g exact) (#r exact) 1
-          val (b,other)=recipe (#g short) (#r short) 1
-          val _=require "fixture cost mismatch" (fee=other)
-          val _=leave (#w exact) fee val _=leave (#w short) (fee-1)
-          val prior=charged (#w short) val native=Count.thm_count ()
-          val denied=refused
-            (fn()=>C.validate_conversion_with_policy (#w short) b)
-          val _=C.validate_conversion_with_policy (#w exact) a
-      in require "cold terminal cost was waived or failure retired late"
-        (denied=SOME "original cumulative work allowance exhausted" andalso
-         charged (#w short)=prior+fee-1 andalso
-         #retired (W.audit_policy (#w short)) andalso
-         W.remaining_policy (#w exact)=RP.AtMost 0 andalso
-         not (#retired (W.audit_policy (#w exact))) andalso
-         Count.thm_count ()=native);W.close (#w exact) end);
-  test "Cold map quote is prepaid separately from its terminal cost"
-    (fn () =>
-      let val exact=setup 1000000 val short=setup 1000000
-          val (a,fee)=recipe (#g exact) (#r exact) 1
-          val (b,other)=recipe (#g short) (#r short) 1
-          val _=require "fixture cost mismatch" (fee=other)
-          (* dispatch8 + map quote = fee-1; neither budget covers
-             the terminal, but only exact can prepay the map walk. *)
-          val _=leave (#w exact) (fee-1)
-          val _=leave (#w short) (fee-2)
-          val initial=charged (#w exact) val prior=charged (#w short)
-          val native=Count.thm_count ()
-          val denied=refused
-            (fn()=>C.validate_conversion_with_policy (#w short) b)
-          val terminal=refused
-            (fn()=>C.validate_conversion_with_policy (#w exact) a)
-      in require "map walk was not prospectively paid or terminal was free"
-        (denied=SOME "original cumulative work allowance exhausted" andalso
-         terminal=SOME "original cumulative work allowance exhausted" andalso
-         charged (#w short)=prior+8 andalso
-         charged (#w exact)=initial+fee-1 andalso
-         #retired (W.audit_policy (#w short)) andalso
-         #retired (W.audit_policy (#w exact)) andalso
-         Count.thm_count ()=native) end);
-  test "Legacy and priced Work guards debit the same live allowance"
-    (fn () => List.app (fn priced =>
-      let val g=G.new () val r=G.root_scope g
-          val s=S.new g r 10000 {goal=boolSyntax.T,assumptions=[]}
-          val policy={limits={input_limit=10000,output_limit=10000,
-                template_limit=10000},work_limit=1000000}
-          val w=if priced then W.begin_with_scope_guard g r s policy
-                else W.begin g r s policy
-          val (plan,fee)=recipe g r 1
-          val observed=charged w
-          val _=ignore (W.original_sources w)
-          val activation=charged w-observed
-          val _=require "priced activation observation disagreed with path"
-            (activation=(case W.priced_root_scope_path w of
-                NONE=>0
-              | SOME path=>12+G.scope_path_validation_work path))
-          (* Cold retains member1/remember1 and five guard payments.
-             Warm empty terminal has only dispatch8 and one activation.
-             with_step adds two activations and priced phase fees18. *)
-          val cold=fee+2+5*activation
-          val warm=8+3*activation+(if priced then 18 else 0)
-          val prior=charged w val native=Count.thm_count ()
-          val _=C.validate_conversion_with_policy w plan
-          val middle=charged w
-          val _=W.with_step w
-            (fn()=>C.validate_conversion_with_policy w plan)
-      in require "legacy/priced guard lost its original counter or phase"
-        (middle=prior+cold andalso charged w=middle+warm andalso
-         not (#retired (W.audit_policy w)) andalso
-         Count.thm_count ()=native);W.close w end) [false,true]);
-  test "Paid legacy validation does not waive later Scope expiry"
-    (fn () =>
-      let val e=setup 1000000 val (plan,fee)=recipe (#g e) (#r e) 1
-          val _=verify (#w e) plan fee 8
-          val _=G.close_scope (#g e) (#r e)
-          val native=Count.thm_count ()
-          val denied=refused
-            (fn()=>C.validate_conversion_with_policy (#w e) plan)
-      in require "paid validation cached away live Scope backing"
-        (Option.isSome denied andalso #retired (W.audit_policy (#w e))
-         andalso Count.thm_count ()=native) end);
-  test "Foreign wrapper header precedes exhausted legacy/priced payment"
-    (fn () =>
-      let
-        val home=setup 1000000 val hw= #w home
-        val frame=Scope.root_with_policy hw
-        val law=Thm.REFL boolSyntax.T
-        val imported=G.import_with_policy (#g home) (#r home)
-          (RP.AtMost 10000) (Thm.concl law)
-        val opened=G.record_opened_view_with_policy (#g home) (#r home)
-          (RP.AtMost 10000) (#node imported)
-        val fact=P.record_closed_from_import_with_policy
-          (#g home) (#r home)
-          {node= #node opened,theorem=law,template_limit=RP.AtMost 10000,
-           check_type=fn _=>()}
-        val cut=P.closed_fact_cut_with_policy_for hw {frame=frame,fact=fact}
-        val leaf=W.with_step hw (fn()=>
-          C.graph_closed_fact_cut_with_policy hw
-            {cut=cut,observe=fn()=>W.spend_policy hw 1})
-        val sequence=W.with_step hw (fn()=>
-          C.graph_cut_sequence_with_policy hw
-            {first=leaf,second=leaf,observe=fn()=>W.spend_policy hw 1})
-        val baseline=charged hw val native=Count.thm_count ()
-        val _=List.app (C.validate_conversion_header_for hw) [leaf,sequence]
-        val _=require "same-owner header activated or paid Work"
-          (charged hw=baseline andalso Count.thm_count ()=native andalso
-           not (#retired (W.audit_policy hw)))
-        fun check conversion priced entry =
-          let
-            val g=G.new () val r=G.root_scope g
-            val s=S.new g r 10000 {goal=boolSyntax.T,assumptions=[]}
-            val policy={limits={input_limit=10000,output_limit=10000,
-                 template_limit=10000},work_limit=1000000}
-            val w=if priced then W.begin_with_scope_guard g r s policy
-                  else W.begin g r s policy
-            val f=Scope.root w
-            val nc=NC.capture w
-              {semantic_limits={input_limit=10000,output_limit=10000,
-                 template_limit=10000},import_limit=10000,
-               type_work_limit=1000000}
-            (* Pay the last activation, then drain the exact remainder
-               without a with_step return fence retiring priced Work. *)
-            val activation=case W.priced_root_scope_path w of NONE=>0
-              | SOME path=>12+G.scope_path_validation_work path
-            val remaining=case W.remaining_policy w of RP.AtMost n=>n
-              | _=>raise Fail "foreign header fixture lost finite Work"
-            val _=W.spend_guard_policy w (remaining-activation)
-            val prior=charged w val native=Count.thm_count ()
-            val _=require "drain retired Work before header check"
-              (not (#retired (W.audit_policy w)))
-            val callbacks=ref 0
-            val denied=refused (fn()=>case entry of
-                0=>C.validate_conversion_for w conversion
-              | 1=>C.validate_conversion_with_policy w conversion
-              | _=>ignore (Core.prepare_in_scope_with_policy w
-                  {frame=f,conversion=conversion,ordinal=0,
-                   native_contract=nc,profiles=[],
-                   check_type=fn _=>callbacks:= !callbacks+1}))
-          in require "payment masked foreign Work or changed cleanup/effects"
-            (denied=SOME "different original Work" andalso
-             charged w=prior andalso #retired (W.audit_policy w) andalso
-             not (#retired (W.audit_policy hw)) andalso !callbacks=0 andalso
-             Count.thm_count ()=native) end
-      in List.app (fn plan=>List.app (fn priced=>
-           List.app (check plan priced) [0,1,2]) [false,true]) [leaf,sequence];
-         W.close hw end);
-  test "Guard payment grants no action and preserves Primary/reentry"
+  test "Guard payment grants no action and preserves Primary"
     (fn () =>
       let exception Primary
-          val a=setup 1000000 val b=setup 1000000 val c=setup 1000000
+          val a=setup 1000000 val c=setup 1000000
           val prior=charged (#w a) val native=Count.thm_count ()
           val _=W.spend_guard_policy (#w a) 3
           val paid=charged (#w a)=prior+3
-          val idle=refused (fn()=>W.spend_policy (#w a) 1)
-          val nested=refused (fn()=>W.with_step (#w b) (fn()=>
-            (W.spend_guard_policy (#w b) 1;W.with_step (#w b) (fn()=>()))))
           val primary=(W.with_step (#w c) (fn()=>
             (W.spend_guard_policy (#w c) 1;raise Primary));false)
             handle Primary=>true
-      in require "bookkeeping created action, swallowed Primary or reentered"
-        (paid andalso idle=SOME "no owned work action" andalso
-         Option.isSome nested andalso primary andalso
-         List.all (fn w=> #retired (W.audit_policy w))
-           [#w a,#w b,#w c] andalso Count.thm_count ()=native) end)
+      in require "bookkeeping created a proof or swallowed Primary"
+        (paid andalso primary andalso #retired (W.audit_policy (#w c))
+         andalso Count.thm_count ()=native) end)
 end
 
 fun replay_processed_goal_transport_success () =
@@ -36942,7 +36532,7 @@ let
       val saved = ref (NONE : S.sources option)
       val discovered = ref (NONE : C.schema_statistics option)
       val prior = Time.now ()
-      fun discover work _ sources =
+      fun discover _ _ sources =
         let
           val g = S.owning_graph sources val r = S.owning_scope sources
           fun propose node = case G.view g node of
@@ -36957,11 +36547,10 @@ let
                      else NONE
                  | _ => NONE)
             | _ => NONE
-          val (validation,stats) = C.with_schema_statistics g r (fn () =>
+          val (validation,stats) = C.with_schema_statistics g (fn () =>
             GP.discover_from_sources g r sources
               {import_limit=cap,revisit=false,check_type=fn _=>(),
                conversion=propose})
-          val _ = GP.validate_with_policy work validation
           val (assumptions,processed) = GP.processed_goal validation
           val _ = require "semantic preprocessing was only alpha alignment"
             (not (Term.aconv original processed) andalso
@@ -37204,9 +36793,6 @@ let
     roots = A.roots alignment,template_limit = cap}
   val _ = ensure "absent branch law was treated as a proved rewrite"
     (rejected (fn () => ignore (A.assemble alignment block)))
-  val _ = G.close_scope graph scope
-  val _ = ensure "popped alignment retained proof authority"
-    (rejected (fn () => ignore (A.roots alignment)))
 in OK () end
 
 (* Independent depth/width sources must use the application-DAG contract,
@@ -37298,7 +36884,7 @@ let
       val plan = G.plan_import graph scope cap raw
       val exposed = length (G.import_types plan)
       val baseline = Count.thm_count ()
-      val (denied,stats) = G.with_node_statistics graph scope (fn () =>
+      val (denied,stats) = G.with_node_statistics graph (fn () =>
         ((ignore (G.import graph scope (exposed-1) raw);false)
          handle Feedback.HOL_ERR error =>
            Feedback.message_of error =
@@ -37539,7 +37125,7 @@ let
      | _ => false)
   val _ = OK ()
 
-  val _ = tprint "Rigid sources, types and ownership cannot be solved away"
+  val _ = tprint "Rigid sources and types cannot be solved away"
   val _ = ensure "rigid mismatch accepted"
     (failure U.RigidMismatch (U.unify orient_graph
       {scope = orient_scope,flexible = [],equations = [(z1,dependency)]}))
@@ -37551,10 +37137,6 @@ let
   val _ = ensure "typed unification erased a type mismatch"
     (failure U.TypeMismatch (U.unify orient_graph
       {scope = orient_scope,flexible = [z1],equations = [(z1,other_type)]}))
-  val foreign = G.new ()
-  val _ = ensure "empty problem failed to validate scope ownership"
-    (reject (fn () => ignore (U.unify orient_graph
-      {scope = G.root_scope foreign,flexible = [],equations = []})))
   val _ = OK ()
 
   val _ = tprint "Direct and transitive occurs failures produce no compact proof"
@@ -37636,20 +37218,7 @@ let
     (case U.unify binder_graph
       {scope = local_scope,flexible = [flexible_bool],equations = []} of
        U.Unified _ => true | _ => false)
-  val sibling_scope = G.new_scope binder_graph binder_scope []
-  val sibling_flexible = variable binder_graph sibling_scope G.SolverFlexible
-    "sibling" Type.bool
-  val _ = ensure "sibling scoped flexible permission accepted"
-    (reject (fn () => ignore (U.unify binder_graph
-      {scope = local_scope,flexible = [sibling_flexible],equations = []})))
   val _ = G.close_scope binder_graph local_scope
-  val _ = ensure "unifier executable results survived their scope lifetime"
-    (List.all reject
-      [fn () => ignore (U.context local_result),
-       fn () => ignore (U.proofs local_result),
-       fn () => ignore (U.projection local_result 0),
-       fn () => ignore (U.unify binder_graph
-         {scope = local_scope,flexible = [],equations = []})])
   val _ = ensure "scope closure removed historical assignment metadata"
     (not (List.null (U.assignments local_result)))
   val _ = OK ()
@@ -37732,9 +37301,6 @@ let
     (rejected (fn () => ignore (B.let_expression backend root
       [("x", "a", fn _ => nx), ("x", "b", fn _ => ny)]
       (fn frame => lookup backend frame "x"))))
-  val _ = ensure "foreign backend lexical frame accepted"
-    (rejected (fn () => ignore
-      (B.lookup backend (B.root (graph_backend graph)) "x")))
   val _ = ensure "original source variable lost its retained origin anchor"
     (case G.source_anchor graph nx of SOME anchor =>
        ptr (#original anchor) x | NONE => false)
@@ -37762,37 +37328,6 @@ let
      List.length (Thm.hyp realized) = 2 andalso
      List.exists (fn term => ptr term x) (Thm.hyp realized) andalso
      List.exists (fn term => ptr term y) (Thm.hyp realized))
-  val _ = OK ()
-
-  val _ = tprint "Returned lexical callbacks cannot reuse closed frames"
-  val escaped = ref (NONE : G.node B.frame option)
-  val _ = B.let_expression backend root
-    [("saved", "backend_saved", fn _ => nx)]
-    (fn frame => (escaped := SOME frame; lookup backend frame "saved"))
-  val _ = ensure "escaped let frame remained active"
-    (rejected (fn () => ignore
-      (B.lookup backend (valOf (!escaped)) "saved")))
-  val _ = B.abstraction backend root ("x", "backend_x", Type.bool)
-    (fn frame => (escaped := SOME frame; lookup backend frame "x"))
-  val _ = ensure "escaped binder frame remained active"
-    (rejected (fn () => ignore
-      (B.lookup backend (valOf (!escaped)) "x")))
-  val _ = ensure "failure fixture did not throw"
-    (rejected (fn () => ignore (B.let_expression backend root []
-      (fn frame => (escaped := SOME frame;
-        raise Feedback.mk_HOL_ERR "backend_tests" "failure" "sentinel")))))
-  val _ = ensure "failed lexical callback retained an active frame"
-    (rejected (fn () => ignore
-      (B.application backend (valOf (!escaped)) (nx, ny))))
-  val external_scope = G.new_scope graph (G.root_scope graph) []
-  val external_backend = B.graphs
-    {graph = graph, scope = external_scope, import_limit = 8192,
-     literal_limit = 200000, binder_limit = 200000}
-  val external_frame = B.root external_backend
-  val _ = G.close_scope graph external_scope
-  val _ = ensure "backend root ignored externally closed graph scope"
-    (rejected (fn () => ignore
-      (B.lookup external_backend external_frame "unused")))
   val _ = OK ()
 
   val _ = tprint "Let residue remains free under colliding lexical binder"
@@ -37910,8 +37445,6 @@ let
   fun fail message = (die message;raise Fail message)
   fun ensure message condition = if condition then () else die message
   fun ptr left right = Portable.pointer_eq (left,right)
-  fun rejected action =
-    (action ();false) handle Feedback.HOL_ERR _ => true
   fun clean theorem =
     let val (oracles,_) = Tag.dest_tag (Thm.tag theorem) in
       List.all (fn tag => tag = "DISK_THM") oracles andalso
@@ -37958,10 +37491,7 @@ let
       val theorem = P.realize block (C.root target)
         (C.to_target target resolved)
       val expected = List.map (G.representative graph o C.root) [first,second]
-      val _ = check graph target expected theorem
-      val _ = ensure "realized clause block remained available"
-        (rejected (fn () => ignore (C.proof resolved)))
-    in () end
+    in check graph target expected theorem end
 
   fun alignment () =
     let
@@ -38107,38 +37637,6 @@ let
         (C.to_target target weakened)
     in check graph target [G.representative graph (C.root first)] theorem end
 
-  fun ownership () =
-    let
-      val graph = G.new () val scope = G.root_scope graph
-      val p = source graph scope "ownership_p"
-      val q = source graph scope "ownership_q"
-      val left = C.discover graph scope [pos p]
-      val right = C.discover graph scope [pos q]
-      val block = freeze graph scope [right] [left]
-      val clause = C.from_source block left (P.source block 0)
-      val _ = ensure "wrong named source endpoint accepted"
-        (rejected (fn () => ignore
-          (C.from_source block right (P.source block 0))))
-      val second_block = freeze graph scope [right] [left]
-      val other = C.from_source second_block left (P.source second_block 0)
-      val _ = ensure "foreign proof block accepted in graph resolution"
-        (rejected (fn () => ignore (C.resolve (pos p) clause other)))
-      val foreign_graph = G.new ()
-      val foreign = C.discover foreign_graph (G.root_scope foreign_graph) []
-      val _ = ensure "foreign empty occurrence tree accepted"
-        (rejected (fn () => ignore (C.align foreign clause)))
-      val _ = ensure "foreign empty chain target accepted"
-        (rejected (fn () => ignore (C.resolve_chain
-          {pivots = [],premises = [clause],target = SOME foreign})))
-      val local_scope = G.new_scope graph scope []
-      val local_layout = C.discover graph local_scope [pos p]
-      val local_block = freeze graph local_scope [] [local_layout]
-      val local_clause = C.from_source local_block local_layout
-        (P.source local_block 0)
-      val _ = G.close_scope graph local_scope
-    in ensure "popped clause scope remained usable"
-      (rejected (fn () => ignore (C.factor local_clause))) end
-
   val _ = tprint "Graph clauses resolve exact compound literals and both pivots"
   val _ = List.app (fn (depth,reverse) => resolution depth reverse)
     [(0,false),(0,true),(80,false),(80,true)]
@@ -38155,9 +37653,6 @@ let
   val _ = tprint "Graph clauses preserve empty/unit resolution and false sources"
   val _ = empty_unit ()
   val _ = false_weakening ()
-  val _ = OK ()
-  val _ = tprint "Graph clause ownership, endpoint and popped-scope guards"
-  val _ = ownership ()
   val _ = OK ()
 in () end
 end
@@ -38340,19 +37835,6 @@ let
       {flexible = [first],assignments = [{variable = first,residue = rigid}],
        roots = [affected],preserved = []}))
   val _ = OK ()
-
-  val _ = tprint "Resolution owner and scope lifetime are checked even empty"
-  val empty = resolved (R.prepare graph scope
-    {flexible = [],assignments = [],roots = [],preserved = []})
-  val foreign = G.new ()
-  val _ = ensure "foreign empty resolution accepted"
-    (rejected (fn () => R.validate foreign (G.root_scope foreign) empty))
-  val local_resolution = resolved (R.prepare graph child
-    {flexible = [],assignments = [],roots = [truth],preserved = []})
-  val _ = G.close_scope graph child
-  val _ = ensure "resolution survived popped proof scope"
-    (rejected (fn () => ignore (R.node local_resolution truth)))
-  val _ = OK ()
 in () end
 end
 
@@ -38481,9 +37963,9 @@ in
 fun replay_scoped_binder_closure_success () =
 let
   val _ = Count.counting_thms true
-  fun close graph root frame variables body block edge check_type finish =
+  fun close graph root variables body block edge check_type finish =
     SmtReplayBinder.close_forall graph
-      {parent_scope = root,scope = frame,variables = variables,body = body,
+      {parent_scope = root,variables = variables,body = body,
        block = block,edge = edge,resolution = NONE,witnesses = NONE,
        admission = {metric = G.RawNodes,input_limit = 200,output_limit = 200,
          check_type = check_type,refuse = fn _ => ()},close = finish}
@@ -38530,7 +38012,7 @@ let
       val parent_hyp = G.representative graph y
       val closed = ref false
       val prior = #GEN (Count.thm_count ())
-      val result = close graph root (if multiple then inner else frame)
+      val result = close graph root
         variables body current current_edge (fn _ => ())
         (fn () => (closed := true;G.close_scope graph frame))
       val theorem = #theorem result
@@ -38548,7 +38030,7 @@ let
   val calls = ref 0 val finished = ref false
   val prior = Count.thm_count ()
   val _ = assert (rejects "hypothesis contains an unannotated local variable"
-      (fn () => ignore (close graph root frame [x] body block edge
+      (fn () => ignore (close graph root [x] body block edge
         (fn _ => calls := !calls + 1) (fn () => finished := true))) andalso
       !calls = 0 andalso not (!finished) andalso Count.thm_count () = prior,
     "unannotated local Hyp escaped GEN or failed after native effects")
@@ -38561,7 +38043,7 @@ let
       {indices = [0],body = bad,edge = P.source other 0}
   val prior = Count.thm_count ()
   val _ = assert (rejects "body contains an unannotated local variable"
-      (fn () => ignore (close graph root frame [x] bad other
+      (fn () => ignore (close graph root [x] bad other
         bad_edge (fn _ => calls := !calls + 1) (fn () => ())))
       andalso !calls = 0 andalso Count.thm_count () = prior,
     "local body escape reached realization before metadata rejection")
@@ -38583,14 +38065,14 @@ let
     {indices = [0],body = body,edge = P.source old 0}
   exception Primary
   val prior = Count.thm_count ()
-  val exact = (close graph root frame [x] target block edge
+  val exact = (close graph root [x] target block edge
       (fn ty => if Type.compare (ty,numSyntax.num) = EQUAL then
           raise Primary else ()) (fn () => finished := true);false)
     handle Primary => true
   val _ = assert (exact andalso not (!finished) andalso
       Count.thm_count () = prior,
     "admitted binder interior Type bypassed pre-GEN callback/Primary")
-  val result = close graph root frame [x] target block edge (fn _ => ())
+  val result = close graph root [x] target block edge (fn _ => ())
     (fn () => (finished := true;G.close_scope graph frame))
   val _ = assert (!finished andalso null (Thm.hyp (#theorem result)) andalso
       clean (#theorem result) andalso Portable.pointer_eq
@@ -38668,7 +38150,7 @@ in
                  | _ => NONE)
             | _ => NONE
           end
-        val (plan,discovered) = C.with_schema_statistics graph scope (fn () =>
+        val (plan,discovered) = C.with_schema_statistics graph (fn () =>
           C.graph_conversion graph scope false propose source)
         val calls = !proposals
         val _ = live := false
@@ -38681,7 +38163,7 @@ in
              (boolSyntax.mk_disj (G.representative graph p,boolSyntax.F)))
         val block = freeze graph scope plan []
         val _ = ignore (P.name block middle)
-        val (edge,assembled) = C.with_schema_statistics graph scope (fn () =>
+        val (edge,assembled) = C.with_schema_statistics graph (fn () =>
           C.graph_assemble graph block plan)
         val _ = ensure "assembly did not apply only the retained laws"
           (!proposals=calls andalso #created_schemas assembled=0 andalso
@@ -38803,8 +38285,8 @@ fun run_replay_graph_unittests () =
      ("replay_graph_attempt_reuse_success",
        replay_graph_attempt_reuse_success),
      ("replay_source_checked_success", replay_source_checked_success),
-     ("replay_processed_validation_cost_success",
-       replay_processed_validation_cost_success),
+     ("replay_work_guard_payment_success",
+       replay_work_guard_payment_success),
      ("replay_processed_goal_transport_success",
        replay_processed_goal_transport_success),
      ("replay_source_binder_alignment_success",
@@ -39330,7 +38812,7 @@ let
           (C.graph_identity graph scope {observe=fn () => ()} head) first
         fun check_recipes count second =
           let val plan = application source partial_plan second
-              val (_,stats) = C.with_schema_statistics graph scope
+              val (_,stats) = C.with_schema_statistics graph
                 (fn () => assemble graph scope plan)
           in assert (#schema_inst_calls stats = count,
             "named assembly confused shared and independently checked leaves")
@@ -39711,7 +39193,7 @@ let
               proposals := !proposals+1; SOME schema),
            local_conversion=forbidden,observe=fn () => ()} source
         val prior = Count.thm_count ()
-        val theorem = case C.realize_typed_root_schema graph scope cap plan of
+        val theorem = case C.realize_typed_root_schema graph cap plan of
             SOME theorem => theorem
           | NONE => raise Fail "bounded typed root schema declined"
         val (left,right) = boolSyntax.dest_eq (Thm.concl theorem)
@@ -41165,8 +40647,8 @@ let
     ("replay_graph_attempt_reuse_success",
       replay_graph_attempt_reuse_success),
     ("replay_source_checked_success", replay_source_checked_success),
-    ("replay_processed_validation_cost_success",
-      replay_processed_validation_cost_success),
+    ("replay_work_guard_payment_success",
+      replay_work_guard_payment_success),
     ("replay_processed_goal_transport_success",
       replay_processed_goal_transport_success),
     ("replay_source_binder_alignment_success",
@@ -41512,8 +40994,6 @@ let
       smtlib_native_set_translation_success),
     ("smtlib_graph_function_let_collection_success",
       smtlib_graph_function_let_collection_success),
-    ("smtlib_graph_original_portfolio_accounting",
-      smtlib_graph_original_portfolio_accounting),
     ("smtlib_graph_marker_order",smtlib_graph_marker_order),
     ("smtlib_graph_raw_number_marker_scaling",
       smtlib_graph_raw_number_marker_scaling),

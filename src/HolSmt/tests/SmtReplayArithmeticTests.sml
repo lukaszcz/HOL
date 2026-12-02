@@ -141,7 +141,7 @@ struct
 
   fun classification () = with_graph (fn graph => fn scope =>
     let
-      fun numeric node = A.has_numeric_operand graph scope
+      fun numeric node = A.has_numeric_operand graph
         {inputs=[node],observe=fn () => ()}
       val hidden = #node (G.admit_binder graph scope limit
         ``\u:bool. (x:int) + 0 = x``)
@@ -372,7 +372,7 @@ struct
       val limit = local_limit
       val sources = SmtReplaySource.new graph scope limit
         {goal=goal,assumptions=assumptions}
-      val work = W.begin graph scope sources
+      val work = W.begin sources
         {limits={input_limit=limit,output_limit=limit,template_limit=limit},
          work_limit=10000000}
       fun located node:F.term =
@@ -633,7 +633,7 @@ struct
       val assumptions = [``(x:int) <= y``,``(y:int) < x``]
       val sources = SmtReplaySource.new graph scope limit
         {goal=boolSyntax.F,assumptions=assumptions}
-      val work = W.begin graph scope sources
+      val work = W.begin sources
         {limits={input_limit=limit,output_limit=limit,template_limit=limit},
          work_limit=10000000}
       val options = Z3_CompactReplayTests.options graph scope
@@ -725,7 +725,7 @@ struct
         let
           val sources = SmtReplaySource.new graph scope limit
             {goal=boolSyntax.F,assumptions=assumptions}
-          val work = W.begin graph scope sources
+          val work = W.begin sources
             {limits={input_limit=limit,output_limit=limit,
                template_limit=limit},work_limit=10000000}
           val calls = ref 0
@@ -742,7 +742,6 @@ struct
               val _ = require "B3 lost its numeric premises"
                 (length (#premises request)=2 andalso
                  A.has_numeric_operand graph
-                   (G.node_scope graph (#law request))
                    {inputs= #target request :: #premises request,
                     observe=dispatch_tick})
               val _ = List.app (fn node =>

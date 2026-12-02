@@ -12,11 +12,11 @@ sig
      freeze plan, not a theorem, scoped result, or a callback certificate. *)
   val prepare : SmtReplayInvocationWork.portfolio ->
     SmtReplayOwnedScopedValueContext.context -> preparation
-  (* SAME caller-owned action; expected Work precedes held backing. The
-     returned shapes/Type inventory are DATA. The sealed programme owner
-     must finish all rule/Hyp/closing portfolios before callbacks/native
-     execution. In particular no caller may label this syntax Ready. *)
-  val data_for : SmtReplayInvocationWork.portfolio -> plan ->
+  (* The returned shapes/Type inventory are DATA. The sealed programme
+     owner must finish all rule/Hyp/closing portfolios before callbacks/
+     native execution. In particular no caller may label this syntax
+     Ready. *)
+  val data_for : plan ->
     {context:SmtReplayOwnedScopedValueContext.context,
      body:syntax,body_profile:SmtReplayNamedContext.profile,
      key:syntax -> int,name:syntax -> Term.term,

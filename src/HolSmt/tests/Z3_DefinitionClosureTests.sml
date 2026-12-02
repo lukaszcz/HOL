@@ -36,7 +36,7 @@ struct
       val nodes = List.map (imported graph scope) terms
       val sources = nodes @ [hd nodes]
       val plan = D.prepare_complete_recorded graph
-        {scope=scope,allocated=[],sources=sources,needed=sources,
+        {allocated=[],sources=sources,needed=sources,
          definitions=nodes,limit=limit}
       val proofs = D.execute plan {check_type=fn _ => ()}
       val _ = require "complete ground category/order/duplicates differ"
@@ -51,11 +51,11 @@ struct
       val _ = require "complete ground admission followed type callback"
         (refuses (fn () => ignore (D.execute
           (D.prepare_complete_recorded graph
-            {scope=scope,allocated=[],sources=sources,needed=sources,
+            {allocated=[],sources=sources,needed=sources,
              definitions=nodes,limit=1})
           {check_type=fn _ => calls := !calls+1})) andalso !calls=0)
       val empty = D.execute (D.prepare_complete_recorded graph
-        {scope=scope,allocated=[],sources=sources,needed=sources,
+        {allocated=[],sources=sources,needed=sources,
          definitions=[],limit=limit}) {check_type=fn _ => calls := !calls+1}
     in require "assertion truth inferred definition authority"
       (null empty andalso !calls=0) end
@@ -163,44 +163,22 @@ struct
     let
       val graph = G.new ()
       val scope = G.root_scope graph
-      val child = G.new_scope graph scope []
       val term = ``closure_source:bool``
       val sources = S.new graph scope limit
         {goal=term,assumptions=[term]}
       val source = hd (S.assumption_nodes sources)
-      val unknown = imported graph scope ``closure_unrecorded:bool``
       val plan = Reconcile.prepare graph scope
         {sources=sources,replay=[source],views=[],
          admission={raw_limit=limit,binder_limit=limit,
            step_limit=limit,check_type=fn _ => ()}}
       val rows = Reconcile.sources plan
-      fun freeze sources = Proof.prepare_needed_sources graph
-        {scope=scope,roots=rows,sources=sources,template_limit=limit}
-      fun rejects expected action =
-        (action ();false)
-        handle Feedback.HOL_ERR error => Feedback.message_of error = expected
-      val wrong = Reconcile.assemble plan (freeze (rev rows))
-      val _ = require "block prefix must precede replay Source lookup"
-        (rejects "reconciliation block changed original occurrence portfolio"
-          (fn () => ignore (wrong unknown)))
-      val block = freeze rows
-      val assemble = Reconcile.assemble plan block
-      val _ = assemble source
-      val (_,cached) = G.with_node_statistics graph scope
-        (fn () => assemble source)
-      val _ = require "stable block repeated reconciliation node validation"
-        (#node_accesses cached = 0)
-      val _ = G.close_scope graph child
-      val (edge,retired) = G.with_node_statistics graph scope
-        (fn () => assemble source)
-      val _ = require "scope retirement did not refresh reconciliation checks"
-        (#node_accesses retired > 0)
-      val proof = Proof.realize block source edge
-      val _ = require "reconciled Source lost the original hypothesis"
-        (Term.aconv (Thm.concl proof) term andalso clean proof andalso
-         (case Thm.hyp proof of [hyp] => Term.aconv hyp term | _ => false))
-    in require "block retirement must precede replay Source lookup"
-      (rejects "block already realized" (fn () => ignore (assemble unknown)))
+      val block = Proof.prepare_needed_sources graph
+        {scope=scope,roots=rows,sources=rows,template_limit=limit}
+      val proof = Proof.realize block source
+        (Reconcile.assemble plan block source)
+    in require "reconciled Source lost the original hypothesis"
+      (Term.aconv (Thm.concl proof) term andalso clean proof andalso
+       (case Thm.hyp proof of [hyp] => Term.aconv hyp term | _ => false))
     end
 
   fun legacy_controls () =
@@ -393,7 +371,7 @@ struct
   fun run () =
     (tprint "Bounded projection preserves isolation, Hyp, tags and fallback";
      projection_controls ();OK ();
-     tprint "Reconciled Source assembler rechecks invalidated blocks";
+     tprint "Reconciled Source assembler keeps the original hypothesis";
      reconciliation_assembler ();OK ();
      tprint "Definition closure preserves discarded binders and acyclic DAGs";
      no_new_refusals ();OK ();

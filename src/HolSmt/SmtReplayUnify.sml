@@ -12,29 +12,20 @@ struct
   datatype failure = TypeMismatch | RigidMismatch | OccursCheck
     | NeedsBinderAdmission | EscapingScope
   datatype result = Result of
-    {graph : G.graph, scope : G.scope,
-     assignments : assignment list, assumptions : assumption list,
+    {assignments : assignment list, assumptions : assumption list,
      roots : G.node list, context : Term.term,
      proofs : ((G.node * G.node) * Thm.thm) list,
      projections : Thm.thm vector}
   datatype outcome = Unified of result | NoMatch of failure
-  fun validate_result graph scope (Result {graph = owner,scope = frame,...}) =
-    (G.validate_scope graph scope;
-     G.validate_scope owner frame;
-     if G.root_scope graph = G.root_scope owner andalso scope = frame then ()
-     else raise ERR "validate_result" "result belongs to another graph/scope")
   fun assignments (Result {assignments,...}) = assignments
   fun assumptions (Result {assumptions,...}) = assumptions
   fun roots (Result {roots,...}) = roots
-  fun context (Result {graph,scope,context,...}) =
-    (G.validate_scope graph scope; context)
-  fun proofs (Result {graph,scope,proofs,...}) =
-    (G.validate_scope graph scope; proofs)
-  fun projection (Result {graph,scope,projections,...}) index =
-    (G.validate_scope graph scope;
+  fun context (Result {context,...}) = context
+  fun proofs (Result {proofs,...}) = proofs
+  fun projection (Result {projections,...}) index =
     if index >= 0 andalso index < Vector.length projections then
       Vector.sub (projections,index)
-    else raise ERR "projection" "unknown dependency leaf")
+    else raise ERR "projection" "unknown dependency leaf"
   fun pair_compare ((a,b),(c,d)) =
     case Int.compare (a,c) of EQUAL => Int.compare (b,d) | order => order
 
@@ -57,31 +48,21 @@ struct
   fun unify_with_binders graph discover {scope,flexible,equations,binders} =
     let
       exception Mismatch of failure
-      val _ = G.validate_scope graph scope
-      fun check_node node = ignore (G.type_of graph node)
       fun allowed (node,table) =
-        (check_node node;
-         case G.view graph node of
-           G.Variable (G.SolverFlexible,_) =>
-             if G.scope_visible graph scope (G.node_scope graph node) then
-               Redblackset.add (table,G.node_id node)
-             else raise ERR "unify" "flexible node outside active scope"
-         | _ => raise ERR "unify" "permission to assign a rigid variable")
+        case G.view graph node of
+          G.Variable (G.SolverFlexible,_) =>
+            Redblackset.add (table,G.node_id node)
+        | _ => raise ERR "unify" "permission to assign a rigid variable"
       val permitted = List.foldl allowed
         (Redblackset.empty Int.compare) flexible
-      val _ = List.app (fn (left,right) =>
-        (check_node left;check_node right)) equations
       fun pair_key left right = if G.node_id left < G.node_id right then
           (G.node_id left,G.node_id right)
         else (G.node_id right,G.node_id left)
       fun binder ((left,right),table) =
         let
           fun valid node =
-            (check_node node;
-             if G.scope_visible graph scope (G.node_scope graph node) then ()
-             else raise ERR "unify_using" "binder outside active scope";
-             case G.view graph node of G.AdmittedBinder _ => ()
-               | _ => raise ERR "unify_using" "unadmitted binder obligation")
+            case G.view graph node of G.AdmittedBinder _ => ()
+              | _ => raise ERR "unify_using" "unadmitted binder obligation"
           val _ = valid left
           val _ = valid right
           val _ = if G.type_id graph left = G.type_id graph right then ()
@@ -325,7 +306,7 @@ struct
           val proofs = List.map (fn (left,right) =>
             ((left,right),proof left right)) equations
         in Unified (Result
-          {graph = graph,scope = scope,assignments = assignments,
+          {assignments = assignments,
            assumptions = assumptions,roots = roots,
            context = context,proofs = proofs,projections = projections}) end
     end

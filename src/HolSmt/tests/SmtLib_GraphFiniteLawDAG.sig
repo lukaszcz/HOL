@@ -3,8 +3,8 @@ signature SmtLib_GraphFiniteLawDAG =
 sig
   type context
   type conditional
-  (* Construction, schema, condition and description methods run inside the
-     caller's action. The actual frame retains original Work/Sources/root;
+  (* Construction, schema and condition methods run inside the caller's
+     action. The actual frame retains original Work/Sources/root;
      arbitrary graph/scope labels cannot substitute for that receipt. *)
   val create_with_policy : SmtReplayInvocationWork.portfolio ->
     {frame:SmtReplayOwnedScopeReceipt.receipt,
@@ -13,8 +13,7 @@ sig
      check_type:Type.hol_type -> unit} -> context
   (* Conditional body laws may retain evidence in their genuine ancestor
      frame. Statements and targets still use frame; only conjunctions of
-     already-visible conditions are built in condition_frame. Neither
-     scope labels nor semantic equality can move a private condition. *)
+     conditions are built in condition_frame. *)
   val create_with_condition_frame_with_policy :
     SmtReplayInvocationWork.portfolio ->
     {frame:SmtReplayOwnedScopeReceipt.receipt,
@@ -27,8 +26,7 @@ sig
   val schema_with_policy : SmtReplayInvocationWork.portfolio -> context ->
     {theorem:Thm.thm,premises:SmtReplayGraph.node list,
      target:SmtReplayGraph.node} -> SmtLib_GraphSourcePortfolio.fact
-  val of_closed_with_policy : SmtReplayInvocationWork.portfolio -> context ->
-    SmtLib_GraphSourcePortfolio.fact -> conditional
+  val of_closed : SmtLib_GraphSourcePortfolio.fact -> conditional
   (* Evidence E issues only the tautology E ==> E. It creates no assumption
      fact or Source. Ordered actual evidence endpoints remain DATA, to be
      discharged later by genuine current facts at the root proof boundary. *)
@@ -37,8 +35,7 @@ sig
   val apply_with_policy : SmtReplayInvocationWork.portfolio -> context ->
     {law:SmtLib_GraphSourcePortfolio.fact,premises:conditional list,
      target:SmtReplayGraph.node} -> conditional
-  val description_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    context -> conditional ->
+  val description : conditional ->
     {fact:SmtLib_GraphSourcePortfolio.fact,
      condition:SmtReplayGraph.node option,evidence:SmtReplayGraph.node list,
      target:SmtReplayGraph.node}

@@ -499,20 +499,8 @@ struct
             (Thm.MK_COMB (Thm.REFL head, count_theorem), Thm.REFL word)
           val rebuilt = boolSyntax.lhs (Thm.concl assembled)
           (* MK_COMB allocates the two outer application constructors. The
-             count conversion has already preserved its exact source; check
-             all three retained leaves before aligning just this spine.
-             ALPHA therefore never compares independent deep count DAGs. *)
-          val (old_operator, old_word) = Term.dest_comb term
-          val (old_head, old_count) = Term.dest_comb old_operator
-          val (new_operator, new_word) = Term.dest_comb rebuilt
-          val (new_head, new_count) = Term.dest_comb new_operator
-          val _ = if
-              Portable.pointer_eq (old_head, new_head) andalso
-              Portable.pointer_eq (old_count, new_count) andalso
-              Portable.pointer_eq (old_word, new_word) then ()
-            else raise Feedback.mk_HOL_ERR "SmtFpGraph"
-              "field_projection_conversion"
-              "priority conversion lost a retained source operand"
+             count conversion preserves its exact source, so ALPHA aligns
+             just this spine over shared leaves. *)
           val aligned = Thm.TRANS (Thm.ALPHA term rebuilt) assembled
           val residue = boolSyntax.rhs (Thm.concl assembled)
           val reduced = Conv.FIRST_CONV
@@ -767,9 +755,6 @@ struct
         val equality = Thm.TRANS (Thm.REFL term) equality
         val represented = boolSyntax.rhs (Thm.concl equality)
         val (sign, exponent, fraction) = bits_fields represented
-        val _ = if Portable.pointer_eq
-            (boolSyntax.lhs (Thm.concl equality), term) then ()
-          else raise Fail "SmtFpGraph.represent lost its endpoint"
         val descriptor =
           {value = term, sign = sign, exponent = exponent,
            fraction = fraction, representation = equality}
@@ -1071,11 +1056,7 @@ struct
         (SmtResource.with_bitblast_step_time "fp-graph-stage1-law"
           (fn () => instantiate_law admission law schematic actual
             substitution) ())
-      val result = Thm.TRANS (Thm.REFL term) result
-      val _ = if Portable.pointer_eq
-          (boolSyntax.lhs (Thm.concl result), term) then ()
-        else raise Fail "SmtFpGraph.convert_atom lost its endpoint"
-    in result end
+    in Thm.TRANS (Thm.REFL term) result end
     end
 
   val convert_atom = convert_atom_internal

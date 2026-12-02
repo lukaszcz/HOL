@@ -39,7 +39,7 @@ struct
   fun setup limit assumptions : env =
     let val g = G.new () val r = G.root_scope g
         val s = S.new g r 512 {assumptions=assumptions,goal=z}
-        val w = W.begin g r s
+        val w = W.begin s
           {limits={input_limit=5,output_limit=1000,template_limit=50000},
            work_limit=limit}
         val catalogue = C.execute (C.prepare (C.begin_rules_original w
@@ -59,9 +59,6 @@ struct
   fun charged (e:env) = #charged (W.audit (#work e))
   fun retired (e:env) = #retired (W.audit (#work e))
   fun require why yes = if yes then () else raise Fail why
-  fun refusal action = (ignore (action ());NONE)
-    handle Feedback.HOL_ERR error => SOME (Feedback.top_function_of error,
-      Feedback.message_of error)
   fun witness (e:env) term =
     G.closure_root (#graph e) (#root e)
       (G.variable (#graph e) (#root e) G.Generated term)
@@ -194,55 +191,6 @@ struct
        require "colliding identifiers did not move the emitted binder names"
          (names plain <> names clash) end
 
-  (* A caller that is not the actual frame is refused. *)
-  fun sibling (e:env) =
-    G.new_construction_scope (#graph e)
-      {construction= #root e,lexical= #root e}
-  (* Each refusal names its origin and retires the owner. *)
-  fun refused_with (e:env) origin action =
-    refusal action = SOME origin andalso retired e
-  fun wrong_argument_caller () =
-    let val e = setup roomy [clean] val scope = sibling e
-    in require "argument caller other than the actual frame was admitted"
-      (refused_with e ("prepare_source_argument",
-         "caller must be the actual frame") (fn () =>
-         P.prepare_source_condition_exists_argument (#work e)
-           {evidence=evidence e 0,frame= #frame e,caller=scope,
-            name=quoted,ty=numSyntax.num,check_type=fn _ => ()})) end
-
-  (* A second execution or admission is refused and retires the owner. *)
-  fun second_rule () =
-    let val e = setup roomy [clean]
-        val plan = rule_plan e (fn _ => ())
-        val _ = P.execute_source_condition_rule (#work e) plan
-    in require "consumed rule plan executed again"
-      (refused_with e ("execute_source_condition_rule","consumed")
-         (fn () => P.execute_source_condition_rule (#work e) plan)) end
-  fun second_argument () =
-    let val e = setup roomy [clean] val ready = ready_for e
-        val _ = bind e ready (witness e (witness_term ()))
-        val child = witness e (witness_term ())
-    in require "consumed argument ready executed again"
-      (refused_with e ("execute_source_argument","ready already consumed")
-         (fn () => bind e ready child)) end
-  fun second_argument_admission () =
-    let val e = setup roomy [clean]
-        val plan = P.prepare_source_condition_exists_argument (#work e)
-          {evidence=evidence e 0,frame= #frame e,caller= #root e,
-           name=quoted,ty=numSyntax.num,check_type=fn _ => ()}
-        val _ = P.admit_source_condition_exists_argument (#work e) plan
-    in require "argument plan was admitted twice"
-      (refused_with e ("admit_source_argument",
-         "plan already admitted or consumed") (fn () =>
-         P.admit_source_condition_exists_argument (#work e) plan)) end
-  fun second_canonical () =
-    let val e = setup roomy [clean] val ready = canonical_ready e
-        val _ = canonical_bind e ready (witness e (witness_term ()))
-        val child = witness e (witness_term ())
-    in require "consumed canonical ready executed again"
-      (refused_with e ("canonical_execute","ready already consumed")
-         (fn () => canonical_bind e ready child)) end
-
   (* Charged prefix: the preparation succeeds with exactly its own total
      charge as the allowance and is refused with one unit less. A refusal
      keeps a prefix of the successful charges that grows with the allowance
@@ -312,16 +260,6 @@ struct
        (origin_test by_argument);
      test "source condition canonical path: fresh binder origins"
        (origin_test by_canonical);
-     test "source condition argument path: non-actual caller refused"
-       wrong_argument_caller;
-     test "source condition rule path: second execution refused"
-       second_rule;
-     test "source condition argument path: second execution refused"
-       second_argument;
-     test "source condition argument path: second admission refused"
-       second_argument_admission;
-     test "source condition canonical path: second execution refused"
-       second_canonical;
      test "source condition rule path: charged prefix on refusal"
        (prefix_test clean rule_stage);
      test "source condition argument path: charged prefix on refusal"

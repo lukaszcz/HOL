@@ -38,7 +38,6 @@ struct
         diagnostic}
         : 'a P.index_source) =
     let
-      val _ = B.frame_scope backend frame
       fun admit term =
         case SmtReplayImport.raw_size_with_policy maximum term of
           SOME _ => term

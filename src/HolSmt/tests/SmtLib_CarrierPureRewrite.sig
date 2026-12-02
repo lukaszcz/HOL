@@ -19,9 +19,8 @@ sig
      algorithm, not just ho_match_term or general RHS beta normalization.
      Its first application prepares that theorem's captured plans; the
      returned target function is retained once per canonical rewrite rule.
-     variant follows Term.variant on guarded atomic variable metadata;
-     fresh binder identity remains local to the scratch syntax algebra.
-     Observations and cache hits retain the supplied live algebra guards.
+     variant follows Term.variant on atomic variable metadata; fresh
+     binder identity remains local to the scratch syntax algebra.
      No target HOL tree, theorem or Source permission is constructed.
 
      Conversion success differs from final alpha change: a bounded cycle

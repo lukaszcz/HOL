@@ -4,7 +4,6 @@ structure SmtLib_GraphBackend :> SmtLib_GraphBackend =
 struct
   open SmtReplayGraph
   structure G = SmtReplayGraph
-  structure R = ReplayRedblackPrivateWork
   structure C = SmtLib_ConstructorSyntax
   structure PV = SmtLib_GraphParserValue
   type constructor_inputs =
@@ -23,13 +22,12 @@ struct
     string * (string -> Term.term list -> Term.term list -> Term.term) *
     Term.term option
   datatype 'a backend = Backend of
-    {owner : unit ref, graph : G.graph option, initial : environment,
+    {graph : G.graph option, initial : environment,
      index_callbacks : {depth:int ref, history:index_callback list ref},
      constructor_state : constructor_state,
      syntax_spend : IntInf.int -> unit,
      source_syntax : environment -> 'a -> C.syntax,
      failure_requires_propagation : unit -> bool,
-     validate_environment : environment -> unit,
      type_of : 'a -> Type.hol_type,
      view : environment -> 'a -> 'a view,
      same_value : 'a * 'a -> bool,
@@ -55,16 +53,15 @@ struct
      let_binding : Term.term * 'a -> 'a,
      finish_let : (string * Term.term * 'a) list * 'a -> 'a}
   datatype 'a frame = Frame of
-    {owner : unit ref, active : bool ref, environment : environment,
+    {environment : environment,
      bindings : (string, 'a) Redblackmap.dict, blocked : string HOLset.set,
      identities : ('a * 'a) list}
   type 'a binder = (string * string * Type.hol_type) * 'a option
 
   datatype 'a binding_origin = BindingOrigin of
-    {backend : 'a backend,parent : 'a frame,child : 'a frame,
-     graph : G.graph,parent_scope : G.scope,scope : G.scope,
+    {graph : G.graph,parent_scope : G.scope,scope : G.scope,
      variables : 'a list,descriptors : (string * string * Type.hol_type) list,
-     binders : bool,epoch : int,symbols : int}
+     binders : bool}
 
   fun new_index_callbacks () = {depth=ref 0,history=ref []}
   fun capture_index_callbacks
@@ -166,20 +163,12 @@ struct
     | NONE => raise Feedback.mk_HOL_ERR "SmtLib_Parser" "parse_binder_term"
         "CPC @list binder contains a non-variable term"
   fun solver_variables (Backend {solver_variables, ...}) = solver_variables ()
-  fun root (Backend {owner, initial, ...}) =
-    Frame {owner = owner, active = ref true, environment = initial,
+  fun root (Backend {initial, ...}) =
+    Frame {environment = initial,
            bindings = Redblackmap.mkDict String.compare,
            blocked = HOLset.empty String.compare, identities = []}
-  fun checked_frame (Backend {owner, validate_environment, ...})
-      (Frame {owner = frame_owner, active, environment, bindings, ...}) =
-    if owner <> frame_owner then
-      raise ERR "frame" "lexical frame belongs to another backend"
-    else if not (!active) then raise ERR "frame" "lexical frame is closed"
-    else (validate_environment environment; (environment, bindings))
-  fun scoped_body (frame as Frame {active, ...}) body =
-    let val result = body frame
-          handle error => (active := false; raise error)
-    in active := false; result end
+  fun frame_parts (Frame {environment, bindings, ...}) =
+    (environment, bindings)
   fun finish_scopes close_scope environments action =
     let
       fun close () = List.app close_scope environments
@@ -188,13 +177,11 @@ struct
     in close (); result end
   fun frame_blockers (Frame {blocked, ...}) = blocked
   fun frame_identities (Frame {identities,...}) = identities
-  fun is_blocked backend frame key =
-    (ignore (checked_frame backend frame);
-     HOLset.member (frame_blockers frame, key))
+  fun is_blocked (_ : 'a backend) frame key =
+    HOLset.member (frame_blockers frame, key)
   fun binder_operand (backend as Backend {same_value,...})
       frame source node =
     let
-      val _ = checked_frame backend frame
       val spend = syntax_spend backend
       fun lexical variable =
         let val (name,ty) = Term.dest_var variable
@@ -219,39 +206,39 @@ struct
       raise ERR "lookup" "proof binding is not a term"
     else ()
   fun lookup backend frame key =
-    let val bindings = #2 (checked_frame backend frame)
+    let val bindings = #2 (frame_parts frame)
         val _ = check_blocked (frame_blockers frame) key
     in Redblackmap.peek (bindings, key) end
   fun binding_type_lookup backend frame =
-    let val bindings = #2 (checked_frame backend frame)
+    let val bindings = #2 (frame_parts frame)
         val blocked = frame_blockers frame
     in fn key =>
       (check_blocked blocked key;
        Option.map (type_of backend) (Redblackmap.peek (bindings,key)))
     end
   fun source (backend as Backend {source, ...}) frame term =
-    source (#1 (checked_frame backend frame)) term
+    source (#1 (frame_parts frame)) term
   fun source_syntax (backend as Backend {source_syntax,...}) frame value =
-    source_syntax (#1 (checked_frame backend frame)) value
+    source_syntax (#1 (frame_parts frame)) value
   fun literal (backend as Backend {literal, ...}) frame term =
-    literal (#1 (checked_frame backend frame)) term
+    literal (#1 (frame_parts frame)) term
   fun variable (backend as Backend {variable, mk_bound_var, ...}) frame kind
       (name, ty) =
-    variable (#1 (checked_frame backend frame)) kind (mk_bound_var (name, ty))
+    variable (#1 (frame_parts frame)) kind (mk_bound_var (name, ty))
   fun fresh_solver_variable
       (backend as Backend {fresh_solver_variable, mk_bound_var, ...})
       frame descriptor =
-    fresh_solver_variable (#1 (checked_frame backend frame))
+    fresh_solver_variable (#1 (frame_parts frame))
       (mk_bound_var descriptor)
   fun capture_alias (backend as Backend {capture_alias,...}) frame value =
-    capture_alias (#1 (checked_frame backend frame))
+    capture_alias (#1 (frame_parts frame))
       (frame_identities frame) value
 
   fun reference (backend as Backend {reference, ...}) frame declaration =
-    reference (#1 (checked_frame backend frame)) declaration
+    reference (#1 (frame_parts frame)) declaration
   fun application (backend as Backend {application,view,...}) frame
       (function,argument) =
-    let val environment = #1 (checked_frame backend frame)
+    let val environment = #1 (frame_parts frame)
     in application environment (function,argument)
       handle error as Feedback.HOL_ERR detail =>
         if index_source_active backend andalso
@@ -270,10 +257,8 @@ struct
         else raise error
     end
   fun view (backend as Backend {view, ...}) frame value =
-    view (#1 (checked_frame backend frame)) value
-  fun same_value (backend as Backend {same_value, ...}) (left,right) =
-    (ignore (type_of backend left); ignore (type_of backend right);
-     same_value (left,right))
+    view (#1 (frame_parts frame)) value
+  fun same_value (Backend {same_value, ...}) pair = same_value pair
 
   fun small_index_with_policy backend frame limit value =
     let
@@ -325,7 +310,7 @@ struct
 
   fun graph_source_syntax graph descriptor original =
     let
-      fun key node = (ignore (G.type_of graph node);G.node_id node)
+      val key = G.node_id
       fun expand (visit : G.node -> C.syntax * Term.term option) node =
         case G.view graph node of
           G.Variable (_,term) =>
@@ -335,9 +320,8 @@ struct
         | G.Constant _ => (C.native (G.representative graph node),NONE)
         | G.Application (f,x) =>
             (C.application (#1 (visit f),#1 (visit x)),NONE)
-        | G.AdmittedBinder {binder,body,frame} =>
-            let val _ = G.validate_scope graph frame
-                val (_,variable) = visit binder
+        | G.AdmittedBinder {binder,body,...} =>
+            let val (_,variable) = visit binder
                 val lexical = case variable of SOME term => term
                   | NONE => raise ERR "source_syntax" "nonvariable binder"
             in (C.abstraction (lexical,#1 (visit body)),NONE) end
@@ -536,7 +520,7 @@ struct
       scope root blocks) blocks
 
   fun terms {mk_bound_var, mk_let} = Backend
-    {owner = ref (), graph = NONE, initial = NONE, type_of = Term.type_of,
+    {graph = NONE, initial = NONE, type_of = Term.type_of,
      index_callbacks = new_index_callbacks (),
      constructor_state = new_constructor_state (),
      syntax_spend = fn _ => (),
@@ -547,7 +531,6 @@ struct
        if Term.is_var term then SOME term else NONE,
      private_variable = fn _ => false,
      solver_variables = fn () => [],
-     validate_environment = fn _ => (),
      mk_bound_var = mk_bound_var, source = fn _ => fn term => term,
      literal = fn _ => fn term => term,
      variable = fn _ => fn _ => fn term => term,
@@ -573,7 +556,6 @@ struct
                      capture_limit}
       {graph, scope, import_limit, literal_limit, binder_limit} =
     let
-      val _ = G.validate_scope graph scope
       val _ = if positive import_limit andalso positive literal_limit andalso
           positive binder_limit then ()
         else raise ERR "graphs" "nonpositive public import contract"
@@ -637,16 +619,12 @@ struct
           G.constant graph (construction environment) term
         else import environment term end
     in Backend
-      {owner = ref (), graph = SOME graph,
+      {graph = SOME graph,
        initial = SOME {lexical = scope, construction = scope},
-       validate_environment = fn environment =>
-         (G.validate_scope graph (lexical environment);
-          G.validate_scope graph (construction environment)),
        type_of = G.type_of graph, view = fn _ => graph_view graph,
        same_value = op=,
        variable_descriptor = fn node =>
-         (ignore (G.type_of graph node);
-          Redblackmap.peek (!lexical_descriptors, G.node_id node)),
+         Redblackmap.peek (!lexical_descriptors, G.node_id node),
        solver_variables = fn () => List.rev (!solver_variables),
        mk_bound_var = Term.mk_var, source = source, literal = literal,
        fresh_solver_variable = fresh_flexible,
@@ -748,10 +726,10 @@ struct
     end
 
   fun let_expression
-      (backend as Backend {owner, mk_bound_var, new_let_scope, close_scope,
+      (backend as Backend {mk_bound_var, new_let_scope, close_scope,
                            let_binding, finish_let, ...}) parent entries body =
     let
-      val (environment, dictionary) = checked_frame backend parent
+      val (environment, dictionary) = frame_parts parent
       val _ = unique_keys entries
       (* RHS elaboration precedes every dictionary/scope extension. *)
       val values = List.map (fn (key, name, action) =>
@@ -764,24 +742,20 @@ struct
         (List.map (fn (_, variable, value) => (variable, value)) bindings)
       val dictionary = List.foldl (fn ((key, _, value), dictionary) =>
         Redblackmap.insert (dictionary, key, value)) dictionary bindings
-      val child = Frame {owner = owner, active = ref true,
-                         environment = environment,
+      val child = Frame {environment = environment,
                          bindings = dictionary,
                          blocked = shadow_blockers parent entries,
                          identities = frame_identities parent}
     in finish_scopes close_scope [environment] (fn () =>
-      let
-        val result = scoped_body child body
-        val _ = ignore (type_of backend result)
-      in finish_let (values, result) end) end
+      finish_let (values, body child)) end
 
   fun abstraction_with_identity (backend as Backend
-      {owner, mk_bound_var, bound_variable, new_abstraction_scope,
+      {mk_bound_var, bound_variable, new_abstraction_scope,
        new_let_scope, close_scope, abstraction, abort_abstraction_scope, ...})
       parent
       {dictionary_binding,binder=((key, name, ty), original)} body =
     let
-      val (environment, dictionary) = checked_frame backend parent
+      val (environment, dictionary) = frame_parts parent
       val term = mk_bound_var (name, ty)
       val binder_frame = new_abstraction_scope environment
       val environments = ref [binder_frame]
@@ -804,8 +778,7 @@ struct
              (case Redblackmap.peek (dictionary,key) of
                 SOME value => Type.compare (type_of backend value,ty)=EQUAL
               | NONE => false))
-          val child = Frame {owner = owner, active = ref true,
-            environment = body_environment,
+          val child = Frame {environment = body_environment,
             bindings = if bind_dictionary then
                 Redblackmap.insert (dictionary,key,binder) else dictionary,
             blocked = if bind_dictionary then
@@ -813,7 +786,7 @@ struct
               else frame_blockers parent,
             identities = case original of NONE => frame_identities parent
               | SOME old => (old,binder)::frame_identities parent}
-          val result = scoped_body child body
+          val result = body child
         in abstraction environment body_environment (binder,result) end
       val result = construct () handle primary => abort primary
       val _ = List.app close_scope (!environments)
@@ -825,172 +798,35 @@ struct
       {dictionary_binding=true,binder=(descriptor,NONE)} body
 
   fun frame_scope backend frame =
-    case #1 (checked_frame backend frame) of
+    case #1 (frame_parts frame) of
       NONE => NONE | SOME {construction, ...} => SOME construction
 
   fun frame_lexical_scope backend frame =
-    case #1 (checked_frame backend frame) of
+    case #1 (frame_parts frame) of
       NONE => NONE | SOME {lexical, ...} => SOME lexical
 
-  (* No caller scope, frame guard callback or origin constructor is public. *)
+  (* No caller scope or origin constructor is public. *)
   fun opened_origin (backend as Backend {graph,...}) parent child
       variables descriptors binders =
     case graph of NONE => NONE
       | SOME graph => SOME (BindingOrigin
-          {backend = backend,parent = parent,child = child,graph = graph,
+          {graph = graph,
            parent_scope = valOf (frame_scope backend parent),
            scope = valOf (frame_scope backend child),variables = variables,
-           descriptors = descriptors,binders = binders,
-           epoch = Type.type_epoch (),symbols = Term.term_epoch ()})
+           descriptors = descriptors,binders = binders})
   fun binding_origin_owner (BindingOrigin {graph,parent_scope,scope,...}) =
     {graph = graph,parent_scope = parent_scope,scope = scope}
-  fun binding_origin_data graph parent_scope
-      (BindingOrigin {backend,parent,child,graph = held,
-       parent_scope = original,scope,variables,descriptors,binders,
-       epoch,symbols}) =
-    let
-      val _ = if Portable.pointer_eq (graph,held) andalso
-          parent_scope = original then () else
-        raise ERR "binding_origin" "different graph or genuine parent"
-      fun guard () =
-        (if Type.type_epoch () = epoch andalso
-            Term.term_epoch () = symbols then () else
-           raise ERR "binding_origin" "origin retirement epoch changed";
-         if frame_scope backend parent = SOME original andalso
-             frame_scope backend child = SOME scope then () else
-           raise ERR "binding_origin" "actual lexical frame changed")
-      val _ = guard ()
-      val _ = if G.scope_visible graph scope original then () else
-        raise ERR "binding_origin" "child escaped its genuine parent"
-      val _ = List.app (fn node =>
-        if G.scope_visible graph scope (G.node_scope graph node) then () else
-          raise ERR "binding_origin" "variable escaped its actual child")
-        variables
-      val _ = guard ()
-    in {scope = scope,variables = variables,descriptors = descriptors,
-      binders = binders} end
-
-  (* Constructed only from an authentic private BindingOrigin. The meter
-     is supplied internally by the original Work consumer, not by a proof
-     caller. Frame environments, owner fields and node scopes are immutable;
-     every mutable lexical active ref remains in the retained program. *)
-  datatype binding_guard = BindingGuard of
-    {meter:R.scope_meter,graph:G.graph,parent_scope:G.scope,scope:G.scope,
-     parent_active:bool ref,child_active:bool ref,
-     parent_paths:(G.scope * G.scope_path) list,
-     child_paths:(G.scope * G.scope_path) list,
-     visible:G.binding_scope_path,
-     variables:(G.scope * G.binding_scope_path) list,
-     epoch:int,symbols:int,work:IntInf.int,
-     data:{scope:G.scope,variables:G.node list,
-       descriptors:(string * string * Type.hol_type) list,binders:bool}}
-  fun binding_guard_uses expected (BindingGuard {meter,...}) =
-    R.same_scope_meter (expected,meter)
-  fun binding_guard_work (BindingGuard {work,...}) = work
-  fun binding_guard_data (BindingGuard {data,...}) = data
-  (* Shared by the int and policy guards, which differ only in the
-     scope-path preparation operations they pass. *)
-  fun prepare_guard {shared_path, binding_path} graph caller
-      (BindingOrigin {backend=Backend {owner,graph=original,...},
-        parent,child,graph=held,parent_scope,scope,variables,descriptors,
-        binders,epoch,symbols}) meter =
-    let
-      val _ = R.scope_meter_charge meter 8
-      val _ = if Portable.pointer_eq (graph,held) andalso
-          caller = parent_scope then () else
-        raise ERR "binding_guard" "different graph or genuine parent"
-      val _ = case original of SOME actual =>
-          if Portable.pointer_eq (actual,graph) then () else
-            raise ERR "binding_guard" "different private backend graph"
-        | NONE => raise ERR "binding_guard" "ordinary backend has no origin"
-      fun frame (Frame {owner=actual,active,environment,...}) expected =
-        let
-          val _ = R.scope_meter_charge meter 7
-          val _ = if actual = owner then () else
-            raise ERR "binding_guard" "different private lexical owner"
-          val (lexical,construction) = case environment of
-              SOME {lexical,construction} => (lexical,construction)
-            | NONE => raise ERR "binding_guard" "no graph environment"
-          val _ = R.scope_meter_charge meter 3
-          val _ = if construction = expected then () else
-            raise ERR "binding_guard" "actual lexical frame differs"
-          fun path scope =
-            let val (program,_) = shared_path graph scope meter
-                val _ = R.scope_meter_charge meter 2
-            in (scope,program) end
-          val lexical_path = path lexical
-          val construction_path = path construction
-          val _ = R.scope_meter_charge meter 3
-        in (active,[lexical_path,construction_path]) end
-      val (parent_active,parent_paths) = frame parent parent_scope
-      val (child_active,child_paths) = frame child scope
-      val visible = binding_path graph scope parent_scope meter
-      fun node_paths [] = (R.scope_meter_charge meter 1;[])
-        | node_paths (node::rest) =
-          let
-            val _ = R.scope_meter_charge meter 2
-            val required = G.binding_node_scope graph node meter
-            val program = binding_path graph scope required meter
-            val tail = node_paths rest
-            val _ = R.scope_meter_charge meter 2
-          in (required,program)::tail end
-      val paths = node_paths variables
-      fun sum [] = (R.scope_meter_charge meter 1;1:IntInf.int)
-        | sum ((_,path)::rest) =
-            (R.scope_meter_charge meter 3;
-             G.scope_path_validation_work path+sum rest+2)
-      fun variable_sum [] = (R.scope_meter_charge meter 1;1:IntInf.int)
-        | variable_sum ((_,path)::rest) =
-            (R.scope_meter_charge meter 3;
-             G.binding_scope_path_work path+variable_sum rest+2)
-      val frame_work = sum parent_paths + sum child_paths + 4
-      (* Both original guard calls retain epoch checks and frame checks;
-         between them every actual variable visibility path is validated. *)
-      val work = 2*(frame_work+6) +
-        G.binding_scope_path_work visible + variable_sum paths + 8
-      val _ = R.scope_meter_charge meter 16
-    in BindingGuard {meter=meter,graph=graph,parent_scope=parent_scope,
-      scope=scope,parent_active=parent_active,child_active=child_active,
-      parent_paths=parent_paths,child_paths=child_paths,visible=visible,
-      variables=paths,epoch=epoch,symbols=symbols,work=work,
-      data={scope=scope,variables=variables,descriptors=descriptors,
-        binders=binders}} end
-  fun prepare_binding_guard graph caller origin meter =
-    prepare_guard {shared_path = G.prepare_shared_scope_path,
-                   binding_path = G.prepare_binding_scope_path}
-      graph caller origin meter
-  fun validate_binding_guard graph caller
-      (BindingGuard {graph=held,parent_scope,scope,parent_active,child_active,
-        parent_paths,child_paths,visible,variables,epoch,symbols,...}) =
-    let
-      val _ = if Portable.pointer_eq (graph,held) andalso
-          caller = parent_scope then () else
-        raise ERR "binding_guard" "different graph or genuine parent"
-      fun paths [] = ()
-        | paths ((scope,path)::rest) =
-            (G.validate_scope_path graph scope path;paths rest)
-      fun guard () =
-        (if Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-           then () else raise ERR "binding_guard" "origin epoch changed";
-         if !parent_active then () else
-           raise ERR "binding_guard" "private parent lexical frame closed";
-         paths parent_paths;
-         if !child_active then () else
-           raise ERR "binding_guard" "private child lexical frame closed";
-         paths child_paths)
-      val _ = guard ()
-      val _ = G.validate_binding_scope_path graph scope parent_scope visible
-      val _ = List.app (fn (required,path) =>
-        G.validate_binding_scope_path graph scope required path) variables
-      val _ = guard ()
-    in () end
+  fun binding_origin_data
+      (BindingOrigin {scope,variables,descriptors,binders,...}) =
+    {scope = scope,variables = variables,descriptors = descriptors,
+     binders = binders}
 
   fun open_mixed_bindings (backend as Backend
-      {owner, mk_bound_var, new_let_scope, close_scope, let_binding, ...})
+      {mk_bound_var, new_let_scope, close_scope, let_binding, ...})
       parent entries blocked_keys =
     let
       val _ = unique_keys entries
-      val (environment, dictionary) = checked_frame backend parent
+      val (environment, dictionary) = frame_parts parent
       val blocked = mixed_blockers parent entries blocked_keys
       val bindings = List.map (fn (key, name, value) =>
         let val variable = mk_bound_var (name, type_of backend value)
@@ -1000,8 +836,7 @@ struct
       val dictionary = List.foldl (fn ((key, _, value), dictionary) =>
         Redblackmap.insert (dictionary, key, value)) dictionary bindings
       val active = ref true
-      val frame = Frame {owner = owner, active = active,
-                         environment = environment, bindings = dictionary,
+      val frame = Frame {environment = environment, bindings = dictionary,
                          blocked = blocked,
                          identities = frame_identities parent}
       fun close () = if not (!active) then () else
@@ -1019,12 +854,12 @@ struct
     open_mixed_bindings backend parent entries []
 
   fun open_binders (backend as Backend
-      {owner, mk_bound_var, bound_variable, new_scope, new_let_scope,
+      {mk_bound_var, bound_variable, new_scope, new_let_scope,
        close_scope, ...}) parent descriptors =
     let
       val environments = ref ([] : environment list)
       val closed = ref false
-      val (initial, dictionary) = checked_frame backend parent
+      val (initial, dictionary) = frame_parts parent
       fun close_environments () = List.app close_scope (!environments)
       fun bind [] environment dictionary variables =
             (environment, dictionary, List.rev variables)
@@ -1044,13 +879,11 @@ struct
         bind descriptors initial dictionary []
         handle error =>
           ((close_environments () handle _ => ()); raise error)
-      val active = ref true
-      val frame = Frame {owner = owner, active = active,
-                         environment = environment, bindings = dictionary,
+      val frame = Frame {environment = environment, bindings = dictionary,
                          blocked = shadow_blockers parent descriptors,
                          identities = frame_identities parent}
       fun close () = if !closed then () else
-        (closed := true; active := false; close_environments ())
+        (closed := true; close_environments ())
       val origin = opened_origin backend parent frame variables descriptors true
         handle primary => ((close () handle _ => ());raise primary)
     in {frame = frame, variables = variables,
@@ -1141,7 +974,6 @@ struct
      exact policy recipes. *)
   fun construct_syntax backend frame {syntax, holes, result} arguments =
     let
-      val _ = ignore (checked_frame backend frame)
       val values = Vector.fromList arguments
       val _ = if Vector.length holes = Vector.length values then () else
         raise ERR "construct" "operator recipe arity mismatch"
@@ -1178,10 +1010,6 @@ struct
 
   fun construct backend frame recipe arguments =
     #value (construct_with_branches backend frame recipe arguments)
-  fun prepare_binding_guard_policy graph caller origin meter =
-    prepare_guard {shared_path = G.prepare_shared_scope_path_policy,
-                   binding_path = G.prepare_binding_scope_path_policy}
-      graph caller origin meter
 
   (* Additive exact recipe; original recipe representation stays literal. *)
   datatype policy_recipe = FinitePolicyRecipe of recipe
@@ -1233,15 +1061,8 @@ struct
            literal_limit=literals,binder_limit=binders}
       | _ => exact_graphs_with_policy request
 
-  datatype value_factory_token = ValueFactoryToken of
-    {backend:PV.value backend,context:PV.context}
   type value_backend =
-    {backend:PV.value backend,context:PV.context,
-     factory_token:value_factory_token,
-     binding_origin_data:G.scope -> PV.value binding_origin ->
-       {scope:G.scope,variables:PV.value list,
-        descriptors:(string * string * Type.hol_type) list,binders:bool},
-     close:unit -> unit}
+    {backend:PV.value backend,context:PV.context,close:unit -> unit}
   fun values_with_policy
       {context,graph,scope,import_limit,literal_limit,binder_limit}
       : value_backend =
@@ -1249,8 +1070,6 @@ struct
       val _ = if List.all SmtReplayResourcePolicy.positive
           [import_limit,literal_limit,binder_limit] then () else
         raise ERR "values" "nonpositive public import contract"
-      val _ = PV.validate_for context graph scope
-      val owner = ref ()
       val index_callbacks = new_index_callbacks ()
       fun step () = PV.spend context 1
       fun protect action = PV.protect context action
@@ -1361,7 +1180,7 @@ struct
            end}
         (construction environment) root blocks) blocks
       val backend = Backend
-        {owner=owner,graph=SOME graph,index_callbacks=index_callbacks,
+        {graph=SOME graph,index_callbacks=index_callbacks,
          constructor_state=new_constructor_state (),
          syntax_spend=PV.spend context,
          source_syntax=fn _ => value_source_syntax context
@@ -1369,10 +1188,6 @@ struct
          initial=SOME {lexical=scope,construction=scope},
          failure_requires_propagation=fn () =>
            PV.failure_requires_propagation context,
-         validate_environment=fn environment =>
-           (PV.spend context 0;
-            G.validate_scope graph (lexical environment);
-            G.validate_scope graph (construction environment)),
          type_of=PV.type_of context,
          view=fn environment => fn value =>
            (case PV.constructor_view context value of
@@ -1435,103 +1250,5 @@ struct
          abort_abstraction_scope=fn environment =>
            PV.close_scope context (construction environment),
          let_binding= #2,finish_let= #2}
-      fun origin_data parent_scope (BindingOrigin
-          {backend=Backend {owner=held,...},parent,child,graph=held_graph,
-           parent_scope=original,scope=child_scope,variables,descriptors,
-           binders,epoch,symbols}) = protect (fn () =>
-        let val _ = PV.validate context
-            val _ = if Portable.pointer_eq (owner,held) andalso
-                Portable.pointer_eq (graph,held_graph) andalso
-                parent_scope=original then () else
-              raise ERR "binding_origin" "different value backend or parent"
-            val _ = if Type.type_epoch ()=epoch andalso
-                Term.term_epoch ()=symbols then () else
-              raise ERR "binding_origin" "origin retirement epoch changed"
-            val _ = if frame_scope backend parent=SOME original andalso
-                frame_scope backend child=SOME child_scope then () else
-              raise ERR "binding_origin" "actual lexical frame changed"
-            val _ = List.app (PV.usable context child_scope) variables
-        in {scope=child_scope,variables=variables,descriptors=descriptors,
-          binders=binders} end)
-    in {backend=backend,context=context,
-      factory_token=ValueFactoryToken {backend=backend,context=context},
-      binding_origin_data=origin_data,
-      close=fn () => PV.close context} end
-
-  datatype value_binding_guard = ValueBindingGuard of
-    {graph:G.graph,parent_scope:G.scope,parent_active:bool ref,
-     child_active:bool ref,epoch:int,symbols:int,
-     lifetime:PV.lifetime_guard,work:IntInf.int,
-     data:{scope:G.scope,variables:PV.value list,
-       descriptors:(string * string * Type.hol_type) list,binders:bool}}
-  fun value_binding_origin_owner
-      (BindingOrigin {graph,parent_scope,scope,...}:PV.value binding_origin) =
-    {graph=graph,parent_scope=parent_scope,scope=scope}
-  fun prepare_value_binding_guard (factory:value_backend) graph caller
-      (origin as BindingOrigin
-        {backend=held,parent=Frame {active=parent_active,...},
-         child=Frame {active=child_active,...},graph=owner,parent_scope,
-         scope=child_scope,variables,descriptors,binders,
-         epoch,symbols}) {root_scope,remaining_work} =
-    let
-      val context = #context factory
-      val backend = #backend factory
-      val ValueFactoryToken {backend=actual,context=actual_context} =
-        #factory_token factory
-      val _ = if Portable.pointer_eq (backend,actual) andalso
-          Portable.pointer_eq (context,actual_context) then () else
-        raise ERR "value_binding_guard" "Value factory fields changed"
-      val _ = if Portable.pointer_eq (#backend factory,held) andalso
-          Portable.pointer_eq (graph,owner) andalso caller=parent_scope
-        then () else raise ERR "value_binding_guard"
-          "different genuine Value backend or parent"
-      val _ = PV.validate_for context graph root_scope
-      val _ = if Type.type_epoch ()=epoch andalso
-          Term.term_epoch ()=symbols then () else
-        raise ERR "value_binding_guard" "origin declaration lifetime changed"
-      val BindingOrigin {parent,child,...} = origin
-      val _ = if frame_scope backend parent=SOME caller andalso
-          frame_scope backend child=SOME child_scope then () else
-        raise ERR "value_binding_guard" "actual lexical frame changed"
-      val _ = List.app (PV.usable context child_scope) variables
-      val data = {scope=child_scope,variables=variables,
-        descriptors=descriptors,binders=binders}
-      fun frame (Frame {environment,...}) = case environment of
-          SOME {lexical,construction} => [lexical,construction]
-        | NONE => raise ERR "value_binding_guard" "missing Value environment"
-      val lifetime = PV.prepare_lifetime_guard context
-        {remaining_work=remaining_work,scopes=frame parent @ frame child,
-         values= #variables data}
-      val _ = PV.spend context 12
-    in ValueBindingGuard {graph=graph,parent_scope=caller,
-      parent_active=parent_active,child_active=child_active,
-      epoch=epoch,symbols=symbols,lifetime=lifetime,
-      work=PV.lifetime_guard_work lifetime+12,data=data} end
-  fun value_binding_guard_work (ValueBindingGuard {work,...}) = work
-  fun value_binding_guard_data (ValueBindingGuard {data,...}) = data
-  (* Metadata-only port. In particular, do not enter the lifetime program
-     (or claim its leaf/path checks) on this shallow path. *)
-  fun validate_value_binding_header graph caller
-      (ValueBindingGuard {graph=held,parent_scope,parent_active,
-                         child_active,epoch,symbols,...}) =
-    (if Portable.pointer_eq (graph,held) andalso caller=parent_scope then ()
-     else raise ERR "value_binding_guard" "different graph or parent";
-     if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then ()
-     else raise ERR "value_binding_guard"
-       "origin declaration lifetime changed";
-     if !parent_active andalso !child_active then () else
-       raise ERR "value_binding_guard" "actual Value lexical frame closed")
-  fun validate_value_binding_guard graph caller
-      (ValueBindingGuard {graph=held,parent_scope,parent_active,
-                         child_active,epoch,symbols,lifetime,...}) =
-    (if Portable.pointer_eq (graph,held) andalso caller=parent_scope then ()
-     else raise ERR "value_binding_guard" "different graph or parent";
-     if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then ()
-     else raise ERR "value_binding_guard"
-       "origin declaration lifetime changed";
-     if !parent_active andalso !child_active then () else
-       raise ERR "value_binding_guard" "actual Value lexical frame closed";
-     PV.validate_lifetime_guard lifetime;
-     if !parent_active andalso !child_active then () else
-       raise ERR "value_binding_guard" "actual Value lexical frame closed")
+    in {backend=backend,context=context,close=fn () => PV.close context} end
 end

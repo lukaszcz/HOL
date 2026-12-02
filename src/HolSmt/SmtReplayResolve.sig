@@ -26,8 +26,6 @@ sig
      assignments : SmtReplayUnify.assignment list,
      roots : SmtReplayGraph.node list,
      preserved : SmtReplayGraph.node list} -> outcome
-  val validate : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    resolution -> unit
   val roots : resolution -> SmtReplayGraph.node list
   val node : resolution -> SmtReplayGraph.node -> SmtReplayGraph.node
   (* Only these exact owned equality nodes can discharge solver assignment

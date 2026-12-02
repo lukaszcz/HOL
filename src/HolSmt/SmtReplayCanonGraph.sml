@@ -32,22 +32,13 @@ struct
                  #size fields := !(#size fields)+size);
            #inst fields := !(#inst fields)+inst)
         else ()
-  fun with_schema_statistics graph scope action =
+  fun with_schema_statistics graph action =
     let
-      val _ = G.validate_scope graph scope
-      val _ = case !(schema_observation ()) of NONE => ()
-        | SOME _ => raise ERR "with_schema_statistics" "observation reentry"
       val fields = {graph = graph,created = ref (0 : IntInf.int),
         size = ref (0 : IntInf.int),applied = ref (0 : IntInf.int),
         applied_size = ref (0 : IntInf.int),inst = ref (0 : IntInf.int)}
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
       val _ = schema_observation () := SOME (SchemaObservation fields)
-      val outcome = Exn.capture (fn () =>
-        let val result = action () val _ = G.validate_scope graph scope
-            val _ = if Type.type_epoch () = epoch andalso
-                Term.term_epoch () = symbols then () else
-              raise ERR "with_schema_statistics" "observation epoch retired"
-        in result end) ()
+      val outcome = Exn.capture action ()
       val _ = schema_observation () := NONE
     in case outcome of Exn.Exn primary => raise primary
       | Exn.Res result =>
@@ -81,30 +72,26 @@ struct
      conversion : P.closed_conversion option,continuation : G.node option}
   datatype graph_conversion = GraphConversion of
     {source : G.node, result : G.node, equality : G.node,
-     steps : (int,graph_step) Redblackmap.dict,
-     guard_slots : P.closed_conversion list option ref}
+     steps : (int,graph_step) Redblackmap.dict}
     | SequenceGraphConversion of
       {source : G.node,result : G.node,equality : G.node,
-       first : graph_conversion,second : graph_conversion,
-       guard_leaves : graph_conversion list option ref}
+       first : graph_conversion,second : graph_conversion}
     | DirectRealizedSequence of
       {source : G.node,result : G.node,equality : G.node,
        first : graph_conversion,second : graph_conversion,
-       first_slot : P.closed_conversion,second_slot : P.closed_conversion,
-       guard_leaves : graph_conversion list option ref}
+       first_slot : P.closed_conversion,second_slot : P.closed_conversion}
     | ApplicationGraphConversion of
       {source : G.node,result : G.node,equality : G.node,
-       left : graph_conversion,right : graph_conversion,
-       guard_leaves : graph_conversion list option ref}
+       left : graph_conversion,right : graph_conversion}
     | RealizedGraphConversion of
       {legacy : graph_conversion,realization : P.realization}
     | PolicyGraphConversion of
-      {work:W.portfolio,frame:SmtReplayOwnedScopeReceipt.receipt,
+      {frame:SmtReplayOwnedScopeReceipt.receipt,
        legacy:graph_conversion,slot:P.closed_conversion,
        realization:P.policy_source_realization option,
        canonical_cut:P.policy_closed_fact_cut option}
     | PolicySequenceGraphConversion of
-      {work:W.portfolio,frame:SmtReplayOwnedScopeReceipt.receipt,
+      {frame:SmtReplayOwnedScopeReceipt.receipt,
        source:G.node,result:G.node,equality:G.node,
        first:graph_conversion,second:graph_conversion}
 
@@ -116,7 +103,6 @@ struct
   fun checked_graph_schema graph scope
       {theorem,holes,operands,template_limit} =
     let
-      val _ = G.validate_scope graph scope
       (* This grammar has no binders. Reject them on the syntax frontier,
          before a count-only opener can execute native range-Type work. *)
       fun size [] count = count
@@ -134,10 +120,6 @@ struct
       val _ = if List.null (Thm.hyp theorem) andalso clean_schema theorem then
           () else raise ERR "checked_graph_schema"
             "operator schema has assumptions or unexpected tags"
-      val _ = List.app (fn node =>
-        if G.scope_visible graph scope (G.node_scope graph node) then ()
-        else raise ERR "checked_graph_schema" "operand outside active scope")
-        operands
       val (left,right) = Term.dest_eq (Thm.concl theorem)
       val _ = if List.length holes = List.length operands then () else
         raise ERR "checked_graph_schema" "operator schema arity mismatch"
@@ -195,15 +177,8 @@ struct
       {theorem,holes,operands,source,template_limit,type_work_limit,
        observe,pay} =
     let
-      val _=G.validate_scope graph scope
-      val epoch=Type.type_epoch () val symbols=Term.term_epoch ()
-      fun guard ()=
-        (G.validate_scope graph scope;
-         if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then
-           () else raise ERR "checked_closed_graph_schema_at"
-             "retired declaration")
-      fun step ()=(guard ();observe ();guard ())
-      fun charge amount=(step ();pay amount;guard ())
+      val step=observe
+      fun charge amount=(step ();pay amount)
       fun failure message=raise ERR "checked_closed_graph_schema_at" message
       fun text_equal (left,right)=
         (charge(1+IntInf.fromInt(String.size left)+
@@ -255,10 +230,6 @@ struct
                     args (#Args a) (#Args b) end
               end
         in compare expected actual end
-      fun visible node=
-        (step ();if G.scope_visible graph scope (G.node_scope graph node)
-          then () else failure "operand outside active scope")
-      val _=visible source
       val statement=Thm.concl theorem
       val _=step ()
       val _=if null(Thm.hyp theorem) then () else
@@ -300,7 +271,7 @@ struct
         failure "statement is not Boolean"
       fun pairs [] []=(step ();[])
         | pairs (hole::rest) (operand::more)=
-            let val _=step () val _=visible operand
+            let val _=step ()
                 val _=if Term.is_var hole then () else
                   failure "schema hole is not a variable"
                 val _=if same_type (Term.type_of hole)
@@ -318,8 +289,7 @@ struct
                       node else seek rest end
         in seek bindings end
       fun tree pattern actual=
-        let val _=visible actual
-            val _=if same_type (Term.type_of pattern)
+        let val _=if same_type (Term.type_of pattern)
                 (G.type_of graph actual) then () else
               failure "matched constructor Type differs"
         in if Term.is_var pattern then
@@ -349,7 +319,7 @@ struct
          FIRST binding. Native INST need not do so. Publish that same
          substitution without duplicates for every schema consumer, not
          merely the Boolean root shortcut. All supplied pairs have already
-         passed visibility/Type checks and namespace reservation above.
+         passed the Type checks and namespace reservation above.
          Their cached operand Type IDs therefore identify declaration Types
          without another native Type traversal or lexical scope lookup. *)
       fun compare_binding ((name,ty),(other,sty))=
@@ -389,24 +359,18 @@ struct
   fun realize_boolean_root_schema graph scope
       (GraphConversion {source,result,steps,...}) =
     let
-      val _ = G.validate_scope graph scope
       fun key ty = #2 (G.declaration_variable_key graph scope
         (Term.genvar ty))
       val boolean = key Type.bool
       fun arrows 0 = Type.bool
         | arrows n = Type.--> (Type.bool,arrows (n-1))
       val grammar = List.tabulate (4,key o arrows)
-      fun visible node =
-        if G.scope_visible graph scope (G.node_scope graph node) then ()
-        else raise ERR "realize_boolean_root_schema" "retired operand"
-      fun bounded (Operand node) =
-            (visible node;G.type_id graph node = boolean)
+      fun bounded (Operand node) = G.type_id graph node = boolean
         | bounded (Literal (node,_)) =
-            (visible node;List.exists (fn id => id = G.type_id graph node)
-              grammar)
+            List.exists (fn id => id = G.type_id graph node) grammar
         | bounded (Constructor (node,left,right)) =
-            (visible node;List.exists (fn id => id = G.type_id graph node)
-              grammar andalso bounded left andalso bounded right)
+            List.exists (fn id => id = G.type_id graph node)
+              grammar andalso bounded left andalso bounded right
     in case Redblackmap.peek (steps,G.node_id source) of
       SOME (GraphStep {current,continuation = NONE,
         schema = SOME (GraphSchema {left,right,holes,operands,theorem,
@@ -414,8 +378,8 @@ struct
         if current = source andalso template_node left = source andalso
             template_node right = result andalso
             List.length holes <= admitted_size andalso
-            List.all (fn node => (visible node;
-              G.type_id graph node = boolean)) operands andalso
+            List.all (fn node => G.type_id graph node = boolean)
+              operands andalso
             bounded left andalso bounded right then
           let
             val substitution = ListPair.mapEq (fn (hole,node) =>
@@ -431,10 +395,9 @@ struct
     | _ => NONE end
     | realize_boolean_root_schema _ _ _ = NONE
 
-  fun realize_typed_root_schema graph scope type_limit
+  fun realize_typed_root_schema graph type_limit
       (GraphConversion {source,result,steps,...}) =
     let
-      val _ = G.validate_scope graph scope
       val remaining = ref type_limit
       exception LargeType
       fun visit_type ty =
@@ -454,10 +417,7 @@ struct
           if current=source andalso template_node left=source andalso
               template_node right=result then
             let
-              val _ = List.app (fn node =>
-                if G.scope_visible graph scope (G.node_scope graph node)
-                then visit_type (G.type_of graph node)
-                else raise ERR "realize_typed_root_schema" "retired operand")
+              val _ = List.app (fn node => visit_type (G.type_of graph node))
                 operands
               val _ = term (Thm.concl theorem)
               val substitution = ListPair.mapEq (fn (hole,node) =>
@@ -469,14 +429,13 @@ struct
           else NONE
       | _ => NONE) handle LargeType => NONE
     end
-    | realize_typed_root_schema _ _ _ _ = NONE
+    | realize_typed_root_schema _ _ _ = NONE
 
   fun graph_schema_source (GraphSchema {left,...}) = template_node left
   fun graph_schema_result (GraphSchema {right,...}) = template_node right
 
-  fun closed_endpoints graph scope limit fact =
+  fun closed_endpoints graph fact =
     let
-      val _ = P.validate_closed_fact graph scope limit fact
       val equality = P.closed_node fact
       val (partial,right) = case G.view graph equality of
           G.Application pair => pair
@@ -496,9 +455,6 @@ struct
   fun graph_conversion_internal graph scope revisit propose
       propose_closed propose_conversion observe pre_propose source =
     let
-      val _ = G.validate_scope graph scope
-      val _ = if G.scope_visible graph scope (G.node_scope graph source)
-        then () else raise ERR "graph_conversion" "source outside active scope"
       val steps = ref (Redblackmap.mkDict Int.compare)
       val active = ref (Redblackset.empty Int.compare)
       fun normalize node =
@@ -526,34 +482,29 @@ struct
             val schema = case early of SOME schema => SOME schema
               | NONE => (case (closed,conversion) of
                   (NONE,NONE) => propose current | _ => NONE)
-            val next = case conversion of SOME (plan,limit) =>
-                (P.validate_conversion graph scope limit plan;
-                 if P.conversion_source plan = current then
-                   P.conversion_target plan else
-                   raise ERR "graph_conversion" "wrong typed leaf endpoint")
-              | NONE => (case closed of SOME (fact,limit) =>
-                let val (left,right) = closed_endpoints graph scope limit fact
+            val next = case conversion of SOME plan =>
+                if P.conversion_source plan = current then
+                  P.conversion_target plan else
+                  raise ERR "graph_conversion" "wrong typed leaf endpoint"
+              | NONE => (case closed of SOME fact =>
+                let val (left,right) = closed_endpoints graph fact
                 in if left = current then right else
                   raise ERR "graph_conversion" "wrong closed leaf endpoint"
                 end
               | NONE => (case schema of NONE => current
               | SOME schema =>
-                let
-                  val _ = ignore (G.type_of graph (graph_schema_source schema))
-                  val _ = ignore (G.type_of graph (graph_schema_result schema))
-                  val _ = if graph_schema_source schema = current then () else
-                    raise ERR "graph_conversion"
-                      "wrong checked schema endpoint"
-                in graph_schema_result schema end))
+                if graph_schema_source schema = current then
+                  graph_schema_result schema
+                else raise ERR "graph_conversion"
+                  "wrong checked schema endpoint"))
             val continuation = if revisit andalso next <> current then
                 SOME next else NONE
             val result = case continuation of NONE => next
               | SOME next => normalize next
             val step = GraphStep {source = node,current = current,
               result = result,children = children,schema = schema,
-              closed = Option.map #1 closed,
-              conversion = Option.map #1 conversion,continuation =
-                continuation}
+              closed = closed,conversion = conversion,
+              continuation = continuation}
             val _ = steps := Redblackmap.insert (!steps,G.node_id node,step)
             val _ = active := Redblackset.delete (!active,G.node_id node)
           in result end)
@@ -570,8 +521,8 @@ struct
       val _ = observe ()
       val equality = G.application graph scope (partial,result)
     in GraphConversion
-      {source = source,result = result,equality = equality,steps = !steps,
-       guard_slots = ref NONE} end
+      {source = source,result = result,equality = equality,steps = !steps}
+    end
 
   fun graph_conversion graph scope revisit propose source =
     graph_conversion_internal graph scope revisit propose (fn _ => NONE)
@@ -582,8 +533,7 @@ struct
     if template_limit <= 0 then
       raise ERR "graph_conversion" "nonpositive original template cap"
     else graph_conversion_internal graph scope revisit propose (fn _ => NONE)
-      (fn node => Option.map (fn plan => (plan,template_limit))
-        (local_conversion node)) observe pre_propose
+      local_conversion observe pre_propose
 
   fun graph_conversion_with_schemas graph scope {revisit,propose,observe} =
     graph_conversion_internal graph scope revisit propose (fn _ => NONE)
@@ -594,17 +544,14 @@ struct
     if template_limit <= 0 then
       raise ERR "graph_conversion" "nonpositive original template cap"
     else graph_conversion_internal graph scope revisit (fn _ => NONE)
-      (fn node => Option.map (fn fact => (fact,template_limit))
-        (propose node)) (fn _ => NONE) observe (fn _ => NONE) source
+      propose (fn _ => NONE) observe (fn _ => NONE) source
 
   fun graph_conversion_with_conversions graph scope
       {template_limit,revisit,propose,observe} source =
     if template_limit <= 0 then
       raise ERR "graph_conversion" "nonpositive original template cap"
     else graph_conversion_internal graph scope revisit (fn _ => NONE)
-      (fn _ => NONE)
-      (fn node => Option.map (fn plan => (plan,template_limit))
-        (propose node)) observe (fn _ => NONE) source
+      (fn _ => NONE) propose observe (fn _ => NONE) source
 
   (* The ordinary step-map conversion behind every legacy operation. *)
   fun legacy_fields _ (GraphConversion fields) = fields
@@ -620,28 +567,18 @@ struct
     {source : G.node,current : G.node,result : G.node,
      children : (G.node * G.node) option,closed : P.closed_fact option,
      conversion : P.closed_conversion option,continuation : G.node option}
-  fun graph_application_steps graph scope
-      (GraphConversion {source,result,equality,steps,...}) =
+  fun graph_application_steps (GraphConversion {steps,...}) =
     let
-      val _ = G.validate_scope graph scope
-      fun node current =
-        if G.scope_visible graph scope (G.node_scope graph current) then ()
-        else raise ERR "graph_application_steps" "node outside active Scope"
-      val _ = List.app node [source,result,equality]
       fun row (_,GraphStep {source,current,result,children,schema,closed,
                             conversion,continuation},rest) =
         let
           val _ = case schema of NONE => () | SOME _ =>
             raise ERR "graph_application_steps" "schema quote unavailable"
-          val _ = List.app node [source,current,result]
-          val _ = case children of NONE => ()
-            | SOME (left,right) => List.app node [left,right]
-          val _ = case continuation of NONE => () | SOME next => node next
         in {source = source,current = current,result = result,
           children = children,closed = closed,conversion = conversion,
           continuation = continuation} :: rest end
     in Redblackmap.foldr row [] steps end
-    | graph_application_steps _ _ _ = raise ERR "graph_application_steps"
+    | graph_application_steps _ = raise ERR "graph_application_steps"
         "composed recipe requires graph_recipe_steps"
 
   fun legacy_graph_closed_facts conversion =
@@ -650,7 +587,7 @@ struct
         | SOME fact => fact :: rest) []
       (#steps (legacy_fields "legacy_graph_closed_facts" conversion))
 
-  (* Private immutable ports; callers authenticate before consuming them. *)
+  (* Private immutable ports of a policy wrapper. *)
   fun policy_graph_ports
       (PolicyGraphConversion {frame,legacy=GraphConversion
         {source,result,equality,...},...}) =
@@ -665,131 +602,31 @@ struct
         {canonical_cut=SOME _,...})=true
     | policy_graph_realized (PolicySequenceGraphConversion _)=true
     | policy_graph_realized _=false
-  (* This call-local memo is discarded before any caller callback. Every
-     later metadata query rechecks actual lifetimes and receipt backing. *)
-  fun policy_graph_guard expected root =
-    ((let
-        val completed=ref ([]:graph_conversion list)
-        fun tick ()=W.spend_guard_policy expected 1
-        fun member _ []=(tick ();false)
-          | member saved (old::rest)=
-              (tick ();Portable.pointer_eq(saved,old) orelse
-                member saved rest)
-        fun visit saved=
-          let val work=case saved of PolicyGraphConversion {work,...}=>work
-                | PolicySequenceGraphConversion {work,...}=>work
-                | _=>raise ERR "policy_graph" "not a policy wrapper"
-              val _=if Portable.pointer_eq(expected,work) then () else
-                raise ERR "policy_graph" "different original Work"
-              (* Immutable ownership wins even on exhausted Work. The
-                 private recursion and memo probes are real guard work,
-                 including when entered by a held-wrapper getter in Idle. *)
-              val _=W.spend_guard_policy expected 8
-          in if member saved (!completed) then () else
-            (check saved;tick ();completed:=saved:: !completed) end
-        and check (PolicyGraphConversion
-            {work,frame,legacy,slot,realization,canonical_cut}) =
-          let
-        val data=SmtReplayOwnedScopeReceipt.description_with_policy_for
-          expected frame
-        val _=P.validate_conversion_for expected slot
-        val maximum= #template_limit(W.semantic_policy expected)
-        val _=P.validate_conversion_with_policy (#graph data) (#scope data)
-          maximum slot
-        val {source,result,equality,...}=legacy_fields "policy_graph" legacy
-        val _=if source=P.conversion_source slot andalso
-            result=P.conversion_target slot then () else
-          raise ERR "policy_graph" "different retained conversion endpoints"
-        val _=case realization of NONE=>()
-          | SOME receipt=>
-            let val actual=P.policy_source_realization_data_for
-                  expected receipt
-            in if Portable.pointer_eq(frame,#frame actual) andalso
-                Portable.pointer_eq(#graph data,#graph actual) andalso
-                Portable.pointer_eq(#sources data,#sources actual) andalso
-                #root data= #root actual andalso
-                #scope data= #scope actual andalso
-                source= #source actual andalso result= #target actual andalso
-                equality= #equality actual then () else
-              raise ERR "policy_graph" "different actual realization" end
-        val _=case canonical_cut of NONE=>()|SOME cut=>
-          let val actual=P.closed_fact_cut_data_with_policy_for expected cut
-          in if not(Option.isSome realization)andalso
-              Portable.pointer_eq(frame,#frame actual)andalso
-              Portable.pointer_eq(slot,#conversion actual)andalso
-              Portable.pointer_eq(#graph data,#graph actual)andalso
-              Portable.pointer_eq(#sources data,#sources actual)andalso
-              #root data= #root actual andalso #scope data= #scope actual
-              andalso source= #source actual andalso result= #target actual
-              andalso equality= #equality actual then ()else
-            raise ERR "policy_graph_cut" "different actual canonical cut"
-          end
-          in () end
-          | check (PolicySequenceGraphConversion
-              {work,frame,source,result,equality,first,second}) =
-          let
-          val data=SmtReplayOwnedScopeReceipt.description_with_policy_for
-            expected frame
-          val _=visit first
-          val _=visit second
-          val _=if policy_graph_realized first andalso
-              policy_graph_realized second then () else
-            raise ERR "policy_graph" "sequence requires realized wrappers"
-          val a=policy_graph_ports first and b=policy_graph_ports second
-          fun same actual=
-            let val other=
-                  SmtReplayOwnedScopeReceipt.description_with_policy_for
-                    expected actual
-            in Portable.pointer_eq(#graph data,#graph other) andalso
-              Portable.pointer_eq(#sources data,#sources other) andalso
-              #root data= #root other andalso #scope data= #scope other end
-          val _=if same (#frame a) andalso same (#frame b) andalso
-              source= #source a andalso result= #result b andalso
-              #result a= #source b then () else
-            raise ERR "policy_graph" "different actual sequence endpoints"
-          in () end
-          | check _=raise ERR "policy_graph" "not a policy wrapper"
-      in visit root end)
-     handle primary=>(W.close expected;raise primary))
-  fun policy_graph_active
-      (saved as PolicyGraphConversion {work,...}) =
-        policy_graph_guard work saved
-    | policy_graph_active
-        (saved as PolicySequenceGraphConversion {work,...}) =
-          policy_graph_guard work saved
-    | policy_graph_active _=()
 
   fun graph_source (GraphConversion {source,...}) = source
     | graph_source (DirectRealizedSequence {source,...}) = source
     | graph_source (SequenceGraphConversion {source,...}) = source
     | graph_source (ApplicationGraphConversion {source,...}) = source
     | graph_source (RealizedGraphConversion {legacy,...}) = graph_source legacy
-    | graph_source (saved as PolicyGraphConversion {legacy,...}) =
-        (policy_graph_active saved;graph_source legacy)
-    | graph_source (saved as PolicySequenceGraphConversion
-        {source,...}) =
-        (policy_graph_active saved;source)
+    | graph_source (PolicyGraphConversion {legacy,...}) = graph_source legacy
+    | graph_source (PolicySequenceGraphConversion {source,...}) = source
   fun graph_result (GraphConversion {result,...}) = result
     | graph_result (DirectRealizedSequence {result,...}) = result
     | graph_result (SequenceGraphConversion {result,...}) = result
     | graph_result (ApplicationGraphConversion {result,...}) = result
     | graph_result (RealizedGraphConversion {legacy,...}) = graph_result legacy
-    | graph_result (saved as PolicyGraphConversion {legacy,...}) =
-        (policy_graph_active saved;graph_result legacy)
-    | graph_result (saved as PolicySequenceGraphConversion
-        {result,...}) =
-        (policy_graph_active saved;result)
+    | graph_result (PolicyGraphConversion {legacy,...}) = graph_result legacy
+    | graph_result (PolicySequenceGraphConversion {result,...}) = result
   fun graph_equality (GraphConversion {equality,...}) = equality
     | graph_equality (DirectRealizedSequence {equality,...}) = equality
     | graph_equality (SequenceGraphConversion {equality,...}) = equality
     | graph_equality (ApplicationGraphConversion {equality,...}) = equality
     | graph_equality (RealizedGraphConversion {legacy,...}) = graph_equality
       legacy
-    | graph_equality (saved as PolicyGraphConversion {legacy,...}) =
-        (policy_graph_active saved;graph_equality legacy)
-    | graph_equality (saved as PolicySequenceGraphConversion
-        {equality,...}) =
-        (policy_graph_active saved;equality)
+    | graph_equality (PolicyGraphConversion {legacy,...}) =
+        graph_equality legacy
+    | graph_equality (PolicySequenceGraphConversion {equality,...}) =
+        equality
   fun legacy_graph_roots conversion =
     let val {source,result,equality,steps,...} =
           legacy_fields "legacy_graph_roots" conversion
@@ -829,23 +666,21 @@ struct
   (* Identity memoization concerns proof recipes, not semantic Work credit.
      Every new call builds its own cache; legacy projection order is intact.
      A direct sequence's children are absent only from the root inventory. *)
-  fun recipe_nodes_using pay header roots conversion =
+  fun recipe_nodes_using pay roots conversion =
     let val seen = ref ([] : graph_conversion list)
         fun member _ []=(pay 1;false)
           | member current (old::rest)=
               (pay 1;Portable.pointer_eq(current,old) orelse
                 member current rest)
         fun visit current =
-          (header current;pay 8;
+          (pay 8;
            if member current (!seen) then []
            else (pay 1;seen := current :: !seen;
              current :: (case current of GraphConversion _ => []
                | RealizedGraphConversion _ => []
-               | saved as PolicyGraphConversion _ =>
-                   (policy_graph_active saved;[])
-               | saved as PolicySequenceGraphConversion
-                   {first,second,...} =>
-                   (policy_graph_active saved;children first second)
+               | PolicyGraphConversion _ => []
+               | PolicySequenceGraphConversion {first,second,...} =>
+                   children first second
                | SequenceGraphConversion {first,second,...} =>
                    children first second
                | DirectRealizedSequence {first,second,...} =>
@@ -855,235 +690,50 @@ struct
         and children first second =
           inventory_append pay (visit first) (visit second)
     in visit conversion end
-  fun graph_conversions_using pay header conversion =
+  fun graph_conversions_using pay conversion =
     inventory_concat pay (inventory_map pay
       (fn current as GraphConversion _ =>
             inventory_legacy pay legacy_graph_conversions current
         | RealizedGraphConversion {legacy,...} =>
             inventory_legacy pay legacy_graph_conversions legacy
-        | saved as PolicyGraphConversion {slot,...} =>
-            (policy_graph_active saved;[slot])
-        | _ => []) (recipe_nodes_using pay header false conversion))
+        | PolicyGraphConversion {slot,...} => [slot]
+        | _ => []) (recipe_nodes_using pay false conversion))
   fun graph_conversions conversion =
-    graph_conversions_using (fn _ => ()) (fn _ => ()) conversion
-  (* Cache only the immutable slot projection, never witness validity or
-     Work credit. A fresh map starts cold, including an all-NONE map.
-     numItems is O(1); the cold quote pays the original complete map walk.
-     Publish only after every guard and paid list construction/reversal
-     succeeds, retaining the original ascending-map validation order. *)
-  fun validate_step_map pay expected steps guard_slots =
-    case !guard_slots of
-      SOME slots =>
-        let fun validate [] = pay 1
-              | validate (slot::rest) =
-                  (pay 1;P.validate_conversion_for expected slot;
-                   validate rest)
-        in validate slots end
-    | NONE =>
-        let
-          val _ = pay (4+8*IntInf.fromInt (Redblackmap.numItems steps))
-          val slots = ref []
-          val _ = Redblackmap.app (fn (_,GraphStep {conversion,...}) =>
-            case conversion of NONE => () | SOME slot =>
-              (P.validate_conversion_for expected slot;
-               pay 1;slots := slot :: !slots)) steps
-          fun reverse [] result = (pay 1;result)
-            | reverse (slot::rest) result =
-                (pay 1;reverse rest (slot::result))
-          val ordered = reverse (!slots) []
-        in guard_slots := SOME ordered end
-  (* A wrapper's immutable Work header has priority over guard payment,
-     even for exhausted live legacy Work. This is not a lifetime check. *)
-  fun conversion_header expected saved =
-    let val owner=case saved of
-            PolicyGraphConversion {work,...}=>SOME work
-          | PolicySequenceGraphConversion {work,...}=>SOME work
-          | _=>NONE
-    in case owner of NONE=>() | SOME work=>
-      if Portable.pointer_eq(expected,work) then () else
-        raise ERR "policy_graph" "different original Work" end
-  (* A plain terminal has no Work header or witness outside its immutable
-     slot projection. Move its existing dispatch quote (8) before the cache
-     read: it covers constructor/field selection, ref read, option/list
-     tests and return. SOME [] is the published all-NONE map projection,
-     not a cached guard result. The paid entry still guards original Work
-     on EVERY call, before this read, even for a shared empty terminal.
-     Cold/nonempty fallback retains the original empty-memo probe (1),
-     map validation and remember (1), with no extra payment or payload.
-     Only the callback-free first two payments exchange order (1,8 -> 8,1).
-     Composite visits below keep their original memo/de-dup itinerary. *)
-  fun legacy_validate_conversion_using pay expected
-      (GraphConversion {steps,guard_slots,...}) =
-    let
-      val _ = pay 8
-    in case !guard_slots of SOME [] => ()
-      | _ => (pay 1;validate_step_map pay expected steps guard_slots;pay 1)
-    end
-    | legacy_validate_conversion_using pay expected conversion =
-    let
-      (* Only an ordinary root owns this structural projection. A cold
-         root keeps the original traversal and first-error order, even if
-         children already have projections. Retain actual guard owners,
-         never guard success: their receipts and private guards stay live. *)
-      val projection=case conversion of
-          SequenceGraphConversion {guard_leaves,...}=>SOME guard_leaves
-        | DirectRealizedSequence {guard_leaves,...}=>SOME guard_leaves
-        | ApplicationGraphConversion {guard_leaves,...}=>SOME guard_leaves
-        | _=>NONE
-      val compiling=case projection of
-          SOME cache=>not(Option.isSome(!cache)) | NONE=>false
-      val leaves=ref ([]:graph_conversion list)
-      fun retain saved=if compiling then
-          (pay 1;leaves:=saved:: !leaves) else ()
-      fun reverse [] result=(pay 1;result)
-        | reverse (saved::rest) result=
-            (pay 1;reverse rest (saved::result))
-      (* This validation is callback-free. Shared legacy recipes need only
-         one successful check per call, just like policy wrappers; do not
-         expand their immutable DAG into an occurrence tree. No guard
-         success or lifetime waiver escapes. Every memo probe is paid. *)
-      val completed=ref ([]:graph_conversion list)
-      fun member _ []=(pay 1;false)
-        | member saved (old::rest)=
-            (pay 1;Portable.pointer_eq(saved,old) orelse member saved rest)
-      fun visit saved =
-        ((conversion_header expected saved
-          handle primary=>(W.close expected;raise primary));
-         if member saved (!completed) then () else
-           (check saved;pay 1;completed:=saved:: !completed))
-      and check saved =
-        (pay 8;
-         case saved of
-            GraphConversion {steps,guard_slots,...} =>
-              (validate_step_map pay expected steps guard_slots;
-               case !guard_slots of SOME (_::_)=>retain saved | _=>())
-          | SequenceGraphConversion {first,second,...} =>
-              (visit first;visit second)
-          | DirectRealizedSequence {first,second,...} =>
-              (visit first;visit second)
-          | ApplicationGraphConversion {left,right,...} =>
-              (visit left;visit right)
-          | RealizedGraphConversion {realization,...} =>
-              (P.validate_realization_for expected realization;retain saved)
-          | saved as PolicyGraphConversion _ =>
-              (policy_graph_guard expected saved;retain saved)
-          | saved as PolicySequenceGraphConversion _ =>
-              (policy_graph_guard expected saved;retain saved))
-      (* A hit visits every retained leaf with the same header, paid
-         dispatch and call-local memo, but never walks the root tree. *)
-      fun validate_leaves []=pay 1
-        | validate_leaves (saved::rest)=
-            (pay 1;visit saved;validate_leaves rest)
-    in case projection of NONE=>visit conversion
-      | SOME cache=>(case !cache of
-          SOME ordered=>validate_leaves ordered
-        | NONE=>
-            let val _=visit conversion
-                val ordered=reverse (!leaves) []
-            in cache:=SOME ordered end)
-    end
-  val _=SmtReplayInvocationWork.ordinary_policy_guard_mode
-  val _=SmtReplayInvocationWork.spend_ordinary_guard_policy
-  (* No validation memo escapes this callback-free call; only immutable
-     structural projections persist. In policy mode, until an actual
-     policy-wrapper guard succeeds, retain the old no-memo itinerary: an
-     ordinary composite has no immutable Work header. The independent pay
-     hook meters traversal only at authenticated replay-owner boundaries. *)
-  fun validate_conversion_using pay expected conversion =
-    if not(W.ordinary_policy_guard_mode expected)then
-      legacy_validate_conversion_using pay expected conversion
-    else
-      ((let
-          val completed=ref([]:graph_conversion list)
-          val enabled=ref false
-          fun charge()=W.spend_ordinary_guard_policy expected 1
-          fun member _ []=(charge();false)
-            | member saved(old::rest)=
-                (charge();Portable.pointer_eq(saved,old)orelse
-                  member saved rest)
-          fun remember saved=(charge();completed:=saved:: !completed)
-          fun visit saved=
-            (conversion_header expected saved;
-             if !enabled then
-               if member saved(!completed)then ()else
-                 (check saved;remember saved)
-             else
-               (check saved;if !enabled then remember saved else ()))
-          and check saved =
-            (pay 8;
-             case saved of
-                GraphConversion {steps,guard_slots,...} =>
-                  (* The common dispatch payment precedes this projection
-                     read too; a warm empty terminal has no slot guard. *)
-                  (case !guard_slots of SOME [] => ()
-                   | _ => validate_step_map pay expected steps guard_slots)
-              | SequenceGraphConversion {first,second,...} =>
-                  (visit first;visit second)
-              | DirectRealizedSequence {first,second,...} =>
-                  (visit first;visit second)
-              | ApplicationGraphConversion {left,right,...} =>
-                  (visit left;visit right)
-              | RealizedGraphConversion {realization,...} =>
-                  P.validate_realization_for expected realization
-              | saved as PolicyGraphConversion _ =>
-                  (policy_graph_guard expected saved;enabled:=true)
-              | saved as PolicySequenceGraphConversion _ =>
-                  (policy_graph_guard expected saved;enabled:=true))
-        in visit conversion end)
-       handle primary=>(W.close expected;raise primary))
+    graph_conversions_using (fn _ => ()) conversion
 
-  (* Dormant metadata validation retains its old activation/exception order.
-     Authenticated replay owners use the paid entry even for legacy recipes
-     without a policy wrapper. Either entry may warm structural projections,
-     but later paid calls still pay each link/terminal and recheck witnesses.
-     No validation success or Work credit escapes either call. *)
-  fun validate_conversion_header_for expected conversion =
-    (conversion_header expected conversion
-     handle primary => (W.close expected;raise primary))
-  fun validate_conversion_for expected conversion =
-    validate_conversion_using (fn _ => ()) expected conversion
-  fun validate_conversion_with_policy expected conversion =
-    (validate_conversion_using (W.spend_guard_policy expected)
-       expected conversion
-     handle primary => (W.close expected;raise primary))
-
-  fun graph_closed_facts_using pay header conversion =
+  fun graph_closed_facts_using pay conversion =
     inventory_concat pay (inventory_map pay
       (fn current as GraphConversion {steps,...} =>
           (inventory_step_map pay steps;legacy_graph_closed_facts current)
-        | _ => []) (recipe_nodes_using pay header false conversion))
+        | _ => []) (recipe_nodes_using pay false conversion))
   fun graph_closed_facts conversion =
-    graph_closed_facts_using (fn _ => ()) (fn _ => ()) conversion
+    graph_closed_facts_using (fn _ => ()) conversion
   (* Direct children consume their exact typed conversion slots. Their
      equality-name wrappers are not executed and are not constructor roots.
      The containing sequence's own named equality remains an ordinary root. *)
-  fun graph_roots_using pay header conversion =
+  fun graph_roots_using pay conversion =
     inventory_concat pay (inventory_map pay
     (fn current as GraphConversion {steps,...} =>
           (inventory_step_map pay steps;legacy_graph_roots current)
       | RealizedGraphConversion {legacy,...} => [graph_equality legacy]
-      | saved as PolicyGraphConversion {legacy,realization,canonical_cut,...}=>
-          (policy_graph_active saved;case canonical_cut of
+      | PolicyGraphConversion {legacy,realization,canonical_cut,...}=>
+          (case canonical_cut of
              SOME _=>[graph_equality legacy]
            | NONE=>(case realization of
                SOME _=>[graph_equality legacy]
              | NONE=>[graph_equality legacy,graph_source legacy,
                        graph_result legacy]))
-      | saved as PolicySequenceGraphConversion {equality,...} =>
-          (policy_graph_active saved;[equality])
+      | PolicySequenceGraphConversion {equality,...} => [equality]
       | current => [graph_equality current,graph_source current,
                     graph_result current])
-      (recipe_nodes_using pay header true conversion))
+      (recipe_nodes_using pay true conversion))
   fun graph_roots conversion =
-    graph_roots_using (fn _ => ()) (fn _ => ()) conversion
+    graph_roots_using (fn _ => ()) conversion
 
-  (* An ordinary legacy recipe has no held Work. Selected replay owners
-     must pass their original expected portfolio; never infer a counter
-     from an optional policy leaf or use a fresh per-inventory allowance.
-     These callback-free DATA walks are legal in Idle as well as Busy. *)
+  (* Selected replay owners pass their original Work, which pays for these
+     callback-free DATA walks. They are legal in Idle as well as Busy. *)
   fun inventory_for inventory expected conversion =
-    (inventory (W.spend_guard_policy expected)
-       (conversion_header expected) conversion
+    (inventory (W.spend_guard_policy expected) conversion
      handle primary => (W.close expected;raise primary))
   val graph_conversions_for = inventory_for graph_conversions_using
   val graph_closed_facts_for = inventory_for graph_closed_facts_using
@@ -1092,11 +742,6 @@ struct
   fun legacy_assemble graph block
       (conversion as GraphConversion {source,equality,steps,...}) =
     let
-      val _ = List.app (P.validate_closed_fact graph (P.scope block)
-        (P.template_limit block))
-        (graph_closed_facts conversion)
-      val _ = List.app (P.validate_conversion graph (P.scope block)
-        (P.template_limit block)) (graph_conversions conversion)
       val memo = ref (Redblackmap.mkDict Int.compare)
       fun reflexive node = P.checked block (SmtReplayRuleObservation.REFL
         (P.name block node))
@@ -1197,12 +842,6 @@ struct
       (* Reject owned blocks before ANY native rule. This is the existing
          unowned checked-edge gate, not a second Work/native permission. *)
       val _ = P.checked block boolTheory.TRUTH
-      val scope = P.scope block
-      val limit = P.template_limit block
-      val _ = List.app (P.validate_closed_fact graph scope limit)
-        (graph_closed_facts converted)
-      val _ = List.app (P.validate_conversion graph scope limit)
-        (graph_conversions converted)
       val memo = ref (Redblackmap.mkDict Int.compare)
       val definitions = ref (Redblackmap.mkDict Int.compare)
       val premises = ref []
@@ -1276,12 +915,8 @@ struct
     | assemble_finite_named _ _ _ =
         raise ERR "graph_assemble_named" "not a finite named conversion"
 
-  fun visible graph scope node =
-    if G.scope_visible graph scope (G.node_scope graph node) then () else
-      raise ERR "recipe" "node outside active Scope"
   fun equality_node graph scope observe source target =
     let val _ = observe ()
-        val _ = List.app (visible graph scope) [source,target]
         val _ = if G.type_id graph source = G.type_id graph target then () else
           raise ERR "recipe" "different typed endpoints"
         val marker = Term.genvar (G.type_of graph source)
@@ -1292,63 +927,37 @@ struct
         val _ = observe ()
     in G.application graph scope (partial,target) end
   fun graph_schema_leaf graph scope
-      {schema=schema as GraphSchema {left,right,operands,...},observe} =
+      {schema=schema as GraphSchema {left,right,...},observe} =
     let
-      val _ = G.validate_scope graph scope
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
-      fun guard () =
-        (G.validate_scope graph scope;
-         if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-         then () else raise ERR "graph_schema_leaf" "retired declaration")
-      fun step () = (observe ();guard ())
-      fun node current =
-        (step ();visible graph scope current;
-         ignore (G.type_of graph current))
-      fun template (Operand current) = node current
-        | template (Literal (current,_)) = node current
-        | template (Constructor (current,a,b)) =
-            (node current;template a;template b)
-      val _ = template left val _ = template right
-      fun inputs [] = step ()
-        | inputs (current::rest) = (node current;inputs rest)
-      val _ = inputs operands
       val source = template_node left val target = template_node right
-      val equality = equality_node graph scope step source target
+      val equality = equality_node graph scope observe source target
       (* Exact checked schema metadata; no ordinary child normalization.
          The existing assembler still prepares/executes its named INST. *)
-      val _ = step ()
-      val item = GraphStep
-        {source=(step ();source),current=(step ();source),
-         result=(step ();target),children=(step ();NONE),
-         schema=(step ();SOME schema),closed=(step ();NONE),
-         conversion=(step ();NONE),continuation=(step ();NONE)}
-      val _ = step () val empty = Redblackmap.mkDict Int.compare
-      val _ = step () val key = G.node_id source
-      val _ = step () val steps = Redblackmap.insert (empty,key,item)
-      val _ = step ()
-      val result = GraphConversion
-        {source=(step ();source),result=(step ();target),
-         equality=(step ();equality),steps=(step ();steps),
-         guard_slots=(step ();ref NONE)}
-      val _ = guard ()
-    in result end
+      val _ = observe ()
+      val item = GraphStep {source=source,current=source,result=target,
+        children=NONE,schema=SOME schema,closed=NONE,conversion=NONE,
+        continuation=NONE}
+    in GraphConversion {source=source,result=target,equality=equality,
+      steps=Redblackmap.insert
+        (Redblackmap.mkDict Int.compare,G.node_id source,item)} end
 
   fun graph_identity graph scope {observe} node =
     graph_conversion_internal graph scope false (fn _ => NONE)
       (fn _ => NONE) (fn _ => NONE) observe (fn _ => NONE) node
+  (* One typed conversion slot from source to target. *)
+  fun leaf_recipe {source,target,equality,slot} =
+    GraphConversion {source=source,result=target,equality=equality,
+      steps=Redblackmap.insert (Redblackmap.mkDict Int.compare,
+        G.node_id source,GraphStep {source=source,current=source,
+          result=target,children=NONE,schema=NONE,closed=NONE,
+          conversion=SOME slot,continuation=NONE})}
   fun graph_leaf graph scope {conversion,template_limit,observe} =
     let val _ = observe ()
-        val _ = P.validate_conversion graph scope template_limit conversion
         val source = P.conversion_source conversion
         val target = P.conversion_target conversion
         val equality = equality_node graph scope observe source target
-        val step = GraphStep {source = source,current = source,result = target,
-          children = NONE,schema = NONE,closed = NONE,
-          conversion = SOME conversion,continuation = NONE}
-    in GraphConversion {source = source,result = target,equality = equality,
-      steps = Redblackmap.insert
-        (Redblackmap.mkDict Int.compare,G.node_id source,step),
-      guard_slots = ref NONE} end
+    in leaf_recipe {source=source,target=target,equality=equality,
+      slot=conversion} end
   fun graph_realized_leaf expected {realization,observe} =
     let val data = P.realization_data_for expected realization
         val _ = observe ()
@@ -1356,11 +965,10 @@ struct
         val legacy = graph_leaf (#graph data) (#scope data)
           {conversion = converted,template_limit = #template_limit data,
            observe = observe}
-        val _ = P.validate_realization_for expected realization
     in RealizedGraphConversion
       {legacy = legacy,realization = realization} end
   fun graph_application graph scope {source,left,right,observe} =
-    let val _ = observe () val _ = visible graph scope source
+    let val _ = observe ()
         val (f,x) = case G.view graph source of G.Application pair => pair
           | _ => raise ERR "graph_application" "source is not application"
         val _ = if graph_source left = f andalso graph_source right = x
@@ -1370,8 +978,7 @@ struct
           (graph_result left,graph_result right)
         val equality = equality_node graph scope observe source target
     in ApplicationGraphConversion {source = source,result = target,
-      equality = equality,left = left,right = right,
-      guard_leaves = ref NONE} end
+      equality = equality,left = left,right = right} end
   (* Fuse ONLY private coherent legacy step tables. Equality naming belongs
      to the resulting root; each exact typed leaf retains its original owner
      witness. Conflicting source-node occurrences keep the composed grammar. *)
@@ -1388,7 +995,7 @@ struct
     same_optional Portable.pointer_eq (f,r) andalso
     same_optional Portable.pointer_eq (h,t)
   fun graph_application_fused graph scope {source,left,right,observe} =
-    let val _ = observe () val _ = visible graph scope source
+    let val _ = observe ()
         val (f,x) = case G.view graph source of G.Application pair => pair
           | _ => raise ERR "graph_application_fused"
             "source is not application"
@@ -1423,7 +1030,7 @@ struct
               val _ = observe ()
           in GraphConversion {source = source,result = target,
             equality = equality,steps = Redblackmap.insert
-              (steps,G.node_id source,step),guard_slots = ref NONE} end
+              (steps,G.node_id source,step)} end
     end
 
   fun graph_sequence graph scope {first,second,observe} =
@@ -1433,47 +1040,30 @@ struct
         val source = graph_source first val target = graph_result second
         val equality = equality_node graph scope observe source target
     in SequenceGraphConversion {source = source,result = target,
-      equality = equality,first = first,second = second,
-      guard_leaves = ref NONE} end
+      equality = equality,first = first,second = second} end
 
   (* Both leaves must be genuine SAME-Work realized wrappers. No external
      theorem, endpoint pair or phase scalar supplies either executable slot. *)
   fun graph_realized_sequence expected {first,second,observe} =
     let
       fun slot (RealizedGraphConversion {legacy,realization}) =
-            (P.validate_realization_for expected realization;
-             case inventory_legacy (W.spend_guard_policy expected)
-                 legacy_graph_conversions legacy of [converted] => converted
-               | _ => raise ERR "graph_realized_sequence"
-                   "different private realized leaf grammar")
+            (case inventory_legacy (W.spend_guard_policy expected)
+                 legacy_graph_conversions legacy of
+               [converted] => (converted,realization)
+             | _ => raise ERR "graph_realized_sequence"
+                 "different private realized leaf grammar")
         | slot _ = raise ERR "graph_realized_sequence"
             "sequence requires two genuine realized leaves"
-      val a = slot first val b = slot second
-      fun data (RealizedGraphConversion {realization,...}) =
-            P.realization_data_for expected realization
-        | data _ = raise ERR "graph_realized_sequence" "missing receipt"
-      val data = data first
-      val other = P.realization_data_for expected
-        (case second of RealizedGraphConversion {realization,...} =>
-          realization
-          | _ => raise ERR "graph_realized_sequence" "missing second receipt")
-      val _ = if Portable.pointer_eq (#graph data,#graph other) andalso
-          #scope data = #scope other then () else
-        raise ERR "graph_realized_sequence" "different actual realized frame"
-      val _ = validate_conversion_with_policy expected first
-      val _ = validate_conversion_with_policy expected second
+      val (a,realization) = slot first val (b,_) = slot second
+      val data = P.realization_data_for expected realization
       val graph = #graph data and scope = #scope data
       val source = graph_source first and target = graph_result second
       val _ = if graph_result first = graph_source second then () else
         raise ERR "graph_realized_sequence" "nonmatching genuine middle"
-      val _ = List.app (visible graph scope)
-        [source,graph_result first,target]
       val equality = equality_node graph scope observe source target
-      val _ = validate_conversion_with_policy expected first
-      val _ = validate_conversion_with_policy expected second
     in DirectRealizedSequence {source = source,result = target,
       equality = equality,first = first,second = second,
-      first_slot = a,second_slot = b,guard_leaves = ref NONE} end
+      first_slot = a,second_slot = b} end
 
   datatype recipe_kind = LegacyStep | ApplicationRecipe | SequenceRecipe
   type recipe_step =
@@ -1484,8 +1074,7 @@ struct
      closed : P.closed_fact option,conversion : P.closed_conversion option,
      continuation : int option}
   (* Endpoints narrow the search. Distinct recipes with the same endpoints
-     still require exact object identity. Read the fields without invoking
-     policy guards, which belong to the executable assembly paths. *)
+     still require exact object identity. *)
   fun recipe_key (PolicyGraphConversion _) = NONE
     | recipe_key (PolicySequenceGraphConversion _) = NONE
     | recipe_key (RealizedGraphConversion {legacy,...}) = recipe_key legacy
@@ -1514,16 +1103,12 @@ struct
             end)
     in apply end
 
-  fun graph_recipe_steps graph scope {observe} conversion =
+  fun graph_recipe_steps {observe} conversion =
     let val next = ref 0 val rows = ref ([] : recipe_step list)
         fun fresh () = (observe ();let val id = !next
           in next := id+1;id end)
         fun save (row : recipe_step) =
-          (observe ();List.app (visible graph scope)
-            [#source row,#current row,#result row];
-           Option.app (visible graph scope) (#equality row);
-           rows := row :: !rows;
-           #id row)
+          (observe ();rows := row :: !rows;#id row)
         val objects = recipe_memo observe
         (* Opening a realized slot and naming its equality are distinct
            executable grammars, even for the same exact recipe object. *)
@@ -1566,14 +1151,12 @@ struct
               in visit root_source end
           | collect_fresh (RealizedGraphConversion {legacy,...}) =
               collect_fresh legacy
-          | collect_fresh (saved as PolicyGraphConversion _) =
-              (policy_graph_active saved;
-               raise ERR "graph_recipe_steps"
-                 "policy leaf requires policy assembler")
-          | collect_fresh (saved as PolicySequenceGraphConversion _) =
-              (policy_graph_active saved;
-               raise ERR "graph_recipe_steps"
-                 "policy sequence requires policy assembler")
+          | collect_fresh (PolicyGraphConversion _) =
+              raise ERR "graph_recipe_steps"
+                "policy leaf requires policy assembler"
+          | collect_fresh (PolicySequenceGraphConversion _) =
+              raise ERR "graph_recipe_steps"
+                "policy sequence requires policy assembler"
           | collect_fresh (DirectRealizedSequence
               {source,result,equality,first,second,first_slot,second_slot,
                ...}) =
@@ -1608,7 +1191,6 @@ struct
                 result = result,children = SOME (a,b),prefix = NONE,
                 equality = SOME equality,
                 closed = NONE,conversion = NONE,continuation = NONE} end
-        val _ = G.validate_scope graph scope
         val root = collect conversion
         (* Each fresh ID is saved immediately. Consumers index by position. *)
     in {root = root,steps = List.rev (!rows)} end
@@ -1655,15 +1237,12 @@ struct
               legacy_assemble graph block converted
           | assemble_fresh (RealizedGraphConversion {legacy,...}) =
               legacy_assemble graph block legacy
-          | assemble_fresh (saved as PolicyGraphConversion _) =
-              (policy_graph_active saved;
-               raise ERR "graph_assemble"
-                 "policy leaf requires policy assembler")
-          | assemble_fresh
-              (saved as PolicySequenceGraphConversion _) =
-              (policy_graph_active saved;
-               raise ERR "graph_assemble"
-                 "policy sequence requires policy assembler")
+          | assemble_fresh (PolicyGraphConversion _) =
+              raise ERR "graph_assemble"
+                "policy leaf requires policy assembler"
+          | assemble_fresh (PolicySequenceGraphConversion _) =
+              raise ERR "graph_assemble"
+                "policy sequence requires policy assembler"
           | assemble_fresh (converted as DirectRealizedSequence
               {first,second,first_slot,second_slot,...}) =
               let
@@ -1717,7 +1296,6 @@ struct
   fun graph_schema_conversion graph scope
       {conversion,template_limit,prefix_depth} node =
     let
-      val _ = G.validate_scope graph scope
       val holes = ref (Redblackmap.mkDict Int.compare)
       val templates = ref (Redblackmap.mkDict Int.compare)
       val observed = ref 0
@@ -1765,19 +1343,12 @@ struct
        else SOME schema end
     handle Conv.UNCHANGED => NONE
 
-
   (* The owned entry consumes only the SAME private recipe descriptor. The
      default graph_assemble and schema route above remain unchanged. *)
   fun graph_assemble_for expected graph block conversion =
     let
-      val owner = P.primitive_owner_for expected block
-      val _ = if Portable.pointer_eq (graph,#graph owner) then () else
-        (SmtReplayInvocationWork.close expected;
-         raise ERR "graph_assemble_for" "different original graph")
-      val _ = validate_conversion_with_policy expected conversion
-      val scope = P.scope block
       fun spend amount = SmtReplayInvocationWork.spend expected amount
-      val {root,steps} = graph_recipe_steps graph scope
+      val {root,steps} = graph_recipe_steps
         {observe = fn () => spend 1} conversion
       (* Recipe IDs start at zero and rows are returned in ID order.
          Count with a debit per cell before allocating the indexed tables. *)
@@ -1855,11 +1426,6 @@ struct
      descriptors and owned assembler keep their explicit schema refusal. *)
   fun graph_assemble_with_schemas_for expected graph block conversion =
     ((let
-      val owner = P.primitive_owner_for expected block
-      val _ = if Portable.pointer_eq (graph,#graph owner) then () else
-        raise ERR "graph_assemble_with_schemas_for" "different original graph"
-      val _ = validate_conversion_with_policy expected conversion
-      val scope = #scope owner
       val (source,equality,steps) = case conversion of
           GraphConversion {source,equality,steps,...} =>
             (source,equality,steps)
@@ -1903,12 +1469,10 @@ struct
       fun bound (raw,inc,_) = if raw <= cap andalso inc <= cap then ()
         else raise ERR "graph_assemble_with_schemas_for"
           "instantiated compact schema exceeds original template cap"
-      fun template (Operand node) =
-            (spend 1;visible graph scope node;profile (P.name block node))
-        | template (Literal (node,term)) =
-            (spend 1;visible graph scope node;profile term)
+      fun template (Operand node) = (spend 1;profile (P.name block node))
+        | template (Literal (node,term)) = (spend 1;profile term)
         | template (Constructor (node,left,right)) =
-            let val _ = spend 1 val _ = visible graph scope node
+            let val _ = spend 1
                 val own = type_weight (G.type_of graph node)
                 val (ar,ai,aa) = template left
                 val (br,bi,ba) = template right
@@ -1923,8 +1487,6 @@ struct
       fun prepare (schema as GraphSchema
           {left,right,holes,operands,theorem,...}) =
         let val _ = spend 1
-            val _ = visible graph scope (template_node left)
-            val _ = visible graph scope (template_node right)
         in case find schema (!plans) of SOME _ => () | NONE =>
           let
             val input = profile (Thm.concl theorem)
@@ -1937,8 +1499,8 @@ struct
                 "schema is not a clean closed original law"
             val substitution = ListPair.mapEq
               (fn (hole,node) =>
-                (spend 1;visible graph scope node;
-                 {redex = hole,residue = P.name block node})) (holes,operands)
+                (spend 1;{redex = hole,residue = P.name block node}))
+              (holes,operands)
             val _ = List.app (fn {redex,residue} =>
               (admit (amount (profile redex));
                admit (amount (profile residue)))) substitution
@@ -1974,9 +1536,7 @@ struct
       val schema_proofs = ref ([] : (graph_schema * P.edge) list)
       fun schema_proof (schema as GraphSchema
           {left,right,theorem,admitted_size,...}) =
-        let val _ = visible graph scope (template_node left)
-            val _ = visible graph scope (template_node right)
-        in case find schema (!schema_proofs) of SOME proof => proof | NONE =>
+        case find schema (!schema_proofs) of SOME proof => proof | NONE =>
           let val plan = case find schema (!plans) of
                   SOME actual => actual | NONE =>
                     raise ERR "graph_assemble_with_schemas_for"
@@ -1989,7 +1549,6 @@ struct
               val _ = spend 3
               val _ = schema_proofs := (schema,proof) :: !schema_proofs
           in proof end
-        end
       val memo = ref ([] : (G.node * P.edge) list)
       fun lookup node [] = NONE
         | lookup node ((saved,edge)::rest) =
@@ -2001,7 +1560,7 @@ struct
               (primitive (P.ApplyNamedArgument operand) [constructor operator])
         | _ => reflexive node
       fun assemble node =
-        (visible graph scope node;case lookup node (!memo) of
+        (case lookup node (!memo) of
           SOME edge => edge | NONE =>
           let val _ = spend 1
               val GraphStep {current,children,schema,closed,conversion,
@@ -2052,13 +1611,9 @@ struct
        datatype graph_schema = datatype graph_schema
        datatype graph_step = datatype graph_step
        datatype graph_conversion = datatype graph_conversion
-       val validate_conversion_for=validate_conversion_with_policy
-       val policy_graph_guard=policy_graph_guard
        val graph_equality=graph_equality
-       val visible=visible
        val observe_schema=observe_schema
        val error=ERR
-       val owner_for=P.policy_native_block_owner_for
        fun name _ block node=P.name block node
        fun definition _ block node=P.definition block node
        val constructor=P.constructor_with_policy
@@ -2082,13 +1637,9 @@ struct
        datatype graph_schema = datatype graph_schema
        datatype graph_step = datatype graph_step
        datatype graph_conversion = datatype graph_conversion
-       val validate_conversion_for=validate_conversion_with_policy
-       val policy_graph_guard=policy_graph_guard
        val graph_equality=graph_equality
-       val visible=visible
        val observe_schema=observe_schema
        val error=ERR
-       val owner_for=P.policy_sparse_owner_for
        val name=P.policy_sparse_name_for
        val definition=P.policy_sparse_definition_for
        val constructor=P.policy_sparse_constructor_for
@@ -2105,31 +1656,20 @@ struct
      No expanded endpoint is traversed or admitted by a leaf wrapper. *)
   fun policy_graph_leaf expected {frame,conversion,observe,realization} =
     ((let
-        val data=SmtReplayOwnedScopeReceipt.description_with_policy_for
-          expected frame
-        val _=P.validate_conversion_for expected conversion
-        val maximum= #template_limit(W.semantic_policy expected)
-        val graph= #graph data and scope= #scope data
-        val _=P.validate_conversion_with_policy graph scope maximum conversion
         val source=P.conversion_source conversion
         val target=P.conversion_target conversion
         val _=observe ()
-        val equality=case realization of NONE=>
-              equality_node graph scope observe source target
+        val equality=case realization of
+            NONE=>
+              let val {graph,scope,...}=
+                    SmtReplayOwnedScopeReceipt.description_for frame
+              in equality_node graph scope observe source target end
           | SOME receipt=>
               #equality(P.policy_source_realization_data_for expected receipt)
-        val step=GraphStep {source=source,current=source,result=target,
-          children=NONE,schema=NONE,closed=NONE,
-          conversion=SOME conversion,continuation=NONE}
-        val legacy=GraphConversion {source=source,result=target,
-          equality=equality,steps=Redblackmap.insert
-            (Redblackmap.mkDict Int.compare,G.node_id source,step),
-          guard_slots=ref NONE}
-        val saved=PolicyGraphConversion {work=expected,frame=frame,
-          legacy=legacy,slot=conversion,realization=realization,
-          canonical_cut=NONE}
-        val _=policy_graph_guard expected saved
-      in saved end)
+        val legacy=leaf_recipe {source=source,target=target,
+          equality=equality,slot=conversion}
+      in PolicyGraphConversion {frame=frame,legacy=legacy,slot=conversion,
+          realization=realization,canonical_cut=NONE} end)
      handle primary=>(W.close expected;raise primary))
   fun graph_leaf_with_policy expected {frame,conversion,observe} =
     policy_graph_leaf expected {frame=frame,conversion=conversion,
@@ -2145,28 +1685,17 @@ struct
 
   fun graph_realized_sequence_with_policy expected {first,second,observe} =
     ((let
-        val _=policy_graph_guard expected first
-        val _=policy_graph_guard expected second
         val _=if policy_graph_realized first andalso
             policy_graph_realized second then () else
           raise ERR "policy_graph" "sequence requires realized wrappers"
         val a=policy_graph_ports first and b=policy_graph_ports second
-        val data=SmtReplayOwnedScopeReceipt.description_with_policy_for
-          expected (#frame a)
-        val other=SmtReplayOwnedScopeReceipt.description_with_policy_for
-          expected (#frame b)
-        val _=if Portable.pointer_eq(#graph data,#graph other) andalso
-            Portable.pointer_eq(#sources data,#sources other) andalso
-            #root data= #root other andalso #scope data= #scope other andalso
-            #result a= #source b then () else
+        val _=if #result a= #source b then () else
           raise ERR "policy_graph" "different actual sequence endpoints"
-        val equality=equality_node (#graph data) (#scope data) observe
-          (#source a) (#result b)
-        val saved=PolicySequenceGraphConversion {work=expected,
-          frame= #frame a,source= #source a,result= #result b,
-          equality=equality,first=first,second=second}
-        val _=policy_graph_guard expected saved
-      in saved end)
+        val {graph,scope,...}=
+          SmtReplayOwnedScopeReceipt.description_for (#frame a)
+        val equality=equality_node graph scope observe (#source a) (#result b)
+      in PolicySequenceGraphConversion {frame= #frame a,source= #source a,
+          result= #result b,equality=equality,first=first,second=second} end)
      handle primary=>(W.close expected;raise primary))
 
   (* The opaque P token, never a caller cut flag or fake realization,
@@ -2174,82 +1703,45 @@ struct
   fun graph_closed_fact_cut_with_policy expected {cut,observe}=
     ((let
         val data=P.closed_fact_cut_data_with_policy_for expected cut
-        val frame= #frame data val source= #source data
-        val target= #target data val equality= #equality data
-        val slot= #conversion data
         val _=observe()
-        val current=P.closed_fact_cut_data_with_policy_for expected cut
-        val _=if Portable.pointer_eq(frame,#frame current)andalso
-            Portable.pointer_eq(slot,#conversion current)andalso
-            source= #source current andalso target= #target current andalso
-            equality= #equality current then ()else
-          raise ERR "policy_graph_cut" "actual cut changed during callback"
-        val step=GraphStep{source=source,current=source,result=target,
-          children=NONE,schema=NONE,closed=NONE,conversion=SOME slot,
-          continuation=NONE}
-        val legacy=GraphConversion{source=source,result=target,
-          equality=equality,steps=Redblackmap.insert
-            (Redblackmap.mkDict Int.compare,G.node_id source,step),
-          guard_slots=ref NONE}
-        val result=PolicyGraphConversion{work=expected,frame=frame,
-          legacy=legacy,slot=slot,realization=NONE,canonical_cut=SOME cut}
-        val _=policy_graph_guard expected result
-      in result end)
+        val legacy=leaf_recipe {source= #source data,
+          target= #target data,equality= #equality data,
+          slot= #conversion data}
+      in PolicyGraphConversion{frame= #frame data,legacy=legacy,
+          slot= #conversion data,realization=NONE,canonical_cut=SOME cut} end)
      handle primary=>(W.close expected;raise primary))
   (* Both operands must retain genuine canonical-cut/late-realization
-     authority; the original private guard checks actual middle/frame. *)
+     authority and meet at the same middle endpoint. *)
   val graph_cut_sequence_with_policy=graph_realized_sequence_with_policy
 
   (* The policy assembler's definition operands are distinct from its
      semantic operands. A genuine cut may hide only the latter. This DATA
      inventory mirrors the actual fixed assembler above; it opens no Term
      and grants no native admission. Called inside the existing action. *)
-  fun graph_roots_with_policy expected graph scope converted =
+  fun graph_roots_with_policy expected graph converted =
     ((let
-        val sources=W.original_sources expected
-        val actual_graph=SmtReplaySource.owning_graph sources
-        val root=SmtReplaySource.owning_scope sources
-        val _=if Portable.pointer_eq(graph,actual_graph)then ()else
-          raise ERR "policy_definition_roots" "different original graph"
-        val limits=W.semantic_policy expected
-        val epoch=Type.type_epoch() val symbols=Term.term_epoch()
-        fun active()=
-          (W.validate_policy expected graph root sources limits;
-           G.validate_scope graph scope;
-           if G.scope_visible graph scope root then ()else
-             raise ERR "policy_definition_roots" "outside original root";
-           if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-             then ()else raise ERR "policy_definition_roots"
-               "retired type or term epoch")
-        fun tick()=(active();W.spend_policy expected 1)
-        fun usable node=
-          (tick();visible graph scope node)
-        val _=active()
-        val _=validate_conversion_with_policy expected converted
+        fun tick()=W.spend_policy expected 1
         val roots=ref([]:G.node list)
         fun member node []=(tick();false)
           | member node(old::rest)=
               (tick();node=old orelse member node rest)
         fun demand node=
-          (usable node;
-           if member node(!roots)then ()else
-             (tick();roots:=node:: !roots))
-        val spine_done=ref([]:(G.scope * G.node)list)
+          if member node(!roots)then ()else
+            (tick();roots:=node:: !roots)
+        val spine_done=ref([]:G.node list)
         fun spine_seen [] _=(tick();false)
-          | spine_seen((frame,old)::rest)node=
-              (tick();(frame=scope andalso old=node)orelse
-                spine_seen rest node)
+          | spine_seen(old::rest)node=
+              (tick();old=node orelse spine_seen rest node)
         (* P.constructor_with_policy follows only the operator spine.
            Its named arguments remain operands/cuts, not required roots. *)
         fun constructor node=
-          (usable node;
-           if spine_seen(!spine_done)node then ()else
-             let val _=case G.view graph node of
-                     G.Constant _=>demand node
-                   | G.Application(operator,_)=>
-                       (demand node;constructor operator)
-                   | _=>()
-             in tick();spine_done:=(scope,node):: !spine_done end)
+          if spine_seen(!spine_done)node then ()else
+            let val _=case G.view graph node of
+                    G.Constant _=>demand node
+                  | G.Application(operator,_)=>
+                      (demand node;constructor operator)
+                  | _=>()
+            in tick();spine_done:=node:: !spine_done end
         val template_done=ref([]:graph_template list)
         fun physical object []=(tick();false)
           | physical object(old::rest)=
@@ -2258,7 +1750,7 @@ struct
         fun expansion template=
           (tick();if physical template(!template_done)then ()else
              let val _=case template of
-                     Operand node=>usable node
+                     Operand _=>()
                    | Literal(node,_)=>demand node
                    | Constructor(node,left,right)=>
                        (demand node;expansion left;expansion right)
@@ -2290,12 +1782,9 @@ struct
                          Option.app(fn fact=>
                            constructor(P.closed_node fact))closed))steps)
                  | RealizedGraphConversion{legacy,...}=>visit legacy
-                 | saved as PolicyGraphConversion _=>
-                     policy_graph_guard expected saved
-                 | saved as PolicySequenceGraphConversion
-                     {first,second,...}=>
-                     (policy_graph_guard expected saved;
-                      visit first;visit second)
+                 | PolicyGraphConversion _=>()
+                 | PolicySequenceGraphConversion{first,second,...}=>
+                     (visit first;visit second)
                  | SequenceGraphConversion{first,second,...}=>
                      (visit first;visit second)
                  | DirectRealizedSequence _=>()
@@ -2309,10 +1798,7 @@ struct
         fun reverse [] result=(tick();result)
           | reverse(node::rest)result=
               (tick();reverse rest(node::result))
-        val result=reverse(!roots)[]
-        val _=validate_conversion_with_policy expected converted
-        val _=active()
-      in result end)
+      in reverse(!roots)[] end)
      handle primary=>(W.close expected;raise primary))
 
 end

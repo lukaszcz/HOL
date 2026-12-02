@@ -22,11 +22,10 @@ sig
   val execute : SmtReplayInvocationWork.portfolio -> plan -> result
   val theorem_for : SmtReplayInvocationWork.portfolio -> result -> Thm.thm
   (* The SAME internal engine result, never an external theorem/node pair. *)
-  val realization_for : SmtReplayInvocationWork.portfolio -> result ->
-    SmtReplayProof.realization
-  (* Semantic DATA from THIS opaque result. Expected Work is checked
-     before activating its held owner. No past Work or raw Source grant. *)
-  val conversion_description_for : SmtReplayInvocationWork.portfolio ->
+  val realization_for : result -> SmtReplayProof.realization
+  (* Semantic DATA from THIS opaque result. No past Work or raw Source
+     grant. *)
+  val conversion_description_for :
     result -> {graph : SmtReplayGraph.graph,root : SmtReplayGraph.scope,
       scope : SmtReplayGraph.scope,
       sources : SmtReplaySource.sources,source : SmtReplayGraph.node,
@@ -43,7 +42,7 @@ sig
     policy_plan -> policy_result
   val theorem_with_policy_for : SmtReplayInvocationWork.portfolio ->
     policy_result -> Thm.thm
-  val realization_with_policy_for : SmtReplayInvocationWork.portfolio ->
+  val realization_with_policy_for :
     policy_result -> SmtReplayProof.policy_source_realization
   val conversion_description_with_policy_for :
     SmtReplayInvocationWork.portfolio -> policy_result ->

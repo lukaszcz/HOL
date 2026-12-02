@@ -3,9 +3,7 @@ struct
   structure Q = SmtLib_GraphQueryAnalysis
   structure H = SmtLib_CarrierHoMatch
   datatype family = Named of string | Private of int
-  datatype term = Term of
-    {owner:unit ref,id:int,ty:Type.hol_type,
-     anchor:Q.carrier option,shape:shape}
+  datatype term = Term of {id:int,ty:Type.hol_type,shape:shape}
   and shape =
       Query of Q.carrier * shape option ref
     | Template of Term.term * shape option ref
@@ -14,7 +12,6 @@ struct
     | App of term * term
     | Abs of term * term
   exception Mismatch of string
-  val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphCarrierScratch"
   type interface =
     {operations:term H.operations,of_query:Q.carrier -> term,
      of_template:Term.term -> term,variant:term list -> term -> term,
@@ -29,41 +26,15 @@ struct
 
   fun create (context:Q.outbound_context) : interface =
     let
-      val owner = ref ()
       val next = ref 0
       val next_private = ref 1
-      fun alive () = ignore ((#key context) (#goal context))
-      fun guard (Term {owner=actual,anchor,...}) =
-        (alive ();
-         if Portable.pointer_eq (owner,actual) then () else
-           raise ERR "guard" "different scratch algebra";
-         Option.app (fn current => ignore ((#key context) current)) anchor)
       fun step () = (#step context) ()
-      fun key (current as Term {id,...}) = (guard current;id)
-      fun type_of (current as Term {ty,...}) = (guard current;ty)
-      fun anchor (current as Term {anchor,...}) = (guard current;anchor)
-      fun make ty anchor shape =
-        let val _ = alive () val _ = step ()
+      fun key (Term {id,...}) = id
+      fun type_of (Term {ty,...}) = ty
+      fun make ty shape =
+        let val _ = step ()
             val id = !next val _ = next := id+1
-        in Term {owner=owner,id=id,ty=ty,anchor=anchor,shape=shape} end
-      (* Lifetime-only Bool recipes keep their type independent of scratch
-         depth. Their syntax is never interpreted by the matcher and gives
-         no Source or equality evidence. Q's existing recipe guard checks
-         retained operands with its own scope/revision validation cache. *)
-      fun query_anchor current =
-        let val ty = (#type_of context) current
-            val equality = Term.inst [{redex=Type.alpha,residue=ty}]
-              boolSyntax.equality
-            val head = (#constant context) equality
-        in (#mk_comb context) ((#mk_comb context) (head,current),current) end
-      fun anchor_conjunction (left,right) =
-        let val head = (#constant context) boolSyntax.conjunction
-        in (#mk_comb context) ((#mk_comb context) (head,left),right) end
-      fun join_anchor (NONE,right) = right
-        | join_anchor (left,NONE) = left
-        | join_anchor (SOME left,SOME right) =
-            if (#key context) left = (#key context) right then SOME left
-            else SOME (anchor_conjunction (left,right))
+        in Term {id=id,ty=ty,shape=shape} end
       val query_cache = ref (Redblackmap.mkDict compare_pair)
       val template_cache = ref ([]:(Term.term * term) list)
       val private_query = ref (Redblackmap.mkDict Int.compare)
@@ -83,32 +54,29 @@ struct
       fun of_query current =
         let val position = (#key context) current in
           case Redblackmap.peek (!query_cache,position) of
-            SOME result => (guard result;result)
+            SOME result => result
           | NONE =>
               let val result = make ((#type_of context) current)
-                    (SOME (query_anchor current)) (Query (current,ref NONE))
+                    (Query (current,ref NONE))
                   val _ = query_cache :=
                     Redblackmap.insert (!query_cache,position,result)
               in result end
         end
       fun of_template raw =
-        (alive ();
-         case List.find (fn (saved,_) => Portable.pointer_eq (saved,raw))
-             (!template_cache) of
-           SOME (_,result) => (guard result;result)
-         | NONE =>
-             let val result = make (Term.type_of raw) NONE
-                   (Template (raw,ref NONE))
-                 val _ = template_cache := (raw,result):: !template_cache
-             in result end)
-      fun expose (current as Term {shape,...}) =
+        case List.find (fn (saved,_) => Portable.pointer_eq (saved,raw))
+            (!template_cache) of
+          SOME (_,result) => result
+        | NONE =>
+            let val result = make (Term.type_of raw) (Template (raw,ref NONE))
+                val _ = template_cache := (raw,result):: !template_cache
+            in result end
+      fun expose (Term {shape,...}) =
         let
-          val _ = guard current
           fun cached cell compute = case !cell of
               SOME shape => shape
             | NONE =>
                 let val _ = step () val shape = compute ()
-                    val _ = guard current val _ = cell := SOME shape
+                    val _ = cell := SOME shape
                 in shape end
         in case shape of
             Query (query,cell) => cached cell (fn () =>
@@ -223,13 +191,11 @@ struct
                                 val _ = semantics :=
                                   Redblackmap.insert (!semantics,shape,id)
                             in id end
-                val _ = guard current
                 val _ = semantic_cache :=
                   Redblackmap.insert (!semantic_cache,index,id)
               in id end
         end
-      fun same (left,right) =
-        (guard left;guard right;semantic [] left = semantic [] right)
+      fun same (left,right) = semantic [] left = semantic [] right
       val application_cache = ref (Redblackmap.mkDict compare_pair)
       val abstraction_cache = ref (Redblackmap.mkDict compare_pair)
       fun application (left,right) =
@@ -241,10 +207,9 @@ struct
           val _ = if Type.compare (domain,type_of right) = EQUAL then () else
             raise Mismatch "application type mismatch"
         in case Redblackmap.peek (!application_cache,index) of
-            SOME result => (guard result;result)
+            SOME result => result
           | NONE =>
-              let val result = make range
-                    (join_anchor (anchor left,anchor right)) (App (left,right))
+              let val result = make range (App (left,right))
                   val _ = application_cache :=
                     Redblackmap.insert (!application_cache,index,result)
               in result end
@@ -253,29 +218,23 @@ struct
         let val index = (key variable,key body)
             val _ = variable_id variable
         in case Redblackmap.peek (!abstraction_cache,index) of
-            SOME result => (guard result;result)
+            SOME result => result
           | NONE =>
               let val result = make (Type.--> (type_of variable,type_of body))
-                    (join_anchor (anchor variable,anchor body))
                     (Abs (variable,body))
                   val _ = abstraction_cache :=
                     Redblackmap.insert (!abstraction_cache,index,result)
               in result end
         end
       fun variable_with_type (current,ty) =
-        let val _ = guard current in
-          if Type.compare (ty,type_of current) = EQUAL then current
-          else case expose current of
-              Var (family,raw) => make ty (anchor current)
-                (Var (family,Term.mk_var (#1 (Term.dest_var raw),ty)))
-            | _ => raise Mismatch "variable expected"
-        end
-      fun fresh_variable ty =
-        (alive ();make ty NONE (Var (private_family (),Term.genvar ty)))
+        if Type.compare (ty,type_of current) = EQUAL then current
+        else case expose current of
+            Var (family,raw) =>
+              make ty (Var (family,Term.mk_var (#1 (Term.dest_var raw),ty)))
+          | _ => raise Mismatch "variable expected"
+      fun fresh_variable ty = make ty (Var (private_family (),Term.genvar ty))
       fun variant avoided current =
         let
-          val _ = alive () val _ = guard current
-          val _ = List.app guard avoided
           fun atom variable = case expose variable of
               Var (_,raw) => raw | _ => raise Mismatch "variable expected"
           val raw = atom current
@@ -285,16 +244,15 @@ struct
                   Var (Named _,_) => Named (#1 (Term.dest_var chosen))
                 | Var (Private _,_) => private_family ()
                 | _ => raise Mismatch "variable expected"
-          in make (type_of current) (anchor current) (Var (family,chosen)) end
+          in make (type_of current) (Var (family,chosen)) end
         end
       fun dummy_variable ty =
-        (alive ();make ty NONE
-          (Var (Private 0,Term.mk_var ("scratch_match_dummy",ty))))
+        make ty (Var (Private 0,Term.mk_var ("scratch_match_dummy",ty)))
       val free_cache = ref (Redblackmap.mkDict Int.compare)
       fun free_variables input =
         let val index = key input in
           case Redblackmap.peek (!free_cache,index) of
-            SOME variables => (List.app guard variables;variables)
+            SOME variables => variables
           | NONE =>
               let
                 val visited = ref (Redblackset.empty compare_environment)
@@ -320,7 +278,7 @@ struct
                          walk (variable_id variable::environment) body
                      | _ => raise Fail "unexposed scratch syntax")
                   end
-                val _ = walk [] input val _ = guard input
+                val _ = walk [] input
                 val result = !variables
                 val _ = free_cache :=
                   Redblackmap.insert (!free_cache,index,result)
@@ -328,11 +286,9 @@ struct
         end
       fun substitute substitutions input =
         let
-          val _ = alive () val _ = guard input
           fun check {redex,residue} =
-            (guard redex;guard residue;
-             if Type.compare (type_of redex,type_of residue) = EQUAL then ()
-             else raise Mismatch "substitution type mismatch")
+            if Type.compare (type_of redex,type_of residue) = EQUAL then ()
+            else raise Mismatch "substitution type mismatch"
           val _ = List.app check substitutions
           val entries = List.rev substitutions
           fun member variable = List.exists (fn old => same (variable,old))
@@ -345,13 +301,13 @@ struct
               fun visit current =
                 let val index = key current in
                   case Redblackmap.peek (!memo,index) of
-                    SOME result => (guard result;result)
+                    SOME result => result
                   | NONE =>
                       let
                         val _ = step ()
                         val result = case List.find
                             (fn {redex,...} => same (redex,current)) entries of
-                            SOME {residue,...} => (guard residue;residue)
+                            SOME {residue,...} => residue
                           | NONE =>
                               if all_variables andalso not (List.exists
                                   (fn {redex,...} =>
@@ -378,30 +334,26 @@ struct
                                     in abstraction
                                       (binder,run entries body) end
                                 | _ => current
-                        val _ = guard current val _ = guard result
                         val _ = memo :=
                           Redblackmap.insert (!memo,index,result)
                       in result end
                 end
             in visit input end
-          val result = if null entries then input else run entries input
-          val _ = guard input val _ = guard result
-        in result end
+        in if null entries then input else run entries input end
       fun instantiate_type substitutions input =
         let
-          val _ = alive () val _ = guard input
           val memo = ref (Redblackmap.mkDict compare_environment)
           fun converted variable environment =
             case List.find (fn (old,_) =>
                 variable_id old = variable_id variable) environment of
-              SOME (_,result) => (guard result;result)
+              SOME (_,result) => result
             | NONE => variable_with_type
                 (variable,Type.type_subst substitutions (type_of variable))
           fun visit environment current =
             let val index = (key current,List.concat (List.map
                   (fn (old,new) => [variable_id old,key new]) environment))
             in case Redblackmap.peek (!memo,index) of
-                SOME result => (guard result;result)
+                SOME result => result
               | NONE =>
                   let
                     val _ = step ()
@@ -428,21 +380,17 @@ struct
                           in abstraction (fresh,
                             visit ((binder,fresh)::environment) body) end
                       | _ => raise Fail "unexposed scratch syntax"
-                    val _ = guard current val _ = guard result
                     val _ = memo := Redblackmap.insert (!memo,index,result)
                   in result end
             end
-          val result = if null substitutions then input else visit [] input
-          val _ = guard input val _ = guard result
-        in result end
+        in if null substitutions then input else visit [] input end
       val operations : term H.operations =
         {view=view,type_of=type_of,same=same,free_variables=free_variables,
          substitute=substitute,instantiate_type=instantiate_type,
          variable_with_type=variable_with_type,fresh_variable=fresh_variable,
          dummy_variable=dummy_variable,application=application,
-         abstraction=abstraction,key=key,guard=guard,alive=alive,step=step,
+         abstraction=abstraction,key=key,step=step,
          is_mismatch=fn Mismatch _ => true | _ => false}
-      val _ = alive ()
     in {operations=operations,of_query=of_query,of_template=of_template,
         variant=variant,
         variable_name=variable_name,atomic_term=atomic_term} end

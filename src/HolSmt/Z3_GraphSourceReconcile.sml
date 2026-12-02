@@ -15,39 +15,19 @@ struct
   datatype binding = Binding of
     {original : int * G.node, law : (int * G.node) option}
   datatype plan = Plan of
-    {graph : G.graph, scope : G.scope, originals : S.sources,
-     original_nodes : G.node list, source_nodes : G.node list,
+    {graph : G.graph, source_nodes : G.node list,
      replay : G.node list, bindings : (int,binding) Redblackmap.dict,
      laws : (int,G.node * Thm.thm) Redblackmap.dict}
-
-  fun active (Plan {graph,scope,originals,original_nodes,
-                    source_nodes,replay,...}) =
-    let
-      fun visible node = need
-        (G.scope_visible graph scope (G.node_scope graph node))
-        "foreign or retired reconciliation node"
-    in
-      G.validate_scope graph scope;
-      need (ListPair.allEq (fn (source, node) => #node source = node)
-        (S.reconciliation_sources originals, original_nodes))
-        "original Source portfolio changed";
-      List.app visible source_nodes;
-      List.app visible replay
-    end
 
   fun prepare graph scope
       {sources = originals,replay,views,
        admission = {raw_limit,binder_limit,step_limit,check_type}} =
     let
-      val _ = G.validate_scope graph scope
       val _ = need (raw_limit > 0 andalso binder_limit > 0 andalso
         step_limit > 0) "nonpositive reconciliation admission"
       val original_sources = S.reconciliation_sources originals
       val original_nodes = List.map #node original_sources
       val all = original_nodes @ replay
-      val _ = List.app (fn node =>
-        need (G.scope_visible graph scope (G.node_scope graph node))
-          "foreign or retired reconciliation endpoint") all
       val (_,original_indices) = List.foldl
         (fn (node,(index,table)) => (index+1,
           if Redblackmap.inDomain (table,G.node_id node) then table
@@ -55,11 +35,6 @@ struct
         (0,Redblackmap.mkDict Int.compare) original_nodes
       fun original_index node =
         Redblackmap.peek (original_indices,G.node_id node)
-      (* Validate EVERY supplied key and candidate before ID indexing.
-         Foreign numeric-ID collisions and ignored duplicate/unused entries
-         cannot acquire this graph's recorded provenance. *)
-      val _ = List.app (fn (node,view) =>
-        G.validate_opened_view graph scope node view) views
       val view_index = List.foldl
         (fn ((node,view),table) =>
           if Redblackmap.inDomain (table,G.node_id node) then table
@@ -123,8 +98,7 @@ struct
         end
       val admitted = ref (Redblackmap.mkDict Int.compare)
       (* Admit ALL requested graph-recorded views before any type policy or
-         conversion callback. The private syntax recipe is checked before
-         cached metrics, dest_abs or aconv can inspect original syntax. *)
+         conversion callback. *)
       fun admit node =
         if Redblackmap.inDomain (!admitted,G.node_id node) then () else
         let
@@ -132,21 +106,13 @@ struct
               SOME source => source
             | NONE => raise ERR "prepare"
                 "missing recorded opened Source view"
-          (* Registry identity precedes old opaque syntax, metric traversal,
-             Boolean/type policy and every normalization callback. *)
-          val _ = G.validate_opened_view graph scope node view
           val rich = #node view
-          val _ = need
-            (G.scope_visible graph scope (G.node_scope graph rich))
-            "opened view is foreign or retired"
           fun size metric limit = case G.unfolded_nodes graph metric limit
               rich of SOME n => need (n <= limit) "opened view exceeds limit"
             | NONE => raise ERR "prepare" "unknown opened-binder metric"
           val _ = size G.RawNodes raw_limit
           val _ = size G.BinderInclusiveNodes binder_limit
           val term = G.representative graph node
-          val _ = need (Portable.pointer_eq (#original view,term))
-            "opened view did not retain original endpoint"
           val _ = bridge_endpoints term (G.representative graph rich)
             (#bridge view)
           val _ = admit_equality term (G.representative graph rich)
@@ -316,65 +282,30 @@ struct
           if Redblackmap.inDomain (table,G.node_id node) then table
           else Redblackmap.insert (table,G.node_id node,bind node))
         (Redblackmap.mkDict Int.compare) replay
-      val plan = Plan {graph = graph,scope = scope,originals = originals,
-        original_nodes = original_nodes,
+    in Plan {graph = graph,
         source_nodes = original_nodes @ List.rev (!law_nodes),replay = replay,
-        bindings = bindings,laws = !law_proofs}
-      val _ = active plan
-    in plan end
+        bindings = bindings,laws = !law_proofs} end
 
-  fun sources (plan as Plan {source_nodes,...}) = (active plan;source_nodes)
-  fun roots (plan as Plan {source_nodes,replay,...}) =
-    (active plan;source_nodes @ replay)
-  fun witness (plan as Plan {laws,...}) (index,node) =
-    (active plan;case Redblackmap.peek (laws,index) of
+  fun sources (Plan {source_nodes,...}) = source_nodes
+  fun roots (Plan {source_nodes,replay,...}) = source_nodes @ replay
+  fun witness (Plan {laws,...}) (index,node) =
+    case Redblackmap.peek (laws,index) of
         SOME (endpoint,proof) => if endpoint = node then SOME proof else NONE
-      | NONE => NONE)
-  fun unpriced_witnesses (plan as Plan {graph,scope,laws,...}) =
-    case G.unpriced_validation_revision graph scope of
-      SOME _ => (active plan;SOME (Redblackmap.listItems' laws))
+      | NONE => NONE
+  fun unpriced_witnesses (Plan {graph,laws,...}) =
+    case G.unpriced_validation_revision graph of
+      SOME _ => SOME (Redblackmap.listItems' laws)
     | NONE => NONE
-  fun assemble (plan as Plan {graph,scope,originals,bindings,source_nodes,...})
-      block =
+  fun assemble (Plan {graph,bindings,...}) block node =
     let
-      val validated = ref NONE
-      fun prefix [] _ = true
-        | prefix (node :: nodes) (current :: rest) =
-            node = current andalso prefix nodes rest
-        | prefix _ [] = false
-      fun validate () =
-        let
-          val _ = active plan
-          val current = P.sources block
-        in need (prefix source_nodes current)
-            "reconciliation block changed original occurrence portfolio"
-        end
-      fun validate_for_use () =
-        case G.unpriced_validation_revision graph scope of
-          NONE => validate ()
-        | SOME revision =>
-            if !validated = SOME revision then
-              (* Source rows and block slots are immutable. Their owners
-                 can still become inactive between assembly calls. *)
-              (ignore (S.reconciliation_sources originals);
-               ignore (P.scope block))
-            else
-              (validate ();
-               if G.unpriced_validation_revision graph scope = SOME revision
-               then validated := SOME revision else validated := NONE)
-      fun edge node =
-        let
-          val _ = validate_for_use ()
-          val Binding {original = (index,premise),law} = case Redblackmap.peek
-              (bindings,G.node_id node) of
-              SOME value => value | NONE => raise ERR "assemble"
-                "unrecorded replay Source"
-          val edge = P.source block index
-        in case law of NONE => edge
-          | SOME (law_index,law_node) => SmtReplayRules.apply_law graph block
-              {law = (law_node,P.source block law_index),
-               target = node,premises = [(premise,edge)]}
-        end
-    in edge
+      val Binding {original = (index,premise),law} = case Redblackmap.peek
+          (bindings,G.node_id node) of
+          SOME value => value | NONE => raise ERR "assemble"
+            "unrecorded replay Source"
+      val edge = P.source block index
+    in case law of NONE => edge
+      | SOME (law_index,law_node) => SmtReplayRules.apply_law graph block
+          {law = (law_node,P.source block law_index),
+           target = node,premises = [(premise,edge)]}
     end
 end

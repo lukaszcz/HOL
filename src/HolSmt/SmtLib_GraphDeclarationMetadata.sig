@@ -22,8 +22,7 @@ sig
      encoding observations. Neither an encoding nor an attached theorem
      grants parser, Source or original-assumption transport permission.
      General recipe interpretation and checked transport remain separate.
-     Every accessor revalidates Mapping's graph/scope/epoch lifetime, even
-     for empty metadata. No legacy raw-term translation is fabricated. *)
+     No legacy raw-term translation is fabricated. *)
   val freeze : SmtLib_GraphQueryAnalysis.outbound_context ->
     {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
      regime:SmtLib.regime,backend:SmtLib.outbound_backend_context,
@@ -41,21 +40,10 @@ sig
      operations:SmtLib_GraphQueryAnalysis.carrier
        SmtLib.outbound_term_translation_operations,
      emission:SmtLib_GraphDispatcher.result} -> metadata
-  (* Passive expected-owner fence and private presence DATA only. No held
-     Mapping/closure is activated and no Work admission is supplied. *)
-  val has_assertions_for : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    metadata -> bool
-  (* Authenticate actual ordered query roots BEFORE Mapping backing. The
-     observer charges new metadata work; the caller guards its query around
-     it and owns the SAME action. NONE traverses no roots. *)
-  val assertions_for : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    {assumptions:SmtReplayGraph.node list,denied:SmtReplayGraph.node,
-     observe:unit -> unit} -> metadata -> assertion list option
-  val validate : metadata -> unit
+  (* The retained ordered query roots (assumptions, then the denied goal);
+     NONE unless built by freeze_with_assertions. *)
+  val assertions : metadata -> assertion list option
   val mapping : metadata -> SmtLib_GraphParserMapping.mapping
-  (* Expected owner is checked before any held mapping backing is read. *)
-  val mapping_for : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    metadata -> SmtLib_GraphParserMapping.mapping
   val type_records : metadata -> SmtLib.translation_record list
   val term_declarations : metadata -> term_declaration list
   val encodings : metadata -> encoding list

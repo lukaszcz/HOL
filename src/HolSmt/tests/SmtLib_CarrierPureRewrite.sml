@@ -89,8 +89,8 @@ struct
     let
       val {view,type_of,same,free_variables,substitute,instantiate_type,
            variable_with_type,fresh_variable,dummy_variable,application,
-           abstraction,key,guard,alive,step,is_mismatch} = syntax
-      val _ = alive () val _ = guard input val _ = step ()
+           abstraction,key,step,is_mismatch} = syntax
+      val _ = step ()
       (* Calling && processes the REAL stock directives. No query target
          enters this native declaration programme. The actual TypeBase
          selector has already excluded conclusion-marker Cong/AC/SF etc.;
@@ -125,8 +125,7 @@ struct
              handle Feedback.HOL_ERR _ => NONE)
         in case description of NONE => NONE
           | SOME (theorem,left,permutative) =>
-              (* Prepare HO_PART_MATCH once per canonical rule. Its live
-                 algebra guards stay OUTSIDE the pure metadata handler. *)
+              (* Prepare HO_PART_MATCH once per canonical rule. *)
               let val instantiate = part_match theorem
               in SOME (Rule {theorem=theorem,left=left,control=control,
                 permutative=permutative,instantiate=instantiate}) end
@@ -185,13 +184,12 @@ struct
       fun size current =
         let val id = key current
         in case Redblackmap.peek (!sizes,id) of
-            SOME answer => (guard current;answer)
+            SOME answer => answer
           | NONE =>
               let val answer = case view current of
                       H.Application (left,right) => plus (size left,size right)
                     | H.Abstraction (_,body) => plus (1,size body)
                     | _ => 1
-                  val _ = guard current
                   val _ = sizes := Redblackmap.insert (!sizes,id,answer)
               in answer end
         end
@@ -223,7 +221,7 @@ struct
             (length left_env :: environment left_env @
              (length right_env :: environment right_env))
         in case Redblackmap.peek (!comparisons,identity) of
-            SOME result => (guard left;guard right;result)
+            SOME result => result
           | NONE =>
               let
                 fun compare_arguments ([],[]) = EQUAL
@@ -255,7 +253,6 @@ struct
                        | (_,H.Abstraction _) => LESS
                        | _ => compare_spines ())
                   | result => result
-                val _ = guard left val _ = guard right
                 val _ = comparisons :=
                   Redblackmap.insert (!comparisons,identity,result)
               in result end
@@ -265,12 +262,10 @@ struct
       val memo = ref (Redblackmap.mkDict (List.collate Int.compare))
       fun walk stack current =
         let
-          val _ = alive () val _ = guard current
-          val _ = List.app guard stack
           val initial_revision = !revision
           val identity = initial_revision :: key current :: List.map key stack
         in case Redblackmap.peek (!memo,identity) of
-            SOME result => (guard (#term result);result)
+            SOME result => result
           | NONE =>
               let
                 val _ = step ()
@@ -302,7 +297,7 @@ struct
                          bounded counters at this point; do not roll back. *)
                       val _ = if same (left,target) then () else
                         raise NoRewrite
-                      val _ = guard right val _ = succeeded rule
+                      val _ = succeeded rule
                     in right end
                 fun high target =
                   let
@@ -311,7 +306,7 @@ struct
                           (SOME (attempt rule target) handle primary =>
                             if decline primary then first remaining
                             else raise primary)
-                  in alive ();guard target;first (follow [target] index) end
+                  in first (follow [target] index) end
                 fun repeat target converted = case high target of
                     NONE => {term=target,converted=converted}
                   | SOME next => repeat next true
@@ -342,7 +337,6 @@ struct
                          let val result = walk stack next
                          in {term= #term result,converted=true} end)
                   else initial
-                val _ = guard (#term result) val _ = guard current
                 (* Failed conditions may consume OTHER bounded rules. A
                    cache entry never erases or replays such state changes. *)
                 val _ = if initial_revision = !revision then
@@ -350,12 +344,9 @@ struct
                   else ()
               in result end
         end
-      val result = walk [] input
-      val _ = alive () val _ = guard input val _ = guard (#term result)
-    in result end
+    in walk [] input end
 
   fun reduces (operations as {syntax,...}:'term operations) theorem current =
     let val result = normalize operations theorem current
-        val _ = (#alive syntax) ()
     in not ((#same syntax) (current,#term result)) end
 end

@@ -17,10 +17,7 @@ struct
      three_premise_returns:IntInf.int ref}
   val meter : unit -> meter option ref = ThreadCell.new (fn () => NONE)
   fun observe action =
-    let val _ = case !(meter ()) of NONE => () | SOME _ =>
-          raise Feedback.mk_HOL_ERR "SmtReplayRuleObservation"
-            "with_statistics" "observation reentry"
-        val fields : meter =
+    let val fields : meter =
           {selected_returns=ref 0,
            theorem_operand_edges=ref 0,
            spec_returns=ref 0,

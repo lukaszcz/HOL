@@ -14,20 +14,16 @@ sig
      These callbacks admit no Source, equality or native whole-term work. *)
   val create :
     {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
-     validate:unit -> unit,spend:IntInf.int -> unit,retire:unit -> unit}
-    -> context
-  val validate_for : context -> SmtReplayGraph.graph ->
-    SmtReplayGraph.scope -> unit
+     spend:IntInf.int -> unit,retire:unit -> unit} -> context
   val spend : context -> IntInf.int -> unit
   val protect : context -> (unit -> 'a) -> 'a
   (* All value operations execute in the caller's SAME active Work action.
      They never enter with_step. Creation may capture empty DATA while Idle.
-     close expires values and closes only this context's owned children.
+     close closes only this context's owned scopes.
      No native binder is built and no value can be cast to a G.node. *)
-  val validate : context -> unit
   val close : context -> unit
   (* Failure-only veto on syntax recovery; false grants no permission.
-     Reads local retirement state without validation, spending or callbacks. *)
+     Reads local retirement state without spending or callbacks. *)
   val failure_requires_propagation : context -> bool
   val key : context -> value -> int
   val view : context -> value -> view
@@ -38,9 +34,7 @@ sig
   val type_of : context -> value -> Type.hol_type
   val scope_of : context -> value -> SmtReplayGraph.scope
   val free_variables : context -> value -> value list
-  val usable : context -> SmtReplayGraph.scope -> value -> unit
-  val graph_leaf : context -> SmtReplayGraph.scope ->
-    SmtReplayGraph.node -> value
+  val graph_leaf : context -> SmtReplayGraph.node -> value
   val import : context -> SmtReplayGraph.scope ->
     SmtReplayResourcePolicy.limit -> Term.term -> value
   val literal : context -> SmtReplayGraph.scope ->
@@ -49,7 +43,7 @@ sig
     SmtReplayGraph.variable_kind -> Term.term -> value
   val fresh_bound : context -> SmtReplayGraph.scope -> Term.term -> value
   val fresh_flexible : context -> SmtReplayGraph.scope -> Term.term -> value
-  val mapped_variable : context -> SmtReplayGraph.scope ->
+  val mapped_variable : context ->
     {identity:int,kind:SmtReplayGraph.variable_kind,lexical:Term.term} -> value
   val resolve_variable : context -> SmtReplayGraph.scope -> Term.term -> value
   val reference : context -> SmtReplayGraph.scope -> Term.term * value -> value
@@ -57,8 +51,8 @@ sig
     | ExpandedIndex | OpaqueIndex | NonNaturalIndex
   (* A scalar observation, not native-term or graph-node access. Admit the
      original unfolded index size first, then decode only stock nat/int
-     literal syntax. No beta reduction or binder opening occurs. Guards and
-     actual visits/lookup work use the SAME caller-owned action. Normal
+     literal syntax. No beta reduction or binder opening occurs. Actual
+     visits/lookup work use the SAME caller-owned action. Normal
      syntax outcomes do not retire Work; real exceptions retire unchanged.
      Negative integers retain the stock Arbint.toNat failure. *)
   val natural_index_with_policy : context ->
@@ -77,31 +71,13 @@ sig
     {lexical:SmtReplayGraph.scope,construction:SmtReplayGraph.scope} ->
     SmtReplayGraph.scope
   val close_scope : context -> SmtReplayGraph.scope -> unit
-  (* Compile while the caller owns the action. The retained validator is
-     read-only and may run Idle, after its actual work is paid by Work.
-     It retains authentic value backing, not a graph-node coercion. *)
-  type lifetime_guard
-  val prepare_lifetime_guard : context ->
-    {remaining_work:unit -> SmtReplayResourcePolicy.limit,
-     scopes:SmtReplayGraph.scope list,values:value list} -> lifetime_guard
-  val lifetime_guard_work : lifetime_guard -> IntInf.int
-  val validate_lifetime_guard : lifetime_guard -> unit
-  (* Same genuine leaves, with private successful revision metadata.
-     Both methods require the owning action and debit the captured actual
-     Context spender. No caller payer, amount or liveness lease enters. *)
-  type paid_lifetime_guard
-  val prepare_paid_lifetime_guard : context ->
-    {remaining_work:unit -> SmtReplayResourcePolicy.limit,
-     scopes:SmtReplayGraph.scope list,values:value list} ->
-    paid_lifetime_guard
-  val validate_paid_lifetime_guard : paid_lifetime_guard -> unit
   datatype graph_correspondence = Corresponding | DifferentGraphSyntax
     | NeedsGraphOpening of SmtReplayGraph.scope * SmtReplayGraph.node
   (* Exact graph/free-ID correspondence; local binder IDs are paired only
      under their authentic typed closure frames. Never matches free leaves
      by their printed names. An opaque unrecorded side remains unfinished.
      This syntax observation grants no Source or equality theorem. *)
-  val corresponds_to_graph_with_policy : context -> SmtReplayGraph.graph ->
+  val corresponds_to_graph_with_policy : context ->
     SmtReplayGraph.scope -> {value:value,node:SmtReplayGraph.node} ->
     graph_correspondence
   type proof_term

@@ -6,7 +6,7 @@ struct
   structure P = SmtReplayProof
   val ERR = Feedback.mk_HOL_ERR "SmtReplayBinderEquality"
   type arguments =
-    {scope : G.scope,parent_scope : G.scope,variables : G.node list,
+    {parent_scope : G.scope,variables : G.node list,
      body : G.node,target : G.node,block : P.block,edge : P.edge,
      witnesses : (int * G.node -> Thm.thm option) option,
      canonical_sources : G.node list,admission : SmtReplayBinder.admission,
@@ -33,14 +33,12 @@ struct
       SOME [left,right] => SOME (left,right) | _ => NONE
 
   fun close_equality_with_sources graph
-      {scope,parent_scope,variables,body,target,block,edge,witnesses,
+      {parent_scope,variables,body,target,block,edge,witnesses,
        canonical_sources,
        admission = {metric,input_limit,output_limit,check_type,refuse},close} =
     let
-      val _ = G.validate_scope graph scope
-      val _ = G.validate_scope graph parent_scope
-      val _ = if P.scope block = scope andalso not (List.null variables)
-        then () else raise ERR "close_equality" "wrong or empty binder frame"
+      val _ = if not (List.null variables) then () else
+        raise ERR "close_equality" "empty binder frame"
       val _ = if input_limit >= 0 andalso output_limit >= 0 then () else
         raise ERR "close_equality" "invalid binder admission limits"
       fun refusal reason = (refuse reason;
@@ -50,28 +48,16 @@ struct
           SOME size => if size <= limit then size else
             (refusal label;raise Fail "unreachable binder refusal")
         | NONE => (refusal label;raise Fail "unreachable binder refusal")
-      val _ = ignore (P.name block body)
       val _ = ignore (admitted "binder input" input_limit body)
       val _ = ignore (admitted "binder output" output_limit target)
-      val _ = if G.scope_visible graph parent_scope
-          (G.node_scope graph target) then () else
-        raise ERR "close_equality" "target escapes parent scope"
       val variable_ids = Redblackset.addList (Redblackset.empty Int.compare,
         List.map G.node_id variables)
       val _ = if Redblackset.numItems variable_ids = List.length variables
         then () else raise ERR "close_equality" "duplicate binder annotation"
       val _ = List.app (fn variable =>
-        case G.view graph variable of G.Variable (G.Bound,_) =>
-            if G.scope_visible graph scope (G.node_scope graph variable)
-            then () else raise ERR "close_equality" "foreign binder variable"
+        case G.view graph variable of G.Variable (G.Bound,_) => ()
           | _ => raise ERR "close_equality" "annotation is not a Bound node")
         variables
-      val parents = parent_scope :: List.map (G.node_scope graph)
-        (List.take (variables,List.length variables-1))
-      val _ = List.app (fn (variable,parent) =>
-        if G.scope_visible graph (G.node_scope graph variable) parent then ()
-        else raise ERR "close_equality" "binder frames are out of order")
-        (ListPair.zip (variables,parents))
       val (left,right) = case equality graph target of SOME pair => pair
         | NONE => raise ERR "close_equality" "target is not an equality"
       val _ = case equality graph body of SOME _ => ()
@@ -125,10 +111,9 @@ struct
                 G.representative graph node) andalso clean theorem then
               SOME theorem else raise ERR "close_equality"
                 "invalid source witness"
-      val chosen = Vector.fromList
-        (indexed (fn (index,node) => (node,choose (index,node))) sources)
+      val chosen = Vector.fromList (indexed choose sources)
       val hypotheses = List.concat (indexed (fn (index,node) =>
-        case #2 (Vector.sub (chosen,index)) of NONE => [node]
+        case Vector.sub (chosen,index) of NONE => [node]
           | SOME theorem => List.map canonical (Thm.hyp theorem)) sources)
       val seen_hypotheses = ref (Redblackset.empty Int.compare)
       val captures = ref ([] : (G.node * G.node list) list)
@@ -260,11 +245,7 @@ struct
                 (Thm.ALPHA original (G.representative graph owned))
                   bridge) end
         in (node,annotation,canonical,bridge) end) (!captures)
-      fun supplied (index,node) =
-        let val (saved,witness) = Vector.sub (chosen,index) in
-          if saved = node then witness
-          else raise ERR "close_equality" "source occurrence changed"
-        end
+      fun supplied (index,_) = Vector.sub (chosen,index)
       val theorem = P.realize_with_sources block body edge supplied
       fun close_hypothesis ((node,variables,closure,bridge),theorem) =
         let

@@ -18,19 +18,13 @@ sig
   val original_metadata : seed -> Abbrev.goal
   val request_metadata : seed -> request
   val claim_work : seed -> work
-  val validate_work : work -> unit
-  (* Expected Work/header precedes stale held backing; expected retires. *)
-  val validate_for : work -> seed -> SmtReplayGraph.graph ->
-    SmtReplayGraph.scope -> unit
   val with_action : work -> (unit -> 'a) -> 'a
   val charge : work -> IntInf.int -> unit
   val remaining : work -> SmtReplayResourcePolicy.limit
   (* Closed planners inside the caller's SAME action; no meter getter.
-     W authenticates its Source first. Keep remaining before R/G planning
-     and the old active/charge16/32/0 guards after it. A fixed callback-free
-     phase header authenticates Busy before planning. Returned costs/future
-     finish reservations are paid; do not debit them again. Failure retires
-     and preserves R.Limit ahead of any later guard failure. *)
+     A fixed callback-free phase header checks Busy before planning.
+     Returned costs/future finish reservations are paid; do not debit them
+     again. Failure retires and preserves R.Limit. *)
   val plan_lookup_int : work ->
     'a ReplayRedblackPrivateWork.int_map * int ->
     'a ReplayRedblackPrivateWork.int_lookup
@@ -51,8 +45,7 @@ sig
     'a ReplayRedblackPrivateWork.int_batch ->
     'a ReplayRedblackPrivateWork.int_batch_listing
   val plan_placeholders : work -> SmtReplayGraph.graph ->
-    SmtReplayGraph.scope -> {nodes:SmtReplayGraph.node list} ->
-    SmtReplayGraph.placeholder_plan
+    {nodes:SmtReplayGraph.node list} -> SmtReplayGraph.placeholder_plan
 
   val request_for_work : work -> request
   val retire_work : work -> unit
@@ -72,8 +65,8 @@ sig
   (* No request/profile/term/theorem/callback argument. All finite semantic,
      native, Type and Work requests refuse in this NEW partial API only. *)
   (* One-shot Source adoption, inside SAME owned action. Its data is issued
-     only from a privately committed payload for this exact seed/work. *)
-  val take_ready_sources : work -> seed ->
+     only from a privately committed payload for this work. *)
+  val take_ready_sources : work ->
     {graph:SmtReplayGraph.graph,root:SmtReplayGraph.scope,
      goal:SmtReplayGraph.source,assumptions:SmtReplayGraph.source list,
      denied:SmtReplayGraph.source}
@@ -89,8 +82,7 @@ sig
     {original_count:IntInf.int,original_annotations:IntInf.int,
      reflexive_raw_nodes:IntInf.int,reflexive_annotations:IntInf.int,
      prospective_native_work:IntInf.int,full_tariff:bool}
-  (* Expected owner first; SAME live action, Scope/epochs and paid revision.
-     No raw native proof getter and no caller native/admission callback. *)
+  (* No raw native proof getter and no caller native/admission callback. *)
 
 
   (* FIRST attempt only; genuine canonical Bool Var/no assumptions.
@@ -112,12 +104,10 @@ sig
      Semantic observations require the complete private Ready payload.
      Neither this binding nor its pure header grants native admission. *)
   type source_binding
-  val bind_pending_sources : work -> seed -> source_binding
+  val bind_pending_sources : work -> source_binding
   val source_binding_header : source_binding ->
     {graph:SmtReplayGraph.graph,root:SmtReplayGraph.scope}
   val source_binding_claim_work : source_binding -> work
-  val source_binding_validate_work : work -> source_binding -> unit
-  val source_binding_consume_attempt : source_binding -> unit
   val source_binding_refuse_legacy : source_binding -> unit
   val source_binding_sources : source_binding ->
     {graph:SmtReplayGraph.graph,root:SmtReplayGraph.scope,
@@ -152,18 +142,15 @@ sig
      allowed_occurrences:IntInf.int,revision:IntInf.int,
      prepared:bool,full_tariff:bool}
 
-  (* Paid SAME-context prepared-payload/live-issuance validation only.
-     Also validates the SAME privately committed payload in Ready. *)
-
   (* One actual native finalisation from SAME prepared private context.
      Works in Acquiring or Ready; never changes publication or renews it. *)
   val finalise_ordered_boolean_goal : work -> ordered_original_context ->
     Thm.thm -> Thm.thm
 
   val prepare_ordered_function_child : work -> ordered_original_context -> unit
-  (* Closed authenticated producer completion, not a caller Ready setter.
-     Requires the exact privately prepared complete context, verifies all
-     captured limits/roots again, preserves SAME Source/Work/counters. *)
+  (* Closed producer completion, not a caller Ready setter. Requires the
+     privately prepared context and admits the cumulative captured limits;
+     preserves SAME Source/Work/counters. *)
   val complete_ordered_original_acquisition :
     work -> ordered_original_context -> unit
   (* Only S's opaque binding can select this closed captured programme.
@@ -196,7 +183,7 @@ sig
 
 
   (* Ready-only closed empty child birth/retirement on SAME original
-     owner/context/meter. Ordinary external mutations still invalidate it.
+     context/meter.
      Receipt/scoped view is not native or general replay admission. *)
   type ordered_proof_scope
   val open_ordered_proof_scope : work -> ordered_original_context ->

@@ -25,7 +25,7 @@ struct
   val source_terms = [("task34_compound",compound)]
   val version = "4.15.3"
   type env = {graph:G.graph,scope:G.scope,sources:S.sources,
-    work:W.portfolio,query:GP.graph_query,metadata:MD.metadata}
+    work:W.portfolio,metadata:MD.metadata}
   datatype route = Finite | Policy | Value
   val routes = [Finite,Policy,Value]
   fun route_name Finite = "finite"
@@ -54,7 +54,7 @@ struct
       val graph = G.new () val scope = G.root_scope graph
       val sources = S.new graph scope 10000
         {assumptions=[compound],goal=compound}
-      val work = W.begin_with_policy graph scope sources
+      val work = W.begin_with_policy sources
         {limits={input_limit=cap,output_limit=cap,template_limit=cap},
          work_limit=cap}
       fun run () =
@@ -64,7 +64,7 @@ struct
             {assumptions=assumptions,goal= #node (S.goal_source sources),
              denied=denied}
           val query = GP.prepare_query_with_policy work
-            (GP.from_portfolio_with_policy work validation)
+            (GP.from_portfolio validation)
           fun open_view caller node = ignore
             (G.record_opened_view_with_policy graph caller
               (RP.AtMost 10000) node)
@@ -90,7 +90,7 @@ struct
                      backend=backend,operations=operations,emission=emission}
                   end))
         in action ({graph=graph,scope=scope,sources=sources,
-          work=work,query=query,metadata=metadata}:env) end
+          work=work,metadata=metadata}:env) end
     in finally run (fn () => (W.close work;G.close_scope graph scope)) end
   fun finite_options (e:env) : F.options =
     {graph= #graph e,scope= #scope e,logic="ALL",sources=source_terms,
@@ -118,8 +118,8 @@ struct
         (policy_options e) version (input text)
     | Value => raise Fail "Value is not a native packet"
   fun value_packet (e:env) text =
-    ZV.create_packet_with_policy_from_input (#work e) (#query e)
-      (policy_options e) (#metadata e) version (input text)
+    ZV.create_packet_with_policy_from_input (#work e) (policy_options e)
+      (#metadata e) version (input text)
   fun bounded term = require "Task34 raw projection exceeds bound512"
     (Option.isSome (SmtReplayImport.bounded_raw_size maximum term))
   fun native_raw (e:env) node =
@@ -271,17 +271,6 @@ struct
                   | NONE => Rule (#name rule,term,pts) end
         end
     in walk [] (#root proof) end
-  fun expired (e:env) saved = List.app (fn (scope,observe) =>
-    let val closed = (G.validate_scope (#graph e) scope;false)
-          handle Feedback.HOL_ERR _ => true
-        val stale = (observe ();false) handle Feedback.HOL_ERR _ => true
-    in require "proof scope or session survived packet.close" (closed andalso
-      stale) end) saved
-  fun bindings (proof:'a Z.constructed_proof) =
-    Redblackmap.foldl (fn (_,step,rest) => case step of
-      Z.Bind {binding=F.ScopedSession {session,scope,...},...} =>
-        (scope,fn () => ignore ((#sort_dictionary session) ()))::rest
-      | _ => rest) [] (#steps proof)
   (* Check exact real IDs before projection. NONE selects every variable;
      SOME positions permits intentionally shadowed or unused binders.
      Positions are zero-based in each Bind's flattened inventory. This
@@ -317,35 +306,21 @@ struct
   fun with_native_using selected route text action = owned (fn e =>
     let val held = native_packet route e text
         val proof = Packet.proof held
-        val saved = bindings proof
-        val result = finally (fn () =>
+    in finally (fn () =>
           (check_bound_usage selected (fn node => case
                G.free_variable_nodes (#graph e) node of SOME vars => vars
              | NONE => raise Fail "unknown native binder dependencies") proof;
            action e proof)) (fn () => Packet.close held)
-        val _ = expired e saved
-    in result end)
+    end)
   fun with_value_using selected text action = owned (fn e =>
     let val held = value_packet e text
-        val saved = ref []
-        val result = finally (fn () => W.with_step (#work e) (fn () =>
-          let val current = VP.contents_with_policy_for
-                (#work e) (#query e) held
-              val _ = saved := bindings (#proof current)
+    in finally (fn () => W.with_step (#work e) (fn () =>
+          let val current = VP.contents held
               val _ = check_bound_usage selected
                 (PV.free_variables (#context current)) (#proof current)
           in action e (#context current) (#proof current) end))
           (fn () => VP.close held)
-        (* Context callbacks require a live action, so test their guard in
-           the same Work. This is deliberately last: failure retires Work. *)
-        val closed = List.all (fn (scope,_) =>
-          (G.validate_scope (#graph e) scope;false)
-            handle Feedback.HOL_ERR _ => true) (!saved)
-        val stale = case !saved of [] => true | (_,observe)::_ =>
-          ((W.with_step (#work e) observe;false)
-            handle Feedback.HOL_ERR _ => true)
-    in require "Value scope/session survived close" (closed andalso stale);
-       result end)
+    end)
   fun with_native route = with_native_using NONE route
   fun with_value text = with_value_using NONE text
   fun compare_routes selected label text expected old =
@@ -387,7 +362,6 @@ struct
             Value => (VP.close (value_packet e (wrap body));NONE)
           | _ => (Packet.close (native_packet route e (wrap body));NONE))
           handle Feedback.HOL_ERR detail => SOME (Feedback.message_of detail)
-        val _ = G.validate_scope (#graph e) (#scope e)
       in case diagnostic of
           NONE => raise Fail "malformed lexical input published a proof packet"
         | SOME message => require ("wrong first error: " ^ message)
@@ -417,7 +391,6 @@ struct
         let val actual = diagnostic (fn () => case route of
                 Value => VP.close (value_packet e text)
               | _ => Packet.close (native_packet route e text))
-            val _ = G.validate_scope (#graph e) (#scope e)
         in require "native first HOL_ERR triple changed" (actual=expected)
         end))) routes end
   (* Identity/occurrence checks from group433 supplement semantic bridges.

@@ -2,7 +2,6 @@
 structure SmtLib_GraphFiniteLawDAG :> SmtLib_GraphFiniteLawDAG =
 struct
   structure G = SmtReplayGraph
-  structure S = SmtReplaySource
   structure W = SmtReplayInvocationWork
   structure V = SmtLib_GraphSourcePortfolio
   structure P = SmtReplayProof
@@ -13,93 +12,54 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphFiniteLawDAG"
   datatype context = Context of
     {work:W.portfolio,frame:Scope.receipt,graph:G.graph,scope:G.scope,
-     root:G.scope,sources:S.sources,contract:NC.contract,
-     limits:RP.semantic_policy,profiles:G.policy_opaque_profile list,
-     ordinal:int,check_type:Type.hol_type -> unit,epoch:int,symbols:int,
-     condition_owner:(Scope.receipt * G.scope) option}
+     contract:NC.contract,limits:RP.semantic_policy,
+     profiles:G.policy_opaque_profile list,ordinal:int,
+     check_type:Type.hol_type -> unit,condition_owner:G.scope option}
   datatype conditional = Conditional of
-    {context:context,fact:V.fact,condition:G.node option,
-     evidence:G.node list,target:G.node}
+    {fact:V.fact,condition:G.node option,evidence:G.node list,
+     target:G.node}
   fun protect expected action = action ()
     handle primary => (W.close expected;raise primary)
-  fun guard expected (Context held) =
-    (if Portable.pointer_eq (expected,#work held) then () else
-       raise ERR "guard" "different original Work";
-     let val actual = Scope.description_with_policy_for expected (#frame held)
-         val _ = NC.validate_for expected (#contract held)
-     in if Portable.pointer_eq (#graph actual,#graph held) andalso
-         #root actual= #root held andalso #scope actual= #scope held andalso
-         Portable.pointer_eq (#sources actual,#sources held) andalso
-         #limits actual= #limits held andalso
-         Type.type_epoch ()= #epoch held andalso
-         Term.term_epoch ()= #symbols held then () else
-       raise ERR "guard" "different lexical owner or epoch";
-       case #condition_owner held of NONE => ()
-       | SOME (frame,scope) =>
-           let val parent = Scope.description_with_policy_for expected frame
-           in if Portable.pointer_eq (#graph parent,#graph held) andalso
-               #root parent= #root held andalso #scope parent=scope andalso
-               Portable.pointer_eq (#sources parent,#sources held) andalso
-               #limits parent= #limits held andalso
-               G.scope_visible (#graph held) (#scope held) scope then () else
-             raise ERR "guard" "different ancestor condition frame" end
-     end)
   fun create_with_policy work
       {frame,native_contract,profiles,ordinal,check_type} =
     protect work (fn () =>
       let val actual = Scope.description_with_policy_for work frame
-          val _ = NC.validate_for work native_contract
           val _ = if ordinal>=0 then () else
             raise ERR "create" "negative law ordinal"
-          val context = Context
-            {work=work,frame=frame,graph= #graph actual,scope= #scope actual,
-             root= #root actual,sources= #sources actual,
-             contract=native_contract,limits= #limits actual,profiles=profiles,
-             ordinal=ordinal,check_type=check_type,
-             epoch=Type.type_epoch (),symbols=Term.term_epoch (),
-             condition_owner=NONE}
-          val _ = guard work context
-      in context end)
+      in Context
+        {work=work,frame=frame,graph= #graph actual,scope= #scope actual,
+         contract=native_contract,limits= #limits actual,profiles=profiles,
+         ordinal=ordinal,check_type=check_type,condition_owner=NONE}
+      end)
 
   fun create_with_condition_frame_with_policy work
       {frame,condition_frame,native_contract,profiles,ordinal,check_type} =
     protect work (fn () =>
       let
-        val Context {work,frame,graph,scope,root,sources,contract,limits,
-                     profiles,ordinal,check_type,epoch,symbols,...} =
+        val Context {work,frame,graph,scope,contract,limits,
+                     profiles,ordinal,check_type,...} =
           create_with_policy work
             {frame=frame,native_contract=native_contract,profiles=profiles,
              ordinal=ordinal,check_type=check_type}
         val parent = Scope.description_with_policy_for work condition_frame
-        val result = Context
-          {work=work,frame=frame,graph=graph,scope=scope,root=root,
-           sources=sources,contract=contract,limits=limits,profiles=profiles,
-           ordinal=ordinal,check_type=check_type,epoch=epoch,symbols=symbols,
-           condition_owner=SOME (condition_frame,#scope parent)}
-        val _ = guard work result
-      in result end)
+      in Context
+          {work=work,frame=frame,graph=graph,scope=scope,contract=contract,
+           limits=limits,profiles=profiles,ordinal=ordinal,
+           check_type=check_type,condition_owner=SOME (#scope parent)}
+      end)
 
   fun condition_scope (Context {scope,condition_owner,...}) =
-    case condition_owner of NONE => scope | SOME (_,parent) => parent
-  fun visible_condition context node =
-    case context of Context {condition_owner=NONE,...} => ()
-    | Context {graph,...} =>
-        if G.scope_visible graph (condition_scope context)
-            (G.node_scope graph node) then () else
-          raise ERR "conditional" "evidence outside condition frame"
+    case condition_owner of NONE => scope | SOME parent => parent
 
   fun schema_using statement expected
-      (context as Context {work,frame,graph,scope,contract,ordinal,
-                           check_type,...}) {theorem,premises,target} =
+      (Context {work,frame,graph,scope,contract,ordinal,check_type,...})
+      {theorem,premises,target} =
     protect expected (fn () =>
     let
-      val _ = guard expected context
-      val active = fn () => guard expected context
-      fun guard () = active ()
-      val native = NC.for_work work contract
+      val native = NC.for_work contract
       val template = #template_limit (#semantic_limits native)
       val type_ceiling = IntInf.fromInt (#type_work_limit native)
-      fun tick () = (guard ();W.spend_policy work 1)
+      fun tick () = W.spend_policy work 1
       fun type_weight theta substitute ty =
         let
           val _ = tick ()
@@ -121,7 +81,6 @@ struct
             val allowance = W.reserve_policy work
               {role=W.LawInstance,ordinal=issued,amount=amount}
         in W.consume_policy work allowance amount end
-      fun checked_type ty = (guard ();check_type ty;guard ())
       (* A schema matcher inspects bounded native declaration syntax and
          graph views only. It never reconstructs a target HOL term. *)
       fun schema theorem premises target =
@@ -207,15 +166,14 @@ struct
           val amount = 2*(2*IntInf.fromInt (raw+hole_raw+4)+
             complete_annotations)+1
           val _ = quoted amount
-          fun checked ty = checked_type (Type.type_subst theta ty)
+          fun checked ty = check_type (Type.type_subst theta ty)
           val _ = List.app checked (List.rev (!annotations))
-          val _ = checked_type Type.bool
-          val _ = checked_type partial_type
-          val _ = checked_type equality_type
+          val _ = check_type Type.bool
+          val _ = check_type partial_type
+          val _ = check_type equality_type
           val instantiated = Thm.INST_TYPE theta theorem
           val typed_holes = List.map (Term.inst theta o #1) holes
-          val _ = guard ()
-          val law = case statement of NONE=>
+        in case statement of NONE=>
               V.scoped_closed_with_policy work frame
                 {theorem=instantiated,holes=typed_holes,
                  operands=List.map #2 holes,template_limit=template}
@@ -224,8 +182,7 @@ struct
                  operands=List.map #2 holes,statement=actual,
                  template_limit=template,
                  type_work_limit= #type_work_limit native}
-          val _ = guard ()
-        in law end
+        end
     in schema theorem premises target end)
   (* Existing public callers retain their exact schema programme. *)
   fun schema_with_policy expected context input =
@@ -237,9 +194,8 @@ struct
     G.application graph scope
       (G.application graph scope
         (G.constant graph scope boolSyntax.conjunction,left),right)
-  fun implication_parts expected (context as Context {graph,scope,...}) node =
-    let val _ = guard expected context
-        val _ = W.spend_policy expected 3
+  fun implication_parts expected (Context {graph,...}) node =
+    let val _ = W.spend_policy expected 3
     in case G.view graph node of G.Application (partial,right) =>
         (case G.view graph partial of G.Application (head,left) =>
           (case G.view graph head of G.Constant _ =>
@@ -287,46 +243,25 @@ struct
         (Thm.MP (Thm.ASSUME left) (Thm.CONJUNCT1 (Thm.ASSUME both)))
         (Thm.MP (Thm.ASSUME right) (Thm.CONJUNCT2 (Thm.ASSUME both))))
   end
-  fun conditional_data expected context
-      (Conditional {context=held,fact,condition,evidence,target}) =
-    let val _ = guard expected context
-        val _ = if Portable.pointer_eq (context,held) then () else
-          raise ERR "conditional" "different law context"
-        val Context {graph,scope,frame,...} = context
-        val _ = ignore (V.closed_program_with_policy expected frame [fact])
-        val wanted = case condition of NONE => target
-          | SOME premise => implication graph scope premise target
-        val _ = if V.endpoint fact=wanted then () else
-          raise ERR "conditional" "conditional law endpoint differs"
-        val _ = guard expected context
-    in {fact=fact,condition=condition,evidence=evidence,target=target} end
-  fun description_with_policy_for expected context conditional =
-    protect expected (fn () => conditional_data expected context conditional)
-  fun of_closed_with_policy expected (context as Context {frame,...}) fact =
-    protect expected (fn () =>
-      let val _ = guard expected context
-          val _ = ignore (V.closed_program_with_policy expected frame [fact])
-      in Conditional {context=context,fact=fact,condition=NONE,evidence=[],
-        target=V.endpoint fact} end)
+  fun description (Conditional data) = data
+  fun of_closed fact =
+    Conditional {fact=fact,condition=NONE,evidence=[],target=V.endpoint fact}
   fun evidence_with_policy expected
       (context as Context {graph,scope,...}) evidence =
     protect expected (fn () =>
-      let val _ = guard expected context
-          val _ = visible_condition context evidence
-          val endpoint = implication graph scope evidence evidence
+      let val endpoint = implication graph scope evidence evidence
           val fact = schema_node expected context identity endpoint
-      in Conditional {context=context,fact=fact,condition=SOME evidence,
+      in Conditional {fact=fact,condition=SOME evidence,
         evidence=[evidence],target=evidence} end)
   fun apply_with_policy expected
       (context as Context {graph,scope,frame,...}) {law,premises,target} =
     protect expected (fn () =>
       let
-        val _ = guard expected context
-        val initial = of_closed_with_policy expected context law
+        val initial = of_closed law
         fun step (premise,current) =
           let
-            val first = conditional_data expected context current
-            val second = conditional_data expected context premise
+            val first = description current
+            val second = description premise
             val (input,result) = implication_parts expected context
               (#target first)
             val _ = if input= #target second then () else
@@ -336,8 +271,7 @@ struct
               | (SOME a,NONE) => SOME a
               | (NONE,SOME b) => SOME b
               | (SOME a,SOME b) =>
-                  (visible_condition context a;visible_condition context b;
-                   SOME (conjunction graph (condition_scope context) (a,b)))
+                  SOME (conjunction graph (condition_scope context) (a,b))
             val endpoint = case condition of NONE => result
               | SOME antecedent => implication graph scope antecedent result
             val fact = case (#condition first,#condition second) of
@@ -354,11 +288,10 @@ struct
                         (List.map V.endpoint parents) endpoint)
                 in V.scoped_apply_with_policy expected frame
                   {law=rule,premises=parents,target=endpoint} end
-          in Conditional {context=context,fact=fact,condition=condition,
+          in Conditional {fact=fact,condition=condition,
             evidence= #evidence first @ #evidence second,target=result} end
         val result = List.foldl step initial premises
-        val data = conditional_data expected context result
-        val _ = if #target data=target then () else
+        val _ = if #target (description result)=target then () else
           raise ERR "apply" "conditional conclusion endpoint differs"
       in result end)
 
@@ -366,35 +299,28 @@ struct
      generic implication uses the generic realization theorem accessor;
      the equality-only conversion getter cannot certify this result. *)
   fun realize_with_policy expected
-      (context as Context {work,frame,graph,scope,contract,limits,profiles,
-                           ordinal,check_type,...}) conditional =
+      (Context {work,frame,graph,scope,contract,limits,profiles,ordinal,
+                check_type,...}) conditional =
     protect expected (fn () =>
     let
-      val _ = guard expected context
       val (program,freeze,target) = W.with_step work (fn () =>
         let
-          val data = conditional_data expected context conditional
-          val fact = #fact data val target = V.endpoint fact
+          val fact = #fact (description conditional)
+          val target = V.endpoint fact
           val program = V.closed_program_with_policy work frame [fact]
-          val input = V.closed_program_data_with_policy_for work program
+          val input = V.closed_program_data_with_policy_for program
           val frontier = P.prepare_realization_frontier_with_policy work
             {frame=frame,roots= #roots input,
              closed_facts= #closed_facts input,conversions= #conversions input}
-          val actual = P.realization_frontier_data_with_policy_for work
-            frontier
-          val _ = if null (#sources actual) then () else
-            raise ERR "realize" "closed frontier contains Source leaves"
           val tables = P.prepare_owned_realization_tables_with_policy work
             frontier
-          fun checked ty = (guard expected context;check_type ty;
-            guard expected context)
           val freeze_ordinal = W.unused_policy_ordinal work
             {role=W.FinalFreeze,minimum=ordinal}
           val freeze = P.prepare_native_realization_freeze_with_policy work
             {tables=tables,contract=contract,profiles=profiles,
-             ordinal=freeze_ordinal,check_type=checked}
+             ordinal=freeze_ordinal,check_type=check_type}
           val forecast = P.native_realization_freeze_data_for work freeze
-          val native = NC.for_work work contract
+          val native = NC.for_work contract
           val cap = IntInf.fromInt
             (#template_limit (#semantic_limits native))
           val type_cap = IntInf.fromInt (#type_work_limit native)
@@ -450,33 +376,23 @@ struct
           val token = W.reserve_policy work
             {role=W.ClosedRecord,ordinal=issued,amount=amount}
           val _ = W.consume_policy work token amount
-          val _ = guard expected context
         in (program,freeze,target) end)
       val block = W.with_step work (fn () =>
-        (guard expected context;
-         P.freeze_owned_realization_tables_with_policy work freeze))
+        P.freeze_owned_realization_tables_with_policy work freeze)
       val assemble = V.closed_assembler_with_policy work program block
       val edge = case assemble target of SOME result => result
         | NONE => raise ERR "realize" "closed law assembler lost its target"
-      val fact = W.with_step work (fn () =>
+    in
+      W.with_step work (fn () =>
         let
-          val _ = guard expected context
           val receipt = P.execute_realization_with_policy work
             (P.prepare_realization_with_policy work block target edge)
           val theorem = P.policy_source_realization_theorem_for work receipt
-          val (tags,_) = Tag.dest_tag (Thm.tag theorem)
-          val _ = if null (Thm.hyp theorem) andalso
-              null (Tag.axioms_of (Thm.tag theorem)) andalso
-              List.all (fn tag => tag="DISK_THM") tags then () else
-            raise ERR "realize" "law realization is not clean and closed"
-          val result = P.record_closed_with_policy_scoped_profiles graph scope
+        in
+          P.record_closed_with_policy_scoped_profiles graph scope
             {node=target,theorem=theorem,
              template_limit= #template_limit limits,
-             profiles=profiles,check_type=fn ty =>
-               (guard expected context;check_type ty;guard expected context)}
-          val _ = P.validate_closed_fact_with_policy graph scope
-            (#template_limit limits) result
-          val _ = guard expected context
-        in result end)
-    in fact end)
+             profiles=profiles,check_type=check_type}
+        end)
+    end)
 end

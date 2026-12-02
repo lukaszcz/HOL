@@ -6,7 +6,7 @@ sig
      context:SmtLib_OwnedNamedContextSeeds.context_metadata} -> choice
   (* DATA only. The fixed proof producer must quote its WHOLE future
      primitive profile before constructing this variable or graph closure. *)
-  val describe_for : SmtReplayInvocationWork.portfolio -> choice ->
+  val describe_for : choice ->
     {frame:SmtReplayOwnedScopeReceipt.receipt,name:string,ty:Type.hol_type}
   type antecedent_plan
   val prepare_antecedent : SmtReplayInvocationWork.portfolio -> choice ->

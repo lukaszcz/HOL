@@ -5,7 +5,7 @@ struct
   datatype 'node expression_key=RawNamed of 'node|RawTrue|RawFalse
     | RawNot of IntInf.int|RawOr of IntInf.int * IntInf.int
   type ('node,'tree,'key) operations =
-    {tick:unit -> unit,header:unit -> unit,error:string -> exn,
+    {tick:unit -> unit,error:string -> exn,
      boolean:'node -> unit,constructor:'node -> unit,
      constant:Term.term -> 'node -> bool,
      operands:Term.term -> int -> 'node -> 'node list option,
@@ -23,7 +23,7 @@ struct
     | Indexed of ('key,'tree expression_row list) Redblackmap.dict *
         'tree expression_row
   fun discover
-      ({tick,header,error,boolean,constructor,constant,operands,
+      ({tick,error,boolean,constructor,constant,operands,
         node_key,compare_node,compare_key,compare_ordinal,root,view,
         literal,disjunction,copy,write}:('node,'tree,'key)operations)
       {head,units,unit_tree,target} =
@@ -99,9 +99,7 @@ struct
       fun expression tree=
         (tick();case seek tree of
          SOME(_,id)=>id|NONE=>
-         let val id=case view tree of C.ClauseFalse node=>
-               if constant boolSyntax.F node then intern RawFalse
-               else fail "actual F occurrence changed"
+         let val id=case view tree of C.ClauseFalse _=>intern RawFalse
              | C.ClauseLiteral{atom=node,negative,...}=>
                  let val key=atom node
                  in if negative then (copy();intern(RawNot key))
@@ -156,7 +154,7 @@ struct
             val key=expression tree val alias=named node
             val _=copy()val memo=(node_key node,key)
             val _=tick()
-        in if Redblackset.member(!done,memo)then header()else
+        in if Redblackset.member(!done,memo)then ()else
           let
             val _=if contains key orelse contains alias then ()else
               case view tree of C.ClauseOr{left,right,...}=>
@@ -176,9 +174,7 @@ struct
                    | _=>fail "raw resolution unmatched literal")
                 | _=>fail "raw resolution unmatched literal"
             val _=tick()val _=write()
-            val _=done:=Redblackset.add(!done,memo)
-            val _=header()
-          in ()end
+          in done:=Redblackset.add(!done,memo)end
         end
       val _=solve(head())
     in !fallback end

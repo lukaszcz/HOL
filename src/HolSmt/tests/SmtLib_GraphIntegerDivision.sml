@@ -4,7 +4,6 @@ struct
   structure W = SmtReplayInvocationWork
   structure S = SmtReplaySource
   structure C = SmtReplayCanonGraph
-  val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphIntegerDivision"
 
   fun conversion work {check_type} =
     let
@@ -12,12 +11,7 @@ struct
       val graph = S.owning_graph sources
       val scope = S.owning_scope sources
       val limits = W.semantic_limits work
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
-      fun guard () =
-        (W.validate work graph scope sources limits;
-         if Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-           then () else raise ERR "conversion" "declaration epoch changed")
-      fun step () = (guard ();W.spend work 1)
+      fun step () = W.spend work 1
       val ediv = Term.prim_mk_const {Thy = "integer",Name = "ediv"}
       val hole = Term.mk_var ("integer_zero_divisor",intSyntax.int_ty)
       val zero = intSyntax.zero_tm
@@ -46,7 +40,7 @@ struct
               val _ = List.app (fn size => W.spend work
                 (Option.valOf size)) sizes
               fun types term =
-                (step ();check_type (Term.type_of term);guard ();
+                (step ();check_type (Term.type_of term);
                  if Term.is_comb term then
                    let val (f,x) = Term.dest_comb term
                    in types f;types x end
@@ -61,7 +55,6 @@ struct
                   simpLib.ASM_SIMP_TAC boolSimps.bool_ss
                     [integerTheory.EDIV_DEF,integerTheory.INT_DIV_0,
                      integerTheory.INT_NEG_EQ0,integerTheory.INT_NEG_0]))
-              val _ = guard ()
               val saved = SOME (hole,proved)
               val _ = law := SOME saved
             in saved end
@@ -112,8 +105,7 @@ struct
          identity siblings, rather than rebuilding each sibling separately.
          Never revisit generated syntax: ediv 0 0 stays underspecified. *)
       fun convert node =
-        let val _ = guard ()
-            val result = C.graph_conversion_with_schemas graph scope
+        let val result = C.graph_conversion_with_schemas graph scope
               {revisit = false,propose = propose,observe = step} node
         in if C.graph_source result = C.graph_result result then NONE
            else SOME result end

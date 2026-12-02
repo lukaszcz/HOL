@@ -98,7 +98,7 @@ struct
   fun with_values_spending spend action =
     let val graph=G.new () val scope=G.root_scope graph
         val context=PV.create {graph=graph,scope=scope,
-          validate=fn () => (),spend=spend,retire=fn () => ()}
+          spend=spend,retire=fn () => ()}
         val held=B.values_with_policy {context=context,graph=graph,
           scope=scope,import_limit=policy_maximum,
           literal_limit=policy_maximum,binder_limit=policy_maximum}
@@ -223,8 +223,6 @@ struct
       val session=F.create_policy_session_for_backend
         (frontend_policy_options_at recipe_limits graph solver) backend
         {identity=PV.key context,same_identity=op =,
-         guard_private=PV.usable context,
-         guard_observation=fn check => PV.protect context check,
          private_scope=fn frame => valOf
            (B.frame_lexical_scope backend frame),
          source_scope=PV.scope_of context,
@@ -915,7 +913,7 @@ struct
              spent := !spent+debit;
              ensure "generic qualified substitution expanded" (!spent<2000000))
           val context=PV.create {graph=graph,scope=scope,
-            validate=fn () => (),spend=observe,retire=fn () => ()}
+            spend=observe,retire=fn () => ()}
           val held=B.values_with_policy {context=context,graph=graph,
             scope=scope,import_limit=policy_maximum,
             literal_limit=policy_maximum,binder_limit=policy_maximum}
@@ -1418,7 +1416,7 @@ struct
     (fn graph => fn backend =>
     let
       val (operands,statistics)=G.with_node_statistics graph
-        (G.root_scope graph) (fn () => construct backend)
+        (fn () => construct backend)
       val _=ensure "shared80 structured graph expanded"
         (#node_creations statistics<IntInf.fromInt maximum)
       (* Nullary callbacks have no large input; still check their type and
@@ -1437,7 +1435,7 @@ struct
         (spent := !spent+amount;
          ensure "shared80 structured value work expanded" (!spent<10000000))
       val context=PV.create {graph=graph,scope=scope,
-        validate=fn () => (),spend=spend,retire=fn () => ()}
+        spend=spend,retire=fn () => ()}
       val held=B.values_with_policy {context=context,graph=graph,scope=scope,
         import_limit=policy_maximum,literal_limit=policy_maximum,
         binder_limit=policy_maximum}
@@ -1450,7 +1448,7 @@ struct
       val outcome=Exn.capture (fn () =>
         let
           val first=sentinel ()
-          val (_,statistics)=G.with_node_statistics graph scope
+          val (_,statistics)=G.with_node_statistics graph
             (fn () => construct backend)
           val last=sentinel ()
           val _=ensure "shared80 structured value allocated expanded syntax"
@@ -1532,13 +1530,12 @@ struct
           val armed=ref false val calls=ref 0 val retired=ref 0
           val entries=ref 0
           val secondary=Fail "structured cleanup must not mask primary"
-          fun validate ()=if !retired=0 then () else raise secondary
           fun spend amount=if not (!armed) orelse amount<=0 then () else
             (if !retired=0 then () else raise secondary;
              calls := !calls+1;
              if !calls=debit then raise primary else ())
           fun arm ()=(entries := !entries+1;armed := true)
-          val context=PV.create {graph=graph,scope=scope,validate=validate,
+          val context=PV.create {graph=graph,scope=scope,
             spend=spend,retire=fn () =>
               (retired := !retired+1;raise secondary)}
           val held=B.values_with_policy {context=context,graph=graph,
@@ -1549,8 +1546,7 @@ struct
               fixture="seq.unit" then
             let val operand=shared80_value backend frame
                   (parsed backend exact "Z3" selector)
-                (* Cache the guard before arming: hit the protected scan,
-                   not initial transitive liveness validation. *)
+                (* Cache the type before arming: hit the protected scan. *)
                 val _=B.type_of backend operand
             in if fixture="seq.unit" then
                 parser_action backend exact arm "seq.unit" [operand]

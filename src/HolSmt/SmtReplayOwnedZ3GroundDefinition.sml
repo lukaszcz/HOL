@@ -10,77 +10,31 @@ struct
   structure R = SmtReplayRules
   val _ = Z3_GraphProofParser.create_packet
   val _ = SmtReplayRules.equality
-  val _ = SmtReplayInvocationWork.validate
   val _ = SmtReplayOwnedScopeReceipt.description_for
   val _ = SmtLib_GraphProof.proof
   val _ = SmtReplayProof.record_closed
-  val _ = SmtReplayGraph.closure_root
   val ERR = Feedback.mk_HOL_ERR "SmtReplayOwnedZ3GroundDefinition"
   datatype owner = Owner of
-    {work : W.portfolio,marker : unit ref,
-     packet : Z.proof Q.packet,frame : Scope.receipt,
-     graph : G.graph,root : G.scope,scope : G.scope,
-     sources : SmtReplaySource.sources,limits : W.limits,
-     epoch : int,symbols : int,check_type : Type.hol_type -> unit}
+    {packet : Z.proof Q.packet,frame : Scope.receipt,
+     graph : G.graph,scope : G.scope,limits : W.limits,
+     check_type : Type.hol_type -> unit}
   datatype plan = Plan of
-    {owner : owner,marker : unit ref,id : Z.proof_id,
+    {id : Z.proof_id,
      definition : G.node,name : G.node,residue : G.node,
      target : G.node,law : G.node,reverse : bool,
-     definition_term : Term.term,target_term : Term.term,
-     law_term : Term.term,private_dependencies : G.node list,
-     guard : unit -> unit,spent : bool ref}
+     definition_term : Term.term,law_term : Term.term,
+     private_dependencies : G.node list}
   datatype receipt = Receipt of
-    {owner : owner,marker : unit ref,id : Z.proof_id,
+    {id : Z.proof_id,
      definition : G.node,name : G.node,residue : G.node,target : G.node,
-     law : P.closed_fact,private_dependencies : G.node list,
-     guard : unit -> unit}
+     law : P.closed_fact,private_dependencies : G.node list}
   fun protected expected action = action ()
     handle error => (W.close expected;raise error)
-  fun owner_for expected (owner as Owner
-      {work,packet,frame,graph,root,scope,sources,limits,epoch,symbols,...}) =
-    protected expected (fn () =>
-      let
-        (* Expected portfolio precedes held frame/graph activation. *)
-        val _ = if Portable.pointer_eq (expected,work) then () else
-          raise ERR "owner_for" "different original Work"
-        val _ = if Portable.pointer_eq (Q.graph packet,graph) andalso
-            Q.scope packet = root then () else
-          raise ERR "owner_for" "different parser owner"
-        val data = Scope.description_for expected frame
-        val _ = if Portable.pointer_eq (#graph data,graph) andalso
-            #root data = root andalso #scope data = scope andalso
-            Portable.pointer_eq (#sources data,sources) then () else
-          raise ERR "owner_for" "different original parser frame"
-        val _ = W.validate expected graph root sources limits
-        val _ = if Type.type_epoch () = epoch andalso
-            Term.term_epoch () = symbols then () else
-          raise ERR "owner_for" "retirement epoch changed"
-      in owner end)
-  fun same_owner expected owner held marker =
-    let val Owner {marker = wanted,...} = owner in
-      if Portable.pointer_eq (owner,held) andalso
-          Portable.pointer_eq (wanted,marker) then () else
-        (W.close expected;raise ERR "owner" "different retained producer")
-    end
-  fun begin work {packet,frame,check_type} = protected work (fn () =>
-    let
-      val original = W.original_sources work
-      val graph = SmtReplaySource.owning_graph original
-      val root = SmtReplaySource.owning_scope original
-      val _ = if Portable.pointer_eq (Q.graph packet,graph) andalso
-          Q.scope packet = root andalso Q.solver packet = "Z3" then () else
-        raise ERR "begin" "different original parser packet"
-      val data = Scope.description_for work frame
-      val _ = if Portable.pointer_eq (#graph data,graph) andalso
-          #root data = root andalso
-          Portable.pointer_eq (#sources data,original) then () else
-        raise ERR "begin" "different original Scope receipt"
-      val limits = W.semantic_limits work
-      val _ = W.validate work graph root original limits
-    in Owner {work = work,marker = ref (),packet = packet,frame = frame,
-      graph = graph,root = root,scope = #scope data,sources = original,
-      limits = limits,epoch = Type.type_epoch (),
-      symbols = Term.term_epoch (),check_type = check_type} end)
+  fun begin work {packet,frame,check_type} =
+    let val data = Scope.description_for frame
+    in Owner {packet = packet,frame = frame,graph = #graph data,
+      scope = #scope data,limits = W.semantic_limits work,
+      check_type = check_type} end
   fun equality graph scope (left,right) =
     let
       val marker = Term.genvar (G.type_of graph left)
@@ -93,8 +47,7 @@ struct
   fun prepare_equation allow_dependencies expected owner id =
     protected expected (fn () =>
     let
-      val Owner {graph,scope,packet,limits,marker,check_type,...} =
-        owner_for expected owner
+      val Owner {graph,scope,packet,limits,check_type,...} = owner
       val proof = Q.proof packet
       val selected = Redblackmap.peek (#steps proof,id)
       fun applicable (Z.Rule {rule,premises,conclusion,arguments,
@@ -108,8 +61,7 @@ struct
         | applicable _ = false
       fun ready target = W.with_step expected (fn () =>
         let
-          fun valid () = ignore (owner_for expected owner)
-          fun pay () = (valid ();W.spend expected 1)
+          fun pay () = W.spend expected 1
           val _ = pay ()
           val pair = R.equality graph target
           fun allocated node =
@@ -129,9 +81,6 @@ struct
               fun visit node =
                 let val _ = pay ()
                     val incoming = G.view graph node
-                    val _ = if G.scope_visible graph scope
-                        (G.node_scope graph node) then () else
-                      raise ERR "prepare" "residue escapes actual frame"
                 in if Redblackset.member (!seen,G.node_id node) then true
                    else
                      let val _ = seen := Redblackset.add
@@ -213,15 +162,7 @@ struct
                      record_shapes ((if Type.is_vartype ty then []
                        else #2 (Type.dest_type ty)) @ rest))
               val _ = record_shapes closed_types
-              val paths = List.map (G.closure_root graph scope)
-                ([target,definition,name,residue,law,alignment] @
-                 List.rev (!private_dependencies))
-              fun guard () =
-                (valid ();
-                 List.app (fn path => ignore
-                   (G.closure_child_node graph scope path)) paths)
               val definition_term = G.representative graph definition
-              val target_term = G.representative graph target
               val law_term = G.representative graph law
               (* All terms above are fully realized binder-free operands.
                  No total annotation quota is derived from a syntax cap. *)
@@ -242,16 +183,12 @@ struct
                       raise ERR "prepare" "fixed equation contains a binder"
                     else () end)
               val _ = List.app (term_types o G.representative graph) portfolio
-              val _ = List.app (fn ty =>
-                (guard ();check_type ty;guard ())) (List.rev (!types))
-              val _ = guard ()
-            in SOME (Plan {owner = owner,marker = marker,id = id,
+              val _ = List.app check_type (List.rev (!types))
+            in SOME (Plan {id = id,
               definition = definition,name = name,residue = residue,
               target = target,law = law,reverse = reverse,
-              definition_term = definition_term,target_term = target_term,
-              law_term = law_term,
-              private_dependencies = List.rev (!private_dependencies),
-              guard = guard,spent = ref false}) end
+              definition_term = definition_term,law_term = law_term,
+              private_dependencies = List.rev (!private_dependencies)}) end
         end)
     in case selected of SOME (step as Z.Rule {conclusion,...}) =>
          if applicable step then ready (#node conclusion) else NONE
@@ -259,59 +196,31 @@ struct
   fun prepare expected owner id = prepare_equation false expected owner id
   fun prepare_dependent_equation expected owner id =
     prepare_equation true expected owner id
-  fun execute expected owner (Plan
-      {owner = held,marker,id,definition,name,residue,target,law,reverse,
-       definition_term,target_term,law_term,private_dependencies,
-       guard,spent}) =
-    protected expected (fn () =>
+  fun execute expected (Owner {graph,scope,check_type,limits,...}) (Plan
+      {id,definition,name,residue,target,law,reverse,definition_term,
+       law_term,private_dependencies}) =
+    protected expected (fn () => W.with_step expected (fn () =>
       let
-        val _ = same_owner expected owner held marker
-        val Owner {graph,scope,check_type,limits,...} =
-          owner_for expected owner
-        val _ = guard ()
-      in W.with_step expected (fn () =>
-        let
-          val _ = guard ()
-          val _ = if !spent then raise ERR "execute" "plan already executed"
-            else spent := true
-          val _ = W.spend expected 1
-          val assumed = Thm.ASSUME definition_term
-          val result = if reverse then Thm.SYM assumed else assumed
-          val _ = if Portable.pointer_eq (Thm.concl result,target_term) then ()
-            else if Term.aconv (Thm.concl result) target_term then () else
-              raise ERR "execute" "actual fixed rule target differs"
-          val conditional = Thm.DISCH definition_term result
-          val exact = Thm.EQ_MP
-            (Thm.ALPHA (Thm.concl conditional) law_term) conditional
-          val _ = guard ()
-          val closed = P.record_closed graph scope
-            {node = law,theorem = exact,
-             template_limit = #template_limit limits,
-             check_type = fn ty => (guard ();check_type ty;guard ())}
-          val _ = guard ()
-          (* This receipt is minted ONLY after this actual definition proof;
-             spelling/packet metadata alone never promotes a Source slot. *)
-        in Receipt {owner = owner,marker = marker,id = id,
-          definition = definition,name = name,residue = residue,
-          target = target,law = closed,
-          private_dependencies = private_dependencies,guard = guard} end)
-      end)
-  fun description_for expected owner (Receipt
-      {owner = held,marker,id,definition,name,residue,target,law,guard,...}) =
-    protected expected (fn () =>
-      let val _ = same_owner expected owner held marker
-          val Owner {frame,...} = owner_for expected owner
-          val _ = guard ()
-          val _ = ignore (P.closed_node law)
-      in {frame = frame,proof_id = id,definition = definition,name = name,
-        residue = residue,target = target,law = law} end)
-  fun private_dependencies_for expected owner (Receipt
-      {owner = held,marker,private_dependencies,guard,law,...}) =
-    protected expected (fn () =>
-      let val _ = same_owner expected owner held marker
-          val _ = ignore (owner_for expected owner)
-          val _ = guard ()
-          val _ = ignore (P.closed_node law)
-      in private_dependencies end)
+        val _ = W.spend expected 1
+        val assumed = Thm.ASSUME definition_term
+        val result = if reverse then Thm.SYM assumed else assumed
+        val conditional = Thm.DISCH definition_term result
+        val exact = Thm.EQ_MP
+          (Thm.ALPHA (Thm.concl conditional) law_term) conditional
+        val closed = P.record_closed graph scope
+          {node = law,theorem = exact,
+           template_limit = #template_limit limits,check_type = check_type}
+        (* This receipt is minted ONLY after this actual definition proof;
+           spelling/packet metadata alone never promotes a Source slot. *)
+      in Receipt {id = id,
+        definition = definition,name = name,residue = residue,
+        target = target,law = closed,
+        private_dependencies = private_dependencies} end))
+  fun description_for (Owner {frame,...}) (Receipt
+      {id,definition,name,residue,target,law,...}) =
+    {frame = frame,proof_id = id,definition = definition,name = name,
+     residue = residue,target = target,law = law}
+  fun private_dependencies_for (Receipt {private_dependencies,...}) =
+    private_dependencies
 
 end

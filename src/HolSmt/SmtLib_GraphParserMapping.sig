@@ -36,8 +36,7 @@ sig
      having an opaque original or a synthetic abstraction.
 
      Local slots preserve exact variable identity under ordered binders;
-     they are not lexical-name matches. Graph references remain subject to
-     their original graph/scope/epoch guards. No Source, equality, assertion
+     they are not lexical-name matches. No Source, equality, assertion
      or theorem permission is produced. Interpretation of general recipe
      closures by the proof parser is separate work: this module never calls
      G.abstraction, constructs whole HOL terms or installs parser aliases. *)
@@ -57,14 +56,9 @@ sig
      symbols:SmtLib_GraphCarrierStore.symbol list,
      inputs:SmtLib_GraphQueryAnalysis.carrier list} ->
     {mapping:mapping,inputs:node_id list}
-  val validate : mapping -> unit
-  (* Compare the caller's expected graph/scope before activating any held
-     mapping references, then perform the unchanged full validation. *)
-  val validate_for : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    mapping -> unit
   val entries : mapping -> entry list
   val entry : mapping -> node_id -> entry
   val declarations : mapping -> declaration list
   val types : mapping -> (Type.hol_type,string) Redblackmap.dict
-  val reference_node : mapping -> graph_reference -> SmtReplayGraph.node
+  val reference_node : graph_reference -> SmtReplayGraph.node
 end

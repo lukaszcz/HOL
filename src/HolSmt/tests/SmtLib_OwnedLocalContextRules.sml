@@ -11,11 +11,9 @@ struct
   val ERR=Feedback.mk_HOL_ERR "SmtLib_OwnedLocalContextRules"
   datatype phase=Fresh | Prepared | Executed | Retired
   datatype owner=Owner of
-    {work:W.portfolio,graph:G.graph,root:G.scope,sources:S.sources,
+    {work:W.portfolio,graph:G.graph,
      query:Q.query,frame:Scope.receipt,scope:G.scope,
-     assumptions:G.node list,goal:G.node,denied:G.node,
-     limits:W.limits,epoch:int,symbols:int,phase:phase ref,
-     paths:G.closure_child list ref,
+     assumptions:G.node list,limits:W.limits,phase:phase ref,
      check_type:Type.hol_type -> unit}
   datatype proof=Proof of {conclusion:Term.term,rule:operation}
   and operation=Assume of G.node | Conjunct of bool * proof
@@ -31,52 +29,22 @@ struct
   fun close (Owner {work,phase,...})=(phase:=Retired;W.close work)
   fun protect owner action=action () handle primary =>
     (close owner;raise primary)
-  fun active (Owner {work,graph,root,sources,query,frame,scope,
-      assumptions,goal,denied,limits,epoch,symbols,phase,paths,...})=
-    (if !phase=Retired then raise ERR "active" "context owner retired"
-       else ();
-     W.validate work graph root sources limits;
-     if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then ()
-       else raise ERR "active" "declaration retirement changed";
-     let val data=Q.description_for work query
-         val actual=Scope.description_for work frame
-     in if Portable.pointer_eq (#frame data,frame) andalso
-           #scope actual=scope andalso #assumptions data=assumptions andalso
-           #goal data=goal andalso #denied data=denied andalso
-           Portable.pointer_eq (#original_sources data,sources) then () else
-          raise ERR "active" "genuine query context changed" end;
-     List.app (fn child=>ignore
-       (G.closure_child_node graph scope child)) (!paths))
-  fun expected expected_work owner=case owner of Owner {work,...} =>
-    ((if Portable.pointer_eq (work,expected_work) then active owner else
-       raise ERR "expected" "foreign expected Work")
-     handle primary => (W.close expected_work;raise primary))
-  fun inspect owner action=
-    (active owner;let val answer=action () in active owner;answer end)
-  fun tick (owner as Owner {work,...}) n=
-    (active owner;W.spend work n;active owner)
+  fun expected work (Owner {phase,...})=
+    if !phase=Retired then
+      (W.close work;raise ERR "expected" "context owner retired")
+    else ()
+  fun tick (Owner {work,...}) n=W.spend work n
   fun begin work {query,check_type}=
     let val data=Q.description_for work query
-        val sources=W.original_sources work
-        val graph=S.owning_graph sources val root=S.owning_scope sources
         val frame= #frame data
-        val actual=Scope.description_for work frame
-        val _=if Portable.pointer_eq (#original_sources data,sources) andalso
-            Portable.pointer_eq (#graph actual,graph) andalso
-            Portable.pointer_eq (#sources actual,sources) andalso
-            #root actual=root then () else
-          raise ERR "begin" "foreign query context"
-        val owner=Owner {work=work,graph=graph,root=root,sources=sources,
-          query=query,frame=frame,scope= #scope actual,
-          assumptions= #assumptions data,goal= #goal data,denied= #denied data,
-          limits=W.semantic_limits work,epoch=Type.type_epoch (),
-          symbols=Term.term_epoch (),phase=ref Fresh,paths=ref [],
-          check_type=check_type}
-    in active owner;owner end handle primary => (W.close work;raise primary)
+    in Owner {work=work,graph=S.owning_graph (W.original_sources work),
+         query=query,frame=frame,scope= #scope (Scope.description_for frame),
+         assumptions= #assumptions data,limits=W.semantic_limits work,
+         phase=ref Fresh,check_type=check_type}
+    end handle primary => (W.close work;raise primary)
   fun conclusion (Proof {conclusion,...})=conclusion
   fun make term rule=Proof {conclusion=term,rule=rule}
-  fun raw owner node=case owner of Owner {graph,...}=>
-    inspect owner (fn()=>G.representative graph node)
+  fun raw (Owner {graph,...}) node=G.representative graph node
   fun children (Proof {rule,...})=case rule of Assume _=>[]
     | Conjunct (_,p)=>[p] | Truth p=>[p]
     | Falsehood p=>[p] | Discharge (_,p)=>[p]
@@ -110,11 +78,7 @@ struct
                  in tick owner (String.size Thy+String.size Name) end else ();
                walk rest raw inc) end
     in walk [term] 0 0 end
-  fun held owner node=
-    let val Owner {graph,scope,paths,...}=owner
-        val child=inspect owner (fn()=>G.closure_root graph scope node)
-        val _=paths:=child:: !paths
-    in child end
+  fun held (Owner {graph,scope,...}) node=G.closure_root graph scope node
   fun operator owner node term=case owner of Owner {graph,...}=>
     (tick owner 1;case G.view graph node of G.Constant _=>
        Term.same_const (raw owner node) term | _=>false)
@@ -138,13 +102,12 @@ struct
       in if operator owner (G.closure_child_node graph scope head) term
            then SOME a else NONE end
       | _=>NONE end
-  fun node_of owner child=case owner of Owner {graph,scope,...}=>
-    inspect owner (fn()=>G.closure_child_node graph scope child)
+  fun node_of (Owner {graph,scope,...}) child=
+    G.closure_child_node graph scope child
   fun prepare (owner as Owner
       {work,graph,scope,assumptions,limits,phase,check_type,...})=
     protect owner (fn()=>W.with_step work (fn()=>
     let
-      val _=active owner
       val _=if !phase=Fresh then phase:=Prepared else
         raise ERR "prepare" "context preparation consumed"
       val types=ref ([]:Type.hol_type list)
@@ -162,7 +125,7 @@ struct
             val _=inspected term
             (* FV enumeration is prospective metadata; actual primitive
                constructor/name work is quoted by the full syntax walk. *)
-            val fixed=inspect owner (fn()=>Term.free_vars term)
+            val fixed=Term.free_vars term
             val seed=make term (Assume assumption)
             fun leaves child program=
               case binary owner child boolSyntax.conjunction of
@@ -245,25 +208,19 @@ struct
               [final,bridge,bridge,bridge]
         in () end
       val _=List.app portfolio prepared
-      val _=List.app (fn ty=>inspect owner (fn()=>check_type ty))
-        (List.rev (!types))
+      val _=List.app check_type (List.rev (!types))
     in Plan {owner=owner,rows=prepared,used=ref false} end))
-  fun materialize owner caller target =
-    let val Owner {graph,limits,...}=owner
-        val cap= #template_limit limits
-    in case target of Held node=>
-         (tick owner 1;ignore (G.type_of graph node);node)
-      | Constant term=>inspect owner (fn()=>G.constant graph caller term)
+  fun materialize graph caller target =
+    case target of Held node=>node
+      | Constant term=>G.constant graph caller term
       | Application (left,right)=>
-          let val f=materialize owner caller left
-              val x=materialize owner caller right
-          in inspect owner (fn()=>G.application graph caller (f,x)) end
-    end
+          let val f=materialize graph caller left
+              val x=materialize graph caller right
+          in G.application graph caller (f,x) end
   fun execute (Plan {owner=owner as Owner
       {work,graph,scope,limits,phase,check_type,...},rows,used})=
     protect owner (fn()=>W.with_step work (fn()=>
     let
-      val _=active owner
       val _=if !phase=Prepared andalso not (!used) then
         (used:=true;phase:=Executed) else
         raise ERR "execute" "context rule plan consumed"
@@ -274,72 +231,44 @@ struct
             | find ((held,theorem)::rest)=
                 (tick owner 1;if Portable.pointer_eq (held,value) then
                    SOME theorem else find rest)
-          fun compute (Proof {conclusion=statement,rule})=
-            let
-              val theorem=case rule of
-                  Assume node=>inspect owner
-                    (fn()=>Thm.ASSUME (raw owner node))
-                | Conjunct (yes,proof)=>
-                    let val th=replay proof in inspect owner (fn()=>
-                      if yes then Thm.CONJUNCT1 th else Thm.CONJUNCT2 th) end
-                | Truth proof=>
-                    let val th=replay proof in inspect owner
-                      (fn()=>Drule.EQT_INTRO th) end
-                | Falsehood proof=>
-                    let val th=replay proof in inspect owner
-                      (fn()=>Drule.EQF_INTRO th) end
-                | Discharge (assumption,proof)=>
-                    let val th=replay proof in inspect owner
-                      (fn()=>Thm.DISCH assumption th) end
-              val _=if Portable.pointer_eq (Thm.concl theorem,statement)
-                  orelse inspect owner (fn()=>Term.aconv
-                    (Thm.concl theorem) statement) then () else
-                raise ERR "execute" "prospective context statement changed"
-            in theorem end
-          val _=active owner
-          val answer=case find (!memo) of SOME theorem=>theorem
-            | NONE=>let val th=compute value
-                    in memo:=(value,th):: !memo;th end
-          val _=active owner
-        in answer end
+          fun compute (Proof {rule,...})=case rule of
+              Assume node=>Thm.ASSUME (raw owner node)
+            | Conjunct (yes,proof)=>
+                let val th=replay proof
+                in if yes then Thm.CONJUNCT1 th else Thm.CONJUNCT2 th end
+            | Truth proof=>Drule.EQT_INTRO (replay proof)
+            | Falsehood proof=>Drule.EQF_INTRO (replay proof)
+            | Discharge (assumption,proof)=>
+                Thm.DISCH assumption (replay proof)
+        in case find (!memo) of SOME theorem=>theorem
+          | NONE=>let val th=compute value
+                  in memo:=(value,th):: !memo;th end
+        end
       fun record (row:row)=
         let val theorem=replay (#program row)
-            val node=materialize owner scope (#target row)
+            val node=materialize graph scope (#target row)
             val statement=raw owner node
-            val aligned=inspect owner (fn()=>Thm.EQ_MP
-              (Thm.ALPHA (Thm.concl theorem) statement) theorem)
+            val aligned=Thm.EQ_MP
+              (Thm.ALPHA (Thm.concl theorem) statement) theorem
             val _=if null (Thm.hyp aligned) then () else
               raise ERR "execute" "local hypothesis escaped its condition"
-            val fact=inspect owner (fn()=>P.record_closed graph scope
+            val fact=P.record_closed graph scope
               {node=node,theorem=aligned,
                template_limit= #template_limit limits,
-               check_type=fn ty=>inspect owner (fn()=>check_type ty)})
+               check_type=check_type}
         in Rule {owner=owner,row=row,conditional=fact} end
       val rules=List.map record rows
     in Catalogue {owner=owner,rules=rules} end))
-  fun validate_for work (Catalogue {owner,rules})=
-    (expected work owner;
-     List.app (fn Rule {conditional,...}=>
-       case owner of Owner {graph,scope,limits,...}=>
-         P.validate_closed_fact graph scope (#template_limit limits)
-           conditional) rules;
-     expected work owner)
-    handle primary=>(W.close work;raise primary)
   fun context_for work (Catalogue {owner,...}) =
     let val _=expected work owner
         val Owner {query,frame,assumptions,...}=owner
     in {query=query,frame=frame,assumptions=assumptions} end
-  fun rules_for work (catalogue as Catalogue {rules,...})=
-    (validate_for work catalogue;rules)
+  fun rules_for work (Catalogue {owner,rules})=(expected work owner;rules)
   fun describe_for work (Rule {owner,row,conditional})=
     let val _=expected work owner
-        val Owner {query,frame,assumptions,graph,scope,limits,...}=owner
-        val _=P.validate_closed_fact graph scope
-          (#template_limit limits) conditional
-        val _=expected work owner
+        val Owner {query,frame,assumptions,...}=owner
     in {query=query,frame=frame,original_assumptions=assumptions,
       assumption_slot= #slot row,assumption= #assumption row,
       fixed_variables= #fixed row,generalized_variables= #generalized row,
       conditional=conditional} end
-    handle primary=>(W.close work;raise primary)
 end

@@ -23,130 +23,55 @@ struct
     native_contract:NC.contract,source:PV.proof_term,
     arguments:PV.proof_term list,target:PV.proof_term,statement:PV.value,
     source_node:G.node,target_node:G.node,original_occurrences:int list}
-  datatype plan=Plan of {work:W.portfolio,guard:unit -> unit,ports:ports,
-    produce:unit -> P.closed_fact,used:bool ref}
-  datatype closed_law=ClosedLaw of {work:W.portfolio,guard:unit -> unit,
-    ports:ports,graph:G.graph,scope:G.scope,fact:P.closed_fact}
+  datatype plan=Plan of {ports:ports,produce:unit -> P.closed_fact}
+  datatype closed_law=ClosedLaw of {ports:ports,fact:P.closed_fact}
   datatype preparation=Prepared of plan | Needs of requirement list
   exception MissingProfile of G.scope * G.node
   fun protected expected action=action()
     handle primary=>(W.close expected;raise primary)
   exception UnsupportedInstance
-  (* Private syntax image, never a Source or a theorem. Only the bounded
-     actual Value constructor compiler below can mint this token. *)
-  datatype target_image=TargetImage of
-    {work:W.portfolio,query:GP.graph_query,context:PV.context,
-     target:PV.value,native_contract:NC.contract,graph:G.graph,
-     scope:G.scope,node:G.node,guard:unit -> unit}
-  fun validate_target_image expected query context contract target
-      (TargetImage{work,query=owner,context=held,target=actual,
-        native_contract,graph,scope,node,guard})=
-    protected expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "target_image" "different original Work";
-       W.spend_policy expected 10;
-       if Portable.pointer_eq(query,owner)andalso
-           Portable.pointer_eq(context,held)andalso
-           Portable.pointer_eq(contract,native_contract)andalso
-           target=actual then ()else
-         raise ERR "target_image" "different actual target owner";
-       guard()))
-  fun target_image_node expected query context contract target
-      (image as TargetImage{graph,scope,node,...})=
-    (validate_target_image expected query context contract target image;
-     W.spend_policy expected 3;
-     case PV.corresponds_to_graph_with_policy context graph scope
-         {value=target,node=node}of
-         PV.Corresponding=>node
-       | _=>raise ERR "target_image" "actual target image changed")
+  (* Private syntax image node, never a Source or a theorem. Only the
+     bounded actual Value constructor compiler below can mint it. *)
+  datatype target_image=TargetImage of G.node
 
   fun prepare_using_image image retained expected query packet
       {source,arguments,target,profiles,native_contract,check_type}=
     protected expected(fn()=>
     let
-      (* Owning query getter runs before the action and before the held
-         packet. No arbitrary frame or replacement counter is accepted. *)
-      val current=GP.query_nodes_with_policy_for expected query
       val original=W.original_sources expected
       val graph=S.owning_graph original val scope=S.owning_scope original
-      val _=if Portable.pointer_eq(#graph current,graph)andalso
-          #scope current=scope andalso
-          Portable.pointer_eq(#sources current,original)then ()else
-        raise ERR "prepare" "different actual original Source frame"
-      val _=NC.validate_for expected native_contract
       val frame=Scope.root_with_policy expected
     in W.with_step expected(fn()=>
       let
-        val contents=VP.contents_with_policy_for expected query packet
+        val contents=VP.contents packet
         val context= #context contents
-        val epoch=Type.type_epoch()val symbols=Term.term_epoch()
-        val packet_guard=VP.prepare_scoped_guard_with_policy_for
-          expected query packet
-        val _=W.spend_policy expected 3
-        val checked=ref NONE
-        fun guard()=
-          let
-            val _=packet_guard()
-            val _=W.spend_policy expected 9
-            val stamp=(G.validation_revision graph scope,
-              G.scope_retirement_epoch graph scope)
-            (* All owners below were privately captured from this packet
-               and its root receipt. Their Mapping validators have no
-               caller callback. Do not rewalk the same operand portfolio
-               at every scalar observation; both witnesses invalidate it. *)
-            val _=if !checked=SOME stamp then ()else
-              (NC.validate_for expected native_contract;
-               let val held=Scope.description_with_policy_for expected frame
-               in if Portable.pointer_eq(#graph held,graph)andalso
-                   #scope held=scope andalso
-                   Portable.pointer_eq(#sources held,original)andalso
-                   Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-                 then ()else raise ERR "guard" "original owner changed"end;
-               PV.validate_for context graph scope;
-               PV.usable context scope source;PV.usable context scope target;
-               List.app(fn value=>
-                 (PV.spend context 1;PV.usable context scope value))arguments;
-               case image of NONE=>()|SOME held=>
-                 validate_target_image expected query context native_contract
-                   target held)
-            val _=W.spend_policy expected 6
-            val after=(G.validation_revision graph scope,
-              G.scope_retirement_epoch graph scope)
-          in checked:=if after=stamp then SOME stamp else NONE end
-        fun pay amount=(guard();W.spend_policy expected amount)
+        val pay=W.spend_policy expected
         fun tick()=pay 1
-        fun map action []=(guard();[])
+        fun map action []=[]
           | map action(value::rest)=
               (pay 2;action value::map action rest)
         fun reverse values=
-          let fun loop [] result=(guard();result)
+          let fun loop [] result=result
                 | loop(value::rest)result=
                     (pay 2;loop rest(value::result))
           in loop values []end
-        val _=map(PV.usable context scope)arguments
         val pending=ref([]:requirement list)
         fun need row=(pay 2;pending:=row:: !pending)
         fun backing value=PV.proof_graph_reference context
           (PV.proof_term context value)
         fun actual value=case backing value of NONE=>NONE|SOME held=>
-          (tick();if Portable.pointer_eq(#graph held,graph)andalso
-              G.closure_child_node graph (#scope held)(#child held)= #node held
-              andalso G.scope_visible graph scope
-                (G.node_scope graph(#node held))then SOME(#node held)else
-            raise ERR "prepare" "foreign retained graph backing")
+          (tick();SOME(#node held))
         fun atomic_false value=
           (tick();case PV.proof_view context(PV.proof_term context value)of
               PV.ProofConstant atom=>
                 if Term.same_const atom boolSyntax.F then
-                  (case actual value of SOME node=>
-                     (case G.view graph node of G.Constant _=>SOME node
-                       | _=>raise ERR "prepare" "constant backing changed")
+                  (case actual value of SOME node=>SOME node
                    | NONE=>(need(AtomicFalseOperand value);NONE))
                 else(need(AtomicFalseOperand value);NONE)
             | _=>(need(AtomicFalseOperand value);NONE))
         val source_node=actual source
         val occurrences=ref([]:int list)
-        fun originals [] _=guard()
+        fun originals [] _=()
           | originals(node::rest)index=
               (tick();case source_node of SOME actual=>
                  (if node=actual then
@@ -158,7 +83,7 @@ struct
           else()
         fun retained_operand value=case actual value of SOME node=>SOME node
           | NONE=>(need(RetainedOperand value);NONE)
-        fun retained_arguments []=(guard();[])
+        fun retained_arguments []=[]
           | retained_arguments(value::rest)=
               let val _=pay 2 val held=retained_operand value
                   val tail=retained_arguments rest
@@ -171,9 +96,7 @@ struct
           | _=>(need(ArgumentProgramme arguments);[])
         val target_node=if retained then
             (case image of NONE=>retained_operand target
-             | SOME held=>(W.spend_policy expected 1;
-                 SOME(target_image_node expected query context
-                   native_contract target held)))
+             | SOME(TargetImage node)=>SOME node)
           else atomic_false target
         fun universal node=(tick();case G.view graph node of
             G.Application(head,_)=>
@@ -184,29 +107,10 @@ struct
         val _=case source_node of SOME node=>
               if universal node then()else need(RetainedOriginalSource source)
           | NONE=>()
-        val native=NC.for_work expected native_contract
+        val native=NC.for_work native_contract
         val ceiling=IntInf.fromInt(#type_work_limit native)
         val limits= #semantic_limits native
         val policy=W.semantic_policy expected
-        val captures=ref([]:G.profiled_metric list)
-        val _=W.spend_policy expected 3
-        val checked_metrics=ref NONE
-        fun valid()=
-          let val _=guard()
-              val _=W.spend_policy expected 9
-              val stamp=(G.validation_revision graph scope,
-                G.scope_retirement_epoch graph scope)
-              (* These metrics retain only our own observer and G's
-                 callback-free closure/profile guards. No caller Type or
-                 metadata callback is cached. New captures invalidate too. *)
-              val _=if !checked_metrics=SOME stamp then ()else
-                List.app(fn capture=>
-                  (tick();ignore(G.profiled_metric_data graph scope capture)))
-                    (!captures)
-              val _=W.spend_policy expected 6
-              val after=(G.validation_revision graph scope,
-                G.scope_retirement_epoch graph scope)
-          in checked_metrics:=if after=stamp then SOME stamp else NONE end
         fun profile_for requester node=
           let fun seek []=raise MissingProfile(requester,node)
                 | seek(profile::rest)=
@@ -228,11 +132,8 @@ struct
                 val p:N.profile=case G.view graph node of
                     G.OpaqueRetained=>
                       let val data=profile_for requester node
-                      in if #ty data=own then
-                        {raw= #raw data,inc= #inc data,
-                         ann= #ann data,ty=own}else
-                        raise ERR "prepare" "opaque Type annotation changed"
-                      end
+                      in {raw= #raw data,inc= #inc data,
+                        ann= #ann data,ty=own}end
                   | G.Application(f,x)=>
                       let val a=shape requester f val b=shape requester x
                       in {raw=1+ #raw a+ #raw b,inc=1+ #inc a+ #inc b,
@@ -258,14 +159,6 @@ struct
           let val p=shape scope node
               val _=bounded "actual retained operand exceeds native cap"
                 maximum cap p
-              val captured=G.prepare_scoped_profiled_metric_observed graph
-                scope{node=node,profiles=profiles,observe=tick}
-              val measured=G.profiled_metric_data graph scope captured
-              val _=if #raw measured= #raw p andalso
-                  #inc measured= #inc p then ()else
-                raise ERR "prepare" "actual retained geometry changed"
-              val _=pay 3 val _=captures:=captured:: !captures
-              val _=checked_metrics:=NONE
           in p end
         fun preflight source_node target_node arg_node=
           let
@@ -313,9 +206,6 @@ struct
                output=IntInf.fromInt(#output_limit limits),
                template=IntInf.fromInt(#template_limit limits),
                ceiling=ceiling,error=ERR "native_profile"}
-            fun same_profile(a:N.profile,b:N.profile)=
-              (pay 4;#raw a= #raw b andalso #inc a= #inc b andalso
-               #ann a= #ann b andalso #ty a= #ty b)
             fun weight(p:N.profile)= #raw p+ #inc p+ #ann p
             (* Opening every admitted Abs during a complete native pass can
                rebuild each nested body. The squared whole annotation/
@@ -323,19 +213,16 @@ struct
             fun quote_reconstruction(p:N.profile)=
               let val n=weight p in pay(1+n*n)end
             fun measured term expected=
-              let val _=quote_reconstruction expected
-                  val actual=profile term
-              in if same_profile(actual,expected)then actual else
-                raise ERR "prepare" "retained native profile changed"end
+              (quote_reconstruction expected;profile term)
             val first=measured original first_graph
             val _=measured target target_graph
-            fun argument_profiles [] []=(guard();[])
+            fun argument_profiles [] []=[]
               | argument_profiles(term::rest)(shape::more)=
                   (pay 2;measured term shape::argument_profiles rest more)
               | argument_profiles _ _=raise ERR "prepare"
                   "retained argument inventory changed"
             val profiles=argument_profiles arguments arguments_graph
-            fun sum [] total=(guard();total)
+            fun sum [] total=total
               | sum(p::rest)total=(tick();sum rest(total+weight p))
             fun charge result inputs hypotheses=
               let val amount=sum hypotheses(sum inputs(1+weight result))
@@ -404,7 +291,7 @@ struct
                 val _=pay amount
               in Term.subst[{redex=variable,residue=arg}]body end
             val _=charge first[][first]
-            fun quote_occurrence_setup []=guard()
+            fun quote_occurrence_setup []=()
               | quote_occurrence_setup(_::rest)=
                   (pay 2;quote_occurrence_setup rest)
             val _=quote_occurrence_setup profiles
@@ -424,22 +311,10 @@ struct
             fun law_bound p=
               (out_bound p;bounded "local law exceeds native template cap"
                 (#template_limit policy)(#template_limit limits)p)
-            val {law=law_profile,...}=
-              SmtReplayLocalSpecialize.close_forecast
+            val _=SmtReplayLocalSpecialize.close_forecast
                 {out_bound=out_bound,law_bound=law_bound,charge=charge}
                 {first=first,final=target_profile}
-            (* Only this prospectively admitted binder-free implication is
-               constructed as metadata. It grants no closed proof. Retain
-               its actual Types in the SAME native callback forest. *)
-            val _=pay(3+weight law_profile)
-            val implication=G.constant graph scope boolSyntax.implication
-            val law_node=G.application graph scope
-              (G.application graph scope(implication,source_node),target_node)
-            val actual_law=G.representative graph law_node
-            val _=quote_reconstruction law_profile
-            val measured_law=profile actual_law
-            val _=if same_profile(measured_law,law_profile)then()else
-              raise ERR "prepare" "actual local law profile changed"
+            (* Retain the actual Types in the SAME native callback forest. *)
             val types=reverse(!type_ports)
             val _=SmtReplayLocalSpecialize.callback_forest
               {visit=tick,type_weight=N.type_weight_using pay(ERR "type")
@@ -488,7 +363,6 @@ struct
       in if not(null(!pending))then Needs(reverse(!pending))else
         let
           val source_node=valOf source_node val target_node=valOf target_node
-          fun checked ty=(valid();check_type ty;valid())
           fun produce()=
             let
               val frontier=P.prepare_realization_frontier_with_policy
@@ -502,15 +376,14 @@ struct
               val frozen=P.prepare_native_realization_freeze_with_policy
                 expected
                 {tables=tables,contract=native_contract,profiles=profiles,
-                 ordinal=ordinal,check_type=checked}
+                 ordinal=ordinal,check_type=check_type}
               val block=P.freeze_owned_realization_tables_with_policy expected
                 frozen
               val specialized=P.prepare_local_specialize_schema_with_policy
                 expected block{source=source_node,arguments=arg_nodes,
-                  target=target_node,profiles=profiles,check_type=checked}
+                  target=target_node,profiles=profiles,check_type=check_type}
               val fact=P.execute_local_specialize_with_policy expected
                 specialized
-              val _=valid()
               val _=P.retire_policy_block_for expected block
             in fact end
           val implication=PV.literal context scope(RP.AtMost 1)
@@ -524,9 +397,8 @@ struct
             target=PV.proof_term context target,statement=statement,
             source_node=source_node,target_node=target_node,
             original_occurrences=reverse(!occurrences)}
-          val _=valid()val _=pay 3
-        in Prepared(Plan{work=expected,guard=valid,ports=ports,
-          produce=produce,used=ref false})end
+          val _=pay 3
+        in Prepared(Plan{ports=ports,produce=produce})end
       end)
     end)
   fun prepare_using retained expected query packet options=
@@ -551,16 +423,13 @@ struct
       let
         val current=GP.query_nodes_with_policy_for expected query
         val graph= #graph current val scope= #scope current
-        val _=NC.validate_for expected native_contract
-        val frame=Scope.root_with_policy expected
         val image=W.with_step expected(fn()=>
           let
-            val contents=VP.contents_with_policy_for expected query packet
+            val contents=VP.contents packet
             val context= #context contents
             val _=W.spend_policy expected 58
             val type_error=ERR "target_type"
-            val epoch=Type.type_epoch()val symbols=Term.term_epoch()
-            val native=NC.for_work expected native_contract
+            val native=NC.for_work native_contract
             val limits= #semantic_limits native
             val policy=W.semantic_policy expected
             val ceiling=IntInf.fromInt(#type_work_limit native)
@@ -570,21 +439,7 @@ struct
               (restrict(#template_limit policy)
                 (IntInf.fromInt(Int.min(#output_limit limits,
                   #template_limit limits))))
-            val packet_guard=VP.prepare_scoped_guard_with_policy_for
-              expected query packet
-            fun guard()=
-              (packet_guard();
-               NC.validate_for expected native_contract;
-               let val held=Scope.description_with_policy_for expected frame
-               in if Portable.pointer_eq(#graph held,graph)andalso
-                   #scope held=scope andalso
-                   Portable.pointer_eq(#sources held,#sources current)
-                   andalso Type.type_epoch()=epoch andalso
-                   Term.term_epoch()=symbols then ()else
-                 raise ERR "target_image" "actual target frame changed"end;
-               PV.validate_for context graph scope;
-               PV.usable context scope target)
-            fun pay amount=(guard();W.spend_policy expected amount)
+            val pay=W.spend_policy expected
             fun tick()=pay 1
             fun fail message=raise ERR "target_image" message
             fun type_work ty=N.type_weight_using pay type_error
@@ -626,8 +481,6 @@ struct
               in tree end
             fun leaf key ty atom syntax=
               let val own=type_work ty
-                  val _=if same_type(Term.type_of atom)ty then ()else
-                    fail "actual atom Type differs"
                   val _=pay 5
                   val p:N.profile={raw=1,inc=1,ann=own,ty=own}
                   val _=bound p val _=pay 4
@@ -658,15 +511,7 @@ struct
                            NONE=>raise UnsupportedTargetImage
                          | SOME held=>
                              let val _=pay 6
-                                 val _=if Portable.pointer_eq
-                                     (#graph held,graph)then ()else
-                                   fail "foreign actual variable owner"
-                                 val node=G.closure_child_node graph
-                                   (#scope held)(#child held)
-                                 val _=if node= #node held andalso
-                                     G.scope_visible graph scope
-                                       (G.node_scope graph node)then ()else
-                                   fail "foreign actual variable backing"
+                                 val node= #node held
                                  val _=case G.view graph node of
                                      G.Variable(G.Bound,_)=>
                                        raise UnsupportedTargetImage
@@ -711,13 +556,8 @@ struct
             (* The first shared scalar pass is saturated and DAG-memoized.
                Only after its real cap admission does the SAME shared
                exact expression walker visit unfolded incidences. *)
-            val(p,ty)=N.describe_shape observe atom_profile
+            val(p,_)=N.describe_shape observe atom_profile
               type_work same_type(#shape(parts root))
-            val measured=profile root val _=pay 5
-            val _=if #raw p= #raw measured andalso
-                #inc p= #inc measured andalso #ann p= #ann measured andalso
-                #ty p= #ty measured andalso same_type ty(#ty(parts root))
-              then ()else fail "actual target shape changed"
             val _=bound p
             fun quote [] total=(tick();total)
               | quote(tree::rest)total=
@@ -734,87 +574,36 @@ struct
             fun get tree=
               (pay 3;case Array.sub(nodes,#id(parts tree))of
                  SOME node=>node|NONE=>fail "forward target image reference")
-            fun realize []=(guard();())
+            fun realize []=()
               | realize(tree::rest)=
-                  let val _=guard()val _=pay 4
+                  let val _=pay 4
                       val node=case #syntax(parts tree)of
                           Existing node=>node
                         | Constant atom=>G.constant graph scope atom
                         | App(a,b)=>(tick();
                             G.application graph scope(get a,get b))
-                      val _=ignore(G.closure_root graph scope node)
                       val _=pay 2
                       val _=Array.update(nodes,#id(parts tree),SOME node)
                   in realize rest end
             fun reverse [] result=(tick();result)
               | reverse(x::rest)result=(pay 2;reverse rest(x::result))
             val _=realize(reverse(!ordered)[])
-            val node=get root
-            val _=pay 3
-            val _=case PV.corresponds_to_graph_with_policy context graph
-                scope{value=target,node=node}of PV.Corresponding=>()
-              | _=>fail "constructed target changed actual free identities"
-            val _=pay 4
-            val child=G.closure_root graph scope node
-            (* guard's PV.usable already checks the complete target's
-               parser/backing lifetime under revision AND retirement.
-               The image adds only this independently constructed root. *)
-            fun held_guard()=
-              (guard();W.spend_policy expected 1;
-               ignore(G.closure_child_node graph scope child))
-            val _=held_guard()val _=pay 12
-          in SOME(TargetImage{work=expected,query=query,context=context,
-            target=target,native_contract=native_contract,graph=graph,
-            scope=scope,node=node,guard=held_guard})end
+          in SOME(TargetImage(get root))end
           handle UnsupportedTargetImage=>NONE)
       in case image of NONE=>first|SOME held=>
         prepare_using_image(SOME held)true expected query packet options
       end
     | _=>first end)
 
-  fun execute expected(saved as Plan{work,...})=protected expected(fn()=>
-    (if Portable.pointer_eq(expected,work)then ()else
-       raise ERR "execute" "different original Work";
-     W.with_step expected(fn()=>
-      let val Plan{guard,ports,produce,used,...}=saved
-          val _=guard()val _=W.spend_policy expected 2
-          val _=if !used then raise ERR "execute" "used specialization"
-            else used:=true
-          val fact=produce()
-          val _=guard()
-          val data=Scope.description_with_policy_for expected(#frame ports)
-          val graph= #graph data val scope= #scope data
-          val law=P.closed_node fact
-          val _=case PV.corresponds_to_graph_with_policy(#context ports)
-              graph scope{value= #statement ports,node=law}of
-                PV.Corresponding=>()|_=>raise ERR "execute"
-                  "actual closed law cursor differs"
-          val _=guard()val _=W.spend_policy expected 3
-      in ClosedLaw{work=expected,guard=guard,ports=ports,
-        graph=graph,scope=scope,fact=fact}end)))
-  fun validate_lifetime_for expected
-      (ClosedLaw{work,guard,graph,scope,fact,...})=protected expected(fn()=>
-    (if Portable.pointer_eq(expected,work)then ()else
-       raise ERR "validate_lifetime_for" "different original Work";
-     (* This is the retained valid closure, including captured profiles. *)
-     guard();W.spend_policy expected 2;
-     ignore(G.closure_root graph scope(P.closed_node fact));
-     guard()))
-  fun data_for expected(saved as ClosedLaw{work,...})=protected expected
-    (fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "data" "different original Work";
-       let val ClosedLaw{guard,ports,graph,scope,fact,...}=saved
-           val _=guard()val _=W.spend_policy expected 2
-           val _=P.validate_closed_fact_in_scope_with_policy_for expected
-             {frame= #frame ports,fact=fact}
-           val law=P.closed_node fact
-           val _=ignore(G.closure_root graph scope law)
-           val _=guard()
-       in {query= #query ports,context= #context ports,frame= #frame ports,
-         native_contract= #native_contract ports,source= #source ports,
-         arguments= #arguments ports,target= #target ports,
-         statement= #statement ports,source_node= #source_node ports,
-         target_node= #target_node ports,law_node=law,fact=fact,
-         original_occurrences= #original_occurrences ports}end))
+  fun execute expected(Plan{ports,produce})=protected expected(fn()=>
+    W.with_step expected(fn()=>
+      (W.spend_policy expected 2;
+       ClosedLaw{ports=ports,fact=produce()})))
+  fun data_for(ClosedLaw{ports,fact})=
+    {query= #query ports,context= #context ports,frame= #frame ports,
+     native_contract= #native_contract ports,source= #source ports,
+     arguments= #arguments ports,target= #target ports,
+     statement= #statement ports,source_node= #source_node ports,
+     target_node= #target_node ports,law_node=P.closed_node fact,fact=fact,
+     original_occurrences= #original_occurrences ports}
 end

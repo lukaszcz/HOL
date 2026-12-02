@@ -19,11 +19,7 @@ struct
   fun recipe (Fact {recipe,...}) = recipe
   fun occurrence (Fact {occurrence,...}) = occurrence
   datatype plan = Plan of
-    {graph : G.graph,scope : G.scope,proof : Parser.graph_proof,
-     sources : S.sources,canonical : G.node list,root : fact,
-     all : G.node list,obligations : (int * G.node) list,
-     limit : int,check_type : Type.hol_type -> unit,
-     bound_revision : IntInf.int option}
+    {root : fact,all : G.node list,obligations : (int * G.node) list}
 
   fun check_bound graph nodes source_count limit =
     let
@@ -40,7 +36,6 @@ struct
   fun prepare {graph,scope,proof : Parser.graph_proof,sources,
                template_limit,check_type} =
     let
-      val _ = G.validate_scope graph scope
       val _ = if template_limit > 0 then () else raise Adapter
       val canonical = S.assumption_nodes sources @ [S.denied_goal_node sources]
       val falsehood = G.constant graph scope boolSyntax.F
@@ -84,10 +79,7 @@ struct
         case Redblackmap.peek
             (Portable.HOLSusp.force canonical_index,G.node_id target) of
           SOME (source,index) =>
-            if source = target andalso Portable.pointer_eq
-                (G.representative graph source,
-                 G.representative graph target)
-            then SOME index else NONE
+            if source = target then SOME index else NONE
         | NONE => NONE
       fun source_index target = case original_index target of
           SOME index => index
@@ -211,7 +203,7 @@ struct
                       val pair = case premises of
                           first :: (rest as _ :: _ :: _) =>
                             if Option.isSome
-                                (G.unpriced_validation_revision graph scope)
+                                (G.unpriced_validation_revision graph)
                             then indexed first rest else choose premises
                         | _ => choose premises
                       val _ = declared step falsehood
@@ -228,41 +220,13 @@ struct
       val all = falsehood :: canonical @ List.map #2 obligations @
         !independent @
         List.rev (!fact_nodes)
-      val bound_revision = G.unpriced_validation_revision graph scope
       val nodes = G.block_reachable graph all
       val _ = check_bound graph nodes
         (length canonical+length obligations) template_limit
       val _ = List.app (check_type o G.type_of graph) nodes
-    in Plan {graph = graph,scope = scope,proof = proof,sources = sources,
-      canonical = canonical,root = root,all = all,
-      obligations = obligations,limit = template_limit,
-      check_type = check_type,bound_revision = bound_revision} end
+    in Plan {root = root,all = all,obligations = obligations} end
     handle Defer _ => raise Adapter
-  fun validate (Plan {graph,scope,canonical,sources,...}) =
-    (G.validate_scope graph scope;
-     if canonical = S.assumption_nodes sources @ [S.denied_goal_node sources]
-     then () else raise ERR "validate" "original Source changed")
-  fun bind (plan as Plan {graph = g,scope = s,proof = p,sources = old,
-      limit,check_type = check,...})
-      {graph,scope,proof,sources,template_limit,check_type} =
-    (validate plan;
-     if Portable.pointer_eq (g,graph) andalso s = scope andalso
-        Portable.pointer_eq (p,proof) andalso
-        Portable.pointer_eq (old,sources) andalso limit = template_limit
-        andalso Portable.pointer_eq (check,check_type) then () else
-       raise ERR "bind" "wrong packet owner or recipe")
-  fun bound_is_current (Plan {graph,scope,bound_revision,...}) =
-    case bound_revision of
-      SOME revision =>
-        G.unpriced_validation_revision graph scope = SOME revision
-    | NONE => false
-  fun recheck_bound
-      (plan as Plan {graph,all,canonical,obligations,limit,...}) =
-    if bound_is_current plan then () else
-      check_bound graph (G.block_reachable graph all)
-        (length canonical+length obligations) limit
-  fun root (plan as Plan {root,...}) = (validate plan;root)
-  fun roots (plan as Plan {all,...}) = (validate plan;all)
-  fun obligations (plan as Plan {obligations,...}) =
-    (validate plan;obligations)
+  fun root (Plan {root,...}) = root
+  fun roots (Plan {all,...}) = all
+  fun obligations (Plan {obligations,...}) = obligations
 end

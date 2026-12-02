@@ -19,7 +19,6 @@ struct
   val _ = SmtLib_GraphNumericConditional.conversion_for
   val _ = SmtReplayFocusAdmission.initial_condition
   val _ = SmtLib_CompactCarrierScheduler.aux_target_for
-  val _ = SmtLib_CompactCarrierScheduler.revalidate_for
   val _ = SmtLib_CompactCarrierScheduler.normalization_ordinal
   val _ = SmtReplayGraph.discover_compact_selected_partial
   val _ = SmtReplayGraph.record_opened_type_projection
@@ -30,96 +29,20 @@ struct
      calls, order and diagnostics. *)
   type ('a,'l) described = {node:G.node,child:G.closure_child,scope:G.scope,
     frame:F.receipt,admission:'a,source_limit:'l,category:A.category}
-  fun retire_owner work dead = (dead := true;W.close work)
   fun protect_with close owner action = action () handle primary =>
     (close owner;raise primary)
-  fun guard_app work action rows = case rows of
-      [] => W.spend_guard_policy work 1
-    | row::rest =>
-        (W.spend_guard_policy work 1;action row;guard_app work action rest)
-  (* The cache-hit protocol of both owners' active: entry checks, then a
-     backing pass only when the validated revision/list pair is stale. *)
-  fun active_with {graph,root,validated,backing}
-      {entry,refresh,unchanged,changed} =
-    let val _ = entry ()
-        val revision = G.validation_revision graph root
-        val rows = !backing
-        val hit = case !validated of SOME (old,held) =>
-            old=revision andalso Portable.pointer_eq (held,rows)
-          | NONE => false
-    in if hit then () else
-      (refresh rows;
-       if unchanged () andalso
-           G.validation_revision graph root=revision andalso
-           Portable.pointer_eq (rows,!backing) then
-         validated := SOME (revision,rows) else changed ())
-    end
   (* The actual-source record that admission and receipt calls take. *)
   fun expected_with graph sources work scope =
     {graph=graph,scope=scope,sources=sources,work=work}
-  (* The normalization ordinal of both owners: the owner is active and its
-     traversal valid before the traversal's ordinal is read. *)
-  fun ordinal_with active validate ordinal =
-    (active ();validate ();ordinal ())
-  fun revalidate_with active fence validated =
-    (fence := !fence+1;validated := NONE;active ())
-  fun describe_with label {active,graph,root,scope,fence,described,frame,
-      lower} =
-    let val _ = active () val _ = G.validate_scope graph scope
-        val revision = G.validation_revision graph root
-        val generation = !fence
-        fun full () =
-          let val (held_graph,held_root,held_scope) = frame ()
-              val _ = if Portable.pointer_eq (held_graph,graph) andalso
-                  held_root=root andalso held_scope=scope then () else
-                raise ERR label "foreign actual frame"
-              val answer = lower ()
-              val _ = active ()
-              val _ = if G.validation_revision graph root=revision andalso
-                  !fence=generation then () else
-                raise ERR label "validation state changed"
-              val _ = described := SOME (revision,generation,answer)
-          in answer end
-    in case !described of SOME (old,held,answer) =>
-         if old=revision andalso held=generation then answer else full ()
-       | NONE => full () end
-  fun capture_with {work,frames,backing,frame,guard,make,describe} =
-    let fun present [] = (W.spend_guard_policy work 1;false)
-          | present (held::rest) =
-              (W.spend_guard_policy work 1;
-               Portable.pointer_eq (held,frame) orelse present rest)
-        val _ = if present (!frames) then () else frames := frame :: !frames
-        val focus = make ()
-        val _ = ignore (describe focus)
-        val _ = backing := guard :: !backing
-    in focus end
-  fun action_with work describe_focus spend operation =
-    W.with_step work (fn () =>
-      let fun observe () = (describe_focus ();spend ())
-          val answer = operation observe
-          val _ = describe_focus ()
-      in answer end)
-  fun checked_type active describe_focus check_type ty =
-    (active ();describe_focus ();check_type ty;active ();describe_focus ())
-  fun identity_with graph (describe:unit -> ('x,'y) described) action =
-    let val d = describe ()
-    in action (fn observe => C.graph_identity graph (#scope d)
-      {observe=observe} (#node d)) end
+  fun action_with work spend operation =
+    W.with_step work (fn () => operation spend)
+  fun identity_with graph (d:('x,'y) described) action =
+    action (fn observe => C.graph_identity graph (#scope d)
+      {observe=observe} (#node d))
   fun join_with joined source left right = case (left,right) of
       (NONE,_) => right
     | (_,NONE) => left
     | (SOME l,SOME r) => SOME (joined source l r)
-  fun expect_work label expected work action =
-    ((if Portable.pointer_eq (work,expected) then () else
-        raise ERR label "foreign expected Work";
-      action ())
-     handle primary => (W.close expected;raise primary))
-  (* The core receipt of both owners' result: the owner's source is
-     re-described and the Core description of the proof is checked
-     under the expected Work before the proof is handed out. *)
-  fun core_with label expected work describe description proof =
-    expect_work label expected work (fn () =>
-      (ignore (describe ());ignore (description ());proof))
   (* The exact public PURE_ss clause scan of the int begin and of the
      policy net build: scalar-only patterns, the permutation test, net
      insertion in foldr order, and the recorded discovery heads. *)
@@ -163,7 +86,7 @@ struct
       val net = List.foldr (fn ((schema,left,perm,_,_),net) =>
         (step ();Ho_Net.enter ([],left,(schema,perm)) net))
         Ho_Net.empty rows
-      val selected = G.record_discovery_heads graph root
+      val selected = G.record_discovery_heads graph
         {heads=List.map (fn (_,_,_,_,node) => node) rows,
          maximum=maximum,step=step}
     in (net,List.map (fn (_,_,_,head,_) => head) rows,selected) end
@@ -193,9 +116,8 @@ struct
               val _ = observe ()
           in answer end) end
   (* The memoised pairwise walk of both owners' same: [leaf] decides two
-     non-application children. Every visited child is recorded in
-     [paths] and revalidated, in order, once the walk is over. *)
-  fun same_tree observe graph scope paths leaf left right =
+     non-application children. *)
+  fun same_tree observe graph scope leaf left right =
     let val memo = ref ([] : (G.node * G.node * bool) list)
         fun lookup x y [] = NONE
           | lookup x y ((a,b,v)::rest) =
@@ -205,7 +127,6 @@ struct
           let val _ = observe ()
               val a = G.closure_child_node graph scope left
               val b = G.closure_child_node graph scope right
-              val _ = paths := left::right:: !paths
           in if a=b then true else
             case lookup a b (!memo) of SOME value => value
             | NONE =>
@@ -224,11 +145,7 @@ struct
                   val _ = memo := (a,b,result):: !memo
               in result end
           end
-        val result = compare left right
-        val _ = List.app (fn child =>
-          (observe ();ignore (G.closure_child_node graph scope child)))
-          (!paths)
-    in result end
+    in compare left right end
   (* Cond_rewr's exact AC order, with nominal visits/name/type work
      debited at the actual comparison sites. No policy or proof callback.
      [text] pays for a string; [one],[add],[compare] are the size
@@ -285,15 +202,12 @@ struct
                       args (aa,ba) | other => other) | other => other end
            | other => other)
     in compare 0 ([],[]) pair end
-  fun observed live operation =
-    (live ();let val value = operation () in live ();value end)
-  (* The audited projection of an opened selected source, shared by both
+  (* The projection of an opened selected source, shared by both
      discover bodies: it pays the exact alpha-equality, primitive
-     projection and annotation Work through [spend], records the
-     projection guard through [add_backing], and returns the cached
-     Types, the source bridge theorem and the target root. *)
+     projection and annotation Work through [spend] and returns the
+     cached Types, the source bridge theorem and the target root. *)
   fun opened_projection graph scope {node,view,target,raw:IntInf.int,
-      inc:IntInf.int,output,cap,ceiling,spend,live,add_backing} =
+      inc:IntInf.int,output,cap,ceiling,spend} =
     let
       val _ = if 3+2*raw<=IntInf.fromInt output andalso
           3+2*inc<=IntInf.fromInt output andalso
@@ -301,8 +215,7 @@ struct
           3+2*inc<=IntInf.fromInt cap then () else
         raise ERR "discover" "alpha equality exceeds quota"
       val types = ref ([] : Type.hol_type list)
-      fun inspect operation = observed live operation
-      fun step () = (live ();spend 1;live ())
+      fun step () = spend 1
       fun weight ty : IntInf.int =
         (step ();if Type.is_vartype ty then
            (spend (IntInf.fromInt (String.size (Type.dest_vartype ty)));1)
@@ -314,29 +227,21 @@ struct
          original opaque object, not a fake no-op profile. Its
          future capture is planned from the genuine rich path.
          Cached type incidences precede all raw Term getters. *)
-      val rich=inspect
-        (fn () => G.closure_root graph scope target)
+      val rich=G.closure_root graph scope target
       fun cached_types child =
         let val _ = step ()
-            val n=inspect (fn () =>
-              G.closure_child_node graph scope child)
-            val ty=inspect (fn () => G.type_of graph n)
+            val n=G.closure_child_node graph scope child
+            val ty=G.type_of graph n
             val own=weight ty val _ = types := ty:: !types
         in case G.view graph n of G.Application _ =>
-             let val (f,x)=inspect (fn () =>
-                   G.closure_application_children
-                     graph scope child)
+             let val (f,x)=G.closure_application_children graph scope child
              in own+cached_types f+cached_types x end
            | G.AdmittedBinder _ =>
-             let val held=inspect (fn () =>
-                   G.closure_child_binder graph scope child)
-                 val data=inspect (fn () =>
-                   G.binder_closure_data graph scope held)
-                 val bt=inspect (fn () =>
-                   G.type_of graph (#binder data))
+             let val held=G.closure_child_binder graph scope child
+                 val data=G.binder_closure_data graph scope held
+                 val bt=G.type_of graph (#binder data)
                  val bw=weight bt val _ = types := bt:: !types
-                 val body=inspect (fn () =>
-                   G.binder_closure_body graph scope held)
+                 val body=G.binder_closure_body graph scope held
              in own+bw+cached_types body end
            | G.OpaqueRetained => raise ERR "discover"
                "rich projection has no complete type portfolio"
@@ -352,15 +257,13 @@ struct
          incoming incidence, skipping descendants on an ID hit. *)
       fun path_visits child : IntInf.int =
         let val _ = step ()
-            val n=inspect (fn () =>
-              G.closure_child_node graph scope child)
+            val n=G.closure_child_node graph scope child
         in case G.view graph n of G.Application _ =>
-             3+path_visits (#1 (inspect (fn () =>
-               G.closure_application_children graph scope child)))
+             3+path_visits (#1 (G.closure_application_children
+               graph scope child))
            | G.AdmittedBinder _ =>
-             6+path_visits (inspect (fn () =>
-               G.binder_closure_body graph scope
-                 (G.closure_child_binder graph scope child)))
+             6+path_visits (G.binder_closure_body graph scope
+               (G.closure_child_binder graph scope child))
            | G.OpaqueRetained => raise ERR "discover"
                "projection path cannot use an opaque rich node"
            | _ => 5
@@ -368,22 +271,18 @@ struct
       val seen=ref ([] : G.node list)
       fun collected child : IntInf.int =
         let val _ = step ()
-            val n=inspect (fn () =>
-              G.closure_child_node graph scope child)
+            val n=G.closure_child_node graph scope child
             fun present [] = false
               | present (held::rest) =
                   (step ();n=held orelse present rest)
         in if present (!seen) then 1 else
           (seen := n:: !seen;
            case G.view graph n of G.Application _ =>
-             let val (f,x)=inspect (fn () =>
-                   G.closure_application_children
-                     graph scope child)
+             let val (f,x)=G.closure_application_children graph scope child
              in 1+collected f+collected x end
            | G.AdmittedBinder _ =>
-             1+collected (inspect (fn () =>
-               G.binder_closure_body graph scope
-                 (G.closure_child_binder graph scope child)))
+             1+collected (G.binder_closure_body graph scope
+               (G.closure_child_binder graph scope child))
            | _ => 1)
         end
       (* This scan is rooted at this exact opaque original, so
@@ -393,65 +292,46 @@ struct
       val _ = if projection_visits<=ceiling then spend projection_visits
         else raise ERR "discover"
           "primitive projection capture exceeds original Work"
-      val alpha=inspect (fn () => G.carrier_alpha_for
-        graph scope cap {original=node,source=view})
-      val projection=inspect (fn () =>
-        G.record_opened_type_projection graph scope
-          (IntInf.toInt projection_visits) alpha)
-      val actual_visits=inspect (fn () =>
-        G.opened_type_projection_visits graph scope projection)
-      val _ = if IntInf.fromInt actual_visits=projection_visits
-        then () else raise ERR "discover"
-          "actual primitive projection grammar changed"
-      fun projected () =
-        let val data=G.opaque_type_projection_data
-              graph scope projection 0
-        in if #node data=node then () else
-          raise ERR "discover" "projected original changed" end
-      val _ = projected ()
-      val _ = add_backing projected
+      val alpha=G.carrier_alpha_for graph scope cap
+        {original=node,source=view}
+      val _ = G.record_opened_type_projection graph scope
+        (IntInf.toInt projection_visits) alpha
       fun measure term :
           IntInf.int * IntInf.int * IntInf.int =
         let val _ = step ()
-            val ty=inspect (fn () => Term.type_of term)
+            val ty=Term.type_of term
             val ann=weight ty val _ = types := ty:: !types
         in if Term.is_comb term then
-             let val (f,x)=inspect (fn () => Term.dest_comb term)
+             let val (f,x)=Term.dest_comb term
                  val (a,b,c)=measure f val (e,h,j)=measure x
              in (1+a+e,1+b+h,ann+c+j) end
            else if Term.is_abs term then
-             let val (v,b)=inspect (fn () => Term.dest_abs term)
-                 val bt=inspect (fn () => Term.type_of v)
+             let val (v,b)=Term.dest_abs term
+                 val bt=Term.type_of v
                  val bw=weight bt val _ = types := bt:: !types
                  val (a,c,e)=measure b
              in (1+a,2+c,ann+bw+e) end
            else (1,1,ann)
         end
       val proof= #bridge (view:G.source)
-      val (er,ei,ea)=measure (inspect (fn () => Thm.concl proof))
-      val term=inspect (fn () => G.representative graph target)
+      val (er,ei,ea)=measure (Thm.concl proof)
+      val term=G.representative graph target
       val (tr,ti,ta)=measure term
       val (tr2,ti2,ta2)=measure term
-      val (eq_partial,_)=inspect
-        (fn () => Term.dest_comb (Thm.concl proof))
-      val (eq_head,_)=inspect (fn () => Term.dest_comb eq_partial)
-      val header_types=List.map (fn t => inspect
-        (fn () => Term.type_of t))
+      val (eq_partial,_)=Term.dest_comb (Thm.concl proof)
+      val (eq_head,_)=Term.dest_comb eq_partial
+      val header_types=List.map Term.type_of
         [Thm.concl proof,eq_partial,eq_head]
       val header=List.foldl (fn (ty,n) => n+weight ty) 0
         header_types
       val rr=3+tr+tr2 val ri=3+ti+ti2
       val ra=header+ta+ta2
       val amount=er+ei+ea+rr+ri+ra
-      val _ = if er=3+2*raw andalso ei=3+2*inc andalso
-          tr=raw andalso ti=inc andalso tr=tr2 andalso
-          ti=ti2 andalso ta=ta2 andalso ea<=ceiling andalso
-          ra<=ceiling andalso amount<=ceiling then () else
-        raise ERR "discover" "alpha metadata/Work mismatch"
+      val _ = if ea<=ceiling andalso ra<=ceiling andalso amount<=ceiling
+        then () else raise ERR "discover" "alpha metadata exceeds Work"
       val _ = spend amount
       val _ = types := header_types @ !types
-      val target_child=inspect
-        (fn () => G.closure_root graph scope target)
+      val target_child=G.closure_root graph scope target
     in {types=types,proof=proof,target_child=target_child} end
   type ('f,'p) outcome_of =
     {target:'f,recipe:C.graph_conversion,proof:'p}
@@ -464,20 +344,18 @@ struct
      seal:'f -> C.graph_conversion -> ('f,'p) outcome_of,
      joined:'f -> ('f,'p) outcome_of -> ('f,'p) outcome_of ->
        ('f,'p) outcome_of,
-     reuse:('a,'l) described -> 'f -> ('f,'p) outcome_of ->
-       ('f,'p) outcome_of,
+     reuse:('a,'l) described -> ('f,'p) outcome_of -> ('f,'p) outcome_of,
      application_children:G.scope -> 'a -> 'a * 'a,
      body_frame:F.receipt -> G.closure_child -> F.receipt,
      binder_body:G.scope -> 'a -> 'a,
      discover:'f -> ('f,'p) outcome_of option,
      lift:'f -> ('f,'p) outcome_of -> ('f,'p) outcome_of}
-  fun is_true_with graph (describe:unit -> ('x,'y) described) action =
-    let val d = describe ()
-    in action (fn observe =>
+  fun is_true_with graph (d:('x,'y) described) action =
+    action (fn observe =>
       (observe ();case G.view graph (#node d) of G.Constant id =>
         KernelSig.id_compare
           (id,#Name (Term.dest_thy_constid boolSyntax.T))=EQUAL
-       | _ => false)) end
+       | _ => false))
   (* The memoised fixed-point recursion of both owners. [rewrite] is the
      owner's one-focus rewrite step; it receives this recursion's simplify
      for the conditions it must prove. Everything else is reached through
@@ -488,11 +366,10 @@ struct
            reuse,application_children,body_frame,binder_body,discover,
            lift} = ops
       val join = join_with joined
-      fun action focus operation = action_with work
-        (fn () => ignore (describe focus)) spend operation
+      fun action operation = action_with work spend operation
       fun simplify memo stack focus =
         let val d = describe focus
-            val stack_key = action focus (fn observe =>
+            val stack_key = action (fn observe =>
               List.map (fn held =>
                 let val _ = observe () val data = describe held
                 in (#node data,#scope data) end) stack)
@@ -501,7 +378,7 @@ struct
                   (observe ();a=b andalso s=t andalso
                     stack_equal observe (xs,ys))
               | stack_equal _ _ = false
-            val cached = action focus (fn observe =>
+            val cached = action (fn observe =>
               let fun find [] = NONE
                     | find ({node,scope,category,limit,stack=held,
                              result}::rest) =
@@ -512,10 +389,10 @@ struct
                          then SOME result else find rest)
               in find (!memo) end)
         in case cached of SOME NONE => NONE
-          | SOME (SOME old) => SOME (reuse d focus old)
+          | SOME (SOME old) => SOME (reuse d old)
           | NONE =>
             let val result = fresh memo stack focus
-                val _ = action focus (fn observe =>
+                val _ = action (fn observe =>
                   (observe ();memo := {node= #node d,scope= #scope d,
                     category= #category d,limit= #source_limit d,
                     stack=stack_key,result=result}:: !memo))
@@ -553,7 +430,7 @@ struct
                        | SOME x => #recipe x
                      val rp = case r of NONE => identity right
                        | SOME x => #recipe x
-                     val composed = action focus (fn observe =>
+                     val composed = action (fn observe =>
                        C.graph_application_fused graph scope
                          {source= #node d,left=lp,right=rp,observe=observe})
                  in SOME (seal focus composed) end
@@ -572,65 +449,46 @@ struct
     in simplify (ref []) [] source end
   (* The one-shot plan protocol of both owners; [label] names the
      owner family in each refusal and [body] is its normalization. *)
-  fun prepare_with label protect active running make =
+  fun prepare_with label protect running make =
     protect (fn () =>
-      (active ();
-       if !running then raise ERR label "reentrant SIMPLE preparation"
+      (if !running then raise ERR label "reentrant SIMPLE preparation"
          else ();
        make ()))
-  fun execute_with label protect active running used body =
+  fun execute_with label protect running used body =
     protect (fn () =>
-      let val _ = active ()
-          val _ = if !running orelse !used then
+      let val _ = if !running orelse !used then
             raise ERR label "consumed or reentrant SIMPLE plan"
             else (used := true;running := true)
           fun restore () = running := false
           val answer = body () handle primary => (restore ();raise primary)
-          val _ = restore () val _ = active ()
+          val _ = restore ()
       in answer end)
-  (* Auxiliary normalization: the held lease is re-read around every
-     external type policy; an unchanged result keeps the original
-     conversion, a changed one is adopted and composed behind it. *)
-  fun aux_normalization {aux_target,conversion,changed,core,adopt,compose,
-      active,check_type} =
-    let val held = aux_target ()
-        val result = changed held
-    in case result of NONE =>
-         (ignore (aux_target ());conversion held)
-       | SOME result =>
-         let val proof = core result
-             val local_result = adopt held proof
-         in compose held local_result (fn ty =>
-             (active ();
-              ignore (aux_target ());
-              check_type ty;
-              active ();
-              ignore (aux_target ()))) end
-    end
+  (* Auxiliary normalization of the [held] lease: an unchanged result
+     keeps the original conversion, a changed one is adopted and composed
+     behind it. *)
+  fun aux_normalization held {conversion,changed,core,adopt,compose} =
+    case changed held of NONE => conversion held
+    | SOME result => compose held (adopt held (core result))
   (* The owned-Lambda lift of both owners: run the body's lambda plan,
      convert its value, build the leaf, then seal it. *)
-  fun lift_with describe run convert leaf seal =
-    let val d = describe ()
-        val value = run d
+  fun lift_with d run convert leaf seal =
+    let val value = run d
         val converted = convert d value
     in seal (leaf d converted) end
-  (* The seal of both owners: describe the focus, prepare and execute the
-     closed Core proof, [publish] its generated target (the owner's own
-     backing and capture sequence) and build the closed leaf recipe. *)
-  fun seal_with describe prepare execute publish closed =
-    let val d = describe ()
-        val plan = prepare d
+  (* The seal of both owners: prepare and execute the closed Core proof
+     of the described focus, [publish] its generated target and build the
+     closed leaf recipe. *)
+  fun seal_with d prepare execute publish closed =
+    let val plan = prepare d
         val proof = execute plan
         val target = publish d proof
         val recipe = closed proof
     in {target=target,recipe=recipe,proof=proof} end
-  (* The reuse of both owners: the old closed proof's Core description is
-     checked, then it is published under THIS occurrence by the owner's
-     [publish]; the recipe and proof are the old ones. *)
-  fun reuse_with description publish (old:('f,'p) outcome_of) =
-    let val _ = ignore (description ())
-        val target = publish (#proof old)
-    in {target=target,recipe= #recipe old,proof= #proof old} end
+  (* The reuse of both owners: the old closed proof is published under
+     THIS occurrence by the owner's [publish]; the recipe and proof are
+     the old ones. *)
+  fun reuse_with publish (old:('f,'p) outcome_of) =
+    {target=publish (#proof old),recipe= #recipe old,proof= #proof old}
   exception Inapplicable
   fun outcome_target (result:('f,'p) outcome_of) = #target result
   fun outcome_proof (result:('f,'p) outcome_of) = #proof result
@@ -650,10 +508,9 @@ struct
      evidence proofs and [leaf] builds the leaf recipe from the resulting
      conversion. [retry] continues with the next candidate clause, as
      the owner's [attempt] does, both for a looping stack and after an
-     [Inapplicable] condition (after [redescribe] has re-described the
-     rewrite focus). *)
+     [Inapplicable] condition. *)
   fun discharge_with {count,condition,same,stack,simplify,seal,identity,
-      is_true,conditional,leaf,seal_focus,redescribe,retry} =
+      is_true,conditional,leaf,seal_focus,retry} =
     let val conditions = List.tabulate (count,condition)
         val looping = List.exists (fn ant =>
           List.exists (same ant) stack) conditions
@@ -669,204 +526,107 @@ struct
           val conversion = conditional evidence
           val recipe = leaf conversion
       in SOME (seal_focus recipe) end
-      handle Inapplicable => (redescribe ();retry ())
+      handle Inapplicable => retry ()
     end
   (* The opened-view half of both owners' discover, run inside the
      owner's action after its own prelude (the policy owner's native
      preflight and envelope). The owner supplies [discover] (the
      selected-partial discovery receipt, paying through its own
-     observer), [data_of] (the receipt's data), [count_for] (the
+     observer), [view_of] (the receipt's opened view), [count_for] (the
      opened target's raw / binder-inclusive size under its output cap;
      the policy owner prepares its profiled metric first), [spend],
      [plan_identity], [check_type] and [record] (the typed conversion
      recorder). Returns the recorded conversion, or NONE when the scan
      selected nothing. *)
-  fun opened_conversion_with graph scope {node,discover,data_of,backing,
-      redescribe,count_for,cap,output,ceiling,spend,plan_identity,
-      check_type,record} =
-    let val receipt = discover ()
-        fun data () =
-          let val value : {original:G.node,view:G.source option} =
-                data_of receipt
-          in if #original value= node then value else
-            raise ERR "discover" "selected original changed" end
-        val _ = backing := (fn () => ignore (data ())) :: !backing
-    in case #view (data ()) of NONE => NONE
-      | SOME view =>
-        let val target = #node view
-            val _ = G.validate_opened_view graph scope node view
-            (* The genuine private alpha recipe preserves every raw,
-               binder-variable and type incidence. Its cached rich
-               profile bounds the old raw term before inspection. *)
-            val count = count_for target
-            val raw = count G.RawNodes
-            val inc = count G.BinderInclusiveNodes
-            fun live () =
-              (redescribe ();ignore (data ());
-               G.validate_opened_view graph scope node view)
-            fun inspect operation = observed live operation
-            val {types,proof,target_child} = opened_projection graph
-              scope {node=node,view=view,target=target,raw=raw,
-                inc=inc,output=output,cap=cap,ceiling=ceiling,
-                spend=spend,live=live,
-                add_backing=fn guard => backing := guard :: !backing}
-            val identity=inspect (fn () =>
-              (* Original/partial guards remain in data/live,
-                 owner.backing and P.source_view validation. The
-                 raw opaque original is not an identity recipe. *)
-              plan_identity target_child)
-            val _ = List.app (fn ty => inspect
-              (fn () => check_type ty)) (List.rev (!types))
-            val target_view=inspect
-              (fn () => G.execute_identity_closure_view identity)
-            val conversion=inspect (fn () => record
-              {source=node,source_view=view,target=target,
-               target_view=target_view,theorem=proof,
-               check_type=fn ty => inspect (fn () => check_type ty)})
-        in SOME conversion end
-    end
+  fun opened_conversion_with graph scope {node,discover,view_of,count_for,
+      cap,output,ceiling,spend,plan_identity,check_type,record} =
+    case view_of (discover ()) of NONE => NONE
+    | SOME view =>
+      let val target = #node view
+          (* The genuine private alpha recipe preserves every raw,
+             binder-variable and type incidence. Its cached rich
+             profile bounds the old raw term before inspection. *)
+          val count = count_for target
+          val {types,proof,target_child} = opened_projection graph
+            scope {node=node,view=view,target=target,
+              raw=count G.RawNodes,inc=count G.BinderInclusiveNodes,
+              output=output,cap=cap,ceiling=ceiling,spend=spend}
+          (* The raw opaque original is not an identity recipe. *)
+          val identity = plan_identity target_child
+          val _ = List.app check_type (List.rev (!types))
+          val target_view = G.execute_identity_closure_view identity
+      in SOME (record
+          {source=node,source_view=view,target=target,
+           target_view=target_view,theorem=proof,check_type=check_type})
+      end
   (* The tail of both owners' discover: the leaf recipe for the recorded
      conversion, then sealed into the outcome. *)
   fun discovered_with converted leaf seal =
     case converted of NONE => NONE | SOME conversion =>
       let val recipe = leaf conversion in SOME (seal recipe) end
   datatype owner = Owner of
-    {work:W.portfolio,graph:G.graph,root:G.scope,sources:S.sources,
-     catalogue:K.catalogue,traversal:T.owner,matcher:M.owner,
-     net:(M.schema * bool) Ho_Net.net,heads:(string * string) list,
-     discovery_heads:G.discovery_heads,
-     conditional:Conditional.owner,
-     check_type:Type.hol_type -> unit,symbols:int,stack_limit:int,
-     running:bool ref,
-     dead:bool ref,backing:(unit -> unit) list ref,
-     frames:F.receipt list ref,
-     validated:(IntInf.int * (unit -> unit) list) option ref,
-     fence:IntInf.int ref}
+    {work:W.portfolio,graph:G.graph,sources:S.sources,traversal:T.owner,
+     matcher:M.owner,net:(M.schema * bool) Ho_Net.net,
+     heads:(string * string) list,discovery_heads:G.discovery_heads,
+     conditional:Conditional.owner,check_type:Type.hol_type -> unit,
+     stack_limit:int,running:bool ref}
   type description = (A.focus,int) described
   datatype focus = Focus of
-    {admission:A.focus,frame:F.receipt,scope:G.scope,
-     described:(IntInf.int * IntInf.int * description) option ref,
-     backing_guard:unit -> unit}
+    {admission:A.focus,frame:F.receipt,scope:G.scope}
   datatype plan = Plan of {owner:owner,source:focus,used:bool ref}
-  datatype result = Result of {owner:owner,source:focus,proof:Core.result}
+  datatype result = Result of Core.result
   type outcome = (focus,Core.result) outcome_of
-  fun close (Owner {work,dead,...}) = retire_owner work dead
+  fun close (Owner {work,...}) = W.close work
   fun protect owner action = protect_with close owner action
-  fun active (Owner {work,graph,root,sources,catalogue,traversal,
-                    symbols,stack_limit,dead,backing,discovery_heads,
-                    validated,frames,...}) =
-    active_with {graph=graph,root=root,validated=validated,backing=backing}
-     {entry=fn () =>
-        let
-          val _ = if !dead then raise ERR "active" "numeric owner retired"
-            else ()
-          val _ = W.validate work graph root sources (W.semantic_limits work)
-          val _ = if Term.term_epoch () = symbols then () else
-            raise ERR "active" "constant retirement epoch changed"
-          val _ = if !Cond_rewr.stack_limit=stack_limit then () else
-            raise ERR "active" "fixed conditional stack policy changed"
-          (* A lexical zero-binder frame may retire without any G mutation.
-             Its authentic private lifetime is checked on EVERY cache hit. *)
-          val _ = guard_app work (F.validate_lifetime_for work) (!frames)
-        in () end,
-      refresh=fn rows =>
-        (T.revalidate_for work traversal;K.validate_for work catalogue;
-         G.validate_discovery_heads graph root discovery_heads;
-         guard_app work (fn guard => guard ()) rows;
-         W.validate work graph root sources (W.semantic_limits work)),
-      unchanged=fn () => Term.term_epoch () = symbols andalso
-        !Cond_rewr.stack_limit=stack_limit,
-      changed=fn () => raise ERR "active"
-        "validation state changed during backing pass"}
-  fun revalidate (owner as Owner {validated,fence,...}) =
-    revalidate_with (fn () => active owner) fence validated
   fun expected (Owner {graph,sources,work,...}) =
     expected_with graph sources work
-  fun describe (owner as Owner {work,graph,root,fence,...})
-      (Focus {admission,frame,scope,described,...}) : description =
-    describe_with "describe" {active=fn () => active owner,graph=graph,
-      root=root,scope=scope,fence=fence,described=described,
-      frame=fn () => let val data = F.description_for work frame
-        in (#graph data,#root data,#scope data) end,
-      lower=fn () =>
-        let val lower = A.describe_for (expected owner scope) admission
-        in {node= #node lower,child= #child lower,scope=scope,frame=frame,
-            admission=admission,source_limit= #source_limit lower,
-            category= #category lower} : description end}
-  fun capture (owner as Owner {work,backing,frames,...}) frame admission =
-    let val scope = #scope (F.description_for work frame)
-        fun guard () = A.validate_for (expected owner scope) admission
-    in capture_with {work=work,frames=frames,backing=backing,frame=frame,
-        guard=guard,describe=describe owner,
-        make=fn () => Focus {admission=admission,frame=frame,scope=scope,
-          described=ref NONE,backing_guard=guard}} end
-  (* A.generated_compact retains and validates its exact parent focus.
-     Once that child is registered, its parent's separate owner-list entry
-     is redundant, not a new dependency. Prune only that private closure;
-     no node equality or cached validation result authorizes this step. *)
-  fun covered_parent (Owner {work,backing,...})
-      (Focus {backing_guard,...}) =
-    let fun retain [] = (W.spend_guard_policy work 1;[])
-          | retain (guard::rest) =
-              (W.spend_guard_policy work 1;
-               if Portable.pointer_eq (guard,backing_guard) then retain rest
-               else guard :: retain rest)
-    in backing := retain (!backing) end
-  (* Publish a closed Core proof as the generated target of [focus].
-     capture retains the generated admission, whose guard owns this
-     EXACT Core receipt and its parent. Do not retain a second guard
-     for the same proof beside that authentic dependency chain. *)
-  fun publish owner (focus:focus) (d:description) proof =
-    let val target = capture owner (#frame d)
-          (A.generated_compact (expected owner (#scope d))
-            (#admission d) proof)
-        val _ = covered_parent owner focus
-    in target end
-  fun action (owner as Owner {work,...}) focus operation =
-    action_with work (fn () => ignore (describe owner focus))
-      (fn () => W.spend work 1) operation
+  fun describe owner (Focus {admission,frame,scope}) : description =
+    let val lower = A.describe_for (expected owner scope) admission
+    in {node= #node lower,child= #child lower,scope=scope,frame=frame,
+        admission=admission,source_limit= #source_limit lower,
+        category= #category lower} end
+  fun capture frame admission =
+    Focus {admission=admission,frame=frame,
+      scope= #scope (F.description_for frame)}
+  (* Publish a closed Core proof as the generated target of the described
+     focus. *)
+  fun publish owner (d:description) proof =
+    capture (#frame d)
+      (A.generated_compact (expected owner (#scope d)) (#admission d) proof)
+  fun action (Owner {work,...}) operation =
+    action_with work (fn () => W.spend work 1) operation
   (* The graph leaf of [conversion] under a charged action; [limit] is
      evaluated inside the action, as the template limit of the caller. *)
-  fun leaf (owner as Owner {graph,...}) focus limit (d:description)
-      conversion =
-    action owner focus (fn observe =>
+  fun leaf (owner as Owner {graph,...}) limit (d:description) conversion =
+    action owner (fn observe =>
       C.graph_leaf graph (#scope d)
         {conversion=conversion,template_limit=limit (),observe=observe})
-  fun ordinal (owner as Owner {work,traversal,...}) =
-    ordinal_with (fn () => active owner)
-      (fn () => T.validate_for work traversal)
-      (fn () => T.normalization_ordinal traversal)
-  fun policy (owner as Owner {check_type,...}) focus ty =
-    (* active checks original owner/epochs/stack/private Scope lifetimes on
-       every call, and forces backing geometry on a genuine G revision or
-       retained-list change. Every policy is still invoked in order. *)
-    checked_type (fn () => active owner)
-      (fn () => ignore (describe owner focus)) check_type ty
+  fun ordinal (Owner {traversal,...}) = T.normalization_ordinal traversal
+  fun policy (Owner {check_type,...}) = check_type
   fun identity (owner as Owner {graph,...}) focus =
-    identity_with graph (fn () => describe owner focus) (action owner focus)
-  fun seal (owner as Owner {work,graph,...}) focus recipe =
-    seal_with (fn () => describe owner focus)
+    identity_with graph (describe owner focus) (action owner)
+  fun seal (owner as Owner {work,...}) focus recipe =
+    seal_with (describe owner focus)
       (fn d => Core.prepare_in_scope work
         {frame= #frame d,conversion=recipe,ordinal=ordinal owner,
-         check_type=policy owner focus})
+         check_type=policy owner})
       (fn plan => Core.execute work plan)
-      (publish owner focus)
-      (fn proof => action owner focus (fn observe =>
+      (publish owner)
+      (fn proof => action owner (fn observe =>
         C.graph_realized_leaf work
-          {realization=Core.realization_for work proof,observe=observe}))
+          {realization=Core.realization_for proof,observe=observe}))
     : outcome
   fun joined (owner as Owner {work,...}) source
       (left:outcome) (right:outcome) =
-    let val d = describe owner source
-        val recipe = action owner source (fn observe =>
+    let val recipe = action owner (fn observe =>
           C.graph_realized_sequence work
             {first= #recipe left,second= #recipe right,observe=observe})
     in seal owner source recipe end
   (* Exact public PURE_ss discrimination net: foldr insertion and its
      lookup order, never a reordered head bucket or a caller rule table. *)
-  fun candidates (owner as Owner {graph,net,heads,...}) focus =
+  fun candidates (owner as Owner {work,graph,net,heads,...}) focus =
     let val d = describe owner focus
-    in candidates_with graph (action owner focus) d heads net (fn () =>
+    in candidates_with graph (action owner) d heads net (fn () =>
         let val _ = List.app (fn metric =>
               case G.unfolded_nodes graph metric (#source_limit d)
                   (#node d) of SOME n => if n<= #source_limit d then () else
@@ -878,14 +638,13 @@ struct
              the full admitted source visits before that public net walk.
              Internal balanced-map/kernel costs remain a separate gate. *)
           case G.unfolded_nodes graph G.RawNodes
-              (#source_limit d) (#node d) of SOME n =>
-            (case owner of Owner {work,...} => W.spend work n)
+              (#source_limit d) (#node d) of SOME n => W.spend work n
           | NONE => raise ERR "candidates" "missing admitted source" end)
     end
   fun same owner first second =
     let val Owner {graph,work,...} = owner
         val l = describe owner first val r = describe owner second
-    in action owner first (fn observe =>
+    in action owner (fn observe =>
       if #scope l<> #scope r then
         (* Only condition stack comparison crosses actual frames; every
            condition was fully admitted by its opaque numeric instance. *)
@@ -898,11 +657,9 @@ struct
          Term.aconv (G.representative graph (#node l))
            (G.representative graph (#node r)))
       else let val scope = #scope l
-               val paths = ref ([] : G.closure_child list)
                (* A raw opaque child can already have a genuine retained
                   alpha opening. Compare that annotation, never an invented
-                  no-op metric or a newly opened comparison operand. The
-                  raw incoming path and exact registered receipt stay live. *)
+                  no-op metric or a newly opened comparison operand. *)
                fun comparison_child child =
                  let val _ = observe ()
                      val original = G.closure_child_node graph scope child
@@ -919,58 +676,33 @@ struct
                             val receipt = G.carrier_alpha_for graph scope
                               (W.work_limit work)
                               {original=original,source=source}
-                            fun guard () =
-                              let val _ = ignore (G.closure_child_node
-                                    graph scope child)
-                                  val _ = G.validate_opened_view
-                                    graph scope original source
-                                  val data = G.carrier_alpha_data
-                                    graph scope receipt
-                              in if #original data=original andalso
-                                  #node (#source data)= #node source andalso
-                                  Portable.pointer_eq
-                                    (#bridge (#source data),#bridge source)
-                                  then () else raise ERR "same"
-                                    "different retained alpha operand"
-                              end
-                            val _ = guard ()
-                            val _ = (case owner of Owner {backing,...} =>
-                              backing := guard :: !backing)
                             val _ = observe ()
                             val data = G.carrier_alpha_data
                               graph scope receipt
-                            val annotation = #annotation data
                             val _ = W.spend work (#visits data)
-                            val _ = paths := annotation :: !paths
-                            val _ = guard ()
-                        in annotation end
+                        in #annotation data end
                     | _ => child
                  end
-               val result = same_tree observe graph scope paths
-                 (fn left => fn right =>
-                   SmtReplayOwnedAlpha.same_inside work {caller=scope,
-                     traversal=scope,left=comparison_child left,
-                     right=comparison_child right}) (#child l) (#child r)
-               val _ = ignore (describe owner second)
-           in result end)
+           in same_tree observe graph scope
+                (fn left => fn right =>
+                  SmtReplayOwnedAlpha.same_inside work {caller=scope,
+                    traversal=scope,left=comparison_child left,
+                    right=comparison_child right}) (#child l) (#child r)
+           end)
     end
-  fun ac_order owner focus pair = action owner focus (fn observe =>
+  fun ac_order owner pair = action owner (fn observe =>
     let val Owner {work,...} = owner
     in ac_order_with observe (fn value => W.spend work (String.size value))
       {one=1,add=fn (a:int,b) => a+b,compare=Int.compare} pair end)
   (* The root, condition and descendant routines run in normalize_with, so
      the fixed PURE context never receives an enclosing antecedent or
      Source. *)
-  fun reuse owner (d:description) focus (old:outcome) =
-    let val Owner {work,...} = owner
-    in (* Preserve THIS occurrence/path even when the semantic node
-          and already-paid closed proof have a genuine DAG alias. *)
-      reuse_with (fn () => Core.conversion_description_for work (#proof old))
-        (publish owner focus d) old : outcome end
-  fun is_true owner focus =
-    let val Owner {graph,...} = owner
-    in is_true_with graph (fn () => describe owner focus)
-      (action owner focus) end
+  (* Preserve THIS occurrence/path even when the semantic node and
+     already-paid closed proof have a genuine DAG alias. *)
+  fun reuse owner (d:description) (old:outcome) =
+    reuse_with (publish owner d) old : outcome
+  fun is_true (owner as Owner {graph,...}) focus =
+    is_true_with graph (describe owner focus) (action owner)
   fun rewrite (owner as Owner
       {work,matcher,conditional,stack_limit,...}) simplify memo stack focus =
     let val d = describe owner focus
@@ -982,67 +714,58 @@ struct
              | M.NeedsHigherOrder => raise ERR "rewrite"
                  "fixed scalar clause unexpectedly needs higher-order matching"
              | M.Matched matched =>
-               let val metadata = M.describe_for work matched
+               let val metadata = M.describe_for matched
                    val count = length (#conditions metadata)
                in if length stack+count>stack_limit then attempt rest else
                  let val instance = M.instantiate matched
-                       {check_type=policy owner focus}
-                     val applicable = action owner focus (fn observe =>
-                       let val _ = observe ()
-                           val seed = M.instance_fact_for work instance
-                           val (_,body) = boolSyntax.strip_imp
-                             (Thm.concl (P.closed_original seed))
-                           val (l,r) = boolSyntax.dest_eq body
+                       {check_type=policy owner}
+                     fun instance_eq observe =
+                       (observe ();boolSyntax.dest_eq (#2
+                         (boolSyntax.strip_imp (Thm.concl
+                           (P.closed_original
+                             (M.instance_fact_for instance))))))
+                     val applicable = action owner (fn observe =>
+                       let val (l,r) = instance_eq observe
                        in not (Term.aconv l r) end)
                      val applicable = applicable andalso (not isperm orelse
-                       let val pair = action owner focus (fn observe =>
-                             (observe ();boolSyntax.dest_eq (#2
-                               (boolSyntax.strip_imp (Thm.concl
-                                 (P.closed_original
-                                   (M.instance_fact_for work instance)))))))
-                       in ac_order owner focus pair=GREATER end)
-
+                       ac_order owner (action owner instance_eq)=GREATER)
                  in if not applicable then attempt rest else
                    discharge_with {count=count,
-                     condition=fn index => capture owner (#frame d)
+                     condition=fn index => capture (#frame d)
                        (A.initial_condition work
                          {instance=instance,index=index}),
                      same=same owner,stack=stack,simplify=simplify memo,
                      seal=seal owner,identity=identity owner,
                      is_true=is_true owner,
                      conditional=fn evidence =>
-                       let val prepared = Conditional.prepare_owned
-                             conditional {frame= #frame d,
-                               instance=instance,conditions=evidence}
-                           val result = Conditional.execute prepared
-                       in Conditional.conversion_for work result end,
-                     leaf=leaf owner focus (fn () =>
+                       Conditional.conversion_for (Conditional.execute
+                         (Conditional.prepare_owned conditional
+                           {frame= #frame d,instance=instance,
+                            conditions=evidence})),
+                     leaf=leaf owner (fn () =>
                        #template_limit (W.semantic_limits work)) d,
                      seal_focus=seal owner focus,
-                     redescribe=fn () => ignore (describe owner focus),
                      retry=fn () => attempt rest}
                  end
                end)
     in attempt (candidates owner focus) end
-  (* Selection is derived from ALL authenticated fixed canonical rows in
-     begin, not supplied by a caller. A complete negative scan needs no
-     opening. A positive scan retains the exact private alpha recipe. *)
-  fun discover (owner as Owner {work,graph,discovery_heads,backing,...})
-      focus =
+  (* Selection is derived from ALL fixed canonical rows in begin, not
+     supplied by a caller. A complete negative scan needs no opening. A
+     positive scan retains the exact private alpha recipe. *)
+  fun discover (owner as Owner {work,graph,discovery_heads,...}) focus =
     let val d = describe owner focus val scope = #scope d
         val cap = #template_limit (W.semantic_limits work)
         val output = #output_limit (W.semantic_limits work)
         val ceiling = IntInf.fromInt (W.work_limit work)
-        val converted = action owner focus (fn observe =>
+        val converted = action owner (fn observe =>
           opened_conversion_with graph scope
             {node= #node d,
              discover=fn () => G.discover_compact_selected_partial graph scope
                {original= #node d,heads=discovery_heads,
                 maximum= #source_limit d,scan_limit=W.work_limit work,
                 step=observe},
-             data_of=fn receipt => G.selected_partial_data graph scope
-               discovery_heads receipt,
-             backing=backing,redescribe=fn () => ignore (describe owner focus),
+             view_of=fn receipt => #view (G.selected_partial_data graph scope
+               discovery_heads receipt),
              count_for=fn target => fn metric =>
                case G.unfolded_nodes graph metric output target of
                  SOME n => if n<=output then IntInf.fromInt n else
@@ -1053,31 +776,29 @@ struct
              plan_identity=fn target_child =>
                G.plan_identity_closure_view graph scope cap
                  {target=target_child,retain=[]},
-             check_type=policy owner focus,
+             check_type=policy owner,
              record=fn {source,source_view,target,target_view,theorem,
                  check_type} =>
                P.record_typed_conversion graph scope
                  {source=source,source_view=source_view,target=target,
                   target_view=target_view,theorem=theorem,
                   template_limit=cap,check_type=check_type}})
-    in discovered_with converted (leaf owner focus (fn () => cap) d)
+    in discovered_with converted (leaf owner (fn () => cap) d)
       (seal owner focus) end
-  (* Concrete proof adapters below retain their SAME-owned receipts. *)
   fun lift owner focus (result:outcome) =
     let val Owner {work,conditional,...} = owner
-    in lift_with (fn () => describe owner focus)
+    in lift_with (describe owner focus)
       (fn d => Lambda.execute work (Lambda.prepare_admitted work
         {frame= #frame d,admission= #admission d,body= #proof result,
-         ordinal=ordinal owner,check_type=policy owner focus}))
-      (fn d => fn value => Conditional.lambda_conversion_for work conditional
+         ordinal=ordinal owner,check_type=policy owner}))
+      (fn d => fn value => Conditional.lambda_conversion_for conditional
         {frame= #frame d,result=value})
-      (leaf owner focus (fn () =>
-        #template_limit (W.semantic_limits work)))
+      (leaf owner (fn () => #template_limit (W.semantic_limits work)))
       (seal owner focus) end
   fun normalize owner source =
     let val Owner {work,graph,...} = owner
     in normalize_with {work=work,graph=graph,spend=fn () => W.spend work 1,
-        describe=describe owner,capture=capture owner,
+        describe=describe owner,capture=capture,
         identity=identity owner,same=same owner,seal=seal owner,
         joined=joined owner,reuse=reuse owner,
         application_children=fn scope => fn admission =>
@@ -1088,9 +809,7 @@ struct
         discover=discover owner,lift=lift owner}
       (rewrite owner) source end
   fun begin work {catalogue,traversal,check_type} =
-    let val _ = T.validate_for work traversal
-        val _ = K.validate_for work catalogue
-        val sources = W.original_sources work
+    let val sources = W.original_sources work
         val graph = S.owning_graph sources val root = S.owning_scope sources
         val matcher = M.begin_canonical work catalogue
         val schemas = M.compile matcher
@@ -1098,61 +817,41 @@ struct
            Scalar domains and no pattern lambda make HO_PART_MATCH's literal
            match_terml branch exact. Native all-row comparison is separate. *)
         val (net,heads,discovery_heads) = W.with_step work (fn () =>
-          let fun step () =
-                    (W.validate work graph root sources
-                       (W.semantic_limits work);
-                     K.validate_for work catalogue;W.spend work 1)
-              val built = fixed_net graph root
-                {label="begin",lambda="fixed left pattern contains a lambda",
-                 schematic="fixed catalogue has a non-scalar schematic",
-                 free_var="fixed rule contains non-scalar free var",
-                 step=step,pattern=M.pattern_for work,original=M.original,
-                 maximum=W.work_limit work} schemas
-              val _ = step ()
-          in built end)
-        val conditional = Conditional.begin work catalogue
-          {check_type=check_type}
-    in Owner {work=work,graph=graph,root=root,sources=sources,
-      catalogue=catalogue,traversal=traversal,matcher=matcher,net=net,
-      heads=heads,discovery_heads=discovery_heads,
-      conditional=conditional,check_type=check_type,symbols=Term.term_epoch (),
-      stack_limit= !Cond_rewr.stack_limit,
-      running=ref false,dead=ref false,backing=ref [],frames=ref [],
-      validated=ref NONE,fence=ref 0} end
+          fixed_net graph root
+            {label="begin",lambda="fixed left pattern contains a lambda",
+             schematic="fixed catalogue has a non-scalar schematic",
+             free_var="fixed rule contains non-scalar free var",
+             step=fn () => W.spend work 1,pattern=M.pattern_for work,
+             original=M.original,maximum=W.work_limit work} schemas)
+        val conditional = Conditional.begin work {check_type=check_type}
+    in Owner {work=work,graph=graph,sources=sources,traversal=traversal,
+      matcher=matcher,net=net,heads=heads,discovery_heads=discovery_heads,
+      conditional=conditional,check_type=check_type,
+      stack_limit= !Cond_rewr.stack_limit,running=ref false} end
     handle primary => (W.close work;raise primary)
   fun prepare (owner as Owner {running,...}) {frame,admission} =
-    prepare_with "prepare" (protect owner) (fn () => active owner) running
-      (fn () => Plan {owner=owner,source=capture owner frame admission,
+    prepare_with "prepare" (protect owner) running
+      (fn () => Plan {owner=owner,source=capture frame admission,
         used=ref false})
   fun execute_internal require_proof
       (Plan {owner=owner as Owner {running,...},source,used}) =
-    execute_with "execute" (protect owner) (fn () => active owner)
-      running used (fn () =>
+    execute_with "execute" (protect owner) running used (fn () =>
       converted_with require_proof (fn () => normalize owner source)
         (fn () => #proof (seal owner source (identity owner source)))
-        (fn proof => Result {owner=owner,source=source,proof=proof}))
+        Result)
   fun execute plan = valOf (execute_internal true plan)
   fun execute_changed plan = execute_internal false plan
-  fun core_for expected
-      (Result {owner=owner as Owner {work,...},source,proof}) =
-    core_with "core_for" expected work (fn () => describe owner source)
-      (fn () => Core.conversion_description_for expected proof) proof
-  fun validate_for expected (owner as Owner {work,...}) =
-    expect_work "validate_for" expected work (fn () => revalidate owner)
-  fun validate_cached_for expected (owner as Owner {work,...}) =
-    expect_work "validate_cached_for" expected work (fn () => active owner)
-  fun normalize_aux (owner as Owner {work,traversal,check_type,...}) target =
-    protect owner (fn () => aux_normalization
-      {aux_target=fn () => T.aux_target_for work traversal target,
-       conversion=fn held => #conversion held,
+  fun core_for (Result proof) = proof
+  fun normalize_aux (owner as Owner {check_type,...}) target =
+    protect owner (fn () => aux_normalization (T.aux_target_for target)
+      {conversion=fn held => #conversion held,
        changed=fn held => execute_changed (prepare owner
          {frame= #frame held,admission= #admission held}),
-       core=core_for work,
+       core=core_for,
        adopt=fn held => fn proof => D.adopt_compact (#dynamic held) proof,
-       compose=fn held => fn local_result => fn policy_check =>
+       compose=fn held => fn local_result =>
          D.compose {first= #conversion held,second=local_result,
-           ordinal=ordinal owner,check_type=policy_check},
-       active=fn () => active owner,check_type=check_type})
+           ordinal=ordinal owner,check_type=check_type}})
 
   (* Actual implementation dependency anchors. Structure aliases alone do
      not force Holmake to load these implementation objects. No call runs. *)
@@ -1172,7 +871,6 @@ struct
   val _=SmtReplayOwnedTransport.adopt_core_with_policy_for
   val _=SmtReplayOwnedLargeProofCore.prepare_in_scope_with_policy
   val _=SmtReplayOwnedRealizedLambda.prepare_admitted_with_policy
-  val _=SmtReplayNativeContract.validate_for
   val _=SmtReplayResourcePolicy.allows
 
   (* Private base for the complete fixed-context policy programme. Its
@@ -1182,117 +880,47 @@ struct
     structure RP=SmtReplayResourcePolicy
     structure NC=SmtReplayNativeContract
     datatype owner=Owner of
-      {work:W.portfolio,graph:G.graph,root:G.scope,sources:S.sources,
-       catalogue:K.policy_catalogue,traversal:T.policy_carrier_owner,
+      {work:W.portfolio,graph:G.graph,sources:S.sources,
+       traversal:T.policy_carrier_owner,
        native_contract:NC.contract,profiles:G.policy_opaque_profile list,
        matcher:M.policy_owner,
        net:(M.policy_schema * bool) Ho_Net.net,heads:(string * string) list,
        discovery_heads:G.discovery_heads,
        conditional:Conditional.policy_owner,
-       check_type:Type.hol_type -> unit,symbols:int,epoch:int,stack_limit:int,
-       running:bool ref,dead:bool ref,backing:(unit -> unit) list ref,
-       frames:F.receipt list ref,
-       validated:(IntInf.int * (unit -> unit) list) option ref,
-       fence:IntInf.int ref}
+       check_type:Type.hol_type -> unit,stack_limit:int,running:bool ref}
     type description=(A.policy_focus,RP.limit)described
     datatype focus=Focus of
-      {admission:A.policy_focus,frame:F.receipt,scope:G.scope,
-       described:(IntInf.int * IntInf.int * description) option ref}
+      {admission:A.policy_focus,frame:F.receipt,scope:G.scope}
     datatype plan=Plan of {owner:owner,source:focus,used:bool ref}
-    datatype result=Result of
-      {owner:owner,source:focus,proof:Core.policy_result}
+    datatype result=Result of Core.policy_result
     type outcome=(focus,Core.policy_result)outcome_of
-    fun close(Owner{work,dead,...})=retire_owner work dead
+    fun close(Owner{work,...})=W.close work
     fun protect owner action=protect_with close owner action
-    fun active(Owner{work,graph,root,sources,catalogue,traversal,
-        native_contract,symbols,epoch,stack_limit,dead,backing,
-        discovery_heads,validated,frames,...})=
-      active_with{graph=graph,root=root,validated=validated,backing=backing}
-       {entry=fn()=>
-          let
-            val _=if !dead then raise ERR "policy_simple"
-                "numeric owner retired" else ()
-            val _=NC.validate_for work native_contract
-            val _=W.validate_policy work graph root sources
-              (W.semantic_policy work)
-            val _=if Term.term_epoch()=symbols andalso
-                Type.type_epoch()=epoch then ()else
-              raise ERR "policy_simple" "native epoch changed"
-            val _=if !Cond_rewr.stack_limit=stack_limit then ()else
-              raise ERR "policy_simple"
-                "fixed conditional stack policy changed"
-            val _=guard_app work(F.validate_lifetime_with_policy_for work)
-              (!frames)
-          in()end,
-        refresh=fn rows=>
-          (T.validate_carrier_with_policy_for work traversal;
-           K.validate_with_policy_for work catalogue;
-           if Portable.pointer_eq(K.native_contract_for work catalogue,
-               native_contract)andalso
-               Portable.pointer_eq(T.native_contract_carrier_with_policy_for
-                 work traversal,native_contract)then ()else
-             raise ERR "policy_simple" "different actual catalogue contract";
-           G.validate_discovery_heads graph root discovery_heads;
-           guard_app work(fn guard=>guard())rows;
-           W.validate_policy work graph root sources(W.semantic_policy work)),
-        unchanged=fn()=>Term.term_epoch()=symbols andalso
-          Type.type_epoch()=epoch andalso !Cond_rewr.stack_limit=stack_limit,
-        changed=fn()=>raise ERR "policy_simple"
-          "validation state changed during backing"}
-    fun revalidate(owner as Owner{validated,fence,...})=
-      revalidate_with(fn()=>active owner)fence validated
     fun expected(Owner{graph,sources,work,...})=
       expected_with graph sources work
-    fun describe(owner as Owner{work,graph,root,fence,...})
-        (Focus{admission,frame,scope,described}):description=
-      describe_with "policy_simple" {active=fn()=>active owner,graph=graph,
-        root=root,scope=scope,fence=fence,described=described,
-        frame=fn()=>let val data=F.description_with_policy_for work frame
-          in(#graph data,#root data,#scope data)end,
-        lower=fn()=>
-          let val lower=A.describe_with_policy_for
-                (expected owner scope)admission
-          in{node= #node lower,child= #child lower,scope=scope,
-             frame=frame,admission=admission,
-             source_limit= #source_limit lower,category= #category lower}
-               :description end}
-    fun capture(owner as Owner{work,backing,frames,...})frame admission=
-      let val scope= #scope(F.description_with_policy_for work frame)
-      in capture_with{work=work,frames=frames,backing=backing,frame=frame,
-          guard=fn()=>A.validate_with_policy_for
-            (expected owner scope)admission,
-          describe=describe owner,
-          make=fn()=>Focus{admission=admission,frame=frame,scope=scope,
-            described=ref NONE}}end
-    fun action(owner as Owner{work,...})focus operation=
-      action_with work(fn()=>ignore(describe owner focus))
-        (fn()=>W.spend_policy work 1)operation
-    fun ordinal(owner as Owner{work,traversal,...})=
-      ordinal_with(fn()=>active owner)
-        (fn()=>T.validate_carrier_with_policy_for work traversal)
-        (fn()=>T.carrier_normalization_ordinal_with_policy_for work traversal)
-    fun policy(owner as Owner{check_type,...})focus ty=
-      checked_type(fn()=>active owner)
-        (fn()=>ignore(describe owner focus))check_type ty
+    fun describe owner(Focus{admission,frame,scope}):description=
+      let val lower=A.describe_with_policy_for(expected owner scope)admission
+      in{node= #node lower,child= #child lower,scope=scope,
+         frame=frame,admission=admission,
+         source_limit= #source_limit lower,category= #category lower}end
+    fun capture(Owner{work,...})frame admission=
+      Focus{admission=admission,frame=frame,
+        scope= #scope(F.description_with_policy_for work frame)}
+    fun action(Owner{work,...})operation=
+      action_with work(fn()=>W.spend_policy work 1)operation
+    fun ordinal(Owner{traversal,...})=
+      T.carrier_normalization_ordinal_with_policy_for traversal
+    fun policy(Owner{check_type,...})=check_type
     fun identity(owner as Owner{graph,...})focus=
-      identity_with graph(fn()=>describe owner focus)(action owner focus)
-    fun metric(owner as Owner{graph,profiles,backing,...})focus=
+      identity_with graph(describe owner focus)(action owner)
+    fun metric(owner as Owner{graph,profiles,...})focus=
       let val d=describe owner focus
-          val capture=G.prepare_scoped_profiled_metric graph(#scope d)
+          val held=G.prepare_scoped_profiled_metric graph(#scope d)
             {node= #node d,profiles=profiles}
-          fun backing_guard()=
-            let val data=G.profiled_metric_data graph(#scope d)capture
-            in if #node data= #node d then ()else
-              raise ERR "policy_simple" "different retained metric node"end
-          fun guarded()=
-            (ignore(describe owner focus);
-             G.profiled_metric_data graph(#scope d)capture)
-          val data=guarded()
-          val _=if #node data= #node d andalso
-              RP.allows(#source_limit d)(#raw data)andalso
+          val data=G.profiled_metric_data graph(#scope d)held
+          val _=if RP.allows(#source_limit d)(#raw data)andalso
               RP.allows(#source_limit d)(#inc data)then ()else
             raise ERR "policy_simple" "actual source exceeds its role"
-          val _=backing:=backing_guard:: !backing
       in data end
   end
 
@@ -1301,54 +929,41 @@ struct
   structure PolicySimpleProof =
   struct
     open PolicySimpleBase
-    (* Publish a closed Core proof as the generated target of [focus]:
-       the generated wrapper producer derives its own fact/frame/RHS
-       metric under a charged action. *)
-    fun publish(owner as Owner{work,profiles,...})focus(d:description)proof=
-      let val wrapper=action owner focus(fn observe=>
+    (* Publish a closed Core proof as the generated target of the
+       described focus: the generated wrapper producer derives its own
+       fact/frame/RHS metric under a charged action. *)
+    fun publish(owner as Owner{work,profiles,...})(d:description)proof=
+      let val wrapper=action owner(fn observe=>
             let val _=observe()
-                val receipt=Core.realization_with_policy_for work proof
+                val receipt=Core.realization_with_policy_for proof
             in P.policy_source_realization_generated_equality_for work
               receipt{profiles=profiles}end)
       in capture owner(#frame d)
         (A.generated_scoped_with_policy(expected owner(#scope d))
           (#admission d)wrapper)end
-    fun seal(owner as Owner{work,graph,native_contract,profiles,backing,...})
-        focus recipe=
-      seal_with(fn()=>describe owner focus)
+    fun seal(owner as Owner{work,native_contract,profiles,...})focus recipe=
+      seal_with(describe owner focus)
         (fn d=>Core.prepare_in_scope_with_policy work
           {frame= #frame d,conversion=recipe,ordinal=ordinal owner,
            native_contract=native_contract,profiles=profiles,
-           check_type=policy owner focus})
+           check_type=policy owner})
         (fn plan=>Core.execute_with_policy work plan)
-        (fn d=>fn proof=>
-          let val _=backing:=(fn()=>ignore
-                (Core.conversion_description_with_policy_for work proof))::
-                  !backing
-          in publish owner focus d proof end)
-        (fn proof=>action owner focus(fn observe=>
+        (publish owner)
+        (fn proof=>action owner(fn observe=>
           C.graph_realized_leaf_with_policy work
-            {realization=Core.realization_with_policy_for work proof,
+            {realization=Core.realization_with_policy_for proof,
              observe=observe}))
       :outcome
-    fun leaf(owner as Owner{work,...})focus(d:description)conversion=
-      action owner focus(fn observe=>
+    fun leaf(owner as Owner{work,...})(d:description)conversion=
+      action owner(fn observe=>
         C.graph_leaf_with_policy work
           {frame= #frame d,conversion=conversion,observe=observe})
     fun joined(owner as Owner{work,...})source(left:outcome)(right:outcome)=
-      let val recipe=action owner source(fn observe=>
+      let val recipe=action owner(fn observe=>
             C.graph_realized_sequence_with_policy work
               {first= #recipe left,second= #recipe right,observe=observe})
       in seal owner source recipe end
-    fun core_for expected
-        (Result{owner=owner as Owner{work,...},source,proof})=
-      core_with "policy_simple" expected work(fn()=>describe owner source)
-        (fn()=>Core.conversion_description_with_policy_for expected proof)
-        proof
-    fun validate_for expected(owner as Owner{work,...})=
-      expect_work "policy_simple" expected work(fn()=>revalidate owner)
-    fun validate_cached_for expected(owner as Owner{work,...})=
-      expect_work "policy_simple" expected work(fn()=>active owner)
+    fun core_for(Result proof)=proof
   end
 
   (* Exact fixed PURE_ss rule order. All native syntax/type inspection here
@@ -1358,14 +973,9 @@ struct
     structure RP=SmtReplayResourcePolicy
     structure NC=SmtReplayNativeContract
     fun build work catalogue native_contract profiles=
-      (NC.validate_for work native_contract;
-       K.validate_with_policy_for work catalogue;
-       if Portable.pointer_eq(K.native_contract_for work catalogue,
-           native_contract)then ()else
-         raise ERR "policy_simple_net" "different actual catalogue contract";
-       let val sources=W.original_sources work
+      (let val sources=W.original_sources work
            val graph=S.owning_graph sources val root=S.owning_scope sources
-           val native=NC.for_work work native_contract
+           val native=NC.for_work native_contract
            val matcher=M.begin_canonical_with_policy work catalogue
            val schemas=M.compile_with_policy matcher
            val facts=K.checked_rules_with_policy catalogue
@@ -1373,16 +983,10 @@ struct
          let
            val ceiling=IntInf.fromInt(#type_work_limit native)
            val used=ref(0:IntInf.int)
-           fun valid()=
-             (NC.validate_for work native_contract;
-              W.validate_policy work graph root sources
-                (W.semantic_policy work);
-              K.validate_with_policy_for work catalogue)
            fun charge amount=
-             (valid();if amount>=0 andalso amount<=ceiling- !used then
-                (used:= !used+amount;W.spend_policy work amount)
-              else raise ERR "policy_simple_net" "fixed native scan limit";
-              valid())
+             if amount>=0 andalso amount<=ceiling- !used then
+               (used:= !used+amount;W.spend_policy work amount)
+             else raise ERR "policy_simple_net" "fixed native scan limit"
            fun step()=charge 1
            val type_memo=ref([]:(Type.hol_type*IntInf.int)list)
            fun type_weight ty=
@@ -1415,12 +1019,7 @@ struct
                 else own end
            fun preflight(schema,fact)=
              let val _=step()
-                 val _=P.validate_closed_fact_with_policy graph root
-                   (#template_limit(W.semantic_policy work))fact
                  val theorem=M.original_with_policy schema
-                 val _=if Portable.pointer_eq(P.closed_original fact,theorem)
-                   then ()else raise ERR "policy_simple_net"
-                     "different actual canonical clause proof"
                  val capture=G.prepare_scoped_profiled_metric graph root
                    {node=P.closed_node fact,profiles=profiles}
                  val data=G.profiled_metric_data graph root capture
@@ -1428,12 +1027,7 @@ struct
                    (#template_limit(#semantic_limits native))
                  val _=if #raw data<=limit andalso #inc data<=limit then ()else
                    raise ERR "policy_simple_net" "fixed native schema size"
-                 val amount=annotation(Thm.concl theorem)
-                 val _=charge amount
-                 val _=ignore(G.profiled_metric_data graph root capture)
-             in ()end
-           val _=if length schemas=length facts then ()else
-             raise ERR "policy_simple_net" "canonical clause count changed"
+             in charge(annotation(Thm.concl theorem))end
            (* Complete geometry/Type discovery precedes the public FVL/net
               operations. It invokes no external policy and no native rule. *)
            val _=List.app preflight(ListPair.zip(schemas,facts))
@@ -1448,7 +1042,6 @@ struct
                  taken from its actual caller, not a projection of Work
                  policy. *)
               maximum= #type_work_limit native}schemas
-           val _=valid()
          in{matcher=matcher,net=net,heads=names,discovery_heads=heads}end)
        end)handle primary=>(W.close work;raise primary)
   end
@@ -1459,25 +1052,15 @@ struct
   structure PolicySimpleInspection =
   struct
     open PolicySimpleBase
-    fun native_nodes
-        (owner as Owner{work,graph,native_contract,profiles,backing,...})
-        focus operands =
+    fun native_nodes(Owner{work,graph,native_contract,profiles,...})operands=
       let
-        val native=NC.for_work work native_contract
+        val native=NC.for_work native_contract
         val ceiling=IntInf.fromInt(#type_work_limit native)
         val used=ref(0:IntInf.int)
-        val held=ref([]:(G.scope*G.node*G.profiled_metric)list)
-        fun guard()=
-          (NC.validate_for work native_contract;
-           guard_app work(fn(scope,node,capture)=>
-             let val d=G.profiled_metric_data graph scope capture
-             in if #node d=node then ()else raise ERR "policy_native"
-               "different actual native operand"end)(!held))
         fun charge amount=
-          (guard();if amount>=0 andalso amount<=ceiling- !used then
-             (used:= !used+amount;W.spend_policy work amount)
-           else raise ERR "policy_native" "native inspection allowance";
-           guard())
+          if amount>=0 andalso amount<=ceiling- !used then
+            (used:= !used+amount;W.spend_policy work amount)
+          else raise ERR "policy_native" "native inspection allowance"
         fun tick()=charge 1
         val type_memo=ref([]:(Type.hol_type*IntInf.int)list)
         fun type_size ty=
@@ -1499,36 +1082,31 @@ struct
                 val _=type_memo:=(ty,n):: !type_memo
             in n end
           end
-        val term_memo=ref([]:(Term.term*(IntInf.int*IntInf.int*
-          IntInf.int))list)
+        val term_memo=ref([]:(Term.term*IntInf.int)list)
         fun annotation term=
           let val _=tick()
               fun find []=NONE
-                | find((old,data)::rest)=
-                    (tick();if Portable.pointer_eq(old,term)then SOME data
+                | find((old,n)::rest)=
+                    (tick();if Portable.pointer_eq(old,term)then SOME n
                      else find rest)
-          in case find(!term_memo)of SOME data=>data | NONE=>
+          in case find(!term_memo)of SOME n=>n | NONE=>
             let val own=type_size(Term.type_of term)
-                val data=case Term.dest_term term of
+                val n=case Term.dest_term term of
                     Term.COMB(f,x)=>
-                      let val(a,b,c)=annotation f
-                          val(d,e,h)=annotation x
-                      in(1+a+d,1+b+e,own+c+h)end
+                      let val a=annotation f
+                      in own+a+annotation x end
                   | Term.LAMB(v,b)=>
-                      let val(a,c,d)=annotation b
-                          val binder=type_size(Term.type_of v)
-                      in(1+a,2+c,own+binder+d)end
-                  | _=>(1,1,own)
-                val(_,_,amount)=data
-                val _=if amount<=ceiling then ()else
+                      let val a=annotation b
+                      in own+type_size(Term.type_of v)+a end
+                  | _=>own
+                val _=if n<=ceiling then ()else
                   raise ERR "policy_native" "repeated annotation limit"
-                val _=term_memo:=(term,data):: !term_memo
-            in data end
+                val _=term_memo:=(term,n):: !term_memo
+            in n end
           end
         fun operand(scope,node,maximum,cap)=
           let val capture=G.prepare_scoped_profiled_metric graph scope
                 {node=node,profiles=profiles}
-              val _=held:=(scope,node,capture):: !held
               val data=G.profiled_metric_data graph scope capture
               val finite=IntInf.fromInt cap
               val _=if cap>0 andalso #raw data<=finite andalso
@@ -1536,48 +1114,33 @@ struct
                   RP.allows maximum(#raw data)andalso
                   RP.allows maximum(#inc data)then ()else
                 raise ERR "policy_native" "actual native operand role cap"
-              val term=G.representative graph node
-              val(raw,inc,types)=annotation term
-              val _=if raw= #raw data andalso inc= #inc data then ()else
-                raise ERR "policy_native" "native/profile geometry changed"
-              val _=charge types
-          in ()end
-        val _=ignore(describe owner focus)
-        val _=List.app operand operands
-        val _=guard()
-        val _=backing:=guard:: !backing
-      in ()end
-    fun native_preflight owner focus operands=
-      native_nodes owner focus(List.map(fn(other,cap)=>
+          in charge(annotation(G.representative graph node))end
+      in List.app operand operands end
+    fun native_preflight owner operands=
+      native_nodes owner(List.map(fn(other,cap)=>
         let val d=describe owner other
         in(#scope d,#node d,#source_limit d,cap)end)operands)
     (* The only non-focus operand here is the genuine instance fact. It
        never accepts an independent theorem or an arbitrary caller node. *)
-    fun native_instance(owner as Owner{work,graph,native_contract,...})
+    fun native_instance(owner as Owner{work,native_contract,...})
         focus instance=
       let val d=describe owner focus
-          val fact=M.instance_fact_with_policy_for work instance
+          val fact=M.instance_fact_with_policy_for instance
           val maximum= #template_limit(W.semantic_policy work)
-          val _=P.validate_closed_fact_with_policy graph(#scope d)
-            maximum fact
-          val _=if Portable.pointer_eq
-              (M.instance_native_contract_for work instance,native_contract)
-            then ()else raise ERR "policy_native"
-              "different actual instance contract"
           val cap= #template_limit
-            (#semantic_limits(NC.for_work work native_contract))
-          val _=native_nodes owner focus
+            (#semantic_limits(NC.for_work native_contract))
+          val _=native_nodes owner
             [(#scope d,P.closed_node fact,maximum,cap)]
       in P.closed_original fact end
-    fun native_source_cap(owner as Owner{work,native_contract,...})focus=
-      let val limits= #semantic_limits(NC.for_work work native_contract)
+    fun native_source_cap(owner as Owner{native_contract,...})focus=
+      let val limits= #semantic_limits(NC.for_work native_contract)
       in case #category(describe owner focus)of
           A.Original=> #input_limit limits
         | A.Generated=> #output_limit limits
         | A.Auxiliary=> #template_limit limits
       end
-    fun native_output_cap(Owner{work,native_contract,...})=
-      #output_limit(#semantic_limits(NC.for_work work native_contract))
+    fun native_output_cap(Owner{native_contract,...})=
+      #output_limit(#semantic_limits(NC.for_work native_contract))
     (* Reject only a constructor mismatch in the actual fixed head Type.
        Pattern Type variables remain unknown here, including repetitions.
        This avoids demanding an opaque argument tree for a schema which
@@ -1585,7 +1148,7 @@ struct
     fun head_types_compatible(owner as Owner{work,graph,...})focus schema=
       let val d=describe owner focus
           val {left,...}=M.pattern_with_policy_for work schema
-      in action owner focus(fn observe=>
+      in action owner(fn observe=>
         let
           fun pattern_head term=
             (observe();if Term.is_comb term then
@@ -1634,7 +1197,7 @@ struct
        charged IntInf work; it is not projected onto a finite sentinel. *)
     fun candidates(owner as Owner{graph,work,net,heads,...})focus=
       let val d=describe owner focus
-      in candidates_with graph(action owner focus)d heads net(fn()=>
+      in candidates_with graph(action owner)d heads net(fn()=>
           let val data=metric owner focus
           in W.spend_policy work(#raw data)end)
       end
@@ -1643,26 +1206,24 @@ struct
     fun same owner first second=
       let val Owner{graph,work,native_contract,profiles,...}=owner
           val left=describe owner first val right=describe owner second
-      in action owner first(fn observe=>
+      in action owner(fn observe=>
         if #scope left<> #scope right then
-          (observe();native_preflight owner first
+          (observe();native_preflight owner
              [(first,native_source_cap owner first),
               (second,native_output_cap owner)];
            observe();let val answer=Term.aconv
              (G.representative graph(#node left))
              (G.representative graph(#node right))
-           in observe();ignore(describe owner second);answer end)
+           in observe();answer end)
         else
           let val scope= #scope left
-              val result=same_tree observe graph scope
-                (ref([]:G.closure_child list))
-                (fn l=>fn r=>
-                  SmtReplayOwnedAlpha.same_inside_with_policy
-                    work {caller=scope,traversal=scope,left=l,right=r,
-                      native_contract=native_contract,profiles=profiles})
-                (#child left)(#child right)
-              val _=ignore(describe owner second)
-          in result end)
+          in same_tree observe graph scope
+               (fn l=>fn r=>
+                 SmtReplayOwnedAlpha.same_inside_with_policy
+                   work {caller=scope,traversal=scope,left=l,right=r,
+                     native_contract=native_contract,profiles=profiles})
+               (#child left)(#child right)
+          end)
       end
   end
 
@@ -1671,7 +1232,7 @@ struct
   structure PolicySimpleOrder =
   struct
     open PolicySimpleInspection
-    fun ac_order owner focus instance = action owner focus (fn observe =>
+    fun ac_order owner focus instance = action owner (fn observe =>
     let val Owner {work,...} = owner
         val proof=native_instance owner focus instance
         val pair=boolSyntax.dest_eq(#2(boolSyntax.strip_imp(Thm.concl proof)))
@@ -1687,45 +1248,35 @@ struct
   struct
     open PolicySimpleInspection
     open PolicySimpleProof
-    fun selected(owner as Owner{graph,work,profiles,heads,backing,...})focus=
+    fun selected(owner as Owner{graph,work,profiles,heads,...})focus=
       let val d=describe owner focus
           fun seek []=raise ERR "policy_discover"
                 "missing actual selected-source no-op profile"
             | seek(p::rest)=case G.opaque_profile_for_node_with_policy
                 graph(#scope d)(#node d)p of NONE=>seek rest
               | SOME _=>p
-          val held=seek profiles
-          fun guard()=
-            case G.opaque_profile_for_node_with_policy
-                graph(#scope d)(#node d)held of SOME _=>()
-              | NONE=>raise ERR "policy_discover" "different no-op profile"
-          val _=guard()
-          val data=G.opaque_profile_heads_with_policy graph(#scope d)held
-          val _=if #node data= #node d then ()else
-            raise ERR "policy_discover" "different actual no-op head root"
-          val _=backing:=guard:: !backing
+          val data=G.opaque_profile_heads_with_policy graph(#scope d)
+            (seek profiles)
           fun member term=
-            let val _=guard()val _=W.spend_policy work 1
+            let val _=W.spend_policy work 1
                 val{Thy,Name,...}=Term.dest_thy_const term
                 fun walk []=false
                   | walk(key::rest)=
                       (W.spend_policy work 1;
                        key=(Thy,Name)orelse walk rest)
-                val answer=walk heads
-                val _=guard()
-            in answer end
+            in walk heads end
       in List.exists member(#heads data)end
     fun discover(owner as Owner{work,graph,discovery_heads,native_contract,
-        profiles,backing,...})focus=
+        profiles,...})focus=
     let val d = describe owner focus val scope = #scope d
-        val native=NC.for_work work native_contract
+        val native=NC.for_work native_contract
         val cap= #template_limit(#semantic_limits native)
         val output= #output_limit(#semantic_limits native)
         val ceiling=IntInf.fromInt(#type_work_limit native)
         val interested=selected owner focus
         val converted=if not interested then NONE else
-          action owner focus(fn observe=>
-          let val _=native_preflight owner focus
+          action owner(fn observe=>
+          let val _=native_preflight owner
                 [(focus,native_source_cap owner focus)]
               val source_metric=metric owner focus
               val raw= #raw source_metric val inc= #inc source_metric
@@ -1744,11 +1295,8 @@ struct
                {original= #node d,heads=discovery_heads,
                 maximum=RP.AtMost(IntInf.fromInt actual_cap),
                 scan_limit=RP.AtMost ceiling,step=observe},
-             data_of=fn receipt=>
-               let val value=G.selected_partial_data_with_policy graph scope
-                     discovery_heads receipt
-               in {original= #original value,view= #view value}end,
-             backing=backing,redescribe=fn()=>ignore(describe owner focus),
+             view_of=fn receipt=> #view(G.selected_partial_data_with_policy
+               graph scope discovery_heads receipt),
              count_for=fn target=>
                let val opened_metric=G.prepare_scoped_profiled_metric
                      graph scope {node=target,profiles=profiles}
@@ -1766,7 +1314,7 @@ struct
                G.plan_scoped_identity_closure_view_with_policy graph scope
                  (#template_limit(W.semantic_policy work))
                  {target=target_child,retain=[],profiles=profiles},
-             check_type=policy owner focus,
+             check_type=policy owner,
              record=fn{source,source_view,target,target_view,theorem,
                  check_type}=>
                P.record_typed_conversion_with_policy_scoped_profiles
@@ -1775,7 +1323,7 @@ struct
                    template_limit= #template_limit(W.semantic_policy work),
                    profiles=profiles,check_type=check_type}}
           end)
-    in discovered_with converted (leaf owner focus d)
+    in discovered_with converted (leaf owner d)
       (seal owner focus)
     end
   end
@@ -1787,14 +1335,10 @@ struct
   struct
     open PolicySimpleOrder
     open PolicySimpleProof
-    fun is_true owner focus=
-      let val Owner{graph,...}=owner
-      in is_true_with graph(fn()=>describe owner focus)(action owner focus)end
-    fun reuse owner(d:description)focus(old:outcome)=
-      let val Owner{work,...}=owner
-      in reuse_with(fn()=>Core.conversion_description_with_policy_for
-          work(#proof old))
-        (publish owner focus d)old:outcome end
+    fun is_true(owner as Owner{graph,...})focus=
+      is_true_with graph(describe owner focus)(action owner)
+    fun reuse owner(d:description)(old:outcome)=
+      reuse_with(publish owner d)old:outcome
     fun rewrite owner simplify memo stack focus=
       let val Owner{work,matcher,conditional,stack_limit,...}=owner
           val d=describe owner focus
@@ -1809,13 +1353,13 @@ struct
                 | M.PolicyNeedsHigherOrder=>raise ERR "policy_simple"
                     "fixed scalar clause needs higher-order matching"
                 | M.PolicyMatched matched=>
-                  let val metadata=M.describe_with_policy_for work matched
+                  let val metadata=M.describe_with_policy_for matched
                       val count=length(#conditions metadata)
                   in if length stack+count>stack_limit then attempt rest
                     else
                     let val instance=M.instantiate_with_policy matched
-                          {check_type=policy owner focus}
-                        val applicable=action owner focus(fn observe=>
+                          {check_type=policy owner}
+                        val applicable=action owner(fn observe=>
                           let val _=observe()
                               val proof=native_instance
                                 owner focus instance
@@ -1843,11 +1387,10 @@ struct
                                     ordinal=ordinal owner}
                               val result=Conditional.execute_with_policy
                                 prepared
-                          in Conditional.conversion_with_policy_for
-                            work result end,
-                        leaf=leaf owner focus d,
+                          in Conditional.conversion_with_policy_for result
+                          end,
+                        leaf=leaf owner d,
                         seal_focus=seal owner focus,
-                        redescribe=fn()=>ignore(describe owner focus),
                         retry=fn()=>attempt rest}
                     end
                   end)
@@ -1874,55 +1417,33 @@ struct
     open PolicySimpleBase
     fun begin_policy work
         {catalogue,traversal,native_contract,profiles,check_type} =
-      ((let
-          val _=NC.validate_for work native_contract
-          val _=T.validate_carrier_with_policy_for work traversal
-          val _=K.validate_with_policy_for work catalogue
-          val _=if Portable.pointer_eq
-              (T.native_contract_carrier_with_policy_for work traversal,
-               native_contract)andalso Portable.pointer_eq
-              (K.native_contract_for work catalogue,native_contract)
-            then ()else raise ERR "policy_simple"
-              "different actual native caller contract"
-          val sources=W.original_sources work
-          val graph=S.owning_graph sources
-          val root=S.owning_scope sources
-          val net=PolicySimpleFixedNet.build work catalogue
-            native_contract profiles
-          val held=ref(NONE:owner option)
-          fun conditional_type ty=case !held of NONE=>
-                raise ERR "policy_simple" "premature conditional callback"
-            | SOME owner=>(active owner;check_type ty;active owner)
-          val conditional=Conditional.begin_with_policy work catalogue
-            {profiles=profiles,check_type=conditional_type}
-          val owner=Owner{work=work,graph=graph,root=root,sources=sources,
-            catalogue=catalogue,traversal=traversal,
-            native_contract=native_contract,profiles=profiles,
-            matcher= #matcher net,net= #net net,heads= #heads net,
-            discovery_heads= #discovery_heads net,conditional=conditional,
-            check_type=check_type,symbols=Term.term_epoch(),
-            epoch=Type.type_epoch(),stack_limit= !Cond_rewr.stack_limit,
-            running=ref false,dead=ref false,backing=ref[],frames=ref[],
-            validated=ref NONE,fence=ref 0}
-          val _=held:=SOME owner
-          val _=active owner
-        in owner end)
-       handle primary=>(W.close work;raise primary))
+      (let val sources=W.original_sources work
+           val net=PolicySimpleFixedNet.build work catalogue
+             native_contract profiles
+           val conditional=Conditional.begin_with_policy work catalogue
+             {profiles=profiles,check_type=check_type}
+       in Owner{work=work,graph=S.owning_graph sources,sources=sources,
+            traversal=traversal,native_contract=native_contract,
+            profiles=profiles,matcher= #matcher net,net= #net net,
+            heads= #heads net,discovery_heads= #discovery_heads net,
+            conditional=conditional,check_type=check_type,
+            stack_limit= !Cond_rewr.stack_limit,running=ref false}
+       end)
+      handle primary=>(W.close work;raise primary)
     fun prepare_policy(owner as Owner{running,...}){frame,admission}=
-      prepare_with "policy_simple" (protect owner)(fn()=>active owner)running
+      prepare_with "policy_simple" (protect owner)running
         (fn()=>Plan{owner=owner,source=capture owner frame admission,
           used=ref false})
     (* These internal adapter arguments are fixed in the eventual module
        exports, never supplied by a user of the policy API. *)
     fun execute_internal require_proof discover lift
         (Plan{owner=owner as Owner{running,...},source,used})=
-      execute_with "policy_simple" (protect owner)(fn()=>active owner)
-        running used(fn()=>
+      execute_with "policy_simple" (protect owner)running used(fn()=>
         converted_with require_proof
           (fn()=>PolicySimpleNormalize.normalize discover lift owner source)
           (fn()=> #proof(PolicySimpleProof.seal owner source
             (identity owner source)))
-          (fn proof=>Result{owner=owner,source=source,proof=proof}))
+          Result)
   end
 
   structure PolicySimpleLambda =
@@ -1931,15 +1452,15 @@ struct
     open PolicySimpleProof
     fun lift(owner as Owner
         {work,conditional,native_contract,profiles,...})focus(result:outcome)=
-      lift_with(fn()=>describe owner focus)
+      lift_with(describe owner focus)
         (fn d=>Lambda.execute_with_policy work
           (Lambda.prepare_admitted_with_policy work
             {frame= #frame d,admission= #admission d,body= #proof result,
              ordinal=ordinal owner,native_contract=native_contract,
-             profiles=profiles,check_type=policy owner focus}))
+             profiles=profiles,check_type=policy owner}))
         (fn d=>fn value=>Conditional.lambda_conversion_with_policy_for
-          work conditional {frame= #frame d,result=value})
-        (leaf owner focus)
+          conditional {frame= #frame d,result=value})
+        (leaf owner)
         (seal owner focus)
   end
 
@@ -1948,8 +1469,6 @@ struct
   type policy_result=PolicySimpleBase.result
   val begin_with_policy=PolicySimpleLifecycle.begin_policy
   val prepare_with_policy=PolicySimpleLifecycle.prepare_policy
-  val validate_with_policy_for=PolicySimpleProof.validate_for
-  val validate_cached_with_policy_for=PolicySimpleProof.validate_cached_for
   val core_with_policy_for=PolicySimpleProof.core_for
   fun execute_changed_with_policy plan=
     PolicySimpleLifecycle.execute_internal false
@@ -1958,23 +1477,18 @@ struct
     (PolicySimpleLifecycle.execute_internal true
       PolicySimpleSelected.discover PolicySimpleLambda.lift plan)
   fun normalize_aux_with_policy
-      (owner as PolicySimpleBase.Owner{work,traversal,check_type,...})target=
+      (owner as PolicySimpleBase.Owner{check_type,...})target=
     PolicySimpleBase.protect owner(fn()=>aux_normalization
-      {aux_target=fn()=>T.carrier_aux_target_with_policy_for
-         work traversal target,
-       conversion=fn held=> #conversion held,
+      (T.carrier_aux_target_with_policy_for target)
+      {conversion=fn held=> #conversion held,
        changed=fn held=>execute_changed_with_policy(prepare_with_policy owner
          {frame= #frame held,admission= #admission held}),
-       core=core_with_policy_for work,
-       adopt=fn held=>fn proof=>
-         let val scope= #scope(F.description_with_policy_for
-               work(#frame held))
-         in D.adopt_core_with_policy_for
-           (PolicySimpleBase.expected owner scope)(#dynamic held)proof end,
-       compose=fn held=>fn local_result=>fn policy_check=>
+       core=core_with_policy_for,
+       adopt=fn held=>fn proof=>D.adopt_core_with_policy_for
+         (#dynamic held)proof,
+       compose=fn held=>fn local_result=>
          D.compose_with_policy
            {first= #conversion held,second=local_result,
-            ordinal=PolicySimpleBase.ordinal owner,check_type=policy_check},
-       active=fn()=>PolicySimpleBase.active owner,check_type=check_type})
+            ordinal=PolicySimpleBase.ordinal owner,check_type=check_type}})
 
 end

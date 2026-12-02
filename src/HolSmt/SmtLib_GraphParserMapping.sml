@@ -8,9 +8,7 @@ struct
   type node_id = int
   type slot = int
   datatype arity = Exact of int | AtMost of int
-  datatype graph_reference = Reference of
-    {owner:unit ref,node:G.node,closure:G.closure_child,free:G.node list,
-     hol_type:Type.hol_type}
+  datatype graph_reference = Reference of G.node
   datatype form =
       ExistingGraph of graph_reference
     | Constant of Term.term
@@ -30,50 +28,17 @@ struct
      hol_type:Type.hol_type,sorts:(string list * string) option,
      selector_body:(slot * node_id) option}
   datatype mapping = Mapping of
-    {owner:unit ref,graph:G.graph,scope:G.scope,epoch:int,symbols:int,
-     nodes:(node_id,entry) Redblackmap.dict,declarations:declaration list,
+    {nodes:(node_id,entry) Redblackmap.dict,declarations:declaration list,
      types:(Type.hol_type,string) Redblackmap.dict}
 
-  fun header (Mapping {graph,scope,epoch,symbols,...}) =
-    (G.validate_semantic_scope graph scope;
-     if Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-       then () else raise ERR "mapping" "Type or Term epoch changed")
-  fun reference_node (mapping as Mapping {owner,graph,scope,...})
-      (Reference {owner=held,node,closure,free,hol_type}) =
-    (if Portable.pointer_eq (owner,held) then () else
-       raise ERR "reference" "different parser mapping";
-     header mapping;
-     if G.closure_child_node graph scope closure = node then () else
-       raise ERR "reference" "graph alias endpoint changed";
-     if Type.compare (G.type_of graph node,hol_type) = EQUAL then () else
-       raise ERR "reference" "graph alias type changed";
-     List.app (fn current =>
-       if G.scope_visible graph scope (G.node_scope graph current) then ()
-       else raise ERR "reference" "free ID escaped its original scope") free;
-     node)
-  fun check_entry mapping ({form=ExistingGraph reference,...}:entry) =
-        ignore (reference_node mapping reference)
-    | check_entry _ _ = ()
-  fun validate (mapping as Mapping {nodes,...}) =
-    (header mapping;
-     Redblackmap.foldl (fn (_,value,()) => check_entry mapping value) () nodes)
-  fun validate_for expected scope
-      (mapping as Mapping {graph,scope=held,...}) =
-    (if Portable.pointer_eq (expected,graph) andalso scope=held then () else
-       raise ERR "mapping" "different expected graph or scope";
-     validate mapping)
-  fun entries (mapping as Mapping {nodes,...}) =
-    (validate mapping;List.map #2 (Redblackmap.listItems nodes))
-  fun entry (mapping as Mapping {nodes,...}) id =
-    let val _ = header mapping
-        val result = case Redblackmap.peek (nodes,id) of
-            SOME result => result
-          | NONE => raise ERR "entry" "unknown lexical node"
-        val _ = check_entry mapping result
-    in result end
-  fun declarations (mapping as Mapping {declarations,...}) =
-    (validate mapping;declarations)
-  fun types (mapping as Mapping {types,...}) = (header mapping;types)
+  fun reference_node (Reference node) = node
+  fun entries (Mapping {nodes,...}) = List.map #2 (Redblackmap.listItems nodes)
+  fun entry (Mapping {nodes,...}) id =
+    case Redblackmap.peek (nodes,id) of
+        SOME result => result
+      | NONE => raise ERR "entry" "unknown lexical node"
+  fun declarations (Mapping {declarations,...}) = declarations
+  fun types (Mapping {types,...}) = types
 
   type environment = (int * slot) list
   type memo_key = (int * int) * environment
@@ -91,25 +56,10 @@ struct
   fun freeze_with_inputs (context:Q.outbound_context)
       {graph,scope,regime,types,symbols,inputs} =
     let
-      val owner = ref ()
-      val epoch = Type.type_epoch () val signature_epoch = Term.term_epoch ()
-      fun live () =
-        (ignore ((#key context) (#goal context));
-         G.validate_semantic_scope graph scope;
-         if Type.type_epoch () = epoch andalso
-             Term.term_epoch () = signature_epoch then () else
-           raise ERR "freeze" "Type or Term epoch changed")
-      val _ = live ()
       (* Copy entries rather than retaining a caller-supplied comparator. *)
       val frozen_types = Redblackmap.foldl
         (fn (ty,name,dictionary) => Redblackmap.insert (dictionary,ty,name))
         (Redblackmap.mkDict Type.compare) types
-      val roots = #roots (#set_analysis (#analysis context))
-      val _ = List.app (fn {scope=held,node} =>
-        (if held=scope then () else
-           raise ERR "freeze" "different query scope";
-         if G.scope_visible graph scope (G.node_scope graph node) then () else
-           raise ERR "freeze" "query root escaped its original scope")) roots
       val memo = ref (Redblackmap.mkDict compare_memo)
       val nodes = ref (Redblackmap.mkDict Int.compare)
       val next_node = ref 0 val next_slot = ref 0 val next_free = ref 0
@@ -128,8 +78,7 @@ struct
       fun saved current environment =
         Redblackmap.find (!memo,key current environment)
       fun bind current environment =
-        let val _ = live ()
-            val (kind,lexical) = case (#view context) current of
+        let val (kind,lexical) = case (#view context) current of
                 Q.VariableView pair => pair
               | _ => raise ERR "freeze" "abstraction binder is not a variable"
             val identity = (#semantic_key context) current
@@ -140,7 +89,7 @@ struct
         in (dependency,(identity,slot)::environment) end
       (* Only atomic aliases use G's free-ID scan. Scanning every composite
          prefix separately would repeatedly traverse the same descendants. *)
-      fun existing current ty =
+      fun existing current =
         case (#graph_node context) current of NONE => NONE
           | SOME {node,...} =>
             if not (G.scope_visible graph scope (G.node_scope graph node))
@@ -150,14 +99,10 @@ struct
                     G.Variable _ => true | G.Constant _ => true | _ => false
                 val free = if atomic then G.free_variable_nodes graph node
                   else NONE
-                val _ = ignore ((#key context) current)
               in case free of NONE => NONE | SOME free =>
                 if List.all (fn current => G.scope_visible graph scope
                     (G.node_scope graph current)) free then
-                  SOME (ExistingGraph (Reference
-                    {owner=owner,node=node,
-                     closure=G.closure_root graph scope node,
-                     free=free,hol_type=ty}))
+                  SOME (ExistingGraph (Reference node))
                 else NONE end
       fun variable current environment kind lexical =
         let val identity = (#semantic_key context) current
@@ -175,7 +120,7 @@ struct
         end
       fun run [] = ()
         | run (Visit (current,environment)::rest) =
-            let val _ = live () val index = key current environment
+            let val index = key current environment
             in case Redblackmap.peek (!memo,index) of
                 SOME _ => run rest
               | NONE =>
@@ -188,8 +133,8 @@ struct
                           in case List.find (fn (held,_) => held=identity)
                               environment of
                               SOME (_,slot) => SOME (BoundSlot slot)
-                            | NONE => existing current ty end
-                      | Q.ConstantView _ => existing current ty
+                            | NONE => existing current end
+                      | Q.ConstantView _ => existing current
                       | _ => NONE
                 in case candidate of
                     SOME form =>
@@ -270,7 +215,6 @@ struct
       fun declaration
           ({name,arity=rank,syntax,origin,sorts,...}:S.symbol) : declaration =
         let
-          val _ = live () val _ = ignore ((#key context) syntax)
           val ty = (#type_of context) syntax
           val selector = rank=1 andalso (case origin of
               S.Ordinary original => canonical_selector original
@@ -296,17 +240,13 @@ struct
                  Abstraction {slot,body,...} => SOME (slot,body)
                | _ => raise ERR "freeze" "selector abstraction missing")
             else NONE
-          val _ = ignore ((#key context) syntax)
         in {token=name,rank=rank,arity=arity,value=value,origin=origin,
           hol_type=ty,sorts=sorts,selector_body=selector_body} end
       val declarations = List.map declaration symbols
       val inputs = List.map (fn current =>
         ((#step context) ();freeze_value current [])) inputs
-      val _ = live ()
-      val mapping = Mapping {owner=owner,graph=graph,scope=scope,
-        epoch=epoch,symbols=signature_epoch,nodes= !nodes,
-        declarations=declarations,types=frozen_types}
-      val _ = validate mapping
+      val mapping = Mapping {nodes= !nodes,declarations=declarations,
+        types=frozen_types}
     in {mapping=mapping,inputs=inputs} end
   fun freeze context {graph,scope,regime,types,symbols} =
     #mapping (freeze_with_inputs context

@@ -65,7 +65,7 @@ struct
   fun with_values action =
     let val graph=G.new () val scope=G.root_scope graph
         val context=PV.create {graph=graph,scope=scope,
-          validate=fn () => (),spend=fn _ => (),retire=fn () => ()}
+          spend=fn _ => (),retire=fn () => ()}
         val held=B.values_with_policy {context=context,graph=graph,
           scope=scope,import_limit=RP.AtMost 4096,
           literal_limit=RP.AtMost 4096,binder_limit=RP.AtMost 4096}
@@ -250,8 +250,7 @@ struct
           val calls = ref 0 val retired = ref 0
           fun spend amount = if amount <= 0 then () else
             (calls := !calls+1; if !calls=debit then raise primary else ())
-          val context = PV.create {graph=graph,scope=scope,
-            validate=fn () => (),spend=spend,
+          val context = PV.create {graph=graph,scope=scope,spend=spend,
             retire=fn () => retired := !retired+1}
           val held = B.values_with_policy {context=context,graph=graph,
             scope=scope,import_limit=RP.AtMost 4096,
@@ -424,7 +423,7 @@ struct
                 G.Application (_,x) => x | _ => raise Fail "numeral spine"
         in ensure "constructor child cache relaxed atomic leaf admission"
           (Option.isSome (failure (fn () =>
-            PV.graph_leaf context (G.root_scope graph) child))) end)
+            PV.graph_leaf context child))) end)
       val _=OK ()
       val _=tprint "Polymorphic FP operands retain exact declared types"
       val poly_ty=Type.mk_thy_type {Thy="smtfloat",Tyop="smtfp",
@@ -486,7 +485,6 @@ struct
            end);
          with_values (fn graph => fn _ => fn backend =>
            let val (_,stats)=G.with_node_statistics graph
-                 (G.root_scope graph)
                  (fn () => growth backend logic name seed)
            in ensure "value scalar route expanded into native graph"
              (#node_creations stats<100) end)))
@@ -503,7 +501,7 @@ struct
               G.unfolded_nodes graph G.RawNodes 200000 value=SOME 200001)
            end);
          with_values (fn graph => fn _ => fn backend =>
-           let val (_,stats)=G.with_node_statistics graph (G.root_scope graph)
+           let val (_,stats)=G.with_node_statistics graph
                  (fn () => parsed backend exact "QF_LIA" text)
            in ensure "compound value index was realized"
              (#node_creations stats<100) end))) [false,true]
@@ -543,7 +541,7 @@ struct
       val _=List.app (check backend (G.representative graph)) texts
       val _=G.close_scope graph scope
       val graph=G.new () val scope=G.root_scope graph
-      val context=PV.create {graph=graph,scope=scope,validate=fn () => (),
+      val context=PV.create {graph=graph,scope=scope,
         spend=fn _ => (),retire=fn _ => ()}
       val held=B.values_with_policy {context=context,graph=graph,scope=scope,
         import_limit=cap,literal_limit=cap,binder_limit=cap}

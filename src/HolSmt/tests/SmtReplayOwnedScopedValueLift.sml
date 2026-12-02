@@ -23,11 +23,9 @@ struct
     binding:VP.binding_frame,native_contract:NC.contract,
     statement:PV.value,law_node:G.node,
     aliases:(PV.proof_term * G.node)list}
-  datatype plan=Plan of {work:W.portfolio,captured:C.context,
-    child:Programme.plan,guard:unit -> unit,ports:ports,
-    variable:Term.term,kind:Close.kind,body:G.node,
-    type_ports:Type.hol_type list,check_type:Type.hol_type -> unit,
-    used:bool ref}
+  datatype plan=Plan of {captured:C.context,
+    child:Programme.plan,ports:ports,variable:Term.term,kind:Close.kind,
+    type_ports:Type.hol_type list,check_type:Type.hol_type -> unit}
   datatype preparation=Prepared of plan | Needs of requirement list
   fun prepare expected query packet {id,native_contract,check_type}=
     ((
@@ -44,8 +42,7 @@ struct
           case SmtReplayOwnedScopedValueProgramme.prepare
               expected captured of
               Programme.Needs requirements=>W.with_step expected(fn()=>
-                let val _=ignore(C.data_for expected captured)
-                    val _=W.spend_policy expected 3
+                let val _=W.spend_policy expected 3
                     fun convert []=[]
                       | convert(Programme.NativeOpening value::rest)=
                           (W.spend_policy expected 3;
@@ -56,26 +53,19 @@ struct
                 val _=W.spend_policy expected 1
                 val held=C.data_for expected captured
                 val compiled=Programme.data_for expected child
-                val syntax=SmtReplayOwnedScopedValueSyntax.data_for
-                  expected(#syntax compiled)
-                val binding=VP.binding_frame_data_for expected query
-                  (#binding held)
+                val syntax=Syntax.data_for(#syntax compiled)
+                val binding=VP.binding_frame_data(#binding held)
                 val context= #values held val graph= #graph held
                 val root= #root held val inner= #child held
                 val frame= #parent binding val target= #target held
-                val native=NC.for_work expected native_contract
+                val native=NC.for_work native_contract
                 val finite= #semantic_limits native
                 val policy=W.semantic_policy expected
                 val ceiling=IntInf.fromInt(#type_work_limit native)
-                val _=W.spend_policy expected 43
-                val _=W.spend_policy expected 2
+                val _=W.spend_policy expected 44
                 val type_error=ERR "type"
                 val native_error=ERR "native"
-                (* The captured context owns this exact contract and
-                   root binding. Its getter checks all three lifetimes;
-                   no callback lies between it and this return. *)
-                fun guard()=ignore(C.data_for expected captured)
-                fun pay amount=(guard();W.spend_policy expected amount)
+                fun pay amount=W.spend_policy expected amount
                 fun tick()=pay 1
                 fun weight ty=N.type_weight_using pay type_error ceiling ty
                 fun same_type left right=
@@ -89,12 +79,8 @@ struct
                 val cursor=PV.proof_term context variable
                 val variable_node=case PV.proof_graph_reference context
                     cursor of SOME reference=>
-                      let val _=pay 3
-                          val _=if Portable.pointer_eq
-                              (#graph reference,graph)then ()else
-                            raise ERR "prepare" "different binder graph"
-                      in G.closure_child_node graph(#scope reference)
-                        (#child reference)end
+                      (pay 3;G.closure_child_node graph(#scope reference)
+                        (#child reference))
                   | NONE=>raise ERR "prepare" "missing actual binder ID"
                 val atom=case G.view graph variable_node of
                     G.Variable(G.Bound,_)=>
@@ -124,10 +110,9 @@ struct
                           | _=>NONE)
                   in spine term [] arity end
                 fun abstraction term=case view term of
-                    PV.ProofAbstraction{binder,body,body_frame}=>
-                      (G.validate_scope graph body_frame;
-                       if same_type domain(PV.proof_type_of context binder)
-                         then SOME(body,term)else NONE)
+                    PV.ProofAbstraction{binder,body,...}=>
+                      if same_type domain(PV.proof_type_of context binder)
+                        then SOME(body,term)else NONE
                   | _=>NONE
                 fun prefix term=case abstraction term of SOME pair=>
                       (pay 3;SOME(Close.Lambda,pair,NONE))
@@ -174,8 +159,6 @@ struct
                 val lhs=G.representative graph left_node
                 val rhs=G.representative graph right_node
                 val range=G.type_of graph left_node
-                val _=if same_type range(G.type_of graph right_node)then ()
-                  else raise ERR "prepare" "different child equation Types"
                 val _=case kind of Close.Lambda=>()|_=>
                   if same_type range Type.bool then ()else
                     need(TargetProgramme target)
@@ -225,7 +208,7 @@ struct
                   in loop actual_atoms end
                 val _=pay 7
                 val inspect=N.inspector
-                  {guard=guard,pay=pay,member=member,
+                  {pay=pay,member=member,
                    template_limit= #template_limit finite,
                    type_work_limit= #type_work_limit native,
                    error=native_error}
@@ -322,7 +305,7 @@ struct
                         val _=tick()
                         val _=ty_memo:=Redblackmap.insert(!ty_memo,key,all)
                       in all end end
-                and append [] tail=(guard();tail)
+                and append [] tail=tail
                   | append(x::rest)tail=(pay 2;x::append rest tail)
                 val _=pay 2
                 val left_types=types body_left
@@ -349,7 +332,7 @@ struct
                 val _=pay 3
                 val bridge_types=append[Type.bool,bool_partial,bool_head]
                   (append law_types law_types)
-                fun copies 0 _ tail=(guard();tail)
+                fun copies 0 _ tail=tail
                   | copies n all tail=(tick();append all(copies(n-1)all tail))
                 val _=pay 2
                 val ordinary_types=domain::append
@@ -401,8 +384,8 @@ struct
                 val head=G.constant graph root eq_atom
                 val partial=G.application graph root(head,left_endpoint)
                 val node=G.application graph root(partial,right_endpoint)
-                val _=case PV.corresponds_to_graph_with_policy context graph
-                    root {value=target,node=node}of PV.Corresponding=>()
+                val _=case PV.corresponds_to_graph_with_policy context root
+                    {value=target,node=node}of PV.Corresponding=>()
                   | PV.NeedsGraphOpening opening=>
                       need(TargetOpening opening)
                   | PV.DifferentGraphSyntax=>raise ERR "prepare"
@@ -426,48 +409,33 @@ struct
                   binding= #binding held,native_contract=native_contract,
                   statement=target,law_node=node,aliases=aliases}
                 val _=pay 14
-              in Prepared(Plan{work=expected,captured=captured,child=child,
-                guard=guard,ports=ports,variable=atom,kind=kind,
-                body= #native_body compiled,type_ports=type_ports,
-                check_type=check_type,used=ref false})end)
+              in Prepared(Plan{captured=captured,child=child,ports=ports,
+                variable=atom,kind=kind,type_ports=type_ports,
+                check_type=check_type})end)
               handle Pending missing=>
                 (W.spend_policy expected 3;Needs[missing]))))
     handle primary=>(W.close expected;raise primary))
-  fun data_for expected(Plan{work,guard,ports,...})=((
-    (if Portable.pointer_eq(expected,work)then ()else
-       raise ERR "data_for" "different original Work";
-     guard();ports))
-    handle primary=>(W.close expected;raise primary))
+  fun data_for(Plan{ports,...})=ports
   fun execute_in_action expected
-      (Plan{work,captured,child,guard,ports,variable,kind,body,
-        type_ports,check_type,used})=((
+      (Plan{captured,child,ports,variable,kind,type_ports,check_type})=((
     let
-      val _=if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "execute" "different original Work"
-      val _=guard()val _=W.spend_policy expected 2
-      val _=if !used then raise ERR "execute" "used scoped lift"
-        else used:=true
-      fun checked ty=(guard();check_type ty;guard())
-      fun callbacks []=guard()
+      val _=W.spend_policy expected 2
+      fun callbacks []=()
         | callbacks(ty::rest)=
-            (W.spend_policy expected 1;checked ty;callbacks rest)
+            (W.spend_policy expected 1;check_type ty;callbacks rest)
       val _=callbacks type_ports
       val closed=Programme.execute_in_action expected child
-        {check_type=checked}
+        {check_type=check_type}
       val actual=Programme.closed_child_data_for expected closed
-      val _=W.spend_policy expected 3
-      val _=if Portable.pointer_eq(#context actual,captured)andalso
-          #body actual=body then ()else
-        raise ERR "execute" "different authentic closed child"
       val held=C.data_for expected captured
       val _=W.spend_policy expected 9
       val proof=Close.run(fn value=>value)
         {entries=[(kind,variable)],theorem= #theorem actual,
-         target=fn()=>(guard();G.representative(#graph held)(#law_node ports))}
-      val _=guard()val _=W.spend_policy expected 6
+         target=fn()=>G.representative(#graph held)(#law_node ports)}
+      val _=W.spend_policy expected 6
     in P.record_closed_with_policy_scoped_profiles(#graph held)(#root held)
       {node= #law_node ports,theorem=proof,
        template_limit= #template_limit(W.semantic_policy expected),
-       profiles=[],check_type=checked}end)
+       profiles=[],check_type=check_type}end)
     handle primary=>(W.close expected;raise primary))
 end

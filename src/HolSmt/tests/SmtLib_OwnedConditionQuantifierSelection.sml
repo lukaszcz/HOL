@@ -6,61 +6,33 @@ struct
   structure C=SmtLib_OwnedNamedContextSeeds
   structure O=SmtLib_OwnedContextImpCanon
   structure Conditional=SmtLib_OwnedConditionalPredicate
-  structure Scope=SmtReplayOwnedScopeReceipt
   structure G=SmtReplayGraph
   val _=SmtReplayProof.prepare_source_conditional_post_metadata
   val _=SmtLib_OwnedConditionalPredicate.completed_for
-  val ERR=Feedback.mk_HOL_ERR "SmtLib_OwnedConditionQuantifierSelection"
   datatype decision=Identity | Singleton of Term.term | NotCovered of string
   datatype selection=Selection of
-    {work:W.portfolio,completed:Conditional.completed,
-     metadata:P.source_conditional_post_metadata,
-     slices:C.context_origin_metadata list,
-     evidence:P.source_condition_evidence,
+    {evidence:P.source_condition_evidence,
      selected:Term.term list,decision:decision,
      condition_variables:Term.term list,equation_variables:Term.term list,
      hypothesis_variables:Term.term list,unknown:G.node list}
   fun protect expected action=action()handle primary=>
     (W.close expected;raise primary)
-  fun live expected completed metadata slices=
-    (ignore(Conditional.completed_for expected completed);
-     ignore(P.source_conditional_post_metadata_for expected metadata);
-     List.app(fn slice=>ignore(C.context_origin_metadata_for
-       expected slice))slices)
-  fun selection_for expected
-      (Selection{work,completed,metadata,slices,evidence,selected,decision,
-        condition_variables,equation_variables,hypothesis_variables,unknown})=
-    protect expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "selection" "foreign expected Work";
-       live expected completed metadata slices;
-       {evidence=evidence,selected=selected,decision=decision,
-        condition_variables=condition_variables,
-        equation_variables=equation_variables,
-        hypothesis_variables=hypothesis_variables,unknown=unknown}))
+  fun selection_for (Selection value)=value
   fun prepare expected{completed,check_type}=
     protect expected(fn()=>
       let val cd=Conditional.completed_for expected completed
           val metadata=P.prepare_source_conditional_post_metadata
             expected(#lower cd)
           val d=P.source_conditional_post_metadata_for expected metadata
-          val context=O.receipt_context_for expected(#incoming cd)
-          val original=C.context_metadata_for expected context
-          val current=Scope.description_for expected(#frame cd)
-          val old=Scope.description_for expected(#frame original)
-          val _=if Portable.pointer_eq(#graph current,#graph old)then ()else
-            raise ERR "selection" "foreign authentic context graph"
+          val context=O.receipt_context_for(#incoming cd)
           (* Each genuine C resolver owns its action. No nested action in
              the later paid set union or any action-free result getter. *)
           val slices=case #reason d of SOME _=>[] | NONE=>
-            List.map(fn node=>
-              (ignore(Conditional.completed_for expected completed);
-               C.prepare_context_origin_metadata expected context node))
+            List.map(C.prepare_context_origin_metadata expected context)
               (#unknown d)
-          fun guard()=live expected completed metadata slices
           val (hypothesis_variables,unknown,selected,decision)=
             W.with_step expected(fn()=>
-            let fun tick n=(guard();W.spend expected n)
+            let fun tick n=W.spend expected n
                 val _=tick 2
                 val resolved_types=ref([]:Type.hol_type list)
                 fun profile retain ty=
@@ -79,9 +51,7 @@ struct
                                   in pending(Args::args::rest)end)
                   in pending[[ty]]end
                 fun actual retain term=
-                  (tick 4;if Term.is_var term andalso
-                      Term.uptodate_term term then ()else raise ERR
-                     "selection" "metadata is not an actual typed VARIABLE";
+                  (tick 4;
                    profile retain(Term.type_of term);
                    tick(String.size(#1(Term.dest_var term))+1))
                 fun equal a b=
@@ -127,23 +97,18 @@ struct
                           else Singleton variable
                       | _=>NotCovered
                           "multiple selected variables need right fold"
-                (* Policies see only a completed metadata portfolio. Every
-                   callback has SAME completed O/Scope backing fences. *)
+                (* Policies see only a completed metadata portfolio. *)
                 fun reverse values result=
                   (tick 1;case values of []=>result
                    | ty::rest=>(tick 3;reverse rest(ty::result)))
-                fun policy ty=(guard();check_type ty;guard())
                 val _=case decision of NotCovered _=>() | _=>
                   let val types=reverse(!resolved_types)[]
-                  in List.app policy(#types d);List.app policy types end
-                val _=guard()
+                  in List.app check_type(#types d);
+                     List.app check_type types end
             in(variables,List.rev unknown,selected,decision)end)
-          val result=Selection{work=expected,completed=completed,
-            metadata=metadata,slices=slices,evidence= #evidence cd,
+      in Selection{evidence= #evidence cd,
             selected=selected,decision=decision,
             condition_variables= #condition_variables d,
             equation_variables= #equation_variables d,
-            hypothesis_variables=hypothesis_variables,unknown=unknown}
-          val _=ignore(selection_for expected result)
-      in result end)
+            hypothesis_variables=hypothesis_variables,unknown=unknown} end)
 end

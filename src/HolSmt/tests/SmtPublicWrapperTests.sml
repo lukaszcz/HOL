@@ -52,7 +52,7 @@ struct
                  else NONE
              | _ => NONE)
         | _ => NONE
-    in C.with_schema_statistics graph scope (fn () =>
+    in C.with_schema_statistics graph (fn () =>
       GP.discover_from_sources graph scope sources
         {import_limit=cap,revisit=false,check_type=fn _ => (),
          conversion=propose}) end
@@ -71,8 +71,7 @@ struct
       val p = Term.mk_var ("public_wrapper_p",Type.bool)
       val original = nest depth p
       val goal = ([original,original],original)
-      val held = ref (NONE :
-        (G.graph * G.scope * Term.term list) option)
+      val held = ref (NONE : Term.term list option)
       val discoveries = ref 0
       fun discover sources =
         let
@@ -102,7 +101,7 @@ struct
               | _ => false) andalso
              (if depth = 0 then Term.aconv original processed else
                 not (Term.aconv original processed)))
-          val _ = held := SOME (graph,scope,canonical)
+          val _ = held := SOME canonical
         in validation end
       (* These Boolean proofs need no additional Z3 local/NNF laws.
          CPC uses its existing bounded reconstruction worker. *)
@@ -120,7 +119,7 @@ struct
       (* Inspect THIS theorem, not a lower-level replay result or TAC_PROOF
          reconstruction which could hide a conclusion/Hyp transport. *)
       val theorem = justify []
-      val (graph,scope,canonical) = valOf (!held)
+      val canonical = valOf (!held)
       val hypotheses = Thm.hyp theorem
       val _ = require "tactic justification lost exact original Goal/Hyp"
         (ptr (Thm.concl theorem) original andalso
@@ -131,9 +130,7 @@ struct
         (clean theorem)
       val _ = Library.check_oracle_tags
         "SmtPublicWrapperTests" "public_case" theorem
-    in require "public invocation was reused or did not retire its owner"
-      (!discoveries = 1 andalso
-       Option.isSome (refusal (fn () => G.validate_scope graph scope))) end
+    in require "public invocation was reused" (!discoveries = 1) end
 
   (* Poly/ML may attach fresh exception locations; compare constructors and
      retained payloads rather than the runtime exception wrapper pointer. *)
@@ -149,16 +146,13 @@ struct
      No fabricated response, proof text or phase envelope is used here. *)
   fun public_failure engine owned (label,primary,terminal) =
     let
-      val held = ref (NONE : (G.graph * G.scope) option)
       val held_work = ref NONE
       val hits = ref 0
       val discoveries = ref 0
       fun abort () = (hits := !hits + 1; raise primary)
-      fun remember sources =
-        (discoveries := !discoveries + 1;
-         held := SOME (S.owning_graph sources,S.owning_scope sources))
+      fun remember () = discoveries := !discoveries + 1
       fun discover sources =
-        (remember sources;
+        (remember ();
          GP.discover_from_sources (S.owning_graph sources)
            (S.owning_scope sources) sources
            {import_limit=cap,revisit=false,check_type=fn _ => (),
@@ -170,7 +164,7 @@ struct
            check_type=fn _ => (),scope_opened=fn _ => ()}
           (fn produce =>
             let fun discover sources =
-                  let val _ = remember sources
+                  let val _ = remember ()
                       val result = produce sources
                       val _ = held_work := SOME (#work result)
                   in result end
@@ -217,10 +211,8 @@ struct
            else same_primary primary actual andalso
              SmtResource.terminal_diagnostic_exception actual = terminal
          | _ => false)
-      val (graph,scope) = valOf (!held)
     in require "public failure repeated callbacks or leaked graph/Work"
       (!hits = 1 andalso !discoveries = 1 andalso
-       Option.isSome (refusal (fn () => G.validate_scope graph scope)) andalso
        (case !held_work of NONE => not owned
         | SOME work => #retired (SmtReplayInvocationWork.audit work))) end
 
@@ -294,12 +286,11 @@ struct
     in case outcome of Exn.Exn primary => raise primary
       | Exn.Res result => (Exn.release cleanup;result) end
 
-  fun reject_candidate expected session goal graph scope theorem =
+  fun reject_candidate expected session goal theorem =
     let val denied = refusal (fn () => WS.accept session theorem)
     in require "raw candidate bypassed Source fence or failed elsewhere"
       (denied = SOME expected andalso
-       Option.isSome (refusal (fn () => G.validate_scope graph scope))
-       andalso refusal (fn () => WS.audit session goal theorem) =
+       refusal (fn () => WS.audit session goal theorem) =
          SOME "solver result has not been Source-checked") end
 
   fun add_hyp hypothesis theorem =
@@ -312,7 +303,7 @@ struct
       fun check label expected candidate = test label (fn () =>
         with_session (changed ())
           (fn (graph,scope,sources,session,goal,good) =>
-            reject_candidate expected session goal graph scope
+            reject_candidate expected session goal
               (candidate graph scope sources good)))
       val _ = check "Source session rejects an unrelated conclusion"
         "source conclusion was not retained exactly"
@@ -354,15 +345,26 @@ struct
             val original = boolSyntax.mk_forall (x,x)
             val renamed = boolSyntax.mk_forall (y,y)
           in with_session original
-            (fn (graph,scope,_,session,goal,good) =>
+            (fn (_,_,_,session,goal,good) =>
               let val candidate = Thm.EQ_MP
                     (Thm.ALPHA original renamed) good
                   val _ = require "alpha negative was not alpha-only"
                     (Term.aconv original (Thm.concl candidate) andalso
                      not (ptr original (Thm.concl candidate)))
               in reject_candidate "source conclusion was not retained exactly"
-                session goal graph scope candidate end)
+                session goal candidate end)
           end)
+      val _ = test "Audit rejects a substituted return theorem"
+        (fn () => with_session (changed ())
+          (fn (_,_,_,session,goal,good) =>
+            let
+              val _ = WS.accept session good
+              val other = add_hyp
+                (Term.mk_var ("public_wrapper_early_private",Type.bool)) good
+            in require "accepted audit accepted a replaced checked result"
+              (not (ptr other good) andalso
+               refusal (fn () => WS.audit session goal other) =
+                 SOME "solver returned a different theorem") end))
       val _ = test "Retired audit rejects a substituted return theorem"
         (fn () => with_session (changed ())
           (fn (_,_,_,session,goal,good) =>

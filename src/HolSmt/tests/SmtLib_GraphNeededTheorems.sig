@@ -20,17 +20,9 @@ sig
     {law : SmtLib_GraphSelectedAuxiliary.receipt,
      conversion : SmtReplayOwnedTransport.conversion,ordinal : int}
     -> normalized
-  (* Semantic reuse only. The consuming fixed producer must separately
+  (* A completed normalization may be reused for a later request of the
+     same original law; the consuming fixed producer must separately
      retain its exact policy and replay every required consumer callback. *)
-  val validate_reuse : pending -> normalized -> unit
-  (* Exact same owner/request/lifetime obligations as validate_reuse.
-     Full pure backing checks rerun whenever the authentic graph revision
-     changes; cached proof data remains opaque within its original owner. *)
-  val validate_reuse_cached : pending -> normalized -> unit
-  val reuse : pending ->
-    {completed : normalized,
-     selection : SmtLib_GraphNumericStock.selection,ordinal : int}
-    -> normalized
   val resume : pending -> normalized list -> result
   (* Exact selected original laws, ordered by the legacy theorem comparator.
      These are requests, not normalized facts or legacy fallback authority. *)
@@ -61,12 +53,6 @@ sig
   val normalize_result_with_policy : policy_pending ->
     {law:SmtLib_GraphSelectedAuxiliary.policy_receipt,
      conversion:SmtReplayOwnedTransport.policy_conversion,ordinal:int} ->
-    policy_normalized
-  val validate_reuse_cached_with_policy :
-    policy_pending -> policy_normalized -> unit
-  val reuse_with_policy : policy_pending ->
-    {completed:policy_normalized,
-     selection:SmtLib_GraphNumericStock.selection,ordinal:int} ->
     policy_normalized
   val resume_with_policy :
     policy_pending -> policy_normalized list -> policy_result

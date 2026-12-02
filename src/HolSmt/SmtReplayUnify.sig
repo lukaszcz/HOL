@@ -16,8 +16,8 @@ sig
   (* Only explicitly listed SolverFlexible nodes visible in this scope solve.
      Other variables remain rigid. Failure produces no theorem. Caller
      admission owns bounded binder/type work; an unknown opaque dependency
-     requests admission rather than claiming absence. Foreign nodes/scopes
-     and invalid flexibility permissions are programming errors (HOL_ERR). *)
+     requests admission rather than claiming absence. Invalid flexibility
+     permissions are programming errors (HOL_ERR). *)
   val unify : SmtReplayGraph.graph ->
     {scope : SmtReplayGraph.scope, flexible : SmtReplayGraph.node list,
      equations : (SmtReplayGraph.node * SmtReplayGraph.node) list} -> outcome
@@ -36,8 +36,6 @@ sig
     {scope : SmtReplayGraph.scope, flexible : SmtReplayGraph.node list,
      equations : (SmtReplayGraph.node * SmtReplayGraph.node) list,
      binders : (SmtReplayGraph.node * SmtReplayGraph.node) list} -> outcome
-  val validate_result : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    result -> unit
 
   (* Retain the acyclic dependency order; residues may mention earlier/later
      assignments. These assumptions are solver obligations, never syntax
@@ -48,7 +46,6 @@ sig
      including variables discovered only by demanded binder callbacks. *)
   val roots : result -> SmtReplayGraph.node list
   val context : result -> Term.term
-  (* Executable context/proof access rejects a closed result scope. *)
   val proofs : result ->
     ((SmtReplayGraph.node * SmtReplayGraph.node) * Thm.thm) list
   (* Exact dependency leaf projection from the recorded split tree. *)

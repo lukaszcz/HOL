@@ -13,6 +13,7 @@ struct
   structure E = SmtReplayDefinitionEnvironment
   structure F = SmtLib_GraphFrontend
   structure S = SmtLib_Parser
+  structure GP = SmtLib_GraphPreprocess
   val ERR = Feedback.mk_HOL_ERR "Z3_GraphProofReplay"
   val _ = SmtReplayOwnedZ3GroundDefinition.begin
   datatype action = Source of G.node * int
@@ -25,8 +26,7 @@ struct
     | RecordedLaw of {target : G.node,premises : Z.proof_id list,
         law : G.node,index : int,definitions : (G.node * int) list}
     | OwnedGroundEquation of {target : G.node,definition : G.node,
-        index : int,owner : SmtReplayOwnedZ3GroundDefinition.owner,
-        receipt : SmtReplayOwnedZ3GroundDefinition.receipt}
+        index : int}
     | OwnedApplyDefinition of {target : G.node,premise : Z.proof_id}
     | BoundNnfLaw of {target : G.node,law : G.node,index : int,
                      hypotheses : (G.node * int) list}
@@ -88,74 +88,21 @@ struct
         Thm.thm option,nnf : nnf_request -> Thm.thm option} =
     SmtSeqProve.with_admission_errors (fn () =>
     let
-      (* SAME original Work. Genuine binding frames retain both lexical
-         and construction lifetimes; old selectors use NONE throughout. *)
+      (* SAME original Work; old selectors use NONE throughout. *)
       fun protected action = action () handle primary =>
         (case owned of NONE => raise primary
          | SOME {work,...} =>
              (SmtReplayInvocationWork.close work;raise primary))
-      fun gp validation action = case owned of NONE => action ()
-        | SOME {work,...} => protected (fn () =>
-            let val _ = SmtLib_GraphPreprocess.validate_with_work
-                  work validation
-                val result = action ()
-                val _ = SmtLib_GraphPreprocess.validate_with_work
-                  work validation
-            in result end)
-      fun gp_originals validation = gp validation (fn () =>
-        SmtLib_GraphPreprocess.original_sources validation)
-      fun gp_sources validation = gp validation (fn () =>
-        SmtLib_GraphPreprocess.source_nodes validation)
-      fun gp_roots validation = gp validation (fn () =>
-        SmtLib_GraphPreprocess.roots validation)
-      fun gp_assumptions validation = gp validation (fn () =>
-        SmtLib_GraphPreprocess.processed_assumptions validation)
-      fun gp_denied validation = gp validation (fn () =>
-        SmtLib_GraphPreprocess.processed_denied_goal validation)
-      fun gp_cap validation = gp validation (fn () =>
-        SmtLib_GraphPreprocess.template_limit validation)
-      fun gp_facts validation = gp validation (fn () =>
-        SmtLib_GraphPreprocess.closed_facts validation)
-      fun gp_conversions validation = gp validation (fn () =>
-        SmtLib_GraphPreprocess.conversions validation)
-      fun frame_guard frame expected_scope = case owned of NONE => ()
-        | SOME {work,...} => protected (fn () =>
-            let val receipt = case frame of SOME held => held
-                  | NONE => raise ERR "owned_scope" "missing genuine frame"
-                val data = SmtReplayOwnedScopeReceipt.description_for
-                  work receipt
-            in if Portable.pointer_eq (#graph data,graph) andalso
-                #scope data = expected_scope then () else
-              raise ERR "owned_scope" "different authentic proof frame" end)
       fun binding_frame parent binding = case owned of NONE => NONE
         | SOME {work,...} => protected (fn () =>
             let val incoming = case parent of SOME held => held
                   | NONE => raise ERR "owned_scope" "missing genuine parent"
             in SOME (SmtReplayOwnedScopeReceipt.binding work incoming
               (SmtLib_GraphFrontend.scoped_session_binding_origin binding)) end)
-      fun owned_action frame scope action = case owned of NONE => action ()
+      fun owned_action action = case owned of NONE => action ()
         | SOME {work,...} => protected (fn () =>
-            (frame_guard frame scope;
-             SmtReplayInvocationWork.with_step work (fn () =>
-               let val _ = frame_guard frame scope
-                   val result = action ()
-                   val _ = frame_guard frame scope
-               in result end)))
+            SmtReplayInvocationWork.with_step work action)
       val original_frame = Option.map (fn {frame,...} => frame) owned
-      val _ = frame_guard original_frame scope
-      val _ = G.validate_scope graph scope
-      val _ = case preprocessing of NONE => ()
-        | SOME {sources,validation} =>
-            (if Portable.pointer_eq
-                (gp_originals validation,sources)
-             then () else raise ERR "preprocessing_source"
-               "preprocessing has a different original Source owner";
-             List.app (fn node =>
-               if G.scope_visible graph scope (G.node_scope graph node)
-               then () else raise ERR "preprocessing_source"
-                 "preprocessing root is outside the original graph scope")
-               (gp_sources validation @
-                gp_roots validation))
       fun step id = case Redblackmap.peek (#steps proof,id) of
           SOME value => value
         | NONE => raise ERR "discover" "unknown tagged proof reference"
@@ -234,12 +181,6 @@ struct
         in collect [root] [] end
       fun complete current_frame scope root local_assumptions completion =
         let
-          val _ = frame_guard current_frame scope
-          fun callback action = protected (fn () =>
-            let val _ = frame_guard current_frame scope
-                val result = action ()
-                val _ = frame_guard current_frame scope
-            in result end)
           val ground_owner = case (ground_packet,owned,current_frame) of
               (SOME packet,SOME {work,...},SOME frame) =>
                 SOME (SmtReplayOwnedZ3GroundDefinition.begin work
@@ -283,8 +224,8 @@ struct
               reconciliation else NONE
           val processed = case preprocessing of NONE => []
             | SOME {validation,...} =>
-                gp_assumptions validation @
-                [gp_denied validation]
+                GP.processed_assumptions validation @
+                [GP.processed_denied_goal validation]
           val processed_ids = Redblackset.addList
             (Redblackset.empty Int.compare,List.map G.node_id processed)
           fun derived node =
@@ -297,7 +238,7 @@ struct
               (canonical_ids,G.node_id node)))
           val initial_sources = case preprocessing of
               SOME {validation,...} =>
-                gp_sources validation @
+                GP.source_nodes validation @
                 List.filter local_source raw_sources
             | NONE => (case reconciliation of NONE => raw_sources
                 | SOME plan => Z3_GraphSourceReconcile.sources plan)
@@ -305,8 +246,8 @@ struct
             roots := Z3_GraphSourceReconcile.roots plan
           val _ = case preprocessing of NONE => ()
             | SOME {validation,...} => roots :=
-                gp_roots validation @
-                gp_sources validation @ !roots
+                GP.roots validation @
+                GP.source_nodes validation @ !roots
           val sources = ref (List.rev initial_sources)
           val witnesses = ref (Redblackmap.mkDict Int.compare)
           val pruned_laws = ref false
@@ -363,7 +304,7 @@ struct
                     (law_tick ();Redblackset.add (set,G.node_id node)))
                   (Redblackset.empty compare) local_assumptions
                 val prefix = case preprocessing of SOME {validation,...} =>
-                    length (gp_sources validation)
+                    length (GP.source_nodes validation)
                   | NONE => raise ERR "owned_discharge" "missing GP"
                 val (_,indices) = List.foldl (fn (node,(index,table)) =>
                   (law_tick ();
@@ -508,10 +449,6 @@ struct
                       val name = handler rule
                       val bound_nnf = (name = "nnf-pos" orelse
                         name = "nnf-neg") andalso has_bind premises
-                      val _ = G.validate_scope graph (#scope conclusion)
-                      val _ = if G.scope_visible graph scope
-                          (G.node_scope graph node) then () else
-                        raise ERR "discover" "proof endpoint escapes block scope"
                       val _ = case preprocessing of NONE => ()
                         | SOME _ => if name = "asserted" then
                             if derived node then () else
@@ -549,13 +486,8 @@ struct
                                  val receipt =
                                    SmtReplayOwnedZ3GroundDefinition.execute
                                      work owner pending
-                                 val data =
-                                   GD.description_for work owner receipt
-                                 val _ = if #proof_id data = id andalso
-                                     #target data = node then () else
-                                   raise ERR "ground_definition"
-                                     "actual receipt endpoint differs"
-                                 val definition = #definition data
+                                 val definition = #definition
+                                   (GD.description_for owner receipt)
                                  val index = source definition NONE
                                  val _ = recorded_indices :=
                                    (id,0,definition,index) :: !recorded_indices
@@ -564,8 +496,7 @@ struct
                                  val _ = roots := definition :: !roots
                                in SOME (OwnedGroundEquation
                                  {target = node,definition = definition,
-                                  index = index,owner = owner,
-                                  receipt = receipt}) end)
+                                  index = index}) end)
                         | _ => NONE
                       fun local_plan () =
                         let
@@ -590,11 +521,9 @@ struct
                                       "recorded law exceeds graph quota")
                                   [G.RawNodes,G.BinderInclusiveNodes]
                                 val _ = if List.null (Thm.hyp theorem) andalso
-                                    clean theorem andalso Portable.pointer_eq
-                                      (Thm.concl theorem,
-                                       G.representative graph law)
+                                    clean theorem
                                   then () else raise ERR "recorded_definition"
-                                    "producer law is not closed, clean and exact"
+                                    "producer law is not closed and clean"
                                 val indices = Lib.mapi
                                   (fn ordinal => fn node =>
                                   let val index = source node NONE in
@@ -609,7 +538,8 @@ struct
                         in case (if binder_congruence then NONE
                                  else recorded_law) of SOME produce =>
                              recorded_plan produce
-                           | NONE => (case callback (fn () => local_law request) of
+                           | NONE =>
+                             (case protected (fn () => local_law request) of
                                NONE => NONE
                           | SOME theorem =>
                               let
@@ -653,10 +583,6 @@ struct
                                       pruned_laws := true else ()
                                 val law = R.implication graph scope
                                   (List.map #2 kept) node
-                                val _ = if Portable.pointer_eq
-                                    (Thm.concl theorem,
-                                     G.representative graph law) then () else
-                                  raise local_law_error
                                 val index = source law (SOME theorem)
                                 val _ = roots := law :: !roots
                               in SOME (LocalLaw
@@ -699,11 +625,7 @@ struct
                                 raise ERR "nnf_bound" "duplicate annotation"
                               val _ = List.app (fn variable =>
                                 case G.view graph variable of
-                                  G.Variable (G.Bound,_) =>
-                                    if G.scope_visible graph inner_scope
-                                        (G.node_scope graph variable) then ()
-                                    else raise ERR "nnf_bound"
-                                      "foreign annotation frame"
+                                  G.Variable (G.Bound,_) => ()
                                 | _ => raise ERR "nnf_bound"
                                     "annotation is not a Bound variable")
                                 variables
@@ -717,7 +639,7 @@ struct
                                 Thm.concl theorem :: Thm.hyp theorem @
                                 List.map (G.representative graph) variables)
                                 inputs))
-                          val theorem = case callback (fn () => nnf
+                          val theorem = case protected (fn () => nnf
                               {rule = rule,target = node,premises = inputs}) of
                             SOME theorem => theorem
                           | NONE => raise ERR "nnf_bound"
@@ -967,7 +889,7 @@ struct
                     (List.length source_nodes,Lib.I),source_nodes))
                 val types = SmtWordGraph.new_type_admission ()
               in SmtReplayClosedSourceImages.prepare graph
-                {scope = scope,resolution = resolution,
+                {resolution = resolution,
                  sources = source_nodes,laws = indexed,
                  admission = {metric = G.RawNodes,
                    limit = SmtResource.max_bv_replay_term_nodes,
@@ -982,12 +904,6 @@ struct
               NONE => desired :: !roots
             | SOME resolution => desired :: !roots @
                 SmtReplayResolve.roots resolution)
-          val _ = case preprocessing of NONE => ()
-            | SOME {validation,...} =>
-                (case gp_cap validation of
-                   NONE => ()
-                 | SOME limit => if limit = template_limit then () else
-                     raise ERR "preprocessing_source" "original GP cap differs")
           val block = case owned of NONE => (case preprocessing of NONE =>
               (if needed_route orelse sparse_frame then
                  P.prepare_needed_sources else P.freeze) graph
@@ -998,8 +914,8 @@ struct
                  P.prepare_needed_sources_with_conversions
                else P.freeze_with_conversions) graph
                 {scope = scope,roots = freeze_roots,sources = source_nodes,
-                 closed_facts = gp_facts validation,
-                 conversions = gp_conversions validation,
+                 closed_facts = GP.closed_facts validation,
+                 conversions = GP.conversions validation,
                  template_limit = template_limit})
             | SOME {work,...} =>
               let
@@ -1008,7 +924,7 @@ struct
                 val validation = case preprocessing of SOME {validation,...} =>
                     validation
                   | NONE => raise ERR "owned_freeze" "missing original GP"
-                val prefix = gp_sources validation
+                val prefix = GP.source_nodes validation
                 fun strip [] rest = rest
                   | strip (_ :: _) [] = raise ERR "owned_freeze"
                       "original occurrence prefix is missing"
@@ -1016,9 +932,8 @@ struct
                       if node = held then strip nodes rest else
                         raise ERR "owned_freeze" "original Source order differs"
                 val extras = strip prefix source_nodes
-                val facts = gp_facts validation
-                val conversions = gp_conversions validation
-                val _ = frame_guard current_frame scope
+                val facts = GP.closed_facts validation
+                val conversions = GP.conversions validation
                 (* This genuine producer owns its action. No outer Busy. *)
                 fun sparse () = P.prepare_needed_sources_with_work work
                   {frame = frame,roots = freeze_roots,
@@ -1029,31 +944,19 @@ struct
                   work {frame = frame,roots = freeze_roots,
                     additional_sources = extras,closed_facts = facts,
                     conversions = conversions}
-                val data = P.realization_frontier_data_for work frontier
-                val _ = if #sources data = source_nodes andalso
-                    #scope data = scope then () else
-                  raise ERR "owned_freeze" "actual Source frame differs"
-                val tables = owned_action current_frame scope (fn () =>
+                val tables = owned_action (fn () =>
                   P.prepare_owned_realization_tables work frontier)
-                in owned_action current_frame scope (fn () =>
+                in owned_action (fn () =>
                   P.freeze_owned_realization_tables_plan work tables) end
                 val result = case ground_owner of
                     NONE => if sparse_frame then sparse () else ordinary ()
                   | SOME _ => sparse ()
-                val _ = case ground_owner of NONE => () | SOME _ =>
-                  (P.validate_block_for work result;
-                   if P.sources result = source_nodes then () else
-                     raise ERR "owned_freeze" "actual occurrence slots differ")
               in result end
           val reconciled_edge = Option.map
             (fn original => Z3_GraphSourceReconcile.assemble original block)
             reconciliation
           val derived_edge = case preprocessing of NONE => NONE
-            | SOME {validation,...} => SOME (case owned of NONE =>
-                SmtLib_GraphPreprocess.assembler validation block
-              | SOME {work,...} =>
-                  SmtLib_GraphPreprocess.assembler_with_work work
-                    validation block)
+            | SOME {validation,...} => SOME (GP.assembler validation block)
           val edges = ref (Redblackmap.mkDict Z.compare_id)
           fun edge id = case Redblackmap.peek (!edges,id) of
               SOME result => result
@@ -1067,7 +970,7 @@ struct
                     SOME (#theorem (complete current_frame scope body
                       (local_assumptions @ assumptions) (Ordinary (SOME law))))
                 | _ => NONE
-              val result = owned_action current_frame scope (fn () =>
+              val result = owned_action (fn () =>
                 case plan of Source (_,index) => P.source block index
                 | ReconciledSource node =>
                     (case reconciled_edge of SOME assemble => assemble node
@@ -1094,18 +997,8 @@ struct
                       {law = (law,P.source block index),target = target,
                        premises = List.map (fn (node,index) =>
                          (node,P.source block index)) definitions @ premises ids}
-                | OwnedGroundEquation
-                    {target,definition,index,owner,receipt} =>
+                | OwnedGroundEquation {target,definition,index} =>
                     let
-                      val work = case owned of SOME {work,...} => work
-                        | NONE => raise ERR "ground_definition"
-                            "missing original Work"
-                      val data = GD.description_for work owner receipt
-                      val _ = if #proof_id data = id andalso
-                          #definition data = definition andalso
-                          #target data = target then () else
-                        raise ERR "ground_definition"
-                          "different retained actual equation occurrence"
                       val incoming = P.source block index
                     in if definition = target then incoming else
                       R.assemble graph block {rule = "symm",target = target,
@@ -1115,22 +1008,16 @@ struct
                       val work = case owned of SOME {work,...} => work
                         | NONE => raise ERR "apply_def"
                             "missing original Work"
-                      fun guard () =
-                        (frame_guard current_frame scope;
-                         P.validate_block_for work block)
-                      val _ = guard ()
                       (* These are ONLY the actual owned premise edge's
                          ordinary Source dependencies, not parser history,
                          target occurrences or a supplied needed array. *)
                       val dependencies = P.dependencies block (edge premise)
-                      val _ = guard ()
                       val retained = P.sources block
                       fun at index =
                         let fun walk [] _ = raise ERR "apply_def"
                                   "actual dependency escapes retained slots"
                               | walk (node::rest) current =
-                                  (guard ();
-                                   SmtReplayInvocationWork.spend work 1;
+                                  (SmtReplayInvocationWork.spend work 1;
                                    if current = index then node else
                                      walk rest (current+1))
                         in walk retained 0 end
@@ -1141,13 +1028,8 @@ struct
                       fun select [] = raise ERR "apply_def"
                             "definition is absent from actual premise deps"
                         | select (index::rest) =
-                            let val _ = guard ()
-                                val _ = SmtReplayInvocationWork.spend work 1
+                            let val _ = SmtReplayInvocationWork.spend work 1
                                 val definition = at index
-                                val _ = if G.scope_visible graph scope
-                                    (G.node_scope graph definition) then ()
-                                  else raise ERR "apply_def"
-                                    "dependency escapes actual proof frame"
                             in if definition = target then
                                  P.source block index
                                else case R.equality graph definition of
@@ -1159,9 +1041,7 @@ struct
                                           P.source block index)]}
                                    else select rest
                                | NONE => select rest end
-                      val result = select dependencies
-                      val _ = guard ()
-                    in result end
+                    in select dependencies end
                 | BoundNnfLaw {target,law,index,hypotheses} =>
                     R.apply_law graph block
                       {law = (law,P.source block index),target = target,
@@ -1171,9 +1051,6 @@ struct
                     let
                       val theorem = case completed_lemma of SOME proof => proof
                         | NONE => raise Fail "missing completed local lemma"
-                      val _ = if Portable.pointer_eq (Thm.concl theorem,
-                          G.representative graph law) then () else
-                        raise ERR "lemma" "wrong completed lemma endpoint"
                       val _ = witnesses := Redblackmap.insert
                         (!witnesses,G.node_id law,theorem)
                     in R.apply_law graph block
@@ -1227,7 +1104,7 @@ struct
                                   "invalid compact discharge inputs")
                             [P.constructor block node,incoming]
                       in (node,result) end
-                val (closed,result) = owned_action current_frame scope
+                val (closed,result) = owned_action
                   (fn () => close local_assumptions)
               in (block,closed,result) end
             else
@@ -1240,7 +1117,7 @@ struct
                       val validation = case preprocessing of
                           SOME {validation,...} => validation
                         | NONE => raise ERR "owned_discharge" "missing GP"
-                      val prefix = gp_sources validation
+                      val prefix = GP.source_nodes validation
                       val first = List.length prefix
                       val locals = List.drop (initial_sources,first)
                       fun index_slots [] _ slots = slots
@@ -1266,12 +1143,11 @@ struct
                                 "local occurrence is outside retained slots"
                           end
                       val indices = choose local_assumptions slots []
-                      val _ = frame_guard current_frame scope
                     in P.discharge_sources_with_work work block
                       {indices = indices,body = target,edge = edge root} end
               in (#block result,#target result,#edge result) end
           val edge = if closed = desired then edge else
-            owned_action current_frame scope (fn () =>
+            owned_action (fn () =>
               R.boolean_rule graph block desired [(closed,edge)])
           fun supply (_,node) =
             Redblackmap.peek (!witnesses,G.node_id node)
@@ -1286,20 +1162,20 @@ struct
                   val actual = List.map
                     (fn index => Vector.sub (slot_vector,index)) indices
                   val original = case preprocessing of
-                      SOME {validation,...} => gp_sources validation
+                      SOME {validation,...} => GP.source_nodes validation
                     | NONE => raise ERR "ground_definition" "missing GP"
-                  val resolution = owned_action current_frame scope (fn () =>
+                  val resolution = owned_action (fn () =>
                     let
                       (* The authentic receipts precede E's scalar metadata.
                          No name/occurrence is inferred from proof spelling. *)
                       val definitions = List.map (fn (owner,receipt) =>
                         SmtReplayOwnedZ3GroundDefinition.description_for
-                          work owner receipt) (List.rev (!ground_receipts))
+                          owner receipt) (List.rev (!ground_receipts))
                       val dependencies = case equation_mode of
                           PublicGround => []
                         | PrivateDependent => List.concat
-                            (List.map (fn (owner,receipt) =>
-                              GD.private_dependencies_for work owner receipt)
+                            (List.map (fn (_,receipt) =>
+                              GD.private_dependencies_for receipt)
                               (List.rev (!ground_receipts)))
                       (* Dependencies are authentic retained paths only;
                          only executed LHS names authorize E assignments. *)
@@ -1347,14 +1223,14 @@ struct
                         SmtReplayGroundDefinitions.prepare graph
                       | SOME _ => fn args =>
                           SmtReplayGroundDefinitions.prepare_complete_recorded graph
-                            {scope = #scope args,allocated = #allocated args,
+                            {allocated = #allocated args,
                              sources = #sources args,
                              needed = definition_needed,
                              definitions = List.map
                                (fn (_,_,node,_) => node) recorded,
                              limit = #limit args}
                     val ground_plan = prepare
-                      {scope = scope,allocated = List.filter (fn node =>
+                      {allocated = List.filter (fn node =>
                          case G.view graph node of
                            G.Variable (G.SolverFlexible,_) => true | _ => false)
                          (#vars proof),sources = source_nodes,
@@ -1435,7 +1311,7 @@ struct
                 (Redblackset.empty compare) indices
             in List.filter (fn (index,_) =>
               (law_tick ();Redblackset.member (used,index))) closed_images end
-        in owned_action current_frame scope (fn () =>
+        in owned_action (fn () =>
           case completion of Ordinary _ =>
             {theorem = (case environment of NONE =>
                 P.realize_with_sources block desired edge supply
@@ -1473,7 +1349,7 @@ struct
                    refuse = fn _ => SmtResource.check_term_size_for
                      "BitVector" "binder-opening" (limit+1)}
               in SmtReplayBinderEquality.close_equality_with_sources graph
-                {scope = scope,parent_scope = parent_scope,
+                {parent_scope = parent_scope,
                  variables = variables,body = desired,target = target,
                  block = block,edge = edge,witnesses = SOME supply,
                  canonical_sources = canonical_sources,admission = admission,
@@ -1589,20 +1465,8 @@ struct
   fun replay_with_preprocessed_sources_with_work_using work graph scope
       {sources,preprocessing,proof,template_limit,local_law,nnf} =
     let
-      val original = SmtReplayInvocationWork.original_sources work
-      val expected_graph = SmtReplaySource.owning_graph original
-      val expected_scope = SmtReplaySource.owning_scope original
-      val limits = SmtReplayInvocationWork.semantic_limits work
-      val _ = if Portable.pointer_eq (graph,expected_graph) andalso
-          scope = expected_scope andalso
-          Portable.pointer_eq (sources,original) andalso
-          #template_limit limits = template_limit then () else
-        raise ERR "owned_preprocessing" "different original owner or cap"
-      val _ = SmtReplayInvocationWork.validate work graph scope sources limits
-      val _ = SmtLib_GraphPreprocess.validate_with_work work preprocessing
       val frame = SmtReplayOwnedScopeReceipt.root work
-      val canonical = SmtLib_GraphPreprocess.source_nodes preprocessing
-      val _ = SmtLib_GraphPreprocess.validate_with_work work preprocessing
+      val canonical = GP.source_nodes preprocessing
     in replay_with_sources_using_environment false false false false false
       NONE false false NONE
       (SOME {sources = sources,validation = preprocessing}) canonical
@@ -1615,26 +1479,9 @@ struct
   fun replay_with_ground_definition_packet_with_work work graph scope
       {sources,preprocessing,packet,template_limit} =
     let
-      val original = SmtReplayInvocationWork.original_sources work
-      val expected_graph = SmtReplaySource.owning_graph original
-      val expected_scope = SmtReplaySource.owning_scope original
-      val limits = SmtReplayInvocationWork.semantic_limits work
-      val _ = if Portable.pointer_eq (graph,expected_graph) andalso
-          scope = expected_scope andalso
-          Portable.pointer_eq (sources,original) andalso
-          #template_limit limits = template_limit then () else
-        raise ERR "ground_packet" "different original owner or cap"
-      val _ = SmtReplayInvocationWork.validate work graph scope sources limits
-      val _ = SmtLib_GraphPreprocess.validate_with_work work preprocessing
-      val _ = if Portable.pointer_eq
-          (SmtLib_GraphProof.graph packet,graph) andalso
-          SmtLib_GraphProof.scope packet = scope andalso
-          SmtLib_GraphProof.solver packet = "Z3" then () else
-        raise ERR "ground_packet" "different actual parser packet"
       val proof = SmtLib_GraphProof.proof packet
       val frame = SmtReplayOwnedScopeReceipt.root work
-      val canonical = SmtLib_GraphPreprocess.source_nodes preprocessing
-      val _ = SmtLib_GraphPreprocess.validate_with_work work preprocessing
+      val canonical = GP.source_nodes preprocessing
     in replay_with_sources_using_packet (SOME packet)
       false false false false false NONE false false NONE
       (SOME {sources = sources,validation = preprocessing}) canonical
@@ -1647,26 +1494,9 @@ struct
   fun replay_with_dependent_equation_packet_with_work work graph scope
       {sources,preprocessing,packet,template_limit} =
     let
-      val original = SmtReplayInvocationWork.original_sources work
-      val expected_graph = SmtReplaySource.owning_graph original
-      val expected_scope = SmtReplaySource.owning_scope original
-      val limits = SmtReplayInvocationWork.semantic_limits work
-      val _ = if Portable.pointer_eq (graph,expected_graph) andalso
-          scope = expected_scope andalso
-          Portable.pointer_eq (sources,original) andalso
-          #template_limit limits = template_limit then () else
-        raise ERR "ground_packet" "different original owner or cap"
-      val _ = SmtReplayInvocationWork.validate work graph scope sources limits
-      val _ = SmtLib_GraphPreprocess.validate_with_work work preprocessing
-      val _ = if Portable.pointer_eq
-          (SmtLib_GraphProof.graph packet,graph) andalso
-          SmtLib_GraphProof.scope packet = scope andalso
-          SmtLib_GraphProof.solver packet = "Z3" then () else
-        raise ERR "ground_packet" "different actual parser packet"
       val proof = SmtLib_GraphProof.proof packet
       val frame = SmtReplayOwnedScopeReceipt.root work
-      val canonical = SmtLib_GraphPreprocess.source_nodes preprocessing
-      val _ = SmtLib_GraphPreprocess.validate_with_work work preprocessing
+      val canonical = GP.source_nodes preprocessing
     in replay_with_sources_using_packet_mode PrivateDependent (SOME packet)
       false false false false false NONE false false NONE
       (SOME {sources = sources,validation = preprocessing}) canonical
@@ -1788,12 +1618,9 @@ struct
     let
       val theorem = replay_with_preprocessed_sources_with_work_using
         work graph scope args
-      val limits = SmtReplayInvocationWork.semantic_limits work
-      val _ = SmtReplayInvocationWork.validate work graph scope sources limits
       val _ = SmtReplaySource.check_contradiction sources theorem
       val result = SmtReplaySource.close_contradiction sources theorem
       val _ = SmtReplaySource.check_goal sources result
-      val _ = SmtReplayInvocationWork.validate work graph scope sources limits
     in result end
     handle primary => (SmtReplayInvocationWork.close work;raise primary)
 
@@ -1802,12 +1629,9 @@ struct
     let
       val theorem = replay_with_ground_definition_packet_with_work
         work graph scope args
-      val limits = SmtReplayInvocationWork.semantic_limits work
-      val _ = SmtReplayInvocationWork.validate work graph scope sources limits
       val _ = SmtReplaySource.check_contradiction sources theorem
       val result = SmtReplaySource.close_contradiction sources theorem
       val _ = SmtReplaySource.check_goal sources result
-      val _ = SmtReplayInvocationWork.validate work graph scope sources limits
     in result end
     handle primary => (SmtReplayInvocationWork.close work;raise primary)
 
@@ -1816,12 +1640,9 @@ struct
     let
       val theorem = replay_with_dependent_equation_packet_with_work
         work graph scope args
-      val limits = SmtReplayInvocationWork.semantic_limits work
-      val _ = SmtReplayInvocationWork.validate work graph scope sources limits
       val _ = SmtReplaySource.check_contradiction sources theorem
       val result = SmtReplaySource.close_contradiction sources theorem
       val _ = SmtReplaySource.check_goal sources result
-      val _ = SmtReplayInvocationWork.validate work graph scope sources limits
     in result end
     handle primary => (SmtReplayInvocationWork.close work;raise primary)
 

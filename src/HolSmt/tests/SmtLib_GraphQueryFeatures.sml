@@ -1,4 +1,4 @@
-(* Shared sequence eligibility over an authenticated outbound query DAG. *)
+(* Shared sequence eligibility over an outbound query DAG. *)
 structure SmtLib_GraphQueryFeatures =
 struct
   structure Q = SmtLib_GraphQueryAnalysis
@@ -24,8 +24,6 @@ struct
   fun string_presence (context:Q.outbound_context) roots :
       string_presence_result =
     let
-      fun guard current = ignore ((#key context) current)
-      val _ = guard (#goal context)
       val nodes = ref
         (Redblackmap.mkDict compare_key :
           (int * int,Q.carrier option) Redblackmap.dict)
@@ -43,13 +41,10 @@ struct
                           (SOME function,[function,argument])
                       | Q.AbstractionView (_,body) => (NONE,[body])
                       | _ => (NONE,[])
-                    val _ = List.app guard children
-                    val _ = guard current
                     val _ = nodes := Redblackmap.insert (!nodes,key,left)
                     val _ = ordered := current :: !ordered
                   in inventory (children @ pending) end
             end
-      val _ = List.app guard roots
       val _ = inventory roots
       val ordered = List.rev (!ordered)
       val heads = ref
@@ -58,23 +53,22 @@ struct
       val head_visits = ref 0
       fun publish current head =
         let val key = (#key context) current
-            val _ = guard head val _ = (#step context) ()
-            val _ = guard current val _ = guard head
+            val _ = (#step context) ()
             val _ = heads := Redblackmap.insert (!heads,key,head)
             val _ = head_visits := !head_visits+1
         in () end
       (* Cache only the left-spine head, not a fresh argument list for every
-         application prefix. Pending frames are explicit and successful-only.
-         Every hit authenticates both the input and the returned carrier. *)
+         application prefix. Pending frames are explicit and
+         successful-only. *)
       fun head_of current =
         let
-          fun finish head [] = (guard head;head)
+          fun finish head [] = head
             | finish head (current::pending) =
                 (publish current head;finish head pending)
           fun walk current pending =
             let val key = (#key context) current in
               case Redblackmap.peek (!heads,key) of
-                SOME head => (guard head;finish head pending)
+                SOME head => finish head pending
               | NONE =>
                   (case Redblackmap.find (!nodes,key) of
                      SOME function => walk function (current::pending)
@@ -88,8 +82,6 @@ struct
       val presence = SmtLib.outbound_string_presence
         {type_of= #type_of context,head_of=head_of,
          test_constant=test_constant} ordered
-      val _ = List.app guard roots
-      val _ = guard (#goal context)
     in {has_hol_strings=presence,raw_visits=length ordered,
       head_visits= !head_visits} end
 
@@ -98,7 +90,6 @@ struct
       val builtin = T.outbound_builtin_operations context
       val recognizers = T.outbound_query_collection_recognizers context
         {sequence_emission=true}
-      fun guard current = ignore ((#key context) current)
       fun accepts observe current =
         (ignore (observe current);true)
         handle primary =>
@@ -133,7 +124,7 @@ struct
         | _ => []
       fun inventory [] = ()
         | inventory (Leave current :: pending) =
-            (guard current;postorder := current :: !postorder;
+            (postorder := current :: !postorder;
              inventory pending)
         | inventory (Enter current :: pending) =
             let val key = (#key context) current in
@@ -143,7 +134,6 @@ struct
                   let
                     val _ = (#step context) ()
                     val next = children current
-                    val _ = List.app guard next
                     val _ = nodes := Redblackmap.insert
                       (!nodes,key,next)
                     val _ = ordered := current :: !ordered
@@ -155,13 +145,10 @@ struct
       val ordered = List.rev (!ordered)
       val postorder = List.rev (!postorder)
       fun saved_children current =
-        let val key = (#key context) current
-            val children = Redblackmap.find (!nodes,key)
-            val _ = List.app guard children
-        in children end
+        Redblackmap.find (!nodes,(#key context) current)
       val totalized_whole = ref (Redblackset.empty Int.compare)
       fun classify (current,roots) =
-        let val _ = guard current val _ = (#step context) () in
+        let val _ = (#step context) () in
           if (#totalized classifier) current then
             let val semantic = (#semantic_key context) current
                 val _ = totalized_whole :=
@@ -171,7 +158,7 @@ struct
         end
       val totalized = List.rev (List.foldl classify [] ordered)
       (* One multi-source walk forms the union. Alpha membership is separate
-         from the scoped keys used to visit and authenticate each position. *)
+         from the scoped keys used to visit each position. *)
       val descendants = ref (Redblackset.empty compare_key)
       val totalized_parts = ref (Redblackset.empty Int.compare)
       val totalized_count = ref 0
@@ -204,7 +191,6 @@ struct
           val next = saved_children current
           val result = (#native_part classifier) current andalso
             List.all native next
-          val _ = guard current
         in native_parts := Redblackmap.insert (!native_parts,key,result) end
       fun eligible () =
         List.all ((#supported classifier) (member totalized_parts)) ordered
@@ -213,10 +199,8 @@ struct
          List.exists ((#selects_seq classifier)
            {native_parts=native,is_totalized_whole=member totalized_whole})
            ordered)
-      val result = eligible ()
-      val _ = List.app guard roots
     in
-      {eligible=result,visits=length ordered,
+      {eligible=eligible (),visits=length ordered,
        totalized_visits= !totalized_count}
     end
 
@@ -240,8 +224,6 @@ struct
       val builtin = T.outbound_builtin_operations context
       val mismatch = #syntax_error builtin
       val is_mismatch = #is_syntax_error builtin
-      fun guard current = ignore ((#key context) current)
-      val _ = guard (#goal context)
       fun optional observe current = SOME (observe current)
         handle primary => if is_mismatch primary then NONE else raise primary
       fun dest_comb current = case (#view context) current of
@@ -274,11 +256,10 @@ struct
             fun apply current compute =
               let val key = (#key context) current in
                 case Redblackmap.peek (!answers,key) of
-                  SOME answer => (guard current;answer)
+                  SOME answer => answer
                 | NONE =>
                     let val _ = (#step context) ()
                         val answer = compute ()
-                        val _ = guard current
                         val _ = answers :=
                           Redblackmap.insert (!answers,key,answer)
                         val _ = visits := !visits + 1
@@ -319,21 +300,15 @@ struct
               else
                 let val _ = (#step context) ()
                     val next = (#encoding_children analysis) current
-                    val _ = List.app guard next
                     val _ = seen := Redblackset.add (!seen,key)
                     val _ = ordered := current :: !ordered
                 in inventory (next @ pending) end
             end
-      val _ = List.app guard roots
-      val _ = List.app (guard o #1) declarations
       val _ = inventory roots
       val all_subterms = List.rev (!ordered)
       val features = (#infer analysis) state regime all_subterms roots
         (fn predicate => Redblackmap.existsi (predicate o Lib.fst) types)
         (fn predicate => List.exists predicate declarations)
-      val _ = List.app guard roots
-      val _ = List.app (guard o #1) declarations
-      val _ = guard (#goal context)
     in {features=features,encoding_visits=length all_subterms,
       quantifier_visits= !quantifier_visits,
       bitvector_visits= !bitvector_visits} end

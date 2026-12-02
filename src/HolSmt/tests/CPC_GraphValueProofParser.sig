@@ -10,7 +10,6 @@ sig
      Neither a command nor this packet certifies inference or a Source. *)
   val create_packet_with_policy_from_input :
     SmtReplayInvocationWork.portfolio ->
-    SmtLib_GraphPreprocess.graph_query ->
     SmtLib_GraphFrontend.value_options ->
     SmtLib_GraphDeclarationMetadata.metadata -> string ->
     (unit -> char option) -> proof SmtLib_GraphValueProof.packet

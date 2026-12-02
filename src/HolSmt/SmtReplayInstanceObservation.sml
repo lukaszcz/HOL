@@ -10,10 +10,7 @@ struct
      schema_annotation_nodes:IntInf.int ref}
   val meter : unit -> meter option ref = ThreadCell.new (fn () => NONE)
   fun with_statistics action =
-    let val _ = case !(meter ()) of NONE => () | SOME _ =>
-          raise Feedback.mk_HOL_ERR "SmtReplayInstanceObservation"
-            "with_statistics" "observation reentry"
-        val fields : meter =
+    let val fields : meter =
           {inst_calls=ref 0,inst_type_calls=ref 0,schema_raw_nodes=ref 0,
            schema_inc_nodes=ref 0,schema_annotation_nodes=ref 0}
         val _ = meter () := SOME fields

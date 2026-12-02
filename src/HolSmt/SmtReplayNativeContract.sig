@@ -8,6 +8,5 @@ sig
     {semantic_limits:SmtReplayInvocationWork.limits,import_limit:int,
      type_work_limit:int}
   val capture : SmtReplayInvocationWork.portfolio -> limits -> contract
-  val for_work : SmtReplayInvocationWork.portfolio -> contract -> limits
-  val validate_for : SmtReplayInvocationWork.portfolio -> contract -> unit
+  val for_work : contract -> limits
 end

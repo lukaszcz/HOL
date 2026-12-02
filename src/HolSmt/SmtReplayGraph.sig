@@ -38,16 +38,14 @@ sig
      NONE from the selected scanner certifies absence of these declarations
      AND the old carrier/beta rules only. It says nothing about other rules. *)
   type discovery_heads
-  val record_discovery_heads : graph -> scope ->
+  val record_discovery_heads : graph ->
     {heads : node list,maximum : int,step : unit -> unit} -> discovery_heads
-  val validate_discovery_heads : graph -> scope -> discovery_heads -> unit
   type selected_partial_discovery
   val discover_compact_selected_partial : graph -> scope ->
     {original : node,heads : discovery_heads,maximum : int,scan_limit : int,
      step : unit -> unit} -> selected_partial_discovery
   val selected_partial_data : graph -> scope -> discovery_heads ->
     selected_partial_discovery -> {original : node,view : source option}
-  val validate_partial : graph -> scope -> partial_discovery -> unit
   val partial_view : graph -> scope -> partial_discovery -> source option
   (* Exact completed annotation DATA, not opened/raw origin or Work.
      Discovery records no-op syntax; bounded native measurement below
@@ -74,9 +72,6 @@ sig
     opaque_type_projection -> IntInf.int ->
     {node : node,work : IntInf.int,visits : int,
      binder_types : Type.hol_type list}
-  (* Match the original ID and exact retained Source/bridge object before
-     inspecting its original opaque Term. No caller equality is admitted. *)
-  val validate_opened_view : graph -> scope -> node -> source -> unit
   (* Cached-only actual import/opened pair for this exact term and target.
      No arbitrary public source pair, discovery or first-anchor replacement. *)
   val imported_opened_source : graph -> scope -> Term.term -> node ->
@@ -84,7 +79,6 @@ sig
   (* Read-only provenance captured during first genuine binder admission.
      The whole view can have a later alpha-equivalent input: first_input and
      body remain the FIRST admission, never a newly discovered raw body.
-     Both admission frames must still be active at every getter call.
      This API confers no constructor permission for a retired/rehome frame.
      Rehomed/constructed targets have no new first-admission origin here. *)
   type binder_origin
@@ -95,7 +89,7 @@ sig
      original_node : node,whole : source}
   (* One-step CANONICAL descent from the exact retained first body/frame.
      Every scope argument below is the ORIGINAL opened-root caller scope,
-     not a nested declaring/body frame. Getters validate both separately.
+     not a nested declaring/body frame.
      No raw application-child incidence, proof or constructor permission is
      claimed. Rehome/constructed nodes without a first index refuse. *)
   type canonical_child
@@ -126,7 +120,7 @@ sig
   val closure_child_binder : graph -> scope -> closure_child -> binder_closure
   val binder_closure : graph -> scope -> node -> binder_closure
   (* Optional DATA lookup for bounded schema readers. NONE only means no
-     recorded constructor; present records retain every ordinary guard. *)
+     recorded constructor. *)
   val recorded_binder_closure : graph -> scope -> node -> binder_closure option
   val binder_closure_data : graph -> scope -> binder_closure ->
     {node : node,node_frame : scope,creation_node : node,
@@ -134,15 +128,13 @@ sig
      binder_frame : scope,body : node,body_frame : scope,rehomed : bool}
   val binder_closure_body : graph -> scope -> binder_closure -> closure_child
   (* Identity syntax only, never first raw provenance. The owned caller
-     forecasts/debits REFL before execution. Retained authentic children
-     preserve source and generated backing lifetimes in later validation. *)
+     forecasts/debits REFL before execution. *)
   (* Retained Alpha-only discovery recipe. No caller source/theorem pair,
      raw child incidence, symbol-work quote or past Work credit. maximum is
      the caller's existing metadata visit allowance, not a semantic cap. *)
   type discovered_alpha
   val cached_opened_view : graph -> scope -> node -> source
   val discovered_alpha : graph -> scope -> int -> node -> discovered_alpha
-  val validate_discovered_alpha : graph -> scope -> discovered_alpha -> unit
   val discovered_alpha_data : graph -> scope -> discovered_alpha ->
     {original : node,source : source,annotation : closure_child,visits : int}
   (* Separate private partial/full/registered-identity projection. The old
@@ -155,11 +147,10 @@ sig
      this performs no opening, proof, int projection or native admission. *)
   val carrier_alpha_for_with_policy : graph -> scope ->
     {original:node,source:source,step:unit -> unit} -> carrier_alpha
-  val validate_carrier_alpha : graph -> scope -> carrier_alpha -> unit
   val carrier_alpha_data : graph -> scope -> carrier_alpha ->
     {original : node,source : source,annotation : closure_child,visits : int}
-  (* Existing exact private child Source, registered with all its guards.
-     No caller source triple or proof may be supplied. *)
+  (* Existing exact private child Source. No caller source triple or proof
+     may be supplied. *)
   val carrier_alpha_source_for : graph -> scope -> carrier_alpha -> source
   val carrier_alpha_application_children : graph -> scope -> int ->
     carrier_alpha -> carrier_alpha * carrier_alpha
@@ -192,24 +183,16 @@ sig
   type node_statistics =
     {node_creations : IntInf.int,node_accesses : IntInf.int,
      intern_hits : IntInf.int,intern_misses : IntInf.int,total_nodes : int}
-  val with_node_statistics : graph -> scope -> (unit -> 'a) ->
-    'a * node_statistics
+  val with_node_statistics : graph -> (unit -> 'a) -> 'a * node_statistics
   val root_scope : graph -> scope
-  val validate_scope : graph -> scope -> unit
-  (* Read-only constructor guards, including captured Type/Term epochs on
-     paid graphs. Does not intern syntax or change validation snapshots. *)
-  val validate_semantic_scope : graph -> scope -> unit
-  (* Close lexical/proof lifetimes without deleting admitted binder metadata.
-     Constructors and proof owners reject these scopes after closure. *)
-  (* Authentic lifecycle DATA. No proof, metric or Work admission grant.
-     The passed caller must still be active in THIS graph. *)
-  (* Registry publication and retirement witness; DATA only. It gives no
+  (* Registry publication and retirement counter; DATA only. It gives no
      proof, syntax admission, lifetime grant or prior Work credit. *)
-  val validation_revision : graph -> scope -> IntInf.int
-  (* Freshness data for callback-free checks on unmetered graph indices.
-     Metered indices return NONE without a scope lookup or debit. *)
-  val unpriced_validation_revision : graph -> scope -> IntInf.int option
-  val scope_retirement_epoch : graph -> scope -> IntInf.int
+  val validation_revision : graph -> IntInf.int
+  (* The same counter for unmetered graph indices; NONE on metered ones. *)
+  val unpriced_validation_revision : graph -> IntInf.int option
+  val scope_retirement_epoch : graph -> IntInf.int
+  (* Close lexical/proof lifetimes without deleting admitted binder metadata.
+     A closed scope is not visible from any scope. *)
   val close_scope : graph -> scope -> unit
   val scope_visible : graph -> scope -> scope -> bool
   (* Each binding maps a typed variable to its interpretation in this frame.
@@ -322,63 +305,31 @@ sig
   val placeholder : graph -> node -> Term.term
   (* Atom and ProofBoundary stop extraction; Let follows only its final
      (body) child. Context/Clause are ordered occurrence containers, not
-     evidence that their node is a conjunction/disjunction. Explicit binary
-     connective roles must match their actual graph children. Only Let and
-     ProofBoundary may enter descendant scopes; every node must be visible. *)
+     evidence that their node is a conjunction/disjunction. *)
   val occurrence_leaves : occurrence -> occurrence list
-  val validate_occurrence : graph -> occurrence -> unit
 (* Graph-owned placeholder planning and one-shot publication. *)
 type placeholder_plan
-val plan_placeholders : graph -> scope ->
+val plan_placeholders : graph ->
   {nodes : node list,remaining_work : int} -> placeholder_plan
 (* Additive SAME-meter planner. Each instruction is paid before its effect;
    Refusal retains its diagnostic and successful prefix. Costs include paid
-   future mint/finish reservations: do NOT charge plan_cost again.
-   Validation still requires the caller's separate guard payment. *)
-val plan_placeholders_with_meter : graph -> scope ->
+   future mint/finish reservations: do NOT charge plan_cost again. *)
+val plan_placeholders_with_meter : graph ->
   ReplayRedblackPrivateWork.scope_meter ->
   {nodes : node list} -> placeholder_plan
 (* Immutable DATA from the genuine planner; not a Work/Root grant. *)
 val placeholder_plan_cost : placeholder_plan -> IntInf.int
-val placeholder_plan_guard_cost : placeholder_plan -> IntInf.int
 val placeholder_plan_names : placeholder_plan -> (node * string) list
 val placeholder_plan_bindings :
   placeholder_plan -> (node * string * Type.hol_type) list
-(* The P owner pays the authentic guard cost from SAME W before each call;
-   no caller-supplied charge/guard pair and no renewed allowance. *)
-val validate_placeholder_plan : graph -> scope -> placeholder_plan -> unit
-(* One complete batch mint. SAME graph/caller/original state is checked
-   BEFORE any new Term or table publication. Old interfaces stay present. *)
-val mint_placeholders : graph -> scope -> placeholder_plan -> unit
+(* One complete batch mint of a plan made against the graph's current
+   placeholder state. *)
+val mint_placeholders : graph -> placeholder_plan -> unit
 
 (* Exact input order, held cached terms and newly minted terms. *)
-val mint_placeholder_terms : graph -> scope -> placeholder_plan ->
+val mint_placeholder_terms : graph -> placeholder_plan ->
   (node * Term.term) list
 
-  (* Authentic immutable scope path and its actual fixed-map/setup program.
-     DATA only. The Work owner must pay before each validation. *)
-  type scope_path
-  val prepare_scope_path : graph -> scope ->
-    {remaining_work:int} -> scope_path
-  val scope_path_setup_work : scope_path -> IntInf.int
-  val scope_path_validation_work : scope_path -> IntInf.int
-  val validate_scope_path : graph -> scope -> scope_path -> unit
-  (* Authentic prepared-path validation programme plus revision field/read.
-     Caller pays SAME Work before EVERY use; this is lifecycle DATA only. *)
-  val scope_path_revision_work : scope_path -> IntInf.int
-  val validation_revision_with_scope_path :
-    graph -> scope -> scope_path -> IntInf.int
-  (* Typed same-counter graph paths for genuine Backend binding origins. *)
-  type binding_scope_path
-  val prepare_shared_scope_path : graph -> scope ->
-    ReplayRedblackPrivateWork.scope_meter -> scope_path * scope list
-  val prepare_binding_scope_path : graph -> scope -> scope ->
-    ReplayRedblackPrivateWork.scope_meter -> binding_scope_path
-  val binding_scope_path_work : binding_scope_path -> IntInf.int
-  val validate_binding_scope_path : graph -> scope -> scope ->
-    binding_scope_path -> unit
-  val binding_node_scope : graph -> node ->
-    ReplayRedblackPrivateWork.scope_meter -> scope
   (* Explicit optional import ceiling; same exposed application-DAG
      metric as old import, abstractions opaque. No default or Work grant. *)
   type policy_import_plan
@@ -394,8 +345,8 @@ val mint_placeholder_terms : graph -> scope -> placeholder_plan ->
      lend native raw cells: completed counts, or App links traversed with
      the ACTUAL input's public dest_comb. Unknown subterms use the original
      unfolded visitor with the REMAINING raw cap, never a prefix restart.
-     Checks the raw cap BEFORE admit, then revalidates scope/epochs before
-     returning a Source or running import. admit pays the authentic original
+     Checks the raw cap BEFORE admit, then returns a Source or runs
+     import. admit pays the authentic original
      raw fee; no credit or admission permission is cached.
      The mandatory importer prelude has a fixed 512-operation routing and
      64-row preflight, including variable-name bytes BEFORE their fold.
@@ -410,28 +361,17 @@ val mint_placeholder_terms : graph -> scope -> placeholder_plan ->
     {original:Term.term,admit:IntInf.int -> unit} -> source
 
   (* Paid immutable native raw geometry only, for SAME live ROOT caller.
-     Non-root callers return NONE before payload; foreign owners fail first.
+     Non-root callers return NONE before payload.
      Exact physical root memo and actual public App/atom shape are required;
      each opaque leaf needs a genuine policy native capture in THIS graph.
      No legacy scope/entry walk is performed by hot metadata notes. No opening,
      Source, profile/lifetime or native admission permission is returned.
      NONE is an incomplete/cold probe: callers MUST retain raw admission.
      SOME may exceed maximum and MUST still be checked against that limit.
-     The observer pays metadata plus fixed root/epoch guards on the caller's
-     existing meter. Checks are fresh after callbacks, including bulk debits.
-     Paid semantic indices additionally retain their own coupled guard. *)
+     The observer pays metadata on the caller's existing meter. *)
   val imported_native_raw_geometry_observed : graph -> scope ->
     {original:Term.term,maximum:SmtReplayResourcePolicy.limit,
      observe:IntInf.int -> unit} -> IntInf.int option
-
-  (* Same genuine path/mutable frame program, exact optional allowance.
-     These require the coupled R policy meter, not an old int projection. *)
-  val prepare_scope_path_with_policy : graph -> scope ->
-    {remaining_work:SmtReplayResourcePolicy.limit} -> scope_path
-  val prepare_shared_scope_path_policy : graph -> scope ->
-    ReplayRedblackPrivateWork.scope_meter -> scope_path * scope list
-  val prepare_binding_scope_path_policy : graph -> scope -> scope ->
-    ReplayRedblackPrivateWork.scope_meter -> binding_scope_path
 
   val abstraction_with_policy : graph -> scope ->
     SmtReplayResourcePolicy.limit -> node * node -> node
@@ -461,8 +401,6 @@ val mint_placeholder_terms : graph -> scope -> placeholder_plan ->
     {original:node,maximum:SmtReplayResourcePolicy.limit,
      scan_limit:SmtReplayResourcePolicy.limit,step:unit->unit} ->
     policy_partial_discovery
-  val validate_partial_with_policy : graph -> scope ->
-    policy_partial_discovery -> unit
   val partial_view_with_policy : graph -> scope ->
     policy_partial_discovery -> source option
   val partial_discovery_policy_data : graph -> scope ->
@@ -481,7 +419,7 @@ val mint_placeholder_terms : graph -> scope -> placeholder_plan ->
   val unfolded_nodes_with_policy : graph -> metric ->
     SmtReplayResourcePolicy.limit -> node -> IntInf.int option
 
-  val plan_placeholders_with_policy : graph -> scope ->
+  val plan_placeholders_with_policy : graph ->
     {nodes:node list,remaining_work:SmtReplayResourcePolicy.limit} ->
     placeholder_plan
   val plan_identity_closure_view_with_policy : graph -> scope ->
@@ -496,8 +434,6 @@ val mint_placeholder_terms : graph -> scope -> placeholder_plan ->
     {node:node,raw:IntInf.int,inc:IntInf.int,types:Type.hol_type list}
 
   val closure_child_scope : graph -> scope -> closure_child -> scope
-  (* Liveness only: actual use still needs its genuine requester. *)
-  val validate_policy_opaque_profile : graph -> policy_opaque_profile -> unit
   val opaque_profile_for_node_with_policy :
     graph -> scope -> node -> policy_opaque_profile ->
     {node:node,raw:IntInf.int,inc:IntInf.int,ann:IntInf.int,
@@ -511,7 +447,7 @@ val mint_placeholder_terms : graph -> scope -> placeholder_plan ->
 
   val prepare_scoped_profiled_metric : graph -> scope ->
     {node:node,profiles:policy_opaque_profile list} -> profiled_metric
-  (* Charged visits/comparisons/copies and retained lifetime guards. *)
+  (* Charged visits/comparisons/copies. *)
   val prepare_scoped_profiled_metric_observed : graph -> scope ->
     {node:node,profiles:policy_opaque_profile list,observe:unit->unit} ->
     profiled_metric
@@ -567,17 +503,11 @@ val mint_placeholder_terms : graph -> scope -> placeholder_plan ->
     {original:node,source:source,annotation:closure_child,
      raw:IntInf.int,inc:IntInf.int,types:Type.hol_type list}
 
-  (* Isolated metered metadata/validation ports. The caller supplies a
-     genuine R meter; no Work/Ready grant or aggregate tariff is minted.
+  (* Isolated metered metadata ports. The caller supplies a genuine R
+     meter; no Work/Ready grant or aggregate tariff is minted.
      Node ports retain the independently qualified inherited13 programme. *)
   val root_scope_with_meter : graph ->
     ReplayRedblackPrivateWork.scope_meter -> scope
-  val validate_scope_with_meter : graph -> scope ->
-    ReplayRedblackPrivateWork.scope_meter -> unit
-  (* Read the invalidation witness only after authentic paid Scope
-     validation, on the supplied original meter. No native/Ready grant. *)
-  val validation_revision_with_meter : graph -> scope ->
-    ReplayRedblackPrivateWork.scope_meter -> IntInf.int
   val node_scope_with_meter : graph -> node ->
     ReplayRedblackPrivateWork.scope_meter -> scope
   val representative_with_meter : graph -> node ->
@@ -591,17 +521,8 @@ val mint_placeholder_terms : graph -> scope -> placeholder_plan ->
 
 
   (* Fresh-only structural metadata storage with the captured SAME meter.
-     The backing graph never escapes. IDs have distinct opaque types;
-     they are NOT G.node/type_id or native admission evidence. *)
+     The backing graph never escapes. *)
   type fixed_storage
-  eqtype fixed_type_id
-  eqtype fixed_node_id
-  datatype fixed_type_key = FixedTypeVariable of string
-    | FixedTypeOperator of KernelSig.kernelid * fixed_type_id list
-  datatype fixed_node_key =
-      FixedVariable of variable_kind * string * fixed_type_id
-    | FixedConstant of KernelSig.kernelid * fixed_type_id
-    | FixedApplication of fixed_node_id * fixed_node_id
   val new_fixed_storage_with_bootstrap_meter :
     ReplayRedblackPrivateWork.scope_meter -> fixed_storage * scope
 
@@ -755,7 +676,6 @@ val mint_placeholder_terms : graph -> scope -> placeholder_plan ->
      empty-scope plan; all private proof/Source/policy state is retained.
      The predicted token cannot finalise before actual scope commit. *)
   val stage_owned_application_completion_for_scope :
-    fixed_storage -> scope -> original_import_context ->
     owned_application_completion -> original_proof_scope_plan ->
     owned_application_completion
 

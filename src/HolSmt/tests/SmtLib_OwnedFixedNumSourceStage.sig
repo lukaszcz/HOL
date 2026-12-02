@@ -19,14 +19,12 @@ sig
      profiles:SmtReplayGraph.policy_opaque_profile list,
      check_type:Type.hol_type -> unit,
      scope_opened:SmtReplayGraph.scope -> unit} -> policy_needed_owner
-  val traversal_needed_with_policy_for :
-    SmtReplayInvocationWork.portfolio -> policy_needed_owner ->
+  val traversal_needed_with_policy_for : policy_needed_owner ->
     SmtLib_CompactCarrierScheduler.policy_carrier_owner
-  val numeric_needed_with_policy_for :
-    SmtReplayInvocationWork.portfolio -> policy_needed_owner ->
+  val numeric_needed_with_policy_for : policy_needed_owner ->
     SmtLib_FixedNumericSimple.policy_owner
-  val finish_needed_with_policy : SmtReplayInvocationWork.portfolio ->
-    policy_needed_owner -> SmtLib_GraphSourcePortfolio.validation ->
+  val finish_needed_with_policy : policy_needed_owner ->
+    SmtLib_GraphSourcePortfolio.validation ->
     SmtLib_GraphPreprocess.validation
 
 end

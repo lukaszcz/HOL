@@ -439,7 +439,7 @@ local
           raise (#library_syntax_error operations) primary)
 
   (* The carrier observation returns before this pure Type inspection.
-     A carrier's own admission or lifetime error is never caught. *)
+     A carrier's own admission error is never caught. *)
   fun builtin_type_with (operations : 'term builtin_operations) inspect
       (ty : Type.hol_type) =
     inspect ty handle primary as Feedback.HOL_ERR _ =>
@@ -1308,8 +1308,6 @@ local
      through this helper, so logic selection and solver command policy observe
      the syntax that was actually emitted. *)
   val current_generated_forall_emissions = ThreadCell.new (fn () => 0)
-  val current_backend_installation =
-    ThreadCell.new (fn () => (NONE:unit ref option))
 
   (* Output constructors are pure: they preserve byte order and do not
      render child documents. Sorts and symbol names remain plain strings. *)
@@ -7317,15 +7315,13 @@ local
     fun records () =
       let
         val restorers = [
-          save_cell (current_backend_installation ()),
           save_cell (current_native_sequence_emission ()),
           save_cell (current_generated_forall_emissions ()),
           save_cell (current_set_backend ()),
           save_cell (current_bag_backend ())
         ]
         fun work () =
-          (current_backend_installation () := NONE;
-           current_native_sequence_emission () := record_sequence_emission;
+          (current_native_sequence_emission () := record_sequence_emission;
            current_generated_forall_emissions () :=
              record_generated_forall_emissions;
            current_set_backend () := record_set_backend;
@@ -7347,7 +7343,6 @@ local
   fun with_saved_translation_context work =
   let
     val restorers = [
-      save_cell (current_backend_installation ()),
       save_cell (current_native_sequence_emission ()),
       save_cell (current_generated_forall_emissions ()),
       save_cell (emitted_term_sorts ()),
@@ -7367,8 +7362,7 @@ local
   in
     Portable.finally restore
       (fn () =>
-        (current_backend_installation () := NONE;
-         current_type_names () := SOME (ref NONE);
+        (current_type_names () := SOME (ref NONE);
          work ())) ()
   end
 
@@ -7390,16 +7384,13 @@ local
 
   (* The store, dispatcher and metadata producer run inside one fixed
      installation. No raw marker Terms are fabricated for graph syntax.
-     Returned scalar snapshots are DATA; guarded operations cannot escape
-     this installation or consult a later query's restored ambient state. *)
+     Returned scalar snapshots are DATA. *)
   fun with_backend_context (options:backend_context_options)
       (action:backend_context -> 'a) =
     with_saved_translation_context (fn () =>
       let
         val {sequence_emission,set_backend,bag_backend,has_set_terms,
              has_bag_terms} = options
-        val identity = ref ()
-        val _ = current_backend_installation () := SOME identity
         val _ = current_native_sequence_emission () := sequence_emission
         val _ = current_generated_forall_emissions () := 0
         val _ = emitted_term_sorts () := []
@@ -7412,43 +7403,28 @@ local
         val _ = current_bag_helpers () := []
         val _ = current_collection_function_arguments () :=
           empty_collection_function_arguments
-        val active = ref true
-        fun live () =
-          if not (!active) then
-            raise ERR "backend_context" "backend installation expired"
-          else case !(current_backend_installation ()) of
-              SOME current => if Portable.pointer_eq (current,identity)
-                then () else raise ERR "backend_context"
-                  "backend installation suspended"
-            | NONE => raise ERR "backend_context"
-                "backend installation suspended"
-        fun observe thunk = (live ();thunk ())
         val state : feature_state =
-          {generated_forall=fn () => observe
-             (fn () => !(current_generated_forall_emissions ()) > 0),
-           sequence_emission=fn () => observe (fn () => sequence_emission),
-           has_set_terms=fn () => observe (fn () => has_set_terms),
-           native_set_backend=fn () => observe
-             (fn () => set_backend=CVC5NativeSet),
-           has_bag_terms=fn () => observe (fn () => has_bag_terms),
-           native_bag_backend=fn () => observe
-             (fn () => bag_backend=CVC5NativeBag)}
-        fun snapshot () = observe (fn () =>
+          {generated_forall=fn () =>
+             !(current_generated_forall_emissions ()) > 0,
+           sequence_emission=fn () => sequence_emission,
+           has_set_terms=fn () => has_set_terms,
+           native_set_backend=fn () => set_backend=CVC5NativeSet,
+           has_bag_terms=fn () => has_bag_terms,
+           native_bag_backend=fn () => bag_backend=CVC5NativeBag}
+        fun snapshot () =
           {sequence_emission=sequence_emission,set_backend=set_backend,
            bag_backend=bag_backend,
            generated_forall= !(current_generated_forall_emissions ()) > 0,
-           has_set_terms=has_set_terms,has_bag_terms=has_bag_terms})
-        val outcome = Exn.capture action
+           has_set_terms=has_set_terms,has_bag_terms=has_bag_terms}
+      in
+        action
           {state=state,snapshot=snapshot,
-           translate_type=fn regime => fn input =>
-             observe (fn () => translate_type regime input),
-           sort_of_type=fn regime => fn dictionary => fn ty =>
-             observe (fn () => smt_sort_of_type regime dictionary ty),
+           translate_type=translate_type,
+           sort_of_type=smt_sort_of_type,
            type_declaration_records=fn dictionary => fn declarations =>
-             observe (fn () => type_declaration_records dictionary
-               (emitted_datatype_records dictionary (fn () => declarations)))}
-        val _ = active := false
-      in Exn.release outcome end)
+             type_declaration_records dictionary
+               (emitted_datatype_records dictionary (fn () => declarations))}
+      end)
 
   fun num_binder_to_int_once_conv tm =
   let

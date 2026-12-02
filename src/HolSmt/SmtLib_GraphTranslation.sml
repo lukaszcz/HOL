@@ -3,7 +3,6 @@ structure SmtLib_GraphTranslation =
 struct
   open SmtLib SmtLib_GraphFrontend SmtLib_GraphBackend SmtWordGraph
   structure F = SmtLib_GraphFrontend
-  structure B = SmtLib_GraphBackend
   structure G = SmtReplayGraph
   structure Q = SmtLib_GraphQueryAnalysis
   val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphTranslation"
@@ -31,12 +30,10 @@ struct
     let
       val limits =
         SmtReplayResourcePolicy.recipe_from_ints (#recipe_limits options)
-      val backend = #backend (#reader session)
-      fun guard () = ignore (B.frame_scope backend (B.root backend))
     in SmtLib_GraphDatatypeParser.install_with_policy
       {limits=limits,error=ERR} (#tydict translation)
       (fn () => SmtLib.parser_datatype_declarations translation)
-      guard session record end
+      session record end
 
   fun install_datatypes options translation session =
     install_datatypes_with_branches options translation session (fn _ => ())
@@ -60,18 +57,18 @@ struct
     in session end
 
   fun install_declared_datatypes_with_policy_and_branches
-      (options:F.policy_options) types declarations guard
+      (options:F.policy_options) types declarations
       (session:F.session) record =
     SmtLib_GraphDatatypeParser.install_with_policy
       {limits= #recipe_limits options,error=ERR}
-      types declarations guard session record
+      types declarations session record
 
   fun install_datatypes_with_policy_and_branches options
       (translation:SmtLib.translation) session record =
     install_declared_datatypes_with_policy_and_branches options
       (#tydict translation)
       (fn () => SmtLib.parser_datatype_declarations translation)
-      (fn () => ()) session record
+      session record
 
   fun install_datatypes_with_policy options translation session =
     install_datatypes_with_policy_and_branches options translation session (fn _ => ())
@@ -99,50 +96,23 @@ struct
      emitted names, like the old translation tmdict. They create no Sources,
      bridges, proof edges or permission to assume their represented terms.
      Sorts and constructor recipes remain the caller's emission contract. *)
-  fun create_query_session_with_policy expected query
-      (base:F.policy_options) declarations description tokens =
-    ((let
-        val data = SmtLib_GraphPreprocess.query_nodes_with_policy_for
-          expected query
-        val _ = if Portable.pointer_eq (#graph base,#graph data) andalso
-            #scope base = #scope data then () else
-          raise ERR "create_query_session_with_policy"
-            "different query graph or scope"
-        val session = F.create_graph_configured_session_with_policy
-          {base=base,graph_source_declarations=declarations}
-          description tokens
-        val _ = SmtLib_GraphPreprocess.validate_query_with_policy
-          expected query
-      in session end)
+  fun create_query_session_with_policy expected (base:F.policy_options)
+      declarations description tokens =
+    (F.create_graph_configured_session_with_policy
+       {base=base,graph_source_declarations=declarations}
+       description tokens
      handle primary => (SmtReplayInvocationWork.close expected;raise primary))
 
   (* This installs datatype syntax only. General Mapping recipe closures
      still need their own parser interpretation and checked transport.
      Existing graph declaration DATA is supplied explicitly, never obtained
      by dropping mapping declarations that do not have a graph alias. *)
-  fun create_metadata_query_session_aux expected query (base:F.policy_options)
+  fun create_metadata_query_session_aux expected (base:F.policy_options)
       {metadata,declarations} description tokens record =
     ((let
-        val data = SmtLib_GraphPreprocess.query_nodes_with_policy_for
-          expected query
-        val _ = if Portable.pointer_eq (#graph base,#graph data) andalso
-            #scope base = #scope data then () else
-          raise ERR "create_metadata_query_session_with_policy"
-            "different query graph or scope"
-        val sources = #sources data
-        val limits = SmtReplayInvocationWork.semantic_policy expected
-        val mapping = SmtLib_GraphDeclarationMetadata.mapping_for
-          (#graph base) (#scope base) metadata
-        val types = SmtLib_GraphParserMapping.types mapping
-        (* Datatype recipes use only the retained type dictionary. Header
-           validation checks its graph/scope/epochs without rescanning every
-           unrelated declaration DAG node on each parser application. *)
-        fun guard () =
-          ((SmtReplayInvocationWork.validate_policy expected
-             (#graph base) (#scope base) sources limits;
-            ignore (SmtLib_GraphParserMapping.types mapping))
-           handle primary =>
-             (SmtReplayInvocationWork.close expected;raise primary))
+        val types = SmtLib_GraphParserMapping.types
+          (SmtLib_GraphDeclarationMetadata.mapping metadata)
+        (* Datatype recipes use only the retained type dictionary. *)
         val configured : F.policy_options =
           {graph= #graph base,scope= #scope base,logic= #logic base,
            sources= #sources base,sorts=sort_dictionary_from_types types,
@@ -155,34 +125,28 @@ struct
           description tokens
         val _ = install_declared_datatypes_with_policy_and_branches configured
           types (fn () => SmtLib.parser_datatype_declarations_from_types types)
-          guard session record
-        val _ = SmtLib_GraphPreprocess.validate_query_with_policy
-          expected query
-        val _ = guard ()
-      in {session=session,guard=guard} end)
+          session record
+      in session end)
      handle primary => (SmtReplayInvocationWork.close expected;raise primary))
 
-  fun create_metadata_query_session_with_policy expected query base data
+  fun create_metadata_query_session_with_policy expected base data
       description tokens =
-    #session (create_metadata_query_session_aux expected query base data
-      description tokens (fn _ => ()))
+    create_metadata_query_session_aux expected base data description tokens
+      (fn _ => ())
 
   (* Only the installed constructor/tester/selector recipes can record these
      branch nodes. Printed names or a caller's graph declaration list do not
      populate the branch set. *)
-  fun create_metadata_alignment_session_with_policy expected query
-      (base:F.policy_options) data description tokens =
+  fun create_metadata_alignment_session_with_policy expected base data
+      description tokens =
     let
       val branches = ref (Redblackset.empty Int.compare)
-      val graph = #graph base val scope = #scope base
       fun record nodes = branches := Redblackset.addList
         (!branches,List.map G.node_id nodes)
-      val {session,guard} = create_metadata_query_session_aux expected query
-        base data description tokens record
+      val session = create_metadata_query_session_aux expected base data
+        description tokens record
       fun admitted_branch (_,parsed) =
-        (guard ();G.validate_scope graph scope;
-         ignore (G.type_of graph parsed);
-         Redblackset.member (!branches,G.node_id parsed))
+        Redblackset.member (!branches,G.node_id parsed)
     in {session=session,admitted_branch=admitted_branch} end
 
   (* The registry's keys are atomic constants or literal wildcard variables.
@@ -274,7 +238,6 @@ struct
               SOME result => result
             | NONE =>
                 let val result = observe read current
-                    val _ = (#key context) current
                     val _ = cache := Redblackmap.insert (!cache,key,result)
                 in result end
           end
@@ -361,9 +324,8 @@ struct
           val element_type = inspect_type listSyntax.dest_list_type ty
         in (values,element_type) end)
       fun list_mk_comb (head,arguments) =
-        ((#key context) head;
-         List.foldl (fn (argument,function) =>
-           (#mk_comb context) (function,argument)) head arguments)
+        List.foldl (fn (argument,function) =>
+          (#mk_comb context) (function,argument)) head arguments
       fun mk_integer value =
         let
           fun positive value =
@@ -504,7 +466,7 @@ struct
         apply_known (boolSyntax.disjunction,[left,right])
       fun disjunctions [] =
             raise mismatch "collection_syntax" "empty disjunction"
-        | disjunctions [current] = ((#key context) current;current)
+        | disjunctions [current] = current
         | disjunctions (current :: rest) =
             disjunction (current,disjunctions rest)
       fun set_head current = case (#view context) current of
@@ -557,27 +519,11 @@ struct
         SmtLib.outbound_collection_recognizers operations
           {sequence_emission=fn () => sequence_emission,
            is_raw_number=is_raw_number}
-      fun guard current = ignore ((#key context) current)
-      fun one observe current =
-        (guard current;
-         let val result = observe current val _ = guard current
-         in result end)
-      fun application observe head arguments =
-        let val _ = guard head val _ = List.app guard arguments
-            val result = observe head arguments
-            val _ = guard head val _ = List.app guard arguments
-        in result end
-      fun sequence current head arguments =
-        (guard current;
-         let val result = application (sequence_symbol current) head arguments
-             val _ = guard current
-         in result end)
     in
-      {string_nth_shape=one string_nth_shape,
-       seq_extract_shape=one seq_extract_shape,seq_at_shape=one seq_at_shape,
-       sequence_symbol=sequence,set_symbol=application set_symbol,
-       bag_symbol=application bag_symbol,
-       bag_count_application=application bag_count_application}
+      {string_nth_shape=string_nth_shape,seq_extract_shape=seq_extract_shape,
+       seq_at_shape=seq_at_shape,sequence_symbol=sequence_symbol,
+       set_symbol=set_symbol,bag_symbol=bag_symbol,
+       bag_count_application=bag_count_application}
     end
 
   fun native_query_collection_recognizers (context:Q.native_context)
@@ -604,8 +550,6 @@ struct
   fun native_query_dispatch (context:Q.native_context)
       {sequence_emission,regime} =
     let
-      fun guard current = ignore ((#key context) current)
-      fun inputs head arguments = (guard head;List.app guard arguments)
       fun same_const current expected = case (#view context) current of
           Q.ConstantView atom => Library.same_const atom expected
         | _ => false
@@ -624,41 +568,21 @@ struct
       val encode = native_query_builtin_encoder context
       fun prepare current =
         let
-          val _ = guard current
           val ty = (#type_of context) current
           val base_type =
             (ignore (Type.dom_rng ty);false)
             handle Feedback.HOL_ERR _ => true
-          fun whole () =
-            (guard current;
-             let val result = (#whole_candidate dispatch) base_type current
-                 val _ = guard current
-             in result end)
+          fun whole () = (#whole_candidate dispatch) base_type current
           fun application () =
-            let val _ = guard current
-                val (head,arguments) = (#strip_comb context) current
-                val result = (#application_candidate dispatch)
-                  base_type current head arguments
-                val _ = guard current
-            in result end
+            let val (head,arguments) = (#strip_comb context) current
+            in (#application_candidate dispatch)
+              base_type current head arguments end
         in {whole=whole,application=application} end
       fun builtin current (head,arguments) =
-        let val _ = guard current val _ = inputs head arguments
-            val _ = (#guard_builtin dispatch) current head
-            val result = encode (head,arguments)
-            val _ = guard current val _ = inputs head arguments
-        in result end
+        ((#guard_builtin dispatch) current head;encode (head,arguments))
       fun equality_operands (head,arguments) =
-        let val _ = inputs head arguments
-            val result as (left,right) =
-              (#equality_operands dispatch) head arguments
-            val _ = guard left val _ = guard right
-        in result end
-      fun with_equality action input =
-        let val operands as (left,right) = equality_operands input
-            val result = action operands
-            val _ = guard left val _ = guard right
-        in result end
+        (#equality_operands dispatch) head arguments
+      fun with_equality action input = action (equality_operands input)
     in
       {prepare=prepare,builtin=builtin,equality_operands=equality_operands,
        with_equality=with_equality}

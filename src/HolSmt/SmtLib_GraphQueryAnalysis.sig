@@ -1,11 +1,10 @@
-(* Collection analysis of an authenticated graph query, without emission. *)
+(* Collection analysis of a graph query, without emission. *)
 signature SmtLib_GraphQueryAnalysis =
 sig
   type scoped_node =
     {scope:SmtReplayGraph.scope,node:SmtReplayGraph.node}
   type marker_seeds =
-    {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
-     sets:scoped_node list,bags:scoped_node list,
+    {sets:scoped_node list,bags:scoped_node list,
      raw_numbers:scoped_node list}
   type options =
     {collections:SmtReplayGraph.node list,
@@ -21,8 +20,8 @@ sig
   (* Owns one Work action. Both callbacks execute INSIDE it and must not
      nest with_step. Arity is requested only for genuine constant leaves.
      open_opaque performs the caller's existing bounded/native admission;
-     its return carries no authority. The exact cached opened view is then
-     authenticated against G's registry before any syntax classification.
+     its return carries no authority. The cached opened view is then read
+     from G before any syntax classification.
      Roots remain the exact positive Goal followed by ordered assumptions;
      openings retain their original-to-opened graph relation separately.
      Scoped DAG traversal and bound-stack memoization are local to this
@@ -73,10 +72,10 @@ sig
      matching there only; ordinary marker equality and argument analysis
      retain exact scoped variable IDs. Returned markers remain genuine
      graph nodes. Syntax mismatch is private and never catches Work,
-     authentication, bounded admission or other callback failures.
+     bounded admission or other callback failures.
      Raw Num analysis follows automatic Bag marking with the same native
      registry. Its successful visit cache distinguishes NONE/SOME expected
-     type, authentic scoped syntax and exact incoming accumulator identity;
+     type, exact scoped syntax and exact incoming accumulator identity;
      the generic helper retains per-root traversal and outer merge order. *)
   val analyse_native_collections_with_policy :
     SmtReplayInvocationWork.portfolio -> SmtLib_GraphPreprocess.graph_query ->
@@ -102,17 +101,15 @@ sig
      step:unit -> unit}
 
   (* The callback borrows the SAME completed native carrier analysis and
-     action. Every operation checks callback lifetime and authentic query/
-     closure guards before a cache key or result is used. All operations
-     expire on callback success or failure, even while Work remains live;
-     failure retains the original exception and retires expected Work.
+     action. An operation failure retains the original exception and
+     retires expected Work. Carriers are valid only inside the callback.
      Native Terms in views are variable/constant LEAVES only. constant and
      mk_comb build real typed graph metadata in a genuine visible frame;
      sibling-frame LET pattern DATA is not exported through this API.
      key describes normalized scoped syntax; describe retains the actual
      supplied carrier position. Marker/equality/FV operations share the
      original semantic caches. Goal/assumptions are the analysis roots;
-     denied is the authentic separate GP assertion node. Plain summary/
+     denied is the separate GP assertion node. Plain summary/
      scoped-node DATA can outlive this borrow but grants no proof, Source
      or native-action authority. No nested with_step is permitted. *)
   val with_native_analysis_with_policy :
@@ -138,15 +135,13 @@ sig
      list_mk_abs:carrier list * carrier -> carrier,step:unit -> unit}
 
   (* A separate borrow over the SAME completed analysis. Applications and
-     abstractions are typed immutable outbound recipes retaining authentic
-     graph operands and closure guards. They have no G node: graph_node is
+     abstractions are typed immutable outbound recipes retaining their
+     graph operands. They have no G node: graph_node is
      NONE, and their key namespaces differ from genuine graph positions.
      genvar allocates only atomic fresh Bound IDs in one lazy construction
      child, closed on every callback outcome. Abstraction never constructs
      a HOL body or inserts a large operand through G.abstraction. FV and
      alpha analysis share the existing engine; binding removes exact IDs.
-     Recipe guard caches follow graph revision and scope retirement, and
-     every operation checks borrow expiry even for empty constructor lists.
      semantic_key borrows the existing typed alpha-analysis cache with an
      empty external binder environment. IDs agree exactly with same within
      this analysis; they are local DATA and have no cross-borrow identity.
@@ -161,9 +156,8 @@ sig
     SmtReplayInvocationWork.portfolio -> SmtLib_GraphPreprocess.graph_query ->
     native_options -> (outbound_context -> 'a) -> 'a
 
-  (* Retain original collection roles while analysing checked new roots.
-     Seed owner/root must match the expected query before nodes are read;
-     every scoped seed retains an authentic live descendant closure. The
+  (* Retain original collection roles while analysing new roots. Seeds
+     are scoped nodes of the expected query's graph and root. The
      SAME collectors propagate these roles through new syntax. Seeds are
      analysis DATA only, never evidence or permission to rewrite a query. *)
   val with_outbound_seeded_analysis_with_policy :

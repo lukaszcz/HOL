@@ -19,8 +19,8 @@ sig
   datatype preparation = Prepared of block
     | NeedsOpening of (SmtReplayGraph.scope * SmtReplayGraph.node) list
   (* Outside an action. Assertions are the exact ordered current query
-     assumptions followed by its denial. Their ownership and structural
-     correspondence are checked internally; no caller predicate is used.
+     assumptions followed by its denial. Their structural correspondence
+     is checked internally; no caller predicate is used.
      Novel Value abstractions remain typed atoms in binder-free rules.
      This block grants no binder programme or final native realization. *)
   val prepare : SmtReplayInvocationWork.portfolio ->
@@ -82,8 +82,7 @@ sig
      node:SmtReplayGraph.node,value:SmtLib_GraphParserValue.value}
   val original_source : SmtReplayInvocationWork.portfolio -> block ->
     original_source_port -> edge
-  (* Caller owns the SAME Work action. The original Work is compared before
-     held packet/context activation, including empty or cached paths. *)
+  (* Caller owns the SAME Work action. *)
   val source_port_for : SmtReplayInvocationWork.portfolio -> block -> int ->
     source_port
   val source_data_for : SmtReplayInvocationWork.portfolio -> source_port ->
@@ -141,7 +140,7 @@ sig
     edge -> source_port list
   (* Caller owns SAME Work action. This sealed port retains one actual
      private block/edge. Its data is compact formal syntax, not original
-     Source or native realization authority. Every read fences Work first. *)
+     Source or native realization authority. *)
   type realization_input
   val realization_input_for : SmtReplayInvocationWork.portfolio ->
     block -> edge -> realization_input
@@ -157,15 +156,10 @@ sig
      formal_sources:formal_source vector,
      closed_witnesses:closed_witness vector option,
      binder_witnesses:binder_witness vector option}
-  val close : block -> unit
-  (* Same sealed owner/query/context/NC validator, caller owns action. *)
-  val validate_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    block -> unit
   (* Both phases use the caller's SAME actual Work action. *)
   type unit_resolution_plan
   val prepare_unit_resolution : SmtReplayInvocationWork.portfolio -> block ->
-    {factory:SmtReplayValueClause.factory,
-     premises:(SmtReplayValueClause.occurrences * edge) list,
+    {premises:(SmtReplayValueClause.occurrences * edge) list,
      target:SmtReplayValueClause.occurrences} -> unit_resolution_plan
   val execute_unit_resolution : SmtReplayInvocationWork.portfolio ->
     unit_resolution_plan -> edge
@@ -174,8 +168,7 @@ sig
      recorded worker and constructor proofs execute its selected fallbacks. *)
   type raw_unit_resolution_plan
   val prepare_raw_unit_resolution : SmtReplayInvocationWork.portfolio ->
-    block -> {factory:SmtReplayValueClause.factory,
-      batch:SmtReplayValueClause.raw_occurrences,premises:edge list} ->
+    block -> {batch:SmtReplayValueClause.raw_occurrences,premises:edge list} ->
     raw_unit_resolution_plan
   val execute_raw_unit_resolution : SmtReplayInvocationWork.portfolio ->
     raw_unit_resolution_plan -> edge

@@ -33,10 +33,6 @@ sig
   (* Cached immutable DATA; no activation/Source renewal or proof grant. *)
   val owner_for_scope_guard : sources ->
     {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope}
-  val claim_invocation_work_with_path : sources ->
-    SmtReplayGraph.scope_path -> unit
-  (* Monotone failure latch only; never issues Work or proof authority. *)
-  val consume_scope_guard_attempt : sources -> unit
   (* Same Source portfolio and exact bridge checks; explicit ceiling
      only. Uncapped does not open binders or create invocation Work. *)
   val new_with_policy : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
@@ -49,6 +45,4 @@ sig
      Legacy Work factories refuse this variant, preventing new counters. *)
   val new_pending : SmtReplayOriginalAcquisition.seed -> sources
   val claim_original_work : sources -> SmtReplayOriginalAcquisition.work
-  val validate_original_work :
-    SmtReplayOriginalAcquisition.work -> sources -> unit
 end

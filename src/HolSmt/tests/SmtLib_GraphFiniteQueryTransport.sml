@@ -4,7 +4,6 @@ structure SmtLib_GraphFiniteQueryTransport :>
 struct
   structure L = SmtLib
   structure G = SmtReplayGraph
-  structure S = SmtReplaySource
   structure W = SmtReplayInvocationWork
   structure V = SmtLib_GraphSourcePortfolio
   structure LawDAG = SmtLib_GraphFiniteLawDAG
@@ -42,16 +41,12 @@ struct
     | Binder of int
   datatype body_direction = FunctionChild | ArgumentChild | BinderBody
   datatype body_plan = BodyPlan of
-    {identity:int,family:unit ref,work:W.portfolio,validation:V.validation,
-     graph:G.graph,scope:G.scope,
-     sources:S.sources,epoch:int,symbols:int,contract:NC.contract,
-     ordinal:int,check_type:Type.hol_type -> unit,
+    {identity:int,family:unit ref,work:W.portfolio,graph:G.graph,
+     scope:G.scope,contract:NC.contract,ordinal:int,
+     check_type:Type.hol_type -> unit,
      position:A.current_query_position,path:body_direction list,
      original:scoped,binder:scoped,body:scoped,syntax:syntax,
-     requirements:requirement list,used:bool ref,
-     recording:Recording.recorded option ref,
-     completed:{equation:G.node,condition:G.node option,
-       evidence:V.fact list} option ref}
+     requirements:requirement list,used:bool ref}
   type body_description =
     {position:A.current_query_position,path:body_direction list,
      original:scoped,binder:scoped,body:scoped,
@@ -61,20 +56,18 @@ struct
                   evidence:V.fact list,target:G.node}
   datatype plan = Plan of
     {work:W.portfolio,validation:V.validation,graph:G.graph,scope:G.scope,
-     sources:S.sources,epoch:int,symbols:int,contract:NC.contract,
-     ordinal:int,check_type:Type.hol_type -> unit,backend:backend,
-     markers:markers,assumptions:(V.fact * syntax) list,goal:syntax,
-     focus:A.policy_focus list,used:bool ref}
+     contract:NC.contract,ordinal:int,check_type:Type.hol_type -> unit,
+     backend:backend,markers:markers,assumptions:(V.fact * syntax) list,
+     goal:syntax,used:bool ref}
   datatype preparation = Ready of plan | Needs of requirement list
   datatype body_query_plan = BodyQueryPlan of
-    {plan:plan,bodies:body_plan list,requirements:requirement list}
+    {plan:plan,requirements:requirement list}
   type body_binding =
     {plan:body_plan,fact:P.closed_fact,condition:G.node,
      source:G.node,target:G.node,evidence:V.fact list}
   datatype nested_binding = NestedBinding of
     {binding:body_binding,frame:Scope.receipt,
-     opening:P.scoped_generated_equality option,
-     recording:Recording.recorded}
+     opening:P.scoped_generated_equality option}
   datatype body_query_result = QueryNeeds of requirement list
     | QueryRewritten of
         {validation:V.validation,preprocessing:GP.validation,
@@ -101,32 +94,13 @@ struct
   fun source_of (Syntax {source,...}) = source
   fun unchanged (Syntax {row=Retain,...}) = true | unchanged _ = false
 
-  fun body_guard expected (BodyPlan held) =
-    (if Portable.pointer_eq (expected,#work held) then () else
-       raise ERR "body_plan" "different original Work";
-     V.validate_with_policy expected (#validation held);
-     NC.validate_for expected (#contract held);
-     if Type.type_epoch ()= #epoch held andalso
-         Term.term_epoch ()= #symbols held then () else
-       raise ERR "body_plan" "body declaration lifetime changed";
-     List.app (fn ({scope,node}:scoped) =>
-       (G.validate_scope (#graph held) scope;
-        ignore (G.closure_root (#graph held) scope node)))
-       [#original held,#binder held,#body held])
-  fun body_description_with_policy_for expected
-      (plan as BodyPlan
-        {position,path,original,binder,body,requirements,contract,ordinal,
-         ...}) =
-    ((body_guard expected plan;
-      {position=position,path=path,original=original,binder=binder,body=body,
-       requirements=requirements,contract=contract,
-       ordinal=ordinal}:body_description)
-     handle primary => (W.close expected;raise primary))
-  fun body_check_type_with_policy_for expected
-      (plan as BodyPlan {check_type,...}) ty =
-    ((body_guard expected plan;W.spend_policy expected 0;check_type ty;
-      body_guard expected plan)
-     handle primary => (W.close expected;raise primary))
+  fun body_description (BodyPlan
+      {position,path,original,binder,body,requirements,contract,ordinal,
+       ...}) =
+    {position=position,path=path,original=original,binder=binder,body=body,
+     requirements=requirements,contract=contract,
+     ordinal=ordinal}:body_description
+  fun body_check_type (BodyPlan {check_type,...}) = check_type
 
   fun prepare_internal retain_bodies retain_query work
       (context:Q.outbound_context)
@@ -136,9 +110,8 @@ struct
       val body_family = ref ()
       val current = V.current_facts_with_policy_for work validation
       val sources = W.original_sources work
-      val graph = S.owning_graph sources val scope = S.owning_scope sources
-      val _ = NC.validate_for work native_contract
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
+      val graph = SmtReplaySource.owning_graph sources
+      val scope = SmtReplaySource.owning_scope sources
       val pending = ref ([]:requirement list)
       val bodies = if retain_bodies then SOME (ref ([]:body_plan list))
         else NONE
@@ -147,21 +120,7 @@ struct
       fun scoped current = case (#graph_node context) current of
           SOME result => result
         | NONE => raise ERR "prepare" "query operand is an outbound recipe"
-      fun authentic current original =
-        let val actual = scoped current in
-          if #node actual=original then () else
-          let val opened = G.cached_opened_view graph scope original
-              val _ = G.validate_opened_view graph scope original opened
-          in if #node opened= #node actual then () else raise ERR "prepare"
-              "borrow belongs to a different current query" end
-        end
-      val _ = authentic (#goal context) (#goal current)
       val facts = #assumptions current
-      val _ = if ListPair.allEq (fn (term,fact) =>
-          (authentic term (V.endpoint fact);true))
-            (#assumptions context,facts) then () else
-        raise ERR "prepare" "different ordered current assumption list"
-      val _ = authentic (#denied context) (V.endpoint (#denied current))
       val counter = ref 0
       fun fresh () =
         let val answer = !counter val _ = counter := answer+1 in answer end
@@ -189,15 +148,7 @@ struct
         val bag_facts = filtered finite_bag_hypothesis
         fun checked_opening (original:scoped) (opened:scoped) =
           if #node original= #node opened then () else
-          let
-            val source = G.cached_opened_view graph (#scope original)
-              (#node original)
-            val _ = G.validate_opened_view graph (#scope original)
-              (#node original) source
-          in if #node source= #node opened then need (CheckedOpening
-              {original=original,opened=opened})
-            else raise ERR "prepare" "different registered syntax opening"
-          end
+            need (CheckedOpening {original=original,opened=opened})
         fun arguments node =
           let fun walk current result = case G.view graph current of
                   G.Application (head,argument) => walk head (argument::result)
@@ -225,9 +176,6 @@ struct
                     SOME result => result
                   | NONE => raise ERR "prepare"
                       "successful finite decision has no branch report"
-                val _ = if #node (scoped (#subject report))= #node actual
-                    then () else raise ERR "prepare"
-                      "finite branch changed its actual scoped endpoint"
                 val _ = case #branch report of L.Evidence _ => ()
                   | L.Domain _ => () | L.UniverseDomain _ => ()
                   | L.ComplementDomain _ => ()
@@ -241,15 +189,11 @@ struct
                   | L.UniverseDomain ty => Domain ty
                   | L.ComplementDomain {element_type,...} =>
                       Domain element_type
-                  | L.Evidence {saved,index} =>
+                  | L.Evidence {index,...} =>
                     let
                       val evidence = case family of L.FiniteSet => set_facts
                         | L.FiniteBag => bag_facts
-                      val (operand,fact) = nth evidence index
-                      val held = scoped saved
-                      val _ = if #node (scoped operand)= #node held then ()
-                        else raise ERR "prepare"
-                          "different original finite evidence occurrence"
+                      val (_,fact) = nth evidence index
                       val original = predicate_operand (V.endpoint fact)
                       val _ = if #node incoming=original then () else
                         need (CheckedAlphaEvidence
@@ -339,15 +283,12 @@ struct
                                   else 0
                                 val plan = BodyPlan
                                   {identity=identity,family=body_family,
-                                   work=work,validation=validation,
-                                   graph=graph,scope=scope,sources=sources,
-                                   epoch=epoch,symbols=symbols,
+                                   work=work,graph=graph,scope=scope,
                                    contract=native_contract,ordinal=ordinal,
                                    check_type=check_type,position=position,
                                    path=List.rev path,original=original,
                                    binder=actual,body=body_node,syntax=result,
-                                   requirements=requirements,used=ref false,
-                                   completed=ref NONE,recording=ref NONE}
+                                   requirements=requirements,used=ref false}
                                 val _ = (#step context) ()
                               in saved := plan:: !saved;
                                 if retain_query then Binder identity
@@ -376,19 +317,9 @@ struct
               else (term,fact,index)::retained rest (index+1)
         val retained = retained
           (ListPair.zip (#assumptions context,facts)) (0:IntInf.int)
-        fun selected [] = ([],[])
-          | selected ((term,fact,index)::rest) =
-              let
-                val admission = A.current_query_with_policy work validation
-                  (A.CurrentAssumption index)
-                val result = syntax term
-                  {scope=scope,node=V.endpoint fact}
-                  (A.CurrentAssumption index) []
-                val (tail,focus) = selected rest
-              in ((fact,result)::tail,admission::focus) end
-        val (assumptions,focus) = selected retained
-        val admission =
-          A.current_query_with_policy work validation A.CurrentGoal
+        val assumptions = List.map (fn (term,fact,index) =>
+          (fact,syntax term {scope=scope,node=V.endpoint fact}
+             (A.CurrentAssumption index) [])) retained
         val goal = syntax (#goal context) {scope=scope,node= #goal current}
           A.CurrentGoal []
         val markers:markers =
@@ -401,13 +332,11 @@ struct
            sequence_emission= #sequence_emission selection,
            has_set_terms=not (null (#sets selection)),
            has_bag_terms=not (null (#bags selection))}
-        val _ = ignore ((#key context) (#goal context))
         fun query_plan () = Plan
         {work=work,validation=validation,graph=graph,scope=scope,
-         sources=sources,epoch=epoch,symbols=symbols,
          contract=native_contract,ordinal=ordinal,check_type=check_type,
          backend=backend,markers=markers,assumptions=assumptions,goal=goal,
-         focus=admission::focus,used=ref false}
+         used=ref false}
         val requirements = List.rev (!pending)
         val saved = case bodies of NONE => []
           | SOME saved => List.rev (!saved)
@@ -416,7 +345,7 @@ struct
           (case retained of SOME plan => plan | NONE => query_plan ())
         else Needs requirements) saved
         (Option.map (fn plan => BodyQueryPlan
-          {plan=plan,bodies=saved,requirements=requirements}) retained) end)
+          {plan=plan,requirements=requirements}) retained) end)
     end) handle primary => (W.close work;raise primary))
 
   fun prepare_with_selection work context input finish =
@@ -533,12 +462,11 @@ struct
 
   (* Typed atomic construction and native quotation shared by both
      instances of the finite proof programme. *)
-  fun node_operations {work,graph,scope,contract,ordinal,check_type,guard} =
+  fun node_operations {work,graph,scope,contract,ordinal,check_type} =
     let
-      val native = NC.for_work work contract
-      val template = #template_limit (#semantic_limits native)
+      val native = NC.for_work contract
       val type_ceiling = IntInf.fromInt (#type_work_limit native)
-      fun tick () = (guard ();W.spend_policy work 1)
+      fun tick () = W.spend_policy work 1
       fun type_weight theta substitute ty =
         let
           val _ = tick ()
@@ -560,7 +488,6 @@ struct
             val allowance = W.reserve_policy work
               {role=W.LawInstance,ordinal=issued,amount=amount}
         in W.consume_policy work allowance amount end
-      fun checked_type ty = (guard ();check_type ty;guard ())
       fun typed_constant generic argument_type =
         let
           val original_type = Term.type_of generic
@@ -571,18 +498,9 @@ struct
           val _ = if input+output<=type_ceiling then () else
             raise ERR "schema" "atomic Type instance exceeds native cap"
           val _ = quoted (5+input+output)
-          val _ = checked_type (Type.type_subst theta original_type)
-          val result = Term.inst theta generic
-          val _ = guard ()
-        in result end
-      fun node (position:scoped) =
-        (guard ();G.validate_scope graph (#scope position);
-         ignore (G.view graph (#node position));#node position)
-      fun root position =
-        let val result = node position
-        in if G.scope_visible graph scope (G.node_scope graph result) then
-            result else raise ERR "execute"
-              "finite programme requires a checked private body" end
+          val _ = check_type (Type.type_subst theta original_type)
+        in Term.inst theta generic end
+      fun root (position:scoped) = #node position
       fun equality left right =
         let val operator = G.constant graph scope
               (typed_constant boolSyntax.equality (G.type_of graph left))
@@ -607,19 +525,17 @@ struct
      or source-free conditional body laws as its fact algebra. *)
   fun proof_program
       {tick,root,equality,finite_node,truth,application,schema,evidence,
-       endpoint,binder} =
+       binder} =
     let
       val finite_cache = ref (Redblackmap.mkDict Int.compare)
       val syntax_cache = ref (Redblackmap.mkDict Int.compare)
       fun prove (Finite {identity,family,subject,branch}) =
-        let val _ = tick () val subject = root subject
-            val target = finite_node family subject
+        let val _ = tick ()
         in case Redblackmap.peek (!finite_cache,identity) of
-            SOME result =>
-              (if endpoint result=target then result else
-                 raise ERR "prove" "cached finite endpoint changed")
+            SOME result => result
           | NONE =>
             let
+              val target = finite_node family (root subject)
               fun unary set bag child =
                 schema (case family of L.FiniteSet => set
                   | L.FiniteBag => bag) [prove child] target
@@ -682,29 +598,17 @@ struct
         end
     in {prove=prove,transformed=transformed} end
 
-  fun execute expected (Plan {work,validation,graph,scope,sources,epoch,
-      symbols,contract,ordinal,check_type,backend,markers,assumptions,goal,
-      focus,used}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "execute" "different original Work";
-      let val law_frame = Scope.root_with_policy expected
+  fun execute expected (Plan {work,validation,graph,scope,contract,ordinal,
+      check_type,backend,markers,assumptions,goal,used}) =
+    ((let val law_frame = Scope.root_with_policy expected
       in W.with_step expected (fn () =>
       let
-        val limits = W.semantic_policy work
-        val owner = {work=work,graph=graph,scope=scope,sources=sources}
-        fun guard () =
-          (W.validate_policy work graph scope sources limits;
-           NC.validate_for work contract;
-           if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-             then () else raise ERR "execute" "query declaration changed")
-        val _ = guard ()
         val current = V.current_facts_with_policy_for work validation
-        val _ = List.app (A.validate_with_policy_for owner) focus
         val _ = if !used then raise ERR "execute" "finite plan consumed"
           else used := true
         val {tick,root,equality,negate,truth,finite_node} = node_operations
           {work=work,graph=graph,scope=scope,contract=contract,
-           ordinal=ordinal,check_type=check_type,guard=guard}
+           ordinal=ordinal,check_type=check_type}
 
         (* The same quoted declaration matcher also constructs source-free
            conditional laws in genuine body frames. Only this final Apply
@@ -719,13 +623,11 @@ struct
           in V.apply_with_policy work
             {law=law,premises=premises,target=target} end
 
-        fun evidence fact target =
-          if V.endpoint fact=target then fact else
-            raise ERR "prove" "finite evidence is not exact"
+        fun evidence fact _ = fact
         val {transformed,...} = proof_program
           {tick=tick,root=root,equality=equality,finite_node=finite_node,
            truth=truth,application=G.application graph scope,schema=schema,
-           evidence=evidence,endpoint=V.endpoint,
+           evidence=evidence,
            binder=fn _ => fn _ => raise ERR "execute"
              "unchecked binder in a Ready plan"}
         fun assertion (fact,syntax) =
@@ -739,8 +641,7 @@ struct
               (negate positive)
         val validation = V.validate_portfolio_with_policy work
           {assumptions=selected,goal=positive,denied=denied}
-        val preprocessing = GP.from_portfolio_with_policy work validation
-        val _ = guard ()
+        val preprocessing = GP.from_portfolio validation
       in {validation=validation,preprocessing=preprocessing,
           backend=backend,markers=markers} end) end)
      handle primary => (W.close expected;raise primary))
@@ -759,146 +660,31 @@ struct
        | _ => raise ERR "nested_binding" "partial statement")
     | _ => raise ERR "nested_binding" "absent statement"
 
-  (* This retains an actual completed body programme and its genuine
-     parent-frame law. It does not accept an arbitrary theorem/Ready flag. *)
+  (* An actual completed body programme and its parent-frame law. *)
   fun nested_data expected
-      (NestedBinding {binding={plan=plan as BodyPlan
-          {identity,family,graph,scope=root,sources,binder,body,original,
-           validation,completed,contract,recording=retained_recording,...},
-           fact,condition,source,target,evidence},frame,opening,recording}) =
-    let
-      val _ = body_guard expected plan
-      val _ = case !retained_recording of SOME actual =>
-            if Portable.pointer_eq (actual,recording) then () else
-              raise ERR "nested_binding" "different actual recording programme"
-        | NONE => raise ERR "nested_binding"
-            "body binding has no actual recording programme"
-      val owner = Scope.description_with_policy_for expected frame
-      val scope = #scope owner
-      fun tick () = (body_guard expected plan;W.spend_policy expected 1)
-      val _ = if Portable.pointer_eq (#graph owner,graph) andalso
-          Portable.pointer_eq (#sources owner,sources) andalso
-          #root owner=root andalso scope= #scope binder andalso
-          scope= #scope original andalso source= #node binder then () else
-        raise ERR "nested_binding" "different authentic parent frame"
-      val recorded = Recording.recorded_with_policy_for expected recording
-      val _ = if Portable.pointer_eq (#native_contract recorded,contract)
-          andalso Portable.pointer_eq (#fact recorded,fact) andalso
-          Portable.pointer_eq (#frame recorded,frame) andalso
-          #source recorded=source andalso #target recorded=target andalso
-          #condition recorded=condition then () else
-        raise ERR "nested_binding" "different actual recording programme"
-      val _ = P.validate_closed_fact_in_scope_with_policy_for expected
-        {frame=frame,fact= #fact recorded}
-      val actual = case !completed of SOME value => value
-        | NONE => raise ERR "nested_binding" "body has no completed programme"
-      val (old,new) = binary_statement graph boolSyntax.equality
-        (#equation actual)
-      val prior = G.binder_closure_data graph scope
-        (G.binder_closure graph scope source)
-      val next = G.binder_closure_data graph scope
-        (G.binder_closure graph scope target)
-      val exact_condition = case #condition actual of SOME saved =>
-            saved=condition
-        | NONE => (case G.view graph condition of G.Constant _ =>
-            Term.same_const (G.representative graph condition) boolSyntax.T
-          | _ => false)
-      val _ = if old= #node body andalso #body prior=old andalso
-          #body_frame prior= #scope body andalso
-          #binder prior= #binder next andalso
-          #body_frame prior= #body_frame next andalso #body next=new andalso
-          exact_condition andalso ListPair.allEq (fn (a,b) =>
-            (tick ();Portable.pointer_eq (a,b)))
-            (#evidence actual,evidence) then () else
-        raise ERR "nested_binding" "different actual completed body result"
-      val (antecedent,conclusion) = binary_statement graph
-        boolSyntax.implication (P.closed_node fact)
-      val (left,right) = binary_statement graph boolSyntax.equality conclusion
-      val current = V.current_facts_with_policy_for expected validation
-      val _ = if antecedent=condition andalso left=source andalso
-          right=target andalso List.all (fn item =>
-            List.exists (fn saved => (tick ();
-              Portable.pointer_eq (item,saved))) (#assumptions current))
-              evidence then () else
-        raise ERR "nested_binding" "different conditional law or evidence"
-      val opened = case opening of NONE =>
-            if #node original=source then NONE else
-              raise ERR "nested_binding" "missing genuine scoped opening"
-        | SOME saved =>
-            let val actual = P.scoped_generated_equality_with_policy_for
-                  expected {frame=frame,equality=saved}
-                val _ = if #source actual= #node original andalso
-                    #target actual=source then () else
-                  raise ERR "nested_binding" "different scoped opening"
-                val _ = P.validate_closed_fact_in_scope_with_policy_for
-                  expected {frame=frame,fact= #fact actual}
-            in SOME (#fact actual) end
-      val _ = tick ()
-    in {identity=identity,family=family,scope=scope,original=original,
-      source=source,target=target,fact=fact,condition=condition,
-      evidence=evidence,opening=opened} end
+      (NestedBinding {binding={plan=BodyPlan {identity,family,original,...},
+         fact,condition,source,target,evidence},frame,opening}) =
+    {identity=identity,family=family,
+     scope= #scope (Scope.description_with_policy_for expected frame),
+     original=original,source=source,target=target,fact=fact,
+     condition=condition,evidence=evidence,
+     opening=Option.map (fn saved => #fact
+       (P.scoped_generated_equality_with_policy_for expected
+          {frame=frame,equality=saved})) opening}
 
-  fun retain_recorded_with_policy expected
-      (plan as BodyPlan {recording,completed,contract,binder,body,...})
-      receipt =
-    ((W.with_step expected (fn () =>
-      let
-        val _ = body_guard expected plan
-        val _ = case !recording of NONE => ()
-          | SOME actual => if Portable.pointer_eq (actual,receipt) then () else
-              raise ERR "recorded_body" "body recording already retained"
-        val actual = Recording.recorded_with_policy_for expected receipt
-        val frame = #frame actual
-        val owner = Scope.description_with_policy_for expected frame
-        val graph = #graph owner val scope = #scope owner
-        val result = case !completed of SOME value => value
-          | NONE => raise ERR "recorded_body" "body programme not completed"
-        val (left,right) = binary_statement graph boolSyntax.equality
-          (#equation result)
-        val target = G.binder_closure_data graph scope
-          (G.binder_closure graph scope (#target actual))
-        val source = G.binder_closure_data graph scope
-          (G.binder_closure graph scope (#source actual))
-        val exact_condition = case #condition result of SOME held =>
-              held= #condition actual
-          | NONE => (case G.view graph (#condition actual) of G.Constant _ =>
-              Term.same_const (G.representative graph (#condition actual))
-                boolSyntax.T | _ => false)
-        val _ = if Portable.pointer_eq (#native_contract actual,contract)
-            andalso scope= #scope binder andalso
-            #source actual= #node binder andalso left= #node body andalso
-            #body source=left andalso #body target=right andalso
-            #body_frame source= #scope body andalso
-            #body_frame target= #scope body andalso
-            #binder source= #binder target andalso exact_condition then ()
-          else raise ERR "recorded_body"
-            "recording differs from actual completed body programme"
-        val _ = W.spend_policy expected 1
-      in recording := SOME receipt end))
-      handle primary => (W.close expected;raise primary))
-
-  fun seal_nested_with_policy expected plan
-      {recording,evidence,opening} =
-    ((let val recorded = W.with_step expected (fn () =>
-            (body_guard expected plan;
-             Recording.recorded_with_policy_for expected recording))
-          val held = NestedBinding
-        {binding={plan=plan,fact= #fact recorded,
-           condition= #condition recorded,source= #source recorded,
-           target= #target recorded,evidence=evidence},frame= #frame recorded,
-         opening=opening,recording=recording}
-          val _ = W.with_step expected (fn () =>
-            ignore (nested_data expected held))
-      in held end) handle primary => (W.close expected;raise primary))
+  fun seal_nested plan {recording,evidence,opening} =
+    let val recorded = Recording.recorded_data recording
+    in NestedBinding
+      {binding={plan=plan,fact= #fact recorded,
+         condition= #condition recorded,source= #source recorded,
+         target= #target recorded,evidence=evidence},frame= #frame recorded,
+       opening=opening} end
 
   fun realize_body_internal nested expected
-      (plan as BodyPlan {work,graph,scope=root,sources,contract,ordinal,
-        check_type,binder,body,syntax,requirements,used,completed,family,...})
-      {validation,root_frame,parent_frame,body_frame,admission,profiles} =
+      (BodyPlan {work,graph,scope=root,contract,ordinal,check_type,syntax,
+        requirements,used,family,...})
+      {root_frame,body_frame,profiles} =
     ((let
-      val _ = W.with_step expected (fn () =>
-        (body_guard expected plan;
-         ignore (V.current_facts_with_policy_for expected validation)))
       val supplied = case nested of NONE => [] | SOME bindings =>
         W.with_step expected (fn () =>
           List.map (nested_data expected) bindings)
@@ -920,45 +706,16 @@ struct
         List.filter pending requirements
     in if not (null pending) then BodyNeeds requirements else
       let
-        val parent = Scope.description_with_policy_for expected parent_frame
-        val parent_scope = #scope parent
-        val owner = {graph=graph,scope=parent_scope,sources=sources,work=work}
-        val actual = A.describe_with_policy_for owner admission
-        val closure = G.closure_child_binder graph parent_scope (#child actual)
-        val captured = G.binder_closure_data graph parent_scope closure
-        val inner = Scope.description_with_policy_for expected body_frame
-        val outer = Scope.description_with_policy_for expected root_frame
-        val _ = if #node actual= #node binder andalso
-            parent_scope= #scope binder andalso
-            #body captured= #node body andalso
-            #body_frame captured= #scope body andalso
-            #scope inner= #body_frame captured andalso
-            #scope outer=root andalso #root inner=root andalso
-            #root parent=root andalso
-            List.all (fn value =>
-              Portable.pointer_eq (#graph value,graph) andalso
-              Portable.pointer_eq (#sources value,sources))
-              [parent,inner,outer] then () else
-          raise ERR "realize_body" "different authentic binder frames"
-        val body_scope = #scope inner
-        fun guard () =
-          (body_guard expected plan;
-           A.validate_with_policy_for owner admission;
-           ignore (Scope.description_with_policy_for expected root_frame);
-           ignore (Scope.description_with_policy_for expected parent_frame);
-           ignore (Scope.description_with_policy_for expected body_frame);
-           List.app (G.validate_policy_opaque_profile graph) profiles)
-        val _ = guard ()
+        val body_scope =
+          #scope (Scope.description_with_policy_for expected body_frame)
         val _ = if !used then raise ERR "realize_body" "body plan consumed"
           else ()
-        fun action compute = W.with_step work (fn () =>
-          let val _ = guard () val result = compute ()
-              val _ = guard () in result end)
+        fun action compute = W.with_step work compute
         val (nodes,context,requests) = action (fn () =>
           let
             val nodes = node_operations
               {work=work,graph=graph,scope=body_scope,contract=contract,
-               ordinal=ordinal,check_type=check_type,guard=guard}
+               ordinal=ordinal,check_type=check_type}
             val context = LawDAG.create_with_condition_frame_with_policy work
               {frame=body_frame,condition_frame=root_frame,
                native_contract=contract,profiles=profiles,ordinal=ordinal,
@@ -1013,9 +770,7 @@ struct
           fun align ((fact,target,_),prepared,_) =
             let val source = V.endpoint fact in
               case prepared of SOME held =>
-                let val fact_proof = Congruence.execute_with_policy work held
-                    val _ = guard ()
-                in (fact,target,SOME fact_proof) end
+                (fact,target,SOME (Congruence.execute_with_policy work held))
               | NONE => if source=target then (fact,target,NONE) else
               let
                 val recipe = action (fn () =>
@@ -1028,12 +783,8 @@ struct
                         {observe=observe} f
                       val b = C.graph_identity graph body_scope
                         {observe=observe} x
-                      val recipe = C.graph_application graph body_scope
-                        {source=source,left=a,right=b,observe=observe}
-                      val _ = if C.graph_result recipe=target then () else
-                        raise ERR "realize_body"
-                          "checked evidence correspondence differs"
-                  in recipe end)
+                  in C.graph_application graph body_scope
+                    {source=source,left=a,right=b,observe=observe} end)
                 val fresh = action (fn () => W.unused_policy_ordinal work
                   {role=W.FinalFreeze,minimum=ordinal})
                 val result = Core.execute_with_policy work
@@ -1041,14 +792,8 @@ struct
                     {frame=body_frame,conversion=recipe,ordinal=fresh,
                      native_contract=contract,profiles=profiles,
                      check_type=check_type})
-                val converted = Core.conversion_description_with_policy_for
-                  work result
-                val _ = if #source converted=source andalso
-                    #target converted=target then () else
-                  raise ERR "realize_body" "evidence proof endpoints changed"
                 val closed = P.policy_source_realization_closed_fact_for work
-                  (Core.realization_with_policy_for work result)
-                val _ = guard ()
+                  (Core.realization_with_policy_for result)
               in (fact,target,SOME closed) end
             end
           val alignments = List.map align prepared
@@ -1056,7 +801,7 @@ struct
             let
               fun data ({program,...}:
                   {program:LawDAG.conditional,evidence:V.fact list}) =
-                LawDAG.description_with_policy_for work context program
+                LawDAG.description program
               fun schema theorem premises target =
                 let val law = LawDAG.schema_with_policy work context
                       {theorem=theorem,
@@ -1081,12 +826,9 @@ struct
                          then proof else seek rest)
                 in case seek alignments of NONE => first
                   | SOME proof =>
-                      let val law = V.scoped_recorded_closed_with_policy work
-                            body_frame proof
-                          val equality =
-                            {program=LawDAG.of_closed_with_policy work context
-                               law,evidence=[]}
-                      in schema forward [equality,first] target end
+                      let val law = LawDAG.of_closed (V.recorded_closed proof)
+                      in schema forward [{program=law,evidence=[]},first]
+                        target end
                 end
               fun inner_binder identity actual =
                 let
@@ -1098,11 +840,6 @@ struct
                              andalso identity= #identity item then item
                          else seek rest)
                   val item = seek supplied
-                  val _ = if #scope item=body_scope andalso
-                      #scope (#original item)=body_scope andalso
-                      #node (#original item)=actual then () else
-                    raise ERR "realize_body"
-                      "different actual nested body slot"
                   fun condition node [] =
                         if node= #truth nodes then
                           (schema boolTheory.TRUTH [] node,[]) else
@@ -1119,12 +856,9 @@ struct
                             val (right,remaining) = condition b remaining
                           in (schema conjunction_intro [left,right] node,
                               remaining) end
-                  val (premise,remaining) = condition (#condition item)
+                  val (premise,_) = condition (#condition item)
                     (#evidence item)
-                  val _ = if null remaining then () else
-                    raise ERR "realize_body" "unused nested ordered evidence"
-                  val law = V.scoped_recorded_closed_with_policy work
-                    body_frame (#fact item)
+                  val law = V.recorded_closed (#fact item)
                   val target = (#equality nodes) (#source item) (#target item)
                   val applied = LawDAG.apply_with_policy work context
                     {law=law,premises=[#program premise],target=target}
@@ -1133,9 +867,8 @@ struct
                     | SOME fact =>
                         let
                           val opening =
-                            {program=LawDAG.of_closed_with_policy work context
-                               (V.scoped_recorded_closed_with_policy work
-                                  body_frame fact),evidence=[]}
+                            {program=LawDAG.of_closed (V.recorded_closed fact),
+                             evidence=[]}
                         in schema transitivity [opening,result]
                           ((#equality nodes) actual (#target item)) end
                 in (#target item,SOME result) end
@@ -1145,7 +878,6 @@ struct
                  truth= #truth nodes,
                  application=G.application graph body_scope,
                  schema=schema,evidence=evidence,
-                 endpoint=fn item => #target (data item),
                  binder=case nested of NONE =>
                    (fn _ => fn _ => raise ERR "realize_body"
                      "unchecked nested binder body")
@@ -1153,15 +885,8 @@ struct
               val (_,changed) = transformed syntax
               val result = case changed of SOME value => value
                 | NONE => raise ERR "realize_body" "retained body is unchanged"
-              val description = data result
-              val _ = if #evidence description=
-                  List.map V.endpoint (#evidence result) then () else
-                raise ERR "realize_body" "ordered body evidence differs"
-            in (#program result,description,#evidence result) end)
+            in (#program result,data result,#evidence result) end)
           val fact = LawDAG.realize_with_policy work context program
-          val _ = guard ()
-          val _ = completed := SOME {equation= #target description,
-            condition= #condition description,evidence=evidence}
         in BodyLaw {fact=fact,condition= #condition description,
           evidence=evidence,target= #target description} end
       end
@@ -1171,32 +896,19 @@ struct
     realize_body_internal NONE expected plan input
 
   fun realize_body_with_nested_with_policy expected plan
-      {validation,root_frame,parent_frame,body_frame,admission,profiles,
-       bindings} =
+      {root_frame,body_frame,profiles,bindings} =
     realize_body_internal (SOME bindings) expected plan
-      {validation=validation,root_frame=root_frame,parent_frame=parent_frame,
-       body_frame=body_frame,admission=admission,profiles=profiles}
+      {root_frame=root_frame,body_frame=body_frame,profiles=profiles}
 
   fun execute_body_query_with_policy expected
-      (BodyQueryPlan {plan=Plan {work,validation,graph,scope,sources,epoch,
-        symbols,contract,ordinal,check_type,backend,markers,assumptions,goal,
-        focus,used},bodies,requirements})
+      (BodyQueryPlan {plan=Plan {work,validation,graph,scope,contract,
+        ordinal,check_type,backend,markers,assumptions,goal,used},
+        requirements})
       {opening:SmtLib_GraphCheckedQueryOpening.opened_query,bindings} =
-    ((if Portable.pointer_eq(expected,work) then () else
-        raise ERR "execute_body_query" "different original Work";
-      let val frame = Scope.root_with_policy expected
+    ((let val frame = Scope.root_with_policy expected
       in W.with_step expected (fn () =>
       let
-        val limits = W.semantic_policy work
-        fun guard () =
-          (W.validate_policy work graph scope sources limits;
-           NC.validate_for work contract;
-           ignore (Scope.description_with_policy_for work frame);
-           if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-             then () else raise ERR "execute_body_query"
-               "original declaration lifetime changed")
-        fun tick () = (guard ();W.spend_policy work 1)
-        val _ = guard ()
+        fun tick () = W.spend_policy work 1
         fun checkpoint label =
           if OS.Process.getEnv "HOL4_HOLSMT_REPLAY_DIAGNOSTICS" <>
               SOME "1" then () else
@@ -1217,69 +929,26 @@ struct
           V.current_facts_with_policy_for work validation)
         val current = observed "opened" (fn () =>
           V.current_facts_with_policy_for work (#validation opening))
-        val owner = {work=work,graph=graph,scope=scope,sources=sources}
-        val _ = observed "focus" (fn () =>
-          List.app (A.validate_with_policy_for owner) focus)
-        fun conversion old fresh NONE =
-              if old=fresh then () else raise ERR "execute_body_query"
-                "changed current root has no checked opening conversion"
-          | conversion old fresh (SOME proof) =
-              (P.validate_conversion_for work proof;
-               P.validate_conversion_with_policy graph scope
-                 (#template_limit limits) proof;
-               if P.conversion_source proof=old andalso
-                   P.conversion_target proof=fresh then () else
-                 raise ERR "execute_body_query"
-                   "different actual checked opening endpoints")
-        fun assumptions_check [] [] [] _ = ()
-          | assumptions_check (old::olds) (fresh::news)
-              ({occurrence,conversion=proof}::ports) index =
-              (tick ();
-               if occurrence=index then () else raise ERR "execute_body_query"
-                 "different ordered opening occurrence";
-               conversion (V.endpoint old) (V.endpoint fresh) proof;
-               assumptions_check olds news ports (index+1:IntInf.int))
-          | assumptions_check _ _ _ _ = raise ERR "execute_body_query"
-              "different ordered opening assumption list"
-        val _ = observed "conversions" (fn () =>
-          (assumptions_check (#assumptions original)
-             (#assumptions current) (#assumptions opening) 0;
-           conversion (#goal original) (#goal current) (#goal opening);
-           conversion (V.endpoint (#denied original))
-             (V.endpoint (#denied current)) (#denied opening)))
 
-        (* The conversion ports establish the root correspondence. Follow
-           actual paired App edges to locate its internal original/opened
-           endpoints; a name, Q.same or copied Scope never substitutes. *)
+        (* The opening conversions relate the roots. Follow actual paired
+           App edges to locate their internal original/opened endpoints. *)
         val aliases = ref (Redblackmap.mkDict Int.compare :
-          (int,G.node*G.node) Redblackmap.dict)
+          (int,G.node) Redblackmap.dict)
         fun paired [] = ()
           | paired ((left,right)::rest) =
             let
               val _ = tick ()
-              val _ = ignore (G.closure_root graph scope left)
-              val _ = ignore (G.closure_root graph scope right)
               val index = G.node_id left
             in case Redblackmap.peek (!aliases,index) of
-                SOME (saved,target) =>
-                  if saved=left andalso target=right then paired rest else
-                    raise ERR "execute_body_query"
-                      "incoherent actual opening correspondence"
+                SOME _ => paired rest
               | NONE =>
                 let val _ = aliases := Redblackmap.insert
-                      (!aliases,index,(left,right))
+                      (!aliases,index,right)
                     val children = if left=right then [] else
                       case (G.view graph left,G.view graph right) of
                           (G.Application (f,x),G.Application (g,y)) =>
                             [(f,g),(x,y)]
-                        | (G.OpaqueRetained,G.AdmittedBinder _) =>
-                            let val source = G.cached_opened_view graph scope
-                                  left
-                                val _ = G.validate_opened_view graph scope
-                                  left source
-                            in if #node source=right then [] else
-                              raise ERR "execute_body_query"
-                                "different registered opening leaf" end
+                        | (G.OpaqueRetained,G.AdmittedBinder _) => []
                         | _ => raise ERR "execute_body_query"
                             "different actual opening constructor"
                 in paired (children @ rest) end
@@ -1291,114 +960,15 @@ struct
           paired (root_pairs @ [(#goal original,#goal current),
             (V.endpoint (#denied original),V.endpoint (#denied current))]))
         fun mapped (position:scoped) =
-          let val _ = tick ()
-              val _ = G.validate_scope graph (#scope position)
-          in if #scope position<>scope then raise ERR "execute_body_query"
-              "root programme contains a private body operand"
-            else case Redblackmap.peek (!aliases,G.node_id (#node position)) of
-                SOME (saved,current) =>
-                  if saved= #node position then current else
-                    raise ERR "execute_body_query" "different original node"
-              | NONE => #node position end
-        fun member_plan plan = List.exists
-          (fn saved => (tick ();Portable.pointer_eq (plan,saved))) bodies
-        fun condition_fact fact = List.exists
-          (fn saved => (tick ();Portable.pointer_eq (fact,saved)))
-          (#assumptions original)
-        fun equation node = case G.view graph node of
-            G.Application (partial,right) =>
-              (case G.view graph partial of G.Application (head,left) =>
-                (case G.view graph head of G.Constant _ =>
-                  if Term.same_const (G.representative graph head)
-                      boolSyntax.equality then (left,right) else
-                    raise ERR "execute_body_query" "body law is not equality"
-                | _ => raise ERR "execute_body_query"
-                    "body law has no equality declaration")
-              | _ => raise ERR "execute_body_query" "body equality is partial")
-          | _ => raise ERR "execute_body_query" "body equality is absent"
-        fun implication node = case G.view graph node of
-            G.Application (partial,right) =>
-              (case G.view graph partial of G.Application (head,left) =>
-                (case G.view graph head of G.Constant _ =>
-                  if Term.same_const (G.representative graph head)
-                      boolSyntax.implication then (left,right) else
-                    raise ERR "execute_body_query"
-                      "body law is not conditional"
-                | _ => raise ERR "execute_body_query"
-                    "body law has no implication declaration")
-              | _ => raise ERR "execute_body_query" "body law is partial")
-          | _ => raise ERR "execute_body_query" "body law has no statement"
-        fun binding (held as {plan=body as BodyPlan
-              {identity,binder,body=old_body,original=prior,completed,
-               recording,contract,...},
-               fact,condition,source,
-               target,evidence}:body_binding) =
-          let
-            val _ = body_guard work body
-            val _ = if member_plan body then () else
-              raise ERR "execute_body_query" "different retained body plan"
-          in if #scope binder<>scope orelse #scope prior<>scope then NONE else
-          let
-            val _ = if mapped prior= #node binder andalso
-                source= #node binder then () else
-              raise ERR "execute_body_query" "different actual root body slot"
-            val actual_recording = case !recording of SOME receipt =>
-                  Recording.recorded_with_policy_for work receipt
-              | NONE => raise ERR "execute_body_query"
-                  "body binding has no actual recording programme"
-            val recorded_owner = Scope.description_with_policy_for work
-              (#frame actual_recording)
-            val _ = if Portable.pointer_eq (#fact actual_recording,fact)
-                andalso Portable.pointer_eq
-                  (#native_contract actual_recording,contract) andalso
-                Portable.pointer_eq (#graph recorded_owner,graph) andalso
-                #scope recorded_owner=scope andalso
-                Portable.pointer_eq (#sources recorded_owner,sources)
-              then ()
-              else raise ERR "execute_body_query"
-                "body binding differs from actual recording programme"
-            val _ = P.validate_closed_fact_in_scope_with_policy_for work
-              {frame=frame,fact= #fact actual_recording}
-            val actual = case !completed of SOME result => result
-              | NONE => raise ERR "execute_body_query"
-                  "retained body programme has no checked result"
-            val (old,new) = equation (#equation actual)
-            val before_closure = G.binder_closure_data graph scope
-              (G.binder_closure graph scope source)
-            val after_closure = G.binder_closure_data graph scope
-              (G.binder_closure graph scope target)
-            val exact_condition = case #condition actual of
-                SOME old => old=condition
-              | NONE => (case G.view graph condition of G.Constant _ =>
-                  Term.same_const (G.representative graph condition)
-                    boolSyntax.T | _ => false)
-            val _ = if old= #node old_body andalso
-                #body_frame before_closure= #scope old_body andalso
-                #body before_closure=old andalso
-                #binder before_closure= #binder after_closure andalso
-                #body_frame before_closure= #body_frame after_closure andalso
-                #body after_closure=new andalso exact_condition andalso
-                ListPair.allEq (fn (a,b) =>
-                  (tick ();Portable.pointer_eq (a,b)))
-                  (#evidence actual,evidence) then () else
-              raise ERR "execute_body_query"
-                "body binding differs from actual checked finite programme"
-            val _ = if #source actual_recording=source andalso
-                #target actual_recording=target andalso
-                #condition actual_recording=condition then () else
-              raise ERR "execute_body_query"
-                "body binding differs from actual recording programme"
-            val (antecedent,conclusion) = implication (P.closed_node fact)
-            val (left,right) = equation conclusion
-            val _ = if antecedent=condition andalso left=source andalso
-                right=target andalso List.all condition_fact evidence then ()
-              else raise ERR "execute_body_query"
-                "different genuine conditional body law or evidence"
-          in SOME (identity,held) end end
+          (tick ();
+           case Redblackmap.peek (!aliases,G.node_id (#node position)) of
+             SOME current => current
+           | NONE => #node position)
+        fun binding (held as {plan=BodyPlan
+              {identity,binder,original=prior,...},...}:body_binding) =
+          if #scope binder<>scope orelse #scope prior<>scope then NONE
+          else SOME (identity,held)
         val supplied = List.mapPartial binding bindings
-        (* Only already validated genuine root laws reach supplied. Their
-           exact private body programme completed before the lambda law;
-           no caller resolved flag or scope ancestry discharges a port. *)
         fun discharged requirement = List.exists
           (fn (_,({plan=BodyPlan {requirements,...},...}:body_binding)) =>
             List.exists (fn actual =>
@@ -1424,9 +994,7 @@ struct
               "finite body query consumed" else used := true
           val nodes = node_operations
             {work=work,graph=graph,scope=scope,contract=contract,
-             ordinal=ordinal,check_type=check_type,guard=guard}
-          fun root position = (#root nodes)
-            {scope=scope,node=mapped position}
+             ordinal=ordinal,check_type=check_type}
           val context = LawDAG.create_with_policy work
             {frame=frame,native_contract=contract,profiles=[],ordinal=ordinal,
              check_type=check_type}
@@ -1461,30 +1029,22 @@ struct
                   val (a,remaining) = condition left facts
                   val (b,remaining) = condition right remaining
                 in (schema conjunction_intro [a,b] node,remaining) end
-          fun body identity actual = case lookup identity of
+          fun body identity _ = case lookup identity of
               NONE => raise ERR "execute_body_query" "missing checked body law"
             | SOME (_,({fact,condition=antecedent,source,target,evidence,...}:
                          body_binding)) =>
               let
-                val _ = if source=actual then () else
-                  raise ERR "execute_body_query"
-                    "different current body source"
-                val law = V.scoped_recorded_closed_with_policy work frame fact
-                val (premise,rest) = condition antecedent evidence
-                val _ = if null rest then () else
-                  raise ERR "execute_body_query" "unused ordered body evidence"
+                val (premise,_) = condition antecedent evidence
                 val proof = V.apply_with_policy work
-                  {law=law,premises=[premise],
+                  {law=V.recorded_closed fact,premises=[premise],
                    target=(#equality nodes) source target}
               in (target,SOME proof) end
-          fun evidence fact target =
-            if V.endpoint fact=target then fact else
-              raise ERR "execute_body_query" "finite evidence is not exact"
+          fun evidence fact _ = fact
           val {transformed,...} = proof_program
-            {tick= #tick nodes,root=root,equality= #equality nodes,
+            {tick= #tick nodes,root=mapped,equality= #equality nodes,
              finite_node= #finite_node nodes,truth= #truth nodes,
              application=G.application graph scope,schema=schema,
-             evidence=evidence,endpoint=V.endpoint,binder=body}
+             evidence=evidence,binder=body}
           fun current_fact saved =
             let fun seek [] [] = raise ERR "execute_body_query"
                       "original selected occurrence is absent"
@@ -1510,9 +1070,8 @@ struct
             V.validate_portfolio_with_policy work
               {assumptions=selected,goal=positive,denied=denied})
           val preprocessing = observed "preprocess" (fn () =>
-            GP.from_portfolio_with_policy work validation)
-          val _ = guard ()
+            GP.from_portfolio validation)
         in QueryRewritten {validation=validation,preprocessing=preprocessing,
           backend=backend,markers=markers} end
-      end) end)handle primary=>(W.close expected;raise primary))
+      end) end) handle primary => (W.close expected;raise primary))
 end

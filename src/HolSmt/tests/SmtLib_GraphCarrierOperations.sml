@@ -24,11 +24,6 @@ struct
       val syntax_error = #syntax_error builtin
       val is_syntax_error = #is_syntax_error builtin
       val native = SmtLib.outbound_term_translation_operations
-      val _ = ignore ((#key context) (#goal context))
-      fun guard term = ignore ((#key context) term)
-      fun checked observe term =
-        (guard term;
-         let val answer = observe term val _ = guard term in answer end)
       fun failure function message = raise syntax_error function message
       fun metadata_error primary = case primary of
           Feedback.HOL_ERR error => syntax_error
@@ -131,9 +126,9 @@ struct
       fun memo_string term compute =
         let val key = (#key context) term
         in case Redblackmap.peek (!string_cache,key) of
-            SOME answer => (guard term;answer)
+            SOME answer => answer
           | NONE =>
-              let val answer = compute () val _ = guard term
+              let val answer = compute ()
                   val _ = string_cache :=
                     Redblackmap.insert (!string_cache,key,answer)
               in answer end
@@ -202,23 +197,8 @@ struct
                orelse loop (index+1))
         in loop 0 end
       fun mk_nil ty =
-        (guard (#goal context);
-         (#constant context) (metadata (fn () =>
-           Term.inst [{redex=Type.alpha,residue=ty}] listSyntax.nil_tm)))
-      fun selector ty constructor index term =
-        let val _ = guard term
-            val result = (#datatype_selector_term callbacks)
-              ty constructor index term
-            val _ = guard term val _ = guard result
-        in result end
-      fun parser_case term =
-        let val answer = checked (#parser_case callbacks) term
-            val _ = case answer of
-                NONE => ()
-              | SOME (SmtLib.CarrierSelector {scrutinee,...}) =>
-                  guard scrutinee
-              | SOME (SmtLib.CarrierTester {scrutinee,...}) => guard scrutinee
-        in answer end
+        (#constant context) (metadata (fn () =>
+          Term.inst [{redex=Type.alpha,residue=ty}] listSyntax.nil_tm))
       val collections = T.outbound_query_collection_recognizers context
         {sequence_emission=sequence_emission}
     in
@@ -231,7 +211,7 @@ struct
        genvar= #genvar context,same_const=same_const,
        known_const_matches=known_same_const,
        declared_const_arity=declared_arity,
-       term_to_string=checked (#term_to_string callbacks),
+       term_to_string= #term_to_string callbacks,
        is_forall=accepts (dest_abs o unary boolSyntax.universal),
        is_exists=accepts (dest_abs o unary boolSyntax.existential),
        strip_forall=strip_binder boolSyntax.universal,
@@ -244,7 +224,7 @@ struct
        sequence_element_type=sequence_element_type,
        contextual_collection_argument=fn term => fn index =>
          (#contextual_argument context) (term,index),
-       has_contextual_collection_argument=checked has_contextual,
+       has_contextual_collection_argument=has_contextual,
        is_empty_set=fn term => same_const term pred_setSyntax.empty_tm,
        is_univ_set=fn term => same_const term pred_setSyntax.univ_tm,
        dest_set_card=unary pred_setSyntax.card_tm,
@@ -266,9 +246,10 @@ struct
        hexadecimal_string= #hexadecimal_string literals,
        encode_builtin=encode_builtin,builtin_encoding=builtin_encoding,
        is_constructor=leaf (#is_constructor native) false,
-       parser_case=parser_case,datatype_selector_term=selector,
+       parser_case= #parser_case callbacks,
+       datatype_selector_term= #datatype_selector_term callbacks,
        has_ranked_semantics=leaf (#has_ranked_semantics native) false,
-       is_case=checked (#is_case callbacks),
+       is_case= #is_case callbacks,
        is_update_comb=accepts (fn term =>
          let val (prefix,_) = dest_comb term
          in binary combinSyntax.update_tm prefix end),

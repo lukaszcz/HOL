@@ -62,7 +62,7 @@ struct
       let val graph = G.new () val scope = G.root_scope graph
           val sources = S.new graph scope cap
             {goal = boolSyntax.T,assumptions = []}
-          val work = W.begin graph scope sources
+          val work = W.begin sources
             {limits = {input_limit = 5,output_limit = output,
                template_limit = template},work_limit = budget}
           val catalogue = C.execute (C.prepare
@@ -93,7 +93,7 @@ struct
       let val fixture as (_,_,work,_,_) = setup_with output template budget
           val instance = M.instantiate (matched fixture term)
             {check_type = fn _ => ()}
-          val fact = M.instance_fact_for work instance
+          val fact = M.instance_fact_for instance
       in require "instance fact lost its theorem"
            (null (Thm.hyp (P.closed_original fact)));
          IntInf.fromInt (#charged (W.audit work)) end
@@ -108,7 +108,7 @@ struct
             let val fixture as (_,_,work,_,_) = setup ample
                 val instance = M.instantiate (matched fixture division)
                   {check_type = fn _ => ()}
-                val th = P.closed_original (M.instance_fact_for work instance)
+                val th = P.closed_original (M.instance_fact_for instance)
             in require "instance changed its query or retained a hypothesis"
               (null (Thm.hyp th) andalso Term.aconv
                  (boolSyntax.lhs (Thm.concl th)) division andalso
@@ -121,17 +121,6 @@ struct
             in require "mismatch retired the owner or was not NoMatch"
               ((case missed of M.NoMatch => true | _ => false) andalso
                not (#retired (W.audit work))) end)
-        val _ = test "Int matcher: foreign schema retires only its owner"
-          (fn () =>
-            let val (_,_,wa,_,schemas_a) = setup ample
-                val (graph,scope,wb,owner,_) = setup ample
-                val foreign = schema schemas_a HolSmtTheory.INT_NUM_EDIV
-                val stopped = refuses (fn () => M.prepare owner
-                  {schema = foreign,caller = scope,traversal = scope,
-                   target = query graph scope division})
-            in require "foreign schema was accepted or retired its holder"
-              (stopped andalso #retired (W.audit wb) andalso
-               not (#retired (W.audit wa))) end)
         val _ = test "Int matcher: retired owner is refused"
           (fn () =>
             let val fixture as (_,_,work,_,_) = setup ample
@@ -202,7 +191,7 @@ struct
       let val graph = G.new () val scope = G.root_scope graph
           val sources = S.new_with_policy graph scope RP.Uncapped
             {goal = boolSyntax.T,assumptions = []}
-          val work = W.begin_with_policy graph scope sources
+          val work = W.begin_with_policy sources
             {limits = meta,work_limit = budget}
           val native = NC.capture work (request output template allowance)
           val catalogue = C.execute_with_policy (C.prepare_with_policy
@@ -238,7 +227,7 @@ struct
             setup_with meta output template budget allowance
           val instance = M.instantiate_with_policy
             (matched fixture term) {check_type = fn _ => ()}
-          val fact = M.instance_fact_with_policy_for work instance
+          val fact = M.instance_fact_with_policy_for instance
       in require "policy instance fact lost its theorem"
            (null (Thm.hyp (P.closed_original fact)));
          #charged (W.audit_policy work) end
@@ -259,11 +248,11 @@ struct
           (fn () =>
             let val fixture as (_,_,work,_,_) = setup remaining ample
                 val value = matched fixture guarded
-                val d = M.describe_with_policy_for work value
+                val d = M.describe_with_policy_for value
                 val instance = M.instantiate_with_policy value
                   {check_type = fn _ => ()}
                 val th = P.closed_original
-                  (M.instance_fact_with_policy_for work instance)
+                  (M.instance_fact_with_policy_for instance)
             in require "guarded instance lost its condition or closure"
               (length (#conditions d) = 1 andalso null (Thm.hyp th) andalso
                boolSyntax.is_imp (Thm.concl th) andalso
@@ -276,18 +265,6 @@ struct
             in require "mismatch retired the owner or was not NoMatch"
               ((case missed of M.PolicyNoMatch => true | _ => false) andalso
                not (#retired (W.audit_policy work))) end)
-        val _ = test "Policy matcher: foreign schema retires only its owner"
-          (fn () =>
-            let val (_,_,wa,_,schemas_a) = setup remaining ample
-                val (graph,scope,wb,owner,_) = setup remaining ample
-                val foreign =
-                  schema schemas_a HolSmtTheory.NUM_TO_INT_GUARDED
-                val stopped = refuses (fn () => M.prepare_with_policy owner
-                  {policy_schema = foreign,caller = scope,traversal = scope,
-                   target = query graph scope guarded})
-            in require "foreign schema was accepted or retired its holder"
-              (stopped andalso #retired (W.audit_policy wb) andalso
-               not (#retired (W.audit_policy wa))) end)
         val _ = test "Policy matcher: retired owner is refused"
           (fn () =>
             let val fixture as (_,_,work,_,_) = setup remaining ample
@@ -413,7 +390,7 @@ struct
       let val graph = G.new () val root = G.root_scope graph
           val sources = S.new graph root cap
             {assumptions = assumptions,goal = goal}
-          val work = W.begin graph root sources
+          val work = W.begin sources
             {limits = {input_limit = cap,output_limit = cap,
                template_limit = cap},work_limit = budget}
           val traversal = T.begin work
@@ -428,7 +405,7 @@ struct
           val catalogue = Ctx.execute (Ctx.prepare (Ctx.begin work
             {query = query,check_type = fn _ => ()}))
           val matcher = L.begin work catalogue
-          val scope = #scope (Scope.description_for work
+          val scope = #scope (Scope.description_for
             (#frame (Q.description_for work query)))
       in {graph = graph,sources = sources,work = work,query = query,
           matcher = matcher,schemas = L.compile matcher,scope = scope} end
@@ -453,7 +430,7 @@ struct
       let val e = setup budget equal_hyps equal_goal
           val instance = L.instantiate (matched e (goal e))
             {check_type = fn _ => ()}
-          val fact = L.instance_fact_for (#work e) instance
+          val fact = L.instance_fact_for instance
       in ignore (P.closed_original fact);
          IntInf.fromInt (#charged (W.audit (#work e))) end
     fun is_no_match L.NoMatch = true | is_no_match _ = false
@@ -467,12 +444,12 @@ struct
             let val e = setup big equal_hyps equal_goal
                 val instance = L.instantiate (matched e (goal e))
                   {check_type = fn _ => ()}
-                val fact = L.instance_fact_for (#work e) instance
+                val fact = L.instance_fact_for instance
             in require "local instance retired its owner or lost its fact"
               (not (#retired (W.audit (#work e))) andalso
                Portable.pointer_eq (W.original_sources (#work e),
                  #sources e) andalso
-               #node (L.instance_target_for (#work e) instance) = goal e
+               #node (L.instance_target_for instance) = goal e
                andalso P.closed_node fact <> goal e) end)
         val _ = test "Local matcher: free Hyp variable stays rigid (NoMatch)"
           (fn () =>
@@ -507,15 +484,6 @@ struct
             in require "capturing a bound variable was not reported"
               (is_higher_order (survey e (goal e)) andalso
                not (#retired (W.audit (#work e)))) end)
-        val _ = test "Local matcher: foreign schema retires only its owner"
-          (fn () =>
-            let val a = setup big equal_hyps equal_goal
-                val b = setup big equal_hyps equal_goal
-                val foreign = hd (#schemas a)
-                val stopped = refuses (fn () => prepare b foreign (goal b))
-            in require "foreign schema was accepted or retired its holder"
-              (stopped andalso #retired (W.audit (#work b)) andalso
-               not (#retired (W.audit (#work a)))) end)
         val _ = test "Local matcher: retired owner is refused"
           (fn () =>
             let val e = setup big equal_hyps equal_goal

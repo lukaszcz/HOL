@@ -63,36 +63,23 @@ struct
   type fact={node:PV.proof_term,provenance:R.term_provenance}
   type entry={node:PV.value,edge:P.edge}
   datatype invocation=Invocation of
-    {work:W.portfolio,active:bool ref,guard:unit -> unit,block:P.block,
-     remaining:command list ref,entries:(string,entry) Redblackmap.dict ref}
+    {work:W.portfolio,block:P.block,remaining:command list ref,
+     entries:(string,entry) Redblackmap.dict ref}
   datatype preparation=Prepared of invocation | Needs of requirement list
   fun protected work action=action()
     handle primary=>(W.close work;raise primary)
-  fun header expected (Invocation{work,...})=
-    if Portable.pointer_eq(expected,work)then ()else
-      raise ERR "owner" "different original Work"
-  fun live expected (saved as Invocation{active,guard,block,...})=
-    (header expected saved;
-     if !active then ()else raise ERR "owner" "CPC receiver retired";
-     guard();P.validate_with_policy_for expected block)
-  fun close(Invocation{active,block,...})=(active:=false;P.close block)
   fun prepare_with_policy work query packet
       {assertions,native_contract,check_type}=protected work(fn()=>
     let
-      val _=GP.validate_query_with_policy work query
-      val _=NC.validate_for work native_contract
-      val (planned,pending,guard)=W.with_step work(fn()=>
+      val (planned,pending)=W.with_step work(fn()=>
         let
-          val contents=VP.contents_with_policy_for work query packet
-          val context= #context contents val scope= #scope contents
+          val contents=VP.contents packet
+          val context= #context contents
           val proof= #proof contents
-          val packet_guard=VP.prepare_scoped_guard_with_policy_for
-            work query packet
-          fun guard()=(packet_guard();NC.validate_for work native_contract)
-          fun pay amount=(guard();W.spend_policy work amount)
+          fun pay amount=W.spend_policy work amount
           fun tick()=pay 1
           (* One handler constructor dispatch or comparison costs one unit,
-             paid (through the guard) before the packet is used. *)
+             paid before the packet is used. *)
           fun dispatch classify handler=(tick();classify handler)
           fun string_work(left,right)=pay
             (1+IntInf.fromInt(String.size left)+
@@ -100,55 +87,21 @@ struct
           fun equal pair=(string_work pair;op = pair)
           fun compare pair=(string_work pair;String.compare pair)
           fun reverse values=
-            let fun walk [] result=(guard();result)
+            let fun walk [] result=result
                   | walk(value::rest)result=
                       (pay 2;walk rest(value::result))
             in walk values []end
-          fun map action []=(guard();[])
+          fun map action []=[]
             | map action(value::rest)=(pay 2;action value::map action rest)
-          fun length []=(guard();0)
+          fun length []=0
             | length(_::rest)=(tick();1+length rest)
           fun nth([],_) = raise Subscript
             | nth(value::_,0)=(tick();value)
             | nth(_::rest,index)=
                 (tick();if index<0 then raise Subscript else
                   nth(rest,index-1))
-          val _=if equal(#solver contents,"cvc5") andalso
-              equal(#cvc_version proof,#resolved(#versions contents))then ()
-            else raise ERR "owner" "actual CPC packet/version differs"
           val pending=ref([]:requirement list)
           fun need row=(pay 2;pending:=row:: !pending)
-          (* Observe the actual registry search and then use its public
-             lookup. The two real scans and actual version metadata are
-             both paid; neither produces an inference permission. *)
-          fun canonical(rule:R.proof_rule)=
-            let
-              fun version R.AllCVCVersions=pay 2
-                | version(R.CVCVersions values)=
-                    List.app(fn text=>
-                      (tick();string_work(#cvc_version proof,text)))values
-                | version(R.CVCVersionPrefixes values)=
-                    List.app(fn text=>
-                      (tick();string_work(text,#cvc_version proof)))values
-              fun scan []=()
-                | scan((row:R.proof_rule)::rest)=
-                    (pay 2;string_work(#name row,#name rule);
-                     string_work(#name row,#name rule);
-                     if #name row= #name rule then
-                       version(#version_support row)
-                     else scan rest)
-              val _=scan R.proof_rule_registry
-              val actual=R.lookup_rule(#cvc_version proof)(#name rule)
-              fun metadata(row:R.proof_rule)=
-                (pay 4;string_work(#name row,#name rule);
-                 tick() (* handler constructors, compared by [row=rule] *);
-                 version(#version_support row))
-              val _=metadata rule
-              val _=case actual of SOME row=>metadata row | NONE=>()
-            in case actual of SOME row=>if row=rule then ()else
-                raise ERR "packet" "rule differs from actual CPC registry"
-              | NONE=>raise ERR "packet" "rule outside actual CPC registry"
-            end
           (* The complete command list is checked before preparing names.
              No speculative prefix is executed when a later Scope/native
              programme has not been migrated. *)
@@ -156,7 +109,7 @@ struct
             | supported(Q.GraphAssumePush(id,_))=
                 need(ScopeProgramme{id=id,assumption=true})
             | supported(Q.GraphStep{step,pop})=
-                let val _=tick()val _=canonical(#rule step)
+                let val _=tick()
                     val handler= #replay_handler (#rule step)
                     val route=dispatch Shared.route_of{pop=pop,handler=handler}
                     val family=dispatch Shared.simple_boolean_of handler
@@ -185,8 +138,7 @@ struct
           val known=ref(Redblackmap.mkDict compare)
           val commands=ref([]:command list)
           val roots=ref([]:PV.value list)
-          fun keep value=(PV.usable context scope value;
-            pay 2;roots:=value:: !roots)
+          fun keep value=(pay 2;roots:=value:: !roots)
           fun occurrence_work(SmtLib_Parser.ConstructionOccurrence
               {role,token,children,...})=
             let
@@ -288,7 +240,7 @@ struct
                 fun visit expected actual =
                   let val _=tick()val key=PV.proof_key context actual
                 val bucket=Option.getOpt(Redblackmap.peek(!matched,key),[])
-                fun contains []=(guard();false)
+                fun contains []=false
                   | contains(shape::rest)=
                       (tick();Portable.pointer_eq(shape,expected)orelse
                         contains rest)
@@ -348,7 +300,7 @@ struct
                          PV.ProofApplication(a,b)=>
                            (visit left a;visit right b)
                        | _=>mismatch())
-            in if contains bucket then guard()else
+            in if contains bucket then ()else
               (check();pay 3;matched:=Redblackmap.insert
                 (!matched,key,expected::bucket))end
             in visit expected actual end
@@ -360,8 +312,7 @@ struct
              commands:={id=id,target=target,recipe=recipe}:: !commands)
           val _=pay 4
           fun source_compare((a,b),(c,d))=
-            (* The surrounding search guards the packet. Dictionary
-               comparisons only use its already validated integer keys. *)
+            (* Dictionary comparisons only use integer keys. *)
             (W.spend_policy work 2;
              case Int.compare(a,c)of EQUAL=>Int.compare(b,d)|order=>order)
           val source_prefix=ref(0,assertions,Redblackmap.mkDict source_compare)
@@ -371,8 +322,8 @@ struct
               val wanted=PV.proof_key context target
               val (next,pending,indices)= !source_prefix
               (* Index only rows reached by the original ordered search.
-                 Keep the first occurrence and its guarded parser Value. *)
-              fun walk [] _ _=(guard();NONE)
+                 Keep the first occurrence and its parser Value. *)
+              fun walk [] _ _=NONE
                 | walk(value::rest)index indices=
                     let
                       val _=tick()
@@ -385,11 +336,7 @@ struct
                        else walk rest(index+1)indices end
             in case Redblackmap.peek(indices,wanted)of
                 NONE=>walk pending next indices
-              | SOME(index,value)=>
-                  if source_compare
-                      (PV.proof_key context(PV.proof_term context value),
-                       wanted)=EQUAL then SOME index
-                  else raise ERR "source" "indexed assertion key changed"
+              | SOME(index,_)=>SOME index
             end
           exception PendingEquality
           fun relation node =
@@ -411,25 +358,25 @@ struct
           fun key node=(tick();PV.proof_key context node)
           val key_compare=cursor_compare
           fun arguments args =
-            let fun walk []=(guard();[])
+            let fun walk []=[]
                   | walk(Q.GraphTerm term::rest)=
                       (tick();let val _=keep(#node term)
                        in PV.proof_term context(#node term)::walk rest end)
                   | walk(_::rest)=(tick();walk rest)
             in walk args end
           fun all_relations premises =
-            let fun loop []=(guard();())
+            let fun loop []=()
                   | loop((row:fact)::rest)=
                       (tick();case relation(#node row)of
                          SOME _=>loop rest | NONE=>raise PendingEquality)
             in loop premises end
           fun fold action initial values =
-            let fun loop [] result=(guard();result)
+            let fun loop [] result=result
                   | loop(value::rest)result=
                       (tick();loop rest(action(value,result)))
             in loop values initial end
           fun map_partial action values =
-            let fun loop []=(guard();[])
+            let fun loop []=[]
                   | loop(value::rest)=
                       (tick();case action value of SOME result=>
                          (tick();result::loop rest)|NONE=>loop rest)
@@ -476,7 +423,7 @@ struct
                         (* This is an ordered CURRENT occurrence search,
                            not a permission inferred from a syntax key. *)
                         val _=pay 1
-                        fun candidate [] _=(guard();NONE)
+                        fun candidate [] _=NONE
                           | candidate(value::rest)index=
                               (pay 2;
                                if AtomPairs.demand work state
@@ -567,7 +514,7 @@ struct
                           let val _=case relation target_node of
                                   SOME(_,(left,_))=>allowed_type left
                                 | NONE=>raise PendingEquality
-                              fun types []=guard()
+                              fun types []=()
                                 | types((row:fact)::rest)=
                                     (tick();case relation(#node row)of
                                        SOME(_,(left,_))=>
@@ -732,7 +679,7 @@ struct
                             let
                               val _=pay 4
                               val template= #template_limit(#semantic_limits
-                                (NC.for_work work native_contract))
+                                (NC.for_work native_contract))
                               val _=pay 2
                               val shapes=ref(Redblackmap.mkDict cursor_compare)
                               val _=pay 12
@@ -808,12 +755,12 @@ struct
                                      if equal(token,"and")then SOME rows
                                      else NONE
                                  | _=>NONE)
-                              fun zip [] []=(guard();[])
+                              fun zip [] []=[]
                                 | zip(node::nodes)(prov::provs)=
                                     (pay 2;(node,prov)::zip nodes provs)
                                 | zip _ _=raise ERR "discover"
                                     "recorded aggregate constructor differs"
-                              fun append [] tail=(guard();tail)
+                              fun append [] tail=tail
                                 | append(row::rows)tail=
                                     (pay 2;row::append rows tail)
                               val recorded_limit=
@@ -996,7 +943,7 @@ struct
                                                 else map entry nodes
                                             | _=>map entry nodes)
                                       | _=>map entry nodes end
-                                  fun map_eq action([],[])=(guard();[])
+                                  fun map_eq action([],[])=[]
                                     | map_eq action(a::left,b::right)=
                                         (pay 3;action(a,b)::
                                           map_eq action(left,right))
@@ -1010,7 +957,7 @@ struct
                                         (tick();Shared.erase_present
                                           same_literal option_map erase
                                           literal head rest)
-                                  fun append [] tail=(guard();tail)
+                                  fun append [] tail=tail
                                     | append(x::rest)tail=
                                         (pay 2;x::append rest tail)
                                   fun joined(left,right)=append left right
@@ -1054,7 +1001,7 @@ struct
                                         | _=>false))
                                   fun position wanted values=
                                     let val _=tick()
-                                        fun walk [] _=(guard();NONE)
+                                        fun walk [] _=NONE
                                           | walk(head::rest)index=
                                               (tick();if same_literal wanted
                                                   head then
@@ -1232,7 +1179,7 @@ struct
                                       | _=>(pay 1;tabulate(count,
                                           fn _=>R.AtomicProvenance))
                                     val _=pay 1
-                                    fun zip [] []=(guard();[])
+                                    fun zip [] []=[]
                                       | zip(node::nodes)(entry::entries)=
                                           (pay 2;
                                            (node,entry)::zip nodes entries)
@@ -1247,7 +1194,7 @@ struct
                                   let val _=pay 4
                                       val template= #template_limit
                                         (#semantic_limits
-                                          (NC.for_work work native_contract))
+                                          (NC.for_work native_contract))
                                   in if count>=template then
                                       raise ERR "discover"
                                     "recorded aggregate exceeds template limit"
@@ -1264,13 +1211,13 @@ struct
                                           if equal(head,token)then SOME rows
                                           else NONE
                                       | _=>NONE)
-                                    fun zip [] []=(guard();[])
+                                    fun zip [] []=[]
                                       | zip(node::nodes)(entry::entries)=
                                           (pay 2;(node,entry)::
                                             zip nodes entries)
                                       | zip _ _=raise ERR "discover"
                                       "recorded aggregate constructor differs"
-                                    fun append [] rest=(guard();rest)
+                                    fun append [] rest=rest
                                       | append(row::rows)rest=
                                           (pay 2;row::append rows rest)
                                     val _=pay 17
@@ -1458,7 +1405,7 @@ struct
                     val declared=fact target
                     val _=if same(#node inferred,#node declared)then ()else
                       raise ERR "discover" "declared rule endpoint differs"
-                    fun equation_ids([],[])=(guard();[])
+                    fun equation_ids([],[])=[]
                       | equation_ids(id::ids,(row:fact)::rows)=
                           (tick();case relation(#node row)of SOME _=>
                              (tick();id::equation_ids(ids,rows))
@@ -1528,7 +1475,7 @@ struct
                   let
                     (* Only the metadata miss is retried. Actual owner,
                        quota and callback Primaries are never caught. *)
-                    val state=AtomPairs.create work query packet
+                    val state=AtomPairs.create work packet
                     (* SOME/private retry argument. No old-route state. *)
                     val _=pay 1
                   in discover(SOME state)command
@@ -1542,7 +1489,7 @@ struct
                   let
                     (* Only the metadata miss is retried. Actual owner,
                        quota and callback Primaries are never caught. *)
-                    val state=AtomPairs.create work query packet
+                    val state=AtomPairs.create work packet
                     (* SOME/private retry argument. No old-route state. *)
                     val _=pay 1
                   in discover(SOME state)command
@@ -1560,30 +1507,29 @@ struct
           val rows=reverse(!commands)val values=reverse(!roots)
           val _=if null rows andalso null(!pending)then
               raise ERR "prepare" "empty CPC proof"else()
-        in ((rows,values,compare),reverse(!pending),guard)end)
+        in ((rows,values,compare),reverse(!pending))end)
       val(rows,roots,compare)=planned
     in if not(null pending)then Needs pending else
       case P.prepare work query packet{assertions=assertions,roots=roots,
           native_contract=native_contract,check_type=check_type}of
         P.NeedsOpening openings=>Needs(W.with_step work(fn()=>
-          let fun copy []=(guard();[])
+          let fun copy []=[]
                 | copy(row::rest)=
-                    (guard();W.spend_policy work 2;
+                    (W.spend_policy work 2;
                      SourceOpening row::copy rest)
           in copy openings end))
-      | P.Prepared block=>Prepared(Invocation{work=work,active=ref true,
-          guard=guard,block=block,remaining=ref rows,
+      | P.Prepared block=>Prepared(Invocation{work=work,block=block,
+          remaining=ref rows,
           entries=ref(Redblackmap.mkDict compare)})
     end)
   fun replay_next_with_policy expected saved=protected expected(fn()=>
-    (header expected saved;W.with_step expected(fn()=>
-      let val _=live expected saved
-          val Invocation{block,remaining,entries,...}=saved
-          fun tick()=(live expected saved;W.spend_policy expected 1)
+    W.with_step expected(fn()=>
+      let val Invocation{block,remaining,entries,...}=saved
+          fun tick()=W.spend_policy expected 1
           fun find id=(tick();case Redblackmap.peek(!entries,id)of
               SOME entry=>entry | NONE=>raise ERR "replay"
                 "premise was not completed")
-      in case !remaining of []=>(live expected saved;NONE)
+      in case !remaining of []=>NONE
         | ({id,target,recipe}:command)::rest=>
           let val edge=case recipe of Source index=>
                   P.source expected block
@@ -1605,7 +1551,7 @@ struct
                     in P.assemble_boolean expected block
                       {target=target,premises=[(#node row,#edge row)]}end
                 | BooleanPremises premises=>
-                    let fun rows []=(live expected saved;[])
+                    let fun rows []=[]
                           | rows(id::rest)=
                               let val _=tick()val row=find id
                               in (#node row,#edge row)::rows rest end
@@ -1614,7 +1560,7 @@ struct
                 | BooleanWithAtomEquations(premises,aliases)=>
                     let
                       val _=W.spend_policy expected 1
-                      fun rows []=(live expected saved;[])
+                      fun rows []=[]
                         | rows(id::rest)=
                             let val _=tick()val row=find id
                             in (#node row,#edge row)::rows rest end
@@ -1625,7 +1571,7 @@ struct
                 | BooleanWithFixedXors{premises,aliases,xors,clause}=>
                     let
                       val _=W.spend_policy expected 1
-                      fun rows []=(live expected saved;[])
+                      fun rows []=[]
                         | rows(id::rest)=
                             let val _=tick()val row=find id
                             in (#node row,#edge row)::rows rest end
@@ -1638,7 +1584,7 @@ struct
                     {rule,premises,equality_premises,retain_all,aliases}=>
                     let
                       val _=W.spend_policy expected 2
-                      fun rows []=(live expected saved;[])
+                      fun rows []=[]
                         | rows(id::rest)=
                             let val _=tick()val row=find id
                             in (#node row,#edge row)::rows rest end
@@ -1650,7 +1596,7 @@ struct
                         expected block
                         {rule=rule,target=target,premises=equations,
                          aliases=aliases}
-                      fun support([],result)=(live expected saved;result)
+                      fun support([],result)=result
                         | support((_,edge)::rest,result)=
                             let val _=tick()
                                 val both=P.derive_boolean expected block
@@ -1663,7 +1609,7 @@ struct
                     in if retain_all then support(all,result)else result end
                 | EqualityPremises{rule,premises,equality_premises,
                     retain_all}=>
-                    let fun rows []=(live expected saved;[])
+                    let fun rows []=[]
                           | rows(id::rest)=
                               let val _=tick()val row=find id
                               in (#node row,#edge row)::rows rest end
@@ -1672,7 +1618,7 @@ struct
                           else all
                         val result=P.assemble_equality expected block
                           {rule=rule,target=target,premises=equations}
-                        fun support([],result)=(live expected saved;result)
+                        fun support([],result)=result
                           | support((_,edge)::rest,result)=
                               let val _=tick()
                                   val both=P.derive_boolean expected block
@@ -1683,25 +1629,16 @@ struct
                                     [both]
                               in support(rest,retained)end
                     in if retain_all then support(all,result)else result end
-              val theorem=P.compact_theorem_for expected block edge
-              val wanted=P.name expected block target
-              val _=tick()
-              val _=if Portable.pointer_eq(Thm.concl theorem,wanted)then ()else
-                raise ERR "replay" "named endpoint differs"
               val _=tick()val _=entries:=Redblackmap.insert
                 (!entries,id,{node=target,edge=edge})
               val _=tick()val _=remaining:=rest
-              val _=live expected saved
           in SOME{id=id,node=target}end
-      end)))
+      end))
   fun step_with_policy_for expected saved id=protected expected(fn()=>
-    (header expected saved;W.with_step expected(fn()=>
-      let val _=live expected saved
-          val Invocation{block,entries,...}=saved
+    W.with_step expected(fn()=>
+      let val Invocation{block,entries,...}=saved
           val _=W.spend_policy expected 1
           val row=case Redblackmap.peek(!entries,id)of SOME row=>row
             | NONE=>raise ERR "replay" "command was not completed"
-          val _=ignore(P.compact_theorem_for expected block(#edge row))
-          val _=live expected saved
-      in {block=block,node= #node row,edge= #edge row}end)))
+      in {block=block,node= #node row,edge= #edge row}end))
 end

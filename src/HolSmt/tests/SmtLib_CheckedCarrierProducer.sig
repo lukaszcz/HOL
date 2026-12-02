@@ -53,19 +53,19 @@ sig
     native_policy_preparation
 
   val build_compact_native_root_beta_with_policy :
-    SmtReplayInvocationWork.portfolio -> native_policy_preparation ->
+    native_policy_preparation ->
     SmtLib_GraphPreprocess.validation
   val native_contract_with_policy_for :
-    SmtReplayInvocationWork.portfolio -> native_policy_preparation ->
+    native_policy_preparation ->
     SmtReplayNativeContract.contract
   val build_compact_native_application_beta_with_policy :
-    SmtReplayInvocationWork.portfolio -> native_policy_preparation ->
+    native_policy_preparation ->
     SmtLib_GraphPreprocess.validation
   val build_compact_native_scope_beta_with_policy :
-    SmtReplayInvocationWork.portfolio -> native_policy_preparation ->
+    native_policy_preparation ->
     SmtLib_GraphPreprocess.validation
   val build_compact_native_carrier_with_policy :
-    SmtReplayInvocationWork.portfolio -> native_policy_preparation ->
+    native_policy_preparation ->
     SmtLib_GraphPreprocess.validation
   (* Reuse the actual invocation token; this constructor captures no NC. *)
   val prepare_compact_native_stage_from_contract_with_policy :

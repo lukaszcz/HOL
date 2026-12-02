@@ -27,7 +27,7 @@ struct
     | additional_edge(Clause edge)=edge
   type ('node,'edge) operations =
     {native:SmtReplayNativeContract.limits,
-     spend:int -> unit,pay:IntInf.int -> unit,guard:unit -> unit,
+     spend:int -> unit,pay:IntInf.int -> unit,
      profile:Term.term -> SmtReplayNamedContext.profile,
      type_weight:Type.hol_type -> IntInf.int,
      type_of:'node -> Type.hol_type,view:'node -> 'node view,
@@ -72,9 +72,6 @@ struct
       cap=IntInf.fromInt(#template_limit(#semantic_limits native)),
       ceiling=IntInf.fromInt(#type_work_limit native)}
     val cap= #cap inspect val ceiling= #ceiling inspect
-    fun valid ()=(#guard operations) ()
-    fun invoke action=
-      (valid ();let val value=action () val _=valid () in value end)
     fun pay n=pp_spend n
     val held_hyp_weight=ref(0:IntInf.int)
     fun admit(value:primitive_profile)=
@@ -140,16 +137,9 @@ struct
       let val ty=(#type_of operations) node
           val _=pp_future (1+pp_type_weight ceiling ty)
       in Type.compare(ty,Type.bool)=EQUAL end
-    fun endpoint(node,edge)=
-      let val _=pay 2 val proof=(#theorem operations) edge
-          val named=(#name operations) node
-      in if Portable.pointer_eq(Native.concl proof,named) andalso
-          boolean node then () else
-        raise (#error operations) "incorrect named Boolean premise" end
     val target=(#name operations) root
     val _=if boolean root then () else
       raise (#error operations) "non-Boolean target"
-    val _=List.app endpoint premises
     fun spine node arguments=
       (pay 1;case (#view operations) node of Application(f,x)=>
           spine f (x::arguments)
@@ -188,7 +178,7 @@ struct
         val _=pay 2
         fun read edge=
           let
-            val _=valid() val _=pay 2
+            val _=pay 2
             val proof=(#theorem operations)(additional_edge edge)
             val _=pay 2 val term=Native.concl proof
             val _=admit(#profile inspect term)
@@ -210,7 +200,6 @@ struct
                   val _=pp_future(1+own)
               in if Type.compare(ty,Type.bool)=EQUAL then ()else
                 raise (#error operations) "non-Boolean checked clause"end
-            val _=valid()
           in proof end
         val original=equations_map pay(fn(_,edge)=>
           (pay 1;(#theorem operations)edge))premises
@@ -322,14 +311,14 @@ struct
             val _=pay 1
             val extra=equations_map pay additional_edge equations
         in equations_append pay original extra end
-    val equivalence=invoke(fn()=>(Native.balanced_equivalences context)
+    val equivalence=Native.balanced_equivalences context
       (List.map((Native.definition_cnf context) o Native.concl)
-        definition_proofs))
+        definition_proofs)
     val definition_cnf=boolSyntax.rhs(Native.concl equivalence)
-    val fact_equivalence=case equations of []=>invoke(fn()=>
-      (Native.balanced_equivalences context)(List.map
+    val fact_equivalence=case equations of []=>
+      Native.balanced_equivalences context(List.map
         (fn(node,_)=>(Native.refl context)((#name operations) node))
-        premises))
+        premises)
     | _=>
       let
         (* Native future was admitted above by the SAME equivalences
@@ -339,18 +328,15 @@ struct
            the extra edge/conclusion reads. No new pay follows a REFL. *)
         val _=equations_quote pay 4 premises
         val _=equations_quote pay 5 equations
-      in invoke(fn()=>
-          let val original=List.map
-                (fn(node,_)=>Native.refl context
-                  ((#name operations)node))premises
-              val additional=List.map
-                (fn extra=>case extra of
-                    Equation edge=>Native.definition_cnf context
-                      (Native.concl((#theorem operations)edge))
-                  | Clause edge=>Native.refl context
-                      (Native.concl((#theorem operations)edge)))equations
-          in Native.balanced_equivalences context
-            (original @ additional)end)end
+        val original=List.map
+          (fn(node,_)=>Native.refl context((#name operations)node))premises
+        val additional=List.map
+          (fn extra=>case extra of
+              Equation edge=>Native.definition_cnf context
+                (Native.concl((#theorem operations)edge))
+            | Clause edge=>Native.refl context
+                (Native.concl((#theorem operations)edge)))equations
+      in Native.balanced_equivalences context(original @ additional)end
     val fact_conjunction=case equations of []=>
       boolSyntax.lhs(Native.concl fact_equivalence)
     | _=>boolSyntax.rhs(Native.concl fact_equivalence)
@@ -358,11 +344,8 @@ struct
       binary(balanced cnf_profiles)(balanced named_profiles)
     val _=admit future
     val cnf=if null facts then definition_cnf else
-      invoke(fn()=>boolSyntax.mk_conj(definition_cnf,fact_conjunction))
+      boolSyntax.mk_conj(definition_cnf,fact_conjunction)
     val actual=syntax true [] cnf
-    val _=if #raw actual= #raw future andalso
-        #ann actual= #ann future then () else
-      raise (#error operations) "actual CNF grammar differs"
     (* The wrapper projects individual clauses for native proofs and
        keeps the original CNF shape when adding T/~F and ~target.
        No bound on HolSat's private proof count/runtime is asserted. *)
@@ -386,7 +369,7 @@ struct
     val _=admit(negative refutation)
     val _=admit(binary refutation truth)
     val _=admit(binary actual (#profile inspect target))
-    val implication=invoke(fn()=>(Native.prove_cnf context)(cnf,target))
+    val implication=Native.prove_cnf context (cnf,target)
     val _=held_hyp_weight:=base_hyp_weight
     val _=admit(#profile inspect target)
     val _=if null(Native.hyp implication) andalso clean implication then ()
@@ -408,16 +391,7 @@ struct
         [def_proof,case equations of []=>conjunction(List.map #2 premises)
           | _=> (#equality_mp operations)
               [closed fact_equivalence,conjunction equation_antecedent]]
-    val result=(#implication_mp operations) [implication_edge,antecedent]
-    val result_proof=(#theorem operations) result
-    val _=if Portable.pointer_eq(Native.concl result_proof,target) andalso
-        clean result_proof andalso
-        List.all(fn term=>List.exists(fn held=>
-          Portable.pointer_eq(term,held)) hypotheses)
-          (Native.hyp result_proof)
-      then () else raise (#error operations) "checked Boolean result changed"
-    val _=valid ()
-    in result end
+    in (#implication_mp operations) [implication_edge,antecedent] end
   fun assemble_with_context context operations inputs =
     assemble_with_context_and_equations [] context operations inputs
   fun assemble operations inputs =
@@ -428,7 +402,6 @@ struct
     | assemble_with_equations equations
       (operations:('node,'edge) operations) inputs =
     let
-      val _=(#guard operations)()
       (* Map callback, each variant/cons and actual traversal. *)
       val _=(#pay operations)1
       (* New payer selector1; each visit+one future conversion2. *)
@@ -444,7 +417,6 @@ struct
     | assemble_with_equations_and_clauses equations clauses
       (operations:('node,'edge) operations) inputs =
     let
-      val _=(#guard operations)()
       val _=(#pay operations)2
       (* Payer selectors2. Each equality participates in map+append;
          each checked clause only in its map. Visits are additional work. *)

@@ -38,7 +38,7 @@ struct
       val graph = G.new () val scope = G.root_scope graph
       val sources = S.new graph scope maximum
         {goal=goal,assumptions=assumptions}
-      val work = W.begin graph scope sources
+      val work = W.begin sources
         {limits={input_limit=maximum,output_limit=maximum,
           template_limit=maximum},work_limit=100000000}
       val calls = ref 0
@@ -293,7 +293,7 @@ struct
             let
               val proof = Q.parse_graph_stream_with_version options
                 (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" stream
-              val (theorem,stats) = G.with_node_statistics graph scope
+              val (theorem,stats) = G.with_node_statistics graph
                 (fn () => R.prove
                   {graph=graph,scope=scope,sources=sources,proof=proof,
                    ordinary_limit=maximum,template_limit=4096,

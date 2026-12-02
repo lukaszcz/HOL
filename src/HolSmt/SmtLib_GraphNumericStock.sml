@@ -164,21 +164,9 @@ struct
   val for_head = thms_per_const false
   (* Opaque exact selector occurrence. This is no Source/Work receipt;
      admission, policy and construction remain the consuming owner's work. *)
-  datatype selection = Selection of
-    {head : Term.term,laws : Thm.thm list,types : int,symbols : int}
-  fun select head =
-    let val types = Type.type_epoch () val symbols = Term.term_epoch ()
-        val laws = for_head head
-        val _ = if Type.type_epoch () = types andalso
-            Term.term_epoch () = symbols then () else
-          raise Feedback.mk_HOL_ERR "SmtLib_GraphNumericStock" "select"
-            "declaration retirement during stock selection"
-    in Selection {head = head,laws = laws,types = types,symbols = symbols} end
-  fun selection_data (Selection {head,laws,types,symbols}) =
-    if Type.type_epoch () = types andalso Term.term_epoch () = symbols
-    then {head = head,laws = laws} else
-      raise Feedback.mk_HOL_ERR "SmtLib_GraphNumericStock" "selection_data"
-        "selected declaration epoch retired"
+  datatype selection = Selection of {head : Term.term,laws : Thm.thm list}
+  fun select head = Selection {head = head,laws = for_head head}
+  fun selection_data (Selection data) = data
   val _=SmtReplayNativeContract.for_work
   val _=SmtReplayInvocationWork.spend_policy
   structure StockPolicyWork=SmtReplayInvocationWork
@@ -189,16 +177,9 @@ struct
      directly rather than construct a Type to return [] on both branches. *)
   fun select_with_policy work native head=
     let
-      val data=StockPolicyContract.for_work work native
-      val symbols=Term.term_epoch()val types=Type.type_epoch()
-      fun guard()=
-        (StockPolicyContract.validate_for work native;
-         if symbols=Term.term_epoch()andalso types=Type.type_epoch()then ()
-         else raise Feedback.mk_HOL_ERR "SmtLib_GraphNumericStock"
-           "select_with_policy" "declaration retired during selection")
-      fun spend n=(guard();StockPolicyWork.spend_policy work n;guard())
-      fun invoke action=(guard();let val value=action()in guard();value end)
-      val {Thy,Name,...}=invoke(fn()=>Term.dest_thy_const head)
+      val data=StockPolicyContract.for_work native
+      fun spend n=StockPolicyWork.spend_policy work n
+      val {Thy,Name,...}=Term.dest_thy_const head
       fun admit_constructed()=
         let
           val cap=IntInf.fromInt(#template_limit(#semantic_limits data))
@@ -225,8 +206,7 @@ struct
                   else if Term.is_abs current then
                     let val(domain,_)=Type.dom_rng ty
                         val binder=tyweight domain
-                        val(a,b,c)=shape(invoke(fn()=>
-                          #2(Term.dest_abs current)))
+                        val(a,b,c)=shape(#2(Term.dest_abs current))
                     in(1+a,2+b,bounded(own+binder+c))end
                   else(1,1,own)
                 val(raw,inc,_)=value
@@ -246,7 +226,7 @@ struct
           (* The fixed theorem is now admitted before the real FV operation.
              SYM preserves this shape. Each GEN adds forall/Abs/App plus the
              binder annotation. Monotonic forecasts admit each intermediate. *)
-          val variables=invoke(fn()=>Term.FVL[term]Term.empty_tmset)
+          val variables=Term.FVL[term]Term.empty_tmset
           fun quantify(variable,(raw,inc,ann,total))=
             let val domain=tyweight(Term.type_of variable)
                 val next_ann=bounded(ann+3*domain+7)
@@ -262,12 +242,10 @@ struct
           val _=if ann<=ceiling then ()else
             raise Feedback.mk_HOL_ERR "SmtLib_GraphNumericStock"
               "select_with_policy" "fixed GEN Type footprint exceeds native"
-        in guard()end
+        in ()end
       val _=if Thy="realax"andalso Name="real_of_num"then
           admit_constructed()else ()
-      val laws=if Thy="min"andalso Name="="then []else
-        invoke(fn()=>for_head head)
-      val _=guard()
-    in Selection{head=head,laws=laws,types=types,symbols=symbols}end
+      val laws=if Thy="min"andalso Name="="then []else for_head head
+    in Selection{head=head,laws=laws}end
     handle primary=>(StockPolicyWork.close work;raise primary)
 end

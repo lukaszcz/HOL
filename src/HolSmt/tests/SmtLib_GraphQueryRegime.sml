@@ -22,17 +22,14 @@ struct
       val datatype_hooks = D.make context errors
       val answers = ref (Redblackmap.mkDict compare_memo)
       val visits = ref 0
-      fun guard current = ignore ((#key context) current)
-      val _ = guard (#goal context)
       fun memoize inherited current compute =
         let val index = ((#key context) current,
               List.map (#key context) inherited)
-            fun valid () = (guard current;List.app guard inherited)
         in case Redblackmap.peek (!answers,index) of
-            SOME result => (valid ();result)
+            SOME result => result
           | NONE =>
               let val _ = (#step context) () val _ = visits := !visits+1
-                  val result = compute () val _ = valid ()
+                  val result = compute ()
                   val _ = answers := Redblackmap.insert (!answers,index,result)
               in result end
         end
@@ -46,7 +43,7 @@ struct
       fun datatype_case current = Option.map
         (fn {scrutinee,clauses} =>
           {scrutinee=scrutinee,clauses=List.map (fn (variables,body) =>
-            (fn () => (List.app guard variables;variables),body)) clauses})
+            (fn () => variables,body)) clauses})
         ((#case_view datatype_hooks) current)
       val algebra : Q.carrier SmtLib.outbound_regime_operations =
         {syntax=operations,is_abstraction=is_abstraction,
@@ -55,6 +52,5 @@ struct
          is_optional_error= #is_syntax_error builtin,memoize=memoize}
       val (regime,reason) = SmtLib.outbound_select_regime algebra request
         (#assumptions context,#goal context)
-      val _ = guard (#goal context)
     in {regime=regime,reason=reason,visits= !visits} end
 end

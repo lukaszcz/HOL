@@ -1347,10 +1347,6 @@ struct
         (boolSyntax.rhs (Thm.concl theorem))
       val _ = if changed then () else raise Conv.UNCHANGED
       val _ =
-        if Portable.pointer_eq
-             (Lib.fst (boolSyntax.dest_eq (Thm.concl theorem)), root) then ()
-        else raise ERR "normalize" "normalization lost its exact left endpoint"
-      val _ =
         if List.null (Thm.hyp theorem) then ()
         else raise ERR "normalize" "normalization introduced hypotheses"
       val _ = Library.check_oracle_tags
@@ -1655,7 +1651,7 @@ struct
                 val _ = if C.graph_schema_source schema = node then () else
                   raise ERR "discover" "wrong operator schema endpoint"
                 val _ = save (false,node,C.graph_schema_result schema,
-                  fn () => case C.realize_typed_root_schema graph scope
+                  fn () => case C.realize_typed_root_schema graph
                       limit (C.graph_schema_leaf graph scope
                         {schema=schema,observe=fn () => ()}) of
                     SOME proof => proof
@@ -1709,7 +1705,7 @@ struct
         in if C.graph_schema_source schema=C.graph_schema_result schema then
             NONE else
               (save (true,node,C.graph_schema_result schema,
-                 fn () => case C.realize_typed_root_schema graph scope
+                 fn () => case C.realize_typed_root_schema graph
                      limit (C.graph_schema_leaf graph scope
                        {schema=schema,observe=fn () => ()}) of
                    SOME proof => proof
@@ -1821,7 +1817,7 @@ struct
             NONE graph scope (#node source)
       val _ = if C.graph_source plan <> C.graph_result plan then ()
         else raise Conv.UNCHANGED
-      val theorem = case C.realize_typed_root_schema graph scope
+      val theorem = case C.realize_typed_root_schema graph
           SmtResource.max_bv_replay_term_nodes plan of SOME theorem => theorem
         | NONE =>
             let val block = P.prepare_needed_sources_with_conversions graph
@@ -2333,7 +2329,7 @@ struct
             {schema=schema,observe=fn () => ()}
         in Option.map
           (SmtSkeletonProve.exact_conclusion target o Drule.EQT_ELIM)
-          (C.realize_typed_root_schema graph scope
+          (C.realize_typed_root_schema graph
             SmtResource.max_bv_replay_term_nodes plan) end
         handle HolSatLib.SAT_cex _ => NONE
              | HolSatLib.SAT_satisfiable _ => NONE

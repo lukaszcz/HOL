@@ -19,7 +19,7 @@ struct
      dummy_variable:Type.hol_type -> 'term,
      application:'term * 'term -> 'term,
      abstraction:'term * 'term -> 'term,
-     key:'term -> int,guard:'term -> unit,alive:unit -> unit,step:unit -> unit,
+     key:'term -> int,step:unit -> unit,
      is_mismatch:exn -> bool}
   exception Mismatch of string
   exception Missing
@@ -29,15 +29,13 @@ struct
 
   fun beta_normalise (ops:'term operations) input =
     let
-      val _ = (#alive ops) ()
       val memo = ref (Redblackmap.mkDict Int.compare)
       fun remember index value =
-        ((#guard ops) value;
-         memo := Redblackmap.insert (!memo,index,value);value)
+        (memo := Redblackmap.insert (!memo,index,value);value)
       fun visit current =
-        let val _ = (#guard ops) current val index = (#key ops) current in
+        let val index = (#key ops) current in
           case Redblackmap.peek (!memo,index) of
-            SOME value => ((#guard ops) value;value)
+            SOME value => value
           | NONE =>
               let
                 val _ = (#step ops) ()
@@ -65,28 +63,22 @@ struct
                   | _ => current
               in remember index value end
         end
-      val result = visit input
-      val _ = (#guard ops) input val _ = (#guard ops) result
-    in result end
+    in visit input end
 
   fun all_abconv (ops:'term operations) pair =
     let
-      val _ = (#alive ops) ()
       fun compare ([],[]) = true
         | compare (left::ls,right::rs) =
             (#same ops) (beta_normalise ops left,beta_normalise ops right)
               andalso compare (ls,rs)
         | compare _ = false
-      val _ = List.app (#guard ops) (#1 pair @ #2 pair)
     in compare pair end
 
   fun match_first_order (ops:'term operations)
       {rigid_types,rigid_variables,pattern,target} =
     let
-      val {view,type_of,same,free_variables,variable_with_type,guard,
-           alive,step,...} = ops
-      val _ = alive () val _ = guard pattern val _ = guard target
-      val _ = List.app guard rigid_variables
+      val {view,type_of,same,free_variables,variable_with_type,step,...} =
+        ops
       fun member current = List.exists (fn old => same (current,old))
       fun find current [] = NONE
         | find current ({redex,residue}::rest) =
@@ -95,7 +87,7 @@ struct
         Type.raw_match_type source target state handle Feedback.HOL_ERR _ =>
           raise Mismatch "first-order type mismatch"
       fun visit environment pat actual (bindings,identities,types) =
-        (guard pat;guard actual;step ();
+        (step ();
          case view pat of
            Variable =>
              (case find pat environment of
@@ -160,25 +152,20 @@ struct
                 (redex,Type.type_subst types (type_of redex))
           in if same (residue,variable) then known
              else {redex=variable,residue=residue}::known end) [] bindings
-      val _ = guard pattern val _ = guard target
-      val _ = List.app
-        (fn {redex,residue} => (guard redex;guard residue)) terms
     in {terms=terms,types=types} end
 
   fun match (ops:'term operations)
       {rigid_types,rigid_variables,pattern,target} =
     let
-      val _ = (#alive ops) ()
       val {view,type_of,same,free_variables,substitute,instantiate_type,
            variable_with_type,fresh_variable,dummy_variable,application,
-           abstraction,guard,step,...} = ops
+           abstraction,step,...} = ops
       fun expected primary =
         case primary of Mismatch _ => true | _ => (#is_mismatch ops) primary
       fun attempt first fallback = first () handle primary =>
         if expected primary then fallback () else raise primary
       fun metadata thunk = thunk () handle Feedback.HOL_ERR _ =>
         raise Mismatch "type matching"
-      fun observe current = (guard current;step ())
       fun variable current = case view current of Variable => true | _ => false
       fun dest_application current = case view current of
           Application pair => pair | _ => raise Mismatch "application"
@@ -210,7 +197,7 @@ struct
         insert {redex=dummy_variable source,
           residue=dummy_variable destination} bindings
       fun partial environment pat actual (sofar as (bindings,higher)) =
-        (observe pat;observe actual;
+        (step ();step ();
          case view pat of
            Variable =>
              ((if same (find pat environment,actual) then sofar
@@ -297,7 +284,7 @@ struct
           [] terms end
       fun higher types (bindings,[]) = bindings
         | higher types (bindings,(environment,actual,pat)::rest) =
-            (observe pat;observe actual;
+            (step ();step ();
              if variable pat then
                if same (actual,pat) then higher types (bindings,rest)
                else higher
@@ -351,8 +338,6 @@ struct
                        val types = type_bindings (#1 next) ([],[])
                    in higher types next end
                in attempt direct structural end)
-      val _ = guard pattern val _ = guard target
-      val _ = List.app guard rigid_variables
       val initial = partial [] pattern target ([],[])
       val types = type_bindings (#1 initial) ([],[])
       val bindings = higher types initial
@@ -378,8 +363,5 @@ struct
                 (redex,Type.type_subst (#1 types) (type_of redex))
           in if same (residue,variable) then NONE
              else SOME {redex=variable,residue=residue} end) real_bindings
-      val _ = guard pattern val _ = guard target
-      val _ = List.app
-        (fn {redex,residue} => (guard redex;guard residue)) terms
     in {beta_counts=counts,terms=terms,types= #1 types} end
 end

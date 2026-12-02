@@ -100,8 +100,7 @@ sig
     SmtReplayInvocationWork.checked_owned_handoff ->
     {goal:Abbrev.goal,handoff:children_first_handoff}
   val close_children_first_handoff : children_first_handoff -> unit
-  val validate_with_policy : SmtReplayInvocationWork.portfolio ->
-    policy_invocation -> unit
+  (* The policy getters close the given Work on refusal. *)
   val source_session_with_policy_for : SmtReplayInvocationWork.portfolio ->
     policy_invocation -> SmtReplayWrapperSession.session
   val preprocessing_with_policy_for : SmtReplayInvocationWork.portfolio ->

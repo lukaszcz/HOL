@@ -174,10 +174,10 @@ struct
       val inputs = [good,bad] @ args
       val _ = case kind of ConcatNil => () | _ =>
         (require "String identity control acquired incidental numeric syntax"
-           (not (A.has_numeric_operand graph scope
+           (not (A.has_numeric_operand graph
              {inputs=inputs,observe=fn () => ()}));
          require "String identity control acquired incidental Seq syntax"
-           (not (SmtReplayStructured.has_sequence_operand graph scope
+           (not (SmtReplayStructured.has_sequence_operand graph
              {inputs=inputs,observe=fn () => ()})))
     in (good,bad,args) end
 
@@ -328,7 +328,7 @@ struct
       val _ = exact context_goal context native
       val sources = SmtReplaySource.new graph scope limit
         {goal=context_goal,assumptions=context}
-      val work = W.begin graph scope sources
+      val work = W.begin sources
         {limits={input_limit=limit,output_limit=limit,template_limit=limit},
          work_limit=10000000}
       val options = Z3_CompactReplayTests.options graph scope
@@ -867,9 +867,9 @@ struct
             {goal=goal,assumptions=[]}
           val target = #node (SmtReplaySource.goal_source sources)
           val _ = require "deferred fixture accidentally became arithmetic/Seq"
-            (not (A.has_numeric_operand graph scope
+            (not (A.has_numeric_operand graph
               {inputs=[target],observe=fn () => ()}) andalso
-             not (SmtReplayStructured.has_sequence_operand graph scope
+             not (SmtReplayStructured.has_sequence_operand graph
               {inputs=[target],observe=fn () => ()}))
           fun loc node = located scope node
           val proof:Q.graph_proof =

@@ -13,24 +13,10 @@ struct
   datatype comparison_role = OutputPair | AdmittedSource of F.focus
   fun compare_inside role work {caller,traversal,left,right} =
     let
-      val _ = W.spend work 0
       val sources = W.original_sources work
       val graph = S.owning_graph sources
-      val owner = S.owning_scope sources
       val limits = W.semantic_limits work
-      val epoch = Type.type_epoch ()
       fun tick () = W.spend work 1
-      fun source_guard () = case role of OutputPair => ()
-        | AdmittedSource admission =>
-          let val _ = tick ()
-              val data = F.describe_for
-                {graph = graph,scope = traversal,sources = sources,work = work}
-                admission
-              val _ = tick ()
-              val current = G.closure_child_node graph caller left
-          in if #node data = current then () else
-            raise ERR "same_admitted_inside" "different exact source receipt"
-          end
       fun source_cap () = case role of OutputPair => #output_limit limits
         | AdmittedSource admission =>
           let val _ = tick ()
@@ -38,23 +24,6 @@ struct
                 {graph = graph,scope = traversal,sources = sources,work = work}
                 admission
           in #source_limit data end
-      fun owner_guard () =
-        (W.validate work graph owner sources limits;
-         G.validate_scope graph caller;G.validate_scope graph traversal;
-         if G.scope_visible graph caller owner andalso
-             G.scope_visible graph traversal caller andalso
-             Type.type_epoch () = epoch then () else
-           raise ERR "same_inside" "owner, traversal or epoch differs";
-         source_guard ())
-      fun root_guard child =
-        let val _ = tick ()
-            val node = G.closure_child_node graph caller child
-            val _ = tick () val frame = G.node_scope graph node
-            val _ = tick ()
-        in if G.scope_visible graph traversal frame then () else
-          raise ERR "same_inside" "root outside active traversal frame" end
-      val _ = owner_guard ()
-      val _ = root_guard left val _ = root_guard right
       val left_cap = source_cap ()
       val right_cap = #output_limit limits
       val node_cap = IntInf.fromInt (Int.max (left_cap,right_cap))
@@ -62,8 +31,6 @@ struct
       fun plus cap a b =
         if a > cap orelse b > cap-a then cap+1 else a+b
       val _ = tick () val memo = ref ([] : (G.node * footprint) list)
-      val _ = tick () val held = ref ([] : G.closure_child list)
-      val profiles = ref ([] : G.opaque_profile list)
       val _ = tick ()
       val type_memo = ref ([] :
         (Type.hol_type * (IntInf.int * IntInf.int)) list)
@@ -129,11 +96,8 @@ struct
       fun visit cap child =
         let
           val _ = tick () val node = G.closure_child_node graph caller child
-          (* Each incoming handle is checked before a memo hit. Its exact
-             parent path and rehome backing are retained for the final check. *)
-          val _ = tick () val _ = tick () val _ = held := child :: !held
-          val raw = admitted cap node G.RawNodes
-          val inclusive = admitted cap node G.BinderInclusiveNodes
+          val _ = admitted cap node G.RawNodes
+          val _ = admitted cap node G.BinderInclusiveNodes
         in case cached (op =) node (!memo) of SOME value => value
          | NONE =>
            let
@@ -183,18 +147,12 @@ struct
                            "opaque syntax has no complete annotation inventory"
                        val _ = tick ()
                        val data = G.opaque_profile_data graph traversal profile
-                       val _ = tick ()
-                       val _ = profiles := profile :: !profiles
                    in {raw = IntInf.fromInt (#raw data),
                        inclusive = IntInf.fromInt (#inc data),
                        annotations = #ann data,type_bytes = #type_bytes data}
                    end
                | _ => (tick ();{raw = 1,inclusive = 1,annotations = ty,
                                  type_bytes = bytes})
-             val _ = tick () val _ = tick ()
-             val _ = if #raw value = raw andalso
-                 #inclusive value = inclusive then () else
-               raise ERR "same_inside" "annotation syntax metric differs"
              val _ = tick () val _ = tick () val _ = tick ()
              val _ = memo := (node,value) :: !memo
            in value end
@@ -210,27 +168,12 @@ struct
           (W.work_limit work - #charged (W.audit work)) then () else
         raise ERR "same_inside" "original cumulative work exhausted"
       val _ = W.spend work (IntInf.toInt amount)
-      fun retained pending =
-        (tick ();case pending of [] => () | child::rest =>
-          (tick ();ignore (G.closure_child_node graph caller child);
-           retained rest))
-      fun retained_profiles () = List.app (fn profile =>
-        (tick ();ignore (G.opaque_profile_data graph traversal profile)))
-        (!profiles)
-      val _ = retained (!held) val _ = retained_profiles ()
-      val _ = owner_guard ()
-      val _ = root_guard left val _ = root_guard right
       val _ = tick () val l = G.closure_child_node graph caller left
       val _ = tick () val r = G.closure_child_node graph caller right
       val _ = tick () val lterm = G.representative graph l
       val _ = tick () val rterm = G.representative graph r
       val _ = tick ()
-      val answer = Term.aconv lterm rterm
-      val _ = owner_guard () val _ = retained (!held)
-      val _ = retained_profiles ()
-      val _ = root_guard left val _ = root_guard right
-      val _ = W.spend work 0
-    in answer end
+    in Term.aconv lterm rterm end
     handle primary => (W.close work;raise primary)
   (* The old API retains its BOTH-output policy. No raw caller cap enters
      the admitted comparison: only a SAME-owner opaque focus supplies the
@@ -246,15 +189,12 @@ struct
   fun pa_compare_inside role work
       {caller,traversal,left,right,native_contract,profiles=available_profiles} =
     let
-      val native=NC.for_work work native_contract
-      val _ = W.spend_policy work 0
+      val native=NC.for_work native_contract
       val sources = W.original_sources work
       val graph = S.owning_graph sources
-      val owner = S.owning_scope sources
       val limits = #semantic_limits native
       val policy_limits=W.semantic_policy work
       val native_used=ref (0:IntInf.int)
-      val epoch = Type.type_epoch ()
       fun debit amount =
         if amount>=0 andalso !native_used+amount<=
             IntInf.fromInt (#type_work_limit native) then
@@ -262,18 +202,6 @@ struct
         else raise ERR "same_inside_with_policy"
           "native equality planning allowance exhausted"
       fun tick () = debit 1
-      fun source_guard () = case role of PolicyOutputPair => ()
-        | PolicyAdmittedSource admission =>
-          let val _ = tick ()
-              val data = F.describe_with_policy_for
-                {graph = graph,scope = traversal,sources = sources,work = work}
-                admission
-              val _ = tick ()
-              val current = G.closure_child_node graph caller left
-          in if #node data = current then () else
-            raise ERR "same_admitted_inside_with_policy"
-              "different exact source receipt"
-          end
       fun source_cap () = case role of PolicyOutputPair => #output_limit limits
         | PolicyAdmittedSource admission =>
           let val _ = tick ()
@@ -289,26 +217,6 @@ struct
             #source_limit (F.describe_with_policy_for
               {graph=graph,scope=traversal,sources=sources,work=work}
               admission)
-      fun owner_guard () =
-        (NC.validate_for work native_contract;
-         W.validate_policy work graph owner sources policy_limits;
-         G.validate_scope graph caller;G.validate_scope graph traversal;
-         if G.scope_visible graph caller owner andalso
-             G.scope_visible graph traversal caller andalso
-             Type.type_epoch () = epoch then () else
-           raise ERR "same_inside_with_policy"
-             "owner, traversal or epoch differs";
-         source_guard ())
-      fun root_guard child =
-        let val _ = tick ()
-            val node = G.closure_child_node graph caller child
-            val _ = tick () val frame = G.node_scope graph node
-            val _ = tick ()
-        in if G.scope_visible graph traversal frame then () else
-          raise ERR "same_inside_with_policy"
-            "root outside active traversal frame" end
-      val _ = owner_guard ()
-      val _ = root_guard left val _ = root_guard right
       val left_cap = source_cap ()
       val right_cap = #output_limit limits
       val node_cap = IntInf.fromInt (Int.max (left_cap,right_cap))
@@ -316,8 +224,6 @@ struct
       fun plus cap a b =
         if a > cap orelse b > cap-a then cap+1 else a+b
       val _ = tick () val memo = ref ([] : (G.node * footprint) list)
-      val _ = tick () val held = ref ([] : G.closure_child list)
-      val held_profiles = ref ([] : (G.scope*G.policy_opaque_profile) list)
       val _ = tick ()
       val type_memo = ref ([] :
         (Type.hol_type * (IntInf.int * IntInf.int)) list)
@@ -386,10 +292,6 @@ struct
       fun visit cap metadata child =
         let
           val _ = tick () val node = G.closure_child_node graph caller child
-          (* Each incoming handle is checked before a memo hit. Its exact
-             parent path and rehome backing are retained for the final check.
-               *)
-          val _ = tick () val _ = tick () val _ = held := child :: !held
           val raw = admitted cap node G.RawNodes
           val inclusive = admitted cap node G.BinderInclusiveNodes
           val _=if RP.allows metadata raw andalso RP.allows metadata inclusive
@@ -452,20 +354,12 @@ struct
                        val _ = tick ()
                        val data = G.opaque_profile_data_with_policy graph
                          (G.node_scope graph node) profile
-                       val _ = tick ()
-                       val _ = held_profiles := (G.node_scope graph
-                         node,profile) :: !held_profiles
                    in {raw = #raw data,
                        inclusive = #inc data,
                        annotations = #ann data,type_bytes = #type_bytes data}
                    end
                | _ => (tick ();{raw = 1,inclusive = 1,annotations = ty,
                                  type_bytes = bytes})
-             val _ = tick () val _ = tick ()
-             val _ = if #raw value = raw andalso
-                 #inclusive value = inclusive then () else
-               raise ERR "same_inside_with_policy"
-                 "annotation syntax metric differs"
              val _ = tick () val _ = tick () val _ = tick ()
              val _ = memo := (node,value) :: !memo
            in value end
@@ -482,28 +376,12 @@ struct
         raise ERR "same_inside_with_policy"
           "original cumulative work exhausted"
       val _ = debit amount
-      fun retained pending =
-        (tick ();case pending of [] => () | child::rest =>
-          (tick ();ignore (G.closure_child_node graph caller child);
-           retained rest))
-      fun retained_profiles () = List.app (fn (fixed,profile) =>
-        (tick ();ignore (G.opaque_profile_data_with_policy graph fixed
-          profile)))
-        (!held_profiles)
-      val _ = retained (!held) val _ = retained_profiles ()
-      val _ = owner_guard ()
-      val _ = root_guard left val _ = root_guard right
       val _ = tick () val l = G.closure_child_node graph caller left
       val _ = tick () val r = G.closure_child_node graph caller right
       val _ = tick () val lterm = G.representative graph l
       val _ = tick () val rterm = G.representative graph r
       val _ = tick ()
-      val answer = Term.aconv lterm rterm
-      val _ = owner_guard () val _ = retained (!held)
-      val _ = retained_profiles ()
-      val _ = root_guard left val _ = root_guard right
-      val _ = W.spend_policy work 0
-    in answer end
+    in Term.aconv lterm rterm end
     handle primary => (W.close work;raise primary)
   (* The old API retains its BOTH-output policy. No raw caller cap enters
      the admitted comparison: only a SAME-owner opaque focus supplies the

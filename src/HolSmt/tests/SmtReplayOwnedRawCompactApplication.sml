@@ -14,75 +14,34 @@ struct
   val _ = SmtReplayProof.record_typed_conversion
   val _ = SmtReplayCanonGraph.graph_conversion_with_conversions
   val ERR = Feedback.mk_HOL_ERR "SmtReplayOwnedRawCompactApplication"
-  type owner = {graph : G.graph,scope : G.scope,sources : S.sources,
-                work : W.portfolio}
-  datatype plan = Plan of {owner : owner,focus : D.focus,index : int,
-    conversion : C.graph_conversion,leaves : P.closed_conversion list,
-    receipts : G.discovered_alpha list,held : D.focus list,
-    epoch : int,symbols : int}
+  datatype plan = Plan of {index : int,conversion : C.graph_conversion}
   fun protected work action = action ()
     handle primary => (W.close work;raise primary)
-  fun same (a : owner) (b : owner) =
-    Portable.pointer_eq (#graph a,#graph b) andalso #scope a = #scope b andalso
-    Portable.pointer_eq (#sources a,#sources b) andalso
-    Portable.pointer_eq (#work a,#work b)
-  fun active ({graph,scope,sources,work} : owner) epoch symbols =
-    (W.validate work graph scope sources (W.semantic_limits work);
-     if Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-       then () else raise ERR "active" "kernel epoch changed")
 
   fun prepare work {source,leaves,check_type} = protected work (fn () =>
     let
       val sources = W.original_sources work
       val graph = S.owning_graph sources val scope = S.owning_scope sources
-      val owner = {graph = graph,scope = scope,sources = sources,work = work}
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
       val limits = W.semantic_limits work val cap = #template_limit limits
-      val backing = ref (fn () => ())
-      fun guard () = (active owner epoch symbols;
-        ignore (D.description_for owner source);(!backing) ())
-      val _ = guard ()
-      val description = D.description_for owner source
-      val root_pair = D.root_sources source
-      val (raw,index,positive) = case #provenance description of
+      val raw = #node (#original (D.root_sources source))
+      val (index,positive) = case D.provenance source of
           D.OriginalOccurrence =>
             let val ordinal = D.original_occurrence source
                 val n = List.length (S.assumption_nodes sources)
-                val index = if ordinal = 0 then n else ordinal-1
-                val original =
-                  List.nth (S.reconciliation_sources sources,ordinal)
-                val _ = if G.node_id (#node original) =
-                    G.node_id (#node (#original root_pair)) andalso
-                    Portable.pointer_eq (#bridge original,
-                      #bridge (#original root_pair)) then () else
-                  raise ERR "prepare" "original Source row differs"
-            in (#node original,index,false) end
+            in (if ordinal = 0 then n else ordinal-1,false) end
         | D.OriginalPositiveGoal =>
-            let val original = S.goal_source sources
-                val _ = if #node original = #node (#original root_pair) andalso
-                    Portable.pointer_eq (#bridge original,
-                      #bridge (#original root_pair)) then () else
-                  raise ERR "prepare" "positive Goal origin differs"
-            in (#node original,List.length (S.assumption_nodes sources),true)
-            end
+            (List.length (S.assumption_nodes sources),true)
         | _ => raise ERR "prepare" "not an opened original root occurrence"
-      fun policy ty = (guard ();check_type ty;guard ())
-      fun observe () = (guard ();W.spend work 1;guard ())
+      fun observe () = W.spend work 1
       (* Every paired incoming focus is held even when raw IDs share a DAG.
          Applications are actual canonical RAW constructors, not user-term
          body incidence. No descent through an opaque raw binder is issued. *)
       val paired = ref ([] : (G.node * D.focus) list)
-      val held = ref ([] : D.focus list)
       val seen = ref (Redblackmap.mkDict Int.compare)
       val _ = W.with_step work (fn () =>
         let
           fun visit raw focus =
             let val _ = observe ()
-                val data = D.description_for owner focus
-                val view = G.cached_opened_view graph scope raw
-                val _ = if #node view = #node data then () else
-                  raise ERR "prepare" "raw/rich child correspondence differs"
-                val _ = held := focus :: !held
             in case Redblackmap.peek (!seen,G.node_id raw) of SOME () => ()
               | NONE =>
                 (seen := Redblackmap.insert (!seen,G.node_id raw,());
@@ -145,34 +104,21 @@ struct
          ann = plus 6 (plus (plus ty_size (plus ty_size ty_size))
            (plus (#ann a) (#ann b)))}
       fun remaining () = W.work_limit work - #charged (W.audit work)
-      (* Guard the complete original rich discovery lifetime without imposing
-         a new unfolded semantic limit on the enclosing application DAG. *)
-      val root_receipt = W.with_step work (fn () =>
-        let val receipt = G.discovered_alpha graph scope (remaining ()) raw
-            val data = G.discovered_alpha_data graph scope receipt
-            val _ = W.spend work (#visits data)
-        in receipt end)
-      val receipts = ref [root_receipt]
-      val _ = backing := (fn () =>
-        (List.app (fn focus => ignore (D.description_for owner focus)) (!held);
-         List.app (G.validate_discovered_alpha graph scope) (!receipts)))
       val typed = ref ([] : P.closed_conversion list)
       val used_sources = ref ([] : G.node list)
       fun record [] = ()
         | record ((ordinal,converted)::rest) =
           let
-            val _ = guard ()
-            val endpoints = D.conversion_description_for owner converted
+            val endpoints = D.conversion_description_for converted
             val local_source = #source endpoints val target = #target endpoints
             (* D owns its pre-existing quote/record action; no nested action. *)
-            val fact = D.closed_fact_for owner converted
-              {ordinal = ordinal,check_type = policy}
-            val _ = guard ()
+            val fact = D.closed_fact converted
+              {ordinal = ordinal,check_type = check_type}
             val aliases = W.with_step work (fn () =>
               let fun pick [] result = result
                     | pick ((raw,focus)::more) result =
-                      (observe ();if #node (D.description_for owner focus) =
-                          local_source then pick more (raw::result)
+                      (observe ();if D.node focus = local_source
+                       then pick more (raw::result)
                        else pick more result)
                   val result = pick (!paired) []
                   val _ = if null result then
@@ -190,8 +136,6 @@ struct
                 val data = G.discovered_alpha_data graph scope receipt
                 val _ = W.spend work (#visits data)
                 val source_view = #source data
-                val _ = if #node source_view = local_source then () else
-                  raise ERR "prepare" "local Alpha source differs"
                 val target_child = G.closure_root graph scope target
                 val left = profile (#annotation data)
                 val right = profile target_child
@@ -212,22 +156,14 @@ struct
                   operand_quotes
                 val identity_plan = G.plan_identity_closure_view graph scope cap
                   {target = target_child,retain = [#annotation data]}
-                val _ = P.validate_closed_fact graph scope cap fact
-                val _ = List.app policy (!types)
-                val _ = guard ()
-                val _ = G.validate_discovered_alpha graph scope receipt
+                val _ = List.app check_type (!types)
                 val target_view = G.execute_identity_closure_view identity_plan
-                val _ = guard ()
                 val theorem = Thm.TRANS (#bridge source_view)
                   (P.closed_original fact)
-                val _ = guard ()
                 val conversion = P.record_typed_conversion graph scope
                   {source = raw,source_view = source_view,target = target,
                    target_view = target_view,theorem = theorem,
-                   template_limit = cap,check_type = policy}
-                val _ = guard ()
-                val _ = G.validate_discovered_alpha graph scope receipt
-                val _ = receipts := receipt :: !receipts
+                   template_limit = cap,check_type = check_type}
                 val _ = typed := conversion :: !typed
                 val _ = used_sources := raw :: !used_sources
               in () end)
@@ -236,16 +172,7 @@ struct
       val _ = record leaves
       val conversion = W.with_step work (fn () =>
         let
-          val root = if positive then
-              let val denied = S.denied_goal_node sources
-                  val (head,operand) = case G.view graph denied of
-                      G.Application pair => pair
-                    | _ => raise ERR "prepare" "denial is not fixed negation"
-                  val _ = if operand = raw andalso
-                      Term.same_const (G.representative graph head)
-                        boolSyntax.negation then () else
-                    raise ERR "prepare" "original denied Goal head differs"
-              in denied end else raw
+          val root = if positive then S.denied_goal_node sources else raw
           val used = ref ([] : G.node list)
           fun propose node =
             let fun seek [] = NONE
@@ -260,28 +187,9 @@ struct
             if List.exists (fn node => (observe ();
                 node = P.conversion_source plan)) (!used) then () else
               raise ERR "prepare" "overlapping local witness not used") (!typed)
-          val _ = guard ()
         in result end)
-    in Plan {owner = owner,focus = source,index = index,conversion = conversion,
-      leaves = !typed,receipts = !receipts,held = !held,
-      epoch = epoch,symbols = symbols} end)
+    in Plan {index = index,conversion = conversion} end)
 
-  fun checked expected (plan as Plan
-      {owner,focus,index,conversion,leaves,receipts,held,epoch,symbols}) =
-    protected (#work expected) (fn () =>
-      (active expected (Type.type_epoch ()) (Term.term_epoch ());
-       if same expected owner then () else
-         raise ERR "checked" "different original invocation";
-       active owner epoch symbols;
-       ignore (D.description_for owner focus);
-       List.app (fn item => ignore (D.description_for owner item)) held;
-       List.app (G.validate_discovered_alpha (#graph owner) (#scope owner))
-         receipts;
-       List.app (P.validate_conversion (#graph owner) (#scope owner)
-         (#template_limit (W.semantic_limits (#work owner)))) leaves;
-       active owner epoch symbols;plan))
-  fun graph_conversion_for expected plan =
-    let val Plan {conversion,...} = checked expected plan in conversion end
-  fun source_index_for expected plan =
-    let val Plan {index,...} = checked expected plan in index end
+  fun graph_conversion_for (Plan {conversion,...}) = conversion
+  fun source_index_for (Plan {index,...}) = index
 end

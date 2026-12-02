@@ -29,7 +29,7 @@ sig
      caller:SmtReplayGraph.scope,traversal:SmtReplayGraph.scope,
      target_frame:SmtReplayOwnedScopeReceipt.receipt option,
      terminal:terminal}
-  val pattern_for : SmtReplayInvocationWork.portfolio -> schema ->
+  val pattern_for : schema ->
     {left:Term.term,right:Term.term option,terminal:terminal}
   (* Proof-native route: genuine Source evidence remains compact through
      SPEC/conjunction/conditions. No raw semantic theorem is readmitted. *)

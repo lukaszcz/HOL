@@ -16,12 +16,10 @@ sig
      are retained, not assigned. The original public-ground method is exact. *)
   val prepare_dependent_equation : SmtReplayInvocationWork.portfolio ->
     owner -> Z3_GraphProofParser.proof_id -> plan option
-  val private_dependencies_for : SmtReplayInvocationWork.portfolio ->
-    owner -> receipt -> SmtReplayGraph.node list
+  val private_dependencies_for : receipt -> SmtReplayGraph.node list
   (* Owns one action; every proof shape was quoted by prepare. *)
   val execute : SmtReplayInvocationWork.portfolio -> owner -> plan -> receipt
-  val description_for : SmtReplayInvocationWork.portfolio -> owner ->
-    receipt ->
+  val description_for : owner -> receipt ->
     {frame : SmtReplayOwnedScopeReceipt.receipt,
      proof_id : Z3_GraphProofParser.proof_id,
      definition : SmtReplayGraph.node,name : SmtReplayGraph.node,

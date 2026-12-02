@@ -35,8 +35,6 @@ sig
   type realization
   val realize_owned_receipt : SmtReplayInvocationWork.portfolio ->
     block -> SmtReplayGraph.node -> edge -> realization
-  val validate_realization_for : SmtReplayInvocationWork.portfolio ->
-    realization -> unit
   val realization_data_for : SmtReplayInvocationWork.portfolio ->
     realization ->
     {graph : SmtReplayGraph.graph,root : SmtReplayGraph.scope,
@@ -47,10 +45,6 @@ sig
     realization -> Thm.thm
   val conversion_from_realization : SmtReplayInvocationWork.portfolio ->
     realization -> closed_conversion
-  (* Expected Work guard applies to new receipt leaves; old leaves retain
-     their exact existing graph/scope/template validation separately. *)
-  val validate_conversion_for : SmtReplayInvocationWork.portfolio ->
-    closed_conversion -> unit
   val conversion_realization_for : SmtReplayInvocationWork.portfolio ->
     closed_conversion -> realization option
   (* Private realized endpoint cuts; ordinary demanded roots still expand.
@@ -95,10 +89,6 @@ sig
   type realization_tables_plan
   val prepare_owned_realization_tables : SmtReplayInvocationWork.portfolio ->
     realization_frontier -> realization_tables_plan
-  val validate_realization_tables : SmtReplayInvocationWork.portfolio ->
-    realization_tables_plan -> unit
-  val realization_tables_guard_work : SmtReplayInvocationWork.portfolio ->
-    realization_tables_plan -> IntInf.int
   val freeze_owned_realization_tables_plan :
     SmtReplayInvocationWork.portfolio -> realization_tables_plan -> block
   (* Same authenticated tables, with actual-Hyp sparse Source realization.
@@ -125,8 +115,6 @@ sig
     SmtReplayGraph.scope -> SmtReplayResourcePolicy.limit ->
     closed_conversion ->
     {source:SmtReplayGraph.node,target:SmtReplayGraph.node}
-  val validate_conversion : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    int -> closed_conversion -> unit
   val freeze_with_conversions : SmtReplayGraph.graph ->
     {scope : SmtReplayGraph.scope,roots : SmtReplayGraph.node list,
      sources : SmtReplayGraph.node list,closed_facts : closed_fact list,
@@ -159,8 +147,6 @@ sig
     {operands : SmtReplayGraph.node list,
      check_type : Type.hol_type -> unit} ->
     {theorem : Thm.thm, holes : Term.term list}
-  val validate_closed_fact : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    int -> closed_fact -> unit
   val prepare_needed_sources_with_closed : SmtReplayGraph.graph ->
     {scope : SmtReplayGraph.scope, roots : SmtReplayGraph.node list,
      sources : SmtReplayGraph.node list, closed_facts : closed_fact list,
@@ -215,8 +201,6 @@ sig
     SmtReplayInvocationWork.portfolio -> block ->
     {roots : SmtReplayGraph.node list,target : SmtReplayGraph.node,
      edge : edge} -> {block : block,edge : edge}
-  (* Expected W before block activation; old unowned blocks cannot qualify. *)
-  val validate_block_for : SmtReplayInvocationWork.portfolio -> block -> unit
   val name : block -> SmtReplayGraph.node -> Term.term
   val context : block -> Term.term
   (* Original retained block ceiling; active accessor, no budget renewal. *)
@@ -287,8 +271,6 @@ sig
     | ApplyNamedArgument of SmtReplayGraph.node | ImplicationMP
   val derive_primitive : block -> compact_primitive -> edge list -> edge
   type primitive_plan
-  val validate_primitive_owner : SmtReplayInvocationWork.portfolio ->
-    block -> unit
   val primitive_owner_for : SmtReplayInvocationWork.portfolio ->
     block -> {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope}
   val prepare_primitive : SmtReplayInvocationWork.portfolio ->
@@ -328,16 +310,12 @@ sig
      roots : SmtReplayGraph.node list,closed_facts : closed_fact list,
      conversions : closed_conversion list} -> block
   (* SAME opaque batch/listing state prepared BEFORE policies/placeholders;
-     execute refuses foreign/used/stale plans without re-planning. *)
+     execute refuses used plans without re-planning. *)
   type owned_tables_plan
   val prepare_owned_tables : SmtReplayInvocationWork.portfolio ->
     {frame : SmtReplayOwnedScopeReceipt.receipt,
      roots : SmtReplayGraph.node list,closed_facts : closed_fact list,
      conversions : closed_conversion list} -> owned_tables_plan
-  val owned_tables_guard_work : SmtReplayInvocationWork.portfolio ->
-    owned_tables_plan -> IntInf.int
-  val validate_owned_tables : SmtReplayInvocationWork.portfolio ->
-    owned_tables_plan -> unit
   val freeze_owned_tables_plan : SmtReplayInvocationWork.portfolio ->
     owned_tables_plan -> block
   (* Receipt-owned open-Hyp cuts with actual support occurrence promotion. *)
@@ -379,7 +357,7 @@ sig
       premises:SmtReplayGraph.node list,target:SmtReplayGraph.node}
   (* Same authentic rule frontier, prepared without minting native
      placeholders or proof effects. The footprint is exact compact DATA;
-     freeze revalidates the SAME plan and enforces its original ceiling. *)
+     freeze uses the SAME plan and its original ceiling. *)
   type source_cut_rule_plan
   val prepare_source_cut_rule_plan : SmtReplayInvocationWork.portfolio ->
     {frame : SmtReplayOwnedScopeReceipt.receipt,
@@ -423,8 +401,6 @@ sig
     -> source_rule_plan
   val execute_source_rule : SmtReplayInvocationWork.portfolio ->
     source_rule_plan -> source_rule_recipe
-  val validate_source_rule_for : SmtReplayInvocationWork.portfolio ->
-    source_rule_recipe -> unit
   (* The semantic result is internally realized from the retained named
      program. It grants no past Work or arbitrary proof recording credit. *)
   val realize_source_rule : SmtReplayInvocationWork.portfolio ->
@@ -605,7 +581,7 @@ sig
   val complete_effective_source_compact_witnesses :
     SmtReplayInvocationWork.portfolio -> source_effective_compact_view ->
     source_effective_completed_witnesses
-  (* Guarded getter inside the consumer's action; no callback or raw table. *)
+  (* Getter inside the consumer's action; no callback or raw table. *)
   val effective_source_completed_witness_for :
     SmtReplayInvocationWork.portfolio ->
     source_effective_completed_witnesses ->
@@ -962,9 +938,6 @@ sig
 
   (* Fresh paid fixed-library DATA; no theorem/Scope/Ready grant. *)
   type source_eqt_cache_read
-  type source_eqt_cache_data =
-    {valid:bool,body_nodes:int,type_nodes:int,name_bytes:int,
-     closed:bool,bare:bool}
 
   (* Actual native-effect origin DATA, separately from historical emits. *)
   type source_conditional_effect_origins
@@ -1045,12 +1018,6 @@ sig
      target:SmtReplayGraph.node,target_view:SmtReplayGraph.source,
      theorem:Thm.thm,template_limit:SmtReplayResourcePolicy.limit,
      check_type:Type.hol_type -> unit} -> closed_conversion
-  val validate_closed_fact_with_policy : SmtReplayGraph.graph ->
-    SmtReplayGraph.scope -> SmtReplayResourcePolicy.limit ->
-    closed_fact -> unit
-  val validate_conversion_with_policy : SmtReplayGraph.graph ->
-    SmtReplayGraph.scope -> SmtReplayResourcePolicy.limit ->
-    closed_conversion -> unit
 
   (* Additive closed leaves with explicit semantic policy. No Work/Scope
      grant, block realization or default selection follows from a leaf. *)
@@ -1109,11 +1076,6 @@ sig
   val prepare_owned_realization_tables_with_policy :
     SmtReplayInvocationWork.portfolio -> policy_realization_frontier ->
     policy_realization_tables_plan
-  val validate_realization_tables_with_policy :
-    SmtReplayInvocationWork.portfolio -> policy_realization_tables_plan -> unit
-  val realization_tables_guard_work_with_policy :
-    SmtReplayInvocationWork.portfolio -> policy_realization_tables_plan ->
-    IntInf.int
   val realization_tables_data_with_policy_for :
     SmtReplayInvocationWork.portfolio -> policy_realization_tables_plan ->
     {source_count:IntInf.int,closed_count:IntInf.int,total_count:IntInf.int,
@@ -1221,8 +1183,7 @@ sig
      profiles:SmtReplayGraph.policy_opaque_profile list,
      raw:IntInf.int,inclusive:IntInf.int}
 
-  (* Only a genuine closed policy realization can mint this conversion.
-     The original Block, NC, Scope, epochs and captures remain backing. *)
+  (* Only a genuine closed policy realization can mint this conversion. *)
   val policy_source_realization_data_for :
     SmtReplayInvocationWork.portfolio -> policy_source_realization ->
     {graph:SmtReplayGraph.graph,root:SmtReplayGraph.scope,
@@ -1235,7 +1196,7 @@ sig
     SmtReplayInvocationWork.portfolio -> policy_source_realization ->
     closed_conversion
 
-  (* Pure guarded metadata from a genuine closed policy equality receipt.
+  (* Pure metadata from a genuine closed policy equality receipt.
      Native producers retain their existing owned-action requirements. *)
   val policy_source_realization_closed_fact_for :
     SmtReplayInvocationWork.portfolio -> policy_source_realization ->
@@ -1243,9 +1204,7 @@ sig
 
   (* Only an actual completed SOURCE-FREE realization. The immutable clean
      canonical proof is authenticated before the output closure inventory
-     is captured. The ordinary policy result retains genuine output/frame/
-     NC/epoch backing, without repeatedly validating consumed derivation
-     tables. The established export and priced route remain unchanged.
+     is captured. The established export and priced route remain unchanged.
      Outside an action; no raw theorem, Source fact or new admission. *)
   val completed_policy_source_realization_closed_fact_for :
     SmtReplayInvocationWork.portfolio -> policy_source_realization ->
@@ -1430,13 +1389,6 @@ sig
      fallbacks:policy_clause_tree list,check_type:Type.hol_type->unit} ->
     policy_unit_resolution_plan
 
-  (* Read-only exact-frame closed-fact guard. A realized fact's Work
-     header and the genuine Scope receipt precede held backing. Ancestor
-     visibility is deliberately insufficient for scoped closed-law rows;
-     no equality shape, theorem export or new native admission is issued. *)
-  val validate_closed_fact_in_scope_with_policy_for :
-    SmtReplayInvocationWork.portfolio ->
-    {frame:SmtReplayOwnedScopeReceipt.receipt,fact:closed_fact} -> unit
   (* The same scoped Generated equality DATA, with expected Work and an
      authentic exact frame checked BEFORE its private fact/metric backing.
      Uses the genuine stored cap; accepts no caller graph, scope or policy.
@@ -1528,16 +1480,6 @@ sig
     SmtReplayInvocationWork.portfolio -> policy_sparse_result ->
     {theorem:Thm.thm,target:SmtReplayGraph.node,
      original_occurrences:int list}
-
-
-  (* Explicit validated profiles; retained metrics never supply admission.
-     Called inside the existing SAME original Work action. *)
-  val prepare_policy_sparse_freeze_with_profiles :
-    SmtReplayInvocationWork.portfolio ->
-    {tables:policy_realization_tables_plan,
-     contract:SmtReplayNativeContract.contract,
-     profiles:SmtReplayGraph.policy_opaque_profile list,
-     check_type:Type.hol_type -> unit} -> policy_sparse_freeze_plan
 
   (* A genuine sparse result is the only public witness constructor. *)
   type policy_sparse_parent_source

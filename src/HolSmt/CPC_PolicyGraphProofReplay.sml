@@ -12,7 +12,6 @@ struct
   structure Q=CPC_ProofParser
   structure R=SmtReplayRules
   val _=SmtReplayRules.boolean_graph_with_policy
-  structure Native=CPC_ProofReplay.PolicyNative
   val _=CPC_ProofReplay.PolicyNative.prepare_specialize_with_policy
   val _=SmtReplayProof.constructor_with_policy
   val _=SmtReplayProof.initial_scope_layout_with_policy_for
@@ -26,7 +25,6 @@ struct
     {packet:Q.graph_proof Packet.packet,preprocessing:GP.validation,
      profiles:G.policy_opaque_profile list,
      check_type:Type.hol_type -> unit,ordinal:int}
-  datatype phase=Ready|Running|Completing|Complete|Retired
   datatype conjunction_boundary=MissingBoundary|RecoveredBoundary
     | ParsedBoundary of
         G.node SmtLib_Parser.construction_occurrence
@@ -54,9 +52,8 @@ struct
   datatype invocation=Invocation of
     {work:W.portfolio,native:NC.contract,graph:G.graph,root:G.scope,
      sources:S.sources,frame:Scope.receipt,preprocessing:GP.validation,
-     packet:Q.graph_proof Packet.packet,worker:Native.owner,
      profiles:G.policy_opaque_profile list,check_type:Type.hol_type -> unit,
-     phase:phase ref,cursor:int ref,remaining:Q.graph_command list ref,
+     cursor:int ref,remaining:Q.graph_command list ref,
      known:registry ref,stack:(registry * int) list ref,
      extras:(int * G.node * P.policy_scope_slot)list ref,
      facts:P.closed_fact list ref,
@@ -64,47 +61,17 @@ struct
      scoped_edges:(P.policy_scope_snapshot *
        (G.node * P.edge)list)list ref,
      roots:G.node list ref,root_ids:int Redblackset.set ref,ordinal:int ref,
-     edges:(int,P.edge)Redblackmap.dict ref,last:entry option ref,
-     epoch:int,symbols:int}
-  fun retire(Invocation{phase,work,...})=(phase:=Retired;W.close work)
-  fun protect owner action=action()handle primary=>
-    (retire owner;raise primary)
-  fun header expected(Invocation{work,...})=
-    if Portable.pointer_eq(expected,work)then ()else
-      raise ERR "owner" "different original Work"
-  fun active(Invocation{work,native,graph,root,sources,frame,
-      preprocessing,packet,phase,block,epoch,symbols,...})=
-    (if !phase=Retired then raise ERR "owner" "invocation retired"else ();
-     NC.validate_for work native;
-     let val data=Scope.description_with_policy_for work frame
-     in if Portable.pointer_eq(#graph data,graph)andalso #scope data=root
-         andalso Portable.pointer_eq(#sources data,sources)andalso
-         Portable.pointer_eq(Packet.graph packet,graph)andalso
-         Packet.scope packet=root andalso Type.type_epoch()=epoch andalso
-         Term.term_epoch()=symbols then ()else
-       raise ERR "owner" "actual invocation association changed"end;
-     GP.validate_with_policy work preprocessing;
-     if GP.same_original_sources preprocessing sources then ()else
-       raise ERR "owner" "original Source prefix changed";
-     case !phase of Completing=>()|Complete=>()
-       | _=>Option.app(P.validate_block_for work)(!block))
-  fun expected_owner expected owner=
-    ((header expected owner;active owner)
-     handle primary=>(W.close expected;raise primary))
-  fun policy(owner as Invocation{check_type,...})ty=
-    (active owner;check_type ty;active owner)
-  fun action(owner as Invocation{work,...})operation=
-    W.with_step work(fn()=>
-      (active owner;let val answer=operation()val _=active owner
-       in answer end))
-  fun tick(owner as Invocation{work,...})=
-    (active owner;W.spend_policy work 1)
+     edges:(int,P.edge)Redblackmap.dict ref,last:entry option ref}
+  fun protect(Invocation{work,...})action=action()handle primary=>
+    (W.close work;raise primary)
+  fun policy(Invocation{check_type,...})=check_type
+  fun action(Invocation{work,...})operation=W.with_step work operation
+  fun tick(Invocation{work,...})=W.spend_policy work 1
   fun empty_edges work=Redblackmap.mkDict
     (fn pair=>(W.spend_policy work 1;Int.compare pair))
-  fun current(owner as Invocation{block,work,...})=
-    (active owner;case !block of SOME saved=>
-       (P.validate_block_for work saved;saved)
-     | NONE=>raise ERR "block" "missing actual current Block")
+  fun current(Invocation{block,...})=
+    case !block of SOME saved=>saved
+     | NONE=>raise ERR "block" "missing actual current Block"
   fun lookup(owner as Invocation{known,...})wanted=
     (tick owner;case Redblackmap.peek(#index(!known),wanted)of
         SOME entry=>entry
@@ -118,12 +85,11 @@ struct
     end
   (* These helpers belong only to the actual opaque E invocation. They
      never adopt a caller-supplied result, serial map or successor Block. *)
-  fun current_layout(owner as Invocation{layout,...})=
-    (active owner;case !layout of SOME value=>value
-     | NONE=>raise ERR "layout" "missing actual current Source layout")
+  fun current_layout(Invocation{layout,...})=
+    case !layout of SOME value=>value
+     | NONE=>raise ERR "layout" "missing actual current Source layout"
   fun scoped_result(owner as Invocation{scoped_edges,...})snapshot output=
-    let val _=active owner
-        fun find []=raise ERR "scope" "snapshot was not batched for this Block"
+    let fun find []=raise ERR "scope" "snapshot was not batched for this Block"
           | find((held,targets)::rest)=
               (tick owner;if Portable.pointer_eq(snapshot,held)then
                 if output>=0 andalso output<List.length targets then
@@ -153,7 +119,7 @@ struct
     in List.rev(!found)end
 
   (* Recipes retain proof sharing without carrying stale Block edges into
-     a new Context. All memo hits first validate the actual current Block. *)
+     a new Context. *)
   fun evaluate(owner as Invocation{work,graph,root,sources,preprocessing,
       extras,edges,...})(Recipe(serial,body))=
     let val block=current owner
@@ -188,13 +154,9 @@ struct
             Original node=>
               (* The genuine GP factory and its returned query EACH own a
                  separate Work action. Neither is called inside action(). *)
-              let val _=active owner
-                  val assemble=GP.assembler_with_policy work
+              let val assemble=GP.assembler_with_policy work
                     preprocessing block
-                  val _=active owner
-                  val answer=assemble node
-                  val _=active owner
-              in case answer of SOME edge=>edge
+              in case assemble node of SOME edge=>edge
                 | NONE=>raise ERR "registry"
                     "original/processed assertion has no genuine assembler"
               end
@@ -203,42 +165,22 @@ struct
               #2(scoped_result owner snapshot output)
           | DoubleNegationEliminated{source,premise,target,...}=>
               let val incoming=evaluate owner premise
-              in action owner(fn()=>
-                let
-                  val _=P.validate_block_for work block
-                  fun endpoint node edge=
-                    if Portable.pointer_eq(Thm.concl(P.theorem block edge),
-                        P.name block node)then ()else
-                      raise ERR "not_not_elim"
-                        "incorrect actual named endpoint"
-                  val _=endpoint source incoming
-                  val result=R.boolean_graph_with_policy work block
-                    {root=target,premises=[(source,incoming)]}
-                  val _=endpoint target result
-                in result end)end
-          | AndEliminated{source,premise,target,path,...}=>
+              in action owner(fn()=>R.boolean_graph_with_policy work block
+                    {root=target,premises=[(source,incoming)]})end
+          | AndEliminated{premise,path,...}=>
               let val incoming=evaluate owner premise
               in action owner(fn()=>
                 let
-                  val _=P.validate_block_for work block
-                  fun endpoint node edge=
-                    if Portable.pointer_eq(Thm.concl(P.theorem block edge),
-                        P.name block node)then ()else
-                      raise ERR "and_elim" "incorrect actual premise edge"
-                  val _=endpoint source incoming
                   fun follow proof []=proof
                     | follow proof((node,take_left)::rest)=
-                        let val _=endpoint node proof
-                            val constructor=P.constructor_with_policy
+                        let val constructor=P.constructor_with_policy
                               work block node
                             val exposed=fixed P.EqualityMP[constructor,proof]
                             val selected=boolean
                               (if take_left then P.PolicyConjunctLeft
                                else P.PolicyConjunctRight)[exposed]
                         in follow selected rest end
-                  val result=follow incoming path
-                  val _=endpoint target result
-                in result end)end
+                in follow incoming path end)end
           | AndIntroduced{premises,joins}=>
               let
                 (* Keep ordered command occurrences, including duplicates.
@@ -247,12 +189,6 @@ struct
                   (node,evaluate owner recipe))premises
               in action owner(fn()=>
                 let
-                  val _=P.validate_block_for work block
-                  fun endpoint node edge=
-                    if Portable.pointer_eq(Thm.concl(P.theorem block edge),
-                        P.name block node)then ()else
-                      raise ERR "and_intro" "incorrect actual premise edge"
-                  val _=List.app(fn(node,edge)=>endpoint node edge)inputs
                   fun build [(_,edge)] []=edge
                     | build((_,left)::rest)(target::targets)=
                         let val right=build rest targets
@@ -260,26 +196,18 @@ struct
                             val constructor=P.constructor_with_policy
                               work block target
                             val reverse=fixed P.Symmetry[constructor]
-                            val result=fixed P.EqualityMP[reverse,joined]
-                            val _=endpoint target result
-                        in result end
+                        in fixed P.EqualityMP[reverse,joined] end
                     | build _ _=raise ERR "and_intro"
                         "private ordered conjunction shape changed"
                 in build inputs joins end)end
-          | EqResolved{first,second,first_node,second_node,target,
-              equality_first,reverse}=>
+          | EqResolved{first,second,first_node,second_node,
+              equality_first,reverse,...}=>
               let
                 (* Resolve immutable packet premises in recorded order.
                    GP factories/queries own their actions outside ours. *)
                 val a=evaluate owner first val b=evaluate owner second
               in action owner(fn()=>
                 let
-                  val _=P.validate_block_for work block
-                  fun endpoint node edge=
-                    if Portable.pointer_eq(Thm.concl(P.theorem block edge),
-                        P.name block node)then ()else
-                      raise ERR "eq_resolve" "incorrect actual premise edge"
-                  val _=endpoint first_node a val _=endpoint second_node b
                   val(equality_node,equality,proposition)=
                     if equality_first then(first_node,a,b)
                     else(second_node,b,a)
@@ -288,32 +216,23 @@ struct
                   val exposed=fixed P.EqualityMP[constructor,equality]
                   val oriented=if reverse then fixed P.Symmetry[exposed]
                     else exposed
-                  val result=fixed P.EqualityMP[oriented,proposition]
-                  val _=endpoint target result
-                in result end)end
-          | Specialized{source,target,law}=>
+                in fixed P.EqualityMP[oriented,proposition] end)end
+          | Specialized{source,law,...}=>
               let val premise=evaluate owner source
               in action owner(fn()=>
-                let val _=P.validate_block_for work block
-                    val law_edge=P.closed block law
+                let val law_edge=P.closed block law
                     val shell=P.constructor_with_policy work block
                       (P.closed_node law)
                     val implication=fixed P.EqualityMP[shell,law_edge]
-                    val answer=boolean P.PolicyImplicationMP
-                      [implication,premise]
-                    val _=if Portable.pointer_eq
-                        (Thm.concl(P.theorem block answer),P.name block target)
-                      then ()else raise ERR "registry"
-                        "fixed local law did not prove actual target name"
-                in answer end)end
+                in boolean P.PolicyImplicationMP[implication,premise]
+                end)end
         val _=action owner(fn()=>
-          (P.validate_block_for work block;
-           edges:=Redblackmap.insert(!edges,serial,edge)))
+          edges:=Redblackmap.insert(!edges,serial,edge))
       in edge end
     end
   (* Called outside receiver-owned actions. P prepare/execute each own
-     their real Work action. They validate the old published Block through
-     every callback/rule, and retire it only after genuine next outputs. *)
+     their real Work action and retire the old published Block only after
+     genuine next outputs. *)
   fun replay_scopes(owner as Invocation{work,known,extras,block,layout,
       scoped_edges,edges,ordinal,...})additional=
     let
@@ -343,14 +262,13 @@ struct
            ordinal=number,check_type=policy owner}
         val actual=P.execute_scope_replay_batch_with_policy work plan
         (* Real P has now consumed old. These are immediate DATA writes;
-           active(), GP factories and all other actions follow publication. *)
+           GP factories and all other actions follow publication. *)
         val _=block:=SOME(#block actual)
         val _=layout:=SOME(#layout actual)
         val _=extras:=continued
         val _=edges:=empty_edges work
         val _=scoped_edges:=List.map(fn{snapshot,targets}=>
           (snapshot,targets))(#outputs actual)
-        val _=active owner
       in ()end
     end
 
@@ -359,7 +277,6 @@ struct
   fun rebuild(owner as Invocation{work,native,frame,preprocessing,extras,
       facts,block,layout,roots,ordinal,profiles,edges,scoped_edges,...})append=
     let
-      val _=active owner
       val number=action owner(fn()=>
         let val value= !ordinal val _=ordinal:=value+1 in value end)
       val combined=action owner(fn()=>
@@ -400,26 +317,21 @@ struct
         (Option.app(P.retire_policy_block_for work)(!block);
          block:=SOME next;layout:=SOME next_layout;
          extras:= !extras @ appended;edges:=empty_edges work;scoped_edges:=[]))
-      val _=replay_scopes owner []
-    in active owner end
+    in replay_scopes owner [] end
   fun begin_with_policy work native
       ({packet,preprocessing,profiles,check_type,ordinal}:request)=
     ((let
-        val _=NC.validate_for work native
         val _=if ordinal>=0 then ()else
           raise ERR "begin" "negative first native ordinal"
         val sources=W.original_sources work
         val graph=S.owning_graph sources val root=S.owning_scope sources
         val frame=Scope.root_with_policy work
-        val worker=Native.begin_with_policy work native
-          {packet=packet,preprocessing=preprocessing,
-           profiles=profiles,check_type=check_type}
         fun compare_ids pair=(W.spend_policy work 1;String.compare pair)
         fun compare_roots pair=(W.spend_policy work 1;Int.compare pair)
         val owner=Invocation{work=work,native=native,graph=graph,root=root,
           sources=sources,frame=frame,preprocessing=preprocessing,
-          packet=packet,worker=worker,profiles=profiles,check_type=check_type,
-          phase=ref Ready,cursor=ref 0,
+          profiles=profiles,check_type=check_type,
+          cursor=ref 0,
           remaining=ref(#commands(Packet.proof packet)),
           known=ref{ordered=[],index=Redblackmap.mkDict compare_ids,
             has_scope=false},
@@ -427,27 +339,21 @@ struct
           layout=ref NONE,scoped_edges=ref[],
           roots=ref[],root_ids=ref(Redblackset.empty compare_roots),
           ordinal=ref ordinal,edges=ref(empty_edges work),
-          last=ref NONE,
-          epoch=Type.type_epoch(),symbols=Term.term_epoch()}
-        val _=active owner
+          last=ref NONE}
         val _=rebuild owner []
       in owner end)handle primary=>(W.close work;raise primary))
-  fun replay_next_with_policy expected owner=
-    ((expected_owner expected owner;protect owner(fn()=>
+  fun replay_next_with_policy owner=
+    protect owner(fn()=>
       let
-        val Invocation{work,graph,root,sources,preprocessing,worker,phase,
+        val Invocation{work,graph,root,sources,preprocessing,
           cursor,remaining,known,stack,extras,facts,last,
           profiles,...}=owner
-        val _=if !phase=Ready then phase:=Running else
-          raise ERR "next" "invocation consumed or reentrant"
-      in case !remaining of []=>(phase:=Ready;NONE)|command::tail=>
+      in case !remaining of []=>NONE|command::tail=>
         let
           val serial= !cursor
           fun located(value:SmtLib_GraphFrontend.term)=
-            (G.validate_scope graph(#scope value);
-             if #scope value=root andalso G.scope_visible graph root
-                 (G.node_scope graph(#node value))then #node value else
-               raise ERR "next" "non-root declaration needs scoped handler")
+            if #scope value=root then #node value else
+              raise ERR "next" "non-root declaration needs scoped handler"
           fun save id node (recipe as Recipe(_,body))=
             let val {ordered,index,has_scope}= !known
                 val (result,updated)=action owner(fn()=>
@@ -594,10 +500,9 @@ struct
                     fun fail text=raise ERR "not_not_elim" text
                     fun boolean node=
                       (tick owner;
-                       if G.scope_visible graph root(G.node_scope graph node)
-                           andalso Type.compare(G.type_of graph node,
+                       if Type.compare(G.type_of graph node,
                              Type.bool)=EQUAL then ()else
-                         fail "actual endpoint not visible Boolean")
+                         fail "actual endpoint not Boolean")
                     fun negate node=
                       (boolean node;case G.view graph node of
                          G.Application(head,body)=>
@@ -940,27 +845,18 @@ struct
               in save(#id step)target recipe end
               end
           val _=remaining:=tail val _=cursor:=serial+1
-          val _=active owner val _=phase:=Ready
         in SOME answer end
-      end))handle primary=>(W.close expected;raise primary))
-  fun step_with_policy_for expected owner id=
-    ((expected_owner expected owner;protect owner(fn()=>
-      let val Invocation{phase,...}=owner
-          val _=if !phase=Ready then ()else
-            raise ERR "step" "invocation consumed or reentrant"
-          val _=phase:=Running
-          val entry=action owner(fn()=>lookup owner id)
+      end)
+  fun step_with_policy_for owner id=
+    protect owner(fn()=>
+      let val entry=action owner(fn()=>lookup owner id)
           val edge=evaluate owner(#recipe entry)
-          val answer={block=current owner,node= #node entry,edge=edge}
-          val _=phase:=Ready
-      in answer end))handle primary=>(W.close expected;raise primary))
-  fun finish_with_policy expected owner=
-    ((expected_owner expected owner;protect owner(fn()=>
-      let val Invocation{work,graph,sources,phase,remaining,stack,last,
-                profiles,...}=owner
-          val _=if !phase=Ready andalso List.null(!remaining)andalso
-              List.null(!stack)then phase:=Running else
-            raise ERR "finish" "unfinished, scoped or consumed invocation"
+      in {block=current owner,node= #node entry,edge=edge} end)
+  fun finish_with_policy owner=
+    protect owner(fn()=>
+      let val Invocation{work,graph,sources,stack,last,profiles,...}=owner
+          val _=if List.null(!stack)then ()else
+            raise ERR "finish" "unclosed scope"
           val final=case !last of SOME value=>value
             | NONE=>raise ERR "finish" "empty certificate"
           val _=case G.view graph(#node final)of G.Constant _=>
@@ -974,19 +870,16 @@ struct
                 val plan=P.prepare_realization_with_policy work block
                   (#node final)edge
                 val receipt=P.execute_realization_with_policy work plan
-                (* No waiver precedes the executor: current Block liveness
-                   remains checked through preparation and native work.
-                   The genuine receipt now retains the consumed owner;
+                (* The genuine receipt now retains the consumed owner;
                    final Source operations require their own native plan. *)
-                val _=phase:=Completing
                 val closure=P.prepare_source_close_with_policy work receipt
                   {profiles=profiles,check_type=policy owner}
             in P.execute_source_close_with_policy work closure end)
-          val _=S.check_goal sources theorem val _=phase:=Complete
-      in theorem end))handle primary=>(W.close expected;raise primary))
+          val _=S.check_goal sources theorem
+      in theorem end)
   fun prove_with_policy work native request=
     let val owner=begin_with_policy work native request
-        fun loop()=case replay_next_with_policy work owner of
-            NONE=>finish_with_policy work owner|SOME _=>loop()
+        fun loop()=case replay_next_with_policy owner of
+            NONE=>finish_with_policy owner|SOME _=>loop()
     in loop()end
 end

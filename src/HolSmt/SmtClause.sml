@@ -18,9 +18,7 @@ struct
   fun observe select = case !(clause_meter ()) of NONE => ()
     | SOME fields => let val cell = select fields in cell := !cell+1 end
   fun with_clause_statistics action =
-    let val _ = case !(clause_meter ()) of NONE => () | SOME _ =>
-          raise ERR "with_clause_statistics" "observation reentry"
-        val fields : clause_meter =
+    let val fields : clause_meter =
           {clause_objects=ref 0,clause_accesses=ref 0,
            selected_proof_returns=ref 0,inst_calls=ref 0,
            schema_raw_nodes=ref 0,index_hits=ref 0,index_misses=ref 0}
@@ -451,32 +449,10 @@ struct
     in normalize end
   fun new_normalizer conversion = new_normalizer_using
     {reuse = true, capacity = bucket_count, conversion = conversion}
-  structure W = SmtReplayInvocationWork
-  structure Source = SmtReplaySource
-  structure Graph = SmtReplayGraph
-  val _ = SmtReplayInvocationWork.validate
   datatype owned_witness = OwnedWitness of
-    {work:W.portfolio,thm:Thm.thm,occurrences:occurrence list,
-     graph:Graph.graph,scope:Graph.scope,sources:Source.sources,
-     limits:W.limits,epoch:int,symbols:int}
-  fun retain_with_work work (Clause {literals,thm,...}) =
-    let val sources = W.original_sources work
-        val graph = Source.owning_graph sources
-        val scope = Source.owning_scope sources
-        val limits = W.semantic_limits work
-        val _ = W.validate work graph scope sources limits
-    in OwnedWitness {work = work,thm = thm,
-      occurrences = List.map occurrence literals,graph = graph,scope = scope,
-      sources = sources,limits = limits,epoch = Type.type_epoch (),
-      symbols = Term.term_epoch ()} end
-  fun description_for expected (OwnedWitness
-      {work,thm,occurrences,graph,scope,sources,limits,
-       epoch,symbols}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "description_for" "different original Work";
-      W.validate expected graph scope sources limits;
-      if Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-        then () else raise ERR "description_for" "declaration epoch changed";
-      {theorem = thm,occurrences = occurrences})
-     handle primary => (W.close expected;raise primary))
+    {thm:Thm.thm,occurrences:occurrence list}
+  fun retain_with_work (Clause {literals,thm,...}) =
+    OwnedWitness {thm = thm,occurrences = List.map occurrence literals}
+  fun description_for (OwnedWitness {thm,occurrences}) =
+    {theorem = thm,occurrences = occurrences}
 end

@@ -1,16 +1,12 @@
 (* Closure-tree walk shared by the rule matchers.  The functor applies the
-   owner's `active`, `tick` and `spend` at fixed points of the walk, so each
-   matcher keeps its own charges, allowances and diagnostic origin.  `active`
-   is whatever validation the owner requires; for the policy owner it
-   includes native-contract validation, and its `tick` also enforces the
-   native matching allowance. *)
+   owner's `tick` and `spend` at fixed points of the walk, so each matcher
+   keeps its own charges, allowances and diagnostic origin.  For the policy
+   owner `tick` also enforces the native matching allowance. *)
 signature SmtLib_RuleMatchOwner =
 sig
   type owner
   val graph : owner -> SmtReplayGraph.graph
   val scope : owner -> SmtReplayGraph.scope
-  (* Owner validation: retirement, Work, catalogue and symbol epoch. *)
-  val active : owner -> unit
   (* One metered control step, including the owner's own allowances. *)
   val tick : owner -> unit
   (* Debit the owner's Work portfolio. *)
@@ -34,7 +30,6 @@ sig
     child : SmtReplayGraph.closure_child,frame : SmtReplayGraph.scope,
     ty : Type.hol_type,shape : shape,profile : profile}
   val node : tree -> SmtReplayGraph.node
-  val guarded : walk_owner -> (unit -> 'a) -> 'a
   val add : profile -> profile -> profile
   val unit : IntInf.int -> profile
   val type_weight : walk_owner -> Type.hol_type -> IntInf.int
@@ -59,9 +54,6 @@ struct
      ty : Type.hol_type,shape : shape,profile : profile}
   fun data (Tree x) = x
   fun node tree = #node (data tree)
-  fun guarded owner action =
-    (A.active owner;
-     let val value = action () in A.active owner;value end)
   fun add ({raw = a,inc = b,ann = c} : profile)
       ({raw = d,inc = e,ann = f} : profile) : profile =
     {raw = a+d,inc = b+e,ann = c+f}
@@ -76,26 +68,14 @@ struct
        else let val {Thy,Tyop,Args} = Type.dest_thy_type current
                 val _ = A.spend owner (String.size Thy+String.size Tyop)
             in List.foldl (fn (a,n) => n+walk a) 1 Args end)
-    in guarded owner (fn () => walk ty) end
+    in walk ty end
   fun compare_type owner (a,b) =
     let val _ = type_weight owner a val _ = type_weight owner b
-    in guarded owner (fn () => Type.compare (a,b)) end
-  fun closure_guard owner caller traversal child =
-    let val graph = A.graph owner
-        val scope = A.scope owner
-        val _ = A.active owner
-        val _ = G.validate_scope graph caller
-        val _ = G.validate_scope graph traversal
-        val _ = A.tick owner
-        val n = G.closure_child_node graph caller child
-        val _ = A.tick owner val frame = G.node_scope graph n
-    in if G.scope_visible graph caller scope andalso
-          G.scope_visible graph traversal caller andalso
-          G.scope_visible graph traversal frame then n else
-       raise A.err "closure_guard" "foreign or invisible closure path" end
+    in Type.compare (a,b) end
   fun tree owner caller traversal child =
     let val graph = A.graph owner
-        val n = closure_guard owner caller traversal child
+        val _ = A.tick owner
+        val n = G.closure_child_node graph caller child
         val _ = A.tick owner val ty = G.type_of graph n
         val ann = type_weight owner ty
         val _ = A.tick owner

@@ -20,14 +20,9 @@ structure CVC = struct
     let
       (* Fixed identity GP over this exact A OriginalPortfolio. No
          caller-supplied theorem, conversion, Source or Work enters. *)
-      fun discover work native sources =
+      fun discover work _ sources =
         SmtReplayInvocationWork.with_step work (fn () =>
           let
-            val held = SmtReplayInvocationWork.original_sources work
-            val _ = if Portable.pointer_eq (held,sources) then () else
-              raise Feedback.mk_HOL_ERR "CVC" "discover_identity"
-                "foreign A original Source"
-            val _ = SmtReplayNativeContract.validate_for work native
             val {assumptions,denied} =
               SmtLib_GraphSourcePortfolio.originals_with_policy work
             val portfolio =
@@ -35,10 +30,7 @@ structure CVC = struct
                 {assumptions=assumptions,
                  goal= #node (SmtReplaySource.goal_source sources),
                  denied=denied}
-            val checked =
-              SmtLib_GraphPreprocess.from_portfolio_with_policy work portfolio
-            val _ = SmtReplayNativeContract.validate_for work native
-          in checked end)
+          in SmtLib_GraphPreprocess.from_portfolio portfolio end)
       val _ = SmtCheckedGraph.validate_caller_owned_children_first_request
         request
       val token =
@@ -855,15 +847,8 @@ structure CVC = struct
       let
         val {goal,work,invocation,close} =
           CVC_Children_First_Adopt_Caller request children
-        fun same_goal ((lefts,left),(rights,right)) =
-          List.null lefts andalso List.null rights andalso
-          Portable.pointer_eq (left,right)
-        fun pre supplied =
+        fun pre _ =
           let
-            val _ = if same_goal (goal,supplied) then () else
-              raise Feedback.mk_HOL_ERR "CVC"
-                "CVC_SMT_Caller_Owned_Bool_App_Status_Bracket"
-                "SolverSpec supplied a different A-born goal"
             val version = version_string ()
             val query = SmtCheckedGraph.processed_goal_with_policy
               work invocation
@@ -885,11 +870,8 @@ structure CVC = struct
             bounded_cpc_capture cmd key stage source
           else
             let
-              val result = case !output_receipt of
-                  NONE => Exn.capture bounded_cpc_preflight source
-                | SOME _ => Exn.Exn (Feedback.mk_HOL_ERR "CVC"
-                    "capture" "duplicate output preflight")
-              val _ = output_receipt := SOME (source,result)
+              val result = Exn.capture bounded_cpc_preflight source
+              val _ = output_receipt := SOME result
             in case result of
                 Exn.Exn (primary as Interrupt) => raise primary
               | Exn.Exn (primary as Timeout.TIMEOUT _) => raise primary
@@ -900,11 +882,7 @@ structure CVC = struct
             val preflight = case !output_receipt of
                 NONE => raise Feedback.mk_HOL_ERR "CVC" "post"
                   "missing output preflight"
-              | SOME (source,result) =>
-                  (output_receipt := NONE;
-                   if source = outfile then Exn.release result else
-                     raise Feedback.mk_HOL_ERR "CVC" "post"
-                       "foreign output preflight path")
+              | SOME result => Exn.release result
             val (prior,prior_start,prior_size) = preflight
             val input = TextIO.openIn outfile
             fun work () =
@@ -967,26 +945,14 @@ structure CVC = struct
           let
             val contract = SmtCheckedGraph.native_contract_with_policy_for
               work invocation
-            val limits = SmtReplayNativeContract.for_work work contract
+            val limits = SmtReplayNativeContract.for_work contract
             val ceiling = IntInf.fromInt (#type_work_limit limits)
-            val epoch = Type.type_epoch ()
-            val symbols = Term.term_epoch ()
-            val entered = ref false
             val ERR = Feedback.mk_HOL_ERR "CVC" "fixed_type_policy"
-            fun epochs () =
-              if Type.type_epoch () = epoch andalso
-                  Term.term_epoch () = symbols then () else
-                raise ERR "Type or Term epoch changed"
-            fun valid () =
-              (SmtReplayNativeContract.validate_for work contract;
-               epochs ())
             fun native_unit used n =
-              (epochs ();
-               if n >= 0 andalso !used + n <= ceiling then () else
+              (if n >= 0 andalso !used + n <= ceiling then () else
                  raise ERR "retained native Type work exhausted";
                SmtReplayInvocationWork.spend_policy work n;
-               used := !used + n;
-               epochs ())
+               used := !used + n)
             fun inspect root =
               let
                 val used = ref (0 : IntInf.int)
@@ -1005,26 +971,12 @@ structure CVC = struct
                          in walk (args :: rest :: more) end)
               in walk [[root]] end
             fun check ty =
-              ((valid ();
-                if !entered then raise ERR "reentrant Type callback"
-                  else ();
-                entered := true;
-                inspect ty;
-                valid ();
-                entered := false)
-               handle primary =>
-                 ((SmtReplayInvocationWork.close work handle _ => ());
-                  raise primary))
+              inspect ty handle primary =>
+                ((SmtReplayInvocationWork.close work handle _ => ());
+                 raise primary)
           in {profiles=[],check_type=check,ordinal=0} end
-        fun same_goal ((lefts,left),(rights,right)) =
-          List.null lefts andalso List.null rights andalso
-          Portable.pointer_eq (left,right)
-        fun pre supplied =
+        fun pre _ =
           let
-            val _ = if same_goal (goal,supplied) then () else
-              raise Feedback.mk_HOL_ERR "CVC"
-                "CVC_SMT_Caller_Owned_Bool_App_Checked_Bracket"
-                "SolverSpec supplied a different A-born goal"
             val version = version_string ()
             val query = SmtCheckedGraph.processed_goal_with_policy
               work invocation
@@ -1046,11 +998,8 @@ structure CVC = struct
             bounded_cpc_capture cmd key stage source
           else
             let
-              val result = case !output_receipt of
-                  NONE => Exn.capture bounded_cpc_preflight source
-                | SOME _ => Exn.Exn (Feedback.mk_HOL_ERR "CVC"
-                    "capture" "duplicate output preflight")
-              val _ = output_receipt := SOME (source,result)
+              val result = Exn.capture bounded_cpc_preflight source
+              val _ = output_receipt := SOME result
             in case result of
                 Exn.Exn (primary as Interrupt) => raise primary
               | Exn.Exn (primary as Timeout.TIMEOUT _) => raise primary
@@ -1061,11 +1010,7 @@ structure CVC = struct
             val preflight = case !output_receipt of
                 NONE => raise Feedback.mk_HOL_ERR "CVC" "post"
                   "missing output preflight"
-              | SOME (source,result) =>
-                  (output_receipt := NONE;
-                   if source = outfile then Exn.release result else
-                     raise Feedback.mk_HOL_ERR "CVC" "post"
-                       "foreign output preflight path")
+              | SOME result => Exn.release result
             val (prior,prior_start,prior_size) = preflight
             val input = TextIO.openIn outfile
             fun scan_and_replay () =

@@ -147,31 +147,13 @@ sig
      origin : 'a binding_origin option}
 
 
-  (* Only actual backend opening mints this private frame relationship.
-     Expected owner peek is pure; activation checks both lexical frames. *)
-  val binding_origin_owner : SmtReplayGraph.node binding_origin ->
+  (* Only actual backend opening mints this private frame relationship. *)
+  val binding_origin_owner : 'a binding_origin ->
     {graph : SmtReplayGraph.graph,parent_scope : SmtReplayGraph.scope,
      scope : SmtReplayGraph.scope}
-  val binding_origin_data : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    SmtReplayGraph.node binding_origin ->
-    {scope : SmtReplayGraph.scope,variables : SmtReplayGraph.node list,
+  val binding_origin_data : 'a binding_origin ->
+    {scope : SmtReplayGraph.scope,variables : 'a list,
      descriptors : (string * string * Type.hol_type) list,binders : bool}
-
-  (* Opaque callback-free program over an authentic private origin.
-     The Work consumer supplies its own coupled meter and checks identity
-     before activation. These cached getters confer no past Work credit. *)
-  type binding_guard
-  val prepare_binding_guard : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    SmtReplayGraph.node binding_origin -> ReplayRedblackPrivateWork.scope_meter
-    -> binding_guard
-  val binding_guard_uses : ReplayRedblackPrivateWork.scope_meter ->
-    binding_guard -> bool
-  val binding_guard_work : binding_guard -> IntInf.int
-  val validate_binding_guard : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    binding_guard -> unit
-  val binding_guard_data : binding_guard ->
-    {scope:SmtReplayGraph.scope,variables:SmtReplayGraph.node list,
-     descriptors:(string * string * Type.hol_type) list,binders:bool}
 
   (* Compile an admitted small constructor template. Holes must be distinct
      typed variables, and cannot occur beneath an abstraction. Templates
@@ -188,11 +170,6 @@ sig
   val construct_with_branches : 'a backend -> 'a frame -> recipe ->
     'a list -> {value : 'a, branches : 'a list}
   val construct : 'a backend -> 'a frame -> recipe -> 'a list -> 'a
-  (* Additive policy-meter path; all original origin/frame/epoch tests
-     and every actual scope-meter debit remain in their original order. *)
-  val prepare_binding_guard_policy : SmtReplayGraph.graph ->
-    SmtReplayGraph.scope -> SmtReplayGraph.node binding_origin ->
-    ReplayRedblackPrivateWork.scope_meter -> binding_guard
 
   (* Explicit policy recipe. Exact size DATA does not admit any native
      private Type/Term work or change a graph backend's own binder policy. *)
@@ -218,47 +195,13 @@ sig
   (* Typed owned parser syntax, using the SAME existing frame, LET and
      binder machinery. Accounting belongs to the supplied value context;
      no native abstraction is built over a metadata closure body. *)
-  type value_factory_token
   type value_backend =
     {backend:SmtLib_GraphParserValue.value backend,
-     context:SmtLib_GraphParserValue.context,
-     factory_token:value_factory_token,
-     binding_origin_data:SmtReplayGraph.scope ->
-       SmtLib_GraphParserValue.value binding_origin ->
-       {scope:SmtReplayGraph.scope,
-        variables:SmtLib_GraphParserValue.value list,
-        descriptors:(string * string * Type.hol_type) list,binders:bool},
-     close:unit -> unit}
+     context:SmtLib_GraphParserValue.context,close:unit -> unit}
   val values_with_policy :
     {context:SmtLib_GraphParserValue.context,
      graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
      import_limit:SmtReplayResourcePolicy.limit,
      literal_limit:SmtReplayResourcePolicy.limit,
      binder_limit:SmtReplayResourcePolicy.limit} -> value_backend
-  type value_binding_guard
-  val value_binding_origin_owner :
-    SmtLib_GraphParserValue.value binding_origin ->
-    {graph:SmtReplayGraph.graph,parent_scope:SmtReplayGraph.scope,
-     scope:SmtReplayGraph.scope}
-  (* The authentic factory and actual origin are checked in the caller's
-     action. Work alone couples the returned fixed validator to its payer. *)
-  val prepare_value_binding_guard : value_backend ->
-    SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    SmtLib_GraphParserValue.value binding_origin ->
-    {root_scope:SmtReplayGraph.scope,
-     remaining_work:unit -> SmtReplayResourcePolicy.limit} ->
-    value_binding_guard
-  val value_binding_guard_work : value_binding_guard -> IntInf.int
-  val value_binding_guard_data : value_binding_guard ->
-    {scope:SmtReplayGraph.scope,
-     variables:SmtLib_GraphParserValue.value list,
-     descriptors:(string * string * Type.hol_type) list,binders:bool}
-  val validate_value_binding_guard : SmtReplayGraph.graph ->
-    SmtReplayGraph.scope -> value_binding_guard -> unit
-  (* Metadata ONLY: private lexical active flags, owner and epochs.
-     No context callback, graph path or Value leaf is validated here.
-     Never substitutes for the full validator without separate guards and
-     a stable (validation revision, scope retirement epoch) witness. *)
-  val validate_value_binding_header : SmtReplayGraph.graph ->
-    SmtReplayGraph.scope -> value_binding_guard -> unit
 end

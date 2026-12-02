@@ -1320,7 +1320,7 @@ local
          operands=List.map #2 pairs,template_limit=maximum}
       val plan = C.graph_schema_leaf graph scope
         {schema=schema,observe=fn () => ()}
-    in case C.realize_typed_root_schema graph scope maximum plan of
+    in case C.realize_typed_root_schema graph maximum plan of
         NONE => NONE
       | SOME theorem => SOME (SmtSkeletonProve.exact_conclusion
           (boolSyntax.mk_eq (left,right)) (Drule.EQT_ELIM theorem))
@@ -11295,7 +11295,6 @@ local
            swallowed to obtain that fallback. *)
         | E.UnificationRefused _ => packed ()
         | E.ResolutionRefused _ => resolution_error ()
-      val () = R.validate graph scope resolution
       val projection_budget = Z3_DefinitionProjection.operand_budget
       val large_original = List.exists (fn node =>
         case G.unfolded_nodes graph G.RawNodes projection_budget node of
@@ -12406,8 +12405,6 @@ in
      opaque dependencies retain the original declaration list. *)
   fun graph_arithmetic_variables observe graph inputs variables =
     let
-      val _ = List.app (fn node =>
-        ignore (ReplayGraph.type_of graph node)) variables
       val variables = List.filter (fn node =>
         (observe 1;case ReplayGraph.view graph node of
            ReplayGraph.Variable (ReplayGraph.SolverFlexible,_) => true
@@ -12477,17 +12474,17 @@ in
 
   (* Numeric and structured laws share one checked variable-only naming
      boundary, including generic rewrite/definition/quantifier handlers. *)
-  fun graph_named_law observe graph scope rule inputs =
+  fun graph_named_law observe graph rule inputs =
     #replay_handler (rule : Z3_Proof.proof_rule) = "th_lemma[arith]" orelse
     #replay_handler rule = "th_lemma[array]" orelse
     #replay_handler rule = "th_lemma[datatype]" orelse
-    SmtReplayArithmetic.has_numeric_operand graph scope
+    SmtReplayArithmetic.has_numeric_operand graph
       {inputs=inputs,observe=fn () => observe 1} orelse
-    SmtReplayStructured.has_operand graph scope
+    SmtReplayStructured.has_operand graph
       {inputs=inputs,observe=fn () => observe 1}
 
-  fun graph_named_prover observe graph scope inputs =
-    if SmtReplayStructured.has_known_bag_operand graph scope
+  fun graph_named_prover observe graph inputs =
+    if SmtReplayStructured.has_known_bag_operand graph
         {inputs=inputs,observe=fn () => observe 1} then
       SmtReplayArithmetic.prove_bounded_variables_admitted
     else SmtReplayArithmetic.prove_admitted
@@ -12499,32 +12496,16 @@ in
     let
       exception ProspectiveCallback of exn
       fun replay () =
-    if graph_named_law observe graph (ReplayGraph.node_scope graph law)
-        rule (target :: premises @ List.map #node arguments) then
+    if graph_named_law observe graph rule
+        (target :: premises @ List.map #node arguments) then
       (let
         val limit = SmtResource.max_bitblast_term_nodes
         val scope = ReplayGraph.node_scope graph law
-        val epoch = Type.type_epoch ()
-        val symbols = Term.term_epoch ()
-        fun guard () =
-          (ReplayGraph.validate_scope graph scope;
-           if epoch = Type.type_epoch () andalso
-               symbols = Term.term_epoch () then () else
-             raise ERR "graph_bounded_local_law"
-               "prospective binder declarations retired")
-        fun tick () = (guard ();observe 1;guard ())
+        fun tick () = observe 1
           handle primary => raise ProspectiveCallback primary
         val check_type = SmtReplayArithmetic.new_type_check tick
         val inclusive_size =
           SmtReplayImport.bounded_binder_size_with_type_check_observed
-        val _ = guard ()
-        val _ = List.app (fn node =>
-          (ignore (ReplayGraph.type_of graph node);
-           if ReplayGraph.scope_visible graph scope
-               (ReplayGraph.node_scope graph node) then () else
-             raise ERR "graph_bounded_local_law"
-               "prospective binder outside active scope"))
-          (law :: List.map #node arguments)
         val _ = List.app (fn node =>
           case ReplayGraph.unfolded_nodes_observed tick graph
               ReplayGraph.BinderInclusiveNodes limit node of
@@ -12574,7 +12555,7 @@ in
           in List.foldr (fn ((_,term),result) => Thm.DISCH term result)
                theorem used end
         val inputs = target :: premises @ argument_nodes @ variables
-        val result = graph_named_prover observe graph scope inputs graph scope
+        val result = graph_named_prover observe graph inputs graph scope
           {inputs = inputs,
            template_limit = limit,observe = observe,procedure = procedure}
         val selected_law = SmtReplayRules.implication graph
@@ -12743,7 +12724,7 @@ in
             else raise Conv.UNCHANGED) recorded end
       val argument_nodes = List.map #node arguments
       val argument_arity = length argument_nodes
-      val arithmetic = graph_named_law (fn _ => ()) graph scope rule
+      val arithmetic = graph_named_law (fn _ => ()) graph rule
         (target :: premises @ argument_nodes)
       val (theorem,recorded,named_definitions) = if arithmetic then
         let
@@ -12776,7 +12757,7 @@ in
             in List.foldr (fn (term,result) => Thm.DISCH term result)
                  theorem (recorded @ premise_terms) end
           val inputs = target :: premises @ argument_nodes @ variables
-          val result = graph_named_prover (fn _ => ()) graph scope inputs
+          val result = graph_named_prover (fn _ => ()) graph inputs
             graph scope
             {inputs = inputs,
              template_limit = limit,observe = fn _ => (),
@@ -12875,11 +12856,6 @@ in
       val proof = SmtLib_GraphProof.proof packet
       val definitions =
         Z3_GraphProofParser.recorded_translation_definitions recorded
-      val _ = List.app (fn node =>
-        (ignore (ReplayGraph.type_of graph node);
-         ReplayGraph.validate_scope graph (ReplayGraph.node_scope graph node)))
-        (SmtReplaySource.denied_goal_node sources ::
-         SmtReplaySource.assumption_nodes sources)
     in with_def_axiom_cache_boundary
       (SmtResource.with_e0_invocation (with_e0_replay_boundary
         (fn () => Z3_GraphProofReplay.check_proof_with_recorded_definitions_using

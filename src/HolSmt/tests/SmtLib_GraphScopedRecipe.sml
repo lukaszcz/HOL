@@ -86,7 +86,6 @@ struct
     let
       fun refusal label =
         (refuse label;raise ERR "construct" ("recipe admission: " ^ label))
-      val _ = G.validate_scope graph scope
       val _ = if input_limit > 0 andalso output_limit > 0 andalso
           input_limit < maximum andalso output_limit < maximum then () else
         refusal "invalid operand/output admission"
@@ -94,29 +93,18 @@ struct
       val _ = if List.length operands = List.length holes then () else
         raise ERR "construct" "recipe operand arity mismatch"
       fun operand_size node =
-        let
-          val _ = if G.scope_visible graph scope (G.node_scope graph node)
-            then () else raise ERR "construct" "operand escapes its owner"
-        in case G.unfolded_nodes graph metric input_limit node of
-            SOME size => if size <= input_limit then size else
-              (refusal "operand input";raise Fail "unreachable refusal")
-          | NONE => (refusal "unknown operand input";
-              raise Fail "unreachable refusal") end
+        case G.unfolded_nodes graph metric input_limit node of
+          SOME size => if size <= input_limit then size else
+            (refusal "operand input";raise Fail "unreachable refusal")
+        | NONE => (refusal "unknown operand input";
+            raise Fail "unreachable refusal")
       (* Every actual size is admitted before any FV/type traversal. *)
       val sizes = Vector.fromList (List.map operand_size operands)
       fun operand_free node =
-        let
-          val free = case G.free_variable_nodes graph node of
-              SOME free => free
-            | NONE => (refusal "unknown operand free IDs";
-                raise Fail "unreachable refusal")
-          val _ = List.app (fn variable =>
-            (case G.view graph variable of G.Variable _ => ()
-              | _ => raise ERR "construct" "malformed operand FV metadata";
-             if G.scope_visible graph scope (G.node_scope graph variable)
-               then () else raise ERR "construct" "operand FV escapes owner"))
-            free
-        in free end
+        case G.free_variable_nodes graph node of
+          SOME free => free
+        | NONE => (refusal "unknown operand free IDs";
+            raise Fail "unreachable refusal")
       val operand_frees = List.map operand_free operands
       val _ = List.app (check_type o G.type_of graph)
         (G.reachable graph operands)
@@ -138,10 +126,6 @@ struct
         | NONE => refusal "instantiated template admission"
       val _ = term_types check_type (instantiated :: typed_holes)
       val _ = exact_holes instantiated typed_holes
-      val _ = List.app (fn (hole,node) =>
-        if Type.compare (Term.type_of hole,G.type_of graph node) = EQUAL
-          then () else raise ERR "construct" "instantiated hole type differs")
-        (ListPair.zip (typed_holes,operands))
       val tree = syntax instantiated typed_holes
       fun add left right =
         if left > output_limit orelse right > output_limit orelse
@@ -156,7 +140,7 @@ struct
         | measure (Abstraction (_,body)) =
             add (case metric of G.RawNodes => 1
                   | G.BinderInclusiveNodes => 2) (measure body)
-      val expected_size = measure tree
+      val _ = measure tree
       (* Exact graph IDs must not become one kernel free variable when
          different actual operands are assembled below the same binder. *)
       fun variable_key_compare ((left,lt),(right,rt)) =
@@ -203,13 +187,6 @@ struct
               val _ = close ()
             in node end
       val node = build scope [] tree
-      val _ = if Type.compare (G.type_of graph node,
-          Term.type_of instantiated) = EQUAL then () else
-        raise ERR "construct" "constructed result type differs"
-      val _ = case G.unfolded_nodes graph metric output_limit node of
-          SOME size => if size = expected_size then () else
-            raise ERR "construct" "constructed metric differs from recipe"
-        | NONE => raise ERR "construct" "constructed output is unknown"
     in {node = node,branches = List.rev (!branches),
       closed_scopes = List.rev (!closed_scopes)} end
 end

@@ -8,12 +8,6 @@ sig
     {catalogue : SmtLib_GraphNumericCanonical.catalogue,
      traversal : SmtLib_CompactCarrierScheduler.owner,
      check_type : Type.hol_type -> unit} -> owner
-  (* Metadata only; expected Work is checked before held-owner activation.
-     No completed result or earlier policy invocation grants future work. *)
-  val validate_for : SmtReplayInvocationWork.portfolio -> owner -> unit
-  (* The same complete backing guards, memoized by the authentic graph
-     revision/private retained-list generation; cheap owner/epochs run always. *)
-  val validate_cached_for : SmtReplayInvocationWork.portfolio -> owner -> unit
   val prepare : owner ->
     {frame : SmtReplayOwnedScopeReceipt.receipt,
      admission : SmtReplayFocusAdmission.focus} -> plan
@@ -27,8 +21,7 @@ sig
     SmtLib_CompactCarrierScheduler.aux_target ->
     SmtReplayOwnedTransport.conversion
   (* One SAME-scoped genuine Core closure; no theorem/node constructor. *)
-  val core_for : SmtReplayInvocationWork.portfolio -> result ->
-    SmtReplayOwnedLargeProofCore.result
+  val core_for : result -> SmtReplayOwnedLargeProofCore.result
   type policy_owner
   type policy_plan
   type policy_result
@@ -38,17 +31,13 @@ sig
      native_contract:SmtReplayNativeContract.contract,
      profiles:SmtReplayGraph.policy_opaque_profile list,
      check_type:Type.hol_type->unit} -> policy_owner
-  val validate_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    policy_owner -> unit
-  val validate_cached_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    policy_owner -> unit
   val prepare_with_policy : policy_owner ->
     {frame:SmtReplayOwnedScopeReceipt.receipt,
      admission:SmtReplayFocusAdmission.policy_focus} -> policy_plan
   val execute_with_policy : policy_plan -> policy_result
   (* Complete fixed-context no-change only. Resource/unknown is refusal. *)
   val execute_changed_with_policy : policy_plan -> policy_result option
-  val core_with_policy_for : SmtReplayInvocationWork.portfolio ->
+  val core_with_policy_for :
     policy_result -> SmtReplayOwnedLargeProofCore.policy_result
   (* Actual selected auxiliary lease and original retained prefix. *)
   val normalize_aux_with_policy : policy_owner ->

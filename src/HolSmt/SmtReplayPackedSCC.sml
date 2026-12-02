@@ -282,8 +282,7 @@ struct
             (#variable row,#residue row)) ordinary) of
           U.NoMatch failure => UnificationRefused failure
         | U.Unified unification =>
-            (U.validate_result graph scope unification;
-             case prepare_bounded graph scope limit {flexible = allocated,
+            (case prepare_bounded graph scope limit {flexible = allocated,
                assignments = U.assignments unification,
                roots = roots @ sources @ U.roots unification,
                preserved = preserved @ stable} of
@@ -605,8 +604,7 @@ struct
             (#variable row,#residue row)) ordinary @ obligation_pairs) of
           U.NoMatch failure => UnificationRefused failure
         | U.Unified unification =>
-            (U.validate_result graph scope unification;
-             case prepare_bounded graph scope limit {flexible = allocated,
+            (case prepare_bounded graph scope limit {flexible = allocated,
                assignments = U.assignments unification,
                roots = roots @ sources @ obligation_nodes @
                  U.roots unification,

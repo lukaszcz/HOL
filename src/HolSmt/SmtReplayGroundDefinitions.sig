@@ -8,7 +8,7 @@ sig
      Both original metrics and every planned evaluation operand/result are
      bounded before the first theorem-producing or caller type operation. *)
   val prepare : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope, allocated : SmtReplayGraph.node list,
+    {allocated : SmtReplayGraph.node list,
      sources : SmtReplayGraph.node list, needed : SmtReplayGraph.node list,
      limit : int} -> plan
   (* Exact definition-only portfolio: preserve needed occurrence order and
@@ -16,7 +16,7 @@ sig
      exclude allocated-endpoint oriented definitions. A real parser/category
      producer is still required; callers cannot infer it from asserted terms. *)
   val prepare_recorded : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope, allocated : SmtReplayGraph.node list,
+    {allocated : SmtReplayGraph.node list,
      sources : SmtReplayGraph.node list, needed : SmtReplayGraph.node list,
      definitions : SmtReplayGraph.node list, limit : int} -> plan
   (* Optional CHAR slice. Original cached raw/binder metrics precede
@@ -24,7 +24,7 @@ sig
      char equality/order are predicted. Public EVAL remains proof authority.
      The legacy prepare/prepare_recorded routes retain their old lowering. *)
   val prepare_recorded_characters : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope, allocated : SmtReplayGraph.node list,
+    {allocated : SmtReplayGraph.node list,
      sources : SmtReplayGraph.node list, needed : SmtReplayGraph.node list,
      definitions : SmtReplayGraph.node list, limit : int} -> plan
   (* Opt-in complete original-EVAL portfolio, with the same definition-only
@@ -38,7 +38,7 @@ sig
      False, unevaluated and ordinary EVAL HOL_ERR outcomes stay ordinary;
      resource/caller errors propagate. No new policy or implicit cap. *)
   val prepare_complete_recorded : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope, allocated : SmtReplayGraph.node list,
+    {allocated : SmtReplayGraph.node list,
      sources : SmtReplayGraph.node list, needed : SmtReplayGraph.node list,
      definitions : SmtReplayGraph.node list, limit : int} -> plan
   (* For the old preparations, fixed public EVAL is called only on admitted

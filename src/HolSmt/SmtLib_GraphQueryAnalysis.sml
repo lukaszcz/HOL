@@ -10,8 +10,8 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphQueryAnalysis"
   type scoped_node = {scope:G.scope,node:G.node}
   type marker_seeds =
-    {graph:G.graph,scope:G.scope,sets:scoped_node list,
-     bags:scoped_node list,raw_numbers:scoped_node list}
+    {sets:scoped_node list,bags:scoped_node list,
+     raw_numbers:scoped_node list}
   type options =
     {collections:G.node list,declared_const_arity:G.node -> int,
      open_opaque:G.scope -> G.node -> unit}
@@ -45,10 +45,8 @@ struct
     {scope:G.scope,node:G.node,caller:G.scope,child:G.closure_child}
     | Pattern of {id:int,ty:Type.hol_type,function:term,argument:term}
     | LetPattern of {id:int,value:term}
-    | RecipeApp of {owner:unit ref,id:int,ty:Type.hol_type,
-                    function:term,argument:term}
-    | RecipeAbs of {owner:unit ref,id:int,ty:Type.hol_type,
-                    binder:term,body:term}
+    | RecipeApp of {id:int,ty:Type.hol_type,function:term,argument:term}
+    | RecipeAbs of {id:int,ty:Type.hol_type,binder:term,body:term}
   datatype kind = Variable | Constant | Application | Abstraction
   type carrier = term
   datatype carrier_view =
@@ -118,30 +116,8 @@ struct
     ((let
         val data = GP.query_nodes_with_policy_for expected query
         val graph = #graph data val root = #scope data
-        val _ = case selection of SeededNative (_,seeds) =>
-            if Portable.pointer_eq (#graph seeds,graph) andalso
-                #scope seeds=root then () else
-              raise ERR "seeds" "different query graph or root"
-          | _ => ()
       in W.with_step expected (fn () =>
         let
-          fun full_valid () = GP.validate_query_with_policy expected query
-          (* The fixed traversal and each private carrier operation are
-             callback-free between their external boundaries. Validate the
-             complete retained query at those boundaries, not recursively
-             for every borrowed syntax field. Scope/closure checks and all
-             original Work debits still run at every observation. *)
-          val pure = ref true
-          fun valid () = if !pure then W.spend_policy expected 0
-            else full_valid ()
-          fun external operation argument =
-            let val _=full_valid ()
-                val answer=operation argument
-                val _=full_valid ()
-            in answer end
-          val declared_const_arity=external declared_const_arity
-          fun call_open caller node = external
-            (fn (caller,node)=>open_opaque caller node) (caller,node)
           fun spend n = W.spend_policy expected n
           val positions = ref (Redblackmap.mkDict compare_key)
           val opened = ref (Redblackmap.mkDict compare_key)
@@ -150,103 +126,60 @@ struct
           val visited = ref (Redblackset.empty compare_key)
           val inventory = ref ([]:term list)
           val visits = ref 0
-          val recipe_owner = ref ()
           val next_recipe = ref 0
-          val recipe_guards = ref (Redblackmap.mkDict compare_key)
           fun recipe_id () =
             let val _ = spend 8 val id = !next_recipe
             in next_recipe := id+1;id end
-          fun guard (LetPattern {value,...}) = guard value
-            | guard (Pattern {function,argument,...}) =
-            (guard function;guard argument)
-            | guard (term as RecipeApp {owner,function,argument,...}) =
-                guard_recipe owner term (fn () =>
-                  (guard function;guard argument))
-            | guard (term as RecipeAbs {owner,binder,body,...}) =
-                guard_recipe owner term (fn () => (guard binder;guard body))
-            | guard (Term {scope,node,caller,child}) =
-            (valid ();
-             if G.closure_child_node graph caller child = node andalso
-                 G.closure_child_scope graph caller child = scope then ()
-             else raise ERR "scope" "recorded closure position changed")
-          and guard_recipe owner term inspect =
-            let
-              val _ = if Portable.pointer_eq (owner,recipe_owner) then ()
-                else raise ERR "borrow" "foreign outbound recipe"
-              val _ = valid ()
-              val stamp = (G.validation_revision graph root,
-                           G.scope_retirement_epoch graph root)
-              fun check () =
-                (inspect ();valid ();spend 4;
-                 recipe_guards := Redblackmap.insert
-                   (!recipe_guards,key term,stamp))
-            in case Redblackmap.peek (!recipe_guards,key term) of
-                SOME old => if old = stamp then () else check ()
-              | NONE => check ()
-            end
           fun make caller child =
             let
               val node = G.closure_child_node graph caller child
               val scope = G.closure_child_scope graph caller child
               val index = (G.scope_id scope,G.node_id node)
             in case Redblackmap.peek (!positions,index) of
-                SOME term => (guard term;term)
+                SOME term => term
               | NONE =>
                   let val _ = spend 8
                       val term = Term
                         {node=node,scope=scope,caller=caller,child=child}
                       val _ = positions := Redblackmap.insert
                         (!positions,index,term)
-                  in guard term;term end
+                  in term end
             end
           fun at caller node = make caller (G.closure_root graph caller node)
-          fun resolve (term as LetPattern _) = (guard term;term)
-            | resolve (term as Pattern _) = (guard term;term)
-            | resolve (term as RecipeApp _) = (guard term;term)
-            | resolve (term as RecipeAbs _) = (guard term;term)
-            | resolve term =
-            let val _ = guard term in
-              case Redblackmap.peek (!opened,key term) of
-                SOME (target,source) =>
-                  (G.validate_opened_view graph
-                     (scope term) (node term) source;
-                   guard target;target)
+          fun resolve (term as Term _) =
+              (case Redblackmap.peek (!opened,key term) of
+                SOME target => target
               | NONE => case G.view graph (node term) of
                   G.OpaqueRetained =>
                     let
                       val _ = spend 16
-                      val _ = call_open (scope term) (node term)
-                      val _ = valid ()
+                      val _ = open_opaque (scope term) (node term)
                       val source = G.cached_opened_view graph
                         (scope term) (node term)
-                      val _ = G.validate_opened_view graph
-                        (scope term) (node term) source
                       val target = at (scope term) (#node source)
                       val _ = if node target <> node term then () else
-                        raise ERR "open_opaque"
-                          "authenticated opening left syntax opaque"
+                        raise ERR "open_opaque" "opening left syntax opaque"
                       val result = resolve target
                       val _ = opened := Redblackmap.insert
-                        (!opened,key term,(result,source))
+                        (!opened,key term,result)
                       val _ = openings :=
                         (scope term,node term,source) :: !openings
                     in result end
-                | _ => term
-            end
+                | _ => term)
+            | resolve term = term
           val applications = ref (Redblackmap.mkDict compare_key)
           val abstractions = ref (Redblackmap.mkDict compare_key)
           fun application (LetPattern {value,...}) = application value
             | application (Pattern {function,argument,...}) =
-            (guard function;guard argument;(function,argument))
-            | application (term as RecipeApp {function,argument,...}) =
-                (guard term;(function,argument))
-            | application (term as RecipeAbs _) =
-                (guard term;raise NotSyntax)
+                (function,argument)
+            | application (RecipeApp {function,argument,...}) =
+                (function,argument)
+            | application (RecipeAbs _) = raise NotSyntax
             | application current =
             (case resolve current of
               term as Term {caller,child,...} =>
               (case Redblackmap.peek (!applications,key term) of
-                SOME (left,right) => (guard left;guard right;(left,right))
+                SOME pair => pair
               | NONE =>
                   (case G.view graph (node term) of
                      G.Application _ =>
@@ -262,16 +195,13 @@ struct
             | other => application other)
           fun abstraction (LetPattern {value,...}) = abstraction value
             | abstraction (Pattern _) = raise NotSyntax
-            | abstraction (term as RecipeAbs {binder,body,...}) =
-                (guard term;(binder,body))
-            | abstraction (term as RecipeApp _) =
-                (guard term;raise NotSyntax)
+            | abstraction (RecipeAbs {binder,body,...}) = (binder,body)
+            | abstraction (RecipeApp _) = raise NotSyntax
             | abstraction current =
             (case resolve current of
               term as Term {caller,child,...} =>
               (case Redblackmap.peek (!abstractions,key term) of
-                SOME (binder,body) =>
-                  (guard binder;guard body;(binder,body))
+                SOME pair => pair
               | NONE =>
                   (case G.view graph (node term) of
                      G.AdmittedBinder _ =>
@@ -307,7 +237,7 @@ struct
             | term => G.type_of graph (node term)
           fun visit current =
             let val term = resolve current val index = key term in
-              if Redblackset.member (!visited,index) then guard term
+              if Redblackset.member (!visited,index) then ()
               else
                 let val _ = spend 8
                     val _ = visited := Redblackset.add (!visited,index)
@@ -333,9 +263,7 @@ struct
           fun strip_comb current =
             let val term = resolve current in
               case Redblackmap.peek (!spines,key term) of
-                SOME (function,arguments) =>
-                  (guard function;List.app guard arguments;
-                   (function,arguments))
+                SOME pair => pair
               | NONE =>
                   let
                     fun walk current arguments =
@@ -354,7 +282,7 @@ struct
           fun free_variables current =
             let val term = resolve current in
               case Redblackmap.peek (!free,key term) of
-                SOME variables => (List.app guard variables;variables)
+                SOME variables => variables
               | NONE =>
                   let
                     fun merge variables = List.map #2
@@ -391,11 +319,7 @@ struct
             end
           fun arity term =
             let val actual = resolve term in case view actual of
-                Constant =>
-                  let val _ = valid ()
-                      val rank = declared_const_arity (node actual)
-                      val _ = valid ()
-                  in rank end
+                Constant => declared_const_arity (node actual)
               | _ => raise ERR "arity" "constant leaf required" end
           (* These are semantic analysis keys, never an equality proof.
              Scope salts application IDs, so inherited compound syntax
@@ -421,7 +345,6 @@ struct
           fun semantic_id variables current =
             let
               val actual = resolve current
-              val _ = List.app guard variables
               val index = (key actual,List.map key variables)
             in case Redblackmap.peek (!semantic_memo,index) of
                 SOME id => id
@@ -456,8 +379,6 @@ struct
                               val _ = semantic_nodes := Redblackmap.insert
                                 (!semantic_nodes,shape,id)
                           in id end
-                    val _ = guard actual
-                    val _ = List.app guard variables
                     val _ = spend 4
                     val _ = semantic_memo := Redblackmap.insert
                       (!semantic_memo,index,id)
@@ -479,12 +400,11 @@ struct
           fun find_match subject entries current = List.find
             (fn saved => (#same operations) (current,subject saved))
             entries
-          val ordinary_guard = W.ordinary_policy_guard_mode expected
           fun indexed_lookup subject entries =
             let
               val index = ref NONE
               fun lookup current =
-                case G.unpriced_validation_revision graph root of
+                case G.unpriced_validation_revision graph of
                   NONE => find_match subject entries current
                 | SOME revision =>
                   let
@@ -494,11 +414,10 @@ struct
                           else (Redblackmap.mkDict Int.compare,entries)
                       | NONE => (Redblackmap.mkDict Int.compare,entries)
                     fun stable () =
-                      G.unpriced_validation_revision graph root =
-                        SOME revision
+                      G.unpriced_validation_revision graph = SOME revision
                     val wanted = semantic_id [] current
-                    (* Index only the prefix already authenticated in
-                       order. A successful lookup leaves the tail alone. *)
+                    (* Index only the prefix already scanned in order.
+                       A successful lookup leaves the tail alone. *)
                     fun scan table [] =
                         (index := SOME (revision,table,[]);NONE)
                       | scan table (saved :: rest) =
@@ -526,9 +445,7 @@ struct
                     else find_match subject entries current
                   end
             in
-              if null entries then (fn _ => NONE)
-              else if ordinary_guard then lookup
-              else find_match subject entries
+              if null entries then (fn _ => NONE) else lookup
             end
           fun indexed_membership terms =
             Option.isSome o indexed_lookup Lib.I terms
@@ -579,7 +496,6 @@ struct
           fun lexical_compare left_bound right_bound left right =
             let
               val left = resolve left val right = resolve right
-              val _ = List.app guard (left_bound @ right_bound)
               fun keys terms = List.concat
                 (List.map (fn term => let val (scope,node) = key term
                   in [scope,node] end) terms)
@@ -620,43 +536,22 @@ struct
                            in lexical_compare (lb::left_bound)
                              (rb::right_bound) lbody rbody end
                        | _ => false)
-                    val _ = guard left val _ = guard right
-                    val _ = List.app guard (left_bound @ right_bound)
                     val _ = lexical_matches := Redblackmap.insert
                       (!lexical_matches,index,result)
                   in result end
             end
           fun lexical_same (left,right) = lexical_compare [] [] left right
-          fun collect_native (raw:native_syntax) seeds =
+          fun collect_native (syntax:native_syntax) seeds =
             let
-              val syntax:native_syntax =
-                {collection_symbol=external (#collection_symbol raw),
-                 set_role=external (#set_role raw),
-                 bag_role=external (#bag_role raw),
-                 is_set_type=external (#is_set_type raw),
-                 is_bag_type=external (#is_bag_type raw),
-                 is_cond=external (#is_cond raw),
-                 is_let=external (#is_let raw),
-                 is_uncurry=external (#is_uncurry raw),
-                 pair_constant=external (#pair_constant raw),
-                 is_integer_coercion=external (#is_integer_coercion raw),
-                 is_num_head=external (#is_num_head raw),
-                 is_bag_card_head=external (#is_bag_card_head raw),
-                 number_type= #number_type raw}
               fun seed ({scope=caller,node}:scoped_node) =
-                (G.validate_scope graph caller;
-                 if G.scope_visible graph caller root then
-                   resolve (at caller node) else
-                   raise ERR "seeds" "marker is outside the original root")
+                resolve (at caller node)
               val (seed_sets,seed_bags,seed_numbers) = case seeds of
                   NONE => ([],[],[])
                 | SOME (saved:marker_seeds) =>
                     (List.map seed (#sets saved),List.map seed (#bags saved),
                      List.map seed (#raw_numbers saved))
               fun constant_test test term = case view term of
-                  Constant =>
-                    let val _ = valid () val result = test (node term)
-                        val _ = valid () in result end
+                  Constant => test (node term)
                 | _ => false
               fun dest_abs term = case view term of
                   Abstraction => abstraction term | _ => raise NotSyntax
@@ -701,9 +596,7 @@ struct
               fun bindings term =
                 let val term = resolve term in
                   case Redblackmap.peek (!let_bindings,key term) of
-                    SOME result =>
-                      (List.app (fn (left,right) =>
-                        (guard left;guard right)) result;result)
+                    SOME result => result
                   | NONE =>
                       let val result = #1 (L.dest_anylet let_ops term)
                           val _ = spend 4
@@ -715,43 +608,10 @@ struct
                 ((case dest_operator (#is_cond syntax) 3 term of
                     [test,left,right] => SOME (test,left,right)
                   | _ => NONE) handle NotSyntax => NONE)
-              val marker_guard_cache = ref NONE
-              (* Only ordinary Work on a legacy graph may skip checks. The
-                 other modes charge each scope and Work observation. *)
-              val can_reuse_marker_guards =
-                W.ordinary_policy_guard_mode expected andalso
-                Option.isSome (G.unpriced_validation_revision graph root)
               fun marker_stamp () =
                 Option.map (fn revision =>
                   (revision,Type.type_epoch (),Term.term_epoch ()))
-                  (G.unpriced_validation_revision graph root)
-              fun guard_markers [] = ()
-                | guard_markers (terms as Term _ :: _) =
-                  if can_reuse_marker_guards andalso !pure then
-                    (valid ();
-                     case marker_stamp () of
-                       NONE => List.app guard terms
-                     | SOME stamp =>
-                         let
-                           val previous = case !marker_guard_cache of
-                               SOME (saved,list) => if saved=stamp then list
-                                 else []
-                             | NONE => []
-                           (* Growing accumulator lists share exact tails.
-                              Cache only lists of ordinary scoped terms. *)
-                           fun check [] = true
-                             | check (suffix as (term as Term _) :: rest) =
-                                 Portable.pointer_eq (previous,suffix) orelse
-                                 (guard term;check rest)
-                             | check suffix =
-                                 (List.app guard suffix;false)
-                         in
-                           if check terms andalso marker_stamp () = SOME stamp
-                           then marker_guard_cache := SOME (stamp,terms)
-                           else marker_guard_cache := NONE
-                         end)
-                  else List.app guard terms
-                | guard_markers terms = List.app guard terms
+                  (G.unpriced_validation_revision graph)
               (* Stock function-let fixup compares its artificial LHS
                  against markers by lexical variable spelling. Preserve
                  that heuristic only for this private tagged pattern.
@@ -768,9 +628,6 @@ struct
                           (fn term => lexical_same (value,term)) terms
                     | member _ [] = false
                     | member term terms =
-                      if not (can_reuse_marker_guards andalso !pure) then
-                        linear term terms
-                      else
                         case marker_stamp () of
                           NONE => linear term terms
                         | SOME stamp =>
@@ -786,7 +643,7 @@ struct
                               (cached := SOME (stamp,terms,
                                  Redblackset.addList (table,prefix));
                                Redblackset.member (table,wanted))
-                            (* Authenticate new markers in list order.
+                            (* Scan new markers in list order.
                                A hit in the prefix leaves its tail alone. *)
                             fun scan prefix rest =
                               if Portable.pointer_eq (suffix,rest) then
@@ -844,12 +701,9 @@ struct
                           | _ => result) terms ordered
                     | add _ terms = terms
                   fun classify (term,head) = case view head of
-                      Constant =>
-                        let val _ = valid ()
-                            val result = role
-                              {head=node head,atomic=case view term of
-                                Constant => true | _ => false}
-                            val _ = valid () in result end
+                      Constant => role
+                        {head=node head,atomic=case view term of
+                          Constant => true | _ => false}
                     | _ => M.Other
                   val marker_ops : term M.operations =
                     {strip_comb=strip_comb,dest_abs=dest_abs,
@@ -866,17 +720,14 @@ struct
                   val walks = ref 0
                   fun memo cache walking current incoming compute =
                     let val term = resolve current
-                        val _ = guard_markers incoming
                         val index = (key term,state_id incoming)
                     in case Redblackmap.peek (!cache,index) of
-                        SOME result => (guard_markers result;result)
+                        SOME result => result
                       | NONE =>
                           let val _ = spend 4
                               val _ = if walking then walks := !walks + 1
                                 else ()
                               val result = compute ()
-                              val _ = guard term
-                              val _ = guard_markers result
                               val _ = cache := Redblackmap.insert
                                 (!cache,index,result)
                           in result end
@@ -931,16 +782,13 @@ struct
               val number_visits = ref 0
               fun number_memo expected current incoming compute =
                 let val term = resolve current
-                    val _ = guard_markers incoming
                     val index = (expected,key term,number_state incoming)
                 in case Redblackmap.peek (!number_cache,index) of
-                    SOME result => (guard_markers result;result)
+                    SOME result => result
                   | NONE =>
                       let val _ = spend 4
                           val _ = number_visits := !number_visits + 1
                           val result = compute ()
-                          val _ = guard term
-                          val _ = guard_markers result
                           val _ = number_cache := Redblackmap.insert
                             (!number_cache,index,result)
                       in result end
@@ -977,7 +825,6 @@ struct
               fun memoize variables term compute =
                 let
                   val actual = resolve term
-                  val _ = List.app guard variables
                   val index =
                     (key actual,List.map (key o resolve) variables)
                 in case Redblackmap.peek (!bound,index) of
@@ -986,8 +833,6 @@ struct
                       let val _ = spend 4
                           val _ = bound_visits := !bound_visits + 1
                           val result = compute ()
-                          val _ = guard actual
-                          val _ = List.app guard variables
                           val _ = bound := Redblackmap.insert
                             (!bound,index,result)
                       in result end
@@ -998,19 +843,12 @@ struct
             in (computed,mixed,bound_application,!bound_visits) end
           val (groups,numbers,number_visits,parameters) = case selection of
               Explicit collections => ([(List.map (fn current =>
-                let val _ = ignore (G.type_of graph current)
-                in resolve (at (G.node_scope graph current) current) end)
+                resolve (at (G.node_scope graph current) current))
                 collections,0)],[],0,[[]])
             | Native syntax => collect_native syntax NONE
             | SeededNative (syntax,seeds) =>
                 collect_native syntax (SOME seeds)
           val analyses = List.map (argument_analysis o #1) groups
-          val _ = Redblackmap.foldl
-            (fn (_,term,()) => guard term) () (!positions)
-          val _ = List.app (fn (scope,original,source) =>
-            G.validate_opened_view graph scope original source) (!openings)
-          val _ = pure := false
-          val _ = full_valid ()
           fun result (computed,mixed,bound_application,bound_visits) =
             {roots=List.map describe roots,inventory=List.map describe ordered,
              openings=List.map (fn (scope,original,source) =>
@@ -1025,25 +863,13 @@ struct
             List.map result analyses,List.map describe numbers,number_visits)
           fun borrow action =
             let
-              val active = ref true
               val construction = ref (NONE:G.scope option)
-              fun borrowed () = if !active then () else
-                raise ERR "borrow" "borrowed graph analysis expired"
-              fun protected compute =
-                ((borrowed ();
-                  let val _ = full_valid ()
-                      val old = !pure
-                      val _ = pure := true
-                      val outcome = Exn.capture compute ()
-                      val _ = pure := old
-                      val answer = Exn.release outcome
-                      val _ = borrowed () val _ = full_valid ()
-                  in answer end)
-                 handle primary => (W.close expected;raise primary))
+              fun protected compute = compute ()
+                handle primary => (W.close expected;raise primary)
               fun unary function current = protected (fn () =>
-                (guard current;function current))
-              fun binary function (left,right) = protected (fn () =>
-                (guard left;guard right;function (left,right)))
+                function current)
+              fun binary function pair = protected (fn () =>
+                function pair)
               fun inspect current =
                 let val actual = resolve current in case view actual of
                     Variable => (case G.view graph (node actual) of
@@ -1073,19 +899,14 @@ struct
                 end)
               fun contextual (function,index) =
                 Option.map (fn (_,_,argument) => argument)
-                  (if ordinary_guard then
-                     case Redblackmap.peek
-                         (Susp.force contextual_index,index) of
-                       NONE => NONE
-                     | SOME lookup => lookup function
-                   else List.find (fn (other,other_index,_) =>
-                    index = other_index andalso
-                    (#same operations) (function,other)) computed)
+                  (case Redblackmap.peek
+                       (Susp.force contextual_index,index) of
+                     NONE => NONE
+                   | SOME lookup => lookup function)
               fun constant raw = protected (fn () =>
                 (spend 8;at root (G.constant graph root raw)))
               fun combine (left,right) = protected (fn () =>
                 let
-                  val _ = guard left val _ = guard right
                   val left = resolve left val right = resolve right
                   val caller =
                     if G.scope_visible graph (scope left) (scope right)
@@ -1116,7 +937,7 @@ struct
                   fun genvar ty = protected (fn () =>
                     let
                       val frame = case !construction of
-                          SOME frame => (G.validate_scope graph frame;frame)
+                          SOME frame => frame
                         | NONE =>
                             let val _ = spend 8
                                 val frame = G.new_construction_scope graph
@@ -1127,18 +948,14 @@ struct
                       (Term.genvar ty)) end)
                   fun application (function,argument) = protected (fn () =>
                     let
-                      val _ = guard function val _ = guard argument
                       val (domain,range) = Type.dom_rng (type_of function)
                       val _ = if Type.compare
                           (domain,type_of argument) = EQUAL then () else
                         raise ERR "outbound" "application type mismatch"
-                      val term = RecipeApp {owner=recipe_owner,
-                        id=recipe_id (),ty=range,function=function,
-                        argument=argument}
-                    in guard term;term end)
+                    in RecipeApp {id=recipe_id (),ty=range,
+                        function=function,argument=argument} end)
                   fun abstractions (variables,body) = protected (fn () =>
                     let
-                      val _ = guard body val _ = List.app guard variables
                       fun bind (variable,body) =
                         let
                           val actual = resolve variable
@@ -1150,9 +967,8 @@ struct
                             | _ => raise ERR "outbound"
                                 "binder is not a scoped Bound variable"
                           val ty = Type.--> (type_of actual,type_of body)
-                          val term = RecipeAbs {owner=recipe_owner,
-                            id=recipe_id (),ty=ty,binder=actual,body=body}
-                        in guard term;term end
+                        in RecipeAbs {id=recipe_id (),ty=ty,binder=actual,
+                          body=body} end
                     in List.foldr bind body variables end)
                 in
                   {analysis= #analysis context,goal= #goal context,
@@ -1168,26 +984,16 @@ struct
                      | _ => NONE),
                    key= #key context,semantic_key=unary (semantic_id []),
                    collection_terms=fn () => protected (fn () =>
-                     (List.app guard (sets @ bags @ numbers);
-                      {sets=sets,bags=bags,raw_numbers=numbers,
-                       shadow_same=binary lexical_same})),
+                     {sets=sets,bags=bags,raw_numbers=numbers,
+                      shadow_same=binary lexical_same}),
                    constant=constant,mk_comb=application,
                    genvar=genvar,list_mk_abs=abstractions,step= #step context}
                 end)
               val outcome = Exn.capture action (context,outbound)
-              val _ = active := false
-              val checked = Exn.capture (fn () => case outcome of Exn.Res _ =>
-                    (Redblackmap.foldl (fn (_,term,()) => guard term)
-                       () (!positions);
-                     List.app (fn (scope,original,source) =>
-                       G.validate_opened_view graph scope original source)
-                       (!openings);valid ())
-                | Exn.Exn _ => ()) ()
               val cleanup = Exn.capture (fn () =>
                 Option.app (G.close_scope graph) (!construction)) ()
             in case outcome of Exn.Exn primary => raise primary
-              | Exn.Res result =>
-                  (Exn.release checked;Exn.release cleanup;result) end
+              | Exn.Res result => (Exn.release cleanup;result) end
         in consume (output,borrow)
         end) end)
      handle primary => (W.close expected;raise primary))

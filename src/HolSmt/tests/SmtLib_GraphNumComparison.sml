@@ -23,7 +23,6 @@ struct
     in visit [term] end
   fun propose graph scope {template_limit,check_type} =
     let
-      val _ = G.validate_scope graph scope
       val _ = if template_limit > 0 then () else
         raise ERR "propose" "nonpositive numeric template bound"
       fun specialize theorem =
@@ -41,8 +40,7 @@ struct
       val leq = specialize integerTheory.INT_LE
       val equality = specialize integerTheory.INT_INJ
       fun build node =
-        (G.validate_scope graph scope;
-         case SmtReplayRules.spine graph node of
+        (case SmtReplayRules.spine graph node of
            SOME (head,[left,right]) =>
              if Type.compare (G.type_of graph left,numSyntax.num) <> EQUAL
                  orelse Type.compare (G.type_of graph right,numSyntax.num)
@@ -59,13 +57,10 @@ struct
                      let
                        val _ = List.app (check_type o G.type_of graph)
                          [left,right]
-                       val schema = C.checked_graph_schema graph scope
-                         {theorem = theorem,holes = holes,
-                          operands = [left,right],
-                          template_limit = template_limit}
-                       val _ = if C.graph_schema_source schema = node then ()
-                         else raise ERR "propose" "wrong comparison endpoint"
-                     in SOME schema end end
+                     in SOME (C.checked_graph_schema graph scope
+                       {theorem = theorem,holes = holes,
+                        operands = [left,right],
+                        template_limit = template_limit}) end end
          | _ => NONE)
     in build end
   fun injections graph roots =

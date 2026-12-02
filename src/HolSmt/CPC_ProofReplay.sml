@@ -47,8 +47,6 @@ local
     (observe_operation #inst_type;Thm.INST_TYPE substitution theorem)
   fun with_operation_statistics_internal action =
     let
-      val _ = case !(operation_observation ()) of NONE => ()
-        | SOME _ => raise ERR "operation_statistics" "observation reentry"
       val fields : operation_fields =
         {inst = ref 0,inst_type = ref 0,steps = ref 0,premises = ref 0,
          hits = ref 0,misses = ref 0}
@@ -23972,11 +23970,6 @@ in
   fun graph_bounded_worker_with_clause_admitted admit work definitions
       (step : CPC_Proof.step,premises : CPC_Proof.located_term list) =
     (let
-      val sources = SmtReplayInvocationWork.original_sources work
-      val graph = SmtReplaySource.owning_graph sources
-      val root = SmtReplaySource.owning_scope sources
-      val limits = SmtReplayInvocationWork.semantic_limits work
-      val _ = SmtReplayInvocationWork.validate work graph root sources limits
       val initial = initial_state definitions (List.map #term premises)
       val state = ListPair.foldlEq
         (fn (id,{term,provenance},state) => cache_step state id
@@ -23994,10 +23987,9 @@ in
       val clause = case #clause actual_result of NONE => NONE
         | SOME actual =>
             if Portable.pointer_eq (SmtClause.theorem actual,theorem) then
-              SOME (SmtClause.retain_with_work work actual)
+              SOME (SmtClause.retain_with_work actual)
             else raise ERR "graph_bounded_worker_with_clause"
               "actual clause and returned worker theorem differ"
-      val _ = SmtReplayInvocationWork.validate work graph root sources limits
     in {theorem = theorem,located = result_located actual_result,
         clause = clause} end
      handle primary =>
@@ -24161,9 +24153,7 @@ in
     type owner
     type specialize_plan
     val begin_with_policy : SmtReplayInvocationWork.portfolio ->
-      SmtReplayNativeContract.contract ->
       {packet:CPC_ProofParser.graph_proof SmtLib_GraphProof.packet,
-       preprocessing:SmtLib_GraphPreprocess.validation,
        profiles:SmtReplayGraph.policy_opaque_profile list,
        check_type:Type.hol_type -> unit} -> owner
     val prepare_specialize_with_policy :
@@ -24177,64 +24167,27 @@ in
   end =
   struct
     structure W=SmtReplayInvocationWork
-    structure NC=SmtReplayNativeContract
     structure G=SmtReplayGraph
-    structure S=SmtReplaySource
     structure P=SmtReplayProof
     structure Q=CPC_ProofParser
-    structure GP=SmtLib_GraphPreprocess
     structure Packet=SmtLib_GraphProof
     val _=SmtReplayProof.prepare_local_specialize_with_policy
     val _=SmtReplayProof.execute_local_specialize_with_policy
     datatype owner=Owner of
-      {work:W.portfolio,native:NC.contract,graph:G.graph,root:G.scope,
-       sources:S.sources,packet:Q.graph_proof Packet.packet,
-       preprocessing:GP.validation,profiles:G.policy_opaque_profile list,
-       check_type:Type.hol_type -> unit,epoch:int,symbols:int,
-       issued:int list ref}
-    datatype specialize_plan=SpecializePlan of
-      {owner:owner,programme:P.policy_local_specialize_plan}
-    fun header expected(Owner{work,...})=
-      if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "policy_native" "different original Work"
-    fun active(owner as Owner{work,native,graph,root,sources,packet,
-        preprocessing,epoch,symbols,...})=
-      (header work owner;NC.validate_for work native;
-       W.validate_policy work graph root sources(W.semantic_policy work);
-       GP.validate_with_policy work preprocessing;
-       if Portable.pointer_eq(Packet.graph packet,graph)andalso
-           Packet.scope packet=root andalso
-           GP.same_original_sources preprocessing sources andalso
-           Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-         then ()else raise ERR "policy_native" "packet owner changed")
-    fun begin_with_policy work native
-        {packet,preprocessing,profiles,check_type}=
-      ((let
-          val _=NC.validate_for work native
-          val sources=W.original_sources work
-          val graph=S.owning_graph sources val root=S.owning_scope sources
-          val owner=Owner{work=work,native=native,graph=graph,root=root,
-            sources=sources,packet=packet,preprocessing=preprocessing,
-            profiles=profiles,check_type=check_type,
-            epoch=Type.type_epoch(),symbols=Term.term_epoch(),issued=ref[]}
-          val _=active owner
-        in owner end)handle primary=>(W.close work;raise primary))
+      {work:W.portfolio,packet:Q.graph_proof Packet.packet,
+       profiles:G.policy_opaque_profile list,
+       check_type:Type.hol_type -> unit}
+    datatype specialize_plan=
+      SpecializePlan of P.policy_local_specialize_plan
+    fun begin_with_policy work{packet,profiles,check_type}=
+      Owner{work=work,packet=packet,profiles=profiles,check_type=check_type}
     fun prepare_specialize_with_policy expected owner
         {command,block,premises}=
-      ((header expected owner;
-        (* Both opaque Work headers are fenced before packet/GP semantics.
-           P's actual owner accessor validates its own table/frame backing. *)
-        let
-          val block_owner=P.policy_native_block_owner_for expected block
-          val Owner{work,native,graph,root,packet,profiles,check_type,
-            issued,...}=owner
-          val _=if Portable.pointer_eq(#contract block_owner,native)andalso
-              Portable.pointer_eq(#graph block_owner,graph)then ()else
-            raise ERR "policy_native" "different actual Block contract"
-          val _=active owner
+      ((let
+          val Owner{work,packet,profiles,check_type}=owner
         in W.with_step work(fn()=>
           let
-            fun tick()=(active owner;W.spend_policy work 1)
+            fun tick()=W.spend_policy work 1
             fun fail text=raise ERR "policy_native" text
             fun lookup wanted []=fail("unknown visible premise "^wanted)
               | lookup wanted((id,node)::rest)=
@@ -24244,12 +24197,7 @@ in
             fun add id node known=
               (tick();(id,node)::known)
             fun located(value:SmtLib_GraphFrontend.term)=
-              let val _=tick() val node= #node value
-                  val _=G.validate_scope graph(#scope value)
-                  val _=if G.scope_visible graph(#scope value)
-                      (G.node_scope graph node)then ()else
-                    fail "invisible packet syntax"
-              in node end
+              (tick();#node value)
             fun prior step=case #conclusion(step:Q.graph_rule_step)of
                 SOME value=>located value
               | NONE=>fail "prior inferred result requires receiver registry"
@@ -24277,8 +24225,6 @@ in
                        in seek(index+1)(add(#id step)node visible)tail rest
                        end)
             val _=if command>=0 then ()else fail "negative command index"
-            val _=if List.exists(fn old=>(tick();old=command))(!issued)
-              then fail "command occurrence already prepared"else ()
             val(step,known)=seek 0[][](#commands(Packet.proof packet))
             val _=if #replay_handler (#rule step)=HInstantiate then ()else
               fail "fixed specialization handler required"
@@ -24293,22 +24239,15 @@ in
             val arguments=List.map argument(#args step)
             val target=case #conclusion step of SOME value=>located value
               | NONE=>fail "specialization needs declared target"
-            fun policy ty=(active owner;check_type ty;active owner)
             val programme=P.prepare_local_specialize_with_policy work block
               {premise=premise,arguments=arguments,target=target,
-               profiles=profiles,check_type=policy}
-            val _=active owner val _=issued:=command:: !issued
-          in SpecializePlan{owner=owner,programme=programme}end)
+               profiles=profiles,check_type=check_type}
+          in SpecializePlan programme end)
         end)handle primary=>(W.close expected;raise primary))
-    fun execute_specialize_with_policy expected
-        (SpecializePlan{owner,programme})=
-      ((header expected owner;active owner;
-        W.with_step expected(fn()=>
-          let val _=active owner
-              val fact=P.execute_local_specialize_with_policy
-                expected programme
-              val _=active owner
-          in fact end))handle primary=>(W.close expected;raise primary))
+    fun execute_specialize_with_policy expected(SpecializePlan programme)=
+      W.with_step expected(fn()=>
+        P.execute_local_specialize_with_policy expected programme)
+      handle primary=>(W.close expected;raise primary)
   end
 
 end

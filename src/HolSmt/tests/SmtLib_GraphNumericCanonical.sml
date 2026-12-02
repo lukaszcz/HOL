@@ -16,107 +16,26 @@ struct
           Int.toString (#charged audit) ^ " retired=" ^
           Bool.toString (#retired audit) ^ describe () ^ "\n");
           TextIO.flushOut TextIO.stdErr end) handle _ => ())
-  fun guard_app work action rows =
-    let fun visit [] = W.spend_guard_policy work 1
-          | visit (row::rest) =
-              (W.spend_guard_policy work 1;action row;visit rest)
-    in visit rows end
-  (* One begin for both owners. Everything the two entries share (the
-     Source/graph/scope projections and the retirement of the Work on any
-     failure) is here; each entry supplies only what differs: [prepare]
-     validates the catalogue (and, for the policy entry, captures the native
-     contract) before the Source projections, and [build] makes its owner,
-     after them, from what [prepare] returned. *)
-  fun begin_with prepare build work original check_type =
-    let val prepared = prepare work original
-        val sources = W.original_sources work
-        val graph = S.owning_graph sources
-        val scope = S.owning_scope sources
-    in build prepared {work = work,graph = graph,scope = scope,
-      sources = sources,original = original,check_type = check_type} end
-    handle primary => (W.close work;raise primary)
+  (* One begin for both owners: [build] makes the owner from the Work's
+     Source graph and scope. *)
+  fun begin_with build work original check_type =
+    let val sources = W.original_sources work
+    in build {work = work,graph = S.owning_graph sources,
+      scope = S.owning_scope sources,original = original,
+      check_type = check_type} end
   datatype phase = Fresh | Prepared | Executed | Retired
   datatype owner = Owner of
-    {work : W.portfolio,graph : G.graph,scope : G.scope,sources : S.sources,
-     original : C.catalogue,phase : phase ref,symbols : int,
-     limits : W.limits,
-     check_type : Type.hol_type -> unit,
-     retained : G.closure_child list ref,
-     validation_depth : int ref,validation_generation : IntInf.int ref,
-     validated : IntInf.int ref,validated_retirement : IntInf.int ref}
+    {work : W.portfolio,graph : G.graph,scope : G.scope,
+     original : C.catalogue,phase : phase ref,
+     check_type : Type.hol_type -> unit}
   fun retire (Owner {work,phase,...}) = (phase := Retired;W.close work)
   fun protected owner action = action () handle primary =>
     (retire owner;raise primary)
-  (* Complete backing validation is retained under a genuine graph retirement
-     witness. Exact owner/Type/Term/root checks still run every time. *)
-  fun cheap (owner as Owner
-      {work,graph,scope,sources,phase,symbols,limits,...}) =
-    protected owner (fn () =>
-      (if !phase = Retired then raise ERR "active" "canonical owner retired"
-       else ();
-       W.validate work graph scope sources limits;
-       if Term.term_epoch () = symbols then () else
-         raise ERR "active" "constant retirement epoch changed"))
-  fun invalidate (Owner {validation_generation,...}) =
-    validation_generation := !validation_generation + 1
-  fun active (owner as Owner
-      {work,graph,scope,original,retained,validation_generation,
-       validated,validated_retirement,...}) =
-    protected owner (fn () =>
-      let val _ = cheap owner
-          val observed = G.scope_retirement_epoch graph scope
-          (* Frame/node/closure geometry is immutable after fresh creation.
-             Every actual retirement changes this authentic graph witness.
-             Type/Term and Work guards are never cached. *)
-          val _ = if !validated_retirement = observed then () else
-            (C.validate_for work original;
-             guard_app work (fn child => ignore
-               (G.closure_child_node graph scope child)) (!retained);
-             cheap owner;
-             if G.scope_retirement_epoch graph scope = observed then () else
-               raise ERR "active" "scope retirement during backing pass";
-             validated_retirement := observed)
-      in validated := !validation_generation end)
-  fun invalidate_backings (owner as Owner {validated_retirement,...}) =
-    (validated_retirement := ~1;invalidate owner)
-  fun transaction (owner as Owner {validation_depth,...}) operation =
-    let val saved = !validation_depth
-        val _ = active owner
-        val _ = if saved = 0 then invalidate owner else ()
-        val _ = validation_depth := saved+1
-        fun restore () = validation_depth := saved
-    in (let val _ = active owner
-            val answer = operation ()
-            val _ = restore ()
-            val _ = active owner
-        in answer end) handle primary => (restore ();raise primary)
-    end
-  (* Policies never reuse a pure-pass stamp. A returning child retirement
-     changes the graph witness, forcing the full actual backing check. *)
-  fun external (owner as Owner {validation_depth,...}) operation =
-    let val saved = !validation_depth
-        val _ = validation_depth := 0
-        val _ = invalidate owner
-        fun restore () = (validation_depth := saved;invalidate owner)
-    in (let val _ = active owner
-            val answer = operation ()
-            val _ = active owner
-            val _ = restore ()
-        in answer end) handle primary => (restore ();raise primary)
-    end
-  (* spend authenticates the SAME active Work and only debits its private
-     counter. There is no callback/native mutation between these guards. *)
-  fun tick (owner as Owner {work,...}) =
-    (active owner;W.spend work 1)
+  fun tick (Owner {work,...}) = W.spend work 1
   fun begin work original {check_type} =
-    begin_with C.validate_for
-      (fn () => fn {work,graph,scope,sources,original,check_type} =>
-        Owner {work = work,graph = graph,scope = scope,sources = sources,
-          original = original,phase = ref Fresh,symbols = Term.term_epoch (),
-          limits = W.semantic_limits work,check_type = check_type,
-          retained = ref [],validation_depth = ref 0,
-          validation_generation = ref 0,validated = ref (~1),
-          validated_retirement = ref (~1)})
+    begin_with (fn {work,graph,scope,original,check_type} =>
+        Owner {work = work,graph = graph,scope = scope,original = original,
+          phase = ref Fresh,check_type = check_type})
       work original check_type
 
   (* Types of FUTURE logical headers stay DATA until the complete quote.
@@ -316,7 +235,6 @@ struct
                    avoid
                  val _ = tick owner
                  val next = Held (Term.prim_variant terms term,type_of v)
-                 val _ = active owner
                  val renamed = substitute owner v next b
              in Abstraction
                (next,substitute owner variable replacement renamed) end
@@ -335,7 +253,6 @@ struct
            constructor is invoked here. The name-search work will be quoted
            from the actual finite avoidance portfolio before this call. *)
         val answer = Term.prim_variant args term
-        val _ = active owner
     in Held (answer,type_of variable) end
   fun specialize_all owner proof =
     let
@@ -394,10 +311,7 @@ struct
      proposition and hypotheses retained before replay. SeedFixed is private
      and called only with the listed sealed bool/marker theorems. *)
   fun seed_fixed owner th =
-    (tick owner;
-     if null (Thm.hyp th) andalso Term.uptodate_term (Thm.concl th) then
-       theorem (parse owner (Thm.concl th)) [] (SeedFixed th)
-     else raise ERR "seed_fixed" "stale or non-closed fixed helper")
+    (tick owner;theorem (parse owner (Thm.concl th)) [] (SeedFixed th))
   fun spec owner arg p =
     case unary_view owner "bool" "!" (statement p) of
       SOME (Abstraction (v,b)) =>
@@ -804,7 +718,6 @@ struct
                in the false-elimination operation before replay. *)
             let val _ = tick owner
                 val variable = Held (Term.genvar Type.bool,boolean)
-                val _ = active owner
             in [theorem (equality variable (falsity ())) (hypotheses opened)
               (FalseEquality (variable,opened))] end
           else if Option.isSome (unary_view owner "marker" "Abbrev" value)
@@ -846,9 +759,7 @@ struct
     (tick owner;case ty of Arrow (a,b) =>
        1 + type_weight owner a + type_weight owner b
      | HeldType actual =>
-         if not (Type.uptodate_type actual) then
-           raise ERR "type_weight" "retired actual type"
-         else if Type.is_vartype actual then 1
+         if Type.is_vartype actual then 1
          else List.foldl (fn (a,n) => n+type_weight owner (HeldType a))
            (1 : IntInf.int) (#Args (Type.dest_thy_typeid actual)))
   fun plus ({raw=a,inc=b,ann=c}:profile) ({raw=d,inc=e,ann=f}:profile) =
@@ -900,8 +811,7 @@ struct
     | materialize_type (Arrow (a,b)) =
         Type.--> (materialize_type a,materialize_type b)
   fun materialize owner value =
-    let val _ = active owner
-        val answer = case value of
+    let val answer = case value of
           Held (term,ty) =>
             let val actual = materialize_type ty in
               if Type.compare (Term.type_of term,actual) = EQUAL then term
@@ -916,36 +826,7 @@ struct
             Term.mk_comb (materialize owner f,materialize owner x)
         | Abstraction (v,b) =>
             Term.mk_abs (materialize owner v,materialize owner b)
-        val _ = active owner
     in answer end
-  fun invoke owner operation =
-    (active owner;let val answer = operation ()
-                 in active owner;answer end)
-  fun retain_closure (owner as Owner {graph,scope,retained,...}) node =
-    let
-      val seen = ref (Redblackset.empty Int.compare)
-      val pending = ref ([] : G.closure_child list)
-      fun walk child =
-        let val _ = active owner
-            val n = G.closure_child_node graph scope child
-            val id = G.node_id n
-        in if Redblackset.member (!seen,id) then () else
-          (seen := Redblackset.add (!seen,id);pending := child:: !pending;
-           case G.view graph n of
-             G.Application _ =>
-               let val (f,x) = G.closure_application_children graph scope child
-               in walk f;walk x end
-           | G.AdmittedBinder _ =>
-               let val binder = G.closure_child_binder graph scope child
-               in walk (G.binder_closure_body graph scope binder) end
-           | G.OpaqueRetained => raise ERR "retain_closure"
-               "fixed rule requires a genuine complete opened recipe"
-           | _ => ())
-        end
-    in walk (G.closure_root graph scope node);
-       retained := !pending @ !retained;
-       invalidate_backings owner;active owner end
-
   (* Quiet replay of ONLY the private recipe. No supplied normalizer, public
      Cond_rewr construction/application, Trace listener, HOL_ERR fallback or
      arbitrary theorem/node input is accepted. Library rules are fixed. *)
@@ -955,69 +836,50 @@ struct
         | lookup ((held,result)::rest) =
             if Portable.pointer_eq (held,value) then SOME result
             else lookup rest
-      val _ = active owner
       fun compute () =
     let
       val Proof {rule,...} = value
+      fun m x = materialize owner x
+      fun r p = replay owner memo p
     in case rule of
-      Seed fact => invoke owner (fn () => P.closed_original fact)
+      Seed fact => P.closed_original fact
     | SeedFixed theorem => theorem
-    | Specialize (v,p) => invoke owner (fn () =>
-        Thm.SPEC (materialize owner v) (replay owner memo p))
-    | Generalize (v,p) => invoke owner (fn () =>
-        Thm.GEN (materialize owner v) (replay owner memo p))
-    | TypeInstance (bindings,p) => invoke owner (fn () => Thm.INST_TYPE
+    | Specialize (v,p) => Thm.SPEC (m v) (r p)
+    | Generalize (v,p) => Thm.GEN (m v) (r p)
+    | TypeInstance (bindings,p) => Thm.INST_TYPE
         (List.map (fn (a,b) => {redex=a,residue=materialize_type b}) bindings)
-        (replay owner memo p))
-    | TermInstance (bindings,p) => invoke owner (fn () => Thm.INST
-        (List.map (fn (a,b) =>
-          {redex=materialize owner a,residue=materialize owner b}) bindings)
-        (replay owner memo p))
-    | EqualModusPonens (a,b) => invoke owner (fn () =>
-        Thm.EQ_MP (replay owner memo a) (replay owner memo b))
-    | ApplyFunction (f,p) => invoke owner (fn () =>
-        Thm.AP_TERM (materialize owner f) (replay owner memo p))
-    | ApplyArgument (p,x) => invoke owner (fn () =>
-        Thm.AP_THM (replay owner memo p) (materialize owner x))
-    | ContractBeta redex => invoke owner (fn () =>
-        Thm.BETA_CONV (materialize owner redex))
-    | ChooseWitness (v,a,b) => invoke owner (fn () =>
-        Thm.CHOOSE (materialize owner v,replay owner memo a) (replay owner memo b))
-    | NegationEliminate p => invoke owner
-        (fn () => Thm.NOT_ELIM (replay owner memo p))
-    | SelectLeft p => invoke owner (fn () => Thm.CONJUNCT1 (replay owner memo p))
-    | SelectRight p => invoke owner (fn () => Thm.CONJUNCT2 (replay owner memo p))
-    | Discharge (ant,p) => invoke owner (fn () =>
-        Thm.DISCH (materialize owner ant) (replay owner memo p))
-    | Assume ant => invoke owner (fn () => Thm.ASSUME (materialize owner ant))
-    | Conjoin (a,b) => invoke owner (fn () =>
-        Thm.CONJ (replay owner memo a) (replay owner memo b))
-    | DisjLeft (p,b) => invoke owner (fn () =>
-        Thm.DISJ1 (replay owner memo p) (materialize owner b))
-    | DisjRight (a,p) => invoke owner (fn () =>
-        Thm.DISJ2 (materialize owner a) (replay owner memo p))
-    | ModusPonens (a,b) => invoke owner (fn () =>
-        Thm.MP (replay owner memo a) (replay owner memo b))
-    | NotIntro p => invoke owner (fn () => Thm.NOT_INTRO (replay owner memo p))
-    | Symmetry p => invoke owner (fn () => Thm.SYM (replay owner memo p))
-    | ExistsIntroduction (ant,witness,p) => invoke owner (fn () =>
-        Thm.EXISTS (materialize owner ant,materialize owner witness)
-          (replay owner memo p))
+        (r p)
+    | TermInstance (bindings,p) => Thm.INST
+        (List.map (fn (a,b) => {redex=m a,residue=m b}) bindings) (r p)
+    | EqualModusPonens (a,b) => Thm.EQ_MP (r a) (r b)
+    | ApplyFunction (f,p) => Thm.AP_TERM (m f) (r p)
+    | ApplyArgument (p,x) => Thm.AP_THM (r p) (m x)
+    | ContractBeta redex => Thm.BETA_CONV (m redex)
+    | ChooseWitness (v,a,b) => Thm.CHOOSE (m v,r a) (r b)
+    | NegationEliminate p => Thm.NOT_ELIM (r p)
+    | SelectLeft p => Thm.CONJUNCT1 (r p)
+    | SelectRight p => Thm.CONJUNCT2 (r p)
+    | Discharge (ant,p) => Thm.DISCH (m ant) (r p)
+    | Assume ant => Thm.ASSUME (m ant)
+    | Conjoin (a,b) => Thm.CONJ (r a) (r b)
+    | DisjLeft (p,b) => Thm.DISJ1 (r p) (m b)
+    | DisjRight (a,p) => Thm.DISJ2 (m a) (r p)
+    | ModusPonens (a,b) => Thm.MP (r a) (r b)
+    | NotIntro p => Thm.NOT_INTRO (r p)
+    | Symmetry p => Thm.SYM (r p)
+    | ExistsIntroduction (ant,witness,p) =>
+        Thm.EXISTS (m ant,m witness) (r p)
     | _ => raise ERR "replay" "unexpanded private recipe"
     end
       val result = case lookup (!memo) of SOME answer => answer
         | NONE => let val answer = compute ()
-                      val _ = active owner
                       val _ = memo := (value,answer):: !memo
                   in answer end
-      val _ = active owner
     in result end
 
-  fun prepare (owner as Owner {work,scope,graph,original,phase,check_type,...}) =
+  fun prepare (owner as Owner {work,original,phase,check_type,...}) =
     protected owner (fn () => W.with_step work (fn () =>
-      transaction owner (fn () =>
     let
-      val _ = active owner
       val _ = if !phase = Fresh then phase := Prepared else
         raise ERR "prepare" "canonicalization attempt consumed"
       val original_rules = C.originals original
@@ -1029,26 +891,22 @@ struct
       val chunk_count = ref (0 : IntInf.int)
       (* Private pointer membership only: no proof, Type-validator result,
          permission or future native quotation is cached by this index. *)
-      val _ = active owner
       val _ = W.spend work 128
       val seen = Array.array (127,[] : proof list)
       val total = ref (0 : IntInf.int)
       (* Cache only successful immutable compound-Type weights, never
          annotation incidences, validator outcomes or Scope permission.
-         Rows can run guarded callbacks between weight calls: only the
+         Rows can run callbacks between weight calls: only the
          recursive weight_data subpass is callback/native-effect free.
          Every annotation and its full native quote remain below. *)
       val weight =
         let
-          val _ = active owner
           (* Private SAME-counter payload carrier: setup16, call8,
-             refill48. No fresh quota, sampled guard fee or refund.
+             refill48. No fresh quota or refund.
              credit = sum(successful W.spend payloads)
                       - sum(n+8) - 48*refills.
-             Guard fees are ADDITIONAL actual W.spend debits, even when
-             overhead sampling is disabled. Zero is only the conservative
-             prefill fee estimate: ScopeMap may grow between calls. Near
-             exhaustion a batch may refuse early; it cannot overspend. *)
+             Near exhaustion a batch may refuse early; it cannot
+             overspend. *)
           val _ = W.spend work 16
           val ceiling = W.work_limit work
           val credit = ref 0
@@ -1079,8 +937,6 @@ struct
           fun weight_data value =
             let
               val _ = weight_pay 1
-              fun valid actual = if Type.uptodate_type actual then () else
-                raise ERR "type_weight" "retired actual type"
               fun cached compute =
                 let
                   fun lookup () =
@@ -1127,27 +983,17 @@ struct
             in case value of Arrow (left,right) =>
                 cached (fn () => 1+weight_data left+weight_data right)
               | HeldType actual =>
-                if Type.is_vartype actual then (valid actual;1)
+                if Type.is_vartype actual then 1
                 else case #Args (Type.dest_thy_typeid actual) of
-                    [] => (valid actual;1)
+                    [] => 1
                   | arguments => cached (fn () =>
-                      (valid actual;List.foldl (fn (argument,total) =>
+                      List.foldl (fn (argument,total) =>
                         total+weight_data (HeldType argument))
-                        (1:IntInf.int) arguments))
+                        (1:IntInf.int) arguments)
             end
-          (* Only this wrapper escapes. Credit is paid DATA, never cached
-             authorization: fresh full active precedes EVERY external
-             entry, including hits after a row's closed-fact guard. Fixed
-             Kernel Type inspections above cannot invoke caller code or
-             mutate Scope. Final active fences every successful return;
-             outer protected retires the owner on any failure. Unused
-             credit stays charged and never funds callbacks/native work. *)
-          fun weight value =
-            let val _ = active owner
-                val result = weight_data value
-                val _ = active owner
-            in result end
-        in weight end
+          (* Unused credit stays charged and never funds callbacks/native
+             work. *)
+        in weight_data end
       (* This callback-free pass frequently admits the very same bridge
          three times. Each miss captures a LOCAL reverse annotation list;
          hits append just that immutable chunk, never copy its cells.
@@ -1164,7 +1010,7 @@ struct
          cell (ref read, cons, write); twelve cache-probe/update events per
          admit. Each chunk costs ten: three ref reads/writes, one cons,
          two count additions and the argument pair. All use the original
-         Work; no per-cell active/with_step is needed for pure metadata. *)
+         Work; no per-cell with_step is needed for pure metadata. *)
       fun append_annotations (annotations,count) =
         (W.spend work 10;
          type_chunks := annotations:: !type_chunks;
@@ -1204,9 +1050,8 @@ struct
          No symbolic/native operand or binder body is copied or inspected. *)
       fun proof_hint value =
         let
-          val _ = active owner
           (* No external callback/native mutation occurs in this metadata
-             programme. Direct spends retain the original active Work. *)
+             programme. Direct spends use the original Work. *)
           fun pay amount = W.spend work amount
           fun leaf code = (pay 1;(code,NONE,NONE))
           fun unary code child = (pay 2;(code,SOME child,NONE))
@@ -1253,17 +1098,15 @@ struct
               in (code+37*a+17*b) mod 127 end
             end
           val answer=sample 2 value
-          val _=active owner
         in answer end
       fun visited value =
         let val index=proof_hint value
             val _=tick owner
             val rows=Array.sub(seen,index)
-            fun lookup []=(active owner;false)
+            fun lookup []=false
               | lookup(p::rest)=
                   (tick owner;Portable.pointer_eq(value,p)orelse lookup rest)
             val found=lookup rows
-            val _=active owner
         in (index,found) end
       fun quote value =
         let val (bucket,known)=visited value
@@ -1308,10 +1151,8 @@ struct
             | ChooseWitness (v,_,_) => admit v
             | ExistsIntroduction (ant,v,_) => (admit ant;admit v)
             | _ => ())
-            val _ = active owner
             val _ = W.spend work 4
             val _ = Array.update (seen,bucket,value::Array.sub (seen,bucket))
-            val _ = active owner
         in () end end
       fun rows [] [] _ = []
         | rows (rule::rest) (fact::more) index =
@@ -1319,11 +1160,6 @@ struct
                   (fn () => " row=" ^ Int.toString index)
                 val _ = phase "row.before"
                 val _ = tick owner
-                val _ = P.validate_closed_fact graph scope
-                  (IntInf.toInt cap) fact
-                val _ = if Portable.pointer_eq (rule,P.closed_original fact)
-                  then () else raise ERR "prepare" "stock original changed"
-                val _ = retain_closure owner (P.closed_node fact)
                 val seed = theorem (parse owner (Thm.concl rule)) [] (Seed fact)
                 val _ = phase "row.seed.after"
                 val implications = implication_canonical owner seed
@@ -1357,164 +1193,69 @@ struct
          chunk/cell (reverse visit/cons, app visit/call), two inner empty
          cases per chunk, and four outer header/empty events. Counts include
          repeated chunks in FULL. Reversal inspects only immutable DATA.
-         No future debit is moved across a policy or its Primary/Scope guard.
+         No future debit is moved across a policy.
 
          Ordering invariant: if chunks = [Ak,...,A1], the old flat accumulator
          was Ak @ ... @ A1. Thus rev chunks, then rev each Ai gives EXACTLY
          the old List.rev order, including all three identical bridge chunks
          and the direct TypeInstance [HeldType a,b] chunks. *)
-      val _ = active owner
       val _ = annotation_spend (4* !type_count+6* !chunk_count+4)
-      (* external guards both sides of check_type; materialization still
-         needs its own preceding guard, even between two shared chunks. *)
-      fun policy ty =
-        let val _ = active owner
-            val actual = materialize_type ty
-            val _ = external owner (fn () => check_type actual)
-        in () end
+      fun policy ty = check_type (materialize_type ty)
       val _ = List.app
         (fn annotations => List.app policy (List.rev annotations))
         (List.rev (!type_chunks))
       val _ = diagnostic work "policies.after" (fn () => "")
-      val _ = active owner
-    in Plan {owner=owner,rows=prepared,used=ref false} end)))
+    in Plan {owner=owner,rows=prepared,used=ref false} end))
 
   fun execute (Plan {owner=owner as Owner
       {work,graph,scope,phase,check_type,...},rows,used}) =
     protected owner (fn () => W.with_step work (fn () =>
-      transaction owner (fn () =>
     let
-      val _ = active owner
       val _ = if !phase = Prepared andalso not (!used) then
         (used := true;phase := Executed)
         else raise ERR "execute" "canonicalization plan consumed"
       val cap = #template_limit (W.semantic_limits work)
       val memo = ref ([] : (proof * Thm.thm) list)
-      (* Only completed private proofs are memoized; active guards run before
-         and after every hit. Nothing is cached across a policy without
-         owner/epochs/all retained input and output frame revalidation. *)
-      fun policy ty = external owner (fn () => check_type ty)
+      (* Only completed private proofs are memoized. *)
       fun close (_,_,p) =
-        let val theorem = invoke owner (fn () => replay owner memo p)
+        let val theorem = replay owner memo p
             val _ = if null (Thm.hyp theorem) then () else
               raise ERR "execute" "canonical clause acquired hypotheses"
-            val source = invoke owner (fn () =>
-              G.import graph scope cap (Thm.concl theorem))
-            val opened = invoke owner (fn () =>
-              G.record_opened_view graph scope cap (#node source))
-            val _ = retain_closure owner (#node opened)
-            val fact = invoke owner (fn () => P.record_closed_from_import
+            val source = G.import graph scope cap (Thm.concl theorem)
+            val opened = G.record_opened_view graph scope cap (#node source)
+            val fact = P.record_closed_from_import
               graph scope {node= #node opened,theorem=theorem,
-                template_limit=cap,check_type=policy})
+                template_limit=cap,check_type=check_type}
         in (theorem,fact) end
       val results = List.map close rows
     in Catalogue {owner=owner,origins=List.map
       (fn (index,original,_) => (index,original)) rows,
-      rules=List.map #1 results,facts=List.map #2 results} end)))
-  fun validate_for expected
-      (Catalogue {owner=owner as Owner {work,...},...}) =
-    ((ignore (W.original_sources expected);
-      if Portable.pointer_eq (expected,work) then active owner else
-        raise ERR "validate_for" "foreign canonical catalogue")
-     handle primary => (W.close expected;raise primary))
-  fun originals (Catalogue {owner,rules,...}) = (active owner;rules)
-  fun checked_rules (Catalogue {owner,facts,...}) = (active owner;facts)
-  fun origins (Catalogue {owner,origins,...}) = (active owner;origins)
+      rules=List.map #1 results,facts=List.map #2 results} end))
+  fun originals (Catalogue {rules,...}) = rules
+  fun checked_rules (Catalogue {facts,...}) = facts
+  fun origins (Catalogue {origins,...}) = origins
   structure RP=SmtReplayResourcePolicy
   structure NC=SmtReplayNativeContract
   datatype phase = Fresh | Prepared | Executed | Retired
   datatype policy_owner = PolicyOwner of
-    {work : W.portfolio,graph : G.graph,scope : G.scope,sources : S.sources,
-     original : C.policy_catalogue,phase : phase ref,symbols : int,
+    {work : W.portfolio,graph : G.graph,scope : G.scope,
+     original : C.policy_catalogue,phase : phase ref,
      check_type : Type.hol_type -> unit,
-     retained : G.closure_child list ref,
-     validation_depth : int ref,validation_generation : IntInf.int ref,
-     validated : IntInf.int ref,validated_retirement : IntInf.int ref,
      native_contract:NC.contract,native_events:IntInf.int ref}
   fun retire (PolicyOwner {work,phase,...}) = (phase := Retired;W.close work)
   fun protected policy_owner action = action () handle primary =>
     (retire policy_owner;raise primary)
-  (* Complete backing validation is retained under a genuine graph retirement
-     witness. Exact policy_owner/Type/Term/root checks still run every time. *)
-  fun cheap (policy_owner as PolicyOwner
-      {work,graph,scope,sources,phase,symbols,native_contract,...}) =
-    protected policy_owner (fn () =>
-      (if !phase = Retired then raise ERR "active"
-        "canonical policy_owner retired"
-       else ();
-       W.validate_policy work graph scope sources (W.semantic_policy work);
-       NC.validate_for work native_contract;
-       if Term.term_epoch () = symbols then () else
-         raise ERR "active" "constant retirement epoch changed"))
-  fun invalidate (PolicyOwner {validation_generation,...}) =
-    validation_generation := !validation_generation + 1
-  fun active (policy_owner as PolicyOwner
-      {work,graph,scope,original,retained,validation_generation,
-       validated,validated_retirement,...}) =
-    protected policy_owner (fn () =>
-      let val _ = cheap policy_owner
-          val observed = G.scope_retirement_epoch graph scope
-          (* Frame/node/closure geometry is immutable after fresh creation.
-             Every actual retirement changes this authentic graph witness.
-             Type/Term and Work guards are never cached. *)
-          val _ = if !validated_retirement = observed then () else
-            (C.validate_with_policy_for work original;
-             guard_app work (fn child => ignore
-               (G.closure_child_node graph scope child)) (!retained);
-             cheap policy_owner;
-             if G.scope_retirement_epoch graph scope = observed then () else
-               raise ERR "active" "scope retirement during backing pass";
-             validated_retirement := observed)
-      in validated := !validation_generation end)
-  fun invalidate_backings (policy_owner as PolicyOwner
-    {validated_retirement,...}) =
-    (validated_retirement := ~1;invalidate policy_owner)
-  fun transaction (policy_owner as PolicyOwner {validation_depth,...})
-    operation =
-    let val saved = !validation_depth
-        val _ = active policy_owner
-        val _ = if saved = 0 then invalidate policy_owner else ()
-        val _ = validation_depth := saved+1
-        fun restore () = validation_depth := saved
-    in (let val _ = active policy_owner
-            val answer = operation ()
-            val _ = restore ()
-            val _ = active policy_owner
-        in answer end) handle primary => (restore ();raise primary)
-    end
-  (* Policies never reuse a pure-pass stamp. A returning child retirement
-     changes the graph witness, forcing the full actual backing check. *)
-  fun external (policy_owner as PolicyOwner {validation_depth,...}) operation =
-    let val saved = !validation_depth
-        val _ = validation_depth := 0
-        val _ = invalidate policy_owner
-        fun restore () = (validation_depth := saved;invalidate policy_owner)
-    in (let val _ = active policy_owner
-            val answer = operation ()
-            val _ = active policy_owner
-            val _ = restore ()
-        in answer end) handle primary => (restore ();raise primary)
-    end
-  fun tick (policy_owner as PolicyOwner
-      {work,native_contract,native_events,...}) =
-    (active policy_owner;
-     if !native_events<IntInf.fromInt
-         (#type_work_limit (NC.for_work work native_contract)) then () else
+  fun tick (PolicyOwner {work,native_contract,native_events,...}) =
+    (if !native_events<IntInf.fromInt
+         (#type_work_limit (NC.for_work native_contract)) then () else
        raise ERR "tick" "native planning allowance exhausted";
      native_events:= !native_events+1;
-     W.spend_policy work 1;active policy_owner)
+     W.spend_policy work 1)
   fun begin_with_policy work original {check_type} =
-    begin_with (fn work => fn original =>
-        (C.validate_with_policy_for work original;
-         C.native_contract_for work original))
-      (fn native_contract =>
-          fn {work,graph,scope,sources,original,check_type} =>
+    begin_with (fn {work,graph,scope,original,check_type} =>
         PolicyOwner {work = work,graph = graph,scope = scope,
-          sources = sources,original = original,phase = ref Fresh,
-          symbols = Term.term_epoch (),check_type = check_type,
-          retained = ref [],validation_depth = ref 0,
-          validation_generation = ref 0,validated = ref (~1),
-          validated_retirement = ref (~1),native_contract = native_contract,
+          original = original,phase = ref Fresh,check_type = check_type,
+          native_contract = C.native_contract_for original,
           native_events = ref 0})
       work original check_type
 
@@ -1724,7 +1465,6 @@ struct
                    avoid
                  val _ = tick policy_owner
                  val next = Held (Term.prim_variant terms term,type_of v)
-                 val _ = active policy_owner
                  val renamed = substitute policy_owner v next b
              in Abstraction
                (next,substitute policy_owner variable replacement renamed) end
@@ -1744,7 +1484,6 @@ struct
            constructor is invoked here. The name-search work will be quoted
            from the actual finite avoidance portfolio before this call. *)
         val answer = Term.prim_variant args term
-        val _ = active policy_owner
     in Held (answer,type_of variable) end
   fun specialize_all policy_owner proof =
     let
@@ -1807,9 +1546,7 @@ struct
      and called only with the listed sealed bool/marker theorems. *)
   fun seed_fixed policy_owner th =
     (tick policy_owner;
-     if null (Thm.hyp th) andalso Term.uptodate_term (Thm.concl th) then
-       theorem (parse policy_owner (Thm.concl th)) [] (SeedFixed th)
-     else raise ERR "seed_fixed" "stale or non-closed fixed helper")
+     theorem (parse policy_owner (Thm.concl th)) [] (SeedFixed th))
   fun spec policy_owner arg p =
     case unary_view policy_owner "bool" "!" (statement p) of
       SOME (Abstraction (v,b)) =>
@@ -2251,7 +1988,6 @@ struct
                in the false-elimination operation before replay. *)
             let val _ = tick policy_owner
                 val variable = Held (Term.genvar Type.bool,boolean)
-                val _ = active policy_owner
             in [theorem (equality variable (falsity ())) (hypotheses opened)
               (FalseEquality (variable,opened))] end
           else if Option.isSome (unary_view policy_owner "marker" "Abbrev"
@@ -2299,9 +2035,7 @@ struct
     (tick policy_owner;case ty of Arrow (a,b) =>
        1 + type_weight policy_owner a + type_weight policy_owner b
      | HeldType actual =>
-         if not (Type.uptodate_type actual) then
-           raise ERR "type_weight" "retired actual type"
-         else if Type.is_vartype actual then 1
+         if Type.is_vartype actual then 1
          else List.foldl (fn (a,n) => n+type_weight policy_owner (HeldType a))
            (1 : IntInf.int) (#Args (Type.dest_thy_typeid actual)))
   fun plus ({raw=a,inc=b,ann=c}:profile) ({raw=d,inc=e,ann=f}:profile) =
@@ -2352,8 +2086,7 @@ struct
     | materialize_type (Arrow (a,b)) =
         Type.--> (materialize_type a,materialize_type b)
   fun materialize policy_owner value =
-    let val _ = active policy_owner
-        val answer = case value of
+    let val answer = case value of
           Held (term,ty) =>
             let val actual = materialize_type ty in
               if Type.compare (Term.type_of term,actual) = EQUAL then term
@@ -2369,37 +2102,7 @@ struct
               x)
         | Abstraction (v,b) =>
             Term.mk_abs (materialize policy_owner v,materialize policy_owner b)
-        val _ = active policy_owner
     in answer end
-  fun invoke policy_owner operation =
-    (active policy_owner;let val answer = operation ()
-                 in active policy_owner;answer end)
-  fun retain_closure (policy_owner as PolicyOwner {graph,scope,retained,...})
-    node =
-    let
-      val seen = ref (Redblackset.empty Int.compare)
-      val pending = ref ([] : G.closure_child list)
-      fun walk child =
-        let val _ = active policy_owner
-            val n = G.closure_child_node graph scope child
-            val id = G.node_id n
-        in if Redblackset.member (!seen,id) then () else
-          (seen := Redblackset.add (!seen,id);pending := child:: !pending;
-           case G.view graph n of
-             G.Application _ =>
-               let val (f,x) = G.closure_application_children graph scope child
-               in walk f;walk x end
-           | G.AdmittedBinder _ =>
-               let val binder = G.closure_child_binder graph scope child
-               in walk (G.binder_closure_body graph scope binder) end
-           | G.OpaqueRetained => raise ERR "retain_closure"
-               "fixed rule requires a genuine complete opened recipe"
-           | _ => ())
-        end
-    in walk (G.closure_root graph scope node);
-       retained := !pending @ !retained;
-       invalidate_backings policy_owner;active policy_owner end
-
   (* Quiet replay of ONLY the private recipe. No supplied normalizer, public
      Cond_rewr construction/application, Trace listener, HOL_ERR fallback or
      arbitrary theorem/node input is accepted. Library rules are fixed. *)
@@ -2409,84 +2112,57 @@ struct
         | lookup ((held,result)::rest) =
             if Portable.pointer_eq (held,value) then SOME result
             else lookup rest
-      val _ = active policy_owner
       fun compute () =
     let
       val Proof {rule,...} = value
+      fun m x = materialize policy_owner x
+      fun r p = replay policy_owner memo p
     in case rule of
-      Seed fact => invoke policy_owner (fn () => P.closed_original fact)
+      Seed fact => P.closed_original fact
     | SeedFixed theorem => theorem
-    | Specialize (v,p) => invoke policy_owner (fn () =>
-        Thm.SPEC (materialize policy_owner v) (replay policy_owner memo p))
-    | Generalize (v,p) => invoke policy_owner (fn () =>
-        Thm.GEN (materialize policy_owner v) (replay policy_owner memo p))
-    | TypeInstance (bindings,p) => invoke policy_owner (fn () => Thm.INST_TYPE
+    | Specialize (v,p) => Thm.SPEC (m v) (r p)
+    | Generalize (v,p) => Thm.GEN (m v) (r p)
+    | TypeInstance (bindings,p) => Thm.INST_TYPE
         (List.map (fn (a,b) => {redex=a,residue=materialize_type b}) bindings)
-        (replay policy_owner memo p))
-    | TermInstance (bindings,p) => invoke policy_owner (fn () => Thm.INST
-        (List.map (fn (a,b) =>
-          {redex=materialize policy_owner a,residue=materialize policy_owner
-            b}) bindings)
-        (replay policy_owner memo p))
-    | EqualModusPonens (a,b) => invoke policy_owner (fn () =>
-        Thm.EQ_MP (replay policy_owner memo a) (replay policy_owner memo b))
-    | ApplyFunction (f,p) => invoke policy_owner (fn () =>
-        Thm.AP_TERM (materialize policy_owner f) (replay policy_owner memo p))
-    | ApplyArgument (p,x) => invoke policy_owner (fn () =>
-        Thm.AP_THM (replay policy_owner memo p) (materialize policy_owner x))
-    | ContractBeta redex => invoke policy_owner (fn () =>
-        Thm.BETA_CONV (materialize policy_owner redex))
-    | ChooseWitness (v,a,b) => invoke policy_owner (fn () =>
-        Thm.CHOOSE (materialize policy_owner v,replay policy_owner memo a)
-          (replay policy_owner memo b))
-    | NegationEliminate p => invoke policy_owner
-        (fn () => Thm.NOT_ELIM (replay policy_owner memo p))
-    | SelectLeft p => invoke policy_owner (fn () => Thm.CONJUNCT1 (replay
-      policy_owner memo p))
-    | SelectRight p => invoke policy_owner (fn () => Thm.CONJUNCT2 (replay
-      policy_owner memo p))
-    | Discharge (ant,p) => invoke policy_owner (fn () =>
-        Thm.DISCH (materialize policy_owner ant) (replay policy_owner memo p))
-    | Assume ant => invoke policy_owner (fn () => Thm.ASSUME (materialize
-      policy_owner ant))
-    | Conjoin (a,b) => invoke policy_owner (fn () =>
-        Thm.CONJ (replay policy_owner memo a) (replay policy_owner memo b))
-    | DisjLeft (p,b) => invoke policy_owner (fn () =>
-        Thm.DISJ1 (replay policy_owner memo p) (materialize policy_owner b))
-    | DisjRight (a,p) => invoke policy_owner (fn () =>
-        Thm.DISJ2 (materialize policy_owner a) (replay policy_owner memo p))
-    | ModusPonens (a,b) => invoke policy_owner (fn () =>
-        Thm.MP (replay policy_owner memo a) (replay policy_owner memo b))
-    | NotIntro p => invoke policy_owner (fn () => Thm.NOT_INTRO (replay
-      policy_owner memo p))
-    | Symmetry p => invoke policy_owner (fn () => Thm.SYM (replay policy_owner
-      memo p))
-    | ExistsIntroduction (ant,witness,p) => invoke policy_owner (fn () =>
-        Thm.EXISTS (materialize policy_owner ant,materialize policy_owner
-          witness)
-          (replay policy_owner memo p))
+        (r p)
+    | TermInstance (bindings,p) => Thm.INST
+        (List.map (fn (a,b) => {redex=m a,residue=m b}) bindings) (r p)
+    | EqualModusPonens (a,b) => Thm.EQ_MP (r a) (r b)
+    | ApplyFunction (f,p) => Thm.AP_TERM (m f) (r p)
+    | ApplyArgument (p,x) => Thm.AP_THM (r p) (m x)
+    | ContractBeta redex => Thm.BETA_CONV (m redex)
+    | ChooseWitness (v,a,b) => Thm.CHOOSE (m v,r a) (r b)
+    | NegationEliminate p => Thm.NOT_ELIM (r p)
+    | SelectLeft p => Thm.CONJUNCT1 (r p)
+    | SelectRight p => Thm.CONJUNCT2 (r p)
+    | Discharge (ant,p) => Thm.DISCH (m ant) (r p)
+    | Assume ant => Thm.ASSUME (m ant)
+    | Conjoin (a,b) => Thm.CONJ (r a) (r b)
+    | DisjLeft (p,b) => Thm.DISJ1 (r p) (m b)
+    | DisjRight (a,p) => Thm.DISJ2 (m a) (r p)
+    | ModusPonens (a,b) => Thm.MP (r a) (r b)
+    | NotIntro p => Thm.NOT_INTRO (r p)
+    | Symmetry p => Thm.SYM (r p)
+    | ExistsIntroduction (ant,witness,p) =>
+        Thm.EXISTS (m ant,m witness) (r p)
     | _ => raise ERR "replay" "unexpanded private recipe"
     end
       val result = case lookup (!memo) of SOME answer => answer
         | NONE => let val answer = compute ()
-                      val _ = active policy_owner
                       val _ = memo := (value,answer):: !memo
                   in answer end
-      val _ = active policy_owner
     in result end
 
   fun prepare_with_policy (policy_owner as PolicyOwner
-    {work,scope,graph,original,phase,check_type,native_contract,...}) =
+    {work,original,phase,check_type,native_contract,...}) =
     protected policy_owner (fn () => W.with_step work (fn () =>
-      transaction policy_owner (fn () =>
     let
-      val _ = active policy_owner
       val _ = if !phase = Fresh then phase := Prepared else
         raise ERR "prepare_with_policy" "canonicalization attempt consumed"
       val original_rules = C.originals_with_policy original
       val original_facts = C.checked_rules_with_policy original
       val cap = #template_limit (W.semantic_policy work)
-      val native=NC.for_work work native_contract
+      val native=NC.for_work native_contract
       val native_cap=IntInf.fromInt
         (#template_limit (#semantic_limits native))
       val types = ref ([] : ty list)
@@ -2552,11 +2228,6 @@ struct
       fun rows [] [] _ = []
         | rows (rule::rest) (fact::more) index =
             let val _ = tick policy_owner
-                val _ = P.validate_closed_fact_with_policy graph scope cap fact
-                val _ = if Portable.pointer_eq (rule,P.closed_original fact)
-                  then () else raise ERR "prepare_with_policy"
-                    "stock original changed"
-                val _ = retain_closure policy_owner (P.closed_node fact)
                 val seed = theorem (parse policy_owner (Thm.concl rule)) []
                   (Seed fact)
                 val implications = implication_canonical policy_owner seed
@@ -2584,78 +2255,49 @@ struct
           W.spend_policy work (!total)
         else raise ERR "prepare_with_policy"
           "primitive portfolio exceeds original Work"
-      (* external guards both sides of check_type; materialization still
-         needs its own preceding guard. *)
-      fun policy ty =
-        let val _ = active policy_owner
-            val actual = materialize_type ty
-            val _ = external policy_owner (fn () => check_type actual)
-        in () end
+      fun policy ty = check_type (materialize_type ty)
       val _ = List.app policy (List.rev (!types))
-      val _ = active policy_owner
     in PolicyPlan {policy_owner=policy_owner,rows=prepared,used=ref false}
-      end)))
+      end))
 
   fun execute_with_policy (PolicyPlan {policy_owner=policy_owner as PolicyOwner
       {work,graph,scope,phase,check_type,native_contract,...},rows,used}) =
     protected policy_owner (fn () => W.with_step work (fn () =>
-      transaction policy_owner (fn () =>
     let
-      val _ = active policy_owner
       val _ = if !phase = Prepared andalso not (!used) then
         (used := true;phase := Executed)
         else raise ERR "execute_with_policy"
           "canonicalization policy_plan consumed"
       val cap = #template_limit (W.semantic_policy work)
-      val native=NC.for_work work native_contract
+      val native=NC.for_work native_contract
       val native_cap=RP.AtMost (IntInf.fromInt
         (#template_limit (#semantic_limits native)))
       val import_cap=RP.AtMost (IntInf.fromInt (#import_limit native))
       val memo = ref ([] : (proof * Thm.thm) list)
-      (* Only completed private proofs are memoized; active guards run before
-         and after every hit. Nothing is cached across a policy without
-         policy_owner/epochs/all retained input and output frame revalidation.
-           *)
-      fun policy ty = external policy_owner (fn () => check_type ty)
+      (* Only completed private proofs are memoized. *)
       fun close (_,_,p) =
-        let val theorem = invoke policy_owner (fn () => replay policy_owner
-          memo p)
+        let val theorem = replay policy_owner
+          memo p
             val _ = if null (Thm.hyp theorem) then () else
               raise ERR "execute_with_policy"
                 "canonical clause acquired hypotheses"
-            val source = invoke policy_owner (fn () =>
-              G.import_with_policy graph scope import_cap (Thm.concl theorem))
-            val opened = invoke policy_owner (fn () =>
-              G.record_opened_view_with_policy graph scope native_cap (#node
-                source))
-            val _ = retain_closure policy_owner (#node opened)
-            val fact = invoke policy_owner (fn () =>
-              P.record_closed_from_import_with_policy
+            val source = G.import_with_policy graph scope import_cap
+              (Thm.concl theorem)
+            val opened = G.record_opened_view_with_policy graph scope
+              native_cap (#node source)
+            val fact = P.record_closed_from_import_with_policy
               graph scope {node= #node opened,theorem=theorem,
-                template_limit=cap,check_type=policy})
+                template_limit=cap,check_type=check_type}
         in (theorem,fact) end
       val results = List.map close rows
     in PolicyCatalogue {policy_owner=policy_owner,origins_with_policy=List.map
       (fn (index,original,_) => (index,original)) rows,
-      rules=List.map #1 results,facts=List.map #2 results} end)))
-  fun validate_with_policy_for expected
-      (PolicyCatalogue {policy_owner=policy_owner as PolicyOwner
-        {work,...},...}) =
-    ((ignore (W.original_sources expected);
-      if Portable.pointer_eq (expected,work) then active policy_owner else
-        raise ERR "validate_with_policy_for"
-          "foreign canonical policy_catalogue")
-     handle primary => (W.close expected;raise primary))
-  fun originals_with_policy (PolicyCatalogue {policy_owner,rules,...}) =
-    (active policy_owner;rules)
-  fun checked_rules_with_policy (PolicyCatalogue {policy_owner,facts,...}) =
-    (active policy_owner;facts)
-  fun origins_with_policy (PolicyCatalogue
-    {policy_owner,origins_with_policy,...}) = (active
-    policy_owner;origins_with_policy)
-  fun native_contract_for expected
-      (held as PolicyCatalogue {policy_owner=PolicyOwner
-        {native_contract,...},...}) =
-    (validate_with_policy_for expected held;native_contract)
+      rules=List.map #1 results,facts=List.map #2 results} end))
+  fun originals_with_policy (PolicyCatalogue {rules,...}) = rules
+  fun checked_rules_with_policy (PolicyCatalogue {facts,...}) = facts
+  fun origins_with_policy (PolicyCatalogue {origins_with_policy,...}) =
+    origins_with_policy
+  fun native_contract_for (PolicyCatalogue {policy_owner=PolicyOwner
+      {native_contract,...},...}) = native_contract
 
 end

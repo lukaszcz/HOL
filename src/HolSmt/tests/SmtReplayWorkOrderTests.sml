@@ -21,7 +21,6 @@ struct
   fun test label action =
     (testutils.tprint label; action (); testutils.OK ())
   fun limit action = (action (); false) handle R.Limit => true
-  fun stale action = (action (); false) handle R.StalePlan => true
   fun hol_error action =
     (action (); false) handle Feedback.HOL_ERR _ => true
   fun hol_diagnostic err =
@@ -170,16 +169,7 @@ struct
       val _ = require "insertion did not reserve future tree nodes"
         (#finish_nodes (R.int_insertion_cost insertion)>0)
       val table = R.finish_int (base,insertion,"four")
-      val _ = require "finish charged again or insertion reusable"
-        (meter_charge m=reserved andalso
-         stale (fn () => ignore (R.finish_int (base,insertion,"again")))
-         andalso meter_charge m=reserved)
-      val wrong = R.scope_plan_insert_int m (base,5)
-      val before_wrong = meter_charge m
-      val _ = require "wrong base did not burn the one-shot reservation"
-        (stale (fn () => ignore (R.finish_int (table,wrong,"wrong")))
-         andalso stale (fn () => ignore (R.finish_int (base,wrong,"five")))
-         andalso meter_charge m=before_wrong)
+      val _ = require "finish charged again" (meter_charge m=reserved)
       val batch = R.scope_plan_insert_int_batch m (table,[2,4,2])
       val before_list = meter_charge m
       val listing = R.scope_plan_list_int_batch m batch
@@ -189,20 +179,14 @@ struct
       val result = R.finish_int_batch_with_listing
         (table,listing,["two","new-four","last-two"])
       val rows = R.finish_batch_list_int (result,listing)
-    in require "batch/list finish refunded, recharged or reusable"
+    in require "batch/list finish refunded or recharged"
       (rows=[(2,"last-two"),(4,"new-four")] andalso
-       meter_charge m=after_list andalso
-       stale (fn () => ignore (R.finish_batch_list_int (result,listing)))
-       andalso stale (fn () => ignore
-         (R.finish_int_batch (table,batch,["x","y","z"])))
-       andalso meter_charge m=after_list)
+       meter_charge m=after_list)
     end) meter_kinds
 
-  datatype mode = Ordinary | Finite | Uncapped | PricedInt
-                | PricedFinite | PricedUncapped
-  val modes = [Ordinary,Finite,Uncapped,PricedInt, PricedFinite,
-               PricedUncapped]
-  val bounded_modes = [Ordinary,Finite,PricedInt,PricedFinite]
+  datatype mode = Ordinary | Finite | Uncapped
+  val modes = [Ordinary,Finite,Uncapped]
+  val bounded_modes = [Ordinary,Finite]
   val limits = {input_limit=64,output_limit=64,template_limit=64}
   val semantic = P.semantic_from_ints limits
   val generous : IntInf.int = 2000000
@@ -216,19 +200,13 @@ struct
       val a = G.variable g s G.RigidSource
         (Term.mk_var ("work_order_a",Type.bool))
       val b = G.constant g s boolSyntax.F
-      val policy = case mode of Uncapped => P.Uncapped
-        | PricedUncapped => P.Uncapped | _ => P.AtMost cap
       val w = case mode of
-          Ordinary => W.begin g s sources
+          Ordinary => W.begin sources
             {limits=limits,work_limit=IntInf.toInt cap}
-        | PricedInt => W.begin_with_scope_guard g s sources
-            {limits=limits,work_limit=IntInf.toInt cap}
-        | Finite => W.begin_with_policy g s sources
-            {limits=semantic,work_limit=policy}
-        | Uncapped => W.begin_with_policy g s sources
-            {limits=semantic,work_limit=policy}
-        | _ => W.begin_with_scope_guard_policy g s sources
-            {limits=semantic,work_limit=policy}
+        | Finite => W.begin_with_policy sources
+            {limits=semantic,work_limit=P.AtMost cap}
+        | Uncapped => W.begin_with_policy sources
+            {limits=semantic,work_limit=P.Uncapped}
     in {graph=g,scope=s,work=w,nodes=[a,b]} end
 
   fun fixture mode cap action =
@@ -239,24 +217,14 @@ struct
     in case answer of Exn.Exn primary => raise primary
       | Exn.Res value => (Exn.release cleanup; value) end
 
-  (* Known W guards, separate from the actual R/G plan cost. A successful
-     priced plan pays remaining's active h + spend0's h, inside8, payer13.
-     Failed R/G planning pays ONLY remaining's h, not the spend0 suffix.
-     One successful action also pays entry/return h+9 each. *)
-  fun guard w = case W.priced_root_scope_path w of NONE => 0
-    | SOME path => 12+G.scope_path_validation_work path
-  fun plan_overhead w = if guard w=0 then 0 else 2*guard w+21
-  fun action_overhead w = if guard w=0 then 0 else 2*(guard w+9)
-
   fun paid w cost make finish =
     let val start = charged w val plan = make ()
         val amount = #work (cost plan:R.cost)
         val after_plan = charged w
         val answer = finish plan
     in require "W cost/delta mismatch or finish double charge"
-         (after_plan-start=amount+plan_overhead w andalso
-          charged w=after_plan);
-       (answer,amount+plan_overhead w)
+         (after_plan-start=amount andalso charged w=after_plan);
+       (answer,amount)
     end
 
   fun cumulative mode = fixture mode generous (fn {work=w,...}:env =>
@@ -293,7 +261,7 @@ struct
            c1+c2+c3+c4+c5+c6
         end)
       val _ = require "operations did not share cumulative Work"
-        (charged w-start=total+action_overhead w)
+        (charged w-start=total)
       val before_second = charged w
       val (_,cost) = W.with_step w (fn () =>
         let val empty = R.empty_int () : int R.int_map
@@ -301,7 +269,7 @@ struct
           (fn () => W.plan_lookup_int w (empty,0))
           (fn p => R.int_lookup_value (empty,p)) end)
     in require "next action reset the original allowance"
-      (charged w-before_second=cost+action_overhead w andalso
+      (charged w-before_second=cost andalso
        not (#retired (W.audit_policy w))) end)
 
   fun retired w =
@@ -313,16 +281,16 @@ struct
        andalso charged w=before_retry) end
 
   (* Two operations, one allowance: the second cannot start from ref0.
-     The pilot only measures deterministic setup/guards, not a new grant. *)
+     The pilot only measures deterministic setup, not a new grant. *)
   fun budget_prefix mode =
     let
-      val (before_second,overhead) = fixture mode generous
+      val before_second = fixture mode generous
         (fn {work=w,...}:env => W.with_step w (fn () =>
           let val base = R.empty_int () : int R.int_map
               val first = W.plan_lookup_int w (base,0)
               val _ = ignore (R.int_lookup_value (base,first))
-          in (charged w,guard w) end))
-      val cap = before_second+overhead+24
+          in charged w end))
+      val cap = before_second+24
     in fixture mode cap (fn {work=w,...}:env =>
       let val base = R.empty_int () : int R.int_map
           val no = limit (fn () => W.with_step w (fn () =>
@@ -331,100 +299,9 @@ struct
             in planner_limit w (fn () =>
                  ignore (W.plan_lookup_int w (base,0))) end))
           val _ = require "W replaced first R.Limit or lost failed prefix"
-            (no andalso charged w=before_second+overhead+17)
+            (no andalso charged w=before_second+17)
       in retired w end)
     end
-
-  (* There is enough for remaining's h, but not even R's setup16. The old
-     prepaid spend0 order would raise HOL_ERR instead of this first Limit. *)
-  fun first_error mode =
-    let
-      val (prefix,h) = fixture mode generous
-        (fn {work=w,...}:env => W.with_step w
-          (fn () => (charged w,guard w)))
-      val cap = prefix+h+1
-    in fixture mode cap (fn {work=w,...}:env =>
-      let
-        val empty = R.empty_int () : int R.int_map
-        val no = limit (fn () => W.with_step w (fn () =>
-          (require "low-priced test did not leave exactly h+1"
-             (cap-charged w=h+1);
-           planner_limit w (fn () =>
-             ignore (W.plan_lookup_int w (empty,0))))))
-        val _ = require "first R.Limit paid setup or a later Work guard"
-          (no andalso charged w=prefix+h)
-      in retired w end)
-    end
-
-  (* Reconstruct the old finite Proof sequence, not the policy-plan 2h
-     formula: remaining -> standalone R/G -> remaining -> spend(cost).
-     Each legacy planner must agree with it, including the third h. *)
-  fun legacy_compatibility mode = fixture mode generous
-    (fn {graph=g,scope=s,work=w,nodes}:env => W.with_step w (fn () =>
-      let
-        val overhead = if guard w=0 then 0 else 3*guard w+21
-        fun compare cost make ordinary finish =
-          let
-            val start = charged w
-            val plan = make ()
-            val amount : IntInf.int = cost plan
-            val after_plan = charged w
-            val answer = finish plan
-            val _ = require "legacy plan missed remaining's third guard"
-              (after_plan-start=amount+overhead andalso
-               charged w=after_plan)
-            val before_old = charged w
-            val cap = case W.remaining_policy w of
-                P.AtMost n => n
-              | P.Uncapped => raise Fail "legacy fixture must be finite"
-            val old = ordinary cap
-            val old_amount = cost old
-            val _ = ignore (W.remaining_policy w)
-            val _ = W.spend_policy w old_amount
-            val after_old = charged w
-            val old_answer = finish old
-            val _ = require "legacy delta differs from original pay sequence"
-              (old_amount=amount andalso after_old-before_old=after_plan-start
-               andalso charged w=after_old)
-          in (answer,old_answer) end
-        fun work cost p = #work (cost p:R.cost)
-        val base = R.put_int (R.empty_int (),2,"two")
-        val names = R.add_string (R.empty_string (),"legacy-name")
-        val _ = compare (work R.int_lookup_cost)
-          (fn () => W.legacy_plan_lookup_int w (base,2))
-          (fn cap => R.lookup_int (base,2,cap))
-          (fn p => require "legacy integer lookup payload"
-            (R.int_lookup_value (base,p)=SOME "two"))
-        val _ = compare (work R.string_lookup_cost)
-          (fn () => W.legacy_plan_lookup_string w (names,"legacy-name"))
-          (fn cap => R.lookup_string (names,"legacy-name",cap))
-          (fn p => require "legacy string lookup payload"
-            (R.string_lookup_value (names,p)))
-        val _ = compare (work R.int_insertion_cost)
-          (fn () => W.legacy_plan_insert_int w (base,3))
-          (fn cap => R.insert_int (base,3,cap))
-          (fn p => require "legacy insertion payload"
-            (R.peek_int (R.finish_int (base,p,"three"),3)=SOME "three"))
-        val (batch,old_batch) = compare (work R.int_batch_cost)
-          (fn () => W.legacy_plan_insert_int_batch w (base,[1,2,1]))
-          (fn cap => R.insert_int_batch (base,[1,2,1],cap)) (fn p => p)
-        val _ = compare (work R.int_batch_listing_cost)
-          (fn () => W.legacy_plan_list_int_batch w batch)
-          (fn cap => R.list_int_batch_plan (old_batch,cap))
-          (fn p =>
-            let val table = R.finish_int_batch_with_listing
-                  (base,p,["one","new-two","last-one"])
-            in require "legacy batch/list payload"
-              (R.finish_batch_list_int (table,p)=
-                [(1,"last-one"),(2,"new-two")]) end)
-        val revision = G.validation_revision g s
-        val (fresh,old) = compare G.placeholder_plan_cost
-          (fn () => W.legacy_plan_placeholders w g s {nodes=nodes})
-          (fn cap => G.plan_placeholders_with_policy g s
-            {nodes=nodes,remaining_work=P.AtMost cap})
-          G.placeholder_plan_names
-      in require "legacy naming changed payload or published during planning"
-        (fresh=old andalso G.validation_revision g s=revision) end))
 
   fun action_boundary mode =
     let
@@ -444,63 +321,55 @@ struct
           | Exn.Exn R.Limit =>
               (require "unexpected over-budget R refusal" (not succeeds);
                retired w)
-          | Exn.Exn (Feedback.HOL_ERR _) =>
-              (* Priced modes can exhaust on the genuine return guard. *)
-              (require "unexpected Work guard refusal" (not succeeds);
-               retired w)
           | Exn.Exn primary => raise primary
         end)
     in check (exact-1) false; check exact true; check (exact+1) true end
 
   fun naming mode = fixture mode generous
-    (fn {graph=g,scope=s,work=w,nodes}:env =>
+    (fn {graph=g,work=w,nodes,...}:env =>
       let
-        val standalone = G.plan_placeholders_with_policy g s
+        val standalone = G.plan_placeholders_with_policy g
           {nodes=nodes,remaining_work=P.Uncapped}
         val before_names = G.placeholder_plan_names standalone
-        val revision = G.validation_revision g s
+        val revision = G.validation_revision g
         val plan = W.with_step w (fn () =>
           let val start = charged w
-              val p = W.plan_placeholders w g s {nodes=nodes}
+              val p = W.plan_placeholders w g {nodes=nodes}
           in require "W naming delta is not already-paid genuine cost"
-            (charged w-start=G.placeholder_plan_cost p+plan_overhead w);
+            (charged w-start=G.placeholder_plan_cost p);
              p end)
         val _ = require "planning published names or changed graph"
-          (G.validation_revision g s=revision andalso
+          (G.validation_revision g=revision andalso
            G.placeholder_plan_names plan=before_names andalso
            G.placeholder_plan_cost plan=
              G.placeholder_plan_cost standalone)
         val before_mint = charged w
-        (* Guard validation/mint is separately paid; the reserved native
-           suffix itself must not debit the plan's work a second time. *)
-        val terms = W.with_step w (fn () =>
-          (W.spend_policy w (G.placeholder_plan_guard_cost plan);
-           G.mint_placeholder_terms g s plan))
+        (* The reserved native suffix must not debit the plan's work a
+           second time. *)
+        val terms = W.with_step w (fn () => G.mint_placeholder_terms g plan)
       in require "naming mint payload/order"
           (List.map #1 terms=nodes andalso
            List.map (fn (_,t) => #1 (Term.dest_var t)) terms=
-             List.map #2 (List.rev before_names) andalso charged w>before_mint)
+             List.map #2 (List.rev before_names) andalso
+           charged w=before_mint)
       end)
 
   (* Compare the original integer/policy G planners with their same-meter
      routes, including failures inside R and G's own spends/guards. A
      refused indivisible charge need not leave the meter exactly at cap. *)
   fun naming_diagnostics () = fixture Ordinary generous
-    (fn {graph=g,scope=s,nodes,...}:env =>
+    (fn {graph=g,nodes,...}:env =>
       let
-        val original = G.plan_placeholders_with_policy g s
+        val original = G.plan_placeholders_with_policy g
           {nodes=nodes,remaining_work=P.Uncapped}
         fun answer p = (G.placeholder_plan_cost p,G.placeholder_plan_names p)
         val expected as (cost,names) = answer original
-        val revision = G.validation_revision g s
-        fun ordinary IntegerMeter cap = G.plan_placeholders g s
+        val revision = G.validation_revision g
+        fun ordinary IntegerMeter cap = G.plan_placeholders g
               {nodes=nodes,remaining_work=IntInf.toInt cap}
-          | ordinary PolicyMeter cap = G.plan_placeholders_with_policy g s
+          | ordinary PolicyMeter cap = G.plan_placeholders_with_policy g
               {nodes=nodes,remaining_work=P.AtMost cap}
-        fun metered IntegerMeter m = G.plan_placeholders_with_meter g s m
-              {nodes=nodes}
-          | metered PolicyMeter m =
-              G.plan_placeholders_with_meter g s m {nodes=nodes}
+        fun metered _ m = G.plan_placeholders_with_meter g m {nodes=nodes}
         fun same_error (R.Limit,R.Limit) = true
           | same_error (Feedback.HOL_ERR old,Feedback.HOL_ERR fresh) =
               hol_diagnostic old=hol_diagnostic fresh
@@ -520,8 +389,8 @@ struct
                | (Exn.Exn a,Exn.Exn b) => cap<cost andalso same_error (a,b)
                | _ => false)
             val _ = require "direct G planning published names"
-              (G.validation_revision g s=revision andalso
-               answer (G.plan_placeholders_with_policy g s
+              (G.validation_revision g=revision andalso
+               answer (G.plan_placeholders_with_policy g
                  {nodes=nodes,remaining_work=P.Uncapped})=expected)
           in (fresh,paid) end
         (* Both meters, hence all four entries, agree on outcome and on the
@@ -541,16 +410,16 @@ struct
         fun wide_meter limit =
           let val m = R.new_scope_meter_with_policy
                 {limit=limit,charged=ref 7}
-          in (answer (G.plan_placeholders_with_meter g s m {nodes=nodes}),
+          in (answer (G.plan_placeholders_with_meter g m {nodes=nodes}),
               meter_charge m) end
         val _ = require "wide or Uncapped limit changed planning"
-          (answer (G.plan_placeholders g s
+          (answer (G.plan_placeholders g
              {nodes=nodes,remaining_work=valOf Int.maxInt})=expected andalso
-           answer (G.plan_placeholders_with_policy g s
+           answer (G.plan_placeholders_with_policy g
              {nodes=nodes,remaining_work=P.AtMost wide})=expected andalso
            wide_meter (P.AtMost (wide+7))=(expected,7+cost) andalso
            wide_meter P.Uncapped=(expected,7+cost))
-        val terms = G.mint_placeholder_terms g s original
+        val terms = G.mint_placeholder_terms g original
       in require "direct G refusal changed original naming snapshot"
         (List.map #1 terms=nodes andalso
          List.map (fn (_,t) => #1 (Term.dest_var t)) terms=
@@ -590,9 +459,6 @@ struct
 
   fun owned_function_child () =
     let
-      fun refusal (Exn.Exn (Feedback.HOL_ERR e),paid) =
-            SOME (hol_diagnostic e,paid)
-        | refusal _ = NONE
       fun prepare ({storage,root,birth,context,meter=m,...} : owned) =
         let val start = meter_charge m
             val outcome = Exn.capture (fn () =>
@@ -606,8 +472,6 @@ struct
       val again = ok (prepare prepared)
       val _ = require "memoised child preparation did not charge its checks"
         (again>0 andalso again<first)
-      (* A closed programme refuses although the child is already
-         memoised, after its fixed payment and before any memo walk. *)
       val {storage,root,birth,context,...} = prepared
       fun source_then_denial () =
         (G.complete_owned_application_source storage root context birth;
@@ -615,35 +479,28 @@ struct
       val _ = require "owned application did not complete"
         (case Exn.capture source_then_denial () of
            Exn.Res () => true | Exn.Exn primary => raise primary)
-      val _ = require "closed programme reused its memoised child"
-        (case refusal (prepare prepared) of
-           SOME (("SmtReplayGraph","ordered_function_child",
-                  "original programme is closed"),paid) =>
-             paid>0 andalso paid<again
-         | _ => false)
     in G.close_scope (#graph prepared) (#root prepared) end
 
   fun naming_rejection mode =
     let
-      val (prefix,overhead,cost) = fixture mode generous
-        (fn {graph=g,scope=s,work=w,nodes}:env =>
+      val (prefix,cost) = fixture mode generous
+        (fn {graph=g,work=w,nodes,...}:env =>
           W.with_step w (fn () =>
             let val start = charged w
-                val p = W.plan_placeholders w g s {nodes=nodes}
-            in (start,guard w,G.placeholder_plan_cost p) end))
-      (* One below R/G's full programme AFTER the initial remaining guard:
-         no allowance for the later spend0 guards on this failed path.
-         The final indivisible G spend retains its original diagnostic and
-         successful prefix, before any publication/native mint. *)
-      val cap = prefix+overhead+cost-1
-    in fixture mode cap (fn {graph=g,scope=s,work=w,nodes}:env =>
+                val p = W.plan_placeholders w g {nodes=nodes}
+            in (start,G.placeholder_plan_cost p) end))
+      (* One below R/G's full programme. The final indivisible G spend
+         retains its original diagnostic and successful prefix, before any
+         publication/native mint. *)
+      val cap = prefix+cost-1
+    in fixture mode cap (fn {graph=g,work=w,nodes,...}:env =>
       let
-        val old = G.plan_placeholders_with_policy g s
+        val old = G.plan_placeholders_with_policy g
           {nodes=nodes,remaining_work=P.Uncapped}
-        val revision = G.validation_revision g s
+        val revision = G.validation_revision g
         val no =
           ((W.with_step w (fn () =>
-              (ignore (W.plan_placeholders w g s {nodes=nodes})
+              (ignore (W.plan_placeholders w g {nodes=nodes})
                handle primary as Feedback.HOL_ERR _ =>
                  (require "G failure did not retire W before propagating"
                     (#retired (W.audit_policy w));
@@ -653,43 +510,22 @@ struct
              ("SmtReplayGraph","plan_placeholders",
               "original remaining Work exhausted"))
         val _ = require "naming rejection changed diagnostic or paid prefix"
-          (no andalso charged w>prefix+overhead andalso charged w<=cap)
-        val fresh = G.plan_placeholders_with_policy g s
+          (no andalso charged w>prefix andalso charged w<=cap)
+        val fresh = G.plan_placeholders_with_policy g
           {nodes=nodes,remaining_work=P.Uncapped}
         val _ = require "rejected naming published a name/native suffix"
-          (G.validation_revision g s=revision andalso
+          (G.validation_revision g=revision andalso
            G.placeholder_plan_names fresh=G.placeholder_plan_names old
            andalso G.placeholder_plan_cost fresh=
              G.placeholder_plan_cost old)
         (* The OLD snapshot must still mint the original first candidates.
            This checks placeholders/reserved/next_name, not just output text.
            There is no native callback/finisher in the rejected action. *)
-        val terms = G.mint_placeholder_terms g s old
+        val terms = G.mint_placeholder_terms g old
         val _ = require "rejection invalidated original naming snapshot"
           (List.map #1 terms=nodes)
       in retired w end)
     end
-
-  (* Even Uncapped must retire on a genuine planning failure; a valid
-     staged first row must not escape when the second row is duplicate. *)
-  fun semantic_failure mode = fixture mode generous
-    (fn {graph=g,scope=s,work=w,nodes}:env =>
-      let
-        val old = G.plan_placeholders_with_policy g s
-          {nodes=nodes,remaining_work=P.Uncapped}
-        val revision = G.validation_revision g s
-        val start = charged w
-        val no = hol_error (fn () => W.with_step w (fn () =>
-          (ignore (W.plan_placeholders w g s {nodes=[hd nodes,hd nodes]})
-           handle primary as Feedback.HOL_ERR _ =>
-             (require "semantic planner failure did not retire immediately"
-                (#retired (W.audit_policy w));
-              raise primary))))
-        val _ = require "duplicate planning failure published or refunded"
-          (no andalso charged w>start+plan_overhead w andalso
-           G.validation_revision g s=revision)
-        val _ = ignore (G.mint_placeholder_terms g s old)
-      in retired w end)
 
   datatype original_owner = AOwner of A.work | WOwner of W.portfolio
   fun original_step (AOwner a) action = A.with_action a action
@@ -703,11 +539,6 @@ struct
     | original_remaining (WOwner w) = W.remaining_policy w
   fun original_lookup (AOwner a) args = A.plan_lookup_int a args
     | original_lookup (WOwner w) args = W.plan_lookup_int w args
-  (* Exact pre-coupling payer suffix, with no second remaining on A/W's
-     original route. In particular, do not replace these by policy guards. *)
-  fun original_pay (AOwner a) amount =
-        (A.validate_work a;A.charge a 16;A.charge a 32;A.charge a amount)
-    | original_pay (WOwner w) amount = W.spend_policy w amount
 
   fun original_fixture invocation cap action =
     let
@@ -747,18 +578,14 @@ struct
         val _ = require "original lookup payload or finish double debit"
           (R.int_lookup_value (base,plan)=NONE andalso
            original_charged owner=after_plan)
-        val before_old = original_charged owner
         val cap = case original_remaining owner of
             P.AtMost n => n
           | P.Uncapped => raise Fail "original fixture must be finite"
         val old = R.lookup_int (base,0,cap)
         val old_amount = #work (R.int_lookup_cost old)
-        val _ = original_pay owner old_amount
-        val after_old = original_charged owner
-      in require "original planner differs from its actual A/W payer guards"
-        (amount=old_amount andalso after_plan-start=after_old-before_old
+      in require "original planner differs from the standalone plan cost"
+        (amount=old_amount andalso after_plan-start=old_amount
          andalso R.int_lookup_value (base,old)=NONE andalso
-         original_charged owner=after_old andalso
          not (#retired (original_audit owner))) end))
 
   fun original_failure invocation =
@@ -794,15 +621,11 @@ struct
   fun run () =
     (test "Task50 R standalone/meter exact under/over" table_boundaries;
      test "Task50 R retains lookup and byte prefixes" rejected_prefixes;
-     test "Task50 R finish reservations and stale one-shots" reservations;
+     test "Task50 R finish reservations" reservations;
      test "Task50 W cumulative operations in all modes"
        (fn () => List.app cumulative modes);
      test "Task50 W first R.Limit preserves failed cumulative prefix"
        (fn () => List.app budget_prefix bounded_modes);
-     test "Task50 W h+1 first error is R.Limit with zero R prefix"
-       (fn () => List.app first_error [PricedInt,PricedFinite]);
-     test "Task50 legacy planners match original three-guard pay sequence"
-       (fn () => List.app legacy_compatibility bounded_modes);
      test "Task50 original A/W planners preserve success payer sequence"
        (fn () => List.app original_success [false,true]);
      test "Task50 original A/W first Limit preserves prefix and retires"
@@ -813,10 +636,8 @@ struct
        (fn () => List.app naming modes);
      test "Task50 G standalone/meter exact diagnostics across boundaries"
        naming_diagnostics;
-     test "Task50 G owned function child refuses before memo reuse"
+     test "Task50 G owned function child memo is cheaper"
        owned_function_child;
      test "Task50 W rejected naming keeps G diagnostic and paid prefix"
-       (fn () => List.app naming_rejection bounded_modes);
-     test "Task50 W planning failure retires even Uncapped"
-       (fn () => List.app semantic_failure modes))
+       (fn () => List.app naming_rejection bounded_modes))
 end

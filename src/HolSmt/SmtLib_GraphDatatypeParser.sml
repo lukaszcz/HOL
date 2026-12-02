@@ -12,10 +12,8 @@ struct
 
   fun install_with_policy
       {limits:SmtReplayResourcePolicy.recipe_policy,error}
-      types declarations guard
-      (session:'a F.constructed_session) record =
+      types declarations (session:'a F.constructed_session) record =
     let
-      val _ = guard ()
       val backend = #backend (#reader session)
       val admission = SmtWordGraph.new_type_admission ()
       fun admit ty = SmtWordGraph.admit_primitive_type admission ty
@@ -36,7 +34,6 @@ struct
          If the native case builder accepts the types, retain its result. *)
       fun apply recipe expected native native_parse frame token arguments =
         let
-          val _ = guard ()
           val recipe =
             if ListPair.allEq (fn (ty, argument) =>
                 Type.compare (ty, B.type_of backend argument) = EQUAL)
@@ -60,7 +57,6 @@ struct
           val built = B.construct_with_branches_with_policy backend frame
             recipe arguments
           val _ = record (#branches built)
-          val _ = guard ()
           (* As in GraphTheories.observed_schema, only successful index
              callbacks are observed. Replay uses the full native callback,
              not this typed-hole adapter or any captured graph operands. *)
@@ -147,13 +143,12 @@ struct
                 else SmtLib_Theories.decline ("<" ^ name ^ ">")
                   "wrong number of arguments"
               fun constructor_parse frame name indices arguments =
-                (guard ();
-                 if List.null indices andalso
-                    List.length arguments = List.length domains then
-                   apply constructor_recipe domains constructor_native
-                     constructor_callback frame name arguments
-                 else SmtLib_Theories.decline ("<" ^ name ^ ">")
-                   "wrong number of arguments")
+                if List.null indices andalso
+                   List.length arguments = List.length domains then
+                  apply constructor_recipe domains constructor_native
+                    constructor_callback frame name arguments
+                else SmtLib_Theories.decline ("<" ^ name ^ ">")
+                  "wrong number of arguments"
               (* A declared datatype token is authoritative. Retrying an
                  emitted-value fallback would overwrite its arity diagnostic. *)
               val _ = (#replace_source_parser session)
@@ -185,7 +180,7 @@ struct
                     ("<" ^ name ^ " " ^ token ^ ">")
                     "one constructor index and one argument expected"
               fun tester_parse frame name indices arguments =
-                (guard ();case (indices, arguments) of
+                case (indices, arguments) of
                   ([index], [_]) =>
                     let
                       val index = tester_index frame index
@@ -200,7 +195,7 @@ struct
                     end
                 | _ => tester_decline last_tester frame name token
                     indices arguments
-                    "one constructor index and one argument expected")
+                    "one constructor index and one argument expected"
               val _ = (#add_symbolic_index session) ("is", token)
               val _ = (#add_constructor_parser session) ("is", tester_parse)
               fun selector (index, (name, ty)) =
@@ -217,11 +212,11 @@ struct
                     | _ => SmtLib_Theories.decline ("<" ^ token ^ ">")
                         "one argument expected"
                   fun parse frame token indices arguments =
-                    (guard ();case (indices, arguments) of
+                    case (indices, arguments) of
                       ([], [_]) => apply recipe [hol_type] native callback
                         frame token arguments
                     | _ => SmtLib_Theories.decline ("<" ^ token ^ ">")
-                        "one argument expected")
+                        "one argument expected"
                 in (#replace_source_parser session)
                   (name, Type.--> (hol_type, ty), parse) end
               val _ = List.app selector
@@ -230,6 +225,6 @@ struct
                    selectors))
             in () end
         in List.app constructor constructors end
-    in List.app declaration (List.rev declarations);guard () end
+    in List.app declaration (List.rev declarations) end
 
 end

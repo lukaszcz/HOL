@@ -33,7 +33,7 @@ struct
       val sources=S.new graph scope 10000
         {assumptions=assumptions,goal=goal}
       val limit=case budget of NONE=>cap | SOME n=>RP.AtMost n
-      val work=W.begin_with_policy graph scope sources
+      val work=W.begin_with_policy sources
         {limits={input_limit=cap,output_limit=cap,template_limit=cap},
          work_limit=limit}
       fun run () =
@@ -45,7 +45,7 @@ struct
              goal= #node (S.goal_source sources),
              denied=denied}
           val query=GP.prepare_query_with_policy work
-            (GP.from_portfolio_with_policy work validation)
+            (GP.from_portfolio validation)
           fun open_view caller node=ignore
             (G.record_opened_view_with_policy graph caller
               (RP.AtMost 10000) node)
@@ -91,16 +91,14 @@ struct
         in index:= !index+1;SOME result end end
   fun packet bindings (e:env) text =
     CPC_GraphValueProofParser.create_packet_with_policy_from_input
-      (#work e) (#query e) (options bindings e) (#metadata e) "1.3.4"
+      (#work e) (options bindings e) (#metadata e) "1.3.4"
       (input text)
   fun graph_assertions (e:env) (data:CV.proof VP.contents) =
     let val current=GP.query_nodes_with_policy_for (#work e) (#query e)
     in W.with_step (#work e) (fn()=>
       let
         val context= #context data
-        fun guard ()=(PV.validate context;
-          G.validate_scope (#graph e) (#scope e))
-        fun tick ()=(guard ();W.spend_policy (#work e) 1)
+        fun tick ()=W.spend_policy (#work e) 1
         fun compare (left,right)=(tick ();Int.compare (left,right))
         val memo=ref (Redblackmap.mkDict compare)
         (* The actual query supplies graph IDs. Copy App DATA with sharing;
@@ -110,21 +108,20 @@ struct
           let val _=tick () val syntax=G.view (#graph e) node
               val id=G.node_id node
           in case Redblackmap.peek (!memo,id) of
-              SOME value=>(PV.usable context (#scope e) value;value)
+              SOME value=>value
             | NONE=>
                 let val value=case syntax of
-                        G.Variable _=>PV.graph_leaf context (#scope e) node
-                      | G.Constant _=>PV.graph_leaf context (#scope e) node
+                        G.Variable _=>PV.graph_leaf context node
+                      | G.Constant _=>PV.graph_leaf context node
                       | G.Application (left,right)=>
                           let val f=copy left val x=copy right
                           in PV.application context (#scope e) (f,x) end
                       | _=>raise Fail "fixture Source needs binder programme"
-                    val _=PV.usable context (#scope e) value
                     val _=tick ()
                     val _=memo:=Redblackmap.insert (!memo,id,value)
                 in value end
           end
-        fun copies []=(guard ();[])
+        fun copies []=[]
           | copies (node::rest)=(tick ();copy node::copies rest)
       in copies (#assumptions current @ [#denied current]) end)
     end
@@ -137,7 +134,7 @@ struct
               SOME(#node term)|_=>NONE)(#commands(#proof data))
           fun actual(node,copied)=case List.find(fn value=>
               case PV.corresponds_to_graph_with_policy context
-                  (#graph e)(#scope e){value=value,node=node}of
+                  (#scope e){value=value,node=node}of
                 PV.Corresponding=>true|_=>false)asserted of
               SOME value=>value|NONE=>copied
       in ListPair.map actual

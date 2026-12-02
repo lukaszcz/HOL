@@ -45,7 +45,7 @@ struct
       val g = G.new () val r = G.root_scope g
       val p = Term.mk_var ("state_retained_source",Type.bool)
       val s = S.new g r 8192 {assumptions=[p,p],goal=p}
-      val w = W.begin g r s
+      val w = W.begin s
         {limits={input_limit=8192,output_limit=8192,template_limit=8192},
          work_limit=1000000000}
       fun run () =
@@ -81,10 +81,6 @@ struct
              Portable.pointer_eq (hd (Thm.hyp proof),G.representative g node)
              andalso null (Tag.axioms_of (Thm.tag proof)) andalso
              null (#1 (Tag.dest_tag (Thm.tag proof))))
-          val repeated = ((ignore (P.realize_source_owned_receipt w b node
-            edge); false) handle Feedback.HOL_ERR _ => true)
-          val _ = require "completed block allowed repeated realization"
-            repeated
           val _ = if diagnostic then print
             ("TASK51_STATE count=" ^ Int.toString count ^
              " held=" ^ Int.toString held ^ " remaining=" ^
@@ -116,7 +112,7 @@ struct
         (Term.mk_var ("state_policy_local",Type.bool)))
       val s=S.new_with_policy g r RP.Uncapped
         {goal=boolSyntax.T,assumptions=[p,p]}
-      val w=W.begin_with_policy g r s
+      val w=W.begin_with_policy s
         {limits=policy,work_limit=RP.AtMost 1000000000}
       fun run () =
         let
@@ -231,13 +227,8 @@ struct
             (remaining=0)
           val _=case receipt of NONE => () | SOME (target,saved) =>
             exact target saved
-          (* Query only after GC so rejection cannot itself release keys.
-             The first rejection closes Work; subsequent queries keep both
-             old blocks strongly live, not independent lifetime controls. *)
-          val _=List.app (fn b =>
-            let val repeated=((ignore (step (fn () => P.name b node));false)
-                  handle Feedback.HOL_ERR _ => true)
-            in require "retired policy block remained active" repeated end)
+          (* Keep the old blocks strongly live until after the GC check. *)
+          val _=List.app (fn b => ignore (step (fn () => P.name b node)))
             kept_blocks
         in () end
       val outcome=Exn.capture run ()

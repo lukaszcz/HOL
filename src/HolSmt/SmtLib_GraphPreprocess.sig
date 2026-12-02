@@ -22,21 +22,11 @@ sig
      conversion : SmtReplayGraph.node ->
        SmtReplayCanonGraph.graph_schema option} -> validation
 
-  (* General checked dependency catalog; original source prefix unchanged. *)
-  (* Expected W before old F/GP semantic activation. No Source/Work issue. *)
-  val from_portfolio_with_work : SmtReplayInvocationWork.portfolio ->
-    SmtLib_GraphSourcePortfolio.validation -> validation
-  val validate_with_work : SmtReplayInvocationWork.portfolio ->
-    validation -> unit
-  val portfolio_validation_with_work : SmtReplayInvocationWork.portfolio ->
-    validation -> SmtLib_GraphSourcePortfolio.validation option
   (* Original Source-only final receiver; does not add CPC local Sources. *)
   val prepare_final_frontier_with_work : SmtReplayInvocationWork.portfolio ->
     validation -> {roots : SmtReplayGraph.node list} ->
     SmtReplayProof.realization_frontier
-  val assembler_with_work : SmtReplayInvocationWork.portfolio ->
-    validation -> SmtReplayProof.block ->
-    SmtReplayGraph.node -> SmtReplayProof.edge option
+  (* General checked dependency catalog; original source prefix unchanged. *)
   val from_portfolio : SmtLib_GraphSourcePortfolio.validation -> validation
   val portfolio_validation : validation ->
     SmtLib_GraphSourcePortfolio.validation option
@@ -57,35 +47,29 @@ sig
      Parsed processed assertions use these derived edges; they must not be
      added as fresh ordinary source assumptions. Other reserved closed laws
      and checked local scope assumptions may share the block. The returned
-     assembler owns a block-local cache and rejects reuse after realization. *)
+     assembler owns a block-local cache. *)
   val assembler : validation -> SmtReplayProof.block ->
     SmtReplayGraph.node -> SmtReplayProof.edge option
-  val from_portfolio_with_policy : SmtReplayInvocationWork.portfolio ->
-    SmtLib_GraphSourcePortfolio.validation -> validation
-  val validate_with_policy : SmtReplayInvocationWork.portfolio ->
-    validation -> unit
   val template_policy : validation -> SmtReplayResourcePolicy.limit option
 
-  (* Query metadata over the same authenticated preprocessing validation.
-     Assumptions preserve order and duplicate occurrences. The positive
-     Goal and its already validated denial are graph IDs, not expanded HOL
-     terms. Each call owns its Work action; do not nest in with_step. *)
+  (* Query metadata over the preprocessing validation. Assumptions
+     preserve order and duplicate occurrences. The positive Goal and its
+     denial are graph IDs, not expanded HOL terms. Each call owns its Work
+     action; do not nest in with_step. *)
   val processed_nodes_with_policy_for : SmtReplayInvocationWork.portfolio ->
     validation -> {assumptions:SmtReplayGraph.node list,
                    goal:SmtReplayGraph.node,denied:SmtReplayGraph.node}
   type graph_query
   val prepare_query_with_policy : SmtReplayInvocationWork.portfolio ->
     validation -> graph_query
-  val validate_query_with_policy : SmtReplayInvocationWork.portfolio ->
-    graph_query -> unit
   (* The actual retained preprocessing, never a caller-rebuilt Source map.
-     Owns one Work action; the Work header precedes held validation. *)
+     Owns one Work action. *)
   val query_preprocessing_with_policy_for :
     SmtReplayInvocationWork.portfolio -> graph_query -> validation
-  (* Expected Work is compared before held backing activation. This retains
-     existing Source identity only; it grants no serialization, solver,
-     native effect or new Source permission. Later graph extension is valid.
-     The returned assumption list is immutable retained data, not a copy. *)
+  (* This retains existing Source identity only; it grants no
+     serialization, solver, native effect or new Source permission. Later
+     graph extension is valid. The returned assumption list is immutable
+     retained data, not a copy. *)
   val query_nodes_with_policy_for : SmtReplayInvocationWork.portfolio ->
     graph_query ->
     {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,

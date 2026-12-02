@@ -111,7 +111,7 @@ struct
     let
       val sources = SmtReplaySource.new_with_policy g r RP.Uncapped
         {goal=boolSyntax.T,assumptions=[]}
-      val work = W.begin_with_policy g r sources
+      val work = W.begin_with_policy sources
         {limits={input_limit=RP.Uncapped,output_limit=RP.Uncapped,
                  template_limit=RP.Uncapped},work_limit=RP.AtMost 1000000}
       val outcome = Exn.capture (fn () => W.with_step work
@@ -166,8 +166,7 @@ struct
     G.imported_native_raw_geometry_observed g r
       {original=original,maximum=RP.Uncapped,observe=observe}
   fun context g r = PV.create
-    {graph=g,scope=r,validate=fn () => (),spend=fn _ => (),
-     retire=fn () => ()}
+    {graph=g,scope=r,spend=fn _ => (),retire=fn () => ()}
   fun with_context g r action =
     let val c = context g r
         val outcome = Exn.capture action c
@@ -220,7 +219,7 @@ struct
           val spent = ref (0:IntInf.int)
           fun observe amount = spent := !spent+amount
           val prior = Count.thm_count ()
-          val (actual,stats) = G.with_node_statistics g r
+          val (actual,stats) = G.with_node_statistics g
             (fn () => probe g r original observe)
           val _ = require "warm exact unfolded raw count changed"
             (expected=SOME 7 andalso actual=expected andalso !spent>7)
@@ -259,7 +258,7 @@ struct
         fun collect g r node limit step =
           if selected then
             let
-              val heads = G.record_discovery_heads g r
+              val heads = G.record_discovery_heads g
                 {heads=[],maximum=32,step=fn () => ()}
               val found = G.discover_selected_partial_with_policy g r
                 {original=node,heads=heads,maximum=RP.Uncapped,
@@ -331,7 +330,7 @@ struct
           (not saved andalso #charged (W.audit_policy work)=prior) end)
       val _ = with_work g r (fn work =>
         let val saved = G.publish_policy_native_raw_geometry_observed g r
-              {profiles=profiles @ profiles,remaining_work=RP.AtMost 600,
+              {profiles=profiles @ profiles,remaining_work=RP.AtMost 55,
                observe=W.spend_policy work}
         in require "incomplete optional batch was published or retired Work"
           (not saved andalso not (#retired (W.audit_policy work)) andalso
@@ -376,11 +375,9 @@ struct
           val sources = SmtReplaySource.new g r 100
             {goal=boolSyntax.T,assumptions=[]}
           val limits = {input_limit=100,output_limit=100,template_limit=100}
-          val work = W.begin g r sources
-            {limits=limits,work_limit=budget}
+          val work = W.begin sources {limits=limits,work_limit=budget}
           val c = PV.create
             {graph=g,scope=r,
-             validate=fn () => W.validate work g r sources limits,
              spend=fn amount => W.spend work (IntInf.toInt amount),
              retire=fn () => W.close work}
           val outcome = Exn.capture (fn () => W.with_step work (fn () =>
@@ -407,10 +404,9 @@ struct
             {goal=boolSyntax.T,assumptions=[]}
           val limits = {input_limit=100,output_limit=100,template_limit=100}
           (* raw7, initial1, RetainedGraph row1; no free variables. *)
-          val work = W.begin g r sources {limits=limits,work_limit=9}
+          val work = W.begin sources {limits=limits,work_limit=9}
           val c = PV.create
             {graph=g,scope=r,
-             validate=fn () => W.validate work g r sources limits,
              spend=fn amount => W.spend work (IntInf.toInt amount),
              retire=fn () => W.close work}
           val _ = W.with_step work (fn () =>
@@ -429,10 +425,9 @@ struct
         val sources = SmtReplaySource.new g r 100
           {goal=boolSyntax.T,assumptions=[]}
         val limits = {input_limit=100,output_limit=100,template_limit=100}
-        val work = W.begin g r sources {limits=limits,work_limit=budget}
+        val work = W.begin sources {limits=limits,work_limit=budget}
         val factory = W.create_value_factory_with_policy work
-          {graph=g,scope=r,validate_metadata=fn () => (),
-           import_limit=RP.AtMost 1,literal_limit=RP.AtMost 1,
+          {graph=g,scope=r,import_limit=RP.AtMost 1,literal_limit=RP.AtMost 1,
            binder_limit=RP.AtMost 1}
         val c = #context (W.value_factory_data_for work factory)
         val _ = W.with_step work (fn () =>
@@ -452,33 +447,30 @@ struct
           {goal=boolSyntax.T,assumptions=[]}
         val limits = RP.semantic_from_ints
           {input_limit=100,output_limit=100,template_limit=100}
-        val work = W.begin_with_policy g r sources
+        val work = W.begin_with_policy sources
           {limits=limits,work_limit=RP.Uncapped}
         val token = ref ()
         val calls = ref 0
         val c = PV.create
           {graph=g,scope=r,
-           validate=fn () => W.validate_policy work g r sources limits,
            spend=fn amount =>
              (W.spend_policy work amount;calls := !calls+1;
-              if !calls<>3 then () else
-                if failure=1 then raise Primary token
-                else if failure=2 then G.close_scope g r else ()),
+              if failure=1 andalso !calls=3 then raise Primary token
+              else ()),
            retire=fn () => W.close work}
         val outcome = Exn.capture (fn () => W.with_step work (fn () =>
           PV.import c r (RP.AtMost 1)
             (Term.mk_var ("geometry_uncapped_cold",Type.bool)))) ()
         val {charged,retired} = W.audit_policy work
         val _ = require "raw import skipped real payment or Primary"
-          (if failure<>0 then charged=2 andalso retired andalso
+          (if failure<>0 then charged=3 andalso retired andalso
              PV.failure_requires_propagation c andalso
              (case outcome of
-                Exn.Exn (Primary actual) => failure=1 andalso actual=token
-              | Exn.Exn (Feedback.HOL_ERR _) => failure=2 | _ => false)
+                Exn.Exn (Primary actual) => actual=token | _ => false)
            else charged=4 andalso not retired andalso !calls>=4 andalso
              (case outcome of Exn.Res _ => true | _ => false))
         val _ = PV.close c val _ = W.close work
-      in G.close_scope g r end) [0,1,2]
+      in G.close_scope g r end) [0,1]
 
   fun bounded_prelookup () =
     let
@@ -507,10 +499,9 @@ struct
       val sources = SmtReplaySource.new g r 100
         {goal=boolSyntax.T,assumptions=[]}
       val limits = {input_limit=100,output_limit=100,template_limit=100}
-      val work = W.begin g r sources {limits=limits,work_limit=4}
+      val work = W.begin sources {limits=limits,work_limit=4}
       val c = PV.create
         {graph=g,scope=r,
-         validate=fn () => W.validate work g r sources limits,
          spend=fn amount => W.spend work (IntInf.toInt amount),
          retire=fn () => W.close work}
       val _ = W.with_step work (fn () =>
@@ -566,59 +557,14 @@ struct
     in require "retired non-root did not take payload-free fallback"
         (probe g sibling original observe=NONE) end)
 
-  fun callbacks () =
-    let
-      val _ = fixture true (fn (g,r,original) =>
-        let val token = ref ()
-            val result = Exn.capture (fn () =>
-              probe g r original (fn _ =>
-                (G.close_scope g r;raise Primary token))) ()
-        in require "observer Primary replaced by retirement error"
-          (case result of Exn.Exn (Primary actual) => actual=token
-             | _ => false) end)
-      val _ = List.app (fn last => fixture true (fn (g,r,original) =>
-        let
-          val name = "geometry_observer_epoch"
-          val calls = ref 0
-          val _ = ignore (probe g r original (fn _ => calls := !calls+1))
-          val target = if last then !calls else 1
-          val calls = ref 0
-          val _ = require "private Type canary already exists"
-            (not (List.exists (fn declaration =>
-              #Thy declaration=Theory.current_theory ()) (Type.decls name)))
-          val _ = Theory.new_type (name,0)
-          val live = ref true
-          val epoch = Type.type_epoch ()
-          fun mutate _ =
-            (calls := !calls+1;
-             if !calls=target then
-               (Theory.delete_type name;live := false) else ())
-          val outcome = Exn.capture (fn () =>
-            require "observer epoch change leaked native geometry"
-              (rejected (fn () => ignore (probe g r original mutate)) andalso
-               not (!live) andalso Type.type_epoch ()<>epoch andalso
-               !calls=target)) ()
-          val cleanup = Exn.capture (fn () =>
-            if !live then Theory.delete_type name else ()) ()
-        in Exn.release outcome;Exn.release cleanup end)) [false,true]
-      val _ = fixture true (fn (g,r,original) =>
-        let
-          val name = "geometry_observer_term_epoch"
-          val _ = require "private Term canary already exists"
-            (not (List.exists (fn term => #Thy (Term.dest_thy_const term)=
-              Theory.current_theory ()) (Term.decls name)))
-          val _ = Theory.new_constant (name,Type.bool)
-          val live = ref true
-          val epoch = Term.term_epoch ()
-          fun mutate _ = (Theory.delete_const name;live := false)
-          val outcome = Exn.capture (fn () =>
-            require "observer Term epoch change leaked native geometry"
-              (rejected (fn () => ignore (probe g r original mutate))
-               andalso not (!live) andalso Term.term_epoch ()<>epoch)) ()
-          val cleanup = Exn.capture (fn () =>
-            if !live then Theory.delete_const name else ()) ()
-        in Exn.release outcome;Exn.release cleanup end)
-    in () end
+  fun callbacks () = fixture true (fn (g,r,original) =>
+    let val token = ref ()
+        val result = Exn.capture (fn () =>
+          probe g r original (fn _ =>
+            (G.close_scope g r;raise Primary token))) ()
+    in require "observer Primary replaced by retirement error"
+      (case result of Exn.Exn (Primary actual) => actual=token
+         | _ => false) end)
 
   (* Both policy discovery entries, compared by relations computed within
      one run: cap variants against the uncapped run, failure traces against
@@ -659,17 +605,15 @@ struct
       val cleanup = Exn.capture (G.close_scope g) r
     in case outcome of Exn.Exn primary => raise primary
       | Exn.Res value => (Exn.release cleanup;value) end
-  fun conj_heads g r = G.record_discovery_heads g r
+  fun conj_heads g r = G.record_discovery_heads g
     {heads=[#node (G.import_with_policy g r RP.Uncapped
        boolSyntax.conjunction)],maximum=32,step=fn () => ()}
   (* A head that matches no constant of the inputs. *)
-  fun neg_heads g r = G.record_discovery_heads g r
+  fun neg_heads g r = G.record_discovery_heads g
     {heads=[#node (G.import_with_policy g r RP.Uncapped
        boolSyntax.negation)],maximum=32,step=fn () => ()}
-  fun empty_heads g r = G.record_discovery_heads g r
+  fun empty_heads g = G.record_discovery_heads g
     {heads=[],maximum=32,step=fn () => ()}
-  fun refusal action = (ignore (action ());NONE)
-    handle Feedback.HOL_ERR e => SOME (Feedback.message_of e)
   fun render_profile g r p =
     let val {node,raw,inc,ann,ty,type_bytes,types} =
           G.opaque_profile_data_with_policy g r p
@@ -715,7 +659,7 @@ struct
     shaped_graph shape (fn (g,r,node) =>
       let
         val heads = case entry of Plain => NONE
-          | SelectedEmpty => SOME (empty_heads g r)
+          | SelectedEmpty => SOME (empty_heads g)
           | SelectedConj => SOME (conj_heads g r)
           | SelectedNeg => SOME (neg_heads g r)
         val run = discovery_with g r node heads maximum scan_limit
@@ -810,23 +754,6 @@ struct
       val _ = expect OpaqueRoot SelectedNeg (1,false)
     in () end
 
-  (* Selected-head validation refuses foreign and retired heads. *)
-  fun heads_validation () = shaped_graph Shared (fn (g,r,_) =>
-    let
-      val foreign_graph = G.new ()
-      val foreign_root = G.root_scope foreign_graph
-      val foreign = empty_heads foreign_graph foreign_root
-      val child = G.new_scope g r []
-      val retired = empty_heads g child
-      val _ = G.close_scope g child
-      val bad = [("foreign",foreign),("retired",retired)]
-      val outcome = Exn.capture (fn () => List.app (fn (name,held) =>
-        require (name ^ " heads were not refused by validation")
-          (isSome (refusal (fn () => G.validate_discovery_heads g r held))))
-        bad) ()
-      val cleanup = Exn.capture (G.close_scope foreign_graph) foreign_root
-    in Exn.release outcome;Exn.release cleanup end)
-
   fun run () =
     let
       val _=Count.counting_thms true
@@ -845,8 +772,6 @@ struct
            scan_boundaries;
          test "native geometry: policy discovery budgets and prefixes"
            discovery_budgets_and_prefixes;
-         test "native geometry: discovery heads validation"
-           heads_validation;
          test "native geometry: optional publication funding/Primary"
            optional_publication;
          test "native geometry: genuine cold/warm/alpha/exact count" exact;
@@ -856,15 +781,13 @@ struct
            finite_import;
          test "native geometry: production tight/funded exact payment"
            funded_factory_import;
-         test "native geometry: genuine payment/Primary/root retirement"
-           uncapped_import;
+         test "native geometry: genuine payment/Primary" uncapped_import;
          test "native geometry: bounded routing/collision fallback"
            bounded_prelookup;
          test "native geometry: callback-mutated miss/deferred bucket"
            mutated_prelookup;
          test "native geometry: foreign and sibling root" owners;
-         test "native geometry: observer Primary/return/epoch freshness"
-           callbacks)) ()
+         test "native geometry: observer Primary" callbacks)) ()
       val _=Count.counting_thms false
     in Exn.release outcome end
 end

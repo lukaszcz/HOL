@@ -32,10 +32,7 @@ struct
   fun execute_internal nested condition_closed work plan
       {validation,profiles} =
     ((let
-      val description = W.with_step work (fn () =>
-        let val saved = F.body_description_with_policy_for work plan
-            val _ = V.current_facts_with_policy_for work validation
-        in saved end)
+      val description = F.body_description plan
       val sources = W.original_sources work
       val graph = S.owning_graph sources val root = S.owning_scope sources
       val root_frame = Scope.root_with_policy work
@@ -46,7 +43,6 @@ struct
       fun unopened scope focus =
         let val actual = A.describe_with_policy_for (expected scope) focus
             val source = G.cached_opened_view graph scope (#node actual)
-            val _ = G.validate_opened_view graph scope (#node actual) source
         in OpeningNeeded (F.CheckedOpening
           {original={scope=scope,node= #node actual},
            opened={scope=scope,node= #node source}}) end
@@ -54,7 +50,6 @@ struct
         let
           val actual = A.describe_with_policy_for (expected scope) focus
           val source = G.cached_opened_view graph scope (#node actual)
-          val _ = G.validate_opened_view graph scope (#node actual) source
           val _ = case G.view graph (#node source) of G.AdmittedBinder _ => ()
             | _ => raise ERR "execute_nested"
                 "registered target is not an admitted binder"
@@ -62,7 +57,7 @@ struct
             {frame=frame,original= #node actual,opened= #node source,
              native_contract= #contract description,profiles=profiles,
              ordinal= #ordinal description,
-             check_type=F.body_check_type_with_policy_for work plan}
+             check_type=F.body_check_type plan}
           val next = A.generated_scoped_with_policy (expected scope) focus
             (#generated checked)
         in (next,#generated checked) end
@@ -119,13 +114,11 @@ struct
                 (#child actual)
               val programme = case nested of NONE =>
                   F.realize_body_with_policy work plan
-                    {validation=validation,root_frame=root_frame,
-                     parent_frame=frame,body_frame=body_frame,
-                     admission=admission,profiles=profiles}
+                    {root_frame=root_frame,body_frame=body_frame,
+                     profiles=profiles}
                 | SOME bindings => F.realize_body_with_nested_with_policy
-                    work plan {validation=validation,root_frame=root_frame,
-                      parent_frame=frame,body_frame=body_frame,
-                      admission=admission,profiles=profiles,bindings=bindings}
+                    work plan {root_frame=root_frame,body_frame=body_frame,
+                      profiles=profiles,bindings=bindings}
             in case programme of F.BodyNeeds pending => (Needs pending,NONE)
               | F.BodyLaw {fact,condition,evidence,...} =>
                 let
@@ -141,14 +134,9 @@ struct
                                native_contract= #contract description,
                                profiles=profiles,
                                ordinal= #ordinal description,
-                               check_type=
-                                 F.body_check_type_with_policy_for work plan}
-                          val closed = V.scoped_recorded_closed_with_policy
-                            work body_frame fact
-                          val actual = D.of_closed_with_policy work context
-                            closed
-                          val equation = #target
-                            (D.description_with_policy_for work context actual)
+                               check_type=F.body_check_type plan}
+                          val actual = D.of_closed (V.recorded_closed fact)
+                          val equation = #target (D.description actual)
                           val truth = G.constant graph root boolSyntax.T
                           val tautology = D.evidence_with_policy work context
                             truth
@@ -170,7 +158,7 @@ struct
                     {graph=graph,scope=scope,sources=sources,work=work,
                      ordinal=ordinal,admission=admission,body_fact=fact,
                      native_contract= #contract description,profiles=profiles,
-                     check_type=F.body_check_type_with_policy_for work plan}
+                     check_type=F.body_check_type plan}
                 in case condition of NONE =>
                     (Unconditional (L.execute_canonical_with_policy
                       (L.prepare_canonical_admitted_with_policy request)),NONE)
@@ -181,18 +169,12 @@ struct
                       val ports = L.endpoints_conditional_with_policy_for
                         {graph=graph,caller=scope,scope=scope,sources=sources,
                          work=work} converted
-                      val _ = if #condition ports=antecedent then () else
-                        raise ERR "execute" "conditional body premise changed"
                       val recording = Law.record_receipt_with_policy work
                         {frame=frame,native_contract= #contract description,
                          conversion=converted,profiles=profiles,
                          ordinal= #ordinal description,
-                         check_type=
-                           F.body_check_type_with_policy_for work plan}
-                      val _ = F.retain_recorded_with_policy work plan recording
-                      val actual = W.with_step work (fn () =>
-                        Law.recorded_with_policy_for work recording)
-                      val fact = #fact actual
+                         check_type=F.body_check_type plan}
+                      val fact = #fact (Law.recorded_data recording)
                       val held = case nested of NONE => NONE
                         | SOME _ =>
                           let
@@ -213,10 +195,8 @@ struct
                                      native_contract= #contract description,
                                      profiles=profiles,
                                      ordinal= #ordinal description,
-                                     check_type=
-                                       F.body_check_type_with_policy_for
-                                         work plan}))
-                          in SOME (F.seal_nested_with_policy work plan
+                                     check_type=F.body_check_type plan}))
+                          in SOME (F.seal_nested plan
                             {recording=recording,evidence=evidence,
                              opening=opening}) end
                     in (Conditional {fact=fact,condition=antecedent,

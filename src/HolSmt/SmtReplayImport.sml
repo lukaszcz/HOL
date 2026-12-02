@@ -278,33 +278,23 @@ struct
     bounded_size_observed_program (check_type o Term.type_of)
       observe true (fn () => ()) limit root
   datatype raw_bound = RawBound of
-    {original:Term.term,raw_upper:IntInf.int,inc_upper:IntInf.int,
-     epoch:int,symbols:int}
+    {original:Term.term,raw_upper:IntInf.int,inc_upper:IntInf.int}
   fun bounded_raw_size_bound_program observed {limit,observe} original =
-    let val epoch = Type.type_epoch ()
-        val symbols = Term.term_epoch ()
-        fun valid () =
-          if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then
-            ()
-          else raise Feedback.mk_HOL_ERR "SmtReplayImport" "raw_bound"
-            "Type or Term epoch changed"
-        fun note () = (valid ();observe ();valid ())
-        val _ = note ()
+    let val _ = observe ()
         val binders = ref 0
         fun binder_seen () =
-          (note ();binders := !binders+1)
-        fun visit_seen () = if observed then note () else ()
+          (observe ();binders := !binders+1)
+        fun visit_seen () = if observed then observe () else ()
     in case bounded_size_observed_program (fn _ => ()) visit_seen false
         binder_seen limit original of
         NONE => NONE
       | SOME count =>
-          let val _ = note ()
+          let val _ = observe ()
               val raw = IntInf.fromInt count
               val inclusive = raw+IntInf.fromInt (!binders)
-              val _ = note ()
+              val _ = observe ()
           in SOME (RawBound {original=original,
-            raw_upper=raw,inc_upper=inclusive,
-            epoch=epoch,symbols=symbols}) end
+            raw_upper=raw,inc_upper=inclusive}) end
     end
   fun bounded_raw_size_with_bound request original =
     bounded_raw_size_bound_program false request original
@@ -312,34 +302,25 @@ struct
      every actual App/leaf visit and exposed worklist operation. *)
   fun bounded_raw_size_with_bound_observed request original =
     bounded_raw_size_bound_program true request original
-  fun raw_bound_data (RawBound
-      {original,raw_upper,inc_upper,epoch,symbols}) expected =
-    if not (Portable.pointer_eq (original,expected)) then
-      raise Feedback.mk_HOL_ERR "SmtReplayImport" "raw_bound"
-        "different actual native pointer"
-    else if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then
+  fun raw_bound_data (RawBound {original,raw_upper,inc_upper}) expected =
+    if Portable.pointer_eq (original,expected) then
       {raw_upper=raw_upper,inc_upper=inc_upper}
     else raise Feedback.mk_HOL_ERR "SmtReplayImport" "raw_bound"
-      "Type or Term epoch changed"
-  fun raw_bound_subterm (saved as RawBound
-      {original,raw_upper,inc_upper,epoch,symbols}) {target,observe} =
+      "different actual native pointer"
+  fun raw_bound_subterm (RawBound {original,raw_upper,inc_upper})
+      {target,observe} =
     let
-      val _ = ignore (raw_bound_data saved original)
-      fun step () =
-        (ignore (raw_bound_data saved original);observe ();
-         ignore (raw_bound_data saved original))
-      fun visit [] = (step ();NONE)
+      fun visit [] = (observe ();NONE)
         | visit (current::rest) =
-          (step ();
+          (observe ();
            if Portable.pointer_eq (current,target) then
-             (step ();SOME (RawBound {original=target,
-               raw_upper=raw_upper,inc_upper=inc_upper,
-               epoch=epoch,symbols=symbols}))
-           else (step ();
+             (observe ();SOME (RawBound {original=target,
+               raw_upper=raw_upper,inc_upper=inc_upper}))
+           else (observe ();
              if Term.is_comb current then
-               let val _ = step ()
+               let val _ = observe ()
                    val (left,right) = Term.dest_comb current
-                   val _ = step () val _ = step ()
+                   val _ = observe () val _ = observe ()
                in visit (left::right::rest) end
              else visit rest))
     in visit [original] end

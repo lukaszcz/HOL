@@ -304,9 +304,9 @@ struct
   fun empty_int () = IntMap(0,E)
   fun empty_string () = StringSet(0,E)
   datatype 'a int_lookup = IntLookup of
-    {base : 'a int_map,answer : 'a option,cost : cost,used : bool ref}
+    {answer : 'a option,cost : cost}
   datatype string_lookup = StringLookup of
-    {base : string_set,answer : bool,cost : cost,used : bool ref}
+    {answer : bool,cost : cost}
   fun search l compare tree key =
     (view_tick l;
      case tree of E => NONE
@@ -316,44 +316,39 @@ struct
           LESS => search l compare left key
         | GREATER => search l compare right key
         | EQUAL => (spend l 1;SOME v)))
-  fun plan_lookup_int cap meter (base as IntMap(_,tree),key) =
+  fun plan_lookup_int cap meter (IntMap(_,tree),key) =
     let val l=ledger_with_meter cap meter
         val answer=search l (int_compare l) tree key
         val _=spend l 8
-    in IntLookup {base=base,answer=answer,cost=cost l,used=ref false} end
+    in IntLookup {answer=answer,cost=cost l} end
   fun lookup_int (base,key,ceiling) =
     plan_lookup_int (SOME ceiling) NONE (base,key)
   fun scope_plan_lookup_int meter args =
     plan_lookup_int NONE (SOME meter) args
-  fun plan_lookup_string cap meter (base as StringSet(_,tree),key) =
+  fun plan_lookup_string cap meter (StringSet(_,tree),key) =
     let val l=ledger_with_meter cap meter
         val answer=Option.isSome(search l (string_compare l) tree key)
         val _=spend l 8
-    in StringLookup {base=base,answer=answer,cost=cost l,used=ref false} end
+    in StringLookup {answer=answer,cost=cost l} end
   fun lookup_string (base,key,ceiling) =
     plan_lookup_string (SOME ceiling) NONE (base,key)
   fun scope_plan_lookup_string meter args =
     plan_lookup_string NONE (SOME meter) args
   fun int_lookup_cost (IntLookup {cost,...}) = cost
   fun string_lookup_cost (StringLookup {cost,...}) = cost
-  fun retire same (current,base,used) =
-    if !used then raise StalePlan
-    else (used := true;if same(current,base) then () else raise StalePlan)
-  fun int_lookup_value (current,IntLookup {base,answer,used,...}) =
-    (retire same_int (current,base,used);answer)
-  fun string_lookup_value (current,StringLookup {base,answer,used,...}) =
-    (retire same_string (current,base,used);answer)
+  fun int_lookup_value (_,IntLookup {answer,...}) = answer
+  fun string_lookup_value (_,StringLookup {answer,...}) = answer
 
   datatype 'a int_batch = IntBatch of
-    {base : 'a int_map,root : (int,'a) link,
+    {root : (int,'a) link,
      instructions : (int,'a) link list,count : int,payloads : int,
-     cost : cost,used : bool ref}
+     cost : cost}
   type 'a int_insertion = 'a int_batch
   datatype string_insertion = StringInsertion of
-    {base : string_set,root : (string,unit) link,
+    {root : (string,unit) link,
      instructions : (string,unit) link list,count : int,
-     cost : cost,used : bool ref}
-  fun plan_batch_with_meter cap meter (base as IntMap(count,tree),keys) =
+     cost : cost}
+  fun plan_batch_with_meter cap meter (IntMap(count,tree),keys) =
     let
       val l=ledger_with_meter cap meter
       val _=spend l 2
@@ -370,11 +365,11 @@ struct
            in loop rest next (if fresh then count+1 else count) (ordinal+1)
            end)
       val (root,count,n)=loop keys (Held tree) count 0
-      (* Exact bounded payload scan, array cells and wrapper, final table,
-         plan fields/ref and one-shot identity/retirement checks. *)
+      (* Exact bounded payload scan, array cells and wrapper, final table
+         and plan fields. *)
       val _=spend l (IntInf.fromInt n*3+16)
-    in IntBatch {base=base,root=root,instructions= !instructions,count=count,
-      payloads=n,cost=cost l,used=ref false} end
+    in IntBatch {root=root,instructions= !instructions,count=count,
+      payloads=n,cost=cost l} end
   fun plan_batch cap args = plan_batch_with_meter cap NONE args
   fun insert_int_batch (base,keys,ceiling) =
     plan_batch (SOME ceiling) (base,keys)
@@ -403,13 +398,12 @@ struct
         if n>0 then exact_payloads (n-1) rest else raise StalePlan
     | exact_payloads _ _ = raise StalePlan
   fun finish_int_batch
-      (current,IntBatch {base,root,instructions,count,payloads,used,...},values) =
-    (retire same_int (current,base,used);
-     exact_payloads payloads values;
+      (_,IntBatch {root,instructions,count,payloads,...},values) =
+    (exact_payloads payloads values;
      replay instructions (Array.fromList values);
      IntMap(count,read_link root))
   fun finish_int (current,plan,value) = finish_int_batch(current,plan,[value])
-  fun plan_string_with_meter cap meter (base as StringSet(count,tree),key) =
+  fun plan_string_with_meter cap meter (StringSet(count,tree),key) =
     let
       val l=ledger_with_meter cap meter
       val _=spend l 2
@@ -417,8 +411,8 @@ struct
       val (root,fresh)=set_insert l instructions (string_compare l)
                                       (Held tree) key
       val _=spend l 16
-    in StringInsertion {base=base,root=root,instructions= !instructions,
-      count=if fresh then count+1 else count,cost=cost l,used=ref false} end
+    in StringInsertion {root=root,instructions= !instructions,
+      count=if fresh then count+1 else count,cost=cost l} end
   fun plan_string cap args = plan_string_with_meter cap NONE args
   fun insert_string (base,key,ceiling) =
     plan_string (SOME ceiling) (base,key)
@@ -426,9 +420,8 @@ struct
     plan_string_with_meter NONE (SOME meter) args
   fun string_insertion_cost (StringInsertion {cost,...}) = cost
   fun finish_string
-      (current,StringInsertion {base,root,instructions,count,used,...}) =
-    (retire same_string(current,base,used);
-     replay instructions (Array.fromList []);
+      (_,StringInsertion {root,instructions,count,...}) =
+    (replay instructions (Array.fromList []);
      StringSet(count,read_link root))
 
   (* Deliberate ordinary operations on fixed handles. No quota claim;
@@ -627,13 +620,9 @@ struct
   datatype 'a list_value = HeldValue of 'a
     | ProducedValue of (int,'a) tree option ref
   datatype 'a int_listing = IntListing of
-    {base : 'a int_map,rows : (int * 'a list_value) list,
-     cost : cost,used : bool ref}
-  datatype 'a listing_phase = ListingPrepared
-    | ListingBound of 'a int_map | ListingDead
+    {rows : (int * 'a list_value) list,cost : cost}
   datatype 'a int_batch_listing = IntBatchListing of
-    {batch : 'a int_batch,rows : (int * 'a list_value) list,
-     cost : cost,phase : 'a listing_phase ref}
+    {batch : 'a int_batch,rows : (int * 'a list_value) list,cost : cost}
 
   fun listing_rows l link =
     let
@@ -661,13 +650,13 @@ struct
              in visit left row end)
     in visit link [] end
 
-  fun plan_list_int cap meter (base as IntMap(_,tree)) =
+  fun plan_list_int cap meter (IntMap(_,tree)) =
     let val l=ledger_with_meter cap meter
-        (* Held root link, final record/wrapper/ref; future empty-list case,
-           one-shot state/identity/retirement and result field accesses. *)
+        (* Held root link, final record/wrapper; future empty-list case
+           and result field accesses. *)
         val _=spend l 10
         val rows=listing_rows l (Held tree)
-    in IntListing {base=base,rows=rows,cost=cost l,used=ref false} end
+    in IntListing {rows=rows,cost=cost l} end
   fun list_int_plan (base,ceiling) =
     plan_list_int (SOME ceiling) NONE base
   fun scope_plan_list_int meter base =
@@ -682,40 +671,26 @@ struct
              if held=key then (key,value)::copy_listing rest
              else raise StalePlan
          | _ => raise StalePlan)
-  fun finish_list_int (current,IntListing {base,rows,used,...}) =
-    (retire same_int(current,base,used);copy_listing rows)
+  fun finish_list_int (_,IntListing {rows,...}) = copy_listing rows
 
-  fun plan_list_int_batch cap meter (batch as IntBatch {root,used,...}) =
+  fun plan_list_int_batch cap meter (batch as IntBatch {root,...}) =
     let val l=ledger_with_meter cap meter
-        (* Final captured batch plan/phase reference, future two phase
-           guards/state writes/binding wrapper and final empty-list case.
-           Underlying batch finish has its OWN retained authentic cost. *)
+        (* Final captured batch plan reference, future binding wrapper and
+           final empty-list case. Underlying batch finish has its OWN
+           retained authentic cost. *)
         val _=spend l 24
-        val _=if !used then raise StalePlan else ()
         val rows=listing_rows l root
-    in IntBatchListing {batch=batch,rows=rows,cost=cost l,
-      phase=ref ListingPrepared} end
+    in IntBatchListing {batch=batch,rows=rows,cost=cost l} end
   fun list_int_batch_plan (batch,ceiling) =
     plan_list_int_batch (SOME ceiling) NONE batch
   fun scope_plan_list_int_batch meter batch =
     plan_list_int_batch NONE (SOME meter) batch
   fun int_batch_listing_cost (IntBatchListing {cost,...}) = cost
   fun finish_int_batch_with_listing
-      (current,IntBatchListing {batch,phase,...},values) =
-    ((case !phase of ListingPrepared => () | _ => raise StalePlan;
-      phase := ListingDead;
-      let val table=finish_int_batch(current,batch,values)
-      in phase := ListingBound table;table end)
-     handle primary => (phase := ListingDead;raise primary))
-  fun finish_batch_list_int
-      (current,IntBatchListing {rows,phase,...}) =
-    ((case !phase of
-        ListingBound held =>
-          (phase := ListingDead;
-           if same_int(current,held) then copy_listing rows
-           else raise StalePlan)
-      | _ => (phase := ListingDead;raise StalePlan))
-     handle primary => (phase := ListingDead;raise primary))
+      (current,IntBatchListing {batch,...},values) =
+    finish_int_batch(current,batch,values)
+  fun finish_batch_list_int (_,IntBatchListing {rows,...}) =
+    copy_listing rows
   fun new_scope_meter_with_policy {limit,charged} =
     if !charged >= 0 andalso
         SmtReplayResourcePolicy.allows limit (!charged) then

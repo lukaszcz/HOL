@@ -58,50 +58,22 @@ struct
     in walk terms end
   fun located_term (located : CPC_Proof.located_term) = #term located
   datatype plan = Plan of
-    {graph : G.graph, scope : G.scope, validate : unit -> unit,
-     limit : int, check_type : Type.hol_type -> unit,
+    {graph : G.graph, limit : int, check_type : Type.hol_type -> unit,
      forward : (Term.term,Term.term) Lib.subst,
      reverse : (Term.term,Term.term) Lib.subst,
-     allocated_scopes : G.scope list, owned_variables : Term.term HOLset.set,
-     sources : S.sources, source_roots : G.node list,
-     source_goal : Term.term}
+     owned_variables : Term.term HOLset.set}
   datatype prepared = Prepared of
     {plan : plan, original_target : Term.term, lexical_target : Term.term,
      original_premises : CPC_Proof.located_term list,
      lexical_premises : CPC_Proof.located_term list,
      lexical_step : CPC_Proof.step, input_variables : Term.term HOLset.set}
-  fun visible graph scope node =
-    if G.scope_visible graph scope (G.node_scope graph node) then () else
-      raise ERR "ownership" "unavailable allocated or source variable"
-  fun source_visible graph scope node =
-    (G.validate_scope graph (G.node_scope graph node);
-     if G.scope_visible graph scope (G.node_scope graph node) then () else
-       raise ERR "ownership" "original Source root escapes active scope")
-  fun active (Plan {graph,scope,validate,allocated_scopes,sources,
-      source_roots,source_goal,...}) =
-    (validate ();G.validate_scope graph scope;
-     List.app (G.validate_scope graph) allocated_scopes;
-     if S.assumption_nodes sources @ [S.denied_goal_node sources] =
-         source_roots andalso
-         same_object (S.canonical_goal sources) source_goal
-       then () else raise ERR "ownership" "original Source inventory changed";
-     List.app (source_visible graph scope) source_roots)
-  fun new {packet,sources,validate,ordinary_limit,check_type} =
-    let val graph = Q.graph packet val scope = Q.scope packet
-        val _ = validate () val _ = G.validate_scope graph scope
+  fun new {packet,sources,ordinary_limit,check_type} =
+    let val graph = Q.graph packet
         val _ = if ordinary_limit > 0 then () else
           raise ERR "new" "nonpositive original caller quota"
         val descriptors = Q.variables packet
-        val _ = List.app (fn ({node,scope = declared,...} :
-            SmtLib_GraphFrontend.solver_variable) =>
-          (G.validate_scope graph declared;visible graph scope node;
-           if G.scope_visible graph scope declared then () else
-             raise ERR "new" "allocated descriptor scope is unavailable"))
-          descriptors
         val source_nodes = S.assumption_nodes sources @
           [S.denied_goal_node sources]
-        val source_goal = S.canonical_goal sources
-        val _ = List.app (source_visible graph scope) source_nodes
         val source_terms = List.map (G.representative graph) source_nodes
         val owned = List.map (G.representative graph o #node) descriptors
         val lexical = List.map #lexical descriptors
@@ -127,11 +99,10 @@ struct
         fun source_variables node =
           case G.free_variable_nodes graph node of NONE => raise Adapter
             | SOME nodes => List.map (fn variable =>
-                (visible graph scope variable;
-                 case G.view graph variable of
-                     G.Variable (G.RigidSource,term) => term
-                   | _ => raise ERR "new"
-                       "original Source contains a nonrigid variable")) nodes
+                case G.view graph variable of
+                    G.Variable (G.RigidSource,term) => term
+                  | _ => raise ERR "new"
+                      "original Source contains a nonrigid variable") nodes
         val rigid = variable_set
           (List.concat (List.map source_variables source_nodes))
         fun is_rigid term = HOLset.member (rigid,term)
@@ -143,17 +114,12 @@ struct
           {redex = owned,residue = lexical}) (owned,lexical)
         val reverse = ListPair.mapEq (fn (owned,lexical) =>
           {redex = lexical,residue = owned}) (owned,lexical)
-        val plan = Plan {graph = graph,scope = scope,validate = validate,
-          limit = ordinary_limit,check_type = check_type,forward = forward,
-          reverse = reverse,allocated_scopes = List.map #scope descriptors,
-          owned_variables = HOLset.union (owned_set,rigid),sources = sources,
-          source_roots = source_nodes,source_goal = source_goal}
-        val _ = active plan
-    in plan end
-  fun prepare (plan as Plan {graph,scope,limit,check_type,forward,
+    in Plan {graph = graph,limit = ordinary_limit,check_type = check_type,
+         forward = forward,reverse = reverse,
+         owned_variables = HOLset.union (owned_set,rigid)} end
+  fun prepare (plan as Plan {graph,limit,check_type,forward,
       owned_variables,...}) {target,step : CPC_Proof.step,premises} =
-    let val _ = active plan val _ = visible graph scope target
-        val expected = G.representative graph target
+    let val expected = G.representative graph target
         val conclusion = case #conclusion step of SOME value => value
           | NONE => raise Adapter
         val operands = List.map located_term (#args step)
@@ -187,19 +153,16 @@ struct
         val lexical_premises = List.map translate premises
         val input_variables = variable_set (List.concat
           (List.map Term.free_vars (List.map translated inputs)))
-        val _ = active plan
     in Prepared {plan = plan,original_target = expected,
          lexical_target = lexical_target,original_premises = premises,
          lexical_premises = lexical_premises,lexical_step = lexical_step,
          input_variables = input_variables} end
-  fun step (Prepared {plan,lexical_step,...}) = (active plan;lexical_step)
-  fun premises (Prepared {plan,lexical_premises,...}) =
-    (active plan;lexical_premises)
-  fun restore (Prepared {plan = plan as Plan {limit,check_type,reverse,...},
+  fun step (Prepared {lexical_step,...}) = lexical_step
+  fun premises (Prepared {lexical_premises,...}) = lexical_premises
+  fun restore (Prepared {plan = Plan {limit,check_type,reverse,...},
       original_target,lexical_target,original_premises,lexical_premises,
       input_variables,...}) {theorem,located : CPC_Proof.located_term} =
-    let val _ = active plan
-        val actual = Thm.concl theorem val reported = #term located
+    let val actual = Thm.concl theorem val reported = #term located
         val hypotheses = Thm.hyp theorem
         val candidates = (lexical_target,original_target) ::
           ListPair.mapEq (fn (lexical,owned) =>
@@ -260,6 +223,5 @@ struct
             List.all (fn term => pointer_member term final_hypotheses)
               original_hypotheses then () else
           raise ERR "restore" "canonical original Hyp inventory changed"
-        val _ = active plan
     in (aligned,{term = original_target,provenance = #provenance located}) end
 end

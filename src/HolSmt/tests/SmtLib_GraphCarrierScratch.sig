@@ -19,9 +19,8 @@ sig
 
      Scratch construction, matching, substitution and type instantiation
      produce DATA only. They grant no theorem, Source, parser declaration
-     or graph-construction permission. Each operation guards the borrow
-     and its retained Query operands, including successful cache hits.
-     Scratch variables cannot be exported as new Query variables.
+     or graph-construction permission. Scratch variables cannot be
+     exported as new Query variables.
 
      Substitution is simultaneous and capture avoiding. Type instantiation
      preserves binding even when distinct native variable types coalesce.

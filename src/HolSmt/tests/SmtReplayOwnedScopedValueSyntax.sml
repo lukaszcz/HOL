@@ -20,8 +20,7 @@ struct
     view:syntax -> syntax N.view,
     reachable:syntax list,cells:I.cell list,type_ports:Type.hol_type list,
     freeze:syntax N.freeze_plan}
-  datatype plan=Plan of
-    {work:W.portfolio,guard:unit -> unit,data:data}
+  datatype plan=Plan of data
   datatype preparation=Prepared of plan | Needs of requirement list
   datatype result=Finished of plan | Pending of requirement
   fun prepare expected captured=((
@@ -31,19 +30,16 @@ struct
         val held=SmtReplayOwnedScopedValueContext.data_for
           expected captured
         val values= #values held
-        val native=NC.for_work expected (#native_contract held)
+        val native=NC.for_work (#native_contract held)
         val semantic= #semantic_limits native
         val cap=IntInf.fromInt(Int.min(#template_limit semantic,
           Int.min(#input_limit semantic,#output_limit semantic)))
         val ceiling=IntInf.fromInt (#type_work_limit native)
         (* Private visitors, dictionaries/refs and closures.
            Repeated visitors/records below have their own actual quotes. *)
-        val _=W.spend_policy expected 43
-        val _=W.spend_policy expected 1
+        val _=W.spend_policy expected 42
         val native_error=ERR "native"
-        (* The captured context checks these same declaration stamps. *)
-        fun guard ()=ignore(C.data_for expected captured)
-        fun pay amount=(guard ();W.spend_policy expected amount)
+        fun pay amount=W.spend_policy expected amount
         fun tick ()=pay 1
         fun pair_compare((a,b),(c,d))=
           (tick ();case Int.compare(a,c)of EQUAL=>
@@ -51,25 +47,21 @@ struct
         fun id_compare(a,b)=(tick ();Int.compare(a,b))
         val keys=ref(Redblackmap.mkDict pair_compare)
         val serial=ref 0
-        val locked=ref false
         fun key term=
           let val actual=PV.proof_key values term val _=tick ()
           in case Redblackmap.peek(!keys,actual)of SOME id=>id | NONE=>
-            let val _=tick()
-                val _=if !locked then raise ERR "key"
-                    "syntax outside the sealed scoped inventory"else ()
-                val _=pay 4 val id= !serial
+            let val _=pay 5 val id= !serial
                 val _=serial:=id+1
                 val _=keys:=Redblackmap.insert(!keys,actual,id)
             in id end end
         fun reverse rows=
           let val _=tick ()
-              fun loop [] result=(guard ();result)
+              fun loop [] result=result
                 | loop(x::rest)result=(pay 2;loop rest(x::result))
           in loop rows [] end
-        fun map action []=(guard ();[])
+        fun map action []=[]
           | map action (x::rest)=(pay 2;action x::map action rest)
-        fun append [] tail=(guard ();tail)
+        fun append [] tail=tail
           | append(x::rest)tail=(pay 2;x::append rest tail)
         val profiles=ref(Redblackmap.mkDict id_compare)
         val ordered=ref([]:syntax list)
@@ -120,20 +112,17 @@ struct
            private inventory collector, never the caller policy callback. *)
         val _=pay 2
         val variables= #variables
-          (SmtLib_GraphValueProof.binding_frame_data_for
-            expected (#query held) (#binding held))
+          (SmtLib_GraphValueProof.binding_frame_data(#binding held))
         val binders=map (PV.proof_term values) variables
-        val names=Names.allocate guard tick pay values key native
+        val names=Names.allocate tick pay values key native
           remember_type ERR append append map map variables (#roots held)
           binders reachable
-        val _=tick()
-        val _=locked:=true
         fun view term=(tick ();case PV.proof_view values term of
             PV.ProofVariable _=>N.Atom
           | PV.ProofConstant atom=>N.Constant atom
           | PV.ProofApplication(f,x)=>N.Application(f,x)
           | _=>raise ERR "view" "unadmitted scoped syntax")
-        (* Validate every atomic image before publishing any compound
+        (* Resolve every atomic image before publishing any compound
            image. Exact graph references retain the actual free/Bound ID;
            printed names cannot supply an otherwise missing atomic port. *)
         val _=pay 5
@@ -143,30 +132,22 @@ struct
           let val _=tick()val id=key term
           in case Redblackmap.peek(!images,id)of SOME node=>node
             | NONE=>raise ERR "semantic" "missing earlier typed image"end
-        fun atomic []=guard()
+        fun atomic []=()
           | atomic(term::rest)=
             let val _=tick()
                 val actual=case PV.proof_view values term of
                     PV.ProofVariable _=>
                       (case PV.proof_graph_reference values term of
                           SOME reference=>
-                            let val _=pay 3
-                                val _=if Portable.pointer_eq
-                                    (#graph reference,#graph held)then ()
-                                  else raise ERR "semantic"
-                                    "different actual atomic graph"
-                                val node=G.closure_child_node(#graph held)
-                                  (#scope reference)(#child reference)
-                                val _=ignore(G.closure_root(#graph held)
-                                  (#child held)node)
-                            in SOME node end
+                            (pay 3;SOME(G.closure_child_node(#graph held)
+                              (#scope reference)(#child reference)))
                         | NONE=>raise Missing(NativeOpening term))
                   | _=>NONE
                 val _=case actual of NONE=>()|SOME node=>
                   (pay 2;atoms:=Redblackmap.insert(!atoms,key term,node))
             in atomic rest end
         val _=atomic reachable
-        fun compile []=guard()
+        fun compile []=()
           | compile(term::rest)=
             let val _=tick()val id=key term
                 val node=case PV.proof_view values term of
@@ -184,11 +165,11 @@ struct
         val _=compile reachable
         fun measured term=
           (tick();Redblackmap.find(!profiles,key term))
-        (* Eight fields+record, one partial Type reader and native closure.
+        (* Seven fields+record, one partial Type reader and native closure.
            The resulting N plan performs no ASSUME or user callback. *)
-        val _=pay 11
+        val _=pay 10
         val operations:syntax N.operations=
-          {guard=guard,spend=pay,key=key,type_of=PV.proof_type_of values,
+          {spend=pay,key=key,type_of=PV.proof_type_of values,
            view=view,name=names,check_type=remember_type,
            native_limits=fn()=>native}
         val _=pay 4
@@ -200,19 +181,7 @@ struct
               val ty=PV.proof_type_of values term
               val shape=case PV.proof_view values term of
                   PV.ProofVariable _=>
-                    (case PV.proof_graph_reference values term of
-                        SOME actual=>
-                          let val _=pay 3
-                              val _=if Portable.pointer_eq
-                                  (#graph actual,#graph held)then ()else
-                                raise ERR "cell" "different atomic graph"
-                              val node=G.closure_child_node (#graph held)
-                                (#scope actual)(#child actual)
-                              val _=ignore(G.closure_root (#graph held)
-                                (#child held)node)
-                          in I.Borrowed node end
-                      | NONE=>raise ERR "cell"
-                          "admitted atomic graph port changed")
+                    (tick ();I.Borrowed(Redblackmap.find(!atoms,key term)))
                 | PV.ProofConstant atom=>I.Atomic atom
                 | PV.ProofApplication(f,x)=>
                     (pay 3;I.Application(PV.proof_key values f,
@@ -221,24 +190,18 @@ struct
           in {key=actual,name=names term,hol_type=ty,body=shape}:I.cell end
         val cells=map cell reachable
         val ports=reverse(!type_ports)
-        (* Twelve data fields+record, three owner fields+constructor and
-           publication wrappers. No scoped result/Ready constructor. *)
-        val _=pay 19
+        (* Twelve data fields+record, constructor and publication
+           wrappers. No scoped result/Ready constructor. *)
+        val _=pay 16
         val data:data={context=captured,body=actual_body,
           body_profile=body_profile,key=key,name=names,
           profile=measured,semantic=image,view=view,
           reachable=reachable,cells=cells,type_ports=ports,freeze=freeze}
-        val value=Plan{work=expected,guard=guard,data=data}
-        val _=guard ()
-      in Finished value end)
+      in Finished(Plan data)end)
       handle Missing required=>
         (W.spend_policy expected 3;Pending required))) of
         Finished value=>Prepared value
       | Pending required=>Needs[required])
     handle primary=>(W.close expected;raise primary))
-  fun data_for expected (Plan{work,guard,data})=((
-    (if Portable.pointer_eq(expected,work)then ()else
-       raise ERR "data_for" "different Work portfolio";
-     guard ();data))
-    handle primary=>(W.close expected;raise primary))
+  fun data_for(Plan data)=data
 end

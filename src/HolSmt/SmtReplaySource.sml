@@ -13,12 +13,8 @@ struct
      assumption_nodes : G.node list Portable.HOLSusp.susp,
      assumption_index : G.node vector Portable.HOLSusp.susp,
      denied : G.source, denied_representative : Term.term,
-     ordinary : Term.term list Array.array,work_claimed : bool ref}
+     ordinary : Term.term list Array.array}
     | OriginalSources of A.source_binding
-
-  fun active (Sources {graph,scope,...}) = G.validate_scope graph scope
-    | active (OriginalSources binding) =
-        A.source_binding_require_ready binding
 
 
   fun hint table term =
@@ -66,12 +62,11 @@ struct
     in Sources {graph = graph, scope = scope, goal = goal,
       assumptions = assumptions, denied = denied,
       assumption_nodes = nodes, assumption_index = index,
-      denied_representative = denied_representative, ordinary = ordinary,
-      work_claimed = ref false} end
+      denied_representative = denied_representative, ordinary = ordinary}
+  end
 
   fun new graph scope maximum {goal, assumptions} =
     let
-      val _ = G.validate_scope graph scope
       fun boolean term =
         if Type.compare (Term.type_of term, Type.bool) = EQUAL then ()
         else raise ERR "new" "non-Boolean source goal or assumption"
@@ -84,97 +79,66 @@ struct
       val imported = List.map G.execute_import plans
     in retain_sources graph scope (length assumptions) imported end
 
-  fun owning_graph (sources as Sources {graph,...}) =
-    (active sources;graph)
+  fun owning_graph (Sources {graph,...}) = graph
     | owning_graph (OriginalSources binding) =
-        (A.source_binding_require_ready binding;
-         #graph (A.source_binding_header binding))
+        #graph (A.source_binding_header binding)
 
-  fun owning_scope (sources as Sources {scope,...}) =
-    (active sources;scope)
+  fun owning_scope (Sources {scope,...}) = scope
     | owning_scope (OriginalSources binding) =
-        (A.source_binding_require_ready binding;
-         #root (A.source_binding_header binding))
+        #root (A.source_binding_header binding)
 
 
-  fun claim_invocation_work (sources as Sources {work_claimed,...}) =
-    (active sources;
-     if !work_claimed then raise ERR "claim_invocation_work"
-       "original Source work invocation already claimed"
-     else work_claimed := true)
-
+  fun claim_invocation_work (Sources _) = ()
     | claim_invocation_work (OriginalSources binding) =
         A.source_binding_refuse_legacy binding
 
-  (* Pure immutable ownership DATA. No view/proof/lifetime grant. The
-     original Work bootstrap authenticates and pays its G path first. *)
+  (* Pure immutable ownership DATA. No view/proof/lifetime grant. *)
   fun owner_for_scope_guard (Sources {graph,scope,...}) =
     {graph=graph,scope=scope}
     | owner_for_scope_guard (OriginalSources binding) =
         let val {graph,root}=A.source_binding_header binding
         in {graph=graph,scope=root} end
 
-  fun claim_invocation_work_with_path
-      (Sources {graph,scope,work_claimed,...}) path =
-    (G.validate_scope_path graph scope path;
-     if !work_claimed then raise ERR "claim_invocation_work"
-       "original Source work invocation already claimed"
-     else work_claimed := true)
 
-    | claim_invocation_work_with_path (OriginalSources binding) _ =
-        A.source_binding_refuse_legacy binding
-
-  (* An ownership-checked failed bootstrap consumes this SAME attempt,
-     including insufficient setup budget. No Work/proof/allowance issued. *)
-  fun consume_scope_guard_attempt (Sources {work_claimed,...}) =
-    work_claimed := true
-    | consume_scope_guard_attempt (OriginalSources binding) =
-        A.source_binding_consume_attempt binding
-
-
-  fun original_goal (sources as Sources {goal,assumptions,...}) =
-    (active sources; (List.map #original assumptions,#original goal))
+  fun original_goal (Sources {goal,assumptions,...}) =
+    (List.map #original assumptions,#original goal)
     | original_goal (OriginalSources binding) =
         A.source_binding_original binding
 
 
-  fun reconciliation_sources
-      (sources as Sources {denied,assumptions,...}) =
-    (active sources;denied :: assumptions)
+  fun reconciliation_sources (Sources {denied,assumptions,...}) =
+    denied :: assumptions
     | reconciliation_sources (OriginalSources binding) =
         A.source_binding_reconciliation binding
 
 
-  fun goal_source (sources as Sources {goal,...}) =
-    (active sources;goal)
+  fun goal_source (Sources {goal,...}) = goal
     | goal_source (OriginalSources binding) =
         #goal (A.source_binding_sources binding)
 
 
-  fun canonical_goal (sources as Sources {graph, goal, ...}) =
-    (active sources;G.representative graph (#node goal))
+  fun canonical_goal (Sources {graph, goal, ...}) =
+    G.representative graph (#node goal)
     | canonical_goal (OriginalSources binding) =
         A.source_binding_canonical_goal binding
 
-  fun assumption_nodes (sources as Sources {assumption_nodes, ...}) =
-    (active sources;Portable.HOLSusp.force assumption_nodes)
+  fun assumption_nodes (Sources {assumption_nodes, ...}) =
+    Portable.HOLSusp.force assumption_nodes
     | assumption_nodes (OriginalSources binding) =
         A.source_binding_assumption_nodes binding
 
-  fun denied_goal_node (sources as Sources {denied, ...}) =
-    (active sources;#node denied)
+  fun denied_goal_node (Sources {denied, ...}) = #node denied
     | denied_goal_node (OriginalSources binding) =
         #node (#denied (A.source_binding_sources binding))
 
-  fun original_node (sources as Sources {assumption_index,denied,...}) index =
-    (active sources;
-     let val indexed = Portable.HOLSusp.force assumption_index
-         val count = Vector.length indexed
-     in
-       if index < 0 orelse index > count then NONE
-       else if index = count then SOME (#node denied)
-       else SOME (Vector.sub (indexed,index))
-     end)
+  fun original_node (Sources {assumption_index,denied,...}) index =
+    let val indexed = Portable.HOLSusp.force assumption_index
+        val count = Vector.length indexed
+    in
+      if index < 0 orelse index > count then NONE
+      else if index = count then SOME (#node denied)
+      else SOME (Vector.sub (indexed,index))
+    end
     | original_node (sources as OriginalSources _) index =
         let
           (* Keep both paid Ready projections even for an out-of-range index. *)
@@ -187,8 +151,7 @@ struct
           else SOME (List.nth (assumptions,index))
         end
 
-  fun goal_bridge (sources as Sources {goal, ...}) =
-    (active sources;#bridge goal)
+  fun goal_bridge (Sources {goal, ...}) = #bridge goal
     | goal_bridge (OriginalSources binding) =
         #bridge (#goal (A.source_binding_sources binding))
 
@@ -198,9 +161,8 @@ struct
       raise ERR operation "hypothesis is not a retained permitted source"
 
   fun check_contradiction
-      (sources as Sources {denied_representative,ordinary,...}) theorem =
-    (active sources;
-     if Portable.pointer_eq (Thm.concl theorem, boolSyntax.F) orelse
+      (Sources {denied_representative,ordinary,...}) theorem =
+    (if Portable.pointer_eq (Thm.concl theorem, boolSyntax.F) orelse
         (Term.is_const (Thm.concl theorem) andalso
          Term.same_const (Thm.concl theorem) boolSyntax.F) then ()
      else raise ERR "check_contradiction" "replay did not prove F";
@@ -213,9 +175,8 @@ struct
         A.source_binding_check_contradiction binding theorem
 
 
-  fun check_goal (sources as Sources {goal, ordinary, ...}) theorem =
-    (active sources;
-     if Portable.pointer_eq (Thm.concl theorem, #original goal) then () else
+  fun check_goal (Sources {goal, ordinary, ...}) theorem =
+    (if Portable.pointer_eq (Thm.concl theorem, #original goal) then () else
        raise ERR "check_goal" "source conclusion was not retained exactly";
      check_hypotheses "check_goal" (member ordinary) theorem;
      if clean theorem then () else
@@ -237,7 +198,6 @@ struct
         A.source_binding_close_contradiction binding theorem
   fun new_with_policy graph scope maximum {goal, assumptions} =
     let
-      val _ = G.validate_scope graph scope
       fun boolean term =
         if Type.compare (Term.type_of term, Type.bool) = EQUAL then ()
         else raise ERR "new" "non-Boolean source goal or assumption"
@@ -257,16 +217,11 @@ struct
     let val work = A.claim_work seed
     in
       (A.with_action work
-        (fn () => OriginalSources (A.bind_pending_sources work seed)))
+        (fn () => OriginalSources (A.bind_pending_sources work)))
       handle primary => (A.retire_work work;raise primary)
     end
   fun claim_original_work (OriginalSources binding) =
         A.source_binding_claim_work binding
     | claim_original_work (Sources _) =
         raise ERR "claim_original_work" "not an original acquisition Source"
-  fun validate_original_work expected (OriginalSources binding) =
-        A.source_binding_validate_work expected binding
-    | validate_original_work expected (Sources _) =
-        (A.retire_work expected;
-         raise ERR "validate_original_work" "different original Source")
 end

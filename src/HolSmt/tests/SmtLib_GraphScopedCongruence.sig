@@ -15,8 +15,7 @@ sig
      profiles:SmtReplayGraph.policy_opaque_profile list,ordinal:int,
      check_type:Type.hol_type -> unit} -> preparation
   (* Outside-action execution, using the original Core/native bounds and
-     genuine completed Source-free child cuts. No raw theorem is supplied.
-     Plans retain exact owner, epochs, closure lifetimes and endpoints. *)
+     genuine completed Source-free child cuts. *)
   val execute_with_policy : SmtReplayInvocationWork.portfolio -> plan ->
     SmtReplayProof.closed_fact
 end

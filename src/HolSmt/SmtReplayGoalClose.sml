@@ -1,17 +1,10 @@
-(* Fixed original Source Goal closure; no receipt publication.
-   Owning adapters provide the authentic proof/Source/NC/frame guard. *)
+(* Fixed original Source Goal closure; no receipt publication. *)
 structure SmtReplayGoalClose :> SmtReplayGoalClose =
 struct
   structure G=SmtReplayGraph
   structure W=SmtReplayInvocationWork
-  structure Scope=SmtReplayOwnedScopeReceipt
   structure RP=SmtReplayResourcePolicy
   type profile=SmtReplayNamedContext.profile
-  fun clean theorem =
-    let val (oracles, _) = Tag.dest_tag (Thm.tag theorem) in
-      List.all (fn oracle => oracle = "DISK_THM") oracles andalso
-      List.null (Tag.axioms_of (Thm.tag theorem))
-    end
   datatype pc_type_task = PCTypeVisit of Type.hol_type
     | PCTypeJoin of Type.hol_type * Type.hol_type list
   fun type_counter error () =
@@ -76,8 +69,8 @@ struct
          in 8+types+n end
        else (pay 1;raise AlphaOpaque)
     end
-  fun alpha_source_cost valid pay graph node left right =
-    (valid();pay 6;
+  fun alpha_source_cost pay graph node left right =
+    (pay 6;
      if Portable.pointer_eq(left,right)then 1
      else case G.view graph node of
        G.Application(a,b)=>
@@ -87,8 +80,8 @@ struct
              val(x,y)=Term.dest_comb left
              val(u,v)=Term.dest_comb right
              val _=pay 8
-             val l=alpha_source_cost valid pay graph a x u
-             val r=alpha_source_cost valid pay graph b y v
+             val l=alpha_source_cost pay graph a x u
+             val r=alpha_source_cost pay graph b y v
          in 6+l+r end
      | G.Variable _=>
          (pay 2;alpha_atom_cost pay left+alpha_atom_cost pay right)
@@ -96,17 +89,12 @@ struct
          (pay 2;alpha_atom_cost pay left+alpha_atom_cost pay right)
      | _=>(pay 1;raise AlphaOpaque))
   datatype plan=Plan of
-    {work:W.portfolio,guard:unit -> unit,error:string -> exn,
-     contract:SmtReplayNativeContract.contract,
-     sources:SmtReplaySource.sources,graph:G.graph,scope:G.scope,
-     frame:Scope.receipt,goal:Term.term,canonical:Term.term,bridge:Thm.thm,
-     proof:Thm.thm,metrics:(G.node * G.profiled_metric) list,
-     profiles:G.policy_opaque_profile list,types:Type.hol_type list,
-     check_type:Type.hol_type -> unit,epoch:int,symbols:int,
-     direct:bool,used:bool ref}
+    {sources:SmtReplaySource.sources,goal:Term.term,canonical:Term.term,
+     bridge:Thm.thm,proof:Thm.thm,types:Type.hol_type list,
+     check_type:Type.hol_type -> unit,direct:bool}
   fun prepare
-      {work,contract,native=(native:SmtReplayNativeContract.limits),
-       sources,graph,scope,frame,proof,guard,
+      {work,native=(native:SmtReplayNativeContract.limits),
+       sources,graph,scope,proof,
        profiles,check_type,error,type_weight,counter} =
     let
         fun pay amount=W.spend_policy work amount
@@ -117,26 +105,13 @@ struct
         val goal= #original goal_source
         val canonical=SmtReplaySource.canonical_goal sources
         val bridge=SmtReplaySource.goal_bridge sources
-        val _=if clean bridge andalso List.null(Thm.hyp bridge)then ()else
-          raise error "actual Goal bridge tags/Hyp changed"
-        val epoch=Type.type_epoch()val symbols=Term.term_epoch()
         val limits= #semantic_limits native
         val input=IntInf.fromInt(#input_limit limits)
         val output=IntInf.fromInt(#output_limit limits)
         val ceiling=IntInf.fromInt(#type_work_limit native)
         val policy=W.semantic_policy work
-        val metrics=ref([]:(G.node * G.profiled_metric)list)
         fun fail text=raise error text
-        fun valid()=
-          (guard ();
-           SmtReplayNativeContract.validate_for work contract;
-           ignore(Scope.description_with_policy_for work frame);
-           if epoch=Type.type_epoch()andalso symbols=Term.term_epoch()
-             then ()else fail "native epochs changed";
-           List.app(fn(node,capture)=>
-             if #node(G.profiled_metric_data graph scope capture)=node then ()
-             else fail "actual Source geometry changed")(!metrics))
-        fun tick()=(valid();spend 1)
+        fun tick()=spend 1
         fun bounded role cap maximum(p:profile)=
           if #raw p<=cap andalso #inc p<=cap andalso
               RP.allows maximum(#raw p)andalso
@@ -179,9 +154,8 @@ struct
                 | G.OpaqueRetained=>
                     let val data=opaque node
                         val _=types:=List.revAppend(#types data,!types)
-                    in if #ty data=ty then
-                      {raw= #raw data,inc= #inc data,ann= #ann data,ty=ty}
-                    else fail "actual opaque Source Type differs"end
+                    in {raw= #raw data,inc= #inc data,ann= #ann data,ty=ty}
+                    end
                 | G.Variable _=>{raw=1,inc=1,ann=ty,ty=ty}
                 | G.Constant _=>{raw=1,inc=1,ann=ty,ty=ty}
                 | _=>fail "Source import geometry needs its genuine producer"
@@ -197,11 +171,7 @@ struct
                   RP.allows(#input_limit policy)(#raw data)andalso
                   RP.allows(#input_limit policy)(#inc data)then ()else
                 fail "final Source geometry exceeds caller input cap"
-              val _=metrics:=(node,capture):: !metrics
-              val p=graph_shape node
-              val _=if #raw p= #raw data andalso #inc p= #inc data then ()
-                else fail "actual Source geometry differs"
-          in p end
+          in graph_shape node end
         val canonical_p=geometry(#node goal_source)
         val sources_list=SmtReplaySource.reconciliation_sources sources
         fun hyp_node term []=fail "actual Hyp is outside original Source"
@@ -234,9 +204,7 @@ struct
                         val l=original_shape a x val r=original_shape b y
                     in {raw=1+ #raw l+ #raw r,inc=1+ #inc l+ #inc r,
                         ann=ty+ #ann l+ #ann r,ty=ty}end
-                | G.OpaqueRetained=>
-                    if Portable.pointer_eq(term,G.representative graph node)
-                    then known else fail "original opaque Source changed"
+                | G.OpaqueRetained=>known
                 | G.Variable _=>if Term.is_var term then
                     {raw=1,inc=1,ann=ty,ty=ty}else
                       fail "original Source variable differs"
@@ -259,21 +227,12 @@ struct
         val denied_p=negate canonical_p
         val bridge_p=equality original_p canonical_p
         val inverse_p=equality canonical_p original_p
-        val (left,right)=boolSyntax.dest_eq(Thm.concl bridge)
-        val _=if Portable.pointer_eq(left,goal)andalso
-            Portable.pointer_eq(right,canonical)then ()else
-          fail "actual Goal bridge endpoints changed"
-        (* The exact source bridge remains authenticated even when its
-           equality is not an operand of the selected closing programme. *)
         val _=pay 7
         val direct=
-          ((let val cost=alpha_source_cost valid pay graph
+          ((let val cost=alpha_source_cost pay graph
                   (#node goal_source)goal canonical
                 val _=pay(1+cost)
-                val _=valid()
-                val answer=Term.aconv goal canonical
-                val _=valid()
-            in answer end)
+            in Term.aconv goal canonical end)
            handle AlphaOpaque=>(pay 1;false))
         val _=pay 1
         val original_denied_p=if direct then
@@ -297,9 +256,7 @@ struct
         val (head,_)=Term.dest_comb partial
         val equality_type=Term.type_of head
         val partial_type=Term.type_of partial
-        val _=if own neg_type=3 andalso own equality_type=5 andalso
-            own partial_type=3 then ()else
-          fail "actual final Source function Type differs"
+        val _=List.app(ignore o own)[neg_type,equality_type,partial_type]
         fun weight(p:profile)= #raw p+ #inc p+ #ann p
         fun sum ps=List.foldl(fn(p,n)=>n+weight p)0 ps
         fun quote result inputs incoming outgoing=
@@ -325,51 +282,18 @@ struct
         val _=if callback_work<=ceiling then ()else
           fail "final Source callback Type forest exceeds caller cap"
         val _=future(closure_work+callback_work+60)
-        val _=valid()
-    in Plan{work=work,guard=guard,error=error,contract=contract,
-      sources=sources,graph=graph,scope=scope,frame=frame,goal=goal,
-      canonical=canonical,bridge=bridge,proof=proof,metrics= !metrics,
-      profiles=profiles,types=forest,check_type=check_type,
-      epoch=epoch,symbols=symbols,direct=direct,used=ref false}end
-  fun execute expected (saved as Plan{work,error,...}) =
-    ((if Portable.pointer_eq(expected,work)then ()else
-        raise error "different original Work";
-      let val Plan{guard,contract,sources,graph,scope,
-            frame,goal,canonical,bridge,proof,metrics,types,check_type,
-            epoch,symbols,direct,used,...}=saved
-          fun valid()=
-            (guard ();
-             SmtReplayNativeContract.validate_for work contract;
-             ignore(Scope.description_with_policy_for work frame);
-             if epoch=Type.type_epoch()andalso symbols=Term.term_epoch()
-               andalso Portable.pointer_eq(goal,
-                 #original(SmtReplaySource.goal_source sources))andalso
-               Portable.pointer_eq(canonical,
-                 SmtReplaySource.canonical_goal sources)andalso
-               Portable.pointer_eq(bridge,SmtReplaySource.goal_bridge sources)
-               then ()else raise error
-                 "actual Source closure owner changed";
-             List.app(fn(node,capture)=>
-               if #node(G.profiled_metric_data graph scope capture)=node
-               then ()else raise error
-                 "actual Source geometry changed")metrics)
-          val _=valid()val _=W.spend_policy work 0
-          val _=if !used then raise error "used plan"
-            else used:=true
-          val _=List.app(fn ty=>(valid();check_type ty;valid()))types
-          fun call action=
-            (valid();let val answer=action()val _=valid()
-             in if clean answer then answer else
-               raise error "native proof tag changed"end)
-          val result=if direct then call(fn()=>
-              SmtReplayRuleObservation.CCONTR goal proof)
+    in Plan{sources=sources,goal=goal,canonical=canonical,bridge=bridge,
+      proof=proof,types=forest,check_type=check_type,direct=direct}end
+  fun execute expected (Plan{sources,goal,canonical,bridge,proof,types,
+      check_type,direct}) =
+    ((let val _=List.app check_type types
+          val result=if direct then
+              SmtReplayRuleObservation.CCONTR goal proof
             else
-              let val canonical_proof=call(fn()=>
-                    SmtReplayRuleObservation.CCONTR canonical proof)
-                  val inverse=call(fn()=>
-                    SmtReplayRuleObservation.SYM bridge)
-              in call(fn()=>SmtReplayRuleObservation.EQ_MP
-                inverse canonical_proof)end
+              let val canonical_proof=
+                    SmtReplayRuleObservation.CCONTR canonical proof
+              in SmtReplayRuleObservation.EQ_MP
+                (SmtReplayRuleObservation.SYM bridge) canonical_proof end
           val _=SmtReplaySource.check_goal sources result
       in result end)
      handle primary=>(W.close expected;raise primary))

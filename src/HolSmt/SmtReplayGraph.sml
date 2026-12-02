@@ -4,8 +4,8 @@ struct
   structure R = ReplayRedblackPrivateWork
   val _ = ReplayRedblackPrivateWork.lookup_int
   val ERR = Feedback.mk_HOL_ERR "SmtReplayGraph"
-  datatype node = Node of {owner : unit ref, id : int}
-  datatype scope = Scope of {owner : unit ref, id : int}
+  datatype node = Node of {id : int}
+  datatype scope = Scope of {id : int}
   datatype variable_kind = RigidSource | SolverFlexible | Generated | Bound
   datatype view =
       Variable of variable_kind * Term.term
@@ -19,13 +19,12 @@ struct
   (* Captured only by genuine initial admission, never reconstructed by a
      getter or adopted from a later canonical/source-anchor lookup. *)
   type admitted_binder_origin =
-    {identity : unit ref,owner : unit ref,scope : scope,first_input :
-      Term.term,
+    {scope : scope,first_input : Term.term,
      binder_term : Term.term,binder : node,frame : scope,
      body_frame : scope,body : source,node : node,first_whole : source,
      raw : IntInf.int,epoch : int,symbols : int}
   datatype binder_origin = BinderOrigin of
-    {owner : unit ref,scope : scope,original : node,whole : source,
+    {scope : scope,original : node,whole : source,
      admission : admitted_binder_origin}
   (* Only private constructors establish structural child links. The
      caller scope stays the original opened-root owner; effective child
@@ -40,15 +39,15 @@ struct
     {child : canonical_child,admission : admitted_binder_origin}
   (* Closure provenance is canonical constructor metadata, not raw Source. *)
   type binder_closure_creation =
-    {identity : unit ref,node : node,declaring_scope : scope,
+    {node : node,declaring_scope : scope,
      binder : node,binder_term : Term.term,binder_frame : scope,
      body : node,body_frame : scope}
   datatype binder_closure_record = ClosureRecord of
-    {identity : unit ref,owner : unit ref,node : node,node_frame : scope,
+    {node : node,node_frame : scope,
      creation : binder_closure_creation,
      backing : binder_closure_record option}
   datatype closure_child =
-      ClosureRoot of {owner : unit ref,caller : scope,node : node}
+      ClosureRoot of {caller : scope,node : node}
     | ClosureApplicationChild of
         {parent : closure_child,operator : bool,node : node}
     | ClosureBodyChild of
@@ -61,33 +60,26 @@ struct
   type opened_record =
     {source : source, recipe : opened_recipe, raw : IntInf.int option}
   datatype discovered_alpha = DiscoveredAlpha of
-    {owner : unit ref,scope : scope,original : node,source : source,
-     rows : (node * opened_record) list,roots : closure_child list,
-     annotation : closure_child,epoch : int,symbols : int,visits : int}
+    {original : node,source : source,annotation : closure_child,
+     visits : int}
   type identity_opened_record =
-    {source : source,roots : closure_child list,guard : unit -> unit}
+    {source : source,roots : closure_child list}
   datatype partial_recipe =
       PartialAtom of node * source
     | PartialRetained of node * source
     | PartialFull of node * source
     | PartialApplication of node * source * partial_recipe * partial_recipe
   datatype partial_discovery = PartialDiscovery of
-    {owner : unit ref,scope : scope,original : node,
-     recipe : partial_recipe option,guard : unit -> unit}
-  (* [held] caches the distinct row node scopes once every row passed;
-     only their visibility can change in a legacy graph. *)
+    {scope : scope,original : node,recipe : partial_recipe option}
   datatype discovery_heads = DiscoveryHeads of
-    {owner : unit ref,identity : unit ref,scope : scope,
-     epoch : int,symbols : int,
-     rows : (node * KernelSig.kernelid * int) list,
-     held : scope list option ref}
+    {rows : (node * KernelSig.kernelid * int) list}
   datatype selected_partial_discovery = SelectedPartialDiscovery of
     {heads : discovery_heads,plan : partial_discovery}
   datatype opaque_profile = OpaqueProfile of
-    {owner : unit ref,scope : scope,node : node,original : Term.term,
+    {scope : scope,node : node,
      raw : int,inc : int,ann : IntInf.int,ty : IntInf.int,
      type_bytes : IntInf.int,types : Type.hol_type list,
-     ready : unit -> bool,guard : unit -> unit}
+     ready : unit -> bool}
   (* Projection DATA is captured by the completed no-op scanner. It never
      opens an opaque binder or claims that its whole body is bounded. *)
   datatype opaque_projection_path =
@@ -103,9 +95,8 @@ struct
       CarrierPartial of {plan : partial_discovery,recipe : partial_recipe,
                          annotation : closure_child}
     | CarrierFull of discovered_alpha
-    | CarrierIdentity of {owner : unit ref,scope : scope,original : node,
-        source : source,annotation : closure_child,
-        epoch : int,symbols : int}
+    | CarrierIdentity of {original : node,source : source,
+        annotation : closure_child}
   datatype origin = ImportedSource | ConstructedSyntax
   datatype role = Atom | Conjunction | Disjunction | Clause | Context
                 | Let | ProofBoundary
@@ -135,11 +126,11 @@ struct
     {types:(type_key,int) Redblackmap.dict ref,
      keys:(key,node) Redblackmap.dict ref,
      entries:(int * entry) option array,
-     frames:(int * frame * IntInf.int) array,
+     frames:(int * frame) array,
      metrics:(int,(IntInf.int * IntInf.int) option) Redblackmap.dict ref,
      recent:(Type.hol_type * int) list ref}
   type paid_index_state =
-    {owner:unit ref,root:scope,meter:R.scope_meter,epoch:int,symbols:int,
+    {root:scope,meter:R.scope_meter,
      types:int R.graph_key_map ref,keys:node R.graph_key_map ref,
      recent:(Type.hol_type * int) list ref,
      empty_placeholders:Term.term R.int_map}
@@ -152,7 +143,7 @@ struct
     {node_creations : IntInf.int,node_accesses : IntInf.int,
      intern_hits : IntInf.int,intern_misses : IntInf.int,total_nodes : int}
   type graph =
-    {owner : unit ref, next : int ref, next_scope : int ref,
+    {next : int ref, next_scope : int ref,
      node_observation : node_observation option ref,
      scope_retirements : IntInf.int ref,
      validation_changes : IntInf.int ref,
@@ -221,13 +212,12 @@ struct
       (SOME x, SOME y) => SOME (plus 1 (plus x y))
     | _ => NONE
   fun new () : graph =
-    let val owner = ref ()
-        val root_active = ref true
+    let val root_active = ref true
         val vacant = {parent = NONE,active = ref false,
           bindings = Redblackmap.mkDict
             (pair_compare String.compare Int.compare)}
     in
-      {owner = owner, next = ref 0, next_scope = ref 1,
+      {next = ref 0, next_scope = ref 1,
        node_observation = ref NONE,
        scope_retirements = ref 0,
        validation_changes = ref 0,
@@ -243,10 +233,8 @@ struct
           types=ref (Redblackmap.mkDict type_compare),
           entries=Array.array (256,NONE),
           (* 256 scope hints keyed by the low 8 ID bits; each vacant
-             slot holds an ID that never maps to that slot. The third
-             field is the retirement count at which check_scope last
-             completed for that scope, ~1 if never. *)
-          frames=Array.tabulate (256,fn slot => (slot+1,vacant,~1)),
+             slot holds an ID that never maps to that slot. *)
+          frames=Array.tabulate (256,fn slot => (slot+1,vacant)),
           metrics=ref (Redblackmap.mkDict Int.compare),recent=ref []},
        imports = Array.array (4093, []),
        native_raw_geometry = ref [],
@@ -268,12 +256,12 @@ struct
        equalities = ref (Redblackmap.mkDict
          (pair_compare Int.compare Int.compare))}
     end
-  fun root_scope (g : graph) = Scope {owner = #owner g, id = 0}
+  fun root_scope (g : graph) = Scope {id=0}
   (* Slot of an ID in the 256-entry legacy hints: [id mod 256]. *)
   fun hint_slot id = Word.toIntX (Word.andb (Word.fromInt id,0w255))
   fun legacy_scope_frame (g : graph) frames slot id =
     case R.peek_int (!(#scopes g),id) of
-        SOME frame => (Array.update (frames,slot,(id,frame,~1));frame)
+        SOME frame => (Array.update (frames,slot,(id,frame));frame)
       | NONE => raise ERR "scope" "unknown scope"
   fun scope_frame (g : graph) (Scope {id,...}) =
     case #indices g of
@@ -285,238 +273,28 @@ struct
                  authoritative; paid programmes stay unchanged. *)
               val frames = #frames state
               val slot = hint_slot id
-              val (saved,frame,_) = Array.sub (frames,slot)
+              val (saved,frame) = Array.sub (frames,slot)
             in if saved = id then frame
                else legacy_scope_frame g frames slot id
             end
       | PaidIndices p =>
           let val meter= #meter p
               val _=R.scope_meter_charge meter 64
-              val _=if Type.type_epoch ()= #epoch p andalso
-                  Term.term_epoch ()= #symbols p then () else
-                raise ERR "paid_indices" "Type or Term epoch changed"
           in case R.scope_lookup_int meter (!(#scopes g),id) of
               SOME frame => frame
             | NONE => raise ERR "scope" "unknown scope" end
-  (* Genuine immutable Scope records; only their active refs can retire.
-     New scopes append new keys. Retain this actual path after quoting the
-     private fixed-map lookups; no caller scope/guard program is adopted. *)
-  datatype scope_path = ScopePath of
-    {owner:unit ref,scope:scope,frames:bool ref list,
-     setup:IntInf.int,validation:IntInf.int}
-  fun scope_path_setup_work (ScopePath {setup,...}) = setup
-  fun scope_path_validation_work (ScopePath {validation,...}) = validation
-  fun prepare_scope_path (g:graph) caller {remaining_work} =
-    let
-      val _ = if remaining_work >= 2 then () else
-        raise ERR "prepare_scope_path" "remaining Work cannot create meter"
-      val ceiling = IntInf.fromInt remaining_work
-      val used = ref (2:IntInf.int)
-      fun spend amount =
-        if amount >= 0 andalso amount <= ceiling - !used then
-          used := !used+amount else
-          raise ERR "prepare_scope_path" "original remaining Work exhausted"
-      fun tick () = spend 1
-      val _ = tick ()
-      val table = !(#scopes g)
-      fun capture (current as Scope {id,...}) =
-        let val _ = spend 4
-            val _ = tick ()
-            val lookup = R.lookup_int (table,id,ceiling - !used)
-            val _ = tick ()
-            val _ = spend (#work (R.int_lookup_cost lookup))
-            val _ = spend 2
-            val frame = case R.int_lookup_value (table,lookup) of
-                SOME value => value | NONE =>
-                  raise ERR "prepare_scope_path" "unknown scope"
-            val _ = tick ()
-            val parent = #parent frame
-            val _ = tick ()
-            val (tail,future) = case parent of NONE =>
-                (tick ();([],1:IntInf.int))
-              | SOME outer => capture outer
-            (* Ref selection, private cons, return pair; every future
-               retained frame has list-pattern/ref-read/branch events. *)
-            val _ = spend 4
-        in (#active frame::tail,future+3) end
-      val (frames,validation) = capture caller
-      (* Owner and caller comparisons/branches precede every held frame. *)
-      val _ = spend 1
-      val validation = validation+5
-      val _ = spend 3
-    in ScopePath {owner= #owner g,scope=caller,frames=frames,
-      setup= !used,validation=validation} end
-  fun validate_scope_path (g:graph) caller
-      (ScopePath {owner,scope,frames,...}) =
-    if owner = #owner g andalso caller = scope then
-      let fun alive [] = ()
-            | alive (active::rest) =
-                if !active then alive rest else
-                  raise ERR "scope" "scope is closed"
-      in alive frames end
-    else raise ERR "scope" "scope path belongs to another graph/caller"
-
-  (* DATA only. SAME graph/caller live path is validated on EVERY read.
-     No current scope-map lookup, Work grant or retained liveness lease. *)
-  fun scope_path_revision_work path =
-    scope_path_validation_work path + 3
-  fun validation_revision_with_scope_path (g:graph) caller path =
-    (validate_scope_path g caller path;!(#validation_changes g))
-
-  (* Same-counter setup for genuine Backend programs. Each private field,
-     lookup and retained cell is paid before effect. This is not a second
-     Work allowance; the opaque meter is captured by the original Work. *)
-  fun prepare_shared_scope_path (g:graph) caller meter =
-    let
-      val initial = R.scope_meter_charged meter
-      val _ = R.scope_meter_charge meter 2
-      val table = !(#scopes g)
-      fun capture (current as Scope {id,...}) =
-        let
-          val _ = R.scope_meter_charge meter 4
-          val _ = R.scope_meter_charge meter 2
-          val frame = case R.scope_lookup_int meter (table,id) of
-              SOME value => value | NONE =>
-                raise ERR "prepare_shared_scope_path" "unknown scope"
-          val _ = R.scope_meter_charge meter 2
-          val (tail,chain,future) = case #parent frame of NONE =>
-              (R.scope_meter_charge meter 2;([],[],1:IntInf.int))
-            | SOME parent => capture parent
-          val _ = R.scope_meter_charge meter 6
-        in (#active frame::tail,current::chain,future+3) end
-      val (frames,chain,validation) = capture caller
-      val _ = R.scope_meter_charge meter 6
-      val path = ScopePath {owner= #owner g,scope=caller,frames=frames,
-        setup=IntInf.fromInt (R.scope_meter_charged meter-initial),
-        validation=validation+5}
-    in (path,chain) end
-
-  datatype binding_scope_path = BindingScopePath of
-    {owner:unit ref,active:scope,required:scope,
-     active_path:scope_path,required_path:scope_path,
-     visible:bool,validation:IntInf.int}
-  fun binding_scope_path_work
-      (BindingScopePath {validation,...}) = validation
-  fun prepare_binding_scope_path (g:graph) active required meter =
-    let
-      val (active_path,chain) = prepare_shared_scope_path g active meter
-      val (required_path,_) = prepare_shared_scope_path g required meter
-      fun contains [] = (R.scope_meter_charge meter 1;false)
-        | contains (current::rest) =
-            (R.scope_meter_charge meter 3;
-             current = required orelse contains rest)
-      val visible = contains chain
-      val _ = R.scope_meter_charge meter 8
-      val validation = scope_path_validation_work active_path +
-        scope_path_validation_work required_path + 8
-    in BindingScopePath {owner= #owner g,active=active,required=required,
-      active_path=active_path,required_path=required_path,visible=visible,
-      validation=validation} end
-  fun validate_binding_scope_path (g:graph) active required
-      (BindingScopePath {owner,active=held,required=original,
-        active_path,required_path,visible,...}) =
-    if owner = #owner g andalso active = held andalso required = original then
-      (validate_scope_path g active active_path;
-       validate_scope_path g required required_path;
-       if visible then () else
-         raise ERR "binding_scope_path" "not in genuine ancestor path")
-    else raise ERR "binding_scope_path" "different graph or visibility pair"
-
-
-  fun check_scope (g : graph) scope =
-    case scope of Scope {owner,id=0} =>
-      let
-        (* Only this graph's genuine root has no ancestor. The active cell
-           aliases its actual frame, so retirement is read afresh below.
-           Paid root tariff64 covers Scope/indices dispatch, field/payload
-           holds, owner/epoch checks, active read/branch and return or ERR;
-           there is no map comparison or ancestor walk to invoice. Keep
-           billing and authentication before liveness, as in scope_frame. *)
-        val _ = case #indices g of
-            LegacyIndices _ =>
-              if owner <> #owner g then
-                raise ERR "scope" "scope belongs to a different graph"
-              else ()
-          | PaidIndices p =>
-              let val meter= #meter p
-                  val _=R.scope_meter_charge meter 64
-                  val _=if owner= #owner g then () else
-                    raise ERR "scope" "scope belongs to a different graph"
-                  val _=if #owner p= #owner g then () else
-                    raise ERR "paid_indices" "different graph owner"
-                  val _=if Type.type_epoch ()= #epoch p andalso
-                      Term.term_epoch ()= #symbols p then () else
-                    raise ERR "paid_indices" "Type or Term epoch changed"
-              in () end
-      in
-        if not (!(#root_active g)) then
-          raise ERR "scope" "scope is closed"
-        else ()
-      end
-    | Scope {owner,id} =>
-      (case #indices g of
-          LegacyIndices state =>
-            let
-              (* A legacy frame's active cell is cleared only by
-                 close_scope, which also advances scope_retirements, and
-                 parent links never change. A walk that completed at the
-                 current count therefore still succeeds. *)
-              val frames = #frames state
-              val slot = hint_slot id
-              val retirements = !(#scope_retirements g)
-              val (saved,_,checked) = Array.sub (frames,slot)
-            in
-              if saved = id andalso checked = retirements andalso
-                 owner = #owner g then ()
-              else
-                (check_scope_frame g scope;
-                 case Array.sub (frames,slot) of (held,frame,_) =>
-                   if held = id then
-                     Array.update (frames,slot,(id,frame,retirements))
-                   else ())
-            end
-        | PaidIndices _ => check_scope_frame g scope)
-  and check_scope_frame g (scope as Scope {owner,...}) =
-    if owner <> #owner g then
-      raise ERR "scope" "scope belongs to a different graph"
-    else
-    let val {parent,active,...} = scope_frame g scope in
-      if not (!active) then raise ERR "scope" "scope is closed"
-      else case parent of NONE => () | SOME parent => check_scope g parent
-    end
-  val validate_scope = check_scope
   fun observe_node (g : graph) select =
     case !(#node_observation g) of NONE => ()
       | SOME (NodeObservation fields) =>
           let val cell = select fields in cell := !cell+1 end
-  (* A node's scope is an immutable entry field. Only fresh node identifiers
-     are appended; this typed lookup accepts no caller payload or scope. *)
-  fun binding_node_scope (g:graph) (Node {id,...}) meter =
-    let
-      val _ = R.scope_meter_charge meter 4
-      val _ = R.scope_meter_charge meter 2
-      val table = !(#nodes g)
-      val fields = case R.scope_lookup_int meter (table,id) of
-          SOME fields => fields | NONE =>
-            raise ERR "binding_node_scope" "unknown node"
-      val _ = R.scope_meter_charge meter 7
-      val _ = observe_node g #accesses
-    in #scope fields end
 
-
-  fun with_node_statistics (g : graph) scope action =
+  fun with_node_statistics (g : graph) action =
     let
       val fields = {creations = ref (0 : IntInf.int),
         accesses = ref (0 : IntInf.int),hits = ref (0 : IntInf.int),
         misses = ref (0 : IntInf.int)}
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
       val _ = #node_observation g := SOME (NodeObservation fields)
-      val outcome = Exn.capture (fn () =>
-        let val result = action ()
-            val _ = if Type.type_epoch () = epoch andalso
-                Term.term_epoch () = symbols then () else
-              raise ERR "with_node_statistics" "observation epoch retired"
-        in result end) ()
+      val outcome = Exn.capture action ()
       val _ = #node_observation g := NONE
     in case outcome of Exn.Exn primary => raise primary
       | Exn.Res result =>
@@ -531,31 +309,23 @@ struct
     if scope = ancestor then true else
     case #parent (scope_frame g scope) of NONE => false
       | SOME parent => descendant g parent ancestor
-  fun scope_visible g active (required as Scope {owner,...}) =
-    (check_scope g active;
-     if owner <> #owner g then
-       raise ERR "scope" "scope belongs to a different graph"
-     else if !(#active (scope_frame g required)) then
-       descendant g active required
-     else false)
-  (* DATA invalidation witness, not admission or Work credit. Old node
-     geometry is immutable. Every publication that can change an existing
-     guard's registry lookup, and every scope retirement, advances it. *)
+  (* A closed required scope is never visible. *)
+  fun scope_visible g active required =
+    !(#active (scope_frame g required)) andalso descendant g active required
+  (* DATA change counter, not admission or Work credit. Every publication
+     to the graph's registries and every scope retirement advances it. *)
   fun validation_change (g : graph) =
     #validation_changes g := !(#validation_changes g) + 1
-  fun validation_revision (g : graph) caller =
-    (check_scope g caller;!(#validation_changes g))
-  fun unpriced_validation_revision (g : graph) caller =
+  fun validation_revision (g : graph) = !(#validation_changes g)
+  fun unpriced_validation_revision (g : graph) =
     case #indices g of
-      LegacyIndices _ => SOME (validation_revision g caller)
+      LegacyIndices _ => SOME (validation_revision g)
     | PaidIndices _ => NONE
-  fun scope_retirement_epoch (g : graph) caller =
-    (check_scope g caller;!(#scope_retirements g))
+  fun scope_retirement_epoch (g : graph) = !(#scope_retirements g)
   fun close_scope (g : graph) (Scope {id,...}) =
     let
-        (* Retirement is cleanup, not a productive semantic lookup. It must
-           work after the captured meter or Type/Term epoch has retired.
-           Use THIS exact frame without reopening paid indices or touching
+        (* Retirement is cleanup, not a productive semantic lookup. Use
+           THIS exact frame without reopening paid indices or touching
            any other store. Ordinary scope_frame stays paid. *)
         val frame = case R.peek_int (!(#scopes g),id) of
             SOME frame => frame
@@ -598,33 +368,11 @@ struct
   fun origin g node = if Option.isSome (source_anchor g node) then
       ImportedSource else ConstructedSyntax
 
-  fun usable g scope (node as Node {owner,...}) =
-    let val _ = if owner = #owner g then () else
-          raise ERR "node" "node belongs to a different graph"
-        val fields = entry g node in
-      if scope_visible g scope (#scope fields) then () else
-        raise ERR "scope" "node is outside the active scope"
-    end
-
   type paid_index_snapshot =
     {types:int R.graph_key_map,keys:node R.graph_key_map,
      recent:(Type.hol_type * int) list,nodes:entry R.int_map,
      scopes:frame R.int_map,reserved:R.string_set,next:int,
      next_scope:int,retirements:IntInf.int,revision:IntInf.int}
-  fun paid_indices_live (g:graph) (p:paid_index_state) =
-    (R.scope_meter_charge (#meter p) 128;
-     if #owner p= #owner g then () else
-       raise ERR "paid_indices" "different graph owner";
-     if #root p=root_scope g then () else
-       raise ERR "paid_indices" "different original root";
-     if Type.type_epoch ()= #epoch p andalso
-         Term.term_epoch ()= #symbols p then () else
-       raise ERR "paid_indices" "Type or Term epoch changed";
-     check_scope g (#root p))
-  fun validate_semantic_scope (g:graph) scope =
-    (check_scope g scope;
-     case #indices g of LegacyIndices _ => ()
-       | PaidIndices p => paid_indices_live g p)
   fun paid_index_snapshot (g:graph) (p:paid_index_state) =
     (R.scope_meter_charge (#meter p) 128;
      {types= !(#types p),keys= !(#keys p),recent= !(#recent p),
@@ -753,7 +501,7 @@ struct
     let val meter= #meter p
         val _=R.scope_meter_charge meter 128
         val id= #next saved
-        val node=Node {owner= #owner g,id=id}
+        val node=Node {id=id}
         val next=id+1
         val nodes=R.scope_put_int meter (#nodes saved,id,fields)
     in (node,next,nodes) end
@@ -811,7 +559,7 @@ struct
     case #indices g of
         LegacyIndices _ =>
           let val id= !(#next g)
-              val node=Node {owner= #owner g,id=id}
+              val node=Node {id=id}
           in validation_change g;#next g := id+1;
              #nodes g := R.put_int (!(#nodes g),id,fields);
              observe_node g #creations;node end
@@ -918,7 +666,7 @@ struct
         (Redblackmap.mkDict (pair_compare String.compare Int.compare))
         bindings
       val id = !(#next_scope g)
-      val scope = Scope {owner = #owner g, id = id}
+      val scope = Scope {id=id}
     in
       validation_change g;#next_scope g := id + 1;
       #scopes g := R.put_int (!(#scopes g), id,
@@ -941,7 +689,7 @@ struct
                Redblackmap.insert (table,key,node)) previous bindings end
       val table = collect lexical
       val id = !(#next_scope g)
-      val scope = Scope {owner = #owner g,id = id}
+      val scope = Scope {id=id}
     in validation_change g;#next_scope g := id+1;
        #scopes g := R.put_int (!(#scopes g),id,
          {parent = SOME construction,active = ref true,bindings = table});
@@ -1329,21 +1077,12 @@ struct
     in !active andalso (case parent of NONE => true
       | SOME outer => partial_scope_live g outer) end
   fun partial_record_live (g : graph)
-      (ClosureRecord {owner,node_frame,creation,backing,...}) =
-    owner = #owner g andalso partial_scope_live g node_frame andalso
+      (ClosureRecord {node_frame,creation,backing,...}) =
+    partial_scope_live g node_frame andalso
     partial_scope_live g (#declaring_scope creation) andalso
     partial_scope_live g (#binder_frame creation) andalso
     partial_scope_live g (#body_frame creation) andalso
     (case backing of NONE => true | SOME older => partial_record_live g older)
-  fun checked_opaque_profile (g : graph) scope
-      (OpaqueProfile {owner,scope = held,node,original,guard,...}) =
-    if owner = #owner g then
-      (check_scope g scope;usable g scope node;check_scope g held;
-       if scope_visible g scope held andalso
-           Portable.pointer_eq (original,representative g node) then () else
-         raise ERR "opaque_profile_data" "different retained frame/term";
-       guard ())
-    else raise ERR "opaque_profile_data" "foreign graph profile"
   fun opaque_profile_data (_ : graph) (_ : scope)
       (OpaqueProfile {node,raw,inc,ann,ty,type_bytes,types,...}) =
     {node = node,raw = raw,inc = inc,ann = ann,ty = ty,
@@ -1631,27 +1370,25 @@ struct
       val binder_frame = node_scope g binder
       val node = abstraction g scope maximum (binder,body)
       val creation : binder_closure_creation =
-        {identity = ref (),node = node,declaring_scope = scope,
+        {node = node,declaring_scope = scope,
          binder = binder,binder_term = representative g binder,
          binder_frame = binder_frame,body = body,body_frame = body_frame}
-      val record = ClosureRecord {identity = ref (),owner = #owner g,
-        node = node,node_frame = scope,creation = creation,backing = NONE}
+      val record = ClosureRecord {node = node,node_frame = scope,
+        creation = creation,backing = NONE}
       val next = Redblackmap.insert (!(#binder_closures g),node_id node,record)
       val _ = validation_change g
       val _ = #binder_closures g := next
     in node end
 
   (* Copy ONLY an already recorded creation; no lookup by Term/raw spelling.
-     New node scope and original creation/backing scopes remain distinct.
-     A retired backing still cannot pass the read-only closure guards. *)
+     New node scope and original creation/backing scopes remain distinct. *)
   fun carry_binder_closure (g : graph) scope original target =
     if original = target then () else
     case Redblackmap.peek (!(#binder_closures g),node_id original) of
         NONE => ()
       | SOME (record as ClosureRecord {creation,...}) =>
-          let val copied = ClosureRecord {identity = ref (),owner = #owner g,
-                node = target,node_frame = scope,creation = creation,
-                backing = SOME record}
+          let val copied = ClosureRecord {node = target,node_frame = scope,
+                creation = creation,backing = SOME record}
               val next = Redblackmap.insert
                 (!(#binder_closures g),node_id target,copied)
           in validation_change g;#binder_closures g := next end
@@ -1764,7 +1501,7 @@ struct
           (* All these are the actual held values used above. Publish only
              AFTER the whole source bridge passes its endpoint checks. *)
           val admission : admitted_binder_origin =
-            {identity = ref (),owner = #owner g,scope = scope,
+            {scope = scope,
              first_input = original,
              binder_term = binder_term,binder = binder,frame = frame,
              body_frame = body_frame,body = body,node = node,
@@ -1850,59 +1587,10 @@ struct
            in record end)
     in #source (visit original) end
 
-  fun validate_discovered_view (g : graph) scope original
-      (candidate : source) =
-    let
-      val _ = check_scope g scope
-      val _ = usable g scope original
-      val _ = usable g scope (#node candidate)
-      fun key node = (scope_id scope,node_id node)
-      val {source,recipe,...} = case Redblackmap.peek
-          (!(#opened_views g),key original) of SOME record => record
-        | NONE => raise ERR "validate_opened_view"
-            "unrecorded opened Source view"
-      val _ = if #node source = #node candidate andalso
-          Portable.pointer_eq (#original source,#original candidate) andalso
-          Portable.pointer_eq (#bridge source,#bridge candidate) then ()
-        else raise ERR "validate_opened_view" "opened Source recipe differs"
-      fun child node = case Redblackmap.peek
-          (!(#opened_views g),key node) of SOME record => #node (#source
-            record)
-        | NONE => raise ERR "validate_opened_view" "missing recorded child"
-      val ok = case (recipe,view g original,view g (#node source)) of
-          (OpenedApplication (f,x),Application (ofn,ox),
-           Application (rf,rx)) =>
-             f = ofn andalso x = ox andalso child f = rf andalso child x = rx
-        | (OpenedBinder _,OpaqueRetained,AdmittedBinder _) => true
-        | (OpenedAtom,Application _,_) => false
-        | (OpenedAtom,OpaqueRetained,_) => false
-        | (OpenedAtom,_,_) => original = #node source
-        | _ => false
-    in if ok then () else
-      raise ERR "validate_opened_view" "opened recipe constructors differ"
-    end
-
-  (* A separate private identity recipe cannot replace the first import,
-     ordinary opened recipe or raw binder origin. Its proof comes only from
-     the closure executor or private partial discovery; path guards survive. *)
   fun same_source (a : source) (b : source) =
     #node a = #node b andalso
     Portable.pointer_eq (#original a,#original b) andalso
     Portable.pointer_eq (#bridge a,#bridge b)
-  fun validate_opened_view (g : graph) scope original (candidate : source) =
-    let val _ = check_scope g scope val _ = usable g scope original
-        val _ = usable g scope (#node candidate)
-        val rows = case Redblackmap.peek (!(#identity_views g),
-          (scope_id scope,node_id original)) of SOME rows => rows | NONE => []
-        (* All matches guard, even if a kernel shares identical REFL data.
-           A copied field record cannot drop one of the held lifetimes. *)
-        fun matches [] seen = seen
-          | matches ((row : identity_opened_record)::rest) seen =
-              if same_source (#source row) candidate then
-                ((#guard row) ();matches rest true) else matches rest seen
-    in if matches rows false then () else
-      validate_discovered_view g scope original candidate
-    end
 
   (* Recover only the actual private import and opened-view records.
      This getter creates no view and never changes the first source anchor. *)
@@ -1923,47 +1611,6 @@ struct
         | NONE => raise ERR "imported_opened_source" "missing opened import"
     in (imported,opened) end
 
-  (* Metadata-only guarded handle. No destructor, proof decoding, import
-     or kernel operation occurs on this path. In particular, body_frame
-     is never inferred from the possibly ancestor-owned body node. *)
-  fun checked_binder_origin (g : graph) scope
-      (BinderOrigin {owner,scope = held,original,whole,admission}) =
-    let
-      val _ = if owner = #owner g andalso scope = held then () else
-        raise ERR "binder_origin" "different graph or opened owner scope"
-      val _ = validate_opened_view g scope original whole
-      val {recipe,...} = case Redblackmap.peek (!(#opened_views g),
-          (scope_id scope,node_id original)) of SOME value => value
-        | NONE => raise ERR "binder_origin" "missing opened origin"
-      val saved = case recipe of OpenedBinder value => value
-        | _ => raise ERR "binder_origin" "not a genuine admitted origin"
-      val _ = if #identity saved = #identity admission andalso
-          #owner admission = #owner g andalso #scope admission = scope andalso
-          #node admission = #node whole then () else
-        raise ERR "binder_origin" "stored admission identity differs"
-      val indexed = indexed_binder_origin g (#node admission)
-      val _ = if #identity indexed = #identity admission then () else
-        raise ERR "binder_origin" "opened first origin index differs"
-      val _ = case view g (#node admission) of
-          AdmittedBinder {binder,body,frame} =>
-            if binder = #binder admission andalso
-                body = #node (#body admission) andalso
-                frame = #frame admission then () else
-              raise ERR "binder_origin" "stored binder identities differ"
-        | _ => raise ERR "binder_origin" "stored node is not an abstraction"
-      val _ = check_scope g (#frame admission)
-      val _ = check_scope g (#body_frame admission)
-      val _ = if #parent (scope_frame g (#frame admission)) = SOME scope
-          andalso #parent (scope_frame g (#body_frame admission)) =
-            SOME (#frame admission) then () else
-        raise ERR "binder_origin" "stored admission frames differ"
-      val _ = usable g (#frame admission) (#binder admission)
-      val _ = usable g (#body_frame admission) (#node (#body admission))
-      val _ = if Portable.pointer_eq (#binder_term admission,
-          representative g (#binder admission)) then () else
-        raise ERR "binder_origin" "stored binder term identity differs"
-    in (admission,original,whole) end
-
   fun opened_binder_origin (g : graph) scope original (_ : source) =
     let
       val {source,recipe,...} = case Redblackmap.peek (!(#opened_views g),
@@ -1973,7 +1620,7 @@ struct
         | _ => raise ERR "opened_binder_origin"
             "no first genuine admission origin for this opened root"
     in BinderOrigin
-        {owner = #owner g,scope = scope,original = original,whole = source,
+        {scope = scope,original = original,whole = source,
          admission = admission}
     end
 
@@ -2029,110 +1676,6 @@ struct
       SOME record => record
     | NONE => raise ERR "binder_closure" "actual body frame not recorded"
 
-  fun checked_closure_record (g : graph)
-      (record as ClosureRecord
-        {identity,owner,node,node_frame,creation,backing}) =
-    let
-      val ClosureRecord {identity = indexed_identity,...} =
-        indexed_closure g node
-      val _ = if owner = #owner g andalso identity = indexed_identity andalso
-          node_scope g node = node_frame then () else
-        raise ERR "binder_closure" "closure owner/index/node frame differs"
-      val _ = check_scope g node_frame
-      val {node = first,declaring_scope,binder,binder_term,binder_frame,
-           body,body_frame,...} = creation
-      val _ = check_scope g declaring_scope
-      val _ = check_scope g binder_frame
-      val _ = check_scope g body_frame
-      val _ = if node_scope g first = declaring_scope andalso
-          node_scope g binder = binder_frame andalso
-          scope_visible g binder_frame declaring_scope andalso
-          scope_visible g body_frame binder_frame then () else
-        raise ERR "binder_closure" "original creation frames differ"
-      val _ = usable g body_frame binder
-      val _ = usable g body_frame body
-      val _ = if Portable.pointer_eq (binder_term,representative g binder)
-          then () else
-        raise ERR "binder_closure" "retained binder term differs"
-      fun exact current = case view g current of
-          AdmittedBinder {binder = b,body = t,frame} =>
-            if b = binder andalso t = body andalso frame = binder_frame
-              then () else
-              raise ERR "binder_closure" "actual binder children differ"
-        | _ => raise ERR "binder_closure" "not an admitted binder"
-      val _ = exact first
-      val _ = exact node
-      val _ = case backing of NONE =>
-          if node = first andalso node_frame = declaring_scope then () else
-            raise ERR "binder_closure" "new closure is not its creation"
-        | SOME parent =>
-            let val _ = checked_closure_record g parent
-                val ClosureRecord {creation = previous,...} = parent
-            in if #identity previous = #identity creation then () else
-              raise ERR "binder_closure" "rehome changed creation identity"
-            end
-    in record end
-
-  fun check_closure_step g caller parent_result child =
-    let
-      val (effective,node) = case child of
-          ClosureRoot {owner,caller = held,node} =>
-            (if owner = #owner g andalso caller = held then () else
-               raise ERR "closure_child" "different graph or caller scope";
-             check_scope g caller;usable g caller node;(caller,node))
-        | ClosureApplicationChild {parent,operator,node} =>
-            let val (effective,root) = parent_result parent
-                val actual = case view g root of Application (f,x) =>
-                    if operator then f else x
-                  | _ => raise ERR "closure_child" "parent not application"
-                val _ = if actual = node then () else
-                  raise ERR "closure_child" "application child changed"
-            in (effective,node) end
-        | ClosureBodyChild {parent,record} =>
-            let val (_,parent_node) = parent_result parent
-                val ClosureRecord {node = captured,creation,...} =
-                  checked_closure_record g record
-                val _ = if parent_node = captured then () else
-                  raise ERR "closure_child" "binder parent changed"
-            in (#body_frame creation,#body creation) end
-      val _ = check_scope g effective
-      val _ = usable g effective node
-      val _ = case view g node of AdmittedBinder _ =>
-          ignore (checked_closure_record g (indexed_closure g node))
-        | _ => ()
-    in (effective,node) end
-
-  fun checked_closure_child g caller child =
-    let fun check current = check_closure_step g caller check current
-    in check child end
-
-  fun checked_binder_closure g caller (BinderClosure {child,record}) =
-    let val (_,node) = checked_closure_child g caller child
-        val ClosureRecord {node = captured,...} =
-          checked_closure_record g record
-    in if node = captured then () else
-         raise ERR "binder_closure" "closure child changed" end
-
-  (* These handles are in depth-first preorder. Guard each exact incoming
-     path, sharing only the parent checks performed during this validation.
-     Popping a completed branch releases its path state. *)
-  fun check_closure_paths g caller roots =
-    let
-      fun seek parent [] = (checked_closure_child g caller parent,[])
-        | seek parent (path as (held,result) :: older) =
-            if Portable.pointer_eq (held,parent) then (result,path)
-            else seek parent older
-      fun visit [] _ = ()
-        | visit (child :: rest) parents =
-            let
-              val active = ref parents
-              fun parent_result parent =
-                let val (result,path) = seek parent parents
-                in active := path; result end
-              val result = check_closure_step g caller parent_result child
-            in visit rest ((child,result) :: !active) end
-    in visit roots [] end
-
   fun closure_child_target child = case child of
       ClosureRoot {caller,node,...} => (caller,node)
     | ClosureApplicationChild {parent,node,...} =>
@@ -2141,7 +1684,7 @@ struct
         (#body_frame creation,#body creation)
 
   fun closure_root g caller node =
-    ClosureRoot {owner = #owner g,caller = caller,node = node}
+    ClosureRoot {caller = caller,node = node}
 
   fun closure_child_node (_ : graph) (_ : scope) child =
     #2 (closure_child_target child)
@@ -2183,84 +1726,13 @@ struct
       (BinderClosure {child,record}) =
     ClosureBodyChild {parent = child,record = record}
 
-  fun same_opened_recipe (OpenedAtom,OpenedAtom) = true
-    | same_opened_recipe (OpenedApplication (f,x),OpenedApplication (g,y)) =
-        f = g andalso x = y
-    | same_opened_recipe (OpenedBinder a,OpenedBinder b) =
-        #identity a = #identity b
-    | same_opened_recipe _ = false
-
-  fun check_alpha_row (g : graph) scope (original,held : opened_record) =
-    let
-      val _ = validate_discovered_view g scope original (#source held)
-      val actual = case Redblackmap.peek (!(#opened_views g),
-          (scope_id scope,node_id original)) of SOME record => record
-        | NONE => raise ERR "discovered_alpha" "missing discovered record"
-      val _ = if same_source (#source actual) (#source held) andalso
-          same_opened_recipe (#recipe actual,#recipe held) andalso
-          type_id g original = type_id g (#node (#source held)) then () else
-        raise ERR "discovered_alpha" "retained Alpha recipe differs"
-      val _ = case #recipe held of OpenedBinder admission =>
-          ignore (checked_binder_origin g scope
-            (BinderOrigin {owner = #owner g,scope = scope,original = original,
-              whole = #source held,admission = admission}))
-        | _ => ()
-    in () end
-
-  fun checked_discovered_alpha (g : graph) scope
-      (receipt as DiscoveredAlpha
-        {owner,scope = caller,original,source,rows,roots,annotation,
-         epoch,symbols,visits}) =
-    let
-      val _ = if owner = #owner g andalso caller = scope then () else
-        raise ERR "discovered_alpha" "different graph or caller Scope"
-      fun guard () =
-        (check_scope g scope;
-         if Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-           then () else
-           raise ERR "discovered_alpha" "kernel declaration epoch changed")
-      val _ = guard ()
-      val _ = usable g scope original
-      val _ = List.app (check_alpha_row g scope) rows
-      (* Every incoming handle is retained before semantic-node memoization.
-         Its parent path is guarded even when descendants were visited once.
-         Indexed binder records recursively guard creation/rehome backings. *)
-      val _ = case #indices g of
-          LegacyIndices _ => check_closure_paths g scope roots
-        | PaidIndices _ => List.app (fn child =>
-            ignore (checked_closure_child g scope child)) roots
-      val _ = if #2 (checked_closure_child g scope annotation) = #node source
-          andalso same_source (cached_opened_view g scope original) source
-          andalso visits > 0 then () else
-        raise ERR "discovered_alpha" "retained annotation root differs"
-      val _ = guard ()
-    in receipt end
-
   fun discovered_alpha_program (g : graph) scope spend visits original =
     let
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
-      val rows = ref ([] : (node * opened_record) list)
-      val roots = ref ([] : closure_child list)
-      val raw_seen = ref (Redblackmap.mkDict Int.compare)
       val rich_seen = ref (Redblackmap.mkDict Int.compare)
-      fun raw node =
-        let val _ = spend ()
-            val record = case Redblackmap.peek (!(#opened_views g),
-                (scope_id scope,node_id node)) of SOME record => record
-              | NONE => raise ERR "discovered_alpha"
-                  "missing discovered child recipe"
-        in case Redblackmap.peek (!raw_seen,node_id node) of SOME () => ()
-          | NONE =>
-            (raw_seen := Redblackmap.insert (!raw_seen,node_id node,());
-             rows := (node,record) :: !rows;
-             case #recipe record of OpenedApplication (f,x) => (raw f;raw x)
-               | _ => ())
-        end
       fun rich child =
         let
           val _ = spend ()
           val node = closure_child_node g scope child
-          val _ = roots := child :: !roots
         in case Redblackmap.peek (!rich_seen,node_id node) of SOME () => ()
           | NONE =>
             (rich_seen := Redblackmap.insert (!rich_seen,node_id node,());
@@ -2274,17 +1746,11 @@ struct
                    "incomplete canonical annotation recipe"
                | _ => ())
         end
-      val _ = raw original
       val source = cached_opened_view g scope original
       val annotation = closure_root g scope (#node source)
       val _ = rich annotation
-      val paths = case #indices g of
-          LegacyIndices _ => List.rev (!roots)
-        | PaidIndices _ => !roots
-    in DiscoveredAlpha {owner = #owner g,scope = scope,
-        original = original,source = source,rows = !rows,roots = paths,
-        annotation = annotation,epoch = epoch,symbols = symbols,
-        visits = visits ()}
+    in DiscoveredAlpha {original = original,source = source,
+        annotation = annotation,visits = visits ()}
     end
 
   fun discovered_alpha (g : graph) scope maximum original =
@@ -2297,9 +1763,6 @@ struct
           raise ERR "discovered_alpha" "metadata visit allowance exhausted"
     in discovered_alpha_program g scope spend
       (fn () => maximum - !remaining) original end
-
-  fun validate_discovered_alpha g scope receipt =
-    ignore (checked_discovered_alpha g scope receipt)
 
   fun discovered_alpha_data (_ : graph) (_ : scope)
       (DiscoveredAlpha {original,source,annotation,visits,...}) =
@@ -2314,66 +1777,6 @@ struct
     | partial_original (PartialRetained (node,_)) = node
     | partial_original (PartialFull (node,_)) = node
     | partial_original (PartialApplication (node,_,_,_)) = node
-  (* The partial record is private. No caller boolean, theorem or Source
-     triple can manufacture PartialRetained or replace its captured guard. *)
-  fun validate_partial_recipe g scope recipe =
-    let val completed = ref (Redblackmap.mkDict Int.compare)
-        (* Every incoming row is checked before exact-object memoization.
-           The scope is this one call's actual original discovery scope. *)
-        fun visit current =
-          let val original = partial_original current
-              val source = partial_source current
-              val _ = check_scope g scope val _ = usable g scope original
-              val _ = usable g scope (#node source)
-              val _ = if Portable.pointer_eq
-                  (#original source,representative g original) then () else
-                raise ERR "partial_view" "original recipe term changed"
-              fun child_owner child =
-                let val raw = partial_original child
-                    val canonical = partial_source child
-                    val _ = usable g scope raw
-                    val _ = usable g scope (#node canonical)
-                in if Portable.pointer_eq (#original canonical,
-                    representative g raw) then () else
-                  raise ERR "partial_view" "incoming child term changed" end
-              val valid = case current of
-                  PartialAtom _ => original = #node source andalso
-                    (case view g original of Application _ => false
-                       | OpaqueRetained => false | AdmittedBinder _ => false
-                       | _ => true)
-                | PartialRetained _ => original = #node source andalso
-                    (case view g original of OpaqueRetained => true
-                       | AdmittedBinder _ => true | _ => false)
-                | PartialFull _ =>
-                    (validate_discovered_view g scope original source;true)
-                | PartialApplication (_,_,left,right) =>
-                    (child_owner left;child_owner right;
-                     case (view g original,view g (#node source)) of
-                       (Application (f,x),Application (rf,rx)) =>
-                         f = partial_original left andalso
-                         x = partial_original right andalso
-                         rf = #node (partial_source left) andalso
-                         rx = #node (partial_source right)
-                     | _ => false)
-              val _ = if valid then () else raise ERR "partial_view"
-                "partial recipe constructors changed"
-              val key = node_id original
-              val held = Option.getOpt (Redblackmap.peek (!completed,key),[])
-          in if List.exists (fn old => Portable.pointer_eq (current,old)) held
-             then () else
-            ((case current of PartialApplication (_,_,left,right) =>
-                (visit left;visit right) | _ => ());
-             completed := Redblackmap.update (!completed,key,
-               fn rows => current :: Option.getOpt (rows,[])))
-          end
-    in visit recipe end
-  fun validate_partial (g : graph) scope
-      (PartialDiscovery {owner,scope = held,original,recipe,guard}) =
-    if owner = #owner g andalso scope = held then
-      (check_scope g scope;usable g scope original;guard ();
-       case recipe of NONE => ()
-         | SOME value => validate_partial_recipe g scope value)
-    else raise ERR "validate_partial" "different graph/source caller"
   fun partial_view (_ : graph) (_ : scope) (PartialDiscovery {recipe,...}) =
     Option.map partial_source recipe
 
@@ -2384,10 +1787,9 @@ struct
      retain their precise count_body/debit protocol. A separately bounded
      native producer may inspect the ordinary abstraction body instead. *)
   fun native_annotation_profile {size,bucket} capture_projection
-      debit valid body original =
+      debit body original =
     let
-      fun invoke action =
-        (debit ();let val value = action () val _ = valid () in value end)
+      fun invoke action = (debit ();action ())
       val memo = Array.array (size,[])
       val types = ref ([] : Type.hol_type list)
       fun add (a : IntInf.int) (b : IntInf.int) = a+b
@@ -2489,18 +1891,7 @@ struct
         raise ERR "bounded_native_profile"
           "authentic native bound exceeds caller maximum"
       val epoch = Type.type_epoch () and symbols = Term.term_epoch ()
-      fun epoch_guard () =
-        if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then ()
-        else raise ERR "bounded_native_profile" "Type or Term epoch changed"
-      fun guard () =
-        (check_scope g caller;check_scope g declared;
-         if #2 (checked_closure_child g caller (closure_root g caller node))
-             = node then () else
-           raise ERR "bounded_native_profile" "retained child changed";
-         epoch_guard ();
-         if Portable.pointer_eq (original,representative g node) then () else
-           raise ERR "bounded_native_profile" "retained native pointer changed")
-      fun debit () = (observe ();epoch_guard ();observe ())
+      val debit = observe
       fun ready () = partial_scope_live g caller andalso
         partial_scope_live g declared andalso Type.type_epoch ()=epoch
         andalso Term.term_epoch ()=symbols
@@ -2515,7 +1906,7 @@ struct
         let val value = physical_hint term val _ = debit ()
         in value mod size end
       val (_,value,types) = native_annotation_profile
-        {size=size,bucket=bucket} false debit epoch_guard
+        {size=size,bucket=bucket} false debit
         (fn term => #2 (Term.dest_abs term)) (fn () => original)
       val _ = debit ()
       val _ = if #raw value <= maximum andalso #inc value <= maximum then ()
@@ -2523,12 +1914,12 @@ struct
           "actual native profile exceeds caller bound"
       val _ = debit ()
       val profile = OpaqueProfile
-        {owner= #owner g,scope=caller,node=node,original=original,
+        {scope=caller,node=node,
          raw= #raw value,inc= #inc value,ann= #ann value,ty= #ty value,
-         type_bytes= #type_bytes value,types=types,ready=ready,guard=guard}
+         type_bytes= #type_bytes value,types=types,ready=ready}
       (* These are the existing registry's public map operations, not a
          claimed private comparator/rotation envelope. No Work callback is
-         retained in its comparator or in the profile's lifetime guard. *)
+         retained in its comparator or in the profile. *)
       val _ = debit ()
       val registry = !(#partial_profiles g)
       val _ = debit ()
@@ -2550,20 +1941,12 @@ struct
         raise ERR "discover_partial" "nonpositive discovery bound"
       val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
       val remaining = ref scan_limit
-      val guards = ref ([] : (unit -> unit) list)
       val closures = ref ([] : binder_closure list)
-      fun valid (_ : scope) =
-        if Type.type_epoch () = epoch andalso
-            Term.term_epoch () = symbols then () else
-          raise ERR "discover_partial" "scope/epoch/action retired"
-      fun debit frame =
-        (valid frame;
-         if !remaining > 0 then remaining := !remaining-1 else
+      fun debit (_ : scope) =
+        (if !remaining > 0 then remaining := !remaining-1 else
            raise ERR "discover_partial" "discovery scan budget exhausted";
-         step ();valid frame)
-      fun invoke frame action =
-        (debit frame;
-         let val value = action () val _ = valid frame in value end)
+         step ())
+      fun invoke frame action = (debit frame;action ())
       fun domain_needed frame ty =
         if invoke frame (fn () => Type.compare (ty,numSyntax.num) = EQUAL)
           then true
@@ -2608,8 +1991,7 @@ struct
          BEFORE a step can retire one. No node_scope(body) inference.
          Setup map/frame work remains a separate unquoted prerequisite. *)
       fun capture_paths frame node =
-        let val _ = valid frame
-            val key = (scope_id frame,node_id node)
+        let val key = (scope_id frame,node_id node)
         in case Redblackmap.peek (!captured,key) of SOME _ => ()
           | NONE =>
             let val _ = if !remaining > 0 then remaining := !remaining-1 else
@@ -2621,16 +2003,13 @@ struct
               | AdmittedBinder _ =>
                   let val closure = binder_closure g frame node
                       val data = binder_closure_data g frame closure
-                      fun guard () = checked_binder_closure g frame closure
-                      val _ = guards := guard :: !guards
                       val _ = closures := closure :: !closures
                   in capture_paths (#body_frame data) (#body data) end
               | _ => ()
             end
         end
       fun graph_needed frame node =
-        let val _ = valid frame
-            val _ = debit frame val key = (scope_id frame,node_id node)
+        let val _ = debit frame val key = (scope_id frame,node_id node)
         in case Redblackmap.peek (!seen,key) of SOME value => value
           | NONE =>
             let val answer = case invoke frame (fn () => view g node) of
@@ -2660,15 +2039,9 @@ struct
                           (fn () => binder_closure_data g frame closure)
                     in graph_needed (#body_frame data) (#body data) end
                 | _ => false
-                val _ = valid frame
                 val _ = seen := Redblackmap.insert (!seen,key,answer)
             in answer end
         end
-      fun retained_guard () =
-        (check_scope g scope;usable g scope original;
-         if Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-           then () else raise ERR "partial_view" "discovery epoch changed";
-         List.app (fn guard => guard ()) (!guards))
       (* Only a child whose complete rule scan was false reaches this
          collector. It quotes full repeated annotations for mixed proof
          assembly; a whole unchanged NONE root needs no new type envelope. *)
@@ -2681,18 +2054,15 @@ struct
         let val _ = if graph_needed scope node then
               raise ERR "retain_opaque" "relevant binder is not a no-op"
             else ()
-            val (original,value,types) = native_annotation_profile
+            val (_,value,types) = native_annotation_profile
               {size=4093,bucket=physical_hint} capture_projection
-              (fn () => debit scope)
-              (fn () => valid scope) SmtReplayImport.count_body
+              (fn () => debit scope) SmtReplayImport.count_body
               (fn () => representative g node)
             val profile = OpaqueProfile
-              {owner = #owner g,scope = scope,node = node,
-               original = original,raw = #raw value,inc = #inc value,
+              {scope = scope,node = node,raw = #raw value,inc = #inc value,
                ann = #ann value,ty = #ty value,
                type_bytes = #type_bytes value,types = types,
-               ready = retained_ready,guard = retained_guard}
-            val _ = valid scope
+               ready = retained_ready}
             val rows = Option.getOpt
               (Redblackmap.peek (!(#partial_profiles g),node_id node),[])
             val _ = validation_change g
@@ -2721,8 +2091,7 @@ struct
             val _ = capture_paths scope (#node source)
         in PartialFull (node,source) end
       fun visit force node =
-        (valid scope;
-         case invoke scope (fn () => view g node) of
+        (case invoke scope (fn () => view g node) of
            OpaqueRetained =>
              if force orelse graph_needed scope node then
                opened node
@@ -2759,87 +2128,32 @@ struct
             val changed = graph_needed scope original
             val recipe = if changed then SOME (visit false original) else NONE
             val result = PartialDiscovery
-              {owner = #owner g,scope = scope,original = original,
-               recipe = recipe,guard = retained_guard}
-            val _ = valid scope
-            val _ = case recipe of NONE => () | SOME value =>
-              let val source = partial_source value
-                  val row = {source = source,roots =
-                    [closure_root g scope original],guard = fn () =>
-                      (retained_guard ();
-                       validate_partial_recipe g scope value)}
-                  val key = (scope_id scope,node_id original)
-                  val rows = Option.getOpt
-                    (Redblackmap.peek (!(#identity_views g),key),[])
+              {scope = scope,original = original,recipe = recipe}
+            val _ = case recipe of NONE => () | SOME _ =>
+              let val key = (scope_id scope,node_id original)
                   val old = Option.getOpt
                     (Redblackmap.peek (!(#partial_sources g),key),[])
-                  val _ = validation_change g
-                  val _ = #partial_sources g := Redblackmap.insert
-                    (!(#partial_sources g),key,result :: old)
               in validation_change g;
-                 #identity_views g := Redblackmap.insert
-                (!(#identity_views g),key,row :: rows) end
+                 #partial_sources g := Redblackmap.insert
+                    (!(#partial_sources g),key,result :: old) end
         in result end
     in build () end
 
-  fun validate_discovery_heads (g : graph) caller
-      (DiscoveryHeads {owner,scope,epoch,symbols,rows,held=cache,...}) =
-    let val _ = if owner = #owner g then () else
-          raise ERR "validate_discovery_heads" "foreign graph selection"
-        val _ = check_scope g caller val _ = check_scope g scope
-        val _ = if scope_visible g caller scope andalso
-            Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-          then () else raise ERR "validate_discovery_heads"
-            "selection scope or declaration epoch retired"
-        fun held (node,id,ty) =
-          (usable g scope node;
-           case view g node of Constant actual =>
-             if KernelSig.id_compare (id,actual) = EQUAL andalso
-                 type_id g node = ty then () else
-               raise ERR "validate_discovery_heads" "held head changed"
-           | _ => raise ERR "validate_discovery_heads" "head is not constant")
-        fun distinct ((node,_,_),seen) =
-          let val current = node_scope g node
-          in if List.exists (fn s => s = current) seen then seen
-             else current :: seen end
-    in
-      (* Legacy node entries are immutable, so after one complete pass
-         only row scope visibility can change. Observed access counts and
-         paid graphs keep the original per-row checks. *)
-      case (#indices g,!(#node_observation g)) of
-          (LegacyIndices _,NONE) =>
-            (case !cache of
-                SOME scopes =>
-                  if List.all (scope_visible g scope) scopes then ()
-                  else List.app held rows
-              | NONE =>
-                  (List.app held rows;
-                   cache := SOME (List.foldl distinct [] rows)))
-        | _ => List.app held rows
-    end
-
-  fun record_discovery_heads (g : graph) scope {heads,maximum,step} =
+  fun record_discovery_heads (g : graph) {heads,maximum,step} =
     let
       val _ = if maximum > 0 then () else
         raise ERR "record_discovery_heads" "nonpositive head allowance"
       val remaining = ref maximum
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
-      fun valid () =
-        if Type.type_epoch () = epoch andalso
-            Term.term_epoch () = symbols then () else
-          raise ERR "record_discovery_heads" "scope/epoch/action retired"
       fun visit node =
-        let val _ = valid ()
-            val _ = if !remaining > 0 then remaining := !remaining-1 else
+        let val _ = if !remaining > 0 then remaining := !remaining-1 else
               raise ERR "record_discovery_heads" "head allowance exhausted"
-            val _ = step () val _ = valid ()
+            val _ = step ()
             val id = case view g node of Constant id => id
               | _ => raise ERR "record_discovery_heads"
                   "selection contains a nonconstant"
         in (node,id,type_id g node) end
       val rows = List.map visit heads
-    in DiscoveryHeads {owner= #owner g,identity=ref (),scope=scope,
-         epoch=epoch,symbols=symbols,rows=rows,held=ref NONE} end
+    in DiscoveryHeads {rows=rows} end
 
   fun discover_compact_recipe_dag_internal capture_projection selection
       (g : graph) scope
@@ -2849,20 +2163,12 @@ struct
         raise ERR "discover_partial" "nonpositive discovery bound"
       val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
       val remaining = ref scan_limit
-      val guards = ref ([] : (unit -> unit) list)
       val closures = ref ([] : binder_closure list)
-      fun valid (_ : scope) =
-        if Type.type_epoch () = epoch andalso
-            Term.term_epoch () = symbols then () else
-          raise ERR "discover_partial" "scope/epoch/action retired"
-      fun debit frame =
-        (valid frame;
-         if !remaining > 0 then remaining := !remaining-1 else
+      fun debit (_ : scope) =
+        (if !remaining > 0 then remaining := !remaining-1 else
            raise ERR "discover_partial" "discovery scan budget exhausted";
-         step ();valid frame)
-      fun invoke frame action =
-        (debit frame;
-         let val value = action () val _ = valid frame in value end)
+         step ())
+      fun invoke frame action = (debit frame;action ())
       (* Declaration-only potential recognition: no variable spelling,
          schematic matching or semantic equality influences absence. *)
       fun selected_id frame id = case selection of NONE => false
@@ -2911,13 +2217,13 @@ struct
                         Portable.pointer_eq (term,held)) then SOME answer
                     else find rest
           in case find (!recognized_terms) of SOME answer =>
-               (valid frame;answer)
+               answer
             | NONE =>
               let val answer=term_needed_fresh frame term
                   val _ = debit frame
                   val _ = recognized_terms :=
                     (frame,term,answer):: !recognized_terms
-              in valid frame;answer end
+              in answer end
           end
       and term_needed_fresh frame term =
         if invoke frame (fn () => Term.is_comb term) then
@@ -2941,8 +2247,7 @@ struct
          BEFORE a step can retire one. No node_scope(body) inference.
          Setup map/frame work remains a separate unquoted prerequisite. *)
       fun capture_paths frame node =
-        let val _ = valid frame
-            val key = (scope_id frame,node_id node)
+        let val key = (scope_id frame,node_id node)
         in case Redblackmap.peek (!captured,key) of SOME _ => ()
           | NONE =>
             let val _ = if !remaining > 0 then remaining := !remaining-1 else
@@ -2954,16 +2259,13 @@ struct
               | AdmittedBinder _ =>
                   let val closure = binder_closure g frame node
                       val data = binder_closure_data g frame closure
-                      fun guard () = checked_binder_closure g frame closure
-                      val _ = guards := guard :: !guards
                       val _ = closures := closure :: !closures
                   in capture_paths (#body_frame data) (#body data) end
               | _ => ()
             end
         end
       fun graph_needed frame node =
-        let val _ = valid frame
-            val _ = debit frame val key = (scope_id frame,node_id node)
+        let val _ = debit frame val key = (scope_id frame,node_id node)
         in case Redblackmap.peek (!seen,key) of SOME value => value
           | NONE =>
             let val answer = case invoke frame (fn () => view g node) of
@@ -2994,15 +2296,9 @@ struct
                     in graph_needed (#body_frame data) (#body data) end
                 | Constant id => selected_id frame id
                 | _ => false
-                val _ = valid frame
                 val _ = seen := Redblackmap.insert (!seen,key,answer)
             in answer end
         end
-      fun retained_guard () =
-        (check_scope g scope;usable g scope original;
-         if Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-           then () else raise ERR "partial_view" "discovery epoch changed";
-         List.app (fn guard => guard ()) (!guards))
       (* Only a child whose complete rule scan was false reaches this
          collector. It quotes full repeated annotations for mixed proof
          assembly; a whole unchanged NONE root needs no new type envelope. *)
@@ -3015,18 +2311,15 @@ struct
         let val _ = if graph_needed scope node then
               raise ERR "retain_opaque" "relevant binder is not a no-op"
             else ()
-            val (original,value,types) = native_annotation_profile
+            val (_,value,types) = native_annotation_profile
               {size=4093,bucket=physical_hint} capture_projection
-              (fn () => debit scope)
-              (fn () => valid scope) SmtReplayImport.count_body
+              (fn () => debit scope) SmtReplayImport.count_body
               (fn () => representative g node)
             val profile = OpaqueProfile
-              {owner = #owner g,scope = scope,node = node,
-               original = original,raw = #raw value,inc = #inc value,
+              {scope = scope,node = node,raw = #raw value,inc = #inc value,
                ann = #ann value,ty = #ty value,
                type_bytes = #type_bytes value,types = types,
-               ready = retained_ready,guard = retained_guard}
-            val _ = valid scope
+               ready = retained_ready}
             val rows = Option.getOpt
               (Redblackmap.peek (!(#partial_profiles g),node_id node),[])
             val _ = validation_change g
@@ -3060,23 +2353,18 @@ struct
             (debit scope;
              if saved = node andalso mode = force then SOME recipe
              else cached_recipe force node rest)
-      (* Whole original and opened backing paths were captured before this
-         point. All incoming owners/epochs/scopes are rechecked before a
-         hit, including after the caller's charged discovery hook. The key
-         is actual original node AND force mode in this one fixed scope. *)
+      (* The key is actual original node AND force mode in this one fixed
+         scope. *)
       fun visit force node =
-        (valid scope;
-         case cached_recipe force node (!recipe_memo) of SOME recipe =>
-           (valid scope;recipe)
+        (case cached_recipe force node (!recipe_memo) of SOME recipe =>
+           recipe
          | NONE =>
            let val recipe = visit_fresh force node
                val _ = debit scope
                val _ = recipe_memo := (node,force,recipe) :: !recipe_memo
-               val _ = valid scope
            in recipe end)
       and visit_fresh force node =
-        (valid scope;
-         case invoke scope (fn () => view g node) of
+        (case invoke scope (fn () => view g node) of
            OpaqueRetained =>
              if force orelse graph_needed scope node then
                opened node
@@ -3116,26 +2404,14 @@ struct
                   OpaqueRetained => retain_opaque original | _ => ())
             val recipe = if changed then SOME (visit false original) else NONE
             val result = PartialDiscovery
-              {owner = #owner g,scope = scope,original = original,
-               recipe = recipe,guard = retained_guard}
-            val _ = valid scope
-            val _ = case recipe of NONE => () | SOME value =>
-              let val source = partial_source value
-                  val row = {source = source,roots =
-                    [closure_root g scope original],guard = fn () =>
-                      (retained_guard ();
-                       validate_partial_recipe g scope value)}
-                  val key = (scope_id scope,node_id original)
-                  val rows = Option.getOpt
-                    (Redblackmap.peek (!(#identity_views g),key),[])
+              {scope = scope,original = original,recipe = recipe}
+            val _ = case recipe of NONE => () | SOME _ =>
+              let val key = (scope_id scope,node_id original)
                   val old = Option.getOpt
                     (Redblackmap.peek (!(#partial_sources g),key),[])
-                  val _ = validation_change g
-                  val _ = #partial_sources g := Redblackmap.insert
-                    (!(#partial_sources g),key,result :: old)
               in validation_change g;
-                 #identity_views g := Redblackmap.insert
-                (!(#identity_views g),key,row :: rows) end
+                 #partial_sources g := Redblackmap.insert
+                    (!(#partial_sources g),key,result :: old) end
         in result end
     in build () end
 
@@ -3174,45 +2450,10 @@ struct
     | CarrierIdentity {original,source,annotation,...} =>
         {original = original,source = source,annotation = annotation,
          visits = 1}
-  fun validate_carrier_alpha (g : graph) scope receipt =
-    case receipt of CarrierFull held => validate_discovered_alpha g scope held
-    | CarrierPartial {plan,recipe,annotation} =>
-        let val _ = validate_partial g scope plan
-            val _ = validate_partial_recipe g scope recipe
-        in if #2 (checked_closure_child g scope annotation) =
-              #node (partial_source recipe)
-            then () else raise ERR "carrier_alpha" "different rich path"
-        end
-    | CarrierIdentity {owner,scope = held,original,source,annotation,
-                       epoch,symbols} =>
-        let val _ = if owner = #owner g andalso scope = held andalso
-              Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-              then () else raise ERR "carrier_alpha" "different owner/epoch"
-            val _ = validate_opened_view g scope original source
-        in if original = #node source andalso
-              #2 (checked_closure_child g scope annotation) = original
-            then () else raise ERR "carrier_alpha" "different identity source"
-        end
-  (* Publish ONLY the exact existing source from a private partial receipt.
-     No Source construction, proof, opening or caller fields occur here.
-     Incoming paths and the whole discovery lifetime are retained by this
-     row even at a projected child. *)
+  (* The exact existing source from a private receipt. No Source
+     construction, proof, opening or caller fields occur here. *)
   fun carrier_alpha_source_for (g : graph) scope receipt =
-    let val data = carrier_alpha_data g scope receipt
-        val source = #source data
-        val _ = case receipt of CarrierPartial _ =>
-              let fun guard () = validate_carrier_alpha g scope receipt
-                  val roots = [closure_root g scope (#original data),
-                               #annotation data]
-                  val key = (scope_id scope,node_id (#original data))
-                  val rows = Option.getOpt
-                    (Redblackmap.peek (!(#identity_views g),key),[])
-                  val row = {source = source,roots = roots,guard = guard}
-              in validation_change g;
-                 #identity_views g := Redblackmap.insert
-                (!(#identity_views g),key,row :: rows) end
-          | _ => ()
-    in source end
+    #source (carrier_alpha_data g scope receipt)
 
   fun carrier_alpha_program (g : graph) scope check discover
       {original,source : source} =
@@ -3229,9 +2470,8 @@ struct
                | NONE => choose rest)
     in case choose plans of SOME receipt => receipt
       | NONE => if original = #node source then CarrierIdentity
-          {owner = #owner g,scope = scope,original = original,
-           source = source,annotation = closure_root g scope original,
-           epoch = Type.type_epoch (),symbols = Term.term_epoch ()}
+          {original = original,source = source,
+           annotation = closure_root g scope original}
         else CarrierFull (discover original)
     end
   fun carrier_alpha_for g scope maximum request =
@@ -3316,59 +2556,14 @@ struct
       | Let => (case List.rev children of body::_ => occurrence_leaves body
           | [] => raise ERR "occurrence_leaves" "let has no recorded body")
       | _ => List.concat (List.map occurrence_leaves children)
-  fun validate_occurrence g =
-    let
-      fun invalid message = raise ERR "validate_occurrence" message
-      fun root (Occurrence {node,...}) = node
-      fun binary constant node children = case children of
-          [left,right] =>
-            (case view g node of Application (operator,operand) =>
-              (case view g operator of Application (head,argument) =>
-                (case view g head of Constant _ =>
-                  if Term.same_const (representative g head) constant andalso
-                      argument = root left andalso operand = root right then ()
-                  else invalid "recorded connective children differ"
-                | _ => invalid "recorded connective head is not constant")
-              | _ => invalid "recorded connective is not binary")
-            | _ => invalid "recorded connective is not an application")
-        | _ => invalid "recorded connective needs two children"
-      fun validate (Occurrence {node,scope,role,children}) =
-        let
-          val _ = check_scope g scope
-          val _ = usable g scope node
-          val _ = case role of
-              Atom => if null children then () else
-                invalid "atom has recorded children"
-            | Conjunction => binary boolSyntax.conjunction node children
-            | Disjunction => binary boolSyntax.disjunction node children
-            | Let => (case List.rev children of body::_ =>
-                if node = root body then () else
-                  invalid "let body has another semantic node"
-              | [] => invalid "let has no recorded body")
-            | _ => ()
-          fun child (item as Occurrence {scope=inner,...}) =
-            (if inner = scope orelse
-                ((role = Let orelse role = ProofBoundary) andalso
-                 scope_visible g inner scope) then () else
-               invalid "child escapes recorded scope";
-             validate item)
-        in List.app child children end
-    in validate end
-
   (* Private closure-issued identity view: metadata planning, then exactly
      one REFL on execution. No import, source anchor, opening or rehome. *)
   datatype identity_closure_view_plan = IdentityViewPlan of
     {graph : graph,caller : scope,node : node,term : Term.term,
-     roots : closure_child list,epoch : int,guard : unit -> unit,
-     snapshot : identity_opened_record list}
+     roots : closure_child list,snapshot : identity_opened_record list}
   fun identity_rows (g : graph) caller node =
     case Redblackmap.peek (!(#identity_views g),
         (scope_id caller,node_id node)) of SOME rows => rows | NONE => []
-  fun same_identity_rows [] [] = true
-    | same_identity_rows ((a : identity_opened_record)::xs)
-        ((b : identity_opened_record)::ys) =
-        same_source (#source a) (#source b) andalso same_identity_rows xs ys
-    | same_identity_rows _ _ = false
   fun same_identity_roots [] [] = true
     | same_identity_roots (x::xs) (y::ys) =
         Portable.pointer_eq (x,y) andalso same_identity_roots xs ys
@@ -3376,19 +2571,15 @@ struct
   fun plan_identity_closure_view (g : graph) caller maximum
       {target,retain} =
     let
-      val epoch = Type.type_epoch ()
       val node = closure_child_node g caller target
       val _ = if maximum > 0 then () else
         raise ERR "identity_view" "nonpositive original metadata contract"
-      val held = ref ([] : closure_child list)
-      val profiles = ref ([] : opaque_profile list)
       val visited = ref (Redblackset.empty Int.compare)
       val remaining = ref maximum
       fun visit child =
         let val current = closure_child_node g caller child
             val _ = if !remaining > 0 then remaining := !remaining-1 else
               raise ERR "identity_view" "closure portfolio exceeds contract"
-            val _ = held := child :: !held
         in if Redblackset.member (!visited,node_id current) then () else
           (visited := Redblackset.add (!visited,node_id current);
            case view g current of
@@ -3401,7 +2592,7 @@ struct
                (case opaque_profile_for g caller current of NONE =>
                   raise ERR "identity_view"
                     "opaque syntax has no complete closure recipe"
-                | SOME profile => profiles := profile :: !profiles)
+                | SOME _ => ())
            | _ => ()) end
       val _ = List.app (fn metric =>
         case unfolded_nodes g metric maximum node of SOME count =>
@@ -3412,26 +2603,12 @@ struct
       val roots = target::retain
       val _ = List.app visit roots
       val term = representative g node
-      fun guard () =
-        (check_scope g caller;
-         if Type.type_epoch () = epoch then () else
-           raise ERR "identity_view" "Type retirement epoch changed";
-         List.app (fn child =>
-           ignore (checked_closure_child g caller child)) (!held);
-         List.app (checked_opaque_profile g caller) (!profiles);
-         if Portable.pointer_eq (term,representative g node) then () else
-           raise ERR "identity_view" "canonical target term changed")
     in IdentityViewPlan {graph = g,caller = caller,node = node,term = term,
-      roots = roots,epoch = epoch,guard = guard,
-      snapshot = identity_rows g caller node} end
-  fun identity_closure_view_node (IdentityViewPlan {node,epoch,...}) =
-    if Type.type_epoch () = epoch then node else
-      raise ERR "identity_view" "Type retirement epoch changed"
+      roots = roots,snapshot = identity_rows g caller node} end
+  fun identity_closure_view_node (IdentityViewPlan {node,...}) = node
   fun execute_identity_closure_view
-      (plan as IdentityViewPlan
-        {graph,caller,node,term,roots,guard,snapshot,...}) =
-    let val _ = identity_closure_view_node plan
-        fun cached [] = NONE
+      (IdentityViewPlan {graph,caller,node,term,roots,snapshot}) =
+    let fun cached [] = NONE
           | cached ((row : identity_opened_record)::rest) =
               if same_identity_roots roots (#roots row) then
                 SOME (#source row) else cached rest
@@ -3439,7 +2616,7 @@ struct
       | NONE =>
         let val source : source =
               {node = node,original = term,bridge = Thm.REFL term}
-            val row = {source = source,roots = roots,guard = guard}
+            val row = {source = source,roots = roots}
             val _ = validation_change graph
             val _ = #identity_views graph := Redblackmap.insert
               (!(#identity_views graph),(scope_id caller,node_id node),
@@ -3454,27 +2631,12 @@ struct
      this opaque metadata plan itself does not issue a Work/Root grant. *)
   datatype placeholder_row = CachedName of node * Term.term
     | NewName of node * string * Type.hol_type
-  datatype placeholder_phase = NamesPrepared
-    | NamesMinted of Term.term R.int_map | NamesDead
-  datatype placeholder_snapshot = PlaceholderSnapshot of
-    {owner : unit ref,caller : scope,nodes : entry R.int_map,
-     scopes : frame R.int_map,reserved : R.string_set,
-     placeholders : Term.term R.int_map,first_name : int,first_node :
-       int,first_scope : int,
-     epoch : int,symbols : int,
-     frames : (scope * bool ref) list,next_reserved : R.string_set,
-     next_name : int}
   datatype placeholder_plan = PlaceholderPlan of
-    {snapshot : placeholder_snapshot,rows : placeholder_row list,
+    {placeholders : Term.term R.int_map,next_reserved : R.string_set,
+     next_name : int,rows : placeholder_row list,
      names : (node * string) list,
      bindings : (node * string * Type.hol_type) list,
-     batch : Term.term R.int_batch,
-     work : IntInf.int,guard_work : IntInf.int,
-     phase : placeholder_phase ref,revision : IntInf.int ref}
-  (* The phase belongs to the captured plan, including foreign-call refusal.
-     Update its ACTUAL graph witness, never the supplied foreign graph. *)
-  fun change_placeholder_revision (revision : IntInf.int ref) =
-    revision := !revision+1
+     batch : Term.term R.int_batch,work : IntInf.int}
   (* Private source-event accounts. Arithmetic/meter and primitive internals
      are explicit exclusions, as in the selected fixed-table prerequisite. *)
   datatype placeholder_account = CountAccount of
@@ -3543,69 +2705,7 @@ struct
        meter = fn m => R.scope_plan_insert_int_batch m (table,keys),
        cost = R.int_batch_cost}
 
-  fun placeholder_guard (g : graph) caller
-      (PlaceholderSnapshot
-        {owner,caller =
-    held,nodes,scopes,reserved,placeholders,first_name,first_node,first_scope,
-         epoch,symbols,frames,next_reserved,next_name}) phase =
-    let
-      val _ = if owner = #owner g then () else
-        raise ERR "placeholder_guard" "different graph owner"
-      val _ = if caller = held then () else
-        raise ERR "placeholder_guard" "different caller scope"
-      val state = !phase
-      val (names,used,counter) = case state of
-          NamesPrepared => (placeholders,reserved,first_name)
-        | NamesMinted table => (table,next_reserved,next_name)
-        | NamesDead => raise ERR "placeholder_guard" "retired plan"
-      (* The private writers are append-only: fresh node/scope IDs, absent
-         placeholder keys, and growing reserved names. Prepared still binds
-         the whole state; Minted retains its exact immutable entries/terms
-         while allowing later authentic extensions of the same graph. *)
-      fun table_matches compare held current = case state of
-          NamesPrepared => compare (held,current)
-        | NamesMinted _ => true
-        | NamesDead => false
-      fun counter_matches held current = case state of
-          NamesPrepared => held = current
-        | NamesMinted _ => held <= current
-        | NamesDead => false
-      val current_nodes = !(#nodes g)
-      val _ = if table_matches R.same_int nodes current_nodes then () else
-        raise ERR "placeholder_guard" "node table changed"
-      val current_scopes = !(#scopes g)
-      val _ = if table_matches R.same_int scopes current_scopes then () else
-        raise ERR "placeholder_guard" "scope table changed"
-      val current_reserved = !(#reserved g)
-      val _ = if table_matches R.same_string used current_reserved then () else
-        raise ERR "placeholder_guard" "reserved table changed"
-      val current_names = !(#placeholders g)
-      val _ = if table_matches R.same_int names current_names then () else
-        raise ERR "placeholder_guard" "placeholder table changed"
-      val current_counter = !(#next_name g)
-      val _ = if counter_matches counter current_counter then () else
-        raise ERR "placeholder_guard" "name counter changed"
-      val current_node = !(#next g)
-      val _ = if counter_matches first_node current_node then () else
-        raise ERR "placeholder_guard" "node high-water mark changed"
-      val current_scope = !(#next_scope g)
-      val _ = if counter_matches first_scope current_scope then () else
-        raise ERR "placeholder_guard" "scope high-water mark changed"
-      val current_epoch = Type.type_epoch ()
-      val _ = if epoch = current_epoch then () else
-        raise ERR "placeholder_guard" "Type epoch changed"
-      val current_symbols = Term.term_epoch ()
-      val _ = if symbols = current_symbols then () else
-        raise ERR "placeholder_guard" "Term epoch changed"
-      fun check [] = ()
-        | check ((_,active)::rest) =
-            if !active then check rest else
-              raise ERR "placeholder_guard" "captured frame retired"
-    in check frames end
-
   fun placeholder_plan_cost (PlaceholderPlan {work,...}) = work
-  fun placeholder_plan_guard_cost (PlaceholderPlan {guard_work,...}) =
-    guard_work
   fun placeholder_plan_names (PlaceholderPlan {names,...}) = names
   fun placeholder_plan_bindings (PlaceholderPlan {bindings,...}) = bindings
 
@@ -3613,58 +2713,23 @@ struct
      the account that pays for it: a local int or policy ceiling, or the
      caller's own scope meter. Initial is the account's charge before the
      two initial conversion/ref events its entry admitted. *)
-  fun plan_placeholders_walk (g : graph) caller account initial nodes =
+  fun plan_placeholders_walk (g : graph) account initial nodes =
     let
       val spend = placeholder_spend account
       fun tick () = spend 1
       val _ = tick ()
       val original_nodes = !(#nodes g)
       val _ = tick ()
-      val original_scopes = !(#scopes g)
-      val _ = tick ()
       val original_reserved = !(#reserved g)
       val _ = tick ()
       val original_placeholders = !(#placeholders g)
       val _ = tick ()
       val first_name = !(#next_name g)
-      val _ = tick ()
-      val first_node = !(#next g)
-      val _ = tick ()
-      val first_scope = !(#next_scope g)
-      val _ = tick ()
-      val epoch = Type.type_epoch ()
-      val _ = tick ()
-      val symbols = Term.term_epoch ()
-      val _ = tick ()
-      val frames = ref ([] : (scope * bool ref) list)
-      val _ = tick ()
-      val scope_values = ref ([] : (scope * frame) list)
       fun int_value table key =
         let val _ = tick ()
             val plan = placeholder_lookup_int account (table,key)
             val _ = tick ()
         in R.int_lookup_value (table,plan) end
-      fun previous scope pending =
-        (tick ();case pending of [] => NONE
-         | (old,value)::rest =>
-             (tick ();if scope = old then (tick ();SOME value)
-              else previous scope rest))
-      fun scope_value (scope as Scope {id,...}) =
-        (tick ();case previous scope (!scope_values) of
-           SOME value => value
-         | NONE =>
-             let val value = case int_value original_scopes id of
-                     SOME value => value
-                   | NONE => raise ERR "plan_placeholders" "unknown frame"
-                 val _ = tick () val _ = tick () val _ = tick ()
-                 val _ = scope_values := (scope,value) :: !scope_values
-                 val _ = tick () val _ = tick () val _ = tick ()
-                 val _ = frames := (scope,#active value) :: !frames
-             in value end)
-      fun alive scope =
-        let val frame = scope_value scope
-        in tick ();case #parent frame of NONE => () | SOME p => alive p end
-      val _ = alive caller
       val _ = tick () val staged_reserved = ref original_reserved
       val _ = tick () val next_name = ref first_name
       val _ = tick () val rows = ref ([] : placeholder_row list)
@@ -3672,32 +2737,6 @@ struct
       val _ = tick ()
       val bindings = ref ([] : (node * string * Type.hol_type) list)
       val _ = tick () val keys = ref ([] : int list)
-      (* Local to this genuine regular plan and its original meter. Numeric
-         IDs select buckets; only complete graph-owned nodes establish
-         membership. There is no cross-plan cache or Work permission. *)
-      val _ = spend 2
-      val visited = ref (R.empty_int () : node list R.int_map)
-      fun visited_entry node =
-        let val _ = spend 3
-            val table = !visited
-            val key = node_id node
-            val query = placeholder_lookup_int account (table,key)
-            val _ = tick ()
-            val values = case R.int_lookup_value (table,query) of
-                NONE => [] | SOME values => values
-        in (table,key,values) end
-      fun visited_member node pending =
-        (tick ();case pending of [] => false | old::rest =>
-          (tick ();node = old orelse visited_member node rest))
-      fun remember entry node =
-        let val _ = spend 3
-            val (table,key,values) = entry
-            val insertion = placeholder_insert_int account (table,key)
-            (* Actual bucket cons and publication of the finished map;
-               R's quote already retains its one-shot finish programme. *)
-            val _ = spend 2
-            val next = R.finish_int (table,insertion,node::values)
-        in visited := next end
       (* Decimal formatting has a fixed machine-int input. Borrowed source
          events reserve each digit/cons plus concatenation bytes BEFORE the
          primitive formatter/concatenator; internal primitive costs remain
@@ -3726,7 +2765,6 @@ struct
           val _ = tick ()
           val fields = case int_value original_nodes id of SOME v => v
             | NONE => raise ERR "plan_placeholders" "unknown node"
-          val _ = alive (#scope fields)
         in case int_value original_placeholders id of
             SOME term =>
               let val _ = tick () val name = #1 (Term.dest_var term)
@@ -3761,13 +2799,7 @@ struct
         end
       fun walk pending =
         (tick ();case pending of [] => () | node::rest =>
-          let val entry = visited_entry node
-              val _ = spend 3
-              val (_,_,values) = entry
-          in if visited_member node values then
-               raise ERR "plan_placeholders" "duplicate naming node"
-             else (one node;remember entry node;tick ();walk rest)
-          end)
+          (one node;tick ();walk rest))
       val _ = walk nodes
       (* Actual private row grammar, including cached skip and empty tail.
          One event precedes each planning inspection; separate events retain
@@ -3785,57 +2817,27 @@ struct
       val _ = reserve_reverse (!rows)
       val batch = placeholder_insert_int_batch account
         (original_placeholders,!keys)
-      (* The two immutable snapshot constructors and the phase reference
-         are charged BEFORE construction. Failure retirement is separately
-         reserved. *)
+      (* Three graph writes, minted wrapper/write; final immutable plan
+         record and wrapper. No future source search. *)
+      val _ = tick () val _ = tick () val _ = tick () val _ = tick ()
       val _ = tick () val _ = tick () val _ = tick ()
-      val snapshot = PlaceholderSnapshot
-        {owner = #owner g,caller = caller,nodes = original_nodes,
-         scopes = original_scopes,reserved = original_reserved,
-         placeholders = original_placeholders,first_name = first_name,
-         first_node = first_node,first_scope = first_scope,
-         epoch = epoch,symbols = symbols,frames = !frames,next_reserved =
-           !staged_reserved,
-         next_name = !next_name}
-      val phase = ref NamesPrepared
-      val _ = tick () val _ = tick ()
-      (* A positive placeholder_guard run quotes 24 events and 3 per
-         captured frame, plus a possible refusal-retirement write.
-         Independent validation pays guard_work from SAME W. *)
-      val guard_work = IntInf.fromInt (25+3*List.length (!frames))
-      val _ = spend guard_work
-      (* Future phase retirement, three graph writes, minted wrapper/write;
-         final immutable plan record and wrapper. No future source search. *)
-      val _ = tick () val _ = tick () val _ = tick () val _ = tick ()
-      val _ = tick () val _ = tick () val _ = tick () val _ = tick ()
-      (* Additional retained field and its read. *)
-      val _ = spend 2
     in PlaceholderPlan
-      {snapshot = snapshot,rows = !rows,names = !names,
-       bindings = !bindings,batch = batch,
-       work = placeholder_charged account-initial,
-       guard_work = guard_work,phase = phase,
-       revision = #validation_changes g} end
+      {placeholders = original_placeholders,
+       next_reserved = !staged_reserved,next_name = !next_name,
+       rows = !rows,names = !names,bindings = !bindings,batch = batch,
+       work = placeholder_charged account-initial} end
 
-  fun plan_placeholders (g : graph) caller {nodes,remaining_work} =
+  fun plan_placeholders (g : graph) {nodes,remaining_work} =
     (* Exactly the initial conversion/ref source events are admitted before
        either exists. This is not a new semantic input/output cutoff. *)
     if remaining_work >= 2 then
-      plan_placeholders_walk g caller (CountAccount
+      plan_placeholders_walk g (CountAccount
         {ceiling = IntInf.fromInt remaining_work,used = ref (2 : IntInf.int)})
         0 nodes
     else raise ERR "plan_placeholders" "remaining Work cannot create meter"
 
-  fun validate_placeholder_plan g caller
-      (PlaceholderPlan {snapshot,phase,revision,...}) =
-    placeholder_guard g caller snapshot phase
-    handle primary =>
-      (change_placeholder_revision revision;phase := NamesDead;raise primary)
-
-  fun mint_placeholder_terms (g : graph) caller (PlaceholderPlan
-      {snapshot = snapshot as PlaceholderSnapshot
-  {placeholders,next_reserved,next_name,...},rows,batch,phase,revision,...}) =
-    ((change_placeholder_revision revision;phase := NamesDead;
+  fun mint_placeholder_terms (g : graph) (PlaceholderPlan
+      {placeholders,next_reserved,next_name,rows,batch,...}) =
       let
         fun payloads [] = ([],[])
           | payloads (CachedName (node,term)::rest) =
@@ -3857,13 +2859,8 @@ struct
         val _ = validation_change g
         val _ = #reserved g := next_reserved
         val _ = #next_name g := next_name
-        val _ = change_placeholder_revision revision
-        val _ = phase := NamesMinted table
-      in ordered end)
-     handle primary => (change_placeholder_revision revision;phase :=
-       NamesDead;raise primary))
-  fun mint_placeholders g caller plan =
-    ignore (mint_placeholder_terms g caller plan)
+      in ordered end
+  fun mint_placeholders g plan = ignore (mint_placeholder_terms g plan)
 
   (* Only a genuine registered carrier Alpha recipe can produce this path.
      Canonical shape authenticates traversal; raw operators/body/domain are
@@ -3886,7 +2883,6 @@ struct
         val original = inspect (fn () => representative g node)
         fun walk term child =
           let val _ = spend ()
-              val current = closure_child_node g scope child
           in if inspect (fn () => Term.is_comb term) then
               let val (operator,_) = inspect (fn () => Term.dest_comb term)
                   val (left,_) = closure_application_children g scope child
@@ -3901,13 +2897,6 @@ struct
               in ProjectionBinder (term,domain,walk body child) end
             else
               let val variable = inspect (fn () => Term.is_var term)
-                  val constant = inspect (fn () => Term.is_const term)
-                  val _ = if (variable orelse constant) andalso
-                    (case view g current of Application _ => false
-                      | AdmittedBinder _ => false | OpaqueRetained => false
-                      | _ => true) then () else
-                    raise ERR "record_opened_type_projection"
-                      "unrecorded actual projection atom"
               in ProjectionAtom {term = term,variable = variable} end
           end
         val path = walk original (#annotation incoming)
@@ -3940,8 +2929,8 @@ struct
               {plan = PartialDiscovery {original,...},...} =>
                 collect (closure_root g scope original)
           | _ => ()
-        fun live (ClosureRoot {owner,caller,node}) =
-              owner = #owner g andalso partial_scope_live g caller andalso
+        fun live (ClosureRoot {caller,node,...}) =
+              partial_scope_live g caller andalso
               partial_scope_live g (node_scope g node)
           | live (ClosureApplicationChild {parent,node,...}) =
               live parent andalso partial_scope_live g (node_scope g node)
@@ -4081,7 +3070,6 @@ struct
       val root = scope_id scope=0
       val _ = if SmtReplayResourcePolicy.allows maximum 1 then () else
         raise RawImportBound
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
       (* The header is not another paid semantic-index traversal. Child
          callers retain the original visitor/import path. *)
       exception Deferred
@@ -4133,9 +3121,6 @@ struct
          Preserve raw payment BEFORE the old plan/execute scope tariffs;
          do not introduce a new priced guard just to look for raw DATA. *)
       val _ = admit count
-      val _ = if Type.type_epoch ()=epoch andalso
-          Term.term_epoch ()=symbols then () else
-        raise ERR "import" "declaration epoch changed"
       (* A deferred bucket scan resumes after raw payment; its hash and
          already examined rows are not repeated. Hash deferral falls back
          to the ordinary planner. Callbacks may have changed the bucket,
@@ -4161,106 +3146,16 @@ struct
              in execute_import_with_policy plan end)
     end
 
-  fun prepare_exact_scope_path (g:graph) caller {remaining_work} =
-    let
-      val _ = if SmtReplayResourcePolicy.allows remaining_work 2 then () else
-        raise ERR "prepare_scope_path" "remaining Work cannot create meter"
-      val ceiling = remaining_work
-      val used = ref (2:IntInf.int)
-      fun spend amount =
-        if SmtReplayResourcePolicy.allows
-            (SmtReplayResourcePolicy.remaining ceiling (!used)) amount then
-          used := !used+amount else
-          raise ERR "prepare_scope_path" "original remaining Work exhausted"
-      fun tick () = spend 1
-      val _ = tick ()
-      val table = !(#scopes g)
-      fun capture (current as Scope {id,...}) =
-        let val _ = spend 4
-            val _ = tick ()
-            val lookup = R.lookup_int_with_policy
-              (table,id,SmtReplayResourcePolicy.remaining ceiling
-                (!used))
-            val _ = tick ()
-            val _ = spend (#work (R.int_lookup_cost lookup))
-            val _ = spend 2
-            val frame = case R.int_lookup_value (table,lookup) of
-                SOME value => value | NONE =>
-                  raise ERR "prepare_scope_path" "unknown scope"
-            val _ = tick ()
-            val parent = #parent frame
-            val _ = tick ()
-            val (tail,future) = case parent of NONE =>
-                (tick ();([],1:IntInf.int))
-              | SOME outer => capture outer
-            (* Ref selection, private cons, return pair; every future
-               retained frame has list-pattern/ref-read/branch events. *)
-            val _ = spend 4
-        in (#active frame::tail,future+3) end
-      val (frames,validation) = capture caller
-      (* Owner and caller comparisons/branches precede every held frame. *)
-      val _ = spend 1
-      val validation = validation+5
-      val _ = spend 3
-    in ScopePath {owner= #owner g,scope=caller,frames=frames,
-      setup= !used,validation=validation} end
-  fun prepare_scope_path_with_policy g caller
-      {remaining_work} =
-    case policy_import_int_limit remaining_work of
-        SOME finite => prepare_scope_path g caller {remaining_work=finite}
-      | NONE => prepare_exact_scope_path g caller
-          {remaining_work=remaining_work}
-  fun prepare_shared_scope_path_policy (g:graph) caller meter =
-    let
-      val initial = R.scope_meter_charged_policy meter
-      val _ = R.scope_meter_charge meter 2
-      val table = !(#scopes g)
-      fun capture (current as Scope {id,...}) =
-        let
-          val _ = R.scope_meter_charge meter 4
-          val _ = R.scope_meter_charge meter 2
-          val frame = case R.scope_lookup_int meter (table,id) of
-              SOME value => value | NONE =>
-                raise ERR "prepare_shared_scope_path" "unknown scope"
-          val _ = R.scope_meter_charge meter 2
-          val (tail,chain,future) = case #parent frame of NONE =>
-              (R.scope_meter_charge meter 2;([],[],1:IntInf.int))
-            | SOME parent => capture parent
-          val _ = R.scope_meter_charge meter 6
-        in (#active frame::tail,current::chain,future+3) end
-      val (frames,chain,validation) = capture caller
-      val _ = R.scope_meter_charge meter 6
-      val path = ScopePath {owner= #owner g,scope=caller,frames=frames,
-        setup=R.scope_meter_charged_policy meter-initial,
-        validation=validation+5}
-    in (path,chain) end
-
-  fun prepare_binding_scope_path_policy (g:graph) active required meter =
-    let
-      val (active_path,chain) = prepare_shared_scope_path_policy g active meter
-      val (required_path,_) = prepare_shared_scope_path_policy g required meter
-      fun contains [] = (R.scope_meter_charge meter 1;false)
-        | contains (current::rest) =
-            (R.scope_meter_charge meter 3;
-             current = required orelse contains rest)
-      val visible = contains chain
-      val _ = R.scope_meter_charge meter 8
-      val validation = scope_path_validation_work active_path +
-        scope_path_validation_work required_path + 8
-    in BindingScopePath {owner= #owner g,active=active,required=required,
-      active_path=active_path,required_path=required_path,visible=visible,
-      validation=validation} end
-
   (* Exact policy-route metrics are retained by this completed result.
      They are never projected into legacy int opaque-profile caches. *)
   datatype policy_opaque_profile = PolicyOpaqueProfile of
-    {owner:unit ref,scope:scope,node:node,original:Term.term,
+    {scope:scope,node:node,original:Term.term,
      raw:IntInf.int,inc:IntInf.int,ann:IntInf.int,ty:IntInf.int,
      type_bytes:IntInf.int,types:Type.hol_type list,
      heads:Term.term list,raw_cell:native_raw ref,
-     ready:unit->bool,guard:unit->unit}
+     ready:unit->bool}
   datatype policy_partial_discovery = PolicyPartialDiscovery of
-    {owner:unit ref,scope:scope,plan:partial_discovery,
+    {plan:partial_discovery,
      maximum:SmtReplayResourcePolicy.limit,
      scan_limit:SmtReplayResourcePolicy.limit,scans:IntInf.int,
      profiles:policy_opaque_profile list}
@@ -4319,33 +3214,28 @@ struct
   (* Publication is deliberately NOT a discovery suffix: its old step
      callback and scan_limit cannot pay for an optional acceleration.
      The selecting consumer supplies a separate envelope on its SAME Work,
-     leaving any later mandatory work/action-return guards funded. Only
+     leaving any later mandatory work funded. Only
      our private allowance exception is caught, never a caller Primary. *)
   fun publish_policy_native_raw_geometry_observed (g:graph)
       (Scope {id,...}) {profiles,remaining_work,observe} =
     if id <> 0 then false
     else let
       exception OptionalAllowance
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
       val used = ref (0:IntInf.int)
-      fun valid () =
-        if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then
-          () else raise ERR "native_raw_geometry" "capture epoch changed"
       fun charge amount =
         if SmtReplayResourcePolicy.allows remaining_work (!used+amount) then
-          (valid ();observe amount;valid ();used := !used+amount)
+          (observe amount;used := !used+amount)
         else raise OptionalAllowance
-      (* Header, staging and constant-size fresh callback guards are paid
-         before effect. Registry reads/copies/comparisons remain metered. *)
-      fun note () = charge 65
+      (* Header and staging are paid before effect. Registry
+         reads/copies/comparisons remain metered. *)
+      fun note () = charge 1
       fun publish () =
         let
           val _ = charge 32
           val registry = ref (!(#native_raw_geometry g))
           val _ = remember_policy_native_raws note registry profiles
           val updates = stage_native_raw_profiles note profiles
-          (* Prepay traversal of the commit list and its stores too. No
-             callback can intervene after the final fresh validity check. *)
+          (* Prepay traversal of the commit list and its stores too. *)
           fun prepay [] = note ()
             | prepay (_::rest) = (note ();note ();prepay rest)
           val _ = prepay updates
@@ -4379,18 +3269,10 @@ struct
     if id <> 0 then (observe 8;NONE)
     else let
       val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
-      fun valid () =
-        if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then
-          () else raise ERR "native_raw_geometry" "capture epoch changed"
-      (* Fixed header/epoch capture is paid before payload. An observer can
-         retire epochs, so validate afresh AFTER every callback too. *)
-      val _ = valid ()
+      (* Fixed header is paid before payload. Bulk IntInf charges stay
+         bulk. *)
       val _ = observe 32
-      val _ = valid ()
-      (* Prepay both constant guards plus the callback-free byte fold.
-         Bulk IntInf charges stay bulk; no per-byte liveness traversal. *)
-      fun charge (amount:IntInf.int) =
-        (valid ();observe (amount+64);valid ())
+      val charge = observe
       fun note () = charge 1
       fun imported term =
         let
@@ -4422,7 +3304,7 @@ struct
         in case Redblackmap.peek (table,(0,node_id node)) of
             SOME {recipe=OpenedBinder admission,...} =>
               (charge 16;
-               if #owner admission= #owner g andalso #scope admission=caller
+               if #scope admission=caller
                    andalso #epoch admission=epoch
                    andalso #symbols admission=symbols andalso
                    Portable.pointer_eq (#first_input admission,term) then
@@ -4469,16 +3351,12 @@ struct
     let
       (* Legacy views are immutable and acyclic, so completed metrics of
          this graph's nodes stay exact across calls. Paid or observed
-         graphs and foreign roots keep the original per-call memo. *)
-      val memo=case (#indices g,!(#node_observation g),root) of
-          (LegacyIndices state,NONE,Node {owner,...}) =>
-            if owner = #owner g then #metrics state
-            else ref (Redblackmap.mkDict Int.compare)
+         graphs keep the original per-call memo. *)
+      val memo=case (#indices g,!(#node_observation g)) of
+          (LegacyIndices state,NONE) => #metrics state
         | _ => ref (Redblackmap.mkDict Int.compare)
-      val pending=ref (Redblackset.empty Int.compare)
       fun save current result =
-        (memo := Redblackmap.insert (!memo,node_id current,result);
-         pending := Redblackset.delete (!pending,node_id current))
+        memo := Redblackmap.insert (!memo,node_id current,result)
       fun get current=case Redblackmap.peek (!memo,node_id current) of
           SOME value=>value
         | NONE=>raise ERR "policy_node_metrics" "unfinished actual child"
@@ -4493,10 +3371,6 @@ struct
           | NONE=>
             let
               val fields=entry g current
-              val key=node_id current
-              val _=if Redblackset.member (!pending,key) then
-                  raise ERR "policy_node_metrics" "cyclic actual graph"
-                else pending := Redblackset.add (!pending,key)
               fun children own nodes = loop
                 (List.map PolicyMetricVisit nodes @
                  PolicyMetricJoin(current,own,nodes)::rest)
@@ -4552,11 +3426,11 @@ struct
       val binder_frame = node_scope g binder
       val node = abstraction_with_policy g scope maximum (binder,body)
       val creation : binder_closure_creation =
-        {identity = ref (),node = node,declaring_scope = scope,
+        {node = node,declaring_scope = scope,
          binder = binder,binder_term = representative g binder,
          binder_frame = binder_frame,body = body,body_frame = body_frame}
-      val record = ClosureRecord {identity = ref (),owner = #owner g,
-        node = node,node_frame = scope,creation = creation,backing = NONE}
+      val record = ClosureRecord {node = node,node_frame = scope,
+        creation = creation,backing = NONE}
       val next = Redblackmap.insert (!(#binder_closures g),node_id node,record)
       val _ = validation_change g
       val _ = #binder_closures g := next
@@ -4618,7 +3492,7 @@ struct
           (* All these are the actual held values used above. Publish only
              AFTER the whole source bridge passes its endpoint checks. *)
           val admission : admitted_binder_origin =
-            {identity = ref (),owner = #owner g,scope = scope,
+            {scope = scope,
              first_input = original,
              binder_term = binder_term,binder = binder,frame = frame,
              body_frame = body_frame,body = body,node = node,
@@ -4690,7 +3564,7 @@ struct
   (* One policy discovery body. An unselected scan (NONE) recognises no
      declaration head: a constant answers false without a selection scan
      and the unchanged root keeps no retained opaque profile. A selected
-     scan validates its heads at every frame, memoises recognition by
+     scan checks its heads at every frame, memoises recognition by
      frame and raw term, and retains the unchanged opaque root. *)
   fun discover_partial_with_policy_selection (g : graph) scope selection
       {original,maximum,scan_limit,step} =
@@ -4704,19 +3578,10 @@ struct
       fun consume_scan message =
         if SmtReplayResourcePolicy.allows scan_limit (!scans+1) then
           scans := !scans+1 else raise ERR "discover_partial" message
-      val guards = ref ([] : (unit -> unit) list)
       val closures = ref ([] : binder_closure list)
-      fun valid (_ : scope) =
-        if Type.type_epoch () = epoch andalso
-            Term.term_epoch () = symbols then () else
-          raise ERR "discover_partial" "scope/epoch/action retired"
-      fun debit frame =
-        (valid frame;
-         consume_scan "discovery scan budget exhausted";
-         step ();valid frame)
-      fun invoke frame action =
-        (debit frame;
-         let val value = action () val _ = valid frame in value end)
+      fun debit (_ : scope) =
+        (consume_scan "discovery scan budget exhausted";step ())
+      fun invoke frame action = (debit frame;action ())
       (* Declaration-only potential recognition: no variable spelling,
          schematic matching or semantic equality influences absence. *)
       fun selected_id frame id = case selection of NONE => false
@@ -4765,13 +3630,13 @@ struct
                         Portable.pointer_eq (term,held)) then SOME answer
                     else find rest
           in case find (!recognized_terms) of SOME answer =>
-               (valid frame;answer)
+               answer
             | NONE =>
               let val answer=term_needed_fresh frame term
                   val _ = debit frame
                   val _ = recognized_terms :=
                     (frame,term,answer):: !recognized_terms
-              in valid frame;answer end
+              in answer end
           end
       and term_needed_fresh frame term =
         if invoke frame (fn () => Term.is_comb term) then
@@ -4795,8 +3660,7 @@ struct
          BEFORE a step can retire one. No node_scope(body) inference.
          Setup map/frame work remains a separate unquoted prerequisite. *)
       fun capture_paths frame node =
-        let val _ = valid frame
-            val key = (scope_id frame,node_id node)
+        let val key = (scope_id frame,node_id node)
         in case Redblackmap.peek (!captured,key) of SOME _ => ()
           | NONE =>
             let val _ = consume_scan "frame scan budget exhausted"
@@ -4807,16 +3671,13 @@ struct
               | AdmittedBinder _ =>
                   let val closure = binder_closure g frame node
                       val data = binder_closure_data g frame closure
-                      fun guard () = checked_binder_closure g frame closure
-                      val _ = guards := guard :: !guards
                       val _ = closures := closure :: !closures
                   in capture_paths (#body_frame data) (#body data) end
               | _ => ()
             end
         end
       fun graph_needed frame node =
-        let val _ = valid frame
-            val _ = debit frame val key = (scope_id frame,node_id node)
+        let val _ = debit frame val key = (scope_id frame,node_id node)
         in case Redblackmap.peek (!seen,key) of SOME value => value
           | NONE =>
             let val answer = case invoke frame (fn () => view g node) of
@@ -4847,15 +3708,9 @@ struct
                     in graph_needed (#body_frame data) (#body data) end
                 | Constant id => selected_id frame id
                 | _ => false
-                val _ = valid frame
                 val _ = seen := Redblackmap.insert (!seen,key,answer)
             in answer end
         end
-      fun retained_guard () =
-        (check_scope g scope;usable g scope original;
-         if Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-           then () else raise ERR "partial_view" "discovery epoch changed";
-         List.app (fn guard => guard ()) (!guards))
       (* Only a child whose complete rule scan was false reaches this
          collector. It quotes full repeated annotations for mixed proof
          assembly; a whole unchanged NONE root needs no new type envelope. *)
@@ -4963,13 +3818,12 @@ struct
             val original = #term fields
             val value = visit original
             val profile = PolicyOpaqueProfile
-              {owner = #owner g,scope = scope,node = node,
+              {scope = scope,node = node,
                original = original,raw = #raw value,inc = #inc value,
                ann = #ann value,ty = #ty value,
                type_bytes = #type_bytes value,types = !types,
                heads = !heads,raw_cell = #exact_raw fields,
-               ready = retained_ready,guard = retained_guard}
-            val _ = valid scope
+               ready = retained_ready}
             val _ = validation_change g
             val _ = profiles := profile :: !profiles
         in () end
@@ -4992,23 +3846,18 @@ struct
             (debit scope;
              if saved = node andalso mode = force then SOME recipe
              else cached_recipe force node rest)
-      (* Whole original and opened backing paths were captured before this
-         point. All incoming owners/epochs/scopes are rechecked before a
-         hit, including after the caller's charged discovery hook. The key
-         is actual original node AND force mode in this one fixed scope. *)
+      (* The key is actual original node AND force mode in this one fixed
+         scope. *)
       fun visit force node =
-        (valid scope;
-         case cached_recipe force node (!recipe_memo) of SOME recipe =>
-           (valid scope;recipe)
+        (case cached_recipe force node (!recipe_memo) of SOME recipe =>
+           recipe
          | NONE =>
            let val recipe = visit_fresh force node
                val _ = debit scope
                val _ = recipe_memo := (node,force,recipe) :: !recipe_memo
-               val _ = valid scope
            in recipe end)
       and visit_fresh force node =
-        (valid scope;
-         case invoke scope (fn () => view g node) of
+        (case invoke scope (fn () => view g node) of
            OpaqueRetained =>
              if force orelse graph_needed scope node then
                opened node
@@ -5048,40 +3897,22 @@ struct
                   OpaqueRetained => retain_opaque original | _ => ())
             val recipe = if changed then SOME (visit false original) else NONE
             val result = PartialDiscovery
-              {owner = #owner g,scope = scope,original = original,
-               recipe = recipe,guard = retained_guard}
-            val _ = valid scope
-            val _ = case recipe of NONE => () | SOME value =>
-              let val source = partial_source value
-                  val row = {source = source,roots =
-                    [closure_root g scope original],guard = fn () =>
-                      (retained_guard ();
-                       validate_partial_recipe g scope value)}
-                  val key = (scope_id scope,node_id original)
-                  val rows = Option.getOpt
-                    (Redblackmap.peek (!(#identity_views g),key),[])
+              {scope = scope,original = original,recipe = recipe}
+            val _ = case recipe of NONE => () | SOME _ =>
+              let val key = (scope_id scope,node_id original)
                   val old = Option.getOpt
                     (Redblackmap.peek (!(#partial_sources g),key),[])
-                  val _ = validation_change g
-                  val _ = #partial_sources g := Redblackmap.insert
-                    (!(#partial_sources g),key,result :: old)
               in validation_change g;
-                 #identity_views g := Redblackmap.insert
-                (!(#identity_views g),key,row :: rows) end
+                 #partial_sources g := Redblackmap.insert
+                    (!(#partial_sources g),key,result :: old) end
         in result end
       val result = build ()
-    in PolicyPartialDiscovery {owner= #owner g,scope=scope,plan=result,
+    in PolicyPartialDiscovery {plan=result,
       maximum=maximum,scan_limit=scan_limit,scans= !scans,
       profiles=List.rev (!profiles)} end
 
   fun discover_partial_with_policy g scope args =
     discover_partial_with_policy_selection g scope NONE args
-  fun validate_partial_with_policy (g:graph) scope
-      (result as PolicyPartialDiscovery {owner,scope=held,...}) =
-    if owner= #owner g andalso scope=held then
-      let val PolicyPartialDiscovery {plan,...}=result
-      in validate_partial g scope plan end
-    else raise ERR "validate_partial" "different graph/source caller"
   fun partial_view_with_policy (_:graph) (_:scope)
       (PolicyPartialDiscovery {plan=PartialDiscovery {recipe,...},...}) =
     Option.map partial_source recipe
@@ -5090,18 +3921,6 @@ struct
     {maximum=maximum,scan_limit=scan_limit,scans=scans}
   fun partial_profiles_with_policy (_:graph) (_:scope)
       (PolicyPartialDiscovery {profiles,...}) = profiles
-  fun checked_policy_profile (g:graph) scope
-      (profile as PolicyOpaqueProfile {owner,...}) =
-    if owner= #owner g then
-      let val PolicyOpaqueProfile {scope=held,node,original,guard,...}=profile
-          val _=check_scope g scope
-          val _=usable g scope node
-          val _=check_scope g held
-          val _=if scope_visible g scope held andalso
-           Portable.pointer_eq (original,representative g node) then () else
-            raise ERR "opaque_profile_data" "different retained frame/term"
-      in guard () end
-    else raise ERR "opaque_profile_data" "foreign graph profile"
   fun opaque_profile_data_with_policy (_:graph) (_:scope)
       (PolicyOpaqueProfile {node,raw,inc,ann,ty,type_bytes,types,...}) =
     {node=node,raw=raw,inc=inc,ann=ann,ty=ty,type_bytes=type_bytes,
@@ -5129,9 +3948,9 @@ struct
           else exact_unfolded_nodes_with_policy g metric maximum node
       | NONE => exact_unfolded_nodes_with_policy g metric maximum node
 
-  fun plan_placeholders_with_policy (g : graph) caller {nodes,remaining_work} =
+  fun plan_placeholders_with_policy (g : graph) {nodes,remaining_work} =
     if SmtReplayResourcePolicy.allows remaining_work 2 then
-      plan_placeholders_walk g caller (PolicyAccount
+      plan_placeholders_walk g (PolicyAccount
         {ceiling = remaining_work,used = ref (2 : IntInf.int)}) 0 nodes
     else raise ERR "plan_placeholders" "remaining Work cannot create meter"
 
@@ -5140,15 +3959,15 @@ struct
      diagnostics. Only this route uses already-paid R plans; their costs
      must NOT be charged a second time. All partial debits survive refusal.
      Meter snapshots report cost DATA, never create a new allowance. *)
-  fun plan_placeholders_with_meter (g : graph) caller meter {nodes} =
+  fun plan_placeholders_with_meter (g : graph) meter {nodes} =
     let
       val initial = R.scope_meter_charged_policy meter
       val _ = R.scope_meter_charge meter 2 handle R.Limit =>
         raise ERR "plan_placeholders" "remaining Work cannot create meter"
-    in plan_placeholders_walk g caller (MeterAccount meter) initial nodes end
+    in plan_placeholders_walk g (MeterAccount meter) initial nodes end
 
   (* Only authentic policy discovery profiles can fill an opaque leaf.
-     The private selection closure never accepts a caller scalar/guard. *)
+     The private selection closure never accepts a caller scalar. *)
   fun policy_identity_profiles (g:graph) caller available =
     let
       val chosen=ref (Redblackmap.mkDict Int.compare :
@@ -5161,27 +3980,20 @@ struct
               fun seek []=raise ERR "identity_view"
                     "opaque syntax has no complete policy closure recipe"
                 | seek ((profile as PolicyOpaqueProfile
-                    {node=held,ready,...})::rest)=
+                    {node=held,...})::rest)=
                     if node=held then
                       let val data=opaque_profile_data_with_policy
                             g caller profile
-                          val _=if ready () then () else
-                            raise ERR "identity_view"
-                              "incomplete policy closure recipe"
                       in chosen := Redblackmap.insert
                           (!chosen,node_id node,profile);data end
                     else seek rest
             in seek available end
-      fun guard ()=Redblackmap.app
-        (fn (_,profile)=>checked_policy_profile g caller profile) (!chosen)
-    in (select,guard) end
+    in select end
   fun policy_identity_metrics g select root =
     let
       val memo=ref (Redblackmap.mkDict Int.compare)
-      val pending=ref (Redblackset.empty Int.compare)
       fun save current result =
-        (memo := Redblackmap.insert (!memo,node_id current,result);
-         pending := Redblackset.delete (!pending,node_id current))
+        memo := Redblackmap.insert (!memo,node_id current,result)
       fun get current=case Redblackmap.peek (!memo,node_id current) of
           SOME value=>value
         | NONE=>raise ERR "policy_node_metrics" "unfinished actual child"
@@ -5196,10 +4008,6 @@ struct
           | NONE=>
             let
               val fields=entry g current
-              val key=node_id current
-              val _=if Redblackset.member (!pending,key) then
-                  raise ERR "policy_node_metrics" "cyclic actual graph"
-                else pending := Redblackset.add (!pending,key)
               fun children own nodes = loop
                 (List.map PolicyMetricVisit nodes @
                  PolicyMetricJoin(current,own,nodes)::rest)
@@ -5220,13 +4028,10 @@ struct
   fun plan_identity_closure_view_with_policy (g : graph) caller maximum
       {target,retain,profiles=available} =
     let
-      val epoch = Type.type_epoch ()
       val node = closure_child_node g caller target
       val _ = if SmtReplayResourcePolicy.positive maximum then () else
         raise ERR "identity_view" "nonpositive original metadata contract"
-      val held = ref ([] : closure_child list)
-      val (select_profile,profile_guard)=
-        policy_identity_profiles g caller available
+      val select_profile = policy_identity_profiles g caller available
       val visited = ref (Redblackset.empty Int.compare)
       val remaining = ref maximum
       fun visit child =
@@ -5235,7 +4040,6 @@ struct
               remaining := SmtReplayResourcePolicy.remaining (!remaining) 1
             else
               raise ERR "identity_view" "closure portfolio exceeds contract"
-            val _ = held := child :: !held
         in if Redblackset.member (!visited,node_id current) then () else
           (visited := Redblackset.add (!visited,node_id current);
            case view g current of
@@ -5257,30 +4061,16 @@ struct
       val roots = target::retain
       val _ = List.app visit roots
       val term = representative g node
-      fun guard () =
-        (check_scope g caller;
-         if Type.type_epoch () = epoch then () else
-           raise ERR "identity_view" "Type retirement epoch changed";
-         List.app (fn child =>
-           ignore (checked_closure_child g caller child)) (!held);
-         profile_guard ();
-         if Portable.pointer_eq (term,representative g node) then () else
-           raise ERR "identity_view" "canonical target term changed")
     in IdentityViewPlan {graph = g,caller = caller,node = node,term = term,
-      roots = roots,epoch = epoch,guard = guard,
-      snapshot = identity_rows g caller node} end
+      roots = roots,snapshot = identity_rows g caller node} end
 
   (* Exact DATA rooted in owned immutable graph constructors and genuine
      retained profiles. No semantic limit, Work credit or freshness lease. *)
   datatype profiled_metric = ProfiledMetric of
-    {owner:unit ref,scope:scope,node:node,term:Term.term,
-     raw:IntInf.int,inc:IntInf.int,types:Type.hol_type list,
-     epoch:int,symbols:int,guard:unit->unit}
+    {node:node,raw:IntInf.int,inc:IntInf.int,types:Type.hol_type list}
   fun prepare_profiled_metric (g:graph) caller {node,profiles} =
     let
-      val epoch=Type.type_epoch () val symbols=Term.term_epoch ()
-      val term=representative g node
-      val (select,profile_guard)=policy_identity_profiles g caller profiles
+      val select=policy_identity_profiles g caller profiles
       val type_vectors=ref ([]:Type.hol_type list list)
       fun opaque current=
         let val data=select current
@@ -5289,38 +4079,16 @@ struct
       val (raw,inc)=case policy_identity_metrics g opaque node of
           SOME counts=>counts
         | NONE=>raise ERR "profiled_metric" "unknown actual syntax"
-      fun guard ()=
-        (check_scope g caller;usable g caller node;
-         if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-           then () else raise ERR "profiled_metric" "retirement epoch changed";
-         if Portable.pointer_eq (term,representative g node) then () else
-           raise ERR "profiled_metric" "actual root term changed";
-         profile_guard ())
       val types=List.concat (List.rev (!type_vectors))
-    in ProfiledMetric {owner= #owner g,scope=caller,node=node,term=term,
-      raw=raw,inc=inc,types=types,
-      epoch=epoch,symbols=symbols,guard=guard} end
-  fun checked_profiled_metric (g:graph) caller
-      (ProfiledMetric {owner,scope,guard,...}) =
-    if owner= #owner g then
-      if caller=scope then guard () else
-        raise ERR "profiled_metric" "different actual caller"
-    else raise ERR "profiled_metric" "different graph owner"
+    in ProfiledMetric {node=node,raw=raw,inc=inc,types=types} end
   fun profiled_metric_data (_:graph) (_:scope)
-      (ProfiledMetric {node,raw,inc,types,...}) =
+      (ProfiledMetric {node,raw,inc,types}) =
     {node=node,raw=raw,inc=inc,types=types}
 
   (* The original caller authenticates the complete genuine child chain.
      The effective frame is the existing checked result, never a new root. *)
   fun closure_child_scope (_ : graph) (_ : scope) child =
     #1 (closure_child_target child)
-
-  (* This checks retained profile liveness at its actual producer frame.
-     It grants no permission to use that profile from another requester. *)
-  fun validate_policy_opaque_profile (g:graph)
-      (profile as PolicyOpaqueProfile {owner,scope,...}) =
-    if owner= #owner g then checked_policy_profile g scope profile
-    else raise ERR "validate_policy_profile" "foreign graph profile"
 
   (* Header comparison does not turn a different profile into a matching
      operand. A matching token still checks the actual caller visibility. *)
@@ -5342,15 +4110,11 @@ struct
         raise ERR "profiled_abstraction" "nonpositive native caller gate"
       val ceiling=IntInf.fromInt type_work_limit
       val used=ref (0:IntInf.int)
-      val epoch=Type.type_epoch () val symbols=Term.term_epoch ()
-      fun valid ()=
-        if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-          then () else raise ERR "profiled_abstraction" "native epoch changed"
       fun tick ()=
-        (valid();if !used<ceiling then used:= !used+1 else
+        (if !used<ceiling then used:= !used+1 else
            raise ERR "profiled_abstraction" "native Type/model gate exhausted";
-         step();valid())
-      fun invoke action=(tick();let val value=action() in valid();value end)
+         step())
+      fun invoke action=(tick();action())
       fun same ((a,s),(b,t))=a=b andalso s=t
       fun lookup _ []=NONE
         | lookup key ((old,value)::rest)=
@@ -5474,11 +4238,11 @@ struct
          raw=policy_metric_int raw,inclusive=policy_metric_int inc,
          source=ref NONE, exact_raw = ref UnknownRaw}
       val creation:binder_closure_creation=
-        {identity=ref(),node=node,declaring_scope=scope,binder=binder,
+        {node=node,declaring_scope=scope,binder=binder,
          binder_term=representative g binder,binder_frame= #scope
            binder_fields,
          body=body,body_frame=body_frame}
-      val record=ClosureRecord{identity=ref(),owner= #owner g,node=node,
+      val record=ClosureRecord{node=node,
         node_frame=scope,creation=creation,backing=NONE}
       val next=Redblackmap.insert(!(#binder_closures g),node_id node,record)
       val _=validation_change g val _= #binder_closures g:=next
@@ -5490,10 +4254,6 @@ struct
       {node,profiles} =
     let
       val _=observe ()
-      val epoch=Type.type_epoch () val symbols=Term.term_epoch ()
-      val term=representative g node
-      val held=ref ([]:(scope*binder_closure) list)
-      val chosen=ref ([]:(node*scope*policy_opaque_profile) list)
       val vectors=ref ([]:Type.hol_type list list)
       fun compare pair=(observe ();Int.compare pair)
       val memo=ref (Redblackmap.mkDict
@@ -5505,8 +4265,7 @@ struct
               | seek(p::rest)=(observe ();case
                   opaque_profile_for_node_with_policy g frame current p of
                     NONE=>seek rest | SOME data=>
-                      (observe ();chosen:=(current,frame,p):: !chosen;
-                       observe ();vectors:= #types data:: !vectors;
+                      (observe ();vectors:= #types data:: !vectors;
                        (#raw data,#inc data)))
         in seek profiles end
       fun visit frame current=
@@ -5526,8 +4285,6 @@ struct
                         val closure=binder_closure g frame current
                         val _=observe ()
                         val data=binder_closure_data g frame closure
-                        val _=observe ()
-                        val _=held:=(frame,closure):: !held
                         val(a,b)=visit (#body_frame data) (#body data)
                     in (1+a,2+b) end
               val _=observe ()
@@ -5535,20 +4292,6 @@ struct
           in value end
         end
       val(raw,inc)=visit caller node
-      fun guard ()=
-        (observe ();check_scope g caller;usable g caller node;
-         observe ();
-         if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-           then () else raise ERR "scoped_profiled_metric" "retirement epoch";
-         observe ();
-         if Portable.pointer_eq(term,representative g node) then () else
-           raise ERR "scoped_profiled_metric" "actual root changed";
-         List.app(fn(frame,closure)=>(observe ();ignore
-           (binder_closure_data g frame closure)))(!held);
-         List.app(fn(current,frame,p)=>(observe ();case
-             opaque_profile_for_node_with_policy g frame current p of
-               SOME _=>() | NONE=>raise ERR "scoped_profiled_metric"
-                 "actual profile changed"))(!chosen))
       (* Same memoized annotation-root vector meaning as the old API.
          Repeated effective-frame acquisitions are retained in first order;
          these roots are not a flattened Type traversal or a fee invoice. *)
@@ -5560,13 +4303,10 @@ struct
       fun flatten []=(observe ();[])
         | flatten (items::rest)=(observe ();append items (flatten rest))
       val types=flatten(reverse (!vectors) [])
-    in ProfiledMetric{owner= #owner g,scope=caller,node=node,term=term,
-      raw=raw,inc=inc,types=types,epoch=epoch,symbols=symbols,guard=guard} end
+    in ProfiledMetric{node=node,raw=raw,inc=inc,types=types} end
 
   fun prepare_scoped_profiled_metric graph caller request =
     prepare_scoped_profiled_metric_program (fn () => ()) graph caller request
-  (* The same observer is retained by the metric's lifetime guard. An owned
-     caller must therefore keep observation valid on every later getter. *)
   fun prepare_scoped_profiled_metric_observed graph caller
       {node,profiles,observe} =
     prepare_scoped_profiled_metric_program observe graph caller
@@ -5586,7 +4326,6 @@ struct
       val (effective,node)=closure_child_target target
       val _=if SmtReplayResourcePolicy.positive maximum then () else
         raise ERR "scoped_identity_view" "nonpositive metadata contract"
-      val epoch=Type.type_epoch() val symbols=Term.term_epoch()
       val term=representative g node
       val metric=prepare_scoped_profiled_metric g effective
         {node=node,profiles=profiles}
@@ -5594,8 +4333,6 @@ struct
       val _=if SmtReplayResourcePolicy.allows maximum (#raw data) andalso
           SmtReplayResourcePolicy.allows maximum (#inc data) then () else
         raise ERR "scoped_identity_view" "cached target exceeds contract"
-      val held=ref ([]:closure_child list)
-      val chosen=ref ([]:(node*scope*policy_opaque_profile) list)
       val seen=ref (Redblackset.empty
         (pair_compare Int.compare Int.compare))
       val remaining=ref maximum
@@ -5605,7 +4342,7 @@ struct
               | seek(p::rest)=case
                   opaque_profile_for_node_with_policy g frame current p of
                     NONE=>seek rest
-                  | SOME _=>chosen:=(current,frame,p):: !chosen
+                  | SOME _=>()
         in seek profiles end
       fun visit child=
         let val (frame,current)=closure_child_target child
@@ -5613,7 +4350,6 @@ struct
                 remaining:=SmtReplayResourcePolicy.remaining (!remaining) 1
               else raise ERR "scoped_identity_view"
                 "closure portfolio exceeds contract"
-            val _=held:=child:: !held
             val key=(scope_id frame,node_id current)
         in if Redblackset.member(!seen,key) then () else
           (seen:=Redblackset.add(!seen,key);
@@ -5628,22 +4364,8 @@ struct
         end
       val roots=target::retain
       val _=List.app visit roots
-      fun guard ()=
-        (check_scope g caller;
-         if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-           then () else raise ERR "scoped_identity_view" "retirement epoch";
-         List.app(fn child=>ignore
-           (checked_closure_child g caller child))(!held);
-         checked_profiled_metric g effective metric;
-         List.app(fn(current,frame,p)=>case
-             opaque_profile_for_node_with_policy g frame current p of
-               SOME _=>() | NONE=>raise ERR "scoped_identity_view"
-                 "actual profile changed")(!chosen);
-         if Portable.pointer_eq(term,representative g node) then () else
-           raise ERR "scoped_identity_view" "canonical target changed")
     in IdentityViewPlan{graph=g,caller=caller,node=node,term=term,
-      roots=roots,epoch=epoch,guard=guard,
-      snapshot=identity_rows g caller node} end
+      roots=roots,snapshot=identity_rows g caller node} end
 
   (* Actual selected programme, with the old declaration-only predicates
      and recipe/recognition memo. No finite API is changed. Metadata RP
@@ -5682,26 +4404,13 @@ struct
         | seek(p::rest)=case opaque_profile_for_node_with_policy
             g scope original p of SOME _=>p | NONE=>seek rest
       val profile=seek profiles
-      val epoch=Type.type_epoch()val symbols=Term.term_epoch()
       val scans=ref(0:IntInf.int)
-      fun guard()=
-        (validate_discovery_heads g scope heads;
-         check_scope g scope;usable g scope original;
-         if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols then
-           ()else raise ERR "selected_profile" "declaration epoch changed";
-         case opaque_profile_for_node_with_policy g scope original profile of
-           SOME _=>() | NONE=>raise ERR "selected_profile"
-             "different original no-op profile")
-      fun valid()=
-        if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols then
-          ()else raise ERR "selected_profile" "declaration epoch changed"
       fun debit()=
-        (valid();if SmtReplayResourcePolicy.allows scan_limit(!scans+1)then
+        (if SmtReplayResourcePolicy.allows scan_limit(!scans+1)then
             scans:= !scans+1 else
           raise ERR "selected_profile" "discovery scan budget exhausted";
-         step();valid())
-      fun invoke action=
-        (debit();let val result=action()val _=valid()in result end)
+         step())
+      fun invoke action=(debit();action())
       fun selected id=
         let val DiscoveryHeads{rows,...}=heads
             fun walk []=false
@@ -5725,14 +4434,14 @@ struct
               {plan=PolicyPartialDiscovery{plan,scans=used,profiles,...},...}
                 =result
         in PolicySelectedPartialDiscovery{heads=heads,
-          plan=PolicyPartialDiscovery{owner= #owner g,scope=scope,plan=plan,
+          plan=PolicyPartialDiscovery{plan=plan,
             maximum=maximum,scan_limit=scan_limit,scans= !scans+used,
             profiles=profiles}}end
       else
-        let val plan=PartialDiscovery{owner= #owner g,scope=scope,
-              original=original,recipe=NONE,guard=guard}
+        let val plan=PartialDiscovery{scope=scope,
+              original=original,recipe=NONE}
         in PolicySelectedPartialDiscovery{heads=heads,
-          plan=PolicyPartialDiscovery{owner= #owner g,scope=scope,plan=plan,
+          plan=PolicyPartialDiscovery{plan=plan,
             maximum=maximum,scan_limit=scan_limit,scans= !scans,
             profiles=[profile]}}end
     end
@@ -5747,8 +4456,8 @@ struct
         annotation=closure_root g scope(#node(partial_source actual))})
     end
 
-  (* Every child retains the SAME whole-plan guard. A full opened child is
-     projected from its genuine cached opened source, never opened again. *)
+  (* A full opened child is projected from its genuine cached opened
+     source, never opened again. *)
   fun carrier_alpha_application_children_with_policy (g:graph) scope alpha=
     let val incoming=carrier_alpha_data g scope alpha
         val(left,right)=closure_application_children g scope
@@ -5778,8 +4487,7 @@ struct
         {original,recipe,...},...}) =
     {original=original,view=Option.map partial_source recipe}
 
-  (* Compare BOTH immutable owners before either retained backing. This
-     query borrows an existing alpha recipe and an existing rich capture;
+  (* This query borrows an existing alpha recipe and an existing rich capture;
      it does not acquire a profile, open a term or mint an identity view. *)
   fun alpha_metric_data_with_policy (g:graph) caller alpha metric =
     let
@@ -5790,91 +4498,12 @@ struct
       annotation= #annotation data,raw= #raw counts,inc= #inc counts,
       types= #types counts} end
 
-(* Isolated Source implementation of the reviewed local guard ports.
-   Not installed, compiled or selected. Four public ports share the supplied
-   genuine opaque R.scope_meter; this does not connect an A/Ready payer.
-   The finer root/scope logical-event model is explicit. The two inherited
-   node13 programmes remain qualified, including parameter reception and
-   observer/private CPU administration. No aggregate Ready invoice, finite
-   acquired acceptance or whole CPU pricing is claimed. *)
+(* Metered root/node ports. They share the supplied genuine opaque
+   R.scope_meter; this does not connect an A/Ready payer. *)
 
   fun root_scope_with_meter (g:graph) meter =
     (R.scope_meter_charge meter 3;
-     Scope {owner= #owner g,id=0})
-
-  fun scope_frame_with_meter (g:graph) held meter =
-    let
-      (* Existing owner tariff4 retained, plus5 for formerly implicit
-         wrapper payload/field extraction and local holding in this model. *)
-      val _=R.scope_meter_charge meter 5
-      val _=R.scope_meter_charge meter 4
-    in
-      case held of Scope {owner,id} =>
-        if owner <> #owner g then
-          (R.scope_meter_charge meter 15;
-           raise ERR "scope" "scope belongs to a different graph")
-        else
-          let
-            (* Old field/ref2 retained; the added explicit table hold is1. *)
-            val _=R.scope_meter_charge meter 1
-            val _=R.scope_meter_charge meter 2
-            val table= !(#scopes g)
-            (* Tuple1, two curried applications2, result hold1, case1. *)
-            val _=R.scope_meter_charge meter 5
-            val found=R.scope_lookup_int meter (table,id)
-          in
-            case found of
-                SOME frame =>
-                  let
-                    (* Second immutable tag match1, payload1, holding1. *)
-                    val _=R.scope_meter_charge meter 3
-                  in frame end
-              | NONE =>
-                  (R.scope_meter_charge meter 15;
-                   raise ERR "scope" "unknown scope")
-          end
-    end
-
-  fun check_scope_with_meter (g:graph) scope meter =
-    let
-      (* Three actual argument applications and returned-frame hold. *)
-      val _=R.scope_meter_charge meter 4
-      val frame=scope_frame_with_meter g scope meter
-      (* Two field projections+two holds, active ref read, not, branch. *)
-      val _=R.scope_meter_charge meter 7
-      val parent= #parent frame
-      val active= #active frame
-    in
-      if not (!active) then
-        (R.scope_meter_charge meter 15;
-         raise ERR "scope" "scope is closed")
-      else
-        (R.scope_meter_charge meter 1;
-         case parent of
-             NONE => (R.scope_meter_charge meter 1;())
-           | SOME outer =>
-               let
-                 (* Immutable tag/payload/hold3 plus recursive apps3. *)
-                 val _=R.scope_meter_charge meter 6
-               in check_scope_with_meter g outer meter end)
-    end
-
-  val validate_scope_with_meter=check_scope_with_meter
-
-  (* Closed Source-event revision query. No revision field is touched
-     until genuine same-graph Scope/ancestor validation has succeeded.
-     The caller supplies its authentic retained original-A meter. *)
-  fun validation_revision_with_meter (g:graph) caller meter =
-    let
-      (* Three curried validation applications and sequencing: 4. *)
-      val _ = R.scope_meter_charge meter 4
-      val _ = check_scope_with_meter g caller meter
-      (* Private field projection and local reference holding: 2. *)
-      val _ = R.scope_meter_charge meter 2
-      val revision = #validation_changes g
-      (* The final dereference: 1. No new result reference is allocated. *)
-      val _ = R.scope_meter_charge meter 1
-    in !revision end
+     Scope {id=0})
 
   (* The two node ports remain EXACT design1 twins after this point.
      Their inherited13 is not silently upgraded to this finer local model.
@@ -5969,7 +4598,6 @@ struct
          removed quote work is relabelled as a prospective payment. *)
       val _=R.scope_meter_charge meter local_admin
       val _=R.scope_meter_charge meter 128
-      val owner=ref ()
       val empty_scopes : frame R.int_map=R.empty_int ()
       val frame={parent=NONE,active=ref true,
         bindings=Redblackmap.mkDict
@@ -5984,7 +4612,7 @@ struct
       (* Geometry registry cell and SAME-root active alias, on birth meter. *)
       val _=R.scope_meter_charge meter 2
     in
-      {owner = owner, next = ref 0, next_scope = ref 1,
+      {next = ref 0, next_scope = ref 1,
        node_observation = ref NONE,
        scope_retirements = ref 0,
        validation_changes = ref 0,
@@ -5992,8 +4620,7 @@ struct
        scopes = ref scopes,
        root_active = #active frame,
        indices = PaidIndices
-         {owner=owner,root=Scope {owner=owner,id=0},meter=meter,
-          epoch=Type.type_epoch (),symbols=Term.term_epoch (),
+         {root=Scope {id=0},meter=meter,
           types=ref semantic_types,keys=ref semantic_keys,recent=ref [],
           empty_placeholders=empty_placeholders},
        imports = Array.array (4093, []),
@@ -6022,27 +4649,11 @@ struct
      admitted by these ports; returned integers are metadata table IDs.
      The backing fresh graph never escapes and no existing graph can be
      converted. The opaque handle captures the one original payer. *)
-  datatype fixed_type_id = FixedTypeId of {owner:unit ref,id:int}
-  datatype fixed_node_id = FixedNodeId of {owner:unit ref,id:int}
-  datatype fixed_type_key = FixedTypeVariable of string
-    | FixedTypeOperator of KernelSig.kernelid * fixed_type_id list
-  datatype fixed_node_key =
-      FixedVariable of variable_kind * string * fixed_type_id
-    | FixedConstant of KernelSig.kernelid * fixed_type_id
-    | FixedApplication of fixed_node_id * fixed_node_id
   datatype fixed_storage = FixedStorage of
-    {graph:graph,owner:unit ref,root:scope,meter:R.scope_meter,
-     epoch:int,symbols:int,types:int R.graph_key_map ref,
+    {graph:graph,root:scope,meter:R.scope_meter,
+     types:int R.graph_key_map ref,
      keys:int R.graph_key_map ref}
 
-  fun fixed_storage_context (FixedStorage held) (_ : scope) =
-    let
-      val meter = #meter held
-      val _ = R.scope_meter_charge meter 32
-      val _ = if Type.type_epoch () = #epoch held andalso
-          Term.term_epoch () = #symbols held then () else
-        raise ERR "fixed_storage" "Type or Term epoch changed"
-    in held end
 
   fun new_fixed_storage_with_bootstrap_meter meter =
     let
@@ -6055,8 +4666,7 @@ struct
       val keys = R.scope_empty_graph_key meter
       val _ = R.scope_meter_charge meter 4
       val held = FixedStorage
-        {graph=graph,owner= #owner graph,root=root,meter=meter,
-         epoch=Type.type_epoch (),symbols=Term.term_epoch (),
+        {graph=graph,root=root,meter=meter,
          types=ref types,keys=ref keys}
     in (held,root) end
 
@@ -6106,22 +4716,20 @@ struct
      expected:paid_index_snapshot ref,limits:first_boolean_variable_limits,
      originals:Term.term list,usage:original_import_usage ref,
      completed:IntInf.int ref,denial_complete:bool ref,
-     remaining:Term.term list ref,sources:source list ref,stopped:bool ref,
+     remaining:Term.term list ref,sources:source list ref,
      goal_witness:(source * Word.word) option ref,denial_source:source option
        ref,
      source_rows:(source * int) list ref,denial_bucket:int option ref,
      aliases:ordered_alias_receipt list ref,
      function_children:ordered_function_child list ref}
 
-  fun original_import_context_for storage caller
-      (OriginalImportContext saved) =
-    (ignore (fixed_storage_context storage caller);saved)
+  fun original_import_context_for (OriginalImportContext saved) = saved
 
   fun begin_original_import_context storage caller
       ({limits,originals}:{limits:first_boolean_variable_limits,
         originals:Term.term list}) =
     let
-      val held = fixed_storage_context storage caller
+      val FixedStorage held = storage
       val graph = #graph held
       val meter = #meter held
       val _ = R.scope_meter_charge meter 256
@@ -6145,7 +4753,7 @@ struct
         {storage=storage,paid=paid,expected=ref first,limits=limits,
          originals=originals,usage=ref usage,completed=ref 0,
          denial_complete=ref false,remaining=ref originals,
-         sources=ref [],stopped=ref false,
+         sources=ref [],
          goal_witness=ref NONE,denial_source=ref NONE,
          source_rows=ref [],denial_bucket=ref NONE,aliases=ref [],
          function_children=ref []}
@@ -6153,7 +4761,7 @@ struct
 
   fun original_import_progress storage caller context =
     let
-      val saved = original_import_context_for storage caller context
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val _ = R.scope_meter_charge (#meter held) 32
     in {completed= !(#completed saved),usage= !(#usage saved),
@@ -6250,7 +4858,7 @@ struct
      all native-free pointer/key/list/cache programmes use this SAME meter. *)
   fun observe_ordered_native_type storage caller context actual_type =
     let
-      val saved = original_import_context_for storage caller context
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val graph = #graph held
       val meter = #meter held
@@ -6329,7 +4937,7 @@ struct
   fun ordered_semantic_Bool_type storage caller context actual_type bool_name =
     let
       val id = observe_ordered_native_type storage caller context actual_type
-      val saved = original_import_context_for storage caller context
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val meter = #meter held
       val _ = R.scope_meter_charge meter 32
@@ -6342,27 +4950,14 @@ struct
 
   fun advance_original_boolean_leaf storage caller context =
     let
-      val saved = original_import_context_for storage caller context
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val graph = #graph held
       val meter = #meter held
       val paid = #paid saved
       val _ = R.scope_meter_charge meter 128
-      val _ = if !(#stopped saved) then
-        raise ERR "ordered_boolean_original"
-          "unsupported original already encountered"
-        else ()
       fun unsupported () =
-        (R.scope_meter_charge meter 16;
-         #stopped saved := true;OriginalUnsupported)
-      fun owned (candidate:source) rows =
-        (R.scope_meter_charge meter 32;
-         case rows of [] => false
-         | (item:source)::rest =>
-             (#node item= #node candidate andalso
-              Portable.pointer_eq (#original item,#original candidate)
-              andalso Portable.pointer_eq (#bridge item,#bridge candidate))
-             orelse owned candidate rest)
+        (R.scope_meter_charge meter 16;OriginalUnsupported)
       fun memo original rows =
         (R.scope_meter_charge meter 32;
          case rows of [] => NONE
@@ -6391,14 +4986,9 @@ struct
               SOME fields => fields
             | NONE => raise ERR "ordered_boolean_alias" "missing semantic node"
           val canonical = #term fields
-          val _ = if #scope fields=caller andalso #type_id fields=0 then ()
-            else
-            raise ERR "ordered_boolean_alias" "different semantic Bool node"
           val anchor = case !(#source fields) of SOME source => source
             | NONE => raise ERR "ordered_boolean_alias"
               "missing first Source anchor"
-          val _ = if owned anchor (!(#sources saved)) then () else
-            raise ERR "ordered_boolean_alias" "foreign first Source anchor"
           fun admit amount =
             let
               val admitted = reserve_ordered_extra_native meter
@@ -6520,11 +5110,8 @@ struct
               val cached = memo original old_bucket
             in case cached of
                 SOME source =>
-                  if owned source (!(#sources saved)) then
-                    (R.scope_meter_charge meter 144;finish source tail
-                       head_hash bucket)
-                  else raise ERR "ordered_boolean_original"
-                    "foreign cached Source"
+                  (R.scope_meter_charge meter 144;finish source tail
+                     head_hash bucket)
               | NONE =>
                 (case R.scope_lookup_graph_key meter (#keys first,key) of
                     SOME node =>
@@ -6543,19 +5130,14 @@ struct
                       val (types,recent) =
                         case R.scope_lookup_graph_key meter
                             (#types first,R.GraphTypeOperator(bool_name,[])) of
-                            SOME 0 => (#types first,#recent first)
-                          | SOME _ => raise ERR "ordered_boolean_original"
-                              "different semantic Bool type id"
+                            SOME _ => (#types first,#recent first)
                           | NONE =>
-                              if R.scope_graph_key_count meter (#types first)=0
-                                then (R.scope_put_graph_key meter
-                                  (#types
-                                    first,R.GraphTypeOperator(bool_name,[]),0),
-                                  [(ty,0)])
-                              else raise ERR "ordered_boolean_original"
-                                "unexpected semantic type registry"
+                              (R.scope_put_graph_key meter
+                                (#types first,
+                                 R.GraphTypeOperator(bool_name,[]),0),
+                               [(ty,0)])
                       val id = #next first
-                      val node = Node {owner= #owner graph,id=id}
+                      val node = Node {id=id}
                       val anchor : source option ref = ref NONE
                       val fields : entry =
                         {scope=caller,ty=ty,type_id=0,term=original,
@@ -6609,30 +5191,17 @@ struct
      receipts remain private until a genuine owning App programme uses
      them. In particular this port never pops remaining or increments
      completed, and cannot publish a hypothesis/Ready payload.
-     The ONE body is shared by both entries. Select runs after the common
-     closed check and before the already/memo/issued reuse below: it
-     authenticates its caller's current original and returns the function
-     term to prepare. *)
+     The ONE body is shared by both entries. Select runs before the
+     already/memo reuse below and returns the function term to prepare. *)
   fun prepare_function_child storage caller context select =
     let
-      val saved = original_import_context_for storage caller context
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val graph = #graph held
       val paid = #paid saved
       val meter = #meter held
       val _ = R.scope_meter_charge meter 192
-      val _ = if !(#stopped saved) orelse !(#denial_complete saved) then
-        raise ERR "ordered_function_child" "original programme is closed"
-        else ()
       val original = select saved meter
-      fun issued (candidate:source) rows =
-        (R.scope_meter_charge meter 32;
-         case rows of [] => false
-         | OrderedFunctionChild {source,...}::rest =>
-             (#node source= #node candidate andalso
-              Portable.pointer_eq(#original source,#original candidate)
-              andalso Portable.pointer_eq(#bridge source,#bridge candidate))
-             orelse issued candidate rest)
       fun already rows =
         (R.scope_meter_charge meter 32;
          case rows of [] => false
@@ -6722,9 +5291,7 @@ struct
         val _ = R.scope_meter_charge meter 128
         val first = !(#expected saved)
         val old_bucket = Array.sub(#imports graph,bucket)
-      in case memo old_bucket of SOME source =>
-          if issued source (!(#function_children saved)) then () else
-            raise ERR "ordered_function_child" "foreign cached child Source"
+      in case memo old_bucket of SOME _ => ()
         | NONE =>
           (case R.scope_lookup_graph_key meter (#keys first,key) of
               NONE =>
@@ -6738,7 +5305,7 @@ struct
                   val _ = #usage saved := branch
                   val _ = R.scope_meter_charge meter 640
                   val id = #next first
-                  val node = Node {owner= #owner graph,id=id}
+                  val node = Node {id=id}
                   val anchor : source option ref = ref NONE
                   val fields : entry =
                     {scope=caller,ty=ty,type_id=type_id,term=original,
@@ -6787,15 +5354,9 @@ struct
                       SOME fields => fields
                     | NONE => raise ERR "ordered_function_child" "missing node"
                   val canonical = #term fields
-                  val _ = if #scope fields=caller andalso
-                      #type_id fields=type_id then () else
-                    raise ERR "ordered_function_child" "different typed node"
                   val anchor = case !(#source fields) of SOME source => source
                     | NONE => raise ERR "ordered_function_child"
                       "missing anchor"
-                  val _ = if issued anchor (!(#function_children saved))
-                    then () else
-                    raise ERR "ordered_function_child" "foreign typed anchor"
                   val _ = admit 256
                   fun bytes text = IntInf.fromInt(String.size text)
                   val mass =
@@ -6895,15 +5456,12 @@ struct
      No raw goal/proof/hash/profile argument or arbitrary App admission. *)
   fun complete_original_boolean_denial storage caller context =
     let
-      val saved = original_import_context_for storage caller context
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val graph = #graph held
       val meter = #meter held
       val paid = #paid saved
       val _ = R.scope_meter_charge meter 256
-      val _ = if !(#stopped saved) then
-        raise ERR "ordered_boolean_denial" "unsupported original encountered"
-        else ()
       val (goal,goal_hash) = case !(#goal_witness saved) of
           SOME witness => witness
         | NONE => raise ERR "ordered_boolean_denial" "missing original goal"
@@ -6931,39 +5489,22 @@ struct
       val _ = R.scope_meter_charge meter 768
       val first = !(#expected saved)
       val old_bucket = Array.sub(#imports graph,bucket)
-      val bool_id = case R.scope_lookup_graph_key meter
-          (#types first,R.GraphTypeOperator(bool_name,[])) of
-          SOME 0 => 0
-        | _ => raise ERR "ordered_boolean_denial" "different semantic Bool id"
+      val bool_id = 0
       val fun_id = R.scope_graph_key_count meter (#types first)
-      val _ = if fun_id=1 then () else
-        raise ERR "ordered_boolean_denial" "unexpected semantic type registry"
       val fun_key = R.GraphTypeOperator(fun_name,[bool_id,bool_id])
-      val _ = case R.scope_lookup_graph_key meter (#types first,fun_key) of
-          NONE => ()
-        | SOME _ => raise ERR "ordered_boolean_denial"
-          "function type already present"
       val not_key = R.GraphConstant(neg_id,fun_id)
-      val _ = case R.scope_lookup_graph_key meter (#keys first,not_key) of
-          NONE => ()
-        | SOME _ => raise ERR "ordered_boolean_denial"
-          "negation node already present"
       val types = R.scope_put_graph_key meter (#types first,fun_key,fun_id)
       val recent = (neg_ty,fun_id):: #recent first
       val not_id = #next first
-      val not_node = Node {owner= #owner graph,id=not_id}
+      val not_node = Node {id=not_id}
       val not_fields : entry =
         {scope=caller,ty=neg_ty,type_id=fun_id,term=negation,
          view=Constant neg_id,raw=SOME 1,inclusive=SOME 1,source=ref NONE,
          exact_raw=ref UnknownRaw}
       val app_id = not_id+1
-      val app_node = Node {owner= #owner graph,id=app_id}
+      val app_node = Node {id=app_id}
       val app_key = R.GraphApplication(scope_id caller,not_id,node_id(#node
         goal))
-      val _ = case R.scope_lookup_graph_key meter (#keys first,app_key) of
-          NONE => ()
-        | SOME _ => raise ERR "ordered_boolean_denial"
-          "denial node already present"
       val anchor : source option ref = ref NONE
       val app_fields : entry =
         {scope=caller,ty=Type.bool,type_id=bool_id,term=denial_term,
@@ -7006,15 +5547,11 @@ struct
      private. No caller Source/hash/proof, native operation or Ready grant. *)
   fun original_source_preparation_data storage caller context =
     let
-      val saved = original_import_context_for storage caller context
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val graph = #graph held
       val meter = #meter held
       val _ = R.scope_meter_charge meter 128
-      val _ = if !(#stopped saved) then
-        raise ERR "original_source_preparation"
-          "unsupported original encountered"
-        else ()
       val first = !(#expected saved)
       val _ = R.scope_meter_charge meter 8
       fun restore rows acc =
@@ -7093,17 +5630,12 @@ struct
 
   fun finalise_original_boolean_goal storage caller context raw_false =
     let
-      (* Expected storage/root owner precedes retained context validation.
-         This port cannot adopt a Source, proof profile, meter or goal. *)
-      val saved = original_import_context_for storage caller context
+      (* This port cannot adopt a Source, proof profile, meter or goal. *)
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val graph = #graph held
       val meter = #meter held
       val _ = R.scope_meter_charge meter 256
-      val _ = case !(#function_children saved) of [] => () | _::_ =>
-        (R.scope_meter_charge meter 16;
-         raise ERR "ordered_boolean_finalise"
-           "owned application requires an application finaliser")
       val data = original_source_preparation_data storage caller context
       val first = !(#expected saved)
       val (goal,assumptions) = case #originals data of
@@ -7187,17 +5719,16 @@ struct
               fixed "DISK_THM" name andalso allowed rest))
       val _ = if allowed oracles then () else
         raise ERR "ordered_boolean_finalise" "unexpected replay tags"
-      (* Semantic/F/tag validation precedes the exact per-payload guard,
-         as in the retained Source-close adapter. Invalid metadata keeps
-         its real paid Work prefix but consumes no fabricated finaliser
+      (* Semantic/F/tag checks precede the per-payload reservation, as in
+         the retained Source-close adapter. Invalid metadata keeps its
+         real paid Work prefix but consumes no fabricated finaliser
          occurrence reservation. No native proof effect occurred above. *)
       val (admitted,native_work) = reserve_ordered_finaliser meter
         (#limits saved) (!(#usage saved)) count denied_present
       val _ = R.scope_meter_charge meter 16
       val _ = #usage saved := admitted
       (* All later local native-call/result administration is paid now.
-         The last dynamic owner/epoch/root/index closure precedes CCONTR;
-         no G store, native-type declaration or callback follows it. *)
+         No G store, native-type declaration or callback follows it. *)
       val _ = R.scope_meter_charge meter (native_work+128)
       val canonical = Thm.CCONTR canonical_goal raw_false
       val symmetric = Thm.SYM (#bridge goal)
@@ -7213,9 +5744,8 @@ struct
      argument_source:(source * Word.word) option ref,
      application_source:(source * Word.word * int) option ref}
 
-  fun owned_application_birth_for storage caller
-      (OwnedApplicationBirth retained) =
-    (ignore(fixed_storage_context storage caller);retained)
+  fun owned_application_birth_for (OwnedApplicationBirth retained) =
+    retained
 
   fun new_owned_boolean_application_with_bootstrap_meter meter
       ({function,argument,limits}:{function:Term.term,argument:Term.term,
@@ -7305,7 +5835,7 @@ struct
 
   fun begin_owned_application_import_context storage caller birth =
     let
-      val retained = owned_application_birth_for storage caller birth
+      val retained = owned_application_birth_for birth
       val FixedStorage held = storage
       val meter = #meter held
       val _ = R.scope_meter_charge meter 128
@@ -7321,7 +5851,7 @@ struct
   fun prepare_owned_application_function storage caller context birth =
     prepare_function_child storage caller context (fn saved => fn meter =>
       let
-        val retained = owned_application_birth_for storage caller birth
+        val retained = owned_application_birth_for birth
         val _ = R.scope_meter_charge meter 128
         val _ = case !(#remaining saved) of _::_ => ()
           | [] => raise ERR "owned_application" "no current original"
@@ -7332,9 +5862,9 @@ struct
      real Type witness only, not an original Source or completed Hyp. *)
   fun prepare_owned_application_children storage caller context birth =
     let
-      val retained = owned_application_birth_for storage caller birth
+      val retained = owned_application_birth_for birth
       val _ = prepare_owned_application_function storage caller context birth
-      val saved = original_import_context_for storage caller context
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val meter = #meter held
       val _ = R.scope_meter_charge meter 128
@@ -7348,15 +5878,6 @@ struct
         val argument = #argument retained
         val ty = Term.type_of argument
         val id = observe_ordered_native_type storage caller context ty
-        val first = !(#expected saved)
-        val _ = R.scope_meter_charge meter 64
-        val bool_name = #Tyop(Type.dest_thy_typeid Type.bool)
-        val expected = case R.scope_lookup_graph_key meter
-            (#types first,R.GraphTypeOperator(bool_name,[])) of
-            SOME expected => expected
-          | NONE => raise ERR "owned_application" "missing argument Bool"
-        val _ = if id=expected then () else
-          raise ERR "owned_application" "different argument Type"
         val _ = #argument_type retained := SOME (ty,id)
       in () end
     end
@@ -7430,8 +5951,8 @@ struct
 
   fun prepare_owned_application_argument_source storage caller context birth =
     let
-      val retained = owned_application_birth_for storage caller birth
-      val saved = original_import_context_for storage caller context
+      val retained = owned_application_birth_for birth
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val graph = #graph held
       val meter = #meter held
@@ -7477,7 +5998,7 @@ struct
           (Word.+(Word.*(0w37,code),code),Word.fromInt 4093))
         val old_bucket = Array.sub(#imports graph,bucket)
         val id = #next first
-        val node = Node {owner= #owner graph,id=id}
+        val node = Node {id=id}
         val anchor : source option ref = ref NONE
         val fields : entry =
           {scope=caller,ty=ty,type_id=type_id,term=original,
@@ -7513,8 +6034,8 @@ struct
      replaced by an unreachable branch or a dummy REFL-only completion. *)
   fun complete_owned_application_source storage caller context birth =
     let
-      val retained = owned_application_birth_for storage caller birth
-      val saved_at_entry = original_import_context_for storage caller context
+      val retained = owned_application_birth_for birth
+      val saved_at_entry = original_import_context_for context
       val FixedStorage initial_held = storage
       val initial_meter = #meter initial_held
       val _ = R.scope_meter_charge initial_meter 128
@@ -7536,7 +6057,7 @@ struct
       val _ = prepare_owned_application_children storage caller context birth
       val _ = prepare_owned_application_argument_source storage caller context
         birth
-      val saved = original_import_context_for storage caller context
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val graph = #graph held
       val meter = #meter held
@@ -7615,7 +6136,7 @@ struct
         val key = R.GraphApplication
           (scope_id caller,node_id(#node function),node_id(#node argument))
         val id = #next first
-        val node = Node {owner= #owner graph,id=id}
+        val node = Node {id=id}
         val anchor : source option ref = ref NONE
         val fields : entry =
           {scope=caller,ty=range,type_id=argument_type_id,term=original,
@@ -7704,16 +6225,13 @@ struct
 
   fun complete_owned_application_denial storage caller context birth =
     let
-      val retained = owned_application_birth_for storage caller birth
-      val saved = original_import_context_for storage caller context
+      val retained = owned_application_birth_for birth
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val graph = #graph held
       val meter = #meter held
       val paid = #paid saved
       val _ = R.scope_meter_charge meter 384
-      val _ = if !(#stopped saved) then
-        raise ERR "owned_application_denial" "unsupported original encountered"
-        else ()
       (* Do not reserve any dummy child proof. The actual Source route is
          executed only if needed, with its own admitted native programmes. *)
       val _ = complete_owned_application_source storage caller context birth
@@ -7737,13 +6255,8 @@ struct
       val _ = R.scope_meter_charge meter 2504
       val negation = boolSyntax.negation
       val {Name=neg_id,Ty=neg_ty,...} = Term.dest_thy_constid negation
-      val bool_name = #Tyop(Type.dest_thy_typeid Type.bool)
       val {Tyop=fun_name,...} = Type.dest_thy_typeid neg_ty
       val _ = R.scope_meter_charge meter 1024
-      val _ = case R.scope_lookup_graph_key meter
-          (#types first,R.GraphTypeOperator(bool_name,[])) of SOME 0 => ()
-        | _ => raise ERR "owned_application_denial"
-          "different semantic Bool id"
       val fun_id = case R.scope_lookup_graph_key meter
           (#types first,R.GraphTypeOperator(fun_name,[0,0])) of SOME id => id
         | NONE => raise ERR "owned_application_denial"
@@ -7758,14 +6271,9 @@ struct
                       (#nodes first,node_id node) of SOME fields => fields
                     | NONE => raise ERR "owned_application_denial"
                         "missing existing negation node"
-                  val _ = if #scope fields=caller andalso
-                      #type_id fields=fun_id andalso
-                      (case #view fields of Constant _ => true | _ => false)
-                    then () else raise ERR "owned_application_denial"
-                      "different existing negation node"
               in (node,#term fields,fields,false) end
           | NONE =>
-              let val node = Node {owner= #owner graph,id= #next first}
+              let val node = Node {id= #next first}
                   val fields : entry =
                     {scope=caller,ty=neg_ty,type_id=fun_id,term=negation,
                      view=Constant neg_id,raw=SOME 1,inclusive=SOME 1,
@@ -7779,12 +6287,9 @@ struct
         (Word.+(Word.*(0w37,code),code),Word.fromInt 4093))
       val old_bucket = Array.sub(#imports graph,bucket)
       val app_id = #next first+(if not_is_new then 1 else 0)
-      val app_node = Node {owner= #owner graph,id=app_id}
+      val app_node = Node {id=app_id}
       val app_key = R.GraphApplication
         (scope_id caller,node_id not_node,node_id(#node goal))
-      val _ = case R.scope_lookup_graph_key meter (#keys first,app_key) of
-          NONE => () | SOME _ =>
-            raise ERR "owned_application_denial" "denial node already present"
       val anchor : source option ref = ref NONE
       val fields : entry =
         {scope=caller,ty= #ty goal_fields,type_id=0,term=denial_term,
@@ -7923,7 +6428,7 @@ struct
   fun finalise_owned_application_goal storage caller context
       (OwnedApplicationCompletion retained) raw_false =
     let
-      val saved = original_import_context_for storage caller context
+      val saved = original_import_context_for context
       val FixedStorage held = storage
       val meter = #meter held
       val _ = R.scope_meter_charge meter 256
@@ -8007,7 +6512,7 @@ struct
 
   fun stage_original_proof_scope storage caller context =
     let
-      val saved=original_import_context_for storage caller context
+      val saved=original_import_context_for context
       val FixedStorage held=storage
       val graph= #graph held
       val meter= #meter held
@@ -8017,7 +6522,7 @@ struct
       val prior= !(#expected saved)
       val root_frame=scope_frame graph caller
       val id= #next_scope prior
-      val child=Scope {owner= #owner held,id=id}
+      val child=Scope {id=id}
       val active=ref true
       (* The constructor-owned original root bindings are immutable empty.
          Reuse that genuine empty table: no arbitrary bindings/native walk. *)
@@ -8037,14 +6542,13 @@ struct
   fun original_proof_scope_for storage caller context
       (OriginalProofScope fields) =
     let
-      val _=original_import_context_for storage caller context
       val FixedStorage held=storage
       val _=R.scope_meter_charge (#meter held) 64
     in #child fields end
 
   fun stage_original_proof_scope_close storage caller context workspace =
     let
-      val saved=original_import_context_for storage caller context
+      val saved=original_import_context_for context
       val FixedStorage held=storage
       val meter= #meter held
       val _=R.scope_meter_charge meter 1024
@@ -8069,9 +6573,6 @@ struct
       val graph= #graph held
       val paid= #paid saved
       val predicted= #predicted plan
-      val _=if Type.type_epoch ()= #epoch paid andalso
-          Term.term_epoch ()= #symbols paid then () else
-        raise ERR "ordered_proof_scope" "workspace programme roots changed"
       val _=if #opening plan then
           (#scopes graph := #scopes predicted;
            #next_scope graph := #next_scope predicted)
@@ -8112,13 +6613,10 @@ struct
 
   fun prepare_external_original_stage storage caller context =
     let
-      val saved=original_import_context_for storage caller context
+      val saved=original_import_context_for context
       val FixedStorage held=storage
       val meter= #meter held
       val _=R.scope_meter_charge meter 512
-      val _=if !(#stopped saved) orelse !(#denial_complete saved) then
-        raise ERR "external_original_stage" "original programme is closed"
-        else ()
       val remaining= !(#remaining saved)
       val original=case remaining of term::_ => term | [] =>
         raise ERR "external_original_stage" "no current original"
@@ -8375,18 +6873,11 @@ struct
      change. Its revision comes only from the opaque plan, never a caller
      integer/current snapshot/Source/permission callback. Stage1024 funds
      this optional single-use suffix together with the fixed commit. *)
-  fun stage_owned_application_completion_for_scope (_ : fixed_storage)
-      (_ : scope) (OriginalImportContext saved)
+  fun stage_owned_application_completion_for_scope
       (OwnedApplicationCompletion retained) (OriginalProofScopePlan plan) =
-    let
-      val paid= #paid saved
-      val _=if Type.type_epoch ()= #epoch paid andalso
-          Term.term_epoch ()= #symbols paid then () else
-        raise ERR "owned_application_scope" "completion scope roots changed"
-    in OwnedApplicationCompletion
+    OwnedApplicationCompletion
       {goal= #goal retained,denied= #denied retained,
        revision= #revision (#predicted plan),
        function= #function retained,argument= #argument retained}
-    end
 
 end

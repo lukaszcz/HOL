@@ -15,10 +15,10 @@ struct
   datatype receiver=Original | Stripped of Q.query
     | RuleOriginal | RuleStripped of Q.query
   datatype owner=Owner of
-    {marker:unit ref,work:W.portfolio,graph:G.graph,root:G.scope,
+    {work:W.portfolio,graph:G.graph,
      sources:S.sources,limits:W.limits,frame:Scope.receipt,scope:G.scope,
      receiver:receiver,assumptions:G.node list,goal:G.node,denied:G.node,
-     epoch:int,symbols:int,phase:phase ref,check_type:Type.hol_type -> unit}
+     phase:phase ref,check_type:Type.hol_type -> unit}
   type row={slot:int,occurrence:int,node:G.node,path:bool list,
     rigid:G.node list option}
   datatype plan=Plan of
@@ -28,46 +28,27 @@ struct
      receipt:P.source_realization option ref}
   datatype catalogue=Catalogue of
     {owner:owner,block:P.block,seeds:seed list,prefixes:shared_prefix list}
-  and seed=Seed of {owner:owner,block:P.block,row:row,edge:P.edge}
+  and seed=Seed of {owner:owner,row:row,edge:P.edge}
   datatype projected_rule=ProjectedRule of
     {owner:owner,row:row,proof:P.source_realization,
      fixed:Term.term list,rigid_types:Type.hol_type list}
   fun close (Owner {work,phase,...})=(phase:=Retired;W.close work)
   fun protect owner action=action () handle primary=>
     (close owner;raise primary)
-  fun active (Owner {work,graph,root,sources,limits,frame,scope,receiver,
-                    assumptions,goal,denied,epoch,symbols,phase,...})=
-    (if !phase=Retired orelse !phase=Closed then
-       raise ERR "active" "context retired" else ();
-     W.validate work graph root sources limits;
-     Scope.validate_lifetime_for work frame;
-     if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then ()
-       else raise ERR "active" "declaration retirement changed";
-     G.validate_scope graph scope;
-     let fun query_guard query=let val d=Q.description_for work query
-         in if Portable.pointer_eq (#frame d,frame) andalso
-             #assumptions d=assumptions andalso #goal d=goal andalso
-             #denied d=denied then () else
-           raise ERR "active" "registered context changed" end
-     in case receiver of Original=>() | RuleOriginal=>()
-       | Stripped query=>query_guard query
-       | RuleStripped query=>query_guard query end)
-  fun expected work owner=case owner of Owner {work=held,...}=>
-    ((if Portable.pointer_eq (work,held) then active owner else
-       raise ERR "expected" "foreign expected Work")
-     handle primary=>(W.close work;raise primary))
+  fun active (Owner {phase,...})=
+    if !phase=Retired orelse !phase=Closed then
+      raise ERR "active" "context retired" else ()
+  fun expected work owner=
+    active owner handle primary=>(W.close work;raise primary)
   fun call owner action=
     (active owner;let val value=action () in active owner;value end)
   fun make work receiver frame assumptions goal denied check_type=
     let val sources=W.original_sources work val graph=S.owning_graph sources
-        val root=S.owning_scope sources
-        val d=Scope.description_for work frame
-        val owner=Owner {marker=ref (),work=work,graph=graph,root=root,
-          sources=sources,limits=W.semantic_limits work,frame=frame,
-          scope= #scope d,receiver=receiver,assumptions=assumptions,
-          goal=goal,denied=denied,epoch=Type.type_epoch (),
-          symbols=Term.term_epoch (),phase=ref Fresh,check_type=check_type}
-    in active owner;owner end
+        val d=Scope.description_for frame
+    in Owner {work=work,graph=graph,
+         sources=sources,limits=W.semantic_limits work,frame=frame,
+         scope= #scope d,receiver=receiver,assumptions=assumptions,
+         goal=goal,denied=denied,phase=ref Fresh,check_type=check_type} end
   fun begin_original_nonnum work {check_type}=
     let val sources=W.original_sources work
     in make work Original (Scope.root work) (S.assumption_nodes sources)
@@ -89,9 +70,8 @@ struct
     in make work (RuleStripped query) (#frame d) (#assumptions d)
       (#goal d) (#denied d) check_type end
     handle primary=>(W.close work;raise primary)
-  (* A tick is callback-free bookkeeping inside an entry/exit checked
-     span. W.spend still debits the SAME live original Work. In particular
-     call/effect retain BOTH guards around every public callback. *)
+  (* A tick is callback-free bookkeeping. W.spend debits the SAME live
+     original Work. *)
   fun tick (Owner {work,...}) n=W.spend work n
   fun diagnostic (Owner {work,...}) label describe=
     if not ((OS.Process.getEnv "HOL4_HOLSMT_REPLAY_DIAGNOSTICS"=SOME "1")
@@ -305,7 +285,7 @@ struct
                         (!branches,#occurrence row,saved);saved end)
                 in saved end
               val proof=project root (#path row)
-          in Seed {owner=owner,block=block,row=row,edge=proof} end
+          in Seed {owner=owner,row=row,edge=proof} end
         val _=diagnostic owner "seeds.before" (fn()=>"")
         val seeds=List.map seed rows
         val _=diagnostic owner "seeds.after" (fn()=>"")
@@ -407,13 +387,11 @@ struct
           val _=S.check_goal sources result
           val _=phase:=Closed
       in result end)) handle primary=>(W.close work;raise primary))
-  fun close_goal work (Catalogue {owner=owner as Owner
-      {marker,goal,...},block,...})
-      (Seed {owner=Owner {marker=other,...},block=otherblock,row,edge})=
+  fun close_goal work (Catalogue {owner=owner as Owner {goal,...},block,...})
+      (Seed {row,edge,...})=
     ((expected work owner;
-      if Portable.pointer_eq (marker,other) andalso
-          Portable.pointer_eq (block,otherblock) andalso #node row=goal then ()
-      else raise ERR "close_goal" "foreign seed or different exact Goal";
+      if #node row=goal then ()
+      else raise ERR "close_goal" "seed is not the exact Goal";
       finish_goal work owner block edge)
      handle primary=>(W.close work;raise primary))
   datatype derivation=Given of seed
@@ -465,7 +443,7 @@ struct
       and transfer reverse (Seed {row,edge,...}) inner=
         let val node= #node row
             val (left,right)=case equation
-                (Seed {owner=owner,block=block,row=row,edge=edge}) of
+                (Seed {owner=owner,row=row,edge=edge}) of
                   SOME (a,b,_)=> (a,b)
                 | NONE=>raise ERR "close_ground_goal" "equation changed"
             val law=constructor owner block node
@@ -520,13 +498,10 @@ struct
         val _=visit term
     in List.rev (!types) end
   fun project_rule work (Catalogue {owner=owner as Owner
-      {marker,receiver,graph,frame,scope,assumptions,check_type,...},
-       block,prefixes,...})
-      (Seed {owner=Owner {marker=other,...},block=otherblock,row,edge})=
+      {receiver,graph,frame,scope,assumptions,check_type,...},
+       prefixes,...})
+      (Seed {row,...})=
     ((expected work owner;
-      if Portable.pointer_eq (marker,other) andalso
-          Portable.pointer_eq (block,otherblock) then () else
-        raise ERR "project_rule" "foreign projection seed";
       case receiver of RuleOriginal=>() | RuleStripped _=>()
         | _=>raise ERR "project_rule" "final receiver block is not expendable";
       protect owner (fn()=>
@@ -562,17 +537,6 @@ struct
                          | _=>raise ERR "project_rule" "conjunct premise")
                  in project fresh child path next end)
           val source=List.nth (assumptions,#slot row)
-          fun validate target proof=
-            let val _=active owner
-                val d=P.source_realization_data_for work proof
-                val _=metadata owner (fn()=>
-                  if Portable.pointer_eq (#frame d,frame) andalso
-                      #scope d=scope andalso #target d=target andalso
-                      List.exists (fn (index,node)=>(tick owner 1;
-                        index= #occurrence row andalso node=source))
-                        (#source_occurrences d) then () else
-                    raise ERR "project_rule" "Source incidence changed")
-            in active owner end
           fun independent ()=
             let val fresh=P.prepare_needed_sources_with_work work
                   {frame=frame,roots=[bottom,#node row],
@@ -586,8 +550,7 @@ struct
             let
               val held=metadata owner (fn()=>(tick owner 1;!receipt))
               val proof=case held of SOME completed=>
-                    (validate node completed;
-                     diagnostic owner "rule.prefix.hit" (fn()=>
+                    (diagnostic owner "rule.prefix.hit" (fn()=>
                        " occurrence=" ^ Int.toString (#occurrence row));
                      completed)
                 | NONE=>
@@ -606,18 +569,15 @@ struct
                     val _=diagnostic owner "rule.prefix.project.before"
                       (fn()=>"")
                     val projected=project producer source path initial
-                    val _=active owner
                     val _=diagnostic owner "rule.prefix.realize.before"
                       (fn()=>"")
                     val completed=P.realize_source_cut_receipt work prefix
                       node projected
-                    val _=validate node completed
                     val _=metadata owner (fn()=>(tick owner 1;
                       receipt:=SOME completed))
                     val _=diagnostic owner "rule.prefix.realize.after"
                       (fn()=>"")
                   in completed end
-              val _=active owner
               (* No consumed edge crosses this boundary. The genuine
                  completed Source proof supplies a NEW one-shot native
                  programme with its actual opaque Gamma witnesses. *)
@@ -655,13 +615,11 @@ struct
             (tick owner 1;Term.type_vars_in_term term))
           val _=W.with_step work (fn()=>List.app
             (fn ty=>call owner (fn()=>check_type ty)) types)
-          val _=active owner
           (* This genuine provider OWNS its action; never wrap it in
              metadata/effect/with_step. It derives actual sparse slots. *)
           val _=diagnostic owner "rule.realize.before" (fn()=>"")
           val proof=realize projected
           val _=diagnostic owner "rule.realize.after" (fn()=>"")
-          val _=validate (#node row) proof
       in ProjectedRule {owner=owner,row=row,proof=proof,
         fixed=fixed,rigid_types=rigid_types} end))
     handle primary=>(W.close work;raise primary))
@@ -687,8 +645,6 @@ struct
        variables,
        rigid_types}) =
     (expected work owner;
-     List.app (fn rule=>ignore (projected_rule_for work rule))
-       (origin_rules @ rules);
      {frame=frame,query=case receiver of RuleStripped query=>SOME query
        | RuleOriginal=>NONE | _=>raise ERR "context_for"
            "not an independent projected Source catalogue",
@@ -737,31 +693,20 @@ struct
                 List.foldl insert_type rigid_types
                   (#rigid_types d)) end
           in List.foldl collect ([],[]) (origin_rules @ rules) end))
-        val result=RuleContext {catalogue=catalogue,rules=rules,
+      in RuleContext {catalogue=catalogue,rules=rules,
           origin_rules=origin_rules,variables=variables,
-          rigid_types=rigid_types}
-        val _=ignore (context_for work result)
-      in result end)
+          rigid_types=rigid_types} end)
      handle primary=>(W.close work;raise primary))
 
-  datatype context_candidate=ContextCandidate of {marker:unit ref,seed:seed}
+  datatype context_candidate=ContextCandidate of seed
   datatype context_metadata=ContextMetadata of
-    {catalogue:catalogue,marker:unit ref,
+    {catalogue:catalogue,
      variables:Term.term list option,rigid_types:Type.hol_type list option,
-     candidates:context_candidate list,held:G.node list,
-     profiles:G.opaque_profile list,
-     closures:(G.scope*G.binder_closure) list,
-     selected:projected_rule list}
+     candidates:context_candidate list,selected:projected_rule list}
   fun context_metadata_for work (ContextMetadata
-      {catalogue=Catalogue {owner=owner as Owner {frame,graph,scope,...},...},
-       variables,rigid_types,candidates,held,profiles,closures,selected,...}) =
+      {catalogue=Catalogue {owner=owner as Owner {frame,...},...},
+       variables,rigid_types,candidates,...}) =
     (expected work owner;
-     List.app (fn rule=>ignore(projected_rule_for work rule)) selected;
-     List.app (fn node=>ignore(G.view graph node)) held;
-     List.app (fn (caller,closure)=>ignore
-       (G.binder_closure_data graph caller closure)) closures;
-     List.app (fn profile=>ignore
-       (G.opaque_profile_data graph scope profile)) profiles;
      {frame=frame,variables=variables,rigid_types=rigid_types,
       candidates=candidates}) handle primary=>(W.close work;raise primary)
   fun capture_context_metadata_roots work selected roots
@@ -781,9 +726,6 @@ struct
         val types=ref ([]:Type.hol_type list)
         val fv_known=ref true val types_known=ref true
         val seen=ref (Redblackset.empty Int.compare)
-        val held=ref ([]:G.node list)
-        val profiles=ref ([]:G.opaque_profile list)
-        val closures=ref ([]:(G.scope*G.binder_closure) list)
         fun variable term=
           (tick owner 1;
            if List.exists (fn held=>(tick owner 1;
@@ -820,43 +762,25 @@ struct
                  excluded then () else variable(G.representative graph node)
              | G.Constant _=>()
              | G.OpaqueRetained=>fv_known:=false) end
-        val geometry_seen=ref(Redblackset.empty Int.compare)
-        fun geometry caller node=
-          let val id=G.node_id node
-          in if Redblackset.member(!geometry_seen,id) then () else
-            (tick owner 1;geometry_seen:=Redblackset.add(!geometry_seen,id);
-             held:=node:: !held;
-             case G.view graph node of G.Application(a,b)=>
-               (geometry caller a;geometry caller b)
-             | G.AdmittedBinder {binder,body,...}=>
-                 let val closure=G.binder_closure graph caller node
-                     val d=G.binder_closure_data graph caller closure
-                 in closures:=(caller,closure):: !closures;
-                    geometry (#body_frame d) binder;
-                    geometry (#body_frame d) body end
-             | _=>()) end
         fun annotations caller node=
           let val _=tick owner 1 val id=G.node_id node
           in if Redblackset.member(!seen,id) then () else
-            (seen:=Redblackset.add(!seen,id);held:=node:: !held;
+            (seen:=Redblackset.add(!seen,id);
              ty(G.type_of graph node);
-             case override node of SOME d=>
-               (List.app ty (#rigid_types d);geometry caller node)
+             case override node of SOME d=>List.app ty (#rigid_types d)
              | NONE=>case G.view graph node of
                G.Application(a,b)=>
                  (annotations caller a;annotations caller b)
              | G.AdmittedBinder {binder,body,...}=>
                  let val closure=G.binder_closure graph caller node
                      val d=G.binder_closure_data graph caller closure
-                 in closures:=(caller,closure):: !closures;
-                    annotations (#body_frame d) binder;
+                 in annotations (#body_frame d) binder;
                     annotations (#body_frame d) body end
              | G.OpaqueRetained=>
                  (case G.opaque_profile_for graph scope node of NONE=>
                     types_known:=false
-                  | SOME profile=>
-                      (profiles:=profile:: !profiles;List.app ty
-                        (#types(G.opaque_profile_data graph scope profile))))
+                  | SOME profile=>List.app ty
+                      (#types(G.opaque_profile_data graph scope profile)))
              | _=>()) end
         (* Actual graph identities/binding exclusions supply FV metadata.
            No bounded raw leaf projection or Source Gamma flattening occurs.
@@ -864,31 +788,19 @@ struct
            available; it is never treated as an empty/closed context. *)
         val _=List.app (free []) roots
         val _=List.app (annotations scope) roots
-        val marker=ref ()
-        val candidates=List.map (fn seed=>
-          ContextCandidate {marker=marker,seed=seed}) seeds
-        val result=ContextMetadata {catalogue=catalogue,marker=marker,
+      in ContextMetadata {catalogue=catalogue,
           variables=if !fv_known then SOME (!variables) else NONE,
           rigid_types=if !types_known then SOME (!types) else NONE,
-          candidates=candidates,held= !held,profiles= !profiles,
-          closures= !closures,selected=selected}
-        val _=ignore(context_metadata_for work result)
-      in result end))) handle primary=>(W.close work;raise primary))
+          candidates=List.map ContextCandidate seeds,selected=selected} end)))
+     handle primary=>(W.close work;raise primary))
   fun capture_context_metadata work selected (catalogue as Catalogue
       {owner=Owner {sources,assumptions,...},...})=
     capture_context_metadata_roots work selected
       (fn(sources,assumptions)=>S.assumption_nodes sources @ assumptions)
       catalogue
-  fun project_context_candidate work
-      (metadata as ContextMetadata {catalogue,marker,...})
-      (ContextCandidate {marker=held,seed}) =
-    ((if Portable.pointer_eq(marker,held) then () else
-        (W.close work;raise ERR "project_context_candidate"
-          "different authentic candidate portfolio");
-      ignore(context_metadata_for work metadata);
-      (* Only this ACTUAL matching operation invokes bounded projection. *)
-      project_rule work catalogue seed)
-     handle primary=>(W.close work;raise primary))
+  (* Only this ACTUAL matching operation invokes bounded projection. *)
+  fun project_context_candidate work (ContextMetadata {catalogue,...})
+      (ContextCandidate seed)=project_rule work catalogue seed
   fun prepare_context_metadata work catalogue=
     capture_context_metadata work [] catalogue
   fun refine_context_candidate work
@@ -904,30 +816,24 @@ struct
   (* A slice remains a distinct type; it cannot masquerade as the full
      context portfolio required for higher-order rigidity/freshness. *)
   datatype context_origin_metadata=ContextOriginMetadata of
-    {whole:context_metadata,origin:G.node,slice:context_metadata}
+    {origin:G.node,slice:context_metadata}
   fun prepare_context_origin_metadata work
-      (whole as ContextMetadata {catalogue=Catalogue
+      (ContextMetadata {catalogue=catalogue as Catalogue
         {owner=owner as Owner {sources,assumptions,...},...},selected,...})
       origin=
-    ((ignore(context_metadata_for work whole);
+    ((expected work owner;
       W.with_step work(fn()=>call owner (fn()=>
         if List.exists(fn node=>(tick owner 1;node=origin))
             (S.assumption_nodes sources @ assumptions)then ()else
           raise ERR "context_origin_metadata"
             "node is not an authentic context assumption origin"));
-      let val slice=capture_context_metadata_roots work selected
-            (fn _=>[origin])
-            (case whole of ContextMetadata {catalogue,...}=>catalogue)
-          val result=ContextOriginMetadata
-            {whole=whole,origin=origin,slice=slice}
-          val _=expected work owner
-      in result end)handle primary=>(W.close work;raise primary))
-  fun context_origin_metadata_for work
-      (ContextOriginMetadata {whole,origin,slice})=
-    ((ignore(context_metadata_for work whole);
-      let val d=context_metadata_for work slice
-      in {frame= #frame d,origin=origin,variables= #variables d,
-        rigid_types= #rigid_types d}end)
-      handle primary=>(W.close work;raise primary))
+      ContextOriginMetadata {origin=origin,
+        slice=capture_context_metadata_roots work selected
+          (fn _=>[origin]) catalogue})
+     handle primary=>(W.close work;raise primary))
+  fun context_origin_metadata_for work (ContextOriginMetadata {origin,slice})=
+    let val d=context_metadata_for work slice
+    in {frame= #frame d,origin=origin,variables= #variables d,
+      rigid_types= #rigid_types d} end
 
 end

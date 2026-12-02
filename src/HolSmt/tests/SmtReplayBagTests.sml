@@ -458,7 +458,7 @@ struct
           val _ = require "compact bag TRUST needs same-native distinct IDs"
             (good <> bad andalso G.representative graph bad ~~ goal)
           val _ = require "compact bag TRUST acquired a numeric operand"
-            (not (A.has_numeric_operand graph scope
+            (not (A.has_numeric_operand graph
               {inputs=[good,bad],observe=fn () => ()}))
           val target = if different then bad else good
           fun located node:SmtLib_GraphFrontend.term =
@@ -524,7 +524,7 @@ struct
       val good_insert = eq inserted inserted
       val bad_insert = eq inserted (insert right empty)
       val _ = require "INSERT identity control acquired numeric operands"
-        (not (A.has_numeric_operand graph scope
+        (not (A.has_numeric_operand graph
           {inputs=[good_insert,bad_insert],observe=fn () => ()}))
       val count_x = G.application graph scope (source,left)
       val count_y = G.application graph scope (source,y)

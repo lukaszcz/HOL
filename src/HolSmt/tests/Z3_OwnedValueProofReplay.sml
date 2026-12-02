@@ -93,7 +93,6 @@ struct
       | realization_profiles _ profiles=SOME profiles
     val replay_next_with_policy=Receiver.replay_next_with_policy
     val step_with_policy_for=Receiver.step_with_policy_for
-    val close=Receiver.close
   end
   structure Engine=SmtReplayValueFinalFn(Input)
   open Engine

@@ -14,11 +14,6 @@ sig
        SmtLib_GraphParserValue.value SmtLib_GraphBackend.frame ->
        SmtLib_GraphParserMapping.declaration ->
        SmtLib_GraphParserValue.value list -> SmtLib_GraphParserValue.value,
-     binding_origin_data:SmtReplayGraph.scope ->
-       SmtLib_GraphParserValue.value SmtLib_GraphBackend.binding_origin ->
-       {scope:SmtReplayGraph.scope,
-        variables:SmtLib_GraphParserValue.value list,
-        descriptors:(string * string * Type.hol_type) list,binders:bool},
      close:unit -> unit}
   (* Creation captures DATA while Idle. Constructors, observations and
      declaration application require the SAME caller-owned Work action.

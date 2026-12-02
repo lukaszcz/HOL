@@ -25,5 +25,4 @@ sig
   val step_with_policy_for : SmtReplayInvocationWork.portfolio -> invocation ->
     string -> {block:SmtReplayOwnedValueProof.block,
       node:SmtLib_GraphParserValue.value,edge:SmtReplayOwnedValueProof.edge}
-  val close : invocation -> unit
 end

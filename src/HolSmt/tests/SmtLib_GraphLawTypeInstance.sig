@@ -5,7 +5,7 @@ sig
   type plan
   type instance
   (* original is an already admitted genuine CLOSED original law plan.
-     The SAME immutable P limit is checked, never replaced by a new cutoff.
+     Its graph metrics are measured against the SAME template limit.
      Actual original syntax/names are inspected after both size admissions.
      One original type per actual spelling excludes the rename retry.
      Repeated same-type binders are permitted; different-type collisions
@@ -29,8 +29,7 @@ sig
   val prepare : producer ->
     {bindings : (int * Type.hol_type) list} -> plan
   (* Retained repeated annotation portfolio prepared BEFORE INST_TYPE.
-     DATA only; SAME owner/scope/epoch/cap, no action or new allowance.
-     Type construction/lookup work remains the existing charged H envelope. *)
+     DATA only; no action or new allowance. *)
   (* Genuine empty original type-variable table only. SAME original
      repeated policy portfolio/cumulative budget; no INST_TYPE/import.
      Execute retains EXACT original theorem and checked closed plan. *)
@@ -44,13 +43,6 @@ sig
   val selected_original : instance -> Thm.thm
   val typed_theorem : instance -> Thm.thm
   val typed_plan : instance -> SmtReplayProof.closed_fact
-  val validate_instance : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    int -> instance -> unit
-  (* Checks the exact RETAINED opaque ledger, not a paired public counter.
-     This is accounting ownership metadata, not original Root issuance. *)
-  val validate_instance_with_work : SmtReplayGraph.graph ->
-    SmtReplayGraph.scope -> int -> SmtReplayInvocationWork.portfolio ->
-    instance -> unit
   val substitution : instance ->
     (Type.hol_type, Type.hol_type) Lib.subst
   (* Existing exact type-ID / complete-binder refusal remains unchanged.
@@ -79,9 +71,6 @@ sig
   val typed_plan_with_policy : policy_instance -> SmtReplayProof.closed_fact
   val substitution_with_policy : policy_instance ->
     (Type.hol_type,Type.hol_type) Lib.subst
-  val validate_instance_with_policy_for :
-    {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
-     work:SmtReplayInvocationWork.portfolio} -> policy_instance -> unit
   val charged_with_policy : policy_producer -> int
 
 end

@@ -23,12 +23,11 @@ sig
     Z3_GraphValueProofParser.proof SmtLib_GraphValueProof.packet ->
     {id:Z3_GraphProofParser.proof_id,
      native_contract:SmtReplayNativeContract.contract} -> capture
-  (* Caller owns the SAME action. Expected owner is checked before held
-     syntax. Neither this DATA projection nor the Scope receipt authorizes
-     adopting a caller proof, local hypothesis, or Source occurrence. *)
+  (* Caller owns the SAME action. Neither this DATA projection nor the
+     Scope receipt authorizes adopting a caller proof, local hypothesis,
+     or Source occurrence. *)
   val data_for : SmtReplayInvocationWork.portfolio -> context ->
-    {query:SmtLib_GraphPreprocess.graph_query,
-     packet:Z3_GraphValueProofParser.proof SmtLib_GraphValueProof.packet,
+    {packet:Z3_GraphValueProofParser.proof SmtLib_GraphValueProof.packet,
      values:SmtLib_GraphParserValue.context,
      graph:SmtReplayGraph.graph,root:SmtReplayGraph.scope,
      child:SmtReplayGraph.scope,frame:SmtReplayOwnedScopeReceipt.receipt,

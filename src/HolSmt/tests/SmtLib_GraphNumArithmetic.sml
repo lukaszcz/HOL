@@ -29,14 +29,12 @@ struct
       val theorem = Drule.SPEC_ALL theorem
       val _ = bounded_types limit check_type (Thm.concl theorem)
     in theorem end
-  fun natural graph scope check_type operand =
-    (if G.scope_visible graph scope (G.node_scope graph operand) andalso
-        Type.compare (G.type_of graph operand,numSyntax.num) = EQUAL then ()
-     else raise ERR "operand" "expected visible owned natural operand";
+  fun natural graph check_type operand =
+    (if Type.compare (G.type_of graph operand,numSyntax.num) = EQUAL then ()
+     else raise ERR "operand" "expected natural operand";
      check_type (G.type_of graph operand))
   fun propose graph scope {template_limit,check_type} =
     let
-      val _ = G.validate_scope graph scope
       fun law theorem =
         let val theorem = Thm.SYM
               (specialize template_limit check_type theorem)
@@ -51,8 +49,7 @@ struct
       val multiplication = law integerTheory.INT_MUL
       val exponentiation = law integerTheory.INT_EXP
       fun build node =
-        (G.validate_scope graph scope;
-         case SmtReplayRules.spine graph node of
+        (case SmtReplayRules.spine graph node of
            SOME (injection,[operation]) =>
              if not (Term.same_const injection intSyntax.int_injection) then
                NONE
@@ -70,28 +67,23 @@ struct
                    | SOME (theorem,holes) =>
                        let
                          val _ = List.app
-                           (natural graph scope check_type) [left,right]
-                         val schema = C.checked_graph_schema graph scope
-                           {theorem = theorem,holes = holes,
-                            operands = [left,right],
-                            template_limit = template_limit}
-                         val _ = if C.graph_schema_source schema = node then
-                             () else raise ERR "propose"
-                               "arithmetic source endpoint differs"
-                       in SOME schema end
+                           (natural graph check_type) [left,right]
+                       in SOME (C.checked_graph_schema graph scope
+                         {theorem = theorem,holes = holes,
+                          operands = [left,right],
+                          template_limit = template_limit}) end
                  end
              | _ => NONE)
          | _ => NONE)
     in build end
   fun nonnegative graph scope {template_limit,check_type} operand =
     let
-      val _ = G.validate_scope graph scope
       val theorem = specialize template_limit check_type integerTheory.INT_POS
       val (_,right) = intSyntax.dest_leq (Thm.concl theorem)
       val hole = intSyntax.dest_injected right
       val _ = if Term.is_var hole then () else
         raise ERR "nonnegative" "unexpected positivity theorem shape"
-      val _ = natural graph scope check_type operand
+      val _ = natural graph check_type operand
     in F.checked_fact graph scope
       {theorem = theorem,holes = [hole],operands = [operand],
        template_limit = template_limit} end

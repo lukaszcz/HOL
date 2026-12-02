@@ -31,10 +31,6 @@ struct
     | NONE => Option.map (fn pair => (RegLanEquivalence,pair))
         (SmtReplayRegLanRules.relation graph node)
 
-  fun endpoint block (node,edge) =
-    if Term.aconv (Thm.concl (P.theorem block edge)) (P.name block node)
-    then () else raise ERR "assemble" "incorrect named premise endpoint"
-
   (* All equality operations see compact operand variables. Applications
      are exposed by recorded constructor equations, one owned node at a
      time. A binder is usable only as an identical node or a proved leaf. *)
@@ -87,7 +83,6 @@ struct
 
   fun assemble graph block {rule,target,premises} =
     let
-      val _ = List.app (endpoint block) premises
       fun relation_rule rule =
         if Option.isSome (SmtReplayRegLanRules.relation graph target) orelse
            (rule = "cong" andalso
@@ -124,15 +119,13 @@ struct
      This is its public operand/result admission, not a private SAT tariff. *)
   fun boolean_graph_with_policy work block request =
     ((let val owned=P.policy_native_block_owner_for work block
-          val native=SmtReplayNativeContract.for_work work (#contract owned)
+          val native=SmtReplayNativeContract.for_work (#contract owned)
           val graph= #graph owned
-          val _=SmtReplayInvocationWork.spend_policy work 0
       in SmtReplayNamedBoolean.assemble
         {native=native,
          spend=fn n=>SmtReplayInvocationWork.spend_policy work
            (IntInf.fromInt n),
          pay=SmtReplayInvocationWork.spend_policy work,
-         guard=fn()=>ignore (P.policy_native_block_owner_for work block),
          profile=P.compact_profile_with_policy work block,
          type_weight=P.native_type_weight_with_policy work block,
          type_of=G.type_of graph,
@@ -165,9 +158,6 @@ struct
     (struct
        type block=P.block
        type edge=P.edge
-       val owner_for=P.policy_native_block_owner_for
-       fun theorem _ block edge=P.theorem block edge
-       fun name _ block node=P.name block node
        val constructor=P.constructor_with_policy
        fun derive work block opcode inputs=
          P.execute_primitive_with_policy work
@@ -184,10 +174,7 @@ struct
   (* The ordinary propositional fallback retains the existing SAT engine.
      Its genuine target/premise edges, not a callback theorem, enter P. *)
   fun apply_law_with_policy work graph block request =
-    let val owner=P.policy_native_block_owner_for work block
-        val _=if Portable.pointer_eq(graph,#graph owner) then () else
-          raise ERR "policy_apply_law" "different graph"
-        val {law=(law_node,law_edge),target,premises}=request
+    let val {law=(law_node,law_edge),target,premises}=request
         fun implication node=case G.view graph node of
             G.Application(part,tail)=>
               (case G.view graph part of G.Application(head,antecedent)=>
@@ -203,8 +190,6 @@ struct
               (SmtReplayInvocationWork.spend_policy work 1;
                case implication node of SOME(antecedent,tail)=>
                  antecedent=wanted andalso chain tail rest | NONE=>false)
-        val _=ignore(P.name block law_node)
-        val _=ignore(P.name block target)
     in if chain law_node premises then
          apply_implication_law_with_policy work graph block request
        else boolean_graph_with_policy work block
@@ -215,24 +200,18 @@ struct
      No raw proof callback, replacement NC or expanded operand is accepted.
      The authentic Block owns every name, definition and incoming edge. *)
   fun equality_rule_with_policy work graph block rule target premises =
-    ((let val owner=P.policy_native_block_owner_for work block
-          val _=if Portable.pointer_eq (graph,#graph owner) then () else
-            raise ERR "policy_equality" "different graph"
-          val _=SmtReplayInvocationWork.spend_policy work 0
-          fun fixed opcode edges=P.execute_primitive_with_policy work
+    ((let fun fixed opcode edges=P.execute_primitive_with_policy work
             (P.prepare_primitive_with_policy work block opcode edges)
           fun boolean opcode edges=P.execute_boolean_primitive_with_policy
             work (P.prepare_boolean_primitive_with_policy
               work block opcode edges)
       in SmtReplayNamedEquality.assemble
-        {guard=fn()=>ignore (P.policy_native_block_owner_for work block),
-         tick=fn()=>SmtReplayInvocationWork.spend_policy work 1,
+        {tick=fn()=>SmtReplayInvocationWork.spend_policy work 1,
          key=G.node_id,compare_keys=Int.compare,
-         same=op =,name=P.name block,
+         same=op =,
          equality=equality graph,
          application=fn node=>case G.view graph node of
              G.Application pair=>SOME pair | _=>NONE,
-         theorem=P.theorem block,
          constructor=P.constructor_with_policy work block,
          definition=P.definition block,
          reflexive=fn node=>fixed (P.ReflexiveName node) [],

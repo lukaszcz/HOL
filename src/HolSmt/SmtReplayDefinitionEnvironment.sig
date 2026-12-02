@@ -60,7 +60,7 @@ sig
     {outcome : outcome,
      reflexive_sources : (SmtReplayGraph.node * Thm.thm) list}
   (* Sparse opt-in only: caller needed DATA comes from P actual compact Hyp.
-     Every used ordinary Source and the preserved target stay guarded. *)
+     Every used ordinary Source and the preserved target stay unchanged. *)
   val resolve_needed_checked_variables : environment ->
     {preserved : SmtReplayGraph.node list,
      laws : (SmtReplayGraph.node * Thm.thm) list,

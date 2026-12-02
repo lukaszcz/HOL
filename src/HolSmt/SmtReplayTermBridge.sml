@@ -1,7 +1,6 @@
 (* Checked local bridges shared by canonical discovery and assembly. *)
 structure SmtReplayTermBridge =
 struct
-  val ERR = Feedback.mk_HOL_ERR "SmtReplayTermBridge"
 
   (* Keep the semantic Type order: memoized pairs, never native Type.compare or
      allocation-order IDs. Metadata is routing, not equality evidence. *)
@@ -382,20 +381,16 @@ struct
                       val _ = save (left,right,theorem)
                     in theorem end)
         in visit left right end
-      val theorem =
-        if Portable.pointer_eq (left,right) then
-          checked_refl left
-        else if Term.is_comb left andalso Term.is_comb right andalso
-            Portable.pointer_eq (Term.rator left,Term.rator right) andalso
-            Portable.pointer_eq (Term.rand left,Term.rand right) then
-          (admit_type (Term.type_of left);
-           admit_type (Term.type_of right);Thm.ALPHA left right)
-        else slow ()
-      val (actual_left,actual_right) = boolSyntax.dest_eq (Thm.concl theorem)
-      val _ = if Portable.pointer_eq (left,actual_left) andalso
-          Portable.pointer_eq (right,actual_right) then () else
-        raise ERR "nodewise_equality" "transport lost an endpoint occurrence"
-    in theorem end
+    in
+      if Portable.pointer_eq (left,right) then
+        checked_refl left
+      else if Term.is_comb left andalso Term.is_comb right andalso
+          Portable.pointer_eq (Term.rator left,Term.rator right) andalso
+          Portable.pointer_eq (Term.rand left,Term.rand right) then
+        (admit_type (Term.type_of left);
+         admit_type (Term.type_of right);Thm.ALPHA left right)
+      else slow ()
+    end
 
   fun exact_left term theorem =
     let val left = boolSyntax.lhs (Thm.concl theorem) in

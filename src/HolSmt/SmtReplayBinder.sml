@@ -13,14 +13,11 @@ struct
      check_type : Type.hol_type -> unit,refuse : string -> unit}
 
   fun close_forall graph
-      {parent_scope,scope,variables,body,block,edge,resolution,witnesses,
+      {parent_scope,variables,body,block,edge,resolution,witnesses,
        admission = {metric,input_limit,output_limit,check_type,refuse},close} =
     let
-      val _ = G.validate_scope graph parent_scope
-      val _ = G.validate_scope graph scope
-      val _ = ignore (P.name block body)
-      val _ = if P.scope block = scope andalso not (List.null variables)
-        then () else raise ERR "close_forall" "wrong or empty binder frame"
+      val _ = if not (List.null variables) then () else
+        raise ERR "close_forall" "empty binder frame"
       val _ = if input_limit >= 0 andalso output_limit >= 0 then () else
         raise ERR "close_forall" "invalid binder admission limits"
       fun refusal reason = (refuse reason;
@@ -33,9 +30,7 @@ struct
       val _ = if Type.compare (G.type_of graph body,Type.bool) = EQUAL then ()
         else raise ERR "close_forall" "non-Boolean binder body"
       val _ = List.app (fn node =>
-        case G.view graph node of G.Variable (G.Bound,_) =>
-            if G.scope_visible graph scope (G.node_scope graph node) then ()
-            else raise ERR "close_forall" "bound variable escapes frame"
+        case G.view graph node of G.Variable (G.Bound,_) => ()
           | _ => raise ERR "close_forall" "binder is not a Bound node")
         variables
       val bound_ids = Redblackset.addList (Redblackset.empty Int.compare,
@@ -44,10 +39,6 @@ struct
         else raise ERR "close_forall" "duplicate binder variable"
       val parents = parent_scope :: List.map (G.node_scope graph)
         (List.take (variables,List.length variables-1))
-      val _ = List.app (fn (variable,parent) =>
-        if G.scope_visible graph (G.node_scope graph variable) parent then ()
-        else raise ERR "close_forall" "binder frames are out of order")
-        (ListPair.zip (variables,parents))
       val _ = ignore (admitted "binder input" input_limit body)
       val overhead = case metric of G.RawNodes => 3
         | G.BinderInclusiveNodes => 4
@@ -57,17 +48,8 @@ struct
       val _ = ignore (admitted "binder output" body_limit body)
 
       val source_nodes = P.sources block
-      val _ = case resolution of NONE => ()
-        | SOME result => R.validate graph scope result
       fun assignment node = case resolution of NONE => false
         | SOME result => R.is_assignment_source result node
-      val _ = List.app (fn node => case resolution of NONE => ()
-        | SOME result => if assignment node orelse R.node result node = node
-            then () else raise ERR "close_forall" "assignment changes source")
-        source_nodes
-      val _ = case resolution of NONE => ()
-        | SOME result => if R.node result body = body then () else
-            raise ERR "close_forall" "assignment changes binder body"
 
       (* Check source witness endpoints and their canonical hypotheses before
          realization. Metadata supplies eigenvariable absence; unknown is
@@ -97,10 +79,9 @@ struct
                       (Thm.concl theorem,G.representative graph node) andalso
                       clean theorem then SOME theorem else
                     raise ERR "close_forall" "invalid source witness"
-      val chosen = Vector.fromList
-        (indexed (fn (index,node) => (node,choose (index,node))) source_nodes)
+      val chosen = Vector.fromList (indexed choose source_nodes)
       val hypotheses = List.concat (indexed (fn (index,node) =>
-        if assignment node then [] else case #2 (Vector.sub (chosen,index)) of
+        if assignment node then [] else case Vector.sub (chosen,index) of
             NONE => [node]
           | SOME theorem => List.map canonical (Thm.hyp theorem)) source_nodes)
       val visited = ref (Redblackset.empty Int.compare)
@@ -147,11 +128,7 @@ struct
             (G.representative graph variable,boolSyntax.T))
           val _ = check_type (Term.type_of operator)
         in operator end) variables
-      fun supplied (index,node) =
-        let val (saved,witness) = Vector.sub (chosen,index) in
-          if saved = node then witness
-          else raise ERR "close_forall" "source occurrence changed"
-        end
+      fun supplied (index,_) = Vector.sub (chosen,index)
       val theorem = case resolution of NONE =>
           P.realize_with_sources block body edge supplied
         | SOME result => P.realize_resolved_with_sources block result
@@ -172,6 +149,5 @@ struct
       val (node,theorem) = List.foldr generalize (body,theorem)
         (ListPair.zip (ListPair.zip (variables,parents),operators))
       val _ = close ()
-      val _ = G.validate_scope graph parent_scope
     in {node = node,theorem = theorem} end
 end

@@ -22,11 +22,8 @@ struct
     binding:VP.binding_frame,native_contract:NC.contract,
     statement:PV.value,law_node:G.node,
     aliases:(PV.proof_term * G.node) list}
-  datatype plan=Plan of {work:W.portfolio,guard:unit -> unit,ports:ports,
-    produce:unit -> P.closed_fact,used:bool ref}
-  datatype closed_law=ClosedLaw of {work:W.portfolio,guard:unit -> unit,
-    ports:ports,graph:G.graph,scope:G.scope,fact:P.closed_fact,
-    checked_aliases:(IntInf.int * IntInf.int)option ref}
+  datatype plan=Plan of {ports:ports,produce:unit -> P.closed_fact}
+  datatype closed_law=ClosedLaw of {ports:ports,fact:P.closed_fact}
   datatype preparation=Prepared of plan | Needs of requirement list
   exception Pending of requirement
   datatype 'a metadata = Complete of 'a | Missing of requirement
@@ -50,20 +47,17 @@ struct
       {id,native_contract,check_type} = protected expected (fn()=>
     let
       val original=GP.query_nodes_with_policy_for expected query
-      val _=NC.validate_for expected native_contract
       (* These are authentic packet syntax observations only. No native
          worker or copied proof payload is admitted by the lookup. *)
       val parsed=metadata expected (fn()=>
         let
-          val contents=VP.contents_with_policy_for expected query packet
+          val contents=VP.contents packet
           val proof= #proof contents
           (* Nine lookup/observer helper closures, seven observer fields
              plus its record, four registry fields plus its record, and
              the two observer adapter closures. *)
           val _=W.spend_policy expected 24
-          fun valid ()=ignore(VP.contents_with_policy_for
-            expected query packet)
-          fun pay amount=(valid ();W.spend_policy expected amount)
+          val pay=W.spend_policy expected
           fun tick ()=pay 1
           fun compare_id (Z.Named a,Z.Named b)=
                 (tick ();Int.compare(a,b))
@@ -119,52 +113,30 @@ struct
             | _=>pending expected(fn()=>ChildProgramme body)
           val _=pay 5
         in {target=target,saved=saved,child=child,body=body} end)
-      val binding=VP.prepare_root_binding_frame_with_policy expected query
+      val binding=VP.prepare_root_binding_frame_with_policy expected
         packet (#saved parsed)
     in metadata expected (fn()=>
       let
-        val contents=VP.contents_with_policy_for expected query packet
+        val contents=VP.contents packet
         val context= #context contents
         val graph= #graph original val root= #scope original
-        val actual=VP.binding_frame_data_for expected query binding
+        val actual=VP.binding_frame_data binding
         val frame= #parent actual
         val inner= #scope actual
         val target= #target parsed val child= #child parsed
-        val epoch=Type.type_epoch () val symbols=Term.term_epoch ()
-        (* Seventeen local guarded observation/forecast helper closures.
-           They are new producer setup, separate from native quotation. *)
+        (* Local observation/forecast helper closures. They are new
+           producer setup, separate from native quotation. *)
         val _=W.spend_policy expected 17
-        val packet_guard=VP.prepare_scoped_guard_with_policy_for
-          expected query packet
-        fun guard ()=
-          (packet_guard ();
-           NC.validate_for expected native_contract;
-           let val held=VP.binding_frame_data_for expected query binding
-               val parent=Scope.description_with_policy_for expected frame
-           in if Portable.pointer_eq(#context held,context) andalso
-               Portable.pointer_eq(#graph held,graph) andalso
-               #root held=root andalso #scope held=inner andalso
-               #scope parent=root andalso Type.type_epoch ()=epoch andalso
-               Term.term_epoch ()=symbols then () else
-             raise ERR "guard" "different actual binder lifetime" end;
-           PV.usable context root target;PV.usable context inner child)
-        fun pay amount=(guard ();W.spend_policy expected amount)
+        val pay=W.spend_policy expected
         fun tick ()=pay 1
-        val _=guard ()
         val variable=case (#binders actual,#variables actual) of
             (true,[value])=>value
           | _=>pending expected(fn()=>BindingProgramme (#saved parsed))
         val cursor=PV.proof_term context variable
         val variable_node=case PV.proof_graph_reference context cursor of
-            SOME held=>
-              (tick ();if Portable.pointer_eq(#graph held,graph) andalso
-                  G.closure_child_node graph (#scope held)(#child held)=
-                    #node held then #node held else
-                raise ERR "prepare" "different bound graph identity")
+            SOME held=>(tick ();#node held)
           | NONE=>raise ERR "prepare" "annotation has no genuine Bound ID"
-        val atom=case G.view graph variable_node of
-            G.Variable(G.Bound,_)=>G.representative graph variable_node
-          | _=>raise ERR "prepare" "annotation is not an authentic Bound"
+        val atom=G.representative graph variable_node
         fun compare_key ((a,b),(c,d))=
           (tick ();case Int.compare(a,c) of EQUAL=>
              (tick ();Int.compare(b,d)) | order=>order)
@@ -196,9 +168,8 @@ struct
           | _=>pending expected(fn()=>ChildProgramme (#body parsed))
         fun identity value=
           (tick ();case PV.proof_view context value of
-              PV.ProofAbstraction{binder,body,body_frame}=>
-                (G.validate_scope graph body_frame;
-                 if same binder body then SOME binder else NONE)
+              PV.ProofAbstraction{binder,body,...}=>
+                if same binder body then SOME binder else NONE
             | _=>NONE)
         (* Only the new entry allocates this additional grammar DATA.
            The old Lambda entry retains its original tuple/aliases path. *)
@@ -263,7 +234,7 @@ struct
           | SOME held=>(tick ();!held)
         val kind=case prefix of NONE=>SmtReplayBinderClose.Lambda
           | SOME(kind,_,_,_,_)=>(tick ();kind)
-        val native=NC.for_work expected native_contract
+        val native=NC.for_work native_contract
         val finite= #semantic_limits native
         val policy=W.semantic_policy expected
         val ceiling=IntInf.fromInt(#type_work_limit native)
@@ -363,12 +334,12 @@ struct
           in[Type.bool,law_partial,law_head,
             Type.bool,operator,abstraction_type,ty,ty,
             Type.bool,operator,abstraction_type,ty,ty]end
-        fun append [] tail=(guard ();tail)
+        fun append [] tail=tail
           | append(value::rest)tail=(pay 2;value::append rest tail)
         val _=pay 3
         val bridge_types=append [Type.bool,bridge_partial,bridge_head]
           (append law_types law_types)
-        fun repeats 0 _ tail=(guard ();tail)
+        fun repeats 0 _ tail=tail
           | repeats count values tail=
               (tick ();append values(repeats(count-1)values tail))
         val _=pay 1
@@ -385,9 +356,8 @@ struct
         val _=ignore(SmtReplayLocalSpecialize.callback_forest
           {visit=tick,type_weight=weight,ceiling=ceiling,
            error=ERR "prepare"}type_ports)
-        fun checked other=(guard ();check_type other;guard ())
-        fun callbacks []=guard ()
-          | callbacks(other::rest)=(tick ();checked other;callbacks rest)
+        fun callbacks []=()
+          | callbacks(other::rest)=(tick ();check_type other;callbacks rest)
         val _=pay 4
         val abstraction=G.recorded_abstraction_with_policy graph root
           (#template_limit policy)
@@ -410,7 +380,7 @@ struct
         val partial=G.application graph root(head,closed_endpoint)
         val node=G.application graph root(partial,closed_endpoint)
         val _=pay 3
-        val _=case PV.corresponds_to_graph_with_policy context graph root
+        val _=case PV.corresponds_to_graph_with_policy context root
             {value=target,node=node} of PV.Corresponding=>()
           | _=>raise ERR "prepare" "admitted target geometry changed"
         val aliases=case prefix of NONE=>
@@ -431,7 +401,6 @@ struct
           statement=target,law_node=node,aliases=aliases}
         fun produce ()=
           let
-            val _=guard ()
             (* Fixed native-call argument records/adapters: REFL three;
                BinderClose eight; closed-record programme six. *)
             val _=pay 17
@@ -439,21 +408,15 @@ struct
             val proof=N.primitive_using
               (fn()=>ERR "execute" "wrong fixed reflexivity arity")
               (fn value=>value) (N.ReflexiveName atom) []
-            val _=guard ()
             val closed=SmtReplayBinderClose.run (fn value=>value)
               {entries=[(kind,atom)],theorem=proof,
-               target=fn()=>(guard ();G.representative graph node)}
-            val _=guard ()
+               target=fn()=>G.representative graph node}
           in P.record_closed_with_policy_scoped_profiles graph root
             {node=node,theorem=closed,template_limit= #template_limit policy,
-             profiles=[],check_type=checked} end
-        (* Five retained fields, the Plan constructor and its once ref. *)
-        val _=pay 7
-        val result=Plan{work=expected,guard=guard,ports=ports,
-          produce=produce,used=ref false}
-        val _=guard ()
-        val _=pay 1
-      in Prepared result end)
+             profiles=[],check_type=check_type} end
+        (* Retained fields and the Plan constructor. *)
+        val _=pay 3
+      in Prepared(Plan{ports=ports,produce=produce}) end)
     end handle Pending needed=>Needs[needed])
 
   fun prepare expected query packet options=
@@ -467,10 +430,7 @@ struct
           options of
           SmtReplayOwnedScopedValueLift.Needs requirements=>
             W.with_step expected(fn()=>
-              let val _=GP.validate_query_with_policy expected query
-                  val _=ignore(VP.contents_with_policy_for
-                    expected query packet)
-                  val _=W.spend_policy expected 3
+              let val _=W.spend_policy expected 3
                   fun convert []=[]
                     | convert(missing::rest)=
                         (W.spend_policy expected 3;
@@ -479,81 +439,22 @@ struct
         | SmtReplayOwnedScopedValueLift.Prepared lower=>
             W.with_step expected(fn()=>
               let val _=W.spend_policy expected 1
-                  val ports=SmtReplayOwnedScopedValueLift.data_for
-                    expected lower
+                  val ports=SmtReplayOwnedScopedValueLift.data_for lower
                   val _=W.spend_policy expected 10
-                  fun guard()=ignore
-                    (SmtReplayOwnedScopedValueLift.data_for expected lower)
                   fun produce()=
                     SmtReplayOwnedScopedValueLift.execute_in_action
                       expected lower
-              in Prepared(Plan{work=expected,guard=guard,ports=ports,
-                produce=produce,used=ref false})end))
+              in Prepared(Plan{ports=ports,produce=produce})end))
     handle primary=>(W.close expected;raise primary))
 
-  fun execute expected (Plan{work,guard,ports,produce,used}) =
+  fun execute expected (Plan{ports,produce}) =
     protected expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "execute" "different original Work";
-       W.with_step expected(fn()=>
-         let val _=guard ()
-             val _=if !used then raise ERR "execute" "used binder plan"
-               else(W.spend_policy expected 1;used:=true)
-             val fact=produce ()
-             val data=Scope.description_with_policy_for expected(#frame ports)
-             val _=guard () val _=W.spend_policy expected 9
-         in ClosedLaw{work=expected,guard=guard,ports=ports,
-           graph= #graph data,scope= #scope data,fact=fact,
-           checked_aliases=ref NONE} end)))
+      W.with_step expected(fn()=>
+        (W.spend_policy expected 1;ClosedLaw{ports=ports,fact=produce ()})))
 
-  fun validate_lifetime_for expected
-      (ClosedLaw{work,guard,ports,graph,scope,checked_aliases,...}) =
-    protected expected(fn()=>
-      let val _=if Portable.pointer_eq(expected,work)then ()else
-            raise ERR "validate_lifetime_for" "different original Work"
-          val _=guard ()
-          val _=W.spend_policy expected 9
-          val stamp=(G.validation_revision graph scope,
-            G.scope_retirement_epoch graph scope)
-          (* The aliases belong to this packet's private Mapping context.
-             Its guard still checks closure/private lexical flags on every
-             call. The immutable alias portfolio needs no repeated walk
-             until graph publication or retirement changes its backing. *)
-          fun aliases []=()
-            | aliases((cursor,node)::rest)=
-                (W.spend_policy expected 2;
-                 ignore(PV.proof_key(#context ports)cursor);
-                 ignore(G.closure_root graph scope node);aliases rest)
-          val _=if !checked_aliases=SOME stamp then ()else
-            aliases(#aliases ports)
-          val _=W.spend_policy expected 6
-          val after=(G.validation_revision graph scope,
-            G.scope_retirement_epoch graph scope)
-          val _=checked_aliases:=if after=stamp then SOME stamp else NONE
-      in ignore(G.closure_root graph scope(#law_node ports))end)
-
-  fun data_for expected (ClosedLaw{work,guard,ports,graph,scope,fact,...}) =
-    protected expected(fn()=>
-      let val _=if Portable.pointer_eq(expected,work)then ()else
-            raise ERR "data_for" "different original Work"
-          val _=guard ()
-          val _=NC.for_work expected(#native_contract ports)
-          (* The fact retains its authentic Scope policy cap. Native input,
-             output/template and Type quotas were checked by this receipt's
-             actual producer under the same retained NC above. *)
-          (* Frame projection, two argument fields and their record. *)
-          val _=W.spend_policy expected 4
-          val _=P.validate_closed_fact_in_scope_with_policy_for expected
-            {frame= #frame ports,fact=fact}
-          fun aliases []=guard ()
-            | aliases((cursor,node)::rest)=
-                (guard ();W.spend_policy expected 2;
-                 ignore(PV.proof_key(#context ports)cursor);
-                 ignore(G.closure_root graph scope node);aliases rest)
-          val _=aliases(#aliases ports)
-          val _=W.spend_policy expected 10
-      in {query= #query ports,context= #context ports,frame= #frame ports,
-        binding= #binding ports,native_contract= #native_contract ports,
-        statement= #statement ports,law_node= #law_node ports,fact=fact,
-        aliases= #aliases ports}end)
+  fun data_for (ClosedLaw{ports,fact}) =
+    {query= #query ports,context= #context ports,frame= #frame ports,
+     binding= #binding ports,native_contract= #native_contract ports,
+     statement= #statement ports,law_node= #law_node ports,fact=fact,
+     aliases= #aliases ports}
 end

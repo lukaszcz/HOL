@@ -8,7 +8,6 @@ sig
      sources : SmtReplaySource.sources,
      work : SmtReplayInvocationWork.portfolio,ordinal : int,
      original : SmtReplayGraph.node,view : SmtReplayGraph.source,
-     predicate_view : SmtReplayGraph.source,
      law : SmtReplayProof.closed_fact,
      check_type : Type.hol_type -> unit,
      scope_opened : SmtReplayGraph.scope -> unit}
@@ -28,16 +27,10 @@ sig
   (* Exact canonical closure; no fresh opened-view proof is requested. *)
   val prepare_closure : closure_request -> plan
   (* SAME Work owner may have a different original root scope; this scope
-     is the actual traversal frame. All supplied views are genuine records.
-     The selected original law is one of the four exact stock theorems. *)
+     is the actual traversal frame. The view is a genuine record. The law
+     is the stock theorem for the quantifier's carrier. *)
   val prepare : request -> plan
   val execute : plan -> conversion
-  val validate : conversion -> unit
-  (* Metadata-only validation of the consumer's exact original receipt. *)
-  val validate_for :
-    {graph : SmtReplayGraph.graph,scope : SmtReplayGraph.scope,
-     sources : SmtReplaySource.sources,
-     work : SmtReplayInvocationWork.portfolio} -> conversion -> unit
   val endpoints : conversion ->
     {source : SmtReplayGraph.node,target : SmtReplayGraph.node,
      theorem : Thm.thm}
@@ -54,14 +47,7 @@ sig
   val prepare_closure_admitted_with_policy :
     policy_admitted_request -> policy_plan
   val execute_with_policy : policy_plan -> policy_conversion
-  val validate_with_policy_for :
-    {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
-     sources:SmtReplaySource.sources,work:SmtReplayInvocationWork.portfolio} ->
-    policy_conversion -> unit
-  val endpoints_with_policy_for :
-    {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
-     sources:SmtReplaySource.sources,work:SmtReplayInvocationWork.portfolio} ->
-    policy_conversion ->
+  val endpoints_with_policy_for : policy_conversion ->
     {source:SmtReplayGraph.node,target:SmtReplayGraph.node,theorem:Thm.thm}
 
   type profiled_policy_plan
@@ -70,14 +56,7 @@ sig
     policy_admitted_request -> profiled_policy_plan
   val execute_profiled_with_policy :
     profiled_policy_plan -> profiled_policy_conversion
-  val validate_profiled_with_policy_for :
-    {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
-     sources:SmtReplaySource.sources,work:SmtReplayInvocationWork.portfolio} ->
-    profiled_policy_conversion -> unit
-  val endpoints_profiled_with_policy_for :
-    {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
-     sources:SmtReplaySource.sources,work:SmtReplayInvocationWork.portfolio} ->
-    profiled_policy_conversion ->
+  val endpoints_profiled_with_policy_for : profiled_policy_conversion ->
     {source:SmtReplayGraph.node,target:SmtReplayGraph.node,theorem:Thm.thm}
 
 end

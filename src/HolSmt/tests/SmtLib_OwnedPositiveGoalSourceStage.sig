@@ -12,7 +12,7 @@ sig
      check_type : Type.hol_type -> unit,
      scope_opened : SmtReplayGraph.scope -> unit} -> owner
   (* Optional views are ordered by actual original assumption occurrence.
-     NONE remains unchanged original DATA; SOME is validated before build. *)
+     NONE remains unchanged original DATA; SOME is its opened view. *)
   val begin_provenance : SmtReplayInvocationWork.portfolio ->
     {assumption_views : SmtReplayGraph.source option list,
      goal_view : SmtReplayGraph.source option,

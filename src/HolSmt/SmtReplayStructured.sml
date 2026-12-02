@@ -18,21 +18,12 @@ struct
           | SOME info => not (null (TypeBasePure.constructors_of info)))
       end
 
-  fun has_operand_using_unknown unknown owns graph scope {inputs,observe} =
+  fun has_operand_using_unknown unknown owns graph {inputs,observe} =
     let
-      val _ = G.validate_scope graph scope
-      fun header node =
-        (ignore (G.type_of graph node);
-         if G.scope_visible graph scope (G.node_scope graph node) then ()
-         else raise Feedback.mk_HOL_ERR "SmtReplayStructured" "has_operand"
-           "invisible structured operand")
-      val _ = List.app header inputs
-      fun tick () = (G.validate_scope graph scope;observe ();
-        G.validate_scope graph scope)
-      fun compare pair = (tick ();Int.compare pair)
+      fun compare pair = (observe ();Int.compare pair)
       val seen = ref (Redblackset.empty compare)
       fun visit node =
-        (ignore (G.type_of graph node);tick ();
+        (observe ();
          if Redblackset.member (!seen,G.node_id node) then false else
            (seen := Redblackset.add (!seen,G.node_id node);
             case G.view graph node of
@@ -110,7 +101,7 @@ struct
   (* TRUST's existing FP/private-marker rung precedes String. An incidental
      String operand must not turn its deferred assumption into a supposedly
      closed String law. This is syntax-only priority, not FP admission. *)
-  fun has_fp_trust_operand graph scope (input as {inputs,observe}) =
+  fun has_fp_trust_operand graph (input as {inputs,observe}) =
     has_operand_using (fn node => fn _ =>
       case G.view graph node of
         G.Constant _ =>
@@ -118,7 +109,7 @@ struct
           in Thy = "smtfloat" orelse Thy = "binary_ieee" end
       | G.Variable (_,term) =>
           CPC_ProofParser.is_cpc_fp_private_marker_observed observe term
-      | _ => false) graph scope input
+      | _ => false) graph input
 
   fun has_sequence_operand graph = has_sequence_operand_using true graph
 

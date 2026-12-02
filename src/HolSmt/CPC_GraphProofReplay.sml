@@ -18,7 +18,6 @@ struct
   structure W = SmtReplayInvocationWork
   structure SI = SmtReplayImport
   val _ = SmtReplayProof.discharge_sources_with_work
-  val _ = SmtLib_GraphPreprocess.assembler_with_work
   structure S = SmtLib_Parser
   val ERR = Feedback.mk_HOL_ERR "CPC_GraphProofReplay"
   type worker = CPC_Proof.step * CPC_Proof.located_term list ->
@@ -229,8 +228,6 @@ struct
          Abort cleanup below preserves the first terminal exception. *)
       val trace_work =
         OS.Process.getEnv "HOL4_HOLSMT_REPLAY_DIAGNOSTICS" = SOME "1"
-      val validate_owned_count = if trace_work then
-          SOME (ref (0 : IntInf.int)) else NONE
       fun work_checkpoint phase describe =
         if not trace_work then () else
           ((case owned_work of NONE => () | SOME work =>
@@ -238,10 +235,7 @@ struct
               in TextIO.output (TextIO.stdErr,
                    "CPC_GRAPH_WORK phase=" ^ phase ^ " charged=" ^
                    Int.toString charged ^ " retired=" ^
-                   Bool.toString retired ^
-                   (case validate_owned_count of NONE => ""
-                    | SOME count => " validateOwnedCount=" ^
-                        IntInf.toString (!count)) ^ describe () ^ "\n");
+                   Bool.toString retired ^ describe () ^ "\n");
                  TextIO.flushOut TextIO.stdErr
               end)
            handle error =>
@@ -274,55 +268,24 @@ struct
       fun with_entailment_time operation =
         SmtResource.within_cpu_time
           SmtResource.max_hypothesis_entailment_time operation ()
-      fun validate_owned work =
-        let val _ = Option.app (fn count => count := !count+1)
-              validate_owned_count
-            val original = W.original_sources work
-            val limits = W.semantic_limits work
-            (* Compare expected owner data before held Source/GP activation. *)
-            val _ = if Portable.pointer_eq (sources,original) then () else
-              raise ERR "owned_replay" "different original Sources"
-            val owner = SmtReplaySource.owning_graph original
-            val root = SmtReplaySource.owning_scope original
-            val _ = if Portable.pointer_eq (graph,owner) andalso scope = root
-                andalso #template_limit limits = template_limit then () else
-              raise ERR "owned_replay" "different original replay frame"
-            val _ = W.validate work owner root original limits
-        in case preprocessing of SOME validation =>
-             GP.validate_with_work work validation
-           | NONE => raise ERR "owned_replay" "missing owned preprocessing" end
       fun action operation = case owned_work of NONE => operation ()
-        | SOME work => (validate_owned work;W.with_step work operation)
+        | SOME work => W.with_step work operation
       fun run () = let
-      val _ = Option.app validate_owned owned_work
-      val _ = G.validate_scope graph scope
       val _ = if ordinary_limit > 0 andalso template_limit > 0 then () else
         raise ERR "check_contradiction" "nonpositive replay admission limit"
       val canonical_sources = SmtReplaySource.assumption_nodes sources @
         [SmtReplaySource.denied_goal_node sources]
-      val _ = List.app (fn node => ignore (G.type_of graph node))
-        canonical_sources
       (* A processed assertion is a derived edge, never a new Source. *)
       val preprocessing_roots = case preprocessing of NONE => []
         | SOME validation =>
             let
-              val _ = if Portable.pointer_eq
-                  (GP.original_sources validation,sources) then () else
-                raise ERR "preprocessing" "different original Source owner"
               val _ = case GP.template_limit validation of NONE => ()
                 | SOME limit => if limit = template_limit then () else
                     raise ERR "preprocessing" "original GP cap differs"
-              val roots = GP.roots validation
-              val _ = List.app (fn node =>
-                if G.scope_visible graph scope (G.node_scope graph node)
-                then () else raise ERR "preprocessing"
-                  "conversion root outside replay scope") roots
-            in roots end
+            in GP.roots validation end
       val processed_sources = case preprocessing of NONE => []
         | SOME validation => GP.processed_assumptions validation @
             [GP.processed_denied_goal validation]
-      val _ = List.app (fn node => ignore (G.type_of graph node))
-        processed_sources
       val processed_ids = Redblackset.addList
         (Redblackset.empty Int.compare,List.map G.node_id processed_sources)
       val original_index = ref NONE
@@ -442,7 +405,7 @@ struct
             String.isPrefix "arith-" (#name (#rule step)) orelse
             (handled [CPC_Proof.HEqResolve,CPC_Proof.HModusPonens,
                       CPC_Proof.HEvaluate,CPC_Proof.HTrans] andalso
-             SmtReplayArithmetic.has_numeric_operand graph scope
+             SmtReplayArithmetic.has_numeric_operand graph
                {inputs=List.map node premises @
                   List.map (#node : F.term -> G.node) object_arguments @
                   (case #conclusion step of NONE => []
@@ -461,7 +424,7 @@ struct
             (handled [CPC_Proof.HEqResolve,CPC_Proof.HModusPonens,
                       CPC_Proof.HEvaluate,CPC_Proof.HTrans,
                       CPC_Proof.HEqRefl]
-             andalso SmtReplayStructured.has_operand graph scope
+             andalso SmtReplayStructured.has_operand graph
                {inputs=List.map node premises @
                   List.map (#node : F.term -> G.node) object_arguments @
                   (case #conclusion step of NONE => []
@@ -482,7 +445,7 @@ struct
             handled sequence_string_handlers andalso
             (if rule_handler = CPC_Proof.HTrust then
                SmtReplayStructured.has_known_sequence_operand
-             else SmtReplayStructured.has_sequence_operand) graph scope
+             else SmtReplayStructured.has_sequence_operand) graph
               {inputs=sequence_inputs (),
                observe=fn () => Option.app
                  (fn work => W.spend_guard_policy work 1) owned_work}
@@ -495,25 +458,25 @@ struct
             handled sequence_string_handlers andalso
             (if rule_handler = CPC_Proof.HTrust then
                SmtReplayStructured.has_known_string_operand
-             else SmtReplayStructured.has_string_operand) graph scope
+             else SmtReplayStructured.has_string_operand) graph
               {inputs=sequence_inputs (),
                observe=fn () => Option.app
                  (fn work => W.spend_guard_policy work 1) owned_work}
           val string_rule = string_rule andalso
             not (rule_handler = CPC_Proof.HTrust andalso
-              SmtReplayStructured.has_fp_trust_operand graph scope
+              SmtReplayStructured.has_fp_trust_operand graph
                 {inputs=sequence_inputs (),
                  observe=fn () => Option.app
                    (fn work => W.spend_guard_policy work 1) owned_work})
           val bag_rule = handled
               [CPC_Proof.HTrust,CPC_Proof.HRewrite,
                CPC_Proof.HRareInventory,CPC_Proof.HAciNorm] andalso
-            SmtReplayStructured.has_known_bag_operand graph scope
+            SmtReplayStructured.has_known_bag_operand graph
               {inputs=List.map node premises @ sequence_inputs (),
                observe=fn () => Option.app
                  (fn work => W.spend_guard_policy work 1) owned_work}
             andalso not (rule_handler = CPC_Proof.HTrust andalso
-              SmtReplayStructured.has_fp_trust_operand graph scope
+              SmtReplayStructured.has_fp_trust_operand graph
                 {inputs=sequence_inputs (),
                  observe=fn () => Option.app
                    (fn work => W.spend_guard_policy work 1) owned_work})
@@ -607,10 +570,8 @@ struct
                   NONE => clause_worker
                 | SOME produce => SOME (fn request => produce admit request)
             in case (owned_work,clause_worker) of
-              (SOME work,SOME fixed) =>
-                let val _ = validate_owned work
-                    val {theorem,located,clause} = fixed (local_step,inputs)
-                    val _ = validate_owned work
+              (SOME _,SOME fixed) =>
+                let val {theorem,located,clause} = fixed (local_step,inputs)
                 in (theorem,located,clause) end
             | _ => let val (theorem,located) = worker (local_step,inputs)
                    in (theorem,located,NONE) end end
@@ -759,7 +720,7 @@ struct
                 else if extended_mode andalso Portable.pointer_eq
                     (#term located,G.representative graph (#node value)) then
                   let val (checked,located) = CPC_GraphOwnedResult.align
-                        {graph = graph,scope = scope,
+                        {graph = graph,
                          ordinary_limit = ordinary_limit,target = #node value,
                          theorem = theorem,located = located,premises = inputs}
                   in (checked,graph_fact graph scope (#node value)
@@ -827,12 +788,7 @@ struct
           val current = case (owned_work,held_clause) of
               (SOME work,SOME held) => action (fn () =>
                 let
-                  val _ = validate_owned work
-                  val data = SmtClause.description_for work held
-                  val _ = if Portable.pointer_eq
-                      (#theorem data,worker_theorem) then () else
-                    raise ERR "worker_clause"
-                      "receipt does not describe this actual worker theorem"
+                  val data = SmtClause.description_for held
                   fun import (entry :
                       {literal:Term.term,negative:bool,atom:Term.term}) =
                     let val raw = case SmtReplayImport.bounded_raw_size
@@ -854,7 +810,6 @@ struct
                   val _ = if C.root layout = #node current then () else
                     raise ERR "worker_clause"
                       "actual ordered clause differs from canonical target"
-                  val _ = validate_owned work
                 in {node = #node current,provenance = #provenance current,
                     clause = SOME layout} end)
             | _ =>
@@ -937,7 +892,6 @@ struct
                   template_limit then () else
                 raise OriginGap OriginTemplateQuota
               val _ = List.app (check_type o G.type_of graph) reachable
-              val _ = G.validate_scope graph scope
               val conditional = List.foldr (fn (node,proof) =>
                 Thm.DISCH (G.representative graph node) proof)
                 theorem selected_nodes
@@ -1216,7 +1170,7 @@ struct
                 {role = S.ConstructionReference _,children = [body],...}) =>
                 if rule = "cnf_and_pos" orelse rule = "cnf_or_neg" then
                   Option.map (fn revision => (revision,body))
-                    (G.unpriced_validation_revision graph scope)
+                    (G.unpriced_validation_revision graph)
                 else NONE
             | _ => NONE
           val cached = case (cache_key,!last_indexed_cnf) of
@@ -1314,11 +1268,11 @@ struct
               | SOME entries => Option.app (fn revision =>
                   last_indexed_cnf := SOME
                     (revision,root,rule,body,(provenance,entries)))
-                  (G.unpriced_validation_revision graph scope)) retained
+                  (G.unpriced_validation_revision graph)) retained
         in (current,if List.null (!schemas) then Boolean
                     else BooleanSchemas (!schemas)) end
       val cache_selection = Option.isSome
-        (G.unpriced_validation_revision graph scope)
+        (G.unpriced_validation_revision graph)
       fun provenance_children provenance = case provenance of
           ConjunctionProvenance (_,children) => children
         | ApplicationProvenance (_,children) => children
@@ -1405,21 +1359,12 @@ struct
           val owned_symmetry = ref (NONE : K.graph_conversion option)
           fun negative_symmetry work = action (fn () =>
             let
-              (* action authenticates preprocessing; this observer only
-                 visits owned metadata. Native/caller boundaries below
-                 retain their separate full guards. *)
+              (* This observer only visits owned metadata. *)
               fun observe () = W.spend work 1
-              val _ = validate_owned work
               val source = one ()
               fun prepare equation left right =
                 let
                   val _ = observe ()
-                  val _ = List.app (fn node =>
-                    (observe ();
-                     if G.scope_visible graph scope
-                         (G.node_scope graph node) then () else
-                       raise ERR "symm" "operand escapes original frame"))
-                    [source,equation,left,right]
                   val ty = G.type_of graph left
                   val _ = if Type.compare (ty,G.type_of graph right) = EQUAL
                     then () else raise ERR "symm" "operand types differ"
@@ -1458,12 +1403,10 @@ struct
                   val _ = W.spend work 13
                   val _ = W.spend work 13
                   val _ = List.app visit inventory
-                  val _ = validate_owned work
                   val x = Term.genvar ty
                   val y = Term.genvar ty
                   val theorem = Conv.REWR_CONV boolTheory.EQ_SYM_EQ
                     (boolSyntax.mk_eq (x,y))
-                  val _ = validate_owned work
                   val schema = K.checked_graph_schema graph scope
                     {theorem = theorem,holes = [x,y],operands = [left,right],
                      template_limit = template_limit}
@@ -1472,14 +1415,12 @@ struct
                   val conversion = K.graph_conversion graph scope false
                     (fn node => (observe ();
                        if node = equation then SOME schema else NONE)) source
-                  val _ = K.validate_conversion_for work conversion
                   val (lp,rp) = equality_provenance
                     (negation_provenance (one_provenance ()))
                   val result = current (K.graph_result conversion)
                     (ApplicationProvenance ("not",
                       [EqualityProvenance (rp,lp)]))
                   val _ = owned_symmetry := SOME conversion
-                  val _ = validate_owned work
                 in SOME result end
             in case negated graph source of NONE => NONE
               | SOME equation => case R.equality graph equation of
@@ -1531,12 +1472,10 @@ struct
                        recorded=C.recorded,same=op =,
                        children=R.operands graph boolSyntax.conjunction 2,
                        validate=fn current=>
-                         if G.scope_visible graph scope
-                             (G.node_scope graph current) andalso
-                             Type.compare(G.type_of graph current,Type.bool)
+                         if Type.compare(G.type_of graph current,Type.bool)
                                =EQUAL then () else
                            raise ERR "not_and"
-                             "actual AND operand frame or type differs",
+                             "actual AND operand type differs",
                        check=fn count=>if count < template_limit then ()else
                          raise ERR "not_and"
                            "produced AND portfolio exceeds template",
@@ -1753,12 +1692,10 @@ struct
                             val target = #node body
                             fun visible node =
                               (W.spend work 1;
-                               if G.scope_visible graph scope
-                                   (G.node_scope graph node) andalso
-                                   Type.compare (G.type_of graph node,
+                               if Type.compare (G.type_of graph node,
                                      Type.bool) = EQUAL then () else
                                  raise ERR "process_scope"
-                                   "actual scope operand escapes Bool frame")
+                                   "actual scope operand is not Boolean")
                             fun walk node provenance entries =
                               CPC_SharedReplayPlan.process_scope_entries
                                 visible (op =) R.operands graph List.rev
@@ -1814,10 +1751,7 @@ struct
       (* Fixed arithmetic spellings; total heads are never unfolded. *)
       fun fixed_alias_normalizer work =
         let
-          val _ = validate_owned work
-          (* The normalizer's internal observer is not a caller callback.
-             Keep full Source/GP checks at entry/exit and at native/type
-             callback boundaries, not at each structural visit. *)
+          (* The normalizer's internal observer is not a caller callback. *)
           fun observe () = W.spend work 1
           fun alias node = case G.view graph node of
               G.Application (partial,right) =>
@@ -1888,7 +1822,6 @@ struct
                        is still not inferred from these exact inventories. *)
                     val _ = W.spend work equality_raw
                     val _ = W.spend work equality_inclusive
-                    val _ = validate_owned work
                     val input = G.representative graph node
                     val _ = case SmtReplayImport.bounded_raw_size
                         ordinary_limit input of SOME size =>
@@ -1897,7 +1830,6 @@ struct
                       | NONE => raise ERR "alias_eq_resolve"
                           "fixed alias redex exceeds original ordinary cap"
                     val theorem = Conv.REWR_CONV fixed input
-                    val _ = validate_owned work
                     val imported = G.import graph scope template_limit
                       (Thm.concl theorem)
                     (* Actual opening registers the exact whole import/view
@@ -1911,21 +1843,15 @@ struct
                             "fixed rewrite differs from prospective endpoints"
                       | NONE => raise ERR "alias_eq_resolve"
                           "fixed rewrite is not typed equality"
-                    fun type_check ty =
-                      (validate_owned work;check_type ty;validate_owned work)
                     val recorded = P.record_closed_from_import graph scope
                       {node = #node opened,theorem = theorem,
                        template_limit = template_limit,
-                       check_type = type_check}
-                    val _ = validate_owned work
+                       check_type = check_type}
                 in SOME recorded end
           fun normalize node =
-            let val _ = validate_owned work
-                val result = K.graph_conversion_with_closed graph scope
-                  {template_limit = template_limit,revisit = false,
-                   propose = propose,observe = observe} node
-                val _ = validate_owned work
-            in result end
+            K.graph_conversion_with_closed graph scope
+              {template_limit = template_limit,revisit = false,
+               propose = propose,observe = observe} node
           fun viable node = case alias node of NONE => true
             | SOME (_,extra,_,_,_) =>
                 let val limit = (template_limit-3-extra) div 2
@@ -1961,14 +1887,9 @@ struct
       fun alias_transitivity work (step : Q.graph_rule_step) premises =
         action (fn () =>
           let
-            val _ = validate_owned work
             val (normalize,viable) = fixed_alias_normalizer work
             fun observe () = W.spend work 1
-            fun allowed node =
-              (observe ();
-               if G.scope_visible graph scope (G.node_scope graph node) then
-                 viable node else raise ERR "alias_transitivity"
-                   "actual premise escapes original frame")
+            fun allowed node = (observe ();viable node)
             val nodes = List.map node premises @
               (case #conclusion step of NONE => []
                | SOME current => [#node current])
@@ -1976,7 +1897,6 @@ struct
             fun normalized incoming =
               let val _ = observe ()
                   val conversion = normalize (node incoming)
-                  val _ = K.validate_conversion_for work conversion
                   val result = K.graph_result conversion
               in ((fact incoming,
                    graph_fact graph scope result AtomicProvenance),
@@ -2027,7 +1947,6 @@ struct
                       val result = case #conclusion step of NONE => raw
                         | SOME target => located_fact graph scope target
                       val conversion = normalize (#node result)
-                      val _ = K.validate_conversion_for work conversion
                       val target = K.graph_result conversion
                       val matches = target = #node current orelse
                         (case (R.equality graph target,
@@ -2044,9 +1963,6 @@ struct
         let
           val premises = List.map find (#premises step)
           val handler = #replay_handler (#rule step)
-          fun admit_argument_types () = List.app (fn value : F.term =>
-            ignore (G.type_of graph (#node value)))
-            (graph_terms (#args step))
           val reserved =
             if pop orelse handler <> CPC_Proof.HTrust then NONE else
             case native_reservation of NONE => NONE
@@ -2055,10 +1971,8 @@ struct
               let val target = case #conclusion step of SOME target => target
                     | NONE => raise ERR "native_reservation"
                         "native reservation lacks recorded endpoint"
-                  val _ = CPC_GraphNativeReservation.validate_request origin
-                    {serial = !counter,target = #node target}
               in (located_fact graph scope target,NativeObligation origin) end
-            | NONE => (admit_argument_types ();if pop then
+            | NONE => (if pop then
               if handler <> CPC_Proof.HScope then raise ERR "scope"
                 "step-pop does not use the registered scope rule"
               else case !pushes of
@@ -2192,11 +2106,6 @@ struct
         (Library.check_oracle_tags "CPC_GraphProofReplay" "obligation" theorem;
          if hypotheses_permitted theorem then () else raise ERR "obligation"
             "deferred proof retains a local or unpermitted hypothesis")
-      fun validate_force_target obligation =
-        (G.validate_scope graph scope;
-         G.validate_scope graph (G.node_scope graph obligation);
-         if G.scope_visible graph scope (G.node_scope graph obligation) then ()
-         else raise ERR "completion_proof" "escaping completion proof target")
       val obligation_admissions = ref (Redblackmap.mkDict
         (fn (a,b) =>
           (Option.app (fn work => W.spend work 1) owned_work;
@@ -2209,7 +2118,6 @@ struct
                     raise ERR "obligation"
                       "no independently checked fact proves deferred obligation"
                   else let
-                        val _ = validate_force_target obligation
                         val target = raw_for obligation
                         val located = {term = target,
                           provenance = AtomicProvenance}
@@ -2338,10 +2246,7 @@ struct
                                 "missing original Work"
                           val actual = premises ()
                           fun convert (conversion,(source,incoming)) =
-                            let val _ = validate_owned work
-                                val _ = K.validate_conversion_for work
-                                  conversion
-                                val _ = if K.graph_source conversion = source
+                            let val _ = if K.graph_source conversion = source
                                   then () else raise ERR "alias_transitivity"
                                     "different actual premise occurrence"
                                 val named = K.graph_assemble_for work
@@ -2359,8 +2264,6 @@ struct
                             (conversions,actual)
                           val equalities = List.filter (fn (node,_) =>
                             Option.isSome (R.equality graph node)) all
-                          val _ = K.validate_conversion_for work
-                            target_conversion
                           val _ = if K.graph_source target_conversion = target
                             then () else raise ERR "alias_transitivity"
                               "different retained outer target"
@@ -2398,10 +2301,7 @@ struct
                         (case owned_work of NONE => raise ERR "symm"
                            "owned schema lost original Work"
                          | SOME work =>
-                             let val _ = validate_owned work
-                                 val _ = K.validate_conversion_for work
-                                   conversion
-                                 val equation = K.graph_equality conversion
+                             let val equation = K.graph_equality conversion
                                  val edge = K.graph_assemble_with_schemas_for
                                    work graph block conversion
                              in R.boolean_rule graph block target
@@ -2450,7 +2350,6 @@ struct
       fun bounded_complete_with_ports work root local_assumptions ancestors
           temporary_ports =
         let
-          val _ = validate_owned work
           val frame = SmtReplayOwnedScopeReceipt.root work
           val cap = IntInf.fromInt template_limit
           fun meta operation = W.with_step work operation
@@ -2459,11 +2358,7 @@ struct
              enlarge later mandatory Source contexts. Group only against the
              original semantic cap. *)
           val chunk_limit = cap
-          val planning_epochs = meta (fn () =>
-            (tick 4;(Type.type_epoch (),Term.term_epoch ())))
           fun compare (a,b) = (tick 1;Int.compare (a,b))
-          fun valid step =
-            (tick 2;ignore (G.node_scope graph (node step)))
           val proofs = ref (Redblackmap.mkDict compare :
             (int,P.source_realization) Redblackmap.dict)
           val captured = ref (Redblackmap.mkDict compare :
@@ -2479,18 +2374,10 @@ struct
             (tick 4;ref (NONE :
               (int,P.source_realization) Redblackmap.dict option)))
           fun find step =
-            let val result = meta (fn () =>
-                  (valid step;Redblackmap.peek (!proofs,serial step)))
-                val _ = Option.app (fn receipt => ignore
-                  (P.source_realization_data_for work receipt)) result
-            in result end
-          fun save step receipt =
-            let val data = P.source_realization_data_for work receipt
-                val _ = if #target data=node step then () else
-                  raise ERR "bounded_completion" "different chunk endpoint"
-            in meta (fn () =>
-              (valid step;tick 2;proofs := Redblackmap.insert
-                (!proofs,serial step,receipt))) end
+            meta (fn () => Redblackmap.peek (!proofs,serial step))
+          fun save step receipt = meta (fn () =>
+            (tick 2;proofs := Redblackmap.insert
+              (!proofs,serial step,receipt)))
           fun list_map function entries =
             List.map (fn entry => (tick 2;function entry)) entries
           fun append left right = meta (fn () =>
@@ -2529,9 +2416,8 @@ struct
             | ObligationLaw _ => "obligation-law"
             | NativeObligation _ => "native-obligation"
             | Scope _ => "scope"
-          fun record_exact check_owner law theorem = meta (fn () =>
+          fun record_exact law theorem = meta (fn () =>
                   let
-                    val _ = check_owner ()
                     val _ =
                       let
                         (* ONLY this metadata walk batches SAME Work.
@@ -2590,20 +2476,6 @@ struct
                           | inspect ((caller,current)::rest) =
                             let
                               val _ = pay 3
-                              val _ = ignore (G.node_scope graph current)
-                              (* view is a fixed pure entry getter. Only
-                                 assume a callback-free closure_root for
-                                 ordinary nodes; fence opaque/binder paths
-                                 rather than retaining that assumption. *)
-                              val _ = pay 4
-                              val plain = case G.view graph current of
-                                  G.OpaqueRetained => false
-                                | G.AdmittedBinder _ => false
-                                | _ => true
-                              fun closure () = ignore
-                                (G.closure_root graph caller current)
-                              val _ = if plain then closure () else
-                                external closure
                             in
                               if Redblackset.member
                                   (!seen,G.node_id current) then inspect rest
@@ -2643,35 +2515,18 @@ struct
                       | NONE => raise ERR "bounded_completion"
                           "closed rule has no admitted metric")
                       [G.RawNodes,G.BinderInclusiveNodes]
-                    fun checked ty =
-                      (validate_owned work;check_type ty;validate_owned work)
-                    (* All non-history entries supply the static no-op
-                       type policy below. There is no external callback in
-                       that record programme: retain one pair of authentic
-                       owner fences, not two whole GP validations per Type
-                       incidence around a function that cannot change state.
-                       The complete actual syntax/Type walk above and the
-                       record's own type portfolio admission are unchanged.
-                       History entries ALWAYS retain every caller fence;
-                       this is not a cache of a policy's successful result. *)
-                    val _ = if history_mode then () else validate_owned work
-                    val fact = P.record_closed_exact graph scope
+                  in P.record_closed_exact graph scope
                       {node=law,theorem=theorem,
                        template_limit=template_limit,
-                       check_type=if history_mode then checked else check_type}
-                    val _ = if history_mode then () else validate_owned work
-                  in fact end)
+                       check_type=check_type} end)
           fun capture step law theorem arguments =
-            case meta (fn () =>
-                (valid step;Redblackmap.peek (!captured,serial step))) of
-              SOME (fact,spine) =>
-                (ignore (P.closed_law_spine_data_for work spine);(fact,spine))
+            case meta (fn () => Redblackmap.peek (!captured,serial step)) of
+              SOME (fact,spine) => (fact,spine)
             | NONE =>
               let
                 (* This new capture performs no alignment rule. Its
-                   actual existing metric/type walks are still paid, and
-                   every caller callback remains between owner guards. *)
-                val fact = record_exact (fn () => valid step) law theorem
+                   actual existing metric/type walks are still paid. *)
+                val fact = record_exact law theorem
                 val spine = P.prepare_closed_law_spine work
                   {frame=frame,fact=fact,premises=arguments,target=node step}
                 (* Preparation already checked precisely this shell for
@@ -2681,7 +2536,7 @@ struct
                 val all = if count<=1 then spine else
                   P.closed_law_spine_prefix_for work spine count
                 val _ = meta (fn () =>
-                  (valid step;tick 2;captured := Redblackmap.insert
+                  (tick 2;captured := Redblackmap.insert
                     (!captured,serial step,(fact,all))))
               in (fact,all) end
           fun primitive block instruction arguments =
@@ -2712,7 +2567,7 @@ struct
               val constructors = ref (Redblackmap.mkDict compare :
                 (int,P.edge) Redblackmap.dict)
               fun constructor current =
-                (tick 2;ignore (G.node_scope graph current);
+                (tick 2;
                  case Redblackmap.peek (!constructors,G.node_id current) of
                    SOME edge => edge
                  | NONE =>
@@ -2817,9 +2672,8 @@ struct
             (int,P.source_realization * (int * G.node) list)
               Redblackmap.dict)
           fun source_inventory (step,receipt) =
-            let val held = meta (fn () =>
-                  (valid step;Redblackmap.peek
-                    (!source_inventories,serial step)))
+            let val held = meta (fn () => Redblackmap.peek
+                  (!source_inventories,serial step))
             in case held of SOME (saved,occurrences) =>
                  if meta (fn () =>
                      (tick 2;Portable.pointer_eq (saved,receipt)))
@@ -2830,7 +2684,7 @@ struct
             let val occurrences = #source_occurrences
                   (P.source_realization_data_for work receipt)
                 val _ = meta (fn () =>
-                  (valid step;tick 2;source_inventories := Redblackmap.insert
+                  (tick 2;source_inventories := Redblackmap.insert
                     (!source_inventories,serial step,(receipt,occurrences))))
             in occurrences end
           fun rejection_minimum entries imported =
@@ -2853,7 +2707,7 @@ struct
                 fun shell current =
                   (tick 2;shell_roots := current :: !shell_roots)
                 fun definition current =
-                  (tick 2;ignore (G.node_scope graph current);
+                  (tick 2;
                    if Redblackset.member
                        (!definitions,G.node_id current) then () else
                      (tick 2;definitions := Redblackset.add
@@ -2901,7 +2755,7 @@ struct
                    List.app fact (K.graph_closed_facts value);
                    List.app conversion (K.graph_conversions value))
                 fun rule step =
-                  (valid step;case recipe step of
+                  (case recipe step of
                      ClosedLaw (current,_,_) => law current
                        (arity (premise_list step) 0)
                    | ObligationLaw {law=current,obligation,...} =>
@@ -2934,12 +2788,12 @@ struct
                         | _ => ())
                    | _ => ())
                 val _ = List.app (fn step =>
-                  (valid step;case recipe step of
+                  (case recipe step of
                      ClosedLaw _ => () | ObligationLaw _ => ()
                    | Assumption => () | PreprocessedSource => ()
                    | Boolean =>
                        (target (node step);List.app (fn premise =>
-                         (valid premise;target (node premise)))
+                         target (node premise))
                          (premise_list step))
                    | _ => target (node step))) entries
                 val _ = if not (!needs_preprocessing) then () else
@@ -2953,8 +2807,7 @@ struct
                 val _ = List.app ordinary extra_sources
                 val _ = List.app (List.app (fn (_,current) =>
                   (tick 1;ordinary current))) support
-                val _ = List.app (fn (step,_) =>
-                  (valid step;shell (node step))) imported
+                val _ = List.app (fn (step,_) => shell (node step)) imported
                 (* A nonempty law list makes the planner propagate every
                    independent ordinary demand through its WHOLE forest.
                    Without it, unknown Boolean/receipt holes may stop below
@@ -2995,38 +2848,23 @@ struct
               in IntInf.max (0,!syntax+4*leaves+4* !conversions-3) end)
             end
           (* These walks inspect only our private scheduling tables and
-             callback-free G fields. One authentic owner action covers the
-             whole walk, including its entry/exit lifetime fences. In
-             particular, do NOT put receipt getters, metrics, native hooks
-             or caller type policies inside this transaction. There is no
-             shared in-step flag for an external callback to inherit. *)
-          fun planning operation = meta (fn () =>
-            let
-              fun active () =
-                (tick 8;G.validate_scope graph scope;
-                 if (Type.type_epoch (),Term.term_epoch ())=planning_epochs
-                   then () else raise ERR "bounded_completion"
-                     "planning lifetime changed")
-              val _ = active ()
-              val result = operation ()
-              val _ = active ()
-            in result end)
+             callback-free G fields. One owner action covers the whole
+             walk. In particular, do NOT put receipt getters, metrics,
+             native hooks or caller type policies inside this transaction.
+             There is no shared in-step flag for an external callback to
+             inherit. *)
           fun reverse [] result = (tick 1;result)
             | reverse (entry::rest) result =
                 (tick 2;reverse rest (entry::result))
-          fun validate_cuts cuts = List.app (fn (_,receipt) => ignore
-            (P.source_realization_data_for work receipt)) cuts
           fun dependency_inventory selected =
-            let
-              val result = planning (fn () =>
+            meta (fn () =>
                 let
                   val seen = ref (Redblackset.empty compare)
                   val ordered = ref ([]:step list)
                   val cuts = ref ([]:(step * P.source_realization) list)
                   val scopes = ref ([]:step list)
                   fun visit step =
-                    (valid step;
-                     if Redblackset.member (!seen,serial step) then () else
+                    (if Redblackset.member (!seen,serial step) then () else
                        (tick 1;seen := Redblackset.add (!seen,serial step);
                         case Redblackmap.peek (!proofs,serial step) of
                           SOME receipt =>
@@ -3039,10 +2877,6 @@ struct
                   val _ = visit selected
                 in {steps=reverse (!ordered) [],cuts= !cuts,
                     scopes=reverse (!scopes) []} end)
-              (* The snapshot is scheduling DATA only. Authenticate every
-                 retained receipt before any support/plan use or callout. *)
-              val _ = validate_cuts (#cuts result)
-            in result end
           fun prove selected = case find selected of SOME receipt => receipt
             | NONE =>
               let
@@ -3115,7 +2949,7 @@ struct
                          law_facts := Redblackmap.insert
                            (!law_facts,G.node_id law,fact))) end
                     val arguments = meta (fn () =>
-                      (valid step;list_map node (premise_list step)))
+                      list_map node (premise_list step))
                   in case recipe step of
                       ClosedLaw (law,theorem,_) => closed law theorem arguments
                     | ObligationLaw {law,theorem,obligation,...} =>
@@ -3155,7 +2989,7 @@ struct
                 val _ = List.app rule steps
                 val _ = checkpoint "bounded.rules.after"
                 val _ = meta (fn () => List.app (fn step =>
-                  (valid step;case recipe step of
+                  (case recipe step of
                      ClosedLaw _ => () | ObligationLaw _ => ()
                    | Assumption => () | PreprocessedSource => ()
                    | Boolean =>
@@ -3163,8 +2997,7 @@ struct
                           in the target AND every actual premise, including
                           an assumption that is not itself a saved cut. *)
                        (tick 2;targets := node step :: copy_append
-                         (list_map (fn premise =>
-                           (valid premise;node premise)) (premise_list step))
+                         (list_map node (premise_list step))
                          (!targets))
                    | _ => (tick 2;targets := node step :: !targets))) steps)
                 val validation = case preprocessing of SOME value => value
@@ -3191,7 +3024,7 @@ struct
                    Every other recipe retains the general planner flags. *)
                 val law_only = meta (fn () =>
                   not (null (!laws)) andalso List.all (fn step =>
-                    (valid step;case recipe step of
+                    (case recipe step of
                        ClosedLaw _ => true | ObligationLaw _ => true
                      | Assumption => true | PreprocessedSource => true
                      | _ => false)) steps)
@@ -3228,7 +3061,7 @@ struct
                     (tick 2;memo := Redblackmap.insert (!memo,key,edge)))
                     incoming)
                   val derived = if !needs_preprocessing then
-                      GP.assembler_with_work work validation native
+                      GP.assembler validation native
                     else (fn _ => NONE)
                   fun selected_step (step as Step {serial,fact,...}) =
                     (tick 1;Step {serial=serial,fact=fact,
@@ -3244,7 +3077,7 @@ struct
                       | NONE => source native target
                   fun assemble recorded =
                     let val step=selected_step recorded
-                    in (valid step;case Redblackmap.peek (!memo,serial step) of
+                    in (case Redblackmap.peek (!memo,serial step) of
                       SOME edge => (observe_assembly graph true;edge)
                     | NONE =>
                       let
@@ -3352,17 +3185,16 @@ struct
                   in Int.max (1,IntInf.toInt (IntInf.min
                     (IntInf.fromInt maximum,estimate))) end)
                 (* The prefix walk itself has no callout either. Return
-                   only scheduling candidates; prove/preview and retained
-                   receipt authentication remain outside the transaction. *)
+                   only scheduling candidates; prove/preview remain
+                   outside the transaction. *)
                 fun boundaries prefix =
                   let
-                    val candidates = planning (fn () =>
+                    val candidates = meta (fn () =>
                       let
                         val visited = ref (Redblackset.empty compare)
                         val candidates = ref ([]:step list)
                         fun visit step =
-                          (valid step;
-                           if Redblackset.member (!visited,serial step)
+                          (if Redblackset.member (!visited,serial step)
                              then () else
                              (tick 1;visited := Redblackset.add
                                 (!visited,serial step);
@@ -3380,10 +3212,7 @@ struct
                         val _ = visit selected
                       in reverse (!candidates) [] end)
                     (* No receipt or support leaves this scheduling walk.
-                       A retained proof is only a boundary here; preview,
-                       find and the checked planner authenticate it before
-                       actual support use. Avoid validating an otherwise
-                       unused proof forest merely to choose a predecessor. *)
+                       A retained proof is only a boundary here. *)
                   in candidates end
                 (* Before choosing a boundary, inventory its ACTUAL unsaved
                    dependency DAG. Outer inventory has already closed scopes;
@@ -3512,8 +3341,7 @@ struct
                  It first closes the actual original Hyp and records that
                  genuine closed law, then uses ordinary named Source MP. *)
               fun retained () = meta (fn () =>
-                (tick 2;validate_force_target obligation;
-                 Redblackmap.peek (!obligation_admissions,
+                (tick 2;Redblackmap.peek (!obligation_admissions,
                    G.node_id obligation)))
               val (theorem,admissions) = case retained () of
                   SOME result => result
@@ -3535,18 +3363,12 @@ struct
                     in saved end
               val (selected,law,closed) = meta (fn () =>
                 let
-                  val _ = validate_owned work
-                  val _ = validate_force_target obligation
                   val limits = W.semantic_limits work
                   val input = IntInf.fromInt (#input_limit limits)
                   val output = IntInf.fromInt (#output_limit limits)
                   val _ = tick 2
                   val hypotheses = Thm.hyp theorem
                   val conclusion = Thm.concl theorem
-                  val _ = if Portable.pointer_eq
-                      (conclusion,G.representative graph obligation)
-                    then () else raise ERR "bounded_completion"
-                      "checked forced conclusion lost its exact endpoint"
                   fun pay amount =
                     let val available = IntInf.fromInt
                           (W.work_limit work - #charged (W.audit work))
@@ -3572,9 +3394,7 @@ struct
                              in visit (copy_append children rest) (count+1)
                                   (total+1) end)
                       val value = visit [ty] 0 (0:IntInf.int)
-                      val _ = validate_owned work
                       val _ = check_type ty
-                      val _ = validate_owned work
                     in value end
                   type forced_profile =
                     {raw:IntInf.int,inc:IntInf.int,weight:IntInf.int}
@@ -3651,7 +3471,6 @@ struct
                   fun choose [] _ = (tick 1;[])
                     | choose (source::rest) index =
                         let val _ = tick 2
-                            val _ = ignore (G.node_scope graph source)
                             val native = G.representative graph source
                         in if member native held then
                              let val value = profile native
@@ -3660,11 +3479,6 @@ struct
                                   choose rest (index+1) end
                            else choose rest (index+1) end
                   val selected = choose canonical_sources 0
-                  val _ = List.app (fn (term,_) =>
-                    if List.exists (fn (_,_,native,_) =>
-                        (tick 1;Portable.pointer_eq (term,native))) selected
-                      then () else raise ERR "bounded_completion"
-                        "forced Hyp has no actual original Source") held
                   val implication = profile boolSyntax.implication
                   val partial_type = #2 (Type.dom_rng
                     (Term.type_of boolSyntax.implication))
@@ -3755,8 +3569,7 @@ struct
                          ((#2 (Type.dest_type ty))::more::rest))
                   fun record_nodes [] = tick 1
                     | record_nodes ((caller,current)::rest) =
-                      (tick 3;ignore (G.node_scope graph current);
-                       ignore (G.closure_root graph caller current);
+                      (tick 3;
                        if Redblackset.member
                            (!record_seen,G.node_id current) then
                          record_nodes rest
@@ -3839,8 +3652,7 @@ struct
                           (Thm.concl proof) expected
                     in SmtReplayRuleObservation.EQ_MP aligned proof end
                 in (selected,law,closed) end)
-              val fact = record_exact (fn () =>
-                (tick 2;validate_force_target obligation)) law closed
+              val fact = record_exact law closed
               val arguments = meta (fn () =>
                 list_map (fn (_,node,_,_) => node) selected)
               (* A fresh prepared spine already selects its first shell,
@@ -3858,23 +3670,12 @@ struct
           and obligation_source obligation =
             let
               val retained = meta (fn () =>
-                (tick 3;ignore (G.node_scope graph obligation);
-                 case !obligation_receipts of NONE => NONE
+                (tick 3;case !obligation_receipts of NONE => NONE
                    | SOME table =>
                        Redblackmap.peek (table,G.node_id obligation)))
-              fun exact receipt =
-                let val data = P.source_realization_data_for work receipt
-                    val _ = meta (fn () =>
-                      (tick 2;if #target data=obligation then () else
-                         raise ERR "bounded_completion"
-                           "different retained obligation endpoint"))
-                in receipt end
-            in case retained of SOME receipt => exact receipt
+            in case retained of SOME receipt => receipt
               | NONE =>
                   let val receipt = complete_obligation_source obligation
-                      (* The successful constructor just authenticated this
-                         exact endpoint. Only a retained hit needs a new
-                         receipt guard; no native proof credit is retained. *)
                       val _ = meta (fn () =>
                         let val _ = tick 4
                             val table = case !obligation_receipts of
@@ -3909,21 +3710,20 @@ struct
                         (tick 1;target=obligation orelse List.exists
                           (fn held => (tick 1;target=held)) ancestors)
                       fun inspect current =
-                        (valid current;
-                         if Redblackset.member (!seen,serial current) then
-                           true
-                         else
-                           let val _ = tick 2
-                               val _ = seen := Redblackset.add
-                                 (!seen,serial current)
-                               val safe = case recipe current of
-                                   ObligationLaw {obligation=target,...} =>
-                                     not (forbidden target)
-                                 | NativeObligation _ =>
-                                     not (forbidden (node current))
-                                 | _ => true
-                           in safe andalso List.all inspect
-                             (premise_list current) end)
+                        if Redblackset.member (!seen,serial current) then
+                          true
+                        else
+                          let val _ = tick 2
+                              val _ = seen := Redblackset.add
+                                (!seen,serial current)
+                              val safe = case recipe current of
+                                  ObligationLaw {obligation=target,...} =>
+                                    not (forbidden target)
+                                | NativeObligation _ =>
+                                    not (forbidden (node current))
+                                | _ => true
+                          in safe andalso List.all inspect
+                            (premise_list current) end
                     in inspect selected end
                 fun generalized () =
                   let val body = meta (fn () =>
@@ -3983,8 +3783,7 @@ struct
                           variables) end) end
                     fun choose [] = NONE
                       | choose (candidate::rest) =
-                          if not (meta (fn () =>
-                              (valid candidate;independent candidate)))
+                          if not (meta (fn () => independent candidate))
                             then choose rest else
                             let val proof = bounded_complete_with_ports work
                                   candidate []
@@ -3996,26 +3795,24 @@ struct
                   in case choose choices of NONE => forced_source obligation
                     | SOME proof =>
                   let
-                    fun checked ty =
-                      (validate_owned work;check_type ty;validate_owned work)
                     val plan = P.prepare_source_generalization work
-                      {source=proof,target=obligation,check_type=checked}
+                      {source=proof,target=obligation,check_type=check_type}
                     val generated = P.execute_source_generalization work plan
                   in SmtReplayOwnedSourceGeneralizationConsumer.execute work
-                    {generalized=generated,check_type=checked} end end end
+                    {generalized=generated,check_type=check_type} end end end
                 fun actual_candidates [] = generalized ()
                   | actual_candidates (candidate::rest) =
                       if meta (fn () =>
-                          (valid candidate;case recipe candidate of
-                             Assumption => true | ObligationLaw _ => true
-                           | _ => false)) then actual_candidates rest
+                          case recipe candidate of
+                            Assumption => true | ObligationLaw _ => true
+                          | _ => false) then actual_candidates rest
                       else
                         (case actual_dependency_candidate work candidate
                             obligation ancestors of
                            NONE => actual_candidates rest
                          | SOME proof => proof)
               in case meta (fn () => List.find
-                  (fn step => (valid step;independent step)) candidates) of
+                  independent candidates) of
                   SOME candidate => bounded_complete_with_ports work candidate
                     [] (meta (fn () => (tick 1;obligation::ancestors)))
                     temporary_ports
@@ -4031,23 +3828,19 @@ struct
               then prove selected else
               bounded_complete_with_ports work selected locals ancestors
                 temporary_ports
-          val result = prove root
-          val _ = validate_owned work
-        in result end
+        in prove root end
       (* A trial has its own local receipt/plan maps. Every provisional
          H/ancestor is a genuine additional Source occurrence. Acceptance
          comes only from the finished receipt's actual absence of ALL such
          occurrences, never from theorem Hyp or syntactic dependency flags. *)
       and actual_dependency_candidate work candidate obligation ancestors =
         let
-          val _ = validate_owned work
           val ports = W.with_step work (fn () =>
-            (validate_owned work;W.spend work 1;obligation::ancestors))
+            (W.spend work 1;obligation::ancestors))
           val proof = bounded_complete_with_ports work candidate [] ports ports
           val data = P.source_realization_data_for work proof
           val used = W.with_step work (fn () =>
             let
-              val _ = validate_owned work
               fun forbidden [] = (W.spend work 1;false)
                 | forbidden ((_,node)::more) =
                     (W.spend work 1;List.exists (fn port =>
@@ -4061,10 +3854,7 @@ struct
       and actual_dependency_eligible work candidate obligation ancestors =
         W.with_step work (fn () =>
           let
-            (* No caller callback in this eligibility walk. Authenticate
-               preprocessing once, not once per map/type/graph visit.
-               spend still checks live SAME Work on every actual debit. *)
-            val _ = validate_owned work
+            (* spend still checks live SAME Work on every actual debit. *)
             fun tick n = W.spend work n
             fun compare pair = (tick 1;Int.compare pair)
             fun member _ [] = (tick 1;false)
@@ -4079,13 +3869,10 @@ struct
             val roots = ref (copy canonical_sources ports)
             val laws = ref ([]:G.node list)
             val law_count = ref (0:IntInf.int)
-            fun current node =
-              (tick 2;ignore (G.closure_root graph scope node))
             fun projected target premises =
-              let val _ = current target
-                  val visited = ref (Redblackset.empty compare)
+              let val visited = ref (Redblackset.empty compare)
                   fun walk node =
-                    (current node;tick 1;
+                    (tick 1;
                      if node=target then true
                      else if Redblackset.member
                          (!visited,G.node_id node) then false
@@ -4094,9 +3881,9 @@ struct
                           (!visited,G.node_id node);
                         case G.view graph node of
                           G.Application (partial,right) =>
-                            (current partial;case G.view graph partial of
+                            (case G.view graph partial of
                               G.Application (head,left) =>
-                                (current head;tick 1;
+                                (tick 1;
                                  case G.view graph head of
                                    G.Constant _ =>
                                      same_constant graph head
@@ -4113,8 +3900,7 @@ struct
                     same_constant graph target boolSyntax.T
                   | _ => false) orelse any premises end
             fun inventory step =
-              let val _ = current (node step)
-              in if Redblackset.member (!seen,serial step) then true else
+              if Redblackset.member (!seen,serial step) then true else
                 let val _ = tick 3
                     val _ = seen := Redblackset.add (!seen,serial step)
                     val _ = roots := node step :: !roots
@@ -4130,13 +3916,12 @@ struct
                       projected (node step) (premise_list step)
                   | ObligationLaw {obligation,law,...} =>
                       if not (member obligation ports) then false else
-                        (current law;tick 3;law_count := !law_count+1;
+                        (tick 3;law_count := !law_count+1;
                          laws := law :: !laws;
                          roots := law :: !roots;
                          children (premise_list step))
                   | _ => false
                 end
-              end
             fun count [] (n:IntInf.int) = (tick 1;n)
               | count (_::rest) n = (tick 1;count rest (n+1))
             val supported = inventory candidate
@@ -4150,8 +3935,7 @@ struct
             fun forest [] =
                   (tick 1;!upper+4<=IntInf.fromInt template_limit)
               | forest (node::rest) =
-                  (current node;
-                   if !upper+4>IntInf.fromInt template_limit then false
+                  (if !upper+4>IntInf.fromInt template_limit then false
                    else if Redblackset.member (!visited,G.node_id node) then
                      forest rest
                    else
@@ -4173,7 +3957,6 @@ struct
               | _ => NONE
             fun admit law = case known law of SOME yes => yes | NONE =>
               let
-                val _ = current law
                 val term = G.representative graph law
                 val bound = SI.bounded_raw_size_with_bound_observed
                   {limit=template_limit,observe=fn () => tick 1} term
@@ -4184,7 +3967,7 @@ struct
                   val native_cap = IntInf.fromInt template_limit
                   fun profile [] = (tick 1;true)
                     | profile (node::rest) =
-                        (current node;case G.view graph node of
+                        (case G.view graph node of
                           G.Application (left,right) =>
                             (tick 2;profile (left::right::rest))
                         | G.OpaqueRetained =>
@@ -4220,7 +4003,6 @@ struct
               " supported=" ^ Bool.toString supported ^
               " forest_fits=" ^ Bool.toString forest_fits ^
               " laws_fit=" ^ Bool.toString laws_fit)
-            val _ = validate_owned work
           in laws_fit end)
       and bounded_complete work root locals ancestors =
         bounded_complete_with_ports work root locals ancestors []
@@ -4283,11 +4065,9 @@ struct
                | OwnedAliasTransitivity {premises,target} =>
                    (case owned_work of NONE => raise ERR "alias_transitivity"
                       "missing original Work"
-                    | SOME work =>
-                        (validate_owned work;
-                         List.app (fn conversion =>
-                           (K.validate_conversion_for work conversion;
-                            block_roots := K.graph_roots conversion @
+                    | SOME _ =>
+                        (List.app (fn conversion =>
+                           (block_roots := K.graph_roots conversion @
                               !block_roots;
                             alias_facts := K.graph_closed_facts conversion @
                               !alias_facts;
@@ -4299,10 +4079,8 @@ struct
                | OwnedNegatedSymmetry conversion =>
                    (case owned_work of NONE => raise ERR "symm"
                       "owned schema lost original Work"
-                    | SOME work =>
-                        (validate_owned work;
-                         K.validate_conversion_for work conversion;
-                         block_roots := K.graph_roots conversion @
+                    | SOME _ =>
+                        (block_roots := K.graph_roots conversion @
                            !block_roots;
                          List.app inventory (premise_list step)))
                | BooleanSchemas conversions =>
@@ -4333,8 +4111,7 @@ struct
             Redblackmap.insert (table,serial step,law))
             (Redblackmap.mkDict Int.compare) (!deferred)
           val block = case owned_work of SOME work =>
-              let val _ = validate_owned work
-                  val validation = case preprocessing of SOME value => value
+              let val validation = case preprocessing of SOME value => value
                     | NONE => raise ERR "owned_replay" "missing preprocessing"
                   val extras = local_assumptions @ !law_nodes @ !obligations @
                     List.map #2 (!deferred)
@@ -4370,8 +4147,7 @@ struct
                       val demanded = ref (Redblackset.empty compare)
                       fun roots_of [] = tick 1
                         | roots_of (current::rest) =
-                            (tick 2;ignore (G.node_scope graph current);
-                             demanded := Redblackset.add
+                            (tick 2;demanded := Redblackset.add
                                (!demanded,G.node_id current);roots_of rest)
                       val _ = List.app roots_of [source_nodes,[closed_target],
                         preprocessing_roots,!block_roots]
@@ -4391,7 +4167,6 @@ struct
                         | walk (current::rest) total =
                             if total>maximum then total else
                               (tick 2;
-                               ignore (G.closure_root graph scope current);
                                if Redblackset.member
                                    (!seen,G.node_id current) then
                                  walk rest total
@@ -4476,12 +4251,8 @@ struct
           fun source node = case Redblackmap.peek (indices,G.node_id node) of
               SOME index => P.source block index
             | NONE => raise ERR "assemble" "assumption is outside source scope"
-          val derived = case owned_work of SOME work => action (fn () =>
-              case preprocessing of SOME validation =>
-                GP.assembler_with_work work validation block
-              | NONE => raise ERR "owned_replay" "missing preprocessing")
-            | NONE => (case preprocessing of NONE => (fn _ => NONE)
-              | SOME validation => GP.assembler validation block)
+          val derived = case preprocessing of NONE => (fn _ => NONE)
+            | SOME validation => GP.assembler validation block
           val memo = ref (Redblackmap.mkDict Int.compare)
           fun assemble step = case Redblackmap.peek (!memo,serial step) of
               SOME edge => (observe_assembly graph true;edge)
@@ -4548,10 +4319,6 @@ struct
                      its local edges before its own eventual discharge. *)
                   val theorem = complete body
                     (local_assumptions @ [hypothesis]) ancestors
-                  val _ = if Portable.pointer_eq
-                      (Thm.concl theorem,G.representative graph law)
-                    then () else raise ERR "scope"
-                      "wrong completed conditional scope endpoint"
                 in witnesses := Redblackmap.insert
                   (!witnesses,G.node_id law,theorem) end
             | _ =>
@@ -4574,8 +4341,6 @@ struct
         in action (fn () =>
           let
             val _ = complete_phase "realize.before"
-            val _ = Option.app
-              (fn work => P.validate_block_for work block) owned_work
             val theorem = SmtResource.profile_phase "cvc/graph-realization"
               (P.realize_with_sources block target edge)
               (fn (_,node) => Redblackmap.peek (!witnesses,G.node_id node))
@@ -4760,7 +4525,6 @@ struct
                                       retain their original programme. *)
                                    val cyclic = W.with_step work (fn () =>
                                      let
-                                       val _ = validate_owned work
                                        fun same a b =
                                          (W.spend work (1+String.size a+
                                             String.size b);a=b)
@@ -4801,9 +4565,6 @@ struct
                                  raise Feedback.HOL_ERR error
                                else attempt rest)
                 val theorem = attempt candidates
-                val _ = if Portable.pointer_eq (Thm.concl theorem,
-                    G.representative graph obligation) then () else
-                  raise ERR "obligation" "wrong checked obligation endpoint"
                 val _ = obligation_proofs := Redblackmap.insert
                   (!obligation_proofs,G.node_id obligation,theorem)
               in theorem end)
@@ -4814,14 +4575,8 @@ struct
       in complete root [] [] end
       val mandatory = if not extended_mode then [] else
         List.mapPartial (fn step => case recipe step of
-          NativeObligation origin =>
-            let val _ = CPC_GraphNativeReservation.validate_committed origin
-                val _ = if CPC_GraphNativeReservation.serial origin =
-                    serial step
-                    andalso CPC_GraphNativeReservation.target origin = node step
-                  then () else raise ERR "native_reservation"
-                    "committed native occurrence changed"
-            in SOME {serial = serial step,target = node step} end
+          NativeObligation _ =>
+            SOME {serial = serial step,target = node step}
         | ObligationLaw {obligation,...} =>
             SOME {serial = serial step,target = obligation}
         | _ => NONE) completed
@@ -4833,8 +4588,6 @@ struct
            raise ERR "completion" "unpermitted actual witness Hyp or axiom")
       fun accept ({resolution,contradiction,witnesses} : completion_result) =
         let
-          val _ = G.validate_scope graph scope
-          val _ = SmtReplayResolve.validate graph scope resolution
           val _ = List.app (fn node =>
             if SmtReplayResolve.node resolution node = node then () else
               raise ERR "completion" "original Source was changed")
@@ -4853,19 +4606,9 @@ struct
                 val _ = if recorded = original andalso
                     target = SmtReplayResolve.node resolution original then ()
                   else raise ERR "completion" "normalized occurrence changed"
-                val _ = if G.scope_visible graph scope
-                    (G.node_scope graph target) then () else
-                  raise ERR "completion" "normalized occurrence captures scope"
-                val _ = completion_permitted witness
-                val _ = if Portable.pointer_eq (Thm.concl witness,
-                    G.representative graph target) then () else
-                  raise ERR "completion" "inexact checked normalized witness"
-            in () end
+            in completion_permitted witness end
           val _ = List.app validate mandatory
           val _ = completion_permitted contradiction
-          val _ = if Portable.pointer_eq (Thm.concl contradiction,
-              G.representative graph (node root)) then () else
-            raise ERR "completion" "checked contradiction endpoint changed"
           val actual = Thm.hyp contradiction
           val retained = if index_hypotheses then
                 hypothesis_index actual o G.representative graph
@@ -4874,31 +4617,12 @@ struct
                 actual
           val _ = if List.all retained canonical_sources then () else
             raise ERR "completion" "mandatory original Source was removed"
-          val _ = G.validate_scope graph scope
         in contradiction end
       fun complete_owned close =
-        let
-          val live = ref true
-          val busy = ref false
-          fun active () =
-            (if !live then () else raise ERR "completion_proof"
-               "expired completion proof lease";
-             G.validate_scope graph scope)
-          fun prove target =
-            let val _ = active ()
-                val _ = if !busy then raise ERR "completion_proof"
-                  "reentrant completion proof lease" else ()
-                val _ = busy := true
-                val result = (force_obligation target before busy := false)
-                  handle error => (busy := false;raise error)
-                val _ = active ()
-            in result end
-          val result = close
-            {root = node root,mandatory = mandatory,prove = prove}
-            handle error => (live := false;raise error)
-          val _ = live := false
-        in case result of NONE => ordinary_completion ()
-          | SOME result => accept result end
+        case close {root = node root,mandatory = mandatory,
+                    prove = force_obligation} of
+          NONE => ordinary_completion ()
+        | SOME result => accept result
       val _ = work_phase "completion.before"
       val theorem = case owned_completion of SOME close => complete_owned close
         | NONE => case completion of NONE => ordinary_completion ()
@@ -4995,7 +4719,7 @@ struct
        preprocessing = SOME preprocessing,owned_work = NONE,
        clause_worker = NONE}
   (* Optional original-Work receiver. All legacy/default entries above
-     retain NONE; this receiver fences expected ownership before held GP. *)
+     retain NONE. *)
   fun check_contradiction_preprocessed_with_work_using work
       {graph,scope,sources,preprocessing,proof,ordinary_limit,template_limit,
        worker,force_worker} =
@@ -5023,25 +4747,12 @@ struct
        preprocessing = SOME preprocessing,owned_work = SOME work,
        clause_worker = SOME clause_worker}
   fun check_contradiction_preprocessed_observed_with_work_using work
-      (input as {graph,scope,sources,preprocessing,template_limit,...}) =
+      (input as {graph,scope,...}) =
     let
       fun protected action = action ()
         handle primary => (W.close work;raise primary)
-      val original = W.original_sources work
-      val limits = W.semantic_limits work
-      val _ = protected (fn () =>
-        (if Portable.pointer_eq (sources,original) then () else
-           raise ERR "observed_replay" "different original Sources";
-         if Portable.pointer_eq (graph,SmtReplaySource.owning_graph original)
-             andalso scope = SmtReplaySource.owning_scope original andalso
-             template_limit = #template_limit limits then () else
-           raise ERR "observed_replay" "different original graph/root/cap";
-         W.validate work graph scope original limits;
-         GP.validate_with_work work preprocessing))
       fun run () =
         let
-          val _ = case !(assembly_observation ()) of NONE => ()
-            | SOME _ => raise ERR "observed_replay" "observation reentry"
           val fields = {graph = graph,hits = ref (0 : IntInf.int),
                         misses = ref (0 : IntInf.int)}
           val _ = assembly_observation () := SOME (AssemblyObservation fields)
@@ -5050,32 +4761,24 @@ struct
           val _ = assembly_observation () := NONE
         in (Exn.release outcome,(!(#hits fields),!(#misses fields))) end
       val ((((theorem,(hits,misses)),schemas),proofs),nodes) =
-        protected (fn () => G.with_node_statistics graph scope (fn () =>
+        protected (fn () => G.with_node_statistics graph (fn () =>
           P.with_proof_statistics work (fn () =>
-            SmtReplayCanonGraph.with_schema_statistics graph scope run)))
+            SmtReplayCanonGraph.with_schema_statistics graph run)))
       val statistics : observed_statistics =
         {nodes = nodes,proofs = proofs,schemas = schemas,
          assembly_hits = hits,assembly_misses = misses}
     in {theorem = theorem,statistics = statistics} end
 
   fun prove_preprocessed_with_work_using work (input as {sources,...}) =
-    let val contradiction =
-          check_contradiction_preprocessed_with_work_using work input
-        val original = W.original_sources work
-        val _ = if Portable.pointer_eq (sources,original) then () else
-          (W.close work;raise ERR "owned_replay" "different final Sources")
-    in SmtReplaySource.close_contradiction original contradiction end
+    SmtReplaySource.close_contradiction sources
+      (check_contradiction_preprocessed_with_work_using work input)
 
   fun prove_preprocessed_with_clauses_and_work_using work
       (input as {sources,...}) =
-    let val contradiction =
-          check_contradiction_preprocessed_with_clauses_and_work_using
-            work input
-        val original = W.original_sources work
-        val _ = if Portable.pointer_eq (sources,original) then () else
-          (W.close work;raise ERR "owned_replay" "different final Sources")
-    in SmtResource.profile_phase "cvc/graph-source-finalization"
-      (SmtReplaySource.close_contradiction original) contradiction end
+    SmtResource.profile_phase "cvc/graph-source-finalization"
+      (SmtReplaySource.close_contradiction sources)
+      (check_contradiction_preprocessed_with_clauses_and_work_using
+         work input)
 
   fun prove_preprocessed_using (input as {sources,...}) =
     SmtReplaySource.close_contradiction sources

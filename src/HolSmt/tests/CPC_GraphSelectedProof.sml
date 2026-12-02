@@ -8,7 +8,6 @@ struct
   structure S = SmtReplaySource
   structure Rules = SmtReplayRules
   structure C = SmtReplaySupport
-  structure Parser = CPC_ProofParser
   type input =
     {index : int,node : G.node,command_occurrence : int option}
   exception Adapter
@@ -18,13 +17,10 @@ struct
   val recipe = A.recipe
   val occurrence = A.occurrence
   fun discover_prepared
-      {graph,scope,proof : Parser.graph_proof,sources,admission,
+      {graph,scope,sources,admission,
        equations : CPC_GraphDefinitionHistory.occurrence list,
        template_limit,check_type} =
     let
-      val _ = A.bind admission {graph = graph,scope = scope,proof = proof,
-        sources = sources,template_limit = template_limit,
-        check_type = check_type}
       val canonical = S.assumption_nodes sources @ [S.denied_goal_node sources]
       val falsehood = G.constant graph scope boolSyntax.F
       val root = A.root admission
@@ -96,9 +92,6 @@ struct
                 in proof end
             end
         in visit root end
-      (* Reuse the admission bound while its graph validation is current.
-         Metered graphs still charge for this traversal. *)
-      val _ = A.recheck_bound admission
       val certificate = C.discover graph scope
         {roots = all,premises = canonical @ List.map #2 obligations,
          target = falsehood,template_limit = template_limit,
@@ -112,7 +105,7 @@ struct
     handle A.Adapter => raise Adapter
   fun discover
       {graph,scope,proof,sources,equations,template_limit,check_type} =
-    discover_prepared {graph = graph,scope = scope,proof = proof,
+    discover_prepared {graph = graph,scope = scope,
       sources = sources,equations = equations,template_limit = template_limit,
       check_type = check_type,admission = A.prepare
         {graph = graph,scope = scope,proof = proof,sources = sources,

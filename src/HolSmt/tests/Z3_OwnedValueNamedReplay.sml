@@ -36,11 +36,10 @@ struct
   type command =
     {id:Z.proof_id,target:PV.value,plan:(operand,PV.value) Plan.plan}
   datatype invocation = Invocation of
-    {work:W.portfolio,active:bool ref,guard:unit -> unit,block:P.block,
-     context:PV.context,remaining:command list ref,
+    {work:W.portfolio,block:P.block,context:PV.context,
+     remaining:command list ref,
      entries:(Z.proof_id,entry) Redblackmap.dict ref,
      sources:(int,current_source) Redblackmap.dict,
-     clause_factory:SmtReplayValueClause.factory option,
      clause_sources:(Z.proof_id,SmtReplayValueClause.occurrences)
        Redblackmap.dict,
      clause_targets:(Z.proof_id,SmtReplayValueClause.occurrences)
@@ -56,14 +55,6 @@ struct
   datatype task = Visit of Z.proof_id | Finish of Z.proof_id
   fun protected work action=action ()
     handle primary=>(W.close work;raise primary)
-  fun header expected (Invocation {work,...}) =
-    if Portable.pointer_eq (expected,work) then () else
-      raise ERR "owner" "different original Work"
-  fun live expected (saved as Invocation {active,guard,block,...}) =
-    (header expected saved;
-     if !active then () else raise ERR "owner" "named receiver retired";
-     guard ();P.validate_with_policy_for expected block)
-  fun close (Invocation {active,block,...})=(active:=false;P.close block)
   fun compare_id pay (Z.Named a,Z.Named b)=
         (pay 1;Int.compare (a,b))
     | compare_id pay (Z.Anonymous a,Z.Anonymous b)=
@@ -101,31 +92,26 @@ struct
       {assertions,native_contract,check_type} = protected work (fn()=>
     let
       val query_nodes=GP.query_nodes_with_policy_for work query
-      val graph= #graph query_nodes val scope= #scope query_nodes
-      val _=NC.validate_for work native_contract
+      val scope= #scope query_nodes
       val planned=W.with_step work (fn()=>
         let
           (* Both Source modes fence the actual Work before packet
              activation; original indices never use current-query slots. *)
           val original_backing=if allow_original then
               SOME(W.original_sources work) else NONE
-          val contents=VP.contents_with_policy_for work query packet
+          val contents=VP.contents packet
           val context= #context contents
           val proof= #proof contents
-          val packet_guard=VP.prepare_scoped_guard_with_policy_for
-            work query packet
-          fun guard ()=
-            (packet_guard ();NC.validate_for work native_contract)
-          fun pay amount=(guard ();W.spend_policy work amount)
+          fun pay amount=W.spend_policy work amount
           fun tick ()=pay 1
           fun compare_int (a,b)=(tick ();Int.compare (a,b))
-          fun copy_map action []=(guard ();[])
+          fun copy_map action []=[]
             | copy_map action (value::rest)=
                 (tick ();action value::copy_map action rest)
-          fun append [] tail=(guard ();tail)
+          fun append [] tail=tail
             | append (value::rest) tail=(tick ();value::append rest tail)
           fun reverse values=
-            let fun loop [] result=(guard ();result)
+            let fun loop [] result=result
                   | loop (value::rest) result=
                       (tick ();loop rest (value::result))
             in loop values [] end
@@ -133,17 +119,11 @@ struct
             (1+IntInf.fromInt (String.size left)+
              IntInf.fromInt (String.size right))
           fun string_equal pair=(string_work pair;op = pair)
-          val _=if string_equal (#solver contents,"Z3") andalso
-              string_equal (#z3_version proof,#resolved (#versions contents))
-            then () else raise ERR "owner" "actual packet/version differs"
           (* Copy by actual tree visitation, never call a payload-supplied
              dictionary comparator. The new dictionary has a private paid
-             comparison and rejects duplicate actual command IDs. *)
+             comparison. *)
           val steps=Redblackmap.foldl (fn (id,command,result)=>
-            (pay 2;
-             if Redblackmap.inDomain (result,id) then
-               raise ERR "packet" "duplicate actual command ID"
-             else Redblackmap.insert (result,id,command)))
+            (pay 2;Redblackmap.insert (result,id,command)))
             (Redblackmap.mkDict (compare_id pay)) (#steps proof)
           fun step id=(tick ();case Redblackmap.peek (steps,id) of
               SOME command=>command
@@ -159,9 +139,9 @@ struct
             | children (Z.Alias id)=[id]
             | children (Z.Bind {binding,body,...})=
                 (need (ScopedBinding binding);if bindings then []else[body])
-          fun visits [] tail=(guard ();tail)
+          fun visits [] tail=tail
             | visits (id::rest) tail=(tick ();Visit id::visits rest tail)
-          fun walk []=guard ()
+          fun walk []=()
             | walk (Finish id::rest)=
                 (tick ();order:=id:: !order;
                  marks:=Redblackmap.insert (!marks,id,2);walk rest)
@@ -176,10 +156,8 @@ struct
           val _=tick ()
           val _=walk [Visit (#root proof)]
           val ordered=reverse (!order)
-          val _=List.app (fn value=>
-            (tick ();ignore (PV.key context value))) assertions
         in if not (null (!pending)) then
-            (NONE,reverse (!pending),guard)
+            (NONE,reverse (!pending))
           else
           let
             val current=append (#assumptions query_nodes)
@@ -208,7 +186,6 @@ struct
             fun cursor (Operand {term,...})=term
             fun located (value:SmtLib_GraphFrontend.value_term)=
               let val _=tick () val node= #node value
-                  val _=PV.usable context scope node
               in Operand {term=PV.proof_term context node,
                 endpoint=SOME node} end
             val quant_endpoints=ref(Redblackmap.mkDict compare_int)
@@ -220,12 +197,10 @@ struct
                  case PV.view context value of
                    PV.Application(f,x)=>(pay 2;recover f;recover x)
                  | _=>())end
-            fun origin (Operand {endpoint=SOME value,...})=
-                  (tick ();PV.usable context scope value;value)
+            fun origin (Operand {endpoint=SOME value,...})=(tick ();value)
               | origin (Operand {term,...})=
                   (case specialization of NONE=>
-                    (ignore(PV.proof_key context term);
-                     raise ERR "packet" "not an actual parser endpoint")
+                    raise ERR "packet" "not an actual parser endpoint"
                   | SOME _=>
                     let val wanted=PV.proof_key context term
                         fun seek []=raise ERR "packet"
@@ -265,7 +240,7 @@ struct
             fun congruent_shape left right=
               let
                 val seen=ref (Redblackset.empty compare_pair)
-                fun walk []=(guard ();true)
+                fun walk []=true
                   | walk ((left,right)::rest)=
                     let
                       val _=tick ()
@@ -284,8 +259,7 @@ struct
               in tick ();walk [(left,right)] end
             val equality_head=ref (NONE:PV.value option)
             fun boolean_equality ()=
-              case !equality_head of SOME head=>
-                  (tick ();ignore (PV.key context head);head)
+              case !equality_head of SOME head=>(tick ();head)
               | NONE=>
                   let
                     (* One fixed declaration atom, never a query operand
@@ -332,8 +306,7 @@ struct
                     NONE=>NONE | SOME opening=>raise Opening opening)
                   | search (node::rest) index missing=
                       (tick ();case PV.corresponds_to_graph_with_policy
-                          context graph scope
-                            {value=origin target,node=node} of
+                          context scope {value=origin target,node=node} of
                           PV.Corresponding=>SOME index
                         | PV.DifferentGraphSyntax=>
                             search rest (index+1) missing
@@ -348,7 +321,7 @@ struct
               | SOME index=>index
             fun operands constant arity node=
               let
-                fun count [] total=(guard ();total)
+                fun count [] total=total
                   | count (_::rest) total=(tick ();count rest (total+1))
                 fun spine current arguments=
                   (tick ();case PV.proof_view context current of
@@ -451,10 +424,10 @@ struct
                prototypes have passed the SAME genuine correspondence.
                In particular an unused assertion cannot defer an opening
                until after SPEC has already run. *)
-            fun preflight [] []=guard()
+            fun preflight [] []=()
               | preflight(value::rest)(node::more)=
                   (tick();case PV.corresponds_to_graph_with_policy context
-                      graph scope{value=value,node=node}of
+                      scope{value=value,node=node}of
                     PV.Corresponding=>preflight rest more
                   | PV.NeedsGraphOpening opening=>
                       (need(SourceOpening opening);preflight rest more)
@@ -465,10 +438,10 @@ struct
               | preflight _ _=raise
                   Feedback.mk_HOL_ERR "SmtReplayOwnedValueProof"
                     "prepare" "assertion count changed"
-            fun original_preflight []=guard()
+            fun original_preflight []=()
               | original_preflight((index,value)::rest)=
                   (tick();case PV.corresponds_to_graph_with_policy context
-                      graph scope{value=value,node=at original index}of
+                      scope{value=value,node=at original index}of
                     PV.Corresponding=>original_preflight rest
                   | PV.NeedsGraphOpening opening=>
                       (need(SourceOpening opening);original_preflight rest)
@@ -480,7 +453,6 @@ struct
               (preflight assertions current;
                case original_state of NONE=>()|SOME(demands,_,_)=>
                  original_preflight(reverse(!demands)))
-            val _=guard ()
             val clause_factory=ref(NONE:SmtReplayValueClause.factory option)
             val clause_sources=ref(Redblackmap.mkDict(compare_id pay))
             val clause_targets=ref(Redblackmap.mkDict(compare_id pay))
@@ -489,7 +461,7 @@ struct
                   (pay 3;SOME(ref(Redblackmap.mkDict(compare_id pay))))
             fun factory()=case !clause_factory of SOME saved=>
                   (tick();saved)
-              | NONE=>let val saved=SmtReplayValueClause.create work query
+              | NONE=>let val saved=SmtReplayValueClause.create work
                       packet
                     val _=tick()val _=clause_factory:=SOME saved
                   in saved end
@@ -508,10 +480,10 @@ struct
                     val _=clause_sources:=Redblackmap.insert
                       (!clause_sources,id,saved)
                   in saved end)
-            fun clause_inputs []=guard()
+            fun clause_inputs []=()
               | clause_inputs(id::rest)=
                   (tick();ignore(source_layout id);clause_inputs rest)
-            fun layouts []=guard()
+            fun layouts []=()
               | layouts(({id,plan,...}:command)::rest)=
                   (tick();case plan of Plan.Resolution(_,ids,conclusion)=>
                     let val _=clause_inputs ids
@@ -543,26 +515,25 @@ struct
                  (case original_state of NONE=>NONE
                    | SOME(demands,_,indices)=>
                        SOME(reverse(!demands),!indices)),
-                 !clause_factory,!clause_sources,!clause_targets,
+                 !clause_sources,!clause_targets,
                  (case raw_batches of NONE=>NONE
                    | SOME held=>(pay 1;SOME(!held))),
                  (case specialization of NONE=>NONE
                    | SOME _=>SOME(reverse(!quantifiers))),
                  (case binder_ids of NONE=>NONE
                    | SOME ids=>(pay 1;SOME(reverse(!ids))))),
-               [],guard)end
-            else (NONE,reverse (!pending),guard) end
+               [])end
+            else (NONE,reverse (!pending)) end
         end)
-      val (data,pending,guard)=planned
+      val (data,pending)=planned
     in if not (null pending) then Needs pending else
       case data of NONE=>raise ERR "prepare" "missing actual named plans"
       | SOME (commands,roots,sources,context,original_data,
-              clause_factory,clause_sources,clause_targets,raw_batches,
+              clause_sources,clause_targets,raw_batches,
               quantifiers,binder_ids)=>
         let
           fun paid action=W.with_step work(fn()=>
-            (guard();W.spend_policy work 1;
-             let val result=action()in guard();result end))
+            (W.spend_policy work 1;action()))
           fun prepare_quantifiers []=(paid(fn()=>());([],[]))
             | prepare_quantifiers((id,(source,arguments,target))::rest)=
               let val _=paid(fn()=>())
@@ -674,35 +645,29 @@ struct
                 {assertions=assertions,originals=demands,roots=roots,
                  native_contract=native_contract,check_type=check_type})) of
               P.NeedsOpening openings=>Needs (W.with_step work (fn()=>
-                let fun copy []=(guard ();[])
+                let fun copy []=[]
                       | copy (opening::rest)=
-                          (guard ();W.spend_policy work 1;
+                          (W.spend_policy work 1;
                            SourceOpening opening::copy rest)
                 in copy openings end))
             | P.Prepared block=>
                 let
                   val held=case original_data of NONE=>NONE | SOME _=>
-                    SOME(W.with_step work (fn()=>
-                      let val ports=P.original_source_ports_for work block
-                          fun quote []=P.validate_with_policy_for work block
-                            | quote (_::rest)=
-                                (P.validate_with_policy_for work block;
-                                 W.spend_policy work 1;quote rest)
-                          val _=quote ports
-                      in Vector.fromList ports end))
+                    SOME(W.with_step work (fn()=>Vector.fromList
+                      (P.original_source_ports_for work block)))
                   val specialized=case quantifiers of NONE=>NONE|SOME _=>
                     SOME(paid(fn()=>
                       let val ports=P.closed_law_ports_for work block
                           fun join [] [] result=result
                             | join((id,receipt)::rest)(port::tail)result=
                               let val _=W.spend_policy work 3
-                                  val data=Specialize.data_for work receipt
+                                  val data=Specialize.data_for receipt
                               in join rest tail(Redblackmap.insert
                                 (result,id,(#statement data,port)))end
                             | join _ _ _=raise ERR "prepare"
                                 "closed specialization inventory changed"
                       in join closed ports(Redblackmap.mkDict(compare_id
-                        (fn amount=>(guard();W.spend_policy work amount))))
+                        (W.spend_policy work)))
                       end))
                   val bound=case binder_ids of NONE=>NONE | SOME _=>
                     SOME(paid(fn()=>
@@ -716,26 +681,25 @@ struct
                             | join _ _ _=raise ERR "prepare"
                                 "binder closed inventory changed"
                       in join closed_binders ports
-                        (Redblackmap.mkDict(compare_id(fn amount=>
-                          (guard ();W.spend_policy work amount))))end))
+                        (Redblackmap.mkDict(compare_id
+                          (W.spend_policy work)))end))
                 in Prepared (Invocation
-                  {work=work,active=ref true,guard=guard,
-                   block=block,context=context,remaining=ref commands,
+                  {work=work,block=block,context=context,
+                   remaining=ref commands,
                    sources=sources,original_ports=held,
                    specializations=specialized,raw_batches=raw_batches,
                    binder_laws=bound,
-                   clause_factory=clause_factory,
                    clause_sources=clause_sources,clause_targets=clause_targets,
                    originals=case original_data of NONE=>NONE
                      | SOME (_,indices)=>SOME indices,
                    entries=ref (Redblackmap.mkDict (compare_id
-                     (fn amount=>(guard ();W.spend_policy work amount))))})
+                     (W.spend_policy work)))})
                 end)
         end
     end)
 
   (* Existing callers keep pending original programmes. The new entry
-     consumes only the privately validated ORIGINAL reservation vector. *)
+     consumes only the private ORIGINAL reservation vector. *)
   fun prepare_using quantified bindings retained allow_original
       specialization mode work query packet options=
     prepare_using_specializer original_specializer quantified
@@ -801,17 +765,16 @@ struct
       work query packet {assertions=assertions,
         native_contract=native_contract,check_type=check_type}
 
-  fun step_pay expected (saved as Invocation{work,...}) amount=
-    (live expected saved;W.spend_policy work amount)
-  fun step_lookup expected (saved as Invocation{entries,...}) id=
-    (step_pay expected saved 1;case Redblackmap.peek(!entries,id)of
+  fun step_pay (Invocation{work,...}) amount=W.spend_policy work amount
+  fun step_lookup (saved as Invocation{entries,...}) id=
+    (step_pay saved 1;case Redblackmap.peek(!entries,id)of
        SOME entry=>entry
      | NONE=>raise ERR "registry" "premise not completed")
-  fun step_inputs expected saved []=[]
-    | step_inputs expected saved(id::rest)=
-        let val _=step_pay expected saved 1
-            val entry=step_lookup expected saved id
-        in (#node entry,#edge entry)::step_inputs expected saved rest end
+  fun step_inputs saved []=[]
+    | step_inputs saved(id::rest)=
+        let val _=step_pay saved 1
+            val entry=step_lookup saved id
+        in (#node entry,#edge entry)::step_inputs saved rest end
   (* Static specialization: all callbacks are module functions, not a
      fresh operations record or copied proof context on each command. *)
   structure StepInput =
@@ -824,56 +787,56 @@ struct
     type edge=P.edge
     fun original expected (saved as Invocation
           {work,block,context,remaining,entries,sources,originals,
-           original_ports,specializations,clause_factory,clause_sources,
+           original_ports,specializations,clause_sources,
            clause_targets,raw_batches,binder_laws,...})
         ({id,target,plan}:command) value=
       actual_source work block sources target context
     fun original_slot expected (saved as Invocation
           {work,block,context,remaining,entries,sources,originals,
-           original_ports,specializations,clause_factory,clause_sources,
+           original_ports,specializations,clause_sources,
            clause_targets,raw_batches,binder_laws,...})
         ({id,target,plan}:command) _=
       (case (originals,original_ports) of
                     (SOME indices,SOME ports)=>
-                      let val _=step_pay expected saved 1
+                      let val _=step_pay saved 1
                           val position=case Redblackmap.peek(indices,id) of
                               SOME slot=>slot | NONE=>raise ERR "source"
                                 "missing original reservation"
-                          val _=step_pay expected saved 1
+                          val _=step_pay saved 1
                           val port=Vector.sub(ports,position)
                       in P.original_source work block port end
                   | _=>raise ERR "source" "original programme unfinished")
     fun alias expected (saved as Invocation
           {work,block,context,remaining,entries,sources,originals,
-           original_ports,specializations,clause_factory,clause_sources,
+           original_ports,specializations,clause_sources,
            clause_targets,raw_batches,binder_laws,...})
         ({id,target,plan}:command) other=
-      #edge (step_lookup expected saved other)
+      #edge (step_lookup saved other)
     fun equality expected (saved as Invocation
           {work,block,context,remaining,entries,sources,originals,
-           original_ports,specializations,clause_factory,clause_sources,
+           original_ports,specializations,clause_sources,
            clause_targets,raw_batches,binder_laws,...})
         ({id,target,plan}:command) (rule,_,ids)=
       P.assemble_equality work block
                   {rule=rule,target=target,premises=
-                    step_inputs expected saved ids}
+                    step_inputs saved ids}
     fun boolean expected (saved as Invocation
           {work,block,context,remaining,entries,sources,originals,
-           original_ports,specializations,clause_factory,clause_sources,
+           original_ports,specializations,clause_sources,
            clause_targets,raw_batches,binder_laws,...})
         ({id,target,plan}:command) (_,ids)=
       P.assemble_boolean work block
                   {target=target,premises=
-                    step_inputs expected saved ids}
+                    step_inputs saved ids}
     fun scoped_equality expected (saved as Invocation
           {work,block,context,remaining,entries,sources,originals,
-           original_ports,specializations,clause_factory,clause_sources,
+           original_ports,specializations,clause_sources,
            clause_targets,raw_batches,binder_laws,...})
         ({id,target,plan}:command) _=
       (case binder_laws of NONE=>raise ERR "quant_intro"
                       "scoped programme unfinished"
                     | SOME laws=>
-                        let val _=step_pay expected saved 1
+                        let val _=step_pay saved 1
                             val port=case Redblackmap.peek(laws,id)of
                                 SOME actual=>actual
                               | NONE=>raise ERR "quant_intro"
@@ -881,13 +844,13 @@ struct
                         in P.binder_law_source work block port end)
     fun quantified expected (saved as Invocation
           {work,block,context,remaining,entries,sources,originals,
-           original_ports,specializations,clause_factory,clause_sources,
+           original_ports,specializations,clause_sources,
            clause_targets,raw_batches,binder_laws,...})
         ({id,target,plan}:command) _=
       (case specializations of NONE=>raise ERR "quant-inst"
                       "specialization programme unfinished"
                     | SOME laws=>
-                      let val _=step_pay expected saved 1
+                      let val _=step_pay saved 1
                           val (statement,port)=case Redblackmap.peek(laws,id)
                             of SOME held=>held|NONE=>raise ERR "quant-inst"
                               "missing genuine closed specialization"
@@ -896,52 +859,46 @@ struct
                         {target=target,premises=[(statement,law)]}end)
     fun raw_resolution expected (saved as Invocation
           {work,block,context,remaining,entries,sources,originals,
-           original_ports,specializations,clause_factory,clause_sources,
+           original_ports,specializations,clause_sources,
            clause_targets,raw_batches,binder_laws,...})
         ({id,target,plan}:command) (_,ids,_)=
-      let val factory=case clause_factory of SOME held=>held
-                        | NONE=>raise ERR "unit_resolution"
-                            "missing actual raw clause factory"
-                      val batch=case raw_batches of SOME batches=>
-                          (step_pay expected saved 1;
+      let val batch=case raw_batches of SOME batches=>
+                          (step_pay saved 1;
                            case Redblackmap.peek(batches,id)of
                             SOME held=>held|NONE=>raise ERR "unit_resolution"
                               "missing actual raw occurrence batch")
                         | NONE=>raise ERR "unit_resolution"
                             "raw programme unfinished"
-                      fun completed []=(live expected saved;[])
+                      fun completed []=[]
                         | completed(input::rest)=
-                            (step_pay expected saved 2;
-                             #edge(step_lookup expected saved input)::
+                            (step_pay saved 2;
+                             #edge(step_lookup saved input)::
                                completed rest)
                       val plan=P.prepare_raw_unit_resolution work block
-                        {factory=factory,batch=batch,premises=completed ids}
+                        {batch=batch,premises=completed ids}
                   in P.execute_raw_unit_resolution work plan end
     fun resolution expected (saved as Invocation
           {work,block,context,remaining,entries,sources,originals,
-           original_ports,specializations,clause_factory,clause_sources,
+           original_ports,specializations,clause_sources,
            clause_targets,raw_batches,binder_laws,...})
         ({id,target,plan}:command) (_,ids,_)=
       let
-                    val factory=case clause_factory of SOME saved=>saved
-                      | NONE=>raise ERR "unit_resolution"
-                          "missing actual clause factory"
-                    val _=step_pay expected saved 1
+                    val _=step_pay saved 1
                     val wanted=case Redblackmap.peek(clause_targets,id)of
                         SOME saved=>saved
                       | NONE=>raise ERR "unit_resolution"
                           "missing actual target occurrences"
-                    fun completed []=(live expected saved;[])
+                    fun completed []=[]
                       | completed(input::rest)=
-                          let val _=step_pay expected saved 1
-                              val entry=step_lookup expected saved input
+                          let val _=step_pay saved 1
+                              val entry=step_lookup saved input
                               val layout=case Redblackmap.peek
                                   (clause_sources,input)of SOME value=>value
                                 | NONE=>raise ERR "unit_resolution"
                                     "missing actual premise occurrences"
                           in (layout,#edge entry)::completed rest end
                     val prepared=P.prepare_unit_resolution work block
-                      {factory=factory,premises=completed ids,target=wanted}
+                      {premises=completed ids,target=wanted}
                   in P.execute_unit_resolution work prepared end
   end
   structure Step=Z3_NamedReplayStepFn(StepInput)
@@ -976,13 +933,12 @@ struct
       end)handle _=>())
 
   fun replay_next_with_policy expected saved = protected expected (fn()=>
-    (header expected saved;W.with_step expected (fn()=>
-      let val _=live expected saved
-          val Invocation
+    W.with_step expected (fn()=>
+      let val Invocation
             {work,block,context,remaining,entries,sources,
-             originals,original_ports,specializations,clause_factory,
+             originals,original_ports,specializations,
              clause_sources,clause_targets,raw_batches,binder_laws,...}=saved
-      in case !remaining of []=>(live expected saved;NONE)
+      in case !remaining of []=>NONE
         | (current as {id,target,plan}:command)::rest=>
           let
             val _=command_phase expected "execute.before" current
@@ -991,27 +947,17 @@ struct
                 (command_phase expected "execute.failed" current;
                  raise primary)
             val _=command_phase expected "execute.after" current
-            val theorem=P.compact_theorem_for work block edge
-            val wanted=P.name work block target
-            val _=step_pay expected saved 1
-            val _=if Portable.pointer_eq (Thm.concl theorem,wanted) then ()
-              else raise ERR "registry" "named endpoint differs"
             val _=entries:=Redblackmap.insert (!entries,id,
               {node=target,edge=edge})
-            val _=step_pay expected saved 1 val _=remaining:=rest
-            val _=command_phase expected "completion.before" current
-            val _=live expected saved
-            val _=command_phase expected "completion.after" current
+            val _=step_pay saved 1 val _=remaining:=rest
+            val _=command_phase expected "completion" current
           in SOME {id=id,node=target} end
-      end)))
+      end))
   fun step_with_policy_for expected saved id = protected expected (fn()=>
-    (header expected saved;W.with_step expected (fn()=>
-      let val _=live expected saved
-          val Invocation {block,entries,...}=saved
+    W.with_step expected (fn()=>
+      let val Invocation {block,entries,...}=saved
           val _=W.spend_policy expected 1
           val entry=case Redblackmap.peek (!entries,id) of SOME entry=>entry
             | NONE=>raise ERR "registry" "command not completed"
-          val _=ignore (P.compact_theorem_for expected block (#edge entry))
-          val _=live expected saved
-      in {block=block,node= #node entry,edge= #edge entry} end)))
+      in {block=block,node= #node entry,edge= #edge entry} end))
 end

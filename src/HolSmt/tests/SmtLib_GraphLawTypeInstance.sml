@@ -8,41 +8,28 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphLawTypeInstance"
   datatype producer = Producer of
     {graph : G.graph,scope : G.scope,original : P.closed_fact,
-     limit : int,used : int ref,bytes : int ref,epoch : int,
+     limit : int,used : int ref,bytes : int ref,
      annotations : Type.hol_type list,variables : Type.hol_type vector,
      raw : int,binder : int,check_type : Type.hol_type -> unit,
      work : W.portfolio option}
   datatype plan = Plan of
     {producer : producer,theta : (Type.hol_type,Type.hol_type) Lib.subst,
-     expected : (Type.hol_type,unit) Redblackmap.dict,
      typed_annotations : Type.hol_type list,executed : bool ref}
-    | IdentityPlan of
-      {producer : producer,term_epoch : int,executed : bool ref}
+    | IdentityPlan of {producer : producer,executed : bool ref}
   datatype instance = Instance of
     {producer : producer,typed : P.closed_fact,
-     theta : (Type.hol_type,Type.hol_type) Lib.subst,
-     identity_epoch : int option}
-  fun active (Producer {graph,scope,epoch,limit,work,...}) =
-    ((case work of NONE => () | SOME budget =>
-        W.validate_template budget graph scope limit);
-     G.validate_scope graph scope;
-     if Type.type_epoch () = epoch then () else
-       raise ERR "active" "type declaration epoch changed")
-  fun original_theorem (p as Producer {original,...}) =
-    (active p;P.closed_original original)
-  fun type_variables (p as Producer {variables,...}) =
-    (active p;Vector.foldr op:: [] variables)
-  fun charged (p as Producer {used,...}) = (active p;!used)
-  fun spend (p as Producer {limit,used,work,...}) count =
-    (active p;
-     if count < 0 orelse count > limit - !used then
+     theta : (Type.hol_type,Type.hol_type) Lib.subst}
+  fun original_theorem (Producer {original,...}) = P.closed_original original
+  fun type_variables (Producer {variables,...}) =
+    Vector.foldr op:: [] variables
+  fun charged (Producer {used,...}) = !used
+  fun spend (Producer {limit,used,work,...}) count =
+    (if count < 0 orelse count > limit - !used then
        raise ERR "admit" "original cumulative type-instance cap exhausted"
      else ((case work of NONE => () | SOME budget => W.spend budget count);
            used := !used + count))
   fun run (Producer {work,...}) action =
     case work of NONE => action () | SOME budget => W.with_step budget action
-  fun policy (p as Producer {check_type,...}) ty =
-    (active p;check_type ty;active p)
 
   (* Types are visited BEFORE type_subst/compare/type_vars/matching. The
      declaration ID is retained by the actual Type object, not its text.
@@ -67,13 +54,10 @@ struct
     in walk [[root]] end
 
   (* The original-law inspection shared by the int and policy producers.
-     The caller supplies what differs: the cap the charges run against,
-     the Work spend, the original-fact validation and the extra guard. *)
-  fun begin_walk {graph,scope,original,template_limit,charge_limit,
-                  validate_original,spend_work,extra_guard} =
+     The caller supplies what differs: the cap the charges run against
+     and the Work spend. *)
+  fun begin_walk {graph,original,template_limit,charge_limit,spend_work} =
     let
-      val epoch = Type.type_epoch ()
-      val _ = validate_original ()
       val node = P.closed_node original
       val _ = List.app (fn kind =>
         case G.unfolded_nodes graph kind template_limit node of
@@ -97,11 +81,6 @@ struct
         if n < 0 orelse n > charge_limit - !used then
           raise ERR "begin_original" "original annotation/name cap exhausted"
         else (spend_work n;used := !used + n)
-      fun guard () =
-        (extra_guard ();
-         G.validate_scope graph scope;
-         if Type.type_epoch () = epoch then () else
-           raise ERR "begin_original" "type epoch changed")
       val annotations = ref ([] : Type.hol_type list)
       val variables = ref ([] : Type.hol_type list)
       fun variable ty =
@@ -134,7 +113,7 @@ struct
                raise ERR "begin_original" "ambiguous actual variable spelling")
         end
       fun walk current =
-        let val _ = guard () val _ = charge 1
+        let val _ = charge 1
             val _ = annotation (Term.type_of current)
         in
           if Term.is_comb current then
@@ -154,24 +133,19 @@ struct
           else ()
         end
       val _ = walk term
-      val _ = guard ()
-    in {epoch = epoch,used = used,bytes = bytes,raw = raw,binder = binder,
+    in {used = used,bytes = bytes,raw = raw,binder = binder,
         annotations = List.rev (!annotations),
         variables = Vector.fromList (List.rev (!variables))} end
 
   fun begin_internal work graph scope {original,template_limit,check_type} =
     let
-      val _ = G.validate_scope graph scope
-      val {epoch,used,bytes,raw,binder,annotations,variables} = begin_walk
-        {graph = graph,scope = scope,original = original,
+      val {used,bytes,raw,binder,annotations,variables} = begin_walk
+        {graph = graph,original = original,
          template_limit = template_limit,charge_limit = template_limit,
-         validate_original = fn () =>
-           P.validate_closed_fact graph scope template_limit original,
          spend_work = fn n => (case work of NONE => ()
-           | SOME budget => W.spend budget n),
-         extra_guard = fn () => ()}
+           | SOME budget => W.spend budget n)}
     in Producer {graph = graph,scope = scope,original = original,
-      limit = template_limit,used = used,bytes = bytes,epoch = epoch,
+      limit = template_limit,used = used,bytes = bytes,
       annotations = annotations,variables = variables,
       raw = raw,binder = binder,check_type = check_type,work = work} end
 
@@ -180,31 +154,20 @@ struct
   fun begin_original_with_work graph scope
       {original,template_limit,check_type,work} =
     W.with_step work (fn () =>
-      (W.validate_template work graph scope template_limit;
-       begin_internal (SOME work) graph scope
-         {original = original,template_limit = template_limit,
-          check_type = check_type}))
+      begin_internal (SOME work) graph scope
+        {original = original,template_limit = template_limit,
+         check_type = check_type})
 
   (* The instance preparation shared by the int and policy producers.  The
-     caller supplies what differs: the error origin, the Work-charging spend,
-     the remaining cumulative cap, the activity check and the Type policy. *)
-  fun prepare_walk {name,active,spend,remaining,check,variables,annotations,
+     caller supplies what differs: the error origin, the Work-charging spend
+     and the Type policy. *)
+  fun prepare_walk {name,spend,check,variables,annotations,
                     bytes,raw,binder} {bindings} =
     let
-      val _ = active ()
       val seen = ref ([] : int list)
       fun seen_index _ [] = false
         | seen_index index (old :: rest) =
             (spend 1;old = index orelse seen_index index rest)
-      fun reserve_product factors =
-        let val remaining = remaining ()
-            fun product [] value = value
-              | product (factor :: rest) value =
-                  if factor = 0 then 0
-                  else if factor < 0 orelse value > remaining div factor
-                  then raise ERR name "comparison work exceeds cap"
-                  else product rest (value * factor)
-        in spend (product factors 1) end
       fun rows [] = []
         | rows ((index,residue) :: rest) =
             let
@@ -247,8 +210,7 @@ struct
                        children rest (size + output child)
              in children Args 1 end
         end
-      val sizes = List.map output annotations
-      val max_size = List.foldl Int.max 0 sizes
+      val _ = List.app (ignore o output) annotations
       (* Reserve typed graph and P-recording incidences BEFORE proof work.
          Type instantiation preserves syntax shape under this no-rename
          envelope; binder variable slots are included independently. *)
@@ -256,154 +218,86 @@ struct
       val _ = spend binder
       val _ = spend 1
       val output_types = List.map (Type.type_subst theta) annotations
-      (* Table construction occurs before proof and charges EVERY actual
-         comparison plus both already admitted type trees. No trusted
-         equality or uncharged full-list membership is used afterward. *)
-      fun compare (left,right) =
-        (spend 1;
-         type_walk spend bytes (fn _ => ()) left;
-         type_walk spend bytes (fn _ => ()) right;
-         Type.compare (left,right))
-      val charged_table = List.foldl (fn (ty,table) =>
-        (spend 1;Redblackmap.insert (table,ty,())))
-        (Redblackmap.mkDict compare) output_types
-      val items = Redblackmap.numItems charged_table
-      fun ceil_log n =
-        if n <= 1 then 0 else 1 + ceil_log (n div 2 + n mod 2)
-      (* Okasaki red-black height <= 2*ceil(log2(items+1)); this slightly
-         larger bound avoids overflowing items+1 at the original Int cap.
-         Peek performs ONE key comparison per visited node. *)
-      val height = if items = 0 then 0 else 2 * (ceil_log items + 1)
-      val _ = reserve_product [binder,height]
-      val _ = reserve_product [binder,height,max_size]
-      val _ = reserve_product [binder,height,max_size]
-      (* Copy a known bounded ordered portfolio into a table whose ordinary
-         comparator consumes the already retained lookup reservation. *)
-      val _ = reserve_product [items,3]
-      val expected = Redblackmap.fromOrderedList Type.compare
-        (Redblackmap.listItems charged_table)
       val _ = List.app check (annotations @ output_types)
-      val _ = active ()
-    in {theta = theta,expected = expected,output_types = output_types} end
+    in {theta = theta,output_types = output_types} end
 
   fun prepare_internal (p as Producer
-      {limit,variables,annotations,bytes,raw,binder,used,...}) args =
-    let val {theta,expected,output_types} = prepare_walk
-          {name = "prepare",active = fn () => active p,spend = spend p,
-           remaining = fn () => limit - !used,check = policy p,
+      {variables,annotations,bytes,raw,binder,check_type,...}) args =
+    let val {theta,output_types} = prepare_walk
+          {name = "prepare",spend = spend p,check = check_type,
            variables = variables,annotations = annotations,bytes = bytes,
            raw = raw,binder = binder} args
-    in Plan {producer = p,theta = theta,expected = expected,
+    in Plan {producer = p,theta = theta,
              typed_annotations = output_types,executed = ref false} end
 
   fun prepare p args = run p (fn () => prepare_internal p args)
 
   (* Empty-variable identity has no substitution, new type table,
      INST_TYPE, import or P recording. The original repeated portfolio is
-     still paid BEFORE any policy call; no cumulative counter is reset. *)
-  fun identity_active (p as Producer
-      {graph,scope,original,limit,work,...}) epoch =
-    (active p;
-     if Term.term_epoch () = epoch then () else
-       raise ERR "identity" "term declaration epoch changed";
-     P.validate_closed_fact graph scope limit original;
-     active p)
-    handle primary =>
-      ((case work of NONE => () | SOME budget => W.close budget);
-       raise primary)
-
-  (* The empty-variable identity preparation shared by the int and policy
-     producers.  The caller supplies the error origin, the activity and
-     identity guards, the Work-charging spend and the Type policy. *)
-  fun identity_walk {name,active,identity_guard,spend,variables,annotations,
-                     bytes,original,check_type} =
+     still paid BEFORE any policy call; no cumulative counter is reset.
+     Shared by the int and policy producers; the caller supplies the error
+     origin, the Work-charging spend and the Type policy. *)
+  fun identity_walk {name,spend,variables,annotations,bytes,check_type} =
     let
-      val _ = active ()
       val _ = if Vector.length variables = 0 then () else
         raise ERR name "original law has type variables"
-      val epoch = Term.term_epoch ()
-      fun guard () = identity_guard epoch
       (* Borrow the original list. Pay each retained policy-list incidence
          and actual type node BEFORE inspecting it or invoking policies. *)
       fun quote [] = ()
         | quote (ty :: rest) =
-            (guard ();spend 1;
-             type_walk spend bytes (fn _ => ()) ty;
-             guard ();quote rest)
+            (spend 1;type_walk spend bytes (fn _ => ()) ty;quote rest)
       val _ = quote annotations
       val _ = spend 2 (* Plan and retained identity-result records. *)
-      val _ = if Term.uptodate_term (Thm.concl (P.closed_original original))
-        then () else raise ERR name "retired original law"
-      val _ = guard ()
-      fun checked ty = (guard ();check_type ty;guard ())
-      val _ = List.app checked annotations
-      val _ = guard ()
-    in epoch end
+    in List.app check_type annotations end
 
   fun prepare_identity_internal (p as Producer
-      {original,variables,annotations,bytes,check_type,...}) =
-    let val epoch = identity_walk
-          {name = "prepare_identity",active = fn () => active p,
-           identity_guard = identity_active p,spend = spend p,
-           variables = variables,annotations = annotations,bytes = bytes,
-           original = original,check_type = check_type}
-    in IdentityPlan {producer = p,term_epoch = epoch,
-                     executed = ref false} end
+      {variables,annotations,bytes,check_type,...}) =
+    (identity_walk
+       {name = "prepare_identity",spend = spend p,variables = variables,
+        annotations = annotations,bytes = bytes,check_type = check_type};
+     IdentityPlan {producer = p,executed = ref false})
 
   fun prepare_identity p = run p (fn () => prepare_identity_internal p)
 
-  fun planned_syntax (Plan {producer = p as Producer {raw,binder,...},
+  fun planned_syntax (Plan {producer = Producer {raw,binder,...},
       typed_annotations,...}) =
-    (active p;{raw = raw,binder = binder,
-      typed_annotations = typed_annotations})
-    | planned_syntax (IdentityPlan {producer = p as Producer
-        {raw,binder,annotations,...},term_epoch,...}) =
-        (identity_active p term_epoch;
-         {raw = raw,binder = binder,typed_annotations = annotations})
+    {raw = raw,binder = binder,typed_annotations = typed_annotations}
+    | planned_syntax (IdentityPlan {producer = Producer
+        {raw,binder,annotations,...},...}) =
+        {raw = raw,binder = binder,typed_annotations = annotations}
+
+  fun consume name executed =
+    if !executed then raise ERR name "instance plan consumed"
+    else executed := true
 
   (* The single-use INST_TYPE execution shared by the int and policy
-     producers.  The caller supplies the error origin and consumed-plan
-     message, the activity check, and the Graph import/open and Proof
-     recording calls (int or policy); the type-count caps use limit. *)
-  fun execute_walk {name,consumed,active,graph,scope,original,limit,theta,
-                    expected,executed,import,record_opened,record_closed} =
+     producers.  The caller supplies the error origin and the Graph
+     import/open and Proof recording calls (int or policy); the type-count
+     caps use limit.  The Type policy already ran at preparation. *)
+  fun execute_walk {name,graph,original,limit,theta,executed,import,
+                    record_opened,record_closed} =
     let
-      val _ = active ()
-      val _ = if !executed then raise ERR name consumed
-        else executed := true
+      val _ = consume name executed
       val theorem = Thm.INST_TYPE theta (P.closed_original original)
-      val _ = active ()
       (* Retain the whole genuine source bridge, including distinct raw
          occurrences of an alpha-shared binder. Do not discard child
          bridges. *)
       val imported = import (Thm.concl theorem)
-      val _ = active ()
-      val opened = record_opened (#node imported)
-      val _ = active ()
-      val _ = G.validate_opened_view graph scope (#node imported) opened
-      val node = #node opened
+      val node = #node (record_opened (#node imported))
       val _ = List.app (fn kind =>
         case G.unfolded_nodes graph kind limit node of
           SOME n => if n <= limit then () else
             raise ERR name "typed result metric exceeds original cap"
         | NONE => raise ERR name "typed result remains opaque")
         [G.RawNodes,G.BinderInclusiveNodes]
-      fun admitted ty =
-        (active ();
-         case Redblackmap.peek (expected,ty) of SOME () => ()
-         | NONE => raise ERR name "unplanned typed annotation")
-      val typed = record_closed {node = node,theorem = theorem,
-                                 check_type = admitted}
-      val _ = active ()
-    in typed end
+    in record_closed {node = node,theorem = theorem,check_type = fn _ => ()}
+    end
 
   fun execute_internal (Plan {producer = p as Producer
-      {graph,scope,original,limit,...},theta,expected,executed,...}) =
+      {graph,scope,original,limit,...},theta,executed,...}) =
     let val typed = execute_walk
-          {name = "execute",consumed = "instance plan consumed",
-           active = fn () => active p,graph = graph,scope = scope,
-           original = original,limit = limit,theta = theta,
-           expected = expected,executed = executed,
+          {name = "execute",graph = graph,original = original,limit = limit,
+           theta = theta,executed = executed,
            import = fn term => G.import graph scope limit term,
            record_opened = fn node =>
              G.record_opened_view graph scope limit node,
@@ -411,230 +305,128 @@ struct
              P.record_closed_from_import graph scope
                {node = node,theorem = theorem,template_limit = limit,
                 check_type = check_type}}
-    in Instance {producer = p,typed = typed,theta = theta,
-                 identity_epoch = NONE} end
-    | execute_internal (IdentityPlan _) =
-        raise ERR "execute" "identity plan has no instance programme"
+    in Instance {producer = p,typed = typed,theta = theta} end
+    | execute_internal (IdentityPlan {producer = p as Producer {original,...},
+                                      executed}) =
+        (consume "execute" executed;
+         Instance {producer = p,typed = original,theta = []})
 
   fun execute (plan as Plan {producer,...}) =
     run producer (fn () => execute_internal plan)
-    | execute (IdentityPlan {producer = p as Producer {original,...},
-                            term_epoch,executed}) =
-        run p (fn () =>
-          let val _ = identity_active p term_epoch
-              val _ = if !executed then
-                raise ERR "execute" "instance plan consumed"
-                else executed := true
-              val result = Instance {producer = p,typed = original,
-                theta = [],identity_epoch = SOME term_epoch}
-              val _ = identity_active p term_epoch
-          in result end)
+    | execute (plan as IdentityPlan {producer,...}) =
+        run producer (fn () => execute_internal plan)
 
-  fun instance_active (Instance {producer,identity_epoch,...}) =
-    case identity_epoch of NONE => active producer
-      | SOME epoch => identity_active producer epoch
-
-  fun selected_original (value as Instance
-      {producer = Producer {original,...},...}) =
-    (instance_active value;P.closed_original original)
-  fun typed_theorem (value as Instance {typed,...}) =
-    (instance_active value;P.closed_original typed)
-  fun typed_plan (value as Instance {typed,...}) =
-    (instance_active value;typed)
-  fun substitution (value as Instance {theta,...}) =
-    (instance_active value;theta)
-  fun validate_instance graph scope limit
-      (value as Instance {producer = p as Producer
-        {graph = owner,scope = frame,limit = held,...},typed,...}) =
-    (instance_active value;
-     if Portable.pointer_eq (graph,owner) andalso scope = frame andalso
-         limit = held then () else
-       raise ERR "validate_instance" "different graph/scope/original cap";
-     P.validate_closed_fact graph scope limit typed)
-  fun validate_instance_with_work graph scope cap budget
-      (instance as Instance {producer = Producer {work,...},...}) =
-    ((W.validate_template budget graph scope cap;
-      (case work of SOME held =>
-         if Portable.pointer_eq (held,budget) then ()
-         else raise ERR "validate_instance_with_work" "different work owner"
-       | NONE => raise ERR "validate_instance_with_work" "unhooked instance");
-      validate_instance graph scope cap instance;
-      W.validate_template budget graph scope cap)
-     handle primary => (W.close budget;raise primary))
-  fun specialize_internal (value as Instance {producer = p as Producer
-      {graph,scope,limit,...},typed,...}) {operands} =
+  fun selected_original (Instance {producer = Producer {original,...},...}) =
+    P.closed_original original
+  fun typed_theorem (Instance {typed,...}) = P.closed_original typed
+  fun typed_plan (Instance {typed,...}) = typed
+  fun substitution (Instance {theta,...}) = theta
+  fun specialize_internal (Instance {producer = p as Producer
+      {graph,limit,bytes,check_type,...},typed,...}) {operands} =
     let
       fun admit [] = ()
         | admit (node :: rest) =
-            let val _ = instance_active value val _ = spend p 1
+            let val _ = spend p 1
                 val _ = List.app (fn kind =>
                   case G.unfolded_nodes graph kind limit node of
                     SOME n => if n <= limit then spend p n else
                       raise ERR "specialize" "operand exceeds original cap"
                   | NONE => raise ERR "specialize" "unknown operand metric")
                   [G.RawNodes,G.BinderInclusiveNodes]
-                val ty = G.type_of graph node
-                val Producer {bytes,...} = p
-                val _ = type_walk (spend p) bytes (fn _ => ()) ty
+                val _ = type_walk (spend p) bytes (fn _ => ())
+                  (G.type_of graph node)
             in admit rest end
       val _ = admit operands
-      val _ = instance_active value
-      val answer = P.specialize_closed typed
-        {operands = operands,check_type = fn ty =>
-          (instance_active value;policy p ty;instance_active value)}
-      val _ = instance_active value
-    in answer end
+    in P.specialize_closed typed
+         {operands = operands,check_type = check_type}
+    end
   fun specialize (instance as Instance {producer,...}) args =
     run producer (fn () => specialize_internal instance args)
   structure RP=SmtReplayResourcePolicy
   structure NC=SmtReplayNativeContract
   datatype policy_producer = PolicyProducer of
     {graph : G.graph,scope : G.scope,original : P.closed_fact,
-     limit : int,used : int ref,bytes : int ref,epoch : int,
+     limit : int,used : int ref,bytes : int ref,
      annotations : Type.hol_type list,variables : Type.hol_type vector,
      raw : int,binder : int,check_type : Type.hol_type -> unit,
-     work : W.portfolio option,native_contract:NC.contract,
+     work : W.portfolio,import_limit : int,
      model_limit:int,policy_limit:RP.limit}
   datatype policy_plan = PolicyPlan of
     {policy_producer : policy_producer,theta : (Type.hol_type,Type.hol_type)
       Lib.subst,
-     expected : (Type.hol_type,unit) Redblackmap.dict,
      typed_annotations : Type.hol_type list,executed : bool ref}
     | PolicyIdentityPlan of
-      {policy_producer : policy_producer,term_epoch : int,executed : bool ref}
+      {policy_producer : policy_producer,executed : bool ref}
   datatype policy_instance = PolicyInstance of
     {policy_producer : policy_producer,typed : P.closed_fact,
-     theta : (Type.hol_type,Type.hol_type) Lib.subst,
-     identity_epoch : int option}
-  fun active (PolicyProducer
-    {graph,scope,epoch,limit,work,native_contract,policy_limit,...}) =
-    ((case work of NONE => () | SOME budget =>
-        (NC.validate_for budget native_contract;
-         W.validate_template_policy budget graph scope policy_limit));
-     G.validate_scope graph scope;
-     if Type.type_epoch () = epoch then () else
-       raise ERR "active" "type declaration epoch changed")
-  fun type_variables_with_policy (p as PolicyProducer {variables,...}) =
-    (active p;Vector.foldr op:: [] variables)
-  fun charged_with_policy (p as PolicyProducer {used,...}) = (active p;!used)
-  fun spend (p as PolicyProducer {limit,used,work,model_limit,...}) count =
-    (active p;
-     if count < 0 orelse count > model_limit - !used then
-       raise ERR "admit"
-         "original cumulative type-policy_instance cap exhausted"
-     else ((case work of NONE => () | SOME budget => W.spend_policy budget
-       (IntInf.fromInt count));
-           used := !used + count))
-  fun run (PolicyProducer {work,...}) action =
-    case work of NONE => action () | SOME budget => W.with_step budget action
-  fun policy (p as PolicyProducer {check_type,...}) ty =
-    (active p;check_type ty;active p)
-
-  fun begin_internal work native_contract graph scope
-      {original,template_limit,check_type} =
-    let
-      val _ = G.validate_scope graph scope
-      val native=case work of SOME budget=>NC.for_work budget native_contract
-        | NONE=>raise ERR "begin_policy" "unhooked policy producer"
-      val policy_limit=case work of SOME budget=>
-          #template_limit (W.semantic_policy budget)
-        | NONE=>raise ERR "begin_policy" "unhooked policy producer"
-      val model_limit=Int.min (template_limit,#type_work_limit native)
-      val {epoch,used,bytes,raw,binder,annotations,variables} = begin_walk
-        {graph = graph,scope = scope,original = original,
-         template_limit = template_limit,charge_limit = model_limit,
-         validate_original = fn () =>
-           P.validate_closed_fact_with_policy graph scope policy_limit
-             original,
-         spend_work = fn n => (case work of NONE => ()
-           | SOME budget => W.spend_policy budget (IntInf.fromInt n)),
-         extra_guard = fn () =>
-           (case work of SOME budget=>NC.validate_for budget native_contract
-            | NONE=>raise ERR "guard" "unhooked policy producer")}
-    in PolicyProducer {graph = graph,scope = scope,original = original,
-      limit = template_limit,used = used,bytes = bytes,epoch = epoch,
-      annotations = annotations,variables = variables,
-      raw = raw,binder = binder,check_type = check_type,work = work,
-      native_contract=native_contract,model_limit=model_limit,
-      policy_limit=policy_limit} end
+     theta : (Type.hol_type,Type.hol_type) Lib.subst}
+  fun type_variables_with_policy (PolicyProducer {variables,...}) =
+    Vector.foldr op:: [] variables
+  fun charged_with_policy (PolicyProducer {used,...}) = !used
+  fun spend (PolicyProducer {used,work,model_limit,...}) count =
+    if count < 0 orelse count > model_limit - !used then
+      raise ERR "admit"
+        "original cumulative type-policy_instance cap exhausted"
+    else (W.spend_policy work (IntInf.fromInt count);used := !used + count)
+  fun run (PolicyProducer {work,...}) action = W.with_step work action
 
   (* Actual finite native contract, never an int metadata projection. *)
   fun begin_original_with_policy graph scope
       {original,check_type,work,native_contract} =
-    ((NC.validate_for work native_contract;
-      W.with_step work (fn()=>
-        let val native=NC.for_work work native_contract
-            val cap= #template_limit (#semantic_limits native)
-            val _=W.validate_template_policy work graph scope
-              (#template_limit (W.semantic_policy work))
-        in begin_internal (SOME work) native_contract graph scope
-          {original=original,template_limit=cap,check_type=check_type} end))
-     handle primary=>(W.close work;raise primary))
+    W.with_step work (fn () =>
+      let
+        val native = NC.for_work native_contract
+        val template_limit = #template_limit (#semantic_limits native)
+        val model_limit = Int.min (template_limit,#type_work_limit native)
+        val {used,bytes,raw,binder,annotations,variables} = begin_walk
+          {graph = graph,original = original,
+           template_limit = template_limit,charge_limit = model_limit,
+           spend_work = fn n => W.spend_policy work (IntInf.fromInt n)}
+      in PolicyProducer {graph = graph,scope = scope,original = original,
+        limit = template_limit,used = used,bytes = bytes,
+        annotations = annotations,variables = variables,
+        raw = raw,binder = binder,check_type = check_type,work = work,
+        import_limit = #import_limit native,model_limit = model_limit,
+        policy_limit = #template_limit (W.semantic_policy work)} end)
+    handle primary => (W.close work;raise primary)
 
   fun prepare_internal (p as PolicyProducer
-    {model_limit,variables,annotations,bytes,raw,binder,used,...}) args =
-    let val {theta,expected,output_types} = prepare_walk
-          {name = "prepare_with_policy",active = fn () => active p,
-           spend = spend p,remaining = fn () => model_limit - !used,
-           check = policy p,variables = variables,annotations = annotations,
+    {variables,annotations,bytes,raw,binder,check_type,...}) args =
+    let val {theta,output_types} = prepare_walk
+          {name = "prepare_with_policy",spend = spend p,check = check_type,
+           variables = variables,annotations = annotations,
            bytes = bytes,raw = raw,binder = binder} args
-    in PolicyPlan {policy_producer = p,theta = theta,expected = expected,
+    in PolicyPlan {policy_producer = p,theta = theta,
              typed_annotations = output_types,executed = ref false} end
 
   fun prepare_with_policy p args = run p (fn () => prepare_internal p args)
 
-  (* Empty-variable identity has no substitution_with_policy, new type table,
-     INST_TYPE, import or P recording. The original repeated portfolio is
-     still paid BEFORE any policy call; no cumulative counter is reset. *)
-  fun identity_active (p as PolicyProducer
-      {graph,scope,original,limit,work,policy_limit,...}) epoch =
-    (active p;
-     if Term.term_epoch () = epoch then () else
-       raise ERR "identity" "term declaration epoch changed";
-     P.validate_closed_fact_with_policy graph scope policy_limit original;
-     active p)
-    handle primary =>
-      ((case work of NONE => () | SOME budget => W.close budget);
-       raise primary)
-
   fun prepare_identity_internal (p as PolicyProducer
-      {original,variables,annotations,bytes,check_type,...}) =
-    let val epoch = identity_walk
-          {name = "prepare_identity_with_policy",active = fn () => active p,
-           identity_guard = identity_active p,spend = spend p,
-           variables = variables,annotations = annotations,bytes = bytes,
-           original = original,check_type = check_type}
-    in PolicyIdentityPlan {policy_producer = p,term_epoch = epoch,
-                     executed = ref false} end
+      {variables,annotations,bytes,check_type,...}) =
+    (identity_walk
+       {name = "prepare_identity_with_policy",spend = spend p,
+        variables = variables,annotations = annotations,bytes = bytes,
+        check_type = check_type};
+     PolicyIdentityPlan {policy_producer = p,executed = ref false})
 
   fun prepare_identity_with_policy p = run p (fn () =>
     prepare_identity_internal p)
 
-  fun planned_syntax_with_policy (PolicyPlan {policy_producer = p as
-    PolicyProducer {raw,binder,...},
-      typed_annotations,...}) =
-    (active p;{raw = raw,binder = binder,
-      typed_annotations = typed_annotations})
-    | planned_syntax_with_policy (PolicyIdentityPlan {policy_producer = p as
-      PolicyProducer
-        {raw,binder,annotations,...},term_epoch,...}) =
-        (identity_active p term_epoch;
-         {raw = raw,binder = binder,typed_annotations = annotations})
+  fun planned_syntax_with_policy (PolicyPlan {policy_producer =
+      PolicyProducer {raw,binder,...},typed_annotations,...}) =
+    {raw = raw,binder = binder,typed_annotations = typed_annotations}
+    | planned_syntax_with_policy (PolicyIdentityPlan {policy_producer =
+        PolicyProducer {raw,binder,annotations,...},...}) =
+        {raw = raw,binder = binder,typed_annotations = annotations}
 
   fun execute_internal (PolicyPlan {policy_producer = p as PolicyProducer
-      {graph,scope,original,limit,policy_limit,native_contract,work,...},
-       theta,expected,executed,...}) =
+      {graph,scope,original,limit,policy_limit,import_limit,...},
+       theta,executed,...}) =
     let val typed = execute_walk
-          {name = "execute_with_policy",
-           consumed = "policy_instance policy_plan consumed",
-           active = fn () => active p,graph = graph,scope = scope,
-           original = original,limit = limit,theta = theta,
-           expected = expected,executed = executed,
+          {name = "execute_with_policy",graph = graph,original = original,
+           limit = limit,theta = theta,executed = executed,
            import = fn term => G.import_with_policy graph scope
-             (RP.AtMost (IntInf.fromInt (#import_limit
-               (case work of SOME budget=>NC.for_work budget native_contract
-                | NONE=>raise ERR "execute_policy"
-                    "unhooked policy instance")))) term,
+             (RP.AtMost (IntInf.fromInt import_limit)) term,
            record_opened = fn node =>
              G.record_opened_view_with_policy graph scope
                (RP.AtMost (IntInf.fromInt limit)) node,
@@ -642,53 +434,19 @@ struct
              P.record_closed_from_import_with_policy graph scope
                {node = node,theorem = theorem,template_limit = policy_limit,
                 check_type = check_type}}
-    in PolicyInstance {policy_producer = p,typed = typed,theta = theta,
-                 identity_epoch = NONE} end
-    | execute_internal (PolicyIdentityPlan _) =
-        raise ERR "execute_with_policy"
-          "identity plan has no instance programme"
+    in PolicyInstance {policy_producer = p,typed = typed,theta = theta} end
+    | execute_internal (PolicyIdentityPlan {policy_producer = p as
+        PolicyProducer {original,...},executed}) =
+        (consume "execute_with_policy" executed;
+         PolicyInstance {policy_producer = p,typed = original,theta = []})
 
-  fun execute_with_policy (policy_plan as PolicyPlan {policy_producer,...}) =
-    run policy_producer (fn () => execute_internal policy_plan)
-    | execute_with_policy (PolicyIdentityPlan {policy_producer = p as
-      PolicyProducer {original,...},
-                            term_epoch,executed}) =
-        run p (fn () =>
-          let val _ = identity_active p term_epoch
-              val _ = if !executed then
-                raise ERR "execute_with_policy"
-                  "policy_instance policy_plan consumed"
-                else executed := true
-              val result = PolicyInstance {policy_producer = p,typed =
-                original,
-                theta = [],identity_epoch = SOME term_epoch}
-              val _ = identity_active p term_epoch
-          in result end)
+  fun execute_with_policy (plan as PolicyPlan {policy_producer,...}) =
+    run policy_producer (fn () => execute_internal plan)
+    | execute_with_policy (plan as PolicyIdentityPlan {policy_producer,...}) =
+        run policy_producer (fn () => execute_internal plan)
 
-  fun instance_active (PolicyInstance {policy_producer,identity_epoch,...}) =
-    case identity_epoch of NONE => active policy_producer
-      | SOME epoch => identity_active policy_producer epoch
-
-  fun typed_theorem_with_policy (value as PolicyInstance {typed,...}) =
-    (instance_active value;P.closed_original typed)
-  fun typed_plan_with_policy (value as PolicyInstance {typed,...}) =
-    (instance_active value;typed)
-  fun substitution_with_policy (value as PolicyInstance {theta,...}) =
-    (instance_active value;theta)
-  fun validate_instance_with_policy_for {graph,scope,work=expected}
-      (held as PolicyInstance {policy_producer=PolicyProducer {work,...},...})
-        =
-    ((case work of SOME actual=>
-         if Portable.pointer_eq (expected,actual) then () else
-           raise ERR "validate_policy_instance" "different original Work"
-       | NONE=>raise ERR "validate_policy_instance" "unhooked policy instance";
-      let val PolicyInstance {policy_producer=p as PolicyProducer
-            {graph=owner,scope=frame,policy_limit,...},typed,...}=held
-      in if Portable.pointer_eq (graph,owner) andalso scope=frame then ()
-          else raise ERR "validate_policy_instance" "different graph/frame";
-        instance_active held;
-        P.validate_closed_fact_with_policy graph scope policy_limit typed;
-        active p end)
-     handle primary=>(W.close expected;raise primary))
-
+  fun typed_theorem_with_policy (PolicyInstance {typed,...}) =
+    P.closed_original typed
+  fun typed_plan_with_policy (PolicyInstance {typed,...}) = typed
+  fun substitution_with_policy (PolicyInstance {theta,...}) = theta
 end

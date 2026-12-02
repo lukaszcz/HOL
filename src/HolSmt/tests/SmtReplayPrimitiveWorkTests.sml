@@ -1,6 +1,5 @@
 (* Prepared policy executions must fund their complete callback-free
-   native extent, including the enclosing Work action's return guard.
-   No top-level tests: the selftest runner calls run().
+   native extent. No top-level tests: the selftest runner calls run().
 
    The fixture and balance adjustment follow selftest group 278. External
    callback order, Primary and caught reentry are covered by groups 35/49;
@@ -87,7 +86,7 @@ struct
 
   (* Run BOTH cleanups even when the test, setup, or first cleanup raises;
      never mask the original exception with a cleanup failure. *)
-  fun fixture priced action =
+  fun fixture action =
     let
       val g = G.new ()
       val r = G.root_scope g
@@ -96,8 +95,7 @@ struct
         let
           val s = S.new_with_policy g r RP.Uncapped
             {goal=boolSyntax.T,assumptions=[]}
-          val w = (if priced then W.begin_with_scope_guard_policy
-                   else W.begin_with_policy) g r s
+          val w = W.begin_with_policy s
             {limits=metadata,work_limit=RP.AtMost allowance}
           val _ = held := SOME w
           val n = NC.capture w
@@ -198,7 +196,7 @@ struct
        Tag.dep_of a = Tag.dep_of b
     end
 
-  fun probe priced instruction leave = fixture priced (fn (g,r,w,n) =>
+  fun probe instruction leave = fixture (fn (g,r,w,n) =>
     let
       val law = fact g r boolTheory.TRUTH
       val t = P.closed_node law
@@ -244,10 +242,10 @@ struct
                 (rule_count=1 andalso #total after_count - #total prior=1
                  andalso #selected_returns statistics=1 andalso
                  not (#retired (W.audit_policy w)))
-              (* A policy theorem query has its OWN paid owner guards.
-                 Check exact Goal/Hyp/full Tag on the ample baseline only:
-                 querying at the execution cutoff would wrongly enlarge
-                 the tested extent, after a native effect had occurred. *)
+              (* A policy theorem query is paid separately. Check exact
+                 Goal/Hyp/full Tag on the ample baseline only: querying at
+                 the execution cutoff would wrongly enlarge the tested
+                 extent, after a native effect had occurred. *)
               val _ = case leave of SOME _ => () | NONE =>
                 let val proof = W.with_step w (fn () => P.theorem b edge)
                 in require "execution changed exact Goal/Hyp/full Tag"
@@ -267,22 +265,20 @@ struct
         | Exn.Exn primary => raise primary
     in (cost,success) end)
 
-  fun check priced instruction =
+  fun check instruction =
     let
-      val (cost,success) = probe priced instruction NONE
+      val (cost,success) = probe instruction NONE
       val _ = require "ample baseline failed or had negative execution charge"
         (success andalso cost>=0)
       fun verify balance =
-        let val (paid,succeeded) = probe priced instruction (SOME balance)
+        let val (paid,succeeded) = probe instruction (SOME balance)
         in require "prepared execution changed its complete funded cutoff"
           (succeeded=(balance>=cost) andalso
            (not succeeded orelse paid=cost))
         end
       fun sweep balance = if balance>cost+1 then () else
         (verify balance; sweep (balance+1))
-    in if priced then List.app verify [0,cost div 2,cost-1,cost,cost+1]
-       else sweep 0
-    end
+    in sweep 0 end
 
   fun run () =
     let
@@ -291,16 +287,15 @@ struct
          test "Ordinary fixed tables retain exact later plan costs"
            ordinary_tables;
          test "Prepared named REFL funds its complete native extent"
-           (fn () => (check false ReflexiveName; check true ReflexiveName));
+           (fn () => check ReflexiveName);
          test "Prepared named AP_THM funds its complete native extent"
-           (fn () =>
-             (check false ApplyNamedArgument; check true ApplyNamedArgument));
+           (fn () => check ApplyNamedArgument);
          test "Prepared policy symmetry funds its complete native extent"
-           (fn () => (check false Symmetry; check true Symmetry));
+           (fn () => check Symmetry);
          test "Prepared closed named INST funds its complete native extent"
-           (fn () => (check false ClosedInst; check true ClosedInst));
+           (fn () => check ClosedInst);
          test "Prepared policy boolean funds its complete native extent"
-           (fn () => (check false Conjunction; check true Conjunction)))) ()
+           (fn () => check Conjunction))) ()
       val _ = Count.counting_thms false
     in Exn.release outcome end
 end

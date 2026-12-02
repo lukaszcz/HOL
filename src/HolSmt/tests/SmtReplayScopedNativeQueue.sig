@@ -51,8 +51,7 @@ sig
   val compact_profile : queue -> Term.term ->
     SmtReplayNamedContext.profile
   (* A clean-token forecast for the static Boolean metadata instance;
-     not the tag of a checked theorem. Every actual native result is
-     independently checked through the SAME genuine N tag predicate. *)
+     not the tag of a checked theorem. *)
   val forecast_tag : proof -> Tag.tag
   (* Sealing closes metadata construction; it is not native admission or
      a scoped result. The enclosing genuine owner must settle its entire
@@ -66,8 +65,7 @@ sig
   (* SAME caller action. Every native future portfolio was charged once
      by the actual N preparation; execution cannot adopt caller credit.
      Instructions execute in emission order, not recursive proof order.
-     A seed result must be the exact cached constructor ASSUME theorem. *)
+     A seed slot yields the cached constructor ASSUME theorem. *)
   val execute : queue -> (int -> Thm.thm) -> unit
   val theorem : queue -> proof -> Thm.thm
-  val close : queue -> unit
 end

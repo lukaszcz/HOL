@@ -3,64 +3,45 @@ structure SmtLib_GraphSelectedAuxiliary :>
     SmtLib_GraphSelectedAuxiliary =
 struct
   structure G = SmtReplayGraph
-  structure S = SmtReplaySource
   structure W = SmtReplayInvocationWork
   structure P = SmtReplayProof
   structure I = SmtReplayImport
   val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphSelectedAuxiliary"
   datatype phase = New | Prepared | Executed | Retired
   datatype owner = Owner of
-    {work : W.portfolio,graph : G.graph,scope : G.scope,sources : S.sources,
-     symbols : int,phase : phase ref,check_type : Type.hol_type -> unit,
-     head : Term.term,ordinal : int,original : Thm.thm}
+    {work : W.portfolio,graph : G.graph,scope : G.scope,phase : phase ref,
+     check_type : Type.hol_type -> unit,head : Term.term,ordinal : int,
+     original : Thm.thm}
   datatype plan = Plan of {owner : owner,originals : Thm.thm list}
-  type expected =
-    {graph : G.graph,scope : G.scope,sources : S.sources,work : W.portfolio}
   datatype receipt = Receipt of
     {owner : owner,imported : G.source,opened : G.source,
      law : P.closed_fact,canonical : Thm.thm}
   fun retire (Owner {work,phase,...}) = (phase := Retired;W.close work)
   fun protected owner action = action () handle primary =>
     (retire owner;raise primary)
-  fun active (owner as Owner {work,graph,scope,sources,symbols,phase,...}) =
-    protected owner (fn () =>
-      (if !phase = Retired then raise ERR "active" "catalogue retired" else ();
-       W.validate work graph scope sources (W.semantic_limits work);
-       if Term.term_epoch () = symbols then () else
-         raise ERR "active" "constant retirement epoch changed"))
   fun begin work {selection,ordinal,check_type} = W.with_step work (fn () =>
     let val sources = W.original_sources work
-        val graph = S.owning_graph sources val scope = S.owning_scope sources
-        val limits = W.semantic_limits work
-        val symbols = Term.term_epoch ()
-        fun live () =
-          (W.validate work graph scope sources limits;
-           if Term.term_epoch () = symbols then () else
-             raise ERR "begin" "constant retirement during selection")
-        fun charge n = (live ();W.spend work n;live ())
+        val graph = SmtReplaySource.owning_graph sources
+        val scope = SmtReplaySource.owning_scope sources
+        fun charge n = W.spend work n
         val _ = charge 1
         val data = SmtLib_GraphNumericStock.selection_data selection
-        val _ = live ()
         val head = #head data
         val _ = if ordinal >= 0 andalso Term.is_const head then () else
           raise ERR "begin" "head/ordinal is not a stock selection"
         (* SAME retained opaque selection, not a second dynamic GEN_ALL/SYM
            call. Its original selection cost is not a past Work grant. *)
         val selected = #laws data
-        val _ = live ()
         fun choose [] _ = raise ERR "begin" "absent stock law ordinal"
           | choose (law :: rest) i =
               (charge 1;if i = 0 then law else choose rest (i-1))
         val original = choose selected ordinal
-    in Owner {work = work,graph = graph,scope = scope,sources = sources,
-      symbols = symbols,phase = ref New,check_type = check_type,
-      head = head,ordinal = ordinal,original = original} end)
-  fun guarded owner action = protected owner (fn () =>
-    (active owner;let val value = action () in active owner;value end))
+    in Owner {work = work,graph = graph,scope = scope,phase = ref New,
+      check_type = check_type,head = head,ordinal = ordinal,
+      original = original} end)
   fun checked_policy (owner as Owner {check_type,...}) ty =
-    guarded owner (fn () => check_type ty)
-  fun spend (owner as Owner {work,...}) amount =
-    (active owner;W.spend work amount;active owner)
+    protected owner (fn () => check_type ty)
+  fun spend (Owner {work,...}) amount = W.spend work amount
   fun debit (owner as Owner {work,...}) amount =
     if amount >= 0 andalso amount <= IntInf.fromInt (W.work_limit work)
     then spend owner (IntInf.toInt amount)
@@ -69,7 +50,6 @@ struct
   fun prepare (owner as Owner {work,phase,original,...}) =
     protected owner (fn () => W.with_step work (fn () =>
     let
-      val _ = active owner
       val _ = if !phase = New then phase := Prepared else
         raise ERR "prepare" "fixed catalogue attempt already consumed"
       val originals = [original]
@@ -107,8 +87,7 @@ struct
                     let val (domain,_) = Type.dom_rng ty
                         val binder_weight = type_profile domain
                         val _ = types := domain :: !types
-                        val body = guarded owner
-                          (fn () => I.count_body current)
+                        val body = I.count_body current
                     in walk (body :: rest) (raw+1) (inclusive+2)
                          (annotation+weight+binder_weight) end
                   else walk rest (raw+1) (inclusive+1) (annotation+weight)
@@ -131,8 +110,8 @@ struct
             val _ = if raw <= cap andalso inclusive <= cap then () else
               raise ERR "prepare" "fixed rule exceeds recording template"
             (* Two import/opened equality operands, P and retained receipt
-               TRANS/EQ_MP results. Nominal constructor/annotation footprint only;
-               private G/P/kernel/symbol work remains explicitly unquoted. *)
+               TRANS/EQ_MP results. Nominal constructor/annotation footprint
+               only; private G/P/kernel/symbol work remains unquoted. *)
             val footprint = 4*(2*inclusive+3) + 2*inclusive + 10*ann+36
           in inspect rest (quote+footprint) end
       val quote = inspect originals (0 : IntInf.int)
@@ -146,69 +125,35 @@ struct
       {work,graph,scope,phase,...},originals}) =
     protected owner (fn () => W.with_step work (fn () =>
     let
-      val _ = active owner
       val _ = if !phase = Prepared then phase := Executed else
         raise ERR "execute" "fixed catalogue plan already consumed"
       val cap = #template_limit (W.semantic_limits work)
-      val (original,imported,opened,law,canonical) = case originals of
+      val (imported,opened,law,canonical) = case originals of
           [th] =>
-            let val imported = guarded owner (fn () =>
-                  G.import graph scope cap (Thm.concl th))
-                val opened = guarded owner (fn () =>
-                  G.record_opened_view graph scope cap (#node imported))
-                val _ = G.validate_opened_view graph scope
-                  (#node imported) opened
-                val law = guarded owner (fn () =>
-                  P.record_closed_from_import graph scope
-                    {node = #node opened,theorem = th,template_limit = cap,
-                     check_type = checked_policy owner})
-                val bridge = guarded owner (fn () =>
-                  Thm.TRANS (#bridge imported) (#bridge opened))
-                val canonical = guarded owner (fn () => Thm.EQ_MP bridge th)
-                val _ = if null (Thm.hyp canonical) andalso
-                    Portable.pointer_eq (Thm.concl canonical,
-                      G.representative graph (#node opened)) then () else
-                  raise ERR "execute" "canonical original law changed"
-            in (th,imported,opened,law,canonical) end
+            let val imported = G.import graph scope cap (Thm.concl th)
+                val opened =
+                  G.record_opened_view graph scope cap (#node imported)
+                val law = P.record_closed_from_import graph scope
+                  {node = #node opened,theorem = th,template_limit = cap,
+                   check_type = checked_policy owner}
+                val bridge = Thm.TRANS (#bridge imported) (#bridge opened)
+            in (imported,opened,law,Thm.EQ_MP bridge th) end
         | _ => raise ERR "execute" "selected law count changed"
     in Receipt {owner = owner,imported = imported,opened = opened,
       law = law,canonical = canonical} end))
 
-  fun validate_for {graph,scope,sources,work = expected}
-      (Receipt {owner = owner as Owner
-        {work,graph = held_graph,scope = held_scope,sources = held_sources,
-         original,...},imported,opened,law,canonical}) =
-    ((if Portable.pointer_eq (expected,work) andalso
-          Portable.pointer_eq (graph,held_graph) andalso scope = held_scope
-          andalso Portable.pointer_eq (sources,held_sources) then () else
-        raise ERR "validate_for" "foreign selected auxiliary owner";
-      active owner;
-      P.validate_closed_fact graph scope
-        (#template_limit (W.semantic_limits expected)) law;
-      G.validate_opened_view graph scope (#node imported) opened;
-      if Portable.pointer_eq (P.closed_original law,original) andalso
-          P.closed_node law = #node opened andalso
-          Portable.pointer_eq (#original imported,Thm.concl original) andalso
-          Portable.pointer_eq (Thm.concl canonical,
-            G.representative graph (#node opened)) andalso
-          null (Thm.hyp canonical) then () else
-        raise ERR "validate_for" "selected law/bridge endpoint changed")
-     handle primary => (W.close expected;raise primary))
-  fun describe_for expected (held as Receipt
+  fun describe_for (Receipt
       {owner = Owner {head,ordinal,original,...},
        imported,opened,law,canonical}) =
-    (validate_for expected held;
-     {head = head,ordinal = ordinal,original = original,
-      imported = imported,opened = opened,law = law,
-      canonical_theorem = canonical})
+    {head = head,ordinal = ordinal,original = original,
+     imported = imported,opened = opened,law = law,
+     canonical_theorem = canonical}
   structure RP = SmtReplayResourcePolicy
   structure NC = SmtReplayNativeContract
   datatype policy_owner = PolicyOwner of
-    {work : W.portfolio,graph : G.graph,scope : G.scope,sources : S.sources,
-     symbols : int,phase : phase ref,check_type : Type.hol_type -> unit,
-     head : Term.term,ordinal : int,original :
-       Thm.thm,native_contract:NC.contract,
-     limits:RP.semantic_policy}
+    {work : W.portfolio,graph : G.graph,scope : G.scope,phase : phase ref,
+     check_type : Type.hol_type -> unit,head : Term.term,ordinal : int,
+     original : Thm.thm,native_contract:NC.contract}
   datatype policy_plan = PolicyPlan of
     {policy_owner:policy_owner,originals:Thm.thm list,
      import_plan:G.policy_import_plan}
@@ -219,64 +164,40 @@ struct
     work)
   fun sa_protected policy_owner action = action () handle primary =>
     (sa_retire policy_owner;raise primary)
-  fun sa_active (policy_owner as PolicyOwner
-    {work,graph,scope,sources,symbols,phase,native_contract,limits,...}) =
-    sa_protected policy_owner (fn () =>
-      (if !phase = Retired then raise ERR "sa_active" "catalogue retired" else
-        ();
-       W.validate_policy work graph scope sources limits;
-       NC.validate_for work native_contract;
-       if Term.term_epoch () = symbols then () else
-         raise ERR "sa_active" "constant retirement epoch changed"))
   fun begin_with_policy work
-      {selection,ordinal,check_type,native_contract} = W.with_step work (fn ()
-        =>
-    let val _ = NC.validate_for work native_contract
-        val sources = W.original_sources work
-        val graph = S.owning_graph sources val scope = S.owning_scope sources
-        val limits = W.semantic_policy work
-        val symbols = Term.term_epoch ()
-        fun live () =
-          (W.validate_policy work graph scope sources limits;
-           if Term.term_epoch () = symbols then () else
-             raise ERR "begin_with_policy"
-               "constant retirement during selection")
-        fun charge n = (live ();W.spend_policy work (IntInf.fromInt n);live ())
+      {selection,ordinal,check_type,native_contract} =
+    W.with_step work (fn () =>
+    let val sources = W.original_sources work
+        val graph = SmtReplaySource.owning_graph sources
+        val scope = SmtReplaySource.owning_scope sources
+        fun charge n = W.spend_policy work (IntInf.fromInt n)
         val _ = charge 1
         val data = SmtLib_GraphNumericStock.selection_data selection
-        val _ = live ()
         val head = #head data
         val _ = if ordinal >= 0 andalso Term.is_const head then () else
           raise ERR "begin_with_policy" "head/ordinal is not a stock selection"
         (* SAME retained opaque selection, not a second dynamic GEN_ALL/SYM
            call. Its original selection cost is not a past Work grant. *)
         val selected = #laws data
-        val _ = live ()
         fun choose [] _ = raise ERR "begin_with_policy"
           "absent stock law ordinal"
           | choose (law :: rest) i =
               (charge 1;if i = 0 then law else choose rest (i-1))
         val original = choose selected ordinal
-    in PolicyOwner {work = work,graph = graph,scope = scope,sources = sources,
-      symbols = symbols,phase = ref New,check_type = check_type,
-      head = head,ordinal = ordinal,original = original,
-      native_contract=native_contract,limits=limits} end)
-  fun sa_guarded policy_owner action = sa_protected policy_owner (fn () =>
-    (sa_active policy_owner;let val value = action () in sa_active
-      policy_owner;value end))
+    in PolicyOwner {work = work,graph = graph,scope = scope,phase = ref New,
+      check_type = check_type,head = head,ordinal = ordinal,
+      original = original,native_contract=native_contract} end)
   fun sa_checked_policy (policy_owner as PolicyOwner {check_type,...}) ty =
-    sa_guarded policy_owner (fn () => check_type ty)
-  fun sa_spend (policy_owner as PolicyOwner {work,...}) amount =
-    (sa_active policy_owner;W.spend_policy work (IntInf.fromInt
-      amount);sa_active policy_owner)
-  fun sa_debit (policy_owner as PolicyOwner {work,native_contract,...}) amount
-    =
-    let val native=NC.for_work work native_contract
+    sa_protected policy_owner (fn () => check_type ty)
+  fun sa_spend (PolicyOwner {work,...}) amount =
+    W.spend_policy work (IntInf.fromInt amount)
+  fun sa_debit (policy_owner as PolicyOwner {work,native_contract,...})
+      amount =
+    let val native=NC.for_work native_contract
     in if amount >= 0 andalso
         amount <= IntInf.fromInt (#type_work_limit native) andalso
         RP.allows (W.remaining_policy work) amount then
-      (sa_active policy_owner;W.spend_policy work amount;sa_active
-        policy_owner)
+      W.spend_policy work amount
     else (sa_retire policy_owner;
       raise ERR "sa_debit" "fixed portfolio exceeds native or Work bound") end
 
@@ -284,13 +205,12 @@ struct
     {work,graph,scope,phase,original,native_contract,...}) =
     sa_protected policy_owner (fn () => W.with_step work (fn () =>
     let
-      val _ = sa_active policy_owner
       val _ = if !phase = New then phase := Prepared else
         raise ERR "prepare_with_policy"
           "fixed catalogue attempt already consumed"
       val originals = [original]
       val cap = #template_limit (W.semantic_policy work)
-      val native=NC.for_work work native_contract
+      val native=NC.for_work native_contract
       val native_cap=IntInf.fromInt
         (#template_limit (#semantic_limits native))
       val native_types=IntInf.fromInt (#type_work_limit native)
@@ -331,8 +251,7 @@ struct
                     let val (domain,_) = Type.dom_rng ty
                         val binder_weight = type_profile domain
                         val _ = types := domain :: !types
-                        val body = sa_guarded policy_owner
-                          (fn () => I.count_body current)
+                        val body = I.count_body current
                     in walk (body :: rest) (raw+1) (inclusive+2)
                          (annotation+weight+binder_weight) end
                   else walk rest (raw+1) (inclusive+1) (annotation+weight)
@@ -358,23 +277,20 @@ struct
                 raw<=native_cap andalso inclusive<=native_cap then () else
               raise ERR "prepare_with_policy"
                 "fixed rule exceeds recording template"
-            (* Two import/opened equality operands, P and retained
-              policy_receipt
+            (* Two import/opened equality operands, P and retained receipt
                TRANS/EQ_MP results. Nominal constructor/annotation footprint
-                 only;
-               private G/P/kernel/symbol work remains explicitly unquoted. *)
+               only; private G/P/kernel/symbol work remains unquoted. *)
             val footprint = 4*(2*inclusive+3) + 2*inclusive + 10*ann+36
           in inspect rest (quote+footprint) end
       val quote = inspect originals (0 : IntInf.int)
       val _ = sa_debit policy_owner quote
       (* Plan the actual exposed import misses under the captured finite
          import contract before any external callback or bridge constructor.
-         Execution retains the real plan and repeats its actual checks. *)
+         Execution retains the real plan. *)
       val _ = sa_spend policy_owner 1
-      val import_plan=sa_guarded policy_owner (fn()=>
-        G.plan_import_with_policy graph scope
-          (RP.AtMost (IntInf.fromInt (#import_limit native)))
-          (Thm.concl original))
+      val import_plan=G.plan_import_with_policy graph scope
+        (RP.AtMost (IntInf.fromInt (#import_limit native)))
+        (Thm.concl original)
       (* Complete original rules and future bridge metadata precede the first
          external policy and any graph import/opening/closed recording. *)
       val _ = List.app (sa_checked_policy policy_owner) (List.rev (!types))
@@ -386,85 +302,31 @@ struct
       {work,graph,scope,phase,native_contract,...},originals,import_plan}) =
     sa_protected policy_owner (fn () => W.with_step work (fn () =>
     let
-      val _ = sa_active policy_owner
       val _ = if !phase = Prepared then phase := Executed else
         raise ERR "execute_with_policy"
           "fixed catalogue policy_plan already consumed"
       val cap = #template_limit (W.semantic_policy work)
-      val native=NC.for_work work native_contract
+      val native=NC.for_work native_contract
       val native_cap=RP.AtMost (IntInf.fromInt
         (#template_limit (#semantic_limits native)))
-      val (original,imported,opened,law,canonical) = case originals of
+      val (imported,opened,law,canonical) = case originals of
           [th] =>
-            let val imported = sa_guarded policy_owner (fn () =>
-                  G.execute_import_with_policy import_plan)
-                val opened = sa_guarded policy_owner (fn () =>
-                  G.record_opened_view_with_policy graph scope native_cap
-                    (#node imported))
-                val _ = G.validate_opened_view graph scope
-                  (#node imported) opened
-                val law = sa_guarded policy_owner (fn () =>
-                  P.record_closed_from_import_with_policy graph scope
-                    {node = #node opened,theorem = th,template_limit = cap,
-                     check_type = sa_checked_policy policy_owner})
-                val bridge = sa_guarded policy_owner (fn () =>
-                  Thm.TRANS (#bridge imported) (#bridge opened))
-                val canonical = sa_guarded policy_owner (fn () => Thm.EQ_MP
-                  bridge th)
-                val _ = if null (Thm.hyp canonical) andalso
-                    Portable.pointer_eq (Thm.concl canonical,
-                      G.representative graph (#node opened)) then () else
-                  raise ERR "execute_with_policy"
-                    "canonical original law changed"
-            in (th,imported,opened,law,canonical) end
+            let val imported = G.execute_import_with_policy import_plan
+                val opened = G.record_opened_view_with_policy graph scope
+                  native_cap (#node imported)
+                val law = P.record_closed_from_import_with_policy graph scope
+                  {node = #node opened,theorem = th,template_limit = cap,
+                   check_type = sa_checked_policy policy_owner}
+                val bridge = Thm.TRANS (#bridge imported) (#bridge opened)
+            in (imported,opened,law,Thm.EQ_MP bridge th) end
         | _ => raise ERR "execute_with_policy" "selected law count changed"
-    in PolicyReceipt {policy_owner = policy_owner,imported = imported,opened =
-      opened,
-      law = law,canonical = canonical} end))
+    in PolicyReceipt {policy_owner = policy_owner,imported = imported,
+      opened = opened,law = law,canonical = canonical} end))
 
-  fun validate_with_policy_for {graph,scope,sources,work = expected}
-      (PolicyReceipt {policy_owner = policy_owner as PolicyOwner
-        {work,graph = held_graph,scope = held_scope,sources = held_sources,
-         original,...},imported,opened,law,canonical}) =
-    ((if Portable.pointer_eq (expected,work) andalso
-          Portable.pointer_eq (graph,held_graph) andalso scope = held_scope
-          andalso Portable.pointer_eq (sources,held_sources) then () else
-        raise ERR "validate_with_policy_for"
-          "foreign selected auxiliary policy_owner";
-      sa_active policy_owner;
-      P.validate_closed_fact_with_policy graph scope
-        (#template_limit (W.semantic_policy expected)) law;
-      G.validate_opened_view graph scope (#node imported) opened;
-      if Portable.pointer_eq (P.closed_original law,original) andalso
-          P.closed_node law = #node opened andalso
-          Portable.pointer_eq (#original imported,Thm.concl original) andalso
-          Portable.pointer_eq (Thm.concl canonical,
-            G.representative graph (#node opened)) andalso
-          null (Thm.hyp canonical) then () else
-        raise ERR "validate_with_policy_for"
-          "selected law/bridge endpoint changed")
-     handle primary => (W.close expected;raise primary))
-  fun describe_with_policy_for expected (held as PolicyReceipt
+  fun describe_with_policy_for (PolicyReceipt
       {policy_owner = PolicyOwner {head,ordinal,original,...},
        imported,opened,law,canonical}) =
-    (validate_with_policy_for expected held;
-     {head = head,ordinal = ordinal,original = original,
-      imported = imported,opened = opened,law = law,
-      canonical_theorem = canonical})
-
-  (* Only the actual completed producer owns this token. Compare the full
-     expected header BEFORE activating any held frame or proof backing. *)
-  fun native_contract_with_policy_for
-      (expected as {graph,scope,sources,work=expected_work}:expected)
-      (held as PolicyReceipt {policy_owner=PolicyOwner
-        {work,graph=held_graph,scope=held_scope,sources=held_sources,
-         native_contract,...},...}) =
-    ((if Portable.pointer_eq(expected_work,work) andalso
-          Portable.pointer_eq(graph,held_graph) andalso scope=held_scope
-          andalso Portable.pointer_eq(sources,held_sources) then () else
-        raise ERR "native_contract_with_policy_for"
-          "foreign selected auxiliary policy_owner";
-      validate_with_policy_for expected held;native_contract)
-     handle primary=>(W.close expected_work;raise primary))
-
+    {head = head,ordinal = ordinal,original = original,
+     imported = imported,opened = opened,law = law,
+     canonical_theorem = canonical}
 end

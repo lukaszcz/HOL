@@ -11,7 +11,7 @@ sig
   val prepare : SmtReplayInvocationWork.portfolio -> owner ->
     Z3_GraphProofParser.proof_id -> plan option
   val execute : SmtReplayInvocationWork.portfolio -> owner -> plan -> receipt
-  val describe_for : SmtReplayInvocationWork.portfolio -> owner -> receipt ->
+  val describe_for : owner -> receipt ->
     {frame : SmtReplayOwnedScopeReceipt.receipt,
      proof_id : Z3_GraphProofParser.proof_id,
      name : SmtReplayGraph.node,definition : SmtReplayGraph.node,

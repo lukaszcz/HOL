@@ -12,7 +12,7 @@ sig
      check_type : Type.hol_type -> unit,
      scope_opened : SmtReplayGraph.scope -> unit} -> owner
   (* Optional views are ordered by actual original assumption occurrence.
-     NONE remains unchanged original DATA; SOME is validated before build. *)
+     NONE remains unchanged original DATA. *)
   val begin_provenance : SmtReplayInvocationWork.portfolio ->
     {assumption_views : SmtReplayGraph.source option list,
      goal_view : SmtReplayGraph.source option,
@@ -42,8 +42,7 @@ sig
      scope_opened:SmtReplayGraph.scope -> unit,
      discoveries:SmtReplayGraph.policy_partial_discovery list} ->
     policy_preparation
-  val preparation_with_policy_for :
-    SmtReplayInvocationWork.portfolio -> policy_preparation ->
+  val preparation_with_policy_for : policy_preparation ->
     {sources:SmtReplaySource.sources,
      receipt:SmtReplayOwnedScopeReceipt.receipt,
      rows:{occurrence:IntInf.int,index:IntInf.int,
@@ -56,24 +55,20 @@ sig
 
   (* Only no-change views. This returns an actual checked dependency
      portfolio; changed-view carrier execution remains a separate port. *)
-  val build_original_with_policy : SmtReplayInvocationWork.portfolio ->
+  val build_original_with_policy :
     policy_preparation -> SmtLib_GraphPreprocess.validation
 
   (* Executes authentic root redexes only; no carrier/full-normalizer claim. *)
-  val build_root_beta_with_policy : SmtReplayInvocationWork.portfolio ->
-    policy_preparation ->
+  val build_root_beta_with_policy : policy_preparation ->
     {native_contract:SmtReplayNativeContract.contract} ->
     SmtLib_GraphPreprocess.validation
-  val build_application_beta_with_policy :
-    SmtReplayInvocationWork.portfolio -> policy_preparation ->
+  val build_application_beta_with_policy : policy_preparation ->
     {native_contract:SmtReplayNativeContract.contract} ->
     SmtLib_GraphPreprocess.validation
-  val build_scope_beta_with_policy :
-    SmtReplayInvocationWork.portfolio -> policy_preparation ->
+  val build_scope_beta_with_policy : policy_preparation ->
     {native_contract:SmtReplayNativeContract.contract} ->
     SmtLib_GraphPreprocess.validation
-  val build_carrier_with_policy :
-    SmtReplayInvocationWork.portfolio -> policy_preparation ->
+  val build_carrier_with_policy : policy_preparation ->
     {native_contract:SmtReplayNativeContract.contract} ->
     SmtLib_GraphPreprocess.validation
 end

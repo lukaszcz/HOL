@@ -6,9 +6,5 @@ sig
     {source : SmtReplayOwnedTransport.focus,
      leaves : (int * SmtReplayOwnedTransport.conversion) list,
      check_type : Type.hol_type -> unit} -> plan
-  val graph_conversion_for :
-    {graph : SmtReplayGraph.graph,scope : SmtReplayGraph.scope,
-     sources : SmtReplaySource.sources,
-     work : SmtReplayInvocationWork.portfolio} -> plan ->
-    SmtReplayCanonGraph.graph_conversion
+  val graph_conversion_for : plan -> SmtReplayCanonGraph.graph_conversion
 end

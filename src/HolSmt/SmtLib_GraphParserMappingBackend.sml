@@ -16,27 +16,18 @@ struct
      declarations:PV.value B.frame -> (M.declaration * PV.value) list,
      apply_declaration:PV.value B.frame -> M.declaration -> PV.value list ->
        PV.value,
-     binding_origin_data:G.scope -> PV.value B.binding_origin ->
-       {scope:G.scope,variables:PV.value list,
-        descriptors:(string * string * Type.hol_type) list,binders:bool},
      close:unit -> unit}
   fun create work {graph,scope,mapping,import_limit,literal_limit,binder_limit}
       : value_backend =
     let
-      val sources = W.original_sources work
-      val limits = W.semantic_policy work
-      fun owner () = W.validate_policy work graph scope sources limits
-      fun guard () = (owner ();ignore (M.types mapping))
-      val _ = owner ()
-      val _ = M.validate_for graph scope mapping
       val parser_owner = SmtReplayOwnedParserValue.create work
-        {graph=graph,scope=scope,validate_metadata=guard,
+        {graph=graph,scope=scope,
          import_limit=import_limit,literal_limit=literal_limit,
          binder_limit=binder_limit}
       val factory = Owned.factory_for work parser_owner
       val context = #context factory
       val backend = #backend factory
-      fun step () = (guard ();PV.spend context 1)
+      fun step () = PV.spend context 1
       fun protect action = PV.protect context action
       fun descriptor value = B.variable_descriptor backend value
       fun compare_environment ((ls,lv),(rs,rv)) =
@@ -59,16 +50,16 @@ struct
                  (slot,PV.key context value)::keys rest)
           val index = (id,G.scope_id current_scope,keys environment)
         in case Redblackmap.peek (!memo,index) of
-            SOME value => (PV.usable context current_scope value;value)
+            SOME value => value
           | NONE =>
               let
                 val entry = M.entry mapping id
                 val value = case #form entry of
-                    M.ExistingGraph reference => PV.graph_leaf context
-                      current_scope (M.reference_node mapping reference)
+                    M.ExistingGraph reference =>
+                      PV.graph_leaf context (M.reference_node reference)
                   | M.Constant atom => B.literal backend frame atom
                   | M.FreeVariable fields =>
-                      PV.mapped_variable context current_scope fields
+                      PV.mapped_variable context fields
                   | M.BoundSlot slot =>
                       (case List.find (fn (held,_) => held=slot) environment of
                          SOME (_,value) => value
@@ -87,7 +78,6 @@ struct
                 val _ = if Type.compare
                     (PV.type_of context value,#hol_type entry)=EQUAL then ()
                   else raise ERR "mapping" "interpreted type differs"
-                val _ = PV.usable context current_scope value
                 val _ = memo := Redblackmap.insert (!memo,index,value)
               in value end
         end
@@ -115,9 +105,7 @@ struct
                 raise ERR "mapping" "wrong declaration argument count"
           in case (#selector_body declaration,value=original,arguments) of
               (SOME (slot,body),true,[argument]) =>
-                let val current_scope = valOf (B.frame_scope backend frame)
-                    val (domain,_) = Type.dom_rng (#hol_type declaration)
-                    val _ = PV.usable context current_scope argument
+                let val (domain,_) = Type.dom_rng (#hol_type declaration)
                     val _ = if Type.compare
                         (PV.type_of context argument,domain)=EQUAL then ()
                       else raise ERR "mapping" "selector argument type differs"
@@ -128,7 +116,6 @@ struct
     in {backend=backend,context=context,owner=parser_owner,
       mapping_value=mapping_value,
       declarations=declarations,apply_declaration=apply_declaration,
-      binding_origin_data= #binding_origin_data factory,
       close=fn () => Owned.close parser_owner} end
     handle primary => (W.close work;raise primary)
 end

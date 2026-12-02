@@ -14,7 +14,7 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtLib_OwnedNaturalSequentTransfer"
   datatype owner = Owner of
     {work:W.portfolio,traversal:T.owner,graph:G.graph,root:G.scope,
-     sources:S.sources,limits:W.limits,types:int,symbols:int,
+     sources:S.sources,limits:W.limits,
      check_type:Type.hol_type -> unit,scope_opened:G.scope -> unit,
      dead:bool ref}
   datatype recipe = Recipe of {left:Term.term,right:Term.term,rule:rule}
@@ -29,29 +29,20 @@ struct
   datatype receipt = Receipt of
     {plan:plan,source:G.source,target:G.source,raw_source:G.source,
      raw_target:G.source,theorem:Thm.thm,finished:bool ref,
-     query_marker:unit ref option ref}
-  datatype query_claim = QueryClaim of {receipt:receipt,marker:unit ref}
+     claimed:bool ref}
+  datatype query_claim = QueryClaim of receipt
   fun close (Owner {work,dead,...}) = (dead := true;W.close work)
   fun protect owner action = action () handle primary =>
     (close owner;raise primary)
-  fun active (Owner {work,traversal,graph,root,sources,limits,
-                    types,symbols,dead,...}) =
-    (if !dead then raise ERR "active" "sequent owner retired" else ();
-     W.validate work graph root sources limits;
-     T.validate_for work traversal;
-     if Type.type_epoch ()=types andalso Term.term_epoch ()=symbols
-       then () else raise ERR "active" "declaration retirement changed")
-  fun invoke owner action =
-    (active owner;let val result=action () in active owner;result end)
+  fun active (Owner {dead,...}) =
+    if !dead then raise ERR "active" "sequent owner retired" else ()
   fun begin work {traversal,check_type,scope_opened} =
-    let val _=T.validate_for work traversal
-        val sources=W.original_sources work
+    let val sources=W.original_sources work
         val graph=S.owning_graph sources val root=S.owning_scope sources
-        val owner=Owner {work=work,traversal=traversal,graph=graph,root=root,
-          sources=sources,limits=W.semantic_limits work,
-          types=Type.type_epoch (),symbols=Term.term_epoch (),
-          check_type=check_type,scope_opened=scope_opened,dead=ref false}
-    in active owner;owner end handle primary => (W.close work;raise primary)
+    in Owner {work=work,traversal=traversal,graph=graph,root=root,
+         sources=sources,limits=W.semantic_limits work,
+         check_type=check_type,scope_opened=scope_opened,dead=ref false}
+    end handle primary => (W.close work;raise primary)
   fun sides (Recipe {left,right,...}) = (left,right)
   fun eq (Recipe {left,right,...}) = boolSyntax.mk_eq (left,right)
   fun reflexive term = Recipe {left=term,right=term,rule=Reflexive}
@@ -275,46 +266,25 @@ struct
         val _=if !used then raise ERR "execute" "sequent plan consumed"
           else used := true
         val _=W.consume work quota amount
-        val _=List.app (fn ty => invoke owner (fn () => check_type ty)) types
-        fun run (value as Recipe {left,right,rule}) =
-          let fun call f = invoke owner f
-              val th=case rule of Reflexive => call (fn () => Thm.REFL left)
-                | Beta => call (fn () => Thm.BETA_CONV left)
-                | Apply (head,p) =>
-                    let val inner=run p
-                    in call (fn () => Thm.AP_TERM head inner) end
-                | Abstract (v,p) =>
-                    let val inner=run p
-                    in call (fn () => Thm.ABS v inner) end
-                | Trans (a,b) =>
-                    let val first=run a val second=run b
-                    in call (fn () => Thm.TRANS first second) end
-                | Sym p => let val inner=run p
-                    in call (fn () => Thm.SYM inner) end
-                | Natural predicate =>
-                    let val th=call (fn () =>
-                          Thm.SPEC predicate HolSmtTheory.NUM_FORALL_TO_INT)
-                        val alpha=call (fn () =>
-                          Thm.ALPHA (Thm.concl th) (eq value))
-                    in call (fn () => Thm.EQ_MP alpha th) end
-              val _=if null (Thm.hyp th) andalso
-                  Term.aconv (Thm.concl th) (eq value) then () else
-                raise ERR "execute" "fixed prefix proof changed"
-          in th end
+        val _=List.app check_type types
+        fun run (value as Recipe {left,rule,...}) =
+          case rule of Reflexive => Thm.REFL left
+            | Beta => Thm.BETA_CONV left
+            | Apply (head,p) => Thm.AP_TERM head (run p)
+            | Abstract (v,p) => Thm.ABS v (run p)
+            | Trans (a,b) => Thm.TRANS (run a) (run b)
+            | Sym p => Thm.SYM (run p)
+            | Natural predicate =>
+                let val th=Thm.SPEC predicate HolSmtTheory.NUM_FORALL_TO_INT
+                in Thm.EQ_MP (Thm.ALPHA (Thm.concl th) (eq value)) th end
         val theorem=run program
         val maximum= #output_limit (W.semantic_limits work)
-        val raw_source=invoke owner (fn () =>
-          G.import graph root maximum source)
-        val opened_source=invoke owner (fn () =>
-          G.record_opened_view graph root maximum (#node raw_source))
-        val raw_target=invoke owner (fn () =>
-          G.import graph root maximum target)
-        val opened_target=invoke owner (fn () =>
-          G.record_opened_view graph root maximum (#node raw_target))
-        val _=G.validate_opened_view graph root
-          (#node raw_source) opened_source
-        val _=G.validate_opened_view graph root
-          (#node raw_target) opened_target
+        val raw_source=G.import graph root maximum source
+        val opened_source=
+          G.record_opened_view graph root maximum (#node raw_source)
+        val raw_target=G.import graph root maximum target
+        val opened_target=
+          G.record_opened_view graph root maximum (#node raw_target)
         val seen=ref ([]:G.scope list)
         fun observe child =
           let val node=G.closure_child_node graph root child
@@ -328,29 +298,16 @@ struct
                   val frame= #body_frame data
                   val _=if List.exists (fn old => old=frame) (!seen) then ()
                     else (seen := frame:: !seen;
-                      G.validate_scope graph frame;
-                      invoke owner (fn () => scope_opened frame);
-                      G.validate_scope graph frame)
+                      scope_opened frame)
               in observe (G.binder_closure_body graph root closure) end
           | _ => () end
         val _=observe (G.closure_root graph root (#node opened_source))
         val _=observe (G.closure_root graph root (#node opened_target))
-        val _=G.validate_opened_view graph root
-          (#node raw_source) opened_source
-        val _=G.validate_opened_view graph root
-          (#node raw_target) opened_target
     in Receipt {plan=plan,source=opened_source,target=opened_target,
       raw_source=raw_source,raw_target=raw_target,theorem=theorem,
-      finished=ref false,query_marker=ref NONE} end))
-  fun held expected (receipt as Receipt
-      {plan=Plan {owner=owner as Owner {work,graph,root,...},...},
-       source,target,raw_source,raw_target,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "owner" "different expected Work";
-      active owner;G.validate_scope graph root;
-      G.validate_opened_view graph root (#node raw_source) source;
-      G.validate_opened_view graph root (#node raw_target) target;receipt)
-     handle primary => (W.close expected;raise primary))
+      finished=ref false,claimed=ref false} end))
+  fun held expected (receipt as Receipt {plan=Plan {owner,...},...}) =
+    (active owner;receipt) handle primary => (W.close expected;raise primary)
   fun description_for expected receipt =
     let val Receipt {plan=Plan {owner=Owner {sources,...},variables,...},
                      source,target,...}=held expected receipt
@@ -362,37 +319,18 @@ struct
      which names the canonical RAW representative. Never re-import or
      reconstruct a semantic Source pair to recover this held identity. *)
   fun target_import_for expected receipt =
-    let val Receipt {plan=Plan {owner=Owner {graph,root,...},...},
-          raw_target,target,...}=held expected receipt
-        val (imported,opened)=G.imported_opened_source graph root
-          (#original raw_target) (#node target)
-        val _=if Portable.pointer_eq
-              (#bridge imported,#bridge raw_target) andalso
-            Portable.pointer_eq (#bridge opened,#bridge target) then () else
-          raise ERR "target_import_for" "different exact held whole bridges"
-    in raw_target end
-    handle primary => (W.close expected;raise primary)
-  fun close_proof_internal receiver expected receipt evidence =
+    let val Receipt {raw_target,...}=held expected receipt in raw_target end
+  fun close_proof_internal query expected receipt evidence =
     let val Receipt {plan=Plan
-          {owner=owner as Owner {work,graph,root,sources,limits,...},
-           variables,assumptions,goal,source,target,closure_quota,
-           closure_amount,...},theorem,finished,query_marker,...}=
+          {owner=owner as Owner {work,sources,...},
+           variables,assumptions,goal,target,closure_quota,
+           closure_amount,...},theorem,finished,claimed,...}=
             held expected receipt
-        fun run operation =
-          (ignore (held expected receipt);
-           let val result=operation ()
-           in ignore (held expected receipt);result end)
     in protect owner (fn () => W.with_step work (fn () =>
-      let val _=case (receiver,!query_marker) of
-            (NONE,NONE) => ()
-          | (SOME expected,SOME actual) =>
-              if Portable.pointer_eq (expected,actual) then () else
-                raise ERR "close_proof" "different stripped receiver"
-          | _ => raise ERR "close_proof" "stripped receiver owns closure"
+      let val _=if query orelse not (!claimed) then () else
+            raise ERR "close_proof" "stripped receiver owns closure"
           val _=if !finished then raise ERR "close_proof" "closure consumed"
             else finished := true
-          val _=P.validate_closed_fact graph root
-            (#template_limit limits) evidence
           val _=if P.closed_node evidence= #node
                 (#target (description_for expected receipt)) then () else
             raise ERR "close_proof" "different transferred sequent"
@@ -403,118 +341,86 @@ struct
              inserted below remaining binders. The complete prepared source
              and all surviving original hypotheses were admitted earlier. *)
           val _=W.consume work closure_quota closure_amount
-          val alpha=run (fn () =>
-            Thm.ALPHA (Thm.concl proof) target)
-          val raw=run (fn () => Thm.EQ_MP alpha proof)
-          val generalized=run (fn () =>
-            Thm.EQ_MP (Thm.SYM theorem) raw)
-          val specialized=List.foldl
-            (fn (v,th) => run (fn () => Thm.SPEC v th))
+          val alpha=Thm.ALPHA (Thm.concl proof) target
+          val raw=Thm.EQ_MP alpha proof
+          val generalized=Thm.EQ_MP (Thm.SYM theorem) raw
+          val specialized=List.foldl (fn (v,th) => Thm.SPEC v th)
             generalized variables
           val result=List.foldl (fn (assumption,th) =>
-            let val assumed=run (fn () => Thm.ASSUME assumption)
-            in run (fn () => Thm.MP th assumed) end)
+            Thm.MP th (Thm.ASSUME assumption))
             specialized (List.rev assumptions)
           val _=if Term.aconv (Thm.concl result) goal then () else
             raise ERR "close_proof" "original canonical Goal changed"
-          val aligned=run (fn () => Thm.EQ_MP
-            (Thm.ALPHA (Thm.concl result) goal) result)
-          val answer=run (fn () =>
-            Thm.EQ_MP (Thm.SYM (S.goal_bridge sources)) aligned)
+          val aligned=Thm.EQ_MP
+            (Thm.ALPHA (Thm.concl result) goal) result
+          val answer=Thm.EQ_MP (Thm.SYM (S.goal_bridge sources)) aligned
           val _=S.check_goal sources answer
       in answer end)) end
   fun close_proof expected receipt evidence =
-    close_proof_internal NONE expected receipt evidence
+    close_proof_internal false expected receipt evidence
   fun claim_query expected receipt =
     let val Receipt {plan=Plan {owner=owner as Owner {work,...},...},
-          finished,query_marker,...}=held expected receipt
+          finished,claimed,...}=held expected receipt
     in protect owner (fn () => W.with_step work (fn () =>
-      if !finished orelse Option.isSome (!query_marker) then
+      if !finished orelse !claimed then
         raise ERR "claim_query" "sequent receiver already claimed"
-      else let val _=W.spend work 3 val marker=ref ()
-               val _=query_marker := SOME marker
-           in QueryClaim {receipt=receipt,marker=marker} end)) end
-  fun query_receipt expected (QueryClaim {receipt,marker}) =
-    let val Receipt {query_marker,...}=held expected receipt
-    in case !query_marker of SOME actual =>
-         if Portable.pointer_eq (marker,actual) then receipt else
-           raise ERR "query_receipt" "different stripped receiver"
-       | NONE => raise ERR "query_receipt" "unclaimed stripped receiver" end
-    handle primary => (W.close expected;raise primary)
-  fun query_traversal_for expected claim =
+      else (W.spend work 3;claimed := true;QueryClaim receipt))) end
+  fun query_traversal_for expected (QueryClaim receipt) =
     let val Receipt {plan=Plan {owner=Owner {traversal,...},...},...}=
-          query_receipt expected claim
+          held expected receipt
     in traversal end
-  fun close_query_proof expected (claim as QueryClaim {marker,...}) evidence =
-    close_proof_internal (SOME marker) expected
-      (query_receipt expected claim) evidence
+  fun close_query_proof expected (QueryClaim receipt) evidence =
+    close_proof_internal true expected receipt evidence
   fun portfolio_for expected receipt =
     let val Receipt {plan=Plan
           {owner=owner as Owner {work,graph,root,sources,limits,
                                 check_type,...},
            variables,assumptions,goal,target,closure_quota,
-           closure_amount,...},theorem,finished,query_marker,target=opened,...}=
+           closure_amount,...},theorem,finished,claimed,target=opened,...}=
             held expected receipt
-        fun run operation =
-          (ignore (held expected receipt);
-           let val result=operation ()
-           in ignore (held expected receipt);result end)
     in protect owner (fn () => W.with_step work (fn () =>
-      let val _=if Option.isSome (!query_marker) then
+      let val _=if !claimed then
             raise ERR "portfolio" "stripped receiver owns closure" else ()
           val _=if !finished then raise ERR "portfolio" "closure consumed"
             else finished := true
           val _=W.consume work closure_quota closure_amount
           val canonical=G.representative graph (#node opened)
-          val asserted=run (fn () => Thm.ASSUME canonical)
-          val raw=run (fn () => Thm.EQ_MP
-            (Thm.ALPHA canonical target) asserted)
-          val generalized=run (fn () =>
-            Thm.EQ_MP (Thm.SYM theorem) raw)
-          val specialized=List.foldl
-            (fn (v,th) => run (fn () => Thm.SPEC v th))
+          val asserted=Thm.ASSUME canonical
+          val raw=Thm.EQ_MP (Thm.ALPHA canonical target) asserted
+          val generalized=Thm.EQ_MP (Thm.SYM theorem) raw
+          val specialized=List.foldl (fn (v,th) => Thm.SPEC v th)
             generalized variables
           val proved=List.foldl (fn (assumption,th) =>
-            let val assumed=run (fn () => Thm.ASSUME assumption)
-            in run (fn () => Thm.MP th assumed) end)
+            Thm.MP th (Thm.ASSUME assumption))
             specialized (List.rev assumptions)
-          val proved=run (fn () => Thm.EQ_MP
-            (Thm.ALPHA (Thm.concl proved) goal) proved)
+          val proved=Thm.EQ_MP (Thm.ALPHA (Thm.concl proved) goal) proved
           val denied=G.representative graph (S.denied_goal_node sources)
-          val negative=run (fn () => Thm.ASSUME denied)
-          val contradiction=run (fn () =>
-            Thm.MP (Thm.NOT_ELIM negative) proved)
-          val negated=run (fn () =>
-            Thm.NOT_INTRO (Thm.DISCH canonical contradiction))
-          val law=List.foldr (fn (a,th) => run
-            (fn () => Thm.DISCH a th))
-            (run (fn () => Thm.DISCH denied negated)) assumptions
+          val negative=Thm.ASSUME denied
+          val contradiction=Thm.MP (Thm.NOT_ELIM negative) proved
+          val negated=Thm.NOT_INTRO (Thm.DISCH canonical contradiction)
+          val law=List.foldr (fn (a,th) => Thm.DISCH a th)
+            (Thm.DISCH denied negated) assumptions
           val _=if null (Thm.hyp law) then () else
             raise ERR "portfolio" "closed denial law retained hypotheses"
-          val imported=run (fn () => G.import graph root
-            (#output_limit limits) (Thm.concl law))
-          val view=run (fn () => G.record_opened_view graph root
-            (#output_limit limits) (#node imported))
-          val recorded=run (fn () => P.record_closed_from_import
+          val imported=G.import graph root
+            (#output_limit limits) (Thm.concl law)
+          val view=G.record_opened_view graph root
+            (#output_limit limits) (#node imported)
+          val recorded=P.record_closed_from_import
             graph root {node= #node view,theorem=law,
               template_limit= #template_limit limits,
-              check_type=fn ty => run (fn () => check_type ty)})
+              check_type=check_type}
           val inputs=S.assumption_nodes sources @
             [S.denied_goal_node sources]
           val premises=Portable.mapi
-            (fn i => fn _ => F.original graph root sources i) inputs
+            (fn i => fn _ => F.original sources i) inputs
           val target_denial=G.application graph root
             (G.constant graph root boolSyntax.negation,#node opened)
           val checked=F.apply graph root
-            {law=F.recorded_closed graph root recorded,
+            {law=F.recorded_closed recorded,
              premises=premises,target=target_denial}
           val portfolio=F.validate_portfolio_with_work work
             {assumptions=[],goal= #node opened,denied=checked}
-          val result=GP.from_portfolio_with_work work portfolio
-          val _=GP.validate_with_work work result
-          val _=if GP.source_nodes result=inputs andalso
-              Portable.pointer_eq (GP.original_sources result,sources)
-            then () else raise ERR "portfolio" "original prefix changed"
-      in result end)) end
+      in GP.from_portfolio portfolio end)) end
 
 end

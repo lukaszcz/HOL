@@ -10,7 +10,7 @@ sig
      before any kernel GEN or abstraction construction. The caller supplies
      its existing resource diagnostic and type-work admission. *)
   val close_forall : SmtReplayGraph.graph ->
-    {parent_scope : SmtReplayGraph.scope, scope : SmtReplayGraph.scope,
+    {parent_scope : SmtReplayGraph.scope,
      variables : SmtReplayGraph.node list, body : SmtReplayGraph.node,
      block : SmtReplayProof.block, edge : SmtReplayProof.edge,
      resolution : SmtReplayResolve.resolution option,

@@ -8,10 +8,8 @@ sig
   (* Direct already-held callbacks/map. The owner admits every actual
      native input/output and Type forest first. This function constructs
      no theorem, graph binder or original Source and opens no raw body. *)
-  val interpret : (unit -> unit) -> (unit -> unit) ->
-    SmtReplayGraph.graph -> SmtReplayGraph.scope ->
+  val interpret : (unit -> unit) -> SmtReplayGraph.graph ->
     (int * int -> Term.term * Type.hol_type) ->
-    (Type.hol_type -> Type.hol_type -> bool) ->
     (int * int,Term.term * Type.hol_type) Redblackmap.dict ref ->
     (string -> string -> exn) -> cell list ->
     (Term.term,Term.term) Lib.subst -> (Term.term,Term.term) Lib.subst

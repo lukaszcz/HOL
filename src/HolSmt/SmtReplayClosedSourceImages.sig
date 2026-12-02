@@ -10,8 +10,7 @@ sig
      laws need no image/admission; changed opaque dependencies decline.
      This instantiates each bounded local law, never the replay theorem. *)
   val prepare : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope,
-     resolution : SmtReplayResolve.resolution,
+    {resolution : SmtReplayResolve.resolution,
      sources : SmtReplayGraph.node list, laws : (int * Thm.thm) list,
      admission : admission} -> (int * Thm.thm) list
 end

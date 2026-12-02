@@ -12,19 +12,17 @@ sig
      workers. No user Type callback or kernel operation runs here. *)
   val prepare : SmtReplayInvocationWork.portfolio ->
     SmtReplayOwnedScopedValueContext.context -> preparation
-  (* Outside an action. Once only, after the entire finite preparation:
+  (* Outside an action, after the entire finite preparation:
      genuine sparse ASSUMEs/shared workers, then the SAME closed-law
      simultaneous INST and actual REFL constructor witnesses. The result
      has empty hypotheses; it grants no parent GEN/ABS or Source rights. *)
   val execute : SmtReplayInvocationWork.portfolio -> plan ->
     {check_type:Type.hol_type -> unit} -> closed_child
   (* Concrete enclosing Binder producer already owns the SAME action.
-     The opaque plan and real original Work remain mandatory; this is
-     not an action flag, caller proof payload or substituted guard. *)
+     This is not an action flag or caller proof payload. *)
   val execute_in_action : SmtReplayInvocationWork.portfolio -> plan ->
     {check_type:Type.hol_type -> unit} -> closed_child
-  (* SAME action; exact expected Work/packet/child lifetime before held
-     proof backing. Only an actual enclosing BinderClose producer may
+  (* SAME action. Only an actual enclosing BinderClose producer may
      consume this child and its real binding frame for generalization. *)
   val closed_child_data_for : SmtReplayInvocationWork.portfolio ->
     closed_child ->

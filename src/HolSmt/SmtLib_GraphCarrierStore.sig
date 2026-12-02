@@ -22,7 +22,7 @@ sig
      empty_bounds:bounds,empty_terms:terms,
      region:int * bounds -> region,
      region_at:int * (int * int) list * bounds -> region,
-     child_region:region * bounds * bounds -> region option,
+     child_region:region * bounds -> region option,
      find_document:terms * region * carrier ->
        SmtLib_OutputFragments.doc option,
      bind_document:terms * region * carrier * SmtLib_OutputFragments.doc ->
@@ -60,7 +60,7 @@ sig
      the lexical entry path of enclosing carrier keys, innermost first;
      repeated bindings can have identical environments at distinct entries.
      region is region_at with an empty path. child_region takes the parent
-     region, its current bounds, and the child bounds. It inherits the root
+     region and the child bounds. It inherits the root
      and path and returns NONE when the child's environment agrees.
      Close each binder/LET body region at its lexical boundary; LET RHS
      uses the incoming region.

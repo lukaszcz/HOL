@@ -2,7 +2,6 @@
 structure SmtReplayLambdaPreflight :> SmtReplayLambdaPreflight =
 struct
   structure G = SmtReplayGraph
-  structure P = SmtReplayProof
   structure S = SmtReplaySource
   structure W = SmtReplayInvocationWork
   structure A = SmtReplayFocusAdmission
@@ -12,14 +11,10 @@ struct
     {graph : G.graph,scope : G.scope,sources : S.sources,
      work : W.portfolio,ordinal : int,body_scope : G.scope,
      declaring_scope : G.scope,old_lambda : G.node,binder : G.node,
-     equality : G.node,left : G.node,right : G.node,
-     body_fact : P.closed_fact}
-  type admitted_request =
-    {request : request,source_scope : G.scope,admission : A.focus}
+     equality : G.node,left : G.node,right : G.node}
+  type admitted_request = {request : request,admission : A.focus}
   type size = {raw : IntInf.int,inclusive : IntInf.int,
                annotations : IntInf.int,ty : IntInf.int}
-  datatype held = Child of G.scope * G.closure_child
-    | Binder of G.scope * G.binder_closure
   datatype shape = Actual of Type.hol_type | Boolean | Arrow of shape * shape
   type summary =
     {compact_context : IntInf.int * IntInf.int,
@@ -31,65 +26,23 @@ struct
      reserved_annotations : IntInf.int,reserved_render_work : IntInf.int,
      surviving_hypotheses : int}
   datatype plan = Plan of
-    {request : request,limits : W.limits,epoch : int,held : held list,
-     types : Type.hol_type list,generated : shape list,summary : summary,
-     rendered : bool ref,admission : (G.scope * A.focus) option}
+    {types : Type.hol_type list,generated : shape list,summary : summary}
 
-  fun same (a : request) (b : request) =
-    Portable.pointer_eq (#graph a,#graph b) andalso #scope a = #scope b andalso
-    Portable.pointer_eq (#sources a,#sources b) andalso
-    Portable.pointer_eq (#work a,#work b) andalso #ordinal a = #ordinal b
-    andalso #body_scope a = #body_scope b andalso
-    #declaring_scope a = #declaring_scope b andalso
-    #old_lambda a = #old_lambda b andalso #binder a = #binder b andalso
-    #equality a = #equality b andalso #left a = #left b andalso
-    #right a = #right b andalso
-    Portable.pointer_eq (#body_fact a,#body_fact b)
-  (* Expected receipt ownership precedes foreign activation. Keep the
-     original Work root distinct from the actual traversal source frame. *)
   fun source_limit (request : request) admission limits =
     case admission of NONE => #input_limit (limits : W.limits)
-    | SOME (source_scope,focus) =>
-      let val {graph,sources,work,old_lambda,binder,left,body_scope,
-               declaring_scope,...} = request
-          val d = A.describe_for
-            {graph = graph,scope = source_scope,sources = sources,work = work}
-            focus
-          val closure = G.closure_child_binder graph source_scope (#child d)
-          val captured = G.binder_closure_data graph source_scope closure
-          val _ = if #node d = old_lambda andalso
-              #node captured = old_lambda andalso #binder captured = binder
-              andalso #body captured = left andalso
-              #body_frame captured = body_scope andalso
-              #node_frame captured = declaring_scope then () else
-            raise ERR "admission" "different lambda or actual binder frame"
-      in #source_limit d end
-  fun validate request (Plan {request = original,limits,epoch,held,
-                              admission,...}) =
-    let
-      val {graph,scope,sources,work,...} = request
-      val _ = W.validate work graph scope sources limits
-      val _ = source_limit request admission limits
-      val _ = if same request original andalso Type.type_epoch () = epoch
-        then () else raise ERR "validate" "owner, endpoints or epoch changed"
-      val _ = if P.closed_node (#body_fact request) = #equality request
-        then () else raise ERR "validate" "different opaque closed evidence"
-      fun check (Child (caller,child)) =
-            ignore (G.closure_child_node graph caller child)
-        | check (Binder (caller,closure)) =
-            ignore (G.binder_closure_data graph caller closure)
-    in List.app check held end
-    handle primary => (W.close (#work request);raise primary)
+    | SOME focus =>
+      let val {graph,scope,sources,work,...} = request
+      in #source_limit (A.describe_for
+           {graph = graph,scope = scope,sources = sources,work = work} focus)
+      end
   fun report (Plan {summary,...}) = summary
 
   fun prepare_internal admission (request as
-      {graph,scope,sources,work,ordinal,body_scope,declaring_scope,
-       old_lambda,binder,equality,left,right,body_fact}) =
+      {graph,work,ordinal,body_scope,declaring_scope,old_lambda,binder,
+       equality,left,right,...}) =
     let
       val limits = W.semantic_limits work
-      val _ = W.validate work graph scope sources limits
       val source_cap = source_limit request admission limits
-      val epoch = Type.type_epoch ()
       val _ = if ordinal >= 0 then () else
         raise ERR "prepare" "negative original closure ordinal"
       val ceiling = IntInf.fromInt (W.work_limit work)
@@ -100,12 +53,7 @@ struct
       fun plus a b = sum ceiling a b
       fun times a b = IntInf.min (ceiling+1,a*b)
       fun raw_plus a b = sum node_ceiling a b
-      fun active () =
-        (W.validate work graph scope sources limits;
-         ignore (source_limit request admission limits);
-         if Type.type_epoch () = epoch then () else
-           raise ERR "prepare" "Type epoch changed")
-      fun charge n = (active ();W.spend work n)
+      fun charge n = W.spend work n
       (* Cached original graph admission precedes even the annotation walk.
          A saturated SOME(limit+1) is a refusal, not successful metadata. *)
       fun cached label cap node metric =
@@ -120,7 +68,6 @@ struct
       val _ = admit "closed body equality" (#template_limit limits) equality
       val _ = admit "body left" source_cap left
       val _ = admit "body right" (#output_limit limits) right
-      val held = ref ([] : held list)
       val types = ref ([] : Type.hol_type list)
       val type_memo = ref ([] : (Type.hol_type * IntInf.int) list)
       fun type_lookup ty [] = NONE
@@ -159,11 +106,9 @@ struct
       fun lookup node [] = NONE
         | lookup node ((old,value)::rest) =
             (charge 1;if old = node then SOME value else lookup node rest)
-      fun hold_child caller child =
-        (charge 1;held := Child (caller,child) :: !held;
-         G.closure_child_node graph caller child)
       fun visit caller child =
-        let val node = hold_child caller child in
+        let val _ = charge 1
+            val node = G.closure_child_node graph caller child in
           case lookup node (!memo) of SOME value => value
           | NONE =>
             let
@@ -184,8 +129,6 @@ struct
                     let
                       val _ = charge 1
                       val origin = G.closure_child_binder graph caller child
-                      val _ = charge 1
-                      val _ = held := Binder (caller,origin) :: !held
                       val d = G.binder_closure_data graph caller origin
                       val variable_ty = annotate (#binder d)
                       val _ = charge 1
@@ -208,41 +151,11 @@ struct
         (charge 1;visit caller (G.closure_root graph caller node))
       val old = root declaring_scope old_lambda
       val body = root body_scope equality
-      val _ = charge 1
-      val old_closure = G.binder_closure graph declaring_scope old_lambda
-      val _ = charge 1
-      val _ = held := Binder (declaring_scope,old_closure) :: !held
-      val captured = G.binder_closure_data graph declaring_scope old_closure
-      val _ = if #binder captured = binder andalso #body captured = left
-          andalso #body_frame captured = body_scope then () else
-        raise ERR "prepare" "different captured binder or exact body frame"
-      (* The consumer supplies a CLOSED equality fact. Check this node's
-         exact graph constructor shape before forecasting P's syntax. *)
-      val _ = charge 1
-      val (partial,actual_right) = case G.view graph equality of
-          G.Application pair => pair
-        | _ => raise ERR "prepare" "body evidence is not equality syntax"
-      val _ = charge 1
-      val (operator,actual_left) = case G.view graph partial of
-          G.Application pair => pair
-        | _ => raise ERR "prepare" "body evidence lacks equality operator"
-      val _ = charge 1
-      val _ = case G.view graph operator of G.Constant id =>
-          if KernelSig.id_compare (id,
-              #Name (Term.dest_thy_constid boolSyntax.equality)) = EQUAL
-          then () else
-            raise ERR "prepare" "different equality declaration"
-        | _ => raise ERR "prepare" "body equality operator not constant"
-      val _ = if actual_left = left andalso actual_right = right then () else
-        raise ERR "prepare" "different equality endpoints"
       fun saved node = case lookup node (!memo) of SOME value => value
         | NONE => raise ERR "prepare" "endpoint outside exact equality DAG"
-      val lhs = saved left and rhs = saved right
+      val rhs = saved right
       val binder_ty = annotate binder
       val lambda_ty = #ty old
-      val _ = if lambda_ty = plus 1 (plus binder_ty (#ty rhs)) andalso
-          G.type_id graph left = G.type_id graph right then () else
-        raise ERR "prepare" "lambda/body type shape differs"
       fun require label cap count =
         if count <= IntInf.fromInt cap then () else
           raise ERR "prepare" (label ^ " exceeds original contract")
@@ -362,15 +275,6 @@ struct
       val token = W.reserve work
         {role = W.LocalCarrier,ordinal = ordinal,amount = IntInf.toInt total}
       val _ = W.consume work token (IntInf.toInt total)
-      (* This is retained opaque P evidence, not a supplied theorem or
-         source/body pair. Only AFTER the complete syntax portfolio is
-         charged inspect its clean, empty-Hyp, exact canonical boundary. *)
-      val _ = active ()
-      val _ = P.validate_closed_fact graph body_scope
-        (#template_limit limits) body_fact
-      val _ = active ()
-      val _ = if P.closed_node body_fact = equality then () else
-        raise ERR "prepare" "different closed body equality node"
       val summary =
         {compact_context = (!c_raw,!c_ann),
          compact_law = (compact_law_raw,compact_law_ann),
@@ -380,31 +284,19 @@ struct
          lambda_result = (result_raw,result_inc,result_ann),
          reserved_annotations = annotations,reserved_render_work = render_cost,
          surviving_hypotheses = 0}
-      val result = Plan {request = request,limits = limits,epoch = epoch,
-        held = !held,types = !types,generated = generated,
-        summary = summary,rendered = ref false,admission = admission}
-      val _ = validate request result
-    in result end
+    in Plan {types = !types,generated = generated,summary = summary} end
     handle primary => (W.close work;raise primary)
 
   fun prepare request = prepare_internal NONE request
-  fun prepare_admitted {request,source_scope,admission} =
-    prepare_internal (SOME (source_scope,admission)) request
+  fun prepare_admitted {request,admission} =
+    prepare_internal (SOME admission) request
 
-  fun policy_types request (plan as Plan {types,generated,rendered,...}) =
+  fun policy_types (request : request) (Plan {types,generated,...}) =
     let
-      val _ = validate request plan
-      val _ = W.spend (#work request) 0 (* SAME caller's active owned action *)
-      val _ = if not (!rendered) then rendered := true else
-        raise ERR "policy_types" "generated types already rendered"
       fun render (Actual ty) = ty
         | render Boolean = Type.bool
         | render (Arrow (a,b)) =
-          let val left = render a val right = render b
-              val _ = validate request plan
-              val result = Type.mk_type ("fun",[left,right])
-              val _ = validate request plan
-          in result end
+            Type.mk_type ("fun",[render a,render b])
     in List.map render generated @ types end
     handle primary => (W.close (#work request);raise primary)
 end

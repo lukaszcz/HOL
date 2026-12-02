@@ -49,7 +49,6 @@ struct
       val template_cache = ref (Redblackmap.mkDict compare_template)
       val recipe_cache = ref (Redblackmap.mkDict compare_recipe)
 
-      fun guard current = ignore ((#key context) current)
       fun mismatch message = raise syntax_error "datatype_case" message
       (* No carrier callback executes inside this pure metadata boundary. *)
       fun metadata thunk = thunk ()
@@ -133,19 +132,14 @@ struct
           in {scrutinee=scrutinee,clauses=[([],body)]} end
         else datatype_case current
 
-      fun guard_case NONE = ()
-        | guard_case (SOME {scrutinee,clauses}) =
-            (guard scrutinee;List.app (fn (variables,body) =>
-              (List.app guard variables;guard body)) clauses)
       fun case_view current =
         let val key = (#key context) current in
           case Redblackmap.peek (!view_cache,key) of
-            SOME result => (guard_case result;result)
+            SOME result => result
           | NONE =>
               let val result = SOME (dest_case current)
                     handle primary =>
                       if is_mismatch primary then NONE else raise primary
-                  val _ = guard current val _ = guard_case result
                   val _ = view_cache :=
                     Redblackmap.insert (!view_cache,key,result)
               in result end
@@ -157,33 +151,29 @@ struct
             SOME result => result
           | NONE =>
               let val result = accepts dest_case current
-                  val _ = guard current
                   val _ = case_cache :=
                     Redblackmap.insert (!case_cache, key, result)
               in result end
         end
 
-      fun template key argument =
-        let val _ = guard argument in
-          case Redblackmap.peek (!template_cache, key) of
-            SOME result => result
-          | NONE =>
-              let
-                val (ty, constructor, kind) = key
-                val result = metadata (fn () =>
-                  let val hole = Term.genvar ty
-                      val body = case kind of
-                          Tester => SmtLib.parser_datatype_tester_template
-                            ty constructor hole
-                        | Selector index =>
-                            SmtLib.parser_datatype_selector_template
-                              ty constructor index hole
-                  in (hole, body) end)
-                val _ = guard argument
-                val _ = template_cache :=
-                  Redblackmap.insert (!template_cache, key, result)
-              in result end
-        end
+      fun template key =
+        case Redblackmap.peek (!template_cache, key) of
+          SOME result => result
+        | NONE =>
+            let
+              val (ty, constructor, kind) = key
+              val result = metadata (fn () =>
+                let val hole = Term.genvar ty
+                    val body = case kind of
+                        Tester => SmtLib.parser_datatype_tester_template
+                          ty constructor hole
+                      | Selector index =>
+                          SmtLib.parser_datatype_selector_template
+                            ty constructor index hole
+                in (hole, body) end)
+              val _ = template_cache :=
+                Redblackmap.insert (!template_cache, key, result)
+            in result end
 
       (* Inspect declaration syntax only. The hole is replaced immediately;
          its potentially large operand never enters a HOL constructor or
@@ -225,12 +215,10 @@ struct
           val key = (template_key, argument_key)
         in
           case Redblackmap.peek (!recipe_cache, key) of
-            SOME result => (guard result; result)
+            SOME result => result
           | NONE =>
               let
-                val result = lift (template template_key argument) argument
-                val _ = guard argument
-                val _ = guard result
+                val result = lift (template template_key) argument
                 val _ = recipe_cache :=
                   Redblackmap.insert (!recipe_cache, key, result)
               in result end
@@ -239,16 +227,10 @@ struct
       fun datatype_selector_term ty constructor index argument =
         recipe (Selector index) ty constructor argument
 
-      fun guard_descriptor NONE = ()
-        | guard_descriptor (SOME (SmtLib.CarrierSelector {scrutinee, ...})) =
-            guard scrutinee
-        | guard_descriptor (SOME (SmtLib.CarrierTester {scrutinee, ...})) =
-            guard scrutinee
-
       fun parser_case current =
         let val key = (#key context) current in
           case Redblackmap.peek (!parser_cache, key) of
-            SOME result => (guard_descriptor result; result)
+            SOME result => result
           | NONE =>
               let
                 fun recognise () =
@@ -296,8 +278,6 @@ struct
                 val result = recognise ()
                   handle primary =>
                     if is_mismatch primary then NONE else raise primary
-                val _ = guard current
-                val _ = guard_descriptor result
                 val _ = parser_cache :=
                   Redblackmap.insert (!parser_cache, key, result)
               in result end

@@ -8,11 +8,8 @@ struct
                input : Term.term, result : Term.term, reduce : bool}
   type obligation = {root : G.node, steps : step list}
   datatype plan = Plan of
-    {graph : G.graph, scope : G.scope, allocated : G.node list,
-     sources : G.node list,
-     needed : G.node list, definitions : G.node list,
-     obligations : obligation list,limit : int,
-     complete : {roots : G.node list,epoch : int,symbols : int} option}
+    {graph : G.graph, obligations : obligation list, limit : int,
+     complete : G.node list option}
   datatype task = Enter of G.node | Leave of G.node
   fun empty () = Redblackmap.mkDict Int.compare
   fun boolean value = if value then boolSyntax.T else boolSyntax.F
@@ -153,13 +150,6 @@ struct
         else NONE
       end
 
-  fun visible graph scope node =
-    (ignore (G.type_of graph node);
-     if G.scope_visible graph scope (G.node_scope graph node) then () else
-       raise ERR "prepare" "foreign or retired Source")
-  fun active (Plan {graph,scope,allocated,sources,needed,definitions,...}) =
-    (G.validate_scope graph scope;
-     List.app (visible graph scope) (allocated @ sources @ needed @ definitions))
   (* A sealed count-only bound also measures genuine opaque/lazy binders.
      Its body projection is NEVER a binding, FV or proof endpoint view. *)
   fun bounded_native limit term =
@@ -173,14 +163,11 @@ struct
       in raw_upper <= maximum andalso inc_upper <= maximum end
 
   fun prepare_portfolio graph
-      {scope,allocated,sources,needed,definitions,recorded,characters,
+      {allocated,sources,needed,definitions,recorded,characters,
        complete,limit} =
     let
-      val _ = G.validate_scope graph scope
       val _ = if limit > 0 then () else
         raise ERR "prepare" "nonpositive ground operand limit"
-      val _ = List.app (visible graph scope)
-        (allocated @ sources @ needed @ definitions)
       val _ = List.app (fn node => if
         Type.compare (G.type_of graph node,Type.bool) = EQUAL then () else
           raise ERR "prepare" "Source is not Boolean") sources
@@ -299,8 +286,7 @@ struct
           (* T is fixed BEFORE EVAL, never guessed from its normal form. *)
           val _ = if bounded_native limit boolSyntax.T then () else
             raise ERR "prepare" "complete ground result exceeds limit"
-        in SOME {roots = candidates,epoch = Type.type_epoch (),
-          symbols = Term.term_epoch ()} end
+        in SOME candidates end
       val obligations = if complete then [] else
         List.mapPartial obligation candidates
       (* Every successful step is built from literal, constant, variable and
@@ -332,37 +318,36 @@ struct
          List.app (fn ({input,result,...} : step) =>
            (admit_term input;admit_term result)) steps)
       val _ = List.app admit obligations
-    in Plan {graph = graph,scope = scope,allocated = allocated,
-      sources = sources,needed = needed,definitions = definitions,
-      obligations = obligations,limit = limit,complete = completed} end
+    in Plan {graph = graph,obligations = obligations,limit = limit,
+      complete = completed} end
 
   (* Compatibility route retains its historical broad Source portfolio.
      It is not an exact legacy definition-category producer. *)
-  fun prepare graph {scope,allocated,sources,needed,limit} =
-    prepare_portfolio graph {scope = scope,allocated = allocated,
+  fun prepare graph {allocated,sources,needed,limit} =
+    prepare_portfolio graph {allocated = allocated,
       sources = sources,needed = needed,definitions = [],recorded = false,
       characters = false,complete = false,limit = limit}
   (* The caller must supply retained original definition occurrences; Source
      membership alone checks identity, not parser provenance. No new parser
      or old Z3 entry route is silently given that authority. *)
-  fun prepare_recorded graph {scope,allocated,sources,needed,definitions,limit} =
-    prepare_portfolio graph {scope = scope,allocated = allocated,
+  fun prepare_recorded graph {allocated,sources,needed,definitions,limit} =
+    prepare_portfolio graph {allocated = allocated,
       sources = sources,needed = needed,definitions = definitions,
       recorded = true,characters = false,complete = false,limit = limit}
 
   (* Separate opt-in route. It retains the same original definition-only
      needed portfolio and does not install a new parser/category authority. *)
   fun prepare_recorded_characters graph
-      {scope,allocated,sources,needed,definitions,limit} =
-    prepare_portfolio graph {scope = scope,allocated = allocated,
+      {allocated,sources,needed,definitions,limit} =
+    prepare_portfolio graph {allocated = allocated,
       sources = sources,needed = needed,definitions = definitions,
       recorded = true,characters = true,complete = false,limit = limit}
 
   (* Opt-in bounded full-original EVAL, including open identities. Neither
      parser/category authority nor the old nodewise routes are changed. *)
   fun prepare_complete_recorded graph
-      {scope,allocated,sources,needed,definitions,limit} =
-    prepare_portfolio graph {scope = scope,allocated = allocated,
+      {allocated,sources,needed,definitions,limit} =
+    prepare_portfolio graph {allocated = allocated,
       sources = sources,needed = needed,definitions = definitions,
       recorded = true,characters = false,complete = true,limit = limit}
 
@@ -371,15 +356,12 @@ struct
       List.null (Thm.hyp proof) andalso
       List.null (Tag.axioms_of (Thm.tag proof)) andalso
       List.all (fn tag => tag = "DISK_THM") tags end
-  fun execute_nodewise (plan as Plan {graph,obligations,limit,...})
-      {check_type} =
+  fun execute_nodewise (Plan {graph,obligations,limit,...}) {check_type} =
     let
-      val _ = active plan
       val _ = List.app (fn ({steps,...} : obligation) =>
         List.app (fn ({input,result,...} : step) =>
           (check_type (Term.type_of input);check_type (Term.type_of result)))
           steps) obligations
-      val _ = active plan
       (* Kernel constructors allocate fresh outer application/equality cells.
          Admit actual returned endpoints BEFORE syntax matching or ALPHA.
          No abstraction is opened and no semantic conversion is attempted. *)
@@ -438,20 +420,6 @@ struct
                     Thm.REFL (G.representative graph node)
                 | [left,right] => Thm.MK_COMB (proof left,proof right)
                 | _ => raise ERR "execute" "incorrect child schema"
-              (* Only the actual recorded constructor may justify this
-                 bridge. Existing child proofs already retain exact original
-                 and predicted endpoint objects. Graph IDs are not rewrites. *)
-              val _ = case (children,G.view graph node) of
-                  ([],G.Constant _) => () | ([],G.Variable _) => ()
-                | ([],G.Application _) =>
-                    if Option.isSome (natural (G.representative graph node))
-                      orelse Option.isSome
-                        (integer (G.representative graph node)) then ()
-                    else raise Declined
-                | ([],_) => raise Declined
-                | ([left,right],G.Application (f,x)) =>
-                    if left = f andalso right = x then () else raise Declined
-                | _ => raise Declined
               val congruence = align (G.representative graph node)
                 input congruence
               val checked = if not reduce then congruence else let
@@ -470,28 +438,15 @@ struct
             in proofs := Redblackmap.insert
               (!proofs,G.node_id node,checked) end
           val _ = List.app step steps
-          val theorem = Drule.EQT_ELIM (proof root)
-          val _ = if clean theorem andalso Portable.pointer_eq
-              (Thm.concl theorem,G.representative graph root) then () else
-            raise ERR "execute" "closed original Source differs"
-        in SOME (root,theorem) end
+        in SOME (root,Drule.EQT_ELIM (proof root)) end
         handle Declined => NONE
              | Feedback.HOL_ERR error =>
                  if SmtResource.is_resource_gate error then
                    raise Feedback.HOL_ERR error else NONE
-      val result = List.mapPartial run obligations
-      val _ = active plan
-    in result end
+    in List.mapPartial run obligations end
 
-  fun execute_complete
-      (plan as Plan {graph,scope,limit,...}) {roots,epoch,symbols}
-      {check_type} =
+  fun execute_complete (Plan {graph,limit,...}) roots {check_type} =
     let
-      fun guard () =
-        (G.validate_scope graph scope;
-         if Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-         then () else raise ERR "execute" "complete declarations retired")
-      fun check ty = (guard ();check_type ty;guard ())
       (* Every original raw AND inclusive metric was admitted in prepare.
          Count-only projection now checks all annotation incidences, including
          each binder's range before standard count_body's REFL/Beta. Marker
@@ -504,30 +459,24 @@ struct
                   raise ERR "execute" "complete operand changed size"
                 else let
                   val ty = Term.type_of term
-                  val _ = check ty
+                  val _ = check_type ty
                 in if Term.is_comb term then
                     let val (f,x) = Term.dest_comb term in
                       walk (f :: x :: rest) (count+1) end
                   else if Term.is_abs term then
                     let
                       val (domain,range) = Type.dom_rng ty
-                      val _ = check domain
-                      val _ = check range
+                      val _ = check_type domain
+                      val _ = check_type range
                     in walk (SmtReplayImport.count_body term :: rest)
                       (count+1) end
                   else walk rest (count+1)
                 end
         in walk [original] 0 end
-      val _ = active plan
-      val _ = guard ()
       (* Complete this callback phase for the whole portfolio before EVAL.
          Caller exceptions are outside the ordinary conversion-failure path. *)
-      val _ = List.app (fn root =>
-        (visible graph scope root;annotations (G.representative graph root)))
-        roots
+      val _ = List.app (annotations o G.representative graph) roots
       val _ = if null roots then () else annotations boolSyntax.T
-      val _ = active plan
-      val _ = guard ()
       fun evaluate source = SOME (bossLib.EVAL source)
         handle Conv.UNCHANGED => NONE
              | Feedback.HOL_ERR error =>
@@ -543,12 +492,9 @@ struct
           (fn () => raise Declined)
       fun run root =
         let
-          val _ = guard ()
-          val _ = visible graph scope root
           val source = G.representative graph root
         in case evaluate source of NONE => NONE
           | SOME evaluated => let
-              val _ = guard ()
               val _ = if clean evaluated andalso
                 boolSyntax.is_eq (Thm.concl evaluated) then ()
                 else raise Declined
@@ -560,12 +506,7 @@ struct
               val _ = if Portable.pointer_eq (left,source) then () else
                 if bounded_native limit left then annotations left
                 else raise Declined
-              val _ = guard ()
-              val theorem = Drule.EQT_ELIM (align source evaluated)
-              val _ = if clean theorem andalso Portable.pointer_eq
-                  (Thm.concl theorem,source) then () else
-                raise ERR "execute" "closed original complete Source differs"
-            in SOME (root,theorem) end
+            in SOME (root,Drule.EQT_ELIM (align source evaluated)) end
         end handle Declined => NONE
       (* Duplicate occurrences retain their slots, but fixed computation
          and its checked witness are shared within this one execution. *)
@@ -580,8 +521,6 @@ struct
                   (!proofs,G.node_id root,result)
               in result end
         in List.mapPartial once roots end
-      val _ = guard ()
-      val _ = active plan
     in result end
 
   fun execute (plan as Plan {complete,...}) checks =

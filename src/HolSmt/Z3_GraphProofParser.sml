@@ -108,19 +108,10 @@ struct
     | let_entry _ = raise ERR "parse" "malformed let binding"
 
   type 'a policy_observations =
-    {type_of:'a -> Type.hol_type,same_identity:'a * 'a -> bool,
-     guard_alias_scope:G.scope * 'a -> unit,
-     alias_entry:G.scope * 'a -> {key:int,visible:unit -> bool}}
+    {type_of:'a -> Type.hol_type,same_identity:'a * 'a -> bool}
 
   fun graph_observations graph : G.node policy_observations =
-    {type_of=G.type_of graph,same_identity=op=,
-     guard_alias_scope=fn (active,_) => G.validate_scope graph active,
-     alias_entry=fn (active,node) =>
-       let val declared = G.node_scope graph node
-           val _ = G.validate_scope graph declared
-           val id = G.node_id node
-       in {key=id,visible=fn () =>
-         G.scope_visible graph active declared} end}
+    {type_of=G.type_of graph,same_identity=op=}
 
   fun policy_description version =
     {solver = "Z3", version = version, policy = F.Z3,
@@ -274,48 +265,9 @@ struct
                   (* Reparse through the actual current lexical dictionary.
                      Only that exact owned alias may retain its RHS syntax. *)
                   val actual = term session aliases raw
-                  val active = #scope actual
-                  val _ = (#guard_alias_scope observations)
-                    (active,#node actual)
                   val _ = if (#same_identity observations)
                       (#node actual,#node retained) then () else
                     error "recorded term alias changed its owned node"
-                  val seen = ref (Redblackset.empty Int.compare)
-                  fun validate node =
-                    let
-                      val {key=id,visible} =
-                        (#alias_entry observations) (active,node)
-                    in if Redblackset.member (!seen,id) then () else
-                      let val _ = if visible () then () else
-                            error "recorded alias child escapes scope"
-                      in seen := Redblackset.add (!seen,id) end
-                    end
-                  (* Lookup checks the actual frame and exact alias node.
-                     Inspect only syntax used by clause_occurrences/literal;
-                     unused let RHSs and binder interiors stay boundaries. *)
-                  fun literal (P.ConstructionOccurrence
-                      {value,role,token,children,...}) =
-                    (validate value;
-                     case (role,token,children) of
-                       (P.ConstructionApplication,"not",[child]) =>
-                         validate (P.construction_value child)
-                     | (P.ConstructionApplication,"~",[child]) =>
-                         validate (P.construction_value child)
-                     | _ => ())
-                  fun clause (entry as P.ConstructionOccurrence
-                      {value,role,token,children,...}) =
-                    (validate value;
-                     case role of P.ConstructionLet _ =>
-                       (case List.rev children of body :: _ => clause body
-                        | [] => literal entry)
-                     | P.ConstructionAnnotation =>
-                       (case children of [body] => clause body
-                        | _ => literal entry)
-                     | P.ConstructionApplication =>
-                       if token = "or" then List.app literal children
-                       else literal entry
-                     | _ => literal entry)
-                  val _ = clause (#occurrence retained)
                 in Term {node = #node actual,scope = #scope actual,
                   binder_blocks = #binder_blocks actual, source_syntax = NONE,
                   occurrence = #occurrence retained} end

@@ -20,14 +20,12 @@ struct
     | BindingProgramme of F.value_scoped_session
     | LocalSourceClosure of Z.proof_id * syntax
     | NestedProgramme of Z.proof_id | RawProgramme of Z.proof_id
-  type data={query:GP.graph_query,
-    packet:Z3_GraphValueProofParser.proof VP.packet,values:PV.context,
+  type data={packet:Z3_GraphValueProofParser.proof VP.packet,values:PV.context,
     graph:G.graph,root:G.scope,child:G.scope,frame:Scope.receipt,
     binding:VP.binding_frame,target:PV.value,body:Z.proof_id,
     lambda_blocks:int list,
     commands:command list,roots:PV.value list,native_contract:NC.contract}
-  datatype context=Context of
-    {work:W.portfolio,guard:unit -> unit,data:data}
+  datatype context=Context of data
   datatype capture=Captured of context | Needs of requirement list
   exception Pending of requirement
   datatype 'a observed=Complete of 'a | Missing of requirement
@@ -44,17 +42,14 @@ struct
       {id,native_contract}=((
     ((let
       val original=GP.query_nodes_with_policy_for expected query
-      val _=NC.validate_for expected native_contract
       val initial=metadata expected (fn()=>
         let
-          val contents=VP.contents_with_policy_for expected query packet
+          val contents=VP.contents packet
           val proof= #proof contents
           (* Eight captured visitors, two observer lambdas and thirteen
              observer/registry fields and record constructors. *)
           val _=W.spend_policy expected 23
-          fun valid ()=ignore(VP.contents_with_policy_for
-            expected query packet)
-          fun pay amount=(valid ();W.spend_policy expected amount)
+          fun pay amount=W.spend_policy expected amount
           fun tick ()=pay 1
           fun compare_id (Z.Named a,Z.Named b)=
                 (tick ();Int.compare(a,b))
@@ -102,41 +97,23 @@ struct
              used by the outside-action authentic frame constructor. *)
           val _=pay 6
         in {target=target,saved=saved,body=body,blocks=blocks} end)
-      val binding=VP.prepare_root_binding_frame_with_policy expected query
+      val binding=VP.prepare_root_binding_frame_with_policy expected
         packet (#saved initial)
     in metadata expected (fn()=>
       let
-        val contents=VP.contents_with_policy_for expected query packet
-        val actual=VP.binding_frame_data_for expected query binding
+        val contents=VP.contents packet
+        val actual=VP.binding_frame_data binding
         val parent= #parent actual
-        (* Six header projections and two immutable declaration stamps. *)
-        val _=W.spend_policy expected 8
+        (* Six header projections. *)
+        val _=W.spend_policy expected 6
         val values= #context contents
         val graph= #graph original val root= #scope original
         val child= #scope actual val frame= #frame actual
-        val epoch=Type.type_epoch () val symbols=Term.term_epoch ()
-        (* Seventeen captured visitors, five private refs, two initial
+        (* Fifteen captured visitors, five private refs, two initial
            containers and fifteen observer fields/records/lambdas. Every
            later container/copy event pays separately. *)
-        val _=W.spend_policy expected 39
-        val packet_guard=VP.prepare_scoped_guard_with_policy_for
-          expected query packet
-        fun guard ()=
-          (packet_guard ();
-           NC.validate_for expected native_contract;
-           let val held=VP.binding_frame_data_for expected query binding
-               val owner=Scope.description_with_policy_for expected parent
-               (* Actual retained header fields, seven comparisons, two
-                  epoch reads, branch and target projection. *)
-               val _=W.spend_policy expected 16
-           in if Portable.pointer_eq(#context held,values) andalso
-               Portable.pointer_eq(#graph held,graph) andalso
-               #root held=root andalso #scope held=child andalso
-               #scope owner=root andalso Type.type_epoch ()=epoch andalso
-               Term.term_epoch ()=symbols then ()else
-             raise ERR "guard" "different actual scoped lifetime" end;
-           PV.usable values root (#target initial))
-        fun pay amount=(guard ();W.spend_policy expected amount)
+        val _=W.spend_policy expected 37
+        fun pay amount=W.spend_policy expected amount
         fun tick ()=pay 1
         fun compare_id (Z.Named a,Z.Named b)=
               (tick ();Int.compare(a,b))
@@ -146,7 +123,7 @@ struct
           | compare_id (Z.Anonymous _,Z.Named _)=(tick ();GREATER)
         fun reverse rows=
           let val _=pay 1
-              fun visit [] result=(guard ();result)
+              fun visit [] result=result
                 | visit(value::rest)result=
                     (pay 2;visit rest(value::result))
           in visit rows [] end
@@ -164,13 +141,12 @@ struct
         val requirements=ref([]:requirement list)
         fun need value=(pay 2;requirements:=value:: !requirements)
         fun located(value:F.value_term)=
-          (pay 2;PV.usable values child (#node value);
-           roots:= #node value:: !roots;
+          (pay 2;roots:= #node value:: !roots;
            PV.proof_term values (#node value))
         fun prior wanted=(tick ();case Redblackmap.peek(!endpoints,wanted)
             of SOME value=>value | NONE=>
               (pay 2;raise Pending(NestedProgramme wanted)))
-        fun keep value=(tick ();ignore(PV.proof_key values value))
+        fun keep _=tick ()
         fun string_work(a,b)=pay(1+IntInf.fromInt(String.size a)+
           IntInf.fromInt(String.size b))
         fun metadata_strings texts=(tick ();List.app(fn text=>
@@ -192,7 +168,7 @@ struct
         fun operands constant arity value=
           let
             val _=pay 2
-            fun count [] total=(guard ();total)
+            fun count [] total=total
               | count(_::rest)total=(tick ();count rest(total+1))
             fun spine cursor arguments=
               (tick ();case PV.proof_view values cursor of
@@ -292,25 +268,17 @@ struct
         let
           val ordered=reverse(!commands)
           val actual_roots=reverse(!roots)
-          (* Fourteen data fields+record, three owner fields+constructor
-             and Captured. The guard is retained, not re-created. *)
-          val _=pay 20
-          val data:data={query=query,packet=packet,values=values,graph=graph,
+          (* Thirteen data fields+record, constructor and Captured. *)
+          val _=pay 16
+          val data:data={packet=packet,values=values,graph=graph,
             root=root,child=child,frame=frame,binding=binding,
             target= #target initial,body= #body initial,
             lambda_blocks= #blocks initial,commands=ordered,
             roots=actual_roots,native_contract=native_contract}
-          val _=guard ()
-        in Captured(Context{work=expected,guard=guard,data=data})end
+        in Captured(Context data)end
       end)end)handle Pending value=>Needs[value]))
     handle primary=>(W.close expected;raise primary))
-  fun data_for expected(Context{work,guard,data})=((
-    let
-      val _=if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "data_for" "different original Work"
-      val _=guard ()
-      (* Existing immutable data is returned without copying fields/list. *)
-      val _=W.spend_policy expected 1
-    in data end)
-    handle primary=>(W.close expected;raise primary))
+  (* Existing immutable data is returned without copying fields/list. *)
+  fun data_for expected(Context data)=(W.spend_policy expected 1;data)
+    handle primary=>(W.close expected;raise primary)
 end

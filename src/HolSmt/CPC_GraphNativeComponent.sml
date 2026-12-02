@@ -12,9 +12,7 @@ struct
   datatype plan = Plan of
     {graph : G.graph,scope : G.scope,target : G.node,
      certificate : C.certificate,template_limit : int}
-  fun active (Plan {graph,scope,...}) = G.validate_scope graph scope
-  fun roots (plan as Plan {certificate,...}) =
-    (active plan;C.roots certificate)
+  fun roots (Plan {certificate,...}) = C.roots certificate
   fun same node nodes = List.exists (fn other => other = node) nodes
   fun named graph theory name arity node =
     case Rules.spine graph node of SOME (head,args) =>
@@ -32,11 +30,9 @@ struct
                   walk (f :: x :: rest) (n+1) end
               else walk rest (n+1)
     in if limit < 0 then NONE else walk [term] 0 end
-  datatype admission = Admission of
-    {graph : G.graph,scope : G.scope,execute : unit -> plan}
+  datatype admission = Admission of {execute : unit -> plan}
   fun prepare {graph,scope,target,template_limit,check_type} =
     let
-      val _ = G.validate_scope graph scope
       val _ = if template_limit > 0 then () else
         raise ERR "discover" "nonpositive native template limit"
       val (left,right) = case Rules.equality graph target of SOME pair => pair
@@ -80,10 +76,6 @@ struct
       val retained_fields = List.filter
         (fn node => not (same node literal_roots)) fields
       val nodes = G.block_reachable graph [target]
-      fun visible node =
-        if G.scope_visible graph scope (G.node_scope graph node) then () else
-          raise ERR "discover" "native component captures an unavailable ID"
-      val _ = List.app visible nodes
       val _ = List.app (fn node => case G.view graph node of
           G.OpaqueRetained => raise Unsupported
         | G.AdmittedBinder _ => raise Unsupported
@@ -166,7 +158,6 @@ struct
           literal fraction_zero 0 (G.type_of graph fraction) then () else
         raise Unsupported
       fun execute () = let
-      val _ = G.validate_scope graph scope
       (* Genuine checked law, on fixed schematic fields only. Never rewrite
          or match an expanded actual floating-point source representative. *)
       val law = if nan then Thm.TRANS law
@@ -223,16 +214,14 @@ struct
          template_limit = template_limit,check_type = check_type,prove = prove}
     in SOME (Plan {graph = graph,scope = scope,target = target,
       certificate = certificate,template_limit = template_limit}) end
-      in SOME (Admission {graph = graph,scope = scope,
-        execute = fn () => valOf (execute ())}) end
+      in SOME (Admission {execute = fn () => valOf (execute ())}) end
     handle Unsupported => NONE
-  fun discover_prepared (Admission {graph,scope,execute}) =
-    (G.validate_scope graph scope;execute ())
+  fun discover_prepared (Admission {execute}) = execute ()
   fun discover input = case prepare input of NONE => NONE
     | SOME admission => SOME (discover_prepared admission)
     handle Unsupported => NONE
-  fun assemble block (plan as Plan {certificate,...}) =
-    (active plan;C.assemble block certificate [])
+  fun assemble block (Plan {certificate,...}) =
+    C.assemble block certificate []
   fun prove input = case discover input of NONE => NONE
     | SOME (plan as Plan {graph,scope,target,template_limit,...}) =>
         let val block = P.freeze graph

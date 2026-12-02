@@ -1,4 +1,4 @@
-(* One genuine shared graph serialization, bound to its exact checked input. *)
+(* One genuine shared graph serialization of a checked input. *)
 signature SmtLib_GraphQueryEmission =
 sig
   type receipt
@@ -67,13 +67,11 @@ sig
      options:SmtLib_TranslationEmissions.options,prefix:string,
      open_opaque:SmtReplayGraph.scope -> SmtReplayGraph.node -> unit} ->
     receipt
-  val describe_for : SmtReplayInvocationWork.portfolio ->
-    SmtLib_GraphPreprocess.graph_query -> receipt -> description
+  val describe_for : receipt -> description
 
   (* Stream the immutable fragments without concatenating a whole script.
-     Each sink callback is guarded on entry and return; callback Primary
-     retires this same Work and escapes unchanged. The receipt binds input
-     and bytes, not theorem/Source permission or a new work allowance. *)
-  val write_for : SmtReplayInvocationWork.portfolio ->
-    SmtLib_GraphPreprocess.graph_query -> receipt -> (string -> unit) -> unit
+     A sink Primary retires the emitting Work and escapes unchanged. The
+     receipt binds bytes, not theorem/Source permission or a new work
+     allowance. *)
+  val write_for : receipt -> (string -> unit) -> unit
 end

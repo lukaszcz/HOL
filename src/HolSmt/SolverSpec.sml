@@ -178,13 +178,8 @@ structure SolverSpec = struct
   fun write_input path (write : input_writer) =
     let
       val stream = TextIO.openOut path
-      val active = ref true
-      fun output fragment =
-        if !active then TextIO.output (stream,fragment) else
-          raise Feedback.mk_HOL_ERR "SolverSpec" "write_input"
-            "solver input writer expired"
+      fun output fragment = TextIO.output (stream,fragment)
       val outcome = Exn.capture write output
-      val _ = active := false
       val cleanup = Exn.capture TextIO.closeOut stream
     in case outcome of Exn.Exn primary => raise primary
       | Exn.Res () => Exn.release cleanup

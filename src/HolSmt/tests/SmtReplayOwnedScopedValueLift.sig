@@ -19,8 +19,8 @@ sig
      opaque plan; no caller body, native proof or generalization flag. *)
   val execute_in_action : SmtReplayInvocationWork.portfolio -> plan ->
     SmtReplayProof.closed_fact
-  (* SAME action, immutable ports from the authentic packet/Bind. *)
-  val data_for : SmtReplayInvocationWork.portfolio -> plan ->
+  (* Immutable ports from the authentic packet/Bind. *)
+  val data_for : plan ->
     {query:SmtLib_GraphPreprocess.graph_query,
      context:SmtLib_GraphParserValue.context,
      frame:SmtReplayOwnedScopeReceipt.receipt,

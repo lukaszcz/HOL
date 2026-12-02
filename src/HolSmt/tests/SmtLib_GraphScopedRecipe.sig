@@ -7,7 +7,7 @@ sig
     {template : Term.term,holes : Term.term list,template_limit : int,
      check_type : Type.hol_type -> unit} -> recipe
   (* Generic template types are matched/instantiated while still small.
-     All operands require bounded known size/FV IDs and visible owners.
+     All operands require bounded known size/FV IDs.
      The observer is for fixture instrumentation; opened scopes are closed
      on success and failure. No actual operand term is bulk instantiated. *)
   val construct : SmtReplayGraph.graph -> SmtReplayGraph.scope -> recipe ->

@@ -35,13 +35,11 @@ sig
   val instance_condition_for : SmtReplayInvocationWork.portfolio ->
     instance -> int -> {node : SmtReplayGraph.node,
       child : SmtReplayGraph.closure_child,traversal : SmtReplayGraph.scope}
-  val instance_target_for : SmtReplayInvocationWork.portfolio -> instance ->
+  val instance_target_for : instance ->
     {node : SmtReplayGraph.node,child : SmtReplayGraph.closure_child,
      caller : SmtReplayGraph.scope,traversal : SmtReplayGraph.scope}
-  val instance_fact_for : SmtReplayInvocationWork.portfolio -> instance
-    -> SmtReplayProof.closed_fact
-  val validate_for : SmtReplayInvocationWork.portfolio -> matched -> unit
-  val describe_for : SmtReplayInvocationWork.portfolio -> matched ->
+  val instance_fact_for : instance -> SmtReplayProof.closed_fact
+  val describe_for : matched ->
     {rule : Thm.thm,rule_index : int,terminal : terminal,
      type_bindings : (Type.hol_type * Type.hol_type) list,
      arguments : (SmtReplayGraph.node * SmtReplayGraph.node) list,

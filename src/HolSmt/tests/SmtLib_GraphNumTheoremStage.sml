@@ -14,25 +14,18 @@ struct
     normalized : G.node,filtered : bool}
   type law_gap = {head : G.node option,ordinal : int,original : Thm.thm,
     reason : string}
-  datatype plan = Plan of {graph : G.graph,scope : G.scope,
-    validation : GP.validation,laws : law_row list,
+  datatype plan = Plan of {validation : GP.validation,laws : law_row list,
     gaps : law_gap list,charged : int,template_limit : int}
-  fun active (Plan {graph,scope,...}) = G.validate_scope graph scope
-  fun validation (p as Plan {validation,...}) = (active p;validation)
-  fun laws (p as Plan {laws,...}) = (active p;laws)
-  fun gaps (p as Plan {gaps,...}) = (active p;gaps)
-  fun charged (p as Plan {charged,...}) = (active p;charged)
-  fun template_limit (p as Plan {template_limit,...}) =
-    (active p;template_limit)
+  fun validation (Plan {validation,...}) = validation
+  fun laws (Plan {laws,...}) = laws
+  fun gaps (Plan {gaps,...}) = gaps
+  fun charged (Plan {charged,...}) = charged
+  fun template_limit (Plan {template_limit,...}) = template_limit
   exception BinderLaw
 
   fun prepare_with_closed_laws graph scope sources
       {input_limit,template_limit,check_type,laws = supplied} =
     let
-      val _ = G.validate_scope graph scope
-      val _ = if Portable.pointer_eq (graph,S.owning_graph sources) andalso
-          scope = S.owning_scope sources then () else
-        raise ERR "prepare" "not the exact original Source owner"
       val _ = if input_limit > 0 andalso template_limit > 0 then () else
         raise ERR "prepare" "nonpositive original contract"
       val include_theorems = !SmtLib.include_theorems
@@ -57,9 +50,6 @@ struct
       (* Reserve original fact rows, transports, and query incidences before
          any stage proof/type callback. Duplicate occurrences still count. *)
       val _ = charge (2 * List.length assumptions + 4)
-      fun checked_type ty =
-        (G.validate_scope graph scope;check_type ty;
-         G.validate_scope graph scope)
       fun admit_law term =
         let fun walk [] = ()
               | walk (node :: rest) =
@@ -85,8 +75,6 @@ struct
       fun admit_node node =
         if Redblackset.member (!visited,G.node_id node) then () else
           let
-            val _ = if G.scope_visible graph scope (G.node_scope graph node)
-              then () else raise ERR "prepare" "foreign stage node"
             val _ = List.app (fn metric =>
               case G.unfolded_nodes graph metric input_limit node of
                 SOME n => if n <= input_limit then () else
@@ -95,7 +83,7 @@ struct
               [G.RawNodes,G.BinderInclusiveNodes]
             val _ = charge 1
             val _ = visited := Redblackset.add (!visited,G.node_id node)
-            val _ = checked_type (G.type_of graph node)
+            val _ = check_type (G.type_of graph node)
           in () end
       val input_nodes = G.block_reachable graph inputs
       val _ = if List.length input_nodes <= template_limit - !used then () else
@@ -112,7 +100,7 @@ struct
               let val _ = fixed [integerTheory.INT_LT,integerTheory.INT_LE,
                                  integerTheory.INT_INJ]
                   val proposal = SmtLib_GraphNumComparison.propose graph scope
-                    {template_limit = template_limit,check_type = checked_type}
+                    {template_limit = template_limit,check_type = check_type}
                   val _ = comparison := SOME proposal
               in proposal end
         in propose node end
@@ -123,7 +111,7 @@ struct
               let val _ = fixed [integerTheory.INT_ADD,integerTheory.INT_MUL,
                                  integerTheory.INT_EXP]
                   val proposal = SmtLib_GraphNumArithmetic.propose graph scope
-                    {template_limit = template_limit,check_type = checked_type}
+                    {template_limit = template_limit,check_type = check_type}
                   val _ = arithmetic := SOME proposal
               in proposal end
         in propose node end
@@ -165,12 +153,11 @@ struct
                 val _ = conversions := Redblackmap.insert
                   (!conversions,G.node_id node,value)
             in value end
-      fun normalized fact = F.transport graph scope
-        (conversion (F.endpoint fact)) fact
+      fun normalized fact = F.transport (conversion (F.endpoint fact)) fact
       val original_facts = List.tabulate (List.length assumptions,
-        fn index => normalized (F.original graph scope sources index))
+        fn index => normalized (F.original sources index))
       val denied_fact = normalized
-        (F.original graph scope sources (List.length assumptions))
+        (F.original sources (List.length assumptions))
       val query_goal = C.graph_result (conversion original_goal)
       val selected = ref (Redblackset.empty Int.compare)
       val fact_nodes = ref (Redblackset.empty Int.compare)
@@ -189,7 +176,7 @@ struct
             else ()
           val variables = Term.free_vars (Thm.concl theorem)
           val _ = charge (2 * List.length variables + 2)
-          val _ = List.app (checked_type o Term.type_of) variables
+          val _ = List.app (check_type o Term.type_of) variables
           val operands = List.map (G.variable graph scope G.RigidSource) variables
           val original = F.closed graph scope
             {theorem = theorem,holes = variables,operands = operands,
@@ -236,11 +223,10 @@ struct
       val _ = List.app enqueue (query_goal :: F.endpoint denied_fact ::
         List.map F.endpoint original_facts)
       val _ = close_dependencies ()
-      val validation = GP.from_portfolio (F.validate graph scope sources
+      val validation = GP.from_portfolio (F.validate graph sources
         {assumptions = original_facts @ List.rev (!facts),goal = query_goal,
          denied = denied_fact,template_limit = template_limit})
-      val _ = G.validate_scope graph scope
-    in Plan {graph = graph,scope = scope,validation = validation,
+    in Plan {validation = validation,
       laws = List.rev (!rows),gaps = List.rev (!missing),charged = !used,
       template_limit = template_limit} end
 

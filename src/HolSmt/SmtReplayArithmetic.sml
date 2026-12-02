@@ -33,20 +33,12 @@ struct
         if !(admission_scopes ()) = 0 then raise primary
         else raise TerminalAdmission primary
 
-  fun has_numeric_operand graph scope {inputs,observe} =
+  fun has_numeric_operand graph {inputs,observe} =
     let
-      fun header node =
-        (ignore (G.type_of graph node);
-         if G.scope_visible graph scope (G.node_scope graph node) then ()
-         else raise ERR "has_numeric_operand" "invisible arithmetic operand")
-      val _ = G.validate_scope graph scope
-      val _ = List.app header inputs
-      fun tick () = (G.validate_scope graph scope;observe ();
-        G.validate_scope graph scope)
-      fun compare pair = (tick ();Int.compare pair)
+      fun compare pair = (observe ();Int.compare pair)
       val seen = ref (Redblackset.empty compare)
       fun visit node =
-        (ignore (G.type_of graph node);tick ();
+        (observe ();
          if Redblackset.member (!seen,G.node_id node) then false else
            (seen := Redblackset.add (!seen,G.node_id node);
             (* Canon's SMT-sort predicate deliberately excludes HOL num.
@@ -203,21 +195,7 @@ struct
       {inputs,template_limit,observe,procedure} =
     let
       exception AdmissionCallback of exn
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
-      fun guard () =
-        (G.validate_scope graph scope;
-         if epoch = Type.type_epoch () andalso symbols = Term.term_epoch ()
-         then () else raise ERR "prove" "arithmetic declarations retired")
-      fun charge amount = (guard ();observe amount;guard ())
-      fun tick () = charge 1
-      fun authenticate node =
-        (ignore (G.type_of graph node);
-         if G.scope_visible graph scope (G.node_scope graph node) then ()
-         else raise ERR "prove" "arithmetic operand outside active scope")
-      fun visible node = (authenticate node;tick ())
-      (* Authenticate ALL roots before any ID lookup, callback or debit. *)
-      val _ = guard ()
-      val _ = List.app authenticate inputs
+      fun tick () = observe 1
       (* Type annotation work has the original primitive-Type allowance and
          diagnostic, NOT the local term-template limit. Check syntax only:
          arithmetic may discard a word with a polymorphic dimension. *)
@@ -228,7 +206,7 @@ struct
       val operand_variables = ref (Redblackmap.mkDict Int.compare)
       val visits = ref 0
       fun admit node =
-        (visible node;
+        (tick ();
          case Redblackmap.peek (!sizes,G.node_id node) of SOME size => size
          | NONE =>
              let
@@ -290,8 +268,7 @@ struct
         in null (Thm.hyp theorem) andalso null (Tag.axioms_of tag) andalso
           List.all (fn tag => tag = "DISK_THM") (#1 (Tag.dest_tag tag)) end
       fun finish node theorem =
-        let val _ = guard ()
-            val original = G.representative graph node
+        let val original = G.representative graph node
             val theorem = Thm.EQ_MP
               (Thm.ALPHA (Thm.concl theorem) original) theorem
         in {theorem = theorem,node = node} end
@@ -370,10 +347,9 @@ struct
             (case SmtReplayImport.bounded_raw_size_with_type_check_observed
                 {check_type=check_type,observe=tick,limit=template_limit}
                 (Thm.concl theorem) of
-               SOME count => charge (IntInf.fromInt count)
+               SOME count => observe (IntInf.fromInt count)
              | NONE => raise ERR "prove"
                  "arithmetic operator schema exceeds local admission")
-          val _ = guard ()
           val realized = SmtReplayRuleObservation.INST substitution theorem
         in finish node realized end
       fun binder_schema () =
@@ -425,8 +401,7 @@ struct
                  let
                    (* Legacy constructors retain authentic child IDs too.
                       Reading them grants no construction/rehome permission
-                      in an inferred body frame. Present closure records
-                      still pass their ordinary lifetime guards. *)
+                      in an inferred body frame. *)
                    val (binder,binder_term,body) =
                      case G.recorded_binder_closure graph
                          (G.node_scope graph node) node of
@@ -464,7 +439,7 @@ struct
           val syntax = ref (Redblackmap.mkDict Int.compare)
           fun operand node = #2 (Redblackmap.find (holes,G.node_id node))
           fun expose node =
-            (visible node;
+            (tick ();
              case Redblackmap.peek (!syntax,G.node_id node) of
                SOME term => term
              | NONE =>
@@ -505,7 +480,7 @@ struct
           val node = C.graph_schema_source schema
           val conversion = C.graph_schema_leaf graph scope
             {schema=schema,observe=tick}
-          val equality = case C.realize_typed_root_schema graph scope
+          val equality = case C.realize_typed_root_schema graph
               template_limit conversion of SOME theorem => theorem
             | NONE =>
                 let val block = P.freeze graph

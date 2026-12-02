@@ -2613,8 +2613,7 @@ local
         end
       fun source frame token parse =
         let
-          (* Capture backend kind while live. Recovery must never validate
-             a context already retired by the primary parse failure. *)
+          (* Capture backend kind before the parse can close the frame. *)
           val native = not (Option.isSome (B.frame_scope backend frame))
         in let
           val binding_type = B.binding_type_lookup backend frame

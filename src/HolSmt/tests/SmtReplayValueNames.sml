@@ -6,12 +6,12 @@ struct
   type value=PV.value
   type syntax=PV.proof_term
   type ('a,'b) mapper=('a -> 'b) -> 'a list -> 'b list
-  fun allocate guard step spend context key
+  fun allocate step spend context key
       (native:SmtReplayNativeContract.limits) check_type error
       append_values append_terms copy_values copy_schemas
       all_formals roots source_values reachable =
     let
-      fun pay amount=(guard ();spend amount)
+      fun pay amount=spend amount
       fun compare_int (a,b)=(pay 1;Int.compare (a,b))
       val names=ref (Redblackmap.mkDict compare_int)
       fun compare_name (left,right)=
@@ -101,7 +101,7 @@ struct
         let val _=step () val ty=PV.proof_type_of context value
             val _=ignore (N.type_weight_using pay (error "native")
               (IntInf.fromInt (#type_work_limit native)) ty)
-            val _=check_type ty val _=guard ()
+            val _=check_type ty
             val name=fresh ty
             val _=pay 1
         in names:=Redblackmap.insert (!names,key value,name) end

@@ -17,8 +17,7 @@ sig
      SOME must be its registered view. No universal whole-tree bound. *)
   val initial_assumption : SmtReplayInvocationWork.portfolio ->
     {occurrence : int,view : SmtReplayGraph.source option} -> focus
-  (* Each constructor owns one SAME Work action; metadata validation below
-     is allowed Busy/Idle and does not create another action or allowance. *)
+  (* Each constructor owns one SAME Work action. *)
   (* Exact closed stock auxiliary; -2 is not a Source occurrence. *)
   (* Constructed antecedent DATA, not an asserted Source or proof of it. *)
   val initial_condition : SmtReplayInvocationWork.portfolio ->
@@ -32,7 +31,6 @@ sig
      cap override. Applicable local producers still quote their old cap. *)
   val generated_compact : expected -> focus ->
     SmtReplayOwnedLargeProofCore.result -> focus
-  val validate_for : expected -> focus -> unit
   val describe_for : expected -> focus ->
     {node : SmtReplayGraph.node,child : SmtReplayGraph.closure_child,
      category : category,source_limit : int,occurrence : int}
@@ -48,7 +46,6 @@ sig
   val initial_law_with_policy : SmtReplayInvocationWork.portfolio ->
     {owner:SmtLib_CarrierLaws.policy_owner,natural:bool,universal:bool} ->
     policy_focus
-  val validate_with_policy_for : expected -> policy_focus -> unit
   val describe_with_policy_for : expected -> policy_focus ->
     {node:SmtReplayGraph.node,child:SmtReplayGraph.closure_child,
      category:category,source_limit:SmtReplayResourcePolicy.limit,
@@ -73,8 +70,7 @@ sig
     | CurrentAssumption of IntInf.int
   (* Caller owns the SAME Work action. The exact retained validation and
      current position supply Generated provenance; the positive goal is
-     syntax only, never a Source fact. Every use rechecks the immutable
-     backing, owner, scopes and declaration lifetime. This DEFERRED metric
+     syntax only, never a Source fact. This DEFERRED metric
      admits no whole query or native action: actual operation/body/Hyp
      quotes must still use the existing output and native-contract bounds.
      Current assumption indices are zero-based current occurrences, not

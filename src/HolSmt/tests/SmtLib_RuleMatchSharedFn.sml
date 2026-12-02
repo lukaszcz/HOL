@@ -1,9 +1,9 @@
 (* Compile, prepare and instantiate steps shared by the rule matchers.  The
    closure-tree walk comes from SmtLib_RuleMatchTreeFn, applied here to the
    same owner.  Each matcher keeps its own owner, schema, match and instance
-   datatypes, its validation, its result constructors and its diagnostic
-   origin; this functor takes the owner's operations as arguments and runs
-   every metered step in the order the matchers always ran it. *)
+   datatypes, its result constructors and its diagnostic origin; this
+   functor takes the owner's operations as arguments and runs every
+   metered step in the order the matchers always ran it. *)
 signature SmtLib_RuleMatchSharedOwner =
 sig
   include SmtLib_RuleMatchOwner
@@ -41,23 +41,21 @@ sig
   datatype canonical =
       (* Bridge the rule through the owner's Scope: TRANS, then EQ_MP. *)
       Bridge
-      (* The owner proves its own provenance (the thunk raises otherwise). *)
-    | Provenance of (unit -> unit)
+      (* The rule is the owner's own fact, used as it is. *)
+    | Provenance
   (* The text of every refusal `instantiate` raises, spelt by its owner. *)
   type words =
     {fname : string,quota : string,template : string,portfolio : string,
      collapsed : string,operand : string}
   (* The wording of the matchers over the ordinary Work. *)
   val plain_words : words
-  val same_owner : string -> owner -> owner -> unit
   val leaves : owner -> string -> Walk.tree -> leaf list
   (* Metered walk over a rule list: `per_rule` turns the closure tree of the
      index-th rule into the owner's schemas. *)
   val compile_rules : owner ->
-    {caller : string,scope : SmtReplayGraph.scope,original_changed : string,
+    {caller : string,scope : SmtReplayGraph.scope,
      length_mismatch : string,originals : Thm.thm list,
      facts : SmtReplayProof.closed_fact list,
-     validate_fact : SmtReplayProof.closed_fact -> unit,
      per_rule : int -> Thm.thm -> Walk.tree -> 'a list} -> 'a list
   val search : owner ->
     {binders : SmtReplayGraph.node list,free : SmtReplayGraph.node list,
@@ -66,10 +64,6 @@ sig
      traversal : SmtReplayGraph.scope,
      target : SmtReplayGraph.closure_child,
      admit_target : Walk.tree -> unit} -> found
-  val validate_match : owner -> string ->
-    {known : bool,rulescope : SmtReplayGraph.scope,whole : Walk.tree,
-     caller : SmtReplayGraph.scope,traversal : SmtReplayGraph.scope,
-     target : Walk.tree} -> unit
   val describe :
     {rule : Thm.thm,index : int,binders : SmtReplayGraph.node list,
      free : SmtReplayGraph.node list,conditions : Walk.tree list,
@@ -84,7 +78,7 @@ sig
      missing_arguments : SmtReplayGraph.node list,
      target : SmtReplayGraph.node,output : Walk.profile option}
   val instantiate : owner -> regime ->
-    {words : words,validate : unit -> unit,used : bool ref,
+    {words : words,used : bool ref,
      check_type : Type.hol_type -> unit,whole : Walk.tree,rule : Thm.thm,
      free : SmtReplayGraph.node list,operations : operation list,
      terminal : terminal,left : Walk.tree,right : Walk.tree option,
@@ -93,14 +87,10 @@ sig
      arguments : (SmtReplayGraph.node * Walk.tree) list,
      canonical : canonical} ->
     {theorem : Thm.thm,proof : SmtReplayProof.closed_fact}
-  (* The closed fact of an instance after the owner's match validation and
-     the regime's closed-fact validation; any refusal retires the Work. *)
-  val fact_of : owner -> regime ->
-    {validate_match : unit -> unit,traversal : SmtReplayGraph.scope,
-     proof : SmtReplayProof.closed_fact} -> SmtReplayProof.closed_fact
+  (* A refusal retires the Work. *)
   val condition_of : owner -> regime -> string ->
-    {validate_match : unit -> unit,traversal : SmtReplayGraph.scope,
-     proof : SmtReplayProof.closed_fact,index : int} ->
+    {traversal : SmtReplayGraph.scope,proof : SmtReplayProof.closed_fact,
+     index : int} ->
     {node : SmtReplayGraph.node,child : SmtReplayGraph.closure_child,
      traversal : SmtReplayGraph.scope}
   val target_of : Walk.tree -> SmtReplayGraph.scope ->
@@ -108,8 +98,7 @@ sig
     {node : SmtReplayGraph.node,child : SmtReplayGraph.closure_child,
      caller : SmtReplayGraph.scope,traversal : SmtReplayGraph.scope}
   val pattern : owner -> string ->
-    {known : bool,rulescope : SmtReplayGraph.scope,whole : Walk.tree,
-     left : Walk.tree,right : Walk.tree option} ->
+    {left : Walk.tree,right : Walk.tree option} ->
     {left : Term.term,right : Term.term}
 end
 
@@ -139,7 +128,7 @@ struct
     | Found of
         {target : tree,types : (Type.hol_type * Type.hol_type) list,
          arguments : (G.node * tree) list,output : profile option}
-  datatype canonical = Bridge | Provenance of (unit -> unit)
+  datatype canonical = Bridge | Provenance
   type words =
     {fname : string,quota : string,template : string,portfolio : string,
      collapsed : string,operand : string}
@@ -151,10 +140,6 @@ struct
        operand = "proved instance differs from matched operand"}
   exception Mismatch
   exception CapturesBinder
-
-  fun same_owner message owner other =
-    if Portable.pointer_eq (owner,other) then () else
-      raise A.err "same_owner" message
 
   (* Peel the forall, conjunction and implication routes off a rule root. *)
   fun leaves owner caller whole =
@@ -203,17 +188,13 @@ struct
                       operations = List.rev operations} :: collected end))
     in List.rev (peel [] [] [] whole []) end
 
-  fun compile_rules owner {caller,scope,original_changed,length_mismatch,
-      originals,facts,validate_fact,per_rule} =
+  fun compile_rules owner {caller,scope,length_mismatch,originals,facts,
+      per_rule} =
     let val graph = A.graph owner
         fun loop [] [] _ = []
           | loop (rule::rest) (fact::more) index =
             let val _ = A.tick owner
                 val n = P.closed_node fact
-                val _ = validate_fact fact
-                val _ = if Portable.pointer_eq
-                  (rule,P.closed_original fact) then () else
-                  raise A.err caller original_changed
                 val root = G.closure_root graph scope n
                 val whole = tree owner scope scope root
             in per_rule index rule whole @ loop rest more (index+1) end
@@ -226,7 +207,6 @@ struct
   fun search owner {binders,free,rigid_types,left,right,caller,traversal,
       target,admit_target} =
     let val graph = A.graph owner
-        val _ = A.active owner
         val variables = binders @ free
         val actual = tree owner caller traversal target
         val _ = admit_target actual
@@ -330,35 +310,7 @@ struct
             in Found {target = actual,types = List.rev (!types),
               arguments = List.rev (!arguments),output = output} end)
            handle Mismatch => Missed | CapturesBinder => HigherOrder)
-        val _ = A.active owner
     in result end
-
-  (* Every retained descendant is checked, not just the root node. No
-     callback can turn a completed subtree into a cross-callback cache. *)
-  fun retained owner caller value =
-    let val graph = A.graph owner val d = data value
-        val _ = G.validate_scope graph caller
-        val _ = G.validate_scope graph (#frame d)
-        val _ = if G.closure_child_node graph caller (#child d) = #node d
-          then () else raise A.err "retained" "closure identity changed"
-    in case #shape d of
-        Atom => ()
-      | App (f,x) => (retained owner caller f;retained owner caller x)
-      | Lam {body,...} => retained owner caller body end
-
-  fun validate_match owner caller_name {known,rulescope,whole,caller,
-      traversal,target} =
-    let val graph = A.graph owner val scope = A.scope owner
-    in (if known then () else
-          raise A.err caller_name "foreign Work match";
-        A.active owner;
-        G.validate_scope graph caller;G.validate_scope graph traversal;
-        if G.scope_visible graph caller scope andalso
-            G.scope_visible graph traversal caller andalso
-            G.scope_visible graph traversal
-              (G.node_scope graph (node target))
-          then () else raise A.err caller_name "invisible retained match";
-        retained owner rulescope whole;retained owner caller target) end
 
   fun describe {rule,index,binders,free,conditions,terminal,types,arguments,
       target,output} =
@@ -377,7 +329,7 @@ struct
     | Native of {work : W.portfolio,native : NC.limits}
   fun resolve (Plain work) = Ordinary work
     | resolve (Policied {work,contract}) =
-        Native {work = work,native = NC.for_work work contract}
+        Native {work = work,native = NC.for_work contract}
 
   (* Limits and charges of the instantiating owner's Work.  The int regime
      compares plain ints; the policy regime also consults its policy caps and
@@ -404,16 +356,14 @@ struct
             RP.allows (W.remaining_policy work) quote,
           debit = fn quote => W.spend_policy work quote} end
 
-  fun instantiate owner regime {words,validate,used,check_type,whole,rule,
-      free,operations,terminal,left,right,target,traversal,types,arguments,
+  fun instantiate owner regime {words,used,check_type,whole,rule,free,
+      operations,terminal,left,right,target,traversal,types,arguments,
       canonical} =
     let
       val graph = A.graph owner val scope = A.scope owner
       val {fname,quota,template,portfolio,collapsed,operand} = words
       val err = A.err fname
-      val _ = A.active owner
       val _ = if !used then raise err "match already consumed" else ()
-      val _ = validate ()
       val _ = used := true
       val resolved = resolve regime
       val {limit,output_cap,template_cap,allows_output,allows_template,
@@ -563,16 +513,12 @@ struct
           n + #raw p + #inc p + #ann p) (0 : IntInf.int) (!forecasts)
       val _ = if quote <= limit andalso allows_quote quote then debit quote
         else raise err portfolio
-      fun guard action =
-        (validate ();
-         let val result = action ()
-         in validate ();result end)
       (* No future type constructor, policy or proof before all result
          grammars and repeated annotations have been prepared/debited. *)
       val substitution = List.map
         (fn (redex,residue) => {redex = redex,residue = residue}) types
-      val checked_types = List.map (fn ty =>
-        guard (fn () => Type.type_subst substitution ty)) (!annotations) @
+      val checked_types =
+        List.map (Type.type_subst substitution) (!annotations) @
           !actual_annotations
       (* Domains are ONLY original free-variable nodes; ranges come ONLY
          from this completed match. No caller substitution is admitted.
@@ -580,115 +526,95 @@ struct
       val free_terms = List.mapPartial (fn binder =>
         case find (op =) binder arguments of NONE => NONE
         | SOME value =>
-          let val original = guard (fn () => G.representative graph binder)
-              val typed = guard (fn () => Term.inst substitution original)
-              val target = guard (fn () => G.representative graph (node value))
+          let val original = G.representative graph binder
+              val typed = Term.inst substitution original
+              val target = G.representative graph (node value)
           in SOME {redex = typed,residue = target} end) free
       fun unique [] = ()
         | unique ({redex,residue}::rest) =
           (List.app (fn {redex = other,residue = target} =>
-             if guard (fn () => Term.term_eq redex other) then
-               if guard (fn () => Term.aconv residue target) then () else
+             if Term.term_eq redex other then
+               if Term.aconv residue target then () else
                  raise err collapsed
              else ()) rest;unique rest)
       val _ = unique free_terms
-      val _ = List.app (fn ty => guard (fn () => check_type ty)) checked_types
+      val _ = List.app check_type checked_types
       val canonical = case canonical of
           Bridge =>
-            let val (imported,opened) = guard (fn () =>
+            let val (imported,opened) =
                   G.imported_opened_source graph scope (Thm.concl rule)
-                    (node whole))
-                val bridge = guard (fn () =>
-                  Thm.TRANS (#bridge imported) (#bridge opened))
-            in guard (fn () => Thm.EQ_MP bridge rule) end
-        | Provenance check => guard (fn () => (check ();rule))
-      val typed = guard (fn () => Thm.INST_TYPE substitution canonical)
+                    (node whole)
+                val bridge = Thm.TRANS (#bridge imported) (#bridge opened)
+            in Thm.EQ_MP bridge rule end
+        | Provenance => rule
+      val typed = Thm.INST_TYPE substitution canonical
       val typed = if null free_terms then typed else
-        guard (fn () => Thm.INST free_terms typed)
+        Thm.INST free_terms typed
       fun execute [] theorem conditions = (theorem,conditions)
         | execute (operation::rest) theorem conditions =
           (case operation of
              Specialize binder =>
                let val argument = case find (op =) binder arguments of
-                     SOME t => guard (fn () => G.representative graph (node t))
-                   | NONE => guard (fn () =>
-                       #1 (boolSyntax.dest_forall (Thm.concl theorem)))
-                   val next = guard (fn () => Thm.SPEC argument theorem)
+                     SOME t => G.representative graph (node t)
+                   | NONE => #1 (boolSyntax.dest_forall (Thm.concl theorem))
+                   val next = Thm.SPEC argument theorem
                in execute rest next conditions end
            | Select choose_left =>
-               let val next = guard (fn () => if choose_left
-                     then Thm.CONJUNCT1 theorem else Thm.CONJUNCT2 theorem)
+               let val next = if choose_left
+                     then Thm.CONJUNCT1 theorem else Thm.CONJUNCT2 theorem
                in execute rest next conditions end
            | Undisch =>
-               let val condition = guard (fn () =>
-                     #1 (boolSyntax.dest_imp (Thm.concl theorem)))
-                   val assumed = guard (fn () => Thm.ASSUME condition)
-                   val next = guard (fn () => Thm.MP theorem assumed)
+               let val condition =
+                     #1 (boolSyntax.dest_imp (Thm.concl theorem))
+                   val assumed = Thm.ASSUME condition
+                   val next = Thm.MP theorem assumed
                in execute rest next (condition::conditions) end)
       val (body,conditions) = execute operations typed []
       val body = case terminal of A.Equality => body
-        | A.Positive => guard (fn () => Drule.EQT_INTRO body)
-        | A.Negative => guard (fn () => Drule.EQF_INTRO body)
+        | A.Positive => Drule.EQT_INTRO body
+        | A.Negative => Drule.EQF_INTRO body
       val theorem = List.foldl (fn (condition,th) =>
-        guard (fn () => Thm.DISCH condition th)) body conditions
+        Thm.DISCH condition th) body conditions
       val _ = if null (Thm.hyp theorem) then () else
         raise err "temporary condition hypotheses escaped"
       fun consequent current =
         if boolSyntax.is_imp current then
           consequent (#2 (boolSyntax.dest_imp current)) else current
-      val actual_left = guard (fn () =>
-        boolSyntax.lhs (consequent (Thm.concl theorem)))
-      val wanted = guard (fn () => G.representative graph (node target))
-      val _ = if guard (fn () => Term.aconv actual_left wanted) then () else
+      val actual_left = boolSyntax.lhs (consequent (Thm.concl theorem))
+      val wanted = G.representative graph (node target)
+      val _ = if Term.aconv actual_left wanted then () else
         raise err operand
-      val guarded_check = fn ty => guard (fn () => check_type ty)
       val proof = case resolved of
           Ordinary work =>
             let val template_limit = #template_limit (W.semantic_limits work)
-                val imported = guard (fn () => G.import graph traversal
-                  template_limit (Thm.concl theorem))
-                val opened = guard (fn () => G.record_opened_view graph
-                  traversal template_limit (#node imported))
-            in guard (fn () => P.record_closed_from_import graph traversal
+                val imported = G.import graph traversal
+                  template_limit (Thm.concl theorem)
+                val opened = G.record_opened_view graph
+                  traversal template_limit (#node imported)
+            in P.record_closed_from_import graph traversal
                  {node = #node opened,theorem = theorem,
                   template_limit = template_limit,
-                  check_type = guarded_check}) end
+                  check_type = check_type} end
         | Native {work,native} =>
-            let val imported = guard (fn () => G.import_with_policy graph
+            let val imported = G.import_with_policy graph
                   traversal (RP.AtMost (IntInf.fromInt (#import_limit native)))
-                  (Thm.concl theorem))
-                val opened = guard (fn () => G.record_opened_view_with_policy
-                  graph traversal (RP.AtMost template_cap) (#node imported))
-            in guard (fn () => P.record_closed_from_import_with_policy
+                  (Thm.concl theorem)
+                val opened = G.record_opened_view_with_policy
+                  graph traversal (RP.AtMost template_cap) (#node imported)
+            in P.record_closed_from_import_with_policy
                  graph traversal
                  {node = #node opened,theorem = theorem,
                   template_limit = #template_limit (W.semantic_policy work),
-                  check_type = guarded_check}) end
+                  check_type = check_type} end
     in {theorem = theorem,proof = proof} end
 
   fun regime_work (Plain work) = work
     | regime_work (Policied {work,...}) = work
 
-  (* Closed-fact validation under the template limit of the regime. *)
-  fun validate_proof owner regime traversal proof =
+  fun condition_of owner regime caller {traversal,proof,index} =
     let val graph = A.graph owner
-    in case regime of
-         Plain work => P.validate_closed_fact graph traversal
-           (#template_limit (W.semantic_limits work)) proof
-       | Policied {work,...} => P.validate_closed_fact_with_policy graph
-           traversal (#template_limit (W.semantic_policy work)) proof end
-
-  fun fact_of owner regime {validate_match,traversal,proof} =
-    ((validate_match ();validate_proof owner regime traversal proof;proof)
-     handle primary => (W.close (regime_work regime);raise primary))
-
-  fun condition_of owner regime caller {validate_match,traversal,proof,
-      index} =
-    let val graph = A.graph owner
-    in (validate_match ();
-       if index >= 0 then () else
+    in (if index >= 0 then () else
          raise A.err caller "negative antecedent index";
-       validate_proof owner regime traversal proof;
        let val imp_id = #Name (Term.dest_thy_constid boolSyntax.implication)
            fun absent () = raise A.err caller "absent condition"
            fun select current left =
@@ -703,7 +629,6 @@ struct
              | _ => absent ()
            val node = select (P.closed_node proof) index
            val child = G.closure_root graph traversal node
-           val _ = validate_match ()
        in {node=node,child=child,traversal=traversal} end)
        handle primary => (W.close (regime_work regime);raise primary) end
 
@@ -711,14 +636,10 @@ struct
     {node = node target,child = #child (data target),
      caller = caller,traversal = traversal}
 
-  fun pattern owner caller {known,rulescope,whole,left,right} =
+  fun pattern owner caller {left,right} =
     let val graph = A.graph owner
-    in (if known then () else raise A.err caller "foreign expected Work";
-        A.active owner;retained owner rulescope whole;
-        let val target = case right of SOME value => value
-              | NONE => raise A.err caller "not a canonical equality clause"
-            val l = G.representative graph (node left)
-            val r = G.representative graph (node target)
-            val _ = A.active owner;val _ = retained owner rulescope whole
-        in {left=l,right=r} end) end
+        val target = case right of SOME value => value
+          | NONE => raise A.err caller "not a canonical equality clause"
+    in {left = G.representative graph (node left),
+        right = G.representative graph (node target)} end
 end

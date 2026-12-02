@@ -9,7 +9,7 @@ sig
   datatype 'node node_view = NodeAtom | NodeConstant
     | NodeApplication of 'node * 'node
   type ('node,'tree,'edge,'dependency) operations =
-    {guard:unit -> unit,tick:unit -> unit,
+    {tick:unit -> unit,
      pay:IntInf.int -> unit,future:IntInf.int -> unit,
      profile:Term.term -> profile,type_weight:Type.hol_type -> IntInf.int,
      template:IntInf.int,metadata_template:SmtReplayResourcePolicy.limit,
@@ -22,7 +22,7 @@ sig
      theorem:'edge -> Thm.thm,definition:'node -> 'edge,
      dependency:'edge -> 'dependency}
   type ('node,'edge,'dependency) congruence_operations =
-    {guard:unit -> unit,tick:unit -> unit,
+    {tick:unit -> unit,
      pay:IntInf.int -> unit,future:IntInf.int -> unit,
      profile:Term.term -> profile,type_weight:Type.hol_type -> IntInf.int,
      template:IntInf.int,metadata_template:SmtReplayResourcePolicy.limit,
@@ -42,7 +42,7 @@ sig
     {premises:{tree:'tree,edge:'edge} list,target:'tree,
      target_expanded:'tree option,fallbacks:'tree list} -> 'dependency plan
   val execute :
-    {guard:unit -> unit,check_type:Type.hol_type -> unit,error:string -> exn}
+    {check_type:Type.hol_type -> unit,error:string -> exn}
     -> 'dependency plan -> {theorem:Thm.thm,dependencies:'dependency list}
   (* Constructor equations establish an actual native equality between
      these authentic names. No syntax identity is accepted as a proof. *)
@@ -51,7 +51,7 @@ sig
     ('node,'edge,'dependency) congruence_operations -> 'node * 'node ->
     'dependency congruence_plan
   val execute_atom_congruence :
-    {guard:unit -> unit,check_type:Type.hol_type -> unit,error:string -> exn}
+    {check_type:Type.hol_type -> unit,error:string -> exn}
     -> 'dependency congruence_plan ->
     {theorem:Thm.thm,dependencies:'dependency list}
   val atom_congruence_dependencies : 'dependency congruence_plan ->
@@ -63,13 +63,12 @@ sig
     ('node,'edge,'dependency) congruence_operations -> 'node ->
     'dependency constructor_plan
   val execute_constructor :
-    {guard:unit -> unit,check_type:Type.hol_type -> unit,error:string -> exn}
+    {check_type:Type.hol_type -> unit,error:string -> exn}
     -> 'dependency constructor_plan ->
     {theorem:Thm.thm,dependencies:'dependency list}
   val constructor_dependencies : 'dependency constructor_plan ->
     'dependency list
-  (* Retained prospective DATA, not a theorem or edge. Caller must guard
-     its actual owner before observing this immutable prepared model. *)
+  (* Retained prospective DATA, not a theorem or edge. *)
   val constructor_model : 'dependency constructor_plan ->
     {conclusion:Term.term,hypotheses:Term.term list}
   type 'node literal = {atom:'node,negative:bool}

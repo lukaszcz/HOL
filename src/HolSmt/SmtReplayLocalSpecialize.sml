@@ -2,38 +2,13 @@
 structure SmtReplayLocalSpecialize :> SmtReplayLocalSpecialize =
 struct
   structure G=SmtReplayGraph
-  structure W=SmtReplayInvocationWork
-  (* Opaque at the signature: no observed capture can enter this cache.
-     G's policy profiles and closure guards are themselves callback-free. *)
+  (* Opaque at the signature: no observed capture can be issued here.
+     G's policy profiles are themselves callback-free. *)
   type metric=G.profiled_metric
   fun prepare_metric graph scope request=
     G.prepare_scoped_profiled_metric graph scope request
   fun metric_data graph scope (capture:metric)=
     G.profiled_metric_data graph scope capture
-  fun metric_cache_guard {metrics,work,graph,scope,error} =
-    let
-      (* New helper record and its five fields only. The consumer retains
-         its original setup3; the existing per-call fees remain below. *)
-      val _=W.spend_policy work 6
-      val checked_metrics=ref NONE
-      fun guard()=
-        let
-          (* Retained fact validation also runs between replay actions.
-             This callback-free guard still debits the SAME original Work;
-             it grants no action or native-proof authority. *)
-          val _=W.spend_guard_policy work 9
-          val stamp=(G.validation_revision graph scope,
-            G.scope_retirement_epoch graph scope)
-          val _=if !checked_metrics=SOME stamp then ()else
-            List.app(fn(node,capture)=>
-              let val held=metric_data graph scope capture
-              in if #node held=node then ()else
-                raise error "metric changed"end)metrics
-          val _=W.spend_guard_policy work 6
-          val after=(G.validation_revision graph scope,
-            G.scope_retirement_epoch graph scope)
-        in checked_metrics:=if after=stamp then SOME stamp else NONE end
-    in guard end
 
   type profile={raw:IntInf.int,inc:IntInf.int,ann:IntInf.int,ty:IntInf.int}
   type profile_operations=
@@ -176,19 +151,11 @@ struct
     in if callback_weight<=ceiling then callback_weight else
       raise error "local native callback forest exceeds caller Type work"end
   structure O=SmtReplayRuleObservation
-  fun run {original,arguments,steps,canonical,call,error} =
+  fun run {original,arguments,canonical,call,...} =
     let
       val assumed=call(fn()=>O.ASSUME original)
-      fun run proof [] []=proof
-        | run proof(arg::rest)(prediction::more)=
-            let val result=call(fn()=>O.SPEC arg proof)
-                val _=if Term.aconv(Thm.concl result)prediction andalso
-                    List.all(fn hyp=>Portable.pointer_eq(hyp,original))
-                      (Thm.hyp result)then ()else
-                  raise error "native specialization shape/Hyp differs"
-            in run result rest more end
-        | run _ _ _=raise error "private argument portfolio differs"
-      val specialized=run assumed arguments steps
+      val specialized=List.foldl(fn(arg,proof)=>
+        call(fn()=>O.SPEC arg proof))assumed arguments
       val closed=call(fn()=>O.DISCH original specialized)
       val canonical=canonical()
       val alignment=call(fn()=>O.ALPHA(Thm.concl closed)canonical)

@@ -156,7 +156,7 @@ struct
      Inspect retirement before fixture cleanup. *)
   fun attempt (e:env) shape force inspect =
     let
-      val work = W.begin_with_scope_guard (#graph e) (#scope e) (#sources e)
+      val work = W.begin (#sources e)
         {limits={input_limit=maximum,output_limit=maximum,
                  template_limit=maximum},work_limit=allowance}
       val calls = ref ([]:string list) val forced = ref 0
@@ -287,7 +287,6 @@ struct
              (List.rev (!calls)=["@need1"] andalso !forced=1 andalso
               #retired (W.audit work) andalso
               (case outcome of Exn.Exn actual => same actual | _ => false));
-           G.validate_scope (#graph e) (#scope e);
            previous := SOME work))
       val _ = failed () val _ = failed ()
       val healthy = reacquire e

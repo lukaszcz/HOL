@@ -857,33 +857,6 @@ struct
     in require "datatype swallowed its first pattern admission exception"
          (!stopped andalso preserved) end
 
-  fun admission_factories () = with_graph (fn graph => fn scope =>
-    let
-      val sources = SmtReplaySource.new graph scope limit
-        {goal=boolSyntax.T,assumptions=[]}
-      val work = W.begin graph scope sources
-        {limits={input_limit=limit,output_limit=limit,template_limit=limit},
-         work_limit=10000000}
-      val calls = ref 0
-      fun forbidden _ = (calls := !calls+1;raise Fail "premature worker factory")
-      val charged_before = #charged (W.audit work)
-      val rejected = with_graph (fn other => fn root =>
-        let val foreign = SmtReplaySource.new other root limit
-              {goal=boolSyntax.T,assumptions=[]}
-        in
-          ((ignore (CPC_GraphProofReplay.prove_admitted_using
-             {graph=other,scope=root,sources=foreign,preprocessing=NONE,
-              work=SOME work,proof={cvc_version="1.3.4",commands=[]},
-              ordinary_limit=limit,template_limit=limit,worker=forbidden,
-              clause_worker=SOME forbidden,force_worker=NONE});false)
-           handle Feedback.HOL_ERR detail =>
-             Feedback.message_of detail = "different original Sources")
-        end)
-      val after = W.audit work
-    in require "admission factory ran before owned frame validation"
-         (rejected andalso !calls=0 andalso #retired after andalso
-          #charged after = charged_before) end)
-
   (* Exercise the production emitted/parsed/owned-clause route, not a
      helper that installs an admitted receiver directly. The tiny dt-cycle
      target fits 16 nodes; its declaration-derived size equation does not.
@@ -901,8 +874,7 @@ struct
         let
           val held = ref (NONE:W.portfolio option)
           fun discover sources =
-            let val work = W.begin (SmtReplaySource.owning_graph sources)
-                  (SmtReplaySource.owning_scope sources) sources
+            let val work = W.begin sources
                   {limits={input_limit=512,output_limit=512,
                      template_limit=512},work_limit=10000000}
                 val _ = held := SOME work
@@ -1031,6 +1003,6 @@ struct
      generic_authority ();cpc_cases ();cpc_identities ();
      rewrite_fallback ();enum_fallback ();rewrite_history ();list_conversion ();
      cpc_splits ();inferred_split_graph ();split_admission ();
-     admission_first_error ();admission_factories ();owned_cpc_admission ();
+     admission_first_error ();owned_cpc_admission ();
      cpc_annotations ())
 end

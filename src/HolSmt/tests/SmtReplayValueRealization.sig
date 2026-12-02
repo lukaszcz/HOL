@@ -24,11 +24,11 @@ sig
      check_type:Type.hol_type -> unit} -> preparation
   (* Outside an action. The actual compact law is closed first and then
      instantiated simultaneously. No INST_TYPE, ALPHA or matching visits
-     an expanded Value residue. A plan is consumed once. *)
+     an expanded Value residue. *)
   val execute : SmtReplayInvocationWork.portfolio -> plan -> result
-  (* Caller owns SAME Work action. The conclusion is F and every native Hyp
-     is an exact permitted original Source; this is not a binder receipt.
-     Ordered current Source occurrence dependencies remain separate DATA. *)
+  (* The conclusion is F and every native Hyp is an exact permitted
+     original Source; this is not a binder receipt. Ordered current Source
+     occurrence dependencies remain separate DATA. *)
   val contradiction_for : SmtReplayInvocationWork.portfolio ->
     result -> Thm.thm
   val source_dependencies_for : SmtReplayInvocationWork.portfolio ->

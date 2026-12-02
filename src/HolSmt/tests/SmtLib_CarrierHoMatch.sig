@@ -19,7 +19,7 @@ sig
      dummy_variable:Type.hol_type -> 'term,
      application:'term * 'term -> 'term,
      abstraction:'term * 'term -> 'term,
-     key:'term -> int,guard:'term -> unit,alive:unit -> unit,step:unit -> unit,
+     key:'term -> int,step:unit -> unit,
      is_mismatch:exn -> bool}
   exception Mismatch of string
   type 'term result =
@@ -32,13 +32,11 @@ sig
      same must be typed alpha equality with exact external variable identity.
      variable_with_type keeps that variable's identity/name at its new type.
      dummy_variable uses ONE private dummy identity at every supplied type.
-     is_mismatch classifies shape/matching failures only; authentication,
-     native primary exceptions and resource failures must escape unchanged.
+     is_mismatch classifies shape/matching failures only; native primary
+     exceptions and resource failures must escape unchanged.
 
-     Keys are per-live-algebra syntax identities, not alpha/proof authority.
-     Guards precede beta memo lookup and validate retained results. Memo is
-     local to each call; exceptions are never cached. All constructors and
-     observations must retain authentic Query carriers and their lifetime.
+     Keys are per-algebra syntax identities, not alpha/proof authority.
+     Memo is local to each call; exceptions are never cached.
 
      This is ho_match_term, NOT Drule.HO_PART_MATCH: the latter additionally
      repairs theorem binder names/bound-to-abs substitutions and applies

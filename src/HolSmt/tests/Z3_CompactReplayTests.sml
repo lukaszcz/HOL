@@ -53,7 +53,7 @@ struct
     let
       val sources = SmtReplaySource.new graph scope maximum
         {goal=target,assumptions=assumptions}
-      val work = W.begin graph scope sources
+      val work = W.begin sources
         {limits={input_limit=maximum,output_limit=maximum,
           template_limit=maximum},work_limit=100000000}
       val preprocessing = GP.discover_from_sources graph scope sources

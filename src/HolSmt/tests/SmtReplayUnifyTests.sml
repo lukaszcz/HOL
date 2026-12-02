@@ -55,9 +55,6 @@ struct
             else seek (index+1) rest
             | seek _ [] = raise Fail "missing assignment"
       in seek 0 obligations end
-    val _ = ensure "wrong assignment witness accepted"
-      (rejected (fn () => ignore (N.assemble block plan
-        (fn _ => P.source block 0))))
     val edges = N.assemble block plan witness
     val _ = List.app (fn (edge,{target,...} : N.equation) =>
       ensure "mixed-type compact witness lost its exact endpoint"
@@ -125,10 +122,6 @@ struct
          (fn _ => raise Fail "unexpected assignment"))) andalso
        not (Option.isSome (B.discover graph scope
          {left=left,right=right,flexible=[],limit=64})))
-    val _ = ensure "wrong binder witness endpoint accepted"
-      (rejected (fn () => ignore (N.assemble_with_relations binder_block
-        binder_plan {assignment=fn _ => raise Fail "unexpected assignment",
-          binder=fn _ => P.definition binder_block left})))
     val _ = ensure "local metadata forged a binder equality without a witness"
       (rejected (fn () => ignore (N.realize_local binder_plan
         {assignment=fn _ => raise Fail "unexpected assignment",

@@ -11,8 +11,7 @@ sig
     {left : SmtReplayGraph.node, right : SmtReplayGraph.node,
      equation : SmtReplayGraph.node}
 
-  (* Discover all equality nodes before freezing the enclosing proof block.
-     A plan is graph/scope owned, including an empty unification result. *)
+  (* Discover all equality nodes before freezing the enclosing proof block. *)
   val discover : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
     SmtReplayUnify.result -> plan
   val roots : plan -> SmtReplayGraph.node list

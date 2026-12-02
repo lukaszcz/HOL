@@ -19,5 +19,4 @@ sig
   val carrier : probe -> carrier option
   val beta : probe -> bool
   val node : probe -> SmtReplayGraph.node
-  val validate_for : request -> probe -> unit
 end

@@ -11,7 +11,6 @@ sig
      check_type:Type.hol_type -> unit} -> owner
   val prepare : owner -> plan
   val execute : plan -> catalogue
-  val validate_for : SmtReplayInvocationWork.portfolio -> catalogue -> unit
   val context_for : SmtReplayInvocationWork.portfolio -> catalogue ->
     {query:SmtLib_OwnedStrippedNaturalQuery.query,
      frame:SmtReplayOwnedScopeReceipt.receipt,

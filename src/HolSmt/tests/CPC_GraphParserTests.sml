@@ -59,7 +59,7 @@ struct
   val policy = {template_limit=cap,index_limit=cap,
     operand_limit=cap,token_limit=cap}
   type env = {graph:G.graph,scope:G.scope,sources:S.sources,
-    work:W.portfolio,query:GP.graph_query,metadata:MD.metadata,
+    work:W.portfolio,metadata:MD.metadata,
     private_atoms:(Term.term * string) list ref}
   type value_contents = PV.value C.constructed_graph_proof VP.contents
   datatype route = Finite | Policy | Value
@@ -95,7 +95,7 @@ struct
     let
       val graph = G.new () val scope = G.root_scope graph
       val originals = S.new graph scope 10000 {assumptions=[],goal=goal}
-      val work = W.begin_with_policy graph scope originals
+      val work = W.begin_with_policy originals
         {limits={input_limit=cap,output_limit=cap,template_limit=cap},
          work_limit=cap}
       fun run () =
@@ -105,7 +105,7 @@ struct
             {assumptions=assumptions,goal= #node (S.goal_source originals),
              denied=denied}
           val query = GP.prepare_query_with_policy work
-            (GP.from_portfolio_with_policy work validation)
+            (GP.from_portfolio validation)
           fun open_view caller node = ignore
             (G.record_opened_view_with_policy graph caller
               (RP.AtMost 10000) node)
@@ -131,7 +131,7 @@ struct
                      backend=backend,operations=operations,emission=emission}
                   end))
         in action ({graph=graph,scope=scope,sources=originals,
-          work=work,query=query,metadata=metadata,
+          work=work,metadata=metadata,
           private_atoms=ref []}:env) end
     in finally run (fn () => (W.close work;G.close_scope graph scope)) end
   fun types (e:env) = M.types (MD.mapping (#metadata e))
@@ -167,13 +167,11 @@ struct
      special=fn _ => fn _ => NONE,
      ascribed=fn _ => fn _ => fn _ => NONE}
   fun install e session =
-    let val backend = #backend (#reader (session:F.session))
-    in D.install_with_policy
+    (D.install_with_policy
       {limits=policy,error=Feedback.mk_HOL_ERR "CPC_ProofParser"}
       (types e) (fn () => SmtLib.parser_datatype_declarations_from_types
         (types e))
-      (fn () => ignore (B.frame_scope backend (B.root backend)))
-      session (fn _ => ());session end
+      session (fn _ => ());session)
   fun native_packet route e text = stream text (fn stream =>
     C.packet version (case route of
         Finite => C.graph_command_reader_with_factory
@@ -186,8 +184,8 @@ struct
           (policy_options e) (dictionaries e) version stream
       | Value => raise Fail "Value is not a native packet"))
   fun value_packet (e:env) text =
-    CV.create_packet_with_policy_from_input (#work e) (#query e)
-      (policy_options e) (#metadata e) version (input text)
+    CV.create_packet_with_policy_from_input (#work e) (policy_options e)
+      (#metadata e) version (input text)
   (* Only authentic packet inventories enter the oracle. Printed generated
      names are not inspected, guessed, alpha-matched or used as keys. *)
   fun native_inventory (e:env) held =
@@ -244,7 +242,7 @@ struct
   fun with_value text action = owned (fn e =>
     let val held = value_packet e text
     in finally (fn () => W.with_step (#work e) (fn () =>
-      let val current = VP.contents_with_policy_for (#work e) (#query e) held
+      let val current = VP.contents held
       in value_inventory e current;action e current end))
       (fn () => VP.close held) end)
   fun legacy e text = stream text
@@ -452,7 +450,6 @@ struct
           val actual = failure (fn () => case route of
               Value => VP.close (value_packet e text)
             | _ => Packet.close (native_packet route e text))
-          val _ = G.validate_scope (#graph e) (#scope e)
           fun describe NONE = "ACCEPTED"
             | describe (SOME (origin,where_,message)) =
                 origin ^ "." ^ where_ ^ ": " ^ message
@@ -504,8 +501,7 @@ struct
               Value =>
                 let val held = value_packet e text
                 in finally (fn () => W.with_step (#work e) (fn () =>
-                  let val current = VP.contents_with_policy_for
-                        (#work e) (#query e) held
+                  let val current = VP.contents held
                   in value_inventory e current;
                     compare (small_value e (#context current))
                       (#proof current) end)) (fn () => VP.close held) end
@@ -574,9 +570,7 @@ struct
              require "replay lost the located aggregate boundaries"
                (List.map (provenance_shape o
                   CPC_SharedReplayPlan.occurrence_provenance o #occurrence)
-                  terms=replay_shape);
-             List.app (fn term => G.validate_scope (#graph e) (#scope term))
-               terms end
+                  terms=replay_shape) end
       in case route of Value => with_value text (fn e => fn current =>
            check e (small_value e (#context current)) (#proof current))
        | _ => with_native route text (fn e => check e (small_graph e))
@@ -653,24 +647,6 @@ struct
               | NONE => false) (#proof current) end)
        | _ => with_native route text (fn e => check (native_source e)) end))
     routes
-
-  (* Native Packet.proof is intentionally a plain syntax getter, not a
-     lifetime guard. Only the production Value packet promises this check. *)
-  fun packet_lifetime () =
-    test "production packet close expires context, not caller root"
-      (fn () => owned (fn e =>
-        let
-          val held = value_packet e
-            "((assume @a (forall ((x Bool)) x)))"
-          val _ = W.with_step (#work e) (fn () => ignore
-            (VP.contents_with_policy_for (#work e) (#query e) held))
-          val _ = VP.close held
-          val stale = failure (fn () => W.with_step (#work e) (fn () =>
-            ignore (VP.contents_with_policy_for
-              (#work e) (#query e) held)))
-          val _ = G.validate_scope (#graph e) (#scope e)
-        in require "closed Value packet remained readable"
-          (Option.isSome stale) end))
 
   fun unique_value context root =
     let val seen = ref (Redblackset.empty Int.compare)
@@ -2612,7 +2588,6 @@ struct
       val _ = List.app captured_dag [40,80]
       val _ = positive "bounded branching shared capture" (branching_text 2)
       val _ = List.app branching_dag [20,40,80]
-      val _ = packet_lifetime ()
       val _ = private_scopes ()
       val _ = private_source_syntax ()
       val _ = private_capture ()

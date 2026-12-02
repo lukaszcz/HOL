@@ -11,7 +11,7 @@ struct
   type proof = PV.value C.constructed_graph_proof
   val ERR = Feedback.mk_HOL_ERR "CPC_ProofParser"
 
-  fun create_packet_with_policy_from_input expected query
+  fun create_packet_with_policy_from_input expected
       (options:F.value_options) metadata requested_version input =
     ((let
       val version = CPC_Proof.resolve_version requested_version
@@ -38,8 +38,7 @@ struct
               value_index options terms
           (* These native callbacks probe only bounded TypeBase metadata.
              No Mapping recipe or query operand is converted to a Term. *)
-          val mapping = MD.mapping_for (#graph options) (#scope options)
-            metadata
+          val mapping = MD.mapping metadata
           val declarations =
             SmtLib.parser_datatype_term_dictionary_from_types
               (M.types mapping) (Redblackmap.mkDict String.compare)
@@ -54,26 +53,9 @@ struct
                 (PV.spend context 1;commands (command::result))
           val proof:proof =
             {commands=commands [],cvc_version= #cvc_version reader}
-          fun argument (current,terms) =
-            (PV.spend context 1;case current of
-                C.GraphTerm term => term::terms
-              | C.GraphList entries => List.foldl argument terms entries
-              | _ => terms)
-          fun command (current,terms) =
-            (PV.spend context 1;case current of
-                C.GraphAssume (_,term) => term::terms
-              | C.GraphAssumePush (_,term) => term::terms
-              | C.GraphStep {step={conclusion,args,...},...} =>
-                  List.foldl argument
-                    (case conclusion of NONE => terms | SOME term =>
-                       (PV.spend context 1;term::terms)) args)
-          val terms = List.rev (List.foldl command [] (#commands proof))
-          val _ = if Portable.pointer_eq
-              (#backend (#reader (#terms reader)),#backend (#reader session))
-            then () else raise ERR "graph_commands" "different Value reader"
-        in {proof=proof,terms=terms,bindings=[],close=fn () => ()}
+        in {proof=proof,close=fn () => ()}
           : proof SmtLib_GraphValueProof.parsed end
-    in SmtLib_GraphValueProof.create expected query
+    in SmtLib_GraphValueProof.create expected
       {options=options,metadata=metadata,description=description,
        requested_version=requested_version,tokens=tokenizer} parse end)
      handle primary => (W.close expected;raise primary))

@@ -10,16 +10,14 @@ struct
     | Abstraction of {binder:value,body:value,body_frame:G.scope}
   type entry =
     {scope:G.scope,hol_type:Type.hol_type,view:view,free:int list,
-     graph_node:G.node option,closure:G.closure_child option,
-     checked:(IntInf.int * IntInf.int) option ref}
+     graph_node:G.node option,closure:G.closure_child option}
   type owned_scope =
     {scope:G.scope,parent:G.scope,bindings:(Term.term * value) list,
      active:bool ref}
   datatype context = Context of
     {owner:unit ref,graph:G.graph,scope:G.scope,
-     validate_owner:unit -> unit,spend_owner:IntInf.int -> unit,
-     retire_owner:unit -> unit,
-     epoch:int,symbols:int,active:bool ref,next:int ref,
+     spend_owner:IntInf.int -> unit,retire_owner:unit -> unit,
+     active:bool ref,next:int ref,
      entries:(int,entry) Redblackmap.dict ref,
      leaves:(int,value) Redblackmap.dict ref,
      constructor_children:(int,value) Redblackmap.dict ref,
@@ -49,88 +47,22 @@ struct
     handle primary =>
       ((retire_owner () handle _ => ());
        (close context handle _ => ());raise primary)
-  fun validate (context as Context
-      {active,validate_owner,graph,scope,epoch,symbols,...}) =
-    protected context (fn () =>
-      (if !active then () else raise ERR "value" "parser value context closed";
-       validate_owner ();
-       G.validate_semantic_scope graph scope;
-       if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then ()
-       else raise ERR "value" "parser value declaration lifetime changed"))
-  fun validate_for (context as Context {graph=held,scope=original,...})
-      graph scope =
-    protected context (fn () =>
-      (if Portable.pointer_eq (graph,held) andalso scope=original then () else
-         raise ERR "value" "different expected graph or scope";
-       validate context))
   fun tick (context as Context {spend_owner,...}) amount =
-    protected context (fn () => (validate context;spend_owner amount))
+    protected context (fn () => spend_owner amount)
   val spend = tick
-  fun protect context action = protected context
-    (fn () => (tick context 0;action ()))
-  fun create {graph,scope,validate=validate_owner,spend=spend_owner,
-      retire=retire_owner} =
-    ((let
-      val _ = validate_owner ()
-      val _ = G.validate_semantic_scope graph scope
-    in Context {owner=ref (),graph=graph,scope=scope,
-      validate_owner=validate_owner,spend_owner=spend_owner,
-      retire_owner=retire_owner,epoch=Type.type_epoch (),
-      symbols=Term.term_epoch (),active=ref true,next=ref 0,
+  val protect = protected
+  fun create {graph,scope,spend=spend_owner,retire=retire_owner} =
+    Context {owner=ref (),graph=graph,scope=scope,
+      spend_owner=spend_owner,retire_owner=retire_owner,
+      active=ref true,next=ref 0,
       entries=ref (Redblackmap.mkDict Int.compare),
       leaves=ref (Redblackmap.mkDict Int.compare),
       constructor_children=ref (Redblackmap.mkDict Int.compare),
       mapped=ref (Redblackmap.mkDict Int.compare),
       applications=ref (Redblackmap.mkDict compare_application),
-      scopes=ref (Redblackmap.mkDict Int.compare),order=ref []} end)
-     handle primary => ((retire_owner () handle _ => ());raise primary))
-  fun confined (context as Context {graph,scope,...}) caller =
-    protected context (fn () =>
-      (tick context 0;
-       if G.scope_visible graph caller scope then () else
-         raise ERR "scope" "caller is outside parser context root"))
-  fun index (context as Context {owner,...}) (Value {owner=held,id}) =
-    (validate context;
-     if Portable.pointer_eq (owner,held) then id else
-       raise ERR "value" "foreign parser value")
+      scopes=ref (Redblackmap.mkDict Int.compare),order=ref []}
+  fun key (_:context) (Value {id,...}) = id
   fun saved (Context {entries,...}) id = Redblackmap.find (!entries,id)
-  fun children ({view,...}:entry) = case view of
-      Application (left,right) => [left,right]
-    | Abstraction {binder,body,...} => [binder,body] | _ => []
-  datatype guard_task = Enter of value | Leave of value
-  fun guard context current = protected context (fn () =>
-    let
-      val _ = tick context 0
-      val Context {graph,scope,...} = context
-      val revision = G.validation_revision graph scope
-      val retirement = G.scope_retirement_epoch graph scope
-      val witness = (revision,retirement)
-      fun run [] = ()
-        | run (Leave current::rest) =
-            let val row = saved context (index context current)
-                val _ = #checked row := SOME witness
-            in run rest end
-        | run (Enter current::rest) =
-            let val row = saved context (index context current) in
-              if !(#checked row)=SOME witness then run rest else
-                let
-                  val _ = tick context 1
-                  val _ = G.validate_scope graph (#scope row)
-                  val _ = case (#graph_node row,#closure row) of
-                      (SOME node,SOME closure) =>
-                        if G.closure_child_node graph (#scope row) closure=node
-                          then () else raise ERR "value" "graph leaf changed"
-                    | (NONE,NONE) => ()
-                    | _ => raise ERR "value" "invalid leaf backing"
-                  val _ = case #view row of
-                      Abstraction {body_frame,...} =>
-                        G.validate_scope graph body_frame | _ => ()
-                in run (List.map Enter (children row) @
-                  (Leave current::rest)) end
-            end
-      val _ = run [Enter current]
-    in validate context end)
-  fun key context current = (guard context current;index context current)
   fun row context current = saved context (key context current)
   fun view context current = #view (row context current)
   fun type_of context current = #hol_type (row context current)
@@ -141,31 +73,23 @@ struct
           | copy (id::rest) =
               (tick context 1;value context id :: copy rest)
     in copy (#free (row context current)) end
-  fun usable context caller current = protected context (fn () =>
-    let val _ = confined context caller
-        val row = row context current val Context {graph,...} = context
-    in if G.scope_visible graph caller (#scope row) then () else
-      raise ERR "value" "parser value escapes construction scope" end)
   fun remember (context as Context {entries,next,...}) scope ty syntax free
       graph_node =
     let
       val _ = tick context 1 val Context {graph,...} = context
-      val _ = G.validate_scope graph scope
       val id = !next val _ = next := id+1
       val closure = Option.map (G.closure_root graph scope) graph_node
       val row:entry = {scope=scope,hol_type=ty,view=syntax,free=free,
-        graph_node=graph_node,closure=closure,checked=ref NONE}
+        graph_node=graph_node,closure=closure}
       val _ = entries := Redblackmap.insert (!entries,id,row)
     in value context id end
-  fun graph_leaf context caller node = protected context (fn () =>
+  fun graph_leaf context node = protected context (fn () =>
     let
-      val _ = tick context 1 val _ = confined context caller
+      val _ = tick context 1
       val Context {graph,leaves,next,...} = context
       val scope = G.node_scope graph node
-      val _ = if G.scope_visible graph caller scope then () else
-        raise ERR "leaf" "graph leaf escapes caller"
     in case Redblackmap.peek (!leaves,G.node_id node) of
-        SOME current => (guard context current;current)
+        SOME current => current
       | NONE =>
           let val (syntax,free) = case G.view graph node of
                   G.Variable (kind,lexical) =>
@@ -180,28 +104,27 @@ struct
           in current end
     end)
   fun variable context scope kind lexical = protected context (fn () =>
-    let val _ = tick context 1 val _ = confined context scope
+    let val _ = tick context 1
         val Context {graph,...} = context
         val node = G.variable graph scope kind lexical
-    in graph_leaf context scope node end)
+    in graph_leaf context node end)
   fun fresh_bound context scope lexical = protected context (fn () =>
-    let val _ = tick context 1 val _ = confined context scope
+    let val _ = tick context 1
         val Context {graph,...} = context
-    in graph_leaf context scope
+    in graph_leaf context
       (G.fresh_bound_variable graph scope lexical) end)
   fun fresh_flexible context scope lexical = protected context (fn () =>
-    let val _ = tick context 1 val _ = confined context scope
+    let val _ = tick context 1
         val Context {graph,...} = context
-    in graph_leaf context scope
+    in graph_leaf context
       (G.fresh_flexible_variable graph scope lexical) end)
-  fun mapped_variable context scope {identity,kind,lexical} =
+  fun mapped_variable context {identity,kind,lexical} =
     protected context (fn () =>
-      let val _ = tick context 1 val _ = confined context scope
+      let val _ = tick context 1
           val Context {mapped,...} = context in
         case Redblackmap.peek (!mapped,identity) of
           SOME current =>
-            let val _ = usable context scope current
-                val _ = case view context current of
+            let val _ = case view context current of
                     Variable (held,name) =>
                       if held=kind andalso Term.aconv name lexical then () else
                         raise ERR "mapped_variable" "mapping identity changed"
@@ -218,7 +141,7 @@ struct
       end)
   fun import context scope maximum original = protected context (fn () =>
     let
-      val _ = tick context 1 val _ = confined context scope
+      val _ = tick context 1
       val Context {graph,...} = context
       (* Fuse the mandatory import lookup and raw contract. This never
          speculatively spends Work on an optional geometry miss; completed
@@ -229,10 +152,10 @@ struct
           raise ERR "import" "source exceeds bounded contract"
       val node = #node source
     in case G.view graph node of
-        G.Variable _ => graph_leaf context scope node
-      | G.Constant _ => graph_leaf context scope node
+        G.Variable _ => graph_leaf context node
+      | G.Constant _ => graph_leaf context node
       | _ =>
-          let val free = List.map (fn lexical => graph_leaf context scope
+          let val free = List.map (fn lexical => graph_leaf context
                 (G.resolve_variable graph scope lexical))
                 (Term.free_vars original)
           in remember context scope (G.type_of graph node) RetainedGraph
@@ -252,17 +175,17 @@ struct
       fun child node =
         let val _ = tick context 1 in
           case Redblackmap.peek (!constructor_children,G.node_id node) of
-            SOME value => (guard context value;SOME value)
+            SOME value => SOME value
           | NONE => case G.view graph node of
-              G.Variable _ => SOME (graph_leaf context (#scope original) node)
-            | G.Constant _ => SOME (graph_leaf context (#scope original) node)
+              G.Variable _ => SOME (graph_leaf context node)
+            | G.Constant _ => SOME (graph_leaf context node)
             | _ => case G.free_variable_nodes_observed observed graph node of
                 NONE => NONE
               | SOME variables =>
                   let val free = List.map (fn variable =>
                         (tick context 1;
-                         key context (graph_leaf context
-                           (#scope original) variable))) variables
+                         key context (graph_leaf context variable)))
+                        variables
                       val value = remember context (#scope original)
                         (G.type_of graph node) RetainedGraph free (SOME node)
                       val _ = constructor_children := Redblackmap.insert
@@ -281,7 +204,7 @@ struct
     end)
 
   fun literal context scope maximum original = protected context (fn () =>
-    let val _ = tick context 1 val _ = confined context scope
+    let val _ = tick context 1
         val _ = case SmtReplayImport.raw_size_with_policy maximum original of
             SOME _ => () | NONE =>
               raise ERR "literal" "literal exceeds bounded contract"
@@ -289,7 +212,7 @@ struct
           raise ERR "literal" "literal contains an unowned free variable"
     in if Term.is_const original then
         let val Context {graph,...} = context
-        in graph_leaf context scope (G.constant graph scope original) end
+        in graph_leaf context (G.constant graph scope original) end
       else import context scope maximum original end)
   fun union context left right =
     let val _ = tick context (IntInf.fromInt (length left+length right))
@@ -298,8 +221,6 @@ struct
   fun application_body on_type_error context scope (function,argument) =
     let
       val _ = tick context 1
-      val _ = usable context scope function
-      val _ = usable context scope argument
       val (domain,range) = Type.dom_rng (type_of context function)
         handle error as Feedback.HOL_ERR _ =>
           (on_type_error error;raise error)
@@ -309,7 +230,7 @@ struct
       val index = (G.scope_id scope,key context function,key context argument)
       val Context {applications,...} = context
     in case Redblackmap.peek (!applications,index) of
-        SOME current => (guard context current;current)
+        SOME current => current
       | NONE =>
           let val free = union context (#free (row context function))
                 (#free (row context argument))
@@ -330,31 +251,15 @@ struct
   fun abstraction context scope {binder,body,body_frame} =
     protected context (fn () =>
       let
-        val _ = tick context 1 val _ = confined context scope
-        val _ = confined context body_frame
-        val Context {graph,...} = context
-        val _ = usable context body_frame binder
-        val _ = usable context body_frame body
+        val _ = tick context 1
         val _ = case view context binder of Variable (G.Bound,_) => ()
           | _ => raise ERR "abstraction" "binder is not an owned Bound value"
-        val Context {scopes,...} = context
-        val binder_row = row context binder
-        val _ = case (#graph_node binder_row,
-            Redblackmap.peek (!scopes,G.scope_id (#scope binder_row))) of
-            (SOME _,SOME {active,...}) =>
-              if !active then () else
-                raise ERR "abstraction" "binder construction frame closed"
-          | _ => raise ERR "abstraction" "binder lacks owned graph identity"
-        val _ = if G.scope_visible graph body_frame scope then () else
-          raise ERR "abstraction" "body frame outside declaring scope"
         val identity = key context binder
         fun exclude [] = []
           | exclude (id::rest) =
               (tick context 1;
                if id=identity then exclude rest else id::exclude rest)
         val free = exclude (#free (row context body))
-        val _ = List.app (fn id =>
-          usable context scope (value context id)) free
         val ty = Type.--> (type_of context binder,type_of context body)
       in remember context scope ty
         (Abstraction {binder=binder,body=body,body_frame=body_frame}) free NONE
@@ -367,11 +272,10 @@ struct
         val _ = scopes := Redblackmap.insert (!scopes,G.scope_id scope,row)
     in scope end
   fun new_scope context parent bindings = protected context (fn () =>
-    let val _ = tick context 2 val _ = confined context parent
+    let val _ = tick context 2
         val Context {graph,...} = context
         val _ = List.app (fn (lexical,current) =>
-          (usable context parent current;
-           if Term.is_var lexical andalso
+          (if Term.is_var lexical andalso
                Type.compare
                  (Term.type_of lexical,type_of context current)=EQUAL
              then () else raise ERR "scope" "ill-typed lexical binding"))
@@ -383,17 +287,13 @@ struct
     protected context (fn () =>
       let
         val _ = tick context 2
-        val _ = confined context lexical
-        val _ = confined context construction
         val Context {graph,scopes,...} = context
         fun collect current =
           if current=construction then [] else
             case Redblackmap.peek (!scopes,G.scope_id current) of
                 NONE => []
-              | SOME {scope=held,parent,bindings,active} =>
+              | SOME {parent,bindings,...} =>
                   let val _ = tick context 1
-                      val _ = if held=current andalso !active then () else
-                        raise ERR "scope" "lexical alias frame retired"
                       fun append [] tail = tail
                         | append (binding::rest) tail =
                             (tick context 1;binding::append rest tail)
@@ -406,17 +306,15 @@ struct
      Only scopes found in this context's private owned table can close. *)
   fun close_scope (Context {graph,scopes,...}) scope =
     case Redblackmap.peek (!scopes,G.scope_id scope) of
-        SOME {scope=held,active,...} =>
-          if held<>scope then raise ERR "scope" "foreign owned scope"
-          else if !active then
+        SOME {active,...} =>
+          if !active then
             (G.close_scope graph scope;active := false) else ()
       | NONE => raise ERR "scope" "scope is not owned by parser values"
   fun lexical_lookup context caller lexical =
     let
-      val _ = confined context caller
-      val Context {graph,scopes,...} = context
+      val Context {scopes,...} = context
       fun lookup scope =
-        let val _ = tick context 1 val _ = G.validate_scope graph scope in
+        let val _ = tick context 1 in
           case Redblackmap.peek (!scopes,G.scope_id scope) of NONE => NONE
           | SOME {parent,bindings,...} =>
               (case List.find (fn (name,_) => Term.aconv name lexical)
@@ -426,24 +324,23 @@ struct
     in lookup caller end
   fun resolve_variable context caller lexical = protected context (fn () =>
     case lexical_lookup context caller lexical of
-        SOME current => (usable context caller current;current)
+        SOME current => current
       | NONE => let val Context {graph,...} = context in
-          graph_leaf context caller (G.resolve_variable graph caller lexical)
+          graph_leaf context (G.resolve_variable graph caller lexical)
         end)
   fun reference context caller (lexical,default) = protected context (fn () =>
     let
-      val _ = confined context caller
-      val _ = guard context default val Context {graph,...} = context
+      val Context {graph,...} = context
     in case lexical_lookup context caller lexical of
-        SOME current => (usable context caller current;current)
+        SOME current => current
       | NONE =>
           (case #graph_node (row context default) of
              SOME node =>
                (case view context default of Variable _ =>
-                  graph_leaf context caller
+                  graph_leaf context
                     (G.resolve_reference graph caller lexical node)
-                | _ => (usable context caller default;default))
-           | NONE => (usable context caller default;default))
+                | _ => default)
+           | NONE => default)
     end)
 
   datatype natural_index = NaturalIndex of Arbnum.num
@@ -457,9 +354,8 @@ struct
   fun natural_index_with_policy context maximum original =
     protected context (fn () =>
     let
-      val _ = guard context original
       val _ = tick context 64
-      val Context {graph,scope,...} = context
+      val Context {graph,...} = context
       exception NotNumber
       fun normalize (current as ParserIndexTerm value) =
             let val held = row context value in
@@ -471,11 +367,11 @@ struct
             end
         | normalize current = current
       fun guarded action = protected context (fn () =>
-        (guard context original;tick context 4;action ()))
+        (tick context 4;action ()))
       fun identity current = guarded (fn () => case normalize current of
           ParserIndexTerm value => (0,key context value)
         | GraphIndexTerm node =>
-            (ignore (G.type_of graph node);(1,G.node_id node)))
+            (1,G.node_id node))
       fun compare_key ((lr,lk,ln),(rr,rk,rn)) =
         (tick context 1;
          case IntInf.compare (lr,rr) of EQUAL =>
@@ -487,17 +383,15 @@ struct
       val naturals = ref (Redblackmap.mkDict compare_key)
       val integers = ref (Redblackmap.mkDict compare_key)
       fun memo table current compute =
-        let val _ = guard context original
-            val (kind,id) = identity current
-            val revision = G.validation_revision graph scope
+        let val (kind,id) = identity current
+            val revision = G.validation_revision graph
             val index = (revision,kind,id)
             val _ = tick context 1
         in case Redblackmap.peek (!table,index) of
-            SOME answer => (guard context original;answer)
+            SOME answer => answer
           | NONE =>
               let val answer = compute ()
-                  val _ = guard context original
-                  val _ = if G.validation_revision graph scope=revision then
+                  val _ = if G.validation_revision graph=revision then
                     (tick context 1;
                      table:=Redblackmap.insert (!table,index,answer)) else ()
               in answer end
@@ -526,11 +420,11 @@ struct
             if amount<=bound then amount else bound+1
       fun amount current =
         let val (kind,id) = identity current
-            val revision = G.validation_revision graph scope
+            val revision = G.validation_revision graph
             val index = (revision,kind,id)
             val _ = tick context 1
         in case Redblackmap.peek (!sizes,index) of
-            SOME answer => (guard context original;SOME answer)
+            SOME answer => SOME answer
           | NONE =>
               let val answer = case observe current of
                       IndexAtom _ => SOME 1
@@ -541,9 +435,8 @@ struct
                         let val left = amount left val right = amount right
                         in case (left,right) of (SOME a,SOME b) =>
                           SOME (bounded (1+a+b)) | _ => NONE end
-                  val _ = guard context original
                   val _ = case answer of NONE => () | SOME n =>
-                    if G.validation_revision graph scope=revision then
+                    if G.validation_revision graph=revision then
                       (tick context 1;
                        sizes:=Redblackmap.insert (!sizes,index,n)) else ()
               in answer end
@@ -583,169 +476,17 @@ struct
                 handle NotNumber => NaturalIndex
                   (Arbint.toNat (integer root)))
                handle NotNumber => NonNaturalIndex)
-      val _ = guard context original
     in result end)
 
-  datatype lifetime_guard = LifetimeGuard of
-    {context:context,paths:(G.scope * G.scope_path) list,
-     leaves:(G.scope * G.node * G.closure_child) list,work:IntInf.int}
-  fun prepare_lifetime_guard context {remaining_work,scopes,values} =
-    protected context (fn () =>
-    let
-      val _ = tick context 1
-      val Context {graph,...} = context
-      val paths = ref ([]:(G.scope * G.scope_path) list)
-      val leaves = ref ([]:(G.scope * G.node * G.closure_child) list)
-      val seen = ref (Redblackset.empty (fn (a,b) =>
-        (tick context 1;Int.compare (a,b))))
-      fun known scope [] = (tick context 1;false)
-        | known scope ((held,_)::rest) =
-            (tick context 1;scope=held orelse known scope rest)
-      fun capture scope =
-        (confined context scope;
-         if known scope (!paths) then () else
-           let val path = G.prepare_scope_path_with_policy graph scope
-                 {remaining_work=remaining_work ()}
-               val _ = tick context (G.scope_path_setup_work path)
-               val _ = tick context 2
-           in paths := (scope,path):: !paths end)
-      fun visit [] = tick context 1
-        | visit (current::rest) =
-          let val _ = guard context current val id = index context current in
-            if Redblackset.member (!seen,id) then visit rest else
-              let val _ = seen := Redblackset.add (!seen,id)
-                  val row = saved context id
-                  val _ = capture (#scope row)
-                  val _ = case #view row of
-                      Abstraction {body_frame,...} => capture body_frame
-                    | _ => ()
-                  val _ = case (#graph_node row,#closure row) of
-                      (SOME node,SOME child) =>
-                        (tick context 3;
-                         leaves := (#scope row,node,child):: !leaves)
-                    | (NONE,NONE) => ()
-                    | _ => raise ERR "lifetime" "invalid retained backing"
-              in visit (children row @ rest) end
-          end
-      val _ = List.app capture scopes
-      val _ = visit values
-      val actual_paths = List.rev (!paths)
-      val actual_leaves = List.rev (!leaves)
-      val work = List.foldl (fn ((_,path),total) =>
-          (tick context 2;total+G.scope_path_validation_work path+3))
-        (8:IntInf.int) actual_paths
-      val work = List.foldl (fn (_,total) =>
-          (tick context 2;total+6)) work actual_leaves
-      val _ = validate context
-    in LifetimeGuard {context=context,paths=actual_paths,
-      leaves=actual_leaves,work=work} end)
-  fun lifetime_guard_work (LifetimeGuard {work,...}) = work
-  fun validate_lifetime_guard
-      (LifetimeGuard {context,paths,leaves,...}) = protected context (fn () =>
-    let val _ = validate context val Context {graph,...} = context
-        val _ = List.app (fn (scope,path) =>
-          G.validate_scope_path graph scope path) paths
-        val _ = List.app (fn (scope,node,child) =>
-          if G.closure_child_node graph scope child=node then () else
-            raise ERR "lifetime" "retained parser leaf changed") leaves
-    in validate context end)
-  (* The old token remains read-only after an external fixed prequote.
-     This separate token pays its actual branch inside the owning action.
-     The original Context payer is the actual factory's same Work spender;
-     using tick or a named/Upper payer here would repeat owner callbacks. *)
-  datatype paid_lifetime_guard = PaidLifetimeGuard of
-    {legacy:lifetime_guard,path:G.scope_path,common_work:IntInf.int,
-     miss_work:IntInf.int,stamp:IntInf.int option ref}
-  fun paid_lifetime_failure
-      (context as Context {retire_owner,...}) primary =
-    ((retire_owner () handle _ => ());
-     (close context handle _ => ());raise primary)
-  fun paid_lifetime_leaf_work (pay:IntInf.int -> unit) [] =
-        (pay 1;0:IntInf.int)
-    | paid_lifetime_leaf_work pay (_::rest) =
-        (pay 3;6+paid_lifetime_leaf_work pay rest)
-  fun prepare_paid_lifetime_guard context
-      (request as {remaining_work,scopes,values}) =
-    let val legacy=prepare_lifetime_guard context request in
-    (let
-      val LifetimeGuard {leaves,work,...}=legacy
-      val Context {graph,scope,spend_owner=pay,...}=context
-      (* Extra old-worker call1, remaining-policy bound26, path dispatch11,
-         cost observations4, scalar arithmetic6, private envelope8, walker1.
-         Destructuring the actual private records creates no new record. *)
-      val _=pay 57
-      val path=G.prepare_scope_path_with_policy graph scope
-        {remaining_work=remaining_work ()}
-      val setup=G.scope_path_setup_work path
-      val _=pay setup
-      val revision_work=G.scope_path_revision_work path
-      val leaf_work=paid_lifetime_leaf_work pay leaves
-      (* Retain only amounts derived from this actual guarded inventory.
-         These six arithmetic operations are paid once above, not per hit. *)
-      val common_work=work-leaf_work+2*revision_work+12
-      val miss_work=leaf_work+revision_work+2
-      (* The one additional context validation is actual: active2,
-         owner call1, semantic-scope call1, epoch/control6, protection1. *)
-      val _=pay 11
-      val _=validate context
-    in PaidLifetimeGuard {legacy=legacy,path=path,common_work=common_work,
-      miss_work=miss_work,stamp=ref NONE}end)
-    handle primary=>paid_lifetime_failure context primary
-    end
-  fun validate_paid_lifetime_guard
-      (PaidLifetimeGuard {legacy=LifetimeGuard {context,paths,leaves,...},
-        path,common_work,miss_work,stamp}) =
-    (let
-      val _=validate context
-      val Context {graph,scope,spend_owner=pay,...}=context
-      (* Retained common amount includes stamp read/case/equality3,
-         hit/leaf branches2, final control2, publication at most2,
-         query applications2 and failure-helper application1. No amount
-         arithmetic or separate metadata payer is performed here. Both
-         root queries and all context/path guards remain additional. *)
-      val _=pay common_work
-      (* A payer/owner callback may publish graph DATA: observe only after
-         the preceding payer, never predict a hit from an earlier read. *)
-      val revision=G.validation_revision_with_scope_path graph scope path
-      val hit=case !stamp of SOME held=>held=revision | NONE=>false
-      val checked_revision=if hit then revision else
-        let
-          (* Retained miss amount includes query application1/NONE write1.
-             The sole miss payer can mutate declarations/scopes/graph. *)
-          val _=pay miss_work
-          val _=stamp:=NONE
-        in G.validation_revision_with_scope_path graph scope path end
-      (* Every actual captured live path is checked after the last payer,
-         on hits as well as misses. The old leaf loop below is literal. *)
-      val _ = List.app (fn (scope,path) =>
-        G.validate_scope_path graph scope path) paths
-      val _=if hit then () else
-        List.app (fn (scope,node,child) =>
-          if G.closure_child_node graph scope child=node then () else
-            raise ERR "lifetime" "retained parser leaf changed") leaves
-      val _=validate context
-      (* Final owner callbacks are real. Changed graph publication does
-         not bless a leaf scan from the preceding revision. No payer or
-         external callback lies between this read and stamp publication. *)
-      val after=G.validation_revision_with_scope_path graph scope path
-      val _=if checked_revision=after then stamp:=SOME after else stamp:=NONE
-    in ()end)
-    handle primary=>paid_lifetime_failure context primary
   datatype graph_correspondence = Corresponding | DifferentGraphSyntax
     | NeedsGraphOpening of G.scope * G.node
   datatype comparison_term = ParserTerm of value
     | GraphTerm of G.scope * G.node
-  fun corresponds_to_graph_with_policy context expected caller
+  fun corresponds_to_graph_with_policy context caller
       {value=original,node=target} = protected context (fn () =>
     let
-      val Context {graph,scope,...} = context
-      val _ = if Portable.pointer_eq (expected,graph) then () else
-        raise ERR "correspondence" "different expected graph"
-      val _ = validate context
-      val _ = confined context caller
-      val _ = usable context caller original
-      val _ = ignore (G.closure_root graph caller target)
-      fun step () = (guard context original;tick context 1)
+      val Context {graph,...} = context
+      fun step () = tick context 1
       fun normalize (ParserTerm current) =
             let val held = row context current
             in case #graph_node held of SOME node =>
@@ -755,8 +496,7 @@ struct
       fun identity current =
         (step ();case normalize current of
             ParserTerm value => (0,key context value)
-          | GraphTerm (frame,node) =>
-              (ignore (G.closure_root graph frame node);(1,G.node_id node)))
+          | GraphTerm (_,node) => (1,G.node_id node))
       fun compare_pair ((la,lb),(ra,rb)) =
         (tick context 1;case Int.compare (la,ra) of
             EQUAL => Int.compare (lb,rb) | order => order)
@@ -804,14 +544,11 @@ struct
         let
           val _ = step ()
           val current = normalize current
-          val _ = G.validate_scope graph frame
-          val _ = ignore (G.closure_root graph frame node)
           val id = identity current
           val environment_key = List.map (fn (left,right) =>
             (step ();(left,G.node_id right))) environment
           val left_frame = case current of ParserTerm value =>
                 scope_of context value | GraphTerm (scope,_) => scope
-          val _ = G.validate_scope graph left_frame
           val index = (id,G.scope_id left_frame,G.scope_id frame,
             G.node_id node,environment_key)
           fun result () =
@@ -835,8 +572,6 @@ struct
             SOME answer => (step ();answer)
           | NONE =>
               let val answer = result () val _ = step ()
-                  val _ = G.validate_scope graph frame
-                  val _ = ignore (G.closure_root graph frame node)
                   val _ = memo := Redblackmap.insert (!memo,index,answer)
               in answer end
         end
@@ -850,12 +585,11 @@ struct
           fun application (left,right) (a,b) =
             case compare left frame a environment of Corresponding =>
               compare right frame b environment | result => result
-          fun binder left body left_frame =
+          fun binder left body =
             let
               val closure = G.binder_closure graph frame node
               val data = G.binder_closure_data graph frame closure
               val left_id = identity left
-              val _ = G.validate_scope graph left_frame
               val _ = if same_type
                   (case left of ParserTerm value => type_of context value
                      | GraphTerm (_,value) => G.type_of graph value)
@@ -877,9 +611,9 @@ struct
                       (case right of G.Application pair =>
                          application (ParserTerm left,ParserTerm right_value)
                            pair | _ => DifferentGraphSyntax)
-                  | Abstraction {binder=left,body,body_frame} =>
+                  | Abstraction {binder=left,body,...} =>
                       (case right of G.AdmittedBinder _ =>
-                         binder (ParserTerm left) (ParserTerm body) body_frame
+                         binder (ParserTerm left) (ParserTerm body)
                        | _ => DifferentGraphSyntax)
                   | Variable _ => DifferentGraphSyntax
                   | RetainedGraph =>
@@ -901,17 +635,12 @@ struct
                               (G.binder_closure graph left_frame value)
                         in binder
                           (GraphTerm (#binder_frame data,#binder data))
-                          (GraphTerm (#body_frame data,#body data))
-                          (#body_frame data) end
+                          (GraphTerm (#body_frame data,#body data)) end
                     | (G.OpaqueRetained,_) =>
                         NeedsGraphOpening (left_frame,value)
                     | _ => DifferentGraphSyntax))
         end
-      val answer = compare (ParserTerm original) caller target []
-      val _ = guard context original
-      val _ = G.validate_scope graph caller
-      val _ = ignore (G.closure_root graph caller target)
-    in answer end)
+    in compare (ParserTerm original) caller target [] end)
   datatype proof_term = ProofValue of context * value
     | ProofGraph of context * value * G.scope * G.closure_child
   datatype proof_view = ProofVariable of G.variable_kind * Term.term
@@ -926,41 +655,27 @@ struct
         | (NONE,NONE)=>ProofValue (context,current)
         | _=>raise ERR "proof_view" "invalid retained backing"
     end)
-  fun proof_guard context term = protected context (fn () =>
-    let val actual=case term of ProofValue (held,_)=>held
-          | ProofGraph (held,_,_,_)=>held
-        val _=if Portable.pointer_eq (context,actual) then () else
-          raise ERR "proof_view" "different parser value context"
-        val _=validate context
-        val _=tick context 1
-        val Context {graph,...}=context
-    in case term of ProofValue (_,current)=>guard context current
-      | ProofGraph (_,anchor,caller,child)=>
-          (guard context anchor;
-           ignore (G.closure_child_node graph caller child)) end)
   fun proof_key context term = protected context (fn () =>
-    let val _=proof_guard context term val Context {graph,...}=context
+    let val Context {graph,...}=context
     in case term of ProofValue (_,current)=>(0,key context current)
       | ProofGraph (_,_,caller,child)=>
           (1,G.node_id (G.closure_child_node graph caller child)) end)
   fun proof_graph_reference context term = protected context (fn () =>
-    let val _ = proof_guard context term
-        val _ = tick context 2
+    let val _ = tick context 2
         val Context {graph,...} = context
     in case term of ProofValue _ => NONE
       | ProofGraph (_,_,caller,child) =>
           let val _ = tick context 4
               val node = G.closure_child_node graph caller child
-              val _ = proof_guard context term
           in SOME {graph=graph,scope=caller,child=child,node=node} end
     end)
   fun proof_type_of context term = protected context (fn () =>
-    let val _=proof_guard context term val Context {graph,...}=context
+    let val Context {graph,...}=context
     in case term of ProofValue (_,current)=>type_of context current
       | ProofGraph (_,_,caller,child)=>
           G.type_of graph (G.closure_child_node graph caller child) end)
   fun proof_view context term = protected context (fn () =>
-    let val _=proof_guard context term val _=tick context 1
+    let val _=tick context 1
         val Context {graph,...}=context
     in case term of ProofValue (_,current)=>
         (case view context current of

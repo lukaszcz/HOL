@@ -4,7 +4,7 @@ sig
   datatype 'node view = Atom | Constant | Application of 'node * 'node
   type ('node,'edge) operations =
     {native:SmtReplayNativeContract.limits,
-     spend:int -> unit,pay:IntInf.int -> unit,guard:unit -> unit,
+     spend:int -> unit,pay:IntInf.int -> unit,
      profile:Term.term -> SmtReplayNamedContext.profile,
      type_weight:Type.hol_type -> IntInf.int,
      type_of:'node -> Type.hol_type,view:'node -> 'node view,

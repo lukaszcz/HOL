@@ -9,8 +9,8 @@ sig
      Substitution follows exact scoped variable identity and avoids
      capture. New syntax consists only of outbound recipes and fresh
      atomic Bound IDs in the borrow's construction child. Successful DAG
-     observations are memoized locally to this call and substitution;
-     borrow/scope guards precede cache use. No HOL body is materialized.
+     observations are memoized locally to this call and substitution.
+     No HOL body is materialized.
 
      This returns syntax DATA, not a theorem or Source permission. Checked
      original-to-emitted transport remains the caller's responsibility. *)

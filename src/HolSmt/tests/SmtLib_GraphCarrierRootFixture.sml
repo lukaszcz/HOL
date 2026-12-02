@@ -107,7 +107,7 @@ struct
         val law = P.record_closed_from_import_with_policy graph scope
           {node= #node opened,theorem=fixed,template_limit=RP.Uncapped,
            check_type=fn _=>()}
-        val work = W.begin_with_policy graph scope sources
+        val work = W.begin_with_policy sources
           {limits=policy,work_limit=work_limit}
         val contract = NC.capture work limits
         val admission = Q.initial_goal_with_policy work {view=SOME view}
@@ -172,10 +172,10 @@ struct
         val profiles=body_profiles @ root_profiles
         val _=require "opaque fixture lost actual retained operand"
           (case G.view graph retained of G.OpaqueRetained=>true | _=>false)
-        val work=W.begin_with_policy graph scope sources
+        val work=W.begin_with_policy sources
           {limits=metadata,work_limit=work_limit}
         val contract=NC.capture work limits
-        fun step()=(NC.validate_for work contract;W.spend_policy work 1)
+        fun step()=W.spend_policy work 1
         val operator=G.variable graph scope G.RigidSource f
         val head=G.application graph body_frame (operator,retained)
         val body=G.application graph body_frame (head,binder)
@@ -221,37 +221,29 @@ struct
 
   (* The int prover. [output] is the semantic output limit and [work_limit]
      bounds the portfolio, setup included. The goal is the first of two
-     equal assumptions; [original] is its raw node, [view] and
-     [predicate_view] its opened views and [closure] the canonical closure
-     of the view node. A focus admission is made by [int_admission], since
-     making it spends Work. *)
+     equal assumptions; [original] is its raw node, [view] its opened
+     view and [closure] the canonical closure of the view node. A focus
+     admission is made by [int_admission], since making it spends Work. *)
   type int_fixture = {graph:G.graph,scope:G.scope,sources:S.sources,
-    work:W.portfolio,original:G.node,view:G.source,predicate_view:G.source,
-    law:P.closed_fact,closure:G.closure_child}
+    work:W.portfolio,original:G.node,view:G.source,law:P.closed_fact,
+    closure:G.closure_child}
   fun int_setup work_limit output term fixed : int_fixture =
     let val graph = G.new () val scope = G.root_scope graph
         val sources = S.new graph scope cap
           {goal=term,assumptions=[term,term]}
         val original = hd (S.assumption_nodes sources)
         val view = G.record_opened_view graph scope cap original
-        val raw_predicate = case G.view graph original of
-            G.Application (_,p) => p
-          | _ => raise Fail "int fixture: not a quantifier"
-        val predicate_view = G.record_opened_view graph scope cap
-          raw_predicate
         val imported = G.import graph scope cap (Thm.concl fixed)
         val opened = G.record_opened_view graph scope cap (#node imported)
         val law = P.record_closed_from_import graph scope
           {node= #node opened,theorem=fixed,template_limit=cap,
            check_type=fn _=>()}
-        val work = W.begin graph scope sources
+        val work = W.begin sources
           {limits={input_limit=cap,output_limit=output,template_limit=cap},
            work_limit=work_limit}
     in {graph=graph,scope=scope,sources=sources,work=work,original=original,
-        view=view,predicate_view=predicate_view,law=law,
+        view=view,law=law,
         closure=G.closure_root graph scope (#node view)} end
   fun int_admission (e : int_fixture) =
     Q.initial (#work e) {occurrence=1,view= #view e}
-  fun int_expected (e : int_fixture) =
-    {graph= #graph e,scope= #scope e,sources= #sources e,work= #work e}
 end

@@ -6,14 +6,12 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtReplayUnifyBinder"
   type definition = {variable : G.node,residue : G.node,equation : G.node}
   datatype relation = Relation of
-    {graph : G.graph,scope : G.scope,left : G.node,right : G.node,
+    {left : G.node,right : G.node,
      assignments : SmtReplayUnify.assignment list,limit : int,
      internal_types : bool}
-  fun active (Relation {graph,scope,...}) = G.validate_scope graph scope
-  fun assignments (relation as Relation {assignments,...}) =
-    (active relation;assignments)
-  fun left (relation as Relation {left,...}) = (active relation;left)
-  fun right (relation as Relation {right,...}) = (active relation;right)
+  fun assignments (Relation {assignments,...}) = assignments
+  fun left (Relation {left,...}) = left
+  fun right (Relation {right,...}) = right
   fun raw limit term =
     case SmtReplayImport.bounded_raw_size limit term of SOME _ => ()
       | NONE => raise ERR "admission" "bounded binder operand/output exhausted"
@@ -109,12 +107,7 @@ struct
           val _ = case G.view graph variable of
               G.Variable (G.SolverFlexible,_) => ()
             | _ => raise ERR "checked" "binder definition assigns rigid node"
-          val _ = if G.scope_visible graph scope (G.node_scope graph variable)
-            then () else raise ERR "checked" "definition outside active scope"
           val _ = admitted graph limit [residue]
-          val expected = equality graph scope variable residue
-          val _ = if equation = expected then () else
-            raise ERR "checked" "wrong canonical binder definition"
         in {redex = G.representative graph variable,
             residue = Thm.ASSUME (G.representative graph equation)} end
       (* Check the simultaneous output tree before asking the bounded kernel
@@ -165,20 +158,15 @@ struct
   fun discover_using internal_types graph scope {left,right,flexible,limit} =
     let
       val admitted = admitted internal_types
-      val _ = G.validate_scope graph scope
       fun binder node =
-        (if G.scope_visible graph scope (G.node_scope graph node) then ()
-         else raise ERR "discover" "binder outside active scope";
-         case G.view graph node of G.AdmittedBinder _ => ()
-           | _ => raise ERR "discover" "binder has not been admitted")
+        case G.view graph node of G.AdmittedBinder _ => ()
+          | _ => raise ERR "discover" "binder has not been admitted"
       val _ = binder left
       val _ = binder right
       val _ = admitted graph limit [left,right]
       fun permit node =
-        (if G.scope_visible graph scope (G.node_scope graph node) then ()
-         else raise ERR "discover" "flexible outside active scope";
-         case G.view graph node of G.Variable (G.SolverFlexible,_) => ()
-           | _ => raise ERR "discover" "invalid flexibility permission")
+        case G.view graph node of G.Variable (G.SolverFlexible,_) => ()
+          | _ => raise ERR "discover" "invalid flexibility permission"
       val _ = List.app permit flexible
       val free = case
           (G.free_variable_nodes graph left,G.free_variable_nodes graph right)
@@ -229,11 +217,10 @@ struct
           val substs = Unify.simp_unify_terms protected
             (G.representative graph left) (G.representative graph right)
           val assignments = List.map assignment substs
-          (* Reject capture/false matches before exposing candidates. Global
-             graph unification separately validates assignment ownership. *)
+          (* Reject capture/false matches before exposing candidates. *)
           val _ = checked internal_types graph scope (left,right) limit
             (List.map (definition graph scope) assignments)
-        in Relation {graph = graph,scope = scope,left = left,right = right,
+        in Relation {left = left,right = right,
           assignments = assignments,limit = limit,
           internal_types = internal_types} end) ()
       val _ = G.close_scope graph imports
@@ -250,7 +237,6 @@ struct
   fun normalize_using internal_types graph scope {node,resolve,limit} =
     let
       val admitted = admitted internal_types
-      val _ = G.validate_scope graph scope
       val _ = admitted graph limit [node]
       val free = case G.free_variable_nodes graph node of SOME nodes => nodes
         | NONE => raise ERR "normalize" "unknown binder free nodes"
@@ -328,19 +314,14 @@ struct
         end
       val normalized = clone scope (Redblackmap.mkDict Int.compare) node
       val _ = admitted graph limit [normalized]
-      val relation = Relation {graph = graph,scope = scope,
-        left = node,right = normalized,assignments = [],limit = limit,
-        internal_types = internal_types}
+      val relation = Relation {left = node,right = normalized,
+        assignments = [],limit = limit,internal_types = internal_types}
     in (normalized,relation) end
 
   fun normalize graph = normalize_using true graph
   fun normalize_raw graph = normalize_using false graph
 
-  fun prove graph scope (relation as Relation
-      {graph = owner,scope = frame,left,right,limit,internal_types,...})
-      definitions =
-    (active relation;G.validate_scope graph scope;
-     if G.root_scope owner = G.root_scope graph andalso frame = scope then
-       checked internal_types graph scope (left,right) limit definitions
-     else raise ERR "prove" "relation belongs to another graph/scope")
+  fun prove graph scope
+      (Relation {left,right,limit,internal_types,...}) definitions =
+    checked internal_types graph scope (left,right) limit definitions
 end

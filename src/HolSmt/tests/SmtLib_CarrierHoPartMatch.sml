@@ -126,8 +126,7 @@ struct
     let
       val ops = #operations scratch
       val {view,type_of,same,substitute,instantiate_type,application,
-           abstraction,guard,alive,step,...} = ops
-      val _ = alive ()
+           abstraction,step,...} = ops
       fun failure message = raise H.Mismatch message
       fun mismatch primary = case primary of H.Mismatch _ => true
         | S.Mismatch _ => true | _ => (#is_mismatch ops) primary
@@ -163,7 +162,7 @@ struct
               end
         in visit input [] end
       fun binder_names actual native known =
-        (guard actual;step ();
+        (step ();
          case (view actual,Term.dest_term native) of
            (H.Abstraction (actual_variable,actual_body),
             Term.LAMB (native_variable,native_body)) =>
@@ -188,7 +187,7 @@ struct
             let val (left,right) = dest_application input
             in try_beta (application (beta_count (count-1) left,right)) end
       fun apply_plan plan input =
-        (guard input;step ();
+        (step ();
          case plan of Beta count => beta_count count input
          | UnderAbs plan =>
              let val (binder,body) = dest_abstraction input
@@ -217,10 +216,8 @@ struct
       val plans = List.mapPartial
         (fn variable => Option.map (fn plan => (variable,plan))
           (compile_beta variable body)) flexible
-      val _ = alive ()
       fun execute target =
         let
-          val _ = guard target
           val request =
             {rigid_types=rigid_types,
              rigid_variables=List.map (#of_template scratch) rigid_variables,
@@ -275,10 +272,8 @@ struct
             | SOME (_,plan) =>
                 (case optional (fn () => apply_plan plan current) of
                    NONE => current | SOME result => result)
-          val result = if List.null flexible then instantiated else
-            List.foldl finish instantiated original_terms
-          val _ = guard target val _ = guard result val _ = alive ()
-        in result end
+        in if List.null flexible then instantiated else
+          List.foldl finish instantiated original_terms end
     in execute end
 
   fun part_match (scratch:S.interface) theorem =

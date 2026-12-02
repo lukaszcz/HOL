@@ -10,20 +10,16 @@ struct
   type equation = {left : G.node, right : G.node, target : G.node}
   type binder_relation = {left : G.node, right : G.node, equation : G.node}
   datatype plan = Plan of
-    {graph : G.graph, scope : G.scope, result : U.result,
+    {graph : G.graph, result : U.result,
      roots : G.node list, obligations : obligation list,
-     equations : equation list, binders : binder_relation list, anchor : G.node}
-  fun active (Plan {graph,scope,result,...}) =
-    U.validate_result graph scope result
-  fun roots (plan as Plan {roots,...}) = (active plan;roots)
-  fun obligations (plan as Plan {obligations,...}) =
-    (active plan;obligations)
-  fun equations (plan as Plan {equations,...}) = (active plan;equations)
-  fun binder_relations (plan as Plan {binders,...}) = (active plan;binders)
+     equations : equation list, binders : binder_relation list}
+  fun roots (Plan {roots,...}) = roots
+  fun obligations (Plan {obligations,...}) = obligations
+  fun equations (Plan {equations,...}) = equations
+  fun binder_relations (Plan {binders,...}) = binders
 
   fun discover graph scope result =
     let
-      val _ = U.validate_result graph scope result
       fun equality (left,right) =
         let
           val marker = Term.genvar (G.type_of graph left)
@@ -42,28 +38,19 @@ struct
           U.BinderEquality (left,right) =>
             SOME {left = left,right = right,equation = equality (left,right)}
         | _ => NONE) (U.assumptions result)
-      (* Even an empty plan checks the owning block by a graph reference. *)
-      val anchor = G.constant graph scope boolSyntax.T
-      val roots = anchor :: U.roots result @
+      val roots = U.roots result @
         List.map #equation obligations @ List.map #target equations @
         List.map #equation binders
-    in Plan {graph = graph,scope = scope,result = result,roots = roots,
-      obligations = obligations,equations = equations,binders = binders,
-      anchor = anchor} end
+    in Plan {graph = graph,result = result,roots = roots,
+      obligations = obligations,equations = equations,binders = binders} end
 
-  fun assemble_with_relations block (plan as Plan
-      {result,obligations,equations,binders,anchor,...})
+  fun assemble_with_relations block (Plan
+      {result,obligations,equations,binders,...})
       {assignment = witness,binder = binder_witness} =
     let
-      val _ = active plan
-      val _ = ignore (P.name block anchor)
       val assignment_edges = List.map (fn obligation =>
         let
           val edge = witness obligation
-          val target = P.name block (#equation obligation)
-          val theorem = P.theorem block edge
-          val _ = if Portable.pointer_eq (Thm.concl theorem,target) then ()
-            else raise ERR "assemble" "wrong assignment witness endpoint"
           val relation = P.compose block
             (fn [constructor,fact] => Thm.EQ_MP constructor fact
               | _ => raise ERR "assemble" "incorrect assignment premises")
@@ -78,10 +65,6 @@ struct
       val binder_edges = List.map (fn relation =>
         let
           val edge = binder_witness relation
-          val target = P.name block (#equation relation)
-          val _ = if Portable.pointer_eq
-              (Thm.concl (P.theorem block edge),target) then () else
-            raise ERR "assemble" "wrong binder witness endpoint"
           val proof = P.compose block
             (fn [constructor,fact] => Thm.EQ_MP constructor fact
               | _ => raise ERR "assemble" "incorrect binder premises")
@@ -132,10 +115,9 @@ struct
      closed compact law directly, rather than introduce a new canonical-Type
      cutoff through general block definition/source alignment. No native
      substitution or equality search runs over the realized input DAG. *)
-  fun realize_local (plan as Plan {graph,result,obligations,binders,...})
+  fun realize_local (Plan {graph,result,obligations,binders,...})
       {assignment,binder} =
     let
-      val _ = active plan
       fun clean theorem =
         let val (oracles,_) = Tag.dest_tag (Thm.tag theorem) in
           null oracles andalso null (Tag.axioms_of (Thm.tag theorem)) end
@@ -167,10 +149,6 @@ struct
                 val term = G.representative graph node
                 val left = G.representative graph operator
                 val right = G.representative graph operand
-                val (actual_left,actual_right) = Term.dest_comb term
-                val _ = if Portable.pointer_eq (left,actual_left) andalso
-                    Portable.pointer_eq (right,actual_right) then () else
-                  raise ERR "realize_local" "constructor children changed"
                 val target = boolSyntax.mk_eq (term,Term.mk_comb (left,right))
                 val reflexive = Thm.REFL term
               in Thm.EQ_MP (Thm.ALPHA (Thm.concl reflexive) target)
@@ -180,12 +158,10 @@ struct
             Redblackmap.find (assignments,G.node_id variable)
         | U.BinderEquality (left,right) => Redblackmap.find
             (relations,(G.node_id left,G.node_id right))
-      val (endpoint,proof) = case List.rev (U.proofs result) of
-          last::_ => last
+      val proof = case List.rev (U.proofs result) of
+          (_,last)::_ => last
         | [] => raise ERR "realize_local" "empty equation portfolio"
       val compact = Thm.DISCH (U.context result) proof
-      val _ = if null (Thm.hyp compact) andalso clean compact then () else
-        raise ERR "realize_local" "unifier law is not closed and clean"
       val facts = Vector.fromList (List.map fact (U.assumptions result))
       fun balanced start count = if count=0 then boolTheory.TRUTH
         else if count=1 then Vector.sub (facts,start)
@@ -197,12 +173,9 @@ struct
         (U.roots result)
       val law = Thm.INST substitution compact
       val theorem = Thm.MP law (balanced 0 (Vector.length facts))
-      val (left,right) = Term.dest_eq (Thm.concl theorem)
-      val _ = if Portable.pointer_eq
-          (left,G.representative graph (#1 endpoint)) andalso
-          Portable.pointer_eq (right,G.representative graph (#2 endpoint))
-          andalso clean theorem andalso List.all source (Thm.hyp theorem)
-        then () else raise ERR "realize_local" "realization changed endpoints"
+      val _ = if clean theorem andalso List.all source (Thm.hyp theorem)
+        then () else
+          raise ERR "realize_local" "unpermitted realization Hyp or tag"
     in theorem end
 
   fun assemble block plan assignment = assemble_with_relations block plan

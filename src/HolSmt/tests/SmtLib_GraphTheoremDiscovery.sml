@@ -5,16 +5,13 @@ struct
   structure F = SmtLib_GraphSourcePortfolio
   val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphTheoremDiscovery"
   datatype discovery = Discovery of
-    {graph : G.graph,scope : G.scope,facts : F.fact list,
-     gaps : (G.node * string) list}
+    {facts : F.fact list,gaps : (G.node * string) list}
   exception BinderLaw
-  fun active (Discovery {graph,scope,...}) = G.validate_scope graph scope
-  fun facts (d as Discovery {facts,...}) = (active d;facts)
-  fun gaps (d as Discovery {gaps,...}) = (active d;gaps)
+  fun facts (Discovery {facts,...}) = facts
+  fun gaps (Discovery {gaps,...}) = gaps
   fun discover_internal records graph scope
       {roots,input_limit,template_limit,check_type} =
     let
-      val _ = G.validate_scope graph scope
       val _ = if input_limit > 0 andalso template_limit > 0 then () else
         raise ERR "discover" "nonpositive original contract"
       val _ = List.app (fn root => List.app (fn metric =>
@@ -24,13 +21,7 @@ struct
         | NONE => raise ERR "discover" "unknown original input metric")
         [G.RawNodes,G.BinderInclusiveNodes]) roots
       val reachable = G.block_reachable graph roots
-      fun checked_type inspect value =
-        let
-          val _ = G.validate_scope graph scope
-          val ty = inspect value
-          val _ = G.validate_scope graph scope
-          val _ = check_type ty
-        in G.validate_scope graph scope end
+      fun checked_type inspect value = check_type (inspect value)
       val _ = List.app (checked_type (G.type_of graph)) reachable
       val selected = ref (Redblackset.empty Int.compare)
       val laws = ref ([] : F.fact list)
@@ -52,7 +43,7 @@ struct
           val fact = case records of SOME catalogue =>
               (case List.find (fn plan => Portable.pointer_eq
                   (SmtReplayProof.closed_original plan,theorem)) catalogue of
-                SOME plan => F.recorded_closed graph scope plan
+                SOME plan => F.recorded_closed plan
               | NONE => raise BinderLaw)
             | NONE =>
               let
@@ -80,24 +71,15 @@ struct
             in () end
         | _ => ()
       val _ = List.app head reachable
-      val _ = G.validate_scope graph scope
-    in Discovery {graph = graph,scope = scope,facts = List.rev (!laws),
-      gaps = List.rev (!missing)} end
+    in Discovery {facts = List.rev (!laws),gaps = List.rev (!missing)} end
   fun discover graph scope args = discover_internal NONE graph scope args
   fun discover_recorded_laws graph scope
       {roots,input_limit,template_limit,check_type,records} =
     let
-      val _ = G.validate_scope graph scope
-      fun admit [] _ = ()
-        | admit (plan :: rest) count =
-            if count >= template_limit then
-              raise ERR "discover" "record catalogue exceeds original limit"
-            else (SmtReplayProof.validate_closed_fact graph scope
-                    template_limit plan;
-                  admit rest (count+1))
       val _ = if template_limit > 0 then () else
         raise ERR "discover" "nonpositive original template limit"
-      val _ = admit records 0
+      val _ = if List.length records <= template_limit then () else
+        raise ERR "discover" "record catalogue exceeds original limit"
     in discover_internal (SOME records) graph scope
       {roots = roots,input_limit = input_limit,
        template_limit = template_limit,check_type = check_type} end

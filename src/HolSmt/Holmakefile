@@ -97,8 +97,6 @@ SmtReplayOwnedParserValue.uo: SmtReplayInvocationWork.uo \
   SmtReplayGraph.uo
 CPC_GraphProofReplay.uo: SmtReplayProof.uo \
   SmtReplayOwnedSourceGeneralizationConsumer.uo
-SmtReplayOwnedScopeReceipt.ui: SmtReplayOwnedParserValue.ui
-SmtReplayOwnedScopeReceipt.uo: SmtReplayOwnedParserValue.uo
 SmtLib_GraphParserMappingBackend.ui: SmtLib_GraphBackend.ui \
   SmtLib_GraphParserValue.ui SmtLib_GraphParserMapping.ui \
   SmtReplayInvocationWork.ui SmtReplayOwnedParserValue.ui
@@ -191,12 +189,12 @@ SmtReplayLocalSpecialize.uo: SmtReplayLocalSpecialize.ui \
 CPC_SharedReplayPlan.ui: CPC_ProofParser.uo CPC_Proof.uo SmtLib_Parser.uo
 CPC_SharedReplayPlan.uo: CPC_SharedReplayPlan.ui CPC_ProofParser.uo \
   CPC_Proof.uo SmtLib_Parser.uo
-CPC_GraphProofReplay.uo: CPC_SharedReplayPlan.uo
+CPC_GraphProofReplay.uo: CPC_SharedReplayPlan.uo SmtLib_GraphPreprocess.uo
 
 # Shared genuine raw compatibility grammar and explicit Value consumers.
 SmtReplayRawClause.ui: SmtReplayNamedClause.uo
 SmtReplayRawClause.uo: SmtReplayNamedClause.uo
-SmtReplayClause.uo: SmtReplayRawClause.uo
+SmtReplayClause.uo: SmtReplayRawClause.uo SmtReplayInvocationWork.uo
 
 SmtReplayNamedContext.uo: SmtReplayImport.uo
 
@@ -214,8 +212,9 @@ SmtReplayRules.uo: SmtReplayImplicationLawFn.uo
 # Static sparse clients use the same private ordinary programme workers.
 SmtReplayCanonGraph.uo: SmtReplayCanonAssemblyFn.uo
 SmtLib_GraphSourcePortfolio.uo: SmtReplaySourcePortfolioAssemblyFn.uo \
-  SmtReplayImplicationLawFn.uo
-SmtLib_GraphPreprocess.uo: SmtReplayPreprocessAssemblyFn.uo
+  SmtReplayImplicationLawFn.uo SmtReplayRules.uo SmtReplayCanonGraph.uo
+SmtLib_GraphPreprocess.uo: SmtReplayPreprocessAssemblyFn.uo \
+  SmtLib_GraphSourcePortfolio.uo
 
 # Global aliases moved with each entire static worker.
 SmtReplayCanonAssemblyFn.uo: SmtReplayGraph.uo

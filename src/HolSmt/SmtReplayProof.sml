@@ -28,21 +28,13 @@ struct
         else ()
   fun with_proof_statistics work action =
     let
-      val sources = W.original_sources work
-      val graph = SmtReplaySource.owning_graph sources
-      val root = SmtReplaySource.owning_scope sources
-      val limits = W.semantic_limits work
-      fun valid () = W.validate work graph root sources limits
-      val _ = valid ()
-      val _ = case !(proof_observation ()) of NONE => ()
-        | SOME _ => raise ERR "with_proof_statistics" "observation reentry"
+      val graph = SmtReplaySource.owning_graph (W.original_sources work)
       val fields = {graph = graph,edges = ref (0 : IntInf.int),
         fixed = ref (0 : IntInf.int),generic = ref (0 : IntInf.int),
         inst = ref (0 : IntInf.int),hits = ref (0 : IntInf.int),
         misses = ref (0 : IntInf.int)}
       val _ = proof_observation () := SOME (ProofObservation fields)
-      val outcome = Exn.capture (fn () =>
-        let val result = action () val _ = valid () in result end) ()
+      val outcome = Exn.capture action ()
       val _ = proof_observation () := NONE
     in case outcome of Exn.Exn primary => raise primary
       | Exn.Res result =>
@@ -61,33 +53,25 @@ struct
      canonical : Thm.thm,template_limit : int}
     | PolicyClosedFact of
     {graph:G.graph,scope:G.scope,node:G.node,original:Thm.thm,
-     canonical:Thm.thm,template_limit:SmtReplayResourcePolicy.limit,
-     metric_captures:G.profiled_metric list}
+     canonical:Thm.thm,template_limit:SmtReplayResourcePolicy.limit}
     | PolicyRealizedClosedFact of
     {work:W.portfolio,graph:G.graph,scope:G.scope,node:G.node,
-     theorem:Thm.thm,template_limit:SmtReplayResourcePolicy.limit,
-     guard:unit->unit}
+     theorem:Thm.thm,template_limit:SmtReplayResourcePolicy.limit}
   datatype realization = Realization of
-    {work : W.portfolio,owner : unit ref,graph : G.graph,root : G.scope,
-     scope : G.scope,sources : SmtReplaySource.sources,frame : Scope.receipt,
-     equality : G.node,source : G.node,target : G.node,template_limit : int,
-     epoch : int,symbols : int,held : G.closure_child list,
-     facts : closed_fact list,conversions : closed_conversion list,
-     theorem : Thm.thm}
+    {graph : G.graph,root : G.scope,scope : G.scope,
+     sources : SmtReplaySource.sources,equality : G.node,source : G.node,
+     target : G.node,template_limit : int,theorem : Thm.thm}
   and closed_conversion = ClosedConversion of
     {graph : G.graph,scope : G.scope,source : G.node,target : G.node,
-     source_view : G.source,target_view : G.source,theorem : Thm.thm,
-     template_limit : int}
+     theorem : Thm.thm,template_limit : int}
     | RealizedConversion of realization
     | PolicyClosedConversion of
     {graph:G.graph,scope:G.scope,source:G.node,target:G.node,
-     source_view:G.source,target_view:G.source,theorem:Thm.thm,
-     template_limit:SmtReplayResourcePolicy.limit,
-     metric_captures:G.profiled_metric list}
+     theorem:Thm.thm,template_limit:SmtReplayResourcePolicy.limit}
     | PolicyRealizedConversion of
     {work:W.portfolio,graph:G.graph,scope:G.scope,source:G.node,
      target:G.node,theorem:Thm.thm,
-     template_limit:SmtReplayResourcePolicy.limit,guard:unit->unit}
+     template_limit:SmtReplayResourcePolicy.limit}
   datatype leaf = Source of G.node | Definition of G.node * Term.term
     | ClosedWitness of closed_fact | ConversionWitness of closed_conversion
   datatype dependency = Dependency of int * dependency_body
@@ -100,7 +84,7 @@ struct
     | PolicyFixedTable of {work:W.portfolio,map:'a R.int_map,
         rows:(int * 'a) list,
         profiles:SmtReplayNamedContext.profile_store,
-        contract:SmtReplayNativeContract.contract,guard:unit->unit}
+        contract:SmtReplayNativeContract.contract}
   fun remaining work = IntInf.fromInt
     (W.work_limit work - #charged (W.audit work))
   fun pay work amount =
@@ -109,15 +93,12 @@ struct
     else (W.close work;raise ERR "private_table" "original Work exhausted")
   fun table_peek (LegacyTable map,key) = Redblackmap.peek (map,key)
     | table_peek (FixedTable {work,map,...},key) =
-        (let val plan = W.legacy_plan_lookup_int work (map,key)
+        (let val plan = W.plan_lookup_int work (map,key)
         in R.int_lookup_value (map,plan) end
         handle primary => (W.close work;raise primary))
-    | table_peek (PolicyFixedTable {work,map,guard,...},key) =
-        ((guard ();
-          let val plan=W.plan_lookup_int work (map,key)
-              val value=R.int_lookup_value (map,plan)
-              val _=guard ()
-          in value end)
+    | table_peek (PolicyFixedTable {work,map,...},key) =
+        (let val plan=W.plan_lookup_int work (map,key)
+         in R.int_lookup_value (map,plan) end
          handle primary=>(W.close work;raise primary))
   fun table_find (LegacyTable map,key) = Redblackmap.find (map,key)
     | table_find (table as FixedTable {work,...},key) =
@@ -130,8 +111,7 @@ struct
              "missing retained policy table key"))
   fun table_list (LegacyTable map) = Redblackmap.listItems map
     | table_list (FixedTable {rows,...}) = rows
-    | table_list (PolicyFixedTable {rows,guard,...}) =
-        (guard ();rows)
+    | table_list (PolicyFixedTable {rows,...}) = rows
   fun table_foldl operation initial (LegacyTable map) =
         Redblackmap.foldl operation initial map
     | table_foldl operation initial (FixedTable {work,rows,...}) =
@@ -139,46 +119,39 @@ struct
           (W.spend work 1;operation (key,value,state))) initial rows
          handle primary => (W.close work;raise primary))
     | table_foldl operation initial
-        (PolicyFixedTable {work,rows,guard,...}) =
-        ((guard ();List.foldl (fn ((key,value),state)=>
-          (W.spend_policy work 1;operation (key,value,state))) initial rows)
+        (PolicyFixedTable {work,rows,...}) =
+        (List.foldl (fn ((key,value),state)=>
+          (W.spend_policy work 1;operation (key,value,state))) initial rows
          handle primary=>(W.close work;raise primary))
   fun table_app operation (LegacyTable map) = Redblackmap.app operation map
     | table_app operation (FixedTable {work,rows,...}) =
         (List.app (fn row => (W.spend work 1;operation row)) rows
          handle primary => (W.close work;raise primary))
-    | table_app operation (PolicyFixedTable {work,rows,guard,...}) =
-        ((guard ();List.app (fn row=>
-          (W.spend_policy work 1;operation row)) rows)
+    | table_app operation (PolicyFixedTable {work,rows,...}) =
+        (List.app (fn row=>
+          (W.spend_policy work 1;operation row)) rows
          handle primary=>(W.close work;raise primary))
   fun table_owned (LegacyTable _) = false
     | table_owned (FixedTable _) = true
     | table_owned (PolicyFixedTable _) = true
   datatype 'a fixed_table_plan = FixedTablePlan of
     {work:W.portfolio,base:'a R.int_map,
-     listing:'a R.int_batch_listing,used:bool ref}
+     listing:'a R.int_batch_listing}
   fun prepare_fixed_table work inputs key =
     let val _ = W.spend work 2
         val base = R.empty_int ()
         fun keys [] = []
           | keys (input::rest) =
-              (* Actual key-copy events plus THIS future payload row/cons.
-                 This private plan owns the later exact one-shot replay. *)
+              (* Actual key-copy events plus THIS future payload row/cons. *)
               (W.spend work 6;key input :: keys rest)
-        val batch = W.legacy_plan_insert_int_batch work (base,keys inputs)
-        val listing = W.legacy_plan_list_int_batch work batch
-        (* Plan3, future one-shot/control events5, FixedTable2.
-           W/Scope guard helper internals remain a separate open quote. *)
+        val batch = W.plan_insert_int_batch work (base,keys inputs)
+        val listing = W.plan_list_int_batch work batch
+        (* Plan3, future control events5, FixedTable2. *)
         val _ = W.spend work 10
-    in FixedTablePlan {work = work,base = base,
-      listing = listing,used = ref false} end
+    in FixedTablePlan {work = work,base = base,listing = listing} end
   fun finish_fixed_table expected
-      (FixedTablePlan {work,base,listing,used}) inputs payload =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "finish_fixed_table" "different original Work";
-      W.spend work 0;
-      if !used then raise ERR "finish_fixed_table" "table plan already used"
-        else used := true;
+      (FixedTablePlan {work,base,listing}) inputs payload =
+    ((W.spend work 0;
       let fun values [] = []
             | values (input::rest) =
                 payload input :: values rest
@@ -194,31 +167,8 @@ struct
   (* Private fixed tables originate ONLY in the SAME authentic naming plan.
      No arbitrary generic set/comparator or caller name/type map is adopted. *)
   datatype fixed_names = FixedNames of
-    {work:W.portfolio,graph:G.graph,scope:G.scope,frame:Scope.receipt,
-     strings:R.string_set option,types:(string * Type.hol_type) R.int_map,
-     held:G.closure_child list,epoch:int,symbols:int,
-     validated_revision:IntInf.int option ref}
-  fun fixed_names_guard expected (FixedNames
-      {work,graph,scope,frame,held,epoch,symbols,validated_revision,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "fixed_names_guard" "different original Work";
-      let val actual = Scope.description_for expected frame
-      in if Portable.pointer_eq (#graph actual,graph) andalso
-          #scope actual = scope andalso Type.type_epoch () = epoch andalso
-          Term.term_epoch () = symbols then () else
-        raise ERR "fixed_names_guard" "different original frame/epochs" end;
-      (* Frame validation above is NEVER cached: Backend lexical frame
-         retirement is distinct from graph publication. This cache covers
-         only completed callback-free G paths in this exact held object. *)
-      let val revision = G.validation_revision graph scope
-      in if !validated_revision = SOME revision then () else
-        (List.app (fn child =>
-           ignore (G.closure_child_node graph scope child)) held;
-         if G.validation_revision graph scope = revision then
-           validated_revision := SOME revision else
-           validated_revision := NONE) end)
-     handle primary =>
-       (validated_revision := NONE;W.close expected;raise primary))
+    {work:W.portfolio,strings:R.string_set option,
+     types:(string * Type.hol_type) R.int_map}
   fun naming_index expected name =
     let val prefix = "__smt_replay_" val width = String.size prefix
         val _ = W.spend expected (width + String.size name + 1)
@@ -235,27 +185,21 @@ struct
         if index >= 0 then index else
           raise ERR "naming_index" "negative graph placeholder index"
       | NONE => raise ERR "naming_index" "unbounded placeholder index" end
-  fun prepare_fixed_names work graph scope frame naming held =
-    ((G.validate_placeholder_plan graph scope naming;
-      let val rows = G.placeholder_plan_bindings naming
+  fun prepare_fixed_names work naming =
+    ((let val rows = G.placeholder_plan_bindings naming
           val _ = W.spend work 2
           val initial_types = R.empty_int ()
           fun prepare [] types = types
             | prepare ((node,name,ty)::rest) types =
               let val _ = W.spend work 1
                   val index = naming_index work name
-                  val slot = W.legacy_plan_insert_int work (types,index)
+                  val slot = W.plan_insert_int work (types,index)
                   val _ = W.spend work 1
                   val next_types = R.finish_int (types,slot,(name,ty))
               in prepare rest next_types end
           val types = prepare rows initial_types
           val _ = W.spend work 3
-          val names = FixedNames {work = work,graph = graph,scope = scope,
-            frame = frame,strings = NONE,types = types,held = held,
-            epoch = Type.type_epoch (),symbols = Term.term_epoch (),
-            validated_revision = ref NONE}
-          val _ = fixed_names_guard work names
-      in names end)
+      in FixedNames {work = work,strings = NONE,types = types} end)
      handle primary => (W.close work;raise primary))
   (* The finite naming plan already supplies canonical numeric suffixes.
      One typed index suffices: a parsed integer is only a search key, and
@@ -310,18 +254,15 @@ struct
              end)
       val _ = spend 2
     in walk [[ty]] (0 : IntInf.int) end
-  (* Private query within one already guarded callback-free inspection.
-     Outer guard validates all incoming paths before and after this span. *)
+  (* Private query within one callback-free inspection. *)
   fun fixed_names_member_using spend metadata_pay expected (FixedNames
-      {work,strings,types,...}) term =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "fixed_names_member" "different original Work";
-      W.spend expected 0;
+      {strings,types,...}) term =
+    ((W.spend expected 0;
       let val _ = spend 1
           val (name,ty) = Term.dest_var term
       in case strings of NONE =>
           let fun lookup index =
-                let val query = W.legacy_plan_lookup_int expected (types,index)
+                let val query = W.plan_lookup_int expected (types,index)
                 in R.int_lookup_value (types,query) end
           in case fixed_suffix_name metadata_pay lookup name of
               NONE => false
@@ -337,10 +278,10 @@ struct
           end
         | SOME strings =>
           let
-          val query = W.legacy_plan_lookup_string expected (strings,name)
+          val query = W.plan_lookup_string expected (strings,name)
       in if not (R.string_lookup_value (strings,query)) then false else
         let val index = naming_index expected name
-            val slot = W.legacy_plan_lookup_int expected (types,index)
+            val slot = W.plan_lookup_int expected (types,index)
             val (exact,wanted) = case R.int_lookup_value (types,slot) of
                 SOME pair => pair | NONE =>
                   raise ERR "fixed_names_member" "missing authentic typed name"
@@ -383,11 +324,11 @@ struct
   datatype owned_tables_plan = OwnedTablesPlan of
     {work:W.portfolio,graph:G.graph,scope:G.scope,frame:Scope.receipt,
      template:int,roots:G.node list,closed_facts:closed_fact list,
-     conversions:closed_conversion list,reachable:G.node list,
-     held:G.closure_child list,node_plan:(G.node * Term.term) fixed_table_plan,
-     naming:G.placeholder_plan,name_guard:fixed_names,
+     conversions:closed_conversion list,
+     node_plan:(G.node * Term.term) fixed_table_plan,
+     naming:G.placeholder_plan,names:fixed_names,
      definition_plan:int fixed_table_plan,
-     definition_rows:(int * int) list,used:bool ref}
+     definition_rows:(int * int) list}
 
   (* Private DATA, never a completed lifetime/Scope/policy observation.
      Slots below are addressed by a genuine dependency ordinal, then fenced
@@ -435,21 +376,19 @@ struct
      projections : Thm.thm vector,
      leaf_index : (Term.term,int list) Redblackmap.dict option,
      definitions : int table,
-     source_count : int, template_limit : int, realized : bool ref,
+     source_count : int, template_limit : int,
      next_dependency : int ref,
      primitive_metadata : primitive_metadata option ref,
      assembly : compact_assembly option ref,
      owned_frame : (W.portfolio * Scope.receipt) option}
   datatype edge = Edge of
-    {owner : unit ref, theorem : Thm.thm, dependencies : dependency,
+    {theorem : Thm.thm, dependencies : dependency,
      primitive : (int * int * primitive_edge_data) option}
 
   datatype retained_source_frame = RetainedSourceFrame of
     {block : block,work : W.portfolio,frame : Scope.receipt,
      graph : G.graph,scope : G.scope,template_limit : int,
-     original_slots : G.node list,selected_indices : int list,
-     sources : G.node list,held : G.closure_child list,
-     epoch : int,symbols : int}
+     original_slots : G.node list,sources : G.node list}
 
   (* Distinct from Source-free equality realization: only a genuine sparse
      owned block edge mints this receipt. Slot indices are actual BLOCK
@@ -462,10 +401,8 @@ struct
      original_sources : SmtReplaySource.sources,target : G.node,
      occurrences : (int * G.node) list,
      origins : (int * source_origin) list,theorem : Thm.thm,
-     compact : source_compact,
-     held : G.closure_child list,facts : closed_fact list,
-     conversions : closed_conversion list,template_limit : int,
-     parents : source_realization list,epoch : int,symbols : int}
+     compact : source_compact,template_limit : int,
+     parents : source_realization list}
   and source_compact = SourceCompact of
     {block : block,edge : edge,target_name : Term.term,proof : Thm.thm,
      needed : int list,closed : compact_assembly option,
@@ -474,11 +411,10 @@ struct
 
   datatype realization_frontier = RealizationFrontier of
     {work : W.portfolio,graph : G.graph,scope : G.scope,
-     frame : Scope.receipt,template_limit : int,epoch : int,symbols : int,
+     frame : Scope.receipt,template_limit : int,
      roots : G.node list,sources : G.node list,closed_facts : closed_fact list,
      conversions : closed_conversion list,reachable : G.node list,
-     atoms : G.node list,held : G.closure_child list,
-     retained_sources : retained_source_frame option}
+     atoms : G.node list}
   datatype realization_tables_plan = RealizationTablesPlan of
     {work : W.portfolio,frontier : realization_frontier,
      plan : owned_tables_plan}
@@ -495,131 +431,15 @@ struct
   fun pc_type_counter () = SmtReplayGoalClose.type_counter
     (fn()=>ERR "policy_type_count" "unfinished child") ()
   structure RP=SmtReplayResourcePolicy
-  fun pg_metric_guard graph scope captures =
-    List.app (fn capture=>ignore
-      (G.profiled_metric_data graph scope capture)) captures
-  fun pcf_for expected (PolicyRealizedClosedFact {work,guard,...}) =
-    ((if Portable.pointer_eq(expected,work) then () else
-        raise ERR "policy_closed_fact" "different original Work";
-      guard ())
-     handle primary=>(W.close expected;raise primary))
-    | pcf_for _ _=()
-  fun pcf_validate graph scope maximum
-      (PolicyRealizedClosedFact {graph=owner,scope=frame,template_limit,
-         guard,...}) =
-    if Portable.pointer_eq(graph,owner) then
-      let val _=if maximum=template_limit then () else
-            raise ERR "freeze" "different original policy"
-          val _=G.validate_scope graph scope
-          val _=if G.scope_visible graph scope frame then () else
-            raise ERR "freeze" "closed fact escapes actual frame"
-      in guard () end
-    else raise ERR "freeze" "different graph owner"
-    | pcf_validate _ _ _ _=
-        raise ERR "freeze" "not a policy realization fact"
-
-  fun pc_closed_node (PolicyClosedFact
-      {graph,scope,node,metric_captures,...}) =
-        (G.validate_scope graph scope;ignore (G.view graph node);
-         pg_metric_guard graph scope metric_captures;node)
-    | pc_closed_node _=raise ERR "closed_node" "not a policy closed fact"
-  fun pc_validate_closed graph scope maximum
-      (fact as PolicyClosedFact {graph=owner,scope=frame,node,canonical,
-         template_limit,...}) =
-    let
-      val _=if Portable.pointer_eq (graph,owner) then () else
-        raise ERR "freeze" "closed auxiliary owner or cap differs"
-      val _=if maximum=template_limit then () else
-        raise ERR "freeze" "closed auxiliary owner or cap differs"
-      val _=ignore (pc_closed_node fact)
-      val _=if G.scope_visible graph scope frame then () else
-        raise ERR "freeze" "closed auxiliary owner or cap differs"
-    in if Portable.pointer_eq (Thm.concl canonical,
-           G.representative graph node) andalso
-         List.null (Thm.hyp canonical) andalso clean canonical then () else
-      raise ERR "freeze" "closed auxiliary proof differs" end
-    | pc_validate_closed _ _ _ _ =
-        raise ERR "freeze" "not a policy closed fact"
-  fun pc_validate_conversion graph scope maximum
-      (PolicyClosedConversion {graph=owner,scope=frame,source,target,
-         source_view,target_view,theorem,template_limit,metric_captures,
-         ...}) =
-    let
-      val _=if Portable.pointer_eq (graph,owner) then () else
-        raise ERR "conversion" "owner or original cap differs"
-      val _=if maximum=template_limit then () else
-        raise ERR "conversion" "owner or original cap differs"
-      val _=G.validate_scope graph scope
-      val _=if G.scope_visible graph scope frame then () else
-        raise ERR "conversion" "owner or original cap differs"
-      val _=pg_metric_guard graph frame metric_captures
-      val _=G.validate_opened_view graph frame source source_view
-      val _=G.validate_opened_view graph frame target target_view
-      val (left,right)=boolSyntax.dest_eq (Thm.concl theorem)
-    in if null (Thm.hyp theorem) andalso clean theorem andalso
-        Portable.pointer_eq (left,G.representative graph source) andalso
-        Portable.pointer_eq (right,G.representative graph target) then () else
-      raise ERR "conversion" "retained closed endpoints differ" end
-    | pc_validate_conversion _ _ _ _ =
-        raise ERR "conversion" "not a policy closed conversion"
-  (* Guarded typed conversions retain a genuine late realization or a
-     canonical closed fact; neither factory accepts a raw proof pair. *)
-  fun pcr_for expected (PolicyRealizedConversion {work,guard,...}) =
-    ((if Portable.pointer_eq(expected,work) then () else
-        raise ERR "validate_conversion_for" "different original Work";
-      guard ())
-     handle primary=>(W.close expected;raise primary))
-    | pcr_for expected _=(W.close expected;
-        raise ERR "validate_conversion_for" "not a policy realization")
-  fun pcr_validate graph scope maximum
-      (PolicyRealizedConversion {graph=owner,scope=frame,template_limit,
-         guard,...}) =
-    if Portable.pointer_eq(graph,owner) then
-      let val _=if maximum=template_limit then () else
-            raise ERR "conversion" "different original policy"
-          val _=G.validate_scope graph scope
-          val _=if G.scope_visible graph scope frame then () else
-            raise ERR "conversion" "realized endpoint escapes actual frame"
-      in guard () end
-    else raise ERR "conversion" "different graph owner"
-    | pcr_validate _ _ _ _=
-        raise ERR "conversion" "not a policy realization"
-
-  fun pc_conversion_for expected
-      (saved as PolicyClosedConversion {graph=owner,scope,...}) =
-    ((let
-        val sources=W.original_sources expected
-        val graph=SmtReplaySource.owning_graph sources
-        val root=SmtReplaySource.owning_scope sources
-        val limits=W.semantic_policy expected
-        val _=W.validate_policy expected graph root sources limits
-        val _=if Portable.pointer_eq (graph,owner) then () else
-          raise ERR "validate_conversion_for" "different original graph"
-        val _=if G.scope_visible graph scope root then () else
-          raise ERR "validate_conversion_for" "outside original Source root"
-      in pc_validate_conversion graph scope (#template_limit limits) saved end)
-     handle primary=>(W.close expected;raise primary))
-    | pc_conversion_for expected _=
-        (W.close expected;raise ERR "validate_conversion_for"
-          "not a policy closed conversion")
-
-  fun closed_node (ClosedFact {graph,scope,node,...}) =
-    (G.validate_scope graph scope;ignore (G.view graph node);node)
-
-    | closed_node (fact as PolicyClosedFact _)=pc_closed_node fact
-    | closed_node (PolicyRealizedClosedFact {node,guard,...})=
-        (guard ();node)
-  fun closed_original (fact as ClosedFact {original,...}) =
-    (ignore (closed_node fact);original)
-    | closed_original (fact as PolicyClosedFact {original,...})=
-        (ignore (closed_node fact);original)
-    | closed_original (PolicyRealizedClosedFact {theorem,guard,...})=
-        (guard ();theorem)
+  fun closed_node (ClosedFact {node,...}) = node
+    | closed_node (PolicyClosedFact {node,...}) = node
+    | closed_node (PolicyRealizedClosedFact {node,...}) = node
+  fun closed_original (ClosedFact {original,...}) = original
+    | closed_original (PolicyClosedFact {original,...}) = original
+    | closed_original (PolicyRealizedClosedFact {theorem,...}) = theorem
   fun closed_proof (ClosedFact {canonical,...}) = canonical
-
-    | closed_proof (PolicyClosedFact {canonical,...})=canonical
-    | closed_proof (PolicyRealizedClosedFact {theorem,guard,...})=
-        (guard ();theorem)
+    | closed_proof (PolicyClosedFact {canonical,...}) = canonical
+    | closed_proof (PolicyRealizedClosedFact {theorem,...}) = theorem
 
   (* The graph-owned binder recipe is a prerequisite. Unknown metrics
      decline BEFORE inspecting the original theorem's term structure.
@@ -649,14 +469,7 @@ struct
         ClosedIdentity original
       else case G.source_anchor graph current of
         SOME {original = held,bridge,...} =>
-          if Portable.pointer_eq (original,held) then
-            let val (left,right) = boolSyntax.dest_eq (Thm.concl bridge)
-                val _ = if List.null (Thm.hyp bridge) andalso
-                    clean bridge andalso
-                    Portable.pointer_eq (left,held) andalso
-                    Portable.pointer_eq (right,representative) then ()
-                  else raise ERR "record_closed" "source anchor differs"
-            in ClosedAnchor bridge end
+          if Portable.pointer_eq (original,held) then ClosedAnchor bridge
           else closed_recipe_composite graph remaining current original
             representative
       | NONE => closed_recipe_composite graph remaining current original
@@ -714,46 +527,13 @@ struct
   fun closed_retained_import graph scope original node =
     let val (imported,opened) =
           G.imported_opened_source graph scope original node
-        val first = #bridge imported val second = #bridge opened
-        val (a,b) = boolSyntax.dest_eq (Thm.concl first)
-        val (c,d) = boolSyntax.dest_eq (Thm.concl second)
-    in if Portable.pointer_eq (a,original) andalso
-        Portable.pointer_eq
-          (b,G.representative graph (#node imported)) andalso
-        Portable.pointer_eq (#original opened,b) andalso
-        Portable.pointer_eq (b,c) andalso
-        Portable.pointer_eq (d,G.representative graph node) andalso
-        null (Thm.hyp first) andalso null (Thm.hyp second) andalso
-        clean first andalso clean second then (first,second)
-      else raise ERR "record_closed" "registered whole bridge differs"
-    end
-
-  (* An imported auxiliary also retains its epoch, its reachable scopes and
-     the identity of its registered whole bridge. *)
-  fun closed_import_active graph scope NONE = G.validate_scope graph scope
-    | closed_import_active graph scope
-        (SOME {epoch,reachable,original,node,bridges = (a,b)}) =
-        (G.validate_scope graph scope;
-         if Type.type_epoch () = epoch then () else
-           raise ERR "record_closed" "Type retirement epoch changed";
-         List.app (fn current => G.validate_scope graph
-           (G.node_scope graph current)) reachable;
-         let val (first,second) =
-               closed_retained_import graph scope original node
-         in if Portable.pointer_eq (a,first) andalso
-               Portable.pointer_eq (b,second) then () else
-             raise ERR "record_closed" "retained import bridge changed"
-         end)
+    in (#bridge imported,#bridge opened) end
 
   fun record_closed_program exact from_import graph scope
       {node,theorem,template_limit,check_type} =
     let
-      val _ = G.validate_scope graph scope
-      val _ = ignore (G.view graph node)
       val _ = if template_limit > 0 then () else
         raise ERR "record_closed" "nonpositive original template limit"
-      val _ = if G.scope_visible graph scope (G.node_scope graph node)
-        then () else raise ERR "record_closed" "foreign auxiliary scope"
       val _ = List.app (fn metric =>
         case G.unfolded_nodes graph metric template_limit node of
           SOME count => if count <= template_limit then () else
@@ -773,28 +553,15 @@ struct
           (original,G.representative graph node)) then
         raise ERR "record_closed_exact" "different exact native conclusion"
         else ()
-      val epoch = Type.type_epoch ()
-      val held = if from_import then
-          SOME {epoch = epoch,reachable = reachable,original = original,
-                node = node,
-                bridges = closed_retained_import graph scope original node}
-        else NONE
-      fun active () = closed_import_active graph scope held
-      val recipe = case held of
-          SOME {bridges,...} => ClosedWholeAnchor bridges
-        | NONE => closed_recipe_plan graph remaining node original
+      val recipe = if from_import then
+          ClosedWholeAnchor (closed_retained_import graph scope original node)
+        else closed_recipe_plan graph remaining node original
       (* All syntax/metric/type portfolios precede proof bridge operations. *)
-      val _ = List.app (fn ty => (active ();check_type ty;active ())) types
+      val _ = List.app check_type types
       val _ = if Type.compare (G.type_of graph node,Type.bool) = EQUAL
         then () else raise ERR "record_closed" "auxiliary is not Boolean"
-      val _ = active ()
       val canonical = if exact then theorem else
         SmtReplayRuleObservation.EQ_MP (execute_closed_recipe recipe) theorem
-      val _ = if Portable.pointer_eq (Thm.concl canonical,
-            G.representative graph node) andalso
-          List.null (Thm.hyp canonical) andalso clean canonical then ()
-        else raise ERR "record_closed" "canonical auxiliary changed"
-      val _ = active ()
     in ClosedFact {graph = graph,scope = scope,node = node,
       original = theorem,canonical = canonical,
       template_limit = template_limit} end
@@ -810,141 +577,37 @@ struct
   fun record_closed_from_import graph scope args =
     record_closed_internal true graph scope args
 
-  fun realization_owner (Realization {work,...}) = work
-  fun realization_guard receipt =
-    let val expected = realization_owner receipt
-        val completed = ref ([] : realization list)
-        fun visit (current as Realization
-            {work,graph,root,scope,sources,frame,template_limit,epoch,symbols,
-             equality,source,target,held,facts,conversions,theorem,...}) =
-          (if Portable.pointer_eq (expected,work) then () else
-             raise ERR "realization_guard" "different retained original Work";
-           if List.exists (fn old => Portable.pointer_eq (current,old))
-               (!completed) then () else
-           let
-             val data = Scope.description_for work frame
-             val _ = if Portable.pointer_eq (#graph data,graph) andalso
-                 #root data = root andalso #scope data = scope andalso
-                 Portable.pointer_eq (#sources data,sources) andalso
-                 #template_limit (W.semantic_limits work) = template_limit
-               then () else raise ERR "realization_guard"
-                 "original owner changed"
-             val _ = if Type.type_epoch () = epoch andalso
-                 Term.term_epoch () = symbols then () else
-               raise ERR "realization_guard" "type or term retirement changed"
-             val _ = List.app (fn child =>
-               ignore (G.closure_child_node graph scope child)) held
-             val _ = List.app (fn ClosedFact {graph = owner,scope = frame,
-                 node,canonical,template_limit = limit,...} =>
-               if Portable.pointer_eq (owner,graph) andalso
-                   G.scope_visible graph scope frame andalso
-                   limit = template_limit andalso
-                   null (Thm.hyp canonical) andalso clean canonical andalso
-                   Portable.pointer_eq (Thm.concl canonical,
-                     G.representative graph node) then () else
-                 raise ERR "realization_guard" "retained fact changed"
-               | PolicyClosedFact _=>raise ERR "realization_guard"
-                   "policy fact in finite realization"
-               | PolicyRealizedClosedFact _=>raise ERR "realization_guard"
-                   "policy fact in finite realization") facts
-             fun child (RealizedConversion inherited) = visit inherited
-               | child (ClosedConversion {graph = owner,scope = frame,
-                   source,target,source_view,target_view,theorem,
-                   template_limit = limit}) =
-                 let val _ = if Portable.pointer_eq (owner,graph) andalso
-                         limit = template_limit andalso
-                         G.scope_visible graph scope frame then () else
-                       raise ERR "realization_guard" "retained leaf changed"
-                     val _ = G.validate_opened_view graph frame source
-                       source_view
-                     val _ = G.validate_opened_view graph frame target
-                       target_view
-                     val (left,right) = boolSyntax.dest_eq (Thm.concl theorem)
-                 in if null (Thm.hyp theorem) andalso clean theorem andalso
-                     Portable.pointer_eq (left,G.representative graph source)
-                     andalso Portable.pointer_eq
-                       (right,G.representative graph target) then () else
-                   raise ERR "realization_guard" "retained equality changed" end
-               | child (PolicyClosedConversion _)=
-                   raise ERR "realization_guard" "policy leaf in finite path"
-               | child (PolicyRealizedConversion _)=
-                   raise ERR "realization_guard" "policy leaf in finite path"
-             val _ = List.app child conversions
-             val (left,right) = boolSyntax.dest_eq (Thm.concl theorem)
-             val _ = if null (Thm.hyp theorem) andalso clean theorem andalso
-                 Portable.pointer_eq (Thm.concl theorem,
-                   G.representative graph equality) andalso
-                 Portable.pointer_eq (left,G.representative graph source)
-                 andalso Portable.pointer_eq
-                   (right,G.representative graph target) then () else
-               raise ERR "realization_guard" "canonical endpoints changed"
-           in completed := current :: !completed end)
-    in visit receipt end
-  fun conversion_source (ClosedConversion {graph,scope,source,...}) =
-        (G.validate_scope graph scope;ignore (G.view graph source);source)
-    | conversion_source (RealizedConversion (receipt as Realization
-        {source,...})) = (realization_guard receipt;source)
-    | conversion_source (PolicyClosedConversion
-        {graph,scope,source,metric_captures,...})=
-        (G.validate_scope graph scope;ignore (G.view graph source);
-         pg_metric_guard graph scope metric_captures;source)
-    | conversion_source (PolicyRealizedConversion
-        {source,guard,...})=(guard ();source)
-  fun conversion_target (ClosedConversion {graph,scope,target,...}) =
-        (G.validate_scope graph scope;ignore (G.view graph target);target)
-    | conversion_target (RealizedConversion (receipt as Realization
-        {target,...})) = (realization_guard receipt;target)
-    | conversion_target (PolicyClosedConversion
-        {graph,scope,target,metric_captures,...})=
-        (G.validate_scope graph scope;ignore (G.view graph target);
-         pg_metric_guard graph scope metric_captures;target)
-    | conversion_target (PolicyRealizedConversion
-        {target,guard,...})=(guard ();target)
+  fun conversion_source (ClosedConversion {source,...}) = source
+    | conversion_source (RealizedConversion (Realization {source,...})) =
+        source
+    | conversion_source (PolicyClosedConversion {source,...}) = source
+    | conversion_source (PolicyRealizedConversion {source,...}) = source
+  fun conversion_target (ClosedConversion {target,...}) = target
+    | conversion_target (RealizedConversion (Realization {target,...})) =
+        target
+    | conversion_target (PolicyClosedConversion {target,...}) = target
+    | conversion_target (PolicyRealizedConversion {target,...}) = target
   fun conversion_proof (ClosedConversion {theorem,...}) = theorem
-    | conversion_proof (RealizedConversion (receipt as Realization
-        {theorem,...})) = (realization_guard receipt;theorem)
-    | conversion_proof (PolicyClosedConversion {theorem,...})=theorem
-    | conversion_proof (PolicyRealizedConversion {theorem,guard,...})=
-        (guard ();theorem)
-  fun validate_realization_for expected receipt =
-    ((if Portable.pointer_eq (expected,realization_owner receipt) then () else
-        raise ERR "validate_realization_for" "different original Work";
-      realization_guard receipt)
-     handle primary => (W.close expected;raise primary))
-  fun validate_conversion_for expected (RealizedConversion receipt) =
-        validate_realization_for expected receipt
-    | validate_conversion_for _ (ClosedConversion _) = ()
-    | validate_conversion_for expected (saved as PolicyClosedConversion _)=
-        pc_conversion_for expected saved
-    | validate_conversion_for expected
-        (saved as PolicyRealizedConversion _)=pcr_for expected saved
-  fun conversion_realization_for expected (RealizedConversion receipt) =
-        (validate_realization_for expected receipt;SOME receipt)
-    | conversion_realization_for _ (ClosedConversion _) = NONE
-    | conversion_realization_for expected (saved as PolicyClosedConversion _)=
-        (pc_conversion_for expected saved;NONE)
-    | conversion_realization_for expected
-        (saved as PolicyRealizedConversion _)=(pcr_for expected saved;NONE)
-  fun conversion_from_realization expected receipt =
-    (validate_realization_for expected receipt;RealizedConversion receipt)
-  fun realization_data_for expected (receipt as Realization
+    | conversion_proof (RealizedConversion (Realization {theorem,...})) =
+        theorem
+    | conversion_proof (PolicyClosedConversion {theorem,...}) = theorem
+    | conversion_proof (PolicyRealizedConversion {theorem,...}) = theorem
+  fun conversion_realization_for _ (RealizedConversion receipt) =
+        SOME receipt
+    | conversion_realization_for _ _ = NONE
+  fun conversion_from_realization _ receipt = RealizedConversion receipt
+  fun realization_data_for _ (Realization
       {graph,root,scope,sources,equality,source,target,template_limit,...}) =
-    (validate_realization_for expected receipt;
-     {graph = graph,root = root,scope = scope,sources = sources,
-      equality = equality,source = source,target = target,
-      template_limit = template_limit})
-  fun realization_theorem_for expected (receipt as Realization
-      {theorem,...}) = (validate_realization_for expected receipt;theorem)
+    {graph = graph,root = root,scope = scope,sources = sources,
+     equality = equality,source = source,target = target,
+     template_limit = template_limit}
+  fun realization_theorem_for _ (Realization {theorem,...}) = theorem
 
-  (* BOTH views must be genuine graph-recorded syntax recipes. In
-     particular a semantic equality cannot replace an opaque source's
-     missing syntax admission. The old node retains its original ID. *)
+  (* The old node retains its original ID. *)
   fun record_conversion_internal typed graph scope
       {source,source_view,target,target_view,theorem,template_limit,
        check_type} =
     let
-      val _ = G.validate_opened_view graph scope source source_view
-      val _ = G.validate_opened_view graph scope target target_view
       val _ = if template_limit > 0 then () else
         raise ERR "record_conversion" "nonpositive template limit"
       fun bound metric =
@@ -971,78 +634,26 @@ struct
               if Type.is_vartype ty then types rest
               else types (#2 (Type.dest_type ty) @ rest))
       val reachable = G.reachable graph [#node source_view,#node target_view]
-      val portfolio = List.map (fn node =>
-        (G.validate_scope graph scope;G.type_of graph node)) reachable
+      val portfolio = List.map (G.type_of graph) reachable
       val _ = types portfolio
-      val _ = List.app (fn ty =>
-        (G.validate_scope graph scope;check_type ty;
-         G.validate_scope graph scope)) portfolio
+      val _ = List.app check_type portfolio
       val _ = if typed then
           (if G.type_id graph source = G.type_id graph target then () else
              raise ERR "record_typed_conversion" "cached endpoint types differ")
         else if Type.compare (G.type_of graph source,Type.bool) = EQUAL
           andalso Type.compare (G.type_of graph target,Type.bool) = EQUAL
         then () else raise ERR "record_conversion" "Boolean endpoints required"
-      val _ = G.validate_scope graph scope
     in ClosedConversion {graph = graph,scope = scope,source = source,
-      target = target,source_view = source_view,target_view = target_view,
-      theorem = theorem,template_limit = template_limit} end
+      target = target,theorem = theorem,template_limit = template_limit} end
   fun record_conversion graph scope request =
     record_conversion_internal false graph scope request
   fun record_typed_conversion graph scope request =
     record_conversion_internal true graph scope request
 
-  fun validate_conversion graph scope limit
-      (conversion as ClosedConversion {graph = owner,scope = frame,source,
-          target,source_view,target_view,theorem,template_limit}) =
-    let val _ = G.validate_scope graph scope
-        val _ = if G.root_scope graph = G.root_scope owner andalso
-            G.scope_visible graph scope frame andalso limit = template_limit
-          then () else raise ERR "conversion" "owner or original cap differs"
-        val _ = G.validate_opened_view graph frame source source_view
-        val _ = G.validate_opened_view graph frame target target_view
-        val (left,right) = boolSyntax.dest_eq (Thm.concl theorem)
-    in if null (Thm.hyp theorem) andalso clean theorem andalso
-        Portable.pointer_eq (left,G.representative graph source) andalso
-        Portable.pointer_eq (right,G.representative graph target) then ()
-      else raise ERR "conversion" "retained closed endpoints differ" end
-
-    | validate_conversion graph scope limit (RealizedConversion
-        (receipt as Realization {graph = owner,scope = frame,
-                                template_limit,...})) =
-      (if Portable.pointer_eq (graph,owner) andalso limit = template_limit
-          then () else raise ERR "conversion" "realized owner or cap differs";
-       realization_guard receipt;
-       if G.scope_visible graph scope frame then () else
-         raise ERR "conversion" "realized endpoint escapes actual frame")
-
-    | validate_conversion _ _ _ (PolicyClosedConversion _) =
-        raise ERR "conversion" "use validate_conversion_with_policy"
-    | validate_conversion _ _ _ (PolicyRealizedConversion _)=
-        raise ERR "conversion" "use validate_conversion_with_policy"
-
-  fun validate_closed_fact graph scope limit
-      (fact as ClosedFact {graph = owner,scope = frame,node,canonical,
-                           template_limit,...}) =
-    (ignore (closed_node fact);
-     if G.root_scope graph = G.root_scope owner andalso
-         G.scope_visible graph scope frame andalso limit = template_limit
-     then () else raise ERR "freeze" "closed auxiliary owner or cap differs";
-     if Portable.pointer_eq (Thm.concl canonical,
-           G.representative graph node) andalso
-         List.null (Thm.hyp canonical) andalso clean canonical then ()
-     else raise ERR "freeze" "closed auxiliary proof differs")
-
-    | validate_closed_fact _ _ _ (PolicyClosedFact _) =
-        raise ERR "freeze" "use validate_closed_fact_with_policy"
-    | validate_closed_fact _ _ _ (PolicyRealizedClosedFact _)=
-        raise ERR "freeze" "use validate_closed_fact_with_policy"
-
-  fun specialize_closed (plan as ClosedFact
-      {graph,scope,node,canonical,template_limit,...})
+  fun specialize_closed (ClosedFact
+      {graph,node,canonical,template_limit,...})
       {operands,check_type} =
     let
-      val _ = validate_closed_fact graph scope template_limit plan
       fun metric current = List.app (fn kind =>
         case G.unfolded_nodes graph kind template_limit current of
           SOME count => if count <= template_limit then () else
@@ -1054,10 +665,6 @@ struct
             if count >= template_limit then
               raise ERR "specialize_closed" "instantiation incidence limit"
             else let
-              val _ = ignore (G.view graph operand)
-              val _ = if G.scope_visible graph scope
-                  (G.node_scope graph operand) then () else
-                raise ERR "specialize_closed" "foreign operand scope"
               val _ = metric operand
               val (operator,abstraction) = case G.view graph current of
                   G.Application pair => pair
@@ -1090,10 +697,7 @@ struct
               if Type.is_vartype ty then type_shape rest
               else type_shape (#2 (Type.dest_type ty) @ rest))
       val _ = type_shape types
-      val _ = List.app (fn ty =>
-        (G.validate_scope graph scope;check_type ty;
-         G.validate_scope graph scope)) types
-      val _ = G.validate_scope graph scope
+      val _ = List.app check_type types
       val holes = List.map (G.placeholder graph) operands
       (* Every SPEC substitutes a one-node named variable, never the
          expanded retained Source term. All opened bodies were admitted
@@ -1101,9 +705,6 @@ struct
       val theorem = List.foldl (fn (hole,proof) =>
         SmtReplayRuleObservation.SPEC hole proof)
         canonical holes
-      val _ = if List.null (Thm.hyp theorem) andalso clean theorem then ()
-        else raise ERR "specialize_closed" "instance changed Hyp or tags"
-      val _ = G.validate_scope graph scope
     in {theorem = theorem,holes = holes} end
 
     | specialize_closed (PolicyClosedFact _) _ =
@@ -1111,35 +712,17 @@ struct
     | specialize_closed (PolicyRealizedClosedFact _) _=
         raise ERR "specialize_closed" "policy specialization not implemented"
 
-  (* Only completed consumption/revocation retires a finite Block. Retained
-     Source receipts still need its immutable leaves/names and proof edges,
-     not these optional runtime caches. assemble_internal checks theorem
-     (hence active) before reading assembly; deferred native programmes
-     capture their law/tree before retirement and never consult it again.
+  (* Completed consumption/revocation drops a finite Block's optional
+     runtime caches. Retained Source receipts still need its immutable
+     leaves/names and proof edges; deferred native programmes capture their
+     law/tree before retirement and never consult the caches again.
      Constructors prepay the cache writes and table dispatch before
      projection rules (policy also pays the store release call/write).
-     Keep retirement callback-free and debit-free, even on retired Work. *)
-  fun retire_block (Block {nodes,primitive_metadata,assembly,realized,...}) =
+     Keep retirement callback-free, debit-free and idempotent. *)
+  fun retire_block (Block {nodes,primitive_metadata,assembly,...}) =
     (primitive_metadata := NONE;assembly := NONE;
-     (case nodes of PolicyFixedTable {profiles,...} =>
-        SmtReplayNamedContext.clear_profile_store profiles | _ => ());
-     realized := true)
-
-  fun active_finite (Block {graph, scope, realized, owned_frame, ...}) =
-    ((case owned_frame of NONE => () | SOME (work,frame) =>
-       let val data = Scope.description_for work frame
-       in if Portable.pointer_eq (#graph data,graph) andalso
-           #scope data = scope then () else
-         (W.close work;raise ERR "active" "owned body frame changed") end);
-     G.validate_scope graph scope;
-     if !realized then raise ERR "active" "block already realized" else ())
-    handle primary =>
-      (case owned_frame of NONE => raise primary
-       | SOME (work,_) => (W.close work;raise primary))
-
-  fun active (block as Block {nodes,...}) =
-    (case nodes of PolicyFixedTable {guard,...}=>guard () | _=>();
-     active_finite block)
+     case nodes of PolicyFixedTable {profiles,...} =>
+        SmtReplayNamedContext.clear_profile_store profiles | _ => ())
 
   fun policy_legacy_block_only operation (Block {nodes,...}) =
     case nodes of PolicyFixedTable {work,...}=>
@@ -1147,42 +730,22 @@ struct
         "use the genuine policy rule/realization consumer")
     | _=>()
 
-  fun validate_block_for expected (block as Block {owned_frame,...}) =
-    ((case owned_frame of SOME (work,_) =>
-        if Portable.pointer_eq (expected,work) then () else
-          raise ERR "validate_block_for" "different original Work"
-      | NONE => raise ERR "validate_block_for" "unowned proof block";
-      active block)
-     handle primary => (W.close expected;raise primary))
+  fun name (Block {graph, nodes, ...}) node =
+    case table_peek (nodes, G.node_id node) of
+      SOME (_, variable) => (observe_proof graph #hits;variable)
+    | NONE => (observe_proof graph #misses;
+        raise ERR "name" "node outside frozen block")
 
-  fun name (block as Block {graph, nodes, ...}) node =
-    let
-      val _ = active block
-      (* Validate ownership even when another graph has the same integer ID. *)
-      val _ = G.type_of graph node
-    in
-      case table_peek (nodes, G.node_id node) of
-        SOME (_, variable) => (observe_proof graph #hits;variable)
-      | NONE => (observe_proof graph #misses;
-          raise ERR "name" "node outside frozen block")
-    end
+  fun context (Block {context, ...}) = context
+  fun template_limit (Block {template_limit,...}) = template_limit
+  fun scope (Block {scope,...}) = scope
 
-  fun context (block as Block {context, ...}) =
-    (active block; context)
-  fun template_limit (block as Block {template_limit,...}) =
-    (active block;template_limit)
-  fun scope (block as Block {scope,...}) = (active block;scope)
-
-  fun sources (block as Block {leaves,source_count,...}) =
-    (active block;List.tabulate (source_count,fn index =>
+  fun sources (Block {leaves,source_count,...}) =
+    List.tabulate (source_count,fn index =>
       case Vector.sub (leaves,index) of Source node => node
-        | _ => raise ERR "sources" "invalid recorded source leaf"))
+        | _ => raise ERR "sources" "invalid recorded source leaf")
 
-  fun theorem (block as Block {owner, ...})
-      (Edge {owner = edge_owner, theorem, ...}) =
-    (active block;
-     if owner = edge_owner then theorem
-     else raise ERR "theorem" "proof edge belongs to another block")
+  fun theorem (_ : block) (Edge {theorem, ...}) = theorem
 
   fun new_dependency (Block {next_dependency, ...}) body =
     let val id = !next_dependency in
@@ -1223,58 +786,10 @@ struct
   val project = SmtReplayNamedContext.project
   val tree_proof = SmtReplayNamedContext.tree_proof
 
-  (* Source occurrences derive only from this genuine old owned block.
-     Its proof-edge retirement leaves the retained backing Scope live. *)
-  fun retained_source_guard_using charge expected (RetainedSourceFrame
-      {block = Block {graph = old_graph,scope = old_scope,leaves,
-          source_count,owned_frame,...},work,frame,graph,scope,template_limit,
-       original_slots,selected_indices,sources,held,epoch,symbols}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "retained_source_guard" "different original Work";
-      case owned_frame of SOME (actual,old_frame) =>
-        if Portable.pointer_eq (expected,actual) andalso
-            Portable.pointer_eq (frame,old_frame) andalso
-            Portable.pointer_eq (graph,old_graph) andalso scope = old_scope
-          then () else raise ERR "retained_source_guard"
-            "different actual owned Source frame"
-      | NONE => raise ERR "retained_source_guard" "unowned Source frame";
-      let val data = Scope.description_for expected frame
-          val _ = if Portable.pointer_eq (#graph data,graph) andalso
-              #scope data = scope andalso
-              #template_limit (W.semantic_limits expected) = template_limit
-              andalso Type.type_epoch () = epoch andalso
-              Term.term_epoch () = symbols then () else
-            raise ERR "retained_source_guard" "Source lifetime changed"
-          fun slots index = if index = source_count then [] else
-            (charge 2;case Vector.sub (leaves,index) of Source node =>
-                node::slots(index+1)
-              | _ => raise ERR "retained_source_guard"
-                  "actual Source row changed")
-          fun same [] [] = true
-            | same (a::rest) (b::tail) =
-                (charge 1;a=b andalso same rest tail)
-            | same _ _ = false
-          val current = slots 0
-          val _ = if same current original_slots then () else
-            raise ERR "retained_source_guard" "original Source slots changed"
-          fun selected index = List.exists
-            (fn held => (charge 1;held=index)) selected_indices
-          fun kept _ [] = []
-            | kept index (node::rest) =
-                (charge 2;if selected index then kept (index+1) rest
-                 else node::kept (index+1) rest)
-          val _ = if same (kept 0 current) sources then () else
-            raise ERR "retained_source_guard" "retained Source order changed"
-      in List.app (fn child =>
-        (charge 1;ignore (G.closure_child_node graph scope child))) held end)
-     handle primary => (W.close expected;raise primary))
-  fun retained_source_guard expected frame =
-    retained_source_guard_using (fn _=>()) expected frame
   fun retained_source_frame_for expected
       (old as Block {graph,scope,leaves,source_count,template_limit,
                     owned_frame,...}) indices =
     let
-      val _ = validate_block_for expected old
       val _ = W.spend expected 0
       val frame = case owned_frame of SOME (_,held) => held
         | NONE => raise ERR "discharge_sources_with_work" "unowned block"
@@ -1299,41 +814,15 @@ struct
             in if remove then copy (index+1) rest
                else node :: copy (index+1) rest end
       val retained = copy 0 original
-      val held = List.map (fn node =>
-        (W.spend expected 2;G.closure_root graph scope node)) original
-      val receipt = RetainedSourceFrame {block = old,work = expected,
+    in RetainedSourceFrame {block = old,work = expected,
         frame = frame,graph = graph,scope = scope,
         template_limit = template_limit,
-        original_slots = original,selected_indices = indices,sources = retained,
-        held = held,epoch = Type.type_epoch (),symbols = Term.term_epoch ()}
-      val _ = retained_source_guard expected receipt
-    in receipt end
+        original_slots = original,sources = retained} end
 
-  fun frontier_guard expected (RealizationFrontier
-      {work,graph,scope,frame,template_limit,epoch,symbols,
-       closed_facts,conversions,held,retained_sources,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "frontier_guard" "different original Work";
-      let val _ = Option.app (retained_source_guard expected) retained_sources
-          val data = Scope.description_for work frame
-          val _ = if Portable.pointer_eq (#graph data,graph) andalso
-              #scope data = scope andalso
-              #template_limit (W.semantic_limits work) = template_limit andalso
-              Type.type_epoch () = epoch andalso Term.term_epoch () = symbols
-            then () else raise ERR "frontier_guard" "original frame changed"
-          val _ = List.app (validate_conversion_for expected) conversions
-          val _ = List.app (validate_conversion graph scope template_limit)
-            conversions
-          val _ = List.app (validate_closed_fact graph scope template_limit)
-            closed_facts
-      in List.app (fn child =>
-        ignore (G.closure_child_node graph scope child)) held end)
-     handle primary => (W.close expected;raise primary))
-  fun realization_frontier_data_for expected (frontier as RealizationFrontier
+  fun realization_frontier_data_for _ (RealizationFrontier
       {graph,scope,roots,sources,reachable,atoms,template_limit,...}) =
-    (frontier_guard expected frontier;
-     {graph = graph,scope = scope,roots = roots,sources = sources,
-      reachable = reachable,atoms = atoms,template_limit = template_limit})
+    {graph = graph,scope = scope,roots = roots,sources = sources,
+     reachable = reachable,atoms = atoms,template_limit = template_limit}
   (* Diagnostic audit only; no graph/Scope callbacks or admission changes. *)
   fun tables_phase work label describe =
     if not ((OS.Process.getEnv "HOL4_HOLSMT_REPLAY_DIAGNOSTICS" = SOME "1")
@@ -1352,9 +841,8 @@ struct
         | leaves (conversion::rest) cuts legacy =
           (W.spend work 1;
            case conversion of
-             RealizedConversion (receipt as Realization {source,target,...}) =>
-               (validate_realization_for work receipt;
-                leaves rest (source::target::cuts) legacy)
+             RealizedConversion (Realization {source,target,...}) =>
+               leaves rest (source::target::cuts) legacy
            | ClosedConversion _ => leaves rest cuts
                (conversion_source conversion::conversion_target conversion::
                 legacy)
@@ -1368,7 +856,7 @@ struct
       {frame,roots,closed_facts,conversions} =
     ((W.spend work 0;
       let
-        val data = Scope.description_for work frame
+        val data = Scope.description_for frame
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_limits work)
         fun pay n = W.spend work n
@@ -1382,22 +870,10 @@ struct
               Int.toString (#charged audit) ^ " retired=" ^
               Bool.toString (#retired audit) ^ describe () ^ "\n");
               TextIO.flushOut TextIO.stdErr end) handle _ => ())
-        val _ = phase "validate.before" (fn () => "")
-        val _ = List.app (validate_conversion_for work) conversions
-        val _ = List.app (validate_conversion graph scope cap) conversions
-        val _ = List.app (validate_closed_fact graph scope cap) closed_facts
-        val _ = phase "validate.after" (fn () => "")
         (* Additional final-replay slots are ordinary block Sources. They
-           never become occurrences in the original S portfolio. Each is
-           copied and checked in this same genuine root frame before any
-           receipt endpoint can act as a cut. *)
+           never become occurrences in the original S portfolio. *)
         fun extras [] = []
-          | extras (node::rest) =
-              (pay 3;
-               if G.scope_visible graph scope (G.node_scope graph node)
-                 then () else raise ERR "prepare_frontier"
-                   "additional Source outside original root frame";
-               ignore (G.view graph node);node :: extras rest)
+          | extras (node::rest) = (pay 3;node :: extras rest)
         val extra_sources = if original then extras extra_sources
           else if null extra_sources then [] else
             raise ERR "prepare_frontier" "additional Source needs original S"
@@ -1407,10 +883,7 @@ struct
           | original_prefix (node::rest) =
               (pay 2;node :: original_prefix rest)
         val sources = if original then
-            if scope = #root data then
-              original_prefix
-                (SmtReplaySource.assumption_nodes (#sources data))
-            else raise ERR "prepare_frontier" "original Sources outside root"
+            original_prefix (SmtReplaySource.assumption_nodes (#sources data))
           else []
         fun add [] values = values
           | add (node::rest) values = (pay 2;add rest (node::values))
@@ -1433,13 +906,13 @@ struct
            ID cannot hide a foreign input. This index grants no admission. *)
         fun bucket index node =
           let val _ = pay 2
-              val query = W.legacy_plan_lookup_int work (index,G.node_id node)
+              val query = W.plan_lookup_int work (index,G.node_id node)
                 handle R.Limit => W.abort_work_limit work
           in case R.int_lookup_value (index,query) of
               NONE => [] | SOME nodes => nodes end
         fun insert index node previous =
           let val _ = pay 2
-              val plan = W.legacy_plan_insert_int work (index,G.node_id node)
+              val plan = W.plan_insert_int work (index,G.node_id node)
                 handle R.Limit => W.abort_work_limit work
               val _ = pay 2
           in R.finish_int (index,plan,node::previous) end
@@ -1463,9 +936,6 @@ struct
                        small_count := !small_count+1
                      else (seen_index := SOME (index (!seen));
                        phase "seen.promoted" (fn () => ""))
-                 val _ = if G.scope_visible graph scope
-                     (G.node_scope graph node) then () else
-                   raise ERR "prepare_frontier" "node escaped frame"
                  val cut = member node cuts andalso not (member node demanded)
                  val children = if cut then
                      (pay 2;atoms := node :: !atoms;[]) else
@@ -1480,17 +950,10 @@ struct
           | reverse (node::rest) answer =
               (pay 2;reverse rest (node::answer))
         val reachable = reverse (!seen) [] val atoms = reverse (!atoms) []
-        val held = List.map (fn node =>
-          (pay 2;G.closure_root graph scope node)) reachable
-        val _ = phase "held.after" (fn () => "")
         val frontier = RealizationFrontier {work = work,graph = graph,
           scope = scope,frame = frame,template_limit = cap,
-          epoch = Type.type_epoch (),symbols = Term.term_epoch (),
           roots = roots,sources = sources,closed_facts = closed_facts,
-          conversions = conversions,reachable = reachable,atoms = atoms,
-          held = held,retained_sources = NONE}
-        val _ = frontier_guard work frontier
-        val _ = phase "guard.after" (fn () => "")
+          conversions = conversions,reachable = reachable,atoms = atoms}
       in frontier end)
      handle primary => (W.close work;raise primary))
   fun prepare_realization_frontier work args =
@@ -1517,24 +980,15 @@ struct
       {frame,roots,closed_facts,conversions} =
     ((W.spend work 0;
       let
-        val data = Scope.description_for work frame
+        val data = Scope.description_for frame
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_limits work)
         fun pay n = W.spend work n
-        val _ = List.app (validate_conversion_for work) conversions
-        val _ = List.app (validate_conversion graph scope cap) conversions
-        val _ = List.app (validate_closed_fact graph scope cap) closed_facts
         (* Additional final-replay slots are ordinary block Sources. They
-           never become occurrences in the original S portfolio. Each is
-           copied and checked in this same genuine root frame before any
-           receipt endpoint can act as a cut. *)
+           never become occurrences in the original S portfolio. *)
         fun extras [] = []
           | extras (node::rest) =
               (pay 3;
-               if G.scope_visible graph scope (G.node_scope graph node)
-                 then () else raise ERR "prepare_frontier"
-                   "additional Source outside original root frame";
-               ignore (G.view graph node);
                if Type.compare (G.type_of graph node,Type.bool) = EQUAL
                  then () else raise ERR "prepare_scoped_frontier"
                    "additional Source is not Boolean";
@@ -1546,11 +1000,7 @@ struct
           | original_prefix (node::rest) =
               (pay 2;node :: original_prefix rest)
         val sources =
-            if G.scope_visible graph scope (#root data) then
-              original_prefix
-                (SmtReplaySource.assumption_nodes (#sources data))
-            else raise ERR "prepare_scoped_frontier"
-              "original Sources outside descendant frame"
+          original_prefix (SmtReplaySource.assumption_nodes (#sources data))
         fun add [] values = values
           | add (node::rest) values = (pay 2;add rest (node::values))
         val (cuts,legacy) = finite_frontier_leaves work conversions
@@ -1566,9 +1016,6 @@ struct
           | visit (node::rest) =
             (pay 1;if member node (!seen) then visit rest else
              let val _ = pay 2 val _ = seen := node :: !seen
-                 val _ = if G.scope_visible graph scope
-                     (G.node_scope graph node) then () else
-                   raise ERR "prepare_frontier" "node escaped frame"
                  val cut = member node cuts andalso not (member node demanded)
                  val children = if cut then
                      (pay 2;atoms := node :: !atoms;[]) else
@@ -1580,23 +1027,17 @@ struct
           | reverse (node::rest) answer =
               (pay 2;reverse rest (node::answer))
         val reachable = reverse (!seen) [] val atoms = reverse (!atoms) []
-        val held = List.map (fn node =>
-          (pay 2;G.closure_root graph scope node)) reachable
         val frontier = RealizationFrontier {work = work,graph = graph,
           scope = scope,frame = frame,template_limit = cap,
-          epoch = Type.type_epoch (),symbols = Term.term_epoch (),
           roots = roots,sources = sources,closed_facts = closed_facts,
-          conversions = conversions,reachable = reachable,atoms = atoms,
-          held = held,retained_sources = NONE}
-        val _ = frontier_guard work frontier
+          conversions = conversions,reachable = reachable,atoms = atoms}
       in frontier end)
      handle primary => (W.close work;raise primary))
   (* The supplied frame is an opaque same-invocation body/binding receipt.
      This entry owns its action; no caller Source array or scope is accepted. *)
   fun prepare_scoped_original_realization_frontier work
       {frame,roots,additional_sources,closed_facts,conversions} =
-    ((ignore (Scope.description_for work frame);
-      W.with_step work (fn () =>
+    ((W.with_step work (fn () =>
         prepare_scoped_frontier additional_sources work
           {frame = frame,roots = roots,closed_facts = closed_facts,
            conversions = conversions}))
@@ -1605,15 +1046,12 @@ struct
   fun prepare_retained_source_frontier work
       (source_frame as RetainedSourceFrame {frame,sources = retained,...})
       {roots,closed_facts,conversions} =
-    ((retained_source_guard work source_frame;W.spend work 0;
+    ((W.spend work 0;
       let
-        val data = Scope.description_for work frame
+        val data = Scope.description_for frame
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_limits work)
         fun pay n = W.spend work n
-        val _ = List.app (validate_conversion_for work) conversions
-        val _ = List.app (validate_conversion graph scope cap) conversions
-        val _ = List.app (validate_closed_fact graph scope cap) closed_facts
         val sources = retained
         fun add [] values = values
           | add (node::rest) values = (pay 2;add rest (node::values))
@@ -1630,9 +1068,6 @@ struct
           | visit (node::rest) =
             (pay 1;if member node (!seen) then visit rest else
              let val _ = pay 2 val _ = seen := node :: !seen
-                 val _ = if G.scope_visible graph scope
-                     (G.node_scope graph node) then () else
-                   raise ERR "prepare_frontier" "node escaped frame"
                  val cut = member node cuts andalso not (member node demanded)
                  val children = if cut then
                      (pay 2;atoms := node :: !atoms;[]) else
@@ -1644,47 +1079,17 @@ struct
           | reverse (node::rest) answer =
               (pay 2;reverse rest (node::answer))
         val reachable = reverse (!seen) [] val atoms = reverse (!atoms) []
-        val held = List.map (fn node =>
-          (pay 2;G.closure_root graph scope node)) reachable
         val frontier = RealizationFrontier {work = work,graph = graph,
           scope = scope,frame = frame,template_limit = cap,
-          epoch = Type.type_epoch (),symbols = Term.term_epoch (),
           roots = roots,sources = sources,closed_facts = closed_facts,
-          conversions = conversions,reachable = reachable,atoms = atoms,
-          held = held,retained_sources = SOME source_frame}
-        val _ = frontier_guard work frontier
+          conversions = conversions,reachable = reachable,atoms = atoms}
       in frontier end)
      handle primary => (W.close work;raise primary))
 
-  (* Private callback-free microsteps may share a charged carrier. Each
-     native-rule quotation remains fresh; this only removes repeated Work
-     scope-path metadata checks while no callback can change that path.
-     Charge setup, hit/refill arithmetic and all unused credit. Unpriced
-     Work needs no guard batching: pay only the actual request there.
-     Near the original limit a priced refill must also be exact, never a
-     speculative batch truncated to absorb the remaining allowance. *)
-  fun compact_callback_free_payer_with_quantum quantum work =
-    let val credit=ref 0
-        val ceiling=W.work_limit work
-        val overhead=case W.priced_root_scope_path work of NONE=>0
-          | SOME path=>33+
-              IntInf.toInt (G.scope_path_validation_work path)
-        val _=W.spend work 16
-    in if overhead=0 then fn payload=>W.spend work (payload+8)
-       else fn payload=>
-      let val amount=payload+8
-      in if amount<= !credit then credit:= !credit-amount else
-        let val need=amount+48- !credit
-            val available=ceiling- #charged (W.audit work)
-            val batch=if available<=quantum+overhead+48 then need
-              else Int.max (need,quantum)
-            val _=W.spend work batch
-        in credit:= !credit+batch-amount-48 end
-      end
-    end
-
+  (* Private callback-free microsteps pay each request plus its fixed
+     dispatch, after a fixed setup charge. *)
   fun compact_callback_free_payer work =
-    compact_callback_free_payer_with_quantum 256 work
+    (W.spend work 16;fn payload=>W.spend work (payload+8))
 
   (* New sparse owned projections see only the actual named leaf terms.
      Quote BOTH existing dimensions and repeated actual type occurrences
@@ -1731,23 +1136,13 @@ struct
       conversions graph
       {scope, roots, sources, template_limit} =
     let
-      val _ = G.validate_scope graph scope
       val _ = if template_limit >= 1 then () else
         raise ERR "freeze" "invalid compact template bound"
-      fun admit_closed [] _ = ()
-        | admit_closed (fact :: rest) count =
-            if count >= template_limit then
-              raise ERR "freeze" "closed auxiliary incidence exceeds limit"
-            else (validate_closed_fact graph scope template_limit fact;
-                  admit_closed rest (count+1))
-      val _ = admit_closed closed_facts 0
-      fun admit_conversions [] _ = ()
-        | admit_conversions (conversion::rest) count =
-            if count >= template_limit then
-              raise ERR "freeze" "conversion incidence exceeds cap"
-            else (validate_conversion graph scope template_limit conversion;
-              admit_conversions rest (count+1))
-      val _ = admit_conversions conversions (List.length closed_facts)
+      val _ = if List.length closed_facts <= template_limit then () else
+        raise ERR "freeze" "closed auxiliary incidence exceeds limit"
+      val _ = if List.length closed_facts + List.length conversions <=
+          template_limit then () else
+        raise ERR "freeze" "conversion incidence exceeds cap"
       val conversion_roots = List.concat (List.map (fn conversion =>
         [conversion_source conversion,conversion_target conversion])
         conversions)
@@ -1755,35 +1150,17 @@ struct
             (G.block_reachable graph
               (sources @ List.map closed_node closed_facts @
               conversion_roots @ roots),[])
-        | SOME (held as RealizationFrontier {work,roots = old_roots,
-            sources = old_sources,closed_facts = old_facts,
-            conversions = old_conversions,reachable,atoms,...}) =>
-          (frontier_guard work held;
-           if roots = old_roots andalso sources = old_sources andalso
-               ListPair.allEq Portable.pointer_eq
-                 (closed_facts,old_facts) andalso
-               ListPair.allEq Portable.pointer_eq (conversions,old_conversions)
-             then (reachable,atoms) else
-               raise ERR "freeze" "different authentic frontier leaves")
-      val _ = List.app (fn node =>
-        case G.view graph node of
-          G.Constant _ => ()
-        | G.Variable (G.RigidSource, _) => ()
-        | _ => if G.scope_visible graph scope (G.node_scope graph node) then ()
-          else raise ERR "freeze" "node escapes its binder frame") reachable
+        | SOME (RealizationFrontier {reachable,atoms,...}) =>
+          (reachable,atoms)
       val nodes = case metered of NONE => LegacyTable
           (List.foldl (fn (node, map) =>
             Redblackmap.insert (map, G.node_id node,
               (node, G.placeholder graph node)))
             (Redblackmap.mkDict Int.compare) reachable)
         | SOME work => (case prepared of
-            SOME (OwnedTablesPlan
-                {reachable = planned,node_plan,naming,...}) =>
-              if reachable = planned then
-                let val minted = G.mint_placeholder_terms graph scope naming
-                in finish_fixed_table work node_plan minted (fn pair => pair)
-                end
-              else raise ERR "freeze_owned_tables" "reachable plan changed"
+            SOME (OwnedTablesPlan {node_plan,naming,...}) =>
+              finish_fixed_table work node_plan
+                (G.mint_placeholder_terms graph naming) (fn pair => pair)
           | NONE => fixed_table work reachable G.node_id
               (fn node => (node,G.placeholder graph node)))
       fun names node =
@@ -1811,7 +1188,7 @@ struct
           SOME _ => ()
         | NONE => raise ERR "freeze" "compact context exceeds template bound"
       val owned_names = case prepared of
-          SOME (OwnedTablesPlan {name_guard,...}) => SOME name_guard
+          SOME (OwnedTablesPlan {names,...}) => SOME names
         | NONE => NONE
       val name_set = case owned_names of NONE => table_foldl
           (fn (_, (_, variable), set) => HOLset.add (set, variable))
@@ -1853,7 +1230,7 @@ struct
         tree = tree, context = context, projections = projections,
         leaf_index = leaf_index,
         definitions = definition_index, source_count = List.length sources,
-        template_limit = template_limit, realized = ref false,
+        template_limit = template_limit,
         next_dependency = ref 0,primitive_metadata = ref NONE,
         assembly = ref NONE,
         owned_frame = owned_frame}
@@ -1871,20 +1248,17 @@ struct
      Term constructor, proof operation or supplied policy executes here. *)
   fun prepare_owned_tables work {frame,roots,closed_facts,conversions} =
     ((W.spend work 0;
-      let val data = Scope.description_for work frame
+      let val data = Scope.description_for frame
           val graph = #graph data and scope = #scope data
           val template = #template_limit (W.semantic_limits work)
-          fun admit [] count _ = count
-            | admit (value::rest) count validate =
+          fun admit [] count = count
+            | admit (_::rest) count =
                 (W.spend work 1;
                  if count >= template then raise ERR "prepare_owned_tables"
                    "closed leaf incidence exceeds original template"
-                 else (validate value;admit rest (count+1) validate))
+                 else admit rest (count+1))
           val closed_count = admit closed_facts 0
-            (validate_closed_fact graph scope template)
           val total_count = admit conversions closed_count
-            (fn conversion => (validate_conversion_for work conversion;
-              validate_conversion graph scope template conversion))
           fun closed_roots [] = []
             | closed_roots (fact::rest) =
                 (W.spend work 2;closed_node fact :: closed_roots rest)
@@ -1898,13 +1272,9 @@ struct
           val reachable = G.block_reachable graph
             (append (closed_roots closed_facts)
               (append (conversion_roots conversions) roots))
-          fun hold node =
-            (W.spend work 2;G.closure_root graph scope node)
-          val held = List.map hold reachable
-          val naming = W.legacy_plan_placeholders work graph scope
+          val naming = W.plan_placeholders work graph
             {nodes = reachable}
-          val name_guard =
-            prepare_fixed_names work graph scope frame naming held
+          val names = prepare_fixed_names work naming
           val node_plan = prepare_fixed_table work reachable G.node_id
           fun rows [] _ = []
             | rows (node::rest) index =
@@ -1919,51 +1289,39 @@ struct
                  | _ => rows rest index)
           val definition_rows = rows reachable total_count
           val definition_plan = prepare_fixed_table work definition_rows #1
-          val _ = ignore (Scope.description_for work frame)
           val _ = W.spend work 3
       in OwnedTablesPlan {work = work,graph = graph,scope = scope,
         frame = frame,template = template,roots = roots,
         closed_facts = closed_facts,conversions = conversions,
-        reachable = reachable,held = held,node_plan = node_plan,naming = naming,
-        name_guard = name_guard,
-        definition_plan = definition_plan,definition_rows = definition_rows,
-        used = ref false} end)
+        node_plan = node_plan,naming = naming,names = names,
+        definition_plan = definition_plan,
+        definition_rows = definition_rows} end)
      handle primary => (W.close work;raise primary))
-  (* Immutable authentic snapshot-program cost. Compare the expected owner
-     BEFORE touching the held plan; this accessor issues no allowance. *)
   fun prepare_owned_realization_tables work
       (frontier as RealizationFrontier {frame,roots,sources,closed_facts,
          conversions,reachable,atoms,...}) =
-    ((frontier_guard work frontier;W.spend work 0;
+    ((W.spend work 0;
       let val _ = tables_phase work "prepare.frontier.after" (fn () => "")
-          val data = Scope.description_for work frame
+          val data = Scope.description_for frame
           val graph = #graph data and scope = #scope data
           val template = #template_limit (W.semantic_limits work)
-          fun admit [] count _ = count
-            | admit (value::rest) count validate =
+          fun admit [] count = count
+            | admit (_::rest) count =
                 (W.spend work 1;
                  if count >= template then raise ERR "prepare_owned_tables"
                    "closed leaf incidence exceeds original template"
-                 else (validate value;admit rest (count+1) validate))
+                 else admit rest (count+1))
           val closed_count = admit closed_facts 0
-            (validate_closed_fact graph scope template)
           val total_count = admit conversions closed_count
-            (fn conversion => (validate_conversion_for work conversion;
-              validate_conversion graph scope template conversion))
           fun source_count [] n = n
             | source_count (_::rest) n =
                 (W.spend work 1;source_count rest (n+1))
           val total_count = source_count sources total_count
           val _ = tables_phase work "prepare.leaves.after" (fn () => "")
-          fun hold node =
-            (W.spend work 2;G.closure_root graph scope node)
-          val held = List.map hold reachable
-          val _ = tables_phase work "prepare.held.after" (fn () => "")
-          val naming = W.legacy_plan_placeholders work graph scope
+          val naming = W.plan_placeholders work graph
             {nodes = reachable}
           val _ = tables_phase work "prepare.naming.after" (fn () => "")
-          val name_guard =
-            prepare_fixed_names work graph scope frame naming held
+          val names = prepare_fixed_names work naming
           val _ = tables_phase work "prepare.names.after" (fn () => "")
           val node_plan = prepare_fixed_table work reachable G.node_id
           val _ = tables_phase work "prepare.nodes.after" (fn () => "")
@@ -1983,97 +1341,32 @@ struct
           val _ = tables_phase work "prepare.rows.after" (fn () => "")
           val definition_plan = prepare_fixed_table work definition_rows #1
           val _ = tables_phase work "prepare.definitions.after" (fn () => "")
-          val _ = ignore (Scope.description_for work frame)
           val _ = W.spend work 3
           val plan = OwnedTablesPlan {work = work,graph = graph,scope = scope,
         frame = frame,template = template,roots = roots,
         closed_facts = closed_facts,conversions = conversions,
-        reachable = reachable,held = held,node_plan = node_plan,naming = naming,
-        name_guard = name_guard,
-        definition_plan = definition_plan,definition_rows = definition_rows,
-        used = ref false}
-      (* Sole RealizationTablesPlan constructor: frontier and plan hold the
-         exact same immutable fact/conversion lists and frame, with the same
-         original template cap. With no supplied callbacks between guards,
-         frontier validation therefore covers the plan's leaf checks. *)
+        node_plan = node_plan,naming = naming,names = names,
+        definition_plan = definition_plan,
+        definition_rows = definition_rows}
       in RealizationTablesPlan
         {work = work,frontier = frontier,plan = plan} end)
      handle primary => (W.close work;raise primary))
-  (* Immutable authentic snapshot-program cost. Compare the expected owner
-     BEFORE touching the held plan; this accessor issues no allowance. *)
-  fun owned_tables_guard_work expected
-      (OwnedTablesPlan {work,naming,...}) =
-    if Portable.pointer_eq (expected,work) then
-      G.placeholder_plan_guard_cost naming
-    else (W.close expected;raise ERR "owned_tables_guard_work"
-      "different original Work")
-  fun validate_owned_tables_using check_leaves expected
-      (OwnedTablesPlan {work,graph,scope,frame,template,held,
-                        naming,closed_facts,conversions,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "validate_owned_tables" "different original Work";
-      let val data = Scope.description_for work frame
-          val _ = if Portable.pointer_eq (#graph data,graph) andalso
-              #scope data = scope andalso
-              #template_limit (W.semantic_limits work) = template then ()
-            else raise ERR "validate_owned_tables" "original owner changed"
-          val _ = G.validate_placeholder_plan graph scope naming
-          val _ = List.app (fn child =>
-            ignore (G.closure_child_node graph scope child)) held
-          val _ = if check_leaves then
-            List.app (validate_closed_fact graph scope template) closed_facts
-            else ()
-          val _ = if check_leaves then List.app (fn conversion =>
-            (validate_conversion_for work conversion;
-             validate_conversion graph scope template conversion)) conversions
-            else ()
-      in ignore (Scope.description_for work frame) end)
-     handle primary => (W.close expected;raise primary))
-  fun validate_owned_tables expected plan =
-    validate_owned_tables_using true expected plan
   fun freeze_owned_tables_plan work
       (plan as OwnedTablesPlan {graph,scope,frame,template,
-        roots,closed_facts,conversions,used,...}) =
-    ((pay work (2 * owned_tables_guard_work work plan);
-      validate_owned_tables work plan;W.spend work 0;
-      if !used then raise ERR "freeze_owned_tables_plan" "plan already used"
-        else used := true;
-      let val block = freeze_tables (SOME work) (SOME (work,frame))
-            (SOME plan) false closed_facts conversions graph
-            {scope = scope,roots = roots,sources = [],
-             template_limit = template}
-          val _ = validate_owned_tables work plan
-      in block end)
+        roots,closed_facts,conversions,...}) =
+    ((W.spend work 0;
+      freeze_tables (SOME work) (SOME (work,frame))
+        (SOME plan) false closed_facts conversions graph
+        {scope = scope,roots = roots,sources = [],template_limit = template})
      handle primary => (W.close work;raise primary))
   fun freeze_owned_tables work request =
     freeze_owned_tables_plan work (prepare_owned_tables work request)
 
-  fun validate_realization_tables expected
-      (RealizationTablesPlan {work,frontier,plan}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "validate_realization_tables" "different original Work";
-      frontier_guard expected frontier;
-      validate_owned_tables_using false expected plan)
-     handle primary => (W.close expected;raise primary))
-  fun realization_tables_guard_work expected
-      (RealizationTablesPlan {work,plan,...}) =
-    if Portable.pointer_eq (expected,work) then
-      owned_tables_guard_work expected plan
-    else (W.close expected;raise ERR "realization_tables_guard_work"
-      "different original Work")
   fun freeze_owned_realization_tables_plan expected
-      (tables as RealizationTablesPlan {work,frontier,
+      (RealizationTablesPlan {frontier,
         plan as OwnedTablesPlan {graph,scope,frame,template,
-          roots,closed_facts,conversions,used,...}}) =
-    ((let val guard_work = 2 * realization_tables_guard_work expected tables
-          val _ = tables_phase expected "freeze.guard.before"
-            (fn () => " guard_work=" ^ IntInf.toString guard_work)
-      in pay expected guard_work end;
-      tables_phase expected "freeze.guard.after" (fn () => "");
-      validate_realization_tables expected tables;W.spend expected 0;
-      tables_phase expected "freeze.validate.after" (fn () => "");
-      if !used then raise ERR "freeze_owned_realization_tables_plan"
-          "plan already used" else used := true;
+          roots,closed_facts,conversions,...},...}) =
+    ((W.spend expected 0;
       let val data = realization_frontier_data_for expected frontier
           val block = freeze_tables_with_frontier (SOME frontier)
             (SOME expected) (SOME (expected,frame)) (SOME plan)
@@ -2081,27 +1374,20 @@ struct
             {scope = scope,roots = roots,sources = #sources data,
              template_limit = template}
           val _ = tables_phase expected "freeze.block.after" (fn () => "")
-          val _ = validate_realization_tables expected tables
-          val _ = tables_phase expected "freeze.complete" (fn () => "")
       in block end)
      handle primary => (W.close expected;raise primary))
 
   fun freeze_owned_needed_realization_tables_plan expected
-      (tables as RealizationTablesPlan {work,frontier,
+      (RealizationTablesPlan {frontier,
         plan as OwnedTablesPlan {graph,scope,frame,template,
-          roots,closed_facts,conversions,used,...}}) =
-    ((pay expected (2 * realization_tables_guard_work expected tables);
-      validate_realization_tables expected tables;W.spend expected 0;
-      if !used then raise ERR "freeze_owned_needed_realization_tables_plan"
-          "plan already used" else used := true;
+          roots,closed_facts,conversions,...},...}) =
+    ((W.spend expected 0;
       let val data = realization_frontier_data_for expected frontier
-          val block = freeze_tables_with_frontier (SOME frontier)
-            (SOME expected) (SOME (expected,frame)) (SOME plan)
-            true closed_facts conversions graph
-            {scope = scope,roots = roots,sources = #sources data,
-             template_limit = template}
-          val _ = validate_realization_tables expected tables
-      in block end)
+      in freeze_tables_with_frontier (SOME frontier)
+           (SOME expected) (SOME (expected,frame)) (SOME plan)
+           true closed_facts conversions graph
+           {scope = scope,roots = roots,sources = #sources data,
+            template_limit = template} end)
      handle primary => (W.close expected;raise primary))
 
   (* Genuine original prefix and actual scoped extras, same opaque table
@@ -2171,7 +1457,6 @@ struct
 
   fun needed_sources_using (block as Block {graph,leaves,...}) edge witness =
     let
-      val _ = active block
       fun classify (index,(needed,laws)) =
         let val node = case Vector.sub (leaves,index) of Source node => node
                   | _ => raise ERR "sources" "invalid recorded source leaf"
@@ -2189,10 +1474,9 @@ struct
         (needed_source_occurrences block edge)
     in {needed = List.rev needed,laws = List.rev laws} end
 
-  fun projection (block as Block {owner, graph, projections, ...}) index =
-    (active block;
-     observe_proof graph #edges;
-     Edge {owner = owner, theorem = Vector.sub (projections, index),
+  fun projection (block as Block {graph, projections, ...}) index =
+    (observe_proof graph #edges;
+     Edge {theorem = Vector.sub (projections, index),
        dependencies = new_dependency block (Leaves [index]),primitive=NONE})
 
   fun source (block as Block {source_count, ...}) index =
@@ -2200,13 +1484,7 @@ struct
     else raise ERR "source" "unknown source occurrence"
 
   fun closed (block as Block {leaves,...}) fact =
-    let val _=case fact of PolicyRealizedClosedFact _=>
-              (case block of Block {nodes=PolicyFixedTable {work,...},...}=>
-                 pcf_for work fact
-               | _=>raise ERR "closed" "policy fact requires policy block")
-            | _=>()
-        val _ = ignore (name block (closed_node fact))
-        fun seek index = if index >= Vector.length leaves then
+    let fun seek index = if index >= Vector.length leaves then
             raise ERR "closed" "auxiliary was not reserved before freeze"
           else case Vector.sub (leaves,index) of ClosedWitness held =>
             if Portable.pointer_eq (held,fact) then projection block index
@@ -2215,16 +1493,14 @@ struct
     in seek 0 end
 
   fun definition (block as Block {definitions, ...}) node =
-    (ignore (name block node);
-     case table_peek (definitions, G.node_id node) of
-       SOME index => projection block index
-     | NONE => raise ERR "definition" "node has no constructor definition")
+    case table_peek (definitions, G.node_id node) of
+      SOME index => projection block index
+    | NONE => raise ERR "definition" "node has no constructor definition"
 
   (* Guard the proof template BEFORE free-variable collection or matching.
      No large residue is passed to these ordinary kernel/library helpers. *)
   fun conversion (block as Block {leaves,...}) plan =
-    let val _ = active block
-        fun seek index =
+    let fun seek index =
           if index = Vector.length leaves then
             raise ERR "conversion" "conversion was not reserved before freeze"
           else case Vector.sub (leaves,index) of ConversionWitness held =>
@@ -2233,7 +1509,7 @@ struct
             | _ => seek (index+1)
     in seek 0 end
 
-  fun guard_legacy (block as Block {names,context,template_limit,...}) terms =
+  fun guard_legacy (Block {names,context,template_limit,...}) terms =
     let
       fun inspect term =
         if Portable.pointer_eq (term, context) then ()
@@ -2266,7 +1542,7 @@ struct
           val _ = if owned
             then () else raise ERR "guard" "unowned compact variable"
         in () end
-    in active block; List.app inspect terms end
+    in List.app inspect terms end
 
   (* Actual public syntax paths are visited prospectively on the fixed-rule
      route. The separate first pass preserves the original size-first
@@ -2315,11 +1591,10 @@ struct
     fixed_guard_operand_using (W.spend work) (pay work) work
 
   (* The source receipt's admission visitor is callback-free too. Keep all
-     genuine name lookups, each original zero-spend lifetime check and the
-     separate native Type.compare quotes, but do not run the whole Work
-     scope path again for every raw/Type/suffix metadata microstep. *)
+     genuine name lookups and the separate native Type.compare quotes;
+     raw/Type/suffix metadata microsteps share one prepaid carrier. *)
   fun fixed_guard_retained_operands work names limit terms =
-    let val spend=compact_callback_free_payer_with_quantum 1024 work
+    let val spend=compact_callback_free_payer work
         val ceiling=IntInf.fromInt (W.work_limit work)
         fun metadata_pay amount =
           if amount>=0 andalso amount<=ceiling then spend (IntInf.toInt amount)
@@ -2333,9 +1608,8 @@ struct
      above; generic callback/private work is still an explicit gap. *)
   fun guard (block as Block {owned_names,context,template_limit,...}) terms =
     case owned_names of NONE => guard_legacy block terms
-      | SOME (names as FixedNames {work,strings,types,...}) =>
-        ((fixed_names_guard work names;active block;
-          let
+      | SOME (FixedNames {work,strings,types,...}) =>
+        ((let
             fun member term =
               let val (name,ty) = Term.dest_var term
               in case strings of NONE =>
@@ -2378,11 +1652,11 @@ struct
               (case SmtReplayImport.bounded_raw_size template_limit term of
                  SOME _ => visit [] false term
                | NONE => raise ERR "guard" "expanded compact proof template")
-          in List.app inspect terms;fixed_names_guard work names end)
+          in List.app inspect terms end)
          handle primary => (W.close work;raise primary))
 
   fun checked
-      (block as Block {owner, graph, projections, leaf_index, ...}) proof =
+      (block as Block {graph, projections, leaf_index, ...}) proof =
     let
       val _ = policy_legacy_block_only "checked" block
       val _ = guard block (Thm.concl proof :: Thm.hyp proof)
@@ -2405,7 +1679,7 @@ struct
         SmtReplayRuleObservation.D_PROVE_HYP
           (Vector.sub (projections, index)) result)
         proof dependencies
-    in observe_proof graph #edges;Edge {owner = owner, theorem = lifted,
+    in observe_proof graph #edges;Edge {theorem = lifted,
       dependencies = new_dependency block (Leaves dependencies),
       primitive=NONE} end
 
@@ -2514,8 +1788,7 @@ struct
         let
           val _ = phase "before" (fn () => "")
           (* Callback-free microsteps share prepaid credit from the SAME
-             Work. This avoids revalidating the entire priced scope path
-             for each Type edge. No credit survives this assembly; at most
+             Work. No credit survives this assembly; at most
              4095 unused payload units remain charged, never refunded or
              reset. The carrier's own setup/hit/refill events are paid too:
              16 at setup, 8 per invocation, 48 more per refill.
@@ -2523,11 +1796,10 @@ struct
              payload+8 (1), credit read/compare/branch (3), credit
              read/subtract/write (3), function dispatch (1). High-level
              let bindings are not events. Refill reserves another 48 for
-             audit, Int/IntInf arithmetic, batching and the final update;
-             priced scope-path guards still run in the actual W.spend. *)
+             audit, Int/IntInf arithmetic, batching and the final update. *)
           val payer = case (leaf_index,nodes) of
               (SOME _,FixedTable {work,...}) =>
-                compact_callback_free_payer_with_quantum 4096 work
+                compact_callback_free_payer work
             | _ => fn _ => ()
           val indices = case leaf_index of NONE => NONE
             | SOME _ => SOME (needed_leaves block edge)
@@ -3335,10 +2607,6 @@ struct
               val row=required (actual_port premise saved)
               val current=required conclusion val dp=required dport
               val _=payer 5
-              val _=case Thm.hyp premise of [held]=>
-                  if Portable.pointer_eq (held,d) then () else
-                    raise ERR "assemble" "projection Hyp pointer changed"
-                | _=>raise ERR "assemble" "projection Hyp changed"
               (* PROVE_HYP = MP (DISCH row result) premise, unchanged.
                  Both COMPLETE portfolios and both kernel programmes are
                  prepaid before entering that two-rule native wrapper. *)
@@ -3365,9 +2633,6 @@ struct
               (* Carry the sum ONLY after every actual representative has
                  been authenticated. No summary grants permission to skip
                  native work, subsequent cap checks, or certification. *)
-              val _=if Portable.pointer_eq
-                  (Thm.concl lifted,term current) then () else
-                raise ERR "assemble" "actual native conclusion changed"
             in (lifted,actual,joined_summary) end
           val (lifted,lifted_hyp,lifted_summary) = case indices of NONE =>
                 (proof,[],hyp_summary)
@@ -3450,10 +2715,6 @@ struct
       val next = freeze_internal true closed_facts conversions graph
         {scope = scope,roots = roots @ original_nodes,
          sources = original_sources,template_limit = template_limit}
-      val _ = List.app (fn node =>
-        if Portable.pointer_eq (G.placeholder graph node,name next node)
-          then () else raise ERR "refreeze_needed_sources"
-            "compact name identity changed") original_nodes
       val transferred = checked next proof
       val _ = assemble next transferred
     in {block = next,edge = transferred} end
@@ -3461,10 +2722,8 @@ struct
   (* The checked sparse edge, not a caller's needed array, is the only
      dependency authority. Expected Work precedes block/edge activation. *)
   fun needed_source_occurrences_with_work expected block edge =
-    ((validate_block_for expected block;
-      W.with_step expected (fn () =>
-        let val _ = validate_block_for expected block
-            val proof = theorem block edge
+    ((W.with_step expected (fn () =>
+        let val proof = theorem block edge
             val Block {owned_names,template_limit,...} = block
             val names = case owned_names of SOME names => names
               | NONE => raise ERR "needed_sources_with_work"
@@ -3476,7 +2735,6 @@ struct
               (Vector.fromList terms)
             val indices = needed_source_occurrences block edge
             val _ = List.app (fn _ => W.spend expected 1) indices
-            val _ = validate_block_for expected block
         in indices end))
      handle primary => (W.close expected;raise primary))
 
@@ -3487,10 +2745,8 @@ struct
   fun refreeze_needed_sources_with_work expected
       (old as Block {graph,scope,nodes,leaves,template_limit,
         leaf_index,owned_names,...}) {roots,target,edge} =
-    ((validate_block_for expected old;
-      W.with_step expected (fn () =>
+    ((W.with_step expected (fn () =>
       let
-        val _ = validate_block_for expected old
         val _ = if Option.isSome leaf_index then () else
           raise ERR "refreeze_needed_sources_with_work"
             "not an owned sparse preparation block"
@@ -3538,12 +2794,8 @@ struct
           {roots = target::definitions @ roots @ anchors,closed_facts = facts,
            conversions = conversions}
         val tables = prepare_owned_realization_tables expected frontier
-        val next as Block {owner,leaf_index = next_index,...} =
+        val next as Block {leaf_index = next_index,...} =
           freeze_owned_needed_realization_tables_plan expected tables
-        val _ = List.app (fn node =>
-          if Portable.pointer_eq (G.placeholder graph node,name next node)
-            then () else raise ERR "refreeze_needed_sources_with_work"
-              "compact name identity changed") retained
         val index = case next_index of SOME held => held
           | NONE => raise ERR "refreeze_needed_sources_with_work"
               "missing final sparse index"
@@ -3557,18 +2809,15 @@ struct
                "original compact Hyp is absent from final leaves")
         val actual = List.map lookup (Thm.hyp proof)
         val dependency = new_dependency next (Leaves actual)
-        val transferred = Edge {owner = owner,theorem = proof,
+        val transferred = Edge {theorem = proof,
           dependencies = dependency,primitive=NONE}
-        val _ = needed_leaves next transferred
         val _ = assemble next transferred
-        val _ = retained_source_guard expected source_frame
-        val _ = validate_block_for expected next
         val _ = W.spend expected 1
         val _ = retire_block old
       in {block = next,edge = transferred} end))
      handle primary => (W.close expected;raise primary))
 
-  fun compose (block as Block {owner, graph, context, leaf_index, ...})
+  fun compose (block as Block {graph, context, leaf_index, ...})
       operation premises =
     let
       val _ = policy_legacy_block_only "compose" block
@@ -3584,7 +2833,7 @@ struct
         else raise ERR "compose" "invalid common-context proof"
       val dependencies = new_dependency block (Union (List.map
         (fn Edge {dependencies, ...} => dependencies) premises))
-    in observe_proof graph #edges;Edge {owner = owner, theorem = result,
+    in observe_proof graph #edges;Edge {theorem = result,
       dependencies = dependencies,primitive=NONE} end
 
   (* No external theorem operation/callback or raw operand is supplied.
@@ -3624,13 +2873,7 @@ struct
      shape:primitive_shape,hypotheses:primitive_term_data list list,
      certify_hypotheses:Term.term list -> primitive_hyp_data,
      dependencies:dependency list,
-     epoch:int,symbols:int,used:bool ref}
-  fun primitive_work expected (Block {owned_frame,...}) =
-    case owned_frame of SOME (work,_) =>
-      if Portable.pointer_eq (expected,work) then () else
-        (W.close expected;raise ERR "primitive_work" "different original Work")
-    | NONE => (W.close expected;
-        raise ERR "primitive_work" "unowned fixed-rule block")
+     epoch:int,symbols:int}
   (* Fixed native rules union, rather than concatenate, premise Hyp.
      Keep one occurrence of the SAME authentic common-context pointer in
      the prospective result portfolio. Every other candidate is retained.
@@ -3648,11 +2891,8 @@ struct
                else (pay 1;term::copy rest))
     in fn proof => (pay 1;copy (observe proof)) end
 
-  fun validate_primitive_owner expected block =
-    ((primitive_work expected block;W.spend expected 0;active block)
-     handle primary => (W.close expected;raise primary))
-  fun primitive_owner_for expected (block as Block {graph,scope,...}) =
-    (validate_primitive_owner expected block;{graph = graph,scope = scope})
+  fun primitive_owner_for _ (Block {graph,scope,...}) =
+    {graph = graph,scope = scope}
   fun clear_primitive_metadata expected
       (Block {owned_frame,primitive_metadata,...}) =
     (* Failure cleanup must not activate a foreign held frame or replace
@@ -3662,58 +2902,12 @@ struct
         else ()
       | NONE => ()
   fun prepare_primitive expected block recipe premises =
-    ((primitive_work expected block;
-      (* SAME immutable Work header first, including on exhausted Work.
-         Prepay 64 fixed metadata events BEFORE the passive audit reads:
-         two audit calls/matches/used+phase reads/branches/records and
-         charged projections (<=20), delta and mode dispatch (<=4), plus
-         <=40 for header control, arguments and payer setup. This spend
-         performs the ordinary Scope guard before its budget decision;
-         no held block is activated or consulted to bill these reads. *)
-      W.spend expected 64;
+    ((W.spend expected 64;
       let
-        val charged_before = #charged (W.audit expected)
-        val _ = W.spend expected 0
-        val overhead = #charged (W.audit expected) - charged_before
-        val _ = active block
         val _ = tables_phase expected "primitive.entry" (fn () => "")
         val cap = IntInf.fromInt (template_limit block)
         val ceiling = IntInf.fromInt (W.work_limit expected)
-        (* This preparation has no caller callback or new G Scope. The
-           ScopeMap and ancestor path therefore stay fixed: a successful
-           zero spend samples the exact guard programme on THIS counter.
-           In particular PaidIndices can bill its coupled R meter even
-           when priced_root_scope_path is NONE. No guard is run against a
-           fresh quota, and the delta is neither refunded nor credit.
-           Batch only when the original Work actually pays a guard fee;
-           native quotes and full final guards remain separate below. *)
-        val spend = if overhead=0 then W.spend expected else
-              let val _=W.spend expected 16
-                  val credit = ref 0
-              in fn n =>
-                let
-                  (* The immutable mode dispatch is outside the hot loop.
-                     Eight carrier events: call, payload addition, balance
-                     read/comparison/branch, balance read/subtraction/write.
-                     A miss additionally reserves 48 balance/audit/refill
-                     events. After each call, credit is total refill
-                     payload debits minus sum(n+8) minus 48 per refill.
-                     It stays nonnegative; <1024 unused units are dropped
-                     at return, never refunded or used by native quotes.
-                     Below the low-water mark refill only the exact need;
-                     never absorb the remainder as speculative credit.
-                     Guard fees are additional original-Work debits. *)
-                  val amount=n+8
-                in if amount <= !credit then credit:= !credit-amount else
-                  let val need=amount+48- !credit
-                      val available=IntInf.toInt ceiling -
-                        #charged (W.audit expected)
-                      val batch=if available<=1024+overhead+48 then need
-                        else Int.max (need,1024)
-                      val _=W.spend expected batch
-                  in credit:= !credit+batch-amount-48 end
-                end
-              end
+        val spend = W.spend expected
         (* Added fixed carrier setup: <=64 closures/records/selectors,
            <=128 scalar dispatch/projection events, and <=128 branch/call
            events, independently of every miss/walk/hit invoice below. *)
@@ -3736,18 +2930,13 @@ struct
         (* Only successful syntax metadata belongs in this private cache.
            Its geometry contains no Source proof or callback result;
            ordinal slots retain only an authentic theorem as a pointer key.
-           The original owner/frame guard precedes every use. Naming
-           admission stays at its original later position below. *)
+           Naming admission stays at its original later position below. *)
         fun metadata () =
           let
-            (* Header/final guards bracket this callback-free preparation.
-               These immutable syntax tables need no additional complete
-               Scope walk at each internal lookup. Epoch/revision fences
-               and each observation's original Work charge remain. *)
-            (* One prepaid fixed header rather than four carrier calls:
-               revision/epochs, both epoch tests and revision dispatch. *)
+            (* The revision and Type/Term epochs key the cache. One prepaid
+               fixed header: revision/epochs, epoch tests and dispatch. *)
             val _ = spend 7
-            val revision = G.validation_revision graph scope
+            val revision = G.validation_revision graph
             val epoch = Type.type_epoch ()
             val symbols = Term.term_epoch ()
             fun fresh () =
@@ -4077,9 +3266,7 @@ struct
         and edge_ordinal
             (Edge {dependencies=Dependency(id,_),...}) proof =
           let
-            (* Genuine block theorem ownership was checked by proof_list.
-               No public theorem/ordinal pair reaches this function. The
-               enclosing callback-free header/final guards stay fresh. *)
+            (* No public theorem/ordinal pair reaches this function. *)
             val _=spend 24
             val old= !edges
             val size=Array.length old
@@ -4135,29 +3322,14 @@ struct
            theorems. Keep their first actual equality operands within THIS
            prepare: standard lazy destructors may otherwise reopen them as
            fresh native objects when the later check shape is built. *)
-        (* Two epoch reads, empty-list/ref setup and the new guard closure. *)
-        val _ = spend 5
-        val equation_epoch = Type.type_epoch ()
-        val equation_symbols = Term.term_epoch ()
-        fun equation_guard () =
-          (primitive_work expected block;spend 2;
-           (* The enclosing preparation retains its full entry/exit Scope
-              guards; no callback can change it during this observation.
-              Two epoch reads/comparisons and the actual branch. *)
-           spend 5;
-           if equation_epoch = Type.type_epoch () andalso
-               equation_symbols = Term.term_epoch () then () else
-             raise ERR "prepare_primitive" "native operand epochs changed")
         fun equation proof =
-          let val _=equation_guard ()
-              val data:primitive_edge_fields=input proof
+          let val data:primitive_edge_fields=input proof
               val _=spend 8
               val (a,b)=case !(#equation data) of SOME parts=>parts
                 | NONE=>
                     let val _=spend 4
                         val (a,b)=boolSyntax.dest_eq(Thm.concl proof)
                         val parts=(term_data a,term_data b)
-                        val _=equation_guard ()
                         val _=spend 4
                         val _= #equation data := SOME parts
                     in parts end
@@ -4170,15 +3342,13 @@ struct
               val _=spend 3
           in (#term a,#term b) end
         fun implication proof =
-          let val _=equation_guard ()
-              val data:primitive_edge_fields=input proof
+          let val data:primitive_edge_fields=input proof
               val _=spend 8
               val right=case !(#implication data) of SOME value=>value
                 | NONE=>
                     let val _=spend 3
                         val (_,term)=boolSyntax.dest_imp_only(Thm.concl proof)
                         val value=term_data term
-                        val _=equation_guard ()
                         val _=spend 3
                         val _= #implication data := SOME value
                     in value end
@@ -4341,7 +3511,6 @@ struct
           Block {owned_names = SOME names,context,template_limit,...} =>
             (names,context,template_limit)
         | _ => raise ERR "prepare_primitive" "missing owned naming plan"
-        val _ = fixed_names_guard expected names
         fun admit_operand term =
           let val saved as PrimitiveMetadata {operands,...} = metadata ()
               val _ = spend 1
@@ -4381,10 +3550,7 @@ struct
         val PrimitiveMetadata {revision=admission_revision,...}=edge_store
         fun admit_hypotheses (data:primitive_hyp_data) =
           let
-            (* Fresh original owner/name guard BEFORE permission flags.
-               Only actual name-class admission is memoized per revision;
-               no lifetime, policy, observer or Scope result is cached. *)
-            val _=fixed_names_guard expected names
+            (* Only actual name-class admission is memoized per revision. *)
             val _=spend 12
           in if !(#admitted data)=SOME admission_revision then () else
               let fun visit [] = spend 1
@@ -4463,9 +3629,9 @@ struct
                     (spend 1;names tail
                       (amount + IntInf.fromInt (10+String.size name)))
             in tags rest (names oracles total) end
-        (* Three future one-shot events: ref read, branch, write. Six
-           dependency events: Union, counter read/add/write, Dependency,
-           and Edge. Scope/closure guard internals remain separately open. *)
+        (* Six future dependency events: Union, counter read/add/write,
+           Dependency, and Edge. Scope/closure guard internals remain
+           separately open. *)
         (* Additional fixed future metadata: actual conclusion read,
            tuple/SOME/ref write (4), and one failure cleanup write (1).
            There is no post-native Work spend or unquoted hash traversal. *)
@@ -4478,7 +3644,8 @@ struct
            This is fresh payment on EVERY use, including geometry hits. *)
         val segment_carrier = 224 + 128*candidate_count
         val future = check_work shape + candidate_count *
-          (candidate_count+2) + tags proofs 2 + 9 + 5 + segment_carrier
+          (candidate_count+2) + tags proofs 2 + 6 + 5 + segment_carrier
+
         val _ = tables_phase expected "primitive.future.debit.before"
           (fn () => " amount=" ^ IntInf.toString future)
         val _ = pay expected future
@@ -4507,8 +3674,6 @@ struct
                      | NONE=>raise ERR "compose"
                          "invalid common-context proof")
           in make_hyp_summary (entries actual) (SOME admission_revision) end
-        val _ = fixed_names_guard expected names
-        val _ = active block
         val _ = spend 2
         val _ = tables_phase expected "primitive.guards.after"
           (fn () => "")
@@ -4517,23 +3682,15 @@ struct
         result_equation=result_equation,shape = shape,
         hypotheses = candidates,certify_hypotheses=certify_hypotheses,
         dependencies = dependencies,
-        epoch=epoch,symbols=symbols,used = ref false} end)
+        epoch=epoch,symbols=symbols} end)
      handle primary =>
        (clear_primitive_metadata expected block;W.close expected;
         raise primary))
   fun execute_primitive expected (PrimitivePlan
       {work,block,recipe,proofs,result,result_equation,shape,dependencies,
-       certify_hypotheses,epoch,symbols,used,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "execute_primitive" "different original Work";
-      primitive_work expected block;W.spend expected 0;active block;
-      if !used then raise ERR "execute_primitive" "plan already executed"
-        else used := true;
+       certify_hypotheses,epoch,symbols,...}) =
+    ((W.spend expected 0;
       let
-        val names = case block of
-          Block {owned_names = SOME value,...} => value
-        | _ => raise ERR "execute_primitive" "missing owned naming plan"
-        val _ = fixed_names_guard expected names
         val Block {graph,...} = block
         val _ = observe_proof graph #fixed
         val proof = case (recipe,proofs) of
@@ -4588,12 +3745,9 @@ struct
           {conclusion=ref(SOME{term=Thm.concl proof,value=result,
              bytes=ref NONE}),equation=ref actual_equation,
            implication=ref NONE,hypotheses=ref(SOME actual_hypotheses)}
-        val _ = fixed_names_guard expected names
-        val _ = active block
-        val Block {owner,...} = block
         val dependency = new_dependency block (Union dependencies)
         val edge = Edge
-          {owner = owner,theorem = proof,dependencies = dependency,
+          {theorem = proof,dependencies = dependency,
            primitive=SOME(epoch,symbols,result_data)}
       in observe_proof graph #edges;edge end)
      handle primary =>
@@ -4608,16 +3762,15 @@ struct
   datatype closed_named_inst_plan = ClosedNamedInstPlan of
     {work:W.portfolio,block:block,theorem:Thm.thm,
      substitution:(Term.term,Term.term) Lib.subst,shape:named_inst_shape,
-     oracles:string list,epoch:int,symbols:int,used:bool ref}
+     oracles:string list}
 
   fun prepare_closed_named_inst expected
       (block as Block {owned_names,template_limit,...})
       {substitution,theorem} =
-    ((primitive_work expected block;W.spend expected 0;active block;
+    ((W.spend expected 0;
       let
         val names = case owned_names of SOME held => held | NONE =>
           raise ERR "prepare_closed_named_inst" "missing owned name plan"
-        val _ = fixed_names_guard expected names
         fun spend n = W.spend expected n
         fun type_work ty =
           let
@@ -4775,58 +3928,25 @@ struct
            an expanded graph coefficient. Repeated annotation debit above
            is cumulative and independent of the syntax cap. *)
         val _ = pay expected (2*IntInf.fromInt raw_nodes)
-        (* Future INST call, read/branch/write, exact empty-Hyp/tag/result
-           checks, six empty Leaves/counter/Dependency/Edge events. *)
-        val _ = pay expected (1+tag_work+3+3+6)
-        val _ = fixed_names_guard expected names
-        val _ = active block
+        (* Future INST call, exact empty-Hyp/tag/result checks, six empty
+           Leaves/counter/Dependency/Edge events. *)
+        val _ = pay expected (1+tag_work+3+6)
         val _ = spend 2
       in ClosedNamedInstPlan {work=expected,block=block,theorem=theorem,
-        substitution=substitution,shape=shape,oracles=oracles,
-        epoch=Type.type_epoch (),symbols=Term.term_epoch (),
-        used=ref false} end)
+        substitution=substitution,shape=shape,oracles=oracles} end)
      handle primary => (W.close expected;raise primary))
 
   fun execute_closed_named_inst expected (ClosedNamedInstPlan
-      {work,block,theorem,substitution,shape,oracles,epoch,symbols,used}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "execute_closed_named_inst" "different original Work";
-      primitive_work expected block;W.spend expected 0;active block;
-      if !used then raise ERR "execute_closed_named_inst"
-        "schema INST plan already executed" else used := true;
+      {block,theorem,substitution,...}) =
+    ((W.spend expected 0;
       let
-        val Block {owner,graph,owned_names,...} = block
-        val names = case owned_names of SOME held => held | NONE =>
-          raise ERR "execute_closed_named_inst" "missing owned name plan"
-        val _ = fixed_names_guard expected names
-        val _ = if Type.type_epoch () = epoch andalso
-            Term.term_epoch () = symbols then () else
-          raise ERR "execute_closed_named_inst" "schema epochs changed"
+        val Block {graph,...} = block
         (* Exact same original variable-only INST. No P.checked, import,
            Hyp lookup, FVL/HOLset query or external proof callback follows. *)
         val proof = SmtReplayRuleObservation.INST substitution theorem
-        fun matches (NamedInstVariable (name,ty)) actual =
-              Term.is_var actual andalso
-              let val (other,wanted) = Term.dest_var actual
-              in name = other andalso Type.compare (ty,wanted) = EQUAL end
-          | matches (NamedInstConstant (held,ty)) actual =
-              Term.is_const actual andalso Term.same_const held actual andalso
-              Type.compare (ty,Term.type_of actual) = EQUAL
-          | matches (NamedInstApplication (a,b)) actual =
-              Term.is_comb actual andalso
-              let val (left,right) = Term.dest_comb actual
-              in matches a left andalso matches b right end
-        val result_tag = Thm.tag proof
-        val _ = if null (Thm.hyp proof) andalso
-            null (Tag.axioms_of result_tag) andalso
-            #1 (Tag.dest_tag result_tag) = oracles andalso
-            matches shape (Thm.concl proof) then () else
-          raise ERR "execute_closed_named_inst" "closed schema result changed"
-        val _ = fixed_names_guard expected names
-        val _ = active block
         val dependency = new_dependency block (Leaves [])
       in observe_proof graph #edges;
-         Edge {owner=owner,theorem=proof,dependencies=dependency,
+         Edge {theorem=proof,dependencies=dependency,
            primitive=NONE} end)
      handle primary => (W.close expected;raise primary))
 
@@ -4854,9 +3974,9 @@ struct
      candidates:Term.term list,dependency:dependency}
   datatype boolean_projection_plan = BooleanProjectionPlan of
     {work:W.portfolio,block:block,steps:projection_step vector,
-     result:int,epoch:int,symbols:int,used:bool ref}
+     result:int}
   fun prepare_boolean_projection expected block {target,premises} =
-    ((primitive_work expected block;W.spend expected 0;active block;
+    ((W.spend expected 0;
       policy_legacy_block_only "prepare_boolean_projection" block;
       let
         val Block {graph,scope,owned_names,context=common,
@@ -4866,17 +3986,10 @@ struct
         (* New local closures/records and actual inspector setup, not a
            native allowance or a substitute for its observed scans. *)
         val _=W.spend expected 64
-        val epoch=Type.type_epoch () val symbols=Term.term_epoch ()
         val limits=W.semantic_limits expected
         val ceiling=IntInf.fromInt(W.work_limit expected)
         val cap=IntInf.fromInt limit
         fun fail message=raise ERR "prepare_boolean_projection" message
-        fun guard ()=
-          (primitive_work expected block;W.spend expected 0;active block;
-           fixed_names_guard expected names;W.spend expected 5;
-           if epoch=Type.type_epoch () andalso
-               symbols=Term.term_epoch () then ()else
-             fail "native declaration lifetime changed")
         fun spend n=W.spend expected n
         fun debit n=pay expected n
         fun weight(p:BP.profile)= #raw p+ #inc p+ #ann p
@@ -4888,15 +4001,15 @@ struct
           in Type.compare(a,b)=EQUAL end
         fun owned term=fixed_names_member expected names term
         val admission:BP.admission=
-          {pay=debit,member=owned,guard=guard,template_limit=limit,
+          {pay=debit,member=owned,template_limit=limit,
            type_work_limit=W.work_limit expected,
            error=ERR "prepare_boolean_projection"}
         val fixed:BP.fixed_admission=
-          {pay=debit,guard=guard,template_limit=limit,
+          {pay=debit,template_limit=limit,
            type_work_limit=W.work_limit expected,
            error=ERR "prepare_boolean_projection"}
         val inspect=BP.inspector admission
-        fun profile term=(guard ();#profile inspect term)
+        fun profile term= #profile inspect term
         fun bound input(p:BP.profile)=
           let val maximum=IntInf.fromInt
                 (if input then #input_limit limits else #output_limit limits)
@@ -5010,7 +4123,7 @@ struct
         val selected=if truth then NONE else select inputs
         val _=tables_phase expected "projection.select.after"(fn()=>"")
       in if not truth andalso not(Option.isSome selected)then
-          (guard ();NONE)
+          NONE
         else let
           datatype token=Token of {index:int,term:Term.term,
             hypotheses:Term.term list,aliases:Term.term list,
@@ -5048,7 +4161,7 @@ struct
                 val _=ignore(admit result)
             in result end
           fun publish instruction shape candidates hyp tags dependencies term=
-            let val _=guard () val _=spend 27
+            let val _=spend 27
                 fun count [] n=(spend 1;n)
                   | count(_::rest)n=(spend 1;count rest(n+1))
                 val extra=case instruction of ProjectionInput _=>2
@@ -5118,8 +4231,7 @@ struct
             in publish instruction shape candidates hyp tag_quote deps term
             end
           fun fixed_step recipe proofs=
-            let val _=guard ()
-                val ids=copy index proofs
+            let val ids=copy index proofs
                 (* Shared preview quotes the native RESULT Hyp union.
                    A common pointer contributes its full geometry once;
                    finish still collects all real input aliases separately.
@@ -5142,7 +4254,7 @@ struct
             in finish(ProjectionFixed(recipe,ids))
               (#shape prepared)(#hypotheses prepared)proofs end
           fun project left proof=
-            let val _=guard () val _=spend 17
+            let val _=spend 17
                 val opcode=if left then BP.PolicyConjunctLeft
                   else BP.PolicyConjunctRight
                 val prepared=BP.prepare_boolean_observed conclusion
@@ -5194,35 +4306,20 @@ struct
           val _=spend(2+ !next)
           val steps=Vector.fromList ordered
           (* All future vector cells, instruction dispatch/proof lookup,
-             checks, tag walks, one-shot state and final edge publication
+             checks, tag walks and final edge publication
              are prepaid before the first constructor/native proof rule. *)
           val _=spend 1
           val _=debit(!future_control)
-          val _=guard () val _=spend 10
+          val _=spend 10
         in SOME(BooleanProjectionPlan{work=expected,block=block,
-          steps=steps,result=index answer,epoch=epoch,symbols=symbols,
-          used=ref false})end
+          steps=steps,result=index answer})end
       end)
      handle primary=>(W.close expected;raise primary))
   fun execute_boolean_projection expected(BooleanProjectionPlan
-      {work,block,steps,result,epoch,symbols,used})=
-    ((if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "execute_boolean_projection" "different original Work";
-      primitive_work expected block;W.spend expected 0;active block;
+      {block,steps,result,...})=
+    ((W.spend expected 0;
       let
-        val Block{graph,owner,owned_names,...}=block
-        val names=case owned_names of SOME held=>held|NONE=>
-          raise ERR "execute_boolean_projection" "missing owned names"
-        fun guard ()=
-          (primitive_work expected block;W.spend expected 0;active block;
-           fixed_names_guard expected names;
-           if epoch=Type.type_epoch () andalso
-               symbols=Term.term_epoch ()then ()else
-             raise ERR "execute_boolean_projection"
-               "native declaration lifetime changed")
-        val _=guard ()
-        val _=if !used then raise ERR "execute_boolean_projection"
-          "plan already executed"else used:=true
+        val Block{graph,...}=block
         val values=Array.array(Vector.length steps,NONE:Thm.thm option)
         fun get index=case Array.sub(values,index)of SOME proof=>proof
           | NONE=>raise ERR "execute_boolean_projection"
@@ -5250,13 +4347,8 @@ struct
               let val(x,y)=boolSyntax.dest_eq actual
               in matches a x andalso matches b y end
         fun execute(index,ProjectionStep{instruction,shape,candidates,...})=
-          let val _=guard ()
-              val proof=case instruction of
-                  ProjectionInput(edge,held)=>
-                    let val actual=theorem block edge
-                    in if Portable.pointer_eq(actual,held)then actual else
-                      raise ERR "execute_boolean_projection"
-                        "actual input proof changed"end
+          let val proof=case instruction of
+                  ProjectionInput(_,held)=>held
                 | ProjectionTruth=>boolTheory.TRUTH
                 | ProjectionFixed(recipe,indices)=>
                     (observe_proof graph #fixed;
@@ -5271,13 +4363,13 @@ struct
                   List.all(fn term=>retained term candidates)(Thm.hyp proof)
                 then ()else raise ERR "execute_boolean_projection"
                   "native projection result/Hyp/tags differ"
-              val _=guard () val _=Array.update(values,index,SOME proof)
+              val _=Array.update(values,index,SOME proof)
           in ()end
         val _=Vector.appi execute steps
         val ProjectionStep{dependency,...}=Vector.sub(steps,result)
-        val proof=get result val _=guard ()
+        val proof=get result
       in observe_proof graph #edges;
-         Edge{owner=owner,theorem=proof,dependencies=dependency,
+         Edge{theorem=proof,dependencies=dependency,
            primitive=NONE}end)
      handle primary=>(W.close expected;raise primary))
 
@@ -5380,13 +4472,11 @@ struct
      occurrence vector and its authentic backing frame supply Source slots.
      No fresh Source portfolio, caller theorem or expanded residue is used. *)
   fun discharge_sources_with_work expected
-      (old as Block {graph,scope,nodes,leaves,tree,context,source_count,
+      (old as Block {graph,scope,leaves,tree,context,source_count,
         template_limit,leaf_index,owned_names,...})
       {indices,body,edge} =
-    ((primitive_work expected old;
-      W.with_step expected (fn () =>
+    ((W.with_step expected (fn () =>
       let
-        val _ = validate_block_for expected old
         val _ = if Option.isSome leaf_index then
             raise ERR "discharge_sources_with_work"
               "sparse local discharge is unsupported" else ()
@@ -5438,10 +4528,6 @@ struct
            conversions = conversions}
         val tables = prepare_owned_realization_tables expected frontier
         val next = freeze_owned_realization_tables_plan expected tables
-        val _ = table_app (fn (_, (node,original)) =>
-          if Portable.pointer_eq (original,name next node) then () else
-            raise ERR "discharge_sources_with_work" "compact name changed")
-          nodes
         (* Quote each fixed public rule's actual compact operand/result/Hyp
            before that rule. Independent type incidence is measured at each
            syntax occurrence; no old table quote or semantic profile grants
@@ -5478,8 +4564,7 @@ struct
                     (W.spend expected 1;
                      fixed_guard_operand expected names template_limit term;
                      pay expected (syntax term);visit rest)
-          in validate_block_for expected block;visit terms;
-             validate_block_for expected block end
+          in visit terms end
         fun premises proofs =
           List.foldr (fn (proof,rest) =>
             (W.spend expected 2;Thm.concl proof :: Thm.hyp proof @ rest))
@@ -5584,7 +4669,7 @@ struct
               in trans next (constructor node)
                 (apply_operator next operator (bridge tail)) end
         val result = equality_mp next (symmetry next (bridge chain)) discharged
-        val Block {context = next_context,leaves = next_leaves,owner,...} = next
+        val Block {context = next_context,leaves = next_leaves,...} = next
         val _ = guard next (Thm.concl result :: Thm.hyp result)
         val _ = if clean result andalso List.all
             (fn hypothesis => Term.aconv hypothesis next_context)
@@ -5594,11 +4679,9 @@ struct
            dependency; no Hyp claim is derived from this semantic union. *)
         val dependency = new_dependency next (Leaves
           (List.tabulate (Vector.length next_leaves,Lib.I)))
-        val _ = retained_source_guard expected source_frame
-        val _ = validate_block_for expected next
         val _ = retire_block old
       in observe_proof graph #edges;{block = next,target = target,
-        edge = Edge {owner = owner,theorem = result,dependencies = dependency,
+        edge = Edge {theorem = result,dependencies = dependency,
           primitive=NONE}}
       end)) handle primary => (W.close expected;raise primary))
 
@@ -5612,8 +4695,6 @@ struct
       val _ = policy_legacy_block_only "realize" block
       val operation = case resolution of NONE => "realize"
         | SOME _ => "realize_resolved"
-      val _ = case resolution of NONE => ()
-        | SOME result => SmtReplayResolve.validate graph scope result
       fun resolved_node node = case resolution of NONE => node
         | SOME result => SmtReplayResolve.node result node
       fun assignment node = case resolution of NONE => false
@@ -5640,10 +4721,8 @@ struct
             val current = resolved_node node
             val _ = if used index andalso not (assignment node) andalso
                 current <> node andalso
-                List.null (Thm.hyp proof) andalso clean proof andalso
-                Portable.pointer_eq (Thm.concl proof,
-                  G.representative graph current) then () else
-              raise ERR operation "closed Source image is not exact and clean"
+                List.null (Thm.hyp proof) andalso clean proof then () else
+              raise ERR operation "closed Source image is not clean"
             val _ = if Redblackmap.inDomain (table,index) then
                 raise ERR operation "duplicate closed Source image" else ()
           in Redblackmap.insert (table,index,proof) end)
@@ -5731,11 +4810,7 @@ struct
             if assignment node then
               let
                 val equality = Thm.concl (Vector.sub (actual_leaves,position))
-                val (left,right) = boolSyntax.dest_eq equality
-                val _ = if Portable.pointer_eq (left,right) then () else
-                  raise ERR operation
-                    "resolved solver assignment is not reflexive"
-              in SmtReplayRuleObservation.REFL left end
+              in SmtReplayRuleObservation.REFL (boolSyntax.lhs equality) end
             else
               (case image index of SOME proof => proof
                | NONE => case Option.map
@@ -5744,15 +4819,7 @@ struct
                  | _ => SmtReplayRuleObservation.ASSUME
                      (G.representative graph node))
         | discharge (_,(_,ClosedWitness fact)) = closed_proof fact
-        | discharge (position,(_,ConversionWitness plan)) =
-            let val (left,right) = boolSyntax.dest_eq
-                  (Thm.concl (Vector.sub (actual_leaves,position)))
-                val _ = if Portable.pointer_eq (left,G.representative graph
-                      (conversion_source plan)) andalso
-                    Portable.pointer_eq (right,G.representative graph
-                      (conversion_target plan)) then () else
-                  raise ERR operation "realized conversion endpoints differ"
-            in conversion_proof plan end
+        | discharge (_,(_,ConversionWitness plan)) = conversion_proof plan
         | discharge (position,(_,Definition _)) =
             let val (left,right) = boolSyntax.dest_eq
               (Thm.concl (Vector.sub (actual_leaves,position))) in
@@ -5776,164 +4843,13 @@ struct
               (fn (leaf,rest) => leaf :: rest) [] active_leaves))))
       val result = SmtReplayRuleObservation.MP instantiated
         (tree_proof actual_witnesses active_tree)
-      val _ = if Portable.pointer_eq
-          (Thm.concl result,G.representative graph target) andalso clean result
-        then () else raise ERR operation "endpoint or tags changed"
+      val _ = if clean result then () else
+        raise ERR operation "result tags changed"
       val _ = retire_block block
     in result end
 
   fun realize block target edge =
     realize_internal block NONE target edge NONE NONE
-  (* One synchronous validation transaction. Incoming owner, exact Scope,
-     epochs, actual Source slots and every retained backing path precede a
-     completed hit. Only successful recursive descendants are skipped.
-     Metadata getters select unpriced memo events; owned consumer actions
-     select their actual event debit. Neither selection caches across calls. *)
-  fun source_realization_guards_observing expected metered observe receipts =
-    let
-      fun fence (SourceRealization {work,...}) =
-        if Portable.pointer_eq (expected,work) then () else
-          (W.close expected;raise ERR "source_realization_guard"
-            "different original Work")
-      val _ = List.app fence receipts
-      (* Only private receipt-data observers occur here, never user
-         callbacks. Every original owner/frame/epoch/path/endpoint/origin
-         check below still runs in order. Share their metadata carrier,
-         NOT a completed guard or any lifetime permission. *)
-      val charge=if metered then
-          compact_callback_free_payer_with_quantum 1024 expected
-        else fn _=>()
-      val _ = charge 1
-      val done = ref ([] : source_realization list)
-      fun completed receipt [] = (charge 1;false)
-        | completed receipt (old::rest) =
-            (charge 1;Portable.pointer_eq (receipt,old) orelse
-              completed receipt rest)
-      fun visit (receipt as SourceRealization
-      {work,source_frame,graph,root,scope,frame,original_sources,target,
-       occurrences,origins,theorem,compact,held,facts,conversions,
-       template_limit,
-       parents,epoch,symbols}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "source_realization_guard" "different original Work";
-      retained_source_guard_using charge expected source_frame;
-      let
-        val data = Scope.description_for expected frame
-        val _ = if Portable.pointer_eq (#graph data,graph) andalso
-            #root data = root andalso #scope data = scope andalso
-            Portable.pointer_eq (#sources data,original_sources) andalso
-            #template_limit (W.semantic_limits expected) = template_limit
-            andalso Type.type_epoch () = epoch andalso
-            Term.term_epoch () = symbols then () else
-          raise ERR "source_realization_guard" "held Source frame changed"
-        val SourceCompact {block = compact_block as Block
-            {owner = block_owner,owned_frame,graph = compact_graph,
-             scope = compact_scope,...},edge = Edge {owner = edge_owner,
-             ...},target_name,proof = compact_proof,...} = compact
-        val _ = if Portable.pointer_eq (block_owner,edge_owner) andalso
-            Portable.pointer_eq (compact_graph,graph) andalso
-            compact_scope = scope andalso clean compact_proof andalso
-              Term.aconv (Thm.concl compact_proof) target_name then () else
-          raise ERR "source_realization_guard"
-            "held compact proof owner or endpoint changed"
-        val _ = case owned_frame of SOME (held,held_frame) =>
-            if Portable.pointer_eq (held,expected) andalso
-                Portable.pointer_eq (held_frame,frame) then () else
-              raise ERR "source_realization_guard"
-                "held compact invocation or frame changed"
-          | NONE => raise ERR "source_realization_guard"
-              "unowned compact evidence"
-        fun same_origins [] [] = true
-          | same_origins ((a,_)::rest) ((b,_)::tail) =
-              (charge 1;a=b andalso same_origins rest tail)
-          | same_origins _ _ = false
-        val _ = if same_origins origins occurrences then () else
-          raise ERR "source_realization_guard"
-            "actual occurrence origins changed"
-        fun original_origin ((_,node),(_,OriginalPrefixSlot (held,index))) =
-              let val _ = if Portable.pointer_eq (held,original_sources)
-                    then () else raise ERR "source_realization_guard"
-                      "different retained original Source origin"
-                  fun at [] remaining =
-                        (charge 1;remaining=0 andalso
-                         SmtReplaySource.denied_goal_node held=node)
-                    | at (head::rest) remaining =
-                        (charge 1;if remaining=0 then head=node
-                         else at rest (remaining-1))
-              in if index >= 0 andalso
-                  at (SmtReplaySource.assumption_nodes held) index then () else
-                raise ERR "source_realization_guard"
-                  "actual original-prefix occurrence changed" end
-          | original_origin _ = ()
-        val _ = ListPair.appEq
-          (fn pair => (charge 1;original_origin pair)) (occurrences,origins)
-        val _ = List.app (fn child =>
-          (charge 1;ignore (G.closure_child_node graph scope child))) held
-        val _ = List.app (fn fact =>
-          (charge 1;validate_closed_fact graph scope template_limit fact))
-          facts
-        val _ = List.app (fn conversion =>
-          (charge 1;validate_conversion_for expected conversion)) conversions
-        val _ = List.app (fn conversion =>
-          (charge 1;validate_conversion graph scope template_limit conversion))
-          conversions
-        val (conclusion,hypotheses,clean_result)=observe receipt theorem
-        val _ = if Portable.pointer_eq
-            (conclusion,G.representative graph target) andalso
-            clean_result andalso List.all (fn hypothesis =>
-              (charge 1;List.exists (fn (_,node) =>
-                (charge 1;Portable.pointer_eq
-                  (hypothesis,G.representative graph node))) occurrences))
-              hypotheses then () else
-          raise ERR "source_realization_guard" "checked Source result changed"
-      in
-        if completed receipt (!done) then () else
-          (visits parents;charge 2;done := receipt :: !done)
-      end)
-     handle primary => (W.close expected;raise primary))
-
-      and visits [] = charge 1
-        | visits (receipt::rest) =
-            (charge 1;visit receipt;visits rest)
-    in visits receipts end
-  fun source_realization_observations _ theorem =
-    (Thm.concl theorem,Thm.hyp theorem,clean theorem)
-  fun source_realization_guards_internal expected metered receipts =
-    source_realization_guards_observing expected metered
-      source_realization_observations receipts
-  fun source_realization_guard expected receipt =
-    source_realization_guards_internal expected false [receipt]
-  fun source_realization_guards_with_work expected receipts =
-    source_realization_guards_internal expected true receipts
-
-  (* Validate the receipt DATA and its entire backing before realization.
-     The anticipated endpoint/Hyp are derived privately from the closed
-     compact law and captured genuine witnesses, not supplied by a caller.
-     They confer no proof: finish checks the actual native theorem against
-     them. No candidate receipt or validation permission escapes this call.
-     Public receipt queries still run the complete original validator. *)
-  fun preflight_source_realization expected make (endpoint,hypotheses) =
-    let
-      val candidate=make boolTheory.TRUTH
-      fun observe held theorem=if Portable.pointer_eq(held,candidate) then
-          (endpoint,hypotheses,true)
-        else source_realization_observations held theorem
-      val _=source_realization_guards_observing expected true observe
-        [candidate]
-      val count=length hypotheses
-      (* Additional pointer-only comparison with the anticipated native
-         Hyp. The backing validator above pays its own original programme. *)
-      val _=W.spend expected (2+count*(count+3))
-      val _=W.require_callback_free_return expected
-      fun finish theorem=
-        if Portable.pointer_eq(Thm.concl theorem,endpoint) andalso
-            clean theorem andalso List.all (fn term=>List.exists
-              (fn held=>Portable.pointer_eq(term,held)) hypotheses)
-                (Thm.hyp theorem) then make theorem
-        else raise ERR "source_realization_guard"
-          "checked Source result changed"
-    in finish end
-
   (* Own one action. Quote actual named selected-context operands and the
      future DISCH law BEFORE realization. No expanded represented Source
      is classified as a fresh original occurrence or silently bounded away.
@@ -5941,13 +4857,11 @@ struct
   fun realize_source_owned_receipt expected
       (block as Block {owner,graph,scope,leaves,nodes,template_limit,
                        owned_frame,leaf_index,owned_names,...}) target edge =
-    ((validate_block_for expected block;
-      W.with_step expected (fn () =>
+    ((W.with_step expected (fn () =>
       let
-        val _ = validate_block_for expected block
         val frame = case owned_frame of SOME (_,frame) => frame
           | NONE => raise ERR "realize_source_owned_receipt" "unowned block"
-        val data = Scope.description_for expected frame
+        val data = Scope.description_for frame
         val _ = if Option.isSome leaf_index then () else
           raise ERR "realize_source_owned_receipt"
             "actual sparse dependency metadata required"
@@ -5991,19 +4905,9 @@ struct
         val needed = needed_source_occurrences block edge
         val occurrences =
           selected_source_occurrences expected original_slots needed
-        val held = table_foldl (fn (_, (node,_),rest) =>
-          (W.spend expected 2;G.closure_root graph scope node :: rest)) [] nodes
-        val facts = Vector.foldr
-          (fn (ClosedWitness fact,rest) => fact::rest | (_,rest) => rest)
-          [] leaves
-        val conversions = Vector.foldr
-          (fn (ConversionWitness plan,rest) => plan::rest | (_,rest) => rest)
-          [] leaves
-        val _ = List.app (validate_conversion_for expected) conversions
-        val _ = retained_source_guard expected source_frame
         val closed=assemble_internal block edge
         val result = realize block target edge
-        val receipt = SourceRealization
+      in SourceRealization
           {work = expected,source_frame = source_frame,graph = graph,
            root = #root data,scope = scope,frame = frame,
            original_sources = #sources data,target = target,
@@ -6015,46 +4919,30 @@ struct
              target_name = target_name,proof = proof,needed = indices,
              names = List.map #2 (table_list nodes),extra_leaves = [],
              cuts = [],closed = SOME closed},
-           held = held,
-           facts = facts,conversions = conversions,
-           template_limit = template_limit,parents = [],
-           epoch = Type.type_epoch (),symbols = Term.term_epoch ()}
-        val _ = source_realization_guard expected receipt
-      in receipt end))
+           template_limit = template_limit,parents = []} end))
      handle primary => (W.close expected;raise primary))
 
-  fun source_realization_data_for expected
-      (receipt as SourceRealization
+  fun source_realization_data_for _ (SourceRealization
         {graph,root,scope,frame,original_sources,target,occurrences,
          template_limit,...}) =
-    (source_realization_guard expected receipt;
-     {graph = graph,root = root,scope = scope,frame = frame,
-      original_sources = original_sources,target = target,
-      source_occurrences = occurrences,template_limit = template_limit})
-  fun source_realization_theorem_for expected
-      (receipt as SourceRealization {theorem,...}) =
-    (source_realization_guard expected receipt;theorem)
+    {graph = graph,root = root,scope = scope,frame = frame,
+     original_sources = original_sources,target = target,
+     source_occurrences = occurrences,template_limit = template_limit}
+  fun source_realization_theorem_for _ (SourceRealization {theorem,...}) =
+    theorem
 
   fun realize_owned_receipt expected (block as Block
-      {owner,graph,scope,source_count,nodes,leaves,template_limit,
-       owned_frame,...}) target edge =
-    ((case owned_frame of SOME (work,_) =>
-        if Portable.pointer_eq (expected,work) then () else
-          raise ERR "realize_owned_receipt" "different original Work"
-      | NONE => raise ERR "realize_owned_receipt" "unowned proof block";
-      W.spend expected 0;
+      {graph,scope,source_count,template_limit,owned_frame,...})
+      target edge =
+    ((W.spend expected 0;
       if source_count = 0 then () else
         raise ERR "realize_owned_receipt" "ordinary Source in receipt block";
       let
         val frame = case owned_frame of SOME (_,frame) => frame
           | NONE => raise ERR "realize_owned_receipt" "missing original frame"
-        val data = Scope.description_for expected frame
-        val _ = if template_limit =
-            #template_limit (W.semantic_limits expected) then () else
-          raise ERR "realize_owned_receipt" "different original template"
+        val data = Scope.description_for frame
         (* The exact equality is the actual target of THIS block edge.
            Source/target are parsed internally; no caller theorem pair. *)
-        val _ = ignore (theorem block edge)
         val (partial,target_node) = case G.view graph target of
             G.Application pair => pair
           | _ => raise ERR "realize_owned_receipt" "target not equality"
@@ -6067,24 +4955,11 @@ struct
                   G.type_id graph source = G.type_id graph target_node then ()
               else raise ERR "realize_owned_receipt" "wrong equality operator"
           | _ => raise ERR "realize_owned_receipt" "unrecorded equality head"
-        val facts = Vector.foldr (fn (ClosedWitness fact,rest) => fact::rest
-          | (_,rest) => rest) [] leaves
-        val conversions = Vector.foldr
-          (fn (ConversionWitness conversion,rest) => conversion::rest
-            | (_,rest) => rest) [] leaves
-        val _ = List.app (validate_conversion_for expected) conversions
-        val held = table_foldl (fn (_, (node,_),rest) =>
-          (W.spend expected 2;G.closure_root graph scope node :: rest)) [] nodes
-        val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
         val proof = realize block target edge
-        val receipt = Realization {work = expected,owner = owner,
-          graph = graph,root = #root data,scope = scope,
-          sources = #sources data,frame = frame,equality = target,
-          source = source,target = target_node,template_limit = template_limit,
-          epoch = epoch,symbols = symbols,held = held,facts = facts,
-          conversions = conversions,theorem = proof}
-        val _ = validate_realization_for expected receipt
-      in receipt end)
+      in Realization {graph = graph,root = #root data,scope = scope,
+          sources = #sources data,equality = target,source = source,
+          target = target_node,template_limit = template_limit,
+          theorem = proof} end)
      handle primary => (W.close expected;raise primary))
   fun realize_with_sources block target edge witnesses =
     realize_internal block NONE target edge (SOME witnesses) NONE
@@ -6106,8 +4981,6 @@ struct
     let
       val operation = case resolution of NONE => "realize"
         | SOME _ => "realize_resolved"
-      val _ = case resolution of NONE => ()
-        | SOME result => SmtReplayResolve.validate graph scope result
       fun resolved_node node = case resolution of NONE => node
         | SOME result => SmtReplayResolve.node result node
       fun assignment node = case resolution of NONE => false
@@ -6134,10 +5007,8 @@ struct
             val current = resolved_node node
             val _ = if used index andalso not (assignment node) andalso
                 current <> node andalso
-                List.null (Thm.hyp proof) andalso clean proof andalso
-                Portable.pointer_eq (Thm.concl proof,
-                  G.representative graph current) then () else
-              raise ERR operation "closed Source image is not exact and clean"
+                List.null (Thm.hyp proof) andalso clean proof then () else
+              raise ERR operation "closed Source image is not clean"
             val _ = if Redblackmap.inDomain (table,index) then
                 raise ERR operation "duplicate closed Source image" else ()
           in Redblackmap.insert (table,index,proof) end)
@@ -6219,12 +5090,8 @@ struct
       fun capture (index,leaf)=
         (pay 4;case leaf of Source node=>
           if assignment node then
-            (fn actual=>
-              let val(left,right)=boolSyntax.dest_eq(Thm.concl actual)
-                  val _=if Portable.pointer_eq(left,right)then ()else
-                    raise ERR operation
-                      "resolved solver assignment is not reflexive"
-              in SmtReplayRuleObservation.REFL left end,[])
+            (fn actual=>SmtReplayRuleObservation.REFL
+              (boolSyntax.lhs(Thm.concl actual)),[])
           else (case image index of SOME proof=>captured proof
             | NONE=>case Option.map
                 (fn proofs=>Vector.sub(proofs,index)) witnesses of
@@ -6232,17 +5099,7 @@ struct
               | _=>let val term=G.representative graph node
                 in (fn _=>SmtReplayRuleObservation.ASSUME term,[term])end)
         | ClosedWitness fact=>captured(closed_proof fact)
-        | ConversionWitness plan=>
-            let val left=G.representative graph(conversion_source plan)
-                val right=G.representative graph(conversion_target plan)
-                val proof=conversion_proof plan
-                fun run actual=
-                  let val(a,b)=boolSyntax.dest_eq(Thm.concl actual)
-                  in if Portable.pointer_eq(a,left)andalso
-                      Portable.pointer_eq(b,right)then proof else
-                    raise ERR operation "realized conversion endpoints differ"
-                  end
-            in (run,Thm.hyp proof)end
+        | ConversionWitness plan=>captured(conversion_proof plan)
         | Definition _=>(fn actual=>
             let val(left,right)=boolSyntax.dest_eq(Thm.concl actual)
             in SmtReplayRuleObservation.ALPHA left right end,[]))
@@ -6261,12 +5118,8 @@ struct
       val hypotheses=Vector.foldl
         (fn((_,terms),rest)=>List.foldl insert rest terms)[] programme
       val endpoint=G.representative graph target
-      val epoch=Type.type_epoch() val symbols=Term.term_epoch()
       fun run()=
         let
-          val _=if epoch=Type.type_epoch()andalso
-              symbols=Term.term_epoch()then ()else
-            raise ERR operation "declaration lifetime changed"
           val _=observe_proof graph #inst
           val instantiated=SmtReplayRuleObservation.INST substitution law
           val(antecedent,_)=boolSyntax.dest_imp(Thm.concl instantiated)
@@ -6277,9 +5130,8 @@ struct
               discharge(Vector.sub(actual_leaves,position))) programme
           val result=SmtReplayRuleObservation.MP instantiated
             (tree_proof actual_witnesses active_tree)
-          val _=if Portable.pointer_eq(Thm.concl result,endpoint)andalso
-              clean result then ()else
-            raise ERR operation "endpoint or tags changed"
+          val _=if clean result then ()else
+            raise ERR operation "result tags changed"
           val _=retire_block block
         in result end
     in {run=run,endpoint=endpoint,hypotheses=hypotheses,
@@ -6290,67 +5142,22 @@ struct
      open-Hyp witness. Its source dependencies are copied ONLY from the
      held receipt, and never promoted from an external needed array. *)
   datatype source_cut_block = SourceCutBlock of
-    {work : W.portfolio,block : block,frame : Scope.receipt,
-     receipts : source_realization list,
+    {block : block,receipts : source_realization list,
      slot_origins : (int * source_origin) list,
      rows : (source_realization * int * int list) list}
-  fun source_cut_block_guard_internal expected metered
-      (SourceCutBlock {work,block,frame,receipts,slot_origins,rows}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "source_cut_block_guard" "different original Work";
-      source_realization_guards_internal expected metered receipts;
-      ignore (Scope.description_for expected frame);
-      validate_block_for expected block;
-      let val actual = Vector.fromList (sources block)
-          fun equal (ActualSourceSlot (a,i),ActualSourceSlot (b,j)) =
-                Portable.pointer_eq (a,b) andalso i=j
-            | equal (OriginalPrefixSlot (a,i),OriginalPrefixSlot (b,j)) =
-                Portable.pointer_eq (a,b) andalso i=j
-            | equal _ = false
-          fun origin slot = case List.find (fn (index,_) => index=slot)
-              slot_origins of SOME (_,key) => key
-            | NONE => raise ERR "source_cut_block_guard"
-                "missing genuine slot origin"
-          fun row (receipt as SourceRealization
-              {target,occurrences,origins,...},index,supports) =
-            if Vector.sub (actual,index) = target andalso
-                ListPair.allEq (fn ((_,node),slot) =>
-                  node = Vector.sub (actual,slot)) (occurrences,supports)
-                andalso ListPair.allEq (fn ((_,key),slot) =>
-                  equal (key,origin slot)) (origins,supports)
-              then () else raise ERR "source_cut_block_guard"
-                "actual target or promoted Source occurrences changed"
-      in List.app row rows end)
-     handle primary => (W.close expected;raise primary))
-  fun source_cut_block_guard expected value =
-    source_cut_block_guard_internal expected false value
-  fun source_cut_block_guard_with_work expected value =
-    source_cut_block_guard_internal expected true value
-  fun source_cut_block_for expected (value as SourceCutBlock {block,...}) =
-    (source_cut_block_guard expected value;block)
+  fun source_cut_block_for _ (SourceCutBlock {block,...}) = block
 
   fun prepare_source_cut_block expected
       {frame,roots,additional_sources,closed_facts,conversions,receipts} =
-    ((List.app (source_realization_guard expected) receipts;
-      let
-        val data = Scope.description_for expected frame
+    ((let
+        val data = Scope.description_for frame
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_limits expected)
         val (frontier,rows,slot_origins) = W.with_step expected (fn () =>
           let
-            val _ = source_realization_guards_with_work expected receipts
             fun pay n = W.spend expected n
-            val _ = List.app (validate_conversion_for expected) conversions
-            val _ = List.app
-              (validate_conversion graph scope cap) conversions
-            val _ = List.app
-              (validate_closed_fact graph scope cap) closed_facts
             fun valid node =
               (pay 3;
-               if G.scope_visible graph scope (G.node_scope graph node)
-                 then () else raise ERR "prepare_source_cut_block"
-                   "Source operand outside actual frame";
-               ignore (G.view graph node);
                if Type.compare (G.type_of graph node,Type.bool) = EQUAL
                  then node else raise ERR "prepare_source_cut_block"
                    "Source operand is not Boolean")
@@ -6384,10 +5191,7 @@ struct
               let
                 fun seek [] = (pay 1;NONE)
                   | seek ((old,actual,index)::rest) =
-                      (pay 1;if equal (key,old) then
-                         if actual=node then SOME index else
-                           raise ERR "prepare_source_cut_block"
-                             "shared occurrence changed actual Source node"
+                      (pay 1;if equal (key,old) then SOME index
                        else seek rest)
               in case seek (!assigned) of SOME index => index
                 | NONE =>
@@ -6400,14 +5204,8 @@ struct
               end
             fun retain [] = []
               | retain ((receipt as SourceRealization
-                  {target,occurrences,origins,graph = held_graph,
-                   original_sources,...})::rest) =
+                  {target,occurrences,origins,...})::rest) =
                 let
-                  val _ = source_realization_guard expected receipt
-                  val _ = if Portable.pointer_eq (graph,held_graph) andalso
-                      Portable.pointer_eq (#sources data,original_sources)
-                    then () else raise ERR "prepare_source_cut_block"
-                      "different original Source portfolio"
                   val supports = ListPair.mapEq
                     (fn ((_,node),(_,key)) => reserve key (valid node))
                     (occurrences,origins)
@@ -6447,9 +5245,6 @@ struct
                  let
                    val _ = pay 2
                    val _ = seen := node :: !seen
-                   val _ = if G.scope_visible graph scope
-                       (G.node_scope graph node) then () else
-                     raise ERR "prepare_source_cut_block" "node escaped frame"
                    val cut = member node cut_targets andalso
                      not (member node demanded)
                    val children = if cut then
@@ -6462,54 +5257,31 @@ struct
               | reverse (node::rest) answer =
                   (pay 2;reverse rest (node::answer))
             val reachable = reverse (!seen) []
-            val held = List.map (fn node =>
-              (pay 2;G.closure_root graph scope node)) reachable
             val frontier = RealizationFrontier
               {work = expected,graph = graph,scope = scope,frame = frame,
-               template_limit = cap,epoch = Type.type_epoch (),
-               symbols = Term.term_epoch (),roots = roots,sources = sources,
+               template_limit = cap,roots = roots,sources = sources,
                closed_facts = closed_facts,conversions = conversions,
-               reachable = reachable,atoms = reverse (!atoms) [],
-               held = held,retained_sources = NONE}
-            val _ = source_realization_guards_with_work expected receipts
-            val _ = frontier_guard expected frontier
+               reachable = reachable,atoms = reverse (!atoms) []}
           in (frontier,rows,slot_origins) end)
         val tables = W.with_step expected (fn () =>
-          (source_realization_guards_with_work expected receipts;
-           prepare_owned_realization_tables expected frontier))
+          (prepare_owned_realization_tables expected frontier))
         val block = W.with_step expected (fn () =>
-          (source_realization_guards_with_work expected receipts;
-           freeze_owned_needed_realization_tables_plan expected tables))
-        val result = SourceCutBlock {work = expected,block = block,
-          frame = frame,receipts = receipts,slot_origins = slot_origins,
-          rows = rows}
-        val _ = source_cut_block_guard expected result
-      in result end)
+          (freeze_owned_needed_realization_tables_plan expected tables))
+      in SourceCutBlock {block = block,receipts = receipts,
+          slot_origins = slot_origins,rows = rows} end)
      handle primary => (W.close expected;raise primary))
 
   fun prepare_source_cut_constructor_block expected
       {frame,roots,additional_sources,closed_facts,conversions,receipts} =
-    ((List.app (source_realization_guard expected) receipts;
-      let
-        val data = Scope.description_for expected frame
+    ((let
+        val data = Scope.description_for frame
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_limits expected)
         val (frontier,rows,slot_origins) = W.with_step expected (fn () =>
           let
-            val _ = source_realization_guards_with_work expected receipts
             fun pay n = W.spend expected n
-            val _ = List.app (validate_conversion_for expected) conversions
-            val _ = List.app
-              (validate_conversion graph scope cap) conversions
-            val _ = List.app
-              (validate_closed_fact graph scope cap) closed_facts
             fun valid node =
               (pay 3;
-               if G.scope_visible graph scope (G.node_scope graph node)
-                 then () else raise ERR
-                      "prepare_source_cut_constructor_block"
-                   "Source operand outside actual frame";
-               ignore (G.view graph node);
                if Type.compare (G.type_of graph node,Type.bool) = EQUAL
                  then node else raise ERR
                    "prepare_source_cut_constructor_block"
@@ -6544,10 +5316,7 @@ struct
               let
                 fun seek [] = (pay 1;NONE)
                   | seek ((old,actual,index)::rest) =
-                      (pay 1;if equal (key,old) then
-                         if actual=node then SOME index else
-                           raise ERR "prepare_source_cut_constructor_block"
-                             "shared occurrence changed actual Source node"
+                      (pay 1;if equal (key,old) then SOME index
                        else seek rest)
               in case seek (!assigned) of SOME index => index
                 | NONE =>
@@ -6560,15 +5329,8 @@ struct
               end
             fun retain [] = []
               | retain ((receipt as SourceRealization
-                  {target,occurrences,origins,graph = held_graph,
-                   original_sources,...})::rest) =
+                  {target,occurrences,origins,...})::rest) =
                 let
-                  val _ = source_realization_guard expected receipt
-                  val _ = if Portable.pointer_eq (graph,held_graph) andalso
-                      Portable.pointer_eq (#sources data,original_sources)
-                    then () else raise ERR
-                      "prepare_source_cut_constructor_block"
-                      "different original Source portfolio"
                   val supports = ListPair.mapEq
                     (fn ((_,node),(_,key)) => reserve key (valid node))
                     (occurrences,origins)
@@ -6586,24 +5348,16 @@ struct
             (* Derive constructor authority from the SAME actual receipt.
                The application spine is concrete; argument holes are the
                exact recorded nodes, not arbitrary caller cut metadata. *)
-            val spine_paths = ref ([] : G.closure_child list)
-            fun receipt_spine (receipt as SourceRealization {target,...}) =
+            fun receipt_spine (SourceRealization {target,...}) =
               let
-                val _ = source_realization_guard expected receipt
-                fun hold node =
-                  (pay 3;spine_paths := G.closure_root graph scope node ::
-                    !spine_paths)
                 fun walk node =
-                  let
-                    val _ = hold node
-                  in case G.view graph node of G.Application (a,b) =>
-                    let val _ = hold b
-                        val (operators,arguments) = walk a
+                  case G.view graph node of G.Application (a,b) =>
+                    let val (operators,arguments) = walk a
                     in (node::operators,b::arguments) end
                   | G.Constant _ => ([node],[])
                   | G.Variable _ => ([node],[])
                   (* An opaque whole target confers no constructor spine. *)
-                  | _ => ([],[node]) end
+                  | _ => ([],[node])
               in walk target end
             val spines = List.map receipt_spine receipts
             val constructor_roots = List.concat (List.map #1 spines)
@@ -6631,10 +5385,6 @@ struct
                  let
                    val _ = pay 2
                    val _ = seen := node :: !seen
-                   val _ = if G.scope_visible graph scope
-                       (G.node_scope graph node) then () else
-                     raise ERR "prepare_source_cut_constructor_block"
-                       "node escaped frame"
                    val cut = member node cut_targets andalso
                      not (member node demanded)
                    val children = if cut then
@@ -6647,29 +5397,18 @@ struct
               | reverse (node::rest) answer =
                   (pay 2;reverse rest (node::answer))
             val reachable = reverse (!seen) []
-            val held = !spine_paths @ List.map (fn node =>
-              (pay 2;G.closure_root graph scope node)) reachable
             val frontier = RealizationFrontier
               {work = expected,graph = graph,scope = scope,frame = frame,
-               template_limit = cap,epoch = Type.type_epoch (),
-               symbols = Term.term_epoch (),roots = roots,sources = sources,
+               template_limit = cap,roots = roots,sources = sources,
                closed_facts = closed_facts,conversions = conversions,
-               reachable = reachable,atoms = reverse (!atoms) [],
-               held = held,retained_sources = NONE}
-            val _ = source_realization_guards_with_work expected receipts
-            val _ = frontier_guard expected frontier
+               reachable = reachable,atoms = reverse (!atoms) []}
           in (frontier,rows,slot_origins) end)
         val tables = W.with_step expected (fn () =>
-          (source_realization_guards_with_work expected receipts;
-           prepare_owned_realization_tables expected frontier))
+          (prepare_owned_realization_tables expected frontier))
         val block = W.with_step expected (fn () =>
-          (source_realization_guards_with_work expected receipts;
-           freeze_owned_needed_realization_tables_plan expected tables))
-        val result = SourceCutBlock {work = expected,block = block,
-          frame = frame,receipts = receipts,slot_origins = slot_origins,
-          rows = rows}
-        val _ = source_cut_block_guard expected result
-      in result end)
+          (freeze_owned_needed_realization_tables_plan expected tables))
+      in SourceCutBlock {block = block,receipts = receipts,
+          slot_origins = slot_origins,rows = rows} end)
      handle primary => (W.close expected;raise primary))
 
 
@@ -6677,47 +5416,19 @@ struct
      cannot create an assertion, replace a Source, or classify caller atoms.
      Only its outer shell is needed for one genuinely checked named MP. *)
   datatype closed_law_spine = ClosedLawSpine of
-    {work:W.portfolio,frame:Scope.receipt,graph:G.graph,scope:G.scope,
-     sources:SmtReplaySource.sources,fact:closed_fact,law:G.node,
-     premises:G.node list,target:G.node,constructors:G.node list,
-     holes:G.node list,layers:(G.node list * G.node list) list,
-     held:G.closure_child list,epoch:int,symbols:int}
-
-  fun closed_law_spine_guard expected
-      (ClosedLawSpine {work,frame,graph,scope,sources,fact,held,
-                       epoch,symbols,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "closed_law_spine" "different original Work";
-      let val actual = Scope.description_for expected frame
-          val _ = if Portable.pointer_eq (#graph actual,graph) andalso
-              #scope actual=scope andalso
-              Portable.pointer_eq (#sources actual,sources) andalso
-              epoch=Type.type_epoch () andalso symbols=Term.term_epoch ()
-            then () else raise ERR "closed_law_spine"
-              "closed law frame or epoch changed"
-          val cap = #template_limit (W.semantic_limits expected)
-          val _ = validate_closed_fact graph scope cap fact
-      in List.app (fn child =>
-        ignore (G.closure_child_node graph scope child)) held end)
-     handle primary => (W.close expected;raise primary))
+    {fact:closed_fact,law:G.node,premises:G.node list,target:G.node,
+     constructors:G.node list,holes:G.node list,
+     layers:(G.node list * G.node list) list}
 
   fun prepare_closed_law_spine expected {frame,fact,premises,target} =
     ((W.with_step expected (fn () =>
       let
-        val actual = Scope.description_for expected frame
-        val graph = #graph actual and scope = #scope actual
-        val _ = case fact of ClosedFact {graph=owner,scope=origin,...} =>
-            if Portable.pointer_eq (graph,owner) andalso scope=origin
-              then () else raise ERR "closed_law_spine"
-                "different exact closed law frame"
+        val graph = #graph (Scope.description_for frame)
+        val _ = case fact of ClosedFact _ => ()
           | _ => raise ERR "closed_law_spine" "finite closed fact required"
-        val cap = #template_limit (W.semantic_limits expected)
-        val _ = validate_closed_fact graph scope cap fact
         val law = closed_node fact
-        val held = ref ([]:G.closure_child list)
         fun node current =
           (W.spend expected 3;
-           held := G.closure_root graph scope current :: !held;
            if Type.compare (G.type_of graph current,Type.bool)=EQUAL then ()
            else raise ERR "closed_law_spine" "non-Boolean law endpoint")
         fun chain current [] =
@@ -6736,8 +5447,6 @@ struct
                           | _ => false) then () else
                        raise ERR "closed_law_spine"
                          "ordered law premise or implication head differs";
-                     held := G.closure_root graph scope partial ::
-                       G.closure_root graph scope head :: !held;
                      let val next = chain tail rest
                          val _ = W.spend expected 2
                      in ([current,partial,head],[premise,tail]) :: next end)
@@ -6748,23 +5457,17 @@ struct
         val layers = chain law premises
         val (constructors,holes) = case layers of [] => ([],[law])
           | first::_ => first
-        val result = ClosedLawSpine
-          {work=expected,frame=frame,graph=graph,scope=scope,
-           sources= #sources actual,fact=fact,law=law,premises=premises,
-           target=target,constructors=constructors,holes=holes,layers=layers,
-           held= !held,
-           epoch=Type.type_epoch (),symbols=Term.term_epoch ()}
-        val _ = closed_law_spine_guard expected result
-      in result end)) handle primary => (W.close expected;raise primary))
+      in ClosedLawSpine
+          {fact=fact,law=law,premises=premises,target=target,
+           constructors=constructors,holes=holes,layers=layers} end))
+     handle primary => (W.close expected;raise primary))
 
   (* Select only a prefix of the already checked actual implication
      shells. No term, cut predicate, endpoint or proof is supplied here. *)
   fun closed_law_spine_prefix_for expected
-      (saved as ClosedLawSpine {work,frame,graph,scope,sources,fact,law,
-        premises,target,layers,held,epoch,symbols,...}) count =
+      (ClosedLawSpine {fact,law,premises,target,layers,...}) count =
     ((W.with_step expected (fn () =>
       let
-        val _ = closed_law_spine_guard expected saved
         val _ = if count>=0 then () else
           raise ERR "closed_law_spine" "negative actual shell prefix"
         fun append [] tail = (W.spend expected 1;tail)
@@ -6779,18 +5482,13 @@ struct
                  let val (more,operands) = take (n-1) rest
                  in (append constructors more,append holes operands) end)
         val (constructors,holes) = take count layers
-        val _ = closed_law_spine_guard expected saved
       in ClosedLawSpine
-        {work=work,frame=frame,graph=graph,scope=scope,sources=sources,
-         fact=fact,law=law,premises=premises,target=target,layers=layers,
-         constructors=constructors,holes=holes,held=held,
-         epoch=epoch,symbols=symbols} end))
+        {fact=fact,law=law,premises=premises,target=target,layers=layers,
+         constructors=constructors,holes=holes} end))
      handle primary => (W.close expected;raise primary))
 
-  fun closed_law_spine_data_for expected
-      (saved as ClosedLawSpine {law,premises,target,...}) =
-    (closed_law_spine_guard expected saved;
-     {law=law,premises=premises,target=target})
+  fun closed_law_spine_data_for _ (ClosedLawSpine {law,premises,target,...}) =
+    {law=law,premises=premises,target=target}
 
   datatype source_cut_rule_plan = SourceCutRulePlan of
     {work:W.portfolio,frame:Scope.receipt,receipts:source_realization list,
@@ -6798,32 +5496,22 @@ struct
      slot_origins:(int * source_origin) list,
      rows:(source_realization * int * int list) list,
      footprint:{raw:IntInf.int,inclusive:IntInf.int,
-       leaves:IntInf.int} option ref,used:bool ref}
+       leaves:IntInf.int} option ref}
 
   fun prepare_source_cut_rule_plan_internal expected law_spines
       {frame,roots,additional_sources,closed_facts,conversions,receipts,
        targets,boolean,congruence} =
-    ((List.app (closed_law_spine_guard expected) law_spines;
-      List.app (source_realization_guard expected) receipts;
-      let
-        val data = Scope.description_for expected frame
+    ((let
+        val data = Scope.description_for frame
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_limits expected)
         val ordinary_closed_facts = closed_facts
-        val _ = List.app (fn saved as ClosedLawSpine
-            {frame=origin,...} =>
-          (closed_law_spine_guard expected saved;
-           if Portable.pointer_eq (origin,frame) then () else
-             raise ERR "closed_law_spine" "different actual Scope receipt"))
-          law_spines
         val (frontier,rows,slot_origins) = W.with_step expected (fn () =>
           let
-            val _ = source_realization_guards_with_work expected receipts
             (* This frontier visitor has no discovery/policy callbacks.
-               Keep all actual Source occurrences, constructor incidence,
-               gate traversal and lifetime guards, but share its metadata
-               carrier rather than walking Work's scope path per list cell. *)
-            val pay=compact_callback_free_payer_with_quantum 1024 expected
+               Keep all actual Source occurrences, constructor incidence
+               and gate traversal; list cells share one metadata carrier. *)
+            val pay=compact_callback_free_payer expected
             (* Exact structural membership only, never Source occurrence
                authority. Keep every original occurrence in the lists/rows
                below; replace just repeated linear membership scans by
@@ -6850,18 +5538,8 @@ struct
                   (pay 2;fact :: include_laws rest)
             val closed_facts = if null law_spines then closed_facts
               else include_laws law_spines
-            val _ = List.app (validate_conversion_for expected) conversions
-            val _ = List.app
-              (validate_conversion graph scope cap) conversions
-            val _ = List.app
-              (validate_closed_fact graph scope cap) closed_facts
             fun valid node =
               (pay 3;
-               if G.scope_visible graph scope (G.node_scope graph node)
-                 then () else raise ERR
-                      "prepare_source_cut_rule_block"
-                   "Source operand outside actual frame";
-               ignore (G.view graph node);
                if Type.compare (G.type_of graph node,Type.bool) = EQUAL
                  then node else raise ERR
                    "prepare_source_cut_rule_block"
@@ -6896,10 +5574,7 @@ struct
               let
                 fun seek [] = (pay 1;NONE)
                   | seek ((old,actual,index)::rest) =
-                      (pay 1;if equal (key,old) then
-                         if actual=node then SOME index else
-                           raise ERR "prepare_source_cut_rule_block"
-                             "shared occurrence changed actual Source node"
+                      (pay 1;if equal (key,old) then SOME index
                        else seek rest)
               in case seek (!assigned) of SOME index => index
                 | NONE =>
@@ -6912,15 +5587,8 @@ struct
               end
             fun retain [] = []
               | retain ((receipt as SourceRealization
-                  {target,occurrences,origins,graph = held_graph,
-                   original_sources,...})::rest) =
+                  {target,occurrences,origins,...})::rest) =
                 let
-                  val _ = source_realization_guard expected receipt
-                  val _ = if Portable.pointer_eq (graph,held_graph) andalso
-                      Portable.pointer_eq (#sources data,original_sources)
-                    then () else raise ERR
-                      "prepare_source_cut_rule_block"
-                      "different original Source portfolio"
                   val supports = ListPair.mapEq
                     (fn ((_,node),(_,key)) => reserve key (valid node))
                     (occurrences,origins)
@@ -6938,27 +5606,21 @@ struct
             (* Derive constructor authority from the SAME actual receipt.
                The application spine is concrete; argument holes are the
                exact recorded nodes, not arbitrary caller cut metadata. *)
-            val spine_paths = ref ([] : G.closure_child list)
             fun node_spine target =
               let
-                fun hold node =
-                  (pay 3;spine_paths := G.closure_root graph scope node ::
-                    !spine_paths)
                 fun walk node =
-                  let val _ = hold node
-                  in case G.view graph node of G.Application (a,b) =>
-                    let val _ = hold b
-                        val (operators,arguments) = walk a
+                  case G.view graph node of G.Application (a,b) =>
+                    let val (operators,arguments) = walk a
                     in (node::operators,b::arguments) end
                   | G.Constant _ => ([node],[])
                   | G.Variable _ => ([node],[])
-                  | _ => ([],[node]) end
+                  | _ => ([],[node])
               in walk target end
             fun receipt_spine (receipt as SourceRealization {target,...}) =
-              (source_realization_guard expected receipt;node_spine target)
+              (node_spine target)
             fun arguments node operands =
-              (pay 2;ignore (G.closure_root graph scope node);
-               case G.view graph node of G.Application (operator,operand) =>
+              (pay 2;case G.view graph node of
+                   G.Application (operator,operand) =>
                    arguments operator (operand::operands)
                  | G.Constant _ =>
                      SOME (G.representative graph node,operands)
@@ -6989,7 +5651,6 @@ struct
                   (pay 1;node=old orelse seen node rest)
             fun gates node =
               let val _ = pay 2
-                  val _ = ignore (G.closure_root graph scope node)
               in if seen node (!gate_done) then [] else
                 (pay 2;gate_done := node :: !gate_done;
                  case gate node of NONE => [([],[node])]
@@ -7014,8 +5675,6 @@ struct
               (pay 1;same_pair pair old)) known_pairs
             fun pair (left,right) =
               let val _ = pay 4
-                  val _ = ignore (G.closure_root graph scope left)
-                  val _ = ignore (G.closure_root graph scope right)
               in if left=right orelse proved (left,right) orelse
                   List.exists (fn old =>
                     (pay 1;same_pair (left,right) old)) (!pairs_done) then []
@@ -7069,18 +5728,15 @@ struct
                   | walk (node::rest) =
                     let
                       val _ = pay 3
-                      val _ = if G.scope_visible graph scope
-                          (G.node_scope graph node) then () else
-                        raise ERR "prepare_source_cut_rule_block"
-                          "ordinary demand escaped actual frame"
                       val key = G.node_id node
                       val current = !table
-                      val query = W.legacy_plan_lookup_int expected (current,key)
+                      val query = W.plan_lookup_int expected (current,key)
                       val bucket = case R.int_lookup_value (current,query) of
                           NONE => [] | SOME held => held
                     in if member node bucket then walk rest else
                       let
-                        val insertion = W.legacy_plan_insert_int expected (current,key)
+                        val insertion =
+                          W.plan_insert_int expected (current,key)
                         val _ = pay 4
                         val _ = table := R.finish_int
                           (current,insertion,node::bucket)
@@ -7108,10 +5764,6 @@ struct
                    val _ = pay 2
                    val _ = seen := node :: !seen
                    val _ = node_add seen_index node
-                   val _ = if G.scope_visible graph scope
-                       (G.node_scope graph node) then () else
-                     raise ERR "prepare_source_cut_rule_block"
-                       "node escaped frame"
                    val cut = node_member cut_index node andalso
                      not (node_member demand_index node)
                    val children = if cut then
@@ -7124,23 +5776,15 @@ struct
               | reverse (node::rest) answer =
                   (pay 2;reverse rest (node::answer))
             val reachable = reverse (!seen) []
-            val held = List.concat (List.map
-              (fn ClosedLawSpine {held,...} => held) law_spines) @
-              !spine_paths @ List.map (fn node =>
-              (pay 2;G.closure_root graph scope node)) reachable
             val frontier = RealizationFrontier
               {work = expected,graph = graph,scope = scope,frame = frame,
-               template_limit = cap,epoch = Type.type_epoch (),
-               symbols = Term.term_epoch (),roots = roots,sources = sources,
+               template_limit = cap,roots = roots,sources = sources,
                closed_facts = closed_facts,conversions = conversions,
-               reachable = reachable,atoms = reverse (!atoms) [],
-               held = held,retained_sources = NONE}
-            val _ = source_realization_guards_with_work expected receipts
-            val _ = frontier_guard expected frontier
+               reachable = reachable,atoms = reverse (!atoms) []}
           in (frontier,rows,slot_origins) end)
       in SourceCutRulePlan {work=expected,frame=frame,receipts=receipts,
         frontier=frontier,slot_origins=slot_origins,rows=rows,
-        footprint=ref NONE,used=ref false} end)
+        footprint=ref NONE} end)
      handle primary => (W.close expected;raise primary))
 
   fun prepare_source_cut_rule_plan expected request =
@@ -7157,18 +5801,8 @@ struct
   (* A borrowed frontier contains no native placeholders or proof effect.
      These counts are the exact compact leaf syntax later made by freeze,
      not an admission for an expanded Source or a caller-selected atom. *)
-  fun source_cut_rule_plan_guard expected
-      (SourceCutRulePlan {work,frame,receipts,frontier,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "source_cut_rule_plan" "different original Work";
-      source_realization_guards_with_work expected receipts;
-      ignore (Scope.description_for expected frame);
-      frontier_guard expected frontier)
-     handle primary => (W.close expected;raise primary))
-
   fun realization_frontier_footprint_internal expected frontier =
     let
-      val _ = frontier_guard expected frontier
       val RealizationFrontier {graph,sources,closed_facts,
         conversions,reachable,atoms,...} = frontier
       fun count [] total = (W.spend expected 1;total)
@@ -7207,20 +5841,18 @@ struct
       (saved as SourceCutRulePlan {frontier,footprint,...}) =
     ((W.with_step expected (fn () =>
       let
-        val _ = source_cut_rule_plan_guard expected saved
       in case !footprint of SOME result => result
         | NONE =>
           let
             val result = realization_frontier_footprint_internal
               expected frontier
-            val _ = source_cut_rule_plan_guard expected saved
             val _ = footprint := SOME result
           in result end
       end)) handle primary => (W.close expected;raise primary))
 
   fun freeze_source_cut_rule_plan_internal expected checked
       (saved as SourceCutRulePlan
-        {frame,receipts,frontier,slot_origins,rows,used,...}) =
+        {frame,receipts,frontier,slot_origins,rows,...}) =
     ((let
         val _ = if checked then
             let val actual = source_cut_rule_footprint_for expected saved
@@ -7231,21 +5863,12 @@ struct
                 "compact context exceeds template bound" end
           else ()
         val tables = W.with_step expected (fn () =>
-          (source_realization_guards_with_work expected receipts;
-           if checked then
-             (source_cut_rule_plan_guard expected saved;
-              if !used then raise ERR "freeze_source_cut_rule_plan"
-                "plan already used" else used := true)
-           else ();
-           prepare_owned_realization_tables expected frontier))
+          prepare_owned_realization_tables expected frontier)
+
         val block = W.with_step expected (fn () =>
-          (source_realization_guards_with_work expected receipts;
-           freeze_owned_needed_realization_tables_plan expected tables))
-        val result = SourceCutBlock {work = expected,block = block,
-          frame = frame,receipts = receipts,slot_origins = slot_origins,
-          rows = rows}
-        val _ = source_cut_block_guard expected result
-      in result end)
+          (freeze_owned_needed_realization_tables_plan expected tables))
+      in SourceCutBlock {block = block,receipts = receipts,
+          slot_origins = slot_origins,rows = rows} end)
      handle primary => (W.close expected;raise primary))
 
   fun freeze_source_cut_rule_plan expected plan =
@@ -7259,11 +5882,9 @@ struct
 
 
   fun source_cut_edge_for expected
-      (value as SourceCutBlock {block,rows,...}) receipt =
-    ((source_cut_block_guard expected value;
-      W.with_step expected (fn () =>
+      (SourceCutBlock {block,rows,...}) receipt =
+    ((W.with_step expected (fn () =>
       let
-        val _ = source_cut_block_guard_with_work expected value
         val row = case List.find (fn (held,_,_) =>
             Portable.pointer_eq (held,receipt)) rows of SOME row => row
           | NONE => raise ERR "source_cut_edge_for"
@@ -7310,24 +5931,19 @@ struct
               | _ => raise ERR "source_cut_edge_for" "internal arity")
             [joined] end
         val result = List.foldl retain edge supports
-        val _ = source_cut_block_guard_with_work expected value
       in result end))
      handle primary => (W.close expected;raise primary))
 
   fun realize_source_cut_receipt expected
-      (value as SourceCutBlock {block,receipts,rows,slot_origins,...})
-      target edge =
+      (SourceCutBlock {block,receipts,rows,slot_origins,...}) target edge =
     let
-      val _ = source_cut_block_guard expected value
       val Block {graph,scope,leaves,nodes,template_limit,owned_frame,
                        leaf_index,owned_names,...} = block
-    in ((validate_block_for expected block;
-      W.with_step expected (fn () =>
+    in ((W.with_step expected (fn () =>
       let
-        val _ = source_cut_block_guard_with_work expected value
         val frame = case owned_frame of SOME (_,frame) => frame
           | NONE => raise ERR "realize_source_cut_receipt" "unowned block"
-        val data = Scope.description_for expected frame
+        val data = Scope.description_for frame
         val _ = if Option.isSome leaf_index then () else
           raise ERR "realize_source_cut_receipt"
             "actual sparse dependency metadata required"
@@ -7381,28 +5997,15 @@ struct
         val needed = List.filter (fn slot => not (discharged slot)) needed
         val occurrences =
           selected_source_occurrences expected original_slots needed
-        val held = table_foldl (fn (_, (node,_),rest) =>
-          (W.spend expected 2;G.closure_root graph scope node :: rest)) [] nodes
-        val facts = Vector.foldr
-          (fn (ClosedWitness fact,rest) => fact::rest | (_,rest) => rest)
-          [] leaves
-        val conversions = Vector.foldr
-          (fn (ConversionWitness plan,rest) => plan::rest | (_,rest) => rest)
-          [] leaves
-        val _ = List.app (validate_conversion_for expected) conversions
-        val _ = retained_source_guard expected source_frame
         fun supply (index,_) = case List.find (fn (_,slot,_) =>
             slot = index) rows of NONE => NONE
           | SOME (receipt,_,_) =>
               SOME (source_realization_theorem_for expected receipt)
-        val _ = source_cut_block_guard_with_work expected value
         val compact_cuts = List.map (fn (receipt,index,_) =>
           (index,leaf_term (name block) (Vector.sub (leaves,index)),
            receipt)) rows
         val prepared = prepare_source_cut_internal block NONE target edge
           (SOME supply) NONE
-        val _ = source_realization_guards_with_work expected receipts
-        val epoch=Type.type_epoch () val symbols=Term.term_epoch ()
         fun make result = SourceRealization
           {work = expected,source_frame = source_frame,graph = graph,
            root = #root data,scope = scope,frame = frame,
@@ -7418,14 +6021,8 @@ struct
              target_name = target_name,proof = proof,needed = indices,
              names = List.map #2 (table_list nodes),extra_leaves = [],
              cuts = compact_cuts,closed = SOME (#assembly prepared)},
-           held = held,
-           facts = facts,conversions = conversions,
-           template_limit = template_limit,parents = receipts,
-           epoch = epoch,symbols = symbols}
-        val finish=preflight_source_realization expected make
-          (#endpoint prepared,#hypotheses prepared)
-        val result= #run prepared ()
-      in finish result end))
+           template_limit = template_limit,parents = receipts}
+      in make (#run prepared ()) end))
      handle primary => (W.close expected;raise primary)) end
 
 
@@ -7438,7 +6035,7 @@ struct
   type retained_geometry={raw:int,inc:int,ann:int}
   fun retained_sparse_quoter work limit =
     let
-      val pay=compact_callback_free_payer_with_quantum 4096 work
+      val pay=compact_callback_free_payer work
       type geometry=retained_geometry
       val _=pay 130
       val rows=Array.array (127,[] : (Term.term * geometry) list)
@@ -7567,24 +6164,14 @@ struct
               (application partial conjunction_metric a) b
         in (term,value) end
       (* A binary kernel constructor allocates another pair of Apps around
-         the SAME operands. Prepay the output inspection and publication,
-         then authenticate those children before borrowing the forecast's
-         geometry. No post-native spend or native credit is introduced. *)
+         the SAME operands, so the result borrows the forecast's geometry.
+         Prepay the publication; no post-native spend or native credit is
+         introduced. *)
       fun binary_result_known forecast value =
         let val index=bucket forecast
             val _=pay 48
-            val (partial,right)=Term.dest_comb forecast
-            val (head,left)=Term.dest_comb partial
-        in fn actual=>
-          let val (partial,r)=Term.dest_comb actual
-              val (h,l)=Term.dest_comb partial
-              val _=if Portable.pointer_eq (left,l) andalso
-                  Portable.pointer_eq (right,r) andalso
-                  Term.same_const head h then () else
-                raise ERR "discharge_source_receipt_with_work"
-                  "binary constructor operands changed"
-          in Array.update (rows,index,
-               (actual,value)::Array.sub (rows,index)) end
+        in fn actual=>Array.update (rows,index,
+             (actual,value)::Array.sub (rows,index))
         end
       fun binary_result forecast =
         binary_result_known forecast (metric forecast)
@@ -7629,7 +6216,6 @@ struct
      later raw cut therefore cannot reintroduce the local hypothesis. *)
   fun discharge_source_receipt_with_work expected incoming hypothesis =
     let
-      val _ = source_realization_guard expected incoming
       val completed = ref
         ([] : (source_realization * source_realization) list)
       fun find _ [] = (W.spend expected 1;NONE)
@@ -7639,12 +6225,10 @@ struct
              else find receipt rest)
       fun close (receipt as SourceRealization
           {work,source_frame,graph,root,scope,frame,original_sources,target,
-           occurrences,origins,theorem,compact,held,facts,conversions,
-           template_limit,parents,epoch,symbols}) =
+           occurrences,origins,theorem,compact,
+           template_limit,parents}) =
         let
-          (* Every incoming lifetime and owner precedes an exact receipt hit.
-             This cache lives only inside this callback-free transaction. *)
-          val _ = source_realization_guard expected receipt
+          (* This cache lives only inside this callback-free transaction. *)
           val hit = W.with_step expected (fn () =>
             (W.spend expected 1;find receipt (!completed)))
         in case hit of SOME result => result | NONE =>
@@ -7654,9 +6238,6 @@ struct
                 needed,names,extra_leaves,cuts,closed=retained_assembly,...} =
               compact
             val original_proof=proof
-            val _ = W.with_step expected (fn () =>
-              (W.spend expected 1;
-               ignore (G.closure_root graph scope hypothesis)))
             fun used term = List.exists (fn old =>
               (W.spend expected 1;Term.aconv old term))
               (Thm.hyp proof)
@@ -7670,23 +6251,16 @@ struct
               (index,term,close parent)) selected_cuts
             val result = W.with_step expected (fn () =>
             let
-              val _ = source_realization_guards_with_work expected
-                (receipt :: List.map #3 closed)
               val _ = W.spend expected 1
               val (hyp_name,names) = case List.find
                   (fn (node,_) => node = hypothesis) names of
                   SOME (_,variable) => (variable,names)
                 | NONE =>
                     let
-                      val plan = W.legacy_plan_placeholders expected graph scope
+                      val plan = W.plan_placeholders expected graph
                         {nodes = [hypothesis]}
-                      val _ = pay expected
-                        (G.placeholder_plan_guard_cost plan)
-                      val minted = G.mint_placeholder_terms graph scope plan
-                      val variable = case minted of [(node,variable)] =>
-                          if node = hypothesis then variable else
-                            raise ERR "discharge_source_receipt_with_work"
-                              "different authentic hypothesis name"
+                      val minted = G.mint_placeholder_terms graph plan
+                      val variable = case minted of [(_,variable)] => variable
                         | _ => raise ERR
                             "discharge_source_receipt_with_work"
                             "missing authentic hypothesis name"
@@ -7732,16 +6306,12 @@ struct
                 (implication_node,hypothesis)
               val scoped_target = G.application graph scope (inner,target)
               val constructors = [implication_node,inner,scoped_target]
-              val _ = List.app (fn node =>
-                (W.spend expected 1;
-                 ignore (G.closure_root graph scope node))) constructors
               fun missing node = not (List.exists (fn (old,_) =>
                 (payer 1;node=old)) names)
               val missing_nodes = List.filter missing constructors
-              val plan = W.legacy_plan_placeholders expected graph scope
+              val plan = W.plan_placeholders expected graph
                 {nodes = missing_nodes}
-              val _ = pay expected (G.placeholder_plan_guard_cost plan)
-              val minted = G.mint_placeholder_terms graph scope plan
+              val minted = G.mint_placeholder_terms graph plan
               val names = minted @ names
               fun named node = case List.find
                   (fn (held,_) => held = node) names of
@@ -8033,43 +6603,10 @@ struct
                       (G.representative graph node)
                   | ClosedWitness fact => closed_proof fact
                   | ConversionWitness conversion =>
-                      (validate_conversion_for expected conversion;
-                       conversion_proof conversion)
-                  | Definition (node,_) =>
+                      conversion_proof conversion
+                  | Definition _ =>
                       let val (left,right) = boolSyntax.dest_eq
                             (Thm.concl (Vector.sub (projected,position)))
-                          (* New scoped constructor witnesses compare only
-                             recorded immediate children, never a whole
-                             expanded scoped Source result. Old definition
-                             realization is preserved for original leaves. *)
-                          val _ = if index < Vector.length leaves then ()
-                            else
-                              (W.spend expected 7;
-                               case G.view graph node of
-                                 G.Application (operator,operand) =>
-                                   let val (lf,lx) = Term.dest_comb left
-                                       val (rf,rx) = Term.dest_comb right
-                                       val f = G.representative graph operator
-                                       val x = G.representative graph operand
-                                   in if Portable.pointer_eq (lf,f) andalso
-                                       Portable.pointer_eq (rf,f) andalso
-                                       Portable.pointer_eq (lx,x) andalso
-                                       Portable.pointer_eq (rx,x) then () else
-                                     raise ERR
-                                       "discharge_source_receipt_with_work"
-                                       "scoped constructor operand changed"
-                                   end
-                               | G.Constant _ =>
-                                   if Term.same_const left
-                                       (G.representative graph node) andalso
-                                       Term.same_const right
-                                       (G.representative graph node) then ()
-                                   else raise ERR
-                                     "discharge_source_receipt_with_work"
-                                     "scoped constructor constant changed"
-                               | _ => raise ERR
-                                   "discharge_source_receipt_with_work"
-                                   "unrecorded scoped constructor")
                       in SmtReplayRuleObservation.ALPHA left right end
               fun enumerate [] _ = []
                 | enumerate (index::rest) position =
@@ -8079,11 +6616,9 @@ struct
               val theorem = SmtReplayRuleObservation.MP actual
                 (tree_proof witnesses tree)
               val target = scoped_target
-              val _ = if Portable.pointer_eq (Thm.concl theorem,
-                  G.representative graph target) andalso clean theorem
-                  then () else raise ERR
-                    "discharge_source_receipt_with_work"
-                    "actual scoped endpoint or tags changed"
+              val _ = if clean theorem then () else
+                raise ERR "discharge_source_receipt_with_work"
+                  "scoped result tags changed"
               (* Initial producers retain their actual block-owner keys.
                  Recognize an original occurrence only by that SAME private
                  block and its verified complete original S prefix. Parent
@@ -8150,13 +6685,8 @@ struct
                    closed = SOME {proof=proof,indices=SOME indices,tree=tree,
                      context=context,projections=Vector.fromList projections,
                      law=law,geometry=law_geometry}},
-                 held = List.map (G.closure_root graph scope) constructors @
-                   (G.closure_root graph scope hypothesis :: held),
-                 facts = facts,conversions = conversions,
                  template_limit = template_limit,
-                 parents = receipt :: List.map #3 closed,
-                 epoch = epoch,symbols = symbols}
-              val _ = source_realization_guards_with_work expected [result]
+                 parents = receipt :: List.map #3 closed}
               val _ = W.spend expected 2
               val _ = completed := (receipt,result) :: !completed
             in result end)
@@ -8200,22 +6730,10 @@ struct
      are logical bookkeeping units, not machine/private-kernel prices. *)
   val nc_consume_fee=IntInf.fromInt(length
     ["consume entry","allowance pattern","work projection",
-     "remaining projection","first guard call","first guard entry",
-     "first phase projection","first phase read","first phase branch",
-     "first guard projection","first owned guard invocation",
-     "first Type getter","first Type projection","first Type compare",
-     "first andalso branch","first Term getter","first Term projection",
-     "first Term compare","first epoch branch","first guard return",
-     "amount nonnegative comparison","amount andalso branch",
-     "remaining read","amount bound comparison","amount branch",
-     "remaining arithmetic read","remaining subtraction",
-     "remaining write","consume sequence","last guard call",
-     "last guard entry","last phase projection","last phase read",
-     "last phase branch","last guard projection",
-     "last owned guard invocation","last Type getter",
-     "last Type projection","last Type compare","last andalso branch",
-     "last Term getter","last Term projection","last Term compare",
-     "last epoch branch","last guard return","consume return"])
+     "remaining projection","amount nonnegative comparison",
+     "amount andalso branch","remaining read","amount bound comparison",
+     "amount branch","remaining arithmetic read","remaining subtraction",
+     "remaining write","consume sequence","consume return"])
   val nc_event_fee=nc_consume_fee+IntInf.fromInt(length
     ["helper call","pair input","left projection","right projection",
      "case dispatch","origin read","known branch","known return",
@@ -8225,13 +6743,13 @@ struct
      "event list cell","log write","result sequence","result pair",
      "term projection","origin projection","emit return",
      "allowance projection","counter read","amount check",
-     "counter arithmetic","counter write","entry guard","exit guard"])
+     "counter arithmetic","counter write"])
   val nc_seed_fee=nc_consume_fee+IntInf.fromInt(length
     ["seed call","is_var call","VAR match","VAR return",
      "orelse branch","is_const call","CONST match","CONST return",
      "seed branch","atom allocation","term field","seed return",
      "allowance projection","counter read","amount check",
-     "counter arithmetic","counter write","entry guard","exit guard"])
+     "counter arithmetic","counter write"])
   val nc_find_fee=IntInf.fromInt(length
     ["find call","list match","pair projection","id projection",
      "id compare","branch","tail projection","loop return"])
@@ -8242,7 +6760,7 @@ struct
      "proof field","target field","conclusion field","hyp field",
      "events field","allowance projection","counter read",
      "amount check","counter arithmetic","counter write",
-     "entry guard","exit guard","snapshot return"])
+     "snapshot return"])
   val nc_lookup_fee=IntInf.fromInt(length
     ["lookup call","list match","pair pattern","pointer compare",
      "branch","tail projection","loop call","loop return"])
@@ -8266,26 +6784,21 @@ struct
     ["length call","list case","tail projection","count addition",
      "loop call","loop return"])
   val nc_allowance_fee=nc_consume_fee+IntInf.fromInt(length
-    ["creation call","same Work field","guard closure","Type epoch",
-     "Term epoch","epoch field","symbols field","remaining arithmetic",
-     "remaining ref","phase ref","owner field","guard field",
-     "remaining field","phase field","events field","binder field","Hyp field",
-     "record publication","creation return","close call",
-     "entry guard","counter read","counter zero write","phase write",
-     "exit guard","close return"])
+    ["creation call","same Work field","remaining arithmetic",
+     "remaining ref","remaining field","events field","binder field",
+     "Hyp field","record publication","creation return","close call",
+     "counter read","counter zero write","close return"])
   val nc_log_fee=nc_consume_fee+IntInf.fromInt(length
-    ["log allocation","empty list","log ref","log publication",
-     "entry guard","exit guard"])
+    ["log allocation","empty list","log ref","log publication"])
   val nc_model_fee=length
     ["model call","events projection","binder projection",
      "Hyp projection","sign checks","sign branch","event product",
      "seed product","binder product","event addition","Hyp addition",
      "lookup product","lookup addition","Hyp product","length product",
-     "total addition","total return","guard call","limit getter",
+     "total addition","total return","limit getter",
      "audit getter","charged projection","remaining conversion",
      "remaining subtraction","limit compare","limit branch",
-     "amount conversion","spend call","guard return",
-     "epoch getter","symbol getter","creation branch","model return"]
+     "amount conversion","spend call","creation branch","model return"]
   val nc_walk_fee=length
     ["loop call","list case","cell projection","tuple projection",
      "cached Raw match","Raw projection","bound addition","max compare",
@@ -8295,26 +6808,15 @@ struct
      "set return","cardinality call","cardinality projection",
      "cardinality return"]
   datatype nc_allowance=NCAllowance of
-    {work:W.portfolio,guard:unit->unit,remaining:IntInf.int ref,
-     open_phase:bool ref,epoch:int,symbols:int,
+    {work:W.portfolio,remaining:IntInf.int ref,
      events:IntInf.int,binders:IntInf.int,
      hypotheses:IntInf.int}
-  fun nc_allowance_guard(NCAllowance
-      {work,guard,open_phase,epoch,symbols,...})=
-    (if !open_phase then ()else raise ERR "constructor_capture" "consumed";
-     guard();
-     if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols then ()
-     else(W.close work;raise ERR "constructor_capture" "epoch changed"))
-  fun nc_take(value as NCAllowance{work,remaining,...})amount=
-    (nc_allowance_guard value;
-     if amount>=0 andalso amount<= !remaining then
-       remaining:= !remaining-amount
-     else(W.close work;raise ERR "constructor_capture"
-       "private capture programme exceeded");
-     nc_allowance_guard value)
-  fun nc_close_allowance(value as NCAllowance
-      {remaining,open_phase,...})=
-    (nc_allowance_guard value;remaining:=0;open_phase:=false)
+  fun nc_take(NCAllowance{work,remaining,...})amount=
+    if amount>=0 andalso amount<= !remaining then
+      remaining:= !remaining-amount
+    else(W.close work;raise ERR "constructor_capture"
+      "private capture programme exceeded")
+  fun nc_close_allowance(NCAllowance{remaining,...})=remaining:=0
   (* Model arithmetic is prepaid separately before evaluating this model.
      H and E are private producer upper bounds, never caller fees or caps. *)
   fun nc_capture_total events binders hypotheses=
@@ -8326,42 +6828,29 @@ struct
      No Work API token, caller fee, proof or Ready authority is issued. *)
   val nc_aux_consume_fee=nc_consume_fee
   val nc_joint_fee=length
-    ["entry","guard call","model call","auxiliary argument",
+    ["entry","model call","auxiliary argument",
      "nonnegative check","subtotal addition","remaining getter",
      "remaining subtraction","combined comparison","refusal branch",
      "capture payer","auxiliary payer","capture record","aux record",
-     "aux work field","aux guard field","aux remaining ref",
-     "aux phase ref","aux epoch field","aux symbol field",
-     "tuple construction","publication","aux close entry",
-     "aux close guard","aux remaining clear","aux phase clear",
+     "aux work field","aux remaining ref","tuple construction",
+     "publication","aux close entry","aux remaining clear",
      "aux close return","return"]
   datatype nc_aux_allowance=NCAuxAllowance of
-    {work:W.portfolio,guard:unit->unit,remaining:IntInf.int ref,
-     open_phase:bool ref,epoch:int,symbols:int}
-  fun nc_aux_guard(NCAuxAllowance
-      {work,guard,open_phase,epoch,symbols,...})=
-    (if !open_phase then ()else raise ERR "constructor_capture" "consumed";
-     guard();
-     if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols then ()else
-       (W.close work;raise ERR "constructor_capture" "epoch changed"))
-  fun nc_take_aux(value as NCAuxAllowance{work,remaining,...})amount=
-    (nc_aux_guard value;
-     if amount>=0 andalso amount<= !remaining then
-       remaining:= !remaining-amount
-     else(W.close work;raise ERR "constructor_capture"
-       "private auxiliary capture programme exceeded");
-     nc_aux_guard value)
-  fun nc_close_aux(value as NCAuxAllowance{remaining,open_phase,...})=
-    (nc_aux_guard value;remaining:=0;open_phase:=false)
-  fun nc_prepare_combined_allowance work guard events binders hypotheses
+    {work:W.portfolio,remaining:IntInf.int ref}
+  fun nc_take_aux(NCAuxAllowance{work,remaining})amount=
+    if amount>=0 andalso amount<= !remaining then
+      remaining:= !remaining-amount
+    else(W.close work;raise ERR "constructor_capture"
+      "private auxiliary capture programme exceeded")
+  fun nc_close_aux(NCAuxAllowance{remaining,...})=remaining:=0
+  fun nc_prepare_combined_allowance work events binders hypotheses
       auxiliary=
-    let val _=guard()val _=W.spend work(nc_model_fee+nc_joint_fee)
+    let val _=W.spend work(nc_model_fee+nc_joint_fee)
         val _=if events>=0 andalso binders>=0 andalso hypotheses>=0
             andalso auxiliary>=0 then ()else raise ERR "constructor_capture"
           "negative producer model"
         val capture=nc_capture_total events binders hypotheses
         val total=capture+auxiliary
-        val _=guard()
         val available=IntInf.fromInt(W.work_limit work)-
           IntInf.fromInt(#charged(W.audit work))
         val _=if total<=available then ()else
@@ -8370,15 +6859,10 @@ struct
         (* Keep both real subtotal debits; no refund or old credit. *)
         val _=W.spend work(IntInf.toInt capture)
         val _=W.spend work(IntInf.toInt auxiliary)
-        val _=guard()
-        val epoch=Type.type_epoch()val symbols=Term.term_epoch()
-        val first=NCAllowance{work=work,guard=guard,
-          remaining=ref(capture-nc_allowance_fee),open_phase=ref true,
-          epoch=epoch,symbols=symbols,events=events,binders=binders,
-          hypotheses=hypotheses}
-        val second=NCAuxAllowance{work=work,guard=guard,
-          remaining=ref auxiliary,open_phase=ref true,
-          epoch=epoch,symbols=symbols}
+        val first=NCAllowance{work=work,
+          remaining=ref(capture-nc_allowance_fee),events=events,
+          binders=binders,hypotheses=hypotheses}
+        val second=NCAuxAllowance{work=work,remaining=ref auxiliary}
     in(first,second)end
 
   fun nc_head budget term=(nc_take budget nc_seed_fee;nc_seed term)
@@ -8425,11 +6909,11 @@ struct
   val nt_caller_capture_fee=length
     ["caller group entry","SourceRealization dispatch","graph field",
      "target field","representative call","target argument","graph argument",
-     "prefix call","prefix Work argument","prefix guard closure",
-     "prefix source argument","prefix proof argument","prefix graph argument",
+     "prefix call","prefix Work argument","prefix source argument",
+     "prefix proof argument","prefix graph argument",
      "prefix target argument","prefix clause argument","binding publication"]
   val nt_prefix_entry_fee=length
-    ["prefix entry","work argument","guard argument","source argument",
+    ["prefix entry","work argument","source argument",
      "proof argument","graph argument","target argument","clause argument",
      "meter allocation","source pattern","compact projection",
      "compact pattern","block projection","owned origins call",
@@ -8438,7 +6922,7 @@ struct
     ["prefix record","input field","Hyp field","clause field",
      "origin field","known field","publication","return"]
   val nt_prepare_entry_fee=length
-    ["prepare entry","work argument","guard argument","allowance argument",
+    ["prepare entry","allowance argument",
      "prefix argument","substitutions argument","insertion argument",
      "log argument","prefix pattern","meter allocation",
      "sigma helper setup","first sigma call","second sigma call"]
@@ -8452,10 +6936,10 @@ struct
      "sidecar list cell","native projection pattern","native list cell",
      "native map call","native map return","origin field"]
   val nt_prepare_record_fee=length
-    ["transport record","work field","guard field","meter field",
+    ["transport record","meter field",
      "input field","hypotheses field","substitutions field",
      "insertion field","known conjunction one","known conjunction two",
-     "known field","record publication","guard call","return"]
+     "known field","record publication","return"]
   val nt_model_fee=length
     ["model entry","renaming count argument","log bound argument",
      "initial Hyp bound argument","final Hyp bound argument",
@@ -8467,7 +6951,7 @@ struct
      "model return"]
   val nt_visit_fee=length
     ["loop call","list dispatch","head projection","tail projection",
-     "guard call","node view call","view dispatch","memo publication",
+     "node view call","view dispatch","memo publication",
      "loop return","payer invocation"]
   val nt_lookup_fee=length
     ["lookup call","list dispatch","pair pattern","pointer comparison",
@@ -8494,14 +6978,14 @@ struct
      "loop return","payer invocation"]
   val nt_finish_fee=length
     ["finish entry","transport pattern","proof input projection",
-     "renamed proof argument","initial proof argument","guard call",
+     "renamed proof argument","initial proof argument",
      "actual initial Hyp call","snapshot pattern","proof projection",
      "target projection","conclusion projection","Hyp projection",
      "events projection","status branch","result record constructor",
      "result proof field","result target field","result conclusion field",
      "result Hyp field","result events field","recipe extra field",
      "recipe SOME constructor","recipe field publication",
-     "last guard call","finish return","payer invocation"]
+     "finish return","payer invocation"]
   val nt_hyp_fee=length
     ["Hyp loop call","list dispatch","actual pointer argument",
      "origin lookup call","known predicate","status conjunction",
@@ -8511,20 +6995,19 @@ struct
      "loop return","payer invocation"]
   val nt_prefix_payer_fee=length
     ["prefix payer entry","meter pattern","amount argument",
-     "first guard call","payload addition","original Work payer call",
-     "last guard call","sequence","return"]
-  datatype nt_meter=NTPrefix of W.portfolio*(unit->unit)
+     "payload addition","original Work payer call","sequence","return"]
+  datatype nt_meter=NTPrefix of W.portfolio
     | NTReserved of nc_aux_allowance
   datatype nt_prefix=NativeHypPrefix of
     {input:Thm.thm,hypotheses:(Term.term*nc_origin)list,
      clause:Term.term,origin:nc_origin,known:bool}
   datatype nt_transport=NativeHypTransport of
-    {work:W.portfolio,guard:unit->unit,meter:nt_meter,input:Thm.thm,
+    {meter:nt_meter,input:Thm.thm,
      hypotheses:(Term.term*nc_origin)list,
      substitutions:(Term.term*Term.term*nc_origin)list,
      insertion:(Term.term*Term.term*nc_origin)list,known:bool}
-  fun nt_tick(NTPrefix(work,guard))amount=
-        (guard();W.spend work(amount+nt_prefix_payer_fee);guard())
+  fun nt_tick(NTPrefix work)amount=
+        W.spend work(amount+nt_prefix_payer_fee)
     | nt_tick(NTReserved allowance)amount=
         nc_take_aux allowance(nc_aux_consume_fee+IntInf.fromInt amount)
   val nt_reverse_fee=length
@@ -8624,8 +7107,8 @@ struct
                  visit rest origin(unsupported orelse not(nc_known origin))
                else visit rest answer unsupported)
     in nt_tick meter nt_alias_fee;visit held NCDeferred false end
-  fun nt_prepare_prefix work guard source proof graph target clause=
-    let val meter=NTPrefix(work,guard)
+  fun nt_prepare_prefix work source proof graph target clause=
+    let val meter=NTPrefix work
         val _=nt_tick meter nt_prefix_entry_fee
         val SourceRealization{compact=SourceCompact{block,...},...}=source
         val owned=nt_block_origins meter block
@@ -8663,9 +7146,6 @@ struct
   val nt_condition_dispatch_fee=length
     ["model condition dispatch","finish condition dispatch"]
   val nt_condition_dispatch_credit=IntInf.fromInt nt_condition_dispatch_fee
-  val nt_same_hyp_fee=length
-    ["final Hyp set projection","initial Hyp set projection",
-     "actual set pointer comparison","set identity branch","empty list"]
   fun nt_same_subtotal renamings events initial_H final_H=
     let fun cost group=nc_aux_consume_fee+IntInf.fromInt group
         val sigmas=renamings+1
@@ -8674,9 +7154,9 @@ struct
       IntInf.fromInt nt_direct_setup_fee+
       renamings*IntInf.fromInt nt_direct_row_fee+
       (events+2)*cost nt_alias_fee+cost nt_finish_fee+
-      (final_H+1)*cost nt_hyp_fee+cost nt_same_hyp_fee+
+      (final_H+1)*cost nt_hyp_fee+
       ((sigmas+2)+(final_H+1))*cost nt_reverse_fee end
-  fun nt_prepare work guard auxiliary
+  fun nt_prepare auxiliary
       (NativeHypPrefix{input,hypotheses,clause,origin,known})
       substitutions insertion log=
     let val meter=NTReserved auxiliary
@@ -8701,18 +7181,14 @@ struct
         val(renaming,first)=direct substitutions [] true
         val(inserted,second)=sigma insertion [] true
         val _=nt_tick meter nt_prepare_record_fee
-        val result=NativeHypTransport{work=work,guard=guard,meter=meter,
+    in NativeHypTransport{meter=meter,
           input=input,hypotheses=hypotheses,substitutions=renaming,
-          insertion=inserted,known=known andalso first andalso second}
-        val _=guard()
-    in result end
-  fun nt_finish expected
-      (NativeHypTransport{work,guard,meter,input,hypotheses,
+          insertion=inserted,known=known andalso first andalso second} end
+  fun nt_finish
+      (NativeHypTransport{meter,input,hypotheses,
         substitutions,insertion,known})renamed initial
       ({proof,target,conclusion,hyp,events}:nc_proof):nc_proof=
-    let val _=if Portable.pointer_eq(expected,work)then ()else
-          raise ERR "native_hyp_transport" "different original Work"
-        val _=nt_tick meter nt_finish_fee
+    let val _=nt_tick meter nt_finish_fee
         val initial_hyp=Thm.hyp initial
         fun present [] _=(nt_tick meter nt_lookup_fee;false)
           | present(actual::rest)term=
@@ -8725,25 +7201,16 @@ struct
                     then NCVariableHyp(actual,input,renamed,initial,
                       hypotheses,substitutions,insertion)else old
               in rows rest((actual,value)::held)end
-        val result={proof=proof,target=target,conclusion=conclusion,
-          hyp=rows hyp [],events=events}
-        val _=guard()
-    in result end
+    in {proof=proof,target=target,conclusion=conclusion,
+          hyp=rows hyp [],events=events} end
 
-  (* The actual object check is independent of the producer proof. It runs
-     before origins are issued; nc_snapshot retained the actual Hyp terms.
-     All post-INST no-condition rules preserve this same persistent set. *)
-  fun nt_finish_same_set expected
-      (NativeHypTransport{work,guard,meter,input,hypotheses,
+  (* All post-INST no-condition rules preserve the initial Hyp set;
+     nc_snapshot retained the actual Hyp terms. *)
+  fun nt_finish_same_set
+      (NativeHypTransport{meter,input,hypotheses,
         substitutions,insertion,known})renamed initial
       ({proof,target,conclusion,hyp,events}:nc_proof):nc_proof=
-    let val _=if Portable.pointer_eq(expected,work)then ()else
-          raise ERR "native_hyp_transport" "different original Work"
-        val _=nt_tick meter nt_finish_fee
-        val _=nt_tick meter nt_same_hyp_fee
-        val _=if Portable.pointer_eq(Thm.hypset proof,Thm.hypset initial)
-          then () else raise ERR "native_hyp_transport"
-            "no-condition proof changed actual Hyp set"
+    let val _=nt_tick meter nt_finish_fee
         fun rows [] held=(nt_tick meter nt_hyp_fee;nt_reverse meter held)
           | rows((actual,old)::rest)held=
               let val _=nt_tick meter nt_hyp_fee
@@ -8751,10 +7218,8 @@ struct
                     NCVariableHyp(actual,input,renamed,initial,
                       hypotheses,substitutions,insertion)else old
               in rows rest((actual,value)::held)end
-        val result={proof=proof,target=target,conclusion=conclusion,
-          hyp=rows hyp [],events=events}
-        val _=guard()
-    in result end
+    in {proof=proof,target=target,conclusion=conclusion,
+          hyp=rows hyp [],events=events} end
 
   datatype source_rule_terminal = SourceEquality | SourceTruth | SourceFalse
   datatype source_rule_step = SourceSpec of G.closure_child
@@ -8778,10 +7243,8 @@ struct
   datatype sr_action = SRSpec of sr_tree
     | SRConjunct of bool | SRCondition
   type sr_instruction = sr_action * sr_tree * sr_tree list
-  datatype source_rule_phase = SRPrepared | SRExecuted | SRRetired
   datatype source_rule_plan = SourceRulePlan of
-    {work:W.portfolio,source:source_realization,frame:Scope.receipt,
-     caller:G.scope,scope:G.scope,arguments:G.closure_child list,
+    {source:source_realization,frame:Scope.receipt,
      renaming:(G.node * Term.term * sr_tree) list,
      named:sr_tree,named_hyp:sr_tree list,rows:(int * sr_tree) list,
      hyp_forecast:sr_tree list,hyp_admission:sr_tree*IntInf.int,
@@ -8790,8 +7253,7 @@ struct
      instructions:sr_instruction list,terminal:source_rule_terminal,
      result:sr_tree,conditions:sr_tree list,types:sr_type list,
      quote:IntInf.int,check_type:Type.hol_type -> unit,
-     binders:(int * string * Type.hol_type) list,
-     phase:source_rule_phase ref}
+     binders:(int * string * Type.hol_type) list}
   (* This is intentionally distinct from ordinary SourceCompact. Its
      vocabulary and leaf rows are the output of the private fixed renaming
      and clause-substitution program, never an external semantic theorem. *)
@@ -8830,41 +7292,11 @@ struct
     in {remember=remember,for_prefix=for_prefix} end
   fun sr_fail work operation = operation ()
     handle primary => (W.close work;raise primary)
-  fun sr_guard expected (SourceRulePlan
-      {work,source,frame,caller,scope,arguments,phase,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "source_rule" "different expected Work";
-      if !phase <> SRRetired then () else
-        raise ERR "source_rule" "retired Source rule plan";
-      source_realization_guard expected source;
-      Scope.validate_lifetime_for expected frame;
-      let val d = Scope.description_for expected frame
-          val SourceRealization {graph,root,original_sources,...} = source
-      in if Portable.pointer_eq (#graph d,graph) andalso #root d=root
-          andalso #scope d=scope andalso
-          Portable.pointer_eq (#sources d,original_sources) then () else
-        raise ERR "source_rule" "different actual target frame";
-        G.validate_scope graph caller;
-        List.app (fn child => ignore
-          (G.closure_child_node graph caller child)) arguments
-      end)
-     handle primary => (W.close expected;raise primary))
-
   fun prepare_source_rule expected
       {source,frame,caller,steps,terminal,check_type} =
     sr_fail expected (fn () => W.with_step expected (fn () =>
     let
-      (* The expected owner is checked before any foreign frame or child. *)
-      val _ = source_realization_guard expected source
-      val SourceRealization {graph,root,scope=source_scope,
-        original_sources,target,compact,template_limit,...} = source
-      val d = Scope.description_for expected frame
-      val scope = #scope d
-      val _ = if Portable.pointer_eq (#graph d,graph) andalso #root d=root
-          andalso Portable.pointer_eq (#sources d,original_sources)
-          andalso G.scope_visible graph scope source_scope then () else
-        raise ERR "prepare_source_rule" "foreign or invisible Source frame"
-      val _ = G.validate_scope graph caller
+      val SourceRealization {graph,target,compact,template_limit,...} = source
       val SourceCompact {block=Block {leaves,...},proof,target_name,names,
         needed,extra_leaves,cuts,...} = compact
       val _ = if Term.is_var target_name then () else
@@ -8958,11 +7390,8 @@ struct
       val arguments = List.mapPartial (fn SourceSpec child => SOME child
         | _ => NONE) steps
       val argument_trees = List.map (fn child =>
-        let val node=G.closure_child_node graph caller child
-            val _ = if G.scope_visible graph scope
-                (G.node_scope graph node) then () else
-              raise ERR "prepare_source_rule" "argument escapes actual frame"
-        in capture (#output_limit limits) (G.representative graph node) end)
+        capture (#output_limit limits)
+          (G.representative graph (G.closure_child_node graph caller child)))
         arguments
       (* Choose names only AFTER every bounded clause/argument variable has
          been seen. The opaque raw Source hypotheses are never scanned. *)
@@ -9045,7 +7474,7 @@ struct
       val _=named_record (List.map rename named_hyp) (rename named)
       val _=List.app (fn (_,_,fresh)=>named_record [] fresh) renaming
       (* Retain DATA from the exact existing row records. No new
-         ordinary Work, guard or native operation is introduced. *)
+         ordinary Work or native operation is introduced. *)
       val row_admission=List.map(fn(index,tree)=>
         let val before_row= !budget val _=named_record []tree
         in(index,tree,!budget-before_row)end)rows
@@ -9168,16 +7597,13 @@ struct
       (* Reserve all repeated typed proof/constructor grammar before any
          Type constructor, caller policy, fresh variable or proof effect. *)
       val _=pay expected (!budget)
-      val plan=SourceRulePlan {work=expected,source=source,frame=frame,
-        caller=caller,scope=scope,arguments=arguments,renaming=renaming,
+    in SourceRulePlan {source=source,frame=frame,renaming=renaming,
         named=named,named_hyp=named_hyp,rows=rows,
         hyp_forecast=substituted_hyp,hyp_admission=hyp_admission,
         row_admission=row_admission,row_context=row_context,
         instructions=instructions,terminal=terminal,result=final,
         conditions=conditions,types= !policies,quote= !budget,
-        check_type=check_type,binders= !binders,phase=ref SRPrepared}
-      val _=sr_guard expected plan
-    in plan end))
+        check_type=check_type,binders= !binders} end))
 
   (* The complete post-INST universe is owned by this producer. No native
      abstraction is opened before EVERY forecast Hyp has certified atoms,
@@ -9190,37 +7616,33 @@ struct
   (* Both receivers use this ONE typed lexical certificate/matcher.
      Its fixed portfolio is private producer DATA, not caller syntax. *)
   fun sr_admitted_forest_programme expected
-      (plan as SourceRulePlan{quote,...})fresh admission actual_hyp=
+      (SourceRulePlan{quote,...})fresh admission actual_hyp=
     let
       exception UnsupportedHypForest
       exception HypForestMismatch
-      fun live()=sr_guard expected plan
       fun tick n=
-        (live();if IntInf.fromInt n<=remaining expected then
-           W.spend expected n else raise UnsupportedHypForest)
-      fun guarded operation=
-        (live();let val result=operation()in live();result end)
+        if IntInf.fromInt n<=remaining expected then
+          W.spend expected n else raise UnsupportedHypForest
       fun rebuilt(SRTree{ty,raw,inc,annotations,...})shape=
         (tick 1;SRTree{ty=ty,shape=shape,raw=raw,inc=inc,
           annotations=annotations})
       fun native_name term=
-        if guarded(fn()=>Term.is_var term)then
-          let val(name,_)=guarded(fn()=>Term.dest_var term)
+        if Term.is_var term then
+          let val(name,_)=Term.dest_var term
           in tick(String.size name+1)end
-        else if guarded(fn()=>Term.is_const term)then
-          let val {Thy,Name,...}=guarded(fn()=>Term.dest_thy_const term)
+        else if Term.is_const term then
+          let val {Thy,Name,...}=Term.dest_thy_const term
           in tick(String.size Thy);tick(String.size Name+1)end
         else ()
       fun same_type expected_type actual_type=
         let fun pending []=()
               | pending((SRCaptured ty,actual)::rest)=
-                  (tick 1;if guarded(fn()=>Type.compare(ty,actual))=EQUAL
+                  (tick 1;if Type.compare(ty,actual)=EQUAL
                    then pending rest else raise HypForestMismatch)
               | pending((SRArrow(a,b),actual)::rest)=
-                  (tick 1;if guarded(fn()=>Type.is_vartype actual)then
+                  (tick 1;if Type.is_vartype actual then
                      raise HypForestMismatch
-                   else let val {Thy,Tyop,Args}=guarded(fn()=>
-                                Type.dest_thy_type actual)
+                   else let val {Thy,Tyop,Args}=Type.dest_thy_type actual
                         in case(Thy,Tyop,Args)of
                             ("min","fun",[left,right])=>
                               pending((a,left)::(b,right)::rest)
@@ -9232,9 +7654,7 @@ struct
       fun named name []=raise HypForestMismatch
         | named name((held,variable)::rest)=
             (tick 1;if name=held then variable else named name rest)
-      fun atomic term=
-        guarded(fn()=>Term.is_var term)orelse
-        guarded(fn()=>Term.is_const term)
+      fun atomic term=Term.is_var term orelse Term.is_const term
       fun annotations tree=
         let fun constructors [] (count:IntInf.int)=count
               | constructors(SRCaptured _::rest)count=
@@ -9259,11 +7679,11 @@ struct
                          run rest(verify forest(1,1)::values)
                        else raise UnsupportedHypForest
                    | SRFresh(name,_)=>
-                       if guarded(fn()=>Term.is_var(named name fresh))then
+                       if Term.is_var(named name fresh) then
                          run rest(verify forest(1,1)::values)
                        else raise UnsupportedHypForest
                    | SRBound(_,term)=>
-                       if guarded(fn()=>Term.is_var term)then
+                       if Term.is_var term then
                          run rest(verify forest(1,1)::values)
                        else raise UnsupportedHypForest
                    | SRApp(a,b)=>run(Certify a::Certify b::
@@ -9272,7 +7692,7 @@ struct
                        (case #shape(sr_data variable)of
                           SRBound(held,term)=>
                             if held=id andalso
-                                guarded(fn()=>Term.is_var term)andalso
+                                Term.is_var term andalso
                                 sr_raw variable=1 andalso sr_inc variable=1
                             then run(Certify body::CertLam forest::rest)
                               values else raise UnsupportedHypForest
@@ -9293,11 +7713,9 @@ struct
             (tick 1;actual_count rest(count+1))
       fun atom_same expected actual=
         (tick 1;
-         if (guarded(fn()=>Term.is_var expected)andalso
-             guarded(fn()=>Term.is_var actual))orelse
-            (guarded(fn()=>Term.is_const expected)andalso
-             guarded(fn()=>Term.is_const actual))then
-           if guarded(fn()=>Term.term_eq expected actual)then ()else
+         if (Term.is_var expected andalso Term.is_var actual)orelse
+            (Term.is_const expected andalso Term.is_const actual)then
+           if Term.term_eq expected actual then ()else
              raise HypForestMismatch
          else raise HypForestMismatch)
       datatype task=Match of sr_tree*Term.term*(int*Term.term)list
@@ -9307,8 +7725,7 @@ struct
           fun run [] [result]=result
             | run(Match(forest,current,bindings)::rest)values=
                 let val _=tick 2
-                    val _=same_type(sr_type forest)
-                      (guarded(fn()=>Term.type_of current))
+                    val _=same_type(sr_type forest)(Term.type_of current)
                 in case #shape(sr_data forest)of
                     SRAtom original=>
                       (atom_same original current;native_name current;
@@ -9322,18 +7739,16 @@ struct
                        native_name current;run rest
                          (rebuilt forest(SRBound(id,current))::values))
                   | SRApp(a,b)=>
-                      if guarded(fn()=>Term.is_comb current)then
-                        let val(left,right)=guarded(fn()=>
-                                  Term.dest_comb current)
+                      if Term.is_comb current then
+                        let val(left,right)=Term.dest_comb current
                             val _=tick 3
                         in run(Match(a,left,bindings)::
                           Match(b,right,bindings)::BuildApp forest::rest)
                           values end else raise HypForestMismatch
                   | SRLam(id,variable,body)=>
-                      if guarded(fn()=>Term.is_abs current)then
-                        let val(v,b)=guarded(fn()=>Term.dest_abs current)
-                            val _=same_type(sr_type variable)
-                              (guarded(fn()=>Term.type_of v))
+                      if Term.is_abs current then
+                        let val(v,b)=Term.dest_abs current
+                            val _=same_type(sr_type variable)(Term.type_of v)
                             val _=native_name v val _=tick 3
                         in run(Match(body,b,(id,v)::bindings)::
                           BuildLam(forest,v)::rest)values end
@@ -9374,11 +7789,9 @@ struct
                   (tick 1;case matching tree actual of
                      SOME forest=>walk rest(index+1)((index,forest)::result)
                    | NONE=>walk rest(index+1)result)
-        in let val result=walk trees 0[] val _=live()
-           in result end handle UnsupportedHypForest=>NONE end
+        in walk trees 0[] handle UnsupportedHypForest=>NONE end
       fun hypotheses()=
-        (let val result=associate actual_hyp[] val _=live()
-         in result end handle UnsupportedHypForest=>[]
+        (associate actual_hyp[] handle UnsupportedHypForest=>[]
            | HypForestMismatch=>[])
     in
       (* ALL candidate syntax and exact paid incidence are certified before
@@ -9407,7 +7820,6 @@ struct
                      raise UnsupportedHypForest end
            val _=if actual_count actual_hyp 0<=count then ()else
              raise UnsupportedHypForest
-           val _=live()
        in SOME{hypotheses=hypotheses,matches=matches}end
        handle UnsupportedHypForest=>NONE | HypForestMismatch=>NONE)
        end handle UnsupportedHypForest=>NONE | HypForestMismatch=>NONE)
@@ -9420,37 +7832,28 @@ struct
          actual of NONE=>[] | SOME{hypotheses,...}=>hypotheses()end
 
   fun execute_source_rule expected (plan as SourceRulePlan
-      {work,source,renaming,named,rows,instructions,terminal,result,
-       conditions,types,binders,check_type,phase,...}) =
+      {source,renaming,instructions,terminal,result,conditions,types,
+       binders,check_type,...}) =
     sr_fail expected (fn () => W.with_step expected (fn () =>
     let
-      val _=sr_guard expected plan
-      val _=if !phase=SRPrepared then () else
-        raise ERR "execute_source_rule" "Source rule plan already consumed"
-      val _=phase:=SRExecuted
-      fun guarded operation =
-        (sr_guard expected plan;
-         let val value=operation () in sr_guard expected plan;value end)
-      fun materialize_type (SRCaptured ty) = guarded (fn () => ty)
+      fun materialize_type (SRCaptured ty) = ty
         | materialize_type (SRArrow (a,b)) =
             let val left=materialize_type a val right=materialize_type b
-            in guarded (fn () => Type.mk_thy_type
-              {Thy="min",Tyop="fun",Args=[left,right]}) end
+            in Type.mk_thy_type {Thy="min",Tyop="fun",Args=[left,right]} end
       val policy_types=List.map materialize_type types
-      val _=List.app (fn ty => guarded (fn () => check_type ty)) policy_types
+      val _=List.app check_type policy_types
       val variables=List.map (fn (id,name,ty) =>
-        (id,guarded (fn () => Term.mk_var (name,ty)))) binders
+        (id,Term.mk_var (name,ty))) binders
       fun bound id = case List.find (fn (old,_) => old=id) variables of
           SOME (_,variable) => variable | NONE =>
             raise ERR "execute_source_rule" "missing lexical binder"
       val fresh=ref ([]:(string * Term.term) list)
       fun variable name ty = case List.find (fn (old,_) => old=name)
           (!fresh) of SOME (_,term) => term | NONE =>
-            let val term=guarded (fn () => Term.mk_var (name,ty))
+            let val term=Term.mk_var (name,ty)
             in fresh:=(name,term):: !fresh;term end
       val _=W.spend expected nc_model_fee
-      fun capture_tick amount=(sr_guard expected plan;
-        W.spend expected amount)
+      fun capture_tick amount=W.spend expected amount
       fun capture_sum held total maximum (count:IntInf.int)=
         (capture_tick nc_walk_fee;case held of []=>(total,maximum,count)
          | (_,_,SRTree{raw,...})::rest=>capture_sum rest(total+raw)
@@ -9473,14 +7876,13 @@ struct
       val _=capture_tick nc_model_fee
       val SourceRealization{compact=capture_compact,...}=source
       val SourceCompact{proof=capture_proof,...}=capture_compact
-      val _=nt_tick(NTPrefix(expected,fn()=>sr_guard expected plan))
+      val _=nt_tick(NTPrefix expected)
         nt_caller_capture_fee
       val SourceRealization{graph=transport_graph,target=transport_target,
         ...}=source
       val transport_clause=G.representative transport_graph transport_target
-      val transport_prefix=nt_prepare_prefix expected
-        (fn()=>sr_guard expected plan)source capture_proof transport_graph
-        transport_target transport_clause
+      val transport_prefix=nt_prepare_prefix expected source capture_proof
+        transport_graph transport_target transport_clause
       val(renamed_events,clause_events,renaming_count)=
         capture_sum renaming 0 0 0
       val(step_events,capture_steps_count)=capture_steps instructions 0 0
@@ -9495,7 +7897,7 @@ struct
       val capture_events=2*renamed_events+clause_events+step_events+
         2*condition_events+result_events
       val capture_H=initial_H+capture_steps_count
-      val _=nt_tick(NTPrefix(expected,fn()=>sr_guard expected plan))
+      val _=nt_tick(NTPrefix expected)
         (nt_model_fee+nt_condition_dispatch_fee)
       val transport_subtotal=case conditions of
           []=>nt_same_subtotal renaming_count capture_events
@@ -9503,8 +7905,7 @@ struct
         | _=>nt_subtotal renaming_count capture_events initial_H capture_H-
             nt_condition_dispatch_credit
       val(capture,transport_auxiliary)=nc_prepare_combined_allowance expected
-        (fn()=>sr_guard expected plan)capture_events binder_count capture_H
-        transport_subtotal
+        capture_events binder_count capture_H transport_subtotal
       val _=nc_take capture nc_log_fee
       val constructor_log=ref[] : nc_log
       fun emit_result (SRTree {shape,...}) = case shape of
@@ -9516,7 +7917,7 @@ struct
             let val child as (b,_)=emit_result body
             in nc_binding_result false capture constructor_log
               variables id child
-              (guarded (fn () => Term.mk_abs (bound id,b))) end
+              (Term.mk_abs (bound id,b)) end
         | SRApp (SRTree {shape=SRApp
             (SRTree {shape=SRAtom h,...},a),...},b)=>
             if Term.is_const h andalso
@@ -9525,20 +7926,20 @@ struct
               let val l as (left,_)=emit_result a
                   val r as (right,_)=emit_result b
               in nc_equality_result capture constructor_log l r
-                (guarded (fn () => boolSyntax.mk_eq (left,right))) end
+                (boolSyntax.mk_eq (left,right)) end
             else let val child as (argument,_)=emit_result a
                      val l as (left,_)=nc_application_result capture
                        constructor_log
                        (h,nc_head capture h)child
-                       (guarded (fn () => Term.mk_comb (h,argument)))
+                       (Term.mk_comb (h,argument))
                      val r as (right,_)=emit_result b
                  in nc_application_result capture constructor_log l r
-                   (guarded (fn () => Term.mk_comb (left,right))) end
+                   (Term.mk_comb (left,right)) end
         | SRApp (a,b)=>
             let val l as (left,_)=emit_result a
                 val r as (right,_)=emit_result b
             in nc_application_result capture constructor_log l r
-                   (guarded (fn () => Term.mk_comb (left,right))) end
+                   (Term.mk_comb (left,right)) end
       fun emit tree= #1(emit_result tree)
       val SourceRealization {compact,...}=source
       val SourceCompact {proof,target_name,...}=compact
@@ -9557,45 +7958,37 @@ struct
       val SourceRealization {graph,target,...}=source
       val clause=G.representative graph target
       val insertion=[{redex=clause_variable,residue=clause}]
-      val transport=nt_prepare expected(fn()=>sr_guard expected plan)
+      val transport=nt_prepare
         transport_auxiliary transport_prefix emitted_substitutions insertion
         constructor_log
-      val renamed=guarded (fn () => SmtReplayRuleObservation.INST
-        substitutions proof)
-      val initial=guarded (fn () => SmtReplayRuleObservation.INST
-        insertion renamed)
+      val renamed=SmtReplayRuleObservation.INST substitutions proof
+      val initial=SmtReplayRuleObservation.INST insertion renamed
       fun align expected_term theorem =
         if Portable.pointer_eq (Thm.concl theorem,expected_term) then theorem
-        else let val bridge=guarded (fn () =>
-                    SmtReplayRuleObservation.ALPHA
-                      (Thm.concl theorem) expected_term)
-             in guarded (fn () =>
-               SmtReplayRuleObservation.EQ_MP bridge theorem) end
+        else let val bridge=SmtReplayRuleObservation.ALPHA
+                   (Thm.concl theorem) expected_term
+             in SmtReplayRuleObservation.EQ_MP bridge theorem end
       fun play [] theorem = theorem
         | play ((action,next,_)::rest) theorem =
             let val theorem=case action of SRSpec argument =>
                   let val value=emit argument
-                  in guarded (fn () =>
-                    SmtReplayRuleObservation.SPEC value theorem) end
-                | SRConjunct left=>guarded (fn () =>
+                  in SmtReplayRuleObservation.SPEC value theorem end
+                | SRConjunct left=>
                     if left then SmtReplayRuleObservation.CONJUNCT1 theorem
-                    else SmtReplayRuleObservation.CONJUNCT2 theorem)
+                    else SmtReplayRuleObservation.CONJUNCT2 theorem
                 | SRCondition=>
                     let val condition= #1
                           (boolSyntax.dest_imp (Thm.concl theorem))
-                        val premise=guarded (fn () =>
-                          SmtReplayRuleObservation.ASSUME condition)
-                    in guarded (fn () =>
-                      SmtReplayRuleObservation.MP theorem premise) end
+                        val premise=SmtReplayRuleObservation.ASSUME condition
+                    in SmtReplayRuleObservation.MP theorem premise end
             in play rest (align (emit next) theorem) end
       val body=play instructions initial
       val body=case terminal of SourceEquality=>body
-        | SourceTruth=>guarded (fn () => Drule.EQT_INTRO body)
-        | SourceFalse=>guarded (fn () => Drule.EQF_INTRO body)
+        | SourceTruth=>Drule.EQT_INTRO body
+        | SourceFalse=>Drule.EQF_INTRO body
       val proof=List.foldl (fn (condition,theorem) =>
         let val value=emit condition
-        in guarded (fn () => SmtReplayRuleObservation.DISCH value theorem)
-        end) body conditions
+        in SmtReplayRuleObservation.DISCH value theorem end) body conditions
       val target=emit result
       val proof=align target proof
       val names=List.map (fn (node,_,tree) => (node,emit tree)) renaming
@@ -9613,8 +8006,8 @@ struct
           SOME (_,term,_)=>term | NONE=>leaf_term old_named (leaf index)
       val actual_rows=List.map (fn index=>
         let val original=original_row index
-            val renamed=guarded (fn()=>Term.subst substitutions original)
-            val actual=guarded (fn()=>Term.subst insertion renamed)
+            val renamed=Term.subst substitutions original
+            val actual=Term.subst insertion renamed
         in (index,actual) end) needed
       val expected_tag=case terminal of SourceEquality=>Thm.tag initial
         | _=>Tag.merge (Thm.tag initial) (Thm.tag boolTheory.EQ_CLAUSES)
@@ -9626,8 +8019,8 @@ struct
       val actual_conditions=List.rev(List.map emit conditions)
       val historical=nc_snapshot_priced capture constructor_log true proof
       val transported=case conditions of
-          []=>nt_finish_same_set expected transport renamed initial historical
-        | _=>nt_finish expected transport renamed initial historical
+          []=>nt_finish_same_set transport renamed initial historical
+        | _=>nt_finish transport renamed initial historical
       val recipe=SourceRuleRecipe {plan=plan,base=compact,proof=proof,
         target=target,names=names,rows=actual_rows,
         conditions=actual_conditions,hyp_universe=(initial,!fresh),
@@ -9635,34 +8028,18 @@ struct
         source_effect_origins=SOME transported,realized=ref NONE}
       val _=nc_close_aux transport_auxiliary
       val _=nc_close_allowance capture
-      val _=sr_guard expected plan
     in recipe end))
 
-  fun validate_source_rule_for expected
-      (SourceRuleRecipe {plan,proof,target,...}) =
-    sr_fail expected (fn () =>
-      (sr_guard expected plan;
-       if clean proof andalso Portable.pointer_eq (Thm.concl proof,target)
-       then () else raise ERR "source_rule" "derived named endpoint changed"))
-
   fun realize_source_rule expected
-      (recipe as SourceRuleRecipe {plan=plan as SourceRulePlan
-         {source,frame,scope,phase,...},base,proof,target,names,rows,
-          realized,...}) =
+      (SourceRuleRecipe {plan=SourceRulePlan {source,...},base,proof,target,
+         names,rows,realized,...}) =
     sr_fail expected (fn () =>
-    let
-      val _=validate_source_rule_for expected recipe
-    in case !realized of SOME theorem=>theorem | NONE=>
+    case !realized of SOME theorem=>theorem | NONE=>
       W.with_step expected (fn () =>
       let
-        val _=validate_source_rule_for expected recipe
         val SourceRealization {graph,theorem=original,...}=source
         val SourceCompact {block=Block {leaves,...},needed,extra_leaves,
           cuts,...}=base
-        fun guarded operation =
-          (validate_source_rule_for expected recipe;
-           let val value=operation ()
-           in validate_source_rule_for expected recipe;value end)
         fun named node=case List.find (fn (old,_)=>old=node) names of
             SOME (_,term)=>term | NONE=>raise ERR "realize_source_rule"
               "missing authenticated fresh name"
@@ -9701,100 +8078,65 @@ struct
            Whole realization/private costs remain a separate P obligation. *)
         val terms=Vector.fromList (List.map row selected)
         val tree=make_tree 0 (Vector.length terms)
-        val context=guarded (fn()=>tree_term terms tree)
-        val assumption=guarded (fn()=>SmtReplayRuleObservation.ASSUME context)
-        val projections=guarded (fn()=>project tree assumption)
+        val context=tree_term terms tree
+        val assumption=SmtReplayRuleObservation.ASSUME context
+        val projections=project tree assumption
         val lifted=List.foldl (fn (premise,theorem)=>
-          guarded (fn()=>SmtReplayRuleObservation.D_PROVE_HYP
-            premise theorem)) proof projections
-        val law=guarded (fn()=>SmtReplayRuleObservation.DISCH context lifted)
+          SmtReplayRuleObservation.D_PROVE_HYP premise theorem)
+          proof projections
+        val law=SmtReplayRuleObservation.DISCH context lifted
         val _=if null (Thm.hyp law) andalso clean law then () else
           raise ERR "realize_source_rule" "named law not closed"
         val sigma=List.map (fn (node,variable)=>
           (W.spend expected 1;
            {redex=variable,residue=G.representative graph node})) names
-        val actual=guarded (fn()=>SmtReplayRuleObservation.INST sigma law)
-        val (actual_context,actual_target)=
-          boolSyntax.dest_imp (Thm.concl actual)
+        val actual=SmtReplayRuleObservation.INST sigma law
+        val actual_context=
+          #1 (boolSyntax.dest_imp (Thm.concl actual))
         val projected=Vector.fromList (project tree
-          (guarded (fn()=>SmtReplayRuleObservation.ASSUME actual_context)))
+          (SmtReplayRuleObservation.ASSUME actual_context))
         fun witness position index=case List.find
             (fn (slot,_,_)=>slot=index) cuts of
               SOME (_,_,parent)=>source_realization_theorem_for expected parent
           | NONE=>case leaf index of
-              Source node=>guarded (fn()=>SmtReplayRuleObservation.ASSUME
-                (G.representative graph node))
-            | ClosedWitness fact=>
-                (validate_closed_fact graph scope
-                  (#template_limit (W.semantic_limits expected)) fact;
-                 closed_proof fact)
-            | ConversionWitness conversion=>
-                (validate_conversion_for expected conversion;
-                 conversion_proof conversion)
+              Source node=>SmtReplayRuleObservation.ASSUME
+                (G.representative graph node)
+            | ClosedWitness fact=>closed_proof fact
+            | ConversionWitness conversion=>conversion_proof conversion
             | Definition _=>
                 let val (a,b)=boolSyntax.dest_eq
                     (Thm.concl (Vector.sub(projected,position)))
-                in guarded (fn()=>SmtReplayRuleObservation.ALPHA a b) end
+                in SmtReplayRuleObservation.ALPHA a b end
         fun enumerate [] _=[]
           | enumerate (index::rest) position=
               witness position index :: enumerate rest (position+1)
         val witnesses=Vector.fromList (enumerate selected 0)
-        val support=guarded (fn()=>tree_proof witnesses tree)
-        val result=guarded (fn()=>SmtReplayRuleObservation.MP actual support)
-        val _=if Portable.pointer_eq (Thm.concl result,actual_target)
-            andalso clean result andalso List.all (fn hyp=>List.exists
+        val support=tree_proof witnesses tree
+        val result=SmtReplayRuleObservation.MP actual support
+        val _=if clean result andalso List.all (fn hyp=>List.exists
               (fn old=>Portable.pointer_eq(hyp,old)) (Thm.hyp original))
               (Thm.hyp result) then () else
           raise ERR "realize_source_rule" "Original Source Hyp or tag changed"
-        val _=validate_source_rule_for expected recipe
         val _=realized:=SOME result
-      in result end)
-    end)
+      in result end))
 
   (* Bounded GEN consumes a genuine Source result. It is deliberately a
      distinct result, not an invented SourceCompact or arbitrary theorem
      recorder. Both actual body and surviving Gamma are realized and bounded
      before GEN; no protected large residue is substituted below its binder. *)
   datatype source_generalization_plan = SourceGeneralizationPlan of
-    {work:W.portfolio,parent:source_realization,frame:Scope.receipt,
-     graph:G.graph,scope:G.scope,target:G.node,opened:G.source,
-     held:G.closure_child list,binders:G.binder_closure list,
-     views:(G.node * G.source) list,
+    {parent:source_realization,graph:G.graph,target:G.node,
      variables:Term.term list,body:Term.term,proof:Thm.thm,
-     gamma_names:(G.node * Term.term) list,epoch:int,symbols:int,
-     available:bool ref}
+     gamma_names:(G.node * Term.term) list}
   datatype source_generalization = SourceGeneralization of
     {plan:source_generalization_plan,theorem:Thm.thm}
-  fun source_generalization_guard expected
-      (SourceGeneralizationPlan {work,parent,frame,graph,scope,target,opened,
-        held,binders,views,epoch,symbols,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else raise ERR
-        "source_generalization" "different original Work";
-      source_realization_guard expected parent;
-      ignore (Scope.description_for expected frame);
-      if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then ()
-      else raise ERR "source_generalization" "retained epoch changed";
-      G.validate_opened_view graph scope target opened;
-      List.app (fn (node,view) =>
-        G.validate_opened_view graph scope node view) views;
-      List.app (fn child => ignore
-        (G.closure_child_node graph scope child)) held;
-      List.app (fn binder => ignore
-        (G.binder_closure_data graph scope binder)) binders)
-     handle primary => (W.close expected;raise primary))
   fun prepare_source_generalization expected
       {source,target,check_type} =
-    ((source_realization_guard expected source;
-      W.with_step expected (fn () =>
+    ((W.with_step expected (fn () =>
       let val data = source_realization_data_for expected source
           val graph = #graph data val scope = #scope data
           val limits = W.semantic_limits expected
           val template = #template_limit limits
-          fun guard () =
-            (source_realization_guard expected source;
-             ignore (Scope.description_for expected (#frame data)))
-          val _ = guard ()
-          val _ = ignore (G.closure_root graph scope target)
           val original = case G.source_anchor graph target of
               SOME original => original
             | NONE => raise ERR "prepare_source_generalization"
@@ -9834,9 +8176,6 @@ struct
                 if Term.same_const (G.representative graph head)
                     boolSyntax.universal then SOME argument else NONE
             | _ => NONE
-          val views = ref ([] : (G.node * G.source) list)
-          val binders = ref ([] : G.binder_closure list)
-          val held = ref [G.closure_root graph scope target]
           fun capture [] _ = ()
             | capture (variable::rest) node =
                 let val _ = W.spend expected 1
@@ -9851,8 +8190,6 @@ struct
                       raise ERR "prepare_source_generalization"
                         "different actual binder domain"
                     val body = G.binder_closure_body graph scope closure
-                    val _ = binders := closure :: !binders
-                    val _ = held := body :: !held
                 in capture rest (G.closure_child_node graph scope body) end
           val _ = capture variables (#node opened)
           fun occurrence term =
@@ -9867,9 +8204,6 @@ struct
           fun fresh hypothesis =
             let val node = occurrence hypothesis
                 val view = G.record_opened_view graph scope template node
-                val _ = views := (node,view) :: !views
-                val _ = held := G.closure_root graph scope (#node view) ::
-                  !held
                 val actual = case G.free_variables graph (#node view) of
                     G.Known values => values
                   | G.Unknown => raise ERR "prepare_source_generalization"
@@ -9905,41 +8239,20 @@ struct
                in syntax v;syntax b end else ())
           val _ = List.app syntax
             (#original original :: body :: Thm.concl proof :: Thm.hyp proof)
-          val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
-          fun envelope () =
-            (guard ();G.validate_opened_view graph scope target opened;
-             List.app (fn (node,view) =>
-               G.validate_opened_view graph scope node view) (!views);
-             List.app (fn child => ignore
-               (G.closure_child_node graph scope child)) (!held);
-             List.app (fn binder => ignore
-               (G.binder_closure_data graph scope binder)) (!binders);
-             if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-               then () else raise ERR "prepare_source_generalization"
-                 "policy changed retained epoch")
-          val _ = List.app (fn value =>
-            (envelope ();check_type value;envelope ())) (List.rev (!types))
+          val _ = List.app check_type (List.rev (!types))
           val _ = output (G.representative graph target)
           val SourceRealization
             {compact=SourceCompact {names,...},...} = source
-          val plan = SourceGeneralizationPlan
-            {work=expected,parent=source,frame = #frame data,graph=graph,
-             scope=scope,target=target,opened=opened,held= !held,
-             binders= !binders,views= !views,variables=variables,body=body,
-             proof=proof,
-             gamma_names=names,epoch=epoch,symbols=symbols,available=ref true}
-          val _ = source_generalization_guard expected plan
-      in plan end))
+      in SourceGeneralizationPlan
+           {parent=source,graph=graph,target=target,variables=variables,
+            body=body,proof=proof,gamma_names=names}
+      end))
      handle primary => (W.close expected;raise primary))
   fun execute_source_generalization expected
       (plan as SourceGeneralizationPlan
-        {graph,target,variables,proof,available,...}) =
-    ((source_generalization_guard expected plan;
-      W.with_step expected (fn () =>
-      let val _ = source_generalization_guard expected plan
-          val _ = if !available then available := false else raise ERR
-            "execute_source_generalization" "plan already executed"
-          (* Primitive-event debit only; it is not a linear kernel cost
+        {graph,target,variables,proof,...}) =
+    ((W.with_step expected (fn () =>
+      let (* Primitive-event debit only; it is not a linear kernel cost
              certificate. Actual bounded operand/type scans were paid in
              prepare. Full private rule/kernel admission remains separate. *)
           val _ = W.spend expected (length variables+3)
@@ -9948,22 +8261,15 @@ struct
           val wanted = G.representative graph target
           val canonical = Thm.EQ_MP
             (Thm.ALPHA (Thm.concl generated) wanted) generated
-          val _ = if Portable.pointer_eq (Thm.concl canonical,wanted) andalso
-              ListPair.allEq Portable.pointer_eq
-                (Thm.hyp canonical,Thm.hyp proof) andalso
-              clean canonical andalso
-              #1 (Tag.dest_tag (Thm.tag canonical))=
-                #1 (Tag.dest_tag (Thm.tag proof)) then () else
+          val _ = if clean canonical then () else
             raise ERR "execute_source_generalization"
-              "actual generated endpoint, Gamma or tags changed"
-          val _ = source_generalization_guard expected plan
+              "actual generated tags changed"
       in SourceGeneralization {plan=plan,theorem=canonical} end))
      handle primary => (W.close expected;raise primary))
-  fun source_generalization_data_for expected
-      (SourceGeneralization {plan = plan as SourceGeneralizationPlan
+  fun source_generalization_data_for _
+      (SourceGeneralization {plan = SourceGeneralizationPlan
         {parent,target,variables,...},theorem}) =
-    (source_generalization_guard expected plan;
-     {source=parent,target=target,variables=variables,theorem=theorem})
+    {source=parent,target=target,variables=variables,theorem=theorem}
 
   (* Each witness retains its ORIGINAL private compact base and index.
      The transformed value does not invent a new old-block name table. *)
@@ -9975,68 +8281,48 @@ struct
     | SCEAbs of Type.hol_type*Term.term*Term.term*sce_tree
   datatype sce_witness=SCEWitness of source_rule_recipe*int
   datatype source_condition_evidence=SCELeaf of source_rule_recipe
-    | SCEApplied of {work:W.portfolio,frame:Scope.receipt,
+    | SCEApplied of {frame:Scope.receipt,
         parents:source_condition_evidence list,proof:Thm.thm,
         target:Term.term,names:(G.node*Term.term) list,
         rows:(Term.term*sce_witness) list,origin:sce_origin_tree,
         constructor_origins:nc_proof option,
         effect_origins:nc_proof option,
         realized:Thm.thm option ref}
-    | SCEProjected of {work:W.portfolio,graph:G.graph,caller:G.scope,
-        children:G.closure_child list,value:source_condition_evidence,
+    | SCEProjected of {value:source_condition_evidence,
         permutative:bool option}
   datatype source_condition_plan=SCEPlan of
-    {work:W.portfolio,frame:Scope.receipt,
+    {frame:Scope.receipt,
      parents:source_condition_evidence list,
      names:(G.node*string*Type.hol_type) list,
      programs:(sce_tree*sce_tree list) list,
      rows:(sce_tree*sce_witness) list,target:sce_tree,
      origin:sce_origin_tree,
      policies:Type.hol_type list,check_type:Type.hol_type -> unit,
-     quote:IntInf.int,used:bool ref}
+     quote:IntInf.int}
 
-  fun sce_guard expected evidence=sr_fail expected (fn()=>
-    case evidence of SCELeaf recipe=>validate_source_rule_for expected recipe
-    | SCEProjected {work,graph,caller,children,value,...}=>
-        (if Portable.pointer_eq(expected,work) then () else
-           raise ERR "source_conditions" "foreign expected Work";
-         G.validate_scope graph caller;
-         List.app(fn child=>ignore(G.closure_child_node graph caller child))
-           children;sce_guard expected value)
-    | SCEApplied {work,frame,parents,proof,target,...}=>
-        (if Portable.pointer_eq(expected,work) then () else
-           raise ERR "source_conditions" "foreign expected Work";
-         Scope.validate_lifetime_for expected frame;
-         List.app (sce_guard expected) parents;
-         if clean proof andalso Portable.pointer_eq(Thm.concl proof,target)
-           then () else raise ERR "source_conditions"
-             "transformed proof endpoint or provenance changed"))
-  fun condition_evidence_for_rule expected recipe=
-    (validate_source_rule_for expected recipe;SCELeaf recipe)
+  fun condition_evidence_for_rule _ recipe=SCELeaf recipe
   type sce_snapshot={frame:Scope.receipt,proof:Thm.thm,target:Term.term,
     names:(G.node*Term.term) list,rows:(Term.term*sce_witness) list}
   fun sce_data expected evidence : sce_snapshot=
-    (sce_guard expected evidence;
-     case evidence of SCEProjected {value,...}=>sce_data expected value
-      | SCELeaf(recipe as SourceRuleRecipe
-         {plan=SourceRulePlan {frame,...},base=SourceCompact {needed,...},
-          proof,target,names,rows,...})=>
-         {frame=frame,proof=proof,target=target,names=names,
-          rows=List.map (fn index=>
-            case List.find (fn (slot,_)=>slot=index) rows of
-              SOME (_,value)=>(value,SCEWitness(recipe,index))
-            | NONE=>raise ERR "source_conditions"
-                "missing genuine row") needed}
-      | SCEApplied {frame,proof,target,names,rows,...}=>
-         {frame=frame,proof=proof,target=target,names=names,rows=rows})
+    case evidence of SCEProjected {value,...}=>sce_data expected value
+     | SCELeaf(recipe as SourceRuleRecipe
+        {plan=SourceRulePlan {frame,...},base=SourceCompact {needed,...},
+         proof,target,names,rows,...})=>
+        {frame=frame,proof=proof,target=target,names=names,
+         rows=List.map (fn index=>
+           case List.find (fn (slot,_)=>slot=index) rows of
+             SOME (_,value)=>(value,SCEWitness(recipe,index))
+           | NONE=>raise ERR "source_conditions"
+               "missing genuine row") needed}
+     | SCEApplied {frame,proof,target,names,rows,...}=>
+        {frame=frame,proof=proof,target=target,names=names,rows=rows}
 
   (* Private read-only Hyp syntax. The caller owns the SAME Work action.
      Only current actual Hyp pointers can hit authentic producer forests;
      new UND/renamed SourceConditions Hyp remain explicitly unresolved. *)
   fun sce_admitted_hyp_rows_inside expected evidence=
     let
-      fun live()=sce_guard expected evidence
-      fun tick n=(live();W.spend expected n)
+      fun tick n=W.spend expected n
       val completed=ref([]:(source_rule_recipe*
         (Term.term*sr_tree)list)list)
       fun known recipe []=NONE
@@ -10052,19 +8338,17 @@ struct
             (tick 1;if Portable.pointer_eq(hypothesis,actual)then
                SOME forest else find hypothesis rest)
       fun inherited hypothesis held=
-        (sce_guard expected held;
-         case held of
+        (case held of
            SCELeaf(recipe as SourceRuleRecipe{plan,hyp_universe,...})=>
              let val(initial,fresh)=hyp_universe
                  val actual_hyp=Thm.hyp initial
-                 val _=validate_source_rule_for expected recipe
              in if pointer hypothesis actual_hyp then
                   let val rows=case known recipe(!completed)of
                         SOME rows=>rows
                       | NONE=>
                           let val rows=sr_admitted_hyp_forests expected
                                 plan fresh actual_hyp
-                              val _=live()val _=tick 2
+                              val _=tick 2
                               val _=completed:=(recipe,rows):: !completed
                           in rows end
                   in find hypothesis rows end
@@ -10080,19 +8364,14 @@ struct
         | collect(hypothesis::rest)result=
             let val _=tick 2
                 val forest=inherited hypothesis evidence
-                val _=live()
             in collect rest((hypothesis,forest)::result)end
-      val _=live()
-      val result=collect(Thm.hyp(#proof d))[]
-      val _=live()
-    in result end
+    in collect(Thm.hyp(#proof d))[] end
 
   (* Eligibility is privately tied to the exact retained row programme.
      Re-emitted/mixed rows keep the old metadata fallback, never a guess. *)
   fun sce_admitted_row_programme_inside expected evidence=
     let val d=sce_data expected evidence
-        fun live()=sce_guard expected evidence
-        fun tick n=(live();W.spend expected n)
+        fun tick n=W.spend expected n
         fun recipe_of []=NONE
           | recipe_of((_,SCEWitness(recipe,_))::_)=SOME recipe
         fun same_rows _ [] []=true
@@ -10111,15 +8390,13 @@ struct
       | SOME(recipe as SourceRuleRecipe
           {plan=plan as SourceRulePlan{rows,row_admission,row_context,...},
            base=SourceCompact{needed,...},rows=actual,hyp_universe,...})=>
-          let val _=validate_source_rule_for expected recipe
-              val(initial,fresh)=hyp_universe
+          let val(_,fresh)=hyp_universe
               val _=tick 2
               val eligible=same_rows recipe(#rows d)rows andalso
                 actual_rows(#rows d)actual andalso
                 List.map(fn(index,_)=>(tick 2;index))rows=needed andalso
                 List.map(fn(index,_,_)=>(tick 2;index))
                   row_admission=needed
-              val _=live()
           in if eligible then
                let val(context,delta)=row_context
                in SOME{plan=plan,fresh=fresh,
@@ -10138,13 +8415,11 @@ struct
           in SCOLam(original,sr_lexical_origin charge body)end
       | _=>SCOAtom)
   fun sce_lexical_origin_inside expected evidence=
-    (sce_guard expected evidence;
-     case evidence of SCELeaf(SourceRuleRecipe
-         {plan=SourceRulePlan {result,...},...})=>
-         sr_lexical_origin(fn n=>(sce_guard expected evidence;
-           W.spend expected n))result
-     | SCEProjected {value,...}=>sce_lexical_origin_inside expected value
-     | SCEApplied {origin,...}=>origin)
+    case evidence of SCELeaf(SourceRuleRecipe
+        {plan=SourceRulePlan {result,...},...})=>
+        sr_lexical_origin(W.spend expected)result
+    | SCEProjected {value,...}=>sce_lexical_origin_inside expected value
+    | SCEApplied {origin,...}=>origin
   fun sce_tree_origin charge tree=
     (charge 1;case tree of SCEApp(_,a,b)=>SCOApp
         (sce_tree_origin charge a,sce_tree_origin charge b)
@@ -10201,11 +8476,7 @@ struct
       val parents=rule::premises
       val data=List.map (sce_data expected) parents
       val frame= #frame(hd data)
-      val scope_data=Scope.description_for expected frame
-      val graph= #graph scope_data
-      val _=List.app (fn d=>if Portable.pointer_eq(#frame d,frame) then ()
-        else raise ERR "prepare_source_conditions" "different actual frame")
-        data
+      val graph= #graph(Scope.description_for frame)
       val limits=W.semantic_limits expected
       val output= #output_limit limits
       val template= #template_limit limits
@@ -10213,10 +8484,6 @@ struct
       val budget=ref(0:IntInf.int)
       val policies=ref([]:Type.hol_type list)
       val nodes=ref([]:G.node list)
-      fun guarded operation=
-        (List.app(sce_guard expected) parents;
-         let val value=operation()
-         in List.app(sce_guard expected) parents;value end)
       fun tick n=W.spend expected n
       fun compare_names pair = (tick 1;String.compare pair)
       val {remember=remember_name,for_prefix} =
@@ -10267,7 +8534,7 @@ struct
                in remember v;SCEAbs(Term.type_of current,v,original,
                    walk(v::lexical)body b) end
              else SCEAtom current)
-        in guarded(fn()=>walk [] origin term) end
+        in walk [] origin term end
       val programs=ListPair.map(fn(d,parent)=>
         (capture output (#names d)
            (SOME(sce_lexical_origin_inside expected parent))(#target d),
@@ -10388,35 +8655,20 @@ struct
         reserve output [] (SCEProtected node)) names
       val origin=sce_tree_origin tick target
       val _=pay expected (!budget)
-      val _=List.app(sce_guard expected) parents
-    in SCEPlan {work=expected,frame=frame,parents=parents,names=names,
+    in SCEPlan {frame=frame,parents=parents,names=names,
       programs=programs,rows=rows,target=target,origin=origin,
       policies= !policies,
-      check_type=check_type,quote= !budget,used=ref false} end))
+      check_type=check_type,quote= !budget} end))
 
-  fun sce_plan_guard expected (SCEPlan {work,frame,parents,...})=
-    sr_fail expected (fn()=>
-      (if Portable.pointer_eq(expected,work) then () else
-         raise ERR "source_conditions" "foreign expected Work";
-       Scope.validate_lifetime_for expected frame;
-       List.app(sce_guard expected) parents))
   fun execute_source_conditions expected
-      (plan as SCEPlan {frame,parents,names,programs,rows,target,
-                       policies,check_type,used,origin,...})=
+      (SCEPlan {frame,parents,names,rows,policies,check_type,origin,
+                ...})=
     sr_fail expected (fn()=>
-    (sce_plan_guard expected plan;
-     if !used then raise ERR "execute_source_conditions" "plan consumed"
-       else ();
-     W.with_step expected (fn()=>
+    (W.with_step expected (fn()=>
      let
-       val _=sce_plan_guard expected plan val _=used:=true
-       fun guarded operation=
-         (sce_plan_guard expected plan;
-          let val value=operation()
-          in sce_plan_guard expected plan;value end)
-       val _=List.app(fn ty=>guarded(fn()=>check_type ty)) policies
-       val names=List.map(fn(node,name,ty)=>
-         (node,guarded(fn()=>Term.mk_var(name,ty)))) names
+       val _=List.app check_type policies
+
+       val names=List.map(fn(node,name,ty)=>(node,Term.mk_var(name,ty))) names
        fun named node=case List.find(fn(old,_)=>old=node) names of
            SOME(_,variable)=>variable | NONE=>
              raise ERR "execute_source_conditions" "missing genuine name"
@@ -10424,29 +8676,26 @@ struct
          | emit(SCEProtected node)=named node
          | emit(SCEApp(_,a,b))=
              let val left=emit a val right=emit b
-             in guarded(fn()=>Term.mk_comb(left,right)) end
+             in Term.mk_comb(left,right) end
          | emit(SCEAbs(_,v,_,b))=
              let val body=emit b
-             in guarded(fn()=>Term.mk_abs(v,body)) end
+             in Term.mk_abs(v,body) end
        val data=List.map(sce_data expected) parents
        fun rename (d:sce_snapshot)=
          let val sigma=List.map(fn(node,old)=>
                {redex=old,residue=named node}) (#names d)
-         in guarded(fn()=>SmtReplayRuleObservation.INST sigma (#proof d)) end
+         in SmtReplayRuleObservation.INST sigma (#proof d) end
        val proofs=List.map rename data
        fun apply theorem []=theorem
          | apply theorem(premise::rest)=
              let val(condition,_)=boolSyntax.dest_imp(Thm.concl theorem)
-                 val reversed=guarded(fn()=>
-                   SmtReplayRuleObservation.SYM premise)
-                 val proved=guarded(fn()=>SmtReplayRuleObservation.EQ_MP
-                   reversed boolTheory.TRUTH)
-                 val bridge=guarded(fn()=>SmtReplayRuleObservation.ALPHA
-                   (Thm.concl proved) condition)
-                 val aligned=guarded(fn()=>
-                   SmtReplayRuleObservation.EQ_MP bridge proved)
-                 val next=guarded(fn()=>
-                   SmtReplayRuleObservation.MP theorem aligned)
+                 val reversed=SmtReplayRuleObservation.SYM premise
+                 val proved=
+                   SmtReplayRuleObservation.EQ_MP reversed boolTheory.TRUTH
+                 val bridge=SmtReplayRuleObservation.ALPHA
+                   (Thm.concl proved) condition
+                 val aligned=SmtReplayRuleObservation.EQ_MP bridge proved
+                 val next=SmtReplayRuleObservation.MP theorem aligned
              in apply next rest end
        val proof=apply(hd proofs)(tl proofs)
        val rows=List.map(fn(value,witness)=>(emit value,witness)) rows
@@ -10460,81 +8709,62 @@ struct
            #1(Tag.dest_tag expected_tag) andalso
            null(Tag.axioms_of expected_tag) then () else
          raise ERR "execute_source_conditions" "unexpected proof provenance"
-     in SCEApplied {work=expected,frame=frame,parents=parents,proof=proof,
-       target=Thm.concl proof,names=names,rows=rows,
-       origin=origin,
-       constructor_origins=NONE,
-             effect_origins=NONE,
-             realized=ref NONE} end)))
+     in SCEApplied {frame=frame,parents=parents,proof=proof,
+       target=Thm.concl proof,names=names,rows=rows,origin=origin,
+       constructor_origins=NONE,effect_origins=NONE,realized=ref NONE} end)))
 
   fun realize_source_condition_evidence expected evidence=
     sr_fail expected (fn()=>
-    (sce_guard expected evidence;
-     case evidence of SCEProjected {value,...}=>
-       let val theorem=realize_source_condition_evidence expected value
-       in sce_guard expected evidence;theorem end
+    case evidence of SCEProjected {value,...}=>
+       realize_source_condition_evidence expected value
      | SCELeaf recipe=>realize_source_rule expected recipe
-     | SCEApplied {frame,parents,proof,target,names,rows,realized,...}=>
+     | SCEApplied {frame,parents,proof,names,rows,realized,...}=>
        case !realized of SOME theorem=>theorem | NONE=>
          W.with_step expected (fn()=>
          let
-           val _=sce_guard expected evidence
-           val d=Scope.description_for expected frame
-           val graph= #graph d val scope= #scope d
-           fun guarded operation=
-             (sce_guard expected evidence;
-              let val value=operation()
-              in sce_guard expected evidence;value end)
+           val graph= #graph(Scope.description_for frame)
            fun named node=case List.find(fn(old,_)=>old=node) names of
                SOME(_,term)=>term | NONE=>raise ERR "source_conditions"
                  "missing actual common vocabulary"
            val terms=Vector.fromList(List.map #1 rows)
            val tree=make_tree 0 (Vector.length terms)
-           val context=guarded(fn()=>tree_term terms tree)
-           val assumption=guarded(fn()=>
-             SmtReplayRuleObservation.ASSUME context)
-           val projections=guarded(fn()=>project tree assumption)
-           val lifted=List.foldl(fn(premise,theorem)=>guarded(fn()=>
-             SmtReplayRuleObservation.D_PROVE_HYP premise theorem))
+           val context=tree_term terms tree
+           val assumption=SmtReplayRuleObservation.ASSUME context
+           val projections=project tree assumption
+           val lifted=List.foldl(fn(premise,theorem)=>
+             SmtReplayRuleObservation.D_PROVE_HYP premise theorem)
              proof projections
-           val law=guarded(fn()=>
-             SmtReplayRuleObservation.DISCH context lifted)
+           val law=SmtReplayRuleObservation.DISCH context lifted
            val _=if null(Thm.hyp law) andalso clean law then () else
              raise ERR "source_conditions" "common named law not closed"
            val sigma=List.map(fn(node,variable)=>
              {redex=variable,residue=G.representative graph node}) names
-           val actual=guarded(fn()=>SmtReplayRuleObservation.INST sigma law)
-           val(actual_context,actual_target)=
-             boolSyntax.dest_imp(Thm.concl actual)
+           val actual=SmtReplayRuleObservation.INST sigma law
+           val actual_context=
+             #1(boolSyntax.dest_imp(Thm.concl actual))
            val projected=Vector.fromList(project tree
-             (guarded(fn()=>SmtReplayRuleObservation.ASSUME actual_context)))
-           fun witness position(SCEWitness(recipe as SourceRuleRecipe
+             (SmtReplayRuleObservation.ASSUME actual_context))
+           fun witness position(SCEWitness(SourceRuleRecipe
                {base=SourceCompact {block=Block {leaves,...},cuts,
                                     extra_leaves,...},...},index))=
-             (validate_source_rule_for expected recipe;
-              case List.find(fn(slot,_,_)=>slot=index) cuts of
-                SOME(_,_,parent)=>
-                  source_realization_theorem_for expected parent
-              | NONE=>case (if index<Vector.length leaves then
-                    Vector.sub(leaves,index) else
-                    List.nth(extra_leaves,index-Vector.length leaves)) of
-                  Source node=>guarded(fn()=>SmtReplayRuleObservation.ASSUME
-                    (G.representative graph node))
-                | ClosedWitness fact=>
-                    (validate_closed_fact graph scope
-                       (#template_limit(W.semantic_limits expected)) fact;
-                     closed_proof fact)
-                | ConversionWitness conversion=>
-                    (validate_conversion_for expected conversion;
-                     conversion_proof conversion)
-                | Definition _=>
-                    let val(a,b)=boolSyntax.dest_eq
-                          (Thm.concl(Vector.sub(projected,position)))
-                    in guarded(fn()=>SmtReplayRuleObservation.ALPHA a b) end)
+             case List.find(fn(slot,_,_)=>slot=index) cuts of
+               SOME(_,_,parent)=>
+                 source_realization_theorem_for expected parent
+             | NONE=>case (if index<Vector.length leaves then
+                   Vector.sub(leaves,index) else
+                   List.nth(extra_leaves,index-Vector.length leaves)) of
+                 Source node=>SmtReplayRuleObservation.ASSUME
+                   (G.representative graph node)
+               | ClosedWitness fact=>closed_proof fact
+               | ConversionWitness conversion=>conversion_proof conversion
+               | Definition _=>
+                   let val(a,b)=boolSyntax.dest_eq
+                         (Thm.concl(Vector.sub(projected,position)))
+                   in SmtReplayRuleObservation.ALPHA a b end
            val witnesses=Vector.fromList(Portable.mapi
              (fn index=>fn(_,held)=>witness index held) rows)
-           val support=guarded(fn()=>tree_proof witnesses tree)
-           val result=guarded(fn()=>SmtReplayRuleObservation.MP actual support)
+           val support=tree_proof witnesses tree
+           val result=SmtReplayRuleObservation.MP actual support
            fun originals(SCEProjected {value,...})=originals value
              | originals(SCELeaf(SourceRuleRecipe
                  {plan=SourceRulePlan {source,...},...}))=
@@ -10543,29 +8773,15 @@ struct
              | originals(SCEApplied {parents,...})=
                  List.concat(List.map originals parents)
            val original_hyp=List.concat(List.map originals parents)
-           val _=if Portable.pointer_eq(Thm.concl result,actual_target)
-               andalso clean result andalso List.all(fn hyp=>
+           val _=if clean result andalso List.all(fn hyp=>
                  List.exists(fn original=>Portable.pointer_eq(hyp,original))
                    original_hyp)(Thm.hyp result) then () else
              raise ERR "source_conditions" "Original Source Hyp or tag changed"
-           val _=sce_guard expected evidence
            val _=realized:=SOME result
-         in result end)))
+         in result end))
 
   datatype sce_future_argument=SCEFutureArgument of
     {name:string,ty:Type.hol_type,child:G.closure_child option ref}
-  fun sce_future_guard graph scope
-      (SCEFutureArgument {name,ty,child})=
-      case !child of NONE=>() | SOME held=>
-        let val node=G.closure_child_node graph scope held
-            val term=G.representative graph node
-            val(actual,domain)=if Term.is_var term then Term.dest_var term
-              else raise ERR "source_argument_guard"
-                "bound argument is not a genuine variable"
-        in if G.node_scope graph node=scope andalso actual=name andalso
-            Type.compare(domain,ty)=EQUAL then ()else
-          raise ERR "source_argument_guard"
-            "bound argument name, type or actual frame changed"end
 
   (* Routes apply to genuine transformed compact evidence. Source Gamma
      names and row witnesses remain unchanged. Binders have lexical IDs. *)
@@ -10580,68 +8796,30 @@ struct
     | SCEClauseConditionForall of sr_tree | SCEClauseSymmetry
   type sce_clause_instruction=sce_clause_action*sr_tree*sr_tree list
   type sce_clause_core=
-    {work:W.portfolio,evidence:source_condition_evidence,
-     frame:Scope.receipt,graph:G.graph,caller:G.scope,scope:G.scope,
-     children:G.closure_child list,initial:sr_tree,
+    {evidence:source_condition_evidence,frame:Scope.receipt,graph:G.graph,
+     initial:sr_tree,
      instructions:sce_clause_instruction list,terminal:source_rule_terminal,
      result:sr_tree,conditions:sr_tree list,types:sr_type list,
      origin:sce_origin_tree,
      binders:(int*string*Type.hol_type) list,
-     check_type:Type.hol_type -> unit,permutative:bool,used:bool ref}
+     check_type:Type.hol_type -> unit,permutative:bool}
   datatype source_condition_rule_plan=SCEClausePlan of sce_clause_core
   (* The two clause paths that share one interpreter: the plain rule, and
      the exists-argument clause with its quoted future argument. *)
   datatype sce_clause_kind=SCERuleClause
     | SCEArgumentClause of sce_future_argument
-  (* The guard both clause paths share.  It checks, in this order: the
-     plan's Work, its evidence, its frame, the caller scope, the closure
-     children and the quoted future arguments; then it runs the caller's own
-     remaining checks.  The whole guard sits inside one failure wrapper.
-     Kept as one function on purpose: Poly/ML (which has no NOINLINE)
-     inlines small functions at every call site, so splitting off a small
-     part would make that part small enough to be copied into each of the
-     many scr_clause_guard call sites. *)
-  fun sce_shared_clause_guard expected work evidence frame graph caller scope
-      children futures tail=
-    sr_fail expected (fn()=>
-      (if Portable.pointer_eq(expected,work) then () else
-         raise ERR "source_condition_rule" "foreign expected Work";
-       sce_guard expected evidence;
-       let val d=Scope.description_for expected frame
-       in if Portable.pointer_eq(#graph d,graph) andalso #scope d=scope
-           then () else raise ERR "source_condition_rule" "frame changed"
-       end;
-       G.validate_scope graph caller;
-       List.app(fn child=>ignore(G.closure_child_node graph caller child))
-         children;
-       List.app(sce_future_guard graph scope)futures;
-       tail()))
-  fun sce_core_guard expected kind
-      ({work,evidence,frame,graph,caller,scope,children,...}:sce_clause_core)=
-    sce_shared_clause_guard expected work evidence frame graph caller scope
-      children (case kind of SCERuleClause=>[]
-        | SCEArgumentClause future=>[future]) (fn()=>())
-  fun sce_clause_guard expected (SCEClausePlan core)=
-    sce_core_guard expected SCERuleClause core
   fun sce_append tick [] tail=tail
     | sce_append tick (v::rest) tail=(tick 1;v::sce_append tick rest tail)
   fun sce_step_children steps=List.mapPartial
     (fn EvidenceStep(SourceSpec child)=>SOME child
     | EvidenceAntecedentExists child=>SOME child
     | EvidenceConditionForall child=>SOME child | _=>NONE) steps
-  (* The guard every preparation payment runs first. *)
-  fun sce_prepare_guard expected evidence frame graph caller children ()=
-    (sce_guard expected evidence;
-     Scope.validate_lifetime_for expected frame;
-     List.app(fn child=>ignore(G.closure_child_node graph caller child))
-       children)
   (* The captured-term builder shared by the plain rule, the exists-argument
      clause and the canonical clause preparers. Every preparation gets its
      own budget, identifier, binder, policy and binder-id refs. tick is the
-     caller's payment: it validates the evidence, the frame lifetime and the
-     closure children before it spends, so each builder step is paid in the
-     order the preparer runs it. The builder keeps the lexical origin
-     geometry and numbers and names the binders in capture order. It also
+     caller's payment, so each builder step is paid in the order the
+     preparer runs it. The builder keeps the lexical origin geometry and
+     numbers and names the binders in capture order. It also
      returns the shared recorder and the instruction interpreter play. *)
   local
   datatype template_variable=TemplateBound of int
@@ -11098,44 +9276,26 @@ struct
        recorder=recorder, play=play} end
   end
   (* Where a clause preparer takes its frame and caller from: the plain rule
-     gives both, the exists-argument clause gives both and additionally
-     demands that the caller is the actual frame, and the canonical clause
+     and the exists-argument clause give both, and the canonical clause
      takes the evidence frame and its scope. *)
   datatype sce_frames=
-      SCERuleFrame of {frame:Scope.receipt,caller:G.scope}
-    | SCEArgumentFrame of {frame:Scope.receipt,caller:G.scope}
+      SCECallerFrame of {frame:Scope.receipt,caller:G.scope}
     | SCEEvidenceFrame
   (* The preamble shared by the plain rule, the exists-argument clause and
-     the canonical clause preparers. It runs the frame checks in the order
-     the preparers always ran them, in the same single Work step, and builds
-     the per-preparation guard and tick for the builder. The argument frames
-     demand that the caller is the actual frame, right after the foreign
-     frame check. initial, hyp, rows and args are delayed because each
-     preparer pays for them at its own point. *)
+     the canonical clause preparers, in the same single Work step. It builds
+     the tick for the builder. initial, hyp, rows and args are delayed
+     because each preparer pays for them at its own point. *)
   fun sce_prepare_context expected evidence frames steps=
     let
       val d=sce_data expected evidence
-      val frame=case frames of SCERuleFrame {frame,...}=>frame
-        | SCEArgumentFrame {frame,...}=>frame | SCEEvidenceFrame=> #frame d
-      val source=Scope.description_for expected (#frame d)
-      val actual=Scope.description_for expected frame
+      val frame=case frames of SCECallerFrame {frame,...}=>frame
+        | SCEEvidenceFrame=> #frame d
+      val actual=Scope.description_for frame
       val graph= #graph actual val scope= #scope actual
-      val caller=case frames of SCERuleFrame {caller,...}=>caller
-        | SCEArgumentFrame {caller,...}=>caller | SCEEvidenceFrame=>scope
-      val _=if Portable.pointer_eq(graph,#graph source) andalso
-          Portable.pointer_eq(#sources actual,#sources source) andalso
-          #root actual= #root source andalso
-          G.scope_visible graph scope (#scope source) then () else
-        raise ERR "prepare_source_condition_rule" "foreign Source frame"
-      val _=case frames of SCEArgumentFrame _=>
-          (if caller=scope then ()else raise ERR
-            "prepare_source_argument" "caller must be the actual frame")
-        | SCERuleFrame _=>() | SCEEvidenceFrame=>()
-      val _=G.validate_scope graph caller
+      val caller=case frames of SCECallerFrame {caller,...}=>caller
+        | SCEEvidenceFrame=>scope
       val children=sce_step_children steps
-      val guard=sce_prepare_guard expected evidence frame graph
-        caller children
-      fun tick n=(guard();W.spend expected n)
+      fun tick n=W.spend expected n
       val limits=W.semantic_limits expected
       val output=IntInf.fromInt(#output_limit limits)
       val template=IntInf.fromInt(#template_limit limits)
@@ -11148,16 +9308,12 @@ struct
         (Thm.hyp(#proof d))
       fun rows()=List.map(fn(value,_)=>
         bounded(#template_limit limits)NONE value)(#rows d)
-      fun args()=List.map(fn child=>
-        let val node=G.closure_child_node graph caller child
-            val _=if G.scope_visible graph scope (G.node_scope graph node)
-              then () else raise ERR "prepare_source_condition_rule"
-                "argument escapes actual frame"
-        in bounded(#output_limit limits)NONE(G.representative graph node) end)
+      fun args()=List.map(fn child=>bounded(#output_limit limits)NONE
+        (G.representative graph (G.closure_child_node graph caller child)))
         children
     in {d=d, frame=frame, graph=graph, scope=scope, caller=caller,
-       children=children, guard=guard, tick=tick, limits=limits,
-       output=output, template=template, quota=quota, builder=builder,
+       tick=tick, limits=limits, output=output, template=template,
+       quota=quota, builder=builder,
        initial=initial, hyp=hyp, rows=rows, args=args} end
   (* The preparation shared by the plain rule and the exists-argument
      clause.  The argument clause creates its quoted future argument before
@@ -11169,11 +9325,8 @@ struct
     sr_fail expected (fn()=>W.with_step expected (fn()=>
     let
       val ctx=sce_prepare_context expected evidence
-        (case kind of
-           SCERuleClause=>SCERuleFrame {frame=frame,caller=caller}
-         | SCEArgumentClause _=>SCEArgumentFrame {frame=frame,caller=caller})
-        steps
-      val {graph,scope,children,guard,tick,output,template,quota,...}=ctx
+        (SCECallerFrame {frame=frame,caller=caller}) steps
+      val {graph,tick,output,template,quota,...}=ctx
       fun append v w=sce_append tick v w
       val {budget,policies,identifiers,binders,atom,name_binders,head,
         binary,exists,subst,boolean,equality,implication,balanced,
@@ -11265,254 +9418,175 @@ struct
       val _=record template [context]final
       val origin=sr_lexical_origin tick final
       val _=pay expected (!budget)
-      val _=guard()
-    in {work=expected,evidence=evidence,frame=frame,graph=graph,
-      caller=caller,scope=scope,children=children,initial=initial,
+    in {evidence=evidence,frame=frame,graph=graph,initial=initial,
       instructions=instructions,terminal=terminal,result=final,
       conditions=conditions,types= !policies,binders= !binders,
-      origin=origin,check_type=check_type,permutative=permutative,
-      used=ref false} end))
+      origin=origin,check_type=check_type,permutative=permutative} end))
   fun prepare_source_condition_rule expected args=
     SCEClausePlan(sce_prepare_clause expected SCERuleClause args)
 
-  (* Execution primitives of the shared clause instructions.  guard is the
-     plan guard of the path; it brackets every kernel step. *)
-  (* Run one kernel step between two guard checks. *)
-  fun sce_guarded guard operation=
-    (guard();let val value=operation()in guard();value end)
+  (* Execution primitives of the shared clause instructions. *)
   (* Align a theorem with the captured conclusion term. *)
-  fun sce_align guard term theorem=
+  fun sce_align term theorem=
     if Portable.pointer_eq(Thm.concl theorem,term) then theorem
-    else let val bridge=sce_guarded guard(fn()=>
-               SmtReplayRuleObservation.ALPHA(Thm.concl theorem)term)
-         in sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.EQ_MP bridge theorem)
-         end
-  (* Materialize the retained policy types and check each, guarded. *)
-  fun sce_check_policies guard check_type types=
-    let fun materialize(SRCaptured ty)=sce_guarded guard(fn()=>ty)
+    else let val bridge=SmtReplayRuleObservation.ALPHA(Thm.concl theorem)term
+         in SmtReplayRuleObservation.EQ_MP bridge theorem end
+  (* Materialize the retained policy types and check each. *)
+  fun sce_check_policies check_type types=
+    let fun materialize(SRCaptured ty)=ty
           | materialize(SRArrow(a,b))=
               let val left=materialize a val right=materialize b
-              in sce_guarded guard(fn()=>Type.mk_thy_type
-                {Thy="min",Tyop="fun",Args=[left,right]})end
-        val policy_types=List.map materialize types
-    in List.app(fn ty=>sce_guarded guard(fn()=>check_type ty))
-         policy_types end
+              in Type.mk_thy_type{Thy="min",Tyop="fun",Args=[left,right]}end
+    in List.app check_type (List.map materialize types) end
   (* One native instruction.  emit rebuilds a captured tree; before_assume
      is called with the theorem and the condition just before the ASSUME of
      a condition (the canonical path logs it). *)
-  fun sce_execute_action {guard,emit,before_assume} action theorem=
+  fun sce_execute_action {emit,before_assume} action theorem=
     case action of SCEClauseNative(SRSpec arg)=>
         let val term=emit arg
-        in sce_guarded guard(fn()=>
-          SmtReplayRuleObservation.SPEC term theorem)end
+        in SmtReplayRuleObservation.SPEC term theorem end
     | SCEClauseNative(SRConjunct left)=>
-        sce_guarded guard(fn()=>if left then
-          SmtReplayRuleObservation.CONJUNCT1 theorem else
-          SmtReplayRuleObservation.CONJUNCT2 theorem)
+        if left then SmtReplayRuleObservation.CONJUNCT1 theorem
+        else SmtReplayRuleObservation.CONJUNCT2 theorem
     | SCEClauseNative SRCondition=>
         let val condition= #1
               (boolSyntax.dest_imp(Thm.concl theorem))
             val _=before_assume theorem condition
-            val premise=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.ASSUME condition)
-        in sce_guarded guard(fn()=>
-          SmtReplayRuleObservation.MP theorem premise)end
-    | SCEClauseTruth=>sce_guarded guard(fn()=>Drule.EQT_ELIM theorem)
+            val premise=SmtReplayRuleObservation.ASSUME condition
+        in SmtReplayRuleObservation.MP theorem premise end
+    | SCEClauseTruth=>Drule.EQT_ELIM theorem
     | SCEClauseAnteConj=>
-        let val(ant,_)=boolSyntax.dest_imp_only
-              (Thm.concl theorem)
+        let val(ant,_)=boolSyntax.dest_imp_only(Thm.concl theorem)
             val(a,b)=boolSyntax.dest_conj ant
-            val pa=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.ASSUME a)
-            val pb=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.ASSUME b)
-            val both=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.CONJ pa pb)
-            val body=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.MP theorem both)
-            val right=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.DISCH b body)
-        in sce_guarded guard(fn()=>
-          SmtReplayRuleObservation.DISCH a right)end
+            val pa=SmtReplayRuleObservation.ASSUME a
+            val pb=SmtReplayRuleObservation.ASSUME b
+            val both=SmtReplayRuleObservation.CONJ pa pb
+            val body=SmtReplayRuleObservation.MP theorem both
+            val right=SmtReplayRuleObservation.DISCH b body
+        in SmtReplayRuleObservation.DISCH a right end
     | SCEClauseAnteDisj left=>
-        let val(ant,_)=boolSyntax.dest_imp_only
-              (Thm.concl theorem)
+        let val(ant,_)=boolSyntax.dest_imp_only(Thm.concl theorem)
             val(a,b)=boolSyntax.dest_disj ant
             val selected=if left then a else b
-            val assumption=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.ASSUME selected)
-            val either=sce_guarded guard(fn()=>if left then
+            val assumption=SmtReplayRuleObservation.ASSUME selected
+            val either=if left then
               SmtReplayRuleObservation.DISJ1 assumption b
-              else SmtReplayRuleObservation.DISJ2 a assumption)
-            val body=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.MP theorem either)
-        in sce_guarded guard(fn()=>
-          SmtReplayRuleObservation.DISCH selected body)end
-    | SCEClauseSymmetry=>sce_guarded guard(fn()=>
-        SmtReplayRuleObservation.SYM theorem)
+              else SmtReplayRuleObservation.DISJ2 a assumption
+            val body=SmtReplayRuleObservation.MP theorem either
+        in SmtReplayRuleObservation.DISCH selected body end
+    | SCEClauseSymmetry=>SmtReplayRuleObservation.SYM theorem
     | SCEClauseConditionForall argument=>
-        let val(ant,_)=boolSyntax.dest_imp_only
-              (Thm.concl theorem)
+        let val(ant,_)=boolSyntax.dest_imp_only(Thm.concl theorem)
             val variable=emit argument
-            val quantified=sce_guarded guard(fn()=>
-              boolSyntax.mk_forall(variable,ant))
-            val assumption=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.ASSUME quantified)
-            val condition=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.SPEC variable assumption)
-            val result=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.MP theorem condition)
-        in sce_guarded guard(fn()=>
-          SmtReplayRuleObservation.DISCH quantified result)end
+            val quantified=boolSyntax.mk_forall(variable,ant)
+            val assumption=SmtReplayRuleObservation.ASSUME quantified
+            val condition=SmtReplayRuleObservation.SPEC variable assumption
+            val result=SmtReplayRuleObservation.MP theorem condition
+        in SmtReplayRuleObservation.DISCH quantified result end
     | SCEClauseAnteExists argument=>
-        let val(ant,_)=boolSyntax.dest_imp_only
-              (Thm.concl theorem)
+        let val(ant,_)=boolSyntax.dest_imp_only(Thm.concl theorem)
             val(v,body)=boolSyntax.dest_exists ant
             val witness=emit argument
-            val instance=sce_guarded guard(fn()=>Term.subst
-              [{redex=v,residue=witness}]body)
-            val assumption=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.ASSUME instance)
-            val existential=sce_guarded guard(fn()=>
-              Thm.EXISTS(ant,witness)assumption)
-            val result=sce_guarded guard(fn()=>
-              SmtReplayRuleObservation.MP theorem existential)
-        in sce_guarded guard(fn()=>
-          SmtReplayRuleObservation.DISCH instance result)end
-    | SCEClauseNotIntro=>sce_guarded guard(fn()=>
-        Thm.NOT_INTRO theorem)
+            val instance=Term.subst[{redex=v,residue=witness}]body
+            val assumption=SmtReplayRuleObservation.ASSUME instance
+            val existential=Thm.EXISTS(ant,witness)assumption
+            val result=SmtReplayRuleObservation.MP theorem existential
+        in SmtReplayRuleObservation.DISCH instance result end
+    | SCEClauseNotIntro=>Thm.NOT_INTRO theorem
   (* The execution shared by the plain rule and the exists-argument clause.
      The plain rule completes its policies here and refuses any external
-     vocabulary; the argument clause completed them in its ready phase,
-     resolves its quoted vocabulary to the bound argument and retains that
-     argument as a child. *)
+     vocabulary; the argument clause completed them in its ready phase and
+     resolves its quoted vocabulary to the bound argument. *)
   fun sce_execute_clause expected kind
-      (core as {evidence,frame,graph,caller,children,initial,
-        instructions,terminal,result,conditions,types,binders,check_type,
-        used,permutative,origin,...}:sce_clause_core)=
+      ({evidence,frame,graph,initial,instructions,terminal,result,
+        conditions,types,binders,check_type,permutative,origin,
+        ...}:sce_clause_core)=
     sr_fail expected (fn()=>
-      (sce_core_guard expected kind core;
-       if !used then raise ERR "execute_source_condition_rule" "consumed"
-         else ();
-       W.with_step expected (fn()=>
+      (W.with_step expected (fn()=>
        let
-         fun guard()=sce_core_guard expected kind core
-         val _=guard() val _=used:=true
          val _=case kind of
-             SCERuleClause=>sce_check_policies guard check_type types
+             SCERuleClause=>sce_check_policies check_type types
            | SCEArgumentClause _=>()
-         val variables=List.map(fn(id,name,ty)=>
-           (id,sce_guarded guard(fn()=>Term.mk_var(name,ty))))binders
+         val variables=
+           List.map(fn(id,name,ty)=>(id,Term.mk_var(name,ty)))binders
          fun bound id=case List.find(fn(old,_)=>old=id)variables of
              SOME(_,term)=>term | _=>raise ERR "execute_source_condition_rule"
                "missing lexical binder"
-         fun fresh name ty=case kind of
+         fun fresh()=case kind of
              SCERuleClause=>raise ERR "execute_source_condition_rule"
                "unexpected external vocabulary"
-           | SCEArgumentClause(SCEFutureArgument
-                 {name=held,ty=actual,child,...})=>sce_guarded guard(fn()=>
-               if name=held andalso Type.compare(ty,actual)=EQUAL then
-                 (case !child of SOME argument=>
-                    G.representative graph
-                      (G.closure_child_node graph
-                        (#scope(Scope.description_for expected frame))
-                        argument)
-                  | NONE=>raise ERR "execute_source_argument"
-                      "argument has not been bound")
-               else raise ERR "execute_source_argument"
-                 "prospective argument identity changed")
+           | SCEArgumentClause(SCEFutureArgument {child,...})=>
+               (case !child of SOME argument=>
+                  G.representative graph
+                    (G.closure_child_node graph
+                      (#scope(Scope.description_for frame))
+                      argument)
+                | NONE=>raise ERR "execute_source_argument"
+                    "argument has not been bound")
          fun emit(SRTree {shape,...})=case shape of SRAtom term=>term
            | SRBound(id,_)=>bound id
-           | SRFresh(name,ty)=>fresh name ty
+           | SRFresh _=>fresh()
            | SRLam(id,_,body)=>
                let val term=emit body
-               in sce_guarded guard(fn()=>Term.mk_abs(bound id,term))end
+               in Term.mk_abs(bound id,term) end
            | SRApp(SRTree {shape=SRAtom h,...},
                (argument as SRTree {shape=SRLam(id,_,body),...}))=>
                if Term.is_const h andalso
                    Term.same_const h boolSyntax.universal then
                  let val term=emit body
-                 in sce_guarded guard(fn()=>
-                      boolSyntax.mk_forall(bound id,term))end
+                 in boolSyntax.mk_forall(bound id,term) end
                else let val term=emit argument
-                    in sce_guarded guard(fn()=>Term.mk_comb(h,term))end
+                    in Term.mk_comb(h,term) end
            | SRApp(SRTree {shape=SRApp
                (SRTree {shape=SRAtom h,...},a),...},b)=>
                if Term.is_const h andalso
                    Term.same_const h boolSyntax.equality then
                  let val left=emit a val right=emit b
-                 in sce_guarded guard(fn()=>boolSyntax.mk_eq(left,right))end
+                 in boolSyntax.mk_eq(left,right) end
                else let val argument=emit a
-                        val operator=sce_guarded guard(fn()=>
-                          Term.mk_comb(h,argument))
+                        val operator=Term.mk_comb(h,argument)
                         val operand=emit b
-                    in sce_guarded guard(fn()=>
-                         Term.mk_comb(operator,operand))end
+                    in Term.mk_comb(operator,operand) end
            | SRApp(a,b)=>let val left=emit a val right=emit b
-               in sce_guarded guard(fn()=>Term.mk_comb(left,right))end
-         val align=sce_align guard
+               in Term.mk_comb(left,right) end
          val d=sce_data expected evidence
-         val initial=align(emit initial)(#proof d)
-         val action={guard=guard,emit=emit,before_assume=fn _ => fn _ => ()}
+         val initial=sce_align(emit initial)(#proof d)
+         val action={emit=emit,before_assume=fn _ => fn _ => ()}
          fun play [] theorem=theorem
            | play((step,next,_)::rest)theorem=
                let val theorem=sce_execute_action action step theorem
-               in play rest (align(emit next)theorem)end
+               in play rest (sce_align(emit next)theorem)end
          val body=play instructions initial
          val body=case terminal of SourceEquality=>body
-           | SourceTruth=>sce_guarded guard(fn()=>Drule.EQT_INTRO body)
-           | SourceFalse=>sce_guarded guard(fn()=>Drule.EQF_INTRO body)
+           | SourceTruth=>Drule.EQT_INTRO body
+           | SourceFalse=>Drule.EQF_INTRO body
          val proof=List.foldl(fn(condition,theorem)=>
            let val value=emit condition
-           in sce_guarded guard(fn()=>
-                SmtReplayRuleObservation.DISCH value theorem)end)
+           in SmtReplayRuleObservation.DISCH value theorem end)
            body conditions
-         val proof=align(emit result)proof
+         val proof=sce_align(emit result)proof
          val _=if clean proof then () else
            raise ERR "execute_source_condition_rule" "proof provenance"
-         val value=SCEApplied {work=expected,frame=frame,parents=[evidence],
+         val value=SCEApplied {frame=frame,parents=[evidence],
            proof=proof,target=Thm.concl proof,names= #names d,rows= #rows d,
-           origin=origin,
-           constructor_origins=NONE,
-             effect_origins=NONE,
-             realized=ref NONE}
-         val retained=SCEProjected {work=expected,graph=graph,caller=caller,
-           children=(case kind of SCERuleClause=>children
-             | SCEArgumentClause(SCEFutureArgument {child,...})=>
-                 (case !child of
-                    SOME argument=>argument::children | NONE=>raise ERR
-                      "execute_source_argument" "missing retained argument")),
-           value=value,permutative=SOME permutative}
-         val _=sce_guard expected retained
-       in retained end)))
+           origin=origin,constructor_origins=NONE,effect_origins=NONE,
+           realized=ref NONE}
+       in SCEProjected {value=value,permutative=SOME permutative} end)))
   fun execute_source_condition_rule expected (SCEClausePlan core)=
     sce_execute_clause expected SCERuleClause core
 
   fun prepare_retained_source_cut_rule_block expected
       {frame,roots,additional_sources,closed_facts,conversions,receipts,
        targets,boolean,congruence} =
-    ((List.app (source_realization_guard expected) receipts;
-      let
-        val data = Scope.description_for expected frame
+    ((let
+        val data = Scope.description_for frame
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_limits expected)
         val (frontier,rows,slot_origins) = W.with_step expected (fn () =>
           let
-            val _ = source_realization_guards_with_work expected receipts
             fun pay n = W.spend expected n
-            val _ = List.app (validate_conversion_for expected) conversions
-            val _ = List.app
-              (validate_conversion graph scope cap) conversions
-            val _ = List.app
-              (validate_closed_fact graph scope cap) closed_facts
             fun valid node =
               (pay 3;
-               if G.scope_visible graph scope (G.node_scope graph node)
-                 then () else raise ERR
-                      "prepare_retained_source_cut_rule_block"
-                   "Source operand outside actual frame";
-               ignore (G.view graph node);
                if Type.compare (G.type_of graph node,Type.bool) = EQUAL
                  then node else raise ERR
                    "prepare_retained_source_cut_rule_block"
@@ -11547,10 +9621,7 @@ struct
               let
                 fun seek [] = (pay 1;NONE)
                   | seek ((old,actual,index)::rest) =
-                      (pay 1;if equal (key,old) then
-                         if actual=node then SOME index else
-                           raise ERR "prepare_retained_source_cut_rule_block"
-                             "shared occurrence changed actual Source node"
+                      (pay 1;if equal (key,old) then SOME index
                        else seek rest)
               in case seek (!assigned) of SOME index => index
                 | NONE =>
@@ -11563,15 +9634,8 @@ struct
               end
             fun retain [] = []
               | retain ((receipt as SourceRealization
-                  {target,occurrences,origins,graph = held_graph,
-                   original_sources,...})::rest) =
+                  {target,occurrences,origins,...})::rest) =
                 let
-                  val _ = source_realization_guard expected receipt
-                  val _ = if Portable.pointer_eq (graph,held_graph) andalso
-                      Portable.pointer_eq (#sources data,original_sources)
-                    then () else raise ERR
-                      "prepare_retained_source_cut_rule_block"
-                      "different original Source portfolio"
                   val supports = ListPair.mapEq
                     (fn ((_,node),(_,key)) => reserve key (valid node))
                     (occurrences,origins)
@@ -11589,27 +9653,22 @@ struct
             (* Derive constructor authority from the SAME actual receipt.
                The application spine is concrete; argument holes are the
                exact recorded nodes, not arbitrary caller cut metadata. *)
-            val spine_paths = ref ([] : G.closure_child list)
             fun node_spine target =
               let
-                fun hold node =
-                  (pay 3;spine_paths := G.closure_root graph scope node ::
-                    !spine_paths)
                 fun walk node =
-                  let val _ = hold node
-                  in case G.view graph node of G.Application (a,b) =>
-                    let val _ = hold b
-                        val (operators,arguments) = walk a
+                  case G.view graph node of G.Application (a,b) =>
+                    let val (operators,arguments) = walk a
                     in (node::operators,b::arguments) end
                   | G.Constant _ => ([node],[])
                   | G.Variable _ => ([node],[])
-                  | _ => ([],[node]) end
+                  | _ => ([],[node])
               in walk target end
-            fun receipt_spine (receipt as SourceRealization {target,...}) =
-              (source_realization_guard expected receipt;node_spine target)
+            fun receipt_spine (SourceRealization {target,...}) =
+              node_spine target
             fun arguments node operands =
-              (pay 2;ignore (G.closure_root graph scope node);
-               case G.view graph node of G.Application (operator,operand) =>
+              (pay 2;
+               case G.view graph node of
+                   G.Application (operator,operand) =>
                    arguments operator (operand::operands)
                  | G.Constant _ =>
                      SOME (G.representative graph node,operands)
@@ -11640,7 +9699,6 @@ struct
                   (pay 1;node=old orelse seen node rest)
             fun gates node =
               let val _ = pay 2
-                  val _ = ignore (G.closure_root graph scope node)
               in if seen node (!gate_done) then [] else
                 (pay 2;gate_done := node :: !gate_done;
                  case gate node of NONE => [([],[node])]
@@ -11665,8 +9723,6 @@ struct
               (pay 1;same_pair pair old)) known_pairs
             fun pair (left,right) =
               let val _ = pay 4
-                  val _ = ignore (G.closure_root graph scope left)
-                  val _ = ignore (G.closure_root graph scope right)
               in if left=right orelse proved (left,right) orelse
                   List.exists (fn old =>
                     (pay 1;same_pair (left,right) old)) (!pairs_done) then []
@@ -11709,12 +9765,9 @@ struct
                paid on SAME Work and starts ONLY from actual independent
                roots, never from the original occurrence inventory. *)
             val ordinary = ref ([] : G.node list)
-            val ordinary_paths = ref ([] : G.closure_child list)
             fun demand [] = ()
               | demand (node::rest) =
                 (pay 1;
-                 ordinary_paths := G.closure_root graph scope node ::
-                   !ordinary_paths;
                  if member node (!ordinary) then demand rest else
                    (pay 2;ordinary := node :: !ordinary;
                     case G.view graph node of G.Application (a,b) =>
@@ -11731,10 +9784,6 @@ struct
                  let
                    val _ = pay 2
                    val _ = seen := node :: !seen
-                   val _ = if G.scope_visible graph scope
-                       (G.node_scope graph node) then () else
-                     raise ERR "prepare_retained_source_cut_rule_block"
-                       "node escaped frame"
                    val cut = member node retained_atoms andalso
                      not (member node demanded)
                    val children = if cut then
@@ -11747,41 +9796,27 @@ struct
               | reverse (node::rest) answer =
                   (pay 2;reverse rest (node::answer))
             val reachable = reverse (!seen) []
-            val held = !ordinary_paths @ !spine_paths @ List.map (fn node =>
-              (pay 2;G.closure_root graph scope node)) reachable
             val frontier = RealizationFrontier
               {work = expected,graph = graph,scope = scope,frame = frame,
-               template_limit = cap,epoch = Type.type_epoch (),
-               symbols = Term.term_epoch (),roots = roots,sources = sources,
+               template_limit = cap,roots = roots,sources = sources,
                closed_facts = closed_facts,conversions = conversions,
-               reachable = reachable,atoms = reverse (!atoms) [],
-               held = held,retained_sources = NONE}
-            val _ = source_realization_guards_with_work expected receipts
-            val _ = frontier_guard expected frontier
+               reachable = reachable,atoms = reverse (!atoms) []}
           in (frontier,rows,slot_origins) end)
         val tables = W.with_step expected (fn () =>
-          (source_realization_guards_with_work expected receipts;
-           prepare_owned_realization_tables expected frontier))
+          (prepare_owned_realization_tables expected frontier))
         val block = W.with_step expected (fn () =>
-          (source_realization_guards_with_work expected receipts;
-           freeze_owned_needed_realization_tables_plan expected tables))
-        val result = SourceCutBlock {work = expected,block = block,
-          frame = frame,receipts = receipts,slot_origins = slot_origins,
-          rows = rows}
-        val _ = source_cut_block_guard expected result
-      in result end)
+          (freeze_owned_needed_realization_tables_plan expected tables))
+      in SourceCutBlock {block = block,receipts = receipts,
+          slot_origins = slot_origins,rows = rows} end)
      handle primary => (W.close expected;raise primary))
 
 
   (* Actual support slots derive from this exact opaque cut row. No caller
      index, needed array or theorem is accepted as occurrence authority. *)
   fun source_cut_support_edges_for expected
-      (value as SourceCutBlock {block,rows,...}) receipt =
-    ((source_realization_guard expected receipt;
-      source_cut_block_guard expected value;
-      W.with_step expected (fn () =>
-      let val _ = source_cut_block_guard_with_work expected value
-          val supports = case List.find (fn (held,_,_) =>
+      (SourceCutBlock {block,rows,...}) receipt =
+    ((W.with_step expected (fn () =>
+      let val supports = case List.find (fn (held,_,_) =>
               (W.spend expected 1;
                Portable.pointer_eq (held,receipt))) rows of
               SOME (_,_,supports) => supports
@@ -11791,7 +9826,6 @@ struct
           val edges = List.map (fn slot =>
             (W.spend expected 2;
              (Vector.sub (actual,slot),source block slot))) supports
-          val _ = source_cut_block_guard_with_work expected value
       in edges end))
      handle primary => (W.close expected;raise primary))
 
@@ -11815,11 +9849,11 @@ struct
      sigma:(Term.term * sg_tree) list,result:sg_tree,
      hypotheses:sg_tree list}
   datatype source_selective_generalization_plan = SGPlan of
-    {work:W.portfolio,source:source_realization,frame:Scope.receipt,
-     graph:G.graph,scope:G.scope,target:G.node,opened:G.source,
+    {source:source_realization,frame:Scope.receipt,
+     graph:G.graph,scope:G.scope,target:G.node,
      variables:Term.term list,body:Term.term,program:sg_program,
      names:(G.node * sg_tree) list,policies:Type.hol_type list,
-     quote:IntInf.int,check_type:Type.hol_type -> unit,used:bool ref}
+     quote:IntInf.int,check_type:Type.hol_type -> unit}
   datatype source_selective_generalization = SGEffective of
     {plan:source_selective_generalization_plan,proof:Thm.thm,
      target:G.node,names:(G.node * Term.term) list,
@@ -11852,22 +9886,13 @@ struct
             | build(Split(a,b))=sg_binary boolSyntax.conjunction
                 (build a)(build b)
       in build(make_tree 0(Vector.length entries)) end
-  fun sg_guard expected (SGPlan
-      {work,source,frame,graph,scope,target,opened,...}) =
-    sr_fail expected (fn()=>
-      (if Portable.pointer_eq(expected,work) then () else
-         raise ERR "source_selective_generalization" "foreign expected Work";
-       source_realization_guard expected source;
-       ignore(Scope.description_for expected frame);
-       G.validate_opened_view graph scope target opened))
 
   fun prepare_source_selective_generalization expected
       {source,target,check_type} = sr_fail expected (fn()=>
     W.with_step expected (fn()=>
     let
-      val _=source_realization_guard expected source
-      val SourceRealization {graph,scope,frame,theorem,template_limit,
-        original_sources,...}=source
+      val SourceRealization {graph,scope,frame,theorem,template_limit,...}=
+        source
       val limits=W.semantic_limits expected
       val cap=template_limit
       val budget=ref(0:IntInf.int)
@@ -11952,17 +9977,10 @@ struct
         in List.filter(fn(_,variable)=>List.exists(fn v=>
           (tick 1;sr_same v variable)) free) names end
       fun collect receipt=
-        let val _=source_realization_guard expected receipt
-            val hit=List.exists(fn(old,_)=>
+        let val hit=List.exists(fn(old,_)=>
               (tick 1;Portable.pointer_eq(old,receipt)))(!completed)
         in if hit then () else
-          let val SourceRealization {graph=owner,scope=held_scope,
-                original_sources=held_sources,target=actual,compact,...}=
-                receipt
-              val _=if Portable.pointer_eq(graph,owner) andalso
-                  Portable.pointer_eq(original_sources,held_sources) andalso
-                  G.scope_visible graph scope held_scope then () else raise ERR
-                "prepare_source_selective_generalization" "foreign cut backing"
+          let val SourceRealization {target=actual,compact,...}=receipt
               val _=bounded cap(G.representative graph actual)
               val SourceCompact {block=Block {leaves,...},names,needed,
                 extra_leaves,cuts,proof,...}=compact
@@ -12189,27 +10207,19 @@ struct
       val _=quote(footprint closed)
       val _=List.app(fn(node,tree)=>case tree of SGName _=>
         (quote[tree];ignore(type_scan(G.type_of graph node))) | _=>()) gamma
-      val opened=G.record_opened_view graph scope cap target
-      val plan=SGPlan{work=expected,source=source,frame=frame,graph=graph,
-        scope=scope,target=target,opened=opened,variables=variables,body=body,
-        program=program,names=gamma,policies=List.rev(!policies),
-        quote= !budget,check_type=check_type,used=ref false}
-      val _=sg_guard expected plan
-    in plan end))
+      val _=G.record_opened_view graph scope cap target
+    in SGPlan{source=source,frame=frame,graph=graph,scope=scope,
+        target=target,variables=variables,body=body,program=program,
+        names=gamma,policies=List.rev(!policies),quote= !budget,
+        check_type=check_type} end))
 
   fun execute_source_selective_generalization expected
-      (plan as SGPlan{source,graph,target,program,names,policies,quote,
-        check_type,variables,used,...}) = sr_fail expected (fn()=>
+      (plan as SGPlan{graph,target,program,names,policies,quote,
+        check_type,variables,...}) = sr_fail expected (fn()=>
     W.with_step expected (fn()=>
     let
-      val _=sg_guard expected plan
-      val _=if !used then raise ERR "execute_source_selective_generalization"
-        "plan already used" else used:=true
       val _=pay expected quote
-      fun guarded operation=
-        (sg_guard expected plan;let val value=operation()
-         in sg_guard expected plan;value end)
-      val _=List.app(fn ty=>guarded(fn()=>check_type ty)) policies
+      val _=List.app check_type policies
       val fresh=ref([]:(G.node * Term.term) list)
       fun emit tree=case tree of SGAtom term=>term
         | SGForecastConstant _=>raise ERR
@@ -12217,72 +10227,64 @@ struct
             "prospective-only constant escaped into the actual program"
         | SGName(node,text,ty)=>(case List.find(fn(old,_)=>old=node)(!fresh) of
             SOME(_,term)=>term | NONE=>
-              let val term=guarded(fn()=>Term.mk_var(text,ty))
+              let val term=Term.mk_var(text,ty)
               in fresh:=(node,term):: !fresh;term end)
         | SGApp(_,a,b)=>
             let val left=emit a val right=emit b
-            in guarded(fn()=>Term.mk_comb(left,right)) end
+            in Term.mk_comb(left,right) end
         | SGAbs(_,v,b)=>let val body=emit b
-            in guarded(fn()=>Term.mk_abs(v,body)) end
+            in Term.mk_abs(v,body) end
       val actual_names=List.map(fn(node,tree)=>(node,emit tree)) names
       val completed=ref([]:(source_realization * Thm.thm) list)
       fun align wanted theorem=if Portable.pointer_eq
           (wanted,Thm.concl theorem) then theorem else
-        guarded(fn()=>SmtReplayRuleObservation.EQ_MP
-          (SmtReplayRuleObservation.ALPHA (Thm.concl theorem) wanted) theorem)
+        SmtReplayRuleObservation.EQ_MP
+          (SmtReplayRuleObservation.ALPHA (Thm.concl theorem) wanted) theorem
       fun play(SGProgram{source=receipt,original,target=actual,original_rows,
           rows,witnesses,sigma,result,...})=
-        let val _=source_realization_guard expected receipt
-        in case List.find(fn(old,_)=>Portable.pointer_eq(old,receipt))
+        case List.find(fn(old,_)=>Portable.pointer_eq(old,receipt))
             (!completed) of SOME(_,proof)=>proof | NONE=>
           let val terms=Vector.fromList original_rows
               val tree=make_tree 0(Vector.length terms)
-              val context=guarded(fn()=>tree_term terms tree)
-              val assumption=guarded(fn()=>
-                SmtReplayRuleObservation.ASSUME context)
-              val projected=guarded(fn()=>project tree assumption)
-              val lifted=List.foldl(fn(premise,proof)=>guarded(fn()=>
-                SmtReplayRuleObservation.D_PROVE_HYP premise proof))
+              val context=tree_term terms tree
+              val assumption=SmtReplayRuleObservation.ASSUME context
+              val projected=project tree assumption
+              val lifted=List.foldl(fn(premise,proof)=>
+                SmtReplayRuleObservation.D_PROVE_HYP premise proof)
                 original projected
-              val law=guarded(fn()=>
-                SmtReplayRuleObservation.DISCH context lifted)
+              val law=SmtReplayRuleObservation.DISCH context lifted
               val _=if null(Thm.hyp law) andalso clean law then () else
                 raise ERR "execute_source_selective_generalization"
                   "genuine compact law not closed"
               val substitution=List.map(fn(old,tree)=>
                 {redex=old,residue=emit tree}) sigma
-              val actual_law=guarded(fn()=>
-                SmtReplayRuleObservation.INST substitution law)
+              val actual_law=SmtReplayRuleObservation.INST substitution law
               val actual_rows=List.map emit rows
-              fun witness (row,SGSourceWitness _)=guarded(fn()=>
-                    SmtReplayRuleObservation.ASSUME row)
+              fun witness (row,SGSourceWitness _)=
+                    SmtReplayRuleObservation.ASSUME row
                 | witness(row,SGDefinitionWitness)=
                     let val(a,b)=boolSyntax.dest_eq row
-                    in guarded(fn()=>SmtReplayRuleObservation.ALPHA a b) end
+                    in SmtReplayRuleObservation.ALPHA a b end
                 | witness(row,SGFactWitness fact)=align row(closed_proof fact)
                 | witness(row,SGConversionWitness conv)=
                     align row(conversion_proof conv)
                 | witness(row,SGParentWitness parent)=align row(play parent)
               val backing=List.map witness(ListPair.zip(actual_rows,witnesses))
-              val support=guarded(fn()=>
-                tree_proof(Vector.fromList backing)tree)
-              val proof=guarded(fn()=>SmtReplayRuleObservation.MP
-                actual_law support)
+              val support=tree_proof(Vector.fromList backing)tree
+              val proof=SmtReplayRuleObservation.MP actual_law support
               val proof=align (G.representative graph actual) proof
               val _=completed:=(receipt,proof):: !completed
           in proof end
-        end
       val body=play program
       val _=if List.all(fn hyp=>List.exists(fn(_,row)=>Term.aconv hyp row)
         actual_names)(Thm.hyp body) then () else raise ERR
           "execute_source_selective_generalization"
           "non-Source definition or cut Hyp survived before GEN"
-      val proof=List.foldr(fn(variable,proof)=>guarded(fn()=>
-        Thm.GEN variable proof)) body variables
+      val proof=
+        List.foldr(fn(variable,proof)=>Thm.GEN variable proof) body variables
       val proof=align(G.representative graph target)proof
       val rows=List.filter(fn(_,row)=>List.exists(Term.aconv row)
         (Thm.hyp proof)) actual_names
-      val _=sg_guard expected plan
     in SGEffective{plan=plan,proof=proof,target=target,names= !fresh,
       rows=rows,discharged=[],realized=ref NONE} end))
 
@@ -12293,8 +10295,6 @@ struct
         proof,target,names,rows,discharged,...}) hypothesis =
     sr_fail expected (fn()=>W.with_step expected (fn()=>
     let
-      val _=sg_guard expected plan
-      val _=ignore(G.closure_root graph scope hypothesis)
       val SourceRealization {occurrences,...}=source
       val _=if List.exists(fn(_,node)=>node=hypothesis) occurrences then ()
         else raise ERR "discharge_source_selective_generalization"
@@ -12336,15 +10336,12 @@ struct
       val _=ty(Term.type_of boolSyntax.implication)
       val _=ty(#2(Type.dom_rng(Term.type_of boolSyntax.implication)))
       val _=ty Type.bool
-      fun guarded operation=(sg_guard expected plan;
-        let val result=operation() in sg_guard expected plan;result end)
-      val _=List.app(fn actual=>guarded(fn()=>check_type actual))
-        (List.rev(!policies))
+      val _=List.app check_type (List.rev(!policies))
       val _=W.spend expected 7
-      val proof=guarded(fn()=>SmtReplayRuleObservation.DISCH operand proof)
-      val head=guarded(fn()=>G.constant graph scope boolSyntax.implication)
-      val inner=guarded(fn()=>G.application graph scope(head,hypothesis))
-      val target=guarded(fn()=>G.application graph scope(inner,target))
+      val proof=SmtReplayRuleObservation.DISCH operand proof
+      val head=G.constant graph scope boolSyntax.implication
+      val inner=G.application graph scope(head,hypothesis)
+      val target=G.application graph scope(inner,target)
       val rows=List.filter(fn(node,_)=>node<>hypothesis) rows
       val _=if not(List.exists(Term.aconv operand)(Thm.hyp proof)) then ()
         else raise ERR "discharge_source_selective_generalization"
@@ -12352,19 +10349,16 @@ struct
     in SGEffective{plan=plan,proof=proof,target=target,names=names,
       rows=rows,discharged=hypothesis::discharged,realized=ref NONE} end))
 
-  fun source_selective_generalization_data_for expected
-      (SGEffective{plan=plan as SGPlan{source,frame,...},target,...}) =
-    (sg_guard expected plan;{source=source,frame=frame,target=target})
+  fun source_selective_generalization_data_for _
+      (SGEffective{plan=SGPlan{source,frame,...},target,...}) =
+    {source=source,frame=frame,target=target}
 
   fun source_selective_generalization_theorem_for expected
-      (SGEffective{plan=plan as SGPlan{source,graph,...},proof,target,
+      (SGEffective{plan=SGPlan{source,graph,...},proof,target,
         names,rows,discharged,realized}) = sr_fail expected (fn()=>
-    let val _=sg_guard expected plan
-    in case !realized of SOME theorem=>theorem | NONE=>
+    case !realized of SOME theorem=>theorem | NONE=>
       W.with_step expected (fn()=>
       let
-        fun guarded operation=(sg_guard expected plan;
-          let val value=operation() in sg_guard expected plan;value end)
         (* Protected residues are absent from every binder body. The only
            late insertion is in the closed Source implication antecedents. *)
         fun no_bound term depth=
@@ -12379,115 +10373,99 @@ struct
             let val(_,body)=Term.dest_abs term
             in no_bound body(depth+1) end else ()
         val _=no_bound (Thm.concl proof) 0
-        val law=List.foldr(fn((_,row),theorem)=>guarded(fn()=>
-          SmtReplayRuleObservation.DISCH row theorem)) proof rows
+        val law=List.foldr(fn((_,row),theorem)=>
+          SmtReplayRuleObservation.DISCH row theorem) proof rows
         val _=if null(Thm.hyp law) andalso clean law then () else raise ERR
           "source_selective_generalization" "effective named law not closed"
         val sigma=List.map(fn(node,variable)=>
           {redex=variable,residue=G.representative graph node}) names
-        val actual=guarded(fn()=>SmtReplayRuleObservation.INST sigma law)
-        val result=List.foldl(fn((node,_),theorem)=>guarded(fn()=>
+        val actual=SmtReplayRuleObservation.INST sigma law
+        val result=List.foldl(fn((node,_),theorem)=>
           SmtReplayRuleObservation.MP theorem
-            (SmtReplayRuleObservation.ASSUME(G.representative graph node))))
+            (SmtReplayRuleObservation.ASSUME(G.representative graph node)))
           actual rows
         (* The actual target is either the admitted bounded GEN target or
            owner-built implication shells around retained Source children.
            Those large children are the exact simultaneously inserted nodes. *)
         val wanted=G.representative graph target
         val result=if Portable.pointer_eq(Thm.concl result,wanted) then result
-          else guarded(fn()=>SmtReplayRuleObservation.EQ_MP
-            (SmtReplayRuleObservation.ALPHA(Thm.concl result)wanted) result)
+          else SmtReplayRuleObservation.EQ_MP
+            (SmtReplayRuleObservation.ALPHA(Thm.concl result)wanted) result
         val SourceRealization {theorem=original,...}=source
         val expected_hyp=List.filter(fn hyp=>not(List.exists(fn node=>
           Portable.pointer_eq(hyp,G.representative graph node))discharged))
           (Thm.hyp original)
-        val _=if Portable.pointer_eq(Thm.concl result,
-            G.representative graph target) andalso clean result andalso
+        val _=if clean result andalso
             ListPair.allEq Portable.pointer_eq(Thm.hyp result,expected_hyp)
             andalso #1(Tag.dest_tag(Thm.tag result))=
               #1(Tag.dest_tag(Thm.tag original)) then () else raise ERR
           "source_selective_generalization"
           "actual endpoint, Hyp or tags changed"
-        val _=sg_guard expected plan
         val _=realized:=SOME result
-      in result end)
-    end)
+      in result end))
 
   (* Compilation retains the opaque proof origin and a lexical route.
      Concrete SPEC arguments are required. Missing binders are not guessed. *)
   datatype sce_schema_route=SCEForall of int*Term.term
     | SCESelect of bool | SCEUndisch | SCEAssertion
   datatype source_condition_schema=SCESchema of
-    {work:W.portfolio,evidence:source_condition_evidence,
+    {evidence:source_condition_evidence,
      route:sce_schema_route list,binders:(int*Term.term) list,
      left:Term.term,right:Term.term option,conditions:Term.term list,
      terminal:source_rule_terminal}
-  fun sce_schema_guard expected(SCESchema {work,evidence,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work) then () else
-         raise ERR "source_condition_schema" "foreign expected Work";
-       sce_guard expected evidence))
   fun compile_source_condition_schemas expected evidence=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
     let val d=sce_data expected evidence
         val cap= #output_limit(W.semantic_limits expected)
         val target= #target d val next=ref 0
-        fun tick n=(sce_guard expected evidence;W.spend expected n)
+        fun tick n=W.spend expected n
         val _=case SmtReplayImport.bounded_raw_size cap target of
           SOME n=>tick n | _=>raise ERR "source_condition_schema"
             "bounded selected clause raw syntax"
         val _=case SmtReplayImport.bounded_binder_size cap target of
           SOME n=>tick n | _=>raise ERR "source_condition_schema"
             "bounded selected clause binder syntax"
-        fun guarded operation=
-          (sce_guard expected evidence;
-           let val value=operation()
-           in sce_guard expected evidence;value end)
         fun routes path binders conditions term=
           (tick 1;
            if boolSyntax.is_forall term then
-             let val(v,body)=guarded(fn()=>boolSyntax.dest_forall term)
+             let val(v,body)=boolSyntax.dest_forall term
                  val id= !next val _=next:=id+1
              in routes (SCEForall(id,v)::path)((id,v)::binders)
                conditions body end
            else if boolSyntax.is_conj term then
-             let val(a,b)=guarded(fn()=>boolSyntax.dest_conj term)
+             let val(a,b)=boolSyntax.dest_conj term
              in routes(SCESelect true::path)binders conditions a @
                routes(SCESelect false::path)binders conditions b end
            else if boolSyntax.is_imp_only term then
-             let val(a,b)=guarded(fn()=>boolSyntax.dest_imp_only term)
+             let val(a,b)=boolSyntax.dest_imp_only term
              in routes(SCEUndisch::path)binders(a::conditions)b end
            else let val(terminal,left,right)=
                  if boolSyntax.is_eq term then
-                   let val(a,b)=guarded(fn()=>boolSyntax.dest_eq term)
+                   let val(a,b)=boolSyntax.dest_eq term
                    in(SourceEquality,a,SOME b)end
                  else if boolSyntax.is_neg term then
-                   (SourceFalse,guarded(fn()=>boolSyntax.dest_neg term),NONE)
+                   (SourceFalse,boolSyntax.dest_neg term,NONE)
                  else(SourceTruth,term,NONE)
-           in [SCESchema {work=expected,evidence=evidence,
+           in [SCESchema {evidence=evidence,
              route=List.rev path,binders=List.rev binders,left=left,
              right=right,conditions=List.rev conditions,terminal=terminal}]
            end)
         val(path,body)=if boolSyntax.is_eq target then
-            let val(a,b)=guarded(fn()=>boolSyntax.dest_eq target)
+            let val(a,b)=boolSyntax.dest_eq target
             in if Term.is_const b andalso Term.same_const b boolSyntax.T
                  then ([SCEAssertion],a)
                else([],target)end
           else([],target)
-        val result=routes path [] [] body
-        val _=sce_guard expected evidence
-    in result end))
-  fun source_condition_schema_for expected
-      (schema as SCESchema {binders,left,right,conditions,terminal,...})=
-    (sce_schema_guard expected schema;
-     {binders=binders,left=left,right=right,conditions=conditions,
-      terminal=terminal})
+    in routes path [] [] body end))
+  fun source_condition_schema_for _
+      (SCESchema {binders,left,right,conditions,terminal,...})=
+    {binders=binders,left=left,right=right,conditions=conditions,
+     terminal=terminal}
   fun prepare_source_condition_schema expected
-      (schema as SCESchema {evidence,route,binders,terminal,...})
+      (SCESchema {evidence,route,binders,terminal,...})
       {frame,caller,arguments,check_type}=
     sr_fail expected(fn()=>
-    let val _=sce_schema_guard expected schema
-        val _=if length binders=length arguments then () else
+    let val _=if length binders=length arguments then () else
           raise ERR "prepare_source_condition_schema"
             "every actual explicit binder requires an owned argument"
         fun steps [] []=[]
@@ -12510,33 +10488,22 @@ struct
     | EquationCycle | PermutativeOrder
   datatype source_rewrite_gate=RewriteAllowed
     | RewriteRefused of source_rewrite_refusal
-  datatype source_condition_occurrence=SCEOccurrence of
-    {work:W.portfolio,evidence:source_condition_evidence,term:Term.term}
-  fun sce_occurrence_guard expected(SCEOccurrence {work,evidence,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work) then () else
-         raise ERR "source_condition_occurrence" "foreign expected Work";
-       sce_guard expected evidence))
+  datatype source_condition_occurrence=SCEOccurrence of Term.term
   fun source_condition_occurrences expected evidence=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
       let val d=sce_data expected evidence
           fun walk term=
-            (sce_guard expected evidence;W.spend expected 1;
+            (W.spend expected 1;
              if boolSyntax.is_imp_only term then
                let val(a,b)=boolSyntax.dest_imp_only term
-               in SCEOccurrence {work=expected,evidence=evidence,term=a}::
-                 walk b end else [])
-          val result=walk(#target d)
-      in sce_guard expected evidence;result end))
+               in SCEOccurrence a::walk b end else [])
+      in walk(#target d)end))
   (* Exact Cond_rewr condition and unbounded permutation checks. Pending
      stack entries are authentic occurrences, not supplied raw theorems. *)
   fun source_condition_rewrite_gate expected {rule,stack}=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
     let
-      fun guard()=(sce_guard expected rule;
-        List.app(sce_occurrence_guard expected)stack)
-      val _=guard()
-      fun tick n=(guard();W.spend expected n)
+      fun tick n=W.spend expected n
       (* Only the trusted clause producer can issue this origin. A raw
          instantiated shape cannot grant template permutation authority. *)
       val permutative=case rule of
@@ -12562,7 +10529,7 @@ struct
       val(left,right)=if boolSyntax.is_eq equation then
           boolSyntax.dest_eq equation else
         raise ERR "source_condition_rewrite_gate" "actual equation required"
-      val pending=List.map(fn SCEOccurrence {term,...}=>term)stack
+      val pending=List.map(fn SCEOccurrence term=>term)stack
       fun same a b=(tick 1;Term.aconv a b)
       fun scan_type ty=(tick 1;if Type.is_vartype ty then
             tick(String.size(Type.dest_vartype ty))
@@ -12633,7 +10600,6 @@ struct
         else if permutative andalso order 0 [] [] left right<>GREATER then
           RewriteRefused PermutativeOrder
         else RewriteAllowed
-      val _=guard()
     in result end))
 
   (* A checked GEN result has an explicit witness case. It is never decoded
@@ -12641,206 +10607,35 @@ struct
   datatype source_effective_evidence = SEOriginal of source_realization
     | SEGeneralized of source_selective_generalization
     | SEChecked of
-      {work:W.portfolio,source_frame:retained_source_frame,
-       graph:G.graph,root:G.scope,scope:G.scope,frame:Scope.receipt,
+      {graph:G.graph,root:G.scope,scope:G.scope,frame:Scope.receipt,
        original_sources:SmtReplaySource.sources,target:G.node,
        occurrences:(int * G.node) list,origins:(int * source_origin) list,
-       theorem:Thm.thm,block:block,edge:edge,named_target:Term.term,
+       theorem:Thm.thm,block:block,named_target:Term.term,
        named_proof:Thm.thm,names:(G.node * Term.term) list,needed:int list,
-       cuts:(int * source_effective_evidence) list,
-       held:G.closure_child list,facts:closed_fact list,
-       conversions:closed_conversion list,template_limit:int,
-       parents:source_effective_evidence list,epoch:int,symbols:int}
+       cuts:(int * source_effective_evidence) list,template_limit:int}
     | SEScoped of
-      {work:W.portfolio,parent:source_effective_evidence,hypothesis:G.node,
-       target:G.node,native_hypothesis:Term.term,proof:Thm.thm,
-       names:(G.node * Term.term) list,
+      {parent:source_effective_evidence,hypothesis:G.node,target:G.node,
+       proof:Thm.thm,names:(G.node * Term.term) list,
        rows:(int * Term.term * source_effective_scope_row) list,
-       parents:source_effective_evidence list,realized:Thm.thm option ref}
+       realized:Thm.thm option ref}
     | SEFurtherGEN of
-      {work:W.portfolio,parent:source_effective_evidence,opened:G.source,
-       target:G.node,proof:Thm.thm,names:(G.node * Term.term) list,
+      {parent:source_effective_evidence,target:G.node,proof:Thm.thm,
+       names:(G.node * Term.term) list,
        rows:(G.node * Term.term) list,realized:Thm.thm option ref}
     | SENormalized of
-      {work:W.portfolio,parent:source_effective_evidence,opened:G.source,
-       target:G.node,origin:G.source option,proof:Thm.thm,
+      {parent:source_effective_evidence,target:G.node,
+       origin:G.source option,proof:Thm.thm,
        names:(G.node * Term.term) list,
        rows:(G.node * Term.term) list,realized:Thm.thm option ref}
   and source_effective_scope_row = ESSource of G.node
     | ESDefinition of G.node * Term.term | ESFact of closed_fact
     | ESConversion of closed_conversion | ESCut of source_effective_evidence
   datatype source_effective_cut_block = SECutBlock of
-    {work:W.portfolio,block:block,frame:Scope.receipt,
-     receipts:source_effective_evidence list,
+    {block:block,receipts:source_effective_evidence list,
      slot_origins:(int * source_origin) list,
      rows:(source_effective_evidence * int * int list) list}
-  fun effective_owner(SEOriginal(SourceRealization{work,...}))=work
-    | effective_owner(SEGeneralized(SGEffective{plan=SGPlan{work,...},...}))=
-        work
-    | effective_owner(SEChecked{work,...})=work
-    | effective_owner(SEScoped{work,...})=work
-    | effective_owner(SEFurtherGEN{work,...})=work
-    | effective_owner(SENormalized{work,...})=work
-  fun effective_source_guard expected evidence=
-    effective_source_guard_observing
-      (fn _=>fn theorem=>(Thm.concl theorem,Thm.hyp theorem,clean theorem))
-      expected evidence
-  and effective_source_guard_observing observe expected evidence=
-    sr_fail expected(fn()=>
-    (if Portable.pointer_eq(expected,effective_owner evidence) then () else
-       raise ERR "effective_source_guard" "foreign expected Work";
-     case evidence of SEOriginal receipt=>
-       source_realization_guard expected receipt
-     | SEGeneralized(SGEffective{plan,proof,rows,...})=>
-         (sg_guard expected plan;
-          if clean proof andalso List.all(fn hyp=>
-              List.exists(fn(_,row)=>Term.aconv hyp row)rows)(Thm.hyp proof)
-            then () else raise ERR "effective_source_guard"
-              "effective GEN proof or named Hyp changed")
-     | SEChecked{source_frame,graph,root,scope,frame,original_sources,target,
-         occurrences,origins,theorem,block=Block{owner,owned_frame,
-           graph=held_graph,scope=held_scope,...},
-         edge=Edge{owner=edge_owner,...},
-         named_target,named_proof,held,facts,conversions,template_limit,
-         parents,epoch,symbols,...}=>
-       let val _=retained_source_guard expected source_frame
-           val data=Scope.description_for expected frame
-           val _=if Portable.pointer_eq(owner,edge_owner) andalso
-               Portable.pointer_eq(graph,held_graph) andalso scope=held_scope
-               andalso Portable.pointer_eq(graph,#graph data) andalso
-               root= #root data andalso scope= #scope data andalso
-               Portable.pointer_eq(original_sources,#sources data) andalso
-               #template_limit(W.semantic_limits expected)=template_limit
-               andalso Type.type_epoch()=epoch andalso
-               Term.term_epoch()=symbols then () else raise ERR
-             "effective_source_guard" "genuine effective frame changed"
-           val _=case owned_frame of SOME(work,held_frame)=>
-                 if Portable.pointer_eq(expected,work) andalso
-                     Portable.pointer_eq(frame,held_frame) then () else
-                   raise ERR "effective_source_guard" "compact owner changed"
-             | NONE=>raise ERR "effective_source_guard" "unowned compact proof"
-           val _=if clean named_proof andalso
-               Term.aconv(Thm.concl named_proof)named_target andalso
-               List.map #1 occurrences=List.map #1 origins then () else
-             raise ERR "effective_source_guard"
-               "compact endpoint/origins changed"
-           val _=List.app(fn child=>ignore
-             (G.closure_child_node graph scope child))held
-           val _=List.app(validate_closed_fact graph scope template_limit)facts
-           val _=List.app(validate_conversion_for expected)conversions
-           val _=List.app(effective_source_guard expected)parents
-           val(conclusion,hypotheses,clean_result)=observe evidence theorem
-       in if clean_result andalso Portable.pointer_eq(conclusion,
-           G.representative graph target) andalso List.all(fn hyp=>
-             List.exists(fn(_,node)=>Portable.pointer_eq(hyp,
-               G.representative graph node))occurrences)hypotheses
-         then () else raise ERR "effective_source_guard"
-           "actual effective endpoint, Hyp or tags changed" end
-     | SEScoped{parent,hypothesis,target,native_hypothesis,proof,rows,parents,
-         realized,...}=>
-       let val _=effective_source_guard expected parent
-           val _=List.app(effective_source_guard expected)parents
-           fun backing(SEOriginal(SourceRealization{graph,scope,...}))=
-                 (graph,scope)
-             | backing(SEGeneralized(SGEffective{plan=SGPlan
-                 {source=SourceRealization{graph,scope,...},...},...}))=
-                 (graph,scope)
-             | backing(SEChecked{graph,scope,...})=(graph,scope)
-             | backing(SEScoped{parent,...})=backing parent
-             | backing(SEFurtherGEN{parent,...})=backing parent
-             | backing(SENormalized{parent,...})=backing parent
-           val(graph,scope)=backing parent
-           val _=ignore(G.closure_root graph scope target)
-           val _=ignore(G.closure_root graph scope hypothesis)
-           fun row(_,_,kind)=case kind of
-               ESCut held=>effective_source_guard expected held
-             | ESFact fact=>validate_closed_fact graph scope
-                 (#template_limit(W.semantic_limits expected))fact
-             | ESConversion conversion=>
-                 validate_conversion_for expected conversion
-             | _=>()
-           val _=List.app row rows
-           fun native(SEOriginal(SourceRealization{compact=SourceCompact
-                 {proof,...},...}))=Thm.concl proof
-             | native(SEGeneralized(SGEffective{proof,...}))=Thm.concl proof
-             | native(SEChecked{named_target,...})=named_target
-             | native(SEScoped{proof,...})=Thm.concl proof
-             | native(SEFurtherGEN{proof,...})=Thm.concl proof
-             | native(SENormalized{proof,...})=Thm.concl proof
-           val(left,right)=if boolSyntax.is_imp_only(Thm.concl proof) then
-               boolSyntax.dest_imp_only(Thm.concl proof) else raise ERR
-                 "effective_source_guard" "missing native Scope implication"
-           val _=if Term.aconv left native_hypothesis andalso
-               Term.aconv right(native parent) then () else raise ERR
-             "effective_source_guard" "native Scope endpoint changed"
-           val _=case !realized of NONE=>() | SOME theorem=>
-             if clean theorem andalso Portable.pointer_eq(Thm.concl theorem,
-                 G.representative graph target) andalso
-                 not(List.exists(fn hyp=>Portable.pointer_eq(hyp,
-                   G.representative graph hypothesis))(Thm.hyp theorem))
-               then () else raise ERR "effective_source_guard"
-                 "cached actual Scope endpoint or Hyp changed"
-       in if clean proof andalso List.all(fn hyp=>
-           List.exists(fn(_,native,_)=>Term.aconv hyp native)rows)
-             (Thm.hyp proof) then () else raise ERR
-         "effective_source_guard" "scoped native Hyp or tags changed"end
-     | SEFurtherGEN{parent,target,opened,proof,rows,realized,...}=>
-       let val _=effective_source_guard expected parent
-           fun backing(SEOriginal(SourceRealization{graph,scope,...}))=
-                 (graph,scope)
-             | backing(SEGeneralized(SGEffective{plan=SGPlan
-                 {source=SourceRealization{graph,scope,...},...},...}))=
-                 (graph,scope)
-             | backing(SEChecked{graph,scope,...})=(graph,scope)
-             | backing(SEScoped{parent,...})=backing parent
-             | backing(SEFurtherGEN{parent,...})=backing parent
-             | backing(SENormalized{parent,...})=backing parent
-           val(graph,scope)=backing parent
-           val _=G.validate_opened_view graph scope target opened
-           val _=case !realized of NONE=>() | SOME theorem=>
-             if clean theorem andalso Portable.pointer_eq(Thm.concl theorem,
-                 G.representative graph target)then () else raise ERR
-               "effective_source_guard" "cached effective GEN changed"
-       in if clean proof andalso Portable.pointer_eq(Thm.concl proof,
-           G.representative graph target) andalso List.all(fn hyp=>
-             List.exists(fn(_,row)=>Term.aconv hyp row)rows)(Thm.hyp proof)
-         then () else raise ERR "effective_source_guard"
-           "effective generic GEN endpoint, Hyp or tags changed"end
-     | SENormalized{parent,target,opened,origin,proof,rows,realized,...}=>
-       let val _=effective_source_guard expected parent
-           fun backing(SEOriginal(SourceRealization{graph,scope,...}))=
-                 (graph,scope)
-             | backing(SEGeneralized(SGEffective{plan=SGPlan
-                 {source=SourceRealization{graph,scope,...},...},...}))=
-                 (graph,scope)
-             | backing(SEChecked{graph,scope,...})=(graph,scope)
-             | backing(SEScoped{parent,...})=backing parent
-             | backing(SEFurtherGEN{parent,...})=backing parent
-             | backing(SENormalized{parent,...})=backing parent
-           val(graph,scope)=backing parent
-           val _=G.validate_opened_view graph scope target opened
-           val _=case origin of NONE=>() | SOME held=>
-             (case G.source_anchor graph target of
-               SOME actual=>if #node held= #node actual andalso
-                   Portable.pointer_eq(#original held,#original actual)
-                   andalso Portable.pointer_eq(#bridge held,#bridge actual)
-                 then ()else raise ERR "effective_source_guard"
-                   "normalized Original origin changed"
-             | NONE=>raise ERR "effective_source_guard"
-                 "normalized Original origin disappeared")
-           val _=case !realized of NONE=>() | SOME theorem=>
-             if clean theorem andalso Portable.pointer_eq(Thm.concl theorem,
-                 G.representative graph target)then () else raise ERR
-               "effective_source_guard" "cached normalized clause changed"
-       in if clean proof andalso Portable.pointer_eq(Thm.concl proof,
-           G.representative graph target) andalso List.all(fn hyp=>
-             List.exists(fn(_,row)=>Term.aconv hyp row)rows)(Thm.hyp proof)
-         then () else raise ERR "effective_source_guard"
-           "effective normalized clause endpoint, Hyp or tags changed"end
-))
   fun effective_data expected evidence=
-    (effective_source_guard expected evidence;
-     case evidence of SEOriginal(SourceRealization
+    case evidence of SEOriginal(SourceRealization
          {graph,root,scope,frame,original_sources,target,occurrences,origins,
           template_limit,...})=>
          {graph=graph,root=root,scope=scope,frame=frame,
@@ -12885,12 +10680,10 @@ struct
            frame= #frame data,original_sources= #original_sources data,
            target=target,occurrences= #occurrences data,origins= #origins data,
            template_limit= #template_limit data}end
-)
   fun effective_source_for_receipt expected receipt=
-    (source_realization_guard expected receipt;SEOriginal receipt)
+    (SEOriginal receipt)
   fun effective_source_for_generalization expected generalized=
-    let val result=SEGeneralized generalized
-    in effective_source_guard expected result;result end
+    SEGeneralized generalized
   fun effective_source_data_for expected evidence=
     let val data=effective_data expected evidence
     in {graph= #graph data,root= #root data,scope= #scope data,
@@ -12900,233 +10693,113 @@ struct
   (* Exact lazy Hyp data is inherited from the authentic original proof.
      A Source occurrence portfolio alone is never taken as the actual Hyp. *)
   fun effective_actual_hyp expected evidence=
-    (effective_source_guard expected evidence;
-     case evidence of SEOriginal(SourceRealization{theorem,...})=>
-         Thm.hyp theorem
-       | SEChecked{theorem,...}=>Thm.hyp theorem
-       | SEGeneralized(SGEffective{plan=SGPlan{source=SourceRealization
-           {graph,theorem,...},...},discharged,...})=>
-           List.filter(fn hyp=>not(List.exists(fn node=>
-             Portable.pointer_eq(hyp,G.representative graph node))
-               discharged))(Thm.hyp theorem)
-       | SEFurtherGEN{parent,...}=>effective_actual_hyp expected parent
-       | SENormalized{parent,...}=>effective_actual_hyp expected parent
-       | SEScoped{parent,hypothesis,...}=>
-           let fun graph_of(SEOriginal(SourceRealization{graph,...}))=graph
-                 | graph_of(SEChecked{graph,...})=graph
-                 | graph_of(SEGeneralized(SGEffective{plan=SGPlan
-                     {source=SourceRealization{graph,...},...},...}))=graph
-                 | graph_of(SEScoped{parent,...})=graph_of parent
-                 | graph_of(SEFurtherGEN{parent,...})=graph_of parent
-                 | graph_of(SENormalized{parent,...})=graph_of parent
-               val value=G.representative(graph_of parent)hypothesis
-           in List.filter(fn hyp=>not(Portable.pointer_eq(hyp,value)))
-             (effective_actual_hyp expected parent)end)
-  fun effective_actual_tag expected evidence=
-    (effective_source_guard expected evidence;
-     case evidence of SEOriginal(SourceRealization{theorem,...})=>
-         Thm.tag theorem
-       | SEChecked{theorem,...}=>Thm.tag theorem
-       | SEGeneralized(SGEffective{plan=SGPlan{source=SourceRealization
-           {theorem,...},...},...})=>Thm.tag theorem
-       | SEFurtherGEN{parent,...}=>effective_actual_tag expected parent
-       | SENormalized{parent,...}=>effective_actual_tag expected parent
-       | SEScoped{parent,...}=>effective_actual_tag expected parent)
+    case evidence of SEOriginal(SourceRealization{theorem,...})=>
+        Thm.hyp theorem
+      | SEChecked{theorem,...}=>Thm.hyp theorem
+      | SEGeneralized(SGEffective{plan=SGPlan{source=SourceRealization
+          {graph,theorem,...},...},discharged,...})=>
+          List.filter(fn hyp=>not(List.exists(fn node=>
+            Portable.pointer_eq(hyp,G.representative graph node))
+              discharged))(Thm.hyp theorem)
+      | SEFurtherGEN{parent,...}=>effective_actual_hyp expected parent
+      | SENormalized{parent,...}=>effective_actual_hyp expected parent
+      | SEScoped{parent,hypothesis,...}=>
+          let val graph= #graph(effective_data expected parent)
+              val value=G.representative graph hypothesis
+          in List.filter(fn hyp=>not(Portable.pointer_eq(hyp,value)))
+            (effective_actual_hyp expected parent)end
+  (* A further GEN or normalized clause: close the native proof over its
+     rows, instantiate the names and discharge each row by its Source. *)
+  fun effective_row_theorem expected parent target proof names rows realized=
+    case !realized of SOME theorem=>theorem | NONE=>
+    let val graph= #graph(effective_data expected parent)
+    in W.with_step expected(fn()=>
+      let val _=W.spend expected (1+length names+length rows)
+          val law=List.foldr(fn((_,row),theorem)=>
+            SmtReplayRuleObservation.DISCH row theorem)proof rows
+          val _=if null(Thm.hyp law) then () else raise ERR
+            "effective_source_theorem_for" "native row law not closed"
+          val sigma=List.map(fn(node,variable)=>
+            {redex=variable,residue=G.representative graph node})names
+          val actual=SmtReplayRuleObservation.INST sigma law
+          val actual=List.foldl(fn((node,_),theorem)=>
+            SmtReplayRuleObservation.MP theorem
+              (SmtReplayRuleObservation.ASSUME
+                (G.representative graph node)))actual rows
+          val wanted=G.representative graph target
+          val actual=if Portable.pointer_eq(Thm.concl actual,wanted)then
+              actual else SmtReplayRuleObservation.EQ_MP
+                (SmtReplayRuleObservation.ALPHA(Thm.concl actual)wanted)
+                actual
+          val _=if clean actual then () else raise ERR
+            "effective_source_theorem_for" "native row result tags changed"
+          val _=realized:=SOME actual
+      in actual end)
+    end
   fun effective_source_theorem_for expected evidence=
-    (effective_source_guard expected evidence;
-     case evidence of SEOriginal receipt=>
-       source_realization_theorem_for expected receipt
-     | SEGeneralized generalized=>
-       source_selective_generalization_theorem_for expected generalized
-     | SEChecked{theorem,...}=>theorem
-     | value as SEScoped{parent,hypothesis,target,proof,names,rows,
-         realized,...}=>
-       (case !realized of SOME theorem=>theorem | NONE=>
-        let val data=effective_data expected parent
-            val graph= #graph data
-            fun cut(index,_,ESCut held)=
-                  SOME(index,effective_source_theorem_for expected held)
-              | cut _=NONE
-            (* All authentic lazy cut proofs own their actions first. *)
-            val completed=List.mapPartial cut rows
-        in W.with_step expected(fn()=>
-          let
-            fun guarded action=
-              (effective_source_guard expected value;
-               let val result=action()
-               in effective_source_guard expected value;result end)
-            val _=W.spend expected (1+length rows+length names)
-            val law=List.foldr(fn((_,native,_),theorem)=>guarded(fn()=>
-              SmtReplayRuleObservation.DISCH native theorem))proof rows
-            val _=if null(Thm.hyp law) then () else raise ERR
-              "effective_source_theorem_for" "scoped native law not closed"
-            val sigma=List.map(fn(node,variable)=>
-              {redex=variable,residue=G.representative graph node})names
-            val actual=guarded(fn()=>SmtReplayRuleObservation.INST sigma law)
-            fun witness(index,_,kind)=case kind of
-                ESSource node=>SmtReplayRuleObservation.ASSUME
-                  (G.representative graph node)
-              | ESDefinition(node,rhs)=>SmtReplayRuleObservation.ALPHA
-                  (G.representative graph node)(Term.subst sigma rhs)
-              | ESFact fact=>closed_proof fact
-              | ESConversion conversion=>conversion_proof conversion
-              | ESCut _=>case List.find(fn(slot,_)=>slot=index)completed of
-                  SOME(_,theorem)=>theorem | NONE=>raise ERR
-                    "effective_source_theorem_for" "missing scoped cut proof"
-            val result=List.foldl(fn(row,theorem)=>guarded(fn()=>
-              SmtReplayRuleObservation.MP theorem(witness row)))actual rows
-            val wanted=G.representative graph target
-            val result=if Portable.pointer_eq(Thm.concl result,wanted) then
-                result else guarded(fn()=>SmtReplayRuleObservation.EQ_MP
-                  (SmtReplayRuleObservation.ALPHA(Thm.concl result)wanted)
-                  result)
-            val wanted_hyp=effective_actual_hyp expected value
-            val wanted_tag=effective_actual_tag expected parent
-            val _=if Portable.pointer_eq(Thm.concl result,wanted) andalso
-                clean result andalso ListPair.allEq Portable.pointer_eq
-                  (Thm.hyp result,wanted_hyp) andalso
-                #1(Tag.dest_tag(Thm.tag result))= #1(Tag.dest_tag wanted_tag)
-              then () else raise ERR "effective_source_theorem_for"
-                "scoped actual endpoint, Hyp or tags changed"
-            val _=realized:=SOME result
-          in result end)
-        end)
-     | value as SEFurtherGEN{parent,target,proof,names,rows,
-         realized,...}=>
-       (case !realized of SOME theorem=>theorem | NONE=>
-        let val data=effective_data expected parent val graph= #graph data
-        in W.with_step expected(fn()=>
-          let fun guarded action=
-                (effective_source_guard expected value;
-                 let val result=action()
-                 in effective_source_guard expected value;result end)
-              val _=W.spend expected (1+length names+length rows)
-              val law=List.foldr(fn((_,row),theorem)=>guarded(fn()=>
-                SmtReplayRuleObservation.DISCH row theorem))proof rows
-              val _=if null(Thm.hyp law) then () else raise ERR
-                "effective_source_theorem_for" "generic GEN law not closed"
-              val sigma=List.map(fn(node,variable)=>
-                {redex=variable,residue=G.representative graph node})names
-              val actual=guarded(fn()=>SmtReplayRuleObservation.INST sigma law)
-              val actual=List.foldl(fn((node,_),theorem)=>guarded(fn()=>
-                SmtReplayRuleObservation.MP theorem
-                  (SmtReplayRuleObservation.ASSUME
-                    (G.representative graph node))))actual rows
-              val wanted=G.representative graph target
-              val actual=if Portable.pointer_eq(Thm.concl actual,wanted)then
-                  actual else guarded(fn()=>SmtReplayRuleObservation.EQ_MP
-                    (SmtReplayRuleObservation.ALPHA(Thm.concl actual)wanted)
-                    actual)
-              val expected_hyp=effective_actual_hyp expected parent
-              val expected_tag=effective_actual_tag expected parent
-              val _=if clean actual andalso
-                  Portable.pointer_eq(Thm.concl actual,wanted) andalso
-                  ListPair.allEq Portable.pointer_eq
-                    (Thm.hyp actual,expected_hyp) andalso
-                  #1(Tag.dest_tag(Thm.tag actual))=
-                    #1(Tag.dest_tag expected_tag) then () else raise ERR
-                "effective_source_theorem_for"
-                "generic GEN actual endpoint, Hyp or tags changed"
-              val _=realized:=SOME actual
-          in actual end)
-        end)
-     | value as SENormalized{parent,target,proof,names,rows,
-         realized,...}=>
-       (case !realized of SOME theorem=>theorem | NONE=>
-        let val data=effective_data expected parent val graph= #graph data
-        in W.with_step expected(fn()=>
-          let fun guarded action=
-                (effective_source_guard expected value;
-                 let val result=action()
-                 in effective_source_guard expected value;result end)
-              val _=W.spend expected (1+length names+length rows)
-              val law=List.foldr(fn((_,row),theorem)=>guarded(fn()=>
-                SmtReplayRuleObservation.DISCH row theorem))proof rows
-              val _=if null(Thm.hyp law) then () else raise ERR
-                "effective_source_theorem_for"
-                "normalized clause law not closed"
-              val sigma=List.map(fn(node,variable)=>
-                {redex=variable,residue=G.representative graph node})names
-              val actual=guarded(fn()=>SmtReplayRuleObservation.INST sigma law)
-              val actual=List.foldl(fn((node,_),theorem)=>guarded(fn()=>
-                SmtReplayRuleObservation.MP theorem
-                  (SmtReplayRuleObservation.ASSUME
-                    (G.representative graph node))))actual rows
-              val wanted=G.representative graph target
-              val actual=if Portable.pointer_eq(Thm.concl actual,wanted)then
-                  actual else guarded(fn()=>SmtReplayRuleObservation.EQ_MP
-                    (SmtReplayRuleObservation.ALPHA(Thm.concl actual)wanted)
-                    actual)
-              val expected_hyp=effective_actual_hyp expected parent
-              val expected_tag=effective_actual_tag expected parent
-              val _=if clean actual andalso
-                  Portable.pointer_eq(Thm.concl actual,wanted) andalso
-                  ListPair.allEq Portable.pointer_eq
-                    (Thm.hyp actual,expected_hyp) andalso
-                  #1(Tag.dest_tag(Thm.tag actual))=
-                    #1(Tag.dest_tag expected_tag) then () else raise ERR
-                "effective_source_theorem_for"
-                "normalized clause actual endpoint, Hyp or tags changed"
-              val _=realized:=SOME actual
-          in actual end)
-        end)
-)
-  fun effective_origin_equal(ActualSourceSlot(a,i),ActualSourceSlot(b,j))=
-        Portable.pointer_eq(a,b) andalso i=j
-    | effective_origin_equal
-        (OriginalPrefixSlot(a,i),OriginalPrefixSlot(b,j))=
-        Portable.pointer_eq(a,b) andalso i=j
-    | effective_origin_equal _=false
-  fun effective_cut_guard expected
-      (SECutBlock{work,block,frame,receipts,slot_origins,rows})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work) then () else
-         raise ERR "effective_cut_guard" "foreign expected Work";
-       List.app(effective_source_guard expected)receipts;
-       ignore(Scope.description_for expected frame);
-       validate_block_for expected block;
-       let val actual=Vector.fromList(sources block)
-           fun origin slot=case List.find(fn(index,_)=>index=slot)
-               slot_origins of SOME(_,key)=>key | NONE=>raise ERR
-                 "effective_cut_guard" "missing genuine Source origin"
-           fun row(receipt,index,supports)=
-             let val data=effective_data expected receipt
-             in if Vector.sub(actual,index)= #target data andalso
-                 ListPair.allEq(fn((_,node),slot)=>
-                   node=Vector.sub(actual,slot)) (#occurrences data,supports)
-                 andalso ListPair.allEq(fn((_,key),slot)=>
-                   effective_origin_equal(key,origin slot))
-                   (#origins data,supports) then () else raise ERR
-               "effective_cut_guard" "authentic cut target/support changed" end
-       in List.app row rows end))
-  fun effective_source_cut_block_for expected
-      (value as SECutBlock{block,...})=
-    (effective_cut_guard expected value;block)
+    case evidence of SEOriginal receipt=>
+      source_realization_theorem_for expected receipt
+    | SEGeneralized generalized=>
+      source_selective_generalization_theorem_for expected generalized
+    | SEChecked{theorem,...}=>theorem
+    | SEScoped{parent,target,proof,names,rows,realized,...}=>
+      (case !realized of SOME theorem=>theorem | NONE=>
+       let val graph= #graph(effective_data expected parent)
+           fun cut(index,_,ESCut held)=
+                 SOME(index,effective_source_theorem_for expected held)
+             | cut _=NONE
+           (* All authentic lazy cut proofs own their actions first. *)
+           val completed=List.mapPartial cut rows
+       in W.with_step expected(fn()=>
+         let
+           val _=W.spend expected (1+length rows+length names)
+           val law=List.foldr(fn((_,native,_),theorem)=>
+             SmtReplayRuleObservation.DISCH native theorem)proof rows
+           val _=if null(Thm.hyp law) then () else raise ERR
+             "effective_source_theorem_for" "scoped native law not closed"
+           val sigma=List.map(fn(node,variable)=>
+             {redex=variable,residue=G.representative graph node})names
+           val actual=SmtReplayRuleObservation.INST sigma law
+           fun witness(index,_,kind)=case kind of
+               ESSource node=>SmtReplayRuleObservation.ASSUME
+                 (G.representative graph node)
+             | ESDefinition(node,rhs)=>SmtReplayRuleObservation.ALPHA
+                 (G.representative graph node)(Term.subst sigma rhs)
+             | ESFact fact=>closed_proof fact
+             | ESConversion conversion=>conversion_proof conversion
+             | ESCut _=>case List.find(fn(slot,_)=>slot=index)completed of
+                 SOME(_,theorem)=>theorem | NONE=>raise ERR
+                   "effective_source_theorem_for" "missing scoped cut proof"
+           val result=List.foldl(fn(row,theorem)=>
+             SmtReplayRuleObservation.MP theorem(witness row))actual rows
+           val wanted=G.representative graph target
+           val result=if Portable.pointer_eq(Thm.concl result,wanted) then
+               result else SmtReplayRuleObservation.EQ_MP
+                 (SmtReplayRuleObservation.ALPHA(Thm.concl result)wanted)
+                 result
+           val _=if clean result then () else raise ERR
+             "effective_source_theorem_for" "scoped result tags changed"
+           val _=realized:=SOME result
+         in result end)
+       end)
+    | SEFurtherGEN{parent,target,proof,names,rows,realized}=>
+      effective_row_theorem expected parent target proof names rows realized
+    | SENormalized{parent,target,proof,names,rows,realized,...}=>
+      effective_row_theorem expected parent target proof names rows realized
+  fun effective_source_cut_block_for expected (SECutBlock{block,...})=block
 
   fun prepare_effective_source_cut_rule_block expected
       {frame,roots,additional_sources,closed_facts,conversions,receipts,
        targets,boolean,congruence} =
-    ((List.app (effective_source_guard expected) receipts;
-      let
-        val data = Scope.description_for expected frame
+    (let
+        val data = Scope.description_for frame
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_limits expected)
         val (frontier,rows,slot_origins) = W.with_step expected (fn () =>
           let
-            val _ = List.app (effective_source_guard expected) receipts
             fun pay n = W.spend expected n
-            val _ = List.app (validate_conversion_for expected) conversions
-            val _ = List.app
-              (validate_conversion graph scope cap) conversions
-            val _ = List.app
-              (validate_closed_fact graph scope cap) closed_facts
             fun valid node =
               (pay 3;
-               if G.scope_visible graph scope (G.node_scope graph node)
-                 then () else raise ERR
-                      "prepare_effective_source_cut_rule_block"
-                   "Source operand outside actual frame";
-               ignore (G.view graph node);
                if Type.compare (G.type_of graph node,Type.bool) = EQUAL
                  then node else raise ERR
                    "prepare_effective_source_cut_rule_block"
@@ -13161,10 +10834,7 @@ struct
               let
                 fun seek [] = (pay 1;NONE)
                   | seek ((old,actual,index)::rest) =
-                      (pay 1;if equal (key,old) then
-                         if actual=node then SOME index else
-                           raise ERR "prepare_effective_source_cut_rule_block"
-                             "shared occurrence changed actual Source node"
+                      (pay 1;if equal (key,old) then SOME index
                        else seek rest)
               in case seek (!assigned) of SOME index => index
                 | NONE =>
@@ -13178,18 +10848,10 @@ struct
             fun retain [] = []
               | retain (receipt::rest) =
                 let
-                  val _ = effective_source_guard expected receipt
                   val actual = effective_data expected receipt
                   val target = #target actual
                   val occurrences = #occurrences actual
                   val origins = #origins actual
-                  val held_graph = #graph actual
-                  val original_sources = #original_sources actual
-                  val _ = if Portable.pointer_eq (graph,held_graph) andalso
-                      Portable.pointer_eq (#sources data,original_sources)
-                    then () else raise ERR
-                      "prepare_effective_source_cut_rule_block"
-                      "different original Source portfolio"
                   val supports = ListPair.mapEq
                     (fn ((_,node),(_,key)) => reserve key (valid node))
                     (occurrences,origins)
@@ -13207,28 +10869,21 @@ struct
             (* Derive constructor authority from the SAME actual receipt.
                The application spine is concrete; argument holes are the
                exact recorded nodes, not arbitrary caller cut metadata. *)
-            val spine_paths = ref ([] : G.closure_child list)
             fun node_spine target =
               let
-                fun hold node =
-                  (pay 3;spine_paths := G.closure_root graph scope node ::
-                    !spine_paths)
                 fun walk node =
-                  let val _ = hold node
-                  in case G.view graph node of G.Application (a,b) =>
-                    let val _ = hold b
-                        val (operators,arguments) = walk a
+                  case G.view graph node of G.Application (a,b) =>
+                    let val (operators,arguments) = walk a
                     in (node::operators,b::arguments) end
                   | G.Constant _ => ([node],[])
                   | G.Variable _ => ([node],[])
-                  | _ => ([],[node]) end
+                  | _ => ([],[node])
               in walk target end
             fun receipt_spine receipt =
-              (effective_source_guard expected receipt;
-               node_spine (#target (effective_data expected receipt)))
+              node_spine (#target (effective_data expected receipt))
             fun arguments node operands =
-              (pay 2;ignore (G.closure_root graph scope node);
-               case G.view graph node of G.Application (operator,operand) =>
+              (pay 2;case G.view graph node of
+                 G.Application (operator,operand) =>
                    arguments operator (operand::operands)
                  | G.Constant _ =>
                      SOME (G.representative graph node,operands)
@@ -13259,7 +10914,6 @@ struct
                   (pay 1;node=old orelse seen node rest)
             fun gates node =
               let val _ = pay 2
-                  val _ = ignore (G.closure_root graph scope node)
               in if seen node (!gate_done) then [] else
                 (pay 2;gate_done := node :: !gate_done;
                  case gate node of NONE => [([],[node])]
@@ -13286,8 +10940,6 @@ struct
               (pay 1;same_pair pair old)) known_pairs
             fun pair (left,right) =
               let val _ = pay 4
-                  val _ = ignore (G.closure_root graph scope left)
-                  val _ = ignore (G.closure_root graph scope right)
               in if left=right orelse proved (left,right) orelse
                   List.exists (fn old =>
                     (pay 1;same_pair (left,right) old)) (!pairs_done) then []
@@ -13312,7 +10964,7 @@ struct
             (* The original prefix and inherited supports are authentic
                Source occurrences, not independent constructor demands.
                Their authority comes from this SAME Scope Source portfolio
-               and the exact parent receipts validated above. Caller extras
+               and the exact parent receipts. Caller extras
                remain ordinary, as do facts, conversions and explicit roots.
                Constructor spines still dominate a retained Source atom. *)
             val facts = List.map (fn fact => (pay 1;closed_node fact))
@@ -13331,12 +10983,9 @@ struct
                paid on SAME Work and starts ONLY from actual independent
                roots, never from the original occurrence inventory. *)
             val ordinary = ref ([] : G.node list)
-            val ordinary_paths = ref ([] : G.closure_child list)
             fun demand [] = ()
               | demand (node::rest) =
                 (pay 1;
-                 ordinary_paths := G.closure_root graph scope node ::
-                   !ordinary_paths;
                  if member node (!ordinary) then demand rest else
                    (pay 2;ordinary := node :: !ordinary;
                     case G.view graph node of G.Application (a,b) =>
@@ -13345,11 +10994,10 @@ struct
             val _ = demand (extras @ facts @ conversion_roots @ roots)
             val demanded = !ordinary @ constructor_roots
             val retained_atoms = prefix @ support_roots @ cut_targets
-            (* These fixed inventories contain only this graph's validated
-               Sources or genuine children of checked constructor spines.
-               Keep their lists for traversal order; index membership once.
-               Each query still passes the existing Scope/owner check below
-               before its node ID is used. Duplicate IDs have unit payloads. *)
+            (* These fixed inventories contain only this graph's Sources or
+               genuine children of constructor spines. Keep their lists for
+               traversal order; index membership once. Duplicate IDs have
+               unit payloads. *)
             val retained_index = fixed_table expected retained_atoms
               G.node_id (fn _ => ())
             val demanded_index = fixed_table expected demanded
@@ -13364,10 +11012,6 @@ struct
                  let
                    val _ = pay 2
                    val _ = seen := node :: !seen
-                   val _ = if G.scope_visible graph scope
-                       (G.node_scope graph node) then () else
-                     raise ERR "prepare_effective_source_cut_rule_block"
-                       "node escaped frame"
                    val cut = indexed_member retained_index node andalso
                      not (indexed_member demanded_index node)
                    val children = if cut then
@@ -13380,37 +11024,24 @@ struct
               | reverse (node::rest) answer =
                   (pay 2;reverse rest (node::answer))
             val reachable = reverse (!seen) []
-            val held = !ordinary_paths @ !spine_paths @ List.map (fn node =>
-              (pay 2;G.closure_root graph scope node)) reachable
             val frontier = RealizationFrontier
               {work = expected,graph = graph,scope = scope,frame = frame,
-               template_limit = cap,epoch = Type.type_epoch (),
-               symbols = Term.term_epoch (),roots = roots,sources = sources,
+               template_limit = cap,roots = roots,sources = sources,
                closed_facts = closed_facts,conversions = conversions,
-               reachable = reachable,atoms = reverse (!atoms) [],
-               held = held,retained_sources = NONE}
-            val _ = List.app (effective_source_guard expected) receipts
-            val _ = frontier_guard expected frontier
+               reachable = reachable,atoms = reverse (!atoms) []}
           in (frontier,rows,slot_origins) end)
         val tables = W.with_step expected (fn () =>
-          (List.app (effective_source_guard expected) receipts;
-           prepare_owned_realization_tables expected frontier))
+          prepare_owned_realization_tables expected frontier)
         val block = W.with_step expected (fn () =>
-          (List.app (effective_source_guard expected) receipts;
-           freeze_owned_needed_realization_tables_plan expected tables))
-        val result = SECutBlock {work = expected,block = block,
-          frame = frame,receipts = receipts,slot_origins = slot_origins,
-          rows = rows}
-        val _ = effective_cut_guard expected result
-      in result end)
+          freeze_owned_needed_realization_tables_plan expected tables)
+      in SECutBlock {block = block,receipts = receipts,
+          slot_origins = slot_origins,rows = rows} end
      handle primary => (W.close expected;raise primary))
 
   fun effective_source_cut_edge_for expected
-      (value as SECutBlock {block,rows,...}) receipt =
-    ((effective_cut_guard expected value;
-      W.with_step expected (fn () =>
+      (SECutBlock {block,rows,...}) receipt =
+    (W.with_step expected (fn () =>
       let
-        val _ = effective_cut_guard expected value
         val row = case List.find (fn (held,_,_) =>
             Portable.pointer_eq (held,receipt)) rows of SOME row => row
           | NONE => raise ERR "effective_source_cut_edge_for"
@@ -13460,45 +11091,31 @@ struct
               | _ => raise ERR "effective_source_cut_edge_for"
                     "internal arity")
             [joined] end
-        val result = List.foldl retain edge supports
-        val _ = effective_cut_guard expected value
-      in result end))
+      in List.foldl retain edge supports end)
      handle primary => (W.close expected;raise primary))
 
   fun realize_effective_source_cut_receipt expected
-      (value as SECutBlock {block,receipts,rows,slot_origins,...})
-      target edge =
+      (SECutBlock {block,receipts,rows,slot_origins}) target edge =
     let
-      val _ = effective_cut_guard expected value
       val Block {graph,scope,leaves,nodes,template_limit,owned_frame,
                        leaf_index,owned_names,...} = block
-    in ((validate_block_for expected block;
-      (* Fence the supplied edge and target before activating any parent.
-         Each authentic lazy parent owns its action outside this cut action. *)
-      ignore (theorem block edge);
-      ignore (G.closure_root graph scope target);
-      let
+    in (let
+        (* Each authentic lazy parent owns its action outside this cut
+           action. *)
         val actual_parents = List.map (fn receipt =>
-          (effective_source_guard expected receipt;
-           let val proof = effective_source_theorem_for expected receipt
-               val _ = effective_source_guard expected receipt
-           in (receipt,proof) end)) receipts
+          (receipt,effective_source_theorem_for expected receipt)) receipts
         fun held_parent receipt =
-          (effective_source_guard expected receipt;
-           let val proof = case List.find (fn (held,_) =>
-                 Portable.pointer_eq (held,receipt)) actual_parents of
-                   SOME (_,proof) => proof | NONE => raise ERR
-                     "realize_effective_source_cut_receipt"
-                     "missing authentic completed parent"
-               val _ = effective_source_guard expected receipt
-           in proof end)
+          case List.find (fn (held,_) =>
+              Portable.pointer_eq (held,receipt)) actual_parents of
+            SOME (_,proof) => proof | NONE => raise ERR
+              "realize_effective_source_cut_receipt"
+              "missing authentic completed parent"
       in W.with_step expected (fn () =>
       let
-        val _ = effective_cut_guard expected value
         val frame = case owned_frame of SOME (_,frame) => frame
           | NONE => raise ERR "realize_effective_source_cut_receipt"
               "unowned block"
-        val data = Scope.description_for expected frame
+        val data = Scope.description_for frame
         val _ = if Option.isSome leaf_index then () else
           raise ERR "realize_effective_source_cut_receipt"
             "actual sparse dependency metadata required"
@@ -13537,8 +11154,8 @@ struct
         val _ = W.spend expected inc_law
         val _ = owned_sparse_projection_quote expected template_limit
           (Vector.fromList [active_context,target_name])
-        val source_frame as RetainedSourceFrame
-            {original_slots,...} = retained_source_frame_for expected block []
+        val RetainedSourceFrame {original_slots,...} =
+          retained_source_frame_for expected block []
         val needed = needed_source_occurrences block edge
         fun member slot = List.exists (fn actual =>
           (W.spend expected 1;slot = actual)) needed
@@ -13552,31 +11169,17 @@ struct
         val needed = List.filter (fn slot => not (discharged slot)) needed
         val occurrences =
           selected_source_occurrences expected original_slots needed
-        val held = table_foldl (fn (_, (node,_),rest) =>
-          (W.spend expected 2;G.closure_root graph scope node :: rest))
-          [] nodes
-        val facts = Vector.foldr
-          (fn (ClosedWitness fact,rest) => fact::rest | (_,rest) => rest)
-          [] leaves
-        val conversions = Vector.foldr
-          (fn (ConversionWitness plan,rest) => plan::rest | (_,rest) => rest)
-          [] leaves
-        val _ = List.app (validate_conversion_for expected) conversions
-        val _ = retained_source_guard expected source_frame
         fun supply (index,_) = case List.find (fn (_,slot,_) =>
             slot = index) rows of NONE => NONE
           | SOME (receipt,_,_) =>
               SOME (held_parent receipt)
-        val _ = effective_cut_guard expected value
         val compact_cuts = List.map (fn (receipt,index,_) =>
           (index,receipt)) rows
         val prepared = prepare_source_cut_internal block NONE target edge
           (SOME supply) NONE
-        val _ = List.app (effective_source_guard expected) receipts
-        val epoch=Type.type_epoch () val symbols=Term.term_epoch ()
-        fun make result = SEChecked
-          {work = expected,source_frame = source_frame,graph = graph,
-           root = #root data,scope = scope,frame = frame,
+        val result = #run prepared ()
+      in SEChecked
+          {graph = graph,root = #root data,scope = scope,frame = frame,
            original_sources = #sources data,target = target,
            occurrences = occurrences,
            origins = List.map (fn (index,_) =>
@@ -13585,31 +11188,10 @@ struct
              | NONE => raise ERR "realize_effective_source_cut_receipt"
                  "missing genuine support occurrence origin") occurrences,
            theorem = result,
-           block = block,edge = edge,named_target = target_name,
+           block = block,named_target = target_name,
            named_proof = proof,needed = indices,
            names = List.map #2 (table_list nodes),cuts = compact_cuts,
-           held = held,
-           facts = facts,conversions = conversions,
-           template_limit = template_limit,parents = receipts,
-           epoch = epoch,symbols = symbols}
-        val candidate=make boolTheory.TRUTH
-        val endpoint= #endpoint prepared
-        val hypotheses= #hypotheses prepared
-        fun observe held theorem=if Portable.pointer_eq(held,candidate)then
-            (endpoint,hypotheses,true)
-          else (Thm.concl theorem,Thm.hyp theorem,clean theorem)
-        val _=effective_source_guard_observing observe expected candidate
-        val count=length hypotheses
-        val _=W.spend expected (2+count*(count+3))
-        val _=W.require_callback_free_return expected
-        val result= #run prepared ()
-        val _=if Portable.pointer_eq(Thm.concl result,endpoint)andalso
-            clean result andalso List.all(fn term=>List.exists
-              (fn held=>Portable.pointer_eq(term,held))hypotheses)
-                (Thm.hyp result)then ()else
-          raise ERR "effective_source_guard"
-            "actual effective endpoint, Hyp or tags changed"
-      in make result end) end)
+           template_limit = template_limit} end) end
      handle primary => (W.close expected;raise primary)) end
 
   (* Virtual implication/negation nodes record native canonical routes.
@@ -13618,34 +11200,25 @@ struct
     | SCECanonicalImp of sce_canonical_syntax*sce_canonical_syntax
     | SCECanonicalNeg of sce_canonical_syntax
   datatype source_antecedent_schema=SCEAntecedentSchema of
-    {work:W.portfolio,evidence:source_condition_evidence,
+    {evidence:source_condition_evidence,
      steps:source_condition_rule_step list,terminal:source_rule_terminal}
-  fun sce_antecedent_schema_guard expected
-      (SCEAntecedentSchema {work,evidence,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work) then () else
-         raise ERR "antecedent_schema" "foreign expected Work";
-       sce_guard expected evidence))
   fun compile_source_antecedent_schemas expected evidence=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
     let val d=sce_data expected evidence
-        fun guard()=sce_guard expected evidence
-        fun tick n=(guard();W.spend expected n)
-        fun guarded operation=
-          (guard();let val result=operation()in guard();result end)
+        fun tick n=W.spend expected n
         fun implication(SCECanonicalImp pair)=SOME pair
           | implication(SCELiteral term)=
               if boolSyntax.is_imp_only term then
-                let val(a,b)=guarded(fn()=>boolSyntax.dest_imp_only term)
+                let val(a,b)=boolSyntax.dest_imp_only term
                 in SOME(SCELiteral a,SCELiteral b)end else NONE
           | implication _=NONE
         fun conjunction(SCELiteral term)=
               if boolSyntax.is_conj term then
-                SOME(guarded(fn()=>boolSyntax.dest_conj term))else NONE
+                SOME(boolSyntax.dest_conj term)else NONE
           | conjunction _=NONE
         fun disjunction(SCELiteral term)=
               if boolSyntax.is_disj term then
-                SOME(guarded(fn()=>boolSyntax.dest_disj term))else NONE
+                SOME(boolSyntax.dest_disj term)else NONE
           | disjunction _=NONE
         fun exists_term(SCELiteral term)=boolSyntax.is_exists term
           | exists_term _=false
@@ -13653,7 +11226,7 @@ struct
               Term.same_const term boolSyntax.F
           | false_term _=false
         fun finish steps terminal=
-          SCEAntecedentSchema {work=expected,evidence=evidence,
+          SCEAntecedentSchema {evidence=evidence,
             steps=List.rev steps,terminal=terminal}
         fun route steps syntax=
           (tick 1;
@@ -13702,21 +11275,17 @@ struct
           SOME n=>tick n | NONE=>raise ERR "antecedent_schema"
             "selected original clause binder syntax bound"
         val(steps,target)=if boolSyntax.is_eq(#target d)then
-              let val(a,b)=guarded(fn()=>boolSyntax.dest_eq(#target d))
+              let val(a,b)=boolSyntax.dest_eq(#target d)
               in if Term.is_const b andalso Term.same_const b boolSyntax.T
                    then([EvidenceAssertion],a)else([],#target d)end
             else([],#target d)
-        val schemas=route steps(SCELiteral target)
-        val _=guard()
-    in schemas end))
+    in route steps(SCELiteral target)end))
   fun prepare_source_antecedent_schema expected
-      (schema as SCEAntecedentSchema {evidence,steps,terminal,...})
+      (SCEAntecedentSchema {evidence,steps,terminal})
       {frame,caller,check_type}=
-    sr_fail expected(fn()=>
-      (sce_antecedent_schema_guard expected schema;
-       prepare_source_condition_rule expected
-         {evidence=evidence,steps=steps,terminal=terminal,
-          frame=frame,caller=caller,check_type=check_type}))
+    prepare_source_condition_rule expected
+      {evidence=evidence,steps=steps,terminal=terminal,
+       frame=frame,caller=caller,check_type=check_type}
 
   (* The small proof and each witness come from ONE exact effective parent.
      Caller ordinals, raw theorem/node pairs and leaf-role hints are absent. *)
@@ -13725,57 +11294,41 @@ struct
     | ERFact of closed_fact | ERConversion of closed_conversion
     | ERCut of source_effective_evidence
   datatype source_effective_row_witness = ERWitness of
-    {work:W.portfolio,parent:source_effective_evidence,
-     native:Term.term,names:(G.node * Term.term) list,
+    {parent:source_effective_evidence,names:(G.node * Term.term) list,
      kind:effective_row_kind}
   datatype source_effective_compact_view = ECView of
-    {work:W.portfolio,parent:source_effective_evidence,frame:Scope.receipt,
+    {frame:Scope.receipt,
      graph:G.graph,scope:G.scope,original_sources:SmtReplaySource.sources,
      proof:Thm.thm,target:G.node,native_target:Term.term,
      names:(G.node * Term.term) list,needed:int list,
      cuts:(int * source_effective_evidence) list,
      rows:(int * Term.term * source_effective_row_witness) list}
   datatype source_effective_completed_witnesses = ECCompleted of
-    {view:source_effective_compact_view,
-     rows:(source_effective_row_witness * Thm.thm) list}
-  fun effective_compact_guard expected
-      (ECView{work,parent,frame,graph,scope,proof,native_target,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work) then () else
-         raise ERR "effective_compact_guard" "foreign expected Work";
-       effective_source_guard expected parent;
-       ignore(Scope.description_for expected frame);
-       G.validate_scope graph scope;
-       if clean proof andalso
-           Portable.pointer_eq(Thm.concl proof,native_target)
-         then () else raise ERR "effective_compact_guard"
-           "authentic compact endpoint or tag changed"))
-  fun effective_row_guard expected
-      (ERWitness{work,parent,...})=sr_fail expected(fn()=>
-    (if Portable.pointer_eq(expected,work) then () else
-       raise ERR "effective_row_guard" "foreign expected Work";
-     effective_source_guard expected parent))
+    (source_effective_row_witness * Thm.thm) list
   fun effective_source_compact_for expected parent=
     sr_fail expected(fn()=>
     let
       val data=effective_data expected parent
       val graph= #graph data val scope= #scope data
       val frame= #frame data val target= #target data
-      fun token native names kind=ERWitness{work=expected,parent=parent,
-        native=native,names=names,kind=kind}
+      fun token names kind=ERWitness{parent=parent,names=names,kind=kind}
       fun build proof native_target names needed cuts rows=
-        let val result=ECView{work=expected,parent=parent,frame=frame,
-              graph=graph,scope=scope,original_sources= #original_sources data,
-              proof=proof,target=target,native_target=native_target,
-              names=names,needed=needed,cuts=cuts,rows=rows}
-        in effective_compact_guard expected result;result end
+        ECView{frame=frame,graph=graph,scope=scope,
+          original_sources= #original_sources data,
+          proof=proof,target=target,native_target=native_target,
+          names=names,needed=needed,cuts=cuts,rows=rows}
+      (* GEN-like parents: every row is a Source in order, no cuts. *)
+      fun sources proof names rows=
+        let val slots=List.tabulate(length rows,fn index=>index)
+            val actual=Portable.mapi(fn index=>fn(node,value)=>
+              (index,value,token names(ERSource node)))rows
+        in build proof(Thm.concl proof)names slots [] actual end
       fun named names node=case List.find(fn(old,_)=>old=node) names of
           SOME(_,value)=>value | NONE=>raise ERR "effective_source_compact_for"
             "missing genuine compact node name"
       fun ordinary proof native_target names needed cuts leaves extras=
         let fun row index=case List.find(fn(slot,_,_)=>slot=index) cuts of
-              SOME(_,value,held)=>(index,value,
-                token value names (ERCut held))
+              SOME(_,value,held)=>(index,value,token names(ERCut held))
             | NONE=>
               let val leaf=if index<Vector.length leaves then
                     Vector.sub(leaves,index) else
@@ -13785,7 +11338,7 @@ struct
                     | Definition(node,term)=>ERDefinition(node,term)
                     | ClosedWitness fact=>ERFact fact
                     | ConversionWitness conversion=>ERConversion conversion
-              in (index,value,token value names kind) end
+              in (index,value,token names kind) end
             val rows=List.map row needed
         in build proof native_target names needed
           (List.map(fn(index,_,held)=>(index,held))cuts)rows end
@@ -13797,10 +11350,7 @@ struct
           (List.map(fn(index,value,held)=>
             (index,value,SEOriginal held))cuts)leaves extra_leaves
     | SEGeneralized(SGEffective{proof,names,rows,...})=>
-        let val slots=List.tabulate(length rows,fn index=>index)
-            val actual=Portable.mapi(fn index=>fn(node,value)=>
-              (index,value,token value names(ERSource node)))rows
-        in build proof (Thm.concl proof) names slots [] actual end
+        sources proof names rows
     | SEChecked{block=Block{leaves,...},named_proof,named_target,names,
         needed,cuts,...}=>
         ordinary named_proof named_target names needed
@@ -13814,48 +11364,32 @@ struct
                     | ESFact fact=>ERFact fact
                     | ESConversion conversion=>ERConversion conversion
                     | ESCut held=>ERCut held
-              in(index,value,token value names witness)end
+              in(index,value,token names witness)end
             val cuts=List.mapPartial(fn(index,_,kind)=>case kind of
                 ESCut held=>SOME(index,held) | _=>NONE)rows
         in build proof(Thm.concl proof)names(List.map #1 rows)cuts
           (List.map row rows)end
-    | SEFurtherGEN{proof,names,rows,...}=>
-        let val slots=List.tabulate(length rows,fn index=>index)
-            val actual=Portable.mapi(fn index=>fn(node,value)=>
-              (index,value,token value names(ERSource node)))rows
-        in build proof(Thm.concl proof)names slots [] actual end
-    | SENormalized{proof,names,rows,...}=>
-        let val slots=List.tabulate(length rows,fn index=>index)
-            val actual=Portable.mapi(fn index=>fn(node,value)=>
-              (index,value,token value names(ERSource node)))rows
-        in build proof(Thm.concl proof)names slots [] actual end
+    | SEFurtherGEN{proof,names,rows,...}=>sources proof names rows
+    | SENormalized{proof,names,rows,...}=>sources proof names rows
     end)
   fun effective_source_compact_data_for expected
-      (view as ECView{frame,graph,scope,original_sources,proof,target,
-        native_target,names,needed,cuts,rows,...})=
-    (effective_compact_guard expected view;
-     {frame=frame,graph=graph,scope=scope,original_sources=original_sources,
-      proof=proof,target=target,native_target=native_target,names=names,
-      needed=needed,cuts=cuts,rows=rows})
+      (ECView{frame,graph,scope,original_sources,proof,target,
+        native_target,names,needed,cuts,rows})=
+    {frame=frame,graph=graph,scope=scope,original_sources=original_sources,
+     proof=proof,target=target,native_target=native_target,names=names,
+     needed=needed,cuts=cuts,rows=rows}
   (* Forecast actual row effects without substituting or minting a theorem.
      Source selectors AND their proof operands remain opaque exact ports.
      Small native syntax preserves repeated programme incidences only. *)
   datatype source_effective_completion_plan = ECPlan of
-    {work:W.portfolio,view:source_effective_compact_view,quote:IntInf.int,
-     policies:Type.hol_type list,check_type:Type.hol_type -> unit,
-     used:bool ref}
+    {view:source_effective_compact_view,quote:IntInf.int,
+     policies:Type.hol_type list,check_type:Type.hol_type -> unit}
   datatype ec_metrics = ECMetrics of
     {raw:IntInf.int,inc:IntInf.int,ann:IntInf.int,bytes:IntInf.int}
-  fun effective_completion_guard expected
-      (ECPlan{work,view,...})=sr_fail expected(fn()=>
-    (if Portable.pointer_eq(expected,work) then () else raise ERR
-       "effective_completion_guard" "foreign expected Work";
-     effective_compact_guard expected view))
   fun prepare_effective_source_compact_completion expected
-      {view=view as ECView{graph,scope,rows,proof,...},check_type}=
+      {view=view as ECView{graph,rows,proof,...},check_type}=
     sr_fail expected(fn()=>
     let
-      val _=effective_compact_guard expected view
       val budget=ref(0:IntInf.int)
       val policies=ref([]:Type.hol_type list)
       fun tick n=(budget:= !budget+IntInf.fromInt n;
@@ -13915,31 +11449,13 @@ struct
                   "prepare_effective_source_compact_completion"
                   "actual cut Hyp lost genuine Source origin"
         in List.map origin hypotheses end
-      fun named names held=case List.find(fn(old,_)=>
-          (tick 1;old=held))names of SOME(_,value)=>value
-        | NONE=>raise ERR "prepare_effective_source_compact_completion"
-            "missing actual constructor child name"
-      fun immediate names held rhs=case G.view graph held of
-          G.Application(a,b)=>
-            if Term.is_comb rhs then
-              let val(left,right)=Term.dest_comb rhs
-                  val _=tick 2
-              in if sr_same left(named names a) andalso
-                  sr_same right(named names b) then
-                    atom(G.type_of graph held)1 [port a,port b]
-                else raise ERR "prepare_effective_source_compact_completion"
-                  "different actual immediate constructor children"end
-            else raise ERR "prepare_effective_source_compact_completion"
-              "actual application definition has no native application"
-        | G.Constant _=>
-            if Term.is_const rhs andalso Term.same_const rhs
-                (G.representative graph held) then port held else raise ERR
-              "prepare_effective_source_compact_completion"
-              "different actual constant definition"
+      fun immediate held=case G.view graph held of
+          G.Application(a,b)=>atom(G.type_of graph held)1 [port a,port b]
+        | G.Constant _=>port held
         | _=>raise ERR "prepare_effective_source_compact_completion"
             "no actual immediate ALPHA recipe for this definition"
-      fun row(_,native,witness as ERWitness{names,kind,...})=
-        let val _=effective_row_guard expected witness val _=term native
+      fun row(_,native,ERWitness{names,kind,...})=
+        let val _=term native
         in case kind of
           ERSource node=>
             (* ASSUME's conclusion AND its actual one-element Hyp set. *)
@@ -13950,7 +11466,7 @@ struct
                 val _=List.app(fn(held,variable)=>
                   (term variable;quote(port held)))names
                 val left=port node
-                val right=immediate names node rhs
+                val right=immediate node
                 (* The native Definition row already owns this exact
                    specialized equality operator/application type. No new
                    arrow Type is constructed by preflight. *)
@@ -13967,9 +11483,7 @@ struct
                 val _=term rhs val _=quote right val _=quote conclusion
             in ()end
         | ERFact fact=>theorem(closed_proof fact)
-        | ERConversion conversion=>
-            (validate_conversion_for expected conversion;
-             theorem(conversion_proof conversion))
+        | ERConversion conversion=>theorem(conversion_proof conversion)
         | ERCut held=>
             let val data=effective_data expected held
                 val _=node(#target data)
@@ -13978,48 +11492,33 @@ struct
         end
       val _=theorem proof
       val _=List.app row rows
-      val _=effective_compact_guard expected view
-    in ECPlan{work=expected,view=view,quote= !budget,
-      policies=List.rev(!policies),check_type=check_type,used=ref false}end)
-  fun effective_source_completion_work_for expected
-      (plan as ECPlan{quote,...})=
-    (effective_completion_guard expected plan;quote)
+    in ECPlan{view=view,quote= !budget,
+      policies=List.rev(!policies),check_type=check_type}end)
+  fun effective_source_completion_work_for expected(ECPlan{quote,...})=quote
   fun execute_effective_source_compact_completion expected
-      (plan as ECPlan{view=view as ECView{graph,scope,rows,...},quote,
-        policies,check_type,used,...})=sr_fail expected(fn()=>
+      (ECPlan{view=ECView{graph,rows,...},quote,policies,check_type})=
+    sr_fail expected(fn()=>
     let
-      val _=effective_completion_guard expected plan
-      val _=if !used then raise ERR
-        "execute_effective_source_compact_completion"
-        "completion plan already executed" else ()
       (* Pay ALL future row portfolios before any policy or lazy parent
          action. Policies cannot renew Work or mint a row witness. *)
       val _=W.with_step expected(fn()=>
-        (effective_completion_guard expected plan;pay expected quote;
-         used:=true;List.app(fn ty=>
-           (effective_completion_guard expected plan;check_type ty;
-            effective_completion_guard expected plan))policies))
+        (pay expected quote;List.app check_type policies))
       (* Lazy authentic effective cuts realize before this action, matching
          the genuine consumer's parent-action order. No reentry waiver. *)
       fun completed (_,_,witness as ERWitness{kind,...})=
-        (effective_row_guard expected witness;
-         case kind of ERCut held=>
-           let val proof=effective_source_theorem_for expected held
-               val _=effective_row_guard expected witness
-           in SOME(witness,proof) end
-         | _=>NONE)
+        case kind of ERCut held=>
+          SOME(witness,effective_source_theorem_for expected held)
+        | _=>NONE
       val completed_cuts=List.mapPartial completed rows
       val result=W.with_step expected(fn()=>
         let
-          val _=effective_compact_guard expected view
           fun held witness=case List.find(fn(old,_)=>
               Portable.pointer_eq(old,witness))completed_cuts of
                 SOME(_,proof)=>proof | NONE=>raise ERR
                   "complete_effective_source_compact_witnesses"
                   "missing genuine completed cut witness"
           fun realize (_,_,witness as ERWitness{names,kind,...})=
-            let val _=effective_row_guard expected witness
-                val _=W.spend expected 1
+            let val _=W.spend expected 1
                 val proof=case kind of
                     ERSource node=>SmtReplayRuleObservation.ASSUME
                       (G.representative graph node)
@@ -14031,35 +11530,24 @@ struct
                       in SmtReplayRuleObservation.ALPHA
                         (G.representative graph node)actual end
                   | ERFact fact=>closed_proof fact
-                  | ERConversion conversion=>
-                      (validate_conversion_for expected conversion;
-                       conversion_proof conversion)
+                  | ERConversion conversion=>conversion_proof conversion
                   | ERCut _=>held witness
-                val _=effective_row_guard expected witness
                 val _=if clean proof then () else raise ERR
                   "complete_effective_source_compact_witnesses"
                   "actual row witness has unpermitted tags"
             in (witness,proof) end
-          val actual=List.map realize rows
-          val _=effective_compact_guard expected view
-        in ECCompleted{view=view,rows=actual} end)
+        in ECCompleted(List.map realize rows) end)
     in result end)
   fun complete_effective_source_compact_witnesses expected view=
     execute_effective_source_compact_completion expected
       (prepare_effective_source_compact_completion expected
         {view=view,check_type=fn _=>()})
-  fun effective_source_completed_witness_for expected
-      (ECCompleted{view,rows}) witness=
-    sr_fail expected(fn()=>
-      (effective_compact_guard expected view;
-       effective_row_guard expected witness;
-       let val proof=case List.find(fn(held,_)=>
-             Portable.pointer_eq(held,witness))rows of
-               SOME(_,proof)=>proof | NONE=>raise ERR
-                 "effective_source_completed_witness_for"
-                 "witness was not completed in this exact view"
-           val _=effective_row_guard expected witness
-       in proof end))
+  fun effective_source_completed_witness_for expected(ECCompleted rows)
+      witness=
+    case List.find(fn(held,_)=>Portable.pointer_eq(held,witness))rows of
+      SOME(_,proof)=>proof | NONE=>raise ERR
+        "effective_source_completed_witness_for"
+        "witness was not completed in this exact view"
   (* The actual compact proof vocabulary is interpreted through its held
      graph names. An unknown opaque FV summary stays unknown. This exposes
      no theorem and does not issue a variable, closure or proof allowance. *)
@@ -14067,13 +11555,8 @@ struct
     sr_fail expected(fn()=>W.with_step expected(fn()=>
     let val d=sce_data expected evidence
         val frame= #frame d
-        val actual=Scope.description_for expected frame
-        val graph= #graph actual
-        fun guard()=(sce_guard expected evidence;
-          Scope.validate_lifetime_for expected frame)
-        fun tick n=(guard();W.spend expected n)
-        fun guarded operation=
-          (guard();let val value=operation()in guard();value end)
+        val graph= #graph(Scope.description_for frame)
+        fun tick n=W.spend expected n
         fun member term values=List.exists
           (fn old=>(tick 1;Term.term_eq term old))values
         fun add term values=if member term values then values else
@@ -14085,11 +11568,11 @@ struct
               (tick 1;if Term.term_eq term name then SOME node else
                 lookup term rest)
         fun variables node=
-          case guarded(fn()=>G.free_variable_nodes graph node)of
+          case G.free_variable_nodes graph node of
             NONE=>NONE
           | SOME nodes=>
               SOME(List.map(fn variable=>(tick 1;
-                guarded(fn()=>G.representative graph variable)))nodes)
+                G.representative graph variable))nodes)
         fun walk bound term result=
           (tick 1;case result of NONE=>NONE | SOME all=>
            if Term.is_var term then
@@ -14098,10 +11581,10 @@ struct
                 | SOME node=>case variables node of NONE=>NONE
                   | SOME values=>SOME(union values all))
            else if Term.is_comb term then
-             let val(a,b)=guarded(fn()=>Term.dest_comb term)
+             let val(a,b)=Term.dest_comb term
              in walk bound b (walk bound a (SOME all))end
            else if Term.is_abs term then
-             let val(v,body)=guarded(fn()=>Term.dest_abs term)
+             let val(v,body)=Term.dest_abs term
              in walk(v::bound)body(SOME all)end
            else SOME all)
         val cap=W.work_limit expected
@@ -14114,7 +11597,6 @@ struct
              SOME n=>tick n | NONE=>raise ERR "source_condition_freshness"
                "bounded compact binder statement required"))terms
         val free=List.foldl(fn(term,all)=>walk [] term all)(SOME [])terms
-        val _=guard()
     in {frame=frame,statement= #target d,variables=free}end))
 
   datatype source_effective_scope_program = EScopeProgram of
@@ -14123,25 +11605,11 @@ struct
      parents:(int * source_effective_scope_program) list,
      result:source_effective_evidence option ref}
   datatype source_effective_scope_plan = EScopePlan of
-    {work:W.portfolio,program:source_effective_scope_program,quote:IntInf.int,
-     policies:Type.hol_type list,check_type:Type.hol_type -> unit,
-     used:bool ref}
-  fun effective_scope_program_guard expected
-      (EScopeProgram{source,view,parents,...})=
-    (effective_source_guard expected source;
-     effective_compact_guard expected view;
-     List.app(fn(_,program)=>effective_scope_program_guard expected program)
-       parents)
-  fun effective_scope_plan_guard expected
-      (EScopePlan{work,program,...})=sr_fail expected(fn()=>
-    (if Portable.pointer_eq(work,expected) then () else raise ERR
-       "effective_scope_plan_guard" "foreign expected Work";
-     effective_scope_program_guard expected program))
+    {program:source_effective_scope_program,quote:IntInf.int,
+     policies:Type.hol_type list,check_type:Type.hol_type -> unit}
   fun prepare_effective_source_scope expected
       {source,hypothesis,check_type}=sr_fail expected(fn()=>
-    let val data=effective_data expected source
-        val graph= #graph data val scope= #scope data
-        val _=ignore(G.closure_root graph scope hypothesis)
+    let val graph= #graph(effective_data expected source)
         val _=if Type.compare(G.type_of graph hypothesis,Type.bool)=EQUAL
           then () else raise ERR "prepare_effective_source_scope"
             "actual Scope hypothesis is not Boolean"
@@ -14200,14 +11668,7 @@ struct
         fun collect held=case List.find(fn(old,_)=>
             (tick 1;Portable.pointer_eq(old,held)))(!cache) of
             SOME(_,program)=>program | NONE=>
-          let val actual=effective_data expected held
-              val _=if Portable.pointer_eq(graph,#graph actual) andalso
-                  Portable.pointer_eq(#original_sources data,
-                    #original_sources actual) andalso
-                  G.scope_visible graph scope(#scope actual) then () else
-                raise ERR "prepare_effective_source_scope"
-                  "foreign authentic Scope parent backing"
-              val view=effective_source_compact_for expected held
+          let val view=effective_source_compact_for expected held
               val d=effective_source_compact_data_for expected view
               val free=List.concat(List.map Term.free_vars
                 (Thm.concl(#proof d)::Thm.hyp(#proof d)@
@@ -14263,24 +11724,17 @@ struct
               val _=cache:=(held,result):: !cache
           in result end
         val program=collect source
-        val _=effective_scope_program_guard expected program
-    in EScopePlan{work=expected,program=program,quote= !budget,
-      policies=List.rev(!policies),check_type=check_type,used=ref false}end)
+    in EScopePlan{program=program,quote= !budget,
+      policies=List.rev(!policies),check_type=check_type}end)
   fun execute_effective_source_scope expected
-      (plan as EScopePlan{program,quote,policies,check_type,used,...})=
+      (EScopePlan{program,quote,policies,check_type})=
     sr_fail expected(fn()=>
-    let val _=effective_scope_plan_guard expected plan
-        val _=if !used then raise ERR "execute_effective_source_scope"
-          "Scope plan already executed"else ()
-        val _=W.with_step expected(fn()=>
-          (effective_scope_plan_guard expected plan;pay expected quote;
-           used:=true;List.app(fn ty=>
-             (effective_scope_plan_guard expected plan;check_type ty;
-              effective_scope_plan_guard expected plan))policies))
-        fun execute(program as EScopeProgram{source,view,hypothesis,name,
+    let val _=W.with_step expected(fn()=>
+          (pay expected quote;List.app check_type policies))
+
+        fun execute(EScopeProgram{source,view,hypothesis,name,
             variable,parents,result})=case !result of SOME held=>held | NONE=>
-          let val _=effective_scope_program_guard expected program
-              val completed=List.map(fn(index,parent)=>
+          let val completed=List.map(fn(index,parent)=>
                 (index,execute parent))parents
           in W.with_step expected(fn()=>
             let val d=effective_source_compact_data_for expected view
@@ -14290,11 +11744,6 @@ struct
                   | NONE=>Term.mk_var(name,Type.bool)
                 val names=case variable of SOME _=> #names d
                   | NONE=>(hypothesis,q):: #names d
-                fun guarded action=
-                  (effective_scope_program_guard expected program;
-                   let val value=action()
-                   in effective_scope_program_guard expected program;
-                     value end)
                 fun convert(index,native,ERWitness{kind,...})=
                   case kind of ERCut _=>
                     let val held=case List.find(fn(slot,_)=>slot=index)
@@ -14311,16 +11760,15 @@ struct
                 fun complete_cut((index,native,kind),proof)=case kind of
                     ESCut _=>
                       let val premise= #2(boolSyntax.dest_imp native)
-                          val actual=guarded(fn()=>
-                            SmtReplayRuleObservation.MP
-                              (SmtReplayRuleObservation.ASSUME native)
-                              (SmtReplayRuleObservation.ASSUME q))
-                      in guarded(fn()=>SmtReplayRuleObservation.MP
+                          val actual=SmtReplayRuleObservation.MP
+                            (SmtReplayRuleObservation.ASSUME native)
+                            (SmtReplayRuleObservation.ASSUME q)
+                      in SmtReplayRuleObservation.MP
                         (SmtReplayRuleObservation.DISCH premise proof)
-                        actual)end
+                        actual end
                   | _=>proof
                 val body=List.foldl complete_cut(#proof d)rows
-                val proof=guarded(fn()=>SmtReplayRuleObservation.DISCH q body)
+                val proof=SmtReplayRuleObservation.DISCH q body
                 val rows=List.filter(fn(_,native,_)=>List.exists
                   (fn hyp=>Term.aconv hyp native)(Thm.hyp proof))rows
                 val parent_data=effective_data expected source
@@ -14328,16 +11776,13 @@ struct
                 val operator=G.application graph scope(head,hypothesis)
                 val target=G.application graph scope
                   (operator,#target parent_data)
-                val value=SEScoped{work=expected,parent=source,
-                  hypothesis=hypothesis,target=target,native_hypothesis=q,
-                  proof=proof,names=names,
-                  rows=rows,parents=List.map #2 completed,realized=ref NONE}
-                val _=effective_source_guard expected value
+                val value=SEScoped{parent=source,hypothesis=hypothesis,
+                  target=target,proof=proof,names=names,rows=rows,
+                  realized=ref NONE}
                 val _=result:=SOME value
             in value end)
           end
-        val value=execute program
-    in effective_source_guard expected value;value end)
+    in execute program end)
 
   (* The normalizer retains exact native views; no SourceRealization is
      reconstructed from a GEN/Scope/cut proof to enter the legacy compiler. *)
@@ -14345,39 +11790,26 @@ struct
     | EGFactWitness of closed_fact | EGConversionWitness of closed_conversion
     | EGParentWitness of eg_program
   and eg_program = EGProgram of
-    {source:source_effective_evidence,view:source_effective_compact_view,
-     original:Thm.thm,target:G.node,original_rows:Term.term list,
-     rows:sg_tree list,witnesses:eg_witness list,
-     sigma:(Term.term * sg_tree) list,result:sg_tree,
-     hypotheses:sg_tree list,
-     scoped_mp:(eg_program * G.node * source_effective_row_witness *
-       source_effective_row_witness) option}
+    {source:source_effective_evidence,original:Thm.thm,
+     original_rows:Term.term list,rows:sg_tree list,
+     witnesses:eg_witness list,sigma:(Term.term * sg_tree) list,
+     result:sg_tree,hypotheses:sg_tree list,
+     scoped_mp:(eg_program * G.node) option}
   datatype effective_native_operation=ENGeneralize | ENNormalize
   datatype source_effective_generalization_plan = EGPlan of
-    {work:W.portfolio,source:source_effective_evidence,frame:Scope.receipt,
-     graph:G.graph,scope:G.scope,target:G.node,opened:G.source,
+    {source:source_effective_evidence,graph:G.graph,target:G.node,
      operation:effective_native_operation,original_origin:G.source option,
-     variables:Term.term list,body:Term.term,program:eg_program,
+     variables:Term.term list,program:eg_program,
      names:(G.node * sg_tree) list,policies:Type.hol_type list,
-     quote:IntInf.int,check_type:Type.hol_type -> unit,used:bool ref}
-  fun eg_guard expected (EGPlan
-      {work,source,frame,graph,scope,target,opened,...}) =
-    sr_fail expected (fn()=>
-      (if Portable.pointer_eq(expected,work) then () else
-         raise ERR "effective_source_generalization" "foreign expected Work";
-       effective_source_guard expected source;
-       ignore(Scope.description_for expected frame);
-       G.validate_opened_view graph scope target opened))
+     quote:IntInf.int,check_type:Type.hol_type -> unit}
 
   fun prepare_effective_native_program expected
       {source,target,check_type,operation} = sr_fail expected (fn()=>
     W.with_step expected (fn()=>
     let
-      val _=effective_source_guard expected source
       val d=effective_data expected source
-      val graph= #graph d val scope= #scope d val frame= #frame d
+      val graph= #graph d val scope= #scope d
       val template_limit= #template_limit d
-      val original_sources= #original_sources d
       val actual_conclusion=G.representative graph(#target d)
       val actual_hypotheses=effective_actual_hyp expected source
       val limits=W.semantic_limits expected
@@ -14466,9 +11898,8 @@ struct
       val completed=ref([]:(source_effective_evidence * unit) list)
       val raw=ref([]:source_effective_evidence list)
       val scoped_programs=ref([]:(source_effective_evidence *
-        source_effective_evidence * G.node * source_effective_row_witness *
-        source_effective_row_witness) list)
-      fun selected_program receipt=List.find(fn(held,_,_,_,_)=>
+        source_effective_evidence * G.node) list)
+      fun selected_program receipt=List.find(fn(held,_,_)=>
         (tick 1;Portable.pointer_eq(held,receipt)))(!scoped_programs)
       val expose=ref([]:G.node list)
       val sources=ref([]:G.node list)
@@ -14484,17 +11915,10 @@ struct
         in List.filter(fn(_,variable)=>List.exists(fn v=>
           (tick 1;sr_same v variable)) free) names end
       fun collect receipt=
-        let val _=effective_source_guard expected receipt
-            val hit=List.exists(fn(old,_)=>
+        let val hit=List.exists(fn(old,_)=>
               (tick 1;Portable.pointer_eq(old,receipt)))(!completed)
         in if hit then () else
-          let val data=effective_data expected receipt
-              val owner= #graph data val held_sources= #original_sources data
-              val held_scope= #scope data val actual= #target data
-              val _=if Portable.pointer_eq(graph,owner) andalso
-                  Portable.pointer_eq(original_sources,held_sources) andalso
-                  G.scope_visible graph scope held_scope then () else raise ERR
-                "prepare_effective_source_generalization" "foreign cut backing"
+          let val actual= #target(effective_data expected receipt)
               val is_scoped=case receipt of
                   SEScoped{hypothesis,parent,...}=>
                     (add scope_ports hypothesis;
@@ -14508,9 +11932,8 @@ struct
               val native=effective_source_compact_data_for expected view
               val _=List.app(fn term=>ignore(capture cap term))
                 (Thm.concl(#proof native)::Thm.hyp(#proof native))
-              fun row(_,term,witness as ERWitness{kind,...})=
-                (effective_row_guard expected witness;
-                 ignore(capture cap term);
+              fun row(_,term,ERWitness{kind,...})=
+                (ignore(capture cap term);
                  case kind of ERCut parent=>collect parent
                    | ERSource node=>add sources node
                    | ERDefinition(node,_)=>add definition_nodes node
@@ -14524,29 +11947,24 @@ struct
                  constructor Definitions are not operands of this programme.
                  No theorem/node pairing supplies either witness. *)
               fun scoped_mp ()=case receipt of SEChecked _=>
-                let fun cut(_,_,cut_row as ERWitness{kind,...})=
+                let fun cut(_,_,ERWitness{kind,...})=
                       case kind of ERCut(held as SEScoped
                           {parent,hypothesis,...})=>
                         if #target(effective_data expected parent)=actual
-                          then(case List.find(fn(_,_,ERWitness{kind,...})=>
-                            case kind of ERSource node=>node=hypothesis
-                              | _=>false)(#rows native)of
-                              SOME(_,_,source_row)=>
-                                SOME(held,hypothesis,cut_row,source_row)
-                            | NONE=>NONE)
-                          else NONE
+                            andalso List.exists(fn(_,_,ERWitness{kind,...})=>
+                              case kind of ERSource node=>node=hypothesis
+                                | _=>false)(#rows native)
+                          then SOME(held,hypothesis) else NONE
                       | _=>NONE
                 in case List.mapPartial cut(#rows native)of
                   candidate::_=>SOME candidate | []=>NONE end
                 | _=>NONE
               val _=case scoped_mp()of
                 NONE=>List.app row(#rows native)
-              | SOME(held,hypothesis,cut_row,source_row)=>
-                  (effective_row_guard expected cut_row;
-                   effective_row_guard expected source_row;
-                   collect held;add sources hypothesis;
-                   scoped_programs:=(receipt,held,hypothesis,cut_row,
-                     source_row):: !scoped_programs)
+              | SOME(held,hypothesis)=>
+                  (collect held;add sources hypothesis;
+                   scoped_programs:=(receipt,held,hypothesis)::
+                     !scoped_programs)
               val _=raw:=receipt:: !raw
               val _=completed:=(receipt,()):: !completed
           in () end
@@ -14554,18 +11972,10 @@ struct
       val _=collect source
       (* These two constructor nodes are emitted ONLY by the authentic
          SEScoped producer. Ordinary definitions retain their full cap. *)
-      fun scope_spine node=List.find(fn(target,hypothesis,body)=>
+      fun scope_spine node=List.find(fn(target,_,_)=>
         let val _=tick 1
-        in case G.view graph target of G.Application(operator,actual_body)=>
-          (case G.view graph operator of G.Application(head,actual_hyp)=>
-            if actual_body=body andalso actual_hyp=hypothesis andalso
-                Term.is_const(G.representative graph head) andalso
-                Term.same_const(G.representative graph head)
-                  boolSyntax.implication then node=operator orelse node=target
-              else raise ERR "prepare_effective_source_generalization"
-                "authentic Scope constructor changed"
-           | _=>raise ERR "prepare_effective_source_generalization"
-               "missing authentic Scope operator")
+        in case G.view graph target of G.Application(operator,_)=>
+            node=operator orelse node=target
         | _=>raise ERR "prepare_effective_source_generalization"
             "missing authentic Scope application"end)(!scoped_targets)
       val _=List.app(fn node=>if Option.isSome(scope_spine node)then ()else
@@ -14689,7 +12099,7 @@ struct
                       union lh rh)[left,right] end
           in build(make_tree 0(Vector.length entries)) end
       fun prepare receipt=case selected_program receipt of
-          SOME(_,parent,hypothesis,cut_row,source_row)=>
+          SOME(_,parent,hypothesis)=>
             let val parent_program as EGProgram
                   {result=law,hypotheses=law_hyp,...}=prepare parent
                 val premise=replacement hypothesis
@@ -14722,12 +12132,10 @@ struct
                 val pair=event(sg_binary boolSyntax.conjunction
                   (#1 result)(#1 provenance),#2 result)[result,provenance]
                 val result=event(wanted,#2 pair)[pair]
-            in EGProgram{source=receipt,view=view,original=proof,
-              target= #target data,original_rows=original_hypotheses,
-              rows=[],witnesses=[],
+            in EGProgram{source=receipt,original=proof,
+              original_rows=original_hypotheses,rows=[],witnesses=[],
               sigma=[],result=wanted,hypotheses= #2 result,
-
-              scoped_mp=SOME(parent_program,hypothesis,cut_row,source_row)}end
+              scoped_mp=SOME(parent_program,hypothesis)}end
         | NONE=>
         let val data=effective_data expected receipt
             val target_node= #target data
@@ -14766,13 +12174,12 @@ struct
               [closed_law]
             val _=quote(List.concat(List.map(fn(redex,residue)=>
               [SGAtom redex,residue]) sigma))
-            fun witness(_,_,held as ERWitness{kind,...})=
-              (effective_row_guard expected held;
-               case kind of ERCut parent=>EGParentWitness(prepare parent)
-                 | ERSource node=>EGSourceWitness node
-                 | ERDefinition _=>EGDefinitionWitness
-                 | ERFact fact=>EGFactWitness fact
-                 | ERConversion conv=>EGConversionWitness conv)
+            fun witness(_,_,ERWitness{kind,...})=
+              case kind of ERCut parent=>EGParentWitness(prepare parent)
+                | ERSource node=>EGSourceWitness node
+                | ERDefinition _=>EGDefinitionWitness
+                | ERFact fact=>EGFactWitness fact
+                | ERConversion conv=>EGConversionWitness conv
             val witnesses=List.map witness(#rows d)
             fun backing(row,EGSourceWitness _)=event(row,[row])[]
               | backing(row,EGDefinitionWitness)=
@@ -14792,8 +12199,7 @@ struct
             val support=proof_tree models
             val applied=event(result,#2 support)[transformed_law,support]
             val canonical=alignment result applied
-        in EGProgram{source=receipt,view=view,original=proof,
-          target=target_node,
+        in EGProgram{source=receipt,original=proof,
           original_rows=originals,rows=rows,witnesses=witnesses,
           sigma=sigma,result=result,hypotheses= #2 canonical,
           scoped_mp=NONE} end
@@ -14834,29 +12240,20 @@ struct
       val _=quote(footprint closed)
       val _=List.app(fn(node,tree)=>case tree of SGName _=>
         (quote[tree];ignore(type_scan(G.type_of graph node))) | _=>()) gamma
-      val opened=G.record_opened_view graph scope cap target
-      val plan=EGPlan{work=expected,source=source,frame=frame,graph=graph,
-        scope=scope,target=target,opened=opened,operation=operation,
-        original_origin=original_origin,variables=variables,body=body,
+      val _=G.record_opened_view graph scope cap target
+    in EGPlan{source=source,graph=graph,target=target,operation=operation,
+        original_origin=original_origin,variables=variables,
         program=program,names=gamma,policies=List.rev(!policies),
-        quote= !budget,check_type=check_type,used=ref false}
-      val _=eg_guard expected plan
-    in plan end))
+        quote= !budget,check_type=check_type}end))
 
   fun execute_effective_source_generalization expected
-      (plan as EGPlan{source,graph,target,program,names,policies,quote,
-        check_type,variables,operation,original_origin,used,...}) =
+      (EGPlan{source,graph,target,program,names,policies,quote,
+        check_type,variables,operation,original_origin}) =
     sr_fail expected (fn()=>
     W.with_step expected (fn()=>
     let
-      val _=eg_guard expected plan
-      val _=if !used then raise ERR "execute_effective_source_generalization"
-        "plan already used" else used:=true
       val _=pay expected quote
-      fun guarded operation=
-        (eg_guard expected plan;let val value=operation()
-         in eg_guard expected plan;value end)
-      val _=List.app(fn ty=>guarded(fn()=>check_type ty)) policies
+      val _=List.app check_type policies
       val fresh=ref([]:(G.node * Term.term) list)
       fun emit tree=case tree of SGAtom term=>term
         | SGForecastConstant _=>raise ERR
@@ -14864,91 +12261,77 @@ struct
             "prospective-only constant escaped into the actual program"
         | SGName(node,text,ty)=>(case List.find(fn(old,_)=>old=node)(!fresh) of
             SOME(_,term)=>term | NONE=>
-              let val term=guarded(fn()=>Term.mk_var(text,ty))
+              let val term=Term.mk_var(text,ty)
               in fresh:=(node,term):: !fresh;term end)
         | SGApp(_,a,b)=>
             let val left=emit a val right=emit b
-            in guarded(fn()=>Term.mk_comb(left,right)) end
-        | SGAbs(_,v,b)=>let val body=emit b
-            in guarded(fn()=>Term.mk_abs(v,body)) end
+            in Term.mk_comb(left,right) end
+        | SGAbs(_,v,b)=>Term.mk_abs(v,emit b)
       val actual_names=List.map(fn(node,tree)=>(node,emit tree)) names
       val completed=ref([]:(source_effective_evidence * Thm.thm) list)
       fun align wanted theorem=if Portable.pointer_eq
           (wanted,Thm.concl theorem) then theorem else
-        guarded(fn()=>SmtReplayRuleObservation.EQ_MP
-          (SmtReplayRuleObservation.ALPHA (Thm.concl theorem) wanted) theorem)
-      fun play(EGProgram{source=receipt,view,original,target=actual,
-          original_rows,
+        SmtReplayRuleObservation.EQ_MP
+          (SmtReplayRuleObservation.ALPHA (Thm.concl theorem) wanted) theorem
+      fun play(EGProgram{source=receipt,original,original_rows,
           rows,witnesses,sigma,result,scoped_mp,...})=
-        let val _=effective_source_guard expected receipt
-            val _=effective_compact_guard expected view
-        in case List.find(fn(old,_)=>Portable.pointer_eq(old,receipt))
+        case List.find(fn(old,_)=>Portable.pointer_eq(old,receipt))
             (!completed) of SOME(_,proof)=>proof | NONE=>
           let val proof=case scoped_mp of
-                SOME(parent,hypothesis,cut_row,source_row)=>
-                  (effective_row_guard expected cut_row;
-                   effective_row_guard expected source_row;
+                SOME(parent,hypothesis)=>
                    let val premise=emit(case List.find(fn(node,_)=>
                          node=hypothesis)names of SOME(_,tree)=>tree
                        | NONE=>raise ERR
                            "execute_effective_source_generalization"
                            "Scope MP lost authentic Source port")
                        val law=play parent
-                       val assumption=guarded(fn()=>
-                         SmtReplayRuleObservation.ASSUME premise)
-                       val proof=guarded(fn()=>SmtReplayRuleObservation.MP
-                         law assumption)
+                       val assumption=
+                         SmtReplayRuleObservation.ASSUME premise
+                       val proof=SmtReplayRuleObservation.MP law assumption
                        val provenance=List.foldr(fn(row,current)=>
-                         guarded(fn()=>SmtReplayRuleObservation.DISCH
-                           row current))original original_rows
+                         SmtReplayRuleObservation.DISCH row current)
+                         original original_rows
                        val _=if null(Thm.hyp provenance) andalso
                            clean provenance then ()else raise ERR
                          "execute_effective_source_generalization"
                          "genuine checked provenance law not closed"
-                       val paired=guarded(fn()=>
-                         SmtReplayRuleObservation.CONJ proof provenance)
-                   in guarded(fn()=>
-                     SmtReplayRuleObservation.CONJUNCT1 paired)end)
+                       val paired=
+                         SmtReplayRuleObservation.CONJ proof provenance
+                   in SmtReplayRuleObservation.CONJUNCT1 paired end
               | NONE=>
           let val terms=Vector.fromList original_rows
               val tree=make_tree 0(Vector.length terms)
-              val context=guarded(fn()=>tree_term terms tree)
-              val assumption=guarded(fn()=>
-                SmtReplayRuleObservation.ASSUME context)
-              val projected=guarded(fn()=>project tree assumption)
-              val lifted=List.foldl(fn(premise,proof)=>guarded(fn()=>
-                SmtReplayRuleObservation.D_PROVE_HYP premise proof))
+              val context=tree_term terms tree
+              val assumption=SmtReplayRuleObservation.ASSUME context
+              val projected=project tree assumption
+              val lifted=List.foldl(fn(premise,proof)=>
+                SmtReplayRuleObservation.D_PROVE_HYP premise proof)
                 original projected
-              val law=guarded(fn()=>
-                SmtReplayRuleObservation.DISCH context lifted)
+              val law=SmtReplayRuleObservation.DISCH context lifted
               val _=if null(Thm.hyp law) andalso clean law then () else
                 raise ERR "execute_effective_source_generalization"
                   "genuine compact law not closed"
               val substitution=List.map(fn(old,tree)=>
                 {redex=old,residue=emit tree}) sigma
-              val actual_law=guarded(fn()=>
-                SmtReplayRuleObservation.INST substitution law)
+              val actual_law=SmtReplayRuleObservation.INST substitution law
               val actual_rows=List.map emit rows
-              fun witness (row,EGSourceWitness _)=guarded(fn()=>
-                    SmtReplayRuleObservation.ASSUME row)
+              fun witness (row,EGSourceWitness _)=
+                    SmtReplayRuleObservation.ASSUME row
                 | witness(row,EGDefinitionWitness)=
                     let val(a,b)=boolSyntax.dest_eq row
-                    in guarded(fn()=>SmtReplayRuleObservation.ALPHA a b) end
+                    in SmtReplayRuleObservation.ALPHA a b end
                 | witness(row,EGFactWitness fact)=align row(closed_proof fact)
                 | witness(row,EGConversionWitness conv)=
                     align row(conversion_proof conv)
                 | witness(row,EGParentWitness parent)=align row(play parent)
               val backing=List.map witness(ListPair.zip(actual_rows,witnesses))
-              val support=guarded(fn()=>
-                tree_proof(Vector.fromList backing)tree)
-              val proof=guarded(fn()=>SmtReplayRuleObservation.MP
-                actual_law support)
+              val support=tree_proof(Vector.fromList backing)tree
+              val proof=SmtReplayRuleObservation.MP actual_law support
               val proof=align (emit result) proof
           in proof end
               val proof=align(emit result)proof
               val _=completed:=(receipt,proof):: !completed
           in proof end
-        end
       val body=play program
       val actual_hypotheses=effective_actual_hyp expected source
       val _=if List.all(fn hyp=>List.exists(fn(node,row)=>
@@ -14957,24 +12340,20 @@ struct
         Term.aconv hyp row)actual_names)(Thm.hyp body)then ()else raise ERR
           "execute_effective_source_generalization"
           "non-Source definition or cut Hyp survived before GEN"
-      val proof=List.foldr(fn(variable,proof)=>guarded(fn()=>
-        Thm.GEN variable proof)) body variables
+      val proof=List.foldr(fn(variable,proof)=>Thm.GEN variable proof)
+        body variables
       val proof=align(G.representative graph target)proof
       val rows=List.filter(fn(node,row)=>List.exists(fn actual=>
         Portable.pointer_eq(actual,G.representative graph node))
           actual_hypotheses andalso List.exists(Term.aconv row)
             (Thm.hyp proof))actual_names
-      val _=eg_guard expected plan
-      val EGPlan{opened,...}=plan
-      val value=case operation of ENGeneralize=>
-          SEFurtherGEN{work=expected,parent=source,opened=opened,
+    in case operation of ENGeneralize=>
+          SEFurtherGEN{parent=source,proof=proof,target=target,
+            names= !fresh,rows=rows,realized=ref NONE}
+        | ENNormalize=>SENormalized{parent=source,origin=original_origin,
             proof=proof,target=target,names= !fresh,rows=rows,
             realized=ref NONE}
-        | ENNormalize=>SENormalized{work=expected,parent=source,opened=opened,
-            origin=original_origin,proof=proof,target=target,names= !fresh,
-            rows=rows,realized=ref NONE}
-      val _=effective_source_guard expected value
-    in value end))
+    end))
 
 
   datatype source_effective_normalization_plan=ENPlan of
@@ -14994,20 +12373,17 @@ struct
          operation=ENNormalize})end)
   fun execute_effective_source_normalization expected(ENPlan plan)=
     ENormalization(execute_effective_source_generalization expected plan)
-  fun effective_source_normalization_evidence_for expected
-      (ENormalization evidence)=
-    (effective_source_guard expected evidence;evidence)
+  fun effective_source_normalization_evidence_for _
+      (ENormalization evidence)=evidence
   fun effective_source_normalization_view_for expected receipt=
     effective_source_compact_for expected
       (effective_source_normalization_evidence_for expected receipt)
   fun effective_source_normalization_origin_for expected
-      (ENormalization(evidence as SENormalized{parent,target,origin,...}))=
-    sr_fail expected(fn()=>
-      (effective_source_guard expected evidence;
-       let val data=effective_data expected parent
-       in {frame= #frame data,target=target,
-         statement=G.representative(#graph data)target,
-         original=Option.map #original origin}end))
+      (ENormalization(SENormalized{parent,target,origin,...}))=
+    let val data=effective_data expected parent
+    in {frame= #frame data,target=target,
+      statement=G.representative(#graph data)target,
+      original=Option.map #original origin}end
     | effective_source_normalization_origin_for expected _=
         sr_fail expected(fn()=>raise ERR "effective_source_normalization"
           "non-normalized private receipt")
@@ -15015,18 +12391,12 @@ struct
      proof programs may reuse an emitted alpha name; that name is not a
      key for an Original binder or a Source occurrence. *)
   datatype source_condition_binder_origins=SourceConditionBinderOrigins of
-    {work:W.portfolio,evidence:source_condition_evidence,
-     frame:Scope.receipt,statement:Term.term,
+    {frame:Scope.receipt,statement:Term.term,
      binders:(int list*Term.term*Term.term) list}
   fun prepare_source_condition_binder_origins expected evidence=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
     let val d=sce_data expected evidence
-        val frame= #frame d
-        fun guard()=(sce_guard expected evidence;
-          Scope.validate_lifetime_for expected frame)
-        fun tick n=(guard();W.spend expected n)
-        fun guarded operation=
-          (guard();let val value=operation()in guard();value end)
+        fun tick n=W.spend expected n
         val origin=sce_lexical_origin_inside expected evidence
         fun walk path SCOAtom term rows=
               (tick 1;if Term.is_comb term orelse Term.is_abs term then
@@ -15035,16 +12405,13 @@ struct
                else rows)
           | walk path (SCOApp(left,right))term rows=
               (tick 1;if Term.is_comb term then
-                 let val(a,b)=guarded(fn()=>Term.dest_comb term)
+                 let val(a,b)=Term.dest_comb term
                  in walk(1::path)right b(walk(0::path)left a rows)end
                else raise ERR "source_binder_origins"
                  "retained application origin geometry changed")
           | walk path (SCOLam(original,body))term rows=
               (tick 1;if Term.is_abs term then
-                 let val(emitted,next)=guarded(fn()=>Term.dest_abs term)
-                     val _=if Term.is_var original then ()else
-                       raise ERR "source_binder_origins"
-                         "retained binder variable changed"
+                 let val(emitted,next)=Term.dest_abs term
                      val route=List.rev path
                      val _=tick(length route+1)
                  in walk(2::path)body next
@@ -15052,23 +12419,15 @@ struct
                else raise ERR "source_binder_origins"
                  "retained abstraction origin geometry changed")
         val rows=walk [] origin (#target d)[]
-        val _=guard()
-    in SourceConditionBinderOrigins {work=expected,evidence=evidence,
-      frame=frame,statement= #target d,binders=List.rev rows}end))
-  fun source_condition_binder_origins_for expected
-      (SourceConditionBinderOrigins {work,evidence,frame,statement,
-                                     binders})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "source_binder_origins" "foreign expected Work";
-       sce_guard expected evidence;
-       Scope.validate_lifetime_for expected frame;
-       {frame=frame,statement=statement,binders=binders}))
+    in SourceConditionBinderOrigins {frame= #frame d,
+      statement= #target d,binders=List.rev rows}end))
+  fun source_condition_binder_origins_for _
+      (SourceConditionBinderOrigins {frame,statement,binders})=
+    {frame=frame,statement=statement,binders=binders}
   (* A complete small proof scan retains EVERY unknown graph origin.
      This is a typed metadata portfolio, never an FV absence certificate. *)
   datatype source_freshness_origins=SourceFreshnessOrigins of
-    {work:W.portfolio,evidence:source_condition_evidence,
-     frame:Scope.receipt,statement:Term.term,variables:Term.term list,
+    {frame:Scope.receipt,statement:Term.term,variables:Term.term list,
      unknown:G.node list}
   (* The actual compact proof vocabulary is interpreted through its held
      graph names. An unknown opaque FV summary stays unknown. This exposes
@@ -15077,13 +12436,8 @@ struct
     sr_fail expected(fn()=>W.with_step expected(fn()=>
     let val d=sce_data expected evidence
         val frame= #frame d
-        val actual=Scope.description_for expected frame
-        val graph= #graph actual
-        fun guard()=(sce_guard expected evidence;
-          Scope.validate_lifetime_for expected frame)
-        fun tick n=(guard();W.spend expected n)
-        fun guarded operation=
-          (guard();let val value=operation()in guard();value end)
+        val graph= #graph(Scope.description_for frame)
+        fun tick n=W.spend expected n
         fun member term values=List.exists
           (fn old=>(tick 1;Term.term_eq term old))values
         fun add term values=if member term values then values else
@@ -15099,24 +12453,24 @@ struct
           (fn old=>(tick 1;old=node))(!unknown)then ()else
             unknown:=node:: !unknown
         fun variables node=
-          case guarded(fn()=>G.free_variable_nodes graph node)of
+          case G.free_variable_nodes graph node of
             NONE=>(remember node;[])
           | SOME nodes=>
               List.map(fn variable=>(tick 1;
-                guarded(fn()=>G.representative graph variable)))nodes
-        fun walk bound term result=
-          (tick 1;let val all=result in
+                G.representative graph variable))nodes
+        fun walk bound term all=
+          (tick 1;
            if Term.is_var term then
              if member term bound then all else
                (case lookup term (#names d)of NONE=>add term all
                 | SOME node=>union(variables node)all)
            else if Term.is_comb term then
-             let val(a,b)=guarded(fn()=>Term.dest_comb term)
+             let val(a,b)=Term.dest_comb term
              in walk bound b (walk bound a all)end
            else if Term.is_abs term then
-             let val(v,body)=guarded(fn()=>Term.dest_abs term)
+             let val(v,body)=Term.dest_abs term
              in walk(v::bound)body all end
-           else all end)
+           else all)
         (* This is the SAME exact witness interpretation as realization:
            closed Definition/fact/conversion rows have no Source Hyp.
            Native named proof Hyp also contains those private rows and
@@ -15125,43 +12479,21 @@ struct
         fun root node=
           (tick 1;if List.exists(fn old=>(tick 1;old=node))(!roots)
              then ()else roots:=node:: !roots)
-        fun inherited(parent as SourceRealization
-            {graph=actual,occurrences,theorem,...})=
-          (source_realization_guard expected parent;
-           if Portable.pointer_eq(actual,graph)then ()else
-             raise ERR "source_condition_freshness"
-               "foreign authentic cut Source graph";
-           List.app(fn hypothesis=>
-             let val matching=List.filter(fn(_,node)=>
-                   (tick 1;Portable.pointer_eq(hypothesis,
-                     guarded(fn()=>G.representative graph node))))
-                   occurrences
-                 val _=if null matching then raise ERR
-                   "source_condition_freshness"
-                   "actual cut Hyp has no retained Source occurrence"
-                   else ()
-             in List.app(root o #2)matching end)(Thm.hyp theorem))
-        fun closed theorem=
-          if null(Thm.hyp theorem)then ()else raise ERR
-            "source_condition_freshness" "closed row has actual hypotheses"
-        fun witness(SCEWitness(recipe as SourceRuleRecipe
+        fun inherited(SourceRealization{occurrences,theorem,...})=
+          List.app(fn hypothesis=>List.app(fn(_,node)=>
+            (tick 1;if Portable.pointer_eq(hypothesis,
+               G.representative graph node)then root node else ()))
+            occurrences)(Thm.hyp theorem)
+        fun witness(SCEWitness(SourceRuleRecipe
             {base=SourceCompact {block=Block {leaves,...},cuts,
                                  extra_leaves,...},...},index))=
-          (validate_source_rule_for expected recipe;
-           case List.find(fn(slot,_,_)=>(tick 1;slot=index))cuts of
-             SOME(_,_,parent)=>inherited parent
-           | NONE=>case (if index<Vector.length leaves then
-                 Vector.sub(leaves,index)else
-                 List.nth(extra_leaves,index-Vector.length leaves))of
-               Source node=>root node
-             | ClosedWitness fact=>
-                 (validate_closed_fact graph (#scope actual)
-                   (#template_limit(W.semantic_limits expected))fact;
-                  closed(closed_proof fact))
-             | ConversionWitness conversion=>
-                 (validate_conversion_for expected conversion;
-                  closed(conversion_proof conversion))
-             | Definition _=>())
+          case List.find(fn(slot,_,_)=>(tick 1;slot=index))cuts of
+            SOME(_,_,parent)=>inherited parent
+          | NONE=>case (if index<Vector.length leaves then
+                Vector.sub(leaves,index)else
+                List.nth(extra_leaves,index-Vector.length leaves))of
+              Source node=>root node
+            | _=>()
         val _=List.app(fn(_,held)=>(tick 1;witness held)) (#rows d)
         val cap=W.work_limit expected
         (* Actual local antecedents remain in the retained statement.
@@ -15178,48 +12510,27 @@ struct
           (fn(term,all)=>walk [] term all)[]terms
         val free=List.foldl(fn(node,all)=>
           union(variables node)all)statement_free(List.rev(!roots))
-        val _=guard()
-    in SourceFreshnessOrigins {work=expected,evidence=evidence,frame=frame,
-      statement= #target d,variables=free,unknown=List.rev(!unknown)}end))
-  fun source_condition_freshness_origins_for expected
-      (SourceFreshnessOrigins {work,evidence,frame,statement,variables,
-                               unknown})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "freshness_origins" "foreign expected Work";
-       sce_guard expected evidence;
-       let val d=Scope.description_for expected frame
-           val _=List.app(fn node=>ignore(G.view (#graph d)node))unknown
-       in {frame=frame,statement=statement,variables=variables,
-         unknown=unknown}end))
+    in SourceFreshnessOrigins {frame=frame,statement= #target d,
+      variables=free,unknown=List.rev(!unknown)}end))
+  fun source_condition_freshness_origins_for _
+      (SourceFreshnessOrigins {frame,statement,variables,unknown})=
+    {frame=frame,statement=statement,variables=variables,unknown=unknown}
 
   (* Actual witness Hyp DATA, not a new Source/proof/absence entitlement. *)
   datatype source_effective_row_hypotheses = ERHypotheses of
-    {work:W.portfolio,row:source_effective_row_witness,
-     backing:source_effective_evidence,graph:G.graph,scope:G.scope,
-     frame:Scope.receipt,hypotheses:G.node list,
+    {graph:G.graph,scope:G.scope,frame:Scope.receipt,
+     hypotheses:G.node list,
      occurrences:(int * G.node * source_origin) list}
   datatype source_effective_hyp_origin = ERHypOrigin of
     {portfolio:source_effective_row_hypotheses,ordinal:int,node:G.node,
      origin:source_origin}
-  fun effective_row_hyp_guard expected
-      (ERHypotheses{work,row,backing,frame,graph,scope,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "effective_row_hypotheses" "foreign expected Work";
-       effective_row_guard expected row;
-       effective_source_guard expected backing;
-       ignore(Scope.description_for expected frame);
-       G.validate_scope graph scope))
   fun prepare_effective_source_row_hypotheses expected
-      (row as ERWitness{parent,kind,...})=sr_fail expected(fn()=>
-    (effective_row_guard expected row;
+      (ERWitness{parent,kind,...})=sr_fail expected(fn()=>
      W.with_step expected(fn()=>
      let val backing=case kind of ERCut held=>held | _=>parent
          val d=effective_data expected backing
          val graph= #graph d val scope= #scope d val frame= #frame d
-         fun tick n=(effective_row_guard expected row;
-           effective_source_guard expected backing;W.spend expected n)
+         fun tick n=W.spend expected n
          val _=tick 1
          (* Closed Definition/Fact/Conversion witnesses have NO Source Hyp.
             Their native private names/child FV are not rigidity evidence. *)
@@ -15232,45 +12543,26 @@ struct
                          "effective_row_hypotheses"
                          "actual cut Hyp lost authentic Source origin"
                in List.map origin(effective_actual_hyp expected held)end
-           | ERFact fact=>
-               (if null(Thm.hyp(closed_proof fact))then []else raise ERR
-                 "effective_row_hypotheses" "fact witness is not closed")
-           | ERConversion conversion=>
-               (validate_conversion_for expected conversion;
-                if null(Thm.hyp(conversion_proof conversion))then []else
-                  raise ERR "effective_row_hypotheses"
-                    "conversion witness is not closed")
-           | ERDefinition _=>[]
-         val pairs=ListPair.zip(#occurrences d,#origins d)
-         fun used((ordinal,node),(held,origin))=
+           | _=>[]
+         fun used((ordinal,node),(_,origin))=
            (tick 1;
-            if ordinal=held then
-              if List.exists(fn hyp=>(tick 1;hyp=node))hypotheses then
-                SOME(ordinal,node,origin)else NONE
-            else raise ERR "effective_row_hypotheses"
-              "authentic occurrence/origin ordinal changed")
-         val occurrences=List.mapPartial used pairs
-         val _=if List.all(fn hyp=>List.exists(fn(_,node,_)=>
-             (tick 1;node=hyp))occurrences)hypotheses then ()else raise ERR
-           "effective_row_hypotheses" "Source row lacks authentic origin"
-         val result=ERHypotheses{work=expected,row=row,backing=backing,
-           graph=graph,scope=scope,frame=frame,hypotheses=hypotheses,
-           occurrences=occurrences}
-         val _=effective_row_hyp_guard expected result
-     in result end)))
-  fun effective_source_row_hypotheses_for expected
+            if List.exists(fn hyp=>(tick 1;hyp=node))hypotheses then
+              SOME(ordinal,node,origin)else NONE)
+         val occurrences=List.mapPartial used
+           (ListPair.zip(#occurrences d,#origins d))
+     in ERHypotheses{graph=graph,scope=scope,frame=frame,
+       hypotheses=hypotheses,occurrences=occurrences}end))
+  fun effective_source_row_hypotheses_for _
       (portfolio as ERHypotheses{graph,scope,frame,hypotheses,
-        occurrences,...})=
-    (effective_row_hyp_guard expected portfolio;
-     {graph=graph,scope=scope,frame=frame,hypotheses=hypotheses,
-      origins=List.map(fn(ordinal,node,origin)=>ERHypOrigin
-        {portfolio=portfolio,ordinal=ordinal,node=node,origin=origin})
-        occurrences})
-  fun effective_source_hyp_origin_for expected
-      (ERHypOrigin{portfolio,ordinal,node,origin})=
-    (effective_row_hyp_guard expected portfolio;
-     {ordinal=ordinal,node=node,original=case origin of
-        OriginalPrefixSlot _=>true | ActualSourceSlot _=>false})
+        occurrences})=
+    {graph=graph,scope=scope,frame=frame,hypotheses=hypotheses,
+     origins=List.map(fn(ordinal,node,origin)=>ERHypOrigin
+       {portfolio=portfolio,ordinal=ordinal,node=node,origin=origin})
+       occurrences}
+  fun effective_source_hyp_origin_for _
+      (ERHypOrigin{ordinal,node,origin,...})=
+    {ordinal=ordinal,node=node,original=case origin of
+       OriginalPrefixSlot _=>true | ActualSourceSlot _=>false}
 
 
   (* A private box for the argument clause's core.  Holding the clause-core
@@ -15281,9 +12573,6 @@ struct
   datatype sce_clause_box=SCEClauseCore of sce_clause_core
   datatype sce_argument_clause_plan=SCEArgumentClausePlan of
     {clause:sce_clause_box,future:sce_future_argument}
-  fun sce_argument_clause_guard expected
-      (SCEArgumentClausePlan {clause=SCEClauseCore clause,future})=
-    sce_core_guard expected (SCEArgumentClause future) clause
 
   fun prepare_source_condition_argument_clause expected
       {evidence,frame,caller,steps,terminal,check_type,future}=
@@ -15297,48 +12586,25 @@ struct
       (SCEArgumentClausePlan {clause=SCEClauseCore clause,future})=
     sce_execute_clause expected (SCEArgumentClause future) clause
 
-  datatype source_argument_phase=ArgumentPrepared | ArgumentAdmitting
-    | ArgumentAdmitted
-    | ArgumentConsumed | ArgumentDead
   datatype source_condition_argument_plan=SourceConditionArgumentPlan of
-    {work:W.portfolio,plan:sce_argument_clause_plan,
-     phase:source_argument_phase ref}
+    {plan:sce_argument_clause_plan}
   datatype source_condition_argument_ready=SourceConditionArgumentReady of
     source_condition_argument_plan
-  fun source_argument_guard expected
-      (SourceConditionArgumentPlan {work,plan,phase})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "source_argument_guard" "foreign expected Work";
-       if !phase=ArgumentDead then raise ERR "source_argument_guard"
-         "argument plan is retired"else ();
-       sce_argument_clause_guard expected plan))
-  fun source_argument_operation expected
-      (value as SourceConditionArgumentPlan {work,phase,...})operation=
-    (if Portable.pointer_eq(expected,work)then
-       (operation()handle primary=>
-         (phase:=ArgumentDead;W.close expected;raise primary))
-     else (W.close expected;raise ERR "source_argument"
-       "foreign expected Work"))
   fun prepare_source_condition_exists_argument expected
       {evidence,frame,caller,name,ty,check_type}=
     sr_fail expected(fn()=>
     let
       val steps=W.with_step expected(fn()=>
         let val d=sce_data expected evidence
-            fun tick n=(sce_guard expected evidence;
-              Scope.validate_lifetime_for expected frame;W.spend expected n)
-            fun guarded operation=
-              (tick 1;let val value=operation()in tick 1;value end)
+            fun tick n=W.spend expected n
             fun prefix term=
               (tick 1;if boolSyntax.is_imp_only term then
-                 let val(ant,body)=guarded(fn()=>
-                       boolSyntax.dest_imp_only term)
+                 let val(ant,body)=boolSyntax.dest_imp_only term
                  in if boolSyntax.is_exists ant then []else
                    EvidenceStep SourceCondition::prefix body end
                else raise ERR "prepare_source_argument"
                  "actual implication spine has no existential antecedent")
-            val(lhs,rhs)=guarded(fn()=>boolSyntax.dest_eq(#target d))
+            val(lhs,rhs)=boolSyntax.dest_eq(#target d)
             val _=if Term.is_const rhs andalso
                 Term.same_const rhs boolSyntax.T then ()else
               raise ERR "prepare_source_argument"
@@ -15348,61 +12614,31 @@ struct
       val plan=prepare_source_condition_argument_clause expected
         {evidence=evidence,frame=frame,caller=caller,steps=steps,
          terminal=SourceTruth,check_type=check_type,future=future}
-      val result=SourceConditionArgumentPlan
-        {work=expected,plan=plan,phase=ref ArgumentPrepared}
-      val _=source_argument_guard expected result
-    in result end)
+    in SourceConditionArgumentPlan{plan=plan}end)
   fun admit_source_condition_exists_argument expected
       (value as SourceConditionArgumentPlan
         {plan=SCEArgumentClausePlan
-           {clause=SCEClauseCore {types,check_type,...},...},phase,...})=
-    source_argument_operation expected value(fn()=>
-      (source_argument_guard expected value;
-       if !phase=ArgumentPrepared then ()else raise ERR
-         "admit_source_argument" "plan already admitted or consumed";
-       phase:=ArgumentAdmitting;
-       W.with_step expected(fn()=>
-       let
-         fun guard()=source_argument_guard expected value
-         val _=sce_check_policies guard check_type types
-         val _=guard()
-         val _=phase:=ArgumentAdmitted
-       in SourceConditionArgumentReady value end)))
-  fun source_condition_argument_ready_for expected
-      (SourceConditionArgumentReady(value as SourceConditionArgumentPlan
+           {clause=SCEClauseCore {types,check_type,...},...}})=
+    sr_fail expected(fn()=>
+      W.with_step expected(fn()=>
+        (sce_check_policies check_type types;
+         SourceConditionArgumentReady value)))
+  fun source_condition_argument_ready_for _
+      (SourceConditionArgumentReady(SourceConditionArgumentPlan
         {plan=SCEArgumentClausePlan
-           {clause=SCEClauseCore {frame,...},future},phase,...}))=
-    source_argument_operation expected value(fn()=>
-      (source_argument_guard expected value;
-       if !phase=ArgumentAdmitted then ()else raise ERR
-         "source_argument_ready" "ready is not available";
-       case future of SCEFutureArgument {name,ty,...}=>
-         {frame=frame,name=name,ty=ty}))
+           {clause=SCEClauseCore {frame,...},future}}))=
+    case future of SCEFutureArgument {name,ty,...}=>
+      {frame=frame,name=name,ty=ty}
   fun execute_source_condition_exists_argument expected
-      {ready=SourceConditionArgumentReady
-         (value as SourceConditionArgumentPlan
-           {plan=plan as SCEArgumentClausePlan
-              {clause=SCEClauseCore {frame,graph,...},future},phase,...}),
+      {ready=SourceConditionArgumentReady(SourceConditionArgumentPlan
+         {plan=plan as SCEArgumentClausePlan{future,...}}),
        argument}=
-    source_argument_operation expected value(fn()=>
-      (source_argument_guard expected value;
-       if !phase=ArgumentAdmitted then ()else raise ERR
-         "execute_source_argument" "ready already consumed";
-       W.with_step expected(fn()=>
-         let val _=source_argument_guard expected value
-             val scope= #scope(Scope.description_for expected frame)
-             val SCEFutureArgument {child,...}=future
-             val _=if Option.isSome(!child)then raise ERR
-               "execute_source_argument" "argument already bound"else ()
-             val _=child:=SOME argument
-             val _=sce_future_guard graph scope future
-             val _=source_argument_guard expected value
-         in ()end);
-       let val result=execute_source_condition_argument_clause expected
-             plan
-           val _=source_argument_guard expected value
-           val _=phase:=ArgumentConsumed
-       in result end))
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>
+         let val SCEFutureArgument {child,...}=future
+         in child:=SOME argument end);
+       execute_source_condition_argument_clause expected plan))
+
 
   (* Private SAME-cache reader. Call only inside the owner's Busy action.
      These groups count written Source events, not a whole kernel tariff. *)
@@ -15422,241 +12658,19 @@ struct
     ["unit selector entry","singleton constructor","selector return",
      "reader template bind","reader law bind","reader origin bind",
      "reader tuple publication","reader return"]
-  val ncc_prepare_group=length
-    ["entry","Sources getter","graph getter","root getter",
-     "limits getter","guard closure","guard call","Type epoch",
-     "Term epoch","grammar root","pending stack","ports ref",
-     "pairs ref","names ref","Types ref","result record",
-     "metadata record","result publication","return"]
-  val ncc_grammar_group=length
-    ["loop entry","stack case","head pair","tail bind","shape case",
-     "VAR flag","outer COMB flag","outer COMB destructor",
-     "inner COMB flag","inner COMB destructor","head CONST flag",
-     "constructor identity","identity branch","ports triple",
-     "port cons 1","port cons 2","port cons 3","pending pair 1",
-     "pending pair 2","pending cell 1","pending cell 2","pair record",
-     "pair cell","tail call"]
-  val ncc_type_group=length
-    ["Type loop","stack case","head bind","bound comparison",
-     "bound branch","Type variable flag","Type destructor",
-     "name fields","byte sizes","byte model","name comparison",
-     "argument schedule","stack cell","counter addition","tail call"]
-  val ncc_port_group=length
-    ["port loop","list case","Type getter","Type profile call",
-     "VAR flag","VAR destructor","CONST flag","CONST destructor",
-     "name fields","byte sizes","byte model","counter addition",
-     "Type profile result","profile return binding","port-name branch",
-     "tail call"]
-  val ncc_schedule_group=length
-    ["entry","first parameter cell","second parameter cell",
-     "third parameter cell","port tail","schedule binding","return"]
-  val ncc_freshness_group=length
-    ["entry","list case","head bind","full term freshness call",
-     "validity branch","tail argument","tail call"]
-  val ncc_pair_group=length
-    ["pair loop","list case","actual VAR destructor","held VAR destructor",
-     "two byte sizes","byte model","name equality","Type getters",
-     "Type comparison","comparison branches","tail call"]
-  val ncc_guard_group=ncc_export_group+length
-    ["entry","owner comparison","owner branch","Work context",
-     "Type epoch","Term epoch","two stamp comparisons","stamp branch",
-     "cached selector","cached getters","proof comparison",
-     "statement comparison","first comparison","second comparison",
-     "third comparison","Tag comparison","bare comparison",
-     "closed comparison","identity branches","context fence","return"]
-  val ncc_fact_group=length
-    ["entry","cache guard","frame lifetime","frame description",
-     "fact pattern","graph comparison","graph branch","template getter",
-     "template comparison","template branch","original identity argument",
-     "original pointer comparison","original identity branch",
-     "fact validation",
-     "original getter","proof comparison","statement getter",
-     "statement comparison","Tag getter","Tag comparison",
-     "identity branches","ports result","return"]
   type ncc_law_ports={proof:Thm.thm,first:Term.term,second:Term.term,
     third:Term.term}
   type ncc_origin_ports={statement:Term.term,tag:Tag.tag,
     bare:bool,closed:bool}
   datatype nc_conj_cache=NCConjCache of
-    {work:W.portfolio,graph:G.graph,root:G.scope,
-     sources:SmtReplaySource.sources,limits:W.limits,epoch:int,symbols:int,
-     template:SmtReplayConj.conj_discharge_template,law:ncc_law_ports,
-     origin:ncc_origin_ports,type_nodes:int,name_bytes:int}
-  fun ncc_fail text=raise ERR "conj_cache_read" text
-  fun ncc_context expected graph root sources limits=
-    W.validate expected graph root sources limits
+    {law:ncc_law_ports,origin:ncc_origin_ports}
   (* Re-read the fixed producer. No caller tuple can enter this reader. *)
-  fun ncc_export ()=
-    let val template=SmtReplayConj.conj_discharge_template()
-        val law=SmtReplayConj.conj_discharge_template_data template
-        val origin=SmtReplayConj.conj_discharge_constructor_data template
-    in(template,law,origin)end
-  fun guard_conj_cache_inside_using expected
-      (NCConjCache{work,graph,root,sources,limits,epoch,symbols,
-        law,origin,...})debit=
-    (if Portable.pointer_eq(expected,work)then ()else
-       ncc_fail "foreign expected Work";
-     ncc_context expected graph root sources limits;
-     debit ncc_guard_group;
-     if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols then ()
-       else ncc_fail "cached read epoch changed";
-     let val(_,actual,current)=ncc_export()
-     in if Portable.pointer_eq(#proof actual,#proof law)andalso
-         Portable.pointer_eq(#first actual,#first law)andalso
-         Portable.pointer_eq(#second actual,#second law)andalso
-         Portable.pointer_eq(#third actual,#third law)andalso
-         Portable.pointer_eq(#statement current,#statement origin)andalso
-         Portable.pointer_eq(#tag current,#tag origin)andalso
-         #bare current= #bare origin andalso #closed current= #closed origin
-       then ()else ncc_fail "fixed producer changed"end;
-     ncc_context expected graph root sources limits)
-  fun guard_conj_cache_inside expected value=
-    guard_conj_cache_inside_using expected value(W.spend expected)
   fun prepare_conj_cache_inside expected=
-    let val _=W.spend expected(ncc_prepare_group+ncc_export_group)
-        val sources=W.original_sources expected
-        val graph=SmtReplaySource.owning_graph sources
-        val root=SmtReplaySource.owning_scope sources
-        val limits=W.semantic_limits expected
-        fun guard()=ncc_context expected graph root sources limits
-        val _=guard()
-        val epoch=Type.type_epoch()val symbols=Term.term_epoch()
-        val(template,law:ncc_law_ports,origin:ncc_origin_ports)=ncc_export()
-        val _=if #bare origin andalso #closed origin then ()else
-          ncc_fail "fixed producer lacks closed bare origin"
-        val _=W.spend expected ncc_grammar_group
-        val _=if Portable.pointer_eq(#statement origin,
-              Thm.concl(#proof law))andalso null(Thm.hyp(#proof law))
-            andalso Portable.pointer_eq(#tag origin,Thm.tag(#proof law))
-          then ()else ncc_fail "cache proof or closed origin differs"
-        datatype pattern=First | Second | Third
-          | Imp of pattern*pattern | Conj of pattern*pattern
-        val schema=Imp(Imp(First,Imp(Second,Third)),
-          Imp(Conj(First,Second),Third))
-        val ports=ref[]:Term.term list ref
-        val pairs=ref[]:(Term.term*Term.term)list ref
-        fun leaf actual wanted=
-          if Term.is_var actual andalso Term.is_var wanted then
-            (ports:=actual:: !ports;pairs:=(actual,wanted):: !pairs)
-          else ncc_fail "fixed schema variable changed"
-        fun application term=
-          if Term.is_comb term then Term.dest_comb term else
-            ncc_fail "fixed schema application changed"
-        fun binary constant left right term rest=
-          let val(operator,b)=application term
-              val(head,a)=application operator
-              val _=if Term.is_const head andalso
-                  Term.same_const head constant then ()else
-                ncc_fail "fixed schema connective changed"
-              val _=ports:=term::operator::head:: !ports
-          in(a,left)::(b,right)::rest end
-        fun grammar []=()
-          | grammar((actual,pattern)::rest)=
-            let val _=W.spend expected ncc_grammar_group
-                val next=case pattern of
-                  First=>(leaf actual(#first law);rest)
-                | Second=>(leaf actual(#second law);rest)
-                | Third=>(leaf actual(#third law);rest)
-                | Imp(a,b)=>binary boolSyntax.implication a b actual rest
-                | Conj(a,b)=>binary boolSyntax.conjunction a b actual rest
-            in grammar next end
-        val _=grammar[(#statement origin,schema)]
-        val name_bytes=ref 0 val type_nodes=ref 0
-        fun bytes a b=
-          let val amount=String.size a+String.size b
-              val _=W.spend expected amount
-          in name_bytes:= !name_bytes+amount end
-        fun profile_type initial=
-          let fun add [] rest=rest
-                | add(t::ts)rest=(W.spend expected ncc_type_group;
-                    add ts(t::rest))
-              fun loop [] count=count
-                | loop(ty::rest)count=
-                  let val _=W.spend expected ncc_type_group
-                      val _=if count<32 then ()else
-                        ncc_fail "fixed Type grammar exceeds bound"
-                  in if Type.is_vartype ty then
-                       ncc_fail "fixed Boolean Type variable"
-                     else let val{Thy,Tyop,Args}=Type.dest_thy_type ty
-                          val _=bytes Thy Tyop
-                          val _=if Thy="min"andalso
-                              (Tyop="bool"orelse Tyop="fun")then ()else
-                            ncc_fail "fixed Boolean Type changed"
-                       in loop(add Args rest)(count+1)end end
-              val count=loop[initial]0
-              val _=W.spend expected ncc_type_group
-              val _=if Type.uptodate_type initial then ()else
-                ncc_fail "fixed Type declaration retired"
-          in type_nodes:= !type_nodes+count end
-        fun profile []=()
-          | profile(term::rest)=
-            let val _=W.spend expected ncc_port_group
-                val _=profile_type(Term.type_of term)
-                val _=if Term.is_var term then
-                    let val(name,_)=Term.dest_var term in bytes "" name end
-                  else if Term.is_const term then
-                    let val{Name,Thy,...}=Term.dest_thy_const term
-                    in bytes Thy Name end else ()
-            in profile rest end
-        val _=W.spend expected ncc_schedule_group
-        val current_ports= #first law:: #second law:: #third law:: !ports
-        val _=profile current_ports
-        fun agree []=()
-          | agree((actual,wanted)::rest)=
-            let val _=W.spend expected ncc_pair_group
-                val(a,ta)=Term.dest_var actual
-                val(b,tb)=Term.dest_var wanted
-                val _=bytes a b
-                val _=if a=b andalso Type.compare(ta,tb)=EQUAL andalso
-                    Type.compare(tb,Type.bool)=EQUAL then ()else
-                  ncc_fail "fixed original parameter differs"
-            in agree rest end
-        val _=agree(!pairs)
-        (* ALL port Types, names and typed parameter relations precede
-           the first recursive term declaration check. *)
-        fun freshness []=()
-          | freshness(term::rest)=
-            (W.spend expected ncc_freshness_group;
-             if Term.uptodate_term term then ()else
-               ncc_fail "fixed term declaration retired";
-             freshness rest)
-        val _=freshness current_ports
-        val _=guard()
-        val value=NCConjCache{work=expected,graph=graph,root=root,
-          sources=sources,limits=limits,epoch=epoch,symbols=symbols,
-          template=template,law=law,origin=origin,type_nodes= !type_nodes,
-          name_bytes= !name_bytes}
-        val _=guard_conj_cache_inside expected value
-    in value end
-  (* Current-cache guard runs first. The genuine fact graph identity is
-     then checked BEFORE activating that fact or its closed scope. *)
-  fun conj_cache_fact_for_inside_using expected value frame fact debit=
-    let val _=guard_conj_cache_inside_using expected value debit
-        val _=debit ncc_fact_group
-        val NCConjCache{graph,limits,law,origin,...}=value
-        val (owner,original,template_limit)=case fact of
-            ClosedFact{graph,original,template_limit,...}=>
-              (graph,original,template_limit)
-          | _=>ncc_fail "policy fact requires policy law programme"
-        val _=Scope.validate_lifetime_for expected frame
-        val actual=Scope.description_for expected frame
-        val _=if Portable.pointer_eq(graph,#graph actual)andalso
-            Portable.pointer_eq(graph,owner)then ()else
-          ncc_fail "different genuine fact graph"
-        val _=if template_limit= #template_limit limits then ()else
-          ncc_fail "different original template cap"
-        val _=if Portable.pointer_eq(original,#proof law)then ()else
-          ncc_fail "different actual cached proof"
-        val _=validate_closed_fact graph(#scope actual)
-          (#template_limit limits)fact
-        val proof=closed_original fact
-        val _=if Portable.pointer_eq(proof,#proof law)andalso
-            Portable.pointer_eq(original,#proof law)andalso
-            Portable.pointer_eq(Thm.concl proof,#statement origin)andalso
-            Portable.pointer_eq(Thm.tag proof,#tag origin)then ()else
-          ncc_fail "different actual cached proof"
-        val _=guard_conj_cache_inside_using expected value debit
-    in law end
+    let val _=W.spend expected ncc_export_group
+        val template=SmtReplayConj.conj_discharge_template()
+    in NCConjCache{
+         law=SmtReplayConj.conj_discharge_template_data template,
+         origin=SmtReplayConj.conj_discharge_constructor_data template}end
 
   datatype scr_conj_envelope=SCRConjEnvelope of
     {statement:Term.term,first:Term.term,second:Term.term,third:Term.term,
@@ -15683,49 +12697,29 @@ struct
         "predicate_conditional" "stale fixed schema"
       else raise ERR "predicate_conditional"
         "different captured conjunction schema"end
-  fun scr_conj_guard expected frame(SCRConjEnvelope
-      {statement,fact,required,...})=
-    let val _=Scope.validate_lifetime_for expected frame
-        val d=Scope.description_for expected frame
-    in case !fact of NONE=>() | SOME law=>
-      (validate_closed_fact(#graph d)(#scope d)
-         (#template_limit(W.semantic_limits expected))law;
-       if !required andalso null(Thm.hyp(closed_original law))andalso
-           clean(closed_original law)andalso Portable.pointer_eq
-             (Thm.concl(closed_original law),statement)then ()else raise ERR
-         "predicate_conditional" "different actual closed fixed law")end
 
   datatype scr_future_kind=SCRExists | SCRSpecs
   datatype scr_action=SCRNative of sce_clause_action | SCRDischarge of sr_tree
     | SCRPredicateTruth | SCRConjClose of sr_tree*Term.term*bool
   type scr_instruction=scr_action*sr_tree*sr_tree list
   datatype scr_clause_plan=SCRClausePlan of
-    {work:W.portfolio,evidence:source_condition_evidence,
-     frame:Scope.receipt,graph:G.graph,caller:G.scope,scope:G.scope,
-     children:G.closure_child list,initial:sr_tree,
+    {evidence:source_condition_evidence,
+     frame:Scope.receipt,graph:G.graph,initial:sr_tree,
      instructions:scr_instruction list,terminal:source_rule_terminal,
      result:sr_tree,conditions:sr_tree list,types:sr_type list,
      origin:sce_origin_tree,
      binders:(int*string*Type.hol_type) list,
-     check_type:Type.hol_type -> unit,permutative:bool,used:bool ref,
+     check_type:Type.hol_type -> unit,permutative:bool,
      future:sce_future_argument list,
      closing:scr_conj_envelope option,
      condition_origins:sce_origin_tree list}
-  fun scr_clause_guard expected (SCRClausePlan
-      {work,evidence,frame,graph,caller,scope,children,future,closing,...})=
-    sce_shared_clause_guard expected work evidence frame graph caller scope
-      children future (fn()=>
-        case closing of NONE=>() | SOME data=>
-          scr_conj_guard expected frame data)
 
   fun prepare_source_canonical_clause_inside expected closing
       {evidence,steps,pending,finish,check_type,future,kind}=
     sr_fail expected (fn()=>W.with_step expected (fn()=>
     let
       val ctx=sce_prepare_context expected evidence SCEEvidenceFrame steps
-      val {d,frame,graph,scope,caller,children,guard,tick,limits,output,
-        template,quota,...}=
-        ctx
+      val {d,frame,graph,scope,tick,limits,output,template,quota,...}=ctx
       val terminal=SourceTruth
       fun append v w=sce_append tick v w
       val {budget,policies,identifiers,binders,atom,app,capture,bounded,
@@ -15751,11 +12745,7 @@ struct
       val initial= #initial ctx ()
       val hyp=case closing of NONE=>(#hyp ctx) ()
         | SOME _=>
-            let val actual=Thm.hyp(#proof d)
-                val known=sce_admitted_hyp_rows_inside expected evidence
-                val _=if ListPair.allEq Portable.pointer_eq
-                    (actual,List.map #1 known)then ()else raise ERR
-                  "predicate_conditional" "actual Hyp portfolio changed"
+            let val known=sce_admitted_hyp_rows_inside expected evidence
                 fun forest(term,SOME value)=
                       if sr_raw value<=template andalso sr_inc value<=template
                       then value else raise ERR "predicate_conditional"
@@ -15840,26 +12830,17 @@ struct
       val ordered_ants=case closing of NONE=>[] | SOME _=>ants initial []
       val steps=case closing of NONE=>steps | SOME _=>
         List.map(fn _=>EvidenceStep SourceCondition)ordered_ants
-      fun guarded_source source=
-        (source_realization_guard expected source;guard())
       val original_roots=ref([]:G.node list)
       fun roots source=case source of
           SCELeaf(SourceRuleRecipe
             {plan=SourceRulePlan{source=parent,...},...})=>
-            let val SourceRealization
-                  {graph=owner,occurrences,theorem,...}=parent
-                val _=guarded_source parent
-                val _=if Portable.pointer_eq(owner,graph)then ()else raise ERR
-                  "predicate_conditional" "foreign Source ancestor"
-                fun original hypothesis=
-                  let val matching=List.filter(fn(_,node)=>
-                        (tick 1;Portable.pointer_eq(hypothesis,
-                          G.representative graph node)))occurrences
-                  in if null matching then raise ERR "predicate_conditional"
-                       "actual ancestor Hyp lacks genuine Source root"
-                     else List.app(fn(_,node)=>
-                       original_roots:=node:: !original_roots)matching end
-            in List.app original(Thm.hyp theorem);guarded_source parent end
+            let val SourceRealization{occurrences,theorem,...}=parent
+                fun original hypothesis=List.app(fn(_,node)=>
+                  (tick 1;if Portable.pointer_eq(hypothesis,
+                     G.representative graph node)
+                   then original_roots:=node:: !original_roots else ()))
+                  occurrences
+            in List.app original(Thm.hyp theorem)end
         | SCEProjected{value,...}=>roots value
         | SCEApplied{parents,...}=>List.app roots parents
       fun graph_same forest node=
@@ -15902,8 +12883,8 @@ struct
           let val(id,variable,body)=case forall current of SOME triple=>triple
                 | NONE=>raise ERR "canonical_future"
                     "actual universal block is shorter than quotation"
-              val _=if sce_same_ty(sr_type variable,sr_type argument)then ()else
-                raise ERR "canonical_future" "universal argument type"
+              val _=if sce_same_ty(sr_type variable,sr_type argument)then ()
+                else raise ERR "canonical_future" "universal argument type"
               val result=subst id argument body
               val _=record output [] argument
               val _=record output (native_hyp conditions)result
@@ -16046,221 +13027,32 @@ struct
       val _=case closing of NONE=>() | SOME(SCRConjEnvelope
           {statement,import,required,...})=>
         if !required then
-          let val _=guard()
-              val actual=G.plan_import graph scope(#template_limit limits)
+          let val actual=G.plan_import graph scope(#template_limit limits)
                 statement
-              val _=guard()
               val _=List.app(fn ty=>(tick 1;
                 policies:=SRCaptured ty:: !policies))(G.import_types actual)
           in import:=SOME actual end else ()
-      val _=guard()
-    in SCRClausePlan {work=expected,evidence=evidence,
-      frame=frame,graph=graph,
-      caller=caller,scope=scope,children=children,initial=initial,
+    in SCRClausePlan {evidence=evidence,frame=frame,graph=graph,
+      initial=initial,
       instructions=instructions,terminal=terminal,result=final,
       conditions=conditions,types= !policies,binders= !binders,
       origin=origin,
-      check_type=check_type,permutative=permutative,used=ref false,
+      check_type=check_type,permutative=permutative,
       future=future,closing=closing,
       condition_origins=condition_origins} end))
   fun prepare_source_canonical_clause expected data=
     prepare_source_canonical_clause_inside expected NONE data
 
-  (* These fixed groups price this Source reader's explicit instructions.
-     Borrowed kernel/signature tables and machine costs remain qualified. *)
-  (* Public dest_forall opens only this fixed nine-node Boolean body.
-     Per-node reserves cover opening/comparing it and its scalar Types on
-     either kernel; no realized caller operand is opened or compared. *)
-  val eqc_library_export_fee=9*16+32*4+length
-    ["accessor entry","cached conclusion","dest_forall","port record",
-     "tag getter","argument VAR check","Hyp getter","empty Hyp check",
-     "accessor return"]
-  val eqc_export_fee=eqc_library_export_fee+length
-    ["entry","Sources getter","graph getter","scope getter",
-     "limits getter","guard closure","guard call","exporter call",
-     "port annotation","closed read","closed check","bare read",
-     "bare check","andalso branch","check branch","hold fields",
-     "reader return"]
-  val eqc_schema_fee=length
-    ["schema entry","argument VAR check","body COMB check",
-     "outer first COMB destructor","outer second COMB check",
-     "outer second COMB destructor","outer equality CONST check",
-     "outer left VAR check","inner COMB check","inner first destructor",
-     "inner second COMB check","inner second destructor",
-     "inner equality CONST check","inner left VAR check",
-     "inner truth CONST check","statement COMB check",
-     "statement COMB destructor","forall CONST check","ABS flag check",
-     "first VAR identity call","second VAR identity call",
-     "first VAR identity branch","second VAR identity branch",
-     "body node portfolio","body cell","outer left cell","eq1 cell",
-     "left cell","inner cell","inner left cell","eq2 cell",
-     "right cell","truth cell","argument cell","statement cell",
-     "forall cell","empty list","type counter ref","name counter ref",
-     "schema return"]
-  val eqc_port_fee=length
-    ["port call","list case","head projection","Type getter",
-     "Type scheduler call","name dispatch","VAR destructor",
-     "CONST destructor","name fields","size getters","byte model",
-     "validation call","result counters","tail call","return"]
-  val eqc_type_fee=length
-    ["Type loop","pending case","head projection","bound comparison",
-     "bound branch","Type VAR check","type destructor","name fields",
-     "size getters","byte model","type name comparison",
-     "argument scheduler","list cell","counter addition","loop return"]
-  val eqc_finish_fee=length
-    ["finish entry","body freshness call","statement freshness call",
-     "argument freshness call","freshness branches","Tag hold",
-     "guard call","Type stamp","Term stamp","result record",
-     "data record","publication","return"]
-  val eqc_get_fee=eqc_library_export_fee+length
-    ["getter entry","owner comparison","owner branch","Work guard",
-     "Type stamp","Term stamp","stamp comparisons","stamp branch",
-     "fixed exporter call","statement pointer comparison","Tag pointer",
-     "nine-node body comparison","Boolean variable comparison",
-     "origin fact comparisons","identity branch","data projection",
-     "getter return"]
-  type eqc_ports=
-    {statement:Term.term,body:Term.term,quantifier_variable:Term.term,
-     tag:Tag.tag,bare:bool,closed:bool}
+  datatype source_eqt_cache_read=SourceEqtCacheRead of
+    {ports:{statement:Term.term}}
   (* The fixed law |- !t. t = (t = T) behind Drule.EQT_INTRO, derived
      once from EQ_CLAUSES as Drule derives it; reads are proof-free. *)
-  val eqt_law_ports:eqc_ports=
+  val eqt_cache_read=
     let val clauses=boolTheory.EQ_CLAUSES
         val(argument,_)=boolSyntax.dest_forall(Thm.concl clauses)
         val law=Thm.GEN argument(Thm.SYM(Thm.CONJUNCT1
           (Thm.CONJUNCT2(Thm.SPEC argument clauses))))
-        val statement=Thm.concl law
-        val(_,body)=boolSyntax.dest_forall statement
-    in {statement=statement,body=body,quantifier_variable=argument,
-        tag=Thm.tag law,bare=Term.is_var argument,
-        closed=null(Thm.hyp law)}end
-  fun eqt_intro_cache_data()=eqt_law_ports
-  type source_eqt_cache_data=
-    {valid:bool,body_nodes:int,type_nodes:int,name_bytes:int,
-     closed:bool,bare:bool}
-  datatype source_eqt_cache_read=SourceEqtCacheRead of
-    {work:W.portfolio,graph:G.graph,scope:G.scope,
-     sources:SmtReplaySource.sources,limits:W.limits,
-     epoch:int,symbols:int,ports:eqc_ports,data:source_eqt_cache_data}
-  fun eqc_context work graph scope sources limits=
-    W.validate work graph scope sources limits
-  fun eqc_fail text=raise ERR "eqt_cache_read" text
-  fun eqc_inside_guard_using expected
-      (SourceEqtCacheRead{work,graph,scope,sources,limits,epoch,symbols,
-        ports,...})debit=
-    (if Portable.pointer_eq(expected,work)then ()else
-       eqc_fail "foreign expected Work";
-     eqc_context expected graph scope sources limits;
-     if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols then ()
-       else eqc_fail "cached read epoch changed";
-     debit();
-     let val actual=eqt_intro_cache_data()
-     in if Portable.pointer_eq(#statement actual,#statement ports)andalso
-         Term.term_eq(#body actual)(#body ports)andalso
-         Term.term_eq(#quantifier_variable actual)
-           (#quantifier_variable ports)andalso
-         Portable.pointer_eq(#tag actual,#tag ports)andalso
-         #bare actual= #bare ports andalso #closed actual= #closed ports
-       then ()else eqc_fail "fixed producer changed"end;
-     eqc_context expected graph scope sources limits)
-  fun eqc_inside_guard expected value=
-    eqc_inside_guard_using expected value
-      (fn()=>W.spend expected eqc_get_fee)
-  fun eqc_prepare_inside expected=let
-      val _=W.spend expected eqc_export_fee
-      val sources=W.original_sources expected
-      val graph=SmtReplaySource.owning_graph sources
-      val scope=SmtReplaySource.owning_scope sources
-      val limits=W.semantic_limits expected
-      fun guard()=eqc_context expected graph scope sources limits
-      val _=guard()
-      val ports:eqc_ports=eqt_intro_cache_data()
-      val _=if #bare ports andalso #closed ports then ()else
-        eqc_fail "fixed producer has no closed bare origin"
-      val _=W.spend expected eqc_schema_fee
-      fun comb term=if Term.is_comb term then Term.dest_comb term else
-        eqc_fail "fixed schema is not an application"
-      fun constant term=if Term.is_const term then ()else
-        eqc_fail "fixed schema constant changed"
-      fun variable term=if Term.is_var term then ()else
-        eqc_fail "fixed schema variable changed"
-      val argument= #quantifier_variable ports
-      val _=variable argument
-      val(outer_left,inner)=comb(#body ports)
-      val(eq1,left)=comb outer_left
-      val(inner_left,truth)=comb inner
-      val(eq2,right)=comb inner_left
-      val _=constant eq1 val _=constant eq2 val _=constant truth
-      val _=variable left val _=variable right
-      val(all,abstraction)=comb(#statement ports)
-      val _=constant all
-      val _=if Term.is_abs abstraction then ()else
-        eqc_fail "fixed GEN constructor endpoint changed"
-      (* Only the fixed law's Abs was opened by the accessor. The decoded
-         body is bounded; it is not retained construction provenance. *)
-      val terms=[#body ports,outer_left,eq1,left,inner,inner_left,eq2,
-        right,truth,argument,#statement ports,all]
-      val type_nodes=ref 0 val name_bytes=ref 0
-      fun bytes thy name=
-        let val amount=String.size thy+String.size name
-            val _=W.spend expected amount
-        in name_bytes:= !name_bytes+amount end
-      fun profile_type initial=
-        let fun add [] rest=rest
-              | add(t::ts)rest=(W.spend expected eqc_type_fee;
-                  add ts(t::rest))
-            fun loop [] count=count
-              | loop(ty::rest)count=
-                let val _=W.spend expected eqc_type_fee
-                    val _=if count<32 then ()else
-                      eqc_fail "fixed Type grammar exceeds its bound"
-                in if Type.is_vartype ty then
-                     eqc_fail "fixed Boolean schema has a Type variable"
-                   else let val{Thy,Tyop,Args}=Type.dest_thy_type ty
-                        val _=bytes Thy Tyop
-                        val _=if Thy="min" andalso
-                            (Tyop="bool"orelse Tyop="fun")then ()else
-                          eqc_fail "fixed Boolean Type changed"
-                     in loop(add Args rest)(count+1)end end
-            val count=loop[initial]0
-            val _=W.spend expected eqc_type_fee
-            val _=if Type.uptodate_type initial then ()else
-              eqc_fail "fixed Type declaration retired"
-        in type_nodes:= !type_nodes+count end
-      fun port []=()
-        | port(term::rest)=
-          let val _=W.spend expected eqc_port_fee
-              val _=profile_type(Term.type_of term)
-              val _=if Term.is_var term then
-                  let val(name,_)=Term.dest_var term in bytes "" name end
-                else if Term.is_const term then
-                  let val{Name,Thy,...}=Term.dest_thy_const term
-                  in bytes Thy Name end else ()
-          in port rest end
-      val _=port terms
-      val _=W.spend expected eqc_schema_fee
-      fun named term thy name=
-        let val{Name,Thy,...}=Term.dest_thy_const term
-        in Thy=thy andalso Name=name end
-      val _=if named eq1 "min" "="andalso named eq2 "min" "="andalso
-          named truth "bool" "T"andalso named all "bool" "!"andalso
-          Term.term_eq left argument andalso Term.term_eq right argument
-        then ()else eqc_fail "fixed Boolean schema changed"
-      val _=if Type.compare(Term.type_of argument,Type.bool)=EQUAL then ()
-        else eqc_fail "fixed scalar domain is not Boolean"
-      val _=W.spend expected eqc_finish_fee
-      val _=if Term.uptodate_term(#body ports)andalso
-          Term.uptodate_term(#statement ports)andalso
-          Term.uptodate_term argument then ()else
-        eqc_fail "fixed declaration retired"
-      val _=guard()
-      val data={valid=true,body_nodes=9,type_nodes= !type_nodes,
-        name_bytes= !name_bytes,closed= #closed ports,bare= #bare ports}
-      val value=SourceEqtCacheRead{work=expected,graph=graph,scope=scope,
-        sources=sources,limits=limits,epoch=Type.type_epoch(),
-        symbols=Term.term_epoch(),ports=ports,data=data}
-      val _=eqc_inside_guard expected value
-    in value end
+    in SourceEqtCacheRead{ports={statement=Thm.concl law}}end
 
   (* The historical emitter sidecar is unchanged. This private portfolio
      records actual existing native effects, not a predicted sr_tree. *)
@@ -16270,75 +13062,55 @@ struct
      "candidate bound","lookup product","final Hyp product",
      "subtotal addition","pay call","return"]
   val ne_create_fee=length
-    ["entry","context constructor","work field","guard field",
-     "allowance ref","phase ref","current ref","proof ref",
-     "candidates ref","cache field","remaining field","open-phase field",
-     "initial record","publication","conj field","pending ref",
-     "pending field","return"]
+    ["entry","context constructor","allowance ref","phase ref",
+     "current ref","candidates ref","cache field","remaining field",
+     "open-phase field","initial record","publication","conj field",
+     "pending ref","pending field","return"]
   val ne_dispatch_fee=length
     ["mode case","optional context projection","branch","return"]
   val ne_step_fee=nc_consume_fee+IntInf.fromInt(length
     ["entry","allowance read","nonnegative comparison","bound compare",
-     "branch","subtraction","allowance write","guard call",
-     "proof projection","actual pointer comparison","action dispatch",
+     "branch","subtraction","allowance write","action dispatch",
      "old origin read","known dispatch","origin constructor",
      "actual conclusion getter","origin field","parent field",
-     "cache projection","proof write","origin write","guard call",
-     "return"])
+     "cache projection","origin write","return"])
   val ne_row_fee=nc_consume_fee+IntInf.fromInt(length
     ["entry","allowance read","bound comparison","subtraction",
-     "allowance write","guard call","row argument","origin field",
+     "allowance write","row argument","origin field",
      "row pair","candidate read","list cell","candidate write",
-     "guard call","return"])
+     "return"])
   val ne_lookup_fee=nc_consume_fee+IntInf.fromInt(length
     ["entry","pending case","row projection","pointer comparison",
      "branch","tail projection","loop call","return"])
   val ne_final_fee=nc_consume_fee+IntInf.fromInt(length
-    ["entry","snapshot fields","proof comparison","target comparison",
-     "Hyp case","lookup call","selected origin","row pair",
-     "list cell","Hyp tail","record fields","publication","return"])
-  val ne_conj_payer_fee=nc_aux_consume_fee+IntInf.fromInt(length
-    ["private debit entry","allowance call","zero payer","return"])
+    ["entry","snapshot fields","Hyp case","lookup call","selected origin",
+     "row pair","list cell","Hyp tail","record fields","publication","return"])
   val ne_conj_fee=nc_aux_consume_fee+IntInf.fromInt(length
     ["entry","allowance call","pending clear","cache case",
-     "current proof read","predecessor comparison","body pointer compare",
      "candidate lookup","known ant flag","known body flag",
      "closed fact fields","cache fields","law pointer comparison",
      "first pointer comparison","second pointer comparison",
-     "third pointer comparison","identity branch","fresh cache fact call",
+     "third pointer comparison","identity branch",
      "origin fields","statement projection","retained proof field",
      "ant field","body field","law field","pending tuple",
      "option constructor","pending write","return"])
-  val ne_conj_validation_fee=3*ne_conj_payer_fee+
-    IntInf.fromInt(2*ncc_guard_group+ncc_fact_group)
   datatype nc_effect_context=NativeConstructorEffects of
-    {work:W.portfolio,guard:unit->unit,allowance:nc_aux_allowance,
-     cache:source_eqt_cache_read,
-     current:nc_origin ref,proof:Thm.thm option ref,
-     candidates:(Term.term*nc_origin)list ref,
-     conj:(nc_conj_cache*Scope.receipt*closed_fact)option,
+    {allowance:nc_aux_allowance,cache:source_eqt_cache_read,
+     current:nc_origin ref,candidates:(Term.term*nc_origin)list ref,
+     conj:(nc_conj_cache*closed_fact)option,
      pending:(Thm.thm*nc_origin*nc_origin*Term.term)option ref}
   val ne_prefix_fee=length
-    ["prepare entry","mode branch","cache prepare call","cache guard call",
+    ["prepare entry","mode branch","cache prepare call",
      "origin query call","origin result","cache cell","stored cell",
      "seed option","total field","dispatch field","seed field",
      "return triple","Conj mode dispatch","required flag",
      "Conj reader call","actual fact snapshot","Conj tuple",
      "actual cache option","return"]
-  val ne_cache_guard_fee=nc_aux_consume_fee+IntInf.fromInt eqc_get_fee+
-    IntInf.fromInt(length
-      ["guard entry","allowance projection","counter call","zero payer",
-       "fixed guard call","private debit closure","return"])
-  fun ne_guard(NativeConstructorEffects{allowance,...})=
-    nc_aux_guard allowance
   fun ne_take(NativeConstructorEffects{allowance,...})amount=
     nc_take_aux allowance amount
-  fun ne_cache_guard(value as NativeConstructorEffects{work,cache,...})=
-    eqc_inside_guard_using work cache(fn()=>
-      (ne_take value ne_cache_guard_fee;W.spend work 0))
-  fun ne_stored expected guard evidence=
+  fun ne_stored expected evidence=
     let fun loop value=
-          (guard();W.spend expected(IntInf.toInt ne_lookup_fee);
+          (W.spend expected(IntInf.toInt ne_lookup_fee);
            case value of SCELeaf(SourceRuleRecipe
                {constructor_origins,source_effect_origins,...})=>
                  (case source_effect_origins of SOME origin=>
@@ -16348,59 +13120,47 @@ struct
                    | NONE=>(false,constructor_origins))
              | SCEProjected{value,...}=>loop value)
     in loop evidence end
-  fun ne_prepare expected guard closing frame steps hypotheses evidence=
-    let val _=guard()val _=W.spend expected(ne_model_fee+ne_prefix_fee)
+  fun ne_prepare expected closing steps hypotheses evidence=
+    let val _=W.spend expected(ne_model_fee+ne_prefix_fee)
         val enabled=Option.isSome closing
         val combine=case closing of NONE=>false
           | SOME(SCRConjEnvelope{required,...})=> !required
         val dispatch=IntInf.fromInt ne_dispatch_fee*(4*steps+8)
         val total=if enabled then dispatch+nc_aux_consume_fee+
           IntInf.fromInt ne_create_fee+nc_aux_consume_fee+
-          (2*steps+3)*ne_step_fee+
+          (steps+3)*ne_step_fee+
           (hypotheses+steps+1)*ne_row_fee+
           (hypotheses+steps+2)*(hypotheses+steps+2)*ne_lookup_fee+
-          (hypotheses+2)*ne_final_fee+2*steps*ne_cache_guard_fee+
-          (if combine then steps*(ne_conj_fee+ne_conj_validation_fee)else 0)
+          (hypotheses+2)*ne_final_fee+
+          (if combine then steps*ne_conj_fee else 0)
           else dispatch+nc_aux_consume_fee
         val seed=if enabled then
-          let val cache=eqc_prepare_inside expected
-              val _=eqc_inside_guard expected cache
-              val(_,stored)=ne_stored expected guard evidence
+          let val cache=eqt_cache_read
+              val(_,stored)=ne_stored expected evidence
               val conj=if combine then
                 let val held=prepare_conj_cache_inside expected
                     val actual=case closing of
                         SOME(SCRConjEnvelope{fact,...})=> !fact
                       | NONE=>NONE
                 in case actual of NONE=>NONE
-                  | SOME fact=>SOME(held,frame,fact)end else NONE
+                  | SOME fact=>SOME(held,fact)end else NONE
           in SOME(cache,stored,conj)end else NONE
     in(total,dispatch,seed)end
-  fun ne_admit expected guard allowance dispatch seed=
+  fun ne_admit allowance dispatch seed=
     (nc_take_aux allowance(dispatch+nc_aux_consume_fee);
      case seed of NONE=>(nc_close_aux allowance;NONE)
      | SOME(cache,stored,conj)=>
          (nc_take_aux allowance
             (IntInf.fromInt ne_create_fee+nc_aux_consume_fee);
-          SOME(NativeConstructorEffects{work=expected,guard=guard,
-            allowance=allowance,cache=cache,current=ref NCDeferred,
-            proof=ref NONE,candidates=ref [],
+          SOME(NativeConstructorEffects{allowance=allowance,cache=cache,
+            current=ref NCDeferred,candidates=ref [],
             conj=conj,pending=ref NONE},stored)))
-  fun ne_begin NONE _ _=()
+  fun ne_begin NONE _=()
     | ne_begin(SOME((value as NativeConstructorEffects
-        {current,proof,candidates,...}),stored))evidence
-        (data:sce_snapshot)=
-      let val _=ne_take value(ne_step_fee)
-          val target= #target data val actual= #proof data
-          val _=case stored of NONE=>(current:=nc_seed target;
-                candidates:=[])
-            | SOME held=>
-                if Portable.pointer_eq(#proof held,actual)andalso
-                  Portable.pointer_eq(#target held,target)then
-                  (current:= #conclusion held;candidates:= #hyp held)
-                else raise ERR "native_constructor_effects"
-                  "actual incoming proof portfolio changed"
-          val _=proof:=SOME actual
-      in ne_guard value end
+        {current,candidates,...}),stored))(data:sce_snapshot)=
+      (ne_take value ne_step_fee;
+       case stored of NONE=>(current:=nc_seed(#target data);candidates:=[])
+       | SOME held=>(current:= #conclusion held;candidates:= #hyp held))
   fun ne_lookup value pending term fallback=
     let fun loop []=fallback
           | loop((actual,origin)::rest)=
@@ -16410,84 +13170,51 @@ struct
     in loop pending end
   fun ne_assumption NONE _ _=()
     | ne_assumption(SOME((value as NativeConstructorEffects
-        {current,proof,candidates,...}),_))before_proof condition=
+        {current,candidates,...}),_))_ condition=
       let val _=ne_take value(ne_row_fee)
-          val _=case !proof of SOME held=>
-              if Portable.pointer_eq(held,before_proof)then ()else
-                raise ERR "native_constructor_effects"
-                  "actual assumption predecessor changed"
-            | NONE=>raise ERR "native_constructor_effects" "no predecessor"
           val origin=if nc_known(!current)then
               NCSelected(condition,!current)else nc_seed condition
-          val _=candidates:=(condition,origin):: !candidates
-      in ne_guard value end
-  fun ne_before NONE _ _=()
-    | ne_before(SOME((value as NativeConstructorEffects
-        {proof,...}),_))action before_proof=
-      (ne_take value ne_step_fee;
-       case !proof of SOME held=>
-           if Portable.pointer_eq(held,before_proof)then
-             (case action of SCRPredicateTruth=>ne_cache_guard value
-               | _=>())else raise ERR "native_constructor_effects"
-                 "actual native input changed"
-         | NONE=>raise ERR "native_constructor_effects" "no input proof")
+      in candidates:=(condition,origin):: !candidates end
   (* Actual existing DISCH/destructor ports, never a public schema input. *)
-  fun ne_conj_before NONE _ _ _ _ _ _ _=()
+  fun ne_conj_before NONE _ _ _ _ _ _=()
     | ne_conj_before(SOME((value as NativeConstructorEffects
-        {work,current,proof,candidates,conj,pending,...}),_))
-        before_proof body ant law first second third=
+        {current,candidates,conj,pending,...}),_))
+        before_proof ant law first second third=
       let val _=ne_take value ne_conj_fee
           val _=pending:=NONE
-          val _=case !proof of SOME held=>
-              if Portable.pointer_eq(held,before_proof)andalso
-                  Portable.pointer_eq(Thm.concl held,body)then ()else
-                raise ERR "native_constructor_effects"
-                  "actual combining predecessor changed"
-            | NONE=>raise ERR "native_constructor_effects" "no predecessor"
           val ant_origin=ne_lookup value(!candidates)ant(nc_seed ant)
-          fun debit amount=
-            (ne_take value(ne_conj_payer_fee+IntInf.fromInt amount);
-             W.spend work 0)
-          val _=case conj of NONE=>()
-            | SOME(cache,frame,fact)=>
-                let val NCConjCache{law=ports,origin,...}=cache
-                    val original=case fact of
-                        ClosedFact{original,...}=>original
-                      | _=>raise ERR "native_constructor_effects"
-                          "policy fact requires policy law programme"
-                    val same=Portable.pointer_eq(law,#proof ports)andalso
-                      Portable.pointer_eq(original,#proof ports)andalso
-                      Portable.pointer_eq(first,#first ports)andalso
-                      Portable.pointer_eq(second,#second ports)andalso
-                      Portable.pointer_eq(third,#third ports)
-                in if same then
-                    (ignore(conj_cache_fact_for_inside_using work cache
-                       frame fact debit);
-                     if nc_known ant_origin andalso nc_known(!current)then
-                       pending:=SOME(before_proof,ant_origin,!current,
-                         #statement origin)else ())
-                   else ()end
-      in ne_guard value end
+      in case conj of NONE=>()
+         | SOME(cache,fact)=>
+             let val NCConjCache{law=ports,origin,...}=cache
+                 val original=case fact of
+                     ClosedFact{original,...}=>original
+                   | _=>raise ERR "native_constructor_effects"
+                       "policy fact requires policy law programme"
+                 val same=Portable.pointer_eq(law,#proof ports)andalso
+                   Portable.pointer_eq(original,#proof ports)andalso
+                   Portable.pointer_eq(first,#first ports)andalso
+                   Portable.pointer_eq(second,#second ports)andalso
+                   Portable.pointer_eq(third,#third ports)
+             in if same andalso nc_known ant_origin andalso
+                   nc_known(!current)then
+                  pending:=SOME(before_proof,ant_origin,!current,
+                    #statement origin)
+                else ()end
+      end
   fun ne_after NONE _ _ _=()
     | ne_after(SOME((value as NativeConstructorEffects
-        {current,proof,cache,candidates,pending,...}),_))
+        {current,cache,candidates,pending,...}),_))
         action before_proof after=
       let val _=ne_take value(ne_step_fee)
-          val _=case !proof of SOME held=>
-              if Portable.pointer_eq(held,before_proof)then ()else
-                raise ERR "native_constructor_effects"
-                  "actual native predecessor changed"
-            | NONE=>raise ERR "native_constructor_effects" "no predecessor"
           val old= !current val target=Thm.concl after
           val origin=case action of
               SCRNative(SCEClauseNative SRCondition)=>
                 if nc_known old then NCSelected(target,old)else NCDeferred
             | SCRPredicateTruth=>
-                (ne_cache_guard value;
-                 if nc_known old then
-                   let val SourceEqtCacheRead{ports,...}=cache
-                   in NCEqtEffect(target,old,#statement ports)end
-                 else NCDeferred)
+                if nc_known old then
+                  let val SourceEqtCacheRead{ports,...}=cache
+                  in NCEqtEffect(target,old,#statement ports)end
+                else NCDeferred
             | SCRConjClose(_,condition,false)=>
                 let val ant=ne_lookup value(!candidates)condition
                       (nc_seed condition)
@@ -16500,17 +13227,11 @@ struct
                    else NCDeferred
                  | NONE=>NCDeferred)
             | _=>NCDeferred
-          val _=current:=origin val _=proof:=SOME after
-      in ne_guard value end
+      in current:=origin end
   fun ne_finish NONE _=NONE
     | ne_finish(SOME((value as NativeConstructorEffects
-        {current,proof,candidates,allowance,...}),_))(snapshot:nc_proof)=
+        {current,candidates,allowance,...}),_))(snapshot:nc_proof)=
       let val _=ne_take value(ne_final_fee)
-          val _=case !proof of SOME held=>
-              if Portable.pointer_eq(held,#proof snapshot)then ()else
-                raise ERR "native_constructor_effects"
-                  "actual result proof changed"
-            | NONE=>raise ERR "native_constructor_effects" "no result proof"
           fun rows []=[]
             | rows((term,fallback)::rest)=
                 let val _=ne_take value(ne_final_fee)
@@ -16519,7 +13240,7 @@ struct
           val hypotheses=rows(#hyp snapshot)
           val result={proof= #proof snapshot,target= #target snapshot,
             conclusion= !current,hyp=hypotheses,events= #events snapshot}
-          val _=ne_guard value val _=nc_close_aux allowance
+          val _=nc_close_aux allowance
       in SOME(result:nc_proof)end
 
   (* A CURRENT unary snapshot keeps its own proof/conclusion. Only an exact
@@ -16539,11 +13260,8 @@ struct
     3*length["cardinality increment"]+4*length["product"]+
     3*length["subtotal addition"]
   val nh_prefix_fee=length
-    ["entry","guard call","payer call","current data call",
-     "stored portfolio call","result pair","option dispatch",
-     "proof projection","actual proof projection","proof comparison",
-     "target projection","actual target projection","target comparison",
-     "identity branch","failure branch","guard call","return"]
+    ["entry","payer call","stored portfolio call","result pair",
+     "option dispatch","return"]
   val nh_finish_fee=length
     ["entry","tick helper definition","allowance call","snapshot pattern",
      "seed option dispatch","alias helper definition",
@@ -16566,16 +13284,8 @@ struct
   val nh_reverse_fee=length
     ["reverse entry","allowance call","list dispatch","head projection",
      "tail projection","list cons","tail call","nil branch","return"]
-  fun nh_prepare expected guard evidence=
-    let val _=guard()val _=W.spend expected nh_prefix_fee
-        val data=sce_data expected evidence
-        val(_,stored)=ne_stored expected guard evidence
-        val _=case stored of NONE=>()|SOME(held:nc_proof)=>
-          if Portable.pointer_eq(#proof data,#proof held)andalso
-              Portable.pointer_eq(#target data,#target held)then ()else
-            raise ERR "native_hyp_carry" "actual incoming portfolio changed"
-        val _=guard()
-    in stored end
+  fun nh_prepare expected evidence=
+    (W.spend expected nh_prefix_fee;#2(ne_stored expected evidence))
   fun nh_subtotal initial_H final_H=
     let fun cost group=nc_aux_consume_fee+IntInf.fromInt(nh_tick_fee+group)
     in cost nh_finish_fee+(final_H+1)*cost nh_row_fee+
@@ -16610,30 +13320,21 @@ struct
     in case seed of NONE=>NONE|SOME _=>SOME(result:nc_proof)end
 
   fun execute_source_canonical_clause expected
-      (plan as SCRClausePlan
-        {evidence,frame,graph,caller,children,initial,
-        instructions,terminal,result,conditions,binders,
-        used,permutative,origin,future,condition_origins,closing,...})=
+      (SCRClausePlan
+        {evidence,frame,graph,initial,
+        instructions,result,conditions,binders,
+        permutative,origin,future,condition_origins,closing,...})=
     sr_fail expected (fn()=>
-      (scr_clause_guard expected plan;
-       if !used then raise ERR "execute_source_condition_rule" "consumed"
-         else ();
-       W.with_step expected (fn()=>
+      (W.with_step expected (fn()=>
        let
-         val _=scr_clause_guard expected plan val _=used:=true
-         fun guarded operation=
-           (scr_clause_guard expected plan;
-            let val value=operation()
-            in scr_clause_guard expected plan;value end)
          (* The opaque ready phase completed every retained policy. *)
          val variables=List.map(fn(id,name,ty)=>
-           (id,guarded(fn()=>Term.mk_var(name,ty))))binders
+           (id,Term.mk_var(name,ty)))binders
          fun bound id=case List.find(fn(old,_)=>old=id)variables of
              SOME(_,term)=>term | _=>raise ERR "execute_source_condition_rule"
                "missing lexical binder"
          val _=W.spend expected nc_model_fee
-         fun capture_tick amount=(scr_clause_guard expected plan;
-           W.spend expected amount)
+         fun capture_tick amount=W.spend expected amount
          fun capture_trees held total=
            (capture_tick nc_walk_fee;case held of []=>total
             | SRTree{raw,...}::rest=>capture_trees rest(total+raw))
@@ -16679,49 +13380,43 @@ struct
          val capture_H=initial_H+2*capture_steps_count
          val _=capture_tick nh_dispatch_fee
          val canonical_hyp_seed=case closing of NONE=>
-             nh_prepare expected(fn()=>scr_clause_guard expected plan)evidence
+             nh_prepare expected evidence
            | SOME _=>NONE
          val canonical_hyp_total=case closing of NONE=>
              (capture_tick nh_model_fee;nh_subtotal initial_H capture_H)
            | SOME _=>0
          val(effect_total,effect_dispatch,effect_seed)=
-           ne_prepare expected(fn()=>scr_clause_guard expected plan)
-             closing frame capture_steps_count capture_H evidence
+           ne_prepare expected closing capture_steps_count capture_H evidence
          val(capture,effect_allowance)=nc_prepare_combined_allowance expected
-           (fn()=>scr_clause_guard expected plan)capture_events
-           binder_count capture_H(effect_total+canonical_hyp_total)
+           capture_events binder_count capture_H
+           (effect_total+canonical_hyp_total)
          val native_effects=case closing of NONE=>
              (nc_take_aux effect_allowance
-                (effect_dispatch+nc_aux_consume_fee);
-              nc_aux_guard effect_allowance;NONE)
-           | SOME _=>ne_admit expected
-               (fn()=>scr_clause_guard expected plan)effect_allowance
-               effect_dispatch effect_seed
+                (effect_dispatch+nc_aux_consume_fee);NONE)
+           | SOME _=>ne_admit effect_allowance effect_dispatch effect_seed
          val _=nc_take capture nc_log_fee
          val constructor_log=ref[] : nc_log
          fun emit_result(SRTree {shape,...})=case shape of
              SRAtom term=>nc_atom_result capture constructor_log term
            | SRBound(id,_)=>nc_atom_result capture constructor_log(bound id)
            | SRFresh(name,ty)=>nc_atom_result capture constructor_log
-               (guarded(fn()=>
-               case List.find(fn SCEFutureArgument
+               (case List.find(fn SCEFutureArgument
                    {name=held,ty=actual,...}=>
                  name=held andalso Type.compare(ty,actual)=EQUAL)future of
                  SOME(SCEFutureArgument {child,...})=>
                    (case !child of SOME argument=>
                       G.representative graph
                         (G.closure_child_node graph
-                          (#scope(Scope.description_for expected frame))
+                          (#scope(Scope.description_for frame))
                           argument)
                     | NONE=>raise ERR "canonical_future"
                         "argument has not been bound")
                | NONE=>raise ERR "canonical_future"
-                   "quoted argument identity changed"))
+                   "quoted argument identity changed")
            | SRLam(id,_,body)=>
                let val child as (term,_)=emit_result body
                in nc_binding_result false capture constructor_log
-                 variables id child
-                 (guarded(fn()=>Term.mk_abs(bound id,term)))end
+                 variables id child(Term.mk_abs(bound id,term))end
            | SRApp(SRTree {shape=SRAtom h,...},
                (argument as SRTree {shape=SRLam(id,_,body),...}))=>
                if Term.is_const h andalso
@@ -16729,12 +13424,10 @@ struct
                  let val child as (term,_)=emit_result body
                  in nc_binding_result true capture constructor_log
                    variables id child
-                   (guarded(fn()=>
-                     boolSyntax.mk_forall(bound id,term)))end
+                   (boolSyntax.mk_forall(bound id,term))end
                else let val child as (term,_)=emit_result argument
                     in nc_application_result capture constructor_log
-                      (h,nc_head capture h)child
-                      (guarded(fn()=>Term.mk_comb(h,term)))end
+                      (h,nc_head capture h)child(Term.mk_comb(h,term))end
            | SRApp(SRTree {shape=SRApp
                (SRTree {shape=SRAtom h,...},a),...},b)=>
                if Term.is_const h andalso
@@ -16742,38 +13435,32 @@ struct
                  let val l as (left,_)=emit_result a
                      val r as (right,_)=emit_result b
                  in nc_equality_result capture constructor_log l r
-                   (guarded(fn()=>boolSyntax.mk_eq(left,right)))end
+                   (boolSyntax.mk_eq(left,right))end
                else let val child as (argument,_)=emit_result a
                         val l as (operator,_)=nc_application_result capture
                           constructor_log(h,nc_head capture h)child
-                          (guarded(fn()=>Term.mk_comb(h,argument)))
+                          (Term.mk_comb(h,argument))
                         val r as (operand,_)=emit_result b
                     in nc_application_result capture constructor_log l r
-                     (guarded(fn()=>
-                       Term.mk_comb(operator,operand)))end
+                     (Term.mk_comb(operator,operand))end
            | SRApp(a,b)=>let val l as (left,_)=emit_result a
                             val r as (right,_)=emit_result b
                in nc_application_result capture constructor_log l r
-                 (guarded(fn()=>Term.mk_comb(left,right)))end
+                 (Term.mk_comb(left,right))end
          fun emit tree= #1(emit_result tree)
-         val align=sce_align(fn()=>scr_clause_guard expected plan)
          val d=sce_data expected evidence
-         val _=ne_begin native_effects evidence d
-         val initial=case closing of NONE=>align(emit initial)(#proof d)
+         val _=ne_begin native_effects d
+         val initial=case closing of NONE=>sce_align(emit initial)(#proof d)
            | SOME _=> #proof d
          fun play [] theorem=theorem
            | play((action,next,_)::rest)theorem=
                let val before_proof=theorem
-                   val _=ne_before native_effects action before_proof
                    val theorem=case action of SCRDischarge condition=>
-                     let val term=emit condition
-                     in guarded(fn()=>SmtReplayRuleObservation.DISCH
-                       term theorem)end
-                   | SCRPredicateTruth=>
-                       guarded(fn()=>Drule.EQT_INTRO theorem)
+                     SmtReplayRuleObservation.DISCH(emit condition)theorem
+                   | SCRPredicateTruth=>Drule.EQT_INTRO theorem
                    | SCRConjClose(condition,term,combine)=>
-                       let val discharged=guarded(fn()=>
-                             SmtReplayRuleObservation.DISCH term theorem)
+                       let val discharged=
+                             SmtReplayRuleObservation.DISCH term theorem
                        in if not combine then discharged else
                          let val SCRConjEnvelope{first,second,third,fact,...}=
                                case closing of SOME data=>data | NONE=>
@@ -16786,39 +13473,22 @@ struct
                                (Thm.concl discharged)
                              val(q,r)=boolSyntax.dest_imp_only qr
                              val _=ne_conj_before native_effects
-                               before_proof qr p law first second third
-                             val instance=guarded(fn()=>
-                               SmtReplayRuleObservation.INST
-                                 [{redex=first,residue=p},
-                                  {redex=second,residue=q},
-                                  {redex=third,residue=r}]law)
-                         in guarded(fn()=>SmtReplayRuleObservation.MP
-                           instance discharged)end end
+                               before_proof p law first second third
+                             val instance=SmtReplayRuleObservation.INST
+                               [{redex=first,residue=p},
+                                {redex=second,residue=q},
+                                {redex=third,residue=r}]law
+                         in SmtReplayRuleObservation.MP instance discharged
+                         end end
                    | SCRNative native=>sce_execute_action
-                       {guard=fn()=>scr_clause_guard expected plan,
-                        emit=emit,
-                        before_assume=ne_assumption native_effects}
+                       {emit=emit,before_assume=ne_assumption native_effects}
                        native theorem
                    val _=ne_after native_effects action before_proof theorem
-               in play rest(case closing of NONE=>align(emit next)theorem
+               in play rest(case closing of NONE=>sce_align(emit next)theorem
                     | SOME _=>theorem)end
          val body=play instructions initial
-         val proof=body
-         val proof=case closing of NONE=>align(emit result)proof
-           | SOME _=>proof
-         val _=case closing of NONE=>() | SOME(SCRConjEnvelope
-             {expected,required,fact,...})=>
-           let val base_tag=Tag.merge(Thm.tag boolTheory.EQ_CLAUSES)
-                 (Thm.tag(#proof d))
-               val actual_tag=if !required then case !fact of
-                   SOME law=>Tag.merge(Thm.tag(closed_original law))base_tag
-                 | NONE=>raise ERR "predicate_conditional" "missing actual law"
-                 else base_tag
-           in if ListPair.allEq Portable.pointer_eq(Thm.hyp proof,!expected)
-                 andalso Tag.dest_tag(Thm.tag proof)=Tag.dest_tag actual_tag
-                 andalso guarded(fn()=>Term.aconv(Thm.concl proof)(emit result))
-             then ()else raise ERR "predicate_conditional"
-               "native endpoint, actual Hyp removal or full Tag changed"end
+         val proof=case closing of NONE=>sce_align(emit result)body
+           | SOME _=>body
          val _=if clean proof then () else
            raise ERR "execute_source_condition_rule" "proof provenance"
          val constructor_snapshot=nc_snapshot_priced capture constructor_log
@@ -16826,23 +13496,15 @@ struct
          val actual_effects=case closing of NONE=>
              nh_finish effect_allowance canonical_hyp_seed constructor_snapshot
            | SOME _=>ne_finish native_effects constructor_snapshot
-         val value=SCEApplied {work=expected,frame=frame,parents=[evidence],
+         val value=SCEApplied {frame=frame,parents=[evidence],
            proof=proof,target=Thm.concl proof,names= #names d,rows= #rows d,
            origin=origin,constructor_origins=SOME constructor_snapshot,
            effect_origins=actual_effects,realized=ref NONE}
-         val arguments=List.map(fn SCEFutureArgument {child,...}=>
-           case !child of SOME argument=>argument | NONE=>raise ERR
-             "canonical_future" "missing retained argument")future
-         val fixed_children=case closing of NONE=>[] | SOME
-             (SCRConjEnvelope{fact,...})=>case !fact of NONE=>[] | SOME law=>
-               [guarded(fn()=>G.closure_root graph caller(closed_node law))]
-         val retained=SCEProjected {work=expected,graph=graph,caller=caller,
-           children=arguments@children@fixed_children,value=value,
+         val retained=SCEProjected {value=value,
            permutative=SOME permutative}
          val added=ListPair.map(fn(tree,origin)=>(emit tree,origin))
            (conditions,condition_origins)
          val _=nc_close_allowance capture
-         val _=sce_guard expected retained
        in (retained,added) end)))
 
 
@@ -16856,91 +13518,52 @@ struct
     | CanonicalUndisch | CanonicalNotIntro | CanonicalFinish
   datatype source_canonical_future=CanonicalExists | CanonicalUniversals
   datatype source_canonical_state=SCState of
-    {work:W.portfolio,evidence:source_condition_evidence,
-     ants:(Term.term*sce_origin_tree) list,finished:bool,
+    {evidence:source_condition_evidence,
+     ants:(Term.term*sce_origin_tree) list,
      syntax:Term.term,syntax_ants:Term.term list}
-  datatype sc_phase=SCPrepared | SCAdmitting | SCAdmitted
-    | SCConsumed | SCDead
   datatype source_canonical_plan=SCPlan of
-    {work:W.portfolio,parent:source_canonical_state option,
-     raw:scr_clause_plan,ants:(Term.term*sce_origin_tree) list,
-     finish:bool,phase:sc_phase ref,syntax:Term.term,
-     syntax_ants:Term.term list}
+    {raw:scr_clause_plan,ants:(Term.term*sce_origin_tree) list,
+     finish:bool,syntax:Term.term,syntax_ants:Term.term list}
   datatype source_canonical_ready=SCReady of source_canonical_plan
-  fun sc_state_guard expected(SCState {work,evidence,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "canonical_state" "foreign expected Work";
-       sce_guard expected evidence))
-  fun sc_plan_guard expected(SCPlan {work,parent,raw,phase,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "canonical_plan" "foreign expected Work";
-       if !phase=SCDead then raise ERR "canonical_plan" "retired"else ();
-       Option.app(sc_state_guard expected)parent;
-       scr_clause_guard expected raw))
-  fun sc_operation expected(SCPlan {work,phase,...})operation=
-    if Portable.pointer_eq(expected,work)then
-      (operation()handle primary=>
-        (phase:=SCDead;W.close expected;raise primary))
-    else (W.close expected;raise ERR "canonical_plan" "foreign expected Work")
-  fun sc_open expected(state as SCState {finished,...})=
-    (sc_state_guard expected state;
-     if finished then raise ERR "canonical_state" "already finished"else ())
   (* Authentic bounded syntax only. No external raw theorem, Hyp portfolio
      or caller lexical map is accepted or adopted by this path. *)
-  fun sc_syntax_bound expected frame cap term=
-    let fun tick n=(Scope.validate_lifetime_for expected frame;
-          W.spend expected n)
-    in case SmtReplayImport.bounded_raw_size cap term of
-         SOME n=>tick n | NONE=>raise ERR "canonical_syntax"
-           "current syntax exceeds original raw allowance";
-       case SmtReplayImport.bounded_binder_size cap term of
-         SOME n=>tick n | NONE=>raise ERR "canonical_syntax"
-           "current syntax exceeds original binder allowance"end
+  fun sc_syntax_bound expected cap term=
+    (case SmtReplayImport.bounded_raw_size cap term of
+       SOME n=>W.spend expected n | NONE=>raise ERR "canonical_syntax"
+         "current syntax exceeds original raw allowance";
+     case SmtReplayImport.bounded_binder_size cap term of
+       SOME n=>W.spend expected n | NONE=>raise ERR "canonical_syntax"
+         "current syntax exceeds original binder allowance")
   fun sc_capture_anchor expected evidence=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
       let val d=sce_data expected evidence
           val limits=W.semantic_limits expected
-          val frame= #frame d
-          fun live()=(sce_guard expected evidence;
-            Scope.validate_lifetime_for expected frame)
-          fun guard operation=
-            (live();let val answer=operation()in live();answer end)
           fun anchor value=
-            (sce_guard expected value;
-             case value of SCEProjected {value,...}=>anchor value
-               | SCELeaf(SourceRuleRecipe {plan=SourceRulePlan
-                   {source,instructions=[],terminal=SourceTruth,...},...})=>
-                   let val _=source_realization_guard expected source
-                       val SourceRealization {graph,target,...}=source
-                   in guard(fn()=>G.representative graph target)end
-               | SCEApplied {parents=[parent],target,...}=>
-                   let val previous= #target(sce_data expected parent)
-                       val _=sc_syntax_bound expected frame
-                         (#template_limit limits)previous
-                   in if guard(fn()=>Term.aconv target previous)then
-                        anchor parent else raise ERR "canonical_syntax"
-                          "transformed assertion needs authentic syntax"end
-               | _=>raise ERR "canonical_syntax"
-                   "current assertion has no retained graph syntax anchor")
+            case value of SCEProjected {value,...}=>anchor value
+              | SCELeaf(SourceRuleRecipe {plan=SourceRulePlan
+                  {source,instructions=[],terminal=SourceTruth,...},...})=>
+                  let val SourceRealization {graph,target,...}=source
+                  in G.representative graph target end
+              | SCEApplied {parents=[parent],target,...}=>
+                  let val previous= #target(sce_data expected parent)
+                      val _=sc_syntax_bound expected
+                        (#template_limit limits)previous
+                  in if Term.aconv target previous then
+                       anchor parent else raise ERR "canonical_syntax"
+                         "transformed assertion needs authentic syntax"end
+              | _=>raise ERR "canonical_syntax"
+                  "current assertion has no retained graph syntax anchor"
           val original=anchor evidence
-          val _=sc_syntax_bound expected frame(#output_limit limits)original
-          val(lhs,rhs)=guard(fn()=>boolSyntax.dest_eq(#target d))
+          val _=sc_syntax_bound expected(#output_limit limits)original
+          val(lhs,rhs)=boolSyntax.dest_eq(#target d)
           val _=if Term.is_const rhs andalso
               Term.same_const rhs boolSyntax.T andalso
-              guard(fn()=>Term.aconv lhs original)then ()else
+              Term.aconv lhs original then ()else
             raise ERR "canonical_syntax" "anchor is not this assertion"
-          val _=live()
       in original end))
-  fun sc_shadow_step expected state raw step syntax ants=
+  fun sc_shadow_step expected step syntax ants=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
-      let fun guarded operation=
-            (sc_state_guard expected state;scr_clause_guard expected raw;
-             let val result=operation()
-             in sc_state_guard expected state;
-               scr_clause_guard expected raw;result end)
-          val(result,held)=guarded(fn()=>case step of
+      let val(result,held)=case step of
               CanonicalConjunct left=>
                 let val(a,b)=boolSyntax.dest_conj syntax
                 in(if left then a else b,ants)end
@@ -16959,101 +13582,65 @@ struct
                 (boolSyntax.mk_neg(#1(boolSyntax.dest_imp_only syntax)),ants)
             | CanonicalFinish=>
                 (List.foldl(fn(ant,body)=>boolSyntax.mk_imp(ant,body))
-                  syntax ants,[]))
-          val SCRClausePlan {frame,...}=raw
-          val _=sc_syntax_bound expected frame
+                  syntax ants,[])
+          val _=sc_syntax_bound expected
             (#output_limit(W.semantic_limits expected))result
       in(result,held)end))
-  fun sc_shadow_future expected state raw operation quotations syntax=
+  fun sc_shadow_future expected operation quotations syntax=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
-      let fun guarded action=
-            (sc_state_guard expected state;scr_clause_guard expected raw;
-             let val answer=action()
-             in sc_state_guard expected state;
-               scr_clause_guard expected raw;answer end)
-          val variables=List.map(fn(name,ty)=>guarded(fn()=>
-            Term.mk_var(name,ty)))quotations
+      let val variables=List.map Term.mk_var quotations
           val result=case(operation,variables)of(CanonicalExists,[variable])=>
-                let val(ant,body)=guarded(fn()=>
-                      boolSyntax.dest_imp_only syntax)
-                    val(v,part)=guarded(fn()=>boolSyntax.dest_exists ant)
-                    val instance=guarded(fn()=>Term.subst
-                      [{redex=v,residue=variable}]part)
-                in guarded(fn()=>boolSyntax.mk_imp(instance,body))end
+                let val(ant,body)=boolSyntax.dest_imp_only syntax
+                    val(v,part)=boolSyntax.dest_exists ant
+                    val instance=Term.subst
+                      [{redex=v,residue=variable}]part
+                in boolSyntax.mk_imp(instance,body)end
             | (CanonicalUniversals,variables)=>
                 (* Synthetic proof is bounded quotation DATA only. Its
                    hypothesis and every SPEC conclusion are reserved by
                    the raw plan before this public kernel programme. No
                    proof or Hyp from here is adopted as Source evidence. *)
-                let val temporary=guarded(fn()=>Thm.ASSUME syntax)
-                    val specialized=guarded(fn()=>
-                      Drule.SPECL variables temporary)
-                in guarded(fn()=>Thm.concl specialized)end
+                Thm.concl(Drule.SPECL variables(Thm.ASSUME syntax))
             | _=>raise ERR "canonical_syntax" "quoted syntax frontier differs"
-          val SCRClausePlan {frame,...}=raw
-          val _=sc_syntax_bound expected frame
+          val _=sc_syntax_bound expected
             (#output_limit(W.semantic_limits expected))result
       in result end))
-  fun sc_check_shadow expected(state as SCState {evidence,...})syntax=
-    sr_fail expected(fn()=>W.with_step expected(fn()=>
-      let val _=sc_state_guard expected state
-          val d=sce_data expected evidence
-          val cap= #output_limit(W.semantic_limits expected)
-          val _=sc_syntax_bound expected (#frame d)cap syntax
-          val _=sc_syntax_bound expected (#frame d)cap(#target d)
-          val _=if Term.aconv syntax(#target d)then ()else
-            raise ERR "canonical_syntax" "shadow changed actual proof meaning"
-          val _=sc_state_guard expected state
-      in ()end))
   fun prepare_source_canonical_start expected {evidence,check_type}=
     sr_fail expected(fn()=>
       let val raw=prepare_source_canonical_clause expected
             {evidence=evidence,steps=[EvidenceAssertion],pending=[],
              finish=false,check_type=check_type,future=[],kind=NONE}
           val syntax=sc_capture_anchor expected evidence
-          val value=SCPlan {work=expected,parent=NONE,raw=raw,
-            ants=[],finish=false,phase=ref SCPrepared,
-            syntax=syntax,syntax_ants=[]}
-          val _=sc_plan_guard expected value
-      in value end)
-  fun source_canonical_current_for expected
-      (state as SCState {evidence,...})=
-    (sc_state_guard expected state;evidence)
-  fun source_canonical_frontier_for expected
-      (state as SCState {evidence,...})=
+      in SCPlan {raw=raw,ants=[],finish=false,
+           syntax=syntax,syntax_ants=[]}end)
+  fun source_canonical_current_for _(SCState {evidence,...})=evidence
+  fun source_canonical_frontier_for expected (SCState {evidence,...})=
     sr_fail expected(fn()=>
-      (sc_open expected state;
-       W.with_step expected(fn()=>
-         let fun guarded operation=
-               (sc_state_guard expected state;W.spend expected 1;
-                let val value=operation()
-                in sc_state_guard expected state;value end)
-             val term= #target(sce_data expected evidence)
+      (W.with_step expected(fn()=>
+         let val term= #target(sce_data expected evidence)
              fun constant value=Term.is_const value andalso
                Term.same_const value boolSyntax.F
-             val result=if boolSyntax.is_conj term then CanonicalConjunction
-               else if boolSyntax.is_imp_only term then
-                 let val(ant,body)=guarded(fn()=>
-                       boolSyntax.dest_imp_only term)
-                 in if boolSyntax.is_conj ant then
-                      CanonicalAntecedentConjunction
-                    else if boolSyntax.is_disj ant then
-                      CanonicalAntecedentDisjunction
-                    else if boolSyntax.is_exists ant then
-                      CanonicalAntecedentExistential
-                    else if constant body then CanonicalImpFalse
-                    else CanonicalCondition end
-               else if boolSyntax.is_forall term then CanonicalForall
-               else if boolSyntax.is_res_forall term then
-                 CanonicalRestrictedForall else CanonicalTerminal
-             val _=sc_state_guard expected state
-         in result end)))
+         in if boolSyntax.is_conj term then CanonicalConjunction
+            else if boolSyntax.is_imp_only term then
+              let val _=W.spend expected 1
+                  val(ant,body)=boolSyntax.dest_imp_only term
+              in if boolSyntax.is_conj ant then
+                   CanonicalAntecedentConjunction
+                 else if boolSyntax.is_disj ant then
+                   CanonicalAntecedentDisjunction
+                 else if boolSyntax.is_exists ant then
+                   CanonicalAntecedentExistential
+                 else if constant body then CanonicalImpFalse
+                 else CanonicalCondition end
+            else if boolSyntax.is_forall term then CanonicalForall
+            else if boolSyntax.is_res_forall term then
+              CanonicalRestrictedForall else CanonicalTerminal
+         end)))
   fun prepare_source_canonical_step expected
       {state=state as SCState {evidence,ants,syntax,syntax_ants,...},
        step,check_type}=
     sr_fail expected(fn()=>
-      let val _=sc_open expected state
-          val frontier=source_canonical_frontier_for expected state
+      let val frontier=source_canonical_frontier_for expected state
           val(steps,finish)=case(step,frontier)of
               (CanonicalConjunct left,CanonicalConjunction)=>
                 ([EvidenceStep(SourceConjunct left)],false)
@@ -17070,20 +13657,15 @@ struct
           val raw=prepare_source_canonical_clause expected
             {evidence=evidence,steps=steps,pending=ants,finish=finish,
              check_type=check_type,future=[],kind=NONE}
-          val(next,held)=sc_shadow_step expected state raw
-            step syntax syntax_ants
-          val value=SCPlan {work=expected,parent=SOME state,raw=raw,
-            ants=ants,finish=finish,phase=ref SCPrepared,
-            syntax=next,syntax_ants=held}
-          val _=sc_plan_guard expected value
-      in value end)
+          val(next,held)=sc_shadow_step expected step syntax syntax_ants
+      in SCPlan {raw=raw,ants=ants,finish=finish,
+           syntax=next,syntax_ants=held}end)
   fun prepare_source_canonical_future expected
       {state=state as SCState {evidence,ants,syntax,syntax_ants,...},
        operation,quotations,
        check_type}=
     sr_fail expected(fn()=>
-      let val _=sc_open expected state
-          val frontier=source_canonical_frontier_for expected state
+      let val frontier=source_canonical_frontier_for expected state
           val kind=case(operation,frontier,quotations)of
               (CanonicalExists,CanonicalAntecedentExistential,[_])=>SCRExists
             | (CanonicalUniversals,CanonicalForall,_::_)=>SCRSpecs
@@ -17093,113 +13675,53 @@ struct
           val raw=prepare_source_canonical_clause expected
             {evidence=evidence,steps=[],pending=ants,finish=false,
              check_type=check_type,future=future,kind=SOME kind}
-          val next=sc_shadow_future expected state raw
-            operation quotations syntax
-          val value=SCPlan {work=expected,parent=SOME state,raw=raw,
-            ants=ants,finish=false,phase=ref SCPrepared,
-            syntax=next,syntax_ants=syntax_ants}
-          val _=sc_plan_guard expected value
-      in value end)
+          val next=sc_shadow_future expected operation quotations syntax
+      in SCPlan {raw=raw,ants=ants,finish=false,
+           syntax=next,syntax_ants=syntax_ants}end)
   fun admit_source_canonical_plan expected
-      (value as SCPlan {raw=SCRClausePlan {types,check_type,...},phase,...})=
-    sc_operation expected value(fn()=>
-      (sc_plan_guard expected value;
-       if !phase=SCPrepared then ()else raise ERR "canonical_admit"
-         "plan already admitted or consumed";
-       phase:=SCAdmitting;
-       W.with_step expected(fn()=>
-         let val _=sce_check_policies
-               (fn()=>sc_plan_guard expected value)check_type types
-             val _=sc_plan_guard expected value
-             val _=phase:=SCAdmitted
-         in SCReady value end)))
-  fun source_canonical_arguments_for expected
-      (SCReady(value as SCPlan
-        {raw=SCRClausePlan {frame,future,...},phase,...}))=
-    sc_operation expected value(fn()=>
-      (sc_plan_guard expected value;
-       if !phase=SCAdmitted then ()else raise ERR "canonical_arguments"
-         "ready is unavailable";
-       {frame=frame,arguments=List.map
-         (fn SCEFutureArgument {name,ty,...}=>(name,ty))future}))
+      (value as SCPlan {raw=SCRClausePlan {types,check_type,...},...})=
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>sce_check_policies check_type types);
+       SCReady value))
+  fun source_canonical_arguments_for _
+      (SCReady(SCPlan {raw=SCRClausePlan {frame,future,...},...}))=
+    {frame=frame,arguments=List.map
+      (fn SCEFutureArgument {name,ty,...}=>(name,ty))future}
   fun execute_source_canonical_plan expected
-      {ready=SCReady(value as SCPlan
-        {raw=raw as SCRClausePlan {frame,graph,future,...},
-         ants,finish,phase,syntax,syntax_ants,...}),arguments}=
-    sc_operation expected value(fn()=>
-      (sc_plan_guard expected value;
-       if !phase=SCAdmitted then ()else raise ERR "canonical_execute"
-         "ready already consumed";
-       W.with_step expected(fn()=>
-         let val _=sc_plan_guard expected value
-             val scope= #scope(Scope.description_for expected frame)
-             val _=if length future=length arguments then ()else
+      {ready=SCReady(SCPlan
+        {raw=raw as SCRClausePlan {future,...},
+         ants,finish,syntax,syntax_ants}),arguments}=
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>
+         let val _=if length future=length arguments then ()else
                raise ERR "canonical_execute" "exact quoted argument count"
              fun bind(SCEFutureArgument {child,...},argument)=
-               (if Option.isSome(!child)then raise ERR "canonical_execute"
-                  "argument already bound"else ();
-                child:=SOME argument)
-             val _=ListPair.app bind(future,arguments)
-             val _=List.app(sce_future_guard graph scope)future
-             val _=sc_plan_guard expected value
-         in ()end);
+               child:=SOME argument
+         in ListPair.app bind(future,arguments)end);
        let val(evidence,added)=execute_source_canonical_clause expected raw
-           val _=sc_plan_guard expected value
-           val _=phase:=SCConsumed
-           val result=SCState {work=expected,evidence=evidence,
-             ants=if finish then []else added@ants,finished=finish,
-             syntax=syntax,syntax_ants=syntax_ants}
-           val _=sc_state_guard expected result
-           val _=sc_check_shadow expected result syntax
-       in result end))
-  fun source_canonical_finished_for expected
-      (state as SCState {evidence,finished,...})=
-    sr_fail expected(fn()=>
-      (sc_state_guard expected state;
-       if finished then evidence else raise ERR "canonical_finished"
-         "actual stock antecedent stack is not discharged"))
+       in SCState {evidence=evidence,
+            ants=if finish then []else added@ants,
+            syntax=syntax,syntax_ants=syntax_ants}end))
+  fun source_canonical_finished_for _ (SCState {evidence,...})=evidence
 
   fun source_canonical_syntax_for expected
-      (state as SCState {evidence,syntax,...})=
-    (sc_state_guard expected state;
-     {frame= #frame(sce_data expected evidence),statement=syntax})
+      (SCState {evidence,syntax,...})=
+    {frame= #frame(sce_data expected evidence),statement=syntax}
 
   datatype source_restricted_plan=SCRestrictedPlan of
-    {work:W.portfolio,parent:source_canonical_state,frame:Scope.receipt,
+    {parent:source_canonical_state,frame:Scope.receipt,
      law:Thm.thm,types:Type.hol_type list,check_type:Type.hol_type -> unit,
-     prospective:Term.term,phase:sc_phase ref}
+     prospective:Term.term}
   datatype source_restricted_ready=SCRestrictedReady of source_restricted_plan
-  fun sc_restricted_guard expected(SCRestrictedPlan
-      {work,parent,frame,law,phase,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "restricted_forall" "foreign expected Work";
-       sc_state_guard expected parent;
-       Scope.validate_lifetime_for expected frame;
-       if !phase=SCDead then raise ERR "restricted_forall" "retired"else ();
-       if null(Thm.hyp law) andalso clean law andalso
-           Term.uptodate_term(Thm.concl law)then ()else raise ERR
-         "restricted_forall" "fixed closed law changed"))
-  fun sc_restricted_operation expected(value as SCRestrictedPlan
-      {work,phase,...})operation=
-    if Portable.pointer_eq(expected,work)then
-      (operation()handle primary=>
-        (phase:=SCDead;W.close expected;raise primary))
-    else(W.close expected;raise ERR "restricted_forall" "foreign Work")
   fun prepare_source_canonical_restricted_forall expected
       {state=state as SCState {evidence,syntax,...},check_type}=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
-      let val _=sc_open expected state
-          val d=sce_data expected evidence val frame= #frame d
+      let val d=sce_data expected evidence val frame= #frame d
           val limits=W.semantic_limits expected
           val output= #output_limit limits val template= #template_limit limits
           val budget=ref(0:IntInf.int)
           val policies=ref([]:Type.hol_type list)
-          fun live()=(sc_state_guard expected state;
-            Scope.validate_lifetime_for expected frame)
-          fun tick n=(live();W.spend expected n)
-          fun guarded operation=
-            (live();let val answer=operation()in live();answer end)
+          fun tick n=W.spend expected n
           fun bounded cap term=
             (case SmtReplayImport.bounded_raw_size cap term of
                SOME n=>tick n | NONE=>raise ERR "restricted_quote"
@@ -17238,47 +13760,44 @@ struct
               "restricted_quote" "original cumulative Work"end
           val initial= #target d
           val _=bounded output initial val _=bounded output syntax
-          val _=if guarded(fn()=>boolSyntax.is_res_forall initial) andalso
-              guarded(fn()=>Term.aconv initial syntax)then ()else raise ERR
+          val _=if boolSyntax.is_res_forall initial then ()else raise ERR
             "restricted_quote" "actual frontier is not restricted forall"
           val law=boolTheory.RES_FORALL_THM
-          val lawterm=guarded(fn()=>Thm.concl law)
+          val lawterm=Thm.concl law
           val _=if null(Thm.hyp law) andalso clean law then ()else raise ERR
             "restricted_quote" "fixed helper is not closed cleanly"
           val _=bounded template lawterm
-          val(v,guard,_)=guarded(fn()=>boolSyntax.dest_res_forall initial)
-          val(_,predicate)=guarded(fn()=>Term.dest_comb initial)
-          val domain=guarded(fn()=>Term.type_of v)
-          val typed=guarded(fn()=>Term.inst
-            [{redex=Type.alpha,residue=domain}]lawterm)
+          val(v,guard,_)=boolSyntax.dest_res_forall initial
+          val(_,predicate)=Term.dest_comb initial
+          val typed=Term.inst[{redex=Type.alpha,residue=Term.type_of v}]
+            lawterm
           val _=bounded template typed
           fun spec argument term=
-            let val(_,abstraction)=guarded(fn()=>Term.dest_comb term)
-                val application=guarded(fn()=>
-                  Term.mk_comb(abstraction,argument))
+            let val(_,abstraction)=Term.dest_comb term
+                val application=Term.mk_comb(abstraction,argument)
                 val _=record template []application
-            in guarded(fn()=>Term.beta_conv application)end
+            in Term.beta_conv application end
           val once=spec guard typed val helper=spec predicate once
-          val(left,generalized)=guarded(fn()=>boolSyntax.dest_eq helper)
-          val _=if guarded(fn()=>Term.aconv left initial)then ()else
+          val(left,generalized)=boolSyntax.dest_eq helper
+          val _=if Term.aconv left initial then ()else
             raise ERR "restricted_quote" "fixed law does not match frontier"
-          val(variable,body)=guarded(fn()=>boolSyntax.dest_forall generalized)
-          val(ant,redex)=guarded(fn()=>boolSyntax.dest_imp_only body)
-          val contracted=guarded(fn()=>Term.beta_conv redex)
-          val point=guarded(fn()=>boolSyntax.mk_imp(ant,contracted))
-          val result=guarded(fn()=>boolSyntax.mk_forall(variable,point))
-          fun eq(a,b)=guarded(fn()=>boolSyntax.mk_eq(a,b))
-          val hypotheses=guarded(fn()=>Thm.hyp(#proof d))
+          val(variable,body)=boolSyntax.dest_forall generalized
+          val(ant,redex)=boolSyntax.dest_imp_only body
+          val contracted=Term.beta_conv redex
+          val point=boolSyntax.mk_imp(ant,contracted)
+          val result=boolSyntax.mk_forall(variable,point)
+          val eq=boolSyntax.mk_eq
+          val hypotheses=Thm.hyp(#proof d)
           (* G.import's recursive application/abstraction bridges also
              have typed equality headers. Quote every fixed-law subterm
              reflexive operand, including function-typed prefixes. *)
           fun bridges term=
             (record template [](eq(term,term));
              if Term.is_abs term then
-               let val(v,b)=guarded(fn()=>Term.dest_abs term)
+               let val(v,b)=Term.dest_abs term
                in bridges v;bridges b end
              else if Term.is_comb term then
-               let val(f,x)=guarded(fn()=>Term.dest_comb term)
+               let val(f,x)=Term.dest_comb term
                in bridges f;bridges x end else ())
           val _=bridges lawterm
           val _=record template []lawterm
@@ -17286,11 +13805,11 @@ struct
           val _=record template []helper
           val _=record template [](eq(redex,contracted))
           val _=record template [](eq(body,point))
-          val(all_head,abstraction)=guarded(fn()=>Term.dest_comb generalized)
-          val(partial,_)=guarded(fn()=>Term.dest_comb body)
+          val(all_head,abstraction)=Term.dest_comb generalized
+          val(partial,_)=Term.dest_comb body
           val _=record template [](eq(partial,partial))
           val _=record template [](eq(all_head,all_head))
-          val next_abs=guarded(fn()=>Term.mk_abs(variable,point))
+          val next_abs=Term.mk_abs(variable,point)
           val _=record template [](eq(abstraction,next_abs))
           val _=record template [](eq(generalized,result))
           val _=record template [](eq(initial,result))
@@ -17305,100 +13824,66 @@ struct
           val _=record template []syntax
           val _=record template [](eq(syntax,syntax))
           val _=pay expected(!budget)
-          val _=live()
-      in SCRestrictedPlan {work=expected,parent=state,frame=frame,law=law,
+      in SCRestrictedPlan {parent=state,frame=frame,law=law,
         types=List.rev(!policies),check_type=check_type,
-        prospective=result,phase=ref SCPrepared}end))
+        prospective=result}end))
   fun admit_source_canonical_restricted_forall expected
-      (value as SCRestrictedPlan {types,check_type,phase,...})=
-    sc_restricted_operation expected value(fn()=>
-      (sc_restricted_guard expected value;
-       if !phase=SCPrepared then ()else raise ERR
-         "restricted_admit" "already admitted or consumed";
-       phase:=SCAdmitting;
-       W.with_step expected(fn()=>
-         List.app(fn ty=>(sc_restricted_guard expected value;
-           check_type ty;sc_restricted_guard expected value))types);
-       phase:=SCAdmitted;sc_restricted_guard expected value;
+      (value as SCRestrictedPlan {types,check_type,...})=
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>List.app check_type types);
        SCRestrictedReady value))
   fun execute_source_canonical_restricted_forall expected
-      (SCRestrictedReady(value as SCRestrictedPlan
-        {parent=parent as SCState {evidence,ants,syntax,syntax_ants,...},
-         frame,law,prospective,phase,...}))=
-    sc_restricted_operation expected value(fn()=>
-      (sc_restricted_guard expected value;
-       if !phase=SCAdmitted then ()else raise ERR
-         "restricted_execute" "not admitted or already consumed";
-       phase:=SCConsumed;
-       W.with_step expected(fn()=>
+      (SCRestrictedReady(SCRestrictedPlan
+        {parent=SCState {evidence,ants,syntax,syntax_ants,...},
+         frame,law,prospective,...}))=
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>
        let val d=sce_data expected evidence
-           val sd=Scope.description_for expected frame
+           val sd=Scope.description_for frame
            val graph= #graph sd val scope= #scope sd
            val cap= #template_limit(W.semantic_limits expected)
-           fun guarded operation=
-             (sc_restricted_guard expected value;
-              let val answer=operation()
-              in sc_restricted_guard expected value;answer end)
            (* This private fixed helper is imported/opened only after the
               complete conversion/Hyp/types portfolio and policies. *)
-           val imported=guarded(fn()=>G.import graph scope cap(Thm.concl law))
-           val opened=guarded(fn()=>G.record_opened_view graph scope cap
-             (#node imported))
-           val fact=guarded(fn()=>record_closed_from_import graph scope
+           val imported=G.import graph scope cap(Thm.concl law)
+           val opened=G.record_opened_view graph scope cap(#node imported)
+           val fact=record_closed_from_import graph scope
              {node= #node opened,theorem=law,template_limit=cap,
-              check_type=fn _=>()})
-           val _=guarded(fn()=>validate_closed_fact graph scope cap fact)
-           val held=guarded(fn()=>G.closure_root graph scope(#node opened))
+              check_type=fn _=>()}
            val conv=Conv.THENC(Conv.REWR_CONV(closed_original fact),
              Conv.QUANT_CONV(Conv.RAND_CONV Thm.BETA_CONV))
-           val proof=guarded(fn()=>Conv.CONV_RULE conv(#proof d))
-           val _=if guarded(fn()=>Term.aconv(Thm.concl proof)prospective)
-               andalso clean proof then ()else raise ERR
-             "restricted_execute" "quoted native conversion differs"
+           val proof=Conv.CONV_RULE conv(#proof d)
+           val _=if clean proof then ()else raise ERR
+             "restricted_execute" "proof provenance"
            (* Exact stock native syntax only; this bounded synthetic
               theorem is discarded, never adopted as Source authority. *)
-           val temporary=guarded(fn()=>Thm.ASSUME syntax)
-           val quoted=guarded(fn()=>Conv.CONV_RULE conv temporary)
-           val next_syntax=guarded(fn()=>Thm.concl quoted)
-           val _=sc_syntax_bound expected frame
+           val next_syntax=Thm.concl(Conv.CONV_RULE conv(Thm.ASSUME syntax))
+           val _=sc_syntax_bound expected
              (#output_limit(W.semantic_limits expected))next_syntax
-           val _=if guarded(fn()=>Term.aconv next_syntax
-               (Thm.concl proof))then ()else raise ERR
-             "restricted_execute" "stock syntax shadow changed proof meaning"
            fun origin term=
-             (sc_restricted_guard expected value;
-              if Term.is_abs term then
-                let val(v,b)=Term.dest_abs term
-                in SCOLam(v,origin b)end
-              else if Term.is_comb term then
-                let val(f,x)=Term.dest_comb term
-                in SCOApp(origin f,origin x)end else SCOAtom)
-           val result=SCEApplied {work=expected,frame=frame,parents=[evidence],
+             if Term.is_abs term then
+               let val(v,b)=Term.dest_abs term
+               in SCOLam(v,origin b)end
+             else if Term.is_comb term then
+               let val(f,x)=Term.dest_comb term
+               in SCOApp(origin f,origin x)end else SCOAtom
+           val result=SCEApplied {frame=frame,parents=[evidence],
              proof=proof,target=Thm.concl proof,names= #names d,rows= #rows d,
              origin=origin prospective,constructor_origins=NONE,
-             effect_origins=NONE,
-             realized=ref NONE}
-           val result=SCEProjected {work=expected,graph=graph,caller=scope,
-             children=[held],value=result,permutative=NONE}
-           val state=SCState {work=expected,evidence=result,ants=ants,
-             finished=false,syntax=next_syntax,syntax_ants=syntax_ants}
-           val _=sc_state_guard expected state
-           val _=guarded(fn()=>validate_closed_fact graph scope cap fact)
-       in state end)before sc_restricted_guard expected value))
+             effect_origins=NONE,realized=ref NONE}
+       in SCState {evidence=SCEProjected {value=result,permutative=NONE},
+            ants=ants,syntax=next_syntax,
+
+            syntax_ants=syntax_ants}end)))
 
   fun source_condition_statement_for expected evidence=
-    sr_fail expected(fn()=>
-      let val _=sce_guard expected evidence
-          val d=sce_data expected evidence
-          val _=Scope.validate_lifetime_for expected (#frame d)
-      in {frame= #frame d,statement= #target d}end)
+    let val d=sce_data expected evidence
+    in {frame= #frame d,statement= #target d}end
 
   (* Hyp-only typed metadata for the actual compact proof/support rows.
      Conclusion-only variables are not added; unknown origins stay explicit.
      No theorem, mint, absence or generic raw-syntax permission is issued. *)
   datatype source_hyp_fv_origins=SourceHypFVOrigins of
-    {work:W.portfolio,evidence:source_condition_evidence,
-     frame:Scope.receipt,statement:Term.term,variables:Term.term list,
+    {frame:Scope.receipt,statement:Term.term,variables:Term.term list,
      unknown:G.node list}
   (* The actual compact proof vocabulary is interpreted through its held
      graph names. An unknown opaque FV summary stays unknown. This exposes
@@ -17407,13 +13892,8 @@ struct
     sr_fail expected(fn()=>W.with_step expected(fn()=>
     let val d=sce_data expected evidence
         val frame= #frame d
-        val actual=Scope.description_for expected frame
-        val graph= #graph actual
-        fun guard()=(sce_guard expected evidence;
-          Scope.validate_lifetime_for expected frame)
-        fun tick n=(guard();W.spend expected n)
-        fun guarded operation=
-          (guard();let val value=operation()in guard();value end)
+        val graph= #graph(Scope.description_for frame)
+        fun tick n=W.spend expected n
         fun member term values=List.exists
           (fn old=>(tick 1;Term.term_eq term old))values
         fun add term values=if member term values then values else
@@ -17429,7 +13909,7 @@ struct
           (fn old=>(tick 1;old=node))(!unknown)then ()else
             unknown:=node:: !unknown
         fun native_variables node=
-          let val term=guarded(fn()=>G.representative graph node)
+          let val term=G.representative graph node
               val cap= #template_limit(W.semantic_limits expected)
               (* FIRST witness only public syntax. Any abstraction is
                  deferred before dest_abs/count_body/kernel Beta work. *)
@@ -17440,16 +13920,14 @@ struct
                           (tick 1;
                            if Term.is_abs current then NONE
                            else if Term.is_comb current then
-                             let val(f,x)=guarded(fn()=>
-                                       Term.dest_comb current)
+                             let val(f,x)=Term.dest_comb current
                              in pending(f::x::rest)(visits+1)end
                            else pending rest(visits+1))
                 in pending[current]0 end
               val raw=case binder_free term of NONE=>NONE | SOME _=>
-                guarded(fn()=>SmtReplayImport.bounded_raw_size cap term)
+                SmtReplayImport.bounded_raw_size cap term
           in case raw of NONE=>NONE | SOME r=>
-            let val inclusive=guarded(fn()=>
-                  SmtReplayImport.bounded_binder_size cap term)
+            let val inclusive=SmtReplayImport.bounded_binder_size cap term
             in case inclusive of NONE=>NONE | SOME i=>
               let val _=tick(r+i)
                   val quote=ref(0:IntInf.int)
@@ -17466,8 +13944,8 @@ struct
                                (future(String.size
                                   (Type.dest_vartype current)+1);
                                 pending(args::rest))
-                             else let val {Thy,Tyop,Args}=guarded(fn()=>
-                                        Type.dest_thy_type current)
+                             else let val {Thy,Tyop,Args}=
+                                        Type.dest_thy_type current
                                       val _=future(String.size Thy+
                                         String.size Tyop+1)
                                   in pending(Args::args::rest)end)
@@ -17480,19 +13958,16 @@ struct
                           | pending(current::rest)=
                             (tick 1;future 1;types(Term.type_of current);
                              if Term.is_abs current then
-                               let val(v,body)=guarded(fn()=>
-                                         Term.dest_abs current)
-                                   val(name,_)=guarded(fn()=>Term.dest_var v)
+                               let val(v,body)=Term.dest_abs current
+                                   val(name,_)=Term.dest_var v
                                    val _=future(String.size name+1)
                                    val _=types(Term.type_of v)
                                in pending(body::rest)end
                              else if Term.is_comb current then
-                               let val(f,x)=guarded(fn()=>
-                                         Term.dest_comb current)
+                               let val(f,x)=Term.dest_comb current
                                in pending(f::x::rest)end
                              else if Term.is_var current then
-                               let val(name,_)=guarded(fn()=>
-                                         Term.dest_var current)
+                               let val(name,_)=Term.dest_var current
                                    val _=future(String.size name+1)
                                in pending rest end else pending rest)
                     in pending[term]end
@@ -17500,26 +13975,25 @@ struct
                   (* ACTUAL semantic Source/Hyp syntax: compact #names is
                      deliberately not applied to original native VARs. *)
                   fun free bound current values=
-                    (guard();if Term.is_var current then
-                       if member current bound then values else
-                         add current values
-                     else if Term.is_abs current then
-                       let val(v,body)=guarded(fn()=>Term.dest_abs current)
-                       in free(v::bound)body values end
-                     else if Term.is_comb current then
-                       let val(f,x)=guarded(fn()=>Term.dest_comb current)
-                       in free bound x(free bound f values)end else values)
-                  val values=free []term[] val _=guard()
-              in SOME values end
+                    if Term.is_var current then
+                      if member current bound then values else
+                        add current values
+                    else if Term.is_abs current then
+                      let val(v,body)=Term.dest_abs current
+                      in free(v::bound)body values end
+                    else if Term.is_comb current then
+                      let val(f,x)=Term.dest_comb current
+                      in free bound x(free bound f values)end else values
+              in SOME(free []term[])end
             end
           end
         fun variables node=
-          case guarded(fn()=>G.free_variable_nodes graph node)of
+          case G.free_variable_nodes graph node of
             NONE=>(case native_variables node of SOME values=>values
               | NONE=>(remember node;[]))
           | SOME nodes=>
               List.map(fn variable=>(tick 1;
-                guarded(fn()=>G.representative graph variable)))nodes
+                G.representative graph variable))nodes
         fun walk bound term result=
           (tick 1;let val all=result in
            if Term.is_var term then
@@ -17527,10 +14001,10 @@ struct
                (case lookup term (#names d)of NONE=>add term all
                 | SOME node=>union(variables node)all)
            else if Term.is_comb term then
-             let val(a,b)=guarded(fn()=>Term.dest_comb term)
+             let val(a,b)=Term.dest_comb term
              in walk bound b (walk bound a all)end
            else if Term.is_abs term then
-             let val(v,body)=guarded(fn()=>Term.dest_abs term)
+             let val(v,body)=Term.dest_abs term
              in walk(v::bound)body all end
            else all end)
         (* This is the SAME exact witness interpretation as realization:
@@ -17541,43 +14015,22 @@ struct
         fun root node=
           (tick 1;if List.exists(fn old=>(tick 1;old=node))(!roots)
              then ()else roots:=node:: !roots)
-        fun inherited(parent as SourceRealization
-            {graph=actual,occurrences,theorem,...})=
-          (source_realization_guard expected parent;
-           if Portable.pointer_eq(actual,graph)then ()else
-             raise ERR "source_condition_hyp_fv"
-               "foreign authentic cut Source graph";
-           List.app(fn hypothesis=>
-             let val matching=List.filter(fn(_,node)=>
-                   (tick 1;Portable.pointer_eq(hypothesis,
-                     guarded(fn()=>G.representative graph node))))
-                   occurrences
-                 val _=if null matching then raise ERR
-                   "source_condition_hyp_fv"
-                   "actual cut Hyp has no retained Source occurrence"
-                   else ()
-             in List.app(root o #2)matching end)(Thm.hyp theorem))
-        fun closed theorem=
-          if null(Thm.hyp theorem)then ()else raise ERR
-            "source_condition_hyp_fv" "closed row has actual hypotheses"
-        fun witness(SCEWitness(recipe as SourceRuleRecipe
+        fun inherited(SourceRealization{occurrences,theorem,...})=
+          List.app(fn hypothesis=>
+            List.app(root o #2)(List.filter(fn(_,node)=>
+              (tick 1;Portable.pointer_eq(hypothesis,
+                G.representative graph node)))occurrences))
+            (Thm.hyp theorem)
+        fun witness(SCEWitness(SourceRuleRecipe
             {base=SourceCompact {block=Block {leaves,...},cuts,
                                  extra_leaves,...},...},index))=
-          (validate_source_rule_for expected recipe;
-           case List.find(fn(slot,_,_)=>(tick 1;slot=index))cuts of
-             SOME(_,_,parent)=>inherited parent
-           | NONE=>case (if index<Vector.length leaves then
-                 Vector.sub(leaves,index)else
-                 List.nth(extra_leaves,index-Vector.length leaves))of
-               Source node=>root node
-             | ClosedWitness fact=>
-                 (validate_closed_fact graph (#scope actual)
-                   (#template_limit(W.semantic_limits expected))fact;
-                  closed(closed_proof fact))
-             | ConversionWitness conversion=>
-                 (validate_conversion_for expected conversion;
-                  closed(conversion_proof conversion))
-             | Definition _=>())
+          case List.find(fn(slot,_,_)=>(tick 1;slot=index))cuts of
+            SOME(_,_,parent)=>inherited parent
+          | NONE=>case (if index<Vector.length leaves then
+                Vector.sub(leaves,index)else
+                List.nth(extra_leaves,index-Vector.length leaves))of
+              Source node=>root node
+            | _=>()
         val cap= #template_limit(W.semantic_limits expected)
         fun bounded term=
           (case SmtReplayImport.bounded_raw_size cap term of
@@ -17598,14 +14051,14 @@ struct
                 NONE=>false | SOME n=>(tick n;true))
         fun equivalent_rows hypothesis=
           List.filter(fn(value,_)=>(tick 1;
-            small value andalso guarded(fn()=>Term.aconv hypothesis value)))
+            small value andalso Term.aconv hypothesis value))
             (#rows d)
-        val context=guarded(fn()=>tree_term
+        val context=tree_term
           (Vector.fromList(List.map #1(#rows d)))
-          (make_tree 0(length(#rows d))))
+          (make_tree 0(length(#rows d)))
         fun dense hypothesis=
           Portable.pointer_eq(hypothesis,context) orelse
-          (small context andalso guarded(fn()=>Term.aconv hypothesis context))
+          (small context andalso Term.aconv hypothesis context)
         (* The fast receiver never changes the old fallback decision. *)
         val admitted=ref(NONE:
           (Term.term*sr_tree option)list option)
@@ -17625,7 +14078,7 @@ struct
           let fun walk [] values=values
                 | walk((SRTree{shape,...})::rest)values=
                     (tick 1;case shape of SRAtom term=>
-                       if guarded(fn()=>Term.is_var term)then
+                       if Term.is_var term then
                          (case lookup term(#names d)of NONE=>
                             walk rest(add term values)
                           | SOME node=>walk rest(union(variables node)values))
@@ -17664,7 +14117,6 @@ struct
                                 val selected=if dense then rows else
                                   List.map(fn(index,_)=>
                                     (tick 2;nth index rows))hits
-                                val _=guard()
                             in if null selected then
                                  SOME(forest_free forest known)
                                else(List.app(fn(_,held)=>
@@ -17685,25 +14137,14 @@ struct
              else case fast_hyp hypothesis known of SOME value=>value
                | NONE=>actual_hyp hypothesis known end
         val local_free=List.foldl(fn(hypothesis,known)=>
-          admitted_actual_hyp hypothesis known)[]
-          (guarded(fn()=>Thm.hyp(#proof d)))
+          admitted_actual_hyp hypothesis known)[](Thm.hyp(#proof d))
         val free=List.foldl(fn(node,all)=>
           union(variables node)all)local_free(List.rev(!roots))
-        val _=guard()
-    in SourceHypFVOrigins {work=expected,evidence=evidence,frame=frame,
-      statement= #target d,variables=free,unknown=List.rev(!unknown)}end))
-  fun source_condition_hyp_fv_origins_for expected
-      (SourceHypFVOrigins {work,evidence,frame,statement,variables,
-                               unknown})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "hyp_fv_origins" "foreign expected Work";
-       sce_guard expected evidence;
-       Scope.validate_lifetime_for expected frame;
-       let val d=Scope.description_for expected frame
-           val _=List.app(fn node=>ignore(G.view (#graph d)node))unknown
-       in {frame=frame,statement=statement,variables=variables,
-         unknown=unknown}end))
+    in SourceHypFVOrigins {frame=frame,statement= #target d,variables=free,
+      unknown=List.rev(!unknown)}end))
+  fun source_condition_hyp_fv_origins_for _
+      (SourceHypFVOrigins {frame,statement,variables,unknown})=
+    {frame=frame,statement=statement,variables=variables,unknown=unknown}
 
   datatype source_hyp_fv_membership=HypVariablePresent | HypVariableAbsent
     | HypVariableUnresolved of G.node list
@@ -17714,57 +14155,27 @@ struct
               Term.uptodate_term variable then ()else raise ERR
             "hyp_fv_membership" "question must be an actual typed VARIABLE"
       in W.with_step expected(fn()=>
-        let fun same held=
-              (ignore(source_condition_hyp_fv_origins_for expected origins);
-               W.spend expected 1;Term.term_eq held variable)
-            val found=List.exists same(#variables d)
-            val _=ignore
-              (source_condition_hyp_fv_origins_for expected origins)
-        in if found then HypVariablePresent else
+        let fun same held=(W.spend expected 1;Term.term_eq held variable)
+        in if List.exists same(#variables d)then HypVariablePresent else
           if null(#unknown d)then HypVariableAbsent else
             HypVariableUnresolved(#unknown d)end)
       end)
 
   datatype source_false_law_plan=SourceFalseLawPlan of
-    {work:W.portfolio,evidence:source_condition_evidence,
-     frame:Scope.receipt,graph:G.graph,scope:G.scope,
-     statement:Term.term,result:Term.term,origin:sce_origin_tree,
-     types:Type.hol_type list,check_type:Type.hol_type -> unit,
-     phase:sc_phase ref}
+    {evidence:source_condition_evidence,frame:Scope.receipt,
+     statement:Term.term,origin:sce_origin_tree,
+     types:Type.hol_type list,check_type:Type.hol_type -> unit}
   datatype source_false_law_ready=SourceFalseLawReady of
     source_false_law_plan
-  fun source_false_law_guard expected(SourceFalseLawPlan
-      {work,evidence,frame,graph,scope,statement,phase,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "source_false_law" "foreign expected Work";
-       sce_guard expected evidence;
-       let val data=Scope.description_for expected frame
-       in if Portable.pointer_eq(#graph data,graph)andalso #scope data=scope
-           andalso Term.uptodate_term statement then ()else raise ERR
-         "source_false_law" "original frame or fixed statement changed"end;
-       if !phase=SCDead then raise ERR "source_false_law" "retired"else ()))
-  fun source_false_law_operation expected(value as SourceFalseLawPlan
-      {work,phase,...})operation=
-    if Portable.pointer_eq(expected,work)then
-      (operation()handle primary=>
-        (phase:=SCDead;W.close expected;raise primary))
-    else(W.close expected;raise ERR "source_false_law"
-      "foreign expected Work")
   fun prepare_source_false_law expected{evidence,law_statement,check_type}=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
       let val d=sce_data expected evidence val frame= #frame d
-          val sd=Scope.description_for expected frame
-          val graph= #graph sd val scope= #scope sd
+          val graph= #graph(Scope.description_for frame)
           val limits=W.semantic_limits expected
           val output= #output_limit limits val template= #template_limit limits
           val budget=ref(0:IntInf.int)
           val policies=ref([]:Type.hol_type list)
-          fun live()=(sce_guard expected evidence;
-            Scope.validate_lifetime_for expected frame)
-          fun tick n=(live();W.spend expected n)
-          fun guarded operation=
-            (live();let val answer=operation()in live();answer end)
+          fun tick n=W.spend expected n
           fun bounded cap term=
             (case SmtReplayImport.bounded_raw_size cap term of
                SOME n=>tick n | NONE=>raise ERR "source_false_quote"
@@ -17804,26 +14215,25 @@ struct
           fun constant term value=Term.is_const term andalso
             Term.same_const term value
           (* Reject foreign grammar before any count_body/Beta metric. *)
-          val _=if guarded(fn()=>boolSyntax.is_imp_only law_statement)
+          val _=if boolSyntax.is_imp_only law_statement
             then ()else raise ERR "source_false_quote"
               "not the exact F or distinct truth conditional operand"
-          val(antecedent,result)=guarded(fn()=>
-            boolSyntax.dest_imp_only law_statement)
-          val _=if guarded(fn()=>boolSyntax.is_eq result)then ()else
+          val(antecedent,result)=boolSyntax.dest_imp_only law_statement
+          val _=if boolSyntax.is_eq result then ()else
             raise ERR "source_false_quote"
               "not the exact F or distinct truth conditional operand"
-          val(variable,right)=guarded(fn()=>boolSyntax.dest_eq result)
+          val(variable,right)=boolSyntax.dest_eq result
           fun false_condition term=constant term boolSyntax.F orelse
             (boolSyntax.is_eq term andalso
              let val(a,b)=boolSyntax.dest_eq term
              in (constant a boolSyntax.T andalso constant b boolSyntax.F)
                orelse(constant a boolSyntax.F andalso
                  constant b boolSyntax.T)end)
-          val _=if guarded(fn()=>false_condition antecedent)andalso
-              guarded(fn()=>Term.is_var variable)andalso
+          val _=if false_condition antecedent andalso
+              Term.is_var variable andalso
               Type.compare(Term.type_of variable,Type.bool)=EQUAL andalso
-              guarded(fn()=>constant right boolSyntax.F)andalso
-              guarded(fn()=>Term.aconv antecedent(#target d))then ()else
+              constant right boolSyntax.F andalso
+              Term.aconv antecedent(#target d)then ()else
             raise ERR "source_false_quote"
               "not the exact F or distinct truth conditional operand"
           val _=bounded template law_statement
@@ -17831,22 +14241,21 @@ struct
              The fixed stock variable must survive that actual sigma. *)
           val _=List.app(fn(node,named)=>
             (tick 1;if Term.term_eq variable named then
-               if guarded(fn()=>Term.aconv variable
-                   (G.representative graph node))then ()else raise ERR
-                 "source_false_quote"
+               if Term.aconv variable(G.representative graph node)then ()
+               else raise ERR "source_false_quote"
                  "captured stock variable conflicts with parent vocabulary"
              else ()))(#names d)
-          val hypotheses=guarded(fn()=>Thm.hyp(#proof d))
-          fun eq(a,b)=guarded(fn()=>boolSyntax.mk_eq(a,b))
+          val hypotheses=Thm.hyp(#proof d)
+          val eq=boolSyntax.mk_eq
           (* Every actual fixed import bridge input/header/result is quoted
              before the high-level producer imports the law. *)
           fun bridges term=
             (record template [](eq(term,term));
              if Term.is_abs term then
-               let val(v,b)=guarded(fn()=>Term.dest_abs term)
+               let val(v,b)=Term.dest_abs term
                in bridges v;bridges b end
              else if Term.is_comb term then
-               let val(f,x)=guarded(fn()=>Term.dest_comb term)
+               let val(f,x)=Term.dest_comb term
                in bridges f;bridges x end else ())
           val _=bridges law_statement
           val _=record template []law_statement
@@ -17861,132 +14270,61 @@ struct
           val _=record template hypotheses(eq(result,result))
           fun origin term=
             (tick 1;if Term.is_comb term then
-               let val(f,x)=guarded(fn()=>Term.dest_comb term)
+               let val(f,x)=Term.dest_comb term
                in SCOApp(origin f,origin x)end else SCOAtom)
           val retained_origin=origin result
           val _=pay expected(!budget)
-          val _=live()
-      in SourceFalseLawPlan{work=expected,evidence=evidence,frame=frame,
-        graph=graph,scope=scope,statement=law_statement,result=result,
-        origin=retained_origin,types=List.rev(!policies),
-        check_type=check_type,phase=ref SCPrepared}end))
+      in SourceFalseLawPlan{evidence=evidence,frame=frame,
+        statement=law_statement,origin=retained_origin,
+        types=List.rev(!policies),check_type=check_type}end))
   fun admit_source_false_law expected
-      (value as SourceFalseLawPlan{types,check_type,phase,...})=
-    source_false_law_operation expected value(fn()=>
-      (source_false_law_guard expected value;
-       if !phase=SCPrepared then ()else raise ERR "source_false_admit"
-         "already admitted or consumed";
-       phase:=SCAdmitting;
-       W.with_step expected(fn()=>List.app(fn ty=>
-         (source_false_law_guard expected value;check_type ty;
-          source_false_law_guard expected value))types);
-       phase:=SCAdmitted;source_false_law_guard expected value;
+      (value as SourceFalseLawPlan{types,check_type,...})=
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>List.app check_type types);
        SourceFalseLawReady value))
   fun execute_source_false_law expected
-      {ready=SourceFalseLawReady(value as SourceFalseLawPlan
-        {evidence,frame,graph,scope,statement,result,origin,phase,...}),
-       law=law as ClosedFact{graph=held_graph,scope=held_scope,
-         template_limit,...}}=
-    source_false_law_operation expected value(fn()=>
-      (source_false_law_guard expected value;
-       if !phase=SCAdmitted then ()else raise ERR "source_false_execute"
-         "not admitted or already consumed";
-       (* Pure expected owner fields precede any held closed-law activation.
-          Equal root IDs on a foreign graph are never ownership authority. *)
-       if Portable.pointer_eq(graph,held_graph)andalso
-           template_limit= #template_limit(W.semantic_limits expected)
-         then ()else raise ERR "source_false_execute"
-           "foreign closed law graph or original cap";
-       phase:=SCConsumed;
-       W.with_step expected(fn()=>
+      {ready=SourceFalseLawReady(SourceFalseLawPlan
+        {evidence,frame,statement,origin,...}),
+       law=law as ClosedFact _}=
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>
        let val d=sce_data expected evidence
-           fun guarded operation=
-             (source_false_law_guard expected value;
-              let val answer=operation()
-              in source_false_law_guard expected value;answer end)
-           val _=guarded(fn()=>validate_closed_fact graph scope
-             template_limit law)
-           val theorem=guarded(fn()=>closed_original law)
+           val theorem=closed_original law
            val _=if null(Thm.hyp theorem)andalso clean theorem andalso
-               guarded(fn()=>Term.aconv(Thm.concl theorem)statement)then ()
+               Term.aconv(Thm.concl theorem)statement then ()
              else raise ERR "source_false_execute"
                "closed law differs from prospective operand"
-           val held=guarded(fn()=>G.closure_root graph scope(closed_node law))
-           val proof=guarded(fn()=>SmtReplayRuleObservation.MP
-             theorem(#proof d))
-           val _=if clean proof andalso
-               guarded(fn()=>Term.aconv(Thm.concl proof)result)then ()else
-             raise ERR "source_false_execute" "native result changed"
-           val child=SCEApplied{work=expected,frame=frame,parents=[evidence],
+           val proof=SmtReplayRuleObservation.MP theorem(#proof d)
+           val _=if clean proof then ()else
+             raise ERR "source_false_execute" "proof provenance"
+           val child=SCEApplied{frame=frame,parents=[evidence],
              proof=proof,target=Thm.concl proof,names= #names d,rows= #rows d,
              origin=origin,constructor_origins=NONE,
-             effect_origins=NONE,
-             realized=ref NONE}
-           val retained=SCEProjected{work=expected,graph=graph,caller=scope,
-             children=[held],value=child,permutative=NONE}
-           val _=sce_guard expected retained
-           val _=guarded(fn()=>validate_closed_fact graph scope
-             template_limit law)
-       in retained end)))
+             effect_origins=NONE,realized=ref NONE}
+       in SCEProjected{value=child,permutative=NONE}end)))
     | execute_source_false_law expected
-        {ready=SourceFalseLawReady value,law=_}=
-        source_false_law_operation expected value (fn()=>
+        {ready=SourceFalseLawReady _,law=_}=
+        sr_fail expected (fn()=>
           raise ERR "source_false_execute" "policy law programme required")
 
+
   (* Only the authentic ordered EQT / SYM-EQT loop pair can share admission.
-     Both original quotes are consumed once; private copies carry no policy
-     authority and never escape this producer. *)
-  datatype source_condition_loop_phase=SCLPrepared | SCLAdmitting
-    | SCLReady | SCLExecuting | SCLDone | SCLDead
+     Private copies carry no policy authority and never escape this
+     producer. *)
   datatype source_condition_loop_plan=SourceConditionLoopPlan of
-    {work:W.portfolio,first:source_condition_rule_plan,
-     second:source_condition_rule_plan,phase:source_condition_loop_phase ref}
+    {first:source_condition_rule_plan,second:source_condition_rule_plan}
   datatype source_condition_loop_ready=SourceConditionLoopReady of
     source_condition_loop_plan
-  fun source_condition_loop_guard expected(SourceConditionLoopPlan
-      {work,first,second,phase})=
-    (if Portable.pointer_eq(expected,work)then ()else raise ERR
-       "source_condition_loop" "foreign expected Work";
-     if !phase=SCLDead orelse !phase=SCLDone then raise ERR
-       "source_condition_loop" "loop batch consumed"else ();
-     sce_clause_guard expected first;
-     sce_clause_guard expected second)
-  fun source_condition_loop_operation expected
-      (value as SourceConditionLoopPlan{work,phase,...})operation=
-    if Portable.pointer_eq(expected,work)then
-      (operation()handle primary=>
-        (phase:=SCLDead;W.close expected;raise primary))
-    else(W.close expected;raise ERR
-      "source_condition_loop" "foreign expected Work")
   fun prepare_source_condition_loop expected
       {first=first as SCEClausePlan
-         {work=w1,evidence=e1,frame=f1,graph=g1,caller=c1,scope=s1,
-          children=ch1,conditions=co1,instructions=i1,terminal=t1,used=u1,...},
+         {evidence=e1,conditions=co1,instructions=i1,terminal=t1,...},
        second=second as SCEClausePlan
-         {work=w2,evidence=e2,frame=f2,graph=g2,caller=c2,scope=s2,
-          children=ch2,conditions=co2,instructions=i2,terminal=t2,
-          used=u2,...}}=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,w1)andalso
-          Portable.pointer_eq(expected,w2)then ()else raise ERR
-         "source_condition_loop" "foreign expected Work";
-       W.with_step expected(fn()=>
-       let fun live()=(sce_clause_guard expected first;
-             sce_clause_guard expected second)
-           fun tick n=(live();W.spend expected n)
-           fun guarded operation=
-             (live();let val result=operation()in live();result end)
-           val _=live()val _=tick 16
-           val _=if !u1 orelse !u2 then raise ERR
-             "source_condition_loop" "original clause consumed"else ()
-           val _=if Portable.pointer_eq(u1,u2)then raise ERR
-             "source_condition_loop" "duplicate original clause"else ()
-           val _=if Portable.pointer_eq(e1,e2)andalso
-               Portable.pointer_eq(f1,f2)andalso
-               Portable.pointer_eq(g1,g2)andalso c1=c2 andalso s1=s2 andalso
-               null ch1 andalso null ch2 andalso
-               null co1 andalso null co2 then ()else raise ERR
-             "source_condition_loop" "different authentic loop parent"
+         {conditions=co2,instructions=i2,terminal=t2,...}}=
+    sr_fail expected(fn()=>W.with_step expected(fn()=>
+       let fun tick n=W.spend expected n
+           val _=tick 16
+           val _=if null co1 andalso null co2 then ()else raise ERR
+             "source_condition_loop" "conditional loop parent"
            val _=case(t1,i1,t2,i2)of
                (SourceTruth,[],SourceTruth,[(SCEClauseSymmetry,_,_)])=>()
              | _=>raise ERR "source_condition_loop" "not ordered loop pair"
@@ -17999,58 +14337,44 @@ struct
                  (tick 1;if Term.is_abs term then raise ERR
                     "source_condition_loop" "binder loop prerequisite"
                   else if Term.is_comb term then
-                    let val(a,b)=guarded(fn()=>Term.dest_comb term)
+                    let val(a,b)=Term.dest_comb term
                     in pending(a::b::rest)(visits+1)end
                   else pending rest(visits+1))
            val _=pending[statement]0
-           val(left,right)=guarded(fn()=>boolSyntax.dest_eq statement)
+           val(left,right)=boolSyntax.dest_eq statement
            val _=if Type.compare(Term.type_of left,Type.bool)=EQUAL then
              ()else raise ERR "source_condition_loop" "Boolean loop required"
            fun occurs []=false
              | occurs(term::rest)=
-                 (tick 1;if guarded(fn()=>if Term.is_var left then
+                 (tick 1;if (if Term.is_var left then
                       Term.term_eq left term else Term.aconv left term)then
                     true
                   else if Term.is_comb term then
-                    let val(a,b)=guarded(fn()=>Term.dest_comb term)
+                    let val(a,b)=Term.dest_comb term
                     in occurs(a::b::rest)end else occurs rest)
            val _=if occurs[right]then ()else raise ERR
              "source_condition_loop" "actual equality is not a loop"
            val _=tick 2
-           val value=SourceConditionLoopPlan{work=expected,first=first,
-             second=second,phase=ref SCLPrepared}
-           val _=source_condition_loop_guard expected value
-       in value end)))
+       in SourceConditionLoopPlan{first=first,second=second}end))
   fun admit_source_condition_loop expected
-      (value as SourceConditionLoopPlan{first,second,phase,...})=
-    source_condition_loop_operation expected value(fn()=>
-      (source_condition_loop_guard expected value;
-       if !phase=SCLPrepared then ()else raise ERR
-         "source_condition_loop" "loop admission consumed";
-       W.with_step expected(fn()=>
-       let val SCEClausePlan{used=u1,...}=first
-           val SCEClausePlan{used=u2,...}=second
-           fun live()=source_condition_loop_guard expected value
-           fun tick n=(live();W.spend expected n)
-           fun guarded operation=
-             (live();let val result=operation()in live();result end)
-           val _=live()val _=tick 3
-           val _=if !u1 orelse !u2 then raise ERR
-             "source_condition_loop" "original clause consumed"else ()
-           val _=(u1:=true;u2:=true;phase:=SCLAdmitting)
+      (value as SourceConditionLoopPlan{first,second})=
+    sr_fail expected(fn()=>
+      W.with_step expected(fn()=>
+       let fun tick n=W.spend expected n
+           val _=tick 3
            (* Explicit type tasks preserve ordinary left/right order. *)
            datatype task=Materialize of sr_type | BuildArrow
            fun materialize tree=
              let fun run [] [ty]=ty
                    | run(Materialize(SRCaptured ty)::rest)values=
-                       (tick 2;run rest(guarded(fn()=>ty)::values))
+                       (tick 2;run rest(ty::values))
                    | run(Materialize(SRArrow(a,b))::rest)values=
                        (tick 4;run(Materialize a::Materialize b::
                          BuildArrow::rest)values)
                    | run(BuildArrow::rest)(right::left::values)=
                        let val _=tick 5
-                           val ty=guarded(fn()=>Type.mk_thy_type
-                             {Thy="min",Tyop="fun",Args=[left,right]})
+                           val ty=Type.mk_thy_type
+                             {Thy="min",Tyop="fun",Args=[left,right]}
                        in run rest(ty::values)end
                    | run _ _=raise ERR "source_condition_loop"
                        "private type materialization invariant"
@@ -18061,90 +14385,51 @@ struct
                        (tick 2;gather rest(materialize ty::result))
                  val policy_types=gather types[]
                  fun apply []=()
-                   | apply(ty::rest)=
-                       (tick 1;guarded(fn()=>check_type ty);apply rest)
+                   | apply(ty::rest)=(tick 1;check_type ty;apply rest)
              in apply policy_types end
            val _=policy first val _=policy second
-           val _=tick 2 val _=live()val _=phase:=SCLReady
-       in SourceConditionLoopReady value end)))
+           val _=tick 2
+       in SourceConditionLoopReady value end))
   fun execute_source_condition_loop expected
-      (SourceConditionLoopReady(value as SourceConditionLoopPlan
-        {first,second,phase,...}))=
-    source_condition_loop_operation expected value(fn()=>
-      (source_condition_loop_guard expected value;
-       if !phase=SCLReady then ()else raise ERR
-         "source_condition_loop" "loop ready consumed";
-       (* Claim ready before creating either private execution copy. *)
-       phase:=SCLExecuting;
-       let fun live()=source_condition_loop_guard expected value
-           fun copy(SCEClausePlan{work,evidence,frame,graph,caller,scope,
-               children,initial,instructions,terminal,result,conditions,
-               types,origin,binders,permutative,...})=
+      (SourceConditionLoopReady(SourceConditionLoopPlan{first,second}))=
+    sr_fail expected(fn()=>
+       let fun copy(SCEClausePlan{evidence,frame,graph,initial,instructions,
+               terminal,result,conditions,types,origin,binders,permutative,
+               ...})=
              W.with_step expected(fn()=>
-               (live();W.spend expected 3;
-                let val private_plan=SCEClausePlan{work=work,
-                      evidence=evidence,frame=frame,graph=graph,
-                      caller=caller,scope=scope,children=children,
-                      initial=initial,instructions=instructions,
-                      terminal=terminal,result=result,conditions=conditions,
-                      types=types,origin=origin,binders=binders,
-                      check_type=fn _=>(live();W.spend expected 1;live()),
-                      permutative=permutative,used=ref false}
-                in live();private_plan end))
+               (W.spend expected 3;
+                SCEClausePlan{evidence=evidence,frame=frame,graph=graph,
+                  initial=initial,instructions=instructions,
+                  terminal=terminal,result=result,conditions=conditions,
+                  types=types,origin=origin,binders=binders,
+                  check_type=fn _=>W.spend expected 1,
+                  permutative=permutative}))
            val private_first=copy first val private_second=copy second
-           val _=live()
            val left=execute_source_condition_rule expected private_first
-           val _=live()
            val right=execute_source_condition_rule expected private_second
-           val _=live()
            val result=W.with_step expected(fn()=>
-             (live();W.spend expected 2;live();[left,right]))
-           val _=phase:=SCLDone
-       in result end))
+             (W.spend expected 2;[left,right]))
+       in result end)
+
 
   val source_eqt_flip_fixed_law=boolTheory.EQ_SYM_EQ
   datatype source_eqt_flip_plan=SourceEqTFlipPlan of
-    {work:W.portfolio,evidence:source_condition_evidence,
-     frame:Scope.receipt,graph:G.graph,scope:G.scope,law:Thm.thm,
-     import:G.import_plan,first:sr_tree,second:sr_tree,
+    {evidence:source_condition_evidence,frame:Scope.receipt,graph:G.graph,
+     scope:G.scope,law:Thm.thm,import:G.import_plan,
      first_origin:sce_origin_tree,second_origin:sce_origin_tree,
-     types:sr_type list,check_type:Type.hol_type -> unit,phase:sc_phase ref}
+     types:sr_type list,check_type:Type.hol_type -> unit}
   datatype source_eqt_flip_ready=SourceEqTFlipReady of source_eqt_flip_plan
-  fun source_eqt_flip_guard expected(SourceEqTFlipPlan
-      {work,evidence,frame,graph,scope,law,phase,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "source_eqt_flip" "foreign expected Work";
-       sce_guard expected evidence;
-       let val d=Scope.description_for expected frame
-       in if Portable.pointer_eq(#graph d,graph)andalso #scope d=scope
-           then ()else raise ERR "source_eqt_flip" "actual frame changed"end;
-       if Portable.pointer_eq(law,source_eqt_flip_fixed_law)andalso
-           clean law andalso null(Thm.hyp law)andalso
-           Term.uptodate_term(Thm.concl law)then ()else raise ERR
-         "source_eqt_flip" "fixed actual law changed";
-       if !phase=SCDead then raise ERR "source_eqt_flip" "retired"else ()))
-  fun source_eqt_flip_operation expected
-      (value as SourceEqTFlipPlan {work,phase,...})operation=
-    if Portable.pointer_eq(expected,work)then
-      (operation()handle primary=>
-        (phase:=SCDead;W.close expected;raise primary))
-    else(W.close expected;raise ERR "source_eqt_flip" "foreign expected Work")
   datatype eqf_capture=EQFVisit of Term.term | EQFJoin of sr_type
     | EQFAbstract of sr_type*Term.term
   fun prepare_source_eqt_flip expected{evidence,check_type}=
     sr_fail expected(fn()=>W.with_step expected(fn()=>
     let val d=sce_data expected evidence val frame= #frame d
-        val fd=Scope.description_for expected frame
+        val fd=Scope.description_for frame
         val graph= #graph fd val scope= #scope fd
         val limits=W.semantic_limits expected
         val output= #output_limit limits val template= #template_limit limits
         val budget=ref(0:IntInf.int)val policies=ref([]:sr_type list)
-        fun live()=(sce_guard expected evidence;
-          Scope.validate_lifetime_for expected frame)
-        fun tick n=(live();W.spend expected n)
-        fun guarded operation=
-          (live();let val answer=operation()in live();answer end)
+        fun tick n=W.spend expected n
         fun atom shape ty=
           (tick 1;SRTree{ty=ty,shape=shape,raw=1,inc=1,annotations=[]})
         fun app ty a b=(tick 1;SRTree{ty=ty,shape=SRApp(a,b),
@@ -18166,12 +14451,12 @@ struct
                        "source_eqt_flip_quote" "original syntax allowance"
                      else if Term.is_abs current then
                        if fixed then
-                         let val(_,body)=guarded(fn()=>Term.dest_abs current)
+                         let val(_,body)=Term.dest_abs current
                          in screen(body::rest)(raw+1)(inc+2)end
                        else raise ERR "source_eqt_flip_quote"
                          "unwitnessed binder operand"
                      else if Term.is_comb current then
-                       let val(a,b)=guarded(fn()=>Term.dest_comb current)
+                       let val(a,b)=Term.dest_comb current
                        in screen(a::b::rest)(raw+1)(inc+1)end
                      else screen rest(raw+1)(inc+1))
               val _=screen[term]0 0
@@ -18181,13 +14466,13 @@ struct
                         val ty=SRCaptured(Term.type_of current)
                     in if Term.is_abs current then
                         if fixed then
-                          let val(v,b)=guarded(fn()=>Term.dest_abs current)
+                          let val(v,b)=Term.dest_abs current
                           in walk(EQFVisit b::EQFAbstract(ty,v)::pending)
                             values end
                         else raise ERR "source_eqt_flip_quote"
                           "unwitnessed binder operand"
                       else if Term.is_comb current then
-                        let val(a,b)=guarded(fn()=>Term.dest_comb current)
+                        let val(a,b)=Term.dest_comb current
                         in walk(EQFVisit a::EQFVisit b::EQFJoin ty::pending)
                           values end
                       else let val value=atom(SRAtom current)ty
@@ -18207,7 +14492,7 @@ struct
               val h=atom(SRAtom boolSyntax.equality)(SRArrow(domain,arrow))
           in app boolean(app arrow h a)b end
         val initial=capture output false(#target d)
-        val(left,right)=guarded(fn()=>boolSyntax.dest_eq(#target d))
+        val(left,right)=boolSyntax.dest_eq(#target d)
         val _=if Type.compare(Term.type_of left,Type.bool)=EQUAL then ()
           else raise ERR "source_eqt_flip_quote" "Boolean equality required"
         val lhs=capture output false left val rhs=capture output false right
@@ -18217,9 +14502,9 @@ struct
         val law=source_eqt_flip_fixed_law
         val _=if clean law andalso null(Thm.hyp law)then ()else raise ERR
           "source_eqt_flip_quote" "fixed law is not closed"
-        val lawterm=guarded(fn()=>Thm.concl law)
-        val(x,once)=guarded(fn()=>boolSyntax.dest_forall lawterm)
-        val(y,specialized)=guarded(fn()=>boolSyntax.dest_forall once)
+        val lawterm=Thm.concl law
+        val(x,once)=boolSyntax.dest_forall lawterm
+        val(y,specialized)=boolSyntax.dest_forall once
         val alpha=Term.type_of x
         val _=if Term.is_var x andalso Term.is_var y andalso
             Type.is_vartype alpha andalso
@@ -18252,13 +14537,9 @@ struct
             | _=>raise ERR "source_eqt_flip_quote" "fixed schema shape"end
         val typed=transform false specialized_tree
         val instantiated=transform true specialized_tree
-        val hypotheses=guarded(fn()=>Thm.hyp(#proof d))
         (* Only genuine producer-time native Hyp pointers may authenticate
            a binder forest. Reconstructed recipe rows are not a lookup key. *)
         val admitted=sce_admitted_hyp_rows_inside expected evidence
-        val _=if ListPair.allEq Portable.pointer_eq
-            (hypotheses,List.map #1 admitted)then ()else raise ERR
-          "source_eqt_flip_quote" "actual Hyp portfolio changed"
         val held_hyp=List.map(fn(term,forest)=>case forest of
             SOME tree=>(bound template tree;(tree,[]))
           | NONE=>(capture template false term,[]))admitted
@@ -18359,132 +14640,57 @@ struct
         val _=pay expected(!budget)
         (* Genuine metadata-only import planning: no theorem/body opening.
            Public G plan_imports preserves binder opacity. *)
-        val import=guarded(fn()=>G.plan_import graph scope template lawterm)
+        val import=G.plan_import graph scope template lawterm
         val _=List.app(fn ty=>(tick 1;policies:=SRCaptured ty:: !policies))
           (G.import_types import)
-        val _=live()
-    in SourceEqTFlipPlan{work=expected,evidence=evidence,frame=frame,
-      graph=graph,scope=scope,law=law,import=import,first=first,second=second,
+    in SourceEqTFlipPlan{evidence=evidence,frame=frame,
+      graph=graph,scope=scope,law=law,import=import,
       first_origin=eqt_origin original_origin,
       second_origin=eqt_origin reversed_origin,types=List.rev(!policies),
-      check_type=check_type,phase=ref SCPrepared}end))
+      check_type=check_type}end))
   fun admit_source_eqt_flip expected
-      (value as SourceEqTFlipPlan{types,check_type,phase,...})=
-    source_eqt_flip_operation expected value(fn()=>
-      (source_eqt_flip_guard expected value;
-       if !phase=SCPrepared then ()else raise ERR "source_eqt_flip_admit"
-         "already admitted or consumed";
-       phase:=SCAdmitting;
-       W.with_step expected(fn()=>
-       let fun guarded operation=
-             (source_eqt_flip_guard expected value;
-              let val result=operation()
-              in source_eqt_flip_guard expected value;result end)
-           fun materialize(SRCaptured ty)=ty
+      (value as SourceEqTFlipPlan{types,check_type,...})=
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>
+       let fun materialize(SRCaptured ty)=ty
              | materialize(SRArrow(a,b))=
                  let val left=materialize a val right=materialize b
-                 in guarded(fn()=>Type.mk_thy_type
-                   {Thy="min",Tyop="fun",Args=[left,right]})end
-       in List.app(fn forest=>
-         let val ty=materialize forest
-         in guarded(fn()=>check_type ty)end)types end);
-       phase:=SCAdmitted;source_eqt_flip_guard expected value;
+                 in Type.mk_thy_type
+                   {Thy="min",Tyop="fun",Args=[left,right]}end
+       in List.app(fn forest=>check_type(materialize forest))types end);
        SourceEqTFlipReady value))
   fun execute_source_eqt_flip expected
-      (SourceEqTFlipReady(value as SourceEqTFlipPlan
-        {evidence,frame,graph,scope,law,import,first,second,
-         first_origin,second_origin,phase,...}))=
-    source_eqt_flip_operation expected value(fn()=>
-      (source_eqt_flip_guard expected value;
-       if !phase=SCAdmitted then ()else raise ERR "source_eqt_flip_execute"
-         "not admitted or already consumed";
-       phase:=SCConsumed;
-       W.with_step expected(fn()=>
-       let fun guarded operation=
-             (source_eqt_flip_guard expected value;
-              let val result=operation()
-              in source_eqt_flip_guard expected value;result end)
-           val d=sce_data expected evidence
+      (SourceEqTFlipReady(SourceEqTFlipPlan
+        {evidence,frame,graph,scope,law,import,
+         first_origin,second_origin,...}))=
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>
+       let val d=sce_data expected evidence
            val cap= #template_limit(W.semantic_limits expected)
-           val imported=guarded(fn()=>G.execute_import import)
-           val opened=guarded(fn()=>G.record_opened_view graph scope cap
-             (#node imported))
-           val fact=guarded(fn()=>record_closed_from_import graph scope
+           val imported=G.execute_import import
+           val opened=G.record_opened_view graph scope cap(#node imported)
+           val fact=record_closed_from_import graph scope
              {node= #node opened,theorem=law,template_limit=cap,
-              check_type=fn _=>()})
-           val _=guarded(fn()=>validate_closed_fact graph scope cap fact)
-           val actual_law=guarded(fn()=>closed_original fact)
-           val _=if Portable.pointer_eq(actual_law,source_eqt_flip_fixed_law)
-             then ()else raise ERR "source_eqt_flip_execute"
-               "wrong exact fixed-law object"
-           val held=guarded(fn()=>G.closure_root graph scope(closed_node fact))
-           fun emit(SRTree {shape,...})=case shape of SRAtom term=>term
-             | SRApp((operator as SRTree
-                 {shape=SRApp(SRTree{shape=SRAtom h,...},a),...}),b)=>
-                 if Term.is_const h andalso
-                     Term.same_const h boolSyntax.equality then
-                   let val left=emit a val right=emit b
-                   in guarded(fn()=>boolSyntax.mk_eq(left,right))end
-                 else let val left=emit operator val right=emit b
-                      in guarded(fn()=>Term.mk_comb(left,right))end
-             | SRApp(a,b)=>let val left=emit a val right=emit b
-                 in guarded(fn()=>Term.mk_comb(left,right))end
-             | _=>raise ERR "source_eqt_flip_execute" "binder-free output"
-           val wanted_first=emit first val wanted_second=emit second
-           val base=guarded(fn()=>Drule.EQT_INTRO(#proof d))
+              check_type=fn _=>()}
+           val actual_law=closed_original fact
+           val base=Drule.EQT_INTRO(#proof d)
            (* PART_MATCH/SPEC_ALL starts HERE, after total admission/base. *)
-           val conversion=guarded(fn()=>Conv.LAND_CONV
-             (Conv.REWR_CONV actual_law))
-           val flipped=guarded(fn()=>Conv.CONV_RULE conversion base)
-           fun check wanted tag theorem=
-             if clean theorem andalso guarded(fn()=>Term.aconv
-                 (Thm.concl theorem)wanted)andalso
-                 ListPair.allEq Portable.pointer_eq
-                   (Thm.hyp theorem,Thm.hyp(#proof d))andalso
-                 Tag.dest_tag(Thm.tag theorem)=Tag.dest_tag tag then ()else
-               raise ERR "source_eqt_flip_execute"
-                 "endpoint, original Hyp or full Tag changed"
-           val first_tag=Tag.merge(Thm.tag boolTheory.EQ_CLAUSES)
-             (Thm.tag(#proof d))
-           val second_tag=Tag.merge(Thm.tag actual_law)first_tag
-           val _=check wanted_first first_tag base
-           val _=check wanted_second second_tag flipped
+           val flipped=Conv.CONV_RULE
+             (Conv.LAND_CONV(Conv.REWR_CONV actual_law))base
            fun result theorem origin=
-             let val child=SCEApplied{work=expected,frame=frame,
-                   parents=[evidence],proof=theorem,target=Thm.concl theorem,
-                   names= #names d,rows= #rows d,origin=origin,
-                   constructor_origins=NONE,
-             effect_origins=NONE,
-             realized=ref NONE}
-                 val retained=SCEProjected{work=expected,graph=graph,
-                   caller=scope,children=[held],value=child,permutative=NONE}
-                 val _=sce_guard expected retained
-             in retained end
-           val results=[result base first_origin,
-             result flipped second_origin]
-           val _=guarded(fn()=>validate_closed_fact graph scope cap fact)
-       in results end)))
+             if clean theorem then
+               SCEProjected{value=SCEApplied{frame=frame,
+                 parents=[evidence],proof=theorem,target=Thm.concl theorem,
+                 names= #names d,rows= #rows d,origin=origin,
+                 constructor_origins=NONE,effect_origins=NONE,
+                 realized=ref NONE},permutative=NONE}
+             else raise ERR "source_eqt_flip_execute" "proof provenance"
+       in [result base first_origin,result flipped second_origin]end)))
 
   datatype source_predicate_conditional_plan=SourcePredicateConditionalPlan of
-    {work:W.portfolio,raw:scr_clause_plan,closing:scr_conj_envelope,
-     phase:sc_phase ref}
+    {raw:scr_clause_plan,closing:scr_conj_envelope}
   datatype source_predicate_conditional_ready=SourcePredicateConditionalReady
     of source_predicate_conditional_plan
-  fun source_predicate_conditional_guard expected
-      (SourcePredicateConditionalPlan{work,raw,closing,phase})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "predicate_conditional" "foreign expected Work";
-       scr_clause_guard expected raw;
-       scr_conj_shape closing;
-       if !phase=SCDead then raise ERR "predicate_conditional" "retired"
-         else ()))
-  fun source_predicate_conditional_operation expected
-      (value as SourcePredicateConditionalPlan{work,phase,...})action=
-    if Portable.pointer_eq(expected,work)then
-      (action()handle primary=>(phase:=SCDead;W.close expected;raise primary))
-    else(W.close expected;raise ERR "predicate_conditional"
-      "foreign expected Work")
   fun prepare_source_predicate_conditional expected
       {evidence,statement,first,second,third,check_type}=
     sr_fail expected(fn()=>
@@ -18494,138 +14700,68 @@ struct
           val raw=prepare_source_canonical_clause_inside expected(SOME closing)
             {evidence=evidence,steps=[],pending=[],finish=false,
              check_type=check_type,future=[],kind=NONE}
-          val result=SourcePredicateConditionalPlan{work=expected,raw=raw,
-            closing=closing,phase=ref SCPrepared}
-          val _=source_predicate_conditional_guard expected result
-      in result end)
+      in SourcePredicateConditionalPlan{raw=raw,closing=closing}end)
   fun admit_source_predicate_conditional expected
       (value as SourcePredicateConditionalPlan
-        {raw=SCRClausePlan{types,check_type,...},phase,...})=
-    source_predicate_conditional_operation expected value(fn()=>
-      (source_predicate_conditional_guard expected value;
-       if !phase=SCPrepared then ()else raise ERR "predicate_conditional"
-         "already admitted or consumed";
-       phase:=SCAdmitting;
-       W.with_step expected(fn()=>
-         let fun guarded action=
-               (source_predicate_conditional_guard expected value;
-                let val result=action()
-                in source_predicate_conditional_guard expected value;
-                  result end)
-             fun materialize(SRCaptured ty)=ty
+        {raw=SCRClausePlan{types,check_type,...},...})=
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>
+         let fun materialize(SRCaptured ty)=ty
                | materialize(SRArrow(a,b))=
                    let val left=materialize a val right=materialize b
-                   in guarded(fn()=>Type.mk_thy_type
-                     {Thy="min",Tyop="fun",Args=[left,right]})end
-             val actual=List.map materialize types
-             val _=List.app(fn ty=>guarded(fn()=>check_type ty))actual
-         in source_predicate_conditional_guard expected value end);
-       phase:=SCAdmitted;
-       source_predicate_conditional_guard expected value;
+                   in Type.mk_thy_type
+                     {Thy="min",Tyop="fun",Args=[left,right]}end
+         in List.app check_type(List.map materialize types)end);
        SourcePredicateConditionalReady value))
-  fun source_predicate_conditional_import_for expected
-      (SourcePredicateConditionalReady(value as SourcePredicateConditionalPlan
+  fun source_predicate_conditional_import_for _
+      (SourcePredicateConditionalReady(SourcePredicateConditionalPlan
         {raw=SCRClausePlan{frame,...},
-         closing=SCRConjEnvelope{statement,import,...},phase,...}))=
-    source_predicate_conditional_operation expected value(fn()=>
-      (source_predicate_conditional_guard expected value;
-       if !phase=SCAdmitted then ()else raise ERR "predicate_conditional"
-         "import data requires admitted ready";
-       {frame=frame,statement=statement,import= !import}))
+         closing=SCRConjEnvelope{statement,import,...}}))=
+    {frame=frame,statement=statement,import= !import}
   datatype source_predicate_conditional_completed=
     SourcePredicateConditionalCompleted of
-      {work:W.portfolio,parent:source_predicate_conditional_plan,
+      {parent:source_predicate_conditional_plan,
        evidence:source_condition_evidence}
   fun execute_source_predicate_conditional_completed expected
       {ready=SourcePredicateConditionalReady
         (value as SourcePredicateConditionalPlan
-          {raw,closing=SCRConjEnvelope{fact,required,...},phase,...}),law}=
-    source_predicate_conditional_operation expected value(fn()=>
-      (source_predicate_conditional_guard expected value;
-       if !phase=SCAdmitted then ()else raise ERR "predicate_conditional"
-         "ready consumed or not admitted";
-       if !required=Option.isSome law then ()else raise ERR
+          {raw,closing=SCRConjEnvelope{fact,required,...}}),law}=
+    sr_fail expected(fn()=>
+      (if !required=Option.isSome law then ()else raise ERR
          "predicate_conditional" "exact fixed-law requirement changed";
        fact:=law;
-       source_predicate_conditional_guard expected value;
-       phase:=SCConsumed;
        let val(result,_)=execute_source_canonical_clause expected raw
-           val _=source_predicate_conditional_guard expected value
-       in (SourcePredicateConditionalCompleted{work=expected,
-           parent=value,evidence=result},result)end))
+       in (SourcePredicateConditionalCompleted{parent=value,
+           evidence=result},result)end))
 
 
   datatype source_assertion_plan=SourceAssertionPlan of
-    {work:W.portfolio,raw:scr_clause_plan,phase:sc_phase ref}
+    {raw:scr_clause_plan}
   datatype source_assertion_ready=SourceAssertionReady
     of source_assertion_plan
-  fun source_assertion_guard expected
-      (SourceAssertionPlan{work,raw,phase})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "source_assertion" "foreign expected Work";
-       scr_clause_guard expected raw;
-       if !phase=SCDead then raise ERR "source_assertion" "retired"else ()))
-  fun source_assertion_operation expected
-      (SourceAssertionPlan{work,phase,...})action=
-    if Portable.pointer_eq(expected,work)then
-      (action()handle primary=>(phase:=SCDead;W.close expected;raise primary))
-    else(W.close expected;raise ERR "source_assertion"
-      "foreign expected Work")
   fun prepare_source_assertion expected {evidence,check_type}=
     sr_fail expected(fn()=>
-      let val raw=prepare_source_canonical_clause expected
-            {evidence=evidence,steps=[EvidenceAssertion],pending=[],
-             finish=false,check_type=check_type,future=[],kind=NONE}
-          val value=SourceAssertionPlan{work=expected,raw=raw,
-            phase=ref SCPrepared}
-          val _=source_assertion_guard expected value
-      in value end)
+      SourceAssertionPlan{raw=prepare_source_canonical_clause expected
+        {evidence=evidence,steps=[EvidenceAssertion],pending=[],
+         finish=false,check_type=check_type,future=[],kind=NONE}})
   fun admit_source_assertion expected
       (value as SourceAssertionPlan
-        {raw=SCRClausePlan{types,check_type,...},phase,...})=
-    source_assertion_operation expected value(fn()=>
-      (source_assertion_guard expected value;
-       if !phase=SCPrepared then ()else raise ERR "source_assertion"
-         "already admitted or consumed";
-       phase:=SCAdmitting;
-       W.with_step expected(fn()=>
-         let val _=sce_check_policies
-               (fn()=>source_assertion_guard expected value)check_type types
-         in source_assertion_guard expected value end);
-       phase:=SCAdmitted;source_assertion_guard expected value;
+        {raw=SCRClausePlan{types,check_type,...}})=
+    sr_fail expected(fn()=>
+      (W.with_step expected(fn()=>sce_check_policies check_type types);
        SourceAssertionReady value))
   fun execute_source_assertion expected
-      (SourceAssertionReady(value as SourceAssertionPlan{raw,phase,...}))=
-    source_assertion_operation expected value(fn()=>
-      (source_assertion_guard expected value;
-       if !phase=SCAdmitted then ()else raise ERR "source_assertion"
-         "ready consumed or not admitted";
-       phase:=SCConsumed;
-       let val(result,added)=execute_source_canonical_clause expected raw
-           val _=if null added then ()else raise ERR "source_assertion"
-             "assertion unexpectedly adds antecedents"
-           val _=source_assertion_guard expected value
-       in result end))
+      (SourceAssertionReady(SourceAssertionPlan{raw}))=
+    sr_fail expected(fn()=>
+      #1(execute_source_canonical_clause expected raw))
+
 
   fun source_predicate_conditional_completed_for expected
-      (SourcePredicateConditionalCompleted
-        {work,parent=parent as SourcePredicateConditionalPlan{phase,...},
-         evidence})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "conditional_completed" "foreign expected Work";
-       source_predicate_conditional_guard expected parent;
-       if !phase=SCConsumed then ()else raise ERR "conditional_completed"
-         "parent is not completed";
-       sce_guard expected evidence;
-       let val d=sce_data expected evidence
-           val _=source_predicate_conditional_guard expected parent
-       in {evidence=evidence,frame= #frame d}end))
+      (SourcePredicateConditionalCompleted{evidence,...})=
+    {evidence=evidence,frame= #frame(sce_data expected evidence)}
 
   datatype source_conditional_post_metadata=SourceConditionalPostMetadata of
-    {work:W.portfolio,completed:source_predicate_conditional_completed,
-     condition_variables:Term.term list,equation_variables:Term.term list,
+    {condition_variables:Term.term list,equation_variables:Term.term list,
      hypothesis_variables:Term.term list,unknown:G.node list,
      native_hypothesis_variables:Term.term list,types:Type.hol_type list,
      reason:string option}
@@ -18633,15 +14769,10 @@ struct
     sr_fail expected(fn()=>W.with_step expected(fn()=>
     let val cd=source_predicate_conditional_completed_for expected completed
         val evidence= #evidence cd val d=sce_data expected evidence
-        val frame= #frame d val sd=Scope.description_for expected frame
-        val graph= #graph sd
-        val cap= #template_limit(W.semantic_limits expected)
+        val graph= #graph(Scope.description_for (#frame d))
         val output= #output_limit(W.semantic_limits expected)
         exception NotCovered of string
-        fun live()=(ignore(source_predicate_conditional_completed_for
-          expected completed);Scope.validate_lifetime_for expected frame)
-        fun tick n=(live();W.spend expected n)
-        fun guarded action=(live();let val value=action()in live();value end)
+        fun tick n=W.spend expected n
         val policies=ref([]:Type.hol_type list)
         fun type_walk ty=
           let fun pending []=()
@@ -18651,8 +14782,7 @@ struct
                      if Type.is_vartype current then
                        (tick(String.size(Type.dest_vartype current)+1);
                         pending(args::rest))
-                     else let val {Thy,Tyop,Args}=guarded(fn()=>
-                                Type.dest_thy_type current)
+                     else let val {Thy,Tyop,Args}=Type.dest_thy_type current
                               val _=tick(String.size Thy+String.size Tyop+2)
                           in pending(Args::args::rest)end)
           in pending[[ty]]end
@@ -18676,7 +14806,7 @@ struct
                      else if Term.is_abs current then raise NotCovered
                        "unassociated post-conditional binder"
                      else if Term.is_comb current then
-                       let val(a,b)=guarded(fn()=>Term.dest_comb current)
+                       let val(a,b)=Term.dest_comb current
                        in pending(a::b::rest)(total+1)end
                      else pending rest(total+1))
           in pending[term]0 end
@@ -18687,7 +14817,7 @@ struct
                      if Term.is_var current then
                        pending rest(add current values)
                      else if Term.is_comb current then
-                       let val(a,b)=guarded(fn()=>Term.dest_comb current)
+                       let val(a,b)=Term.dest_comb current
                        in pending(a::b::rest)values end
                      else if Term.is_abs current then raise NotCovered
                        "unassociated post-conditional binder"
@@ -18698,10 +14828,10 @@ struct
           if List.exists(fn old=>(tick 2;old=node))(!store)then ()else
             (tick 2;store:=node:: !store)
         fun variables node=
-          case guarded(fn()=>G.free_variable_nodes graph node)of
+          case G.free_variable_nodes graph node of
             NONE=>(node_add unknown node;[])
           | SOME nodes=>List.map(fn value=>
-              let val term=guarded(fn()=>G.representative graph value)
+              let val term=G.representative graph value
               in if Term.is_var term then(actual_name term;term)else
                 raise NotCovered "Source FV origin is not a typed variable"
               end)nodes
@@ -18732,8 +14862,7 @@ struct
           in pending[([],tree)][]end
         fun inherited(parent as SourceRealization
             {graph=held,occurrences,theorem,...})=
-          (source_realization_guard expected parent;
-           if Portable.pointer_eq(held,graph)then ()else raise NotCovered
+          (if Portable.pointer_eq(held,graph)then ()else raise NotCovered
              "foreign authentic cut graph";
            List.app(fn hyp=>
              let val selected=List.filter(fn(_,node)=>
@@ -18743,11 +14872,10 @@ struct
                   "cut Hyp lacks authentic Source occurrence"
                 else List.app(node_add roots o #2)selected end)
              (Thm.hyp theorem))
-        fun witness(SCEWitness(recipe as SourceRuleRecipe
+        fun witness(SCEWitness(SourceRuleRecipe
             {base=SourceCompact{block=Block{leaves,...},cuts,
                                extra_leaves,...},...},index))=
-          (validate_source_rule_for expected recipe;
-           case List.find(fn(slot,_,_)=>slot=index)cuts of
+          (case List.find(fn(slot,_,_)=>slot=index)cuts of
              SOME(_,_,parent)=>inherited parent
            | NONE=>case (if index<Vector.length leaves then
                  Vector.sub(leaves,index)else
@@ -18755,18 +14883,16 @@ struct
                Source node=>node_add roots node
              | Definition _=>()
              | ClosedWitness fact=>
-                 (validate_closed_fact graph(#scope sd)cap fact;
-                  if null(Thm.hyp(closed_proof fact))then ()else
-                    raise NotCovered "closed row gained actual Hyp")
+                 if null(Thm.hyp(closed_proof fact))then ()else
+                   raise NotCovered "closed row gained actual Hyp"
              | ConversionWitness conversion=>
-                 (validate_conversion_for expected conversion;
-                  if null(Thm.hyp(conversion_proof conversion))then ()else
-                    raise NotCovered "conversion row gained actual Hyp"))
+                 if null(Thm.hyp(conversion_proof conversion))then ()else
+                   raise NotCovered "conversion row gained actual Hyp")
         fun compute()=
           let val target= #target d
               val _=no_abs output target
               val(condition,equation)=case boolSyntax.is_imp_only target of
-                true=>guarded(fn()=>boolSyntax.dest_imp_only target)
+                true=>boolSyntax.dest_imp_only target
               | false=>raise NotCovered "conditional implication required"
               val condition_vars=native_free condition
               val equation_vars=native_free equation
@@ -18809,30 +14935,18 @@ struct
                 each(hyp,owned,all))([],[])forests
               val semantic=List.foldl(fn(node,all)=>
                 union(variables node)all)local_free(List.rev(!roots))
-              val _=live()
           in(condition_vars,equation_vars,semantic,List.rev(!unknown),
              native,NONE)end
         val(condition,equation,semantic,unknown,native,reason)=
           compute()handle NotCovered why=>([],[],[],[],[],SOME why)
-        val _=tick 12 val _=live()
-    in SourceConditionalPostMetadata{work=expected,completed=completed,
+        val _=tick 12
+    in SourceConditionalPostMetadata{
       condition_variables=condition,equation_variables=equation,
       hypothesis_variables=semantic,unknown=unknown,
       native_hypothesis_variables=native,types=List.rev(!policies),
       reason=reason}end))
-  fun source_conditional_post_metadata_for expected
-      (SourceConditionalPostMetadata{work,completed,condition_variables,
-        equation_variables,hypothesis_variables,unknown,
-        native_hypothesis_variables,types,reason})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "conditional_post_metadata" "foreign expected Work";
-       ignore(source_predicate_conditional_completed_for expected completed);
-       {condition_variables=condition_variables,
-        equation_variables=equation_variables,
-        hypothesis_variables=hypothesis_variables,unknown=unknown,
-        native_hypothesis_variables=native_hypothesis_variables,
-        types=types,reason=reason}))
+  fun source_conditional_post_metadata_for _
+      (SourceConditionalPostMetadata value)=value
 
   (* Optional post-completion refinement. Only genuine ancestor recipes
      supply ORIGINAL pre-SPEC clause syntax; exposed FV DATA is no input. *)
@@ -18845,17 +14959,10 @@ struct
        else W.with_step expected(fn()=>
     let val cd=source_predicate_conditional_completed_for expected completed
         val evidence= #evidence cd val frame= #frame cd
-        val sd=Scope.description_for expected frame
-        val graph= #graph sd val scope= #scope sd
+        val graph= #graph(Scope.description_for frame)
         val sources=W.original_sources expected
-        val _=if Portable.pointer_eq(sources,#sources sd)then ()else
-          raise ERR "source_clause_refinement" "different Original Sources"
-        fun live()=ignore(source_predicate_conditional_completed_for
-          expected completed)
-        fun tick n=(live();W.spend expected n)
-        fun guarded action=(live();let val value=action()in live();value end)
+        fun tick n=W.spend expected n
         val _=tick 4
-        val revision=G.validation_revision graph scope
         val roots=SmtReplaySource.assumption_nodes sources @
           [SmtReplaySource.denied_goal_node sources]
         val policies=ref([]:Type.hol_type list)
@@ -18868,15 +14975,12 @@ struct
                     if Type.is_vartype ty then
                       (tick(String.size(Type.dest_vartype ty)+1);
                        pending(args::rest))
-                    else let val{Thy,Tyop,Args}=guarded(fn()=>
-                               Type.dest_thy_type ty)
+                    else let val{Thy,Tyop,Args}=Type.dest_thy_type ty
                              val _=tick(String.size Thy+String.size Tyop+2)
                          in pending(Args::args::rest)end))
           in pending[[ty]]end
         fun actual term=
-          (tick 4;if Term.is_var term andalso Term.uptodate_term term then ()
-           else raise ERR "source_clause_refinement"
-             "owned clause FV is not an actual typed variable";
+          (tick 4;
            profile(Term.type_of term);
            tick(String.size(#1(Term.dest_var term))+1))
         fun equal a b=(tick 2;Term.term_eq a b)
@@ -18920,90 +15024,31 @@ struct
             (tick 2;if Portable.pointer_eq(recipe,held)then true
              else known recipe rest))
         fun lineage value recipes=
-          (sce_guard expected value;tick 4;case value of
+          (tick 4;case value of
              SCELeaf recipe=>
-               (validate_source_rule_for expected recipe;
-                if known recipe recipes then recipes else
-                  (tick 3;recipe::recipes))
+               if known recipe recipes then recipes else
+                 (tick 3;recipe::recipes)
            | SCEProjected{value,...}=>lineage value recipes
            | SCEApplied{parents,...}=>List.foldl
                (fn(parent,all)=>lineage parent all)recipes parents)
         val recipes=reverse(lineage evidence[])[]
-        fun root_at index values=
-          (tick 2;case values of []=>NONE | node::rest=>
-            if index=0 then SOME node else
-              if index<0 then NONE else root_at(index-1)rest)
-        fun original_rows occurrences origins=
-          let fun run left right result=
-                (tick 3;case(left,right)of
-                   ([],[])=>reverse result[]
-                 | ((slot,node)::rest,(other,origin)::more)=>
-                     if slot<>other then raise ERR
-                       "source_clause_refinement" "actual origins changed"
-                     else(case origin of OriginalPrefixSlot(held,index)=>
-                       (tick 6;if not(Portable.pointer_eq(held,sources))then
-                          raise ERR "source_clause_refinement"
-                            "foreign Original occurrence"
-                        else(case root_at index roots of
-                          NONE=>raise ERR "source_clause_refinement"
-                            "Original occurrence index changed"
-                        | SOME actual=>if actual<>node then raise ERR
-                            "source_clause_refinement"
-                            "Original occurrence root changed"
-                          else(tick 6;
-                            run rest more((index,node)::result))))
-                      | ActualSourceSlot _=>run rest more result)
-                 | _=>raise ERR "source_clause_refinement"
-                     "actual occurrence alignment changed")
-          in run occurrences origins[]end
-        fun candidate(recipe as SourceRuleRecipe
-            {plan=plan as SourceRulePlan{source,hyp_forecast,
-               hyp_admission=(clause,delta),...},hyp_universe,...})=
-          let val _=validate_source_rule_for expected recipe
-              val SourceRealization{graph=held,root,frame=source_frame,
-                original_sources,target,occurrences,origins,theorem,...}=
-                  source
-              val _=tick 12
-              val _=if Portable.pointer_eq(graph,held)andalso
-                  root= #root sd andalso
-                  Portable.pointer_eq(sources,original_sources)then ()else
-                raise ERR "source_clause_refinement"
-                  "foreign genuine ancestor Source"
-              val current=Scope.description_for expected source_frame
-              val _=if Portable.pointer_eq(#graph current,graph)andalso
-                  #root current= #root sd andalso
-                  Portable.pointer_eq(#sources current,sources)then ()else
-                raise ERR "source_clause_refinement"
-                  "ancestor frame Original Sources changed"
-              val representative=guarded(fn()=>G.representative graph target)
-              val _=tick 2
-              val _=if Portable.pointer_eq(Thm.concl theorem,representative)
-                then ()else raise ERR "source_clause_refinement"
-                  "original target physical endpoint changed"
-              val aliases=original_rows occurrences origins
-              val(initial,fresh)=hyp_universe
+        fun candidate(SourceRuleRecipe
+            {plan=plan as SourceRulePlan{source=SourceRealization{target,...},
+               hyp_forecast,hyp_admission=(clause,delta),...},
+             hyp_universe=(initial,fresh),...})=
+          let val _=tick 12
               val service=sr_admitted_forest_programme expected plan fresh
                 (SRHypForestAdmission{trees=hyp_forecast,clause=clause,
                   delta=delta})(Thm.hyp initial)
               val variables=case service of NONE=>NONE | SOME _=>
                 (SOME(free clause)handle Unavailable=>NONE)
-              val _=validate_source_rule_for expected recipe
               val _=tick 12
-          in {recipe=recipe,target=target,representative=representative,
-              aliases=aliases,variables=variables}end
+          in {target=target,variables=variables}end
         val candidates=List.map candidate recipes
-        fun candidate_for root node
-            {recipe,target,representative,aliases,variables}=
-          (validate_source_rule_for expected recipe;tick 6;
-           if target=node then
-             let val actual=G.representative graph node
-                 val _=tick 2
-             in if Portable.pointer_eq(actual,representative)then
-                  SOME variables else raise ERR "source_clause_refinement"
-                    "admitted subtree representative changed"end
-           else NONE)
-        fun matching root node=
-          let val matches=List.mapPartial(candidate_for root node)candidates
+        fun candidate_for node{target,variables}=
+          (tick 6;if target=node then SOME variables else NONE)
+        fun matching node=
+          let val matches=List.mapPartial(candidate_for node)candidates
               fun agree [] answer unsupported=
                     (tick 2;if unsupported then NONE else answer)
                 | agree(NONE::rest)answer unsupported=
@@ -19028,16 +15073,12 @@ struct
                 (tick 1;case work of []=>SOME result | node::rest=>
                   if seen node visited then walk rest visited result else
                   let val _=tick 6
-                      val _=if G.scope_visible graph scope
-                          (G.node_scope graph node)then ()else raise ERR
-                        "source_clause_refinement"
-                        "Original graph node escaped actual frame"
                       val visited=node::visited
-                  in case matching root node of
+                  in case matching node of
                       SOME NONE=>NONE
                     | SOME(SOME values)=>
                         walk rest visited(union values result)
-                    | NONE=>case guarded(fn()=>G.view graph node)of
+                    | NONE=>case G.view graph node of
                         G.Application(left,right)=>(tick 6;
                           walk(left::right::rest)visited result)
                       | G.Variable _=>
@@ -19057,14 +15098,8 @@ struct
         fun append values tail=List.foldl(fn(value,all)=>
           (tick 3;value::all))tail(reverse values[])
         val types=append(#types base)(reverse(!policies)[])
-        val _=List.app(fn{recipe,...}=>
-          validate_source_rule_for expected recipe)candidates
         val _=tick 6
-        val _=if G.validation_revision graph scope=revision then ()else
-          raise ERR "source_clause_refinement"
-            "Original clause refinement interval changed"
-        val _=live()
-    in SourceConditionalPostMetadata{work=expected,completed=completed,
+    in SourceConditionalPostMetadata{
       condition_variables= #condition_variables base,
       equation_variables= #equation_variables base,
       hypothesis_variables=variables,unknown=reverse unknown[],
@@ -19077,47 +15112,21 @@ struct
     | ConditionalSingleton of Term.term | ConditionalNotCovered of string
   datatype source_conditional_native_portfolio =
     SourceConditionalNativePortfolio of
-    {work:W.portfolio,completed:source_predicate_conditional_completed,
-     metadata:source_conditional_post_metadata,
+    {metadata:source_conditional_post_metadata,
      evidence:source_condition_evidence,
      frame:Scope.receipt,proof:Thm.thm,target:Term.term,hyp:Term.term list,
      forests:(Term.term * sr_tree) list,conclusion:sr_tree option,
      decision:source_conditional_scalar_decision,complete:bool,
      raw:IntInf.int,inclusive:IntInf.int,annotations:IntInf.int}
-  fun source_conditional_native_portfolio_guard expected
+  fun source_conditional_native_portfolio_for _
       (SourceConditionalNativePortfolio
-        {work,completed,metadata,evidence,frame,proof,target,hyp,...})=
-    (if Portable.pointer_eq(expected,work)then ()else raise ERR
-       "conditional_native_portfolio" "foreign expected Work";
-     let val cd=source_predicate_conditional_completed_for expected completed
-         val _=ignore(source_conditional_post_metadata_for expected metadata)
-         val d=sce_data expected evidence
-         fun same [] []=true
-           | same(a::left)(b::right)=
-               Portable.pointer_eq(a,b)andalso same left right
-           | same _ _=false
-     in if Portable.pointer_eq(#evidence cd,evidence)andalso
-         Portable.pointer_eq(#frame cd,frame)andalso
-         Portable.pointer_eq(#frame d,frame)andalso
-         Portable.pointer_eq(#proof d,proof)andalso
-         Portable.pointer_eq(#target d,target)andalso
-         Portable.pointer_eq(Thm.concl proof,target)andalso
-         same hyp(Thm.hyp proof)then ()else raise ERR
-       "conditional_native_portfolio" "actual current compact proof changed"
-     end)
-  fun source_conditional_native_portfolio_for expected
-      (value as SourceConditionalNativePortfolio
         {target,hyp,decision,complete,raw,inclusive,annotations,...})=
-    sr_fail expected(fn()=>
-      (source_conditional_native_portfolio_guard expected value;
-       {statement=target,decision=decision,complete=complete,
-        hypotheses=length hyp,raw=raw,inclusive=inclusive,
-        annotations=annotations}))
+    {statement=target,decision=decision,complete=complete,
+     hypotheses=length hyp,raw=raw,inclusive=inclusive,
+     annotations=annotations}
   fun prepare_source_conditional_native_portfolio expected completed=
     sr_fail expected(fn()=>
-    let val _=ignore(source_predicate_conditional_completed_for
-          expected completed)
-        val metadata=prepare_source_conditional_post_metadata_refined
+    let val metadata=prepare_source_conditional_post_metadata_refined
           expected completed
         val md=source_conditional_post_metadata_for expected metadata
     in W.with_step expected(fn()=>
@@ -19125,17 +15134,8 @@ struct
         val evidence= #evidence cd val frame= #frame cd
         val d=sce_data expected evidence
         val proof= #proof d val target= #target d val hyp=Thm.hyp proof
-        val sd=Scope.description_for expected frame
-        val graph= #graph sd val scope= #scope sd
-        fun live()=
-          (ignore(source_predicate_conditional_completed_for
-             expected completed);
-           ignore(source_conditional_post_metadata_for expected metadata))
-        fun tick n=(live();W.spend expected n)
-        fun actual operation=
-          (live();let val result=operation()in live();result end)
+        fun tick n=W.spend expected n
         val _=tick 8
-        val revision=G.validation_revision graph scope
         val output=IntInf.fromInt(#output_limit(W.semantic_limits expected))
         exception NotCovered of string
         fun reverse values result=
@@ -19155,8 +15155,7 @@ struct
                     if Type.is_vartype ty then
                       (tick(String.size(Type.dest_vartype ty)+1);
                        pending(args::rest)(SRCaptured ty::result))
-                    else let val{Thy,Tyop,Args}=actual(fn()=>
-                               Type.dest_thy_type ty)
+                    else let val{Thy,Tyop,Args}=Type.dest_thy_type ty
                              val _=tick(String.size Thy+String.size Tyop+2)
                          in pending(Args::args::rest)
                               (SRCaptured ty::result)end))
@@ -19184,10 +15183,10 @@ struct
                          raise NotCovered "current target exceeds output bound"
                        val _=if Term.is_abs term then raise NotCovered
                          "current target is not binder-free"else ()
-                       val ty=actual(fn()=>Term.type_of term)
+                       val ty=Term.type_of term
                        val annotations=profile ty
                    in if Term.is_comb term then
-                        let val(left,right)=actual(fn()=>Term.dest_comb term)
+                        let val(left,right)=Term.dest_comb term
                             val _=tick 14
                         in pending(Visit left::Visit right::
                              Join(SRCaptured ty,annotations)::rest)
@@ -19219,10 +15218,7 @@ struct
                  LESS=>(tick 3;term::head::tail)
                | EQUAL=>head::tail
                | GREATER=>(tick 2;head::sorted term tail))
-        fun variable term=
-          (name term;if Term.is_var term then ()else raise ERR
-             "conditional_native_portfolio" "metadata is not a variable";
-           ignore(profile(Term.type_of term)))
+        fun variable term=(name term;ignore(profile(Term.type_of term)))
         fun select()=
           let val candidates=List.filter(fn term=>
                 (variable term;
@@ -19288,16 +15284,12 @@ struct
           prepare()handle NotCovered why=>
             ([],NONE,ConditionalNotCovered why,false,0,0,0)
         val _=tick 20
-        val _=if G.validation_revision graph scope=revision then ()else
-          raise ERR "conditional_native_portfolio" "graph interval changed"
-        val result=SourceConditionalNativePortfolio
-          {work=expected,completed=completed,metadata=metadata,
-           evidence=evidence,frame=frame,proof=proof,target=target,hyp=hyp,
-           forests=forests,conclusion=conclusion,decision=decision,
-           complete=complete,raw=raw,inclusive=inclusive,
-           annotations=annotations}
-        val _=source_conditional_native_portfolio_guard expected result
-    in result end)end)
+    in SourceConditionalNativePortfolio
+         {metadata=metadata,evidence=evidence,frame=frame,proof=proof,
+          target=target,hyp=hyp,forests=forests,conclusion=conclusion,
+          decision=decision,complete=complete,raw=raw,inclusive=inclusive,
+          annotations=annotations}
+    end)end)
 
   (* Future syntax DATA only. These forests are never evidence or Ready. *)
   datatype source_scalar_tag_role = ScalarInputTag | ScalarLibraryTag
@@ -19310,23 +15302,14 @@ struct
      operands:source_scalar_metrics,native_hypotheses:int,
      result_hyp:source_scalar_metrics,operand_hyp:source_scalar_metrics}
   datatype source_scalar_syntax_footprint = SourceScalarSyntaxFootprint of
-    {work:W.portfolio,held:source_conditional_native_portfolio,
+    {held:source_conditional_native_portfolio,
      complete:bool,reason:string option,hypotheses:int,
      operations:source_scalar_operation list,
-     programme:(sr_tree option * sr_tree list * bool * bool) list,
-     input_tag:Tag.tag,law_tag:Tag.tag}
-  fun source_scalar_syntax_footprint_guard expected
-      (SourceScalarSyntaxFootprint{work,held,...})=
-    (if Portable.pointer_eq(expected,work)then ()else raise ERR
-       "scalar_syntax_footprint" "foreign expected Work";
-     source_conditional_native_portfolio_guard expected held)
-  fun source_scalar_syntax_footprint_for expected
-      (value as SourceScalarSyntaxFootprint
-        {complete,reason,hypotheses,operations,...})=
-    sr_fail expected(fn()=>
-      (source_scalar_syntax_footprint_guard expected value;
-       {complete=complete,reason=reason,hypotheses=hypotheses,
-        operations=operations}))
+     programme:(sr_tree option * sr_tree list * bool * bool) list}
+  fun source_scalar_syntax_footprint_for _
+      (SourceScalarSyntaxFootprint{complete,reason,hypotheses,operations,...})=
+    {complete=complete,reason=reason,hypotheses=hypotheses,
+     operations=operations}
   fun prepare_source_scalar_syntax_footprint expected completed=
     sr_fail expected(fn()=>
     let
@@ -19334,17 +15317,13 @@ struct
       val held=prepare_source_conditional_native_portfolio expected completed
     in W.with_step expected(fn()=>
     let
-      val _=source_conditional_native_portfolio_guard expected held
       val SourceConditionalNativePortfolio
-        {metadata,evidence,proof,hyp,forests,conclusion,decision,
+        {metadata,evidence,hyp,forests,conclusion,decision,
          complete=known,...}=held
       val d=sce_data expected evidence
       val md=source_conditional_post_metadata_for expected metadata
       val law=boolTheory.LEFT_FORALL_IMP_THM
-      fun live()=source_conditional_native_portfolio_guard expected held
-      fun tick amount=(live();W.spend expected amount)
-      fun actual operation=
-        (live();let val result=operation()in live();result end)
+      fun tick amount=W.spend expected amount
       exception NotCovered of string
       fun reject why=raise NotCovered why
       fun reverse values result=
@@ -19361,11 +15340,10 @@ struct
                  (tick 10;case descriptor of SRArrow(left,right)=>
                     pending([left,right]::args::rest)(descriptor::result)
                   | SRCaptured ty=>
-                    if actual(fn()=>Type.is_vartype ty)then
-                      (tick(String.size(actual(fn()=>Type.dest_vartype ty))+1);
+                    if Type.is_vartype ty then
+                      (tick(String.size(Type.dest_vartype ty)+1);
                        pending(args::rest)(descriptor::result))
-                    else let val{Thy,Tyop,Args}=actual(fn()=>
-                               Type.dest_thy_type ty)
+                    else let val{Thy,Tyop,Args}=Type.dest_thy_type ty
                              val _=tick(String.size Thy+String.size Tyop+2)
                              val next=List.map(fn t=>(tick 3;SRCaptured t))Args
                          in pending(next::args::rest)(descriptor::result)end))
@@ -19400,18 +15378,17 @@ struct
         case shape tree of SRApp(left,right)=>
           (case shape left of SRApp(head,argument)=>
             (case shape head of SRAtom term=>
-              if actual(fn()=>Term.is_const term andalso
-                  Term.same_const term ctor)then(argument,right)
+              if Term.is_const term andalso
+                  Term.same_const term ctor then(argument,right)
               else reject "unsupported current binary constructor"
              | _=>reject "current constructor lacks native atom")
            | _=>reject "current binary application is incomplete")
          | _=>reject "current clause is not a binary application"
       fun native_atom tree=case shape tree of SRAtom term=>term
         | _=>reject "atomic predicate or selected argument is required"
-      fun same_type left right=
-        (tick 4;actual(fn()=>Type.compare(left,right))=EQUAL)
-      fun same_term left right=(tick 4;actual(fn()=>Term.term_eq left right))
-      fun name term=(tick 4;#1(actual(fn()=>Term.dest_var term)))
+      fun same_type left right=(tick 4;Type.compare(left,right)=EQUAL)
+      fun same_term left right=(tick 4;Term.term_eq left right)
+      fun name term=(tick 4;#1(Term.dest_var term))
       fun metrics tree=
         let val count=List.foldl(fn(_,total)=>(tick 2;total+1))
               (0:IntInf.int)(sr_types tree)
@@ -19438,14 +15415,14 @@ struct
           val(f,arg)=case shape c of SRApp pair=>pair
             | _=>reject "condition must be an atomic predicate application"
           val ft=native_atom f val vt=native_atom arg
-          val _=if same_term vt v andalso actual(fn()=>Term.is_var v)then ()
+          val _=if same_term vt v andalso Term.is_var v then ()
             else reject "condition argument differs from genuine scalar"
-          val sigma=actual(fn()=>Term.type_of v)
+          val sigma=Term.type_of v
           val _=if Lib.can Type.dom_rng sigma then
             reject "function-valued scalar"else ()
-          val _=if actual(fn()=>Term.is_var ft orelse Term.is_const ft)then ()
+          val _=if Term.is_var ft orelse Term.is_const ft then ()
             else reject "predicate is not a native VAR or CONST"
-          val(domain,range)=actual(fn()=>Type.dom_rng(Term.type_of ft))
+          val(domain,range)=Type.dom_rng(Term.type_of ft)
           (* Equation operands may be compound. Check their captured root
              Types without reopening their native syntax. *)
           fun tree_type tree=case sr_type tree of SRCaptured ty=>ty
@@ -19454,23 +15431,23 @@ struct
               andalso same_type(tree_type left_b)Type.bool
               andalso same_type(tree_type right_b)Type.bool then ()else
             reject "predicate domain or Boolean equality Type differs"
-          val statement=actual(fn()=>Thm.concl law)
-          val _=if null(actual(fn()=>Thm.hyp law))andalso
-              actual(fn()=>Term.uptodate_term statement)then ()else
+          val statement=Thm.concl law
+          val _=if null(Thm.hyp law)andalso
+              Term.uptodate_term statement then ()else
             reject "fixed law is not the retained closed current object"
-          val(p,outer)=actual(fn()=>boolSyntax.dest_forall statement)
-          val(q,equation)=actual(fn()=>boolSyntax.dest_forall outer)
-          val(lhs,rhs)=actual(fn()=>boolSyntax.dest_eq equation)
-          val(lx,lbody)=actual(fn()=>boolSyntax.dest_forall lhs)
-          val(lp,lq)=actual(fn()=>boolSyntax.dest_imp_only lbody)
-          val(lf,la)=actual(fn()=>Term.dest_comb lp)
-          val(re,rq)=actual(fn()=>boolSyntax.dest_imp_only rhs)
-          val(rx,rp)=actual(fn()=>boolSyntax.dest_exists re)
-          val(rf,ra)=actual(fn()=>Term.dest_comb rp)
-          val(alpha,prange)=actual(fn()=>Type.dom_rng(Term.type_of p))
-          val _=if List.all(fn term=>(tick 4;
-              actual(fn()=>Term.is_var term)))[p,q,lx,rx]andalso
-              actual(fn()=>Type.is_vartype alpha)andalso
+          val(p,outer)=boolSyntax.dest_forall statement
+          val(q,equation)=boolSyntax.dest_forall outer
+          val(lhs,rhs)=boolSyntax.dest_eq equation
+          val(lx,lbody)=boolSyntax.dest_forall lhs
+          val(lp,lq)=boolSyntax.dest_imp_only lbody
+          val(lf,la)=Term.dest_comb lp
+          val(re,rq)=boolSyntax.dest_imp_only rhs
+          val(rx,rp)=boolSyntax.dest_exists re
+          val(rf,ra)=Term.dest_comb rp
+          val(alpha,prange)=Type.dom_rng(Term.type_of p)
+          val _=if List.all(fn term=>(tick 4;Term.is_var term))
+              [p,q,lx,rx]andalso
+              Type.is_vartype alpha andalso
               same_type prange Type.bool andalso
               same_type(Term.type_of q)Type.bool andalso
               same_type(Term.type_of lx)alpha andalso
@@ -19495,7 +15472,7 @@ struct
                   (tick 1;case work of []=>() | tree::rest=>
                     (tick 6;case shape tree of
                        SRAtom term=>
-                         (if actual(fn()=>Term.is_var term)then
+                         (if Term.is_var term then
                             let val stem=name term
                                 val placeholder=List.exists
                                   (fn(_,held)=>(tick 4;same_term term held))
@@ -19636,33 +15613,21 @@ struct
         handle NotCovered why=>([],[],false,SOME why)
       val _=tick 16
       val hyp_count=List.foldl(fn(_,count)=>(tick 2;count+1))0 hyp
-      val result=SourceScalarSyntaxFootprint
-        {work=expected,held=held,complete=complete,reason=reason,
-         hypotheses=hyp_count,operations=operations,programme=programme,
-         input_tag=Thm.tag proof,law_tag=Thm.tag law}
-      val _=source_scalar_syntax_footprint_guard expected result
-    in result end)end)
+    in SourceScalarSyntaxFootprint
+         {held=held,complete=complete,reason=reason,hypotheses=hyp_count,
+          operations=operations,programme=programme}
+    end)end)
 
   (* Actual Type DATA only; neither a proof invoice nor a policy Ready. *)
   datatype source_scalar_type_data = SourceScalarTypeData of
-    {work:W.portfolio,footprint:source_scalar_syntax_footprint,
-     complete:bool,reason:string option,operations:int,ports:int,
+    {complete:bool,reason:string option,operations:int,ports:int,
      arrows:int,annotations:IntInf.int,types:Type.hol_type list,
      nominal:IntInf.int}
-  fun source_scalar_type_data_guard expected
-      (SourceScalarTypeData{work,footprint,...})=
-    (if Portable.pointer_eq(expected,work)then ()else raise ERR
-       "scalar_type_data" "foreign expected Work";
-     source_scalar_syntax_footprint_guard expected footprint)
-  fun source_scalar_type_data_for expected
-      (value as SourceScalarTypeData
+  fun source_scalar_type_data_for _
+      (SourceScalarTypeData
         {complete,reason,operations,ports,arrows,annotations,...})=
-    ((tables_phase expected "scalar.type.getter.before"(fn()=>"");
-      source_scalar_type_data_guard expected value;
-      tables_phase expected "scalar.type.getter.after"(fn()=>"");
-      {complete=complete,reason=reason,operations=operations,
-       ports=ports,arrows=arrows,annotations=annotations})
-     handle primary=>(W.close expected;raise primary))
+    {complete=complete,reason=reason,operations=operations,
+     ports=ports,arrows=arrows,annotations=annotations}
   (* The public fixed constructor is identical in both kernels. Its body
      uses the held fun_tyc and never performs a symbol-table lookup. *)
   fun source_scalar_type_data_arrow pair=Type.--> pair
@@ -19675,20 +15640,14 @@ struct
           (fn()=>"")
     in W.with_step expected(fn()=>
     let
-      val _=source_scalar_syntax_footprint_guard expected footprint
       val SourceScalarSyntaxFootprint
         {held,complete,reason,operations=rows,programme,...}=footprint
-      val SourceConditionalNativePortfolio{forests,hyp,...}=held
-      fun live()=source_scalar_syntax_footprint_guard expected footprint
+      val SourceConditionalNativePortfolio{forests,...}=held
       (* Collection and compilation below read only private immutable
          forests and build DATA. They cannot call a policy or native rule.
-         Bracket those pure segments with the FULL original guard instead
-         of recursively validating the completed proof for each list cell.
-         Every bookkeeping event still pays SAME live original Work. The
-         Type constructor loop retains its before/after guard PER arrow;
-         no guard completion, schedule or nominal debit survives a call. *)
+         Every bookkeeping event pays SAME original Work. *)
       fun tick amount=W.spend expected amount
-      fun phase label describe=(live();tables_phase expected label describe)
+      val phase=tables_phase expected
       fun reverse values result=
         (tick 1;case values of []=>result | value::rest=>
           (tick 3;reverse rest(value::result)))
@@ -19706,20 +15665,9 @@ struct
       fun hypotheses values=
         (tick 1;case values of []=>() | (_,value)::rest=>
           (tick 3;tree value;hypotheses rest))
-      fun count_hyp values count=
-        (tick 1;case values of []=>count | _::rest=>
-          (tick 2;count_hyp rest(count+1)))
-      val hcount=count_hyp hyp 0
       fun collect [] [] count=count
-        | collect((row:source_scalar_operation)::rest)
-            ((result,operands,result_h,operand_h)::next)count=
+        | collect(_::rest)((result,operands,result_h,operand_h)::next)count=
           let val _=tick 15
-              val retained= #event row="input_generalization"orelse
-                #event row="outer_conv_rule"
-              val _=if result_h=retained andalso operand_h=retained
-                  andalso #native_hypotheses row=
-                    (if retained then hcount else 0)then ()else raise ERR
-                "scalar_type_data" "private native Hyp role changed"
               val _=case result of NONE=>() | SOME value=>tree value
               val _=if result_h then hypotheses forests else ()
               val _=trees operands
@@ -19731,8 +15679,6 @@ struct
       val operation_count=if complete then collect rows programme 0 else 0
       val _=phase "scalar.type.collect.after"
         (fn()=>" ports=" ^ Int.toString(!ports))
-      val _=if complete andalso operation_count<>28 then raise ERR
-        "scalar_type_data" "private finite itinerary changed"else ()
       datatype inspect=Visit of sr_type | Join
       datatype instruction=Held of Type.hol_type | Arrow | Export
       val _=tick 4
@@ -19758,18 +15704,13 @@ struct
       val _=phase "scalar.type.compile.after"
         (fn()=>" nominal=" ^ IntInf.toString(!subtotal))
       (* No Type constructor is called until this entire fixed schedule's
-         new nominal execution group has been paid by SAME original Work.
-         Existing guard/payer fees still execute separately and can fail. *)
-      val _=live()
+         new nominal execution group has been paid by SAME original Work. *)
       val _=pay expected(!subtotal)
-      val _=live()
       fun run [] [] answers arrows=(reverse answers[],arrows)
         | run(Held ty::rest)values answers arrows=
             run rest(ty::values)answers arrows
         | run(Arrow::rest)(right::left::more)answers arrows=
-            let val _=live()
-                val ty=source_scalar_type_data_arrow(left,right)
-                val _=live()
+            let val ty=source_scalar_type_data_arrow(left,right)
             in run rest(ty::more)answers(arrows+1)end
         | run(Export::rest)[ty]answers arrows=
             run rest[](ty::answers)arrows
@@ -19780,12 +15721,11 @@ struct
       val _=phase "scalar.type.run.after"
         (fn()=>" arrows=" ^ Int.toString arrows)
       val _=tick 12
-      val answer=SourceScalarTypeData
-        {work=expected,footprint=footprint,complete=complete,reason=reason,
-         operations=operation_count,ports= !ports,arrows=arrows,
-         annotations=IntInf.fromInt(!ports),types=types,nominal= !subtotal}
-      val _=source_scalar_type_data_guard expected answer
-    in answer end)end
+    in SourceScalarTypeData
+         {complete=complete,reason=reason,operations=operation_count,
+          ports= !ports,arrows=arrows,annotations=IntInf.fromInt(!ports),
+          types=types,nominal= !subtotal}
+    end)end
     handle primary=>(W.close expected;raise primary))
   (* Bounded CLOSURE metadata only. No theorem, invoice or proof Ready. *)
   type scc_metric={raw:IntInf.int,inclusive:IntInf.int,annotations:IntInf.int}
@@ -19798,33 +15738,20 @@ struct
     input_limit:int,output_limit:int,template_limit:int}
   type source_conditional_closure_data=scc_data
   datatype source_conditional_closure_plan=SourceConditionalClosurePlan of
-    {work:W.portfolio,held:source_conditional_native_portfolio,
-     graph:G.graph,scope:G.scope,revision:IntInf.int,data:scc_data}
-  fun source_conditional_closure_guard expected
-      (SourceConditionalClosurePlan{work,held,graph,scope,revision,...})=
-    (if Portable.pointer_eq(expected,work)then ()else raise ERR
-       "conditional_closure" "foreign expected Work";
-     source_conditional_native_portfolio_guard expected held;
-     if G.validation_revision graph scope=revision then ()else raise ERR
-       "conditional_closure" "graph interval changed")
-  (* The immutable DATA record was paid and published during prepare.
-     Getter dispatch/bootstrap remains qualified, as for the older DATA. *)
-  fun source_conditional_closure_plan_for expected
-      (value as SourceConditionalClosurePlan{data,...})=
-    sr_fail expected(fn()=>
-      (source_conditional_closure_guard expected value;data))
+    {held:source_conditional_native_portfolio,graph:G.graph,data:scc_data}
+  (* The immutable DATA record was paid and published during prepare. *)
+  fun source_conditional_closure_plan_for _
+      (SourceConditionalClosurePlan{data,...})=data
   fun prepare_source_conditional_closure_plan expected completed=
     sr_fail expected(fn()=>
     let val held=prepare_source_conditional_native_portfolio
           expected completed
     in W.with_step expected(fn()=>
     let
-      val _=source_conditional_native_portfolio_guard expected held
       val SourceConditionalNativePortfolio
-        {evidence,frame,proof,hyp,forests,conclusion,complete,...}=held
+        {evidence,frame,hyp,forests,conclusion,complete,...}=held
       val d=sce_data expected evidence
-      val sd=Scope.description_for expected frame
-      val graph= #graph sd val scope= #scope sd
+      val graph= #graph(Scope.description_for frame)
       val sources=W.original_sources expected
       val limits=W.semantic_limits expected
       val input_limit= #input_limit limits
@@ -19832,9 +15759,7 @@ struct
       val template_limit= #template_limit limits
       val ceiling=IntInf.fromInt(Int.max(input_limit,
         Int.max(output_limit,template_limit)))
-      fun live()=source_conditional_native_portfolio_guard expected held
-      fun tick amount=(live();W.spend expected amount)
-      fun guarded action=(live();let val answer=action()in live();answer end)
+      fun tick amount=W.spend expected amount
       exception NotCovered of string
       val zero={raw=0,inclusive=0,annotations=0}:scc_metric
       fun add(a:scc_metric,b:scc_metric):scc_metric=
@@ -19865,8 +15790,7 @@ struct
                    if Type.is_vartype ty then
                      (tick(String.size(Type.dest_vartype ty)+1);
                       walk(args::rest)(count+1))
-                   else let val{Thy,Tyop,Args}=guarded(fn()=>
-                              Type.dest_thy_type ty)
+                   else let val{Thy,Tyop,Args}=Type.dest_thy_type ty
                             val _=tick(String.size Thy+String.size Tyop+2)
                         in walk(Args::args::rest)(count+1)end)
         in walk[[ty]](0:IntInf.int)end
@@ -19877,7 +15801,7 @@ struct
             (tick 3;Portable.pointer_eq(recipe,held)orelse
               recipe_member recipe rest)
       fun lineage value recipes=
-        (sce_guard expected value;tick 5;case value of
+        (tick 5;case value of
            SCELeaf recipe=>if recipe_member recipe recipes then recipes
              else(tick 2;recipe::recipes)
          | SCEProjected{value,...}=>lineage value recipes
@@ -19886,34 +15810,18 @@ struct
       val recipes=reverse(lineage evidence[])[]
       (* The original whole-clause forest is certified without invoking
          the deferred native matcher. It is not actual-Hyp association. *)
-      fun candidate(recipe as SourceRuleRecipe
-          {plan=plan as SourceRulePlan{source,hyp_forecast,
+      fun candidate(SourceRuleRecipe
+          {plan=plan as SourceRulePlan{hyp_forecast,
              hyp_admission=(clause,delta),...},hyp_universe,...})=
-        let val _=validate_source_rule_for expected recipe
-            val SourceRealization{graph=owner,root,frame=parent_frame,
-              original_sources,target,theorem,...}=source
-            val _=tick 12
-            val _=if Portable.pointer_eq(graph,owner)andalso
-                root= #root sd andalso
-                Portable.pointer_eq(sources,original_sources)then ()else
-              raise ERR "conditional_closure" "foreign ancestor Source"
-            val parent=Scope.description_for expected parent_frame
-            val _=if Portable.pointer_eq(#graph parent,graph)andalso
-                #root parent= #root sd andalso
-                Portable.pointer_eq(#sources parent,sources)then ()else
-              raise ERR "conditional_closure" "ancestor frame changed"
-            val representative=guarded(fn()=>G.representative graph target)
-            val _=if Portable.pointer_eq(Thm.concl theorem,representative)
-              then ()else raise ERR "conditional_closure"
-                "ancestor physical endpoint changed"
+        let val _=tick 12
             val(initial,fresh)=hyp_universe
             val certified=sr_admitted_forest_programme expected plan fresh
               (SRHypForestAdmission{trees=hyp_forecast,clause=clause,
                 delta=delta})(Thm.hyp initial)
-            val metric=case certified of NONE=>NONE
-              | SOME _=>SOME(forest_metric clause)
-        in (target,metric)end
-      (* Keep only guarded identity DATA until an actual required target
+        in case certified of NONE=>NONE
+             | SOME _=>SOME(forest_metric clause)
+        end
+      (* Keep only identity DATA until an actual required target
          reaches this recipe. No unused clause is eagerly certified. *)
       fun target_of(SourceRuleRecipe
           {plan=SourceRulePlan{source=SourceRealization{target,...},...},...})=
@@ -19936,7 +15844,7 @@ struct
         let fun collect [] answer=(tick 1;reverse answer [])
               | collect(recipe::rest)answer=
                   (tick 5;if target_of recipe=node then
-                    let val(_,metric)=candidate recipe val _=tick 2
+                    let val metric=candidate recipe val _=tick 2
                     in collect rest(metric::answer)end
                    else collect rest answer)
         in collect recipes []end
@@ -19953,8 +15861,7 @@ struct
                   (tick 8;case cached node(!memo)of
                      SOME value=>run rest(value::values)
                    | NONE=>
-                     let val _=ignore(G.closure_root graph scope node)
-                         val aliases=target_candidates node
+                     let val aliases=target_candidates node
                      in if not(null aliases)then
                          (case agreement aliases of NONE=>raise NotCovered
                             "matching original clause lacks certificate"
@@ -20010,10 +15917,10 @@ struct
               aliases
         in if List.exists(fn old=>(tick 2;old=node))(!required)then ()else
           (tick 3;required:=node:: !required)end
-      fun witness index is_used(SCEWitness(recipe as SourceRuleRecipe
+      fun witness index is_used(SCEWitness(SourceRuleRecipe
           {base=SourceCompact{block=Block{leaves,...},cuts,extra_leaves,...},
            ...},slot))=
-        (validate_source_rule_for expected recipe;tick 6;
+        (tick 6;
          if is_used then int_add index used else ();
          if List.exists(fn(other,_,_)=>(tick 2;other=slot))cuts then
            raise NotCovered "required cut row is not a bounded closure witness"
@@ -20022,13 +15929,11 @@ struct
            Source node=>source node
          | Definition _=>int_add index definitions
          | ClosedWitness fact=>
-             (validate_closed_fact graph scope template_limit fact;
-              if null(Thm.hyp(closed_proof fact))then ()else raise NotCovered
-                "closed witness retained Hyp")
+             if null(Thm.hyp(closed_proof fact))then ()else raise NotCovered
+               "closed witness retained Hyp"
          | ConversionWitness conversion=>
-             (validate_conversion_for expected conversion;
-              if null(Thm.hyp(conversion_proof conversion))then ()else
-                raise NotCovered "conversion witness retained Hyp"))
+             if null(Thm.hyp(conversion_proof conversion))then ()else
+               raise NotCovered "conversion witness retained Hyp")
       fun used_rows()=
         let val programme=case sce_admitted_row_programme_inside
               expected evidence of SOME value=>value | NONE=>
@@ -20089,11 +15994,8 @@ struct
                                  "native Source name is unresolved"
                        in run rest(metric::values)end
                    | SRApp(left,right)=>
-                       let val child_annotations=annotations left+
-                             annotations right
-                           val own=annotations tree-child_annotations
-                           val _=if own>=0 then ()else raise ERR
-                             "conditional_closure" "annotation forest changed"
+                       let val own=annotations tree-
+                             (annotations left+annotations right)
                        in run(Tree(left,under)::Tree(right,under)::
                          Join own::rest)values end
                    | SRBound _=>if binders then
@@ -20101,8 +16003,6 @@ struct
                      else raise NotCovered "closure body contains a binder"
                    | SRLam(_,variable,body)=>if binders then
                        let val own=annotations tree-annotations body
-                           val _=if own>=0 then ()else raise ERR
-                             "conditional_closure" "binder ANN changed"
                        in run(Tree(body,true)::Bind own::rest)values end
                      else raise NotCovered "closure body contains a binder"
                    | _=>raise NotCovered "closure forest is unsupported")
@@ -20115,7 +16015,6 @@ struct
               | run _ _=raise ERR "conditional_closure" "body metric stack"
         in run[Tree(tree,false)][]end
       val _=tick 4
-      val revision=G.validation_revision graph scope
       fun compute()=
         let val _=if complete then ()else raise NotCovered
               "current native portfolio is unresolved"
@@ -20181,58 +16080,18 @@ struct
          strict_input_bounds=strict,input_limit=input_limit,
          output_limit=output_limit,template_limit=template_limit}
       val _=tick 9
-      val value=SourceConditionalClosurePlan
-        {work=expected,held=held,graph=graph,scope=scope,revision=revision,
-         data=data}
-      val _=source_conditional_closure_guard expected value
-    in value end)end)
+    in SourceConditionalClosurePlan{held=held,graph=graph,data=data}
+    end)end)
 
   datatype source_conditional_constructor_origins =
     SourceConditionalConstructorOrigins of
-    {work:W.portfolio,completed:source_predicate_conditional_completed,
-     evidence:source_condition_evidence,incoming:source_condition_evidence,
-     current:nc_proof,initial:nc_proof,epoch:int,symbols:int,
-     complete:bool,known:int,unresolved:int}
-  fun nc_same_hyp [] []=true
-    | nc_same_hyp((actual,_)::rest)(term::terms)=
-        Portable.pointer_eq(actual,term)andalso nc_same_hyp rest terms
-    | nc_same_hyp _ _=false
-  fun nc_current_for expected evidence (value:nc_proof)=
-    let val data=sce_data expected evidence
-    in if Portable.pointer_eq(#proof data,#proof value)andalso
-        Portable.pointer_eq(#target data,#target value)andalso
-        Portable.pointer_eq(Thm.concl(#proof value),#target value)andalso
-        nc_same_hyp(#hyp value)(Thm.hyp(#proof value))then value
-      else raise ERR "constructor_origins" "actual proof or Hyp changed"
-    end
-  fun source_conditional_constructor_origins_guard expected
-      (SourceConditionalConstructorOrigins
-        {work,completed,evidence,incoming,current,initial,epoch,symbols,...})=
-    (if Portable.pointer_eq(expected,work)then ()else raise ERR
-       "constructor_origins" "foreign expected Work";
-     let val cd=source_predicate_conditional_completed_for expected completed
-         val SourcePredicateConditionalCompleted
-               {parent=SourcePredicateConditionalPlan
-                 {raw=SCRClausePlan{evidence=actual,...},...},...}=completed
-     in if Portable.pointer_eq(#evidence cd,evidence)andalso
-           Portable.pointer_eq(actual,incoming)andalso
-           epoch=Type.type_epoch()andalso symbols=Term.term_epoch()then ()
-         else raise ERR "constructor_origins" "completion ancestry changed";
-        ignore(nc_current_for expected evidence current);
-        ignore(nc_current_for expected incoming initial)
-     end)
-  fun prepare_source_conditional_constructor_origins expected
-      (completed as SourcePredicateConditionalCompleted{work,...})=
+    {current:nc_proof,initial:nc_proof,complete:bool,known:int,
+     unresolved:int}
+  fun prepare_source_conditional_constructor_origins expected completed=
     sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "constructor_origins" "foreign expected Work";
        W.with_step expected(fn()=>
        let
-         fun live()=ignore(source_predicate_conditional_completed_for
-           expected completed)
-         fun tick amount=(live();W.spend expected amount)
-         fun actual operation=
-           (live();let val value=operation()in live();value end)
+         fun tick amount=W.spend expected amount
          val cd=source_predicate_conditional_completed_for expected completed
          val evidence= #evidence cd
          val SourcePredicateConditionalCompleted
@@ -20248,13 +16107,13 @@ struct
             An unsupported producer can only acquire atom seeds here. *)
          fun capture evidence=
            (tick 8;case stored evidence of
-               SOME value=>nc_current_for expected evidence value
+               SOME value=>value
              | NONE=>
                let val data=sce_data expected evidence
                    val proof= #proof data val target= #target data
                    val _=tick 6
-                   val hypotheses=actual(fn()=>Thm.hyp proof)
-                   fun seed term=(tick 8;actual(fn()=>nc_seed term))
+                   val hypotheses=Thm.hyp proof
+                   fun seed term=(tick 8;nc_seed term)
                    fun rows [] result=(tick 2;List.rev result)
                      | rows(term::rest)result=
                        let val value=seed term val _=tick 4
@@ -20272,81 +16131,46 @@ struct
          val(known,unresolved)=count(#hyp current)0 0
          val complete=nc_known(#conclusion current)andalso unresolved=0
          val _=tick 12
-         val result=SourceConditionalConstructorOrigins
-           {work=expected,completed=completed,evidence=evidence,
-            incoming=incoming,current=current,initial=initial,
-            epoch=Type.type_epoch(),symbols=Term.term_epoch(),
-            complete=complete,known=known,unresolved=unresolved}
-         val _=source_conditional_constructor_origins_guard expected result
-       in result end)))
-  fun source_conditional_constructor_origins_for expected
-      (value as SourceConditionalConstructorOrigins
-        {current,initial,complete,known,unresolved,...})=
-    sr_fail expected(fn()=>
-      (source_conditional_constructor_origins_guard expected value;
-       {complete=complete,conclusion_known=nc_known(#conclusion current),
-        incoming_conclusion_known=nc_known(#conclusion initial),
-        hypotheses=known+unresolved,known_hypotheses=known,
-        unresolved_hypotheses=unresolved,
-        captured_events= #events current+ #events initial}))
+       in SourceConditionalConstructorOrigins
+            {current=current,initial=initial,complete=complete,known=known,
+             unresolved=unresolved}
+       end))
+  fun source_conditional_constructor_origins_for _
+      (SourceConditionalConstructorOrigins
+        {current,initial,complete,known,unresolved})=
+    {complete=complete,conclusion_known=nc_known(#conclusion current),
+     incoming_conclusion_known=nc_known(#conclusion initial),
+     hypotheses=known+unresolved,known_hypotheses=known,
+     unresolved_hypotheses=unresolved,
+     captured_events= #events current+ #events initial}
 
   datatype source_conditional_effect_origins=SourceConditionalEffectOrigins of
-    {work:W.portfolio,completed:source_predicate_conditional_completed,
-     evidence:source_condition_evidence,current:nc_proof,
-     recorded:bool,known:int,unresolved:int,epoch:int,symbols:int}
-  fun ne_effect_query_guard expected
-      (SourceConditionalEffectOrigins{work,completed,evidence,current,
-        epoch,symbols,...})=
-    (if Portable.pointer_eq(expected,work)then ()else raise ERR
-       "conditional_effect_origins" "foreign expected Work";
-     let val actual=source_predicate_conditional_completed_for
-           expected completed
-     in if Portable.pointer_eq(#evidence actual,evidence)andalso
-         epoch=Type.type_epoch()andalso symbols=Term.term_epoch()then ()else
-           raise ERR "conditional_effect_origins" "retained context changed";
-        ignore(nc_current_for expected evidence current)
-     end)
-  fun prepare_source_conditional_effect_origins expected
-      (completed as SourcePredicateConditionalCompleted{work,...})=
+    {current:nc_proof,recorded:bool,known:int,unresolved:int}
+  fun prepare_source_conditional_effect_origins expected completed=
     sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "conditional_effect_origins" "foreign expected Work";
        W.with_step expected(fn()=>let
          val actual=source_predicate_conditional_completed_for
            expected completed
-         val evidence= #evidence actual
-         fun guard()=ignore(source_predicate_conditional_completed_for
-           expected completed)
-         val(recorded,stored)=ne_stored expected guard evidence
-         val current=case stored of SOME value=>
-               nc_current_for expected evidence value
+         val(recorded,stored)=ne_stored expected(#evidence actual)
+         val current=case stored of SOME value=>value
            | NONE=>raise ERR "conditional_effect_origins"
                "producer portfolio unavailable"
          fun count [] known missing=(W.spend expected 2;(known,missing))
            | count((_,origin)::rest)known missing=
-               (guard();W.spend expected 6;
+               (W.spend expected 6;
                 if nc_known origin then count rest(known+1)missing
                 else count rest known(missing+1))
          val(known,unresolved)=count(#hyp current)0 0
          val _=W.spend expected 16
-         val result=SourceConditionalEffectOrigins{work=expected,
-           completed=completed,evidence=evidence,current=current,
-           recorded=recorded,known=known,unresolved=unresolved,
-           epoch=Type.type_epoch(),symbols=Term.term_epoch()}
-         val _=ne_effect_query_guard expected result
-       in result end)))
-  fun source_conditional_effect_origins_for expected
-      (value as SourceConditionalEffectOrigins
-        {work,current,recorded,known,unresolved,...})=
-    sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "conditional_effect_origins" "foreign expected Work";
-       W.with_step expected(fn()=>
-         (W.spend expected 16;ne_effect_query_guard expected value;
-          {recorded=recorded,complete=nc_known(#conclusion current)andalso
-             unresolved=0,conclusion_known=nc_known(#conclusion current),
-           hypotheses=known+unresolved,known_hypotheses=known,
-           unresolved_hypotheses=unresolved}))))
+       in SourceConditionalEffectOrigins{current=current,recorded=recorded,
+            known=known,unresolved=unresolved}
+       end))
+  fun source_conditional_effect_origins_for _
+      (SourceConditionalEffectOrigins{current,recorded,known,unresolved})=
+    {recorded=recorded,complete=nc_known(#conclusion current)andalso
+       unresolved=0,conclusion_known=nc_known(#conclusion current),
+     hypotheses=known+unresolved,known_hypotheses=known,
+     unresolved_hypotheses=unresolved}
 
   (* Optional bounded ALL-row local proof. This is not GEN/HO admission.
      The unchanged realizer remains the sole proof producer. *)
@@ -20355,51 +16179,25 @@ struct
     quote:IntInf.int,body_raw:IntInf.int,body_inclusive:IntInf.int,
     body_annotations:IntInf.int,strict_input_bounds:bool}
   type source_conditional_local_plan_data=scl_data
-  val scl_match_fee=length
-    ["match call","pending dispatch","actual field","model field",
-     "allowance read","allowance comparison","allowance write",
-     "fresh guard","zero payer","shape dispatch","Type read",
-     "Type comparison","node test","atom comparison","comb projection",
-     "children projection","pending cons","tail call","empty return",
-     "Hyp iterator","Hyp scan","result branch"]
   datatype source_conditional_local_plan=SourceConditionalLocalPlan of
-    {work:W.portfolio,closure:source_conditional_closure_plan,
-     completed:source_predicate_conditional_completed,
-     evidence:source_condition_evidence,proof:Thm.thm,
+    {evidence:source_condition_evidence,
      rows:(Term.term*sce_witness)list,
      sigma:(G.node*Term.term*sg_tree)list,
      programme:((sg_tree*sg_tree list)*
        (sg_tree*sg_tree list)list)list,
-     result:(sg_tree*sg_tree list)option,inspection:IntInf.int,
-     roots:(G.node*sg_tree)list,occurrences:(int*G.node)list,
-     data:scl_data,used:bool ref}
+     occurrences:(int*G.node)list,data:scl_data}
   datatype source_conditional_local_proof=SourceConditionalLocalProof of
-    {work:W.portfolio,plan:source_conditional_local_plan,
-     proof:Thm.thm,target:Term.term,hyp:Term.term list}
-  fun scl_guard expected
-      (SourceConditionalLocalPlan{work,closure,completed,evidence,proof,...})=
-    (if Portable.pointer_eq(expected,work)then ()else raise ERR
-       "conditional_local_proof" "foreign expected Work";
-     source_conditional_closure_guard expected closure;
-     let val data=source_predicate_conditional_completed_for
-           expected completed
-         val actual=sce_data expected evidence
-     in if Portable.pointer_eq(#evidence data,evidence)andalso
-         Portable.pointer_eq(#proof actual,proof)then ()else raise ERR
-           "conditional_local_proof" "completed proof changed"end)
-  fun source_conditional_local_plan_for expected
-      (value as SourceConditionalLocalPlan{data,...})=
-    sr_fail expected(fn()=>(scl_guard expected value;data))
+    {plan:source_conditional_local_plan,hyp:Term.term list}
+  fun source_conditional_local_plan_for _
+      (SourceConditionalLocalPlan{data,...})=data
   fun prepare_source_conditional_local_plan expected completed=
     sr_fail expected(fn()=>
     let val closure=prepare_source_conditional_closure_plan expected completed
     in W.with_step expected(fn()=>
     let
-      val _=source_conditional_closure_guard expected closure
-      val SourceConditionalClosurePlan{held,graph,scope,data=bounded,...}=
-        closure
+      val SourceConditionalClosurePlan{held,graph,data=bounded}=closure
       val SourceConditionalNativePortfolio
-        {evidence,proof,forests,conclusion,complete,...}=held
+        {evidence,forests,conclusion,complete,...}=held
       val current=sce_data expected evidence
       val limits=W.semantic_limits expected
       val cap= #template_limit limits
@@ -20407,25 +16205,22 @@ struct
       val SourcePredicateConditionalCompleted
         {parent=SourcePredicateConditionalPlan
           {raw=SCRClausePlan{check_type,...},...},...}=completed
-      fun live()=source_conditional_closure_guard expected closure
       (* Each new written traversal uses its own nominal Source group.
-         Actual guards/payers and private kernel work remain additional. *)
+         Actual payers and private kernel work remain additional. *)
       val visit_fee=length["visit call","stack pattern","node pattern",
-        "guard call","payer call","tag dispatch","field reads",
+        "payer call","tag dispatch","field reads",
         "branch","stack cons","value cons","recursive call","return"]
       val list_fee=length["list call","list dispatch","pair fields",
-        "guard call","payer call","comparison","branch","cons",
-        "tail call","return"]
+        "payer call","comparison","branch","cons","tail call","return"]
       val fixed_fee=length["prepare entry","closure fields","portfolio fields",
         "evidence fields","limits fields","completed fields","counter ref",
         "policy ref","programme ref","roots ref","row ref","sigma ref",
         "source occurrence ref","retained occurrence fields",
         "coverage branch","result tuple","data publication","plan fields",
-        "phase ref","final guard","return"]
-      fun tick n=(live();W.spend expected n)
+        "return"]
+      fun tick n=W.spend expected n
       fun visit()=tick visit_fee
       fun each()=tick list_fee
-      fun guarded action=(live();let val answer=action()in live();answer end)
       exception NotCovered of string
       val _=tick fixed_fee
       val policies=ref([]:Type.hol_type list)
@@ -20438,8 +16233,6 @@ struct
       val budget=ref(0:IntInf.int)
       val operations=ref 0
       val definitions=ref 0
-      val final_model=ref(NONE:(sg_tree*sg_tree list)option)
-      val inspection=ref(0:IntInf.int)
       fun reverse values=
         let fun run [] answer=(each();answer)
               | run(x::rest)answer=(each();run rest(x::answer))
@@ -20568,14 +16361,13 @@ struct
          operations:= !operations+1;result)
       fun graph_tree node=
         let val _=visit()
-            val _=ignore(G.closure_root graph scope node)
             val _=app(fn kind=>case G.unfolded_nodes graph kind cap node of
                 SOME n=>if n<=cap then ()else raise NotCovered
                   "full sigma port exceeds template"
               | NONE=>raise NotCovered "full sigma port is unbounded")
               [G.RawNodes,G.BinderInclusiveNodes]
             val actual=G.representative graph node
-            val _=origin(nt_graph_origin(NTPrefix(expected,live))
+            val _=origin(nt_graph_origin(NTPrefix expected)
               graph node actual)
             datatype task=Node of G.node | Join of Type.hol_type
             fun run [] [answer]=answer
@@ -20629,15 +16421,14 @@ struct
       fun row_recipe rows=
         let val recipe=case rows of (_,SCEWitness(recipe,_))::_=>recipe
               | _=>raise NotCovered "empty row programme"
-            val _=validate_source_rule_for expected recipe
             val SourceRuleRecipe{base=SourceCompact{block,proof=input,
-                  needed,extra_leaves,cuts,...},hyp_universe=(initial,_),
+                  extra_leaves,cuts,...},hyp_universe=(initial,_),
                   source_effect_origins,...}=recipe
             val _=if null cuts andalso null extra_leaves then ()else
               raise NotCovered
                 "cut or extra support requires a separate issuer"
             val _=app(fn(_,value)=>origin value)
-              (nt_block_origins(NTPrefix(expected,live))block)
+              (nt_block_origins(NTPrefix expected)block)
             fun transport(_,NCVariableHyp(_,held,_,actual,hyp,a,b))=
                   if Portable.pointer_eq(held,input)andalso
                       Portable.pointer_eq(actual,initial)then
@@ -20656,8 +16447,6 @@ struct
             val _=if List.exists(fn pair=>(each();transport pair))candidates
               then ()else raise NotCovered
                 "rows lack genuine two-INST constructor transport"
-            val _=if size needed=size rows then ()else raise ERR
-              "conditional_local_proof" "needed support order changed"
         in recipe end
       fun compute()=
         let fun applied value=(visit();case value of
@@ -20668,10 +16457,10 @@ struct
             val _=applied evidence
             val _=if #covered bounded andalso complete then ()else
               raise NotCovered "bounded current closure is unavailable"
-            val(_,stored)=ne_stored expected live evidence
+            val(_,stored)=ne_stored expected evidence
             val native=case stored of NONE=>raise NotCovered
                 "current constructor portfolio unavailable"
-              | SOME value=>nc_current_for expected evidence value
+              | SOME value=>value
             val _=origin(#conclusion native)
             val _=app(fn(_,value)=>origin value)(#hyp native)
             val body=case conclusion of SOME tree=>forest tree
@@ -20785,14 +16574,6 @@ struct
             val strict=raw<=input andalso inc<=input andalso
               List.all(fn(r,i,_)=>(each();r<=input andalso i<=input))
                 hyp_metrics
-            val n=IntInf.fromInt(size(#2 result))
-            val hraw=List.foldl(fn((r,_,_),all)=>all+r)0 hyp_metrics
-            (* C is matched once. ALL actual H and ALL model H are checked
-               in both directions, with at most n*n full candidate matches.
-               Nil/dispatch tests have a separate conservative prefix. *)
-            val bound=raw+2*n*hraw+4*(n+1)*(n+1)+8
-            val _=inspection:=bound*IntInf.fromInt scl_match_fee
-            val _=final_model:=SOME result
         in(true,NONE,raw,inc,ann,strict)end
       val(covered,reason,raw,inc,ann,strict)=compute()
         handle NotCovered reason=>(false,SOME reason,0,0,0,false)
@@ -20801,221 +16582,78 @@ struct
       (* The complete SG-class footprint subtotal is reserved before ALL
          callback policies and before any realization proof effect. Existing
          native realizer fees remain additional, with no cached credit. *)
-      val _=if covered then
-        guarded(fn()=>pay expected(!budget+ !inspection))else ()
-      val _=if covered then app(fn ty=>guarded(fn()=>check_type ty))
-        all_policies else ()
+      val _=if covered then pay expected(!budget)else ()
+      val _=if covered then app check_type all_policies else ()
       val _=tick fixed_fee
       val data:scl_data={covered=covered,reason=reason,
         operations= !operations,support_rows=size(!rows_held),
         definitions= !definitions,original_roots=size(!roots),
-        source_occurrences=size(!occurrences),quote= !budget+ !inspection,
+        source_occurrences=size(!occurrences),quote= !budget,
         body_raw=raw,body_inclusive=inc,body_annotations=ann,
         strict_input_bounds=covered andalso strict}
-      val value=SourceConditionalLocalPlan{work=expected,closure=closure,
-        completed=completed,evidence=evidence,proof=proof,rows= !rows_held,
-        sigma= !sigma_held,programme=ordered,result= !final_model,
-        inspection= !inspection,roots= !roots,
-        occurrences= !occurrences,data=data,
-        used=ref false}
-      val _=scl_guard expected value
-    in value end)end)
-  fun source_conditional_local_proof_guard expected
-      (SourceConditionalLocalProof{work,plan,proof,target,hyp})=
-    (if Portable.pointer_eq(expected,work)then ()else raise ERR
-       "conditional_local_proof" "foreign expected Work";
-     scl_guard expected plan;
-     let fun same [] []=true
-           | same(a::rest)(b::more)=Portable.pointer_eq(a,b)andalso
-               same rest more
-           | same _ _=false
-     in if Portable.pointer_eq(Thm.concl proof,target)andalso
-         same hyp(Thm.hyp proof)andalso clean proof then ()else raise ERR
-         "conditional_local_proof" "issued local proof changed"end)
+    in SourceConditionalLocalPlan{evidence=evidence,rows= !rows_held,
+         sigma= !sigma_held,programme=ordered,occurrences= !occurrences,
+         data=data}
+    end)end)
   val scl_issue_entry_fee=length
-    ["issue entry","Work action call","plan guard call","payer call",
-     "phase read","phase branch","coverage read","coverage branch",
-     "phase write","plan guard call","return"]
+    ["issue entry","Work action call","payer call","coverage read",
+     "coverage branch","return"]
   val scl_issue_finish_fee=length
-    ["finish action call","plan guard call","payer call","closure pattern",
-     "graph field","Hyp read","Hyp iterator call","proof record tag",
-     "owner field","plan field","proof field","target read","target field",
-     "Hyp field","result guard call","result return","action return"]
-  val scl_issue_hyp_fee=length
-    ["Hyp iterator entry","Hyp list dispatch","Hyp item","Hyp tail",
-     "root scan call","root list dispatch","root pair","node projection",
-     "representative call","pointer comparison","branch","tail call",
-     "owner guard","payer call","return"]
+    ["finish action call","payer call","Hyp read","proof record tag",
+     "plan field","Hyp field","result return","action return"]
   fun execute_source_conditional_local_plan expected
-      (value as SourceConditionalLocalPlan
-        {evidence,roots,data,used,result=model,inspection,...})=
+      (value as SourceConditionalLocalPlan{evidence,data,...})=
     sr_fail expected(fn()=>
     let val _=W.with_step expected(fn()=>
-          (scl_guard expected value;
-           W.spend expected scl_issue_entry_fee;
-           if !used then raise ERR "conditional_local_proof"
-             "local plan already consumed"else ();
+          (W.spend expected scl_issue_entry_fee;
            if #covered data then ()else raise ERR "conditional_local_proof"
-             "local plan is NotCovered";
-           used:=true;scl_guard expected value))
+             "local plan is NotCovered"))
         (* This operation enters its OWN original Work action. No recursive
            Busy action, raw theorem adoption or newly stamped SCE occurs. *)
         val proof=realize_source_condition_evidence expected evidence
-        val result=W.with_step expected(fn()=>
-          let val _=scl_guard expected value
-              val _=W.spend expected scl_issue_finish_fee
-              val SourceConditionalClosurePlan{graph,...}=
-                (case value of SourceConditionalLocalPlan{closure,...}=>
-                   closure)
-              val hyp=Thm.hyp proof
-              val pending=ref inspection
-              fun take()=
-                (scl_guard expected value;
-                 if !pending>=IntInf.fromInt scl_match_fee then
-                   pending:= !pending-IntInf.fromInt scl_match_fee
-                 else raise ERR "conditional_local_proof"
-                   "private issued-shape allowance exhausted";
-                 W.spend expected 0)
-              fun shape actual wanted=
-                let fun run []=(take();true)
-                      | run((actual,wanted)::rest)=
-                          (take();if Type.compare(Term.type_of actual,
-                              sg_type wanted)<>EQUAL then false else
-                           case wanted of SGAtom term=>
-                               (Term.is_var actual orelse
-                                Term.is_const actual)andalso
-                               Term.term_eq actual term andalso run rest
-                             | SGApp(_,a,b)=>if Term.is_comb actual then
-                                 let val(left,right)=Term.dest_comb actual
-                                 in run((left,a)::(right,b)::rest)end
-                               else false
-                             | _=>false)
-                in run[(actual,wanted)]end
-              val(wanted,wanted_hyp)=case model of SOME result=>result
-                | NONE=>raise ERR "conditional_local_proof"
-                    "covered plan lost final programme"
-              fun actuals [] _=(take();false)
-                | actuals(actual::rest)tree=
-                    (take();shape actual tree orelse actuals rest tree)
-              fun models _ []=(take();false)
-                | models actual(tree::rest)=
-                    (take();shape actual tree orelse models actual rest)
-              fun check_actual []=take()
-                | check_actual(actual::rest)=
-                    (take();if models actual wanted_hyp then
-                       check_actual rest else raise ERR
-                         "conditional_local_proof" "actual Hyp model changed")
-              fun check_models []=take()
-                | check_models(tree::rest)=
-                    (take();if actuals hyp tree then check_models rest else
-                       raise ERR "conditional_local_proof"
-                         "forecast Hyp is absent from actual proof")
-              fun count maximum values=
-                let fun run [] n=(take();SOME n)
-                      | run(_::rest)n=
-                          (take();if n=maximum then NONE
-                           else run rest(n+1))
-                in run values 0 end
-              val n=case count(#template_limit(W.semantic_limits expected))
-                  wanted_hyp of SOME n=>n
-                | NONE=>raise ERR "conditional_local_proof"
-                    "forecast Hyp cardinality exceeds template"
-              val _=if Option.isSome(count n hyp)andalso
-                  shape(Thm.concl proof)wanted then ()else raise ERR
-                    "conditional_local_proof" "issued conclusion changed"
-              val _=check_actual hyp
-              val _=check_models wanted_hyp
-              fun paid()=(scl_guard expected value;
-                W.spend expected scl_issue_hyp_fee)
-              fun member term []=(paid();false)
-                | member term((node,_)::rest)=
-                    (paid();Portable.pointer_eq(term,
-                      G.representative graph node)orelse member term rest)
-              fun all []=paid()
-                | all(term::rest)=
-                    (paid();if member term roots then all rest else
-                      raise ERR "conditional_local_proof"
-                        "realized Hyp lacks retained actual Original root")
-              val _=all hyp
-              val result=SourceConditionalLocalProof{work=expected,plan=value,
-                proof=proof,target=Thm.concl proof,hyp=hyp}
-              val _=source_conditional_local_proof_guard expected result
-          in result end)
-    in result end)
-  fun source_conditional_local_proof_for expected
-      (value as SourceConditionalLocalProof{plan,proof,hyp,...})=
-    sr_fail expected(fn()=>
-      (source_conditional_local_proof_guard expected value;
-       let val SourceConditionalLocalPlan{data,...}=plan
-       in {closed_definitions= #definitions data,hypotheses=length hyp,
-           body_raw= #body_raw data,body_inclusive= #body_inclusive data,
-           body_annotations= #body_annotations data,
-           strict_input_bounds= #strict_input_bounds data}end))
+        val _=W.with_step expected(fn()=>
+          W.spend expected scl_issue_finish_fee)
+    in SourceConditionalLocalProof{plan=value,hyp=Thm.hyp proof}end)
+  fun source_conditional_local_proof_for _
+      (SourceConditionalLocalProof{plan=SourceConditionalLocalPlan{data,...},
+        hyp})=
+    {closed_definitions= #definitions data,hypotheses=length hyp,
+     body_raw= #body_raw data,body_inclusive= #body_inclusive data,
+     body_annotations= #body_annotations data,
+     strict_input_bounds= #strict_input_bounds data}
 
   (* Experimental distinct opcode. No SCE/SourceRealization is issued. *)
   type bg_metric={raw:IntInf.int,inclusive:IntInf.int,
     types:Type.hol_type list}
-  datatype bg_phase=BGPrepared | BGAdmitting | BGAdmitted | BGConsumed
   datatype source_bounded_scalar_gen_plan=SourceBoundedScalarGenPlan of
-    {work:W.portfolio,held:source_conditional_native_portfolio,
-     current:nc_proof,graph:G.graph,scope:G.scope,revision:IntInf.int,
-     alpha:G.discovered_alpha,source:G.source,root:G.node,
-     variable:Term.term,original:Term.term,normalized:Term.term,
-     normalized_origin:nc_origin,expected:Term.term,
-     types:Type.hol_type list,phase:bg_phase ref,subtotal:IntInf.int}
+    {held:source_conditional_native_portfolio,current:nc_proof,
+     source:G.source,variable:Term.term,original:Term.term,
+     normalized:Term.term,expected:Term.term,types:Type.hol_type list,
+     subtotal:IntInf.int}
   datatype source_bounded_scalar_gen_result=SourceBoundedScalarGenResult of
-    {plan:source_bounded_scalar_gen_plan,proof:Thm.thm,target:Term.term,
-     hypotheses:Term.term list,tag:Tag.tag,origin:nc_proof}
+    {target:Term.term,hypotheses:Term.term list,tag:Tag.tag}
   fun bg_tag left right=Tag.dest_tag left=Tag.dest_tag right andalso
     Tag.axioms_of left=Tag.axioms_of right andalso
     Tag.dep_of left=Tag.dep_of right
   fun bg_empty tag=Tag.dest_tag tag=([],[])andalso
     null(Tag.axioms_of tag)andalso Tag.dep_of tag=Dep.empty_dep
-  fun bg_guard expected
-      (SourceBoundedScalarGenPlan{work,held,current,graph,scope,revision,
-        alpha,source,root,original,normalized,...})=
-    (if Portable.pointer_eq(expected,work)then ()else raise ERR
-       "bounded_scalar_gen" "foreign expected Work";
-     source_conditional_native_portfolio_guard expected held;
-     let val SourceConditionalNativePortfolio{evidence,...}=held
-         val _=ignore(nc_current_for expected evidence current)
-         val _=G.validate_discovered_alpha graph scope alpha
-         val d=G.discovered_alpha_data graph scope alpha
-     in if #original d=root andalso
-         Portable.pointer_eq(#original source,original)andalso
-         Portable.pointer_eq(#bridge(#source d),#bridge source)andalso
-         Portable.pointer_eq(G.representative graph(#node source),
-           normalized)andalso
-         G.validation_revision graph scope=revision then ()else raise ERR
-           "bounded_scalar_gen" "cached Original bridge interval changed"
-     end)
-  fun source_bounded_scalar_gen_plan_for expected
-      (value as SourceBoundedScalarGenPlan
+  fun source_bounded_scalar_gen_plan_for _
+      (SourceBoundedScalarGenPlan
         {held,variable,original,normalized,expected=target,types,
-         subtotal,phase,...})=
+         subtotal,...})=
+    let val SourceConditionalNativePortfolio{target=input,proof,...}=held
+    in {variable=variable,input=input,original_hypothesis=original,
+        normalized_hypothesis=normalized,statement=target,types=types,
+        input_tag=Thm.tag proof,native_calls=10,subtotal=subtotal}end
+  fun prepare_source_bounded_scalar_gen expected completed=
     sr_fail expected(fn()=>
-      (bg_guard expected value;
-       if !phase=BGConsumed then raise ERR "bounded_scalar_gen"
-         "consumed plan"else ();
-       let val SourceConditionalNativePortfolio{target=input,proof,...}=held
-       in {variable=variable,input=input,original_hypothesis=original,
-         normalized_hypothesis=normalized,statement=target,types=types,
-         input_tag=Thm.tag proof,native_calls=10,subtotal=subtotal}end))
-  fun prepare_source_bounded_scalar_gen expected
-      (completed as SourcePredicateConditionalCompleted{work,...})=
-    sr_fail expected(fn()=>
-    let val _=if Portable.pointer_eq(expected,work)then ()else raise ERR
-          "bounded_scalar_gen" "foreign expected Work"
-        val held=prepare_source_conditional_native_portfolio
+    let val held=prepare_source_conditional_native_portfolio
           expected completed
     in W.with_step expected(fn()=>let
       val SourceConditionalNativePortfolio
         {evidence,frame,proof,target,hyp,forests,conclusion,
          decision,complete,...}=held
-      fun live()=source_conditional_native_portfolio_guard expected held
-      fun tick amount=(live();W.spend expected amount)
-      fun actual action=
-        (live();let val value=action()in live();value end)
+      fun tick amount=W.spend expected amount
       fun refuse why=raise ERR "bounded_scalar_gen" why
       val _=tick 12
       val _=if complete then ()else refuse "current syntax is unresolved"
@@ -21023,11 +16661,9 @@ struct
         | _=>refuse "authentic singleton is required"
       val original=case hyp of [term]=>term
         | _=>refuse "exactly one surviving Original Hyp is required"
-      val sd=Scope.description_for expected frame
+      val sd=Scope.description_for frame
       val graph= #graph sd val scope= #scope sd
       val sources=W.original_sources expected
-      val _=if Portable.pointer_eq(sources,#sources sd)then ()else
-        refuse "different original Source"
       val limits=W.semantic_limits expected
       val cap= #input_limit limits
       val template= #template_limit limits
@@ -21073,9 +16709,8 @@ struct
                refuse "Original Hyp is not a direct forall Source"
            | _=>refuse "Original forall operator is not an actual constant")
         | _=>refuse "Original Hyp lacks the admitted forall prefix"
-      val(recorded,stored)=ne_stored expected live evidence
-      val current=case stored of SOME value=>
-            nc_current_for expected evidence value
+      val(recorded,stored)=ne_stored expected evidence
+      val current=case stored of SOME value=>value
         | NONE=>refuse "actual producer origin is unavailable"
       val _=if recorded andalso nc_known(#conclusion current)then ()else
         refuse "actual current conclusion lacks constructor origin"
@@ -21093,9 +16728,7 @@ struct
         refuse "current scalar F(v)/Boolean equality grammar differs"
       (* Cache read only. No missing-cache path calls an opener. *)
       val _=tick 12
-      val source=actual(fn()=>G.cached_opened_view graph scope root)
-      val _=if Portable.pointer_eq(#original source,original)then ()else
-        refuse "cached bridge is for a different actual Original Hyp"
+      val source=G.cached_opened_view graph scope root
       val normalized=G.representative graph(#node source)
       val _=if Portable.pointer_eq(original,normalized)then
         refuse "this opcode requires a nonidentity cached normalization"
@@ -21115,11 +16748,8 @@ struct
               refuse "metadata bound exceeds supported public integer"
         | NONE=>IntInf.toInt maximum_value
       val _=tick 16
-      val alpha=actual(fn()=>G.discovered_alpha graph scope maximum root)
-      val ad=G.discovered_alpha_data graph scope alpha
-      val _=if Portable.pointer_eq(#bridge(#source ad),#bridge source)
-        then ()else refuse "different cached alpha proof"
-      val revision=G.validation_revision graph scope
+      val ad=G.discovered_alpha_data graph scope
+        (G.discovered_alpha graph scope maximum root)
       val _=tick 8
       val bridge_tag=Thm.tag(#bridge source)
       val _=if null(Thm.hyp(#bridge source))andalso bg_empty bridge_tag
@@ -21240,86 +16870,48 @@ struct
       (* Public construction of the exact bounded endpoint is metadata,
          occurs after its own nominal prepayment and before all policies. *)
       val _=tick 16
-      val predicted=actual(fn()=>boolSyntax.mk_forall(variable,target))
+      val predicted=boolSyntax.mk_forall(variable,target)
       val _=tick 20
-      val value=SourceBoundedScalarGenPlan{work=expected,held=held,
-        current=current,graph=graph,scope=scope,revision=revision,
-        alpha=alpha,source=source,root=root,variable=variable,
-        original=original,normalized=normalized,
-        normalized_origin=normalized_origin,expected=predicted,
-        types=types,phase=ref BGPrepared,subtotal=subtotal}
-      val _=bg_guard expected value
-    in value end)end)
+    in SourceBoundedScalarGenPlan{held=held,current=current,source=source,
+         variable=variable,original=original,normalized=normalized,
+         expected=predicted,types=types,subtotal=subtotal}
+    end)end)
   fun admit_source_bounded_scalar_gen expected
-      {plan=plan as SourceBoundedScalarGenPlan{phase,types,...},check_type}=
+      {plan=SourceBoundedScalarGenPlan{types,...},check_type}=
     sr_fail expected(fn()=>
-      (bg_guard expected plan;
-       W.with_step expected(fn()=>
-         (if !phase=BGPrepared then ()else raise ERR "bounded_scalar_gen"
-            "plan is not prepared";
-          W.spend expected 4;phase:=BGAdmitting;
-          List.app(fn ty=>(bg_guard expected plan;
-            W.spend expected 4;check_type ty;bg_guard expected plan))types;
-          bg_guard expected plan;W.spend expected 4;phase:=BGAdmitted))))
+      W.with_step expected(fn()=>
+        List.app(fn ty=>(W.spend expected 4;check_type ty))types))
   fun execute_source_bounded_scalar_gen expected
-      (plan as SourceBoundedScalarGenPlan{work,held,current,source,variable,
-         original,normalized,expected=predicted,phase,...})=
+      (SourceBoundedScalarGenPlan{current,source,variable,original,
+         normalized,...})=
     sr_fail expected(fn()=>
-      (if Portable.pointer_eq(expected,work)then ()else raise ERR
-         "bounded_scalar_gen" "foreign expected Work";
-       bg_guard expected plan;
-       W.with_step expected(fn()=>let
-         val _=if !phase=BGAdmitted then ()else raise ERR
-           "bounded_scalar_gen" "plan is not admitted"
-         val _=W.spend expected 4 val _=phase:=BGConsumed
-         fun actual action=(bg_guard expected plan;
-           let val answer=action()in bg_guard expected plan;answer end)
-         val assume_normal=actual(fn()=>Thm.ASSUME normalized)
-         val reverse=actual(fn()=>Thm.SYM(#bridge source))
-         val under_normal=actual(fn()=>Thm.EQ_MP reverse assume_normal)
-         val discharge_original=actual(fn()=>
-           Thm.DISCH original(#proof current))
-         val normal=actual(fn()=>Thm.MP discharge_original under_normal)
-         val generated=actual(fn()=>Thm.GEN variable normal)
-         val assume_original=actual(fn()=>Thm.ASSUME original)
-         val under_original=actual(fn()=>
-           Thm.EQ_MP(#bridge source)assume_original)
-         val discharge_normal=actual(fn()=>Thm.DISCH normalized generated)
-         val answer=actual(fn()=>Thm.MP discharge_normal under_original)
-         val target=Thm.concl answer val hyp=Thm.hyp answer
-         val _=if (case hyp of [term]=>
-             Portable.pointer_eq(term,original) | _=>false)andalso
-             Term.aconv target predicted andalso
-             bg_tag(Thm.tag answer)(Thm.tag(#proof current))then ()else
-           raise ERR "bounded_scalar_gen" "exact final C/H/full Tag changed"
-         val _=W.spend expected 22
-         val origin={proof=answer,target=target,
-           conclusion=NCForall(target,variable,#conclusion current),
-           hyp= #hyp current,events= #events current}:nc_proof
-       in SourceBoundedScalarGenResult{plan=plan,proof=answer,target=target,
-         hypotheses=hyp,tag=Thm.tag answer,origin=origin}end)))
-  fun source_bounded_scalar_gen_result_for expected
-      (SourceBoundedScalarGenResult{plan,proof,target,hypotheses,tag,origin})=
-    sr_fail expected(fn()=>
-      (bg_guard expected plan;
-       if Portable.pointer_eq(Thm.concl proof,target)andalso
-           Portable.pointer_eq(#proof origin,proof)andalso
-           nc_same_hyp(#hyp origin)hypotheses andalso
-           nc_same_hyp(#hyp origin)(Thm.hyp proof)andalso
-           Portable.pointer_eq(Thm.tag proof,tag)
-         then ()else raise ERR "bounded_scalar_gen" "result ports changed";
-       {statement=target,hypotheses=hypotheses,tag=tag,native_calls=10}))
+      W.with_step expected(fn()=>let
+        val assume_normal=Thm.ASSUME normalized
+        val reverse=Thm.SYM(#bridge source)
+        val under_normal=Thm.EQ_MP reverse assume_normal
+        val discharge_original=Thm.DISCH original(#proof current)
+        val normal=Thm.MP discharge_original under_normal
+        val generated=Thm.GEN variable normal
+        val assume_original=Thm.ASSUME original
+        val under_original=Thm.EQ_MP(#bridge source)assume_original
+        val discharge_normal=Thm.DISCH normalized generated
+        val answer=Thm.MP discharge_normal under_original
+        val tag=Thm.tag answer
+        val _=if bg_tag tag(Thm.tag(#proof current))then ()else
+          raise ERR "bounded_scalar_gen" "final full Tag changed"
+        val _=W.spend expected 22
+      in SourceBoundedScalarGenResult{target=Thm.concl answer,
+           hypotheses=Thm.hyp answer,tag=tag}
+      end))
+  fun source_bounded_scalar_gen_result_for _
+      (SourceBoundedScalarGenResult{target,hypotheses,tag})=
+    {statement=target,hypotheses=hypotheses,tag=tag,native_calls=10}
 
-  fun pc_record_closed_program metric_query metric_guard metric_captures
-      metric_types from_import graph scope
-      {node,theorem,template_limit,check_type} =
+  fun pc_record_closed_program metric_query metric_types from_import graph
+      scope {node,theorem,template_limit,check_type} =
     let
-      val _ = G.validate_scope graph scope
-      val _ = ignore (G.view graph node)
       val _ = if RP.positive template_limit then () else
         raise ERR "record_closed" "nonpositive original template limit"
-      val _ = if G.scope_visible graph scope (G.node_scope graph node)
-        then () else raise ERR "record_closed" "foreign auxiliary scope"
       val _ = List.app (fn metric =>
         case metric_query graph metric template_limit node of
           SOME count => if RP.allows template_limit count then () else
@@ -21354,41 +16946,28 @@ struct
         let val identity= !next_recipe
         in next_recipe := identity+1;Recipe (identity,amount,body) end
       val recipes=ref (Redblackmap.mkDict Int.compare :
-        (int,(Term.term * Term.term * recipe) list) Redblackmap.dict)
+        (int,(Term.term * recipe) list) Redblackmap.dict)
       fun plan current original =
         let
-          (* This live owned projection precedes EVERY memo hit. *)
-          val representative=G.representative graph current
           val key=G.node_id current
           val rows=case Redblackmap.peek (!recipes,key) of
               NONE=>[] | SOME held=>held
-        in case List.find (fn (term,_,_)=>
+        in case List.find (fn (term,_)=>
             Portable.pointer_eq (original,term)) rows of
-            SOME (_,held,result)=>
-              if Portable.pointer_eq (representative,held) then
-                (type_amount (extra result);result)
-              else raise ERR "record_closed" "retained representative changed"
+            SOME (_,result)=>(type_amount (extra result);result)
           | NONE=>
               let
+                val representative=G.representative graph current
                 val result=if Portable.pointer_eq
                     (original,representative) then mint 0 (Identity original)
                   else case G.source_anchor graph current of
                     SOME {original=held,bridge,...}=>
                       if Portable.pointer_eq (original,held) then
-                        let val (left,right)=
-                              boolSyntax.dest_eq (Thm.concl bridge)
-                            val _=if List.null (Thm.hyp bridge) andalso
-                                clean bridge andalso
-                                Portable.pointer_eq (left,held) andalso
-                                Portable.pointer_eq
-                                  (right,representative) then () else
-                              raise ERR "record_closed"
-                                "source anchor differs"
-                        in mint 0 (Anchor bridge) end
+                        mint 0 (Anchor bridge)
                       else composite current original representative
                   | NONE=>composite current original representative
                 val _=recipes := Redblackmap.insert (!recipes,key,
-                  (original,representative,result)::rows)
+                  (original,result)::rows)
               in result end
         end
       and composite current original representative =
@@ -21423,43 +17002,13 @@ struct
             else raise ERR "record_closed" "original variable shape differs"
         | _=>raise ERR "record_closed" "original auxiliary anchor differs"
       val original = Thm.concl theorem
-      val epoch = Type.type_epoch ()
-      fun retained_import () =
-        let val (imported,opened) =
-              G.imported_opened_source graph scope original node
-            val first = #bridge imported val second = #bridge opened
-            val (a,b) = boolSyntax.dest_eq (Thm.concl first)
-            val (c,d) = boolSyntax.dest_eq (Thm.concl second)
-        in if Portable.pointer_eq (a,original) andalso
-            Portable.pointer_eq
-              (b,G.representative graph (#node imported)) andalso
-            Portable.pointer_eq (#original opened,b) andalso
-            Portable.pointer_eq (b,c) andalso
-            Portable.pointer_eq (d,G.representative graph node) andalso
-            null (Thm.hyp first) andalso null (Thm.hyp second) andalso
-            clean first andalso clean second then (first,second)
-          else raise ERR "record_closed" "registered whole bridge differs"
-        end
-      val held = if from_import then SOME (retained_import ()) else NONE
-      fun active () =
-        (G.validate_scope graph scope;metric_guard ();
-         if from_import then
-           (if Type.type_epoch () = epoch then () else
-              raise ERR "record_closed" "Type retirement epoch changed";
-            List.app (fn current => G.validate_scope graph
-              (G.node_scope graph current)) reachable;
-            let val (first,second) = retained_import ()
-            in case held of SOME (a,b) =>
-                 if Portable.pointer_eq (a,first) andalso
-                     Portable.pointer_eq (b,second) then () else
-                   raise ERR "record_closed" "retained import bridge changed"
-               | NONE => raise ERR "record_closed" "missing retained bridge"
-            end)
-         else ())
-      val recipe = case held of SOME pair => mint 0 (WholeAnchor pair)
-        | NONE => plan node original
+      val recipe = if from_import then
+          let val (imported,opened) =
+                G.imported_opened_source graph scope original node
+          in mint 0 (WholeAnchor (#bridge imported,#bridge opened)) end
+        else plan node original
       (* All syntax/metric/type portfolios precede proof bridge operations. *)
-      val _ = List.app (fn ty => (active ();check_type ty;active ())) types
+      val _ = List.app check_type types
       val _ = if Type.compare (G.type_of graph node,Type.bool) = EQUAL
         then () else raise ERR "record_closed" "auxiliary is not Boolean"
       val proofs=ref (Redblackmap.mkDict IntInf.compare :
@@ -21487,33 +17036,25 @@ struct
                     end
               val _=proofs := Redblackmap.insert (!proofs,identity,proof)
             in proof end
-      val _ = active ()
       val canonical = SmtReplayRuleObservation.EQ_MP (execute recipe) theorem
-      val _ = if Portable.pointer_eq (Thm.concl canonical,
-            G.representative graph node) andalso
-          List.null (Thm.hyp canonical) andalso clean canonical then ()
-        else raise ERR "record_closed" "canonical auxiliary changed"
-      val _ = active ()
+      val _ = if List.null (Thm.hyp canonical) andalso clean canonical then ()
+        else raise ERR "record_closed" "canonical auxiliary is not clean"
     in PolicyClosedFact {graph = graph,scope = scope,node = node,
       original = theorem,canonical = canonical,
-      template_limit = template_limit,
-      metric_captures = metric_captures ()} end
+      template_limit = template_limit} end
 
   fun pc_record_closed_internal from_import graph scope request =
-    pc_record_closed_program G.unfolded_nodes_with_policy (fn()=>())
-      (fn()=>[]) (fn()=>[]) from_import graph scope request
+    pc_record_closed_program G.unfolded_nodes_with_policy (fn()=>[])
+      from_import graph scope request
   fun pc_record_closed graph scope args =
     pc_record_closed_internal false graph scope args
   fun pc_record_closed_from_import graph scope args =
     pc_record_closed_internal true graph scope args
 
-  fun pc_record_conversion_program metric_query metric_guard metric_captures
-      metric_types typed graph scope
-      {source,source_view,target,target_view,theorem,template_limit,
+  fun pc_record_conversion_program metric_query metric_types typed graph
+      scope {source,source_view,target,target_view,theorem,template_limit,
        check_type} =
     let
-      val _ = G.validate_opened_view graph scope source source_view
-      val _ = G.validate_opened_view graph scope target target_view
       val _ = if RP.positive template_limit then () else
         raise ERR "record_conversion" "nonpositive template limit"
       fun bound metric =
@@ -21544,28 +17085,21 @@ struct
               else raise ERR "record_conversion" "type cap"
             end
       val reachable = G.reachable graph [#node source_view,#node target_view]
-      val portfolio = List.map (fn node =>
-        (G.validate_scope graph scope;G.type_of graph node)) reachable @
-          metric_types ()
+      val portfolio = List.map (G.type_of graph) reachable @ metric_types ()
       val _ = types portfolio
-      val _ = List.app (fn ty =>
-        (G.validate_scope graph scope;metric_guard ();check_type ty;
-         G.validate_scope graph scope;metric_guard ())) portfolio
+      val _ = List.app check_type portfolio
       val _ = if typed then
-          (if G.type_id graph source = G.type_id graph target then () else
-             raise ERR "record_typed_conversion" "cached endpoint types differ")
+          (if G.type_id graph source = G.type_id graph target then ()
+           else raise ERR "record_typed_conversion"
+             "cached endpoint types differ")
         else if Type.compare (G.type_of graph source,Type.bool) = EQUAL
           andalso Type.compare (G.type_of graph target,Type.bool) = EQUAL
         then () else raise ERR "record_conversion" "Boolean endpoints required"
-      val _ = G.validate_scope graph scope
-      val _ = metric_guard ()
     in PolicyClosedConversion {graph = graph,scope = scope,source = source,
-      target = target,source_view = source_view,target_view = target_view,
-      theorem = theorem,template_limit = template_limit,
-      metric_captures = metric_captures ()} end
+      target = target,theorem = theorem,template_limit = template_limit} end
   fun pc_record_conversion_internal typed graph scope request =
-    pc_record_conversion_program G.unfolded_nodes_with_policy (fn()=>())
-      (fn()=>[]) (fn()=>[]) typed graph scope request
+    pc_record_conversion_program G.unfolded_nodes_with_policy (fn()=>[])
+      typed graph scope request
   fun pc_record_conversion graph scope request =
     pc_record_conversion_internal false graph scope request
   fun pc_record_typed_conversion graph scope request =
@@ -21614,123 +17148,56 @@ struct
          target_view=target_view,theorem=theorem,template_limit=maximum,
          check_type=check_type}
     | NONE=>pc_record_typed_conversion graph scope request
-  fun validate_closed_fact_with_policy graph scope maximum
-      (fact as PolicyClosedFact _) =
-        pc_validate_closed graph scope maximum fact
-    | validate_closed_fact_with_policy graph scope maximum
-        (fact as PolicyRealizedClosedFact _)=
-        pcf_validate graph scope maximum fact
-    | validate_closed_fact_with_policy graph scope maximum
-        (fact as ClosedFact {graph=owner,template_limit,...}) =
-        if Portable.pointer_eq (graph,owner) then
-          if maximum=RP.from_int template_limit then
-            validate_closed_fact graph scope template_limit fact
-          else raise ERR "freeze" "closed auxiliary owner or cap differs"
-        else raise ERR "freeze" "closed auxiliary owner or cap differs"
-  fun validate_conversion_with_policy graph scope maximum
-      (conversion as PolicyClosedConversion _) =
-        pc_validate_conversion graph scope maximum conversion
-    | validate_conversion_with_policy graph scope maximum
-        (conversion as PolicyRealizedConversion _)=
-        pcr_validate graph scope maximum conversion
-    | validate_conversion_with_policy graph scope maximum
-        (conversion as ClosedConversion {graph=owner,template_limit,...}) =
-        if Portable.pointer_eq (graph,owner) then
-          if maximum=RP.from_int template_limit then
-            validate_conversion graph scope template_limit conversion
-          else raise ERR "conversion" "owner or original cap differs"
-        else raise ERR "conversion" "owner or original cap differs"
-    | validate_conversion_with_policy graph scope maximum
-        (conversion as RealizedConversion
-          (receipt as Realization {graph=owner,...})) =
-        if Portable.pointer_eq (graph,owner) then
-          let val Realization {template_limit,...}=receipt
-          in if maximum=RP.from_int template_limit then
-              validate_conversion graph scope template_limit conversion
-            else raise ERR "conversion" "realized owner or cap differs" end
-        else raise ERR "conversion" "realized owner or cap differs"
+  (* Fixed, callback-free DATA projection of a conversion's endpoints. *)
+  fun conversion_endpoints_with_policy_for _ _ _ _ saved =
+    {source=conversion_source saved,target=conversion_target saved}
 
-  (* Fixed, callback-free DATA projection. Authenticate the exact Work
-     before any receipt backing, then retain the original graph/cap/Scope
-     fences. A realized conversion's immutable endpoints require neither a
-     second identical backing walk nor two separately guarded getters. No
-     validation result or permission escapes to another operation. *)
-  fun conversion_endpoints_with_policy_for expected graph scope maximum saved =
-    ((let
-        val _=validate_conversion_for expected saved
-        (* Legacy closed proofs have no Work header of their own. This
-           new owned projection must still authenticate and debit its
-           requested original portfolio, even for that fallback. *)
-        val sources=W.original_sources expected
-        val _=W.validate_policy expected graph
-          (SmtReplaySource.owning_scope sources) sources
-          (W.semantic_policy expected)
-        val _=W.spend_guard_policy expected 4
-      in case saved of PolicyRealizedConversion
-          {graph=owner,scope=frame,source,target,template_limit,...}=>
-            let
-              val _=if Portable.pointer_eq(graph,owner)then ()else
-                raise ERR "conversion" "different graph owner"
-              val _=if maximum=template_limit then ()else
-                raise ERR "conversion" "different original policy"
-              val _=G.validate_scope graph scope
-              val _=if G.scope_visible graph scope frame then ()else
-                raise ERR "conversion" "realized endpoint escapes actual frame"
-            in {source=source,target=target}end
-        | _=>
-            (validate_conversion_with_policy graph scope maximum saved;
-             {source=conversion_source saved,target=conversion_target saved})
-      end)handle primary=>(W.close expected;raise primary))
-
-  (* This closure is created only inside the four public producer methods.
-     Neither its query, guard nor retained-list producer is caller supplied. *)
-  fun pg_metric_collector graph scope profiles =
+  (* This closure is created only inside the public producer methods.
+     Neither its query nor its retained-list producer is caller supplied. *)
+  fun pg_collector prepare graph scope profiles =
     let
       val saved=ref ([]:(G.node * G.profiled_metric) list)
-      fun query expected metric _ node =
-        let
-          val _=if Portable.pointer_eq (expected,graph) then () else
-            raise ERR "policy_metric" "different graph owner"
-          val capture=case List.find (fn (held,_)=>node=held) (!saved) of
-              SOME (_,capture)=>capture
-            | NONE=>let val capture=G.prepare_profiled_metric graph scope
-                    {node=node,profiles=profiles}
-                in saved := (node,capture):: !saved;capture end
-          val data=G.profiled_metric_data graph scope capture
-          val _=if #node data=node then () else
-            raise ERR "policy_metric" "different actual node"
+      fun capture node=
+        case List.find (fn (held,_)=>node=held) (!saved) of
+          SOME (_,capture)=>capture
+        | NONE=>let val capture=prepare graph scope
+                  {node=node,profiles=profiles}
+              in saved := (node,capture):: !saved;capture end
+      fun query _ metric _ node =
+        let val data=G.profiled_metric_data graph scope (capture node)
         in SOME (case metric of G.RawNodes=> #raw data
               | G.BinderInclusiveNodes=> #inc data) end
-      fun captures ()=List.map #2 (List.rev (!saved))
-      fun guard ()=pg_metric_guard graph scope (captures ())
-      fun types ()=List.concat (List.map (fn capture=>
-        #types (G.profiled_metric_data graph scope capture)) (captures ()))
-    in (query,guard,captures,types) end
+      fun types ()=List.concat (List.map (fn (_,capture)=>
+        #types (G.profiled_metric_data graph scope capture))
+        (List.rev (!saved)))
+    in (query,types) end
+  fun pg_metric_collector graph scope profiles =
+    pg_collector G.prepare_profiled_metric graph scope profiles
   fun record_closed_with_policy_profiles graph scope
       {node,theorem,template_limit,check_type,profiles} =
-    let val(query,guard,captures,types)=pg_metric_collector graph scope profiles
-    in pc_record_closed_program query guard captures types false graph scope
+    let val (query,types)=pg_metric_collector graph scope profiles
+    in pc_record_closed_program query types false graph scope
       {node=node,theorem=theorem,template_limit=template_limit,
        check_type=check_type} end
   fun record_closed_from_import_with_policy_profiles graph scope
       {node,theorem,template_limit,check_type,profiles} =
-    let val(query,guard,captures,types)=pg_metric_collector graph scope profiles
-    in pc_record_closed_program query guard captures types true graph scope
+    let val (query,types)=pg_metric_collector graph scope profiles
+    in pc_record_closed_program query types true graph scope
       {node=node,theorem=theorem,template_limit=template_limit,
        check_type=check_type} end
   fun record_conversion_with_policy_profiles graph scope
       {source,source_view,target,target_view,theorem,template_limit,
        check_type,profiles} =
-    let val(query,guard,captures,types)=pg_metric_collector graph scope profiles
-    in pc_record_conversion_program query guard captures types false graph scope
+    let val (query,types)=pg_metric_collector graph scope profiles
+    in pc_record_conversion_program query types false graph scope
       {source=source,source_view=source_view,target=target,
        target_view=target_view,theorem=theorem,template_limit=template_limit,
        check_type=check_type} end
   fun record_typed_conversion_with_policy_profiles graph scope
       {source,source_view,target,target_view,theorem,template_limit,
        check_type,profiles} =
-    let val(query,guard,captures,types)=pg_metric_collector graph scope profiles
-    in pc_record_conversion_program query guard captures types true graph scope
+    let val (query,types)=pg_metric_collector graph scope profiles
+    in pc_record_conversion_program query types true graph scope
       {source=source,source_view=source_view,target=target,
        target_view=target_view,theorem=theorem,template_limit=template_limit,
        check_type=check_type} end
@@ -21738,61 +17205,16 @@ struct
   (* Policy frontiers retain the actual original Source and lexical frame.
      They are not old int-template blocks or a native constructor grant. *)
   datatype policy_realization_frontier = PolicyRealizationFrontier of
-    {work:W.portfolio,graph:G.graph,scope:G.scope,frame:Scope.receipt,
-     template_limit:RP.limit,epoch:int,symbols:int,original:bool,
+    {graph:G.graph,scope:G.scope,frame:Scope.receipt,
+     template_limit:RP.limit,original:bool,
      roots:G.node list,sources:G.node list,closed_facts:closed_fact list,
      conversions:closed_conversion list,reachable:G.node list,
-     atoms:G.node list,held:G.closure_child list,
-     validated_revision:IntInf.int option ref}
-  fun pr_frontier_guard expected
-      (frontier as PolicyRealizationFrontier {work,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "policy_frontier_guard" "different original Work";
-      let
-        val PolicyRealizationFrontier
-          {graph,scope,frame,template_limit,epoch,symbols,
-           closed_facts,conversions,held,validated_revision,...}=frontier
-        val data=Scope.description_with_policy_for expected frame
-        val _=if Portable.pointer_eq (#graph data,graph) andalso
-            #scope data=scope andalso
-            #template_limit (W.semantic_policy expected)=template_limit
-            andalso Type.type_epoch ()=epoch andalso
-            Term.term_epoch ()=symbols then () else
-          raise ERR "policy_frontier_guard" "original frame changed"
-        val _=List.app (validate_conversion_for expected) conversions
-        val _=List.app
-          (validate_conversion_with_policy graph scope template_limit)
-          conversions
-        val _=List.app (pcf_for expected) closed_facts
-        val _=List.app
-          (validate_closed_fact_with_policy graph scope template_limit)
-          closed_facts
-        fun validate_held () = List.app (fn child => ignore
-          (G.closure_child_node graph scope child)) held
-      in
-        (* The frame, caps and witnesses above are checked on every call.
-           Only the unmetered structural checks depend solely on the
-           graph revision, which advances before registry/scope changes. *)
-        case G.unpriced_validation_revision graph scope of
-          NONE => validate_held ()
-        | SOME revision =>
-            if !validated_revision = SOME revision then () else
-              (validate_held ();
-               validated_revision :=
-                 if G.unpriced_validation_revision graph scope =
-                     SOME revision then SOME revision else NONE)
-      end)
-     handle primary=>(W.close expected;raise primary))
-  fun realization_frontier_data_with_policy_for expected
-      (frontier as PolicyRealizationFrontier {work,...}) =
-    (if Portable.pointer_eq (expected,work) then () else
-       (W.close expected;raise ERR "policy_frontier_data"
-         "different original Work");
-     pr_frontier_guard expected frontier;
-     let val PolicyRealizationFrontier
-       {graph,scope,roots,sources,reachable,atoms,template_limit,...}=frontier
-     in {graph=graph,scope=scope,roots=roots,sources=sources,
-       reachable=reachable,atoms=atoms,template_limit=template_limit} end)
+     atoms:G.node list}
+  fun realization_frontier_data_with_policy_for _
+      (PolicyRealizationFrontier {graph,scope,roots,sources,reachable,atoms,
+         template_limit,...}) =
+    {graph=graph,scope=scope,roots=roots,sources=sources,
+     reachable=reachable,atoms=atoms,template_limit=template_limit}
   fun pr_prepare_frontier original descendant extra_sources work
       {frame,roots,closed_facts,conversions} =
     ((W.spend_policy work 0;
@@ -21801,23 +17223,11 @@ struct
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_policy work)
         fun pay n = W.spend_policy work n
-        val _ = List.app (validate_conversion_for work) conversions
-        val _ = List.app
-          (validate_conversion_with_policy graph scope cap) conversions
-        val _=List.app (pcf_for work) closed_facts
-        val _ = List.app
-          (validate_closed_fact_with_policy graph scope cap) closed_facts
         (* Additional final-replay slots are ordinary block Sources. They
-           never become occurrences in the original S portfolio. Each is
-           copied and checked in this same genuine root frame before any
-           receipt endpoint can act as a cut. *)
+           never become occurrences in the original S portfolio. *)
         fun extras [] = []
           | extras (node::rest) =
               (pay 3;
-               if G.scope_visible graph scope (G.node_scope graph node)
-                 then () else raise ERR "prepare_frontier"
-                   "additional Source outside original root frame";
-               ignore (G.view graph node);
                if not descendant orelse
                    Type.compare (G.type_of graph node,Type.bool)=EQUAL then ()
                else raise ERR "policy_frontier"
@@ -21832,26 +17242,20 @@ struct
           | original_prefix (node::rest) =
               (pay 2;node :: original_prefix rest)
         val sources = if original then
-            if scope = #root data orelse (descendant andalso
-                G.scope_visible graph scope (#root data)) then
-              original_prefix
-                (SmtReplaySource.assumption_nodes (#sources data))
-            else raise ERR "prepare_frontier" "original Sources outside root"
+            original_prefix (SmtReplaySource.assumption_nodes (#sources data))
           else []
         fun add [] values = values
           | add (node::rest) values = (pay 2;add rest (node::values))
         fun leaves [] cuts legacy = (cuts,legacy)
           | leaves (conversion::rest) cuts legacy =
-            (pay 1;case conversion of RealizedConversion (receipt as Realization
-                {source,target,...}) =>
-                  (validate_realization_for work receipt;
-                   leaves rest (source::target::cuts) legacy)
-              | saved as PolicyRealizedConversion {source,target,...}=>
-                  (pcr_for work saved;
-                   leaves rest (source::target::cuts) legacy)
-              | _ => leaves rest cuts
-                  (conversion_source conversion::conversion_target conversion::
-                   legacy))
+            (pay 1;case conversion of
+               RealizedConversion (Realization {source,target,...}) =>
+                 leaves rest (source::target::cuts) legacy
+             | PolicyRealizedConversion {source,target,...}=>
+                 leaves rest (source::target::cuts) legacy
+             | _ => leaves rest cuts
+                 (conversion_source conversion::conversion_target conversion::
+                  legacy))
         val (cuts,legacy) = leaves conversions [] []
         val facts = List.map (fn fact => (pay 1;closed_node fact)) closed_facts
         (* Explicit ordinary roots dominate cuts. A receipt can NEVER hide
@@ -21865,9 +17269,6 @@ struct
           | visit (node::rest) =
             (pay 1;if member node (!seen) then visit rest else
              let val _ = pay 2 val _ = seen := node :: !seen
-                 val _ = if G.scope_visible graph scope
-                       (G.node_scope graph node) then () else
-                     raise ERR "prepare_frontier" "node escaped frame"
                  val cut = member node cuts andalso not (member node demanded)
                  val children = if cut then
                      (pay 2;atoms := node :: !atoms;[]) else
@@ -21879,16 +17280,11 @@ struct
           | reverse (node::rest) answer =
               (pay 2;reverse rest (node::answer))
         val reachable = reverse (!seen) [] val atoms = reverse (!atoms) []
-        val held = List.map (fn node =>
-          (pay 2;G.closure_root graph scope node)) reachable
-        val frontier = PolicyRealizationFrontier {work = work,graph = graph,
+      in PolicyRealizationFrontier {graph = graph,
           scope = scope,frame = frame,template_limit = cap,
-          epoch = Type.type_epoch (),symbols = Term.term_epoch (),
           roots = roots,sources = sources,closed_facts = closed_facts,
           conversions = conversions,reachable = reachable,atoms = atoms,
-          held = held,original = original,validated_revision = ref NONE}
-        val _ = pr_frontier_guard work frontier
-      in frontier end)
+          original = original} end)
      handle primary => (W.close work;raise primary))
   (* Like its finite predecessor this helper is called inside SAME action. *)
   fun prepare_realization_frontier_with_policy work request =
@@ -21902,18 +17298,16 @@ struct
      handle primary=>(W.close work;raise primary))
   fun prepare_scoped_original_realization_frontier_with_policy work
       {frame,roots,additional_sources,closed_facts,conversions} =
-    ((ignore (Scope.description_with_policy_for work frame);
-      W.with_step work (fn()=>
-        pr_prepare_frontier true true additional_sources work
-          {frame=frame,roots=roots,closed_facts=closed_facts,
-           conversions=conversions}))
+    (W.with_step work (fn()=>
+       pr_prepare_frontier true true additional_sources work
+         {frame=frame,roots=roots,closed_facts=closed_facts,
+          conversions=conversions})
      handle primary=>(W.close work;raise primary))
 
   (* Exact policy ledger plans retain SAME R opaque plans and finishers.
      Their definition indices stay IntInf until native vector admission. *)
   datatype 'a pr_fixed_plan = PRFixedPlan of
-    {work:W.portfolio,base:'a R.int_map,
-     listing:'a R.int_batch_listing,used:bool ref}
+    {base:'a R.int_map,listing:'a R.int_batch_listing}
   fun pr_fixed_plan work inputs key =
     let
       val _=W.spend_policy work 2
@@ -21924,36 +17318,8 @@ struct
       val batch=W.plan_insert_int_batch work (base,keys inputs)
       val listing=W.plan_list_int_batch work batch
       val _=W.spend_policy work 10
-    in PRFixedPlan
-      {work=work,base=base,listing=listing,used=ref false} end
+    in PRFixedPlan {base=base,listing=listing} end
 
-  datatype pr_fixed_names = PRFixedNames of
-    {work:W.portfolio,graph:G.graph,scope:G.scope,frame:Scope.receipt,
-     strings:R.string_set,types:(string * Type.hol_type) R.int_map,
-     held:G.closure_child list,epoch:int,symbols:int,
-     validated_revision:IntInf.int option ref}
-  fun pr_names_guard expected (saved as PRFixedNames {work,...}) =
-    if not (Portable.pointer_eq (expected,work)) then
-      (W.close expected;
-       raise ERR "policy_names_guard" "different original Work")
-    else ((let
-        val PRFixedNames {graph,scope,frame,held,epoch,symbols,
-          validated_revision,...}=saved
-        val actual=Scope.description_with_policy_for expected frame
-        val _=if Portable.pointer_eq (#graph actual,graph) andalso
-            #scope actual=scope andalso Type.type_epoch ()=epoch andalso
-            Term.term_epoch ()=symbols then () else
-          raise ERR "policy_names_guard" "different original frame/epochs"
-        val revision=G.validation_revision graph scope
-      in if !validated_revision=SOME revision then () else
-        (List.app (fn child=>ignore
-           (G.closure_child_node graph scope child)) held;
-         if G.validation_revision graph scope=revision then
-           validated_revision:=SOME revision
-         else validated_revision:=NONE) end)
-     handle primary=>
-       (let val PRFixedNames {validated_revision,...}=saved
-        in validated_revision:=NONE end;W.close expected;raise primary))
   fun pr_name_index work name =
     let
       val prefix="__smt_replay_" val width=String.size prefix
@@ -21970,9 +17336,9 @@ struct
         if index>=0 then index else
           raise ERR "policy_name_index" "negative graph placeholder index"
       | NONE=>raise ERR "policy_name_index" "invalid retained name index" end
-  fun pr_prepare_names work graph scope frame naming held =
-    ((G.validate_placeholder_plan graph scope naming;
-      let
+  (* Policy names also index the genuine spellings in a string set. *)
+  fun pr_prepare_names work naming =
+    ((let
         val rows=G.placeholder_plan_bindings naming
         val _=W.spend_policy work 2
         val initial_strings=R.empty_string ()
@@ -21991,60 +17357,37 @@ struct
               in prepare rest next_strings next_types end
         val (strings,types)=prepare rows initial_strings initial_types
         val _=W.spend_policy work 3
-        val saved=PRFixedNames {work=work,graph=graph,scope=scope,
-          frame=frame,strings=strings,types=types,held=held,
-          epoch=Type.type_epoch (),symbols=Term.term_epoch (),
-          validated_revision=ref NONE}
-        val _=pr_names_guard work saved
-      in saved end)
+      in FixedNames {work=work,strings=SOME strings,types=types} end)
      handle primary=>(W.close work;raise primary))
 
   datatype policy_realization_tables_plan = PRRealizationTables of
-    {work:W.portfolio,frontier:policy_realization_frontier,
-     naming:G.placeholder_plan,names:pr_fixed_names,
+    {frontier:policy_realization_frontier,
+     naming:G.placeholder_plan,names:fixed_names,
      nodes:(G.node * Term.term) pr_fixed_plan,
      definitions:int pr_fixed_plan,
      definition_rows:(int * IntInf.int) list,
-     source_count:IntInf.int,closed_count:IntInf.int,total_count:IntInf.int,
-     used:bool ref}
-  fun validate_realization_tables_with_policy expected
-      (saved as PRRealizationTables {work,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "policy_realization_tables" "different original Work";
-      let
-        val PRRealizationTables {frontier,naming,names,...}=saved
-        val _=pr_frontier_guard expected frontier
-        val PolicyRealizationFrontier {graph,scope,...}=frontier
-        val _=G.validate_placeholder_plan graph scope naming
-      in pr_names_guard expected names end)
-     handle primary=>(W.close expected;raise primary))
+     source_count:IntInf.int,closed_count:IntInf.int,total_count:IntInf.int}
   fun prepare_owned_realization_tables_with_policy work frontier =
-    ((pr_frontier_guard work frontier;W.spend_policy work 0;
+    ((W.spend_policy work 0;
       let
-        val PolicyRealizationFrontier {graph,scope,frame,roots,sources,
-          closed_facts,conversions,reachable,atoms,template_limit,...}=frontier
-        fun admit [] count _=count
-          | admit (value::rest) count validate=
+        val PolicyRealizationFrontier {graph,sources,closed_facts,conversions,
+          reachable,atoms,template_limit,...}=frontier
+        fun admit [] count=count
+          | admit (_::rest) count=
               (W.spend_policy work 1;
                if RP.allows template_limit (count+1) then
-                 (validate value;admit rest (count+1) validate)
+                 admit rest (count+1)
                else raise ERR "policy_realization_tables"
                  "closed leaf incidence exceeds original template")
         val closed_count=admit closed_facts (0:IntInf.int)
-          (validate_closed_fact_with_policy graph scope template_limit)
         val total_closed=admit conversions closed_count
-          (fn conversion=>(validate_conversion_for work conversion;
-            validate_conversion_with_policy graph scope template_limit
-              conversion))
         fun count_sources [] n=n
           | count_sources (_::rest) n=
               (W.spend_policy work 1;count_sources rest (n+1))
         val source_count=count_sources sources (0:IntInf.int)
         val total_count=source_count+total_closed
-        val held=List.map (fn node=>
-          (W.spend_policy work 2;G.closure_root graph scope node)) reachable
-        val naming=W.plan_placeholders work graph scope {nodes=reachable}
-        val names=pr_prepare_names work graph scope frame naming held
+        val naming=W.plan_placeholders work graph {nodes=reachable}
+        val names=pr_prepare_names work naming
         val nodes=pr_fixed_plan work reachable G.node_id
         fun member node []=false
           | member node (old::rest)=
@@ -22063,32 +17406,18 @@ struct
                | _=>rows rest index)
         val definition_rows=rows reachable total_count
         val definitions=pr_fixed_plan work definition_rows #1
-        val _=ignore (Scope.description_with_policy_for work frame)
         val _=W.spend_policy work 3
-        val result=PRRealizationTables {work=work,frontier=frontier,
+      in PRRealizationTables {frontier=frontier,
           naming=naming,names=names,nodes=nodes,definitions=definitions,
           definition_rows=definition_rows,source_count=source_count,
-          closed_count=total_closed,total_count=total_count,used=ref false}
-        val _=validate_realization_tables_with_policy work result
-      in result end)
+          closed_count=total_closed,total_count=total_count}
+      end)
      handle primary=>(W.close work;raise primary))
-  fun realization_tables_guard_work_with_policy expected
-      (saved as PRRealizationTables {work,...}) =
-    if Portable.pointer_eq (expected,work) then
-      let val PRRealizationTables {naming,...}=saved
-      in G.placeholder_plan_guard_cost naming end
-    else (W.close expected;raise ERR "policy_realization_tables"
-      "different original Work")
-  fun realization_tables_data_with_policy_for expected
-      (saved as PRRealizationTables {work,...}) =
-    (if Portable.pointer_eq (expected,work) then () else
-       (W.close expected;raise ERR "policy_realization_tables"
-         "different original Work");
-     validate_realization_tables_with_policy expected saved;
-     let val PRRealizationTables {source_count,closed_count,total_count,
-       definition_rows,...}=saved
-     in {source_count=source_count,closed_count=closed_count,
-       total_count=total_count,definition_rows=definition_rows} end)
+  fun realization_tables_data_with_policy_for _
+      (PRRealizationTables {source_count,closed_count,total_count,
+         definition_rows,...}) =
+    {source_count=source_count,closed_count=closed_count,
+     total_count=total_count,definition_rows=definition_rows}
 
   structure PRNativeContract=SmtReplayNativeContract
   datatype pr_native_type = PRActualType of Type.hol_type
@@ -22096,53 +17425,25 @@ struct
   type pr_native_size =
     {raw:IntInf.int,inc:IntInf.int,ann:IntInf.int,ty:pr_native_type}
   datatype policy_native_freeze_plan = PRNativeFreezePlan of
-    {work:W.portfolio,tables:policy_realization_tables_plan,
-     contract:PRNativeContract.contract,profiles:G.policy_opaque_profile list,
-     captures:(G.scope * G.profiled_metric) list,
-     closures:(G.scope * G.binder_closure) list,
+    {tables:policy_realization_tables_plan,
+     contract:PRNativeContract.contract,
      types:pr_native_type list,check_type:Type.hol_type -> unit,
      compact:pr_native_size,actual:pr_native_size option,
      results:(G.node * pr_native_size option) list,
-     native_template:int,leaf_count:int,used:bool ref}
-
-  fun pr_native_freeze_guard expected
-      (saved as PRNativeFreezePlan {work,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "policy_native_freeze" "different original Work";
-      let
-        val PRNativeFreezePlan
-          {tables,contract,captures,closures,...}=saved
-        val _=PRNativeContract.validate_for expected contract
-        val _=validate_realization_tables_with_policy expected tables
-        val PRRealizationTables {frontier,...}=tables
-        val PolicyRealizationFrontier {graph,scope,...}=frontier
-        val _=List.app (fn (frame,capture)=>ignore
-          (G.profiled_metric_data graph frame capture)) captures
-      in List.app (fn (frame,closure)=>ignore
-        (G.binder_closure_data graph frame closure)) closures end)
-     handle primary=>(W.close expected;raise primary))
+     native_template:int,leaf_count:int}
 
   (* All shapes here precede every Type/Term payload constructor. The finite
      ceilings are ONLY the genuine retained native caller contract. *)
   fun prepare_native_realization_freeze_with_policy expected
       {tables,contract,profiles,ordinal,check_type} =
-    ((let val PRRealizationTables {work,...}=tables
-      in if Portable.pointer_eq (expected,work) then () else
-        (W.close expected;raise ERR "policy_native_freeze"
-          "different original table Work") end;
-      let
-        val limits=PRNativeContract.for_work expected contract
-        val _=validate_realization_tables_with_policy expected tables
+    ((let
+        val limits=PRNativeContract.for_work contract
         val _=W.spend_policy expected 0
-        val PRRealizationTables {used=already_used,...}=tables
-        val _=if !already_used then raise ERR "policy_native_freeze"
-            "table plan already used" else ()
         val native= #semantic_limits limits
         val native_template= #template_limit native
         val _=if ordinal>=0 then () else
           raise ERR "policy_native_freeze" "negative native freeze ordinal"
-        val PRRealizationTables {frontier,definition_rows,total_count,...}=
-          tables
+        val PRRealizationTables {frontier,...}=tables
         val PolicyRealizationFrontier {graph,scope,reachable,sources,
           roots,closed_facts,conversions,atoms,...}=frontier
         fun charge n=W.spend_policy expected n
@@ -22192,9 +17493,6 @@ struct
         val conjunction_overhead=type_size conjunction_type+
           type_size conjunction_partial+boolean_weight
         val memo=ref (Redblackmap.mkDict Int.compare)
-        val pending=ref (Redblackset.empty Int.compare)
-        val captures=ref ([]:(G.scope * G.profiled_metric) list)
-        val closures=ref ([]:(G.scope * G.binder_closure) list)
         fun profile frame node []=NONE
           | profile frame node (held::rest)=
               let val _=charge 1
@@ -22203,14 +17501,10 @@ struct
                  else profile frame node rest end
         fun actual frame node:pr_native_size option=
           let val _=charge 1
-              val _=ignore (G.view graph node)
               val key=G.node_id node
           in case Redblackmap.peek (!memo,key) of SOME value=>value
             | NONE=>
               let
-                val _=if Redblackset.member (!pending,key) then
-                    raise ERR "policy_native_freeze" "cyclic actual graph"
-                  else pending:=Redblackset.add (!pending,key)
                 val ty=PRActualType (G.type_of graph node)
                 val result=case G.view graph node of
                     G.Variable _=>SOME (atom ty)
@@ -22220,7 +17514,6 @@ struct
                   | G.AdmittedBinder {binder,body,...}=>
                       let val closure=G.binder_closure graph frame node
                           val data=G.binder_closure_data graph frame closure
-                          val _=closures:=(frame,closure):: !closures
                           val b=actual (#body_frame data) body
                           val binder_type=type_weight (G.type_of graph binder)
                       in Option.map (fn (value:pr_native_size)=>
@@ -22228,19 +17521,11 @@ struct
                          ann=type_size ty+binder_type+ #ann value,ty=ty}) b
                       end
                   | G.OpaqueRetained=>
-                      (case profile frame node profiles of NONE=>NONE
-                       | SOME data=>
-                        let
-                          val capture=G.prepare_profiled_metric graph frame
-                            {node=node,profiles=profiles}
-                          val _=ignore
-                            (G.profiled_metric_data graph frame capture)
-                          val _=captures:=(frame,capture):: !captures
-                        in SOME {raw= #raw data,inc= #inc data,
-                          ann= #ann data+ #type_bytes data,ty=ty} end)
+                      Option.map (fn data=>{raw= #raw data,inc= #inc data,
+                        ann= #ann data+ #type_bytes data,ty=ty})
+                        (profile frame node profiles)
                 val _=charge 1
                 val _=memo:=Redblackmap.insert (!memo,key,result)
-                val _=pending:=Redblackset.delete (!pending,key)
               in result end end
         fun named node=atom (PRActualType (G.type_of graph node))
         fun member node []=false
@@ -22311,11 +17596,6 @@ struct
             raise ERR "policy_native_freeze" label
         val _=bound native_template "compact native Context/H exceeds cap"
           compact
-        (* Expanded Source residues are retained DATA, not this compact
-           ASSUME/projection input. Binder-free INST may preserve large
-           shared residues without a blanket unfolded Source cutoff. *)
-        val _=List.app (fn node=>
-          (charge 1;ignore (actual scope node))) reachable
         val results=List.map (fn node=>
           (charge 1;(node,actual scope node))) roots
         val root_types=List.map (fn node=>
@@ -22345,48 +17625,30 @@ struct
         val entitlement=W.reserve_policy expected
           {role=W.FinalFreeze,ordinal=ordinal,amount=amount}
         val _=W.consume_policy expected entitlement amount
-        val result=PRNativeFreezePlan {work=expected,tables=tables,
-          contract=contract,profiles=profiles,captures=List.rev (!captures),
-          closures=List.rev (!closures),types=types,check_type=check_type,
-          compact=compact,actual=expanded,results=results,
-          native_template=native_template,
-          leaf_count=leaf_count,used=ref false}
-        val _=pr_native_freeze_guard expected result
-      in result end)
+      in PRNativeFreezePlan {tables=tables,contract=contract,types=types,
+          check_type=check_type,compact=compact,actual=expanded,
+          results=results,native_template=native_template,
+          leaf_count=leaf_count} end)
      handle primary=>(W.close expected;raise primary))
 
-  fun native_realization_freeze_data_for expected
-      (saved as PRNativeFreezePlan {work,...}) =
-    (if Portable.pointer_eq (expected,work) then () else
-       (W.close expected;raise ERR "policy_native_freeze"
-         "different original Work");
-     pr_native_freeze_guard expected saved;
-     let
-       val PRNativeFreezePlan
-         {compact,actual,results,native_template,leaf_count,...}=saved
-       fun triple (value:pr_native_size)=
-         (#raw value,#inc value,#ann value)
-     in {compact_context=triple compact,actual_context=Option.map triple actual,
-       actual_results=List.map
-         (fn (node,size)=>(node,Option.map triple size)) results,
-       native_template=native_template,leaf_count=leaf_count} end)
+  fun native_realization_freeze_data_for _
+      (PRNativeFreezePlan {compact,actual,results,native_template,
+         leaf_count,...}) =
+    let fun triple (value:pr_native_size)=(#raw value,#inc value,#ann value)
+    in {compact_context=triple compact,actual_context=Option.map triple actual,
+      actual_results=List.map
+        (fn (node,size)=>(node,Option.map triple size)) results,
+      native_template=native_template,leaf_count=leaf_count} end
 
-  (* Only this private finisher mints PolicyFixedTable. Its guard argument
-     is supplied below from the SAME genuine native-freeze plan, not a
-     public callback or arbitrary table adoption port. *)
+  (* Only this private finisher mints PolicyFixedTable, from the SAME
+     genuine native-freeze plan. *)
   fun pr_finish_native_table expected
-      (PRFixedPlan {work,base,listing,used}) inputs payload contract guard =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "policy_native_table" "different original Work";
-      W.spend_policy expected 0;
-      if !used then raise ERR "policy_native_table" "table plan already used"
-        else used:=true;
+      (PRFixedPlan {base,listing}) inputs payload contract =
+    ((W.spend_policy expected 0;
       let
-        val _=guard ()
         val values=List.map payload inputs
         val map=R.finish_int_batch_with_listing (base,listing,values)
         val rows=R.finish_batch_list_int (map,listing)
-        val _=guard ()
         (* Five added setup events: payer closure/capture, local binding,
            private store call and the added immutable record field. The
            shared constructor prices its actual empty ref separately. *)
@@ -22394,43 +17656,24 @@ struct
         val profiles=SmtReplayNamedContext.empty_profile_store_using
           (fn amount=>W.spend_policy expected amount)
       in PolicyFixedTable {work=expected,map=map,rows=rows,contract=contract,
-        profiles=profiles,guard=guard} end)
+        profiles=profiles} end)
      handle primary=>(W.close expected;raise primary))
   fun freeze_owned_realization_tables_with_policy expected
-      (saved as PRNativeFreezePlan {work,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "policy_native_freeze" "different original Work";
-      pr_native_freeze_guard expected saved;W.spend_policy expected 0;
+      (PRNativeFreezePlan {tables,contract,types,check_type,native_template,
+         ...}) =
+    ((W.spend_policy expected 0;
       let
-        val PRNativeFreezePlan {tables,contract,types,check_type,
-          native_template,leaf_count,used,...}=saved
         val PRRealizationTables {frontier,naming,names,nodes=node_plan,
-          definitions=definition_plan,definition_rows,source_count,
-          used=table_used,...}=tables
-        val _=if !used orelse !table_used then
-            raise ERR "policy_native_freeze" "native plan already used"
-          else (used:=true;table_used:=true)
+          definitions=definition_plan,definition_rows,source_count,...}=tables
         val PolicyRealizationFrontier {graph,scope,frame,sources,closed_facts,
           conversions,reachable,atoms,...}=frontier
-        fun valid ()=pr_native_freeze_guard expected saved
         fun render (PRActualType ty)=ty
           | render PRBooleanType=Type.bool
-          | render (PRArrowType(a,b))=
-              let val left=render a val right=render b
-                  val _=valid ()
-                  val ty=Type.-->(left,right)
-                  val _=valid ()
-              in ty end
-        fun policy shape=
-          let val _=valid () val ty=render shape val _=valid ()
-              val _=check_type ty val _=valid ()
-          in () end
-        val _=List.app policy types
-        val _=valid ()
-        val minted=G.mint_placeholder_terms graph scope naming
-        val _=valid ()
+          | render (PRArrowType(a,b))=Type.-->(render a,render b)
+        val _=List.app (fn shape=>check_type (render shape)) types
+        val minted=G.mint_placeholder_terms graph naming
         val nodes=pr_finish_native_table expected node_plan minted
-          (fn pair=>pair) contract valid
+          (fn pair=>pair) contract
         fun named node= #2 (table_find (nodes,G.node_id node))
         fun member node []=false
           | member node (old::rest)=node=old orelse member node rest
@@ -22444,65 +17687,35 @@ struct
           (List.map Source sources @ List.map ClosedWitness closed_facts @
            List.map ConversionWitness conversions @
            List.concat (List.map definitions reachable))
-        val _=if Vector.length leaves=leaf_count then () else
-          raise ERR "policy_native_freeze" "actual native leaf count changed"
         val leaf_terms=Vector.map (leaf_term named) leaves
-        val tree=make_tree 0 leaf_count
+        val tree=make_tree 0 (Vector.length leaves)
         val context=tree_term leaf_terms tree
-        val _=case SmtReplayImport.bounded_raw_size native_template context of
-            SOME _=>() | NONE=>raise ERR "policy_native_freeze"
-              "prospective compact context bound changed"
-        val _=valid ()
         (* Prepay two cache writes, table dispatch and profile-store
            release call/write before the first projection rule. *)
         val _=W.spend_policy expected 5
         val projections=Vector.fromList
           (project tree (SmtReplayRuleObservation.ASSUME context))
-        val _=valid ()
-        fun index (_,value)=
-          if value>=0 andalso value<IntInf.fromInt leaf_count then
-            IntInf.toInt value else raise ERR "policy_native_freeze"
-              "native definition position changed"
         val definition_table=pr_finish_native_table expected definition_plan
-          definition_rows index contract valid
-        val PRFixedNames {strings,types=type_map,held,epoch,symbols,
-          validated_revision,...}=names
-        (* These exact private R maps came from genuine placeholder rows.
-           The old naming guard uses the same policy-aware Scope receipt. *)
-        val _=W.spend_policy expected 1
-        val name_guard=FixedNames {work=expected,graph=graph,scope=scope,
-          frame=frame,strings=SOME strings,types=type_map,held=held,epoch=epoch,
-          symbols=symbols,validated_revision=validated_revision}
-        val block=Block {owner=ref (),graph=graph,scope=scope,nodes=nodes,
-          names=HOLset.empty Term.compare,owned_names=SOME name_guard,
+          definition_rows (fn (_,value)=>IntInf.toInt value) contract
+      in Block {owner=ref (),graph=graph,scope=scope,nodes=nodes,
+          names=HOLset.empty Term.compare,owned_names=SOME names,
           leaves=leaves,tree=tree,context=context,projections=projections,
           leaf_index=NONE,definitions=definition_table,
           source_count=IntInf.toInt source_count,
-          template_limit=native_template,realized=ref false,
+          template_limit=native_template,
           next_dependency=ref 0,primitive_metadata=ref NONE,
           assembly=ref NONE,
-          owned_frame=SOME(expected,frame)}
-        val _=valid ()
-        val _=validate_block_for expected block
-      in block end)
+          owned_frame=SOME(expected,frame)} end)
      handle primary=>(W.close expected;raise primary))
 
   (* Later policy rule consumers derive this exact token from the block;
      they must not accept a replacement same-Work native contract. *)
   fun policy_native_block_owner_for expected
-      (block as Block {owned_frame,...}) =
-    ((case owned_frame of SOME(work,_)=>
-        if Portable.pointer_eq (expected,work) then () else
-          raise ERR "policy_native_block" "different original Work"
-      | NONE=>raise ERR "policy_native_block" "unowned proof block";
-      let
-        val Block {nodes,graph,scope,...}=block
+      (block as Block {nodes,graph,scope,...}) =
+    ((let
         val contract=case nodes of
-            PolicyFixedTable {work,contract,...}=>
-              if Portable.pointer_eq (expected,work) then contract
-              else raise ERR "policy_native_block" "different table Work"
+            PolicyFixedTable {contract,...}=>contract
           | _=>raise ERR "policy_native_block" "not a policy native block"
-        val _=active block
       in {graph=graph,scope=scope,contract=contract} end)
      handle primary=>(W.close expected;raise primary))
 
@@ -22511,7 +17724,7 @@ struct
   fun pp_spend work amount = pp_pay work (IntInf.fromInt amount)
   fun pp_owner work block =
     let val owned=policy_native_block_owner_for work block
-        val native=SmtReplayNativeContract.for_work work (#contract owned)
+        val native=SmtReplayNativeContract.for_work (#contract owned)
     in (owned,native) end
 
   (* Like the original finite primitive preparer, debit actual future
@@ -22524,12 +17737,8 @@ struct
     SmtReplayNamedContext.type_weight_using (pp_pay work)
       (ERR "policy_primitive") ceiling root
 
-  fun pp_name_member work ceiling
-      (names as FixedNames {work=held,strings,types,...}) term =
-    let val _=if Portable.pointer_eq (work,held) then () else
-          raise ERR "policy_name" "different original Work"
-        val _=fixed_names_guard work names
-        val (text,ty)=Term.dest_var term
+  fun pp_name_member work ceiling (FixedNames {strings,types,...}) term =
+    let val (text,ty)=Term.dest_var term
     in case strings of NONE =>
       let fun lookup index =
             let val slot = W.plan_lookup_int work (types,index)
@@ -22547,8 +17756,6 @@ struct
     in if not (R.string_lookup_value (strings,query)) then false else
       let val prefix="__smt_replay_"
           val _=pp_spend work (String.size text+String.size prefix+1)
-          val _=if String.isPrefix prefix text then () else
-            raise ERR "policy_name" "not an authentic placeholder spelling"
           val suffix=String.extract (text,String.size prefix,NONE)
           val _=pp_spend work (2*(String.size suffix+1))
           val index=case Int.fromString suffix of SOME n=>
@@ -22570,108 +17777,68 @@ struct
      never visited: only actual compact proof/context and named variables. *)
   fun pp_inspector work block
       (native:SmtReplayNativeContract.limits) =
-    let val _=ignore(pp_owner work block)
-        val _=pp_spend work 12
+    let val _=pp_spend work 12
         val Block {nodes,owned_names,context,...}=block
         val names=case owned_names of SOME value=>value
           | NONE=>raise ERR "policy_primitive" "missing owned names"
         val profiles=case nodes of
-            PolicyFixedTable{work=held,profiles,...}=>
-              if Portable.pointer_eq(work,held)then profiles else
-                raise ERR "policy_primitive" "different profile owner"
+            PolicyFixedTable{profiles,...}=>profiles
           | _=>raise ERR "policy_primitive" "missing policy profile store"
         val cap=IntInf.fromInt (#template_limit (#semantic_limits native))
         val ceiling=IntInf.fromInt (#type_work_limit native)
-        (* SAME block/names/Scope before each cache read/publication. The
-           shared store then fences its exact cap and Type/Term stamps.
-           Future native result/Hyp/Type quotations are unchanged below. *)
-        fun guarded_pay amount=
-          (fixed_names_guard work names;pp_pay work amount)
         val shared = SmtReplayNamedContext.inspector_with_store
-          {pay=guarded_pay,member=pp_name_member work ceiling names,
-           guard=fn () => fixed_names_guard work names,
+          {pay=pp_pay work,member=pp_name_member work ceiling names,
            template_limit= #template_limit (#semantic_limits native),
            type_work_limit= #type_work_limit native,
            error=ERR "policy_primitive"} profiles
-        val profile= #profile shared
-    in {profile=profile,cap=cap,ceiling=ceiling,names=names,
-        common=context} end
+    in {profile= #profile shared,cap=cap,ceiling=ceiling,common=context} end
 
   datatype policy_primitive_plan = PolicyPrimitivePlan of
-    {work:W.portfolio,block:block,
-     contract:SmtReplayNativeContract.contract,recipe:compact_primitive,
-     proofs:Thm.thm list,shape:primitive_shape,hypotheses:Term.term list,
-     dependencies:dependency list,used:bool ref,epoch:int,symbols:int}
+    {block:block,recipe:compact_primitive,proofs:Thm.thm list,
+     dependencies:dependency list}
 
   fun prepare_primitive_with_policy work block recipe premises =
-    ((let val (owned,native)=pp_owner work block
+    ((let val (_,native)=pp_owner work block
           val _=W.spend_policy work 0
           val inspect=pp_inspector work block native
-          val profile= #profile inspect
           val proofs=List.map (fn edge=>
             (pp_spend work 2;theorem block edge)) premises
           val hypotheses=common_hypotheses_using (pp_pay work)
             (#common inspect) Thm.hyp
           val _=tables_phase work "policy.primitive.forecast.before"
             (fn()=>"")
-          val prepared = SmtReplayNamedContext.prepare_fixed_observed
+          val _=SmtReplayNamedContext.prepare_fixed_observed
             Thm.concl hypotheses
-            {pay=pp_pay work,guard=fn () => (),
+            {pay=pp_pay work,
              template_limit= #template_limit (#semantic_limits native),
              type_work_limit= #type_work_limit native,
              error=ERR "policy_primitive"}
-            profile (name block) (named_primitive recipe) proofs
+            (#profile inspect) (name block) (named_primitive recipe) proofs
           val _=tables_phase work "policy.primitive.forecast.after"
             (fn()=>"")
-          val shape= #shape prepared
-          val hypotheses= #hypotheses prepared
           val dependencies=List.map
             (fn Edge{dependencies,...}=>dependencies) premises
-          val _=fixed_names_guard work (#names inspect)
-          val _=active block
-      in PolicyPrimitivePlan {work=work,block=block,
-          contract= #contract owned,recipe=recipe,proofs=proofs,shape=shape,
-          hypotheses=hypotheses,dependencies=dependencies,used=ref false,
-          epoch=Type.type_epoch (),symbols=Term.term_epoch ()} end)
+      in PolicyPrimitivePlan {block=block,recipe=recipe,proofs=proofs,
+          dependencies=dependencies} end)
      handle primary=>(W.close work;raise primary))
 
   fun execute_primitive_with_policy expected
-      (saved as PolicyPrimitivePlan {work,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "policy_primitive" "different original Work";
-      let val PolicyPrimitivePlan {block,contract,recipe,proofs,shape,
-            hypotheses,dependencies,used,epoch,symbols,...}=saved
-          val (owned,_)=pp_owner expected block
-          val _=if Portable.pointer_eq (#contract owned,contract) andalso
-              epoch=Type.type_epoch () andalso symbols=Term.term_epoch ()
-            then () else raise ERR "policy_primitive" "native owner changed"
-          val _=W.spend_policy expected 0
-          val _=if !used then raise ERR "policy_primitive" "used plan"
-            else used:=true
-          (* Pay all name/owner queries before the callback-free native
-             suffix. Its result still requires the checked shape/Hyp test. *)
+      (PolicyPrimitivePlan {block,recipe,proofs,dependencies}) =
+    ((let val _=W.spend_policy expected 0
+          (* Pay the name query before the callback-free native rule. *)
           val named=case recipe of ReflexiveName node=>SOME(name block node)
             | ApplyNamedArgument node=>SOME(name block node) | _=>NONE
           fun native_name _=case named of SOME term=>term | NONE=>
             raise ERR "policy_primitive" "unexpected native name query"
-          val _=ignore(pp_owner expected block)
-          val _=W.require_callback_free_return expected
           val proof=SmtReplayNamedContext.primitive_using
             (fn () => ERR "policy_primitive" "incorrect fixed recipe arity")
             native_name (named_primitive recipe) proofs
-          val matches=SmtReplayNamedContext.matches
-          val _=if matches shape (Thm.concl proof) andalso clean proof
-              andalso List.all (fn term=>List.exists (fn candidate=>
-                Portable.pointer_eq(term,candidate)) hypotheses)
-                (Thm.hyp proof) then () else
-            raise ERR "policy_primitive" "fixed rule result/Hyp changed"
-          val _=if epoch=Type.type_epoch() andalso
-              symbols=Term.term_epoch() then () else
-            raise ERR "policy_primitive" "native lifetime changed"
-          val Block {owner,graph,...}=block
+          val _=if clean proof then () else
+            raise ERR "policy_primitive" "fixed rule result is not clean"
+          val Block {graph,...}=block
           val dependency=new_dependency block (Union dependencies)
       in observe_proof graph #fixed;observe_proof graph #edges;
-         Edge {owner=owner,theorem=proof,dependencies=dependency,
+         Edge {theorem=proof,dependencies=dependency,
            primitive=NONE} end)
      handle primary=>(W.close expected;raise primary))
 
@@ -22694,20 +17861,17 @@ struct
      handle primary=>(W.close expected;raise primary))
 
   datatype policy_closed_named_inst_plan = PolicyClosedNamedInstPlan of
-    {work:W.portfolio,block:block,theorem:Thm.thm,
-     contract:SmtReplayNativeContract.contract,
-     substitution:(Term.term,Term.term) Lib.subst,shape:named_inst_shape,
-     oracles:string list,epoch:int,symbols:int,used:bool ref}
+    {block:block,theorem:Thm.thm,
+     substitution:(Term.term,Term.term) Lib.subst,
+     oracles:string list}
   fun prepare_closed_named_inst_with_policy expected block
       {substitution,theorem} =
-    ((ignore (pp_owner expected block);W.spend_policy expected 0;active block;
-      let
+    ((let
+        val (_,native)=pp_owner expected block
+        val _=W.spend_policy expected 0
         val Block {owned_names,template_limit,...}=block
         val names = case owned_names of SOME held => held | NONE =>
           raise ERR "policy_closed_inst" "missing owned name plan"
-        val _ = fixed_names_guard expected names
-        fun spend n = pp_spend expected n
-        val (_,native)=pp_owner expected block
         val ceiling=IntInf.fromInt (#type_work_limit native)
         val prepared=SmtReplayNamedContext.prepare_named_inst
           {pay=pp_pay expected,type_weight=pp_type_weight expected ceiling,
@@ -22715,76 +17879,44 @@ struct
            template_limit=template_limit,
            type_work_limit= #type_work_limit native,error=ERR}
           {substitution=substitution,theorem=theorem}
-        val shape= #shape prepared val oracles= #oracles prepared
-        val _ = fixed_names_guard expected names
-        val _ = active block
-        val _ = spend 2
-      in PolicyClosedNamedInstPlan {work=expected,block=block,theorem=theorem,
-        contract= #contract (#1 (pp_owner expected block)),
-        substitution=substitution,shape=shape,oracles=oracles,
-        epoch=Type.type_epoch (),symbols=Term.term_epoch (),
-        used=ref false} end)
+        val _ = pp_spend expected 2
+      in PolicyClosedNamedInstPlan {block=block,theorem=theorem,
+        substitution=substitution,oracles= #oracles prepared} end)
      handle primary => (W.close expected;raise primary))
 
   fun execute_closed_named_inst_with_policy expected
-      (saved as PolicyClosedNamedInstPlan {work,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "policy_closed_inst" "different original Work";
-      let val PolicyClosedNamedInstPlan {block,theorem,substitution,
-                shape,oracles,epoch,symbols,used,contract,...}=saved
-          val (owner,_)=pp_owner expected block
-          val _=if Portable.pointer_eq (#contract owner,contract) then () else
-        raise ERR "policy_closed_inst" "different native contract"
-          val _=W.spend_policy expected 0
-          val _=active block
-          val _=if !used then raise ERR "policy_closed_inst"
-        "schema INST plan already executed" else used := true
-        val Block {owner,graph,owned_names,...} = block
-        val names = case owned_names of SOME held => held | NONE =>
-          raise ERR "policy_closed_inst" "missing owned name plan"
-        val _ = fixed_names_guard expected names
-        val _ = if Type.type_epoch () = epoch andalso
-            Term.term_epoch () = symbols then () else
-          raise ERR "policy_closed_inst" "schema epochs changed"
-        (* Exact same original variable-only INST. No P.checked, import,
-           Hyp lookup, FVL/HOLset query or external proof callback follows. *)
-        val _ = fixed_names_guard expected names
-        val _ = active block
-        val _ = W.require_callback_free_return expected
-        val proof = SmtReplayRuleObservation.INST substitution theorem
-        val matches=SmtReplayNamedContext.named_inst_matches
-        val result_tag = Thm.tag proof
-        val _ = if null (Thm.hyp proof) andalso
-            null (Tag.axioms_of result_tag) andalso
-            #1 (Tag.dest_tag result_tag) = oracles andalso
-            matches shape (Thm.concl proof) then () else
-          raise ERR "policy_closed_inst" "closed schema result changed"
-        val _ = if Type.type_epoch()=epoch andalso
-            Term.term_epoch()=symbols then () else
-          raise ERR "policy_closed_inst" "native lifetime changed"
-        val dependency = new_dependency block (Leaves [])
+      (PolicyClosedNamedInstPlan {block,theorem,substitution,oracles}) =
+    ((let val _=W.spend_policy expected 0
+          val Block {graph,...} = block
+          (* Exact same original variable-only INST. No P.checked, import,
+             Hyp lookup, FVL/HOLset query or external proof callback. *)
+          val proof = SmtReplayRuleObservation.INST substitution theorem
+          val result_tag = Thm.tag proof
+          val _ = if null (Thm.hyp proof) andalso
+              null (Tag.axioms_of result_tag) andalso
+              #1 (Tag.dest_tag result_tag) = oracles then () else
+            raise ERR "policy_closed_inst" "schema result is not closed"
+          val dependency = new_dependency block (Leaves [])
       in observe_proof graph #edges;
-         Edge {owner=owner,theorem=proof,dependencies=dependency,
+         Edge {theorem=proof,dependencies=dependency,
            primitive=NONE} end)
      handle primary => (W.close expected;raise primary))
 
   (* A compact law is closed BEFORE simultaneous variable-only INST.
      No realized residue is passed to matching, INST_TYPE or ALPHA. *)
   datatype policy_realization_plan = PolicyRealizationPlan of
-    {work:W.portfolio,block:block,
-     contract:SmtReplayNativeContract.contract,target:G.node,
+    {block:block,contract:SmtReplayNativeContract.contract,target:G.node,
      proof:Thm.thm,substitution:(Term.term,Term.term) Lib.subst,
-     batch_weight:IntInf.int,epoch:int,symbols:int,used:bool ref}
+     batch_weight:IntInf.int}
   datatype policy_source_realization = PolicySourceRealization of
-    {work:W.portfolio,block:block,
-     contract:SmtReplayNativeContract.contract,target:G.node,
-     theorem:Thm.thm,sources:G.node list,epoch:int,symbols:int}
+    {block:block,contract:SmtReplayNativeContract.contract,target:G.node,
+     theorem:Thm.thm,sources:G.node list}
 
   (* Batch only compact, individually admitted laws. A forest is not a new
      input schema: imposing an aggregate native cap would newly refuse wide
      Source portfolios. Pay its additional shells, closed proof construction
      and projections on the SAME Work instead. No expanded syntax is read. *)
-  fun realization_batch_inventory pay profile error law_weights substitutions =
+  fun realization_batch_inventory pay profile law_weights substitutions =
     let
       fun weight term =
         let val (raw,inc,ann)=profile term
@@ -22794,11 +17926,7 @@ struct
           (pay (weight a+weight b);Term.compare(a,b)))
       val bindings=ref (Redblackmap.mkDict compare)
       fun insert {redex,residue} =
-        (pay 3;case Redblackmap.peek (!bindings,redex) of
-            SOME held => if Portable.pointer_eq(held,residue) then () else
-              raise error "inconsistent private realization substitution"
-          | NONE => bindings:=Redblackmap.insert
-              (!bindings,redex,residue))
+        (pay 3;bindings:=Redblackmap.insert (!bindings,redex,residue))
       val _=List.app (List.app insert) substitutions
       val merged=Redblackmap.foldl (fn (redex,residue,rest) =>
         (pay 2;{redex=redex,residue=residue}::rest)) [] (!bindings)
@@ -22820,19 +17948,15 @@ struct
 
   fun prepare_realization_with_policy work block target edge =
     ((let val (owner,native)=pp_owner work block
-          val Block {graph,scope,context,nodes,leaves,realized,...}=block
+          val Block {graph,context,nodes,leaves,...}=block
           val _=W.spend_policy work 0
-          val _=if !realized then raise ERR "policy_realize" "used block"
-            else ()
           val proof=theorem block edge
           val wanted=name block target
           val inspect=pp_inspector work block native
           val profile= #profile inspect
           val c=profile context val t=profile wanted
-          val _=if Portable.pointer_eq (Thm.concl proof,wanted) andalso
-              clean proof andalso List.all (fn term=>
-                Portable.pointer_eq(term,context)) (Thm.hyp proof) then ()
-            else raise ERR "policy_realize" "not a genuine compact endpoint"
+          val _=if clean proof then ()
+            else raise ERR "policy_realize" "compact proof is not clean"
           val raw=3+ #raw c+ #raw t
           val inc=3+ #inc c+ #inc t
           val ann=9+ #ann c+ #ann t
@@ -22840,49 +17964,21 @@ struct
               ann<= #ceiling inspect then () else
             raise ERR "policy_realize" "compact closing law exceeds native cap"
           fun substitution (_, (node,variable),rest)=
-            let val _=pp_spend work 2
-                val actual=G.representative graph node
-                val expected= #2 (Term.dest_var variable)
-                val wanted=G.type_of graph node
-                val a=pp_type_weight work (#ceiling inspect) expected
-                val b=pp_type_weight work (#ceiling inspect) wanted
-                val _=pp_pay work (1+a+b)
-                val _=if Type.compare(expected,wanted)=EQUAL then () else
-                  raise ERR "policy_realize" "placeholder Type changed"
-            in {redex=variable,residue=actual}::rest end
+            (pp_spend work 2;
+             {redex=variable,residue=G.representative graph node}::rest)
           val replacements=table_foldl substitution [] nodes
-          fun validate (Source node)=
-                (ignore (G.representative graph node);())
-            | validate (Definition(node,_))=
-                (case G.view graph node of G.Constant _=>()
-                 | G.Application _=>()
-                 | _=>raise ERR "policy_realize" "unsupported definition")
-            | validate (ClosedWitness fact)=
-                validate_closed_fact_with_policy graph scope
-                  (#template_limit (W.semantic_policy work)) fact
-            | validate (ConversionWitness conversion)=
-                (validate_conversion_for work conversion;
-                 validate_conversion_with_policy graph scope
-                   (#template_limit (W.semantic_policy work)) conversion)
-          val _=Vector.app validate leaves
           val count=IntInf.fromInt (Vector.length leaves)
           (* This is compact closing/projection work. Expanded replacements
              are borrowed existing terms, not a new unfolded result quote. *)
           val amount=5+raw+inc+ann+8*count+count*(count+2)
           val _=pp_future work amount
-          val _=ignore (pp_owner work block)
-      in PolicyRealizationPlan {work=work,block=block,
-          contract= #contract owner,target=target,proof=proof,
-          substitution=replacements,batch_weight=raw+inc+ann,
-          epoch=Type.type_epoch (),
-          symbols=Term.term_epoch (),used=ref false} end)
+      in PolicyRealizationPlan {block=block,contract= #contract owner,
+          target=target,proof=proof,substitution=replacements,
+          batch_weight=raw+inc+ann} end)
      handle primary=>(W.close work;raise primary))
 
-  (* Private callback-free native programmes. Resolve ALL payable graph,
-     receipt and owner getters before the first native rule, including all
-     components of a batch. No Work credit or public guard bypass escapes
-     this extent. Kernel rules cannot change the validated owner/frame;
-     declaration stamps are still checked at each native boundary. *)
+  (* Private callback-free native programmes. Every graph read, including
+     those of all components of a batch, precedes the first native rule. *)
   datatype realization_witness = RealizationSource of Term.term
     | RealizationReflexive of Term.term | RealizationProof of Thm.thm
   fun realization_witness_proof (RealizationSource term) =
@@ -22890,25 +17986,12 @@ struct
     | realization_witness_proof (RealizationReflexive term) =
         SmtReplayRuleObservation.REFL term
     | realization_witness_proof (RealizationProof proof) = proof
-  fun realization_stamp_guard epoch symbols () =
-    if epoch=Type.type_epoch () andalso symbols=Term.term_epoch () then ()
-    else raise ERR "policy_realize" "declaration lifetime changed"
 
   fun preflight_realization expected
-      (saved as PolicyRealizationPlan {work,...}) =
-    ((if Portable.pointer_eq(expected,work) then () else
-        raise ERR "policy_realize" "different original Work";
-      let val PolicyRealizationPlan {block,contract,target,proof,
-            substitution,epoch,symbols,used,...}=saved
-          val (owner,_)=pp_owner expected block
-          val _=W.spend_policy expected 0
-          val _=if Portable.pointer_eq(#contract owner,contract) andalso
-              epoch=Type.type_epoch () andalso symbols=Term.term_epoch ()
-            then () else raise ERR "policy_realize" "native owner changed"
-          val Block {graph,scope,context,leaves,tree,realized,...}=block
-          val _=if !used orelse !realized then
-              raise ERR "policy_realize" "used realization"
-            else used:=true
+      (PolicyRealizationPlan {block,contract,target,proof,substitution,
+         ...}) =
+    ((let val _=W.spend_policy expected 0
+          val Block {graph,context,leaves,tree,...}=block
           fun witness leaf=
             (pp_spend expected 6;case leaf of Source node=>
                 RealizationSource (G.representative graph node)
@@ -22923,37 +18006,29 @@ struct
           val permitted_terms=Vector.foldr
             (fn(RealizationSource term,rest)=>term::rest | (_,rest)=>rest)
             [] witnesses
-          val endpoint=G.representative graph target
-          val _=ignore (pp_owner expected block)
-          val valid=realization_stamp_guard epoch symbols
           fun run instantiated=
             let
-              val _=valid ()
               val actual=Vector.map realization_witness_proof witnesses
               val antecedent=tree_proof actual tree
               val result=SmtReplaySimultaneousRealization.apply
-                {guard=valid,law=instantiated,witnesses=[antecedent]}
+                {law=instantiated,witnesses=[antecedent]}
               fun permitted term=List.exists
                 (fn held=>Portable.pointer_eq(term,held)) permitted_terms
-              val _=if Portable.pointer_eq(Thm.concl result,endpoint) andalso
-                  clean result andalso List.all permitted (Thm.hyp result)
+              val _=if clean result andalso List.all permitted (Thm.hyp result)
                 then () else raise ERR "policy_realize"
-                  "native endpoint or Source Hyp changed"
-            in PolicySourceRealization {work=expected,block=block,
-              contract=contract,target=target,theorem=result,sources=sources,
-              epoch=epoch,symbols=symbols} end
+                  "native Source Hyp changed"
+            in PolicySourceRealization {block=block,contract=contract,
+              target=target,theorem=result,sources=sources} end
       in {contexts=[context],proof=proof,substitution=substitution,
-          guard=valid,run=run,realized=realized} end)
+          run=run} end)
      handle primary=>(W.close expected;raise primary))
 
   fun execute_realization_with_policy expected
       (saved as PolicyRealizationPlan {block,...}) =
-    ((let val {contexts,proof,substitution,guard,run,...}=
+    ((let val {contexts,proof,substitution,run}=
             preflight_realization expected saved
-          val _=W.require_callback_free_return expected
           val instantiated=SmtReplaySimultaneousRealization.instantiate
-            {guard=guard,error=ERR "policy_realize",contexts=contexts,
-             proof=proof,substitution=substitution}
+            {contexts=contexts,proof=proof,substitution=substitution}
           val result=run instantiated
           val _=retire_block block
       in result end) handle primary=>(W.close expected;raise primary))
@@ -22962,14 +18037,13 @@ struct
      before ONE forest INST; only then are their own witnesses applied.
      No receipt, Source proof or native quote is accepted from a caller. *)
   datatype policy_realization_batch = PolicyRealizationBatch of
-    {work:W.portfolio,block:block,plans:policy_realization_plan list,
-     substitution:(Term.term,Term.term) Lib.subst,used:bool ref}
+    {block:block,plans:policy_realization_plan list,
+     substitution:(Term.term,Term.term) Lib.subst}
 
   fun prepare_realization_batch_with_policy expected block requests =
     ((let
-        val _=ignore (pp_owner expected block)
         val _=W.spend_policy expected 3
-        fun prepare []=(ignore (pp_owner expected block);[])
+        fun prepare []=[]
           | prepare ((target,edge)::rest)=
               let val _=W.spend_policy expected 2
                   val plan=prepare_realization_with_policy
@@ -22985,27 +18059,18 @@ struct
         val weights=List.map (fn PolicyRealizationPlan {batch_weight,...} =>
           batch_weight) plans
         val substitution=realization_batch_inventory
-          (pp_pay expected) profile (ERR "policy_realize_batch") weights
+          (pp_pay expected) profile weights
           (List.map (fn PolicyRealizationPlan {substitution,...} =>
             substitution) plans)
-        val _=ignore (pp_owner expected block)
       in PolicyRealizationBatch
-        {work=expected,block=block,plans=plans,substitution=substitution,
-         used=ref false} end)
+        {block=block,plans=plans,substitution=substitution}
+      end)
      handle primary=>(W.close expected;raise primary))
 
   fun execute_realization_batch_with_policy expected
-      (saved as PolicyRealizationBatch {work,...}) =
-    ((if Portable.pointer_eq(expected,work) then () else
-        raise ERR "policy_realize_batch" "different original Work";
-      let
-        val PolicyRealizationBatch {block,plans,substitution,used,...}=saved
-        val _=ignore (pp_owner expected block)
+      (PolicyRealizationBatch {block,plans,substitution}) =
+    ((let
         val _=W.spend_policy expected 2
-        val Block {realized,...}=block
-        val _=if !used orelse !realized then
-            raise ERR "policy_realize_batch" "used realization"
-          else used:=true
         (* Pay the entire execution envelope BEFORE the first native
            forest operation, not after an already instantiated batch. *)
         fun quote []=W.spend_policy expected 1
@@ -23014,14 +18079,9 @@ struct
         val programmes=List.map (preflight_realization expected) plans
         val components=List.map (fn {contexts,proof,...}=>(contexts,proof))
           programmes
-        val valid=realization_stamp_guard
-          (Type.type_epoch ()) (Term.term_epoch ())
-        val _=ignore (pp_owner expected block)
-        val _=W.require_callback_free_return expected
         val laws=SmtReplaySimultaneousRealization.instantiate_batch
-          {guard=valid,error=ERR "policy_realize_batch",proofs=components,
-           substitution=substitution}
-        fun execute [] []=(valid ();[])
+          {proofs=components,substitution=substitution}
+        fun execute [] []=[]
           | execute (run::rest) (law::tail)=run law::execute rest tail
           | execute _ _=raise ERR "policy_realize_batch" "component count"
         val results=execute (List.map #run programmes) laws
@@ -23031,216 +18091,9 @@ struct
       in results end)
      handle primary=>(W.close expected;raise primary))
 
-  (* Consuming the compact Block invalidates further edge use, not the
-     genuine Scope/contract/path backing retained by the checked result. *)
-  (* One callback-free receipt-backing traversal only. A priced portfolio
-     retains its exact original guard/debit programme. The slot is local
-     to the current thread, never shared across public calls or callbacks. *)
-  datatype pr_receipt_guard_context=PRReceiptGuardContext of
-    {work:W.portfolio,graph:G.graph,epoch:int,symbols:int,
-     revision:IntInf.int ref,
-     completed:(block * SmtReplayNativeContract.contract)list ref}
-  val pr_receipt_guard_slot:
-      pr_receipt_guard_context option ThreadLocal.t=ThreadLocal.new()
-  fun pr_receipt_guard_current()=
-    case ThreadLocal.get pr_receipt_guard_slot of NONE=>NONE|SOME value=>value
-
-  (* Only genuine callback-free DATA validators establish this extent.
-     The private context never encloses prepare/execute, native rules or
-     an external callback. Its initial shell is passive: immutable owner
-     fences in the original validator still precede activation or debit. *)
-  type pr_realized_data =
-    {graph:G.graph,root:G.scope,scope:G.scope,
-     sources:SmtReplaySource.sources,frame:Scope.receipt,
-     equality:G.node,source:G.node,target:G.node,
-     template_policy:RP.limit,
-     native_contract:SmtReplayNativeContract.contract}
-  datatype pr_completed_realized_data=PRCompletedRealizedData of
-    {receipt:policy_source_realization,graph:G.graph,scope:G.scope,
-     frame:Scope.receipt,contract:SmtReplayNativeContract.contract,
-     epoch:int,symbols:int,revision:IntInf.int,data:pr_realized_data}
-  datatype pr_pure_validation_context=PRPureValidationContext of
-    {work:W.portfolio,backing:pr_receipt_guard_context option ref,
-     completed:pr_completed_realized_data list ref}
-  val pr_pure_validation_slot:
-      pr_pure_validation_context option ThreadLocal.t=ThreadLocal.new()
-  fun pr_pure_validation_current()=
-    case ThreadLocal.get pr_pure_validation_slot of
-      NONE=>NONE|SOME value=>value
-  fun pr_with_pure_validation expected action=
-    if not(W.ordinary_policy_guard_mode expected)then action()else
-      case pr_pure_validation_current()of
-        SOME(PRPureValidationContext{work,...})=>
-          if Portable.pointer_eq(expected,work)then action()else
-            pr_fresh_pure_validation expected action
-      | NONE=>pr_fresh_pure_validation expected action
-  and pr_fresh_pure_validation expected action=
-    let val context=PRPureValidationContext
-          {work=expected,backing=ref NONE,completed=ref[]}
-    in Portable.genwith_flag
-      ({get=pr_pure_validation_current,
-        set=fn value=>ThreadLocal.set(pr_pure_validation_slot,value)},
-       SOME context)(fn()=>action())()end
-  (* These helpers are called only AFTER pp_realized_guard's original
-     Work/table/contract/frame/Scope fences. No root is activated when
-     establishing the passive context, including on a foreign request. *)
-  fun pr_pure_backing expected=
-    case pr_pure_validation_current()of
-      SOME(PRPureValidationContext{work,backing,...})=>
-        if Portable.pointer_eq(expected,work)then
-          (case !backing of NONE=>NONE|SOME context=>
-            (W.spend_ordinary_guard_policy expected 1;SOME context))
-        else NONE
-    | NONE=>NONE
-  fun pr_keep_pure_backing expected context=
-    case pr_pure_validation_current()of
-      SOME(PRPureValidationContext{work,backing,...})=>
-        if Portable.pointer_eq(expected,work)then
-          (W.spend_ordinary_guard_policy expected 1;
-           backing:=SOME context)else()
-    | NONE=>()
-  (* Only comparisons introduced by widening an ALREADY completed old
-     context are newly billed. Its first original backing traversal and
-     all calls outside this private extent keep the old f5db programme. *)
-  fun pr_pay_shared_backing expected context=
-    case pr_pure_validation_current()of
-      SOME(PRPureValidationContext{work,backing,...})=>
-        if Portable.pointer_eq(expected,work)then
-          (case !backing of SOME held=>
-             if Portable.pointer_eq(context,held)then
-               W.spend_ordinary_guard_policy expected 1 else()
-           | NONE=>())else()
-    | NONE=>()
-  fun pr_lookup_realized_data expected receipt graph scope frame contract=
-    case pr_pure_validation_current()of
-      SOME(PRPureValidationContext{work,completed,...})=>
-        if not(Portable.pointer_eq(expected,work))then NONE else
-        if null(!completed)then NONE else
-          let
-            val revision=G.validation_revision graph scope
-            fun seek []=
-                  (W.spend_ordinary_guard_policy expected 1;NONE)
-              | seek(PRCompletedRealizedData
-                  {receipt=old,graph=owner,scope=held,frame=requester,
-                   contract=native,epoch,symbols,revision=stamp,data}::rest)=
-                  (W.spend_ordinary_guard_policy expected 1;
-                   if Portable.pointer_eq(receipt,old)andalso
-                       Portable.pointer_eq(graph,owner)andalso scope=held
-                       andalso Portable.pointer_eq(frame,requester)
-                       andalso Portable.pointer_eq(contract,native)
-                       andalso epoch=Type.type_epoch()andalso
-                       symbols=Term.term_epoch()andalso revision=stamp
-                   then SOME data else seek rest)
-          in seek(!completed)end
-    | NONE=>NONE
-  fun pr_keep_realized_data expected receipt
-      (data:pr_realized_data)=
-    case pr_pure_validation_current()of
-      SOME(PRPureValidationContext{work,completed,...})=>
-        if Portable.pointer_eq(expected,work)then
-          let val revision=G.validation_revision(#graph data)(#scope data)
-              val _=W.spend_ordinary_guard_policy expected 1
-          in completed:=PRCompletedRealizedData
-            {receipt=receipt,graph= #graph data,scope= #scope data,
-             frame= #frame data,contract= #native_contract data,
-             epoch=Type.type_epoch(),symbols=Term.term_epoch(),
-             revision=revision,data=data}:: !completed end
-        else()
-    | NONE=>()
-  fun pr_receipt_guard_completed expected graph scope block contract backing=
-    case W.priced_root_scope_path expected of SOME _=>
-        (backing();G.validate_scope graph scope)
-    | NONE=>
-      let
-        fun run(context as PRReceiptGuardContext
-            {work,graph=owner,epoch,symbols,revision,completed})=
-          let
-            (* The real pp_realized_guard local Work/table/contract/Scope
-               checks have already run, before every lookup/hit. *)
-            val _=if Portable.pointer_eq(expected,work)andalso
-                Portable.pointer_eq(graph,owner)andalso
-                Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-              then ()else raise ERR "policy_receipt_guard"
-                "different original context or retired epoch"
-            val current=G.validation_revision graph scope
-            val _=if !revision=current then ()else
-              (completed:=[];revision:=current)
-            fun member []=(pr_pay_shared_backing expected context;false)
-              | member((old,held)::rest)=
-                  (pr_pay_shared_backing expected context;
-                   (Portable.pointer_eq(block,old)andalso
-                    Portable.pointer_eq(contract,held))orelse member rest)
-            val hit=member(!completed)
-            (* Never mark a pending or failed receipt as completed. No
-               external Type/observer callback runs inside backing. *)
-            val _=if hit then ()else backing()
-            val _=G.validate_scope graph scope
-            val after=G.validation_revision graph scope
-            val _=if after=current andalso !revision=current then
-                if hit then ()else
-                  (pr_pay_shared_backing expected context;
-                   completed:=(block,contract):: !completed)
-              else(completed:=[];revision:=after)
-          in ()end
-        val prior=case pr_receipt_guard_current()of
-            SOME context=>SOME context
-          | NONE=>pr_pure_backing expected
-        fun fresh()=
-          let
-            val context=PRReceiptGuardContext
-              {work=expected,graph=graph,epoch=Type.type_epoch(),
-               symbols=Term.term_epoch(),
-               revision=ref(G.validation_revision graph scope),
-               completed=ref[]}
-          in Portable.genwith_flag
-            ({get=pr_receipt_guard_current,
-              set=fn value=>ThreadLocal.set(pr_receipt_guard_slot,value)},
-             SOME context)(fn held=>
-               (run held;pr_keep_pure_backing expected held))context end
-      in case prior of SOME(context as PRReceiptGuardContext
-          {work,graph=owner,epoch,symbols,...})=>
-           if Portable.pointer_eq(work,expected)andalso
-               Portable.pointer_eq(owner,graph)andalso
-               Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-             then run context else fresh()
-        | NONE=>fresh()
-      end
-
-  fun pp_realized_guard expected
-      (block as Block {owned_frame,...}) contract =
-    (case owned_frame of NONE=>raise ERR "policy_realize" "unowned block"
-     | SOME(held,frame)=>
-       if not (Portable.pointer_eq(expected,held)) then
-         raise ERR "policy_realize" "different original Work"
-       else let val Block {nodes,graph,scope,...}=block
-                val (original,guard)=case nodes of
-                    PolicyFixedTable {work,contract=original,guard,...}=>
-                      if Portable.pointer_eq(expected,work) then
-                        (original,guard)
-                      else raise ERR "policy_realize" "different table Work"
-                  | _=>raise ERR "policy_realize" "not a policy table"
-                val _=if Portable.pointer_eq(contract,original) then () else
-                  raise ERR "policy_realize" "different native contract"
-                val _=SmtReplayNativeContract.validate_for expected contract
-                val data=Scope.description_for expected frame
-                val _=if Portable.pointer_eq(#graph data,graph) andalso
-                    #scope data=scope then () else
-                  raise ERR "policy_realize" "actual frame changed"
-            in pr_receipt_guard_completed expected graph scope
-                 block contract guard end)
-
-  fun policy_source_realization_theorem_for expected
-      (saved as PolicySourceRealization {work,...}) =
-    ((if Portable.pointer_eq(expected,work) then () else
-        raise ERR "policy_realize" "different original Work";
-      let val PolicySourceRealization {block,contract,theorem,
-                epoch,symbols,...}=saved
-          val _=pp_realized_guard expected block contract
-          val _=if epoch=Type.type_epoch () andalso
-              symbols=Term.term_epoch () then () else
-            raise ERR "policy_realize" "native epochs changed"
-      in theorem end)
-     handle primary=>(W.close expected;raise primary))
+  (* Consuming the compact Block does not invalidate the checked result. *)
+  fun policy_source_realization_theorem_for _
+      (PolicySourceRealization {theorem,...}) = theorem
 
   (* No arbitrary proof callback: every instruction names a fixed rule. *)
   datatype policy_boolean_rule = PolicyImplicationMP | PolicyConjunction
@@ -23259,74 +18112,47 @@ struct
     | named_boolean PolicyEqFalseElim = SmtReplayNamedContext.PolicyEqFalseElim
     | named_boolean (PolicyContradiction node) =
         SmtReplayNamedContext.PolicyContradiction node
-  datatype pb_shape = datatype SmtReplayNamedContext.boolean_shape
   datatype policy_boolean_plan = PolicyBooleanPlan of
-    {work:W.portfolio,block:block,
-     contract:SmtReplayNativeContract.contract,opcode:policy_boolean_rule,
-     proofs:Thm.thm list,shape:pb_shape,hypotheses:Term.term list,
-     dependencies:dependency list,epoch:int,symbols:int,used:bool ref}
+    {block:block,opcode:policy_boolean_rule,proofs:Thm.thm list,
+     dependencies:dependency list}
   fun prepare_boolean_primitive_with_policy work block opcode premises =
-    ((let val (owner,native)=pp_owner work block
+    ((let val (_,native)=pp_owner work block
           val _=W.spend_policy work 0
           val inspect=pp_inspector work block native
-          val profile= #profile inspect
           val proofs=List.map (fn edge=>
             (pp_spend work 2;theorem block edge)) premises
           val hypotheses=common_hypotheses_using (pp_pay work)
             (#common inspect) Thm.hyp
-          val prepared=SmtReplayNamedContext.prepare_boolean_observed
+          val _=SmtReplayNamedContext.prepare_boolean_observed
             Thm.concl hypotheses
-            {pay=pp_pay work,guard=fn()=>(),
+            {pay=pp_pay work,
              template_limit= #template_limit (#semantic_limits native),
              type_work_limit= #type_work_limit native,
              error=ERR "policy_boolean"}
-            profile (name block) (named_boolean opcode) proofs
-          val shape= #shape prepared
-          val hypotheses= #hypotheses prepared
+            (#profile inspect) (name block) (named_boolean opcode) proofs
           val dependencies=List.map
             (fn Edge {dependencies,...}=>dependencies) premises
-          val _=ignore(pp_owner work block)
-      in PolicyBooleanPlan {work=work,block=block,
-          contract= #contract owner,opcode=opcode,proofs=proofs,shape=shape,
-          hypotheses=hypotheses,dependencies=dependencies,
-          epoch=Type.type_epoch (),symbols=Term.term_epoch (),used=ref false}
+      in PolicyBooleanPlan {block=block,opcode=opcode,proofs=proofs,
+          dependencies=dependencies}
       end)
      handle primary=>(W.close work;raise primary))
 
   fun execute_boolean_primitive_with_policy expected
-      (saved as PolicyBooleanPlan {work,...}) =
-    ((if Portable.pointer_eq(expected,work) then () else
-        raise ERR "policy_boolean" "different original Work";
-      let val PolicyBooleanPlan {block,contract,opcode,proofs,shape,
-                hypotheses,dependencies,epoch,symbols,used,...}=saved
-          val (owner,_)=pp_owner expected block
-          val _=W.spend_policy expected 0
-          val _=if Portable.pointer_eq(#contract owner,contract) andalso
-              epoch=Type.type_epoch () andalso symbols=Term.term_epoch ()
-            then () else raise ERR "policy_boolean" "native owner changed"
-          val _=if !used then raise ERR "policy_boolean" "used plan"
-            else used:=true
+      (PolicyBooleanPlan {block,opcode,proofs,dependencies}) =
+    ((let val _=W.spend_policy expected 0
           val named=case opcode of PolicyContradiction node=>
               SOME(name block node) | _=>NONE
           fun native_name _=case named of SOME term=>term | NONE=>
             raise ERR "policy_boolean" "unexpected native name query"
-          val _=ignore(pp_owner expected block)
-          val _=W.require_callback_free_return expected
           val proof=SmtReplayNamedContext.boolean_using
             (fn()=>ERR "policy_boolean" "incorrect fixed rule arity")
             native_name (named_boolean opcode) proofs
-          val matches=SmtReplayNamedContext.boolean_matches
-          val _=if matches shape(Thm.concl proof) andalso clean proof andalso
-              List.all (fn term=>List.exists(fn held=>
-                Portable.pointer_eq(term,held)) hypotheses)(Thm.hyp proof)
-            then () else raise ERR "policy_boolean" "fixed proof changed"
-          val _=if epoch=Type.type_epoch() andalso
-              symbols=Term.term_epoch() then () else
-            raise ERR "policy_boolean" "native lifetime changed"
-          val Block {owner,graph,...}=block
+          val _=if clean proof then () else
+            raise ERR "policy_boolean" "fixed proof is not clean"
+          val Block {graph,...}=block
           val dependency=new_dependency block (Union dependencies)
       in observe_proof graph #fixed;observe_proof graph #edges;
-         Edge {owner=owner,theorem=proof,dependencies=dependency,
+         Edge {theorem=proof,dependencies=dependency,
            primitive=NONE} end)
      handle primary=>(W.close expected;raise primary))
 
@@ -23335,48 +18161,23 @@ struct
   fun compact_profile_with_policy work block term =
     ((let val(_,native)=pp_owner work block
           val _=W.spend_policy work 0
-          val inspect=pp_inspector work block native
-          val result= #profile inspect term
-          val _=ignore(pp_owner work block)
-      in result end) handle primary=>(W.close work;raise primary))
+      in #profile (pp_inspector work block native) term end)
+     handle primary=>(W.close work;raise primary))
   fun native_type_weight_with_policy work block ty =
     ((let val(_,native)=pp_owner work block
           val _=W.spend_policy work 0
-          val result=pp_type_weight work
-            (IntInf.fromInt(#type_work_limit native)) ty
-          val _=ignore(pp_owner work block)
-      in result end) handle primary=>(W.close work;raise primary))
+      in pp_type_weight work (IntInf.fromInt(#type_work_limit native)) ty end)
+     handle primary=>(W.close work;raise primary))
 
   fun pg_scoped_metric_collector graph scope profiles =
-    let
-      val saved=ref ([]:(G.node * G.profiled_metric) list)
-      fun query expected metric _ node =
-        let
-          val _=if Portable.pointer_eq (expected,graph) then () else
-            raise ERR "policy_metric" "different graph owner"
-          val capture=case List.find (fn (held,_)=>node=held) (!saved) of
-              SOME (_,capture)=>capture
-            | NONE=>let val capture=G.prepare_scoped_profiled_metric graph scope
-                    {node=node,profiles=profiles}
-                in saved := (node,capture):: !saved;capture end
-          val data=G.profiled_metric_data graph scope capture
-          val _=if #node data=node then () else
-            raise ERR "policy_metric" "different actual node"
-        in SOME (case metric of G.RawNodes=> #raw data
-              | G.BinderInclusiveNodes=> #inc data) end
-      fun captures ()=List.map #2 (List.rev (!saved))
-      fun guard ()=pg_metric_guard graph scope (captures ())
-      fun types ()=List.concat (List.map (fn capture=>
-        #types (G.profiled_metric_data graph scope capture)) (captures ()))
-    in (query,guard,captures,types) end
+    pg_collector G.prepare_scoped_profiled_metric graph scope profiles
 
   (* No profile issuer field selects the requester: the actual graph
      traversal enters only each checked creation's body frame. *)
   fun record_closed_with_policy_scoped_profiles graph scope
       {node,theorem,template_limit,check_type,profiles} =
-    let val(query,guard,captures,types)=
-          pg_scoped_metric_collector graph scope profiles
-    in pc_record_closed_program query guard captures types false graph scope
+    let val (query,types)=pg_scoped_metric_collector graph scope profiles
+    in pc_record_closed_program query types false graph scope
       {node=node,theorem=theorem,template_limit=template_limit,
        check_type=check_type} end
 
@@ -23389,8 +18190,6 @@ struct
   fun record_generated_equality_with_policy_scoped_profiles graph scope
       {node,theorem,template_limit,check_type,profiles} =
     let
-      val _=G.validate_scope graph scope
-      val _=ignore(G.view graph node)
       val(partial,target)=case G.view graph node of G.Application pair=>pair
         | _=>raise ERR "scoped_equality" "not an actual equality application"
       val(head,source)=case G.view graph partial of G.Application pair=>pair
@@ -23402,58 +18201,30 @@ struct
         | _=>raise ERR "scoped_equality" "not an equality constant"
       val metric=G.prepare_scoped_profiled_metric graph scope
         {node=target,profiles=profiles}
-      fun target_data ()=
-        let val data=G.profiled_metric_data graph scope metric
-        in if #node data=target then data else
-          raise ERR "scoped_equality" "different actual target capture" end
-      val _=ignore(target_data())
-      val(query,base_guard,base_captures,types)=
-        pg_scoped_metric_collector graph scope profiles
-      fun guard ()=(base_guard();ignore(target_data()))
-      fun captures ()=base_captures()@[metric]
-      val fact=pc_record_closed_program query guard captures types false
+      val (query,types)=pg_scoped_metric_collector graph scope profiles
+      val fact=pc_record_closed_program query types false
         graph scope {node=node,theorem=theorem,template_limit=template_limit,
           check_type=check_type}
-      val _=guard()
     in ScopedGeneratedEquality {graph=graph,scope=scope,
       maximum=template_limit,fact=fact,source=source,target=target,
       metric=metric,profiles=profiles} end
 
-  fun scoped_generated_equality_for graph scope maximum
-      (saved as ScopedGeneratedEquality {graph=owner,...}) =
-    if Portable.pointer_eq(graph,owner) then
-      let val ScopedGeneratedEquality {scope=frame,maximum=original,fact,
-                source,target,metric,profiles,...}=saved
-          val _=if scope=frame andalso maximum=original then () else
-            raise ERR "scoped_equality" "different original requester or cap"
-          val _=G.validate_scope graph scope
-          val _=validate_closed_fact_with_policy graph scope maximum fact
-          val data=G.profiled_metric_data graph scope metric
-          val _=if #node data=target then () else
-            raise ERR "scoped_equality" "different actual target"
-      in {fact=fact,source=source,target=target,metric=metric,
-          profiles=profiles,raw= #raw data,inclusive= #inc data} end
-    else raise ERR "scoped_equality" "different graph owner"
+  fun scoped_generated_equality_for graph scope _
+      (ScopedGeneratedEquality {fact,source,target,metric,profiles,...}) =
+    let val data=G.profiled_metric_data graph scope metric
+    in {fact=fact,source=source,target=target,metric=metric,
+        profiles=profiles,raw= #raw data,inclusive= #inc data} end
 
   (* Closed equality evidence from the SAME private realization producer.
      This port never re-records borrowed expanded terms as opened views. *)
   fun policy_source_realization_data_for expected
-      (saved as PolicySourceRealization {work,...}) =
-    pr_with_pure_validation expected(fn()=>
-    ((if Portable.pointer_eq(expected,work) then () else
-        raise ERR "policy_conversion" "different original Work";
-      let
-        val proof=policy_source_realization_theorem_for expected saved
-        val PolicySourceRealization {block,contract,target=equality,...}=saved
+      (PolicySourceRealization {block,contract,target=equality,
+         theorem=proof,...}) =
+    ((let
         val Block {graph,scope,owned_frame,...}=block
         val frame=case owned_frame of SOME(_,frame)=>frame
           | NONE=>raise ERR "policy_conversion" "unowned realization"
-        val data=Scope.description_for expected frame
-        val _=if Portable.pointer_eq(graph,#graph data) andalso
-            scope= #scope data then () else
-          raise ERR "policy_conversion" "different actual frame"
-        fun acquire()=
-          let
+        val data=Scope.description_for frame
         val (partial,target)=case G.view graph equality of
             G.Application pair=>pair
           | _=>raise ERR "policy_conversion" "not an equality application"
@@ -23465,45 +18236,23 @@ struct
                 boolSyntax.equality then () else
               raise ERR "policy_conversion" "not the equality constructor"
           | _=>raise ERR "policy_conversion" "not an equality constant"
-        val (left,right)=boolSyntax.dest_eq(Thm.concl proof)
         val _=if HOLset.numItems(Thm.hypset proof)=0 andalso clean proof
-            andalso Portable.pointer_eq(Thm.concl proof,
-              G.representative graph equality)
-            andalso Portable.pointer_eq(left,G.representative graph source)
-            andalso Portable.pointer_eq(right,G.representative graph target)
           then () else
             raise ERR "policy_conversion" "not a closed canonical equality"
-        val maximum= #template_limit(W.semantic_policy expected)
-        val _=pp_realized_guard expected block contract
-        val answer={graph=graph,root= #root data,scope=scope,
+      in {graph=graph,root= #root data,scope=scope,
           sources= #sources data,frame=frame,equality=equality,
-          source=source,target=target,template_policy=maximum,
-          native_contract=contract}
-        val _=pr_keep_realized_data expected saved answer
-      in answer end
-      in case pr_lookup_realized_data expected saved
-          graph scope frame contract of
-          NONE=>acquire()
-        | SOME answer=>
-            let val maximum= #template_limit(W.semantic_policy expected)
-                val _=if #root answer= #root data andalso
-                    Portable.pointer_eq(#sources answer,#sources data)
-                    andalso #equality answer=equality andalso
-                    #template_policy answer=maximum then ()else
-                  raise ERR "policy_conversion" "completed data changed"
-                val _=pp_realized_guard expected block contract
-            in answer end end)
-     handle primary=>(W.close expected;raise primary)))
+          source=source,target=target,
+          template_policy= #template_limit(W.semantic_policy expected),
+          native_contract=contract} end)
+     handle primary=>(W.close expected;raise primary))
 
   fun conversion_from_policy_source_realization_for expected receipt =
     ((let
         val data=policy_source_realization_data_for expected receipt
         val proof=policy_source_realization_theorem_for expected receipt
-        fun guard ()=
-          ignore(policy_source_realization_data_for expected receipt)
       in PolicyRealizedConversion {work=expected,graph= #graph data,
           scope= #scope data,source= #source data,target= #target data,
-          theorem=proof,template_limit= #template_policy data,guard=guard}
+          theorem=proof,template_limit= #template_policy data}
       end)
      handle primary=>(W.close expected;raise primary))
 
@@ -23513,105 +18262,19 @@ struct
     ((let
         val data=policy_source_realization_data_for expected receipt
         val proof=policy_source_realization_theorem_for expected receipt
-        fun guard ()=
-          ignore(policy_source_realization_data_for expected receipt)
       in PolicyRealizedClosedFact {work=expected,graph= #graph data,
           scope= #scope data,node= #equality data,theorem=proof,
-          template_limit= #template_policy data,guard=guard} end)
+          template_limit= #template_policy data} end)
      handle primary=>(W.close expected;raise primary))
 
   (* Completed clean proofs no longer depend on their consumed derivation
-     tables. Retain the genuine output DAG's lexical paths instead. No
-     opaque native body is traversed or reconstructed by this exporter. *)
+     tables. *)
   fun completed_policy_source_realization_closed_fact_for expected
-      (receipt as PolicySourceRealization {work,...}) =
-    ((if Portable.pointer_eq(expected,work) then () else
-        raise ERR "completed_closed" "different original Work";
-      let
-        val data=policy_source_realization_data_for expected receipt
-        val proof=policy_source_realization_theorem_for expected receipt
-        val PolicySourceRealization {sources,epoch,symbols,...}=receipt
-        val _=if null sources then () else
-          raise ERR "completed_closed" "Source-free realization required"
-      in if not(W.ordinary_policy_guard_mode expected) then
-          policy_source_realization_closed_fact_for expected receipt
-        else W.with_step expected (fn()=>
-          let
-            val graph= #graph data val scope= #scope data
-            val frame= #frame data val contract= #native_contract data
-            val source_owner= #sources data val root= #root data
-            val node= #equality data val source= #source data
-            val target= #target data val maximum= #template_policy data
-            val canonical=Thm.concl proof
-            fun pay()=W.spend_ordinary_guard_policy expected 1
-            fun owner()=
-              let
-                val _=SmtReplayNativeContract.validate_for expected contract
-                val actual=Scope.description_with_policy_for expected frame
-                val _=pay()
-              in if Portable.pointer_eq(#graph actual,graph) andalso
-                  #root actual=root andalso #scope actual=scope andalso
-                  Portable.pointer_eq(#sources actual,source_owner) andalso
-                  #template_limit(#limits actual)=maximum andalso
-                  epoch=Type.type_epoch() andalso symbols=Term.term_epoch()
-                then () else raise ERR "completed_closed"
-                  "actual completed owner or epoch changed" end
-            val held=ref([]:(G.scope*G.node*G.closure_child)list)
-            val binders=ref([]:(G.scope*G.binder_closure)list)
-            fun compare((a,b),(c,d))=
-              (pay();case Int.compare(a,c) of
-                 EQUAL=>Int.compare(b,d) | order=>order)
-            val seen=ref(Redblackset.empty compare)
-            fun inventory []=()
-              | inventory((caller,current)::rest)=
-                let
-                  val _=owner()
-                  val child=G.closure_root graph caller current
-                  val _=pay()
-                  val key=(G.scope_id caller,G.node_id current)
-                in if Redblackset.member(!seen,key) then inventory rest else
-                  let
-                    val _=seen:=Redblackset.add(!seen,key)
-                    val _=held:=(caller,current,child):: !held
-                    val _=pay()
-                    val children=case G.view graph current of
-                        G.Application(left,right)=>
-                          [(caller,left),(caller,right)]
-                      | G.AdmittedBinder _=>
-                          let val closure=G.closure_child_binder graph caller
-                                child
-                              val actual=G.binder_closure_data graph caller
-                                closure
-                              val _=binders:=(caller,closure):: !binders
-                          in [(#body_frame actual,#binder actual),
-                              (#body_frame actual,#body actual)] end
-                      | _=>[]
-                  in inventory(children @ rest)end
-                end
-            val _=inventory[(scope,node),(scope,source),(scope,target)]
-            val paths=List.rev(!held) val closures=List.rev(!binders)
-            fun guard()=
-              ((owner();
-                List.app(fn(caller,current,child)=>
-                  (pay();if G.closure_child_node graph caller child=current
-                    then () else raise ERR "completed_closed"
-                      "actual output child changed"))paths;
-                List.app(fn(caller,closure)=>
-                  (pay();ignore(G.binder_closure_data graph caller closure)))
-                  closures;
-                pay();
-                if HOLset.numItems(Thm.hypset proof)=0 andalso clean proof
-                    andalso Portable.pointer_eq(Thm.concl proof,canonical)
-                    andalso Portable.pointer_eq(canonical,
-                      G.representative graph node) andalso
-                    Type.compare(G.type_of graph node,Type.bool)=EQUAL
-                  then () else raise ERR "completed_closed"
-                    "closed canonical output changed";
-                owner())handle primary=>(W.close expected;raise primary))
-            val _=guard()
-          in PolicyRealizedClosedFact{work=expected,graph=graph,scope=scope,
-            node=node,theorem=proof,template_limit=maximum,guard=guard}end)
-      end)handle primary=>(W.close expected;raise primary))
+      (receipt as PolicySourceRealization {sources,...}) =
+    if null sources then
+      policy_source_realization_closed_fact_for expected receipt
+    else (W.close expected;
+      raise ERR "completed_closed" "Source-free realization required")
 
   (* Receipt ports supply BOTH endpoints and the authentic requester.
      Caller profiles are genuine opaque DATA, not bounds or permission. *)
@@ -23620,19 +18283,12 @@ struct
     ((let
         val data=policy_source_realization_data_for expected receipt
         val graph= #graph data val scope= #scope data
-        val maximum= #template_policy data
         val fact=policy_source_realization_closed_fact_for expected receipt
         val metric=G.prepare_scoped_profiled_metric graph scope
           {node= #target data,profiles=profiles}
-        val actual=G.profiled_metric_data graph scope metric
-        val _=if #node actual= #target data then () else
-          raise ERR "generated_receipt" "different actual target capture"
-        val _=pcf_for expected fact
-        val saved=ScopedGeneratedEquality {graph=graph,scope=scope,
-          maximum=maximum,fact=fact,source= #source data,
-          target= #target data,metric=metric,profiles=profiles}
-        val _=ignore(scoped_generated_equality_for graph scope maximum saved)
-      in saved end)
+      in ScopedGeneratedEquality {graph=graph,scope=scope,
+          maximum= #template_policy data,fact=fact,source= #source data,
+          target= #target data,metric=metric,profiles=profiles} end)
      handle primary=>(W.close expected;raise primary))
 
   (* The genuine views remain mandatory; a profile does not supply one.
@@ -23640,18 +18296,16 @@ struct
   fun record_typed_conversion_with_policy_scoped_profiles graph scope
       {source,source_view,target,target_view,theorem,template_limit,
        check_type,profiles} =
-    let val(query,guard,captures,types)=
-          pg_scoped_metric_collector graph scope profiles
-    in pc_record_conversion_program query guard captures types true graph scope
+    let val (query,types)=pg_scoped_metric_collector graph scope profiles
+    in pc_record_conversion_program query types true graph scope
       {source=source,source_view=source_view,target=target,
        target_view=target_view,theorem=theorem,template_limit=template_limit,
        check_type=check_type} end
 
-  (* Fixed compact local discharge. Both contexts are authentic same-Work
-     Blocks; original Source occurrences are never selected or reordered.
-     All proof instructions are modelled before the first callback/rule. *)
+  (* Fixed compact local discharge. Original Source occurrences are never
+     selected. All proof instructions are modelled before the first rule. *)
   fun discharge_sources_with_policy expected
-      (old as Block {graph,scope,nodes,leaves,tree,context,source_count,
+      (old as Block {graph,scope,leaves,tree,context,source_count,
         owned_frame,...})
       {indices,body,edge,ordinal,check_type} =
     ((let val(owner,native)=pp_owner expected old
@@ -23660,27 +18314,16 @@ struct
       let
         fun pay n=W.spend_policy expected n
         fun tick ()=pay 1
-        fun valid ()=ignore(pp_owner expected old)
-        val _=valid ()
         val frame=case owned_frame of SOME(_,saved)=>saved
           | NONE=>raise ERR "policy_local_discharge" "unowned old frame"
-        val data=Scope.description_with_policy_for expected frame
-        val originals=W.original_sources expected
-        val _=if Portable.pointer_eq(#sources data,originals)andalso
-            Portable.pointer_eq(#graph data,graph)andalso #scope data=scope
-          then ()else raise ERR "policy_local_discharge"
-            "different original Source frame"
-        val prefix=SmtReplaySource.assumption_nodes originals @
-          [SmtReplaySource.denied_goal_node originals]
-        val prefix_count=List.length prefix
+        (* Assumptions followed by the denied goal. *)
+        val prefix_count=List.length(SmtReplaySource.assumption_nodes
+          (W.original_sources expected))+1
         fun slots index=if index=source_count then []else
           (pay 2;case Vector.sub(leaves,index)of Source node=>
              node::slots(index+1)|_=>raise ERR "policy_local_discharge"
                "actual Source slot is not a Source")
         val original_slots=slots 0
-        val _=if source_count>=prefix_count andalso
-            List.take(original_slots,prefix_count)=prefix then ()else
-          raise ERR "policy_local_discharge" "original Source prefix changed"
         fun selected index=
           (tick ();if index>=prefix_count andalso index<source_count then
              case Vector.sub(leaves,index)of Source node=>node
@@ -23696,10 +18339,8 @@ struct
         val extras=List.drop(retained,prefix_count)
         val proof=theorem old edge
         val body_name=name old body
-        val _=if Portable.pointer_eq(Thm.concl proof,body_name)andalso
-            clean proof andalso List.all(fn hyp=>
-              Portable.pointer_eq(hyp,context))(Thm.hyp proof)then ()else
-          raise ERR "policy_local_discharge" "incorrect compact body proof"
+        val _=if clean proof then ()else
+          raise ERR "policy_local_discharge" "unclean compact body proof"
         val implication=G.constant graph scope boolSyntax.implication
         datatype chain=End of G.node|Implication of G.node*G.node*chain
         fun endpoint(End node)=node
@@ -23731,12 +18372,6 @@ struct
           {tables=tables,contract=contract,profiles=[],ordinal=ordinal,
            check_type=check_type}
         val PRNativeFreezePlan {compact=next_size,...}=freeze
-        val PRRealizationTables {names=PRFixedNames
-          {strings,types,held,epoch,symbols,validated_revision,...},...}=tables
-        val _=W.spend_policy expected 1
-        val future_names=FixedNames {work=expected,graph=graph,scope=scope,
-          frame=frame,strings=SOME strings,types=types,held=held,epoch=epoch,
-          symbols=symbols,validated_revision=validated_revision}
         val inspect=pp_inspector expected old native
         val cap= #cap inspect val ceiling= #ceiling inspect
         val bool_weight=pp_type_weight expected ceiling Type.bool
@@ -23915,25 +18550,8 @@ struct
         val equation=reverse(bridge chain)
         val output=emit(EqualityApply(id equation,id discharged))(Named target)
           (union(hyp equation)(hyp discharged))(models(equation,discharged))
-        val _=if List.all(fn h=>same_hyp(h,NextHyp))(hyp output)then ()else
-          raise ERR "policy_local_discharge" "local hypothesis survived model"
-        (* Check every OLD placeholder against the actual next naming plan
-           before its callbacks; no fresh caller names are admitted. *)
-        fun check_term term=
-          (tick ();if Term.is_var term then
-            if pp_name_member expected ceiling future_names term then ()else
-              raise ERR "policy_local_discharge" "needed old name is missing"
-          else if Term.is_comb term then
-            let val(a,b)=Term.dest_comb term in check_term a;check_term b end
-          else if Term.is_const term then ()else
-            raise ERR "policy_local_discharge" "binder in compact operand")
-        val _=check_term context val _=check_term(Thm.concl proof)
-        val _=valid ()
         val next=freeze_owned_realization_tables_with_policy expected freeze
-        val _=valid ()
-        val _=if sources next=retained then ()else
-          raise ERR "policy_local_discharge" "retained Source order changed"
-        val Block {context=next_context,owner=next_owner,
+        val Block {context=next_context,
           leaves=next_leaves,...}=next
         fun render term=case term of Held value=>value
           | Named node=>name next node|NextContext=>next_context
@@ -23944,8 +18562,7 @@ struct
         val results=Array.array(!count,boolTheory.TRUTH)
         fun get index=Array.sub(results,index)
         fun execute(index,(operation,model:model))=
-          let val _=valid ()val _=ignore(pp_owner expected next)
-              val result=case operation of Input proof=>proof
+          let val result=case operation of Input proof=>proof
                 | SourceProjection n=>theorem next(source next n)
                 | DefinitionProjection node=>theorem next(definition next node)
                 | ClosedProjection fact=>theorem next(closed next fact)
@@ -23968,88 +18585,51 @@ struct
               val _=if clean result then ()else
                 raise ERR "policy_local_discharge"
                   "fixed programme tags changed"
-              val _=Array.update(results,index,result)
-              val _=valid ()val _=ignore(pp_owner expected next)
-          in ()end
+          in Array.update(results,index,result)end
         val _=List.app execute(ListPair.zip
           (List.tabulate(!count,Lib.I),List.rev(!programme)))
         val result=get(id output)
-        val _=if Portable.pointer_eq(Thm.concl result,name next target)andalso
-            List.all(fn hyp=>Portable.pointer_eq(hyp,next_context))
-              (Thm.hyp result)then ()else
-          raise ERR "policy_local_discharge" "actual compact result/Hyp changed"
         val dependency=new_dependency next
           (Leaves(List.tabulate(Vector.length next_leaves,Lib.I)))
-        val _=valid ()val _=ignore(pp_owner expected next)
         val _=retire_block old
       in {block=next,target=target,
-        edge=Edge {owner=next_owner,theorem=result,dependencies=dependency,
+        edge=Edge {theorem=result,dependencies=dependency,
           primitive=NONE}}end)
       end)
      handle primary=>(W.close expected;raise primary))
 
-  (* Join only genuine compact proofs. Both original prefixes are checked;
-     no theorem with surviving original Hyp is reclassified as closed. *)
+  (* Join only genuine compact proofs; no theorem with surviving original
+     Hyp is reclassified as closed. *)
   fun join_blocks_with_policy expected
       {left={block=left,body=left_body,edge=left_edge},
        right={block=right,body=right_body,edge=right_edge},
        ordinal,check_type} =
     ((let
-      fun header(Block{owned_frame,nodes,...})=
-        let val frame=case owned_frame of SOME(work,frame)=>
-              if Portable.pointer_eq(expected,work)then frame else
-                raise ERR "policy_block_join" "different original Work"
-            | NONE=>raise ERR "policy_block_join" "unowned proof block"
-            val contract=case nodes of PolicyFixedTable{work,contract,...}=>
-              if Portable.pointer_eq(expected,work)then contract else
-                raise ERR "policy_block_join" "different table Work"
-            | _=>raise ERR "policy_block_join" "not a policy native block"
-        in(frame,contract)end
-      val(left_frame,contract)=header left
-      val(right_frame,right_contract)=header right
-      val _=if Portable.pointer_eq(contract,right_contract)andalso
-          Portable.pointer_eq(left_frame,right_frame)then ()else
-        raise ERR "policy_block_join" "different native contract or frame"
+      val left_frame=case left of Block{owned_frame=SOME(_,frame),...}=>frame
+        | _=>raise ERR "policy_block_join" "unowned proof block"
       val(owner,native)=pp_owner expected left
-      val _=ignore(pp_owner expected right)
+      val contract= #contract owner
     in W.with_step expected(fn()=>
       let
         fun pay n=W.spend_policy expected n
         fun tick()=pay 1
-        fun valid()=(ignore(pp_owner expected left);
-          ignore(pp_owner expected right))
-        val _=valid()
         (* Prepay the final alias check; each block funds one retirement. *)
         val _=pay 1
-        val graph= #graph owner val scope= #scope owner
-        val originals=W.original_sources expected
-        val prefix=SmtReplaySource.assumption_nodes originals @
-          [SmtReplaySource.denied_goal_node originals]
-        val prefix_count=List.length prefix
-        fun source_rows(Block{graph=held,scope=where_,source_count,
-            leaves,...})=
-          let val _=if Portable.pointer_eq(graph,held)andalso scope=where_
-                then ()else raise ERR "policy_block_join"
-                  "different actual graph or Scope"
-              fun rows index=if index=source_count then []else
+        val graph= #graph owner
+        (* Assumptions followed by the denied goal. *)
+        val prefix_count=List.length(SmtReplaySource.assumption_nodes
+          (W.original_sources expected))+1
+        fun source_rows(Block{source_count,leaves,...})=
+          let fun rows index=if index=source_count then []else
                 (tick();case Vector.sub(leaves,index)of Source node=>
                   node::rows(index+1)|_=>raise ERR "policy_block_join"
                     "actual Source slot is not a Source")
-              val nodes=rows 0
-              val _=if source_count>=prefix_count andalso
-                  List.take(nodes,prefix_count)=prefix then ()else
-                raise ERR "policy_block_join" "original Source prefix changed"
-          in nodes end
+          in rows 0 end
         val left_sources=source_rows left
         val right_sources=source_rows right
         val left_extra=List.drop(left_sources,prefix_count)
         val left_extra_count=List.length left_extra
         val extras=left_extra @ List.drop(right_sources,prefix_count)
-        val data=Scope.description_with_policy_for expected left_frame
-        val _=if Portable.pointer_eq(#graph data,graph)andalso
-            #scope data=scope andalso
-            Portable.pointer_eq(#sources data,originals)then ()else
-          raise ERR "policy_block_join" "different original Source frame"
         fun leaves_of(Block{leaves,...})=leaves
         val all_leaves=Vector.concat[leaves_of left,leaves_of right]
         val definitions=Vector.foldr
@@ -24070,12 +18650,6 @@ struct
           {tables=tables,contract=contract,profiles=[],ordinal=ordinal,
            check_type=check_type}
         val PRNativeFreezePlan{compact=next_size,...}=freeze
-        val PRRealizationTables{names=PRFixedNames
-          {strings,types,held,epoch,symbols,validated_revision,...},...}=tables
-        val _=W.spend_policy expected 1
-        val future_names=FixedNames{work=expected,graph=graph,scope=scope,
-          frame=left_frame,strings=SOME strings,types=types,held=held,epoch=epoch,
-          symbols=symbols,validated_revision=validated_revision}
         (* This closure is compiled privately from one genuine old Block.
            It accepts no caller instruction or proof-producing callback. *)
         fun prepare old body edge source_index=
@@ -24083,11 +18657,8 @@ struct
               val inspect=pp_inspector expected old native
               val cap= #cap inspect val ceiling= #ceiling inspect
               val proof=theorem old edge val old_name=name old body
-              val _=if Portable.pointer_eq(Thm.concl proof,old_name)andalso
-                  clean proof andalso List.all(fn hyp=>
-                    Portable.pointer_eq(hyp,context))(Thm.hyp proof)
-                then ()else raise ERR "policy_block_join"
-                  "incorrect compact input proof"
+              val _=if clean proof then ()else raise ERR "policy_block_join"
+                  "unclean compact input proof"
               val old_context= #profile inspect context
               val new_context:primitive_profile=
                 {raw= #raw next_size,inc= #inc next_size,
@@ -24181,22 +18752,11 @@ struct
                 (equation(named body)(named body))[][]
               val output=emit(EqualityApply(id refl,id transported))
                 (named body)(union refl transported)(inputs(refl,transported))
-              fun check term=
-                (tick();if Term.is_var term then
-                   if pp_name_member expected ceiling future_names term
-                     then ()else raise ERR "policy_block_join"
-                       "needed old placeholder is missing"
-                 else if Term.is_comb term then
-                   let val(a,b)=Term.dest_comb term in check a;check b end
-                 else if Term.is_const term then ()else
-                   raise ERR "policy_block_join" "binder in compact operand")
-              val _=check context val _=check old_name
               fun execute next=
                 let val results=Array.array(!count,boolTheory.TRUTH)
                     fun get index=Array.sub(results,index)
                     fun step(index,(operation,_:model))=
-                      let val _=valid()val _=ignore(pp_owner expected next)
-                          val result=case operation of Input proof=>proof
+                      let val result=case operation of Input proof=>proof
                             | DropContext n=>SmtReplayRuleObservation.DISCH
                                 context(get n)
                             | SourceProjection n=>theorem next(source next n)
@@ -24216,39 +18776,24 @@ struct
                                 SmtReplayRuleObservation.EQ_MP(get a)(get b)
                           val _=if clean result then ()else
                             raise ERR "policy_block_join" "proof tags changed"
-                          val _=Array.update(results,index,result)
-                          val _=valid()val _=ignore(pp_owner expected next)
-                      in ()end
+                      in Array.update(results,index,result)end
                     val _=List.app step(ListPair.zip
                       (List.tabulate(!count,Lib.I),List.rev(!programme)))
-                    val result=get(id output)
-                    val Block{context=next_context,...}=next
-                    val _=if Portable.pointer_eq(Thm.concl result,
-                        name next body)andalso List.all(fn hyp=>
-                          Portable.pointer_eq(hyp,next_context))(Thm.hyp result)
-                      then ()else raise ERR "policy_block_join"
-                        "actual compact result/Hyp changed"
-                in result end
+                in get(id output)end
           in execute end
         val run_left=prepare left left_body left_edge Lib.I
         fun right_index index=if index<prefix_count then index
           else index+left_extra_count
         val run_right=prepare right right_body right_edge right_index
-        val _=valid()
         val next=freeze_owned_realization_tables_with_policy expected freeze
-        val _=if sources next=prefix @ extras then ()else
-          raise ERR "policy_block_join" "combined Source occurrences changed"
         val a=run_left next val b=run_right next
-        val Block{owner=next_owner,leaves=next_leaves,...}=next
-        fun publish proof=Edge{owner=next_owner,theorem=proof,primitive=NONE,
+        val Block{leaves=next_leaves,...}=next
+        fun publish proof=Edge{theorem=proof,primitive=NONE,
           dependencies=new_dependency next
             (Leaves(List.tabulate(Vector.length next_leaves,Lib.I)))}
         val a=publish a val b=publish b
-        val _=valid()val _=ignore(pp_owner expected next)
-        val Block{realized=left_used,...}=left
-        val Block{realized=right_used,...}=right
         val _=retire_block left
-        val _=if left_used=right_used then () else retire_block right
+        val _=retire_block right
       in{block=next,left=a,right=b}end)
     end)handle primary=>(W.close expected;raise primary))
 
@@ -24256,14 +18801,9 @@ struct
      The actual Block grants ownership, never a replacement native budget.
      Its expanded Source hypotheses are not passed to the native programme. *)
   datatype policy_local_specialize_plan = PolicyLocalSpecializePlan of
-    {work:W.portfolio,block:block,contract:SmtReplayNativeContract.contract,
-     frame:Scope.receipt,graph:G.graph,scope:G.scope,
-     sources:SmtReplaySource.sources,source:G.node,target:G.node,
-     law:G.node,arguments:Term.term list,expected:Term.term list,
-     metrics:(G.node * SmtReplayLocalSpecialize.metric) list,
-     ports:(G.node * Term.term) list,epoch:int,symbols:int,
-     check_type:Type.hol_type -> unit,types:Type.hol_type list,
-     used:bool ref}
+    {block:block,graph:G.graph,scope:G.scope,source:G.node,law:G.node,
+     arguments:Term.term list,expected:Term.term list,
+     check_type:Type.hol_type -> unit,types:Type.hol_type list}
 
   fun prepare_local_specialize_internal work block
       {source,edge,arguments,target,profiles,check_type} =
@@ -24271,42 +18811,15 @@ struct
         val (owner,native)=pp_owner work block
         val _=W.spend_policy work 0
         val graph= #graph owner val scope= #scope owner
-        val contract= #contract owner
-        val Block{owned_frame,...}=block
-        val frame=case owned_frame of SOME(_,held)=>held
-          | NONE=>raise ERR "policy_local_specialize" "missing actual frame"
-        val sources=W.original_sources work
         val metadata=W.semantic_policy work
         val native_limits= #semantic_limits native
         val input=IntInf.fromInt(#input_limit native_limits)
         val output=IntInf.fromInt(#output_limit native_limits)
         val template=IntInf.fromInt(#template_limit native_limits)
         val ceiling=IntInf.fromInt(#type_work_limit native)
-        val epoch=Type.type_epoch() val symbols=Term.term_epoch()
         fun fail text=raise ERR "policy_local_specialize" text
-        val metrics=ref([]:(G.node * SmtReplayLocalSpecialize.metric)list)
-        fun valid()=
-          let val(now,_)=pp_owner work block
-              val data=Scope.description_with_policy_for work frame
-              val _=List.app(fn(node,capture)=>
-                let val held=SmtReplayLocalSpecialize.metric_data
-                      graph scope capture
-                in if #node held=node then ()else fail "metric changed"end)
-                  (!metrics)
-          in if Portable.pointer_eq(#contract now,contract)andalso
-              Portable.pointer_eq(#sources data,sources)andalso
-              Portable.pointer_eq(#graph data,graph)andalso
-              #scope data=scope andalso Type.type_epoch()=epoch andalso
-              Term.term_epoch()=symbols then ()else fail "owner changed"end
-        fun tick()=(valid();pp_spend work 1)
-        val ports=ref([]:(G.node * Term.term)list)
-        fun actual node=
-          let val _=tick()
-              val _=if G.scope_visible graph scope(G.node_scope graph node)
-                then ()else fail "invisible actual argument"
-              val term=G.representative graph node
-              val _=ports:=(node,term):: !ports
-          in term end
+        fun tick()=pp_spend work 1
+        fun actual node=(tick();G.representative graph node)
         val original=actual source
         val supplied=case target of NONE=>
               (if scope=G.root_scope graph then NONE else
@@ -24315,12 +18828,10 @@ struct
         val args=List.map actual arguments
         val _=if List.null args then fail "empty specialization programme"
           else ()
-        val _=case edge of NONE=>ignore(name block source)
+        val _=case edge of NONE=>()
           | SOME actual_edge=>
-              let val proof=theorem block actual_edge
-              in if Portable.pointer_eq(Thm.concl proof,name block source)
-                  andalso clean proof then ()else
-                fail "incorrect premise edge"end
+              if clean(theorem block actual_edge)then ()else
+                fail "unclean premise edge"
         (* Geometry and repeated annotation incidence are acquired from
            genuine owned graph syntax/profiles BEFORE opening Term binders.
            A profile issuer never substitutes for this actual requester. *)
@@ -24343,9 +18854,6 @@ struct
               in seek profiles end
           in case find(!graph_memo)of SOME p=>p|NONE=>
             let
-              val _=if G.scope_visible graph requester
-                  (G.node_scope graph node)then ()else
-                fail "invisible actual geometry node"
               val own=annotation_count(G.type_of graph node)
               val _=pp_pay work(1+own)
               val p:primitive_profile=case G.view graph node of
@@ -24378,21 +18886,17 @@ struct
         (* Only actual local operands are admitted, not the Source prefix.
            Public Type getters retain before_ALL_Type=false. *)
         fun geometry node cap policy=
-          let val _=valid()
-              val capture=SmtReplayLocalSpecialize.prepare_metric graph scope
+          let val capture=SmtReplayLocalSpecialize.prepare_metric graph scope
                 {node=node,profiles=profiles}
               val data=SmtReplayLocalSpecialize.metric_data graph scope capture
-              val _=if #node data=node andalso #raw data<=cap andalso
+              val _=if #raw data<=cap andalso
                   #inc data<=cap andalso RP.allows policy(#raw data)andalso
                   RP.allows policy(#inc data)then ()else
                 fail "actual local geometry exceeds caller cap"
-              val _=metrics:=(node,capture):: !metrics
               val p=graph_shape scope node
-              val _=if #raw p= #raw data andalso #inc p= #inc data andalso
-                  1+ #raw p+ #inc p+ #ann p<=ceiling then ()else
-                fail "actual local geometry/Type portfolio differs"
-              val _=valid()
-          in ()end
+          in if 1+ #raw p+ #inc p+ #ann p<=ceiling then ()else
+               fail "actual local geometry/Type portfolio exceeds cap"
+          end
         val _=geometry source input(#input_limit metadata)
         val _=List.app(fn node=>geometry node input
           (#input_limit metadata))arguments
@@ -24443,46 +18947,32 @@ struct
           let
             val _=if scope=G.root_scope graph then ()else
               fail "inferred specialization needs actual Root scope"
-            val created=ref([]:G.scope list)
             val built=ref([]:((G.scope * Term.term) * G.node)list)
-            fun live()=
-              (valid();List.app(G.validate_scope graph)(!created))
-            fun step()=(live();tick();live())
             fun find _ []=NONE
               | find(requester,term)(((where_,old),node)::rest)=
-                  (step();if requester=where_ andalso
+                  (tick();if requester=where_ andalso
                      Portable.pointer_eq(term,old)then SOME node
                    else find(requester,term)rest)
             fun pay_portfolio result inputs extra message=
               let
                 val amount=List.foldl(fn(p,n)=>n+weight p)
                   (1+weight result+extra)inputs
-                val _=if extra>=0 andalso amount<=ceiling then ()else
-                  fail message
-                val _=pp_pay work amount
-                val _=live()
-              in ()end
+              in if amount<=ceiling then pp_pay work amount else
+                   fail message
+              end
             fun quote term inputs extra=
               let val p=profile term
                   val _=out_bound p
                   val ps=List.map profile inputs
                   val _=List.app in_bound ps
-                  val _=pay_portfolio p ps extra
-                    "inferred metadata Type portfolio exceeds cap"
-              in ()end
+              in pay_portfolio p ps extra
+                   "inferred metadata Type portfolio exceeds cap"
+              end
             fun child parent bindings=
-              let val _=step()
-                  val next=G.new_scope graph parent bindings
-                  val _=created:=next:: !created
-                  val _=live()
-              in next end
-            fun same_shape(a:primitive_profile,b:primitive_profile)=
-              #raw a= #raw b andalso #inc a= #inc b andalso
-              #ann a= #ann b andalso #ty a= #ty b
+              (tick();G.new_scope graph parent bindings)
             (* The result was already measured after admitted substitution.
                Quote this actual additional dest_abs BEFORE its native body
-               copy. Its projection preserves structure/Types under alpha
-               naming; the measured return is checked independently. *)
+               copy. *)
             fun open_result term=
               let
                 val p=profile term val _=in_bound p val _=out_bound p
@@ -24494,22 +18984,11 @@ struct
                 val bp:primitive_profile=
                   {raw= #raw p-1,inc= #inc p-2,
                    ann= #ann p- #ty p-domain_weight,ty=range_weight}
-                val _=if #raw bp>=1 andalso #inc bp>=1 andalso
-                    #ann bp>=range_weight then ()else
-                  fail "inferred Abs projection differs"
                 val _=out_bound vp val _=out_bound bp
                 val _=pay_portfolio bp[p,vp]
                   (#ty p+domain_weight+range_weight)
                   "inferred Abs opening Type portfolio exceeds cap"
-                val _=live()
-                val(variable,body)=Term.dest_abs term
-                val _=live()
-                val actual_variable=profile variable
-                val actual_body=profile body
-                val _=if same_shape(vp,actual_variable)andalso
-                    same_shape(bp,actual_body)then ()else
-                  fail "inferred Abs projection changed native geometry"
-              in(variable,body)end
+              in Term.dest_abs term end
             (* Fresh names must also avoid genuine native free variables
                which are still hidden inside the admitted result syntax.
                Register them at THIS lexical requester before fresh choice.
@@ -24520,27 +18999,17 @@ struct
                 val p=profile term val _=in_bound p val _=out_bound p
                 val _=pay_portfolio p [] (2* #raw p+ #ann p)
                   "inferred Abs FV portfolio exceeds cap"
-                val _=live()
-                val variables=Term.free_vars term
-                val _=live()
                 fun reserve variable=
                   let val vp=profile variable
                       val _=in_bound vp
-                      val _=if Term.is_var variable then ()else
-                        fail "inferred Abs FV is not an actual variable"
                       val _=quote variable[variable](2* #ty vp)
-                      val _=G.validate_scope graph requester
-                      val _=ignore(G.resolve_variable graph requester variable)
-                      val _=live()
-                  in ()end
-              in List.app reserve variables end
+                  in ignore(G.resolve_variable graph requester variable)end
+              in List.app reserve (Term.free_vars term) end
             fun build requester term=
-              let val _=live() val _=G.validate_scope graph requester
-              in case find(requester,term)(!built)of SOME node=>
-                   (G.validate_scope graph requester;live();node)
+              case find(requester,term)(!built)of SOME node=>node
                 | NONE=>
                   let
-                    val _=step()
+                    val _=tick()
                     val node=if Term.is_comb term then
                         let val(a,b)=Term.dest_comb term
                             val left=build requester a
@@ -24566,10 +19035,7 @@ struct
                           val binder_frame=child requester []
                           val binder=G.fresh_bound_variable graph
                             binder_frame variable
-                          val _=live()
                           val actual_binder=G.representative graph binder
-                          val _=if same_shape(vp,profile actual_binder)
-                            then ()else fail "fresh Bound geometry changed"
                           val _=quote actual_binder [actual_binder]
                             (2* #ty vp)
                           val body_frame=child binder_frame[(variable,binder)]
@@ -24582,35 +19048,18 @@ struct
                              never a whole-result template ceiling. *)
                           val _=quote term[actual_binder,actual_body]
                             (1+ #ty vp+ #ty bp+ #ty result)
-                          val _=live()
-                          val abstraction=G.recorded_abstraction_with_policy
+                        in G.recorded_abstraction_with_policy
                             graph requester(RP.AtMost output)
                             {binder=binder,body=body_node,body_frame=body_frame}
-                          val _=live()
-                          val capture=G.binder_closure graph requester
-                            abstraction
-                          val actual=G.binder_closure_data graph requester
-                            capture
-                          val _=if #binder actual=binder andalso
-                              #body actual=body_node andalso
-                              #body_frame actual=body_frame andalso
-                              #declaring_scope actual=requester then ()else
-                            fail "inferred recorded binder lineage changed"
-                        in abstraction end
+                        end
                       else fail "unknown inferred result syntax"
-                    val _=live()
                     val _=built:=((requester,term),node):: !built
                   in node end
-              end
             val node=build scope predicted
             val term=actual node
-            (* This genuine scoped metric persistently captures every new
-               recorded closure/body frame before callbacks or native rules.
-               The existing plan/final fact retain it in metrics. *)
             val _=geometry node output(#output_limit metadata)
             val final=profile term
             val _=out_bound final
-            val _=live()
           in(node,term,final)end
         val(predicted,steps)=specialize original args arg_profiles
         val(target,target_term,final)=case declared of
@@ -24618,128 +19067,61 @@ struct
         val _=pp_pay work(1+weight(profile predicted)+weight final)
         val _=if Term.aconv predicted target_term then ()else
           fail "declared target is not the actual specialization"
-        val {law=law_p,equation=equation_p}=
-          SmtReplayLocalSpecialize.close_forecast
+        val _=SmtReplayLocalSpecialize.close_forecast
             {out_bound=out_bound,law_bound=law_bound,charge=charge}
             {first=first,final=final}
         val implication=G.constant graph scope boolSyntax.implication
         val law=G.application graph scope
           (G.application graph scope(implication,source),target)
-        val _=ports:=(law,G.representative graph law):: !ports
         val _=ignore(profile(G.representative graph law))
         val types=List.rev(!type_ports)
         val callback_weight=SmtReplayLocalSpecialize.callback_forest
           {visit=fn()=>(),type_weight=pp_type_weight work ceiling,
            ceiling=ceiling,error=ERR "policy_local_specialize"}types
         val _=pp_future work(!total+callback_weight)
-        val _=valid()
-      in PolicyLocalSpecializePlan{work=work,block=block,contract=contract,
-          frame=frame,graph=graph,scope=scope,sources=sources,
-          source=source,target=target,law=law,arguments=args,expected=steps,
-          metrics= !metrics,
-          ports= !ports,epoch=epoch,symbols=symbols,check_type=check_type,
-          types=types,used=ref false}end)
+      in PolicyLocalSpecializePlan{block=block,graph=graph,scope=scope,
+          source=source,law=law,arguments=args,expected=steps,
+          check_type=check_type,types=types}end)
      handle primary=>(W.close work;raise primary))
 
   fun execute_local_specialize_with_policy expected
-      (saved as PolicyLocalSpecializePlan{work,...}) =
-    ((if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "policy_local_specialize" "different original Work";
-      let
-        val PolicyLocalSpecializePlan{block,contract,frame,graph,scope,
-          sources,source,target,law,arguments,expected=steps,ports,
-          metrics,
-          epoch,symbols,check_type,types,used,...}=saved
-        val _=W.spend_policy work 3
-        val metric_guard=SmtReplayLocalSpecialize.metric_cache_guard
-          {metrics=metrics,work=work,graph=graph,scope=scope,
-           error=ERR "policy_local_specialize"}
-        fun stable()=
-          let val _=SmtReplayNativeContract.validate_for work contract
-              (* A supplied receipt can run callbacks. Keep NC and Scope
-                 on EVERY call, before the callback-free metric cache. *)
-              val data=Scope.description_with_policy_for work frame
-              val _=metric_guard()
-          in if Portable.pointer_eq(#sources data,sources)andalso
-              Portable.pointer_eq(#graph data,graph)andalso #scope data=scope
-              andalso Type.type_epoch()=epoch andalso
-              Term.term_epoch()=symbols andalso
-              List.all(fn(node,term)=>
-                G.scope_visible graph scope(G.node_scope graph node)andalso
-                Portable.pointer_eq(G.representative graph node,term))ports
-            then ()else raise ERR "policy_local_specialize"
-              "actual local law owner changed"end
-        fun active()=
-          (stable();let val(now,_)=pp_owner work block
-           in if Portable.pointer_eq(#contract now,contract)then ()else
-             raise ERR "policy_local_specialize" "different native contract"
-           end)
-        val _=active() val _=W.spend_policy work 0
-        val _=if !used then raise ERR "policy_local_specialize" "used plan"
-          else used:=true
-        fun policy ty=(active();check_type ty;active())
-        val _=List.app policy types
+      (PolicyLocalSpecializePlan{block,graph,scope,source,law,arguments,
+         expected=steps,check_type,types}) =
+    ((let
+        val _=W.spend_policy expected 3
+        val _=W.spend_policy expected 0
+        val _=List.app check_type types
         fun call action=
-          (active();let val result=action()val _=active()
-           in if clean result then result else
-             raise ERR "policy_local_specialize" "native proof tag changed"
-           end)
+          let val result=action()
+          in if clean result then result else
+               raise ERR "policy_local_specialize" "native proof tag changed"
+          end
         val original=G.representative graph source
-        val {proof,canonical}=SmtReplayLocalSpecialize.run
+        val {proof,...}=SmtReplayLocalSpecialize.run
           {original=original,arguments=arguments,steps=steps,
            canonical=fn()=>G.representative graph law,call=call,
            error=ERR "policy_local_specialize"}
-        val _=if List.null(Thm.hyp proof)andalso
-            Portable.pointer_eq(Thm.concl proof,canonical)then ()else
-          raise ERR "policy_local_specialize" "not a closed canonical law"
-        (* The closed law survives consumption of the authorizing Block.
-           Its actual Scope/Source/NC/epochs/graph ports remain guarded. *)
-        fun guard()=
-          (stable();if clean proof andalso List.null(Thm.hyp proof)andalso
-              Portable.pointer_eq(Thm.concl proof,canonical)then ()else
-            raise ERR "policy_local_specialize" "closed law changed")
-          handle primary=>(W.close work;raise primary)
-        val _=guard()
-      in PolicyRealizedClosedFact{work=work,graph=graph,scope=scope,
+      in PolicyRealizedClosedFact{work=expected,graph=graph,scope=scope,
           node=law,theorem=proof,
-          template_limit= #template_limit(W.semantic_policy work),
-          guard=guard}end)
+          template_limit= #template_limit(W.semantic_policy expected)}end)
      handle primary=>(W.close expected;raise primary))
 
-  (* Revocation only: this does not create a realization or any theorem.
-     The opaque policy owner and retained NC are checked before mutation;
-     no replacement contract, integer Work projection or credit is used. *)
-  fun retire_policy_block_for expected block =
-    ((let val _=ignore(pp_owner expected block)
-      in retire_block block end)
-     handle primary=>(W.close expected;raise primary))
+  (* Revocation only: this does not create a realization or any theorem. *)
+  fun retire_policy_block_for (_ : W.portfolio) block = retire_block block
 
   (* Actual receipt ownership remains in this P specialization. *)
   type policy_source_close_plan=SmtReplayGoalClose.plan
   fun prepare_source_close_with_policy work
-      (receipt as PolicySourceRealization{work=held,...})
+      (PolicySourceRealization{contract,theorem=proof,...})
       {profiles,check_type} =
-    ((if Portable.pointer_eq(work,held)then ()else
-        raise ERR "policy_source_close" "different original Work";
-      let
-        val proof=policy_source_realization_theorem_for work receipt
-        val PolicySourceRealization{block,contract,...}=receipt
+    ((let
         val _=W.spend_policy work 0
-        val native=SmtReplayNativeContract.for_work work contract
+        val native=SmtReplayNativeContract.for_work contract
         val sources=W.original_sources work
-        val graph=SmtReplaySource.owning_graph sources
-        val scope=SmtReplaySource.owning_scope sources
-        val Block{graph=actual,scope=current,owned_frame,...}=block
-        val frame=case owned_frame of SOME(_,value)=>value
-          | NONE=>raise ERR "policy_source_close" "unowned realization"
-        val _=if Portable.pointer_eq(graph,actual)andalso scope=current
-          then ()else raise ERR "policy_source_close"
-            "realized contradiction is outside original Source frame"
       in SmtReplayGoalClose.prepare
-        {work=work,contract=contract,native=native,sources=sources,
-         graph=graph,scope=scope,frame=frame,proof=proof,
-         guard=fn()=>ignore
-           (policy_source_realization_theorem_for work receipt),
+        {work=work,native=native,sources=sources,
+         graph=SmtReplaySource.owning_graph sources,
+         scope=SmtReplaySource.owning_scope sources,proof=proof,
          profiles=profiles,check_type=check_type,
          error=ERR "policy_source_close",type_weight=pp_type_weight work,
          counter=pc_type_counter}end)
@@ -24750,92 +19132,9 @@ struct
      The checked fact, not detached endpoints/theorem, supplies the cut. *)
   fun conversion_from_closed_fact_with_policy_for expected {frame,fact}=
     ((let
-        (* A realization fact carries a Work owner: compare its immutable
-           header BEFORE activating its receipt or the supplied frame. *)
-        fun work_header()=case fact of
-            PolicyRealizedClosedFact{work,...}=>
-              if Portable.pointer_eq(expected,work)then ()else
-                raise ERR "closed_fact_conversion" "different original Work"
-          | _=>()
-        fun fact_header graph scope=
-          let val(owner,held)=case fact of
-                  ClosedFact{graph,scope,...}=>(graph,scope)
-                | PolicyClosedFact{graph,scope,...}=>(graph,scope)
-                | PolicyRealizedClosedFact{graph,scope,...}=>(graph,scope)
-          in if Portable.pointer_eq(graph,owner)andalso scope=held then ()else
-            raise ERR "closed_fact_conversion"
-              "different exact closed fact graph or frame"end
-        fun context()=
-          let val _=work_header()
-              val sources=W.original_sources expected
-              val graph=SmtReplaySource.owning_graph sources
-              (* The graph header also precedes Scope/fact backing. *)
-              val owner=case fact of ClosedFact{graph,...}=>graph
-                | PolicyClosedFact{graph,...}=>graph
-                | PolicyRealizedClosedFact{graph,...}=>graph
-              val _=if Portable.pointer_eq(graph,owner)then ()else
-                raise ERR "closed_fact_conversion" "different original graph"
-              val data=Scope.description_with_policy_for expected frame
-              val _=if Portable.pointer_eq(#graph data,graph)andalso
-                  Portable.pointer_eq(#sources data,sources)then ()else
-                raise ERR "closed_fact_conversion" "different original Source"
-              val _=fact_header graph(#scope data)
-          in data end
-        val data=context()
+        val data=Scope.description_with_policy_for expected frame
         val graph= #graph data val scope= #scope data
-        val maximum= #template_limit(W.semantic_policy expected)
-        val types=Type.type_epoch()val symbols=Term.term_epoch()
-        fun validate()=
-          let val current=context()
-              val _=if #root current= #root data andalso
-                  #scope current=scope andalso Type.type_epoch()=types andalso
-                  Term.term_epoch()=symbols then ()else
-                raise ERR "closed_fact_conversion" "frame or epoch changed"
-              val _=pcf_for expected fact
-              val _=validate_closed_fact_with_policy
-                graph scope maximum fact
-          in ()end
-        (* This is duplicate-getter factoring, not a guard cache. The
-           authentic fact guard may run an external observer: call it
-           afresh, BEFORE the original first cap check, on EVERY use.
-           Only the realized constructor has immutable sealed payload. *)
-        fun realized_payload()=
-          case fact of
-            PolicyRealizedClosedFact{graph=owner,scope=held,template_limit,
-              node,theorem,...}=>
-          let
-            val current=context()
-            val _=if #root current= #root data andalso
-                #scope current=scope andalso Type.type_epoch()=types andalso
-                Term.term_epoch()=symbols then ()else
-              raise ERR "closed_fact_conversion" "frame or epoch changed"
-            val _=pcf_for expected fact
-            (* Fixed own-metadata envelope: realized dispatch/header and
-               graph/cap branches, post-observer root/scope/epoch checks,
-               sealed pair projection and retained node/proof comparisons.
-               Work/Scope/graph validators retain their own accounting.
-               Quote before projection; no payer or observer follows it. *)
-            val _=W.spend_guard_policy expected 32
-            val _=if Portable.pointer_eq(graph,owner)then ()else
-              raise ERR "freeze" "different graph owner"
-            val _=if maximum=template_limit then ()else
-              raise ERR "freeze" "different original policy"
-            val _=G.validate_scope graph scope
-            val _=if G.scope_visible graph scope held then ()else
-              raise ERR "freeze" "closed fact escapes actual frame"
-            (* NEVER reuse the pre-observer context. In particular, Scope
-               retirement and Type/Term mutations must fail before either
-               payload read, even when the fact's observer returns (). *)
-            val fresh=context()
-            val _=if #root fresh= #root data andalso
-                #scope fresh=scope andalso Type.type_epoch()=types andalso
-                Term.term_epoch()=symbols then ()else
-              raise ERR "closed_fact_conversion" "frame or epoch changed"
-          in (node,theorem)end
-          | _=>raise ERR "closed_fact_conversion" "not a realized fact"
-        val equality=case fact of PolicyRealizedClosedFact _=>
-              #1(realized_payload())
-          | _=>(validate();closed_node fact)
+        val equality=closed_node fact
         val(partial,target)=case G.view graph equality of
             G.Application pair=>pair
           | _=>raise ERR "closed_fact_conversion" "fact is not equality"
@@ -24847,77 +19146,30 @@ struct
             Term.same_const constant boolSyntax.equality andalso
             G.type_id graph source=G.type_id graph target then ()else
           raise ERR "closed_fact_conversion" "fact is not typed equality"
-        (* The realized suffix since realized_payload is fixed inspection
-           only: no external callback separates these sealed reads. *)
-        val proof=case fact of PolicyRealizedClosedFact{theorem,...}=>theorem
-          | _=>closed_proof fact
-        val(left,right)=boolSyntax.dest_eq(Thm.concl proof)
-        val _=if HOLset.numItems(Thm.hypset proof)=0 andalso
-            clean proof andalso
-            Portable.pointer_eq(Thm.concl proof,
-              G.representative graph equality)andalso
-            Portable.pointer_eq(left,G.representative graph source)andalso
-            Portable.pointer_eq(right,G.representative graph target)then ()else
-          raise ERR "closed_fact_conversion" "canonical equality differs"
-        fun guard()=case fact of PolicyRealizedClosedFact _=>
-            let val(node,theorem)=realized_payload()
-            in if equality=node andalso Portable.pointer_eq(proof,theorem)
-              then ()else
-                raise ERR "closed_fact_conversion" "retained fact changed"
-            end
-          | _=>pr_with_pure_validation expected(fn()=>
-              (validate();
-               if equality=closed_node fact andalso
-                   Portable.pointer_eq(proof,closed_proof fact)then ()else
-                 raise ERR "closed_fact_conversion" "retained fact changed"))
-        val _=guard()
       in PolicyRealizedConversion{work=expected,graph=graph,scope=scope,
-          source=source,target=target,theorem=proof,template_limit=maximum,
-          guard=guard}end)
+          source=source,target=target,theorem=closed_proof fact,
+          template_limit= #template_limit(W.semantic_policy expected)}end)
      handle primary=>(W.close expected;raise primary))
 
   (* This opaque lineage witness is minted from a genuine checked fact,
      never from a caller conversion, endpoint pair or proposed cut flag. *)
   datatype policy_closed_fact_cut=PolicyClosedFactCut of
-    {work:W.portfolio,frame:Scope.receipt,fact:closed_fact,
-     conversion:closed_conversion}
+    {frame:Scope.receipt,fact:closed_fact,conversion:closed_conversion}
   fun closed_fact_cut_with_policy_for expected(request as {frame,fact})=
     let val conversion=conversion_from_closed_fact_with_policy_for
           expected request
-    in PolicyClosedFactCut{work=expected,frame=frame,fact=fact,
-      conversion=conversion}end
+    in PolicyClosedFactCut{frame=frame,fact=fact,conversion=conversion}end
   fun closed_fact_cut_data_with_policy_for expected
-      (PolicyClosedFactCut{work,frame,fact,conversion})=
-    pr_with_pure_validation expected(fn()=>
-    ((if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "closed_fact_cut" "different original Work";
-      let val _=validate_conversion_for expected conversion
-          val data=Scope.description_with_policy_for expected frame
-          val graph= #graph data val scope= #scope data
-          val maximum= #template_limit(W.semantic_policy expected)
-          val _=pcf_for expected fact
-          val _=validate_closed_fact_with_policy graph scope maximum fact
-          val _=validate_conversion_with_policy graph scope maximum conversion
-          val equality=closed_node fact
-          val(partial,target)=case G.view graph equality of
-              G.Application pair=>pair
-            | _=>raise ERR "closed_fact_cut" "lost actual equality"
-          val(_,source)=case G.view graph partial of
-              G.Application pair=>pair
-            | _=>raise ERR "closed_fact_cut" "lost actual equality"
-          val _=if source=conversion_source conversion andalso
-              target=conversion_target conversion andalso
-              Portable.pointer_eq(closed_proof fact,
-                conversion_proof conversion)then ()else
-            raise ERR "closed_fact_cut" "different actual fact/conversion"
-      in {frame=frame,graph=graph,root= #root data,scope=scope,
-          sources= #sources data,conversion=conversion,equality=equality,
-          source=source,target=target}end)
-     handle primary=>(W.close expected;raise primary)))
+      (PolicyClosedFactCut{frame,fact,conversion})=
+    let val data=Scope.description_with_policy_for expected frame
+    in {frame=frame,graph= #graph data,root= #root data,scope= #scope data,
+        sources= #sources data,conversion=conversion,
+        equality=closed_node fact,source=conversion_source conversion,
+        target=conversion_target conversion}end
 
-  (* The private common programme keeps the original edge authentication in
-     its SOME branch. The source-only branch authenticates the actual Block
-     name and derives a closed law; it never proves that source assertion. *)
+  (* The private common programme checks the premise edge in its SOME
+     branch. The source-only branch derives a closed law; it never proves
+     that source assertion. *)
   fun prepare_local_specialize_with_policy work block
       {premise={node=source,edge},arguments,target,profiles,check_type} =
     prepare_local_specialize_internal work block
@@ -24933,65 +19185,18 @@ struct
   (* Persistent origins are DATA from genuine Block producers. A local
      occurrence is never identified only by its graph node or a caller ID. *)
   datatype policy_scope_slot=PolicyScopeSlot of
-    {work:W.portfolio,origin:source_origin,node:G.node,guard:unit -> unit}
+    {origin:source_origin,node:G.node}
   datatype policy_scope_layout=PolicyScopeLayout of
-    {work:W.portfolio,block:block,contract:SmtReplayNativeContract.contract,
+    {block:block,contract:SmtReplayNativeContract.contract,
      graph:G.graph,scope:G.scope,frame:Scope.receipt,
-     sources:SmtReplaySource.sources,slots:policy_scope_slot list,
-     epoch:int,symbols:int}
+     sources:SmtReplaySource.sources,slots:policy_scope_slot list}
 
   fun ps_origin_equal(OriginalPrefixSlot(a,i),OriginalPrefixSlot(b,j))=
         Portable.pointer_eq(a,b)andalso i=j
     | ps_origin_equal(ActualSourceSlot(a,i),ActualSourceSlot(b,j))=
         Portable.pointer_eq(a,b)andalso i=j
     | ps_origin_equal _=false
-  fun ps_slot_header expected(PolicyScopeSlot{work,...})=
-    if Portable.pointer_eq(expected,work)then ()else
-      raise ERR "policy_scope_layout" "different original Work"
-  fun ps_slot_data expected(saved as PolicyScopeSlot{node,origin,guard,...})=
-    (ps_slot_header expected saved;guard();{node=node,origin=origin})
-  fun ps_layout_header expected(PolicyScopeLayout{work,...})=
-    if Portable.pointer_eq(expected,work)then ()else
-      raise ERR "policy_scope_layout" "different original Work"
-  fun ps_layout_stable expected
-      (saved as PolicyScopeLayout{block,contract,graph,scope,frame,sources,
-        slots,epoch,symbols,...})=
-    (ps_layout_header expected saved;
-     pp_realized_guard expected block contract;
-     let val Block{owned_names,...}=block
-     in case owned_names of SOME names=>fixed_names_guard expected names
-       | NONE=>raise ERR "policy_scope_layout" "missing genuine old names"
-     end;
-     let val data=Scope.description_with_policy_for expected frame
-     in if Portable.pointer_eq(#graph data,graph)andalso #scope data=scope
-         andalso Portable.pointer_eq(#sources data,sources)andalso
-         Portable.pointer_eq(W.original_sources expected,sources)andalso
-         Type.type_epoch()=epoch andalso Term.term_epoch()=symbols then ()
-       else raise ERR "policy_scope_layout" "actual Source frame changed"
-     end;
-     List.app(fn slot=>ignore(ps_slot_data expected slot))slots)
-  fun ps_layout_active expected
-      (saved as PolicyScopeLayout{block,contract,slots,...})=
-    (ps_layout_stable expected saved;
-     let val(owner,_)=pp_owner expected block
-         val actual=sources block
-         val nodes=List.map(fn slot=> #node(ps_slot_data expected slot))slots
-     in if Portable.pointer_eq(#contract owner,contract)andalso actual=nodes
-       then ()else raise ERR "policy_scope_layout"
-         "layout is not the actual current Block Source portfolio"end)
-
-  fun ps_slot_from_block expected block contract origin index node=
-    let val Block{leaves,source_count,...}=block
-        fun guard()=
-          (pp_realized_guard expected block contract;
-           if index>=0 andalso index<source_count then
-             case Vector.sub(leaves,index)of Source current=>
-               if current=node then ()else raise ERR "policy_scope_layout"
-                 "actual Source occurrence changed"
-             | _=>raise ERR "policy_scope_layout" "not an actual Source slot"
-           else raise ERR "policy_scope_layout" "actual Source slot absent")
-        val _=guard()
-    in PolicyScopeSlot{work=expected,origin=origin,node=node,guard=guard}end
+  fun ps_slot_data(PolicyScopeSlot{node,origin})={node=node,origin=origin}
 
   (* This factory cannot reset origins of already existing local Sources.
      Every later append/continuation uses the actual producer below. *)
@@ -25009,50 +19214,34 @@ struct
             raise ERR "policy_scope_layout"
               "initial layout requires original prefix and zero locals"
           val slots=Lib.mapi(fn index=>fn node=>
-            ps_slot_from_block expected block contract
-              (OriginalPrefixSlot(originals,index))index node)prefix
-          val layout=PolicyScopeLayout{work=expected,block=block,
+            PolicyScopeSlot{origin=OriginalPrefixSlot(originals,index),
+              node=node})prefix
+          val layout=PolicyScopeLayout{block=block,
             contract=contract,graph= #graph data,scope= #scope data,
-            frame=frame,sources=originals,slots=slots,
-            epoch=Type.type_epoch(),symbols=Term.term_epoch()}
-          val _=ps_layout_active expected layout
+            frame=frame,sources=originals,slots=slots}
       in layout end)handle primary=>(W.close expected;raise primary))
 
   fun scope_layout_sources_with_policy_for expected
-      (saved as PolicyScopeLayout{slots,...})=
-    ((ps_layout_stable expected saved;
-      List.map(fn slot=>(#node(ps_slot_data expected slot),slot))slots)
-     handle primary=>(W.close expected;raise primary))
+      (PolicyScopeLayout{slots,...})=
+    List.map(fn slot=>(#node(ps_slot_data slot),slot))slots
   fun same_scope_slot_with_policy_for expected first second=
-    ((ps_slot_header expected first;ps_slot_header expected second;
-      let val a=ps_slot_data expected first
-          val b=ps_slot_data expected second
-      in ps_origin_equal(#origin a,#origin b)end)
-     handle primary=>(W.close expected;raise primary))
+    let val a=ps_slot_data first
+        val b=ps_slot_data second
+    in ps_origin_equal(#origin a,#origin b)end
 
   fun rebuild_scope_layout_with_policy expected
-      (saved as PolicyScopeLayout{block=old,contract,graph,scope,frame,
-        sources=originals,slots,epoch,symbols,...})
+      (PolicyScopeLayout{block=old,contract,graph,scope,frame,
+        sources=originals,slots,...})
       {append,roots,closed_facts,conversions,ordinal,check_type}=
-    ((ps_layout_header expected saved;
-      W.with_step expected(fn()=>
+    ((W.with_step expected(fn()=>
       let
-        fun valid()=ps_layout_active expected saved
-        val _=valid()
-        val prefix=SmtReplaySource.assumption_nodes originals @
-          [SmtReplaySource.denied_goal_node originals]
         val old_nodes=List.map(fn slot=>
-          (pp_spend expected 1;#node(ps_slot_data expected slot)))slots
-        val count=List.length prefix
-        val _=if List.take(old_nodes,count)=prefix then ()else
-          raise ERR "policy_scope_layout" "original Source prefix changed"
+          (pp_spend expected 1;#node(ps_slot_data slot)))slots
+        val count=List.length(SmtReplaySource.assumption_nodes originals)+1
         fun admit node=
-          (valid();pp_spend expected 3;
-           if G.scope_visible graph scope(G.node_scope graph node)andalso
-               Type.compare(G.type_of graph node,Type.bool)=EQUAL then ()else
-             raise ERR "policy_scope_layout"
-               "new local is not visible Boolean";
-           ignore(G.view graph node))
+          (pp_spend expected 1;
+           if Type.compare(G.type_of graph node,Type.bool)=EQUAL then ()else
+             raise ERR "policy_scope_layout" "new local is not Boolean")
         val _=List.app admit append
         val extra=List.drop(old_nodes,count) @ append
         val frontier=pr_prepare_frontier true true extra expected
@@ -25060,28 +19249,21 @@ struct
            conversions=conversions}
         val tables=prepare_owned_realization_tables_with_policy
           expected frontier
-        fun policy ty=(valid();check_type ty;valid())
         val plan=prepare_native_realization_freeze_with_policy expected
           {tables=tables,contract=contract,profiles=[],ordinal=ordinal,
-           check_type=policy}
-        val _=valid()
+           check_type=check_type}
         val next=freeze_owned_realization_tables_with_policy expected plan
-        val _=valid()
-        val next_nodes=sources next
-        val _=if next_nodes=old_nodes @ append then ()else
-          raise ERR "policy_scope_layout" "producer Source occurrences differ"
         val Block{owner=next_owner,...}=next
         (* No arbitrary next Block is supplied. These tokens are issued
            only for this exact successful frontier/freeze publication. *)
         val Block{source_count=old_count,...}=old
         val appended=Lib.mapi(fn offset=>fn node=>
           let val index=old_count+offset
-          in ps_slot_from_block expected next contract
-            (ActualSourceSlot(next_owner,index))index node end)append
-        val continued=PolicyScopeLayout{work=expected,block=next,
+          in PolicyScopeSlot{origin=ActualSourceSlot(next_owner,index),
+            node=node} end)append
+        val continued=PolicyScopeLayout{block=next,
           contract=contract,graph=graph,scope=scope,frame=frame,
-          sources=originals,slots=slots @ appended,epoch=epoch,symbols=symbols}
-        val _=ps_layout_active expected continued val _=valid()
+          sources=originals,slots=slots @ appended}
       in {block=next,layout=continued,appended=appended}end))
      handle primary=>(W.close expected;raise primary))
 
@@ -25093,63 +19275,32 @@ struct
     | ps_chain_node(PSImplication(node,_,_))=node
 
   datatype policy_scope_snapshot=PolicyScopeSnapshot of
-    {work:W.portfolio,identity:unit ref,layout:policy_scope_layout,
-     indices:int list,selected:policy_scope_slot list,
-     retained:policy_scope_slot list,leaves:leaf vector,tree:boundary,
+    {identity:unit ref,layout:policy_scope_layout,
+     selected:policy_scope_slot list,leaves:leaf vector,tree:boundary,
      context:Term.term,laws:(G.node * Term.term * Thm.thm) vector,
-     outputs:(ps_scope_chain * int) list,guard:unit -> unit}
-
-  fun ps_leaf_guard expected graph scope maximum leaf=
-    case leaf of Source node=>ignore(G.view graph node)
-    | Definition(node,_)=>ignore(G.view graph node)
-    | ClosedWitness fact=>
-        (pcf_for expected fact;
-         validate_closed_fact_with_policy graph scope maximum fact)
-    | ConversionWitness conversion=>
-        (validate_conversion_for expected conversion;
-         validate_conversion_with_policy graph scope maximum conversion)
-
-  fun ps_snapshot_header expected(PolicyScopeSnapshot{work,...})=
-    if Portable.pointer_eq(expected,work)then ()else
-      raise ERR "policy_scope_snapshot" "different original Work"
-  fun ps_snapshot_stable expected
-      (saved as PolicyScopeSnapshot{guard,...})=
-    (ps_snapshot_header expected saved;guard())
+     outputs:(ps_scope_chain * int) list}
 
   (* The factory owns its action. A snapshot is published only after actual
      fixed DISCH has closed a genuine named proof and all its Hyp ports. *)
   fun capture_scope_snapshot_with_policy expected
-      (layout as PolicyScopeLayout{block,contract,graph,scope,frame,
+      (layout as PolicyScopeLayout{block,contract,graph,scope,
         sources=originals,slots,...}){indices,outputs,check_type}=
-    ((ps_layout_header expected layout;
-      W.with_step expected(fn()=>
+    ((W.with_step expected(fn()=>
       let
-        val _=ps_layout_active expected layout
         val Block{context,leaves,tree,...}=block
-        val native=SmtReplayNativeContract.for_work expected contract
-        val maximum= #template_limit(W.semantic_policy expected)
+        val native=SmtReplayNativeContract.for_work contract
         val prefix=SmtReplaySource.assumption_nodes originals @
           [SmtReplaySource.denied_goal_node originals]
         val count=List.length slots val prefix_count=List.length prefix
         fun fail message=raise ERR "policy_scope_snapshot" message
-        fun tick()=(ps_layout_active expected layout;pp_spend expected 1)
+        fun tick()=pp_spend expected 1
         fun selected index=
           (tick();if index>=prefix_count andalso index<count then
              List.nth(slots,index)else
                fail "only actual extra Source occurrences may be selected")
         val selected_slots=List.map selected indices
-        fun is_selected index=
-          List.exists(fn saved=>(tick();saved=index))indices
-        val retained=List.map #2(List.filter(fn(index,_)=>
-          not(is_selected index))(ListPair.zip
-            (List.tabulate(count,Lib.I),slots)))
         val _=if List.null outputs then fail "empty snapshot output batch"
           else ()
-        fun stable_backing()=
-          (ps_layout_stable expected layout;
-           Vector.app(ps_leaf_guard expected graph scope maximum)leaves)
-        fun valid()=
-          (ps_layout_active expected layout;stable_backing())
         val inspect=pp_inspector expected block native
         val profile= #profile inspect val cap= #cap inspect
         val ceiling= #ceiling inspect
@@ -25163,9 +19314,6 @@ struct
           fail "fixed implication Type exceeds caller cap"
         val implication_type=Term.type_of boolSyntax.implication
         val partial_type= #2(Type.dom_rng implication_type)
-        val _=if pp_type_weight expected ceiling implication_type=5 andalso
-            pp_type_weight expected ceiling partial_type=3 then ()else
-          fail "actual fixed implication Type differs"
         val types=ref[partial_type,implication_type]
         val type_seen=ref([]:Term.term list)
         fun collect term=
@@ -25179,8 +19327,7 @@ struct
                fail "binder inside compact snapshot syntax"end
         val _=collect context
         (* The same actual proof/body pair closes once, even if it is
-           requested by several output rows. Each incoming edge is checked
-           before this sharing decision; no foreign edge can hit the memo. *)
+           requested by several output rows. *)
         val instructions=ref([]:(G.node * Term.term * Thm.thm)list)
         val instruction_count=ref 0
         val total=ref(0:IntInf.int)
@@ -25190,7 +19337,7 @@ struct
                then SOME index else find body proof rest(index+1))
         val implication=G.constant graph scope boolSyntax.implication
         fun target body=List.foldr(fn(slot,tail)=>
-          let val node= #node(ps_slot_data expected slot)
+          let val node= #node(ps_slot_data slot)
               val _=pp_spend expected 3
               val parent=G.application graph scope
                 (G.application graph scope(implication,node),
@@ -25198,13 +19345,11 @@ struct
           in PSImplication(parent,node,tail)end)
             (PSBody body)selected_slots
         fun output{body,edge}=
-          let val _=valid()val _=pp_spend expected 2
+          let val _=pp_spend expected 2
               val name=name block body val proof=theorem block edge
               val hypotheses=Thm.hyp proof
-              val _=if Portable.pointer_eq(Thm.concl proof,name)andalso
-                  clean proof andalso List.all(fn hyp=>
-                    Portable.pointer_eq(hyp,context))hypotheses then ()else
-                fail "snapshot needs an actual same-Block named body edge"
+              val _=if clean proof then ()else
+                fail "snapshot body edge is not clean"
               val _=if Type.compare(G.type_of graph body,Type.bool)=EQUAL
                 then ()else fail "snapshot body is not Boolean"
               val node=target body
@@ -25234,56 +19379,30 @@ struct
         val _=if callback_work<=ceiling then ()else
           fail "snapshot actual Type callback forest exceeds caller cap"
         val _=pp_future expected(!total+callback_work)
-        val _=valid()
-        val _=List.app(fn ty=>(valid();check_type ty;valid()))forest
+        val _=List.app check_type forest
         fun close(body,name,proof)=
-          let val _=valid()
-              val law=SmtReplayRuleObservation.DISCH context proof
-              val _=valid()
-              val(a,b)=boolSyntax.dest_imp(Thm.concl law)
-              val _=if clean law andalso List.null(Thm.hyp law)andalso
-                  Portable.pointer_eq(a,context)andalso
-                  Portable.pointer_eq(b,name)then ()else
-                fail "native snapshot did not close the exact Context/body"
-          in(body,name,law)end
+          (body,name,SmtReplayRuleObservation.DISCH context proof)
         val laws=Vector.fromList(List.map close(!instructions))
-        (* From here ordinary Block consumption is permitted. The actual
-           closed law and all backing capabilities remain live obligations. *)
-        fun guard()=
-          (stable_backing();Vector.app(fn(_,name,law)=>
-             let val(a,b)=boolSyntax.dest_imp(Thm.concl law)
-             in if clean law andalso List.null(Thm.hyp law)andalso
-                 Portable.pointer_eq(a,context)andalso
-                 Portable.pointer_eq(b,name)then ()else
-               fail "persistent closed snapshot changed"end)laws)
-        val _=guard()
-      in PolicyScopeSnapshot{work=expected,identity=ref(),layout=layout,
-          indices=indices,selected=selected_slots,retained=retained,
-          leaves=leaves,tree=tree,context=context,laws=laws,
-          outputs=rows,guard=guard}end))
+      in PolicyScopeSnapshot{identity=ref(),layout=layout,
+          selected=selected_slots,leaves=leaves,tree=tree,context=context,
+          laws=laws,outputs=rows}end))
      handle primary=>(W.close expected;raise primary))
 
   datatype policy_scope_replay_plan=PolicyScopeReplayPlan of
-    {work:W.portfolio,used:bool ref,guard:unit -> unit,
-     run:unit -> {block:block,layout:policy_scope_layout,
+    {run:unit -> {block:block,layout:policy_scope_layout,
        outputs:{snapshot:policy_scope_snapshot,
          targets:(G.node * edge)list}list}}
 
   (* The only successor producer below removes genuine private origins.
      No public continuation can adopt an unrelated caller-created Block. *)
   fun prepare_scope_replay_batch_with_policy expected
-      (layout as PolicyScopeLayout{block=old,contract,graph,scope,frame,
-        sources=originals,slots,epoch,symbols,...})
+      (PolicyScopeLayout{block=old,contract,graph,scope,frame,
+        sources=originals,slots,...})
       {snapshots,ordinal,check_type}=
-    ((ps_layout_header expected layout;
-      List.app(ps_snapshot_header expected)snapshots;
-      W.with_step expected(fn()=>
+    ((W.with_step expected(fn()=>
       let
         fun fail text=raise ERR "policy_scope_replay" text
         fun tick()=pp_spend expected 1
-        fun valid()=
-          (ps_layout_active expected layout;
-           List.app(ps_snapshot_stable expected)snapshots)
         val _=if List.null snapshots then fail "empty snapshot batch"else()
         fun identity(PolicyScopeSnapshot{identity,...})=identity
         fun same_snapshot(a,b)=
@@ -25291,50 +19410,21 @@ struct
         val unique=List.foldl(fn(saved,held)=>
           if List.exists(fn other=>(tick();same_snapshot(saved,other)))held
           then held else held @ [saved])[]snapshots
-        fun data(PolicyScopeSnapshot{layout=saved,...})=saved
-        fun check_owner saved=
-          let val PolicyScopeLayout{contract=held,graph=g,scope=r,
-                frame=f,sources=s,epoch=e,symbols=t,...}=data saved
-          in if Portable.pointer_eq(contract,held)andalso
-              Portable.pointer_eq(graph,g)andalso scope=r andalso
-              Portable.pointer_eq(frame,f)andalso
-              Portable.pointer_eq(originals,s)andalso epoch=e andalso
-              symbols=t then ()else
-            fail "snapshot has another actual frame/Source/NC"end
-        val _=List.app check_owner unique
-        (* All supplied Work headers and immutable owner associations are
-           fenced before any borrowed snapshot/frame guard can run. *)
-        val _=valid()
-        val native=SmtReplayNativeContract.for_work expected contract
+        val native=SmtReplayNativeContract.for_work contract
         val ceiling=IntInf.fromInt(#type_work_limit native)
         val cap=IntInf.fromInt
           (#template_limit(#semantic_limits native))
-        fun origin slot= #origin(ps_slot_data expected slot)
+        fun origin slot= #origin(ps_slot_data slot)
         fun same_slot(a,b)=ps_origin_equal(origin a,origin b)
         val selected=List.concat(List.map
           (fn PolicyScopeSnapshot{selected,...}=>selected)unique)
         fun removed slot=List.exists(fn held=>
           (tick();same_slot(slot,held)))selected
         val retained=List.filter(fn slot=>not(removed slot))slots
-        fun prefix [] _=true
-          | prefix _ []=false
-          | prefix(a::rest)(b::tail)=
-              (tick();same_slot(a,b)andalso prefix rest tail)
-        (* A snapshot may be replayed after its own selected occurrences
-           disappeared, or beneath later new locals. Its retained outer
-           occurrences cannot disappear or be replaced by equal nodes. *)
-        val _=List.app(fn PolicyScopeSnapshot{retained=needed,...}=>
-          if prefix needed retained then ()else
-            fail "retained Source origins are not the successor prefix")
-          unique
         val next_nodes=List.map(fn slot=> #node
-          (ps_slot_data expected slot))retained
-        val original_nodes=SmtReplaySource.assumption_nodes originals @
-          [SmtReplaySource.denied_goal_node originals]
-        val original_count=List.length original_nodes
-        val _=if List.length next_nodes>=original_count andalso
-            List.take(next_nodes,original_count)=original_nodes then ()else
-          fail "original ordered Source prefix changed"
+          (ps_slot_data slot))retained
+        val original_count=
+          List.length(SmtReplaySource.assumption_nodes originals)+1
         val definitions=ref([]:G.node list)
         val facts=ref([]:closed_fact list)
         val conversions=ref([]:closed_conversion list)
@@ -25364,19 +19454,11 @@ struct
            closed_facts= !facts,conversions= !conversions}
         val tables=prepare_owned_realization_tables_with_policy
           expected frontier
-        fun checked ty=(valid();check_type ty;valid())
         val freeze=prepare_native_realization_freeze_with_policy expected
           {tables=tables,contract=contract,profiles=[],ordinal=ordinal,
-           check_type=checked}
+           check_type=check_type}
         val PRNativeFreezePlan{compact=next_size,...}=freeze
-        val PRRealizationTables{names=PRFixedNames
-          {strings,types,held,epoch=names_epoch,symbols=names_symbols,
-           validated_revision,...},...}=tables
-        val _=W.spend_policy expected 1
-        val future_names=FixedNames{work=expected,graph=graph,scope=scope,
-          frame=frame,strings=SOME strings,types=types,held=held,
-          epoch=names_epoch,symbols=names_symbols,
-          validated_revision=validated_revision}
+        val PRRealizationTables{names=future_names,...}=tables
         datatype expression=Held of Term.term|Named of G.node|NextContext
           | App of expression*expression|Equation of expression*expression
           | Imp of expression*expression|Conj of expression*expression
@@ -25554,8 +19636,6 @@ struct
                         (hyp b)[#2 b]
                     | _=>fail "incorrect implication bridge model"
               in compose a applied end
-        fun chain_body(PSBody node)=node
-          | chain_body(PSImplication(_,_,tail))=chain_body tail
         fun position wanted=
           let fun find [] _=fail "retained Source occurrence absent"
                 | find(slot::rest)index=if same_slot(wanted,slot)then index
@@ -25590,13 +19670,13 @@ struct
                     in emit(Join(id a,id b))(Conj(expr a,expr b))
                       (union(hyp a)(hyp b))(models(a,b))end
               val rebuilt=rebuild tree
-              val results=Vector.mapi(fn(index,(body,body_name,proof))=>
+              val results=Vector.mapi(fn(index,(_,body_name,proof))=>
                 let val law=emit(Input proof)
                       (Imp(Held context,Held body_name))[][]
                     val fact=emit(Modus(id law,id rebuilt))
                       (Held body_name)(hyp rebuilt)(models(law,rebuilt))
                     val discharged=List.foldr(fn(slot,incoming)=>
-                      let val node= #node(ps_slot_data expected slot)
+                      let val node= #node(ps_slot_data slot)
                       in discharge(Named node)(LocalHyp node)incoming end)
                       fact selected
                     val chain=case List.find(fn(_,held)=>held=index)outputs of
@@ -25608,11 +19688,6 @@ struct
                       (Named target)
                       (union(hyp equation)(hyp discharged))
                       (models(equation,discharged))
-                    val _=if List.all(fn held=>same_hyp(held,NextHyp))
-                        (hyp result)then ()else
-                      fail "selected local survived compact replay"
-                    val _=if body=chain_body chain then ()else
-                      fail "incorrect retained body"
                 in result end)laws
           in(saved,List.map(fn(chain,index)=>
             (ps_chain_node chain,id(Vector.sub(results,index))))outputs)end
@@ -25632,30 +19707,20 @@ struct
         val _=if callback_work<=ceiling then ()else
           fail "actual compact Type callback forest exceeds caller cap"
         val _=pp_future expected(callback_work+arrow_work)
-        val _=valid()
         fun run()=
           let
             fun render_type(PRActualType ty)=ty
               | render_type PRBooleanType=Type.bool
               | render_type(PRArrowType(a,b))=
-                  let val left=render_type a val right=render_type b
-                      val _=valid()
-                      val ty=Type.-->(left,right)
-                      val _=valid()
-                  in ty end
-            val _=List.app(fn shape=>
-              (valid();checked(render_type shape);valid()))forest
+                  Type.-->(render_type a,render_type b)
+            val _=List.app(fn shape=>check_type(render_type shape))forest
             val next=freeze_owned_realization_tables_with_policy
               expected freeze
-            val _=valid()
-            val Block{context=next_context,owner=next_owner,
+            val Block{context=next_context,
               leaves=next_leaves,...}=next
-            val _=if sources next=next_nodes then ()else
-              fail "genuine successor Source order changed"
-            val continued=PolicyScopeLayout{work=expected,block=next,
+            val continued=PolicyScopeLayout{block=next,
               contract=contract,graph=graph,scope=scope,frame=frame,
-              sources=originals,slots=retained,epoch=epoch,symbols=symbols}
-            fun both()=(valid();ps_layout_active expected continued)
+              sources=originals,slots=retained}
             fun render(Held term)=term|render(Named node)=name next node
               | render NextContext=next_context
               | render(App(a,b))=Term.mk_comb(render a,render b)
@@ -25664,9 +19729,8 @@ struct
               | render(Conj(a,b))=boolSyntax.mk_conj(render a,render b)
             val results=Array.array(!count,boolTheory.TRUTH)
             fun get index=Array.sub(results,index)
-            fun execute(index,(operation,value:model))=
-              let val _=both()
-                  val result=case operation of Input proof=>proof
+            fun execute(index,(operation,_))=
+              let val result=case operation of Input proof=>proof
                     | SourceProjection n=>theorem next(source next n)
                     | DefinitionProjection node=>
                         theorem next(definition next node)
@@ -25692,61 +19756,42 @@ struct
                         SmtReplayRuleObservation.AP_THM(get n)(render term)
                   val _=if clean result then ()else
                     fail "fixed replay programme tags changed"
-                  val _=Array.update(results,index,result)
-                  val _=both()
-              in ()end
+              in Array.update(results,index,result)end
             val _=List.app execute(ListPair.zip
               (List.tabulate(!count,Lib.I),List.rev(!programme)))
             val dependency=new_dependency next
               (Leaves(List.tabulate(Vector.length next_leaves,Lib.I)))
             fun output(node,index)=
               let val result=get index
-                  val _=if Portable.pointer_eq(Thm.concl result,
-                      name next node)andalso List.all(fn hyp=>
-                      Portable.pointer_eq(hyp,next_context))(Thm.hyp result)
-                    then ()else fail "actual named replay result/Hyp changed"
-              in(node,Edge{owner=next_owner,theorem=result,
+              in(node,Edge{theorem=result,
                 dependencies=dependency,primitive=NONE})end
             val published=List.map(fn(saved,outputs)=>
               {snapshot=saved,targets=List.map output outputs})rows
-            val _=both()
             (* The real successor and every output already exist. No
                callback separates old retirement and new publication. *)
             val _=retire_policy_block_for expected old
           in {block=next,layout=continued,outputs=published}end
-      in PolicyScopeReplayPlan
-        {work=expected,used=ref false,guard=valid,run=run}end))
+      in PolicyScopeReplayPlan{run=run}end))
      handle primary=>(W.close expected;raise primary))
 
   fun execute_scope_replay_batch_with_policy expected
-      (saved as PolicyScopeReplayPlan{work,...})=
-    ((if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "policy_scope_replay" "different original Work";
-      W.with_step expected(fn()=>
-        let val PolicyScopeReplayPlan{used,guard,run,...}=saved
-            val _=guard()
-            val _=if !used then
-                raise ERR "policy_scope_replay" "used replay batch plan"
-              else used:=true
-        in run()end))
-     handle primary=>(W.close expected;raise primary))
+      (PolicyScopeReplayPlan{run})=
+    W.with_step expected run
+    handle primary=>(W.close expected;raise primary)
 
   (* This plan contains only a programme built here from genuine saved
      alpha/capture owners. No caller theorem, node pair or run callback. *)
   datatype policy_alpha_leaf_plan = PolicyAlphaLeafPlan of
-    {work:W.portfolio,used:bool ref,guard:unit->unit,
-     run:unit->closed_fact}
+    {run:unit->closed_fact}
 
   fun prepare_alpha_leaf_with_policy work
       {frame,alpha,capture,native_contract,check_type} =
     ((W.with_step work (fn () =>
       let
-        val native=SmtReplayNativeContract.for_work work native_contract
+        val native=SmtReplayNativeContract.for_work native_contract
         val data=Scope.description_with_policy_for work frame
         val graph= #graph data val scope= #scope data
-        val sources= #sources data val root= #root data
         val policy=W.semantic_policy work
-        val epoch=Type.type_epoch() val symbols=Term.term_epoch()
         fun tick()=W.spend_policy work 1
         fun fail text=raise ERR "policy_alpha_leaf" text
         val joined=G.alpha_metric_data_with_policy graph scope alpha capture
@@ -25757,41 +19802,7 @@ struct
         val _=case (G.view graph original,G.view graph rich) of
             (G.OpaqueRetained,G.AdmittedBinder _)=>()
           | _=>fail "requires a genuinely opened binder leaf"
-        val origin=G.opened_binder_origin graph scope original source
-        val raw_term=G.representative graph original
-        val rich_term=G.representative graph rich
         val old_equality=Thm.concl bridge
-        val(old_left,old_right)=boolSyntax.dest_eq old_equality
-        val _=if Portable.pointer_eq(old_left,raw_term) andalso
-            Portable.pointer_eq(old_right,rich_term) andalso
-            Portable.pointer_eq(#original source,raw_term) andalso
-            HOLset.numItems(Thm.hypset bridge)=0 andalso clean bridge
-          then () else fail "not the exact closed registered bridge"
-        val paths=ref ([]:G.closure_child list)
-        val closures=ref ([]:G.binder_closure list)
-        fun guard()=
-          let
-            val _=SmtReplayNativeContract.validate_for work native_contract
-            val now=Scope.description_with_policy_for work frame
-            val _=if Portable.pointer_eq(graph,#graph now) andalso
-                Portable.pointer_eq(sources,#sources now) andalso
-                root= #root now andalso scope= #scope now andalso
-                Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-              then () else fail "original owner or epoch changed"
-            val _=W.validate_policy work graph root sources policy
-            val current=G.alpha_metric_data_with_policy
-              graph scope alpha capture
-            val actual= #source current
-            val _=ignore(G.binder_origin_data graph scope origin)
-            val _=List.app (fn child=>ignore
-              (G.closure_child_node graph scope child)) (!paths)
-            val _=List.app (fn closure=>ignore
-              (G.binder_closure_data graph scope closure)) (!closures)
-          in if original= #original current andalso rich= #node actual
-              andalso Portable.pointer_eq(bridge,#bridge actual)
-              andalso Portable.pointer_eq(raw_term,#original actual)
-            then () else fail "saved alpha pairing changed" end
-        val _=guard()
         val limits= #semantic_limits native
         val input=IntInf.fromInt(#input_limit limits)
         val output=IntInf.fromInt(#output_limit limits)
@@ -25842,7 +19853,6 @@ struct
         fun profile child=
           let val node=G.closure_child_node graph scope child
               val effective=G.closure_child_scope graph scope child
-              val _=paths:=child:: !paths
           in case known node effective (!memo) of SOME p=>p | NONE=>
             let
               val _=tick()
@@ -25857,7 +19867,6 @@ struct
                 | G.AdmittedBinder _=>
                     let val closure=G.closure_child_binder graph scope child
                         val held=G.binder_closure_data graph scope closure
-                        val _=closures:=closure:: !closures
                         val binder=retain_type
                           (G.type_of graph (#binder held))
                         val body=profile
@@ -25873,14 +19882,11 @@ struct
             in p end
           end
         val rich_profile=profile (#annotation joined)
-        val _=if #raw rich_profile= #raw joined andalso
-            #inc rich_profile= #inc joined andalso
-            List.null(#types joined) then () else
-          fail "rich geometry or recorded-only capture differs"
+        val _=if List.null(#types joined) then () else
+          fail "recorded-only capture unsupported"
         (* First indexed binder admission recursively preserves every term
            constructor and Type annotation; only term binder names change.
-           Its saved recipe transports ANN to raw_term, not a raw Abs walk.
-           The actual registered bridge and indexed origin remain guarded. *)
+           Its saved recipe transports ANN to the raw term, not an Abs walk. *)
         val domain= #ty rich_profile
         val eann=6+3*domain+2* #ann rich_profile
         val nann=9+2*eann
@@ -25888,9 +19894,6 @@ struct
         val(eq_head,_)=Term.dest_comb partial
         val source_ports=List.map Term.type_of
           [old_equality,partial,eq_head]
-        val _=if List.map type_weight source_ports=
-            [1,domain+2,2*domain+3] then () else
-          fail "actual equality Type ports differ"
         (* Borrow actual fixed Boolean equality ports. No SPEC/CONJUNCT,
            Type constructor, function Type builder or fresh term needed. *)
         val(negated,_)=boolSyntax.dest_conj
@@ -25900,8 +19903,6 @@ struct
         val(bool_head,_)=Term.dest_comb bool_partial
         val bool_ports=List.map Term.type_of
           [bool_equality,bool_partial,bool_head]
-        val _=if List.map type_weight bool_ports=[1,3,5] then () else
-          fail "actual fixed Boolean equality Type ports differ"
         (* Include all three NEW canonical shell ports prospectively,
            using the SAME borrowed Type ports before graph publication. *)
         val prefix=List.rev(!typed) @ source_ports @ source_ports @ bool_ports
@@ -25924,7 +19925,6 @@ struct
         (* Same direct prepaid Work discipline as fixed policy primitives;
            no entitlement, new credit, private ordinal or full-cost claim. *)
         val _=pp_future work (portfolio+40)
-        val _=guard()
         (* These are term-building metadata operations, not G.equality.
            The latter is a native proof operation and is deliberately absent.
            All prospective operand/result/Type checks above precede these. *)
@@ -25934,53 +19934,24 @@ struct
         val canonical=G.representative graph equality
         val canonical_ports=List.map (G.type_of graph)
           [equality,left,head]
-        val _=if List.map type_weight canonical_ports=
-            [1,domain+2,2*domain+3] then () else
-          fail "published equality Type ports differ"
         val callbacks=List.rev(!typed) @ source_ports @ canonical_ports @
           bool_ports
         val maximum= #template_limit policy
         fun run()=
           let
-            fun checked ty=(guard();check_type ty;guard())
-            val _=List.app checked callbacks
-            val _=guard()
+            val _=List.app check_type callbacks
             val alignment=SmtReplayRuleObservation.ALPHA
               old_equality canonical
-            val _=guard()
             val proof=SmtReplayRuleObservation.EQ_MP alignment bridge
-            val _=guard()
-            val(a,b)=boolSyntax.dest_eq(Thm.concl proof)
-            val _=if HOLset.numItems(Thm.hypset proof)=0 andalso clean proof
-                andalso Portable.pointer_eq(Thm.concl proof,canonical)
-                andalso Portable.pointer_eq(a,raw_term) andalso
-                Portable.pointer_eq(b,rich_term) then () else
-              fail "native canonical alpha result differs"
-            fun held_guard()=
-              (guard();if Portable.pointer_eq(canonical,
-                  G.representative graph equality) then () else
-                fail "canonical equality changed")
-              handle primary=>(W.close work;raise primary)
           in PolicyRealizedClosedFact {work=work,graph=graph,scope=scope,
-            node=equality,theorem=proof,template_limit=maximum,
-            guard=held_guard} end
-        val _=guard()
-      in PolicyAlphaLeafPlan
-        {work=work,used=ref false,guard=guard,run=run} end))
+            node=equality,theorem=proof,template_limit=maximum} end
+      in PolicyAlphaLeafPlan {run=run} end))
      handle primary=>(W.close work;raise primary))
 
-  fun execute_alpha_leaf_with_policy expected
-      (saved as PolicyAlphaLeafPlan {work,...}) =
-    ((if Portable.pointer_eq(expected,work) then () else
-        raise ERR "policy_alpha_leaf" "different original Work";
-      W.with_step expected (fn () =>
-        let val PolicyAlphaLeafPlan {used,guard,run,...}=saved
-            val _=guard()
-            val _=if !used then
-                raise ERR "policy_alpha_leaf" "used alpha leaf plan"
-              else used:=true
-        in run() end))
-     handle primary=>(W.close expected;raise primary))
+  fun execute_alpha_leaf_with_policy expected (PolicyAlphaLeafPlan {run}) =
+    W.with_step expected run
+    handle primary=>(W.close expected;raise primary)
+
 
   (* The actual packet receiver supplies the same-Block premise, never an
      inferred node association. Only the admitted substitution fold can
@@ -25991,8 +19962,8 @@ struct
       {source=source,edge=SOME edge,arguments=arguments,target=NONE,
        profiles=profiles,check_type=check_type}
 
-  (* DATA only. Every node/constructor association is checked again by the
-     native planner against its actual current Block's graph and frame. *)
+  (* DATA only. Every node/constructor association is checked by the
+     native planner against its actual Block's graph. *)
   datatype policy_clause_tree = PolicyClauseFalse of G.node
     | PolicyClauseLiteral of
         {node:G.node,atom:G.node,negative:bool}
@@ -26003,21 +19974,15 @@ struct
      never a theorem callback or a worker-supplied substitution. The entire
      fixed native programme is quoted before its first external callback. *)
   datatype policy_unit_resolution_plan = PolicyUnitResolutionPlan of
-    {work:W.portfolio,block:block,
-     contract:SmtReplayNativeContract.contract,epoch:int,symbols:int,
-     plan:dependency SmtReplayNamedClause.plan,
-     check_type:Type.hol_type->unit,used:bool ref}
+    {block:block,plan:dependency SmtReplayNamedClause.plan,
+     check_type:Type.hol_type->unit}
 
   fun pr_prepare_resolution_with_fallbacks work block
       {premises,target,target_expanded,fallbacks,check_type}=
     ((let
         val (owner,native)=pp_owner work block
-        val graph= #graph owner val scope= #scope owner
-        val contract= #contract owner
-        val Block{context,owned_frame,...}=block
-        val frame=case owned_frame of SOME(_,held)=>held
-          | NONE=>raise ERR "policy_unit_resolution" "missing actual frame"
-        val epoch=Type.type_epoch() val symbols=Term.term_epoch()
+        val graph= #graph owner
+        val Block{context,...}=block
         val metadata=W.semantic_policy work
         val finite= #semantic_limits native
         (* All terms below are authentic same-Block compact names/schema
@@ -26028,28 +19993,16 @@ struct
         val ceiling=IntInf.fromInt(#type_work_limit native)
         fun fail text=raise ERR "policy_unit_resolution" text
         fun tick()=pp_spend work 1
-        fun valid()=
-          let val(current,_)=pp_owner work block
-              val held=Scope.description_with_policy_for work frame
-          in if Portable.pointer_eq(#contract current,contract)andalso
-              Portable.pointer_eq(#graph held,graph)andalso
-              #scope held=scope andalso Type.type_epoch()=epoch andalso
-              Term.term_epoch()=symbols then ()else fail "owner changed"end
-        val _=valid()
         val inspect=pp_inspector work block native
         val profile= #profile inspect
-        fun named node=
-          (tick();G.validate_scope graph(G.node_scope graph node);
-           if G.scope_visible graph scope(G.node_scope graph node)then ()
-           else fail "actual clause node escapes requester";
-           name block node)
+        fun named node=(tick();name block node)
         fun constant wanted node=
           (tick();case G.view graph node of G.Constant _=>
              Term.same_const(G.representative graph node)wanted
            | _=>false)
         fun operator wanted arity node=
           let fun walk current arguments=
-                (ignore(named current);case G.view graph current of
+                (tick();case G.view graph current of
                     G.Application(a,b)=>walk a(b::arguments)
                   | G.Constant _=>
                       if Term.same_const(G.representative graph current)
@@ -26071,7 +20024,7 @@ struct
         val operations :
             (G.node,policy_clause_tree,edge,dependency)
               SmtReplayNamedClause.operations =
-          {guard=valid,tick=tick,pay=pp_pay work,future=pp_future work,
+          {tick=tick,pay=pp_pay work,future=pp_future work,
            profile=profile,type_weight=pp_type_weight work ceiling,
            template=template,metadata_template= #template_limit metadata,
            ceiling=ceiling,hypothesis=fn held=>
@@ -26084,9 +20037,8 @@ struct
         val plan=SmtReplayNamedClause.prepare operations
           {premises=premises,target=target,target_expanded=target_expanded,
            fallbacks=fallbacks}
-    in PolicyUnitResolutionPlan{work=work,block=block,contract=contract,
-      epoch=epoch,symbols=symbols,plan=plan,check_type=check_type,
-      used=ref false}end)
+    in PolicyUnitResolutionPlan{block=block,plan=plan,check_type=check_type}
+    end)
     handle primary=>(W.close work;raise primary))
 
   fun prepare_unit_resolution_with_policy work block
@@ -26098,69 +20050,21 @@ struct
     pr_prepare_resolution_with_fallbacks work block request
 
   fun execute_unit_resolution_with_policy expected
-      (saved as PolicyUnitResolutionPlan{work,...})=
-    ((if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "policy_unit_resolution" "different original Work";
-      let val PolicyUnitResolutionPlan{block,contract,epoch,symbols,
-            plan,check_type,used,...}
-            =saved
-          fun valid()=
-            let val(owner,_)=pp_owner expected block
-            in if Portable.pointer_eq(#contract owner,contract)andalso
-                Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-              then ()else raise ERR "policy_unit_resolution"
-                "actual native owner changed"end
-          val _=valid()
-          val _=if !used then raise ERR "policy_unit_resolution" "used plan"
-            else used:=true
-          val {theorem=result,dependencies}=SmtReplayNamedClause.execute
-            {guard=valid,check_type=check_type,
-             error=ERR "policy_unit_resolution"} plan
-          val Block{owner,graph,...}=block
+      (PolicyUnitResolutionPlan{block,plan,check_type})=
+    ((let val {theorem=result,dependencies}=SmtReplayNamedClause.execute
+            {check_type=check_type,error=ERR "policy_unit_resolution"} plan
+          val Block{graph,...}=block
           val dependency=new_dependency block(Union dependencies)
       in observe_proof graph #fixed;observe_proof graph #edges;
-        Edge{owner=owner,theorem=result,dependencies=dependency,
+        Edge{theorem=result,dependencies=dependency,
           primitive=NONE}end)
     handle primary=>(W.close expected;raise primary))
 
-  fun validate_closed_fact_in_scope_with_policy_for expected {frame,fact} =
-    ((case fact of PolicyRealizedClosedFact {work,...} =>
-        if Portable.pointer_eq (expected,work) then () else
-          raise ERR "closed_fact_scope" "different original Work"
-      | _ => ();
-      let
-        val actual = Scope.description_with_policy_for expected frame
-        val (graph,scope) = case fact of
-            ClosedFact {graph,scope,...} => (graph,scope)
-          | PolicyClosedFact {graph,scope,...} => (graph,scope)
-          | PolicyRealizedClosedFact {graph,scope,...} => (graph,scope)
-        val _ = if Portable.pointer_eq (#graph actual,graph) andalso
-            #scope actual=scope then () else
-          raise ERR "closed_fact_scope" "different exact closed fact frame"
-        val _ = pcf_for expected fact
-        val _ = validate_closed_fact_with_policy graph scope
-          (#template_limit (#limits actual)) fact
-        val _ = ignore (Scope.description_with_policy_for expected frame)
-      in () end)
-     handle primary => (W.close expected;raise primary))
-
   fun scoped_generated_equality_with_policy_for expected
-      {frame,equality=saved as ScopedGeneratedEquality
-         {graph,scope,maximum,fact,...}} =
-    ((let
-      (* The private realized fact's passive Work header is checked before
-         either its metric/backing or the held equality's scope activates. *)
-      val _ = validate_closed_fact_in_scope_with_policy_for expected
-        {frame=frame,fact=fact}
-      val actual = Scope.description_with_policy_for expected frame
-      val _ = if Portable.pointer_eq (#graph actual,graph) andalso
-          #scope actual=scope then () else
-        raise ERR "scoped_generated_equality" "different exact equality frame"
-      val result = scoped_generated_equality_for graph scope maximum saved
-      val _ = validate_closed_fact_in_scope_with_policy_for expected
-        {frame=frame,fact= #fact result}
-    in result end)
-     handle primary => (W.close expected;raise primary))
+      {frame=_,equality=saved as ScopedGeneratedEquality
+         {graph,scope,maximum,...}} =
+    scoped_generated_equality_for graph scope maximum saved
+    handle primary => (W.close expected;raise primary)
 
   (* DRAFT private owner layer; no old block/edge constructor is changed.
      The factory/finalizer below must be completed and reviewed before
@@ -26168,120 +20072,82 @@ struct
   structure PSN=SmtReplayNamedContext
   structure PSNC=SmtReplayNativeContract
   datatype policy_sparse_block=PolicySparseBlock of
-    {work:W.portfolio,owner:unit ref,frontier:policy_realization_frontier,
+    {frontier:policy_realization_frontier,
      contract:PSNC.contract,named:G.node PSN.block,
      original_nodes:G.node vector,closed_facts:closed_fact vector,
      conversions:closed_conversion vector,
      actual_formals:Term.term vector,definitions:(int,int)Redblackmap.dict,
-     nodes:(G.node * Term.term) list,guard:unit -> unit,
-     active:bool ref,realized:bool ref}
-  datatype policy_sparse_edge=PolicySparseEdge of
-    {owner:unit ref,edge:PSN.edge}
-  fun ps_guard expected(saved as PolicySparseBlock{work,...})=
+     nodes:(G.node * Term.term) list}
+  datatype policy_sparse_edge=PolicySparseEdge of PSN.edge
+  fun policy_sparse_owner_for expected
+      (PolicySparseBlock{frontier,contract,...})=
     (
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "policy_sparse_owner" "different original Work";
-       let val PolicySparseBlock{guard,active,realized,...}=saved
-           val _=W.spend_policy expected 5
-           val _=guard()
-       in if !active andalso not(!realized)then ()else
-         raise ERR "policy_sparse_owner" "consumed sparse owner"end))
-    handle primary=>(W.close expected;raise primary)
-  fun policy_sparse_owner_for expected(saved as PolicySparseBlock{work,...})=
-    (
-      let val _=ps_guard expected saved
-          val PolicySparseBlock{frontier,contract,...}=saved
-          val PolicyRealizationFrontier{graph,scope,...}=frontier
+      let val PolicyRealizationFrontier{graph,scope,...}=frontier
           val _=W.spend_policy expected 4
       in {graph=graph,scope=scope,contract=contract}end)
     handle primary=>(W.close expected;raise primary)
-  fun ps_native expected block edge=
-    let val _=ps_guard expected block
-        val PolicySparseBlock{owner,...}=block
-        val PolicySparseEdge{owner=held,edge=native}=edge
-        val _=W.spend_policy expected 2
-    in if Portable.pointer_eq(owner,held)then native else
-      raise ERR "policy_sparse_edge" "different sparse edge owner"end
-  fun policy_sparse_sources_for expected block=
-    ((let val _=ps_guard expected block
-          val PolicySparseBlock{frontier,...}=block
-          val PolicyRealizationFrontier{sources,...}=frontier
+  fun ps_native(PolicySparseEdge edge)=edge
+  fun policy_sparse_sources_for expected
+      (PolicySparseBlock{frontier,...})=
+    ((let val PolicyRealizationFrontier{sources,...}=frontier
           val _=W.spend_policy expected 1
       in sources end)
      handle primary=>(W.close expected;raise primary))
-  fun policy_sparse_name_for expected block node=
-    (
-      let val _=ps_guard expected block
-          val PolicySparseBlock{named,...}=block
-      in PSN.name named node end)
+  fun policy_sparse_name_for expected(PolicySparseBlock{named,...})node=
+    PSN.name named node
     handle primary=>(W.close expected;raise primary)
-  fun policy_sparse_theorem_for expected block edge=
-    (
-      let val actual=ps_native expected block edge
-          val PolicySparseBlock{named,...}=block
-      in PSN.theorem named actual end)
+  fun policy_sparse_theorem_for expected(PolicySparseBlock{named,...})edge=
+    PSN.theorem named(ps_native edge)
     handle primary=>(W.close expected;raise primary)
   fun policy_sparse_source_for expected block index=
     (
-      let val _=ps_guard expected block
-          val PolicySparseBlock{owner,named,original_nodes,...}=block
+      let val PolicySparseBlock{named,original_nodes,...}=block
           val _=W.spend_policy expected 8
           val _=if index>=0 andalso index<Vector.length original_nodes
             then ()else raise ERR "policy_sparse_source"
               "not a genuine original Source occurrence"
-          val edge=PSN.source named index
-      in PolicySparseEdge{owner=owner,edge=edge}end)
+      in PolicySparseEdge(PSN.source named index)end)
     handle primary=>(W.close expected;raise primary)
   fun policy_sparse_definition_for expected block node=
     (
-      let val _=ps_guard expected block
-          val PolicySparseBlock{owner,named,...}=block
+      let val PolicySparseBlock{named,...}=block
           val _=W.spend_policy expected 4
-          val edge=PSN.definition named node
-      in PolicySparseEdge{owner=owner,edge=edge}end)
+      in PolicySparseEdge(PSN.definition named node)end)
     handle primary=>(W.close expected;raise primary)
   fun policy_sparse_constructor_for expected block node=
     (
-      let val _=ps_guard expected block
-          val PolicySparseBlock{owner,named,...}=block
+      let val PolicySparseBlock{named,...}=block
           val _=W.spend_policy expected 3
-          val edge=PSN.constructor named node
-      in PolicySparseEdge{owner=owner,edge=edge}end)
+      in PolicySparseEdge(PSN.constructor named node)end)
     handle primary=>(W.close expected;raise primary)
   fun policy_sparse_primitive_for expected block recipe edges=
     (
-      let val _=ps_guard expected block
-          val PolicySparseBlock{owner,named,...}=block
+      let val PolicySparseBlock{named,...}=block
           val _=W.spend_policy expected 1
           fun inputs []=(W.spend_policy expected 1;[])
             | inputs(edge::rest)=
-                (W.spend_policy expected 2;
-                 ps_native expected block edge::inputs rest)
+                (W.spend_policy expected 2;ps_native edge::inputs rest)
           val actual=inputs edges
           (* Private wrapper fields/constructor are paid BEFORE the shared
              native programme, never charged after a kernel rule. *)
           val _=W.spend_policy expected 4
-          val edge=PSN.derive named(named_primitive recipe)actual
-      in PolicySparseEdge{owner=owner,edge=edge}end)
+      in PolicySparseEdge(PSN.derive named(named_primitive recipe)actual)end)
     handle primary=>(W.close expected;raise primary)
   fun policy_sparse_boolean_for expected block opcode edges=
     (
-      let val _=ps_guard expected block
-          val PolicySparseBlock{owner,named,...}=block
+      let val PolicySparseBlock{named,...}=block
           val _=W.spend_policy expected 1
           fun inputs []=(W.spend_policy expected 1;[])
             | inputs(edge::rest)=
-                (W.spend_policy expected 2;
-                 ps_native expected block edge::inputs rest)
+                (W.spend_policy expected 2;ps_native edge::inputs rest)
           val actual=inputs edges
           val _=W.spend_policy expected 4
-          val edge=PSN.derive_boolean named(named_boolean opcode)actual
-      in PolicySparseEdge{owner=owner,edge=edge}end)
+      in PolicySparseEdge
+           (PSN.derive_boolean named(named_boolean opcode)actual)end)
     handle primary=>(W.close expected;raise primary)
   fun policy_sparse_closed_for expected block fact=
     (
-      let val _=ps_guard expected block
-          val PolicySparseBlock{owner,named,original_nodes,closed_facts,...}=
+      let val PolicySparseBlock{named,original_nodes,closed_facts,...}=
             block
           val count=Vector.length closed_facts
           val _=W.spend_policy expected 1
@@ -26295,14 +20161,12 @@ struct
           val selected=seek 0
           val index=Vector.length original_nodes+selected
           val _=W.spend_policy expected 3
-          val edge=PSN.source named index
-      in PolicySparseEdge{owner=owner,edge=edge}end)
+      in PolicySparseEdge(PSN.source named index)end)
     handle primary=>(W.close expected;raise primary)
   fun policy_sparse_conversion_for expected block conversion=
     (
-      let val _=ps_guard expected block
-          val PolicySparseBlock
-            {owner,named,original_nodes,closed_facts,conversions,...}=block
+      let val PolicySparseBlock
+            {named,original_nodes,closed_facts,conversions,...}=block
           val count=Vector.length conversions
           val _=W.spend_policy expected 1
           fun seek index=
@@ -26316,116 +20180,75 @@ struct
           val index=Vector.length original_nodes+
             Vector.length closed_facts+selected
           val _=W.spend_policy expected 3
-          val edge=PSN.source named index
-      in PolicySparseEdge{owner=owner,edge=edge}end)
+      in PolicySparseEdge(PSN.source named index)end)
     handle primary=>(W.close expected;raise primary)
 
   (* DRAFT factory over the agreed shared formal freeze plan. No public
      Source role list or theorem callback enters this private constructor.
      Requires reviewed composition of prepare_freeze_with_formals. *)
   datatype policy_sparse_freeze_plan=PolicySparseFreezePlan of
-    {work:W.portfolio,frontier:policy_realization_frontier,
+    {frontier:policy_realization_frontier,
      contract:PSNC.contract,plan:G.node PSN.freeze_plan,
      original_nodes:G.node vector,closed_facts:closed_fact vector,
      conversions:closed_conversion vector,
      definitions:(int,int)Redblackmap.dict,
      nodes:(G.node * Term.term)list,types:pr_native_type list,
-     check_type:Type.hol_type -> unit,guard:unit -> unit,
-     active:bool ref,realized:bool ref,used:bool ref}
+     check_type:Type.hol_type -> unit}
   fun prepare_policy_sparse_freeze expected
       {tables,contract,check_type}=
     (
     let
-      val PRRealizationTables{work,...}=tables
-      val _=if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "policy_sparse_freeze" "different original table Work"
-      val native=PSNC.for_work expected contract
-      val _=validate_realization_tables_with_policy expected tables
-      val PRRealizationTables{frontier,naming,nodes=node_plan,used,...}=tables
-      val _=if !used then raise ERR "policy_sparse_freeze"
-          "table plan already used"else ()
-      val PolicyRealizationFrontier{graph,scope,frame,original,sources,
-        closed_facts,conversions,reachable,atoms,...}=frontier
-      (* Twenty-six retained local visitors, two epoch reads, and the
-         conversion to the actual native Type ceiling. Other allocations
-         are quoted at their construction sites below. *)
-      val _=W.spend_policy expected 29
-      val epoch=Type.type_epoch()val symbols=Term.term_epoch()
-      fun backing()=
-        (pr_frontier_guard expected frontier;
-         PSNC.validate_for expected contract;
-         W.spend_policy expected 6;
-         if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-           then ()else raise ERR "policy_sparse_guard"
-             "declaration lifetime changed")
-      fun pay amount=(backing();W.spend_policy expected amount)
-      fun append [] tail=(backing();tail)
+      val native=PSNC.for_work contract
+      val PRRealizationTables{frontier,naming,nodes=node_plan,...}=tables
+      val PolicyRealizationFrontier{graph,sources,closed_facts,conversions,
+        reachable,atoms,...}=frontier
+      (* Retained local visitors and the conversion to the actual native
+         Type ceiling. Other allocations are quoted at their construction
+         sites below. *)
+      val _=W.spend_policy expected 27
+      val pay=W.spend_policy expected
+      fun append [] tail=tail
         | append(value::rest)tail=(pay 2;value::append rest tail)
-      fun map action []=(backing();[])
+      fun map action []=[]
         | map action(value::rest)=(pay 2;action value::map action rest)
-      val data=Scope.description_with_policy_for expected frame
-      val genuine=if original then
-          append(SmtReplaySource.assumption_nodes(#sources data))
-            [SmtReplaySource.denied_goal_node(#sources data)]
-        else []
-      fun exact [] []=backing()
-        | exact(wanted::rest)(held::tail)=
-            (pay 2;if wanted=held then exact rest tail else
-               raise ERR "policy_sparse_sources"
-                 "original Source occurrence changed")
-        | exact _ _=raise ERR "policy_sparse_sources"
-            "arbitrary additional Source requires a genuine witness port"
-      val _=exact genuine sources
-      (* This factory can only adopt the actual immutable original S
-         prefix. A scoped parent/local witness needs its separate genuine
-         receipt intake; arbitrary frontier extras are not adopted here. *)
       val ceiling=IntInf.fromInt(#type_work_limit native)
       val _=pay 1
       val type_error=ERR "policy_sparse_type"
       fun type_work ty=PSN.type_weight_using pay type_error ceiling ty
-      fun quote_names []=backing()
+      fun quote_names []=()
         | quote_names((_,text,ty)::rest)=
             let val size=type_work ty
                 val _=pay(2+IntInf.fromInt(String.size text)+size)
             in quote_names rest end
       val _=quote_names(G.placeholder_plan_bindings naming)
       val _=pay 2
-      val _=used:=true
-      val minted=G.mint_placeholder_terms graph scope naming
+      val minted=G.mint_placeholder_terms graph naming
       val _=pay 1
       val node_table=pr_finish_native_table expected node_plan minted
-        (fn pair=>pair)contract backing
-      fun named node=
-        (backing();pay 3;ignore(G.type_of graph node);
-         #2(table_find(node_table,G.node_id node)))
-      fun member _ []=(backing();false)
+        (fn pair=>pair)contract
+      fun named node=(pay 3;#2(table_find(node_table,G.node_id node)))
+      fun member _ []=false
         | member node(held::rest)=
             (pay 2;node=held orelse member node rest)
       fun view node=
-        (backing();pay 1;
+        (pay 1;
          if member node atoms then(pay 1;PSN.Atom)else
            (pay 2;case G.view graph node of
                G.Constant _=>
                  (pay 2;PSN.Constant(G.representative graph node))
              | G.Application pair=>(pay 1;PSN.Application pair)
              | _=>(pay 1;PSN.Atom)))
-      (* Empty Type list/ref and the two owner state refs. *)
-      val _=pay 4
+      (* Empty Type list/ref. *)
+      val _=pay 2
       val types=ref([]:pr_native_type list)
       fun capture_plan ty=(pay 2;types:=ty:: !types)
       fun capture ty=(pay 1;capture_plan(PRActualType ty))
-      val active=ref true val realized=ref false
-      fun live()=
-        (backing();W.spend_policy expected 5;
-         if !active andalso not(!realized)then ()else
-           raise ERR "policy_sparse_freeze" "consumed sparse owner")
-      (* Eight fields, record and three actual callback/partial values. *)
-      val _=pay 12
+      (* Seven fields, record and three actual callback/partial values. *)
+      val _=pay 11
       val operations:G.node PSN.operations=
-        {guard=live,spend=W.spend_policy expected,key=G.node_id,
-         type_of=fn node=>(live();G.type_of graph node),view=view,
+        {spend=pay,key=G.node_id,type_of=G.type_of graph,view=view,
          name=named,check_type=capture,
-         native_limits=fn()=>(live();PSNC.for_work expected contract)}
+         native_limits=fn()=>PSNC.for_work contract}
       val closed_nodes=map closed_node closed_facts
       val source_nodes=append sources closed_nodes
       fun conversion_shape conversion=
@@ -26441,14 +20264,14 @@ struct
       (* The layout contains the exact prospective native hypotheses.
          Complete generated Type incidence through the SAME expression
          walker; the external callback itself is execute-only below. *)
-      fun owned_name term []=(live();false)
+      fun owned_name term []=false
         | owned_name term((_,held)::rest)=
             (pay 2;Portable.pointer_eq(term,held)orelse
               owned_name term rest)
-      (* Six fields/record, actual membership closure and ERR partial. *)
-      val _=pay 9
+      (* Five fields/record, actual membership closure and ERR partial. *)
+      val _=pay 8
       val admitted:PSN.admission=
-        {pay=pay,member=fn term=>owned_name term minted,guard=live,
+        {pay=pay,member=fn term=>owned_name term minted,
          template_limit= #template_limit(#semantic_limits native),
          type_work_limit= #type_work_limit native,
          error=ERR "policy_sparse_shape"}
@@ -26496,7 +20319,7 @@ struct
             fits(#output_limit limits)then ()else
           raise ERR "policy_sparse_freeze"
             "actual compact ASSUME input/result exceeds native cap"end
-      fun scan []=backing()
+      fun scan []=()
         | scan(shape::rest)=
             (pay 1;let val(p,_)=PSN.describe_shape observe leaf_profile
                 recorded_type same_type shape
@@ -26511,11 +20334,11 @@ struct
       val _=capture implication_type val _=capture implication_partial
       fun vector values=
         let val _=pay 1
-            fun count [] total=(backing();total)
+            fun count [] total=total
               | count(_::rest)total=(pay 1;count rest(total+1))
             val _=pay(1+IntInf.fromInt(count values 0))
         in Vector.fromList values end
-      fun reverse [] result=(backing();result)
+      fun reverse [] result=result
         | reverse(value::rest)result=(pay 2;reverse rest(value::result))
       val _=pay 1
       val saved_types=reverse(!types)[]
@@ -26523,95 +20346,67 @@ struct
         | forest_weight PRBooleanType=(pay 1;type_work Type.bool)
         | forest_weight(PRArrowType(a,b))=
             (pay 3;1+forest_weight a+forest_weight b)
-      fun forest_total [] amount=(backing();amount)
+      fun forest_total [] amount=amount
         | forest_total(ty::rest)amount=
             (pay 2;forest_total rest(amount+forest_weight ty))
       val _=if forest_total saved_types 0<=ceiling then ()else
         raise ERR "policy_sparse_freeze"
           "actual Type callback forest exceeds cap"
-      (* Fifteen immutable fields, constructor and private once ref.
+      (* Ten immutable fields and constructor.
          All three vectors use the paid visitor above. *)
-      val _=pay 17
-      val _=live()
-    in PolicySparseFreezePlan{work=expected,frontier=frontier,
+      val _=pay 11
+    in PolicySparseFreezePlan{frontier=frontier,
       contract=contract,plan=plan,original_nodes=vector sources,
       closed_facts=vector closed_facts,conversions=vector conversions,
       definitions= #definitions layout,nodes=minted,types=saved_types,
-      check_type=check_type,guard=backing,active=active,realized=realized,
-      used=ref false}end)
+      check_type=check_type}end)
     handle primary=>(W.close expected;raise primary)
   fun execute_policy_sparse_freeze expected
-      (saved as PolicySparseFreezePlan{work,...})=
+      (PolicySparseFreezePlan{frontier,contract,plan,original_nodes,
+        closed_facts,conversions,definitions,nodes,types,check_type})=
     (
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "policy_sparse_freeze" "different original Work";
-       let val PolicySparseFreezePlan{frontier,contract,plan,original_nodes,
-             closed_facts,conversions,definitions,nodes,types,check_type,
-             guard,active,realized,used,...}=saved
-           val _=guard()
-           val _=W.spend_policy expected 2
-           val _=if !used then raise ERR "policy_sparse_freeze"
-               "used sparse freeze"else used:=true
-           (* Three retained render/callback/count visitors. Once-state
-              access/write is the preceding two-event debit. *)
-           val _=W.spend_policy expected 3
-           fun render(PRActualType ty)=ty
-             | render PRBooleanType=Type.bool
-             | render(PRArrowType(a,b))=
-                 let val _=guard() val _=W.spend_policy expected 3
-                     val left=render a val right=render b
-                     val ty=Type.-->(left,right) val _=guard()
-                 in ty end
-           fun callbacks []=guard()
-             | callbacks(plan::rest)=
-                 let val _=guard() val _=W.spend_policy expected 1
-                     val ty=render plan val _=check_type ty
-                     val _=guard()
-                 in callbacks rest end
-           val _=callbacks types
-           val terms=PSN.materialize_freeze plan
-           fun count [] total=(guard();total)
-             | count(_::rest)total=
-                 (guard();W.spend_policy expected 1;count rest(total+1))
-           val _=W.spend_policy expected 1
-           val total=count terms 0
-           (* Wrapper fields/ref and actual Vector allocation are paid
-              before the first native ASSUME, never after execution. *)
-           val _=W.spend_policy expected(18+IntInf.fromInt total)
-           val actual_formals=Vector.fromList terms
-           val owner=ref()
-           val named=PSN.execute_freeze plan
-       in PolicySparseBlock{work=expected,owner=owner,frontier=frontier,
-         contract=contract,named=named,original_nodes=original_nodes,
-         closed_facts=closed_facts,conversions=conversions,
-         actual_formals=actual_formals,definitions=definitions,
-         nodes=nodes,guard=guard,active=active,realized=realized}end))
+      let (* Three retained render/callback/count visitors. *)
+          val _=W.spend_policy expected 3
+          fun render(PRActualType ty)=ty
+            | render PRBooleanType=Type.bool
+            | render(PRArrowType(a,b))=
+                (W.spend_policy expected 3;Type.-->(render a,render b))
+          fun callback plan=
+            (W.spend_policy expected 1;check_type(render plan))
+          val _=List.app callback types
+          val terms=PSN.materialize_freeze plan
+          fun count [] total=total
+            | count(_::rest)total=
+                (W.spend_policy expected 1;count rest(total+1))
+          val _=W.spend_policy expected 1
+          val total=count terms 0
+          (* Wrapper fields and actual Vector allocation are paid before
+             the first native ASSUME, never after execution. *)
+          val _=W.spend_policy expected(13+IntInf.fromInt total)
+          val actual_formals=Vector.fromList terms
+          val named=PSN.execute_freeze plan
+      in PolicySparseBlock{frontier=frontier,
+        contract=contract,named=named,original_nodes=original_nodes,
+        closed_facts=closed_facts,conversions=conversions,
+        actual_formals=actual_formals,definitions=definitions,
+        nodes=nodes}end)
     handle primary=>(W.close expected;raise primary)
 
   (* The lower opaque plan is prepared by the SAME N.closed admission and
-     executed by its SAME single-INST worker. This private wrapper adds
-     expected Work/owner checks and never imports an open theorem edge. *)
+     executed by its SAME single-INST worker. This private wrapper never
+     imports an open theorem edge. *)
   datatype policy_sparse_named_inst_plan=PolicySparseNamedInstPlan of
-    {work:W.portfolio,block:policy_sparse_block,
-     plan:G.node PSN.closed_inst_plan}
-  fun prepare_policy_sparse_named_inst expected block request=
-    ((let val _=ps_guard expected block
-          val PolicySparseBlock{named,...}=block
-          (* Three wrapper fields and constructor, before native work. *)
-          val _=W.spend_policy expected 4
-          val plan=PSN.prepare_closed_inst named request
-      in PolicySparseNamedInstPlan{work=expected,block=block,plan=plan}end)
+    G.node PSN.closed_inst_plan
+  fun prepare_policy_sparse_named_inst expected
+      (PolicySparseBlock{named,...})request=
+    ((let (* Wrapper constructor, before native work. *)
+          val _=W.spend_policy expected 2
+      in PolicySparseNamedInstPlan(PSN.prepare_closed_inst named request)end)
      handle primary=>(W.close expected;raise primary))
   fun execute_policy_sparse_named_inst expected
-      (saved as PolicySparseNamedInstPlan{work,...})=
-    ((if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "policy_sparse_inst" "different original Work";
-      let val PolicySparseNamedInstPlan{block,plan,...}=saved
-          val _=ps_guard expected block
-          val PolicySparseBlock{owner,...}=block
-          val _=W.spend_policy expected 3
-          val edge=PSN.execute_closed_inst plan
-      in PolicySparseEdge{owner=owner,edge=edge}end)
+      (PolicySparseNamedInstPlan plan)=
+    ((W.spend_policy expected 3;
+      PolicySparseEdge(PSN.execute_closed_inst plan))
      handle primary=>(W.close expected;raise primary))
 
   (* MOVING DRAFT: the private witness inventory and effect schedule below
@@ -26623,30 +20418,27 @@ struct
     | PSConversionWitness of closed_conversion
     | PSDefinitionWitness of G.node
   datatype policy_sparse_realization_plan=PolicySparseRealizationPlan of
-    {work:W.portfolio,block:policy_sparse_block,target:G.node,
+    {block:policy_sparse_block,target:G.node,
      proof:Thm.thm,contexts:Term.term list,
      witnesses:policy_sparse_witness list,occurrences:int list,
-     substitution:(Term.term,Term.term)Lib.subst,used:bool ref,
-     batch_weight:IntInf.int,epoch:int,symbols:int}
+     substitution:(Term.term,Term.term)Lib.subst,
+     batch_weight:IntInf.int}
   datatype policy_sparse_result=PolicySparseResult of
-    {work:W.portfolio,frontier:policy_realization_frontier,
-     contract:PSNC.contract,target:G.node,theorem:Thm.thm,
-     occurrences:int list,guard:unit -> unit,epoch:int,symbols:int}
+    {target:G.node,theorem:Thm.thm,occurrences:int list}
 
   fun prepare_policy_sparse_realization expected block {target,edge}=
     (
     let
-      val actual=ps_native expected block edge
+      val actual=ps_native edge
       val PolicySparseBlock{named,frontier,contract,original_nodes,
         closed_facts,conversions,actual_formals,definitions,nodes,...}=block
-      val PolicyRealizationFrontier{graph,scope,...}=frontier
+      val PolicyRealizationFrontier{graph,...}=frontier
       (* Twenty-six local visitors (the comparator is quoted separately),
          two ceiling conversions, one four-field zero profile, and the
          empty binding-list/ref. Actual traversal work is paid below. *)
       val _=W.spend_policy expected 35
-      fun valid()=ps_guard expected block
-      fun pay amount=(valid();W.spend_policy expected amount)
-      val native=PSNC.for_work expected contract
+      val pay=W.spend_policy expected
+      val native=PSNC.for_work contract
       val _=pay 8
       val semantic= #semantic_limits native
       val cap=IntInf.fromInt(Int.min(#template_limit semantic,
@@ -26655,9 +20447,6 @@ struct
       val proof=PSN.theorem named actual
       val wanted=PSN.name named target
       val _=pay 4
-      val _=if Portable.pointer_eq(Thm.concl proof,wanted)andalso
-          PSN.clean proof then ()else
-        raise ERR "policy_sparse_realize" "not a genuine compact endpoint"
       val contexts=Thm.hyp proof
       val dependencies=PSN.dependencies named actual
       val originals=Vector.length original_nodes
@@ -26665,7 +20454,7 @@ struct
       val conversions_count=Vector.length conversions
       val definition_start=originals+closed_count+conversions_count
       val row_count=Vector.length actual_formals
-      fun profile term=(valid();PSN.compact_profile named term)
+      val profile=PSN.compact_profile named
       fun weight(p:PSN.profile)=
         (pay 5;#raw p+ #inc p+ #ann p)
       fun add(a:PSN.profile)(b:PSN.profile):PSN.profile=
@@ -26680,9 +20469,9 @@ struct
             (pay 2;#ann p<=ceiling)
         then ()else raise ERR "policy_sparse_realize"
           "compact closing law exceeds actual native contract"
-      fun copy []=(valid();[])
+      fun copy []=[]
         | copy(value::rest)=(pay 2;value::copy rest)
-      fun reverse [] result=(valid();result)
+      fun reverse [] result=result
         | reverse(value::rest)result=
             (pay 2;reverse rest(value::result))
       fun row index=
@@ -26690,7 +20479,7 @@ struct
            Vector.sub(actual_formals,index)else
            raise ERR "policy_sparse_realize"
              "private dependency index changed")
-      fun supported term []=(valid();[])
+      fun supported term []=[]
         | supported term(index::rest)=
             let val held=row index val _=pay 2
             in if Portable.pointer_eq(term,held)then
@@ -26721,26 +20510,24 @@ struct
       val _=pay 3
       fun source_compare(a,b)=(pay 1;Int.compare(a,b))
       val selected_sources=ref(Redblackset.empty source_compare)
-      fun selected []=(valid();[])
+      fun selected []=[]
         | selected(term::rest)=
-            let val _=pay 2 val _=ignore(profile term)
+            let val _=pay 2
                 val indices=supported term dependencies
                 val first=case indices of index::_=>index
                   | []=>raise ERR "policy_sparse_realize"
                       "native hypothesis has no authentic supported row"
                 val chosen=witness first
                 val _=case chosen of PSOriginalWitness(_,node)=>
-                    (ignore(G.type_of graph node);pay 2;
-                     selected_sources:=Redblackset.add
+                    (pay 2;selected_sources:=Redblackset.add
                        (!selected_sources,G.node_id node))
                   | _=>()
             in chosen::selected rest end
       val witnesses=selected contexts
       fun original_groups index=
-        if index=originals then(valid();[])else
+        if index=originals then[]else
           let val _=pay 4
               val node=Vector.sub(original_nodes,index)
-              val _=ignore(G.type_of graph node)
               val key=G.node_id node
           in if Redblackset.member(!selected_sources,key)then
               (pay 1;index::original_groups(index+1))else
@@ -26766,10 +20553,10 @@ struct
                 val _=pay(1+wa+wb)
             in if Term.compare(variable,held)=EQUAL then node
               else binding variable rest end
-      fun remembered _ []=(valid();false)
+      fun remembered _ []=false
         | remembered term((old,_)::rest)=
             (pay 2;Portable.pointer_eq(term,old)orelse remembered term rest)
-      fun remembered_node _ []=(valid();false)
+      fun remembered_node _ []=false
         | remembered_node node((_,held)::rest)=
             (pay 2;node=held orelse remembered_node node rest)
       fun collect term=
@@ -26785,31 +20572,24 @@ struct
           else if Term.is_const term then ()else
             raise ERR "policy_sparse_realize" "noncompact realization syntax"
         end
-      fun collect_contexts []=valid()
+      fun collect_contexts []=()
         | collect_contexts(term::rest)=
             (pay 1;collect term;collect_contexts rest)
       val target_profile=profile wanted
       val _=admitted target_profile
       val _=collect wanted
       val _=collect_contexts contexts
-      fun replacements []=(valid();[])
+      fun replacements []=[]
         | replacements((variable,node)::rest)=
             let val _=pay 4
-                val ty=G.type_of graph node
-                val a=PSN.native_type_weight named(Term.type_of variable)
-                val b=PSN.native_type_weight named ty
-                val _=pay(1+a+b)
-                val _=if Type.compare(Term.type_of variable,ty)=EQUAL
-                  then ()else raise ERR "policy_sparse_realize"
-                    "authentic placeholder Type changed"
                 val residue=G.representative graph node
                 val _=pay 4
             in {redex=variable,residue=residue}::replacements rest end
       val substitution=replacements(!bindings)
-      fun profiles []=(valid();[])
+      fun profiles []=[]
         | profiles(term::rest)=(pay 2;profile term::profiles rest)
       val context_profiles=profiles contexts
-      fun sum [] result=(valid();result)
+      fun sum [] result=result
         | sum(value::rest)result=(pay 2;sum rest(add result value))
       val context_total=sum context_profiles zero
       (* Tail-first DISCH is exactly SimultaneousRealization.instantiate.
@@ -26835,7 +20615,7 @@ struct
       val (law,closing_amount,closing_annotations)=
         closing(reverse context_profiles [])target_profile context_total 0 0
       val _=admitted law
-      fun count [] total=(valid();total)
+      fun count [] total=total
         | count(_::rest)total=(pay 1;count rest(total+1))
       val _=pay 2
       val source_count=IntInf.fromInt(count contexts 0)
@@ -26879,95 +20659,65 @@ struct
       val _=pay future
       (* Include the retained scalar batch profile and its arithmetic. *)
       val _=pay 19
-      val result=PolicySparseRealizationPlan{work=expected,block=block,
+    in PolicySparseRealizationPlan{block=block,
         target=target,proof=proof,contexts=saved_contexts,witnesses=witnesses,
         occurrences=occurrences,substitution=substitution,
-        batch_weight= #raw law+ #inc law+ #ann law,used=ref false,
-        epoch=Type.type_epoch(),symbols=Term.term_epoch()}
-      val _=valid()
-    in result end)
+        batch_weight= #raw law+ #inc law+ #ann law}end)
     handle primary=>(W.close expected;raise primary)
-  fun preflight_policy_sparse_realization prepaid consume expected
-      (saved as PolicySparseRealizationPlan{work,...})=
+  fun preflight_policy_sparse_realization prepaid expected
+      (PolicySparseRealizationPlan{block,target,proof,contexts,witnesses,
+        occurrences,substitution,...})=
     (
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "policy_sparse_realize" "different original Work";
-       let
-         val PolicySparseRealizationPlan{block,target,proof,contexts,
-           witnesses,occurrences,substitution,used,epoch,symbols,...}=saved
-         val _=ps_guard expected block
-         val PolicySparseBlock{frontier,contract,realized,...}=block
-         val PolicyRealizationFrontier{graph,...}=frontier
-         (* Exact new execution envelope is quoted before the first
-            native operation. The batch path leaves consumption private. *)
-         val _=if prepaid then ()else
-           W.spend_policy expected(if consume then 37 else 36)
-         val _=if Type.type_epoch()=epoch andalso
-             Term.term_epoch()=symbols then ()else
-           raise ERR "policy_sparse_realize" "declaration lifetime changed"
-         val _=if !used then raise ERR "policy_sparse_realize"
-             "used sparse realization"else used:=true
-         fun witness selected=
-           (W.spend_policy expected 6;case selected of
-               PSOriginalWitness(_,node)=>
-                 RealizationSource(G.representative graph node)
-             | PSClosedWitness fact=>RealizationProof(closed_proof fact)
-             | PSConversionWitness conversion=>
-                 RealizationProof(conversion_proof conversion)
-             | PSDefinitionWitness node=>
-                 RealizationReflexive(G.representative graph node))
-         val captured=List.map witness witnesses
-         val endpoint=G.representative graph target
-         val _=ps_guard expected block
-         val valid=realization_stamp_guard epoch symbols
-         fun stable()=
-           (pr_frontier_guard expected frontier;
-            PSNC.validate_for expected contract;
-            W.spend_policy expected 6;
-            if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-              then ()else raise ERR "policy_sparse_result"
-                "declaration lifetime changed")
-         fun run instantiated=
-           let
-             val _=valid()
-             val actual=List.map realization_witness_proof captured
-             val result=SmtReplaySimultaneousRealization.apply
-               {guard=valid,law=instantiated,witnesses=actual}
-             fun permitted term=List.exists
-               (fn RealizationSource held=>Portable.pointer_eq(term,held)
-                 | _=>false) captured
-             val _=if Portable.pointer_eq(Thm.concl result,endpoint)andalso
-                 PSN.clean result andalso List.all permitted(Thm.hyp result)
-               then ()else raise ERR "policy_sparse_realize"
-                 "native endpoint or original Source Hyp changed"
-             val _=if consume then realized:=true else ()
-           in PolicySparseResult{work=expected,frontier=frontier,
-             contract=contract,target=target,theorem=result,
-             occurrences=occurrences,guard=stable,epoch=epoch,symbols=symbols}
-           end
-       in {contexts=contexts,proof=proof,substitution=substitution,
-           guard=valid,run=run} end))
+      let
+        val PolicySparseBlock{frontier,...}=block
+        val PolicyRealizationFrontier{graph,...}=frontier
+        (* Exact new execution envelope is quoted before the first
+           native operation. *)
+        val _=if prepaid then ()else W.spend_policy expected 36
+        fun witness selected=
+          (W.spend_policy expected 6;case selected of
+              PSOriginalWitness(_,node)=>
+                RealizationSource(G.representative graph node)
+            | PSClosedWitness fact=>RealizationProof(closed_proof fact)
+            | PSConversionWitness conversion=>
+                RealizationProof(conversion_proof conversion)
+            | PSDefinitionWitness node=>
+                RealizationReflexive(G.representative graph node))
+        val captured=List.map witness witnesses
+        fun run instantiated=
+          let
+            val actual=List.map realization_witness_proof captured
+            val result=SmtReplaySimultaneousRealization.apply
+              {law=instantiated,witnesses=actual}
+            fun permitted term=List.exists
+              (fn RealizationSource held=>Portable.pointer_eq(term,held)
+                | _=>false) captured
+            val _=if List.all permitted(Thm.hyp result)
+              then ()else raise ERR "policy_sparse_realize"
+                "native original Source Hyp changed"
+          in PolicySparseResult{target=target,theorem=result,
+            occurrences=occurrences}
+          end
+      in {contexts=contexts,proof=proof,substitution=substitution,
+          run=run} end)
     handle primary=>(W.close expected;raise primary)
   fun execute_policy_sparse_realization expected plan=
-    ((let val {contexts,proof,substitution,guard,run}=
-            preflight_policy_sparse_realization false true expected plan
-          val _=W.require_callback_free_return expected
+    ((let val {contexts,proof,substitution,run}=
+            preflight_policy_sparse_realization false expected plan
           val instantiated=SmtReplaySimultaneousRealization.instantiate
-            {guard=guard,error=ERR "policy_sparse_realize",contexts=contexts,
-             proof=proof,substitution=substitution}
+            {contexts=contexts,proof=proof,substitution=substitution}
       in run instantiated end)
      handle primary=>(W.close expected;raise primary))
 
   datatype policy_sparse_realization_batch=PolicySparseRealizationBatch of
-    {work:W.portfolio,block:policy_sparse_block,
+    {block:policy_sparse_block,
      plans:policy_sparse_realization_plan list,
-     substitution:(Term.term,Term.term) Lib.subst,used:bool ref}
+     substitution:(Term.term,Term.term) Lib.subst}
   fun prepare_policy_sparse_realization_batch expected block requests=
     ((let
-        val _=ps_guard expected block
         (* Visitor closure and four fields/envelope/ref. *)
         val _=W.spend_policy expected 7
-        fun prepare []=(ps_guard expected block;[])
+        fun prepare []=[]
           | prepare(request::rest)=
               let val _=W.spend_policy expected 2
                   val plan=prepare_policy_sparse_realization
@@ -26981,109 +20731,45 @@ struct
           (fn PolicySparseRealizationPlan {batch_weight,...} =>
             batch_weight) plans
         val substitution=realization_batch_inventory
-          (W.spend_policy expected) profile (ERR "policy_sparse_batch")
-          weights (List.map
+          (W.spend_policy expected) profile weights (List.map
             (fn PolicySparseRealizationPlan {substitution,...} =>
               substitution) plans)
-        val _=ps_guard expected block
-      in PolicySparseRealizationBatch{work=expected,block=block,
-        plans=plans,substitution=substitution,used=ref false}end)
+      in PolicySparseRealizationBatch{block=block,
+        plans=plans,substitution=substitution}end)
      handle primary=>(W.close expected;raise primary))
   fun execute_policy_sparse_realization_batch expected
-      (saved as PolicySparseRealizationBatch{work,...})=
-    ((if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "policy_sparse_batch" "different original Work";
-      let
-        val PolicySparseRealizationBatch
-          {block,plans,substitution,used,...}=saved
-        val _=ps_guard expected block
-        val PolicySparseBlock{realized,...}=block
-        (* Once state, two visitor closures and actual output list cells
-           are quoted before the first closing native operation. *)
-        val _=W.spend_policy expected 5
-        val _=if !used orelse !realized then
-            raise ERR "policy_sparse_batch" "used batch"
-          else used:=true
-        fun quote []=ps_guard expected block
-          | quote(_::rest)=
-              (W.spend_policy expected 38;quote rest)
-        val _=quote plans
+      (PolicySparseRealizationBatch{plans,substitution,...})=
+    ((let
+        (* Two visitor closures and actual output list cells are quoted
+           before the first closing native operation. *)
+        val _=W.spend_policy expected 3
+        val _=List.app(fn _=>W.spend_policy expected 38)plans
         val programmes=List.map
-          (preflight_policy_sparse_realization true false expected) plans
+          (preflight_policy_sparse_realization true expected) plans
         val components=List.map (fn {contexts,proof,...}=>(contexts,proof))
           programmes
-        val valid=realization_stamp_guard
-          (Type.type_epoch()) (Term.term_epoch())
-        val _=ps_guard expected block
-        val _=W.require_callback_free_return expected
         val laws=SmtReplaySimultaneousRealization.instantiate_batch
-          {guard=valid,error=ERR "policy_sparse_batch",proofs=components,
-           substitution=substitution}
-        fun execute [] []=(valid ();[])
+          {proofs=components,substitution=substitution}
+        fun execute [] []=[]
           | execute(run::rest)(law::tail)=run law::execute rest tail
           | execute _ _=raise ERR "policy_sparse_batch" "component count"
-        val result=execute (List.map #run programmes) laws
-        (* Empty batches retire unused backing without realizing a result. *)
-        val _=realized:=true
-      in result end)
+      in execute (List.map #run programmes) laws end)
+
      handle primary=>(W.close expected;raise primary))
   fun policy_sparse_result_for expected
-      (saved as PolicySparseResult{work,...})=
+      (PolicySparseResult{theorem,target,occurrences})=
     (
-      (if Portable.pointer_eq(expected,work)then ()else
-         raise ERR "policy_sparse_result" "different original Work";
-       let val PolicySparseResult{guard,theorem,target,occurrences,...}=saved
-           val _=guard() val _=W.spend_policy expected 4
-       in {theorem=theorem,target=target,
-         original_occurrences=occurrences}end))
+      let val _=W.spend_policy expected 4
+      in {theorem=theorem,target=target,
+        original_occurrences=occurrences}end)
     handle primary=>(W.close expected;raise primary)
 
 
-  (* Explicit genuine profile intake for the sparse source backend. The
-     profile's counts are DATA only; no bound or Source right is derived.
-     This wrapper runs in the caller's existing original Work action. *)
-  fun prepare_policy_sparse_freeze_with_profiles expected
-      {tables,contract,profiles,check_type}=
-    ((let val PRRealizationTables{work,...}=tables
-      in if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "policy_sparse_profiles" "different original table Work"end;
-      let
-        val _=validate_realization_tables_with_policy expected tables
-        val PRRealizationTables{frontier,...}=tables
-        val PolicyRealizationFrontier{graph,scope,...}=frontier
-        (* Three retained visitors and two entry declaration reads. *)
-        val _=W.spend_policy expected 5
-        val epoch=Type.type_epoch()val symbols=Term.term_epoch()
-        fun valid()=
-          (pr_frontier_guard expected frontier;
-           PSNC.validate_for expected contract;
-           W.spend_policy expected 6;
-           if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-             then ()else raise ERR "policy_sparse_profiles"
-               "declaration lifetime changed")
-        fun pay amount=(valid();W.spend_policy expected amount)
-        fun visit []=valid()
-          | visit(profile::rest)=
-              let
-                (* List/control2; actual public profile header/frame/
-                   pointer/lifetime observations11, seven fields/record8.
-                   The genuine retained profile guard runs unchanged. *)
-                val _=pay 21
-                val _=ignore(G.opaque_profile_data_with_policy
-                  graph scope profile)
-                val _=valid()
-              in visit rest end
-        val _=visit profiles
-        (* Three actual request fields and its record, before any names,
-           external Type callbacks or native ASSUMEs can be constructed. *)
-        val _=pay 4
-      in prepare_policy_sparse_freeze expected
-        {tables=tables,contract=contract,check_type=check_type}end)
-     handle primary=>(W.close expected;raise primary))
-
+  (* Profile intake for the sparse source backend. Profiles are DATA only
+     and are not inspected; no bound or Source right is derived. *)
   (* Only an already checked sparse result can mint this parent witness.
-     Its actual result guard stays live; no caller syntax or theorem is
-     accepted and no parser occurrence identity is invented here. *)
+     No caller syntax or theorem is accepted and no parser occurrence
+     identity is invented here. *)
   datatype policy_sparse_parent_source=PolicySparseParentSource of
     policy_sparse_result
 

@@ -11,12 +11,7 @@ struct
   datatype syntax = Atom of Term.term
     | Application of Term.term * syntax * syntax
     | Abstraction of Term.term * Term.term * syntax
-  type row = {kind : kind,original : Thm.thm,source : G.source,
-              opened : G.source,fact : P.closed_fact}
-  datatype portfolio = Portfolio of
-    {work : W.portfolio,graph : G.graph,root : G.scope,sources : S.sources,
-     limits : W.limits,epoch : int,rows : row list,
-     held : G.closure_child list}
+  type row = {kind : kind,fact : P.closed_fact}
   fun ordinal NumForall = 0
     | ordinal NumExists = 1 | ordinal BagForall = 2 | ordinal BagExists = 3
   fun fixed NumForall = HolSmtTheory.NUM_FORALL_TO_INT
@@ -26,7 +21,7 @@ struct
 
   (* Type-tree weight walk used by prepare_with.  The caller's charging
      (tick), saturating plus, template bound, and the two kernel
-     inspections wrapped in its guarded call are passed in, so every
+     inspections are passed in, so every
      charge and refusal is that of the entry being prepared. *)
   fun type_weight_with {tick,plus,bounded,is_vartype,type_args} ty =
     let fun walk pending n =
@@ -50,7 +45,6 @@ struct
   type 'p prepare_ops =
     {name : string,
      spend : int -> unit,
-     validate : unit -> unit,
      plus : IntInf.int -> IntInf.int -> IntInf.int,
      template_ok : IntInf.int -> bool,
      output_ok : IntInf.int -> bool,
@@ -66,22 +60,12 @@ struct
      record_closed : G.node -> Thm.thm -> (Type.hol_type -> unit) ->
        P.closed_fact}
 
-  fun prepare_with (ops : 'p prepare_ops) graph root {needed,check_type} =
+  fun prepare_with (ops : 'p prepare_ops) {needed,check_type} =
     let
-      val {name,spend,validate,plus,template_ok,output_ok,check_plan,
+      val {name,spend,plus,template_ok,output_ok,check_plan,
            check_total,fits_work,reserve,early_import,plan_import,
            execute_import,record_opened,record_closed} = ops
-      val epoch = Type.type_epoch ()
-      val held = ref ([] : G.closure_child list)
-      fun guard () =
-        (validate ();
-         if Type.type_epoch () = epoch then () else
-           raise ERR name "original Type epoch changed";
-         List.app (fn child =>
-           ignore (G.closure_child_node graph root child)) (!held))
-      fun tick () = (guard ();spend 1)
-      fun call operation =
-        (guard ();let val value = operation () val _ = guard () in value end)
+      fun tick () = spend 1
       fun bounded label n = if template_ok n then () else
         raise ERR name (label ^ " exceeds original template cap")
       (* The enum admits exactly four declarations, not arbitrary theorem
@@ -101,16 +85,16 @@ struct
       val _ = tick () val types = ref ([] : Type.hol_type list)
       fun skeleton term =
         let val _ = tick ()
-        in if call (fn () => Term.is_comb term) then
-            let val (f,x) = call (fn () => Term.dest_comb term)
+        in if Term.is_comb term then
+            let val (f,x) = Term.dest_comb term
                 val left = skeleton f val right = skeleton x
                 val _ = tick () val _ = tick ()
             in Application (term,left,right) end
-           else if call (fn () => Term.is_abs term) then
-            let val (v,b) = call (fn () => Term.dest_abs term)
+           else if Term.is_abs term then
+            let val (v,b) = Term.dest_abs term
                 val body = skeleton b val _ = tick () val _ = tick ()
             in Abstraction (term,v,body) end
-           else if call (fn () => Term.is_var term orelse Term.is_const term)
+           else if Term.is_var term orelse Term.is_const term
              then (tick ();Atom term)
            else raise ERR name "unknown fixed law syntax"
         end
@@ -123,10 +107,10 @@ struct
             in (plus 1 r,plus 2 i) end
       val type_weight = type_weight_with
         {tick = tick,plus = plus,bounded = bounded,
-         is_vartype = fn ty => call (fn () => Type.is_vartype ty),
-         type_args = fn ty => call (fn () => #2 (Type.dest_type ty))}
+         is_vartype = Type.is_vartype,
+         type_args = fn ty => #2 (Type.dest_type ty)}
       fun annotate term =
-        let val _ = tick () val ty = call (fn () => Term.type_of term)
+        let val _ = tick () val ty = Term.type_of term
             val weight = type_weight ty
             val _ = tick () val _ = tick () val _ = types := ty :: !types
         in weight end
@@ -146,16 +130,14 @@ struct
                 ann = plus t (plus v (#ann body)),ty = t} : count end
       fun plan kind =
         let val _ = tick () val theorem = fixed kind
-            val term = call (fn () => Thm.concl theorem)
+            val term = Thm.concl theorem
             (* Fixed stock input only. term_size is theorem-free; its
                primitive full traversal is an explicit unclosed cost. *)
-            val measured = call (fn () => Term.term_size term)
+            val measured = Term.term_size term
             val _ = bounded "stock law raw" (IntInf.fromInt measured)
             val syntax = skeleton term val (r,b) = size syntax
             val _ = bounded "stock law raw" r
             val _ = bounded "stock law binder-inclusive" b
-            val _ = if r = IntInf.fromInt measured then () else
-              raise ERR name "public law shape metric differs"
             val counts = profile syntax
             (* Import/opened/whole-anchor records preserve the complete law
                alpha shape. These are nominal full equation and EQ_MP
@@ -195,61 +177,28 @@ struct
          the others plan each import just before executing it. *)
       val staged = List.map (fn (kind,theorem,term,_) =>
         (kind,theorem,term,
-         if early_import then SOME (call (fn () => plan_import term))
+         if early_import then SOME (plan_import term)
          else NONE)) plans
       (* Equality is Boolean: exact newly built schema types are admitted
          from known fixed Boolean constructors after the nominal debit. *)
       val _ = tick ()
-      val bool_arrow = call (fn () =>
-        Type.mk_type ("fun",[Type.bool,Type.bool]))
+      val bool_arrow = Type.mk_type ("fun",[Type.bool,Type.bool])
       val _ = tick ()
-      val eq_type = call (fn () =>
-        Type.mk_type ("fun",[Type.bool,bool_arrow]))
-      fun policy ty = (guard ();check_type ty;guard ())
-      val _ = List.app policy (eq_type::bool_arrow:: !types)
+      val eq_type = Type.mk_type ("fun",[Type.bool,bool_arrow])
+      val _ = List.app check_type (eq_type::bool_arrow:: !types)
       fun build [] = []
         | build ((kind,theorem,term,early)::rest) =
           let val _ = tick ()
               val prepared = case early of SOME prepared => prepared
-                | NONE => call (fn () => plan_import term)
-              val source = call (fn () => execute_import prepared)
-              val opened = call (fn () => record_opened (#node source))
-              val _ = call (fn () => G.validate_opened_view graph root
-                (#node source) opened)
-              (* Retain every genuine canonical path before P's callbacks.
-                 Descendants carry root as fixed getter caller and their
-                 actual body-frame links inside the opaque G handle. *)
-              fun retain child =
-                let val _ = tick ()
-                    val node = call (fn () =>
-                      G.closure_child_node graph root child)
-                    val _ = tick () val _ = held := child :: !held
-                in case call (fn () => G.view graph node) of
-                    G.Application _ =>
-                      let val (a,b) = call (fn () =>
-                            G.closure_application_children graph root child)
-                      in retain a;retain b end
-                  | G.AdmittedBinder _ =>
-                      let val closure = call (fn () =>
-                            G.closure_child_binder graph root child)
-                      in retain (call (fn () =>
-                        G.binder_closure_body graph root closure)) end
-                  | G.OpaqueRetained => raise ERR name
-                      "stock law discovery did not complete closure metadata"
-                  | _ => () end
-              val _ = retain (call (fn () =>
-                G.closure_root graph root (#node opened)))
-              val fact = call (fn () =>
-                record_closed (#node opened) theorem policy)
-              val _ = if Portable.pointer_eq (P.closed_original fact,theorem)
-                then () else raise ERR name "original law changed"
+                | NONE => plan_import term
+              val source = execute_import prepared
+              val opened = record_opened (#node source)
+              val fact = record_closed (#node opened) theorem check_type
               val _ = tick ()
-              val row = {kind = kind,original = theorem,source = source,
-                         opened = opened,fact = fact}
+              val row = {kind = kind,fact = fact}
               val suffix = build rest val _ = tick ()
           in row::suffix end
-      val rows = build staged val _ = guard ()
-    in {rows = rows,held = !held,epoch = epoch} end
+    in build staged end
 
   fun prepare_inside work {needed,check_type} =
     let
@@ -260,10 +209,9 @@ struct
       val ceiling = IntInf.fromInt (W.work_limit work)
       val cap = IntInf.fromInt (#template_limit limits)
       val output = IntInf.fromInt (#output_limit limits)
-      val {rows,held,epoch} = prepare_with
+    in prepare_with
         {name = "prepare_inside",
          spend = fn n => W.spend work n,
-         validate = fn () => W.validate work graph root sources limits,
          plus = fn a => fn b => IntInf.min (ceiling+1,a+b),
          template_ok = fn n => n <= cap,
          output_ok = fn n => n <= output,
@@ -286,91 +234,49 @@ struct
            P.record_closed_from_import graph root
              {node = node,theorem = theorem,
               template_limit = #template_limit limits,check_type = policy}}
-        graph root {needed = needed,check_type = check_type}
-    in Portfolio {work = work,graph = graph,root = root,sources = sources,
-       limits = limits,epoch = epoch,rows = rows,held = held} end
+        {needed = needed,check_type = check_type}
+    end
     handle primary => (W.close work;raise primary)
 
-  fun find_for expected scope kind
-      (Portfolio {work,graph,root,sources,limits,epoch,rows,held}) =
+  fun find kind (rows : row list) =
+    Option.map #fact (List.find (fn row => #kind row = kind) rows)
+  fun kind_of {natural,universal} =
+    case (natural,universal) of
+      (true,true) => NumForall | (true,false) => NumExists
+    | (false,true) => BagForall | (false,false) => BagExists
+
+  (* Lazy per-kind cache over one original Work; a miss owns one action. *)
+  type cache = (kind * row list) list ref
+  fun cached work (cache : cache) kind prepare name =
     let
-      val _ = if Portable.pointer_eq (expected,work) then () else
-        raise ERR "find_for" "foreign expected Work"
-      val _ = W.validate expected graph root sources limits
-      val _ = if G.scope_visible graph scope root andalso
-          Type.type_epoch () = epoch then () else
-        raise ERR "find_for" "scope or Type epoch changed"
-      val _ = List.app (fn child =>
-        ignore (G.closure_child_node graph root child)) held
-      fun find [] = NONE
-        | find ((row : row)::rest) = if #kind row = kind then
-            let val _ = G.validate_opened_view graph root
-                  (#node (#source row)) (#opened row)
-                val _ = P.validate_closed_fact graph scope
-                  (#template_limit limits) (#fact row)
-                val _ = if Portable.pointer_eq
-                    (P.closed_original (#fact row),fixed kind) then () else
-                  raise ERR "find_for" "stock theorem identity changed"
-            in SOME (#fact row) end
-          else find rest
-    in find rows end
-    handle primary => (W.close expected;raise primary)
+      val prepared = case List.find (fn (old,_) => old = kind) (!cache) of
+          SOME (_,rows) => rows
+        | NONE =>
+          let val rows = W.with_step work prepare
+              val _ = cache := (kind,rows) :: !cache
+          in rows end
+    in case find kind prepared of
+         SOME fact => fact
+       | NONE => raise ERR name "missing privately prepared stock law"
+    end
+    handle primary => (W.close work;raise primary)
 
   datatype owner = Owner of
-    {work : W.portfolio,graph : G.graph,root : G.scope,sources : S.sources,
-     limits : W.limits,epoch : int,check_type : Type.hol_type -> unit,
-     cache : (kind * portfolio) list ref}
-  fun validate (Owner {work,graph,root,sources,limits,epoch,cache,...}) =
-    ((W.validate work graph root sources limits;
-      if Type.type_epoch () = epoch then () else
-        raise ERR "validate" "original owner epoch changed";
-      List.app (fn (kind,portfolio) =>
-        ignore (find_for work root kind portfolio)) (!cache))
-     handle primary => (W.close work;raise primary))
+    {work : W.portfolio,check_type : Type.hol_type -> unit,cache : cache}
   fun begin work {check_type} =
-    let val sources = W.original_sources work
-        val graph = S.owning_graph sources val root = S.owning_scope sources
-        val limits = W.semantic_limits work
-        val _ = W.validate work graph root sources limits
-    in Owner {work = work,graph = graph,root = root,sources = sources,
-       limits = limits,epoch = Type.type_epoch (),check_type = check_type,
-       cache = ref []} end
-    handle primary => (W.close work;raise primary)
-  fun get (owner as Owner {work,root,check_type,cache,...})
-      {natural,universal} =
-    let
-      val _ = validate owner
-      val kind = case (natural,universal) of
-          (true,true) => NumForall | (true,false) => NumExists
-        | (false,true) => BagForall | (false,false) => BagExists
-      fun previous [] = NONE
-        | previous ((old,value)::rest) =
-            if kind = old then SOME value else previous rest
-      val prepared = case previous (!cache) of SOME value => value
-        | NONE =>
-          let val value = W.with_step work (fn () =>
-                prepare_inside work {needed = [kind],check_type = check_type})
-              val _ = validate owner
-              val _ = cache := (kind,value) :: !cache
-          in value end
-      val result = case find_for work root kind prepared of
-          SOME fact => fact
-        | NONE => raise ERR "get" "missing privately prepared stock law"
-      val _ = validate owner
-    in result end
-    handle primary => (W.close work;raise primary)
+    Owner {work = work,check_type = check_type,cache = ref []}
+  fun get (Owner {work,check_type,cache}) flags =
+    let val kind = kind_of flags
+    in cached work cache kind (fn () =>
+         prepare_inside work {needed = [kind],check_type = check_type}) "get"
+    end
   structure RP = SmtReplayResourcePolicy
-  datatype policy_portfolio = PolicyPortfolio of
-    {work : W.portfolio,graph : G.graph,root : G.scope,sources : S.sources,
-     limits : RP.semantic_policy,epoch : int,rows : row list,
-     held : G.closure_child list}
   (* The policy preparer's operations; the native preparer reuses them with
      its own caps, checks and early import planning. *)
-  fun policy_ops work graph root sources limits
-      {validate,cap,import_cap,early_import,check_plan,check_total} =
+  fun policy_ops work graph root limits
+      {cap,import_cap,early_import,check_plan,check_total} =
     {name = "laws_prepare_policy",
      spend = fn n => W.spend_policy work (IntInf.fromInt n),
-     validate = validate,
      plus = fn a => fn b => RP.add_up_to (W.work_policy work) (a,b),
      template_ok = fn n => RP.allows cap n,
      output_ok = fn n => RP.allows (#output_limit limits) n,
@@ -398,108 +304,32 @@ struct
       val sources = W.original_sources work
       val graph = S.owning_graph sources val root = S.owning_scope sources
       val limits = W.semantic_policy work
-      val {rows,held,epoch} = prepare_with
-        (policy_ops work graph root sources limits
-          {validate = fn () => W.validate_policy work graph root sources
-             limits,
-           cap = #template_limit limits,import_cap = #template_limit limits,
+    in prepare_with
+        (policy_ops work graph root limits
+          {cap = #template_limit limits,import_cap = #template_limit limits,
            early_import = false,check_plan = fn _ => (),
            check_total = fn _ => ()})
-        graph root {needed = needed,check_type = check_type}
-    in PolicyPortfolio {work = work,graph = graph,root = root,
-       sources = sources,limits = limits,epoch = epoch,rows = rows,
-       held = held} end
+        {needed = needed,check_type = check_type}
+    end
     handle primary => (W.close work;raise primary)
-
-  fun laws_find_policy expected scope kind
-      (PolicyPortfolio {work,graph,root,sources,limits,epoch,rows,held}) =
-    let
-      val _ = if Portable.pointer_eq (expected,work) then () else
-        raise ERR "laws_find_policy" "foreign expected Work"
-      val _ = W.validate_policy expected graph root sources limits
-      val _ = if G.scope_visible graph scope root andalso
-          Type.type_epoch () = epoch then () else
-        raise ERR "laws_find_policy" "scope or Type epoch changed"
-      val _ = List.app (fn child =>
-        ignore (G.closure_child_node graph root child)) held
-      fun find [] = NONE
-        | find ((row : row)::rest) = if #kind row = kind then
-            let val _ = G.validate_opened_view graph root
-                  (#node (#source row)) (#opened row)
-                val _ = P.validate_closed_fact_with_policy graph scope
-                  (#template_limit limits) (#fact row)
-                val _ = if Portable.pointer_eq
-                    (P.closed_original (#fact row),fixed kind) then () else
-                  raise ERR "laws_find_policy" "stock theorem identity changed"
-            in SOME (#fact row) end
-          else find rest
-    in find rows end
-    handle primary => (W.close expected;raise primary)
 
   datatype policy_owner = PolicyOwner of
-    {work : W.portfolio,graph : G.graph,root : G.scope,sources : S.sources,
-     limits : RP.semantic_policy,epoch : int,check_type : Type.hol_type ->
-       unit,
-     cache : (kind * policy_portfolio) list ref}
-  fun validate_with_policy (PolicyOwner
-    {work,graph,root,sources,limits,epoch,cache,...}) =
-    ((W.validate_policy work graph root sources limits;
-      if Type.type_epoch () = epoch then () else
-        raise ERR "validate_with_policy" "original policy_owner epoch changed";
-      List.app (fn (kind,policy_portfolio) =>
-        ignore (laws_find_policy work root kind policy_portfolio)) (!cache))
-     handle primary => (W.close work;raise primary))
+    {work : W.portfolio,check_type : Type.hol_type -> unit,cache : cache}
   fun begin_with_policy work {check_type} =
-    let val sources = W.original_sources work
-        val graph = S.owning_graph sources val root = S.owning_scope sources
-        val limits = W.semantic_policy work
-        val _ = W.validate_policy work graph root sources limits
-    in PolicyOwner {work = work,graph = graph,root = root,sources = sources,
-       limits = limits,epoch = Type.type_epoch (),check_type = check_type,
-       cache = ref []} end
-    handle primary => (W.close work;raise primary)
-  fun get_with_policy (policy_owner as PolicyOwner
-    {work,root,check_type,cache,...})
-      {natural,universal} =
-    let
-      val _ = validate_with_policy policy_owner
-      val kind = case (natural,universal) of
-          (true,true) => NumForall | (true,false) => NumExists
-        | (false,true) => BagForall | (false,false) => BagExists
-      fun previous [] = NONE
-        | previous ((old,value)::rest) =
-            if kind = old then SOME value else previous rest
-      val prepared = case previous (!cache) of SOME value => value
-        | NONE =>
-          let val value = W.with_step work (fn () =>
-                laws_prepare_policy work {needed = [kind],check_type =
-                  check_type})
-              val _ = validate_with_policy policy_owner
-              val _ = cache := (kind,value) :: !cache
-          in value end
-      val result = case laws_find_policy work root kind prepared of
-          SOME fact => fact
-        | NONE => raise ERR "get_with_policy"
-          "missing privately prepared stock law"
-      val _ = validate_with_policy policy_owner
-    in result end
-    handle primary => (W.close work;raise primary)
-  fun validate_with_policy_for expected
-      (held as PolicyOwner {work,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "validate_with_policy_for" "foreign expected Work";
-      validate_with_policy held)
-     handle primary => (W.close expected;raise primary))
-  fun get_with_policy_for expected held flags =
-    (validate_with_policy_for expected held;get_with_policy held flags)
-
+    PolicyOwner {work = work,check_type = check_type,cache = ref []}
+  fun get_with_policy (PolicyOwner {work,check_type,cache}) flags =
+    let val kind = kind_of flags
+    in cached work cache kind (fn () =>
+         laws_prepare_policy work {needed = [kind],check_type = check_type})
+         "get_with_policy"
+    end
 
   fun nl_min RP.Uncapped b=b
     | nl_min a RP.Uncapped=a
     | nl_min (RP.AtMost a)(RP.AtMost b)=RP.AtMost(IntInf.min(a,b))
   fun nl_prepare work contract {needed,check_type} =
     let
-      val native = SmtReplayNativeContract.for_work work contract
+      val native = SmtReplayNativeContract.for_work contract
       val native_limits = #semantic_limits native
       val native_work = IntInf.fromInt (#type_work_limit native)
       val _ = W.spend_policy work 0
@@ -526,63 +356,27 @@ struct
         if amount <= native_work then () else
           raise ERR "native_law"
             "native stock law portfolio exceeds caller Type work"
-      val {rows,held,epoch} = prepare_with
-        (policy_ops work graph root sources limits
-          {validate = fn () =>
-             (SmtReplayNativeContract.validate_for work contract;
-              W.validate_policy work graph root sources limits),
-           cap = cap,import_cap = import_cap,early_import = true,
+    in prepare_with
+        (policy_ops work graph root limits
+          {cap = cap,import_cap = import_cap,early_import = true,
            check_plan = check_plan,check_total = check_total})
-        graph root {needed = needed,check_type = check_type}
-    in PolicyPortfolio {work = work,graph = graph,root = root,
-       sources = sources,limits = limits,epoch = epoch,rows = rows,
-       held = held} end
+        {needed = needed,check_type = check_type}
+    end
     handle primary => (W.close work;raise primary)
 
   (* The legacy owner is private and can only be populated by nl_prepare.
      Its single per-kind cache therefore retains actual native preflight. *)
   datatype native_policy_owner=NativePolicyOwner of
-    {work:W.portfolio,contract:SmtReplayNativeContract.contract,
-     legacy:policy_owner}
-  fun validate_native_with_policy_for expected
-      (saved as NativePolicyOwner{work,...})=
-    ((if Portable.pointer_eq(expected,work)then ()else
-        raise ERR "native_law" "different original native-law Work";
-      let val NativePolicyOwner{contract,legacy,...}=saved
-      in SmtReplayNativeContract.validate_for expected contract;
-         validate_with_policy_for expected legacy end)
-     handle primary=>(W.close expected;raise primary))
-  fun native_contract_with_policy_for expected saved=
-    (validate_native_with_policy_for expected saved;
-     let val NativePolicyOwner{contract,...}=saved in contract end)
+    {contract:SmtReplayNativeContract.contract,legacy:policy_owner}
   fun begin_native_with_policy work {native_contract,check_type}=
-    ((SmtReplayNativeContract.validate_for work native_contract;
-      let fun policy ty=
-            (SmtReplayNativeContract.validate_for work native_contract;
-             check_type ty;
-             SmtReplayNativeContract.validate_for work native_contract)
-          val legacy=begin_with_policy work {check_type=policy}
-      in NativePolicyOwner
-        {work=work,contract=native_contract,legacy=legacy}end)
-     handle primary=>(W.close work;raise primary))
-  fun get_native_with_policy_for expected saved {natural,universal}=
-    ((validate_native_with_policy_for expected saved;
-      let val NativePolicyOwner{contract,legacy=PolicyOwner
-            {root,cache,check_type,...},...}=saved
-          val kind=case(natural,universal)of
-              (true,true)=>NumForall|(true,false)=>NumExists
-            | (false,true)=>BagForall|(false,false)=>BagExists
-          val previous=List.find(fn(old,_)=>old=kind)(!cache)
-          val prepared=case previous of SOME(_,value)=>value|NONE=>
-            let val value=W.with_step expected(fn()=>nl_prepare
-                  expected contract {needed=[kind],check_type=check_type})
-                val _=validate_native_with_policy_for expected saved
-                val _=cache:=(kind,value):: !cache
-            in value end
-          val fact=case laws_find_policy expected root kind prepared of
-              SOME fact=>fact|NONE=>raise ERR "native_law"
-                "missing privately prepared native stock law"
-          val _=validate_native_with_policy_for expected saved
-      in fact end)
-     handle primary=>(W.close expected;raise primary))
+    NativePolicyOwner{contract=native_contract,
+      legacy=begin_with_policy work {check_type=check_type}}
+  fun get_native_with_policy_for expected
+      (NativePolicyOwner{contract,legacy=PolicyOwner{cache,check_type,...}})
+      flags=
+    let val kind=kind_of flags
+    in cached expected cache kind (fn()=>nl_prepare
+         expected contract {needed=[kind],check_type=check_type})
+         "native_law"
+    end
 end

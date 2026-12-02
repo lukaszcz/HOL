@@ -16,8 +16,7 @@ sig
   (* Semantic equality receipt; no past Work/admission credit is exported. *)
   val transfer_theorem_for : SmtReplayInvocationWork.portfolio ->
     receipt -> Thm.thm
-  (* Exact held original import, not opened-view canonical RAW syntax.
-     Expected ownership and both immutable whole bridges are revalidated. *)
+  (* Exact held original import, not opened-view canonical RAW syntax. *)
   val target_import_for : SmtReplayInvocationWork.portfolio -> receipt ->
     SmtReplayGraph.source
   (* Checked closed semantic evidence, never a caller proof callback or

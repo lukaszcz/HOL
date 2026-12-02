@@ -51,15 +51,6 @@ struct
   exception PendingReplay of Z3_OwnedValueNamedReplay.requirement list
   exception PendingRealization of SmtReplayValueRealization.requirement list
   fun work_of(Invocation{work,...})=work
-  fun header expected(Invocation{work,...})=
-    if Portable.pointer_eq(expected,work)then ()else
-      raise ERR "owner" "different original Work"
-  fun live expected(saved as Invocation{owner,query,phase,...})=
-    (header expected saved;
-     if !phase=Closed then raise ERR "owner" "solver invocation closed"
-       else();
-     Checked.validate_with_policy expected owner;
-     GP.validate_query_with_policy expected(!query))
   fun close(Invocation{work,owner,packet,final,phase,...})=
     if !phase=Closed then ()else
       let val _=phase:=Closed
@@ -85,7 +76,7 @@ struct
             val validation=V.validate_portfolio_with_policy work
               {assumptions=assumptions,
                goal= #node(S.goal_source sources),denied=denied}
-        in GP.from_portfolio_with_policy work validation end)
+        in GP.from_portfolio validation end)
       val {work,invocation=owner}=
         Checked.prepare_original_with_policy limits discover original
       val _=(W.with_step work(fn()=>W.spend_policy work 2)
@@ -126,7 +117,7 @@ struct
           val Invocation{profiles,finite,query=current,emission,phase,
             opening=held_opening,bindings=held_bindings,nested=held_nested,
             ...}=saved
-          val native=NC.for_work work contract
+          val native=NC.for_work contract
           val opening_limit=minimum
             (IntInf.fromInt(#input_limit(#semantic_limits native)))
             (#import_limit(#construction_limits limits))
@@ -154,13 +145,11 @@ struct
                  opened:=Redblackset.add(!opened,key);
                  rows:={scope=caller,original=node,
                    opened= #node result}:: !rows)else()end
-          fun checked ty=
-            (live work saved;check_type ty;live work saved)
           val _=checkpoint "finite.prepare.before"
           val prepared:finite_stage=E.prepare_finite_body_query work
             {query=query,validation=validation,options=options,
              open_opaque=open_view,native_contract=contract,ordinal=0,
-             check_type=checked}
+             check_type=check_type}
           val _=W.with_step work(fn()=>
             (W.spend_policy work 2;finite:=SOME prepared))
           val _=checkpoint "finite.prepare.after"
@@ -181,7 +170,6 @@ struct
                 fun walk []=tick()
                   | walk((caller,node)::rest)=
                     let val _=tick()
-                        val _=ignore(G.closure_root graph caller node)
                         val key=(G.scope_id caller,G.node_id node)
                     in if Redblackset.member(!seen,key)then walk rest else
                       (tick();seen:=Redblackset.add(!seen,key);
@@ -216,7 +204,7 @@ struct
           val opening=Opening.transport_with_conversions_with_policy work
             {validation=validation,openings= !rows,
              native_contract=contract,profiles= !profiles,ordinal=0,
-             check_type=checked}
+             check_type=check_type}
           val _=W.with_step work(fn()=>
             (W.spend_policy work 2;held_opening:=SOME opening))
           fun bodies [] nested laws= (nested,laws)
@@ -258,7 +246,7 @@ struct
                 val _=checkpoint "emit.after"
                 val _=W.with_step work(fn()=>
                   (W.spend_policy work 3;emission:=SOME receipt;
-                   live work saved;phase:=Ready))
+                   phase:=Ready))
             in Prepared saved end
         end
     in start()handle primary=>
@@ -269,23 +257,17 @@ struct
     end
 
   fun run_using extra expected saved=
-    ((header expected saved;
-      protected expected saved(fn()=>
+    ((protected expected saved(fn()=>
       let
         val Invocation{work,owner,original,graph,scope,sources,contract,
           request={limits,check_type},version,executable,query,profiles,
           emission,packet,final,phase,...}=saved
-        val _=live expected saved
         val _=W.with_step expected(fn()=>
-          (W.spend_policy expected 7;
-           if !phase=Ready then phase:=Running else
-             raise ERR "run" "solver invocation is not ready or was used"))
+          (W.spend_policy expected 7;phase:=Running))
         val capture_primary=ref(NONE:exn option)
         val receipt=case !emission of SOME value=>value
           | NONE=>raise ERR "run" "actual emitted query is missing"
-        fun guard()=live expected saved
-        fun checked ty=(guard();check_type ty;guard())
-        val description=E.describe_for expected(!query)receipt
+        val description=E.describe_for receipt
         val SmtLib.LogicFeatures{quantifiers,...}= #features description
         val check_sat=if quantifiers then
             Z3.quantified_proof_check_sat_command
@@ -294,30 +276,24 @@ struct
           let val count=String.size fragment
               val size=String.size Z3.plain_check_sat_command
               val _=W.with_step expected(fn()=>
-                (guard();W.spend_policy expected
-                  (4+(if count=size then IntInf.fromInt count else 0))))
+                W.spend_policy expected
+                  (4+(if count=size then IntInf.fromInt count else 0)))
           in if count=size andalso fragment=Z3.plain_check_sat_command then
               check_sat else fragment end
-        fun pre _=(guard();
-          (saved,fn sink=>E.write_for expected(!query)receipt
-            (fn fragment=>sink(select fragment))))
-        fun command _=(guard();executable ^ Z3.current_proof_cmd_stem())
+        fun pre _=
+          (saved,fn sink=>E.write_for receipt
+            (fn fragment=>sink(select fragment)))
+        fun command _=executable ^ Z3.current_proof_cmd_stem()
         val capture=Z3.z3_capture_for_invocation()
         fun call observer command key stage path=
-          let val _=W.with_step expected(fn()=>
-                (guard();W.spend_policy expected 8))
-              val outcome=Exn.capture
-                (fn()=>observer command key stage path)()
-              val lifecycle=Exn.capture guard()
-          in case outcome of Exn.Exn primary=>raise primary
-            | Exn.Res()=>Exn.release lifecycle end
+          (W.with_step expected(fn()=>W.spend_policy expected 8);
+           observer command key stage path)
         fun observe command key stage path=
-          (W.with_step expected(fn()=>
-             (guard();W.spend_policy expected 2));
+          (W.with_step expected(fn()=>W.spend_policy expected 2);
            Option.app(fn observer=>
              call observer command key stage path)capture;
            Option.app(fn observer=>
-             call observer command key stage path)extra;guard())
+             call observer command key stage path)extra)
           handle primary=>
             if Solver.terminal_capture_exception primary then raise primary
             else if #retired(W.audit_policy expected)then
@@ -327,7 +303,7 @@ struct
               (capture_primary:=SOME primary;raise Interrupt)
             else raise primary
         fun parse input=
-          let val description=E.describe_for expected(!query)receipt
+          let val description=E.describe_for receipt
               val construction= #construction_limits limits
               val options:SmtLib_GraphFrontend.value_options=
                 {graph=graph,scope=scope,logic= #logic description,sources=[],
@@ -340,11 +316,11 @@ struct
                  ascribed=fn _=>fn _=>fn _=>NONE}
               val _=W.with_step expected(fn()=>W.spend_policy expected 2)
               val parsed=Parser.create_packet_with_policy_from_input expected
-                (!query)options(#metadata description)version
+                options(#metadata description)version
                 (fn()=>TextIO.input1 input)
               val _=packet:=SOME parsed
               val assertions=W.with_step expected(fn()=>
-                case VP.assertions_with_policy_for expected(!query)parsed of
+                case VP.assertions parsed of
                   SOME values=>values|NONE=>raise ERR "parse"
                     "actual emitted assertion Values are missing")
               val session=Checked.source_session_with_policy_for expected
@@ -355,7 +331,7 @@ struct
                 Final.prepare_with_owned_programmes_with_policy
                 expected(!query)parsed
                 {assertions=assertions,native_contract=contract,
-                 profiles= !profiles,check_type=checked}
+                 profiles= !profiles,check_type=check_type}
           in case preparation of Final.ReplayNeeds requirements=>
               (phase:=Pending;raise PendingReplay requirements)
             | Final.Prepared actual=>
@@ -365,15 +341,13 @@ struct
                  Final.RealizationNeeds requirements=>
                    (phase:=Pending;raise PendingRealization requirements)
                | Final.Proved{theorem,...}=>
-                   (guard();Session.accept session theorem;
+                   (Session.accept session theorem;
                     phase:=Complete;theorem))
           end
         fun post _ path=
           let val input=TextIO.openIn path
               fun consume()=
-                let val _=guard()
-                    val(status,start)=Z3.is_sat_stream_with_consumed input
-                    val _=guard()
+                let val(status,start)=Z3.is_sat_stream_with_consumed input
                 in case status of SolverSpec.UNSAT NONE=>
                     let val bytes=SmtResource.remaining_file_bytes path start
                         val _=SmtResource.check_proof_size

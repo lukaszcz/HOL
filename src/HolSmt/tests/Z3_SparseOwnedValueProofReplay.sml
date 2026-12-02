@@ -17,9 +17,8 @@ sig
      native_contract:SmtReplayNativeContract.contract,
      profiles:SmtReplayGraph.policy_opaque_profile list,
      check_type:Type.hol_type -> unit} -> preparation
-  (* Outside an action. The actual packet/query and original Source owner
-     are authenticated before adoption. Prepared transfers ownership of
-     the packet to this invocation. ReplayNeeds leaves it with the caller.
+  (* Outside an action. Prepared transfers ownership of the packet to
+     this invocation. ReplayNeeds leaves it with the caller.
      Only real typed Original/Current Source ports are used. *)
   val prepare_with_policy : preparation_function
   (* Opt-in actual parsed specialization; uses only the sealed producer
@@ -30,7 +29,7 @@ sig
   (* Explicit general bounded retained-Graph specialization. The SAME
      receipt/realization/Goal programme and canonical Source contract apply. *)
   val prepare_with_retained_specialization_with_policy : preparation_function
-  (* Outside an action, once only. The real receiver finishes its compact
+  (* Outside an action. The real receiver finishes its compact
      proof before Real401 prepares the original Source realization.
      RealizationNeeds performs no expanded realization/Goal closure and
      retains the live invocation/packet until close. Success closes the

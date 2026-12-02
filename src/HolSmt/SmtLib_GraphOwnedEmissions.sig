@@ -1,15 +1,11 @@
-(* SAME original Work and actual GP input to the genuine fixed emitter. *)
+(* The processed GP goal through the genuine fixed emitter. *)
 signature SmtLib_GraphOwnedEmissions =
 sig
   type receipt
   val emit : SmtReplayInvocationWork.portfolio ->
     SmtLib_GraphPreprocess.validation -> SmtLib_TranslationEmissions.options ->
     {receipt:receipt,translation:SmtLib.translation,strings:string list}
-  val validate_for : SmtReplayInvocationWork.portfolio -> receipt -> unit
-  val validate_input_for : SmtReplayInvocationWork.portfolio ->
-    SmtLib_GraphPreprocess.validation -> receipt -> unit
-  val translation_for : SmtReplayInvocationWork.portfolio -> receipt ->
-    SmtLib.translation
+  val translation : receipt -> SmtLib.translation
   (* This is the old fixed bounded worker with authentic per-run stock
      definitions. It gives no assertion-alignment or private Work credit. *)
   val force_worker_for : SmtReplayInvocationWork.portfolio -> receipt ->

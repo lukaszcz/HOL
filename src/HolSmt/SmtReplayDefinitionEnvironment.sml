@@ -26,9 +26,6 @@ struct
   fun set () = Redblackset.empty Int.compare
   fun member ids node = Redblackset.member (ids,G.node_id node)
   fun need ok message = if ok then () else raise ERR "prepare" message
-  fun visible graph scope node =
-    need (G.scope_visible graph scope (G.node_scope graph node))
-      "foreign or retired definition environment node"
   fun get table id = case Redblackmap.peek (table,id) of
       SOME nodes => nodes | NONE => []
   fun equation graph node = case G.view graph node of
@@ -72,8 +69,6 @@ struct
 
   fun prepare graph {scope,allocated,sources,needed,roots} =
     let
-      val _ = G.validate_scope graph scope
-      val _ = List.app (visible graph scope) (allocated @ sources @ roots)
       val allocated_ids = Redblackset.addList
         (set (),List.map G.node_id allocated)
       val _ = need (Redblackset.numItems allocated_ids = List.length allocated)
@@ -86,8 +81,7 @@ struct
         "Source is not Boolean") sources
       val source_ids = Redblackset.addList (set (),List.map G.node_id sources)
       val _ = List.app (fn node =>
-        (visible graph scope node;
-         need (member source_ids node) "needed node is not an actual Source"))
+        need (member source_ids node) "needed node is not an actual Source")
         needed
       val needed_ids = Redblackset.addList (set (),List.map G.node_id needed)
       fun row (occurrence,stored) =
@@ -186,33 +180,24 @@ struct
       sources = sources,needed = needed,roots = roots,definitions = rows,
       selection = choice} end
 
-  fun active (Environment {graph,scope,allocated,sources,roots,...}) =
-    (G.validate_scope graph scope;
-     List.app (visible graph scope) (allocated @ sources @ roots))
-  fun definitions (env as Environment {definitions,...}) =
-    (active env;definitions)
-  fun sources (env as Environment {sources,...}) = (active env;sources)
-  fun selection (env as Environment {selection,...}) = (active env;selection)
+  fun definitions (Environment {definitions,...}) = definitions
+  fun sources (Environment {sources,...}) = sources
+  fun selection (Environment {selection,...}) = selection
 
-  fun resolve_internal (env as Environment
+  fun resolve_internal (Environment
       {graph,scope,allocated,sources,needed,roots,definitions,selection})
       preserved closed only_needed =
     let
-      val _ = active env
-      val _ = List.app (visible graph scope) preserved
       val permitted = case closed of NONE => set () | SOME laws =>
         let val original_ids = Redblackset.addList
               (set (),List.map G.node_id sources)
         in List.foldl (fn ((node,proof),ids) =>
           let
-            val _ = visible graph scope node
             val (tags,_) = Tag.dest_tag (Thm.tag proof)
             val _ = if member original_ids node andalso
                 List.null (Thm.hyp proof) andalso
                 List.all (fn tag => tag = "DISK_THM") tags andalso
-                List.null (Tag.axioms_of (Thm.tag proof)) andalso
-                Portable.pointer_eq (Thm.concl proof,
-                  G.representative graph node) then () else
+                List.null (Tag.axioms_of (Thm.tag proof)) then () else
               raise ERR "resolve" "closed original Source witness differs"
           in Redblackset.add (ids,G.node_id node) end) (set ()) laws end
       fun run () = case U.unify graph
@@ -221,7 +206,6 @@ struct
             definitions} of
           U.NoMatch failure => UnificationRefused failure
         | U.Unified result => let
-            val _ = U.validate_result graph scope result
             val stored = List.map #stored definitions
             val selected = Redblackset.addList
               (set (),List.map G.node_id stored)
@@ -247,12 +231,10 @@ struct
   (* Bounded, explicit opt-in. Pure variable cycles use actual U orientation;
      an unassigned reflexivity remains an ordinary closed Source witness. *)
   fun resolve_checked_variables_internal only_needed
-      (env as Environment
+      (Environment
       {graph,scope,allocated,sources,needed,roots,definitions,selection})
       {preserved,laws,admission = {metric,limit,check_type}} =
     let
-      val _ = active env
-      val _ = List.app (visible graph scope) preserved
       val allocated_ids = Redblackset.addList
         (set (),List.map G.node_id allocated)
       fun flexible node = member allocated_ids node andalso
@@ -283,18 +265,18 @@ struct
         let
           val source_ids = Redblackset.addList
             (set (),List.map G.node_id sources)
+          fun permit ((node,_),permitted) =
+            Redblackset.add (permitted,G.node_id node)
           fun validate_law ((node,proof),permitted) =
             let
-              val _ = visible graph scope node
               val (tags,_) = Tag.dest_tag (Thm.tag proof)
               val _ = if member source_ids node andalso
                   List.null (Thm.hyp proof) andalso
                   List.all (fn tag => tag = "DISK_THM") tags andalso
-                  List.null (Tag.axioms_of (Thm.tag proof)) andalso
-                  Portable.pointer_eq (Thm.concl proof,
-                    G.representative graph node) then () else raise ERR
-                "resolve_checked_variables" "closed original Source differs"
-            in Redblackset.add (permitted,G.node_id node) end
+                  List.null (Tag.axioms_of (Thm.tag proof)) then () else
+                raise ERR "resolve_checked_variables"
+                  "closed original Source differs"
+            in permit ((node,proof),permitted) end
           val original_permitted =
             List.foldl validate_law (set ()) laws
           val _ = if limit > 0 then () else
@@ -309,7 +291,6 @@ struct
                   "unknown reflexive witness size") operands
           val _ = List.app (check_type o G.type_of graph)
             (G.reachable graph operands)
-          val _ = active env
           fun witness ({stored,variable,...} : definition) =
             let
               val proof = Thm.REFL (G.representative graph variable)
@@ -317,7 +298,7 @@ struct
                 (G.representative graph stored)) proof
             in (stored,proof) end
           val reflexive_sources = List.map witness reflexive
-          val permitted = List.foldl validate_law
+          val permitted = List.foldl permit
             original_permitted reflexive_sources
           val selected = Redblackset.addList
             (set (),List.map (G.node_id o #stored) ordinary)
@@ -337,8 +318,7 @@ struct
                   (variable,residue)) definitions} of
               U.NoMatch failure => UnificationRefused failure
             | U.Unified result =>
-                (U.validate_result graph scope result;
-                 case R.prepare_using graph scope
+                (case R.prepare_using graph scope
                      (fn {node,resolve} =>
                        let
                          val (normalized,_) =

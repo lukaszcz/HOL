@@ -162,14 +162,12 @@ struct
         (refresh (); {hits = !hits, misses = !misses, retained = !size})}
     end
 
-  (* A graph cache belongs to one frozen proof block. Successful entries use
-     owned IDs; ownership and activity are checked before every publication. *)
+  (* A cache of compact implication edges of one frozen proof block, keyed
+     by node IDs. *)
   local
-    open SmtReplayGraph SmtReplayProof
     structure G = SmtReplayGraph
-    structure P = SmtReplayProof
   in
-  fun new_graph {block, enabled, capacity} =
+  fun new_graph {enabled, capacity} =
     let
       val _ = capacity >= 0 orelse
         raise ERR "new_graph" "negative cache capacity"
@@ -179,36 +177,18 @@ struct
       val misses = ref 0
       fun run {procedure, source, target, prove} =
         let
-          val source_name = P.name block source
-          val target_name = P.name block target
-          val _ = Term.type_of source_name = Type.bool andalso
-              Term.type_of target_name = Type.bool orelse
-            raise ERR "new_graph" "non-Boolean implication endpoints"
           val key = G.node_id source
           val target_key = G.node_id target
           val bucket = Option.getOpt (Redblackmap.peek (!saved, key), [])
           val found = if not enabled orelse capacity = 0 then NONE else
             List.find (fn (label, right_key, _) =>
               label = procedure andalso right_key = target_key) bucket
-          fun attempt () =
-            let
-              val edge = prove ()
-              val theorem = P.theorem block edge
-              val expected = boolSyntax.mk_imp (source_name, target_name)
-              val _ = Term.aconv (Thm.concl theorem) expected orelse
-                raise ERR "new_graph" "invalid compact implication schema"
-              (* Edges are abstract checked values. The owner check above
-                 rejects foreign blocks without reinterpreting the shared
-                 context as a new individual source hypothesis. *)
-            in edge end
         in case found of
             SOME (_, _, edge) => (hits := !hits + 1; edge)
           | NONE =>
               let
                 val _ = misses := !misses + 1
-                val edge = attempt ()
-                val _ = ignore (P.name block source)
-                val _ = ignore (P.name block target)
+                val edge = prove ()
                 val _ = if not enabled orelse capacity = 0 then () else
                   let
                     val _ = if !size < capacity then () else

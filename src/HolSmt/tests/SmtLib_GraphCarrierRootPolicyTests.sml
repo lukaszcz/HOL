@@ -50,14 +50,14 @@ struct
      prepare=fn e => fn profiles => fn callback =>
        let val plan = C.prepare_closure_admitted_with_policy
              (request e profiles callback)
-       in fn () => C.endpoints_with_policy_for (X.expected e)
+       in fn () => C.endpoints_with_policy_for
             (C.execute_with_policy plan) end}
   val profiled : prover =
     {kind=Profiled,name="profiled",
      prepare=fn e => fn profiles => fn callback =>
        let val plan = C.prepare_closure_profiled_admitted_with_policy
              (request e profiles callback)
-       in fn () => C.endpoints_profiled_with_policy_for (X.expected e)
+       in fn () => C.endpoints_profiled_with_policy_for
             (C.execute_profiled_with_policy plan) end}
   val provers = [ordinary,profiled]
 
@@ -178,9 +178,9 @@ struct
             (#source d = #node foreign andalso not (retired foreign)) end)
 
   (* Retired-frame profiles on a plain closure: the ordinary metric never
-     reads them. A prover in a retired scope stops before executing. *)
+     reads them. *)
   fun retired_frame () =
-    (let val calls = ref 0
+    let val calls = ref 0
          fun retired_profiles () =
            let val o_ = opaque true
                val _ = G.close_scope (#graph (#fixture o_)) (#body_frame o_)
@@ -189,18 +189,7 @@ struct
            native
          val d = prepare_with ordinary plain (retired_profiles ()) calls ()
      in require "ordinary prover refused a retired profile it does not read"
-          (#source d = #node plain andalso not (retired plain)) end;
-     List.app (fn p =>
-       let val e = X.setup ``!n:num. T`` HolSmtTheory.NUM_FORALL_TO_INT
-             native
-           val calls = ref 0
-           val execute = prepare_with p e [] calls
-           val prepared = charged e
-           val _ = G.close_scope (#graph e) (#scope e)
-       in require (#name p ^ " executed in a retired scope")
-         (X.stopped {action=execute,retired=fn () => retired e,
-                     charged=fn () => charged e,prefix=prepared}) end)
-       provers)
+          (#source d = #node plain andalso not (retired plain)) end
 
   (* Goals and metadata the shared policy section refuses, in both provers:
      the refusal comes from preparation, with the owner retired and no

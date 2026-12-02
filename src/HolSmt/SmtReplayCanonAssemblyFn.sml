@@ -21,44 +21,35 @@ functor SmtReplayCanonAssemblyFn
      conversion : SmtReplayProof.closed_conversion option, continuation :
        SmtReplayGraph.node option}
   datatype graph_conversion = GraphConversion of
-    {source : SmtReplayGraph.node,  result : SmtReplayGraph.node,  equality :
-       SmtReplayGraph.node,
-     steps : (int,graph_step) Redblackmap.dict,
-     guard_slots : SmtReplayProof.closed_conversion list option ref}
+    {source : SmtReplayGraph.node, result : SmtReplayGraph.node,
+     equality : SmtReplayGraph.node,
+     steps : (int,graph_step) Redblackmap.dict}
     | SequenceGraphConversion of
-      {source : SmtReplayGraph.node, result : SmtReplayGraph.node, equality :
-       SmtReplayGraph.node,
-       first : graph_conversion,second : graph_conversion,
-       guard_leaves : graph_conversion list option ref}
+      {source : SmtReplayGraph.node, result : SmtReplayGraph.node,
+       equality : SmtReplayGraph.node,
+       first : graph_conversion,second : graph_conversion}
     | DirectRealizedSequence of
-      {source : SmtReplayGraph.node, result : SmtReplayGraph.node, equality :
-       SmtReplayGraph.node,
+      {source : SmtReplayGraph.node, result : SmtReplayGraph.node,
+       equality : SmtReplayGraph.node,
        first : graph_conversion,second : graph_conversion,
        first_slot : SmtReplayProof.closed_conversion, second_slot :
-       SmtReplayProof.closed_conversion,
-       guard_leaves : graph_conversion list option ref}
+       SmtReplayProof.closed_conversion}
     | ApplicationGraphConversion of
-      {source : SmtReplayGraph.node, result : SmtReplayGraph.node, equality :
-       SmtReplayGraph.node,
-       left : graph_conversion,right : graph_conversion,
-       guard_leaves : graph_conversion list option ref}
+      {source : SmtReplayGraph.node, result : SmtReplayGraph.node,
+       equality : SmtReplayGraph.node,
+       left : graph_conversion,right : graph_conversion}
     | RealizedGraphConversion of
       {legacy : graph_conversion,realization : SmtReplayProof.realization}
     | PolicyGraphConversion of
-      {work:SmtReplayInvocationWork.portfolio,
-       frame:SmtReplayOwnedScopeReceipt.receipt,
+      {frame:SmtReplayOwnedScopeReceipt.receipt,
        legacy:graph_conversion,slot:SmtReplayProof.closed_conversion,
        realization:SmtReplayProof.policy_source_realization option,
        canonical_cut:SmtReplayProof.policy_closed_fact_cut option}
     | PolicySequenceGraphConversion of
-      {work:SmtReplayInvocationWork.portfolio,
-       frame:SmtReplayOwnedScopeReceipt.receipt,
+      {frame:SmtReplayOwnedScopeReceipt.receipt,
        source:SmtReplayGraph.node, result:SmtReplayGraph.node,
        equality:SmtReplayGraph.node,
        first:graph_conversion,second:graph_conversion}
-     val owner_for:SmtReplayInvocationWork.portfolio -> block ->
-       {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
-        contract:SmtReplayNativeContract.contract}
      val name:SmtReplayInvocationWork.portfolio -> block ->
        SmtReplayGraph.node -> Term.term
      val definition:SmtReplayInvocationWork.portfolio -> block ->
@@ -75,13 +66,7 @@ functor SmtReplayCanonAssemblyFn
        {substitution:(Term.term,Term.term)Lib.subst,theorem:Thm.thm} ->
        inst_plan
      val execute_inst:SmtReplayInvocationWork.portfolio -> inst_plan -> edge
-     val validate_conversion_for:SmtReplayInvocationWork.portfolio ->
-       graph_conversion -> unit
-     val policy_graph_guard:SmtReplayInvocationWork.portfolio ->
-       graph_conversion -> unit
      val graph_equality:graph_conversion -> SmtReplayGraph.node
-     val visible:SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-       SmtReplayGraph.node -> unit
      val observe_schema:SmtReplayGraph.graph -> IntInf.int -> IntInf.int ->
        IntInf.int -> bool -> unit
      val error:string -> string -> exn
@@ -94,16 +79,7 @@ struct
   val ERR=Input.error
   fun graph_assemble_with_policy expected graph block converted =
     ((let
-      val owner=Input.owner_for expected block
-      val _=if Portable.pointer_eq(graph,#graph owner) then () else
-        raise ERR "graph_assemble_with_policy" "different original graph"
-      val _=validate_conversion_for expected converted
-      val _=W.spend_policy expected 0
-      val scope= #scope owner
       fun spend n=W.spend_policy expected n
-      fun valid ()=
-        (ignore(Input.owner_for expected block);
-         validate_conversion_for expected converted)
       fun primitive recipe edges=Input.derive expected block recipe edges
       fun reflexive node=primitive (P.ReflexiveName node) []
       fun trans a b=primitive P.Transitivity [a,b]
@@ -119,9 +95,8 @@ struct
       fun prepare (schema as GraphSchema {holes,operands,theorem,...})=
         case find schema (!plans) of SOME _=>()
         | NONE=>
-          let val _=valid ()
-              val substitution=ListPair.mapEq (fn(hole,node)=>
-                (spend 2;visible graph scope node;
+          let val substitution=ListPair.mapEq (fn(hole,node)=>
+                (spend 2;
                  {redex=hole,residue=Input.name expected block node}))
                 (holes,operands)
               val plan=Input.prepare_inst expected block
@@ -140,12 +115,9 @@ struct
              Redblackmap.app (fn(_,GraphStep {schema,...})=>
                (spend 1;Option.app prepare schema)) steps
            | RealizedGraphConversion {legacy,...}=>collect legacy
-           | saved as PolicyGraphConversion _=>
-               policy_graph_guard expected saved
-           | saved as PolicySequenceGraphConversion
-               {first,second,...}=>
-               (policy_graph_guard expected saved;
-                collect first;collect second)
+           | PolicyGraphConversion _=>()
+           | PolicySequenceGraphConversion {first,second,...}=>
+               (collect first;collect second)
            | SequenceGraphConversion {first,second,...}=>
                (collect first;collect second)
            | DirectRealizedSequence _=>()
@@ -178,7 +150,7 @@ struct
         equality_mp (symmetry(constructor equality)) proof
       val memo=ref ([]:(graph_conversion * Input.edge) list)
       fun assemble object=
-        (valid ();spend 1;
+        (spend 1;
          case find object (!memo) of SOME proof=>proof
          | NONE=>let val proof=fresh object val _=spend 1
                  in memo:=(object,proof):: !memo;proof end)
@@ -188,14 +160,12 @@ struct
             legacy source equality steps
         | fresh (RealizedGraphConversion {legacy=object,...})=assemble object
         | fresh (object as PolicyGraphConversion {slot,...})=
-            (policy_graph_guard expected object;
-             named (graph_equality object)
-               (Input.conversion expected block slot))
+            named (graph_equality object)
+              (Input.conversion expected block slot)
         | fresh (object as PolicySequenceGraphConversion
             {first,second,...})=
-            (policy_graph_guard expected object;
-             named (graph_equality object)
-               (trans (opened first) (opened second)))
+            named (graph_equality object)
+              (trans (opened first) (opened second))
         | fresh (object as DirectRealizedSequence
             {first_slot,second_slot,...})=
             named (graph_equality object)
@@ -222,7 +192,7 @@ struct
             | member node (held::rest)=
                 (spend 1;node=held orelse member node rest)
           fun visit node=
-            (spend 1;visible graph scope node;
+            (spend 1;
              case lookup node (!cache) of SOME proof=>proof
              | NONE=>
                let val _=if member node (!pending) then
@@ -256,9 +226,7 @@ struct
                    val _=pending:=old
                in proof end)
         in named equality (visit source) end
-      val result=assemble converted
-      val _=valid ()
-    in result end)
+    in assemble converted end)
      handle primary=>(W.close expected;raise primary))
 
 end

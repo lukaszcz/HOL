@@ -15,19 +15,17 @@ struct
   datatype work = Visit of G.node * G.node
     | Finish of G.node * G.node * (int * int) * (int * int)
   datatype alignment = Alignment of
-    {graph : G.graph, scope : G.scope, source : G.node, parsed : G.node,
+    {source : G.node, parsed : G.node,
      relations : ((int * int),relation) Redblackmap.dict,
      witnesses : (G.node * Thm.thm) list, roots : G.node list,
      order : (int * int) list}
   fun pair_compare ((a,b),(c,d)) = case Int.compare (a,c) of
       EQUAL => Int.compare (b,d) | order => order
   fun key (left,right) = (G.node_id left,G.node_id right)
-  fun active (Alignment {graph,scope,...}) = G.validate_scope graph scope
-  fun source (alignment as Alignment {source,...}) = (active alignment;source)
-  fun parsed (alignment as Alignment {parsed,...}) = (active alignment;parsed)
-  fun roots (alignment as Alignment {roots,...}) = (active alignment;roots)
-  fun branch_witnesses (alignment as Alignment {witnesses,...}) =
-    (active alignment;witnesses)
+  fun source (Alignment {source,...}) = source
+  fun parsed (Alignment {parsed,...}) = parsed
+  fun roots (Alignment {roots,...}) = roots
+  fun branch_witnesses (Alignment {witnesses,...}) = witnesses
   fun clean theorem =
     let val (tags,_) = Tag.dest_tag (Thm.tag theorem) in
       List.all (fn tag => tag = "DISK_THM") tags andalso
@@ -42,7 +40,6 @@ struct
 
   fun discover graph scope {source,parsed,admit_binder,check_type} =
     let
-      val _ = G.validate_scope graph scope
       val relations = ref (Redblackmap.mkDict pair_compare)
       val order = ref []
       val witnesses = ref []
@@ -53,9 +50,6 @@ struct
           if Redblackset.member (!types,id) then () else
             (check_type (G.type_of graph node);
              types := Redblackset.add (!types,id)) end
-      fun visible node =
-        if G.scope_visible graph scope (G.node_scope graph node) then () else
-          raise ERR "discover" "source/parser node is outside replay scope"
       fun branch (pair as (left,right)) =
         let
           val {source_variables,allow_bound,
@@ -68,7 +62,6 @@ struct
           val _ = if input_limit >= 1 andalso output_limit >= 1 then () else
             refusal "nonpositive local admission"
           val source_scope = G.node_scope graph left
-          val _ = G.validate_scope graph source_scope
           val original = G.representative graph left
           val parsed = G.representative graph right
           val _ = case G.view graph left of G.OpaqueRetained => ()
@@ -117,11 +110,6 @@ struct
                 | _ => raise ERR "discover"
                     "Source free variable is flexible or generated"
               val _ = local_type (G.type_of graph variable)
-              val _ = if G.scope_visible graph scope
-                  (G.node_scope graph variable) andalso
-                  G.scope_visible graph source_scope
-                    (G.node_scope graph variable) then () else
-                raise ERR "discover" "Source free variable escapes its owner"
             in G.representative graph variable end
           fun bounded_variables [] _ = ()
             | bounded_variables (_ :: rest) count =
@@ -197,44 +185,35 @@ struct
             (retain (left,right) (Application (left,right,operator,operand));
              visit rest)
         | visit (Visit (pair as (left,right)) :: rest) =
-            let
-              (* Check owners before the numeric memo key can match. *)
-              val _ = visible left
-              val _ = visible right
-            in case Redblackmap.peek (!relations,key pair) of
-                SOME _ => visit rest
-              | NONE =>
-                  let
-                    val _ = admit_type left
-                    val _ = admit_type right
-                    val _ = if G.type_id graph left = G.type_id graph right
-                      then () else raise ERR "discover"
-                        "source/parser type mismatch"
-                  in if left = right then
-                      (retain pair (Same left);visit rest)
-                    else case (G.view graph left,G.view graph right) of
-                      (G.Application (lf,lx),G.Application (rf,rx)) =>
-                        visit (Visit (lf,rf) :: Visit (lx,rx) ::
-                          Finish (left,right,key (lf,rf),key (lx,rx)) :: rest)
-                    | (G.OpaqueRetained,G.AdmittedBinder _) =>
-                        (retain pair (branch pair);visit rest)
-                    | (G.AdmittedBinder _,G.AdmittedBinder _) =>
-                        (retain pair (branch pair);visit rest)
-                    | _ => raise ERR "discover"
-                        "source/parser declarations or shapes differ"
-                  end
-            end
+            case Redblackmap.peek (!relations,key pair) of
+              SOME _ => visit rest
+            | NONE =>
+                let
+                  val _ = admit_type left
+                  val _ = admit_type right
+                  val _ = if G.type_id graph left = G.type_id graph right
+                    then () else raise ERR "discover"
+                      "source/parser type mismatch"
+                in if left = right then
+                    (retain pair (Same left);visit rest)
+                  else case (G.view graph left,G.view graph right) of
+                    (G.Application (lf,lx),G.Application (rf,rx)) =>
+                      visit (Visit (lf,rf) :: Visit (lx,rx) ::
+                        Finish (left,right,key (lf,rf),key (lx,rx)) :: rest)
+                  | (G.OpaqueRetained,G.AdmittedBinder _) =>
+                      (retain pair (branch pair);visit rest)
+                  | (G.AdmittedBinder _,G.AdmittedBinder _) =>
+                      (retain pair (branch pair);visit rest)
+                  | _ => raise ERR "discover"
+                      "source/parser declarations or shapes differ"
+                end
       val _ = visit [Visit (source,parsed)]
-    in Alignment {graph = graph,scope = scope,source = source,parsed = parsed,
+    in Alignment {source = source,parsed = parsed,
       relations = !relations,witnesses = List.rev (!witnesses),
       roots = !roots,order = List.rev (!order)} end
 
-  fun assemble (alignment as Alignment {graph,scope,source,parsed,
-                                        relations,witnesses,order,...}) block =
+  fun assemble (Alignment {source,parsed,relations,order,...}) block =
     let
-      val _ = active alignment
-      val _ = if G.scope_visible graph (P.scope block) scope then () else
-        raise ERR "assemble" "proof block is outside alignment scope"
       val (_,indices) = List.foldl
         (fn (node,(index,table)) =>
           (index+1,if Redblackmap.inDomain (table,G.node_id node) then table
@@ -243,7 +222,6 @@ struct
       fun index node = case Redblackmap.peek (indices,G.node_id node) of
           SOME index => index
         | NONE => raise ERR "assemble" "closed branch law absent from sources"
-      val _ = List.app (fn (node,_) => ignore (index node)) witnesses
       val memo = ref (Redblackmap.mkDict pair_compare)
       fun proof pair = case Redblackmap.peek (!memo,pair) of
           SOME edge => edge

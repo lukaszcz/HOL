@@ -11,7 +11,6 @@ struct
   structure P = SmtReplayProof
   val _ = SmtLib_OwnedNaturalSequentTransfer.claim_query
   val _ = SmtReplayProof.prepare_needed_sources_with_work
-  val _ = SmtReplayProof.validate_block_for
   val _ = SmtReplayOwnedScopeReceipt.body
   val ERR = Feedback.mk_HOL_ERR "SmtLib_OwnedStrippedNaturalQuery"
   datatype phase = New | Prepared | Executed | Frozen | Closed | Retired
@@ -23,9 +22,7 @@ struct
   datatype owner = Owner of
     {work:W.portfolio,graph:G.graph,root:G.scope,sources:S.sources,
      limits:W.limits,transfer:N.receipt,claim:N.query_claim,
-     traversal:T.owner,epoch:int,symbols:int,phase:phase ref,
-     frames:Scope.receipt list ref,
-     paths:(G.scope * G.closure_child) list ref,
+     traversal:T.owner,phase:phase ref,frames:Scope.receipt list ref,
      check_type:Type.hol_type -> unit,scope_opened:G.scope -> unit}
   datatype plan = Plan of
     {owner:owner,frame:Scope.receipt,assumptions:G.node list,goal:G.node,
@@ -34,29 +31,16 @@ struct
   exception Terminal of Scope.receipt * G.node list * step list *
     G.node * bool
   datatype query = Query of
-    {plan:plan,denied:G.node,block:P.block option ref}
+    {plan:plan,denied:G.node}
   fun close (Owner {work,phase,...}) = (phase := Retired;W.close work)
   fun protected owner action = action () handle primary =>
     (close owner;raise primary)
-  fun active (Owner {work,graph,root,sources,limits,transfer,epoch,symbols,
-                    phase,frames,paths,...}) =
-    (if !phase=Retired then raise ERR "active" "query owner retired" else ();
-     W.validate work graph root sources limits;
-     if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then ()
-       else raise ERR "active" "declaration retirement changed";
-     ignore (N.description_for work transfer);
-     ignore (N.target_import_for work transfer);
-     List.app (fn frame => ignore (Scope.description_for work frame)) (!frames);
-     List.app (fn (caller,child) =>
-       ignore (G.closure_child_node graph caller child)) (!paths))
+  fun active (Owner {phase,...}) =
+    if !phase=Retired then raise ERR "active" "query owner retired" else ()
   fun inspect owner operation =
     (active owner;let val result=operation () in active owner;result end)
-  fun expected_owner expected
-      (owner as Owner {work,...}) =
-    ((if Portable.pointer_eq (expected,work) then () else
-        raise ERR "owner" "foreign expected Work";
-      active owner;owner)
-     handle primary => (W.close expected;raise primary))
+  fun expected_owner expected owner =
+    (active owner;owner) handle primary => (W.close expected;raise primary)
   fun begin work {transfer,check_type,scope_opened} =
     let val data=N.description_for work transfer
         val claim=N.claim_query work transfer
@@ -64,12 +48,11 @@ struct
         val sources= #original_sources data
         val graph=S.owning_graph sources val root=S.owning_scope sources
         val frame=Scope.root work
-        val owner=Owner {work=work,graph=graph,root=root,sources=sources,
-          limits=W.semantic_limits work,transfer=transfer,claim=claim,
-          traversal=traversal,epoch=Type.type_epoch (),
-          symbols=Term.term_epoch (),phase=ref New,frames=ref [frame],
-          paths=ref [],check_type=check_type,scope_opened=scope_opened}
-    in active owner;owner end handle primary => (W.close work;raise primary)
+    in Owner {work=work,graph=graph,root=root,sources=sources,
+         limits=W.semantic_limits work,transfer=transfer,claim=claim,
+         traversal=traversal,phase=ref New,frames=ref [frame],
+         check_type=check_type,scope_opened=scope_opened}
+    end handle primary => (W.close work;raise primary)
   (* Independent type/name work is charged to original remaining W. Every
      repeated annotation and binder VARIABLE is walked; no scalar grant. *)
   fun profile (owner as Owner {work,...}) limit types term =
@@ -118,12 +101,10 @@ struct
         val types=quote owner limit terms
     in W.with_step work (fn () =>
       List.app (fn ty => inspect owner (fn () => check_type ty)) types) end
-  fun retain (owner as Owner {graph,paths,...}) caller node =
-    let val child=inspect owner (fn () => G.closure_root graph caller node)
-        val _=paths := (caller,child):: !paths
-    in child end
+  fun retain (owner as Owner {graph,...}) caller node =
+    inspect owner (fn () => G.closure_root graph caller node)
   fun prepare_internal split_assumptions (owner as Owner
-      {work,graph,root,transfer,limits,phase,frames,traversal,...}) =
+      {work,graph,transfer,limits,phase,frames,traversal,...}) =
     protected owner (fn () =>
     let val _=active owner
         val _=if !phase=New then phase := Prepared else
@@ -138,7 +119,7 @@ struct
             G.Constant _ => Term.same_const (G.representative graph node) constant
           | _ => false
         fun strip frame node assumptions steps =
-          let val state=Scope.description_for work frame val caller= #scope state
+          let val caller= #scope (Scope.description_for frame)
               val term=G.representative graph node
               val _=admit [term]
               val child=retain owner caller node
@@ -176,7 +157,7 @@ struct
            Exact POP_ASSUM repetition count/order is retained: pushing an
            atom to the front can cause it to be processed again. *)
         fun expand frame original rest steps =
-          let val caller= #scope (Scope.description_for work frame)
+          let val caller= #scope (Scope.description_for frame)
               val term=G.representative graph original
               val _=admit [term]
               val child=retain owner caller original
@@ -237,7 +218,6 @@ struct
                   val new_path=retain owner caller binder
                   val next=Scope.body work frame new_path
                   val _=frames := next:: !frames
-                  val _=G.validate_scope graph binder_frame
                   val _=admit_effect owner (#output_limit limits)
                     [Thm.concl (#bridge imported),
                      Thm.concl (#bridge opened),boolSyntax.mk_eq
@@ -284,7 +264,7 @@ struct
   fun prepare owner = prepare_internal false owner
   fun prepare_no_split owner = prepare_internal true owner
   fun execute (plan as Plan {owner=owner as Owner
-      {work,graph,root,limits,phase,check_type,scope_opened,frames,...},
+      {work,graph,root,phase,check_type,scope_opened,frames,...},
        frame,goal,types,...}) = protected owner (fn () =>
     W.with_step work (fn () =>
       let val _=active owner
@@ -292,15 +272,14 @@ struct
             raise ERR "execute" "query plan consumed"
           val _=List.app (fn ty => inspect owner (fn () => check_type ty)) types
           val _=List.app (fn held =>
-            let val actual= #scope (Scope.description_for work held)
+            let val actual= #scope (Scope.description_for held)
             in if actual=root then () else
-              (G.validate_scope graph actual;
-               inspect owner (fn () => scope_opened actual);
-               G.validate_scope graph actual) end) (List.rev (!frames))
-          val actual= #scope (Scope.description_for work frame)
+              inspect owner (fn () => scope_opened actual) end)
+            (List.rev (!frames))
+          val actual= #scope (Scope.description_for frame)
           val denied=inspect owner (fn () => G.application graph actual
             (G.constant graph actual boolSyntax.negation,goal))
-      in Query {plan=plan,denied=denied,block=ref NONE} end))
+      in Query {plan=plan,denied=denied} end))
   fun held expected (query as Query {plan=Plan {owner,...},...}) =
     (ignore (expected_owner expected owner);query)
   fun description_for expected query =
@@ -310,18 +289,16 @@ struct
       original_sources=sources} end
   fun freeze_for expected query {roots,closed_facts,conversions} =
     let val Query {plan=Plan {owner=owner as Owner {phase,graph,...},
-          frame,assumptions,goal,...},denied,block}=held expected query
+          frame,assumptions,goal,...},denied}=held expected query
     in protected owner (fn () =>
       let val _=if !phase=Executed then phase := Frozen else
             raise ERR "freeze" "query freeze consumed"
-          val scope= #scope (Scope.description_for expected frame)
+          val scope= #scope (Scope.description_for frame)
           val bottom=G.constant graph scope boolSyntax.F
-          val prepared=P.prepare_needed_sources_with_work expected
-            {frame=frame,roots=goal::denied::bottom::roots,
-             additional_sources=assumptions @ [denied],
-             closed_facts=closed_facts,conversions=conversions}
-          val _=block := SOME prepared
-      in prepared end) end
+      in P.prepare_needed_sources_with_work expected
+           {frame=frame,roots=goal::denied::bottom::roots,
+            additional_sources=assumptions @ [denied],
+            closed_facts=closed_facts,conversions=conversions} end) end
   (* Internal fixed callback only. Every prospective compact result and Hyp
      is quoted BEFORE P.compose invokes its kernel operation. No public
      theorem/operation/counter parameter exists on this receiver. *)
@@ -433,22 +410,13 @@ struct
       in finish plan proof end) end
   fun close_for expected query supplied edge =
     let val Query {plan=Plan {owner=owner as Owner
-          {work,graph,root,sources,limits,transfer,claim,phase,check_type,...},
-          frame,goal,assumptions,steps,...},denied,block}=
+          {work,graph,limits,phase,...},
+          frame,goal,assumptions,steps,...},denied}=
           held expected query
-        val _=case !block of SOME actual =>
-          if Portable.pointer_eq (actual,supplied) then () else
-            (W.close expected;raise ERR "close" "foreign registered block")
-        | NONE => (W.close expected;raise ERR "close" "query was not frozen")
     in protected owner (fn () =>
       let val _=if !phase=Frozen then phase := Closed else
             raise ERR "close" "query receiver consumed"
-          val _=P.validate_block_for expected supplied
-          val scope= #scope (Scope.description_for work frame)
-          val _=if P.scope supplied=scope andalso
-              P.sources supplied=S.assumption_nodes sources @
-                [S.denied_goal_node sources] @ assumptions @ [denied]
-            then () else raise ERR "close" "actual frame/Source prefix changed"
+          val scope= #scope (Scope.description_for frame)
           val bottom=G.constant graph scope boolSyntax.F
           val negate=G.constant graph scope boolSyntax.negation
           (* Owned private table lookup is actual SAME-W work, even though

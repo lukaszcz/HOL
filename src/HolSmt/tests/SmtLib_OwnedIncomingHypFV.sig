@@ -3,7 +3,7 @@ signature SmtLib_OwnedIncomingHypFV =
 sig
   type receipt
   val prepare : SmtReplayInvocationWork.portfolio ->
-    SmtLib_OwnedContextImpCanon.receipt_validation -> receipt
+    SmtLib_OwnedContextImpCanon.receipt -> receipt
   (* Safe inside an already active SAME Work action. Explicit unknown is
      retained; the known list alone is never a complete absence policy. *)
   val entries_for : SmtReplayInvocationWork.portfolio -> receipt ->

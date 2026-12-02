@@ -2,8 +2,7 @@
 signature SmtReplayBinderEquality =
 sig
   type arguments =
-    {scope : SmtReplayGraph.scope,
-     parent_scope : SmtReplayGraph.scope,
+    {parent_scope : SmtReplayGraph.scope,
      variables : SmtReplayGraph.node list,
      body : SmtReplayGraph.node,
      target : SmtReplayGraph.node,

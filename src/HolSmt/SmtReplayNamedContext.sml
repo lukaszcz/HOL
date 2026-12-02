@@ -50,8 +50,7 @@ struct
         SOME [left,right]=>SOME (left,right) | _=>NONE
   (* No public constructor/getter can mint a substitution witness. *)
   datatype literal_substitution=LiteralSubstitution of
-    {variable:Term.term,template:Term.term,input_limit:int,output_limit:int,
-     guard:unit -> unit}
+    {variable:Term.term,template:Term.term,input_limit:int,output_limit:int}
   datatype 'node primitive = ReflexiveName of 'node
     | Symmetry | Transitivity | Congruence | EqualityMP
     | ApplyNamedArgument of 'node | ImplicationMP
@@ -75,8 +74,8 @@ struct
       | (ApplyNamedArgument node,[proof]) => O.AP_THM proof (names node)
       | (ImplicationMP,[law,premise]) => O.MP law premise
       | (SubstituteLiteral(LiteralSubstitution
-          {variable,template,guard,...}),[equality,proof]) =>
-          (guard();O.SUBST_LITERAL variable equality template proof)
+          {variable,template,...}),[equality,proof]) =>
+          O.SUBST_LITERAL variable equality template proof
       | _ => raise invalid ()
   fun primitive names = primitive_using
     (fn () => ERR "primitive" "incorrect fixed recipe arity") names
@@ -120,13 +119,13 @@ struct
       | EqualitySyntax(left,right)=>boolSyntax.mk_eq
           (realize_shape observe left,realize_shape observe right))
   type admission =
-    {pay:IntInf.int -> unit,member:Term.term -> bool,guard:unit -> unit,
+    {pay:IntInf.int -> unit,member:Term.term -> bool,
      template_limit:int,type_work_limit:int,error:string -> exn}
   type fixed_admission =
-    {pay:IntInf.int -> unit,guard:unit -> unit,
+    {pay:IntInf.int -> unit,
      template_limit:int,type_work_limit:int,error:string -> exn}
   fun fixed_admission (admission:admission):fixed_admission =
-    {pay= #pay admission,guard= #guard admission,
+    {pay= #pay admission,
      template_limit= #template_limit admission,
      type_work_limit= #type_work_limit admission,error= #error admission}
   fun type_weight_using pay error ceiling root =
@@ -182,7 +181,6 @@ struct
                 fail "native annotations exceeded"
               val _=publish term value
           in value end
-        val _=(#guard admission) ()
     in {profile=profile} end
   (* Public admission callbacks keep their original per-inspector list.
      Only an authentic frozen block selects the persistent private store. *)
@@ -199,14 +197,14 @@ struct
      recipe, not a realized/query substitution API or a theorem intake. *)
   fun literal_substitution_preview
       (admitted:fixed_admission) profile
-      (LiteralSubstitution{variable,template,input_limit,output_limit,
-        guard=witness_guard}) equality source =
+      (LiteralSubstitution{variable,template,input_limit,output_limit})
+      equality source =
     let
-      val pay= #pay admitted val guard= #guard admitted
+      val pay= #pay admitted
       val error= #error admitted
       (* Three admission selectors, eight cap observations/calculations
          and four actual local helper closures. *)
-      val _=pay 6 val _=witness_guard()val _=guard()val _=pay 15
+      val _=pay 21
       val cap=IntInf.fromInt(#template_limit admitted)
       val input=IntInf.min(cap,IntInf.fromInt input_limit)
       val output=IntInf.min(cap,IntInf.fromInt output_limit)
@@ -301,7 +299,6 @@ struct
       val free_variables=nodes+2*combs+6*comparison
       val _=pay 4
       val _=pay(38+free_variables+2*substitution_pass+source_match)
-      val _=pay 6 val _=witness_guard()val _=guard()val _=pay 2
     in (p,HeldSyntax result)end
   fun prepare_fixed_quoted quote conclusion proof_hypotheses
       (admission:fixed_admission) profile names
@@ -363,7 +360,6 @@ struct
         val count=IntInf.fromInt (List.length hypotheses)
         val amount=portfolio+count*(count+2)+20
         val _=quote amount
-        val _=(#guard admission) ()
     in {proofs=proofs,shape=shape,hypotheses=hypotheses} end
   fun prepare_fixed_observed conclusion proof_hypotheses
       (admission:fixed_admission) profile names opcode proofs =
@@ -691,17 +687,16 @@ struct
         val _ = if null (Tag.axioms_of tag) then () else
           raise (#error admission) "policy_closed_inst"
             "unexpected schema axioms"
-        fun oracle_work [] amount = amount
-          | oracle_work (oracle::rest) amount =
+        fun oracle_check [] = ()
+          | oracle_check (oracle::rest) =
             let val _ = spend 1
                 val _ = spend (String.size oracle + 9)
                 val _ = if oracle = "DISK_THM" then () else
                   raise (#error admission) "policy_closed_inst"
                     "unexpected schema tag"
-            in oracle_work rest
-                 (amount + 2*IntInf.fromInt (String.size oracle) + 3) end
-        val tag_work = oracle_work oracles (5:IntInf.int)
-        (* Same size-first order as the compact guard. No output or Type
+            in oracle_check rest end
+        val _ = oracle_check oracles
+        (* Same size-first order as the template cap. No output or Type
            work is inferred from a caller coefficient or constructed Term. *)
         fun raw [] count = count
           | raw (current::rest) count =
@@ -777,10 +772,9 @@ struct
            an expanded graph coefficient. Repeated annotation debit above
            is cumulative and independent of the syntax cap. *)
         val _ = pay (2*IntInf.fromInt raw_nodes)
-        (* Future INST call, read/branch/write, exact empty-Hyp/tag/result
-           checks, six empty Leaves/counter/Dependency/Edge events. *)
-        val _ = pay
-          (1+tag_work+3+3+result_events)
+        (* Future INST call and the result's empty Leaves/counter/
+           Dependency/Edge events. *)
+        val _ = pay (1+result_events)
     in {shape=shape,oracles=oracles} end
   fun prepare_named_inst admission request=
     prepare_named_inst_using 6 admission request
@@ -797,7 +791,7 @@ struct
         in named_inst_matches a left andalso named_inst_matches b right end
 
   type 'node operations =
-    {guard:unit -> unit,spend:IntInf.int -> unit,key:'node -> int,
+    {spend:IntInf.int -> unit,key:'node -> int,
      type_of:'node -> Type.hol_type,view:'node -> 'node view,
      name:'node -> Term.term,check_type:Type.hol_type -> unit,
      native_limits:unit -> SmtReplayNativeContract.limits}
@@ -813,55 +807,32 @@ struct
   datatype dependency = Dependency of int * dependency_body
   and dependency_body = Leaves of int list | Union of dependency list
   datatype 'node block = Block of
-    {owner:unit ref,active:bool ref,operations:'node operations,
+    {operations:'node operations,
      names:(int,Term.term) Redblackmap.dict,
      definitions:(int,int) Redblackmap.dict,terms:Term.term vector,
      projections:Thm.thm vector,source_count:int,
      template_limit:int,variables:Term.term HOLset.set,
      next_dependency:int ref,profiles:profile_cache option ref}
-  datatype edge = Edge of
-    {owner:unit ref,theorem:Thm.thm,dependency:dependency}
-  fun active (Block {active,operations,...}) =
-    (if !active then () else raise ERR "active" "named block retired";
-     #guard operations ())
-  fun pay (block as Block {operations,...}) amount =
-    (active block;#spend operations amount;active block)
-  fun retire (Block {active,...}) = active := false
-  fun block_map block action []=(active block;[])
+  datatype edge = Edge of {theorem:Thm.thm,dependency:dependency}
+  fun pay (Block {operations,...}) amount = #spend operations amount
+  fun block_map block action []=[]
     | block_map block action (value::rest)=
         (pay block 1;action value::block_map block action rest)
-  fun block_append block [] tail=(active block;tail)
+  fun block_append block [] tail=tail
     | block_append block (value::rest) tail=
         (pay block 1;value::block_append block rest tail)
   fun name (block as Block {operations,names,...}) node =
-    let val _ = pay block 1 val key = #key operations node
-        val ty = #type_of operations node
-        val result = case Redblackmap.peek (names,key) of SOME value => value
-          | NONE => raise ERR "name" "node outside frozen block"
-        val limit=IntInf.fromInt
-          (#type_work_limit ((#native_limits operations) ()))
-        val a=type_weight_using (pay block) (ERR "name") limit ty
-        val b=type_weight_using (pay block) (ERR "name") limit
-          (Term.type_of result)
-        val _=pay block (1+a+b)
-        val _ = if Type.compare (ty,Term.type_of result)=EQUAL then () else
-          raise ERR "name" "named node type changed"
-    in active block;result end
-  fun theorem (block as Block {owner,...})
-      (Edge {owner=held,theorem,...}) =
-    (active block;if Portable.pointer_eq (owner,held) then theorem else
-       raise ERR "theorem" "proof edge belongs to another block")
-  fun clean proof =
-    let val (oracles,_) = Tag.dest_tag (Thm.tag proof)
-    in List.all (fn oracle => oracle="DISK_THM") oracles andalso
-       null (Tag.axioms_of (Thm.tag proof)) end
+    let val _ = pay block 1
+    in case Redblackmap.peek (names,#key operations node) of
+         SOME value => value
+       | NONE => raise ERR "name" "node outside frozen block" end
+  fun theorem (_:'node block) (Edge {theorem,...}) = theorem
   fun new_dependency (block as Block {next_dependency,...}) body =
     let val _=pay block 1 val id= !next_dependency
         val _=next_dependency:=id+1
     in Dependency (id,body) end
-  fun dependencies block (edge as Edge {dependency,...}) =
-    let val _=theorem block edge
-        fun collect [] _ leaves=Redblackset.listItems leaves
+  fun dependencies block (Edge {dependency,...}) =
+    let fun collect [] _ leaves=Redblackset.listItems leaves
           | collect (Dependency (id,body)::rest) visited leaves=
               (pay block 1;
                if Redblackset.member (visited,id) then
@@ -876,27 +847,23 @@ struct
         fun compare_ids (a,b)=(pay block 1;Int.compare (a,b))
     in collect [dependency] (Redblackset.empty compare_ids)
       (Redblackset.empty compare_ids) end
-  fun finish_edge (block as Block {owner,...}) dependencies proof =
-    (active block;Edge {owner=owner,theorem=proof,
-      dependency=new_dependency block (Union dependencies)})
-  fun projection (block as Block {owner,projections,...}) index =
+  fun finish_edge block dependencies proof =
+    Edge {theorem=proof,dependency=new_dependency block (Union dependencies)}
+  fun projection (block as Block {projections,...}) index =
     (pay block 1;
-     Edge {owner=owner,theorem=Vector.sub (projections,index),
+     Edge {theorem=Vector.sub (projections,index),
        dependency=new_dependency block (Leaves [index])})
   fun source (block as Block {source_count,...}) index =
-    (active block;if index>=0 andalso index<source_count then
-       projection block index else raise ERR "source" "unknown occurrence")
+    if index>=0 andalso index<source_count then
+      projection block index else raise ERR "source" "unknown occurrence"
   fun definition (block as Block {operations,definitions,...}) node =
-    (ignore (name block node);
-     case Redblackmap.peek (definitions,#key operations node) of
-         SOME index => projection block index
-       | NONE => raise ERR "definition" "node has no constructor equation")
+    case Redblackmap.peek (definitions,#key operations node) of
+        SOME index => projection block index
+      | NONE => raise ERR "definition" "node has no constructor equation"
   fun admission (block as Block {operations,variables,...}) =
-    let val _=active block val native=(#native_limits operations) ()
-        val _=active block
+    let val native=(#native_limits operations) ()
     in {pay=pay block,member=fn term=>
           (pay block 1;HOLset.member (variables,term)),
-        guard=fn()=>active block,
         template_limit= #template_limit (#semantic_limits native),
         type_work_limit= #type_work_limit native,
         error=ERR "policy_primitive"}:admission end
@@ -906,7 +873,6 @@ struct
       val _=spend 2
       val template= #template_limit admitted
       val ceiling= #type_work_limit admitted
-      fun fail ()=raise ERR "profile" "native profile lifetime changed"
       fun fresh ()=
         let
           (* Array plus 127 initialized cells, five fields and record,
@@ -927,34 +893,21 @@ struct
       val saved=case !profiles of NONE=>fresh ()
         | SOME old=>if matches old then old else fresh ()
       val _=spend 3
-      val ProfileCache {epoch,symbols,rows,...}=saved
-      (* Each pure metadata access is preceded by the SAME owning pay/
-         active guards. Its seven stamp operations are paid together;
-         there is no callback between the stamp and table access. *)
-      fun gate amount=
-        (spend (amount+7);
-         if epoch=Type.type_epoch () andalso
-             symbols=Term.term_epoch () then
-           (case !profiles of SOME actual=>
-              if Portable.pointer_eq(saved,actual) then () else fail ()
-            | NONE=>fail ())
-         else fail ())
-      fun find_rows _ []=(gate 1;NONE)
+      val ProfileCache {rows,...}=saved
+      fun find_rows _ []=(spend 1;NONE)
         | find_rows term ((held,value)::rest)=
-            (gate 2;if Portable.pointer_eq(term,held) then SOME value
+            (spend 2;if Portable.pointer_eq(term,held) then SOME value
              else find_rows term rest)
       fun find term=
-        let val _=gate 0
-            val index=SmtReplayImport.pointer_bucket_observed
+        let val index=SmtReplayImport.pointer_bucket_observed
               (#pay admitted) 2 127 term
-            val _=gate 1
+            val _=spend 1
         in find_rows term (Array.sub(rows,index)) end
       fun publish term value=
-        let val _=gate 0
-            val index=SmtReplayImport.pointer_bucket_observed
+        let val index=SmtReplayImport.pointer_bucket_observed
               (#pay admitted) 2 127 term
             (* Actual bucket read, pair, cons and array write. *)
-            val _=gate 4
+            val _=spend 4
         in Array.update(rows,index,(term,value)::Array.sub(rows,index)) end
       val _=spend 3
     in {find=find,publish=publish} end)
@@ -965,66 +918,37 @@ struct
         val inspect=block_inspector block admission
         val proofs=List.map (fn edge=>
           (pay block 2;theorem block edge)) edges
-        val prepared=prepare_fixed_using (fixed_admission admission)
+        val _=prepare_fixed_using (fixed_admission admission)
           (#profile inspect)
           (name block) recipe proofs
         val proof=primitive (name block) recipe proofs
-        val _=if matches (#shape prepared) (Thm.concl proof) andalso
-            clean proof andalso List.all (fn term=>List.exists
-              (fn held=>Portable.pointer_eq (term,held))
-              (#hypotheses prepared)) (Thm.hyp proof) then () else
-          raise ERR "policy_primitive" "fixed rule result/Hyp changed"
         val dependencies=block_map block
           (fn Edge {dependency,...}=>dependency)
           edges
     in finish_edge block dependencies proof end
   fun compact_profile block term =
-    let val admission=admission block
-        val _=pay block 0
-        val result= #profile (block_inspector block admission) term
-    in active block;result end
-  fun native_type_weight block ty =
-    let val admission=admission block
-        val _=pay block 0 val result=type_weight admission ty
-    in active block;result end
+    #profile (block_inspector block (admission block)) term
+  fun native_type_weight block ty = type_weight (admission block) ty
   fun derive_boolean block opcode edges =
     let val admission=admission block
         val inspect=block_inspector block admission
         val proofs=List.map (fn edge=>
           (pay block 2;theorem block edge)) edges
-        val prepared=prepare_boolean_using (fixed_admission admission)
+        val _=prepare_boolean_using (fixed_admission admission)
           (#profile inspect) (name block) opcode proofs
         val proof=boolean_using
           (fn()=>ERR "policy_boolean" "incorrect fixed rule arity")
           (name block) opcode proofs
-        val _=if boolean_matches (#shape prepared) (Thm.concl proof) andalso
-            clean proof andalso List.all (fn term=>List.exists
-              (fn held=>Portable.pointer_eq (term,held))
-              (#hypotheses prepared)) (Thm.hyp proof) then () else
-          raise ERR "policy_boolean" "fixed proof changed"
         val dependencies=block_map block
           (fn Edge {dependency,...}=>dependency)
           edges
     in finish_edge block dependencies proof end
-  fun execute_prepared_named_inst block substitution original
-      (prepared:{shape:named_inst_shape,oracles:string list}) =
-    let
-        val _=active block
-        val _=pay block 2
-        val result=O.INST substitution original
-        val result_tag=Thm.tag result
-        val _=if null (Thm.hyp result) andalso
-            null (Tag.axioms_of result_tag) andalso
-            #1 (Tag.dest_tag result_tag)= #oracles prepared andalso
-            named_inst_matches (#shape prepared) (Thm.concl result)
-          then () else
-          raise ERR "policy_closed_inst" "closed schema result changed"
-    in result end
+  fun execute_prepared_named_inst block substitution original =
+    (pay block 2;O.INST substitution original)
   (* SAME closed schema preflight, now usable before the first native
      assembly operation. Ordinary closed still chooses literal []. *)
   fun prepare_closed_named_inst_using block substitution original =
     let val admitted=admission block
-        val _=pay block 0
     in prepare_named_inst
           {pay=pay block,type_weight=native_type_weight block,
            member= #member admitted,
@@ -1032,8 +956,8 @@ struct
            type_work_limit= #type_work_limit admitted,error=ERR}
           {substitution=substitution,theorem=original}end
   fun closed block original =
-    let val prepared=prepare_closed_named_inst_using block [] original
-        val result=execute_prepared_named_inst block [] original prepared
+    let val _=prepare_closed_named_inst_using block [] original
+        val result=execute_prepared_named_inst block [] original
     in finish_edge block [] result end
 
   (* Only the explicit prepared route allocates this envelope. The input
@@ -1042,57 +966,32 @@ struct
      hypothesis, dependency or edge can enter this private plan. *)
   datatype 'node closed_inst_plan=ClosedInstPlan of
     {block:'node block,substitution:(Term.term,Term.term)Lib.subst,
-     original:Thm.thm,prepared:{shape:named_inst_shape,oracles:string list},
-     epoch:int,symbols:int,used:bool ref}
+     original:Thm.thm}
   fun prepare_closed_inst block {substitution,theorem}=
     let
-      (* Entry declaration data precedes the first supplied callback. *)
-      val epoch=Type.type_epoch()val symbols=Term.term_epoch()
-      val _=active block
-      (* Seven fields, envelope, ref, entry reads and final six-event
-         declaration fence. No changed epoch can be blessed at mint. *)
-      val _=pay block 17
-      val prepared=prepare_closed_named_inst_using block substitution theorem
-      val _=active block
-      val _=if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-        then ()else raise ERR "closed_inst" "declaration lifetime changed"
-    in ClosedInstPlan{block=block,substitution=substitution,original=theorem,
-      prepared=prepared,epoch=epoch,symbols=symbols,used=ref false}end
-  fun execute_closed_inst
-      (ClosedInstPlan{block,substitution,original,prepared,epoch,symbols,
-        used})=
-    let
-      val _=active block
-      (* Epoch reads/comparisons/control and actual once read/write. *)
-      val _=pay block 9
-      val _=if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-        then ()else raise ERR "closed_inst" "declaration lifetime changed"
-      val _=if !used then raise ERR "closed_inst" "used closed schema plan"
-        else used:=true
-      (* Final epoch reads/control are prepaid before the SAME sole INST.
-         The native worker and exact original edge envelope stay shared. *)
-      val _=pay block 6
-      val result=execute_prepared_named_inst block substitution original
-        prepared
-      val _=active block
-      val _=if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-        then ()else raise ERR "closed_inst" "declaration lifetime changed"
-    in finish_edge block [] result end
+      (* Three fields and the envelope. *)
+      val _=pay block 4
+      val _=prepare_closed_named_inst_using block substitution theorem
+    in ClosedInstPlan{block=block,substitution=substitution,original=theorem}
+    end
+  fun execute_closed_inst (ClosedInstPlan{block,substitution,original})=
+    finish_edge block []
+      (execute_prepared_named_inst block substitution original)
   (* One actual constructor-spine programme, with static context arguments.
      No per-call operations record, partial callback closure or body import
      is introduced by the old block specialization. *)
-  fun constructor_using active observe definition derive context node =
-    (active context;case observe node of
+  fun constructor_using observe definition derive context node =
+    case observe node of
         Constant _ => definition context node
       | Application (operator,operand) =>
           derive context Transitivity
             [definition context node,
              derive context (ApplyNamedArgument operand)
-               [constructor_using active observe definition derive
+               [constructor_using observe definition derive
                  context operator]]
-      | Atom => derive context (ReflexiveName node) [])
+      | Atom => derive context (ReflexiveName node) []
   fun constructor (block as Block {operations,...}) node =
-    constructor_using active (#view operations) definition derive block node
+    constructor_using (#view operations) definition derive block node
   fun needed_sources (block as Block {terms,source_count,...}) edge =
     let val hypotheses=Thm.hyp (theorem block edge)
         val admitted=admission block
@@ -1129,12 +1028,10 @@ struct
       val rows=copy_rows execute planned
       val terms=vector_terms (copy_terms #1 rows)
       val projections=vector_proofs (copy_proofs #2 rows)
-      val result = Block {owner=ref (),active=ref true,operations=operations,
+    in Block {operations=operations,
         names=names,definitions=indices,terms=terms,projections=projections,
         source_count=source_count,template_limit=template_limit,
-        variables=variables,next_dependency=ref 0,profiles=profiles}
-      val _ = active result
-    in result end
+        variables=variables,next_dependency=ref 0,profiles=profiles} end
 
   (* Static empty specializations preserve the old prefix exactly. These
      return the existing list and count without a new per-call context. *)
@@ -1184,31 +1081,29 @@ struct
       (operations:'node operations)
       {nodes,sources,template_limit} =
     let
-      val _ = #guard operations ()
       val native = (#native_limits operations) ()
       val native_cap = #template_limit (#semantic_limits native)
       val ceiling = IntInf.fromInt (#type_work_limit native)
       val _ = if template_limit=native_cap andalso template_limit>0 then ()
         else raise ERR "freeze" "different native compact template bound"
-      fun pay amount =
-        (#guard operations ();#spend operations amount;#guard operations ())
+      val pay = #spend operations
       fun type_work ty = type_weight_using pay (ERR "freeze") ceiling ty
       fun same_type left right =
         let val a=type_work left val b=type_work right
             val _=pay (1+a+b)
         in Type.compare (left,right)=EQUAL end
       fun compare_int (a,b) = (pay 1;Int.compare (a,b))
-      fun copy_map action []=(#guard operations ();[])
+      fun copy_map action []=[]
         | copy_map action (value::rest)=
             (pay 1;action value::copy_map action rest)
-      fun append [] tail=(#guard operations ();tail)
+      fun append [] tail=tail
         | append (value::rest) tail=(pay 1;value::append rest tail)
       fun reverse values=
-        let fun loop [] result=(#guard operations ();result)
+        let fun loop [] result=result
               | loop (value::rest) result=
                   (pay 1;loop rest (value::result))
         in loop values [] end
-      fun count [] total=(#guard operations ();total)
+      fun count [] total=total
         | count (_::rest) total=(pay 1;count rest (total+1))
       fun vector values=
         let val _=pay (IntInf.fromInt (count values 0))
@@ -1227,7 +1122,6 @@ struct
             val ty = #type_of operations node
             val _ = #check_type operations ty
             val term = #name operations node
-            val _ = #guard operations ()
             val _ = if Term.is_var term andalso
                 same_type ty (Term.type_of term) then () else
               raise ERR "freeze" "name is not a typed variable"
@@ -1238,12 +1132,10 @@ struct
             HOLset.add (variables,term)) end
       val (names,variables) = List.foldl row
         (Redblackmap.mkDict compare_int,HOLset.empty compare_names) nodes
-      fun named node =
-        (ignore (#type_of operations node);
-         Redblackmap.find (names,#key operations node))
+      fun named node = Redblackmap.find (names,#key operations node)
       val admission:admission =
         {pay=pay,member=fn term=>HOLset.member (variables,term),
-         guard= #guard operations,template_limit=template_limit,
+         template_limit=template_limit,
          type_work_limit= #type_work_limit native,error=ERR "freeze"}
       val inspect = inspector admission
       fun describe shape=describe_shape ignore_shape (#profile inspect)
@@ -1288,10 +1180,7 @@ struct
         ([],Redblackmap.mkDict compare_int,source_count) nodes
       fun realize shape=realize_shape ignore_shape shape
       fun execute shape =
-        (#guard operations ();
-         let val term=realize shape val _= #guard operations ()
-             val proof=O.ASSUME term val _= #guard operations ()
-         in (term,proof) end)
+        let val term=realize shape in (term,O.ASSUME term) end
       val planned=append facts (reverse definitions)
     in finish operations pay execute copy_map copy_map copy_map
       vector vector names variables indices source_count template_limit
@@ -1319,25 +1208,22 @@ struct
      vector_proofs:Thm.thm list -> Thm.thm vector,
      names:(int,Term.term) Redblackmap.dict,variables:Term.term HOLset.set,
      definitions:(int,int) Redblackmap.dict,source_count:int,
-     template_limit:int,planned:shape list,epoch:int,symbols:int,
+     template_limit:int,planned:shape list,
      realize:shape -> Term.term,
-     materialized:((shape * Term.term) vector * Term.term list) option ref,
-     used:bool ref}
+     materialized:((shape * Term.term) vector * Term.term list) option ref}
   fun plan_freeze operations (pay:IntInf.int -> unit) execute
       copy_rows copy_terms copy_proofs vector_terms vector_proofs
       names variables indices source_count template_limit realize planned =
     let
-      (* Nineteen fields, constructor/two refs and two epoch reads. These
-         metadata events are separate from the original macro quotation. *)
-      val _=pay 24
-      val epoch=Type.type_epoch () val symbols=Term.term_epoch ()
+      (* Sixteen fields, constructor and a ref. These metadata events are
+         separate from the original macro quotation. *)
+      val _=pay 18
     in FreezePlan{operations=operations,pay=pay,execute=execute,
       copy_rows=copy_rows,copy_terms=copy_terms,copy_proofs=copy_proofs,
       vector_terms=vector_terms,vector_proofs=vector_proofs,names=names,
       variables=variables,definitions=indices,source_count=source_count,
-      template_limit=template_limit,planned=planned,epoch=epoch,
-      symbols=symbols,realize=realize,materialized=ref NONE,
-      used=ref false}end
+      template_limit=template_limit,planned=planned,
+      realize=realize,materialized=ref NONE}end
   fun prepare_freeze operations inputs=
     freeze_using plan_freeze operations inputs
 
@@ -1346,46 +1232,30 @@ struct
      uses static functions and performs none of this setup. *)
   fun prepare_freeze_with_formals operations
       {nodes,sources,formals,template_limit}=
-    let val _= #guard operations ()
-        val _= #spend operations 6
+    let val _= #spend operations 6
         val facts=formal_freeze_facts formals
         val count=formal_freeze_count formals
     in freeze_using_sources facts count plan_freeze operations
       {nodes=nodes,sources=sources,template_limit=template_limit}end
-  fun freeze_layout(FreezePlan{operations,pay,planned,definitions,
-      source_count,epoch,symbols,used,...})=
+  fun freeze_layout(FreezePlan{pay,planned,definitions,source_count,...})=
     let
-      val _= #guard operations ()
-      (* Three immutable data fields+record, two declaration reads/two
-         comparisons/branch, and the once-state read/branch. *)
-      val _=pay 11
-      val _=if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-          then ()else raise ERR "freeze_layout" "declaration lifetime changed"
-      val _=if !used then raise ERR "freeze_layout" "used freeze plan"else ()
-      val result={shapes=planned,definitions=definitions,
-        source_count=source_count}
-      val _= #guard operations ()
-    in result end
-  fun materialize_freeze(FreezePlan{operations,pay,planned,realize,
-      materialized,epoch,symbols,used,...})=
+      (* Three immutable data fields and the record. *)
+      val _=pay 4
+    in {shapes=planned,definitions=definitions,source_count=source_count}
+    end
+  fun materialize_freeze(FreezePlan{pay,planned,realize,materialized,...})=
     let
-      val _= #guard operations ()
-      (* Epoch reads/comparisons/branch, used read/branch and cache access. *)
-      val _=pay 9
-      val _=if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-          then ()else raise ERR "materialize_freeze"
-            "declaration lifetime changed"
-      val _=if !used then raise ERR "materialize_freeze" "used freeze plan"
-        else ()
+      (* Cache access. *)
+      val _=pay 1
     in case !materialized of SOME(_,terms)=>terms | NONE=>
       let
-        (* Two captured visitors and final epoch work. The actual Term
-           construction is the original already-quoted macro incidence,
-           performed ONCE here rather than repeated before ASSUME. *)
-        val _=pay 7
+        (* Two captured visitors. The actual Term construction is the
+           original already-quoted macro incidence, performed ONCE here
+           rather than repeated before ASSUME. *)
+        val _=pay 2
         fun reverse values=
           let val _=pay 1
-              fun visit [] result=(#guard operations ();result)
+              fun visit [] result=result
                 | visit(value::rest)result=
                     (pay 2;visit rest(value::result))
           in visit values [] end
@@ -1395,36 +1265,19 @@ struct
                   val rows=Vector.fromList rows
                   (* Existing immutable rows/terms pair, SOME and write. *)
                   val _=pay 3
-                  val saved=(rows,terms)
-                  val _= #guard operations ()
-                  val _=if Type.type_epoch ()=epoch andalso
-                      Term.term_epoch ()=symbols then ()else
-                    raise ERR "materialize_freeze"
-                      "declaration lifetime changed"
-                  val _=materialized:=SOME saved
+                  val _=materialized:=SOME(rows,terms)
               in terms end
           | build(shape::rest)rows terms count=
-              let val _= #guard operations ()
-                  (* Actual list visit, row pair, two cons and count step. *)
+              let (* Actual list visit, row pair, two cons and count step. *)
                   val _=pay 5
                   val term=realize shape
-                  val _= #guard operations ()
               in build rest((shape,term)::rows)(term::terms)(count+1)end
       in build planned [] [] 0 end
     end
   fun execute_freeze(FreezePlan{operations,pay,execute,copy_rows,copy_terms,
       copy_proofs,vector_terms,vector_proofs,names,variables,definitions,
-      source_count,template_limit,planned,epoch,symbols,realize,
-      materialized,used})=
+      source_count,template_limit,planned,realize,materialized})=
     let
-      val _= #guard operations ()
-      val _=pay 8
-      val _=if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-          then ()else raise ERR "execute_freeze" "declaration lifetime changed"
-      val _=if !used then raise ERR "execute_freeze" "used freeze plan"else
-        (pay 1;used:=true)
-      (* The known final epoch/branch work is prepaid before ASSUME. *)
-      val _=pay 6
       (* Only the opt-in materialized route allocates this reader. The
          original route retains its actual execute closure unchanged. *)
       val _=pay 2
@@ -1435,41 +1288,31 @@ struct
                  scalar reader events per row, before the first ASSUME. *)
               val _=pay(4+10*IntInf.fromInt count)
               val cursor=ref 0
-              fun cached shape=
-                (#guard operations ();
-                 let val index= !cursor
-                     val (actual,term)=Vector.sub(rows,index)
-                     val _=if Portable.pointer_eq(actual,shape)then ()else
-                       raise ERR "execute_freeze" "different private row"
-                     val _=cursor:=index+1
-                     val proof=O.ASSUME term
-                     val _= #guard operations ()
-                 in (term,proof)end)
+              fun cached _=
+                let val index= !cursor
+                    val (_,term)=Vector.sub(rows,index)
+                    val _=cursor:=index+1
+                in (term,O.ASSUME term)end
           in cached end
-      val result=finish_freeze operations pay prepared_execute
+    in finish_freeze operations pay prepared_execute
         copy_rows copy_terms copy_proofs vector_terms vector_proofs names
         variables definitions source_count template_limit realize planned
-      val _= #guard operations ()
-      val _=if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-          then ()else raise ERR "execute_freeze" "declaration lifetime changed"
-    in result end
+    end
 
   (* The opaque plan retains the actual named Block and its genuine input
      edges. No caller theorem or native result can be published as an edge. *)
   datatype 'node unit_resolution_plan = UnitResolutionPlan of
-    {block:'node block,plan:dependency SmtReplayNamedClause.plan,used:bool ref}
+    {block:'node block,plan:dependency SmtReplayNamedClause.plan}
   fun prepare_unit_resolution_using aliases
       (block as Block {operations,terms,...})
       {premises,target,target_expanded,fallbacks,tree_view,
        metadata_template} =
     let
-      val _=active block
       val admitted=admission block
       val inspect=block_inspector block admitted
       val native=(#native_limits operations) ()
       fun hypothesis held=
-        let val _=active block
-            fun scan index=
+        let fun scan index=
               (pay block 1;if index=Vector.length terms then false else
                (pay block 2;
                 Portable.pointer_eq(held,Vector.sub(terms,index))orelse
@@ -1482,11 +1325,11 @@ struct
       fun constant_term node=case (#view operations) node of
           Constant term=>term
         | _=>raise ERR "unit_resolution" "constant origin changed"
-      fun count [] total=(active block;total)
+      fun count [] total=total
         | count(_::rest)total=(pay block 1;count rest(total+1))
       fun operator wanted arity node=
         let fun walk current arguments=
-              (ignore(named current);case (#view operations) current of
+              (case (#view operations) current of
                   Application(a,b)=>walk a(b::arguments)
                 | Constant term=>
                     if Term.same_const term wanted andalso
@@ -1499,12 +1342,9 @@ struct
           Constant _=>SmtReplayNamedClause.NodeConstant
         | Application pair=>SmtReplayNamedClause.NodeApplication pair
         | Atom=>SmtReplayNamedClause.NodeAtom
-      fun dependency edge=
-        let val _=theorem block edge
-            val Edge {dependency,...}=edge
-        in dependency end
+      fun dependency (Edge {dependency,...})=dependency
       val shared=
-        {guard=fn()=>active block,tick=fn()=>pay block 1,
+        {tick=fn()=>pay block 1,
          pay=pay block,future=pay block,profile= #profile inspect,
          type_weight=type_weight admitted,
          template=IntInf.fromInt(#template_limit(#semantic_limits native)),
@@ -1522,36 +1362,32 @@ struct
         {premises=premises,target=target,target_expanded=target_expanded,
          fallbacks=fallbacks}
       val _=pay block 2
-    in UnitResolutionPlan {block=block,plan=plan,used=ref false} end
+    in UnitResolutionPlan {block=block,plan=plan} end
   fun prepare_unit_resolution block options=
     prepare_unit_resolution_using [] block options
   fun prepare_unit_resolution_with_atom_aliases aliases block options=
     prepare_unit_resolution_using aliases block options
   fun execute_unit_resolution
-      (UnitResolutionPlan {block,plan,used}) =
-    let val _=active block
-        val _=pay block 1
-        val _=if !used then raise ERR "unit_resolution" "used plan" else
-          used:=true
-        val Block {operations,...}=block
+      (UnitResolutionPlan {block,plan}) =
+    let val Block {operations,...}=block
         val result=SmtReplayNamedClause.execute
-          {guard=fn()=>active block,check_type= #check_type operations,
+          {check_type= #check_type operations,
            error=ERR "unit_resolution"} plan
     in finish_edge block (#dependencies result) (#theorem result) end
 
   fun atom_model_operations
       (block as Block{operations,terms,...}) metadata_template =
     let
-      (* New-only admission setup: six fields, record and four actual
+      (* New-only admission setup: five fields, record and three actual
          callbacks/partial applications in the existing admission helper. *)
-      val _=pay block 11
+      val _=pay block 9
       val admitted=admission block
       val inspect=block_inspector block admitted
       val _=pay block 1
       val native=(#native_limits operations)()
-      (* Four local functions, three guard/key callbacks and seven partial
+      (* Four local functions, two tick/key callbacks and seven partial
          applications in the actual new operations record below. *)
-      val _=pay block 14
+      val _=pay block 13
       fun hypothesis held=
         let
           (* This scan closure is fresh at every actual Hyp observation. *)
@@ -1569,15 +1405,12 @@ struct
           Constant _=>SmtReplayNamedClause.NodeConstant
         | Application pair=>SmtReplayNamedClause.NodeApplication pair
         | Atom=>SmtReplayNamedClause.NodeAtom
-      fun dependency edge=
-        let val _=theorem block edge
-            val Edge{dependency,...}=edge
-        in dependency end
-      (* Eighteen fields and the operations record. Two native-limit
+      fun dependency (Edge{dependency,...})=dependency
+      (* Seventeen fields and the operations record. Two native-limit
          projections/conversions and the profile projection are separate. *)
-      val _=pay block 25
+      val _=pay block 24
       val shared=
-        {guard=fn()=>active block,tick=fn()=>pay block 1,
+        {tick=fn()=>pay block 1,
          pay=pay block,future=pay block,profile= #profile inspect,
          type_weight=type_weight admitted,
          template=IntInf.fromInt(#template_limit(#semantic_limits native)),
@@ -1593,91 +1426,66 @@ struct
   (* Only genuine nodes of this actual named Block enter the shared model.
      The plan has no public theorem, name, edge or dependency intake. *)
   datatype 'node atom_congruence_plan = AtomCongruencePlan of
-    {block:'node block,owner:unit ref,dependency:dependency,
-     plan:dependency SmtReplayNamedClause.congruence_plan,used:bool ref}
-  fun prepare_atom_congruence
-      (block as Block{owner,...})
-      {left,right,metadata_template} =
+    {block:'node block,dependency:dependency,
+     plan:dependency SmtReplayNamedClause.congruence_plan}
+  fun prepare_atom_congruence block {left,right,metadata_template} =
     let
-      val _=active block
       val shared=atom_model_operations block metadata_template
       (* Actual pair and alias-list cells. Unused static selectors are
          module fields, not per-call allocations or performed work. *)
       val _=pay block 2
       val plan=SmtReplayNamedClause.prepare_atom_congruence shared(left,right)
-      val _=active block
       (* Union constructor and its private counter/Dependency events.
          All dependency metadata is fixed before executing the native plan. *)
       val _=pay block 3
       val dependency=new_dependency block(Union
         (SmtReplayNamedClause.atom_congruence_dependencies plan))
-      (* Five plan fields, record/constructor and the once ref. *)
-      val _=pay block 8
-    in AtomCongruencePlan{block=block,owner=owner,dependency=dependency,
-      plan=plan,used=ref false}end
+      (* Three plan fields and record/constructor. *)
+      val _=pay block 5
+    in AtomCongruencePlan{block=block,dependency=dependency,plan=plan}end
 
   fun execute_atom_congruence
-      (AtomCongruencePlan{block,owner,dependency,plan,used}) =
+      (AtomCongruencePlan{block,dependency,plan}) =
     let
-      val _=active block
-      (* Once read/write, three execute fields/record, guard closure,
-         callback projection and error partial application, four final
-         Edge fields/record, twelve actual fixed endpoint events (four
-         dest_comb, two same_const, four destructor tuples, two pointer
-         comparisons), plus the result theorem projection. No new
-         metadata spend follows the native call. *)
-      val _=pay block 26
-      val _=if !used then raise ERR "atom_congruence" "used plan"else
-        used:=true
+      (* Two execute fields/record, callback projection and error partial
+         application, three final Edge fields/record and the result
+         theorem projection. *)
+      val _=pay block 9
       val Block{operations,...}=block
       val result=SmtReplayNamedClause.execute_atom_congruence
-        {guard=fn()=>active block,check_type= #check_type operations,
+        {check_type= #check_type operations,
          error=ERR "atom_congruence"}plan
-      val _=active block
-    in Edge{owner=owner,theorem= #theorem result,dependency=dependency}end
+    in Edge{theorem= #theorem result,dependency=dependency}end
 
   datatype 'node owned_constructor_plan=OwnedConstructorPlan of
-    {block:'node block,owner:unit ref,dependency:dependency,
-     plan:dependency SmtReplayNamedClause.constructor_plan,used:bool ref}
-  fun prepare_owned_constructor (block as Block{owner,...})
-      {node,metadata_template} =
+    {block:'node block,dependency:dependency,
+     plan:dependency SmtReplayNamedClause.constructor_plan}
+  fun prepare_owned_constructor block {node,metadata_template} =
     let
-      val _=active block
       val shared=atom_model_operations block metadata_template
       val prepared=SmtReplayNamedClause.prepare_constructor shared node
-      val _=active block
       val _=pay block 3
       val dependency=new_dependency block(Union
         (SmtReplayNamedClause.constructor_dependencies prepared))
-      val _=pay block 8
-    in OwnedConstructorPlan{block=block,owner=owner,dependency=dependency,
-      plan=prepared,used=ref false}end
+      val _=pay block 5
+    in OwnedConstructorPlan{block=block,dependency=dependency,
+      plan=prepared}end
   fun owned_constructor_model
       (OwnedConstructorPlan{block,plan,...}) =
-    (active block;pay block 2;
-     SmtReplayNamedClause.constructor_model plan)
+    (pay block 2;SmtReplayNamedClause.constructor_model plan)
   fun execute_owned_constructor
-      (OwnedConstructorPlan{block,owner,dependency,plan,used}) =
+      (OwnedConstructorPlan{block,dependency,plan}) =
     let
-      val _=active block
-      val _=pay block 26
-      val _=if !used then raise ERR "constructor" "used plan"else used:=true
+      val _=pay block 9
       val Block{operations,...}=block
       val result=SmtReplayNamedClause.execute_constructor
-        {guard=fn()=>active block,check_type= #check_type operations,
+        {check_type= #check_type operations,
          error=ERR "constructor"}plan
-      val _=active block
-    in Edge{owner=owner,theorem= #theorem result,dependency=dependency}end
+    in Edge{theorem= #theorem result,dependency=dependency}end
 
-  (* The theorem is derived once during the ordinary HolSmt theory build.
-     Active replay consumes the stored binder-free fifteen-node theorem,
+  (* The XOR schemas are derived once during the ordinary HolSmt theory
+     build. Active replay consumes the stored binder-free theorems,
      never an unmetered SPEC_ALL/load-time derived value. *)
-  datatype 'node pointwise_xor_plan=PointwiseXorPlan of
-    {block:'node block,proof:Thm.thm,
-     substitution:(Term.term,Term.term)Lib.subst,
-     prepared:{shape:named_inst_shape,oracles:string list},
-     predicted:Term.term,epoch:int,symbols:int,
-     used:bool ref}
 
   (* Four small, normally derived schemas replace a raw defining equation
      at the already-CNF SAT boundary. A single genuine constructor bridge
@@ -1686,16 +1494,11 @@ struct
     | XorNegativeOne | XorNegativeTwo
   type xor_model={conclusion:Term.term,hypotheses:Term.term list}
   datatype xor_instruction = XorClosed of
-      {original:Thm.thm,substitution:(Term.term,Term.term)Lib.subst,
-       prepared:{shape:named_inst_shape,oracles:string list}}
-    | XorPrimitive of
-      {opcode:Term.term primitive,inputs:int list,shape:shape,
-       hypotheses:Term.term list,oracles:string list}
+      {original:Thm.thm,substitution:(Term.term,Term.term)Lib.subst}
+    | XorPrimitive of {opcode:Term.term primitive,inputs:int list}
   datatype 'node fixed_xor_plan=FixedXorPlan of
-    {block:'node block,owner:unit ref,
-     constructor:'node owned_constructor_plan,
-     instructions:xor_instruction vector,output:int,
-     dependency:dependency,epoch:int,symbols:int,used:bool ref}
+    {block:'node block,constructor:'node owned_constructor_plan,
+     instructions:xor_instruction vector,output:int,dependency:dependency}
   fun xor_conclusion({conclusion,...}:xor_model)=conclusion
   fun xor_hypotheses({hypotheses,...}:xor_model)=hypotheses
   fun xor_identity value=value
@@ -1721,42 +1524,8 @@ struct
        let val _=pay block 2 val(f,x)=Term.dest_comb term
        in xor_spelling block f+xor_spelling block x end
      else raise ERR "fixed_xor" "binder in admitted XOR clause")
-  fun xor_weight block(p:profile)=
-    (pay block 5;#raw p+ #inc p+ #ann p)
-  fun xor_matching block profile(HeldSyntax term)=
-        let val _=pay block 1 val p=profile term
-            val text=xor_spelling block term
-        in 1+2*(xor_weight block p+text)end
-    | xor_matching block profile(ApplicationSyntax(a,b))=
-        (pay block 1;4+xor_matching block profile a+
-          xor_matching block profile b)
-    | xor_matching block profile(EqualitySyntax(a,b))=
-        (pay block 1;8+xor_matching block profile a+
-          xor_matching block profile b)
-  (* Only admitted, bounded binder-free compact XOR shapes reach this
-     matcher. SUBST_LITERAL may rebuild Apps, so both kernels need the
-     full comparison prepaid by xor_matching, not just pointer identity. *)
-  fun xor_matches (HeldSyntax held) actual=
-        Portable.pointer_eq(held,actual) orelse Term.aconv held actual
-    | xor_matches (ApplicationSyntax(a,b)) actual=
-        Term.is_comb actual andalso
-        let val(x,y)=Term.dest_comb actual
-        in xor_matches a x andalso xor_matches b y end
-    | xor_matches (EqualitySyntax(a,b)) actual=
-        Term.is_comb actual andalso
-        let val(f,y)=Term.dest_comb actual
-        in Term.is_comb f andalso
-          let val(c,x)=Term.dest_comb f
-          in Term.is_const c andalso
-            Term.same_const c boolSyntax.equality andalso
-            xor_matches a x andalso xor_matches b y end end
   fun xor_length block []=(pay block 1;0:IntInf.int)
     | xor_length block(_::rest)=(pay block 1;1+xor_length block rest)
-  fun xor_tag_work block [] total=(pay block 1;total)
-    | xor_tag_work block(name::rest)total=
-        let val size=IntInf.fromInt(String.size name)
-            val _=pay block(1+size)
-        in xor_tag_work block rest(total+10+2*size)end
   fun xor_clause_schema kind=case kind of
       XorPositiveOne=>HolSmtTheory.xor_cnf_pos1
     | XorPositiveTwo=>HolSmtTheory.xor_cnf_pos2
@@ -1767,14 +1536,12 @@ struct
   fun xor_clause_raw kind=case kind of XorPositiveTwo=>19 | _=>15
 
   fun prepare_fixed_xor
-      (block as Block{operations,owner,...})
+      (block as Block{operations,...})
       {node,left,right,clause,metadata_template} =
     let
-      val epoch=Type.type_epoch()val symbols=Term.term_epoch()
-      val _=active block
-      (* Admission11, nineteen local helpers, native limit observations7
-         and the two entry epoch reads. Inspector setup is separate. *)
-      val _=pay block 39
+      (* Admission9, local helpers and native limit observations7.
+         Inspector setup is separate. *)
+      val _=pay block 35
       val admitted=admission block
       val _=pay block 11
       val inspect=block_inspector block admitted
@@ -1782,17 +1549,7 @@ struct
       val limits= #semantic_limits native
       val bound=Int.min(#input_limit limits,
         Int.min(#output_limit limits,#template_limit limits))
-      fun guard()=
-        (active block;pay block 6;
-         if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols then()
-         else raise ERR "fixed_xor" "clause declaration lifetime changed")
-      (* Execution rechecks the same actual lifetime; its six metadata
-         events are prepaid by emit, not charged after earlier effects. *)
-      fun execute_guard()=
-        (active block;
-         if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols then()
-         else raise ERR "fixed_xor" "clause declaration lifetime changed")
-      fun tick()=(guard();pay block 1)
+      fun tick()=pay block 1
       fun fail text=raise ERR "fixed_xor" text
       fun same_node(a,b)=
         (pay block 3;(#key operations)a=(#key operations)b)
@@ -1828,16 +1585,16 @@ struct
         | index _ []=fail "private XOR model index"
       fun model_for slot=
         (pay block 4;index(!next-1-slot)(!models))
-      fun model_inputs []=(guard();pay block 1;[])
+      fun model_inputs []=(pay block 1;[])
         | model_inputs(slot::rest)=
             (pay block 2;model_for slot::model_inputs rest)
       fun publish model instruction=
-        let val _=guard()val _=pay block 9 val slot= !next
+        let val _=pay block 9 val slot= !next
             val _=next:=slot+1
             val _=models:=model:: !models
             val _=instructions:=instruction:: !instructions
         in slot end
-      fun emit oracles opcode inputs=
+      fun emit opcode inputs=
         let val count=xor_length block inputs
             val actual=model_inputs inputs
             val _=pay block 7
@@ -1847,30 +1604,18 @@ struct
             (* The SAME admitted output shape is materialized only as
                compact native-name metadata, before any kernel effect. *)
             val conclusion=xor_shape_term block(#shape prepared)
-            val hypotheses= #hypotheses prepared
-            val h=xor_length block hypotheses
-            val matching=xor_matching block(#profile inspect)
-              (#shape prepared)
-            val tags=xor_tag_work block oracles 7
             (* Shared primitive already quotes its native portfolio.
-               These are the additional exact shape/Hyp/tag and private
-               instruction-input/result bookkeeping observations. *)
-            val _=pay block 8
-            val _=pay block(17+4*count+matching+h*(h+2)+tags)
-            val _=case opcode of SubstituteLiteral _=>pay block 6|_=>()
-            (* Four prepared projections, inspector selector, model3
-               and instruction7. *)
-            val _=pay block 15
+               These are the private instruction-input/result, prepared
+               projection, model and instruction bookkeeping. *)
+            val _=pay block(40+4*count)
             val model={conclusion=conclusion,
-              hypotheses=hypotheses}:xor_model
-            val instruction=XorPrimitive{opcode=opcode,inputs=inputs,
-              shape= #shape prepared,hypotheses=hypotheses,oracles=oracles}
-        in publish model instruction end
+              hypotheses= #hypotheses prepared}:xor_model
+        in publish model(XorPrimitive{opcode=opcode,inputs=inputs})end
       val _=pay block 1
-      val reversed=emit [] Symmetry[0]
+      val reversed=emit Symmetry[0]
       fun prepare_clause kind=
         let
-          val _=guard()val _=pay block 4
+          val _=pay block 4
           val original=xor_clause_schema kind
           val statement=Thm.concl original
           val _=pay block 3
@@ -1908,7 +1653,7 @@ struct
           val _=pay block 22
           val substitution=[{redex=x,residue=left_name},
             {redex=y,residue=right_name}]
-          val prepared=prepare_named_inst_using 0
+          val _=prepare_named_inst_using 0
             {pay=pay block,type_weight=native_type_weight block,
              member= #member admitted,template_limit=bound,
              type_work_limit= #type_work_limit native,error=ERR}
@@ -1927,18 +1672,12 @@ struct
           val _=pay block(18+expected+combs+9*comparison)
           val predicted=Term.subst substitution statement
           val _=pay block 8
-          val predicted_profile=(#profile inspect)predicted
-          val _=pay block(6* #raw predicted_profile+
-            2* #ann predicted_profile+2*spelling)
-          val _=if named_inst_matches(#shape prepared)predicted then()else
-            fail "fixed XOR clause prediction differs"
           (* Closed action/model constructors8, and its interpreter's
              vector/branch/write/loop bookkeeping8. *)
           val _=pay block 16
           val closed=publish
             {conclusion=predicted,hypotheses=[]}
-            (XorClosed{original=original,substitution=substitution,
-              prepared=prepared})
+            (XorClosed{original=original,substitution=substitution})
           (* The owned name is a genuine Boolean variable and must occur
              once in this compact literal template. SUBST consumes the
              small constructor equality directly, never a full-clause EQ. *)
@@ -1950,23 +1689,21 @@ struct
               (pay block 2;boolSyntax.mk_neg named)else named
           val _=pay block 3
           val template=boolSyntax.mk_disj(literal,tail)
-          (* Five witness fields/record/constructor7 and actual native
-             limit projections2; the oracle selector is separate. *)
-          val _=pay block 9
+          (* Four witness fields/record/constructor6 and actual native
+             limit projections2. *)
+          val _=pay block 8
           val witness=LiteralSubstitution{variable=named,template=template,
             input_limit= #input_limit limits,
-            output_limit= #output_limit limits,guard=execute_guard}
-          val _=pay block 1
-            (* Two argument cons cells and its primitive constructor. *)
-            val _=pay block 3
-        in emit(#oracles prepared)(SubstituteLiteral witness)
-          [reversed,closed]end
+            output_limit= #output_limit limits}
+          (* Two argument cons cells and its primitive constructor. *)
+          val _=pay block 3
+        in emit(SubstituteLiteral witness)[reversed,closed]end
       val output=prepare_clause clause
       (* The actual callback accumulator ref; no unrequested law or list. *)
       val _=pay block 1
       val callback_types=ref([]:Type.hol_type list)
       fun annotations term=
-        let val _=guard()val _=pay block 6
+        let val _=pay block 6
             val ty=Term.type_of term
             val _=callback_types:=ty:: !callback_types
         in if Term.is_comb term then
@@ -1975,19 +1712,19 @@ struct
           else(pay block 2;if Term.is_var term then()else
             (pay block 2;if Term.is_const term then()else
               fail "binder in compact XOR transport model"))end
-      fun collect []=(guard();pay block 1)
+      fun collect []=pay block 1
         | collect((model:xor_model)::rest)=
             (pay block 2;annotations(#conclusion model);
              collect_hypotheses(#hypotheses model);collect rest)
-      and collect_hypotheses []=(guard();pay block 1)
+      and collect_hypotheses []=pay block 1
         | collect_hypotheses(term::rest)=
             (pay block 1;annotations term;collect_hypotheses rest)
-      fun collect_originals []=(guard();pay block 1)
+      fun collect_originals []=pay block 1
         | collect_originals(term::rest)=
             (pay block 1;annotations term;collect_originals rest)
       val _=collect_originals(!originals)
       val _=collect(!models)
-      fun collect_templates []=(guard();pay block 1)
+      fun collect_templates []=pay block 1
         | collect_templates(XorPrimitive{opcode,inputs,...}::rest)=
             (pay block 1;collect(model_inputs inputs);
              (case opcode of SubstituteLiteral(LiteralSubstitution
@@ -2002,38 +1739,28 @@ struct
         {visit=tick,type_weight=native_type_weight block,
          ceiling=IntInf.fromInt(#type_work_limit native),
          error=ERR "fixed_xor"}(!callback_types)
-      fun check []=(guard();pay block 1)
+      fun check []=pay block 1
         | check(ty::rest)=
-            (pay block 2;guard();(#check_type operations)ty;guard();check rest)
+            (pay block 2;(#check_type operations)ty;check rest)
       val _=check(!callback_types)
-      fun reverse [] result=(guard();pay block 1;result)
+      fun reverse [] result=(pay block 1;result)
         | reverse(value::rest)result=
             (pay block 2;reverse rest(value::result))
       val ordered=reverse(!instructions)[]
       val _=pay block(7+IntInf.fromInt(!next-1))
       val programme=Vector.fromList ordered
       val OwnedConstructorPlan{dependency,...}=constructor
-      (* All result-array/selection/check/publication bookkeeping is
-         quoted before the shared constructor or any INST/native step. *)
-      (* Entry epochs6/once3/vector-length1/array-size1, array header
-         and cells(1+next), three helpers, initial slot2, final epochs6,
-         output lookup2 and genuine Edge5. *)
-      val _=pay block 3
-      val _=pay block(30+IntInf.fromInt(!next))
-      val _=guard()
-      val _=pay block 12
-    in FixedXorPlan{block=block,owner=owner,constructor=constructor,
-      instructions=programme,output=output,dependency=dependency,
-      epoch=epoch,symbols=symbols,used=ref false}end
+      (* All result-array/selection/publication bookkeeping is quoted
+         before the shared constructor or any INST/native step:
+         vector-length1/array-size1, array header and cells(1+next),
+         three helpers, initial slot2, output lookup2 and the Edge. *)
+      val _=pay block(14+IntInf.fromInt(!next))
+    in FixedXorPlan{block=block,constructor=constructor,
+      instructions=programme,output=output,dependency=dependency}end
 
   fun execute_fixed_xor(FixedXorPlan
-      {block,owner,constructor,instructions,output,dependency,
-       epoch,symbols,used}) =
+      {block,constructor,instructions,output,dependency}) =
     let
-      val _=active block
-      val _=if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-        then()else raise ERR "fixed_xor" "clause declaration lifetime changed"
-      val _=if !used then raise ERR "fixed_xor" "used plan"else used:=true
       val count=Vector.length instructions
       val proofs=Array.array(count+1,NONE:Thm.thm option)
       fun result index=case Array.sub(proofs,index)of SOME proof=>proof
@@ -2043,28 +1770,13 @@ struct
       val _=Array.update(proofs,0,SOME bridge)
       fun run index=if index=count then()else
         let
-          val _=active block
           val proof=case Vector.sub(instructions,index)of
-              XorClosed{original,substitution,prepared}=>
+              XorClosed{original,substitution}=>
                 execute_prepared_named_inst block substitution original
-                  prepared
-            | XorPrimitive{opcode,inputs=indices,shape,hypotheses,oracles}=>
-                let val proof=primitive xor_identity opcode(inputs indices)
-                    val tag=Thm.tag proof
-                    val _=if xor_matches shape(Thm.concl proof)andalso
-                        null(Tag.axioms_of tag)andalso
-                        #1(Tag.dest_tag tag)=oracles andalso
-                        List.all(fn term=>List.exists
-                          (fn held=>Portable.pointer_eq(term,held))
-                          hypotheses)(Thm.hyp proof)then()else
-                      raise ERR "fixed_xor" "native transport result changed"
-                in proof end
-          val _=active block
+            | XorPrimitive{opcode,inputs=indices}=>
+                primitive xor_identity opcode(inputs indices)
           val _=Array.update(proofs,index+1,SOME proof)
         in run(index+1)end
       val _=run 0
-      val _=active block
-      val _=if Type.type_epoch()=epoch andalso Term.term_epoch()=symbols
-        then()else raise ERR "fixed_xor" "clause declaration lifetime changed"
-    in Edge{owner=owner,theorem=result output,dependency=dependency}end
+    in Edge{theorem=result output,dependency=dependency}end
 end

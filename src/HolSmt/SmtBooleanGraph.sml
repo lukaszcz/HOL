@@ -22,9 +22,7 @@ struct
        cache_hits:IntInf.int,cache_misses:IntInf.int,
        selected_proof_returns:IntInf.int}
     fun with_boolean_statistics action =
-      let val _ = case !(focus_meter ()) of NONE => () | SOME _ =>
-            raise ERR "with_boolean_statistics" "observation reentry"
-          val fields : focus_meter =
+      let val fields : focus_meter =
             {first_insertions=ref 0,focus_visits=ref 0,cache_hits=ref 0,
              cache_misses=ref 0,selected_proof_returns=ref 0}
           val _ = focus_meter () := SOME fields

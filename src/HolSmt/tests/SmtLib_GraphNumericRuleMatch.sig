@@ -33,13 +33,11 @@ sig
   val instance_condition_for : SmtReplayInvocationWork.portfolio ->
     instance -> int -> {node : SmtReplayGraph.node,
       child : SmtReplayGraph.closure_child,traversal : SmtReplayGraph.scope}
-  val instance_target_for : SmtReplayInvocationWork.portfolio -> instance ->
+  val instance_target_for : instance ->
     {node : SmtReplayGraph.node,child : SmtReplayGraph.closure_child,
      caller : SmtReplayGraph.scope,traversal : SmtReplayGraph.scope}
-  val instance_fact_for : SmtReplayInvocationWork.portfolio -> instance
-    -> SmtReplayProof.closed_fact
-  val validate_for : SmtReplayInvocationWork.portfolio -> matched -> unit
-  val describe_for : SmtReplayInvocationWork.portfolio -> matched ->
+  val instance_fact_for : instance -> SmtReplayProof.closed_fact
+  val describe_for : matched ->
     {rule : Thm.thm,rule_index : int,terminal : terminal,
      type_bindings : (Type.hol_type * Type.hol_type) list,
      arguments : (SmtReplayGraph.node * SmtReplayGraph.node) list,
@@ -78,24 +76,19 @@ sig
   val instance_condition_with_policy_for : SmtReplayInvocationWork.portfolio ->
     policy_instance -> int -> {node : SmtReplayGraph.node,
       child : SmtReplayGraph.closure_child,traversal : SmtReplayGraph.scope}
-  val instance_target_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    policy_instance ->
+  val instance_target_with_policy_for : policy_instance ->
     {node : SmtReplayGraph.node,child : SmtReplayGraph.closure_child,
      caller : SmtReplayGraph.scope,traversal : SmtReplayGraph.scope}
-  val instance_fact_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    policy_instance
-    -> SmtReplayProof.closed_fact
-  val validate_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    policy_matched -> unit
-  val describe_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    policy_matched ->
+  val instance_fact_with_policy_for : policy_instance ->
+    SmtReplayProof.closed_fact
+  val describe_with_policy_for : policy_matched ->
     {rule : Thm.thm,rule_index : int,terminal : terminal,
      type_bindings : (Type.hol_type * Type.hol_type) list,
      arguments : (SmtReplayGraph.node * SmtReplayGraph.node) list,
      conditions : SmtReplayGraph.node list,
      missing_arguments : SmtReplayGraph.node list,
      target : SmtReplayGraph.node,output : profile option}
-  val instance_native_contract_for : SmtReplayInvocationWork.portfolio ->
-    policy_instance -> SmtReplayNativeContract.contract
+  val instance_native_contract_for : policy_instance ->
+    SmtReplayNativeContract.contract
 
 end

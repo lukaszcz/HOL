@@ -83,10 +83,7 @@ struct
           dependencies := edge :: !dependencies;P.theorem block edge end
       val target_bridge = constructor target
       fun expose (node,edge) =
-        let val _ = if Term.aconv (Thm.concl (P.theorem block edge))
-                (P.name block node) then () else raise ERR "assemble"
-                  "wrong named premise endpoint"
-            val theorem = Thm.EQ_MP (constructor node) (P.theorem block edge)
+        let val theorem = Thm.EQ_MP (constructor node) (P.theorem block edge)
             val _ = dependencies := edge :: !dependencies
         in (node,theorem) end
       val exposed = List.map expose premises

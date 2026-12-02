@@ -98,10 +98,9 @@ sig
      profiles:SmtReplayGraph.policy_opaque_profile list,
      check_type:Type.hol_type -> unit} -> preparation
 
-  (* These operations own one SAME Work action. Even empty/warmed reads
-     check expected owner before actual packet/Value backing. The returned
-     edge is a compact named theorem, not an expanded original Source
-     theorem or a binder/Clause/specialization proof permission. *)
+  (* These operations own one SAME Work action. The returned edge is a
+     compact named theorem, not an expanded original Source theorem or a
+     binder/Clause/specialization proof permission. *)
   (* Explicit composition of the SAME retained-specialization, scoped
      binder and native-raw clause programmes. Each unfinished programme
      still leaves the whole invocation as typed Needs before inference. *)
@@ -120,5 +119,4 @@ sig
     Z3_GraphProofParser.proof_id ->
     {block:SmtReplayOwnedValueProof.block,node:SmtLib_GraphParserValue.value,
      edge:SmtReplayOwnedValueProof.edge}
-  val close : invocation -> unit
 end

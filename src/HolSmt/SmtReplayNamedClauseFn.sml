@@ -18,7 +18,7 @@ struct
   datatype 'node node_view = NodeAtom | NodeConstant
     | NodeApplication of 'node * 'node
   type ('node,'tree,'edge,'dependency,'input) operations =
-    {guard:unit -> unit,tick:unit -> unit,
+    {tick:unit -> unit,
      pay:IntInf.int -> unit,future:IntInf.int -> unit,
      profile:Term.term -> profile,type_weight:Type.hol_type -> IntInf.int,
      template:IntInf.int,metadata_template:SmtReplayResourcePolicy.limit,
@@ -31,7 +31,7 @@ struct
      theorem:'edge -> 'input,definition:'node -> 'edge,
      dependency:'edge -> 'dependency}
   type ('node,'edge,'dependency,'input) congruence_operations =
-    {guard:unit -> unit,tick:unit -> unit,
+    {tick:unit -> unit,
      pay:IntInf.int -> unit,future:IntInf.int -> unit,
      profile:Term.term -> profile,type_weight:Type.hol_type -> IntInf.int,
      template:IntInf.int,metadata_template:SmtReplayResourcePolicy.limit,
@@ -51,10 +51,6 @@ sig
   type ('node,'tree,'edge) request
   val clause_mode : bool
   val constructor_mode : bool
-  val same_final : Term.term * Term.term -> bool
-  val guard :
-    ('node,'tree,'edge,'dependency) operations ->
-    unit -> unit
   val tick :
     ('node,'tree,'edge,'dependency) operations ->
     unit -> unit
@@ -135,7 +131,6 @@ struct
       List.all (fn oracle => oracle = "DISK_THM") oracles andalso
       List.null (Tag.axioms_of (read_tag theorem))
     end
-  fun clean theorem = clean_using Thm.tag theorem
   datatype operation =
       PRInput of Native.input
     | PRAssume of Term.term
@@ -158,18 +153,17 @@ struct
   type model =
     {conclusion:Term.term,hypotheses:Term.term list}
   datatype 'dependency plan = Plan of
-    {programme:(operation * model) vector,final:int,target:Term.term,
+    {programme:(operation * model) vector,final:int,
      dependencies:'dependency list,types:Type.hol_type list}
   fun finish_preparation
-      valid tick pay future profile weight port fail
-      observed_terms verification operations
-      dependencies type_ports index target_name final =
+      tick pay profile port fail
+      observed_terms operations
+      dependencies type_ports index final =
     let
         (* No proof/callback has run. Scan only already bounded compact
            Term ports; retain actual operator/partial-function Type ports
            as well as result Types for the external admission callback. *)
         val observed=ref([]:Term.term list)
-        val largest_name=ref(0:IntInf.int)
         fun forest term=
           (tick();if List.exists(fn held=>
              (tick();Portable.pointer_eq(term,held)))(!observed)then ()else
@@ -182,42 +176,24 @@ struct
                 fail "binder in actual compact Type callback forest"
               else if Term.is_var term then
                 let val text= #1(Term.dest_var term)
-                    val amount=IntInf.fromInt(String.size text)
-                    val _=pay(1+amount)
-                in largest_name:=IntInf.max(!largest_name,amount)end
+                in pay(1+IntInf.fromInt(String.size text))end
               else ()end)
         val _=List.app forest(!observed_terms)
-        (* EXP builds fresh application cells. Comparisons below are
-           admitted binder-free compact comparisons in BOTH kernels,
-           including worst-case failed Hyp membership comparisons. *)
-        val _=future((1+ !largest_name)* !verification)
-        val _=valid()
     in Plan {programme=Vector.fromList(List.rev(!operations)),
-      final=index final,target=target_name,dependencies= !dependencies,
+      final=index final,dependencies= !dependencies,
       types=List.rev(!type_ports)} end
-  fun constructor_value node borrowed definition same named node_view
-      constant_term application compose apply_argument recurse expression
-      (error:string -> exn) =
-             let val direct=borrowed(definition node)
-                 val(a,b)=boolSyntax.dest_eq(expression direct)
-                 val _=if same a(named node)then ()else
-                   raise error "definition names another actual node"
-                 val value=case node_view node of NodeConstant=>
-                       if same b(constant_term node)then direct
-                       else raise error "constant definition changed"
-                   | NodeApplication(f,x)=>
-                       let val expected=application(named f)(named x)
-                           val _=if same b expected then ()else
-                             raise error "application definition changed"
-                       in compose direct(apply_argument(recurse f)
-                           (named x))end
-                   | _=>raise error "nonconstructor definition requested"
-             in value end
+  fun constructor_value node borrowed definition named node_view
+      compose apply_argument recurse (error:string -> exn) =
+    let val direct=borrowed(definition node)
+    in case node_view node of NodeConstant=>direct
+      | NodeApplication(f,x)=>
+          compose direct(apply_argument(recurse f)(named x))
+      | _=>raise error "nonconstructor definition requested"
+    end
   fun prepare_using aliases
       (operations:('node,'tree,'edge,'dependency) Request.operations)
       (request:('node,'tree,'edge) Request.request) =
     let
-        val valid=Request.guard operations
         val tick=Request.tick operations
         val pay=Request.pay operations
         val future=Request.future operations
@@ -317,7 +293,6 @@ struct
           in if Type.compare(Term.type_of term,Type.bool)=EQUAL then term
             else fail "actual clause node is not Boolean"end
         val observed_terms=ref([]:Term.term list)
-        val verification=ref(0:IntInf.int)
         val operations=ref([]:
           (operation * model)list)
         val count=ref 0
@@ -350,14 +325,6 @@ struct
               val _=if native_rule then
                 let val number=IntInf.fromInt(List.length measured)
                     val _=add amount
-                    val largest=List.foldl(fn(term,total)=>
-                      IntInf.max(total,weight(profile term)))0 measured
-                    val comparisons=List.foldl(fn(term,total)=>
-                      total+2+largest+weight(profile term))0 hypotheses
-                    (* Actual fixed-rule Hyp comes only from incoming /
-                       introduced Hyp, even on a model-check failure. *)
-                    val _=verification:= !verification+2+2*weight result+
-                      number*comparisons
                 in future(amount+number*(number+2)+20)end
                 else input_shape result
               val _=port(Term.type_of conclusion)
@@ -454,9 +421,9 @@ struct
              let val value=if Request.constructor_mode andalso
                      (case node_view node of NodeAtom=>true|_=>false)then
                        reflexive(named node)
-                   else constructor_value node borrowed definition same
-                     named node_view constant_term application compose
-                     apply_argument constructor expr error
+                   else constructor_value node borrowed definition
+                     named node_view compose apply_argument constructor
+                     error
                  val _=constructor_memo:=(node,value):: !constructor_memo
              in value end)
         (* Only the opt-in raw path has aliases. The actual compact
@@ -538,14 +505,10 @@ struct
                  | _=>fail "recorded OR arity changed"))
         val _=if null premises then fail "empty ordered resolution"else()
         fun input_clause{tree,edge}=
-          let val value=borrowed edge
-              val _=if Portable.pointer_eq(expr value,boolean(root tree))
-                then ()else fail "edge is not this actual clause root"
-              val equality=bridge tree
-          in(tree,equality_mp equality value)end
+          (tree,equality_mp(bridge tree)(borrowed edge))
         val inputs=List.map input_clause premises
-        val target_bridge=bridge target
-        val target_name=boolean(root target)
+        (* The target's constructor bridge stays in the dependencies. *)
+        val _=bridge target
         val expanded=case target_expanded of NONE=>target|SOME tree=>
           if same_node(root tree,root target) then tree else
             fail "expanded target has another actual root"
@@ -662,54 +625,41 @@ struct
                 (union(hyps value)(hyps incoming))[value,incoming][]
           in emit(PRFirst(index joined))(expr value)(hyps joined)[joined][]end
         val final=List.foldl retain result inputs
-        val _=if same(expr final)target_name andalso
-            List.all(hypothesis)(hyps final)
-          then ()else fail "final compact result or hypotheses changed"
-        val _=ignore target_bridge
-        val _=valid()
+        val _=if List.all(hypothesis)(hyps final)
+          then ()else fail "final compact hypotheses changed"
           in finish_preparation
-                valid tick pay future profile weight port fail
-                observed_terms verification operations
-                dependencies type_ports index target_name final end
+                tick pay profile port fail
+                observed_terms operations
+                dependencies type_ports index final end
         else if Request.constructor_mode then
           let
               val node=Request.node_input request
               val final=constructor node
-              val target_name=expr final
-              val result_profile=profile target_name
-              (* The extra final comparison is a fully bounded compact
-                 comparison, included in the SAME naming/geometry quote.
-                 No expanded query operand is reconstructed or matched. *)
-              val _=verification:= !verification+2+2*weight result_profile
               val _=if List.all(hypothesis)(hyps final)then ()else
                 fail "final constructor hypotheses changed"
-              val _=valid()
           in finish_preparation
-                valid tick pay future profile weight port fail
-                observed_terms verification operations
-                dependencies type_ports index target_name final end
+                tick pay profile port fail
+                observed_terms operations
+                dependencies type_ports index final end
         else
           let val(source,target)=Request.pair_input request
               val final=congruent source target
-              val target_name=expr final
               val _=if List.all(hypothesis)(hyps final)then ()else
                 fail "final compact equality hypotheses changed"
-              val _=valid()
           in finish_preparation
-                valid tick pay future profile weight port fail
-                observed_terms verification operations
-                dependencies type_ports index target_name final end
+                tick pay profile port fail
+                observed_terms operations
+                dependencies type_ports index final end
     end
-  fun execute {guard=valid,check_type,error}
-      (Plan {programme,final,target,dependencies,types}) =
+  fun execute {check_type,error}
+      (Plan {programme,final,dependencies,types}) =
     let
-          val _=List.app(fn ty=>(valid();check_type ty;valid()))types
+          val _=List.app check_type types
           val values=Array.array(Vector.length programme,NONE:Thm.thm option)
           fun proof index=case Array.sub(values,index)of SOME value=>value
             | NONE=>raise error "forward proof input"
-          fun execute(index,(operation,model:model))=
-            let val _=valid()
-                val value=case operation of PRInput held=>Native.read held
+          fun execute(index,(operation,_))=
+            let val value=case operation of PRInput held=>Native.read held
                   | PRAssume term=>SmtReplayRuleObservation.ASSUME term
                   | PRReflexive term=>SmtReplayRuleObservation.REFL term
                   | PRReverse a=>SmtReplayRuleObservation.SYM(proof a)
@@ -739,21 +689,9 @@ struct
                   | PRJoin(a,b)=>SmtReplayRuleObservation.CONJ
                       (proof a)(proof b)
                   | PRFirst a=>SmtReplayRuleObservation.CONJUNCT1(proof a)
-                val _=valid()
-                fun same a b=Portable.pointer_eq(a,b)orelse Term.aconv a b
-                val _=if clean value andalso
-                    same(Thm.concl value)(#conclusion model)andalso
-                    List.all(fn term=>List.exists(fn held=>same term held)
-                      (#hypotheses model))(Thm.hyp value)then ()else
-                  raise error
-                    "actual fixed rule result or hypotheses changed"
             in Array.update(values,index,SOME value)end
           val _=Vector.appi execute programme
-          val result=proof final
-          val _=if Request.same_final(Thm.concl result,target)then ()else
-            raise error "named final pointer changed"
-          val _=valid()
-    in {theorem=result,dependencies=dependencies} end
+    in {theorem=proof final,dependencies=dependencies} end
 end
 
 functor SmtReplayClauseRequestFn(Native:SmtReplayNamedClauseInput) =
@@ -767,9 +705,6 @@ struct
      target_expanded:'tree option,fallbacks:'tree list}
   val clause_mode=true
   val constructor_mode=false
-  val same_final=Portable.pointer_eq
-  fun guard (ports:('node,'tree,'edge,'dependency) operations)=
-    #guard ports
   fun tick (ports:('node,'tree,'edge,'dependency) operations)=
     #tick ports
   fun pay (ports:('node,'tree,'edge,'dependency) operations)=
@@ -824,12 +759,6 @@ struct
   type ('node,'tree,'edge) request = 'node * 'node
   val clause_mode=false
   val constructor_mode=false
-  fun same_final(actual,expected)=
-    let val(a,b)=boolSyntax.dest_eq actual
-        val(x,y)=boolSyntax.dest_eq expected
-    in Portable.pointer_eq(a,x) andalso Portable.pointer_eq(b,y)end
-  fun guard (ports:('node,'tree,'edge,'dependency) operations)=
-    #guard ports
   fun tick (ports:('node,'tree,'edge,'dependency) operations)=
     #tick ports
   fun pay (ports:('node,'tree,'edge,'dependency) operations)=
@@ -881,10 +810,6 @@ struct
   type ('node,'tree,'edge) request = 'node
   val clause_mode=false
   val constructor_mode=true
-  fun same_final(actual,expected)=
-    Portable.pointer_eq(actual,expected)orelse Term.aconv actual expected
-  fun guard (ports:('node,'tree,'edge,'dependency) operations)=
-    #guard ports
   fun tick (ports:('node,'tree,'edge,'dependency) operations)=
     #tick ports
   fun pay (ports:('node,'tree,'edge,'dependency) operations)=

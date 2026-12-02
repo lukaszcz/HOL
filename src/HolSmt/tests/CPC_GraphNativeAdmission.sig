@@ -11,12 +11,6 @@ sig
     {graph : SmtReplayGraph.graph,scope : SmtReplayGraph.scope,
      proof : CPC_ProofParser.graph_proof,sources : SmtReplaySource.sources,
      template_limit : int,check_type : Type.hol_type -> unit} -> plan
-  val validate : plan -> unit
-  val bind : plan -> {graph : SmtReplayGraph.graph,
-    scope : SmtReplayGraph.scope,proof : CPC_ProofParser.graph_proof,
-    sources : SmtReplaySource.sources,template_limit : int,
-    check_type : Type.hol_type -> unit} -> unit
-  val recheck_bound : plan -> unit
   val root : plan -> fact
   val roots : plan -> SmtReplayGraph.node list
   val obligations : plan -> (int * SmtReplayGraph.node) list

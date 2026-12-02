@@ -8,7 +8,7 @@ sig
       {theorem:Thm.thm,
        dependencies:SmtReplayOwnedValueProof.source_lineage list}
     | RealizationNeeds of SmtReplayValueRealization.requirement list
-  (* Outside an action. Actual Work/query/packet headers precede adoption.
+  (* Outside an action. The packet is adopted once its contents are read.
      ReplayNeeds retains caller packet ownership. No Source is fabricated. *)
   val prepare_with_policy : SmtReplayInvocationWork.portfolio ->
     SmtLib_GraphPreprocess.graph_query ->
@@ -17,7 +17,7 @@ sig
      native_contract:SmtReplayNativeContract.contract,
      profiles:SmtReplayGraph.policy_opaque_profile list,
      check_type:Type.hol_type -> unit} -> preparation
-  (* Outside an action, once only. Genuine RealizationNeeds retains the
+  (* Outside an action. Genuine RealizationNeeds retains the
      live invocation until close. Success returns exact original Goal and
      allowed canonical Source hypotheses, then closes receiver and packet. *)
   val finish_with_policy : SmtReplayInvocationWork.portfolio ->

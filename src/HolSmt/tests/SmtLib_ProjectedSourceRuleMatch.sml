@@ -9,7 +9,6 @@ struct
   structure C=SmtLib_OwnedNamedContextSeeds
   structure Scope=SmtReplayOwnedScopeReceipt
   val _=SmtLib_OwnedNamedContextSeeds.projected_rule_for
-  val _=SmtReplayOwnedScopeReceipt.validate_lifetime_for
   val ERR=Feedback.mk_HOL_ERR "SmtLib_ProjectedSourceRuleMatch"
   datatype terminal=Equality | Positive | Negative
   type profile={raw:IntInf.int,inc:IntInf.int,ann:IntInf.int}
@@ -17,10 +16,8 @@ struct
     shape:shape,profile:profile,binding:int option}
   and shape=Atom | App of tree*tree | Lam of tree*tree
   datatype phase=Fresh | Compiled | Retired
-  datatype owner=Owner of {marker:unit ref,work:W.portfolio,
-    graph:G.graph,root:G.scope,sources:S.sources,limits:W.limits,
-    rules:C.projected_rule list,frame:Scope.receipt,scope:G.scope,
-    epoch:int,symbols:int,phase:phase ref}
+  datatype owner=Owner of {work:W.portfolio,graph:G.graph,limits:W.limits,
+    rules:C.projected_rule list,phase:phase ref}
   datatype operation=Specialize of tree | Select of bool | Undisch
   datatype schema=Schema of {owner:owner,source:C.projected_rule,
     whole:tree,left:tree,right:tree option,binders:tree list,
@@ -39,40 +36,11 @@ struct
   fun close (Owner {work,phase,...})=(phase:=Retired;W.close work)
   fun protect owner operation=operation () handle primary=>
     (close owner;raise primary)
-  fun active (Owner {work,graph,root,sources,limits,rules,frame,scope,
-                      epoch,symbols,phase,...})=
-    (if !phase<>Retired then () else raise ERR "active" "retired owner";
-     W.validate work graph root sources limits;
-     Scope.validate_lifetime_for work frame;
-     G.validate_scope graph scope;
-     if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then ()
-       else raise ERR "active" "declaration retirement changed";
-     List.app (fn source=>ignore (C.projected_rule_for work source)) rules)
-  fun expected work (owner as Owner {work=held,...})=
-    ((if Portable.pointer_eq (work,held) then active owner else
-        raise ERR "expected" "foreign expected Work")
-     handle primary=>(W.close work;raise primary))
-  fun call owner operation=
-    (active owner;let val value=operation () in active owner;value end)
-  fun tick (owner as Owner {work,...}) n=
-    (active owner;W.spend work n;active owner)
+  fun tick (Owner {work,...}) n=W.spend work n
   fun begin work rules=
-    let val sources=W.original_sources work
-        val graph=S.owning_graph sources val root=S.owning_scope sources
-        val first=case rules of []=>raise ERR "begin" "empty Source rules"
-          | source::_=>C.projected_rule_for work source
-        val frame= #frame first
-        val scope= #scope (Scope.description_for work frame)
-        val _=List.app (fn source=>
-          let val d=C.projected_rule_for work source
-          in if Portable.pointer_eq (#frame d,frame) then () else
-            raise ERR "begin" "Source rules have different actual frames"
-          end) rules
-        val owner=Owner {marker=ref (),work=work,graph=graph,root=root,
-          sources=sources,limits=W.semantic_limits work,rules=rules,
-          frame=frame,scope=scope,epoch=Type.type_epoch (),
-          symbols=Term.term_epoch (),phase=ref Fresh}
-    in active owner;owner end
+    (if null rules then raise ERR "begin" "empty Source rules" else ();
+     Owner {work=work,graph=S.owning_graph (W.original_sources work),
+       limits=W.semantic_limits work,rules=rules,phase=ref Fresh})
     handle primary=>(W.close work;raise primary)
   fun add (a:profile) (b:profile):profile=
     {raw= #raw a+ #raw b,inc= #inc a+ #inc b,ann= #ann a+ #ann b}
@@ -95,25 +63,24 @@ struct
   fun tree owner value=
     let val next=ref 0
         fun find bound variable=case bound of []=>NONE
-          | (v,id)::rest=>if call owner
-              (fn()=>Term.term_eq v variable) then SOME id
+          | (v,id)::rest=>if Term.term_eq v variable then SOME id
               else find rest variable
         fun walk bound value=
           let val _=tick owner 1
-              val ty=call owner (fn()=>Term.type_of value)
+              val ty=Term.type_of value
               val ann=type_weight owner ty
               val base:profile={raw=1,inc=1,ann=ann}
               val binding=if Term.is_var value then find bound value
                 else NONE
               val (shape,p)=if Term.is_comb value then
-                  let val (f,x)=call owner (fn()=>Term.dest_comb value)
+                  let val (f,x)=Term.dest_comb value
                       val a=walk bound f val b=walk bound x
                   in (App (a,b),add base
                     (add (#profile (data a)) (#profile (data b)))) end
                 else if Term.is_abs value then
-                  let val (v,b)=call owner (fn()=>Term.dest_abs value)
+                  let val (v,b)=Term.dest_abs value
                       val id= !next val _=tick owner 1 val _=next:=id+1
-                      val bt=call owner (fn()=>Term.type_of v)
+                      val bt=Term.type_of v
                       val ba=type_weight owner bt
                       val binder=Tree {term=v,ty=bt,shape=Atom,
                         profile={raw=1,inc=1,ann=ba},binding=SOME id}
@@ -134,11 +101,10 @@ struct
     | NONE=>raise ERR "binder_id" "missing actual lexical binder identity"
   fun same_type owner a b=
     (ignore (type_weight owner a);ignore (type_weight owner b);
-     call owner (fn()=>Type.compare (a,b))=EQUAL)
+     Type.compare (a,b)=EQUAL)
   fun head owner thy name value=
     Term.is_const (term value) andalso
-      let val {Thy,Name,...}=call owner
-            (fn()=>Term.dest_thy_const (term value))
+      let val {Thy,Name,...}=Term.dest_thy_const (term value)
       in Thy=thy andalso Name=name end
   fun unary owner thy name value=case #shape (data value) of
       App (f,x)=>if head owner thy name f then SOME x else NONE
@@ -147,12 +113,10 @@ struct
       App (f,y)=>(case #shape (data f) of App (h,x)=>
         if head owner thy name h then SOME (x,y) else NONE | _=>NONE)
     | _=>NONE
-  fun equal owner a b=(tick owner 1;
-    call owner (fn()=>Term.term_eq a b))
+  fun equal owner a b=(tick owner 1;Term.term_eq a b)
   fun compile (owner as Owner {work,rules,phase,...})=
     protect owner (fn()=>W.with_step work (fn()=>
-    let val _=active owner
-        val _=if !phase=Fresh then phase:=Compiled else
+    let val _=if !phase=Fresh then phase:=Compiled else
           raise ERR "compile" "compilation consumed"
         fun routes source whole variables operations value=
           case unary owner "bool" "!" value of SOME predicate=>
@@ -179,34 +143,12 @@ struct
               val _=bounded owner original val whole=tree owner original
           in routes source whole [] [] whole end
     in List.concat (List.map compile_one rules) end))
-  fun schema_owner (Schema {owner,...})=owner
-  fun focus_guard owner caller traversal child target=
-    let val Owner {graph,root,scope,...}=owner
-        val _=active owner val _=G.validate_scope graph caller
-        val _=G.validate_scope graph traversal
-        val actual=G.closure_child_node graph caller child
-    in if actual=target andalso G.scope_visible graph caller root andalso
-        G.scope_visible graph traversal scope andalso
-        G.scope_visible graph traversal caller then () else
-      raise ERR "focus_guard" "foreign or invisible genuine target" end
-  fun target_guard (owner as Owner {work,graph,root,sources,...})
-      frame traversal=case frame of NONE=>() | SOME held=>
-    let val d=Scope.description_for work held
-    in if Portable.pointer_eq (#graph d,graph) andalso #root d=root
-        andalso Portable.pointer_eq (#sources d,sources) andalso
-        #scope d=traversal then () else
-      raise ERR "target_guard" "actual target frame changed" end
-  fun prepare_internal (owner as Owner {work,graph,marker,...})
+  fun prepare_internal (owner as Owner {work,graph,...})
       target_frame
-      {schema=schema as Schema {owner=Owner {marker=held,...},
-        left,binders,...},caller,traversal,target}=
+      {schema=schema as Schema {left,binders,...},caller,traversal,target}=
     protect owner (fn()=>
-    (if Portable.pointer_eq (marker,held) then () else
-       raise ERR "prepare" "foreign schema";
      W.with_step work (fn()=>
-     let val _=target_guard owner target_frame traversal
-         val node=G.closure_child_node graph caller target
-         val _=focus_guard owner caller traversal target node
+     let val node=G.closure_child_node graph caller target
          val value=G.representative graph node
          val _=bounded owner value val actual=tree owner value
          val arguments=ref ([]:(int*tree) list)
@@ -271,31 +213,19 @@ struct
              arguments=List.rev (!arguments),used=ref false,
              target_frame=target_frame}))
            handle Mismatch=>NoMatch | HigherOrder=>NeedsHigherOrder)
-         val _=focus_guard owner caller traversal target node
-     in result end)))
+     in result end))
   fun prepare owner request=prepare_internal owner NONE request
-  fun prepare_scoped (owner as Owner {work,marker,...})
-      {schema=schema as Schema {owner=Owner {marker=held,...},...},
-       caller,frame,target}=
-    protect owner (fn()=>
-      (if Portable.pointer_eq (marker,held) then () else
-         raise ERR "prepare_scoped" "foreign schema";
-       let val d=Scope.description_for work frame
-       in prepare_internal owner (SOME frame)
-         {schema=schema,caller=caller,traversal= #scope d,target=target} end))
-  fun validate_match work (Match {schema,caller,traversal,child,
-                                   target,target_frame,...})=
-    let val owner=schema_owner schema val _=expected work owner
-        val _=target_guard owner target_frame traversal
-    in focus_guard owner caller traversal child target end
+  fun prepare_scoped owner {schema,caller,frame,target}=
+    prepare_internal owner (SOME frame)
+      {schema=schema,caller=caller,
+       traversal= #scope (Scope.description_for frame),target=target}
   fun instantiate (value as Match {schema=Schema {owner=owner as Owner
       {work,limits,...},source,whole,operations,terminal,left,...},
       arguments,used,actual,...}) {check_type}=
     protect owner (fn()=>W.with_step work (fn()=>
-    let val _=active owner
-        val _=if !used then raise ERR "instantiate" "instance consumed"
+    let val _=if !used then raise ERR "instantiate" "instance consumed"
           else ()
-        val _=validate_match work value val _=used:=true
+        val _=used:=true
         (* Each prospective conclusion/Hyp is an exact typed constructor
            inventory. Source Gamma stays retained unchanged: no INST_TYPE,
            INST, GEN_ALL or raw Source-Hyp traversal is performed. *)
@@ -402,81 +332,51 @@ struct
         (* Original Work covers every repeated future annotation before
            any Type constructor, supplied policy or proof effect. *)
         val _=W.spend work (IntInf.toInt (!quote))
-        fun guard operation=(validate_match work value;
-          let val result=operation () in validate_match work value;result end)
-        fun materialize (Captured ty)=guard (fn()=>ty)
+        fun materialize (Captured ty)=ty
           | materialize (Function (a,b))=
               let val left=materialize a val right=materialize b
-              in guard (fn()=>Type.mk_thy_type
-                {Thy="min",Tyop="fun",Args=[left,right]}) end
-        val checked=List.map materialize (!policy_types)
-        val _=List.app (fn ty=>guard (fn()=>check_type ty)) checked
+              in Type.mk_thy_type
+                {Thy="min",Tyop="fun",Args=[left,right]} end
+        val _=List.app (check_type o materialize) (!policy_types)
         val original= #theorem (C.projected_rule_for work source)
-        val hyp=Thm.hyp original
         fun execute [] theorem assumptions=(theorem,assumptions)
           | execute (opn::rest) theorem assumptions=
             (case opn of Specialize binder=>
               let val argument=case lookup (binder_id binder) arguments of
                     SOME a=>term a | NONE=>term binder
-              in execute rest (guard (fn()=>Thm.SPEC argument theorem))
-                assumptions end
+              in execute rest (Thm.SPEC argument theorem) assumptions end
             | Select choose_left=>execute rest
-                (guard (fn()=>if choose_left then Thm.CONJUNCT1 theorem
-                  else Thm.CONJUNCT2 theorem)) assumptions
-            | Undisch=>let val condition=guard (fn()=>
-                  #1 (boolSyntax.dest_imp (Thm.concl theorem)))
-                  val proof=guard (fn()=>Thm.ASSUME condition)
-                  val next=guard (fn()=>Thm.MP theorem proof)
-              in execute rest next (condition::assumptions) end)
+                (if choose_left then Thm.CONJUNCT1 theorem
+                 else Thm.CONJUNCT2 theorem) assumptions
+            | Undisch=>let val condition=
+                  #1 (boolSyntax.dest_imp (Thm.concl theorem))
+              in execute rest (Thm.MP theorem (Thm.ASSUME condition))
+                (condition::assumptions) end)
         val (body,conditions)=execute operations original []
         val body=case terminal of Equality=>body
-          | Positive=>guard (fn()=>Drule.EQT_INTRO body)
-          | Negative=>guard (fn()=>Drule.EQF_INTRO body)
-        val theorem=List.foldl (fn (c,t)=>guard (fn()=>Thm.DISCH c t))
-          body conditions
-        val _=if ListPair.allEq Portable.pointer_eq (hyp,Thm.hyp theorem)
-          then () else raise ERR "instantiate" "actual Source Hyp changed"
-        fun consequent t=if boolSyntax.is_imp_only t then
-            consequent (#2 (boolSyntax.dest_imp t)) else t
-        val lhs=guard (fn()=>boolSyntax.lhs (consequent (Thm.concl theorem)))
-        val _=if guard (fn()=>Term.aconv lhs (term actual)) then () else
-          raise ERR "instantiate" "actual proved operand changed"
-        (* EQT/EQF use the fixed EQ_CLAUSES theory dependency. Preserve
-           its actual tag; do not clear it or admit another oracle/axiom. *)
-        val expected_tag=case terminal of Equality=>Thm.tag original
-          | _=>Tag.merge (Thm.tag original) (Thm.tag boolTheory.EQ_CLAUSES)
-        val actual_tag=Thm.tag theorem
-        val (oracles,_)=Tag.dest_tag actual_tag
-        val (expected_oracles,_)=Tag.dest_tag expected_tag
-        val _=if List.all (fn name=>name="DISK_THM") oracles andalso
-            oracles=expected_oracles andalso
-            null (Tag.axioms_of actual_tag) andalso
-            null (Tag.axioms_of expected_tag) then () else
-          raise ERR "instantiate" "unexpected proof oracle or axiom"
+          | Positive=>Drule.EQT_INTRO body
+          | Negative=>Drule.EQF_INTRO body
+        val theorem=List.foldl (fn (c,t)=>Thm.DISCH c t) body conditions
     in Instance {matched=value,theorem=theorem,
       conditions=List.rev conditions} end))
-  fun instance_for work (Instance {matched=value as Match
+  fun instance_for work (Instance {matched=Match
       {schema=Schema {source,terminal,...},target,caller,traversal,
        target_frame,...},
        theorem,conditions})=
-    (validate_match work value;
-     let val d=C.projected_rule_for work source
-     in {source=source,frame= #frame d,theorem=theorem,conditions=conditions,
-       target=target,caller=caller,traversal=traversal,
-       target_frame=target_frame,terminal=terminal} end)
-  fun pattern_for work (Schema {owner,source,left,right,terminal,...})=
-    (expected work owner;ignore (C.projected_rule_for work source);
-     {left=term left,right=Option.map term right,terminal=terminal})
+    let val d=C.projected_rule_for work source
+    in {source=source,frame= #frame d,theorem=theorem,conditions=conditions,
+      target=target,caller=caller,traversal=traversal,
+      target_frame=target_frame,terminal=terminal} end
+  fun pattern_for (Schema {left,right,terminal,...})=
+    {left=term left,right=Option.map term right,terminal=terminal}
   fun prepare_source_recipe
-      (value as Match {schema=Schema {owner=owner as Owner
+      (Match {schema=Schema {owner=owner as Owner
         {work,graph,...},source,operations,terminal,...},
         caller,child,arguments,used,target_frame,...}) {check_type} =
     protect owner (fn()=>
     let
-      val _=active owner
       val _=if !used then raise ERR "prepare_source_recipe"
         "instance consumed" else ()
-      val _=validate_match work value
       val frame=case target_frame of SOME held=>held | NONE=>
         raise ERR "prepare_source_recipe" "actual target frame required"
       val source_data=C.projected_rule_for work source
@@ -502,8 +402,7 @@ struct
                | G.AdmittedBinder _=>walk(G.binder_closure_body graph caller
                    (G.closure_child_binder graph caller current))
                | _=>()) end
-          val _=walk child val _=validate_match work value
-        in !paths end)
+        in walk child;!paths end)
       fun argument binder=
         case List.find (fn (id,_)=>
           (tick owner 1;id=binder_id binder)) arguments of
@@ -530,7 +429,6 @@ struct
       val plan=SmtReplayProof.prepare_source_rule work
         {source= #proof source_data,frame=frame,caller=caller,steps=steps,
          terminal=terminal,check_type=check_type}
-      val _=validate_match work value
       val _=used:=true
     in plan end)
 

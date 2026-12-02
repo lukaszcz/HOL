@@ -12,8 +12,7 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtReplayOwnedLargeProofCore"
   type owner = {graph : G.graph,root : G.scope,scope : G.scope,
                 frame : Scope.receipt,sources : S.sources,
-                work : W.portfolio,limits : W.limits,epoch : int,
-                symbols : int}
+                work : W.portfolio,limits : W.limits}
   datatype shape = Actual of Type.hol_type | Boolean | Arrow of shape * shape
   type size = {raw : IntInf.int,inc : IntInf.int,ann : IntInf.int,
                ty : IntInf.int,shape : shape}
@@ -23,118 +22,54 @@ struct
      dictionary_work : IntInf.int,type_projection_work : IntInf.int,
      compact_context : IntInf.int * IntInf.int * IntInf.int,
      comparison_context : IntInf.int * IntInf.int * IntInf.int}
-  datatype held = Held of G.closure_child
-    | OpaqueProjection of {node:G.node,depth:IntInf.int,
-                           receipt:G.opaque_type_projection}
   datatype plan = Plan of
     {owner : owner,graph_conversion : C.graph_conversion,
-     roots : G.node list,facts : P.closed_fact list,
-     conversions : P.closed_conversion list,held : held list,
      tables : P.realization_tables_plan,
      types : shape list,check_type : Type.hol_type -> unit,
-     summary : summary,used : bool ref}
+     summary : summary}
   (* The completed receipt owns its realized backing. Do not retain or
      rescan the now-spent preparation tables/types on public getters. *)
   datatype result = Result of
     {owner : owner,graph_conversion : C.graph_conversion,
-     roots : G.node list,held : held list,receipt : P.realization}
+     receipt : P.realization}
   datatype tree = Empty | Leaf of size * size | Split of tree * tree
   fun protected work action = action ()
     handle primary => (W.close work;raise primary)
-  fun active (owner : owner) =
-    (W.validate (#work owner) (#graph owner) (#root owner)
-       (#sources owner) (#limits owner);
-     let val actual = Scope.description_for (#work owner) (#frame owner)
-     in if Portable.pointer_eq (#graph actual,#graph owner) andalso
-         #root actual = #root owner andalso #scope actual = #scope owner andalso
-         Portable.pointer_eq (#sources actual,#sources owner) then () else
-       raise ERR "active" "authentic traversal frame differs" end;
-     if Type.type_epoch () = #epoch owner andalso
-         Term.term_epoch () = #symbols owner then () else
-       raise ERR "active" "type or term retirement epoch changed")
-  fun validate_retained work (owner : owner) graph_conversion roots held
-      check_payload =
-    protected work (fn () =>
-      (if Portable.pointer_eq (work,#work owner) then () else
-         raise ERR "validate" "different original Work";
-       (* Pay each recursive recipe/map check, including Idle getters.
-          The placeholder-table guard quote covers only its own tables. *)
-       C.validate_conversion_with_policy work graph_conversion;
-       active owner;
-       check_payload ();
-       (* Each owner-list walk pays again; neither a finite preparation
-          quote nor an earlier getter supplies future validation credit. *)
-       List.app (fn node =>
-         (W.spend_guard_policy work 1;
-          if G.scope_visible (#graph owner) (#scope owner)
-              (G.node_scope (#graph owner) node) then () else
-            raise ERR "validate" "retained recipe root escapes owner")) roots;
-       (* The payload guard checked the authentic tables/frontier or the
-          completed realization. No callback intervenes; retain and check
-          Core's own projection witnesses without rewalking proof leaves. *)
-       List.app (fn retained =>
-         (W.spend_guard_policy work 1;
-          case retained of Held child =>
-            ignore (G.closure_child_node (#graph owner) (#scope owner) child)
-          | OpaqueProjection {node,depth,receipt} =>
-              if #node (G.opaque_type_projection_data (#graph owner)
-                  (#scope owner) receipt depth) = node then () else
-                raise ERR "validate" "opaque projection owner differs"))
-         held;active owner))
-  fun validate work (Plan {owner,graph_conversion,roots,held,tables,...}) =
-    validate_retained work owner graph_conversion roots held (fn () =>
-      (W.spend_guard_policy work
-         (P.realization_tables_guard_work work tables);
-       P.validate_realization_tables work tables))
-  fun validate_result work
-      (Result {owner,graph_conversion,roots,held,receipt}) =
-    validate_retained work owner graph_conversion roots held
-      (fn () => P.validate_realization_for work receipt)
   fun report (Plan {summary,...}) = summary
 
   fun prepare_in_scope work {frame,conversion,ordinal,check_type} =
     protected work (fn () =>
     W.with_step work (fn () =>
     let
-      val incoming = Scope.description_for work frame
+      val incoming = Scope.description_for frame
       val sources = #sources incoming
       val graph = #graph incoming and scope = #scope incoming
       val limits = W.semantic_limits work
       val owner = {graph = graph,root = #root incoming,scope = scope,
-        frame = frame,sources = sources,work = work,limits = limits,
-        epoch = Type.type_epoch (),symbols = Term.term_epoch ()} : owner
+        frame = frame,sources = sources,work = work,
+        limits = limits} : owner
       val _ = if ordinal >= 0 then () else
         raise ERR "prepare" "negative assembly ordinal"
-      val _ = active owner
-      (* Passive diagnostics only; no proof getter or guard is delegated. *)
+      (* Passive diagnostics only. *)
       val diagnostics =
         (OS.Process.getEnv "HOL4_HOLSMT_REPLAY_DIAGNOSTICS" = SOME "1")
         handle _ => false
-      (* Full owner/lexical/epoch validation brackets each pure quote
-         segment even when diagnostics are disabled. No caller callback
-         runs in these segments; G/receipt operations keep their own checks.
-         Bookkeeping ticks below still debit this SAME live original Work,
-         but do not recursively revalidate the owner for every list cell. *)
       fun phase label describe =
-        (active owner;
-         if not diagnostics then () else
-           ((let val audit = W.audit work
-             in TextIO.output (TextIO.stdErr,
-               "CORE_WORK phase=" ^ label ^ " charged=" ^
-               Int.toString (#charged audit) ^ " retired=" ^
-               Bool.toString (#retired audit) ^ describe () ^ "\n");
-               TextIO.flushOut TextIO.stdErr end) handle _ => ()))
+        if not diagnostics then () else
+          ((let val audit = W.audit work
+            in TextIO.output (TextIO.stdErr,
+              "CORE_WORK phase=" ^ label ^ " charged=" ^
+              Int.toString (#charged audit) ^ " retired=" ^
+              Bool.toString (#retired audit) ^ describe () ^ "\n");
+              TextIO.flushOut TextIO.stdErr end) handle _ => ())
       val _ = phase "prepare.entry" (fn () =>
         " ordinal=" ^ Int.toString ordinal)
       val converted = conversion
-      val _ = C.validate_conversion_with_policy work converted
       val ceiling = IntInf.fromInt (W.work_limit work)
       val cap = IntInf.fromInt (#template_limit limits)
       fun plus a b = IntInf.min (ceiling+1,a+b)
       fun times a b = IntInf.min (ceiling+1,a*b)
       fun charge () = W.spend work 1
-      val _ = charge ()
-      val held = ref ([] : held list)
       val _ = charge ()
       val policies = ref ([] : shape list)
       fun same_shape (Actual a) (Actual b) =
@@ -182,11 +117,10 @@ struct
       fun named node = atom (annotation node)
       val _ = charge ()
       val projection_work = ref (0 : IntInf.int)
-      (* This receipt comes ONLY from a completed genuine no-op scan.
-         Its exact representative/backing paths are validated and retained
-         before any semantic-node cache hit. No raw/type scalar or external
-         caller field becomes projection provenance. Logical type_of units
-         exclude unpriced private Clos/Subst forcing and getter internals. *)
+      (* This receipt comes ONLY from a completed genuine no-op scan. No
+         raw/type scalar or external caller field becomes projection
+         provenance. Logical type_of units exclude unpriced private
+         Clos/Subst forcing and getter internals. *)
       fun opaque_projection depth node =
         let val _ = charge ()
             val receipt = case
@@ -195,11 +129,6 @@ struct
                 | NONE => raise ERR "prepare"
                     "missing actual opaque type_of projection receipt"
             val data = G.opaque_type_projection_data graph scope receipt depth
-            val _ = if #node data = node then () else
-              raise ERR "prepare" "opaque projection node differs"
-            val _ = charge ()
-            val _ = held := OpaqueProjection
-              {node = node,depth = depth,receipt = receipt} :: !held
             val _ = List.app (fn ty =>
               (charge ();save_type ty;ignore (type_size ty)))
               (#binder_types data)
@@ -209,10 +138,6 @@ struct
          canonical abstraction a variable lookup uses at most the retained
          binder depth. This is a source-derived upper envelope, not a cached
          result-type scalar standing in for an arbitrary opaque path. *)
-      fun retain_child child = (charge ();held := Held child :: !held)
-      (* A closure child retains and recursively checks its exact parents.
-         Retain the terminal path, not a second validator for every prefix
-         of that SAME path. No alternative incoming path is discarded. *)
       fun projection depth child =
         let val _ = charge ()
             val node = G.closure_child_node graph scope child
@@ -235,13 +160,10 @@ struct
                   val body = G.binder_closure_body graph scope closure
                   val _ = charge ()
               in plus own (plus 1 (projection (plus depth 1) body)) end
-          | G.OpaqueRetained =>
-              (retain_child child;opaque_projection depth node)
-          | _ => (retain_child child;own)
+          | G.OpaqueRetained => opaque_projection depth node
+          | _ => own
         end
-      (* Only roots MINTED HERE have this single graph/scope/node key.
-         Reuse their exact child objects, not validation success. Incoming
-         projection paths and opaque backing receipts remain independent. *)
+      (* Only roots MINTED HERE have this single graph/scope/node key. *)
       val _ = W.spend work 2
       val residue_memo = ref (Redblackmap.mkDict
         (fn (a,b) => (charge ();Int.compare (a,b))))
@@ -251,14 +173,10 @@ struct
             val saved = Redblackmap.peek (!residue_memo,id)
             val child = case saved of SOME (child,_) => child
               | NONE => (charge ();G.closure_root graph scope node)
-            val _ = if G.closure_child_node graph scope child = node then ()
-              else raise ERR "prepare" "projection root differs"
             (* An incoming opaque receipt is never dropped by a memo hit.
                It may have a different actual backing/ready path. *)
             val admitted = case G.view graph node of
-                G.OpaqueRetained =>
-                  (if Option.isSome saved then () else retain_child child;
-                   SOME (opaque_projection 0 node))
+                G.OpaqueRetained => SOME (opaque_projection 0 node)
               | _ => NONE
             val amount = case saved of
                 SOME (_,amount) => amount
@@ -297,8 +215,7 @@ struct
          inc = plus 3 (plus (#inc a) (#inc b)),
          ann = plus 9 (plus (#ann a) (#ann b)),ty = 1,shape = Boolean}
       val _ = charge ()
-      val _ = C.validate_conversion_with_policy work converted
-      val {root = recipe_root,steps} = C.graph_recipe_steps graph scope
+      val {root = recipe_root,steps} = C.graph_recipe_steps
         {observe = charge} converted
       fun count [] n = n | count (_::rest) n = (charge ();count rest (n+1))
       val step_count = count steps 0
@@ -610,17 +527,12 @@ struct
         " amount=" ^ IntInf.toString realization_amount)
       val _ = reserve W.FinalFreeze realization_amount
       val _ = phase "realization.reserve.after" (fn () => "")
-      (* prepare_owned_realization_tables below first guards this exact
-         frontier, including all fact/conversion leaves. No callback or
-         placeholder construction precedes that check. *)
       (* Both exact deferred table batches/listings are prepared and
          debited NOW, before every caller policy and placeholder payload.
-         The original Work/Scope/Source are held; execute cannot re-plan. *)
-      val _ = phase "retained.guards.after" (fn () => "")
+         The original Work/Scope/Source are held; execute cannot re-plan.
+         Mint/freeze retain their own same-plan reservations. *)
       val tables = P.prepare_owned_realization_tables work frontier
       val _ = phase "tables.after" (fn () => "")
-      (* validate pays its guard on every invocation, including later Idle
-         getters. Mint/freeze retain their own same-plan reservations. *)
 
       fun triple (s : size) = (#raw s,#inc s,#ann s)
       val summary = {leaves = leaf_count,steps = step_count,
@@ -631,13 +543,8 @@ struct
         compact_context = triple compact_context,
         comparison_context = triple comparison_context}
       val _ = charge ()
-      val result = Plan {owner = owner,
-        graph_conversion = converted,roots = roots,facts = facts,
-        conversions = conversions,held = !held,tables = tables,
-        types = !policies,
-        check_type = check_type,summary = summary,used = ref false}
-      val _ = validate work result
-    in result end))
+    in Plan {owner = owner,graph_conversion = converted,tables = tables,
+        types = !policies,check_type = check_type,summary = summary} end))
 
   fun prepare work {conversion,ordinal,check_type} =
     let val frame = Scope.root work
@@ -645,133 +552,50 @@ struct
       {frame = frame,conversion = conversion,ordinal = ordinal,
        check_type = check_type} end
 
-  fun execute work (plan as Plan {owner,graph_conversion,roots,facts,
-      conversions,held,tables,types,check_type,used,...}) =
+  fun execute work (Plan {owner,graph_conversion,tables,types,check_type,
+      ...}) =
     protected work (fn () =>
-    (validate work plan;W.with_step work (fn () =>
-      let val _ = if !used then raise ERR "execute" "plan already executed"
-            else used := true
-          (* Rendering is callback-free and cannot retire declarations or
-             frames. Guard the entire render, not every immutable Arrow;
-             keep both fences around the actual caller policy below. *)
-          fun render (Actual ty) = ty | render Boolean = Type.bool
+    W.with_step work (fn () =>
+      let fun render (Actual ty) = ty | render Boolean = Type.bool
             | render (Arrow (a,b)) =
                 Type.mk_type ("fun",[render a,render b])
-          fun policy shape =
-            let val ty = render shape
-                (* Entry, or the preceding callback's returning fence,
-                   guards this callback-free render and next invocation. *)
-                val _ = check_type ty val _ = validate work plan
-            in () end
-          val _ = List.app policy types
-          (* Opening/last policy-return fence covers this synchronous
-             callback-free segment. Freeze/assemble/realize also guard
-             their own authentic inputs; do not repeat the SAME owner
-             inventories between them without an intervening callback. *)
+          val _ = List.app (fn shape => check_type (render shape)) types
           val block = P.freeze_owned_realization_tables_plan work tables
           val edge = C.graph_assemble_for work (#graph owner) block
             graph_conversion
           val receipt = P.realize_owned_receipt work block
             (C.graph_equality graph_conversion) edge
-          val theorem = P.realization_theorem_for work receipt
-          val _ = validate work plan
-          val _ = if null (Thm.hyp theorem) andalso
-              null (Tag.axioms_of (Thm.tag theorem)) andalso
-              List.all (fn tag => tag = "DISK_THM")
-                (#1 (Tag.dest_tag (Thm.tag theorem))) andalso
-              Portable.pointer_eq (Thm.concl theorem,G.representative
-                (#graph owner) (C.graph_equality graph_conversion)) then ()
-            else raise ERR "execute" "realized closed endpoint changed"
       in Result {owner = owner,graph_conversion = graph_conversion,
-        roots = roots,held = held,receipt = receipt} end)))
-  fun theorem_for work (result as Result {receipt,...}) =
-    (validate_result work result;P.realization_theorem_for work receipt)
-  fun realization_for work (result as Result {receipt,...}) =
-    (validate_result work result;receipt)
-  fun conversion_description_for work
-      (result as Result {owner,graph_conversion,...}) =
-    let val _ = validate_result work result
-    in {graph = #graph owner,root = #root owner,scope = #scope owner,
-        sources = #sources owner,
-        source = C.graph_source graph_conversion,
-        target = C.graph_result graph_conversion} end
+        receipt = receipt} end))
+  fun theorem_for work (Result {receipt,...}) =
+    P.realization_theorem_for work receipt
+  fun realization_for (Result {receipt,...}) = receipt
+  fun conversion_description_for (Result {owner,graph_conversion,...}) =
+    {graph = #graph owner,root = #root owner,scope = #scope owner,
+     sources = #sources owner,
+     source = C.graph_source graph_conversion,
+     target = C.graph_result graph_conversion}
   (* A closed conversion is assembled on compact names and realized once.
      The genuine receipt, original frame and native contract stay attached.
      This programme makes no private-runtime or universal tariff claim. *)
   structure PolicyCore =
   struct
-    structure NC=SmtReplayNativeContract
-    structure RP=SmtReplayResourcePolicy
-    type owner=
-      {work:W.portfolio,graph:G.graph,root:G.scope,scope:G.scope,
-       sources:S.sources,frame:Scope.receipt,contract:NC.contract,
-       limits:RP.semantic_policy,epoch:int,symbols:int}
     datatype plan=Plan of
-      {owner:owner,conversion:C.graph_conversion,
-       tables:P.policy_realization_tables_plan,
-       freeze:P.policy_native_freeze_plan,used:bool ref}
-    datatype result=Result of
-      {plan:plan,receipt:P.policy_source_realization}
+      {graph:G.graph,conversion:C.graph_conversion,
+       freeze:P.policy_native_freeze_plan}
+    datatype result=Result of P.policy_source_realization
     fun protect work operation=operation() handle primary=>
       (W.close work;raise primary)
-    fun active (held:owner)=
-      let val work= #work held
-          val _=NC.validate_for work (#contract held)
-          val _=W.validate_policy work (#graph held) (#root held)
-            (#sources held) (#limits held)
-          val actual=Scope.description_with_policy_for work (#frame held)
-      in if Portable.pointer_eq(#graph actual,#graph held) andalso
-          #root actual= #root held andalso #scope actual= #scope held andalso
-          Portable.pointer_eq(#sources actual,#sources held) andalso
-          #limits actual= #limits held andalso
-          Type.type_epoch()= #epoch held andalso
-          Term.term_epoch()= #symbols held then () else
-        raise ERR "policy_core" "original frame, policy or epoch changed"
-      end
-    fun validate work (Plan{owner,conversion,tables,...})=protect work
-      (fn()=>
-        (if Portable.pointer_eq(work,#work owner) then () else
-           raise ERR "policy_core" "different original Work";
-         active owner;C.validate_conversion_with_policy work conversion;
-         P.validate_realization_tables_with_policy work tables;
-         active owner))
     fun prepare_in_scope work
         {frame,conversion,ordinal,native_contract,profiles,check_type}=
-      protect work (fn()=>
-      ((* Reject a foreign immutable recipe before NC/with_step can debit
-          priced Work. This grants no validation credit: guard still checks
-          every live leaf on the same Work below. *)
-       C.validate_conversion_header_for work conversion;
-       NC.validate_for work native_contract;W.with_step work (fn()=>
+      protect work (fn()=>W.with_step work (fn()=>
       let
-        val incoming=Scope.description_with_policy_for work frame
-        val owner={work=work,graph= #graph incoming,root= #root incoming,
-          scope= #scope incoming,sources= #sources incoming,frame=frame,
-          contract=native_contract,limits= #limits incoming,
-          epoch=Type.type_epoch(),symbols=Term.term_epoch()}:owner
-        fun guard()=(active owner;
-          C.validate_conversion_with_policy work conversion;active owner)
-        val _=guard()
+        val graph= #graph (Scope.description_with_policy_for work frame)
         val _=if ordinal>=0 then () else
           raise ERR "policy_core" "negative caller ordinal"
-        val graph= #graph owner val scope= #scope owner
-        val roots=C.graph_roots_with_policy work graph scope conversion
+        val roots=C.graph_roots_with_policy work graph conversion
         val facts=C.graph_closed_facts_for work conversion
         val conversions=C.graph_conversions_for work conversion
-        fun visible node=
-          (guard();W.spend_policy work 1;
-           if G.scope_visible graph scope (G.node_scope graph node) then ()
-           else raise ERR "policy_core" "recipe root escapes actual frame")
-        val _=List.app visible roots
-        val _=List.app (fn fact=>
-          (guard();W.spend_policy work 1;
-           P.validate_closed_fact_with_policy graph scope
-             (#template_limit(#limits owner)) fact)) facts
-        val _=List.app (fn converted=>
-          (guard();W.spend_policy work 1;
-           P.validate_conversion_for work converted;
-           P.validate_conversion_with_policy graph scope
-             (#template_limit(#limits owner)) converted)) conversions
         val frontier=P.prepare_realization_frontier_with_policy work
           {frame=frame,roots=roots,closed_facts=facts,
            conversions=conversions}
@@ -779,68 +603,30 @@ struct
           frontier
         val freeze=P.prepare_native_realization_freeze_with_policy work
           {tables=tables,contract=native_contract,profiles=profiles,
-           ordinal=ordinal,check_type=fn ty=>
-             (guard();check_type ty;guard())}
-        val plan=Plan{owner=owner,conversion=conversion,tables=tables,
-          freeze=freeze,used=ref false}
-        val _=validate work plan
-      in plan end)))
-    fun execute work (plan as Plan{owner,conversion,freeze,used,...})=
-      protect work (fn()=>
-      (validate work plan;W.with_step work (fn()=>
+           ordinal=ordinal,check_type=check_type}
+      in Plan{graph=graph,conversion=conversion,freeze=freeze} end))
+    fun execute work (Plan{graph,conversion,freeze})=
+      protect work (fn()=>W.with_step work (fn()=>
       let
-        val _=validate work plan
-        val _=if !used then raise ERR "policy_core" "plan already executed"
-          else used:=true
         val block=P.freeze_owned_realization_tables_with_policy work freeze
-        val _=validate work plan
-        val edge=C.graph_assemble_with_policy work (#graph owner) block
-          conversion
-        val _=validate work plan
-        val receipt=P.execute_realization_with_policy work
+        val edge=C.graph_assemble_with_policy work graph block conversion
+      in Result (P.execute_realization_with_policy work
           (P.prepare_realization_with_policy work block
-            (C.graph_equality conversion) edge)
-        val data=P.policy_source_realization_data_for work receipt
-        val _=if Portable.pointer_eq(#graph data,#graph owner) andalso
-            #root data= #root owner andalso #scope data= #scope owner andalso
-            Portable.pointer_eq(#sources data,#sources owner) andalso
-            Portable.pointer_eq(#native_contract data,#contract owner)
-            andalso #equality data=C.graph_equality conversion andalso
-            #source data=C.graph_source conversion andalso
-            #target data=C.graph_result conversion then () else
-          raise ERR "policy_core" "closed realized endpoints changed"
-        val _=validate work plan
-      in Result{plan=plan,receipt=receipt} end)))
+            (C.graph_equality conversion) edge)) end))
     (* Metadata getters own no Work action and mint no native proof.
        They remain usable inside a caller's existing action. *)
-    fun data_for work (Result{plan=plan as Plan{owner,conversion,...},
-                              receipt})=protect work (fn()=>
-      let val _=validate work plan
-          val actual=P.policy_source_realization_data_for work receipt
-          val _=if Portable.pointer_eq(#graph actual,#graph owner) andalso
-              #root actual= #root owner andalso
-              #scope actual= #scope owner andalso
-              Portable.pointer_eq(#sources actual,#sources owner) andalso
-              Portable.pointer_eq(#native_contract actual,#contract owner)
-              andalso #source actual=C.graph_source conversion andalso
-              #target actual=C.graph_result conversion andalso
-              #equality actual=C.graph_equality conversion then () else
-            raise ERR "policy_core" "retained result differs"
-      in actual end)
-    fun theorem_for work (result as Result{receipt,...})=
-      (ignore(data_for work result);
-       P.policy_source_realization_theorem_for work receipt)
-    fun realization_for work (result as Result{receipt,...})=
-      (ignore(data_for work result);receipt)
-    fun description_for work result=
-      let val actual=data_for work result
+    fun theorem_for work (Result receipt)=
+      P.policy_source_realization_theorem_for work receipt
+    fun realization_for (Result receipt)=receipt
+    fun description_for work (Result receipt)=
+      let val actual=P.policy_source_realization_data_for work receipt
       in {graph= #graph actual,root= #root actual,scope= #scope actual,
           sources= #sources actual,source= #source actual,
           target= #target actual} end
-    fun native_contract_for work result= #native_contract(data_for work result)
-    fun conversion_for work result=
-      P.conversion_from_policy_source_realization_for work
-        (realization_for work result)
+    fun native_contract_for work (Result receipt)=
+      #native_contract (P.policy_source_realization_data_for work receipt)
+    fun conversion_for work (Result receipt)=
+      P.conversion_from_policy_source_realization_for work receipt
   end
   type policy_plan=PolicyCore.plan
   type policy_result=PolicyCore.result

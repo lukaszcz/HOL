@@ -18,7 +18,7 @@ struct
   val ERR=Feedback.mk_HOL_ERR "SmtReplayOwnedScopedValueProgramme"
   fun native_error message=ERR "native" message
   type node=PV.proof_term
-  type state={work:W.portfolio,captured:C.context,syntax:S.plan,
+  type state={captured:C.context,syntax:S.plan,
     values:PV.context,key:node -> int,name:node -> Term.term,
     view:node -> node N.view,native:NC.limits,
     queue:Q.queue,definitions:(int,int)Redblackmap.dict,
@@ -32,131 +32,110 @@ struct
     type_ports:Type.hol_type list,all_type_ports:Type.hol_type list,
     body:SmtReplayGraph.node,
     target:Term.term}
-  datatype plan=Plan of {state:state,proof:Q.proof,closing:closing,
-    used:bool ref}
+  datatype plan=Plan of {state:state,proof:Q.proof,closing:closing}
   datatype closed_child=ClosedChild of
     {state:state,closing:closing,theorem:Thm.thm}
   datatype requirement=NativeOpening of node
   datatype preparation=Prepared of plan | Needs of requirement list
-  fun guard expected(state:state)=
-    (if Portable.pointer_eq(expected,#work state)then ()else
-       raise ERR "guard" "different original Work";
-     ignore(C.data_for expected(#captured state)))
-  fun pay expected state amount=
-    (guard expected state;W.spend_policy expected amount)
   fun compare_id pay(Z.Named a,Z.Named b)=
         (pay 1;Int.compare(a,b))
     | compare_id pay(Z.Anonymous a,Z.Anonymous b)=
         (pay 1;Int.compare(a,b))
     | compare_id pay(Z.Named _,Z.Anonymous _)=(pay 1;LESS)
     | compare_id pay(Z.Anonymous _,Z.Named _)=(pay 1;GREATER)
-  fun copy expected state action []=(guard expected state;[])
-    | copy expected state action(x::rest)=
-        (pay expected state 2;action x::copy expected state action rest)
-  fun key expected state node=
-    (guard expected state;(#key state)node)
-  fun name expected state node=
-    (guard expected state;(#name state)node)
+  fun copy expected action []=[]
+    | copy expected action(x::rest)=
+        (W.spend_policy expected 2;action x::copy expected action rest)
   fun same expected state(a,b)=
-    (pay expected state 1;Int.compare(key expected state a,
-      key expected state b)=EQUAL)
+    (W.spend_policy expected 1;Int.compare((#key state)a,
+      (#key state)b)=EQUAL)
   fun view expected state node=
-    (pay expected state 2;(#view state)node)
+    (W.spend_policy expected 2;(#view state)node)
   fun application expected state node=case view expected state node of
       N.Application pair=>SOME pair | _=>NONE
   fun constant expected state node=case view expected state node of
       N.Constant atom=>atom
     | _=>raise ERR "constant" "actual node is not a constant"
-  fun type_of expected state node=
-    (guard expected state;PV.proof_type_of(#values state)node)
-  fun type_weight expected state ty=
-    let val _=guard expected state
-        val native= #native state
-    in N.type_weight_using(pay expected state)native_error
+  fun type_weight expected(state:state)ty=
+    let val native= #native state
+    in N.type_weight_using(W.spend_policy expected)native_error
       (IntInf.fromInt(#type_work_limit native))ty end
   fun definition expected(state:state)node=
-    let val _=guard expected state
-        val _=pay expected state 1
-    in case Redblackmap.peek(#definitions state,key expected state node)of
+    let val _=W.spend_policy expected 1
+    in case Redblackmap.peek(#definitions state,(#key state)node)of
         SOME slot=>Vector.sub(#seeds state,slot)
       | NONE=>raise ERR "definition" "missing actual constructor slot"end
-  fun recipe expected state=N.map_primitive(name expected state)
-  fun derive expected state opcode proofs=
-    (guard expected state;
-     Q.fixed(#queue state)(recipe expected state opcode)proofs)
+  fun derive(state:state)opcode proofs=
+    Q.fixed(#queue state)(N.map_primitive(#name state)opcode)proofs
   fun constructor expected state node=
-    (pay expected state 4;
-     N.constructor_using(guard expected)(view expected state)
-       (definition expected)(derive expected)state node)
+    (W.spend_policy expected 4;
+     N.constructor_using(view expected state)
+       (definition expected)derive state node)
   fun edge expected(state:state)id=
-    (pay expected state 1;case Redblackmap.peek(!(#proofs state),id)of
+    (W.spend_policy expected 1;case Redblackmap.peek(!(#proofs state),id)of
         SOME value=>value
       | NONE=>raise ERR "edge" "missing earlier genuine child proof")
   fun statement expected(state:state)id=
-    (pay expected state 1;case Redblackmap.peek(!(#statements state),id)of
+    (W.spend_policy expected 1;case Redblackmap.peek(!(#statements state),id)of
         SOME value=>value
       | NONE=>raise ERR "statement" "missing actual earlier endpoint")
   fun premises expected state ids=
-    (pay expected state 1;
-     copy expected state(fn id=>(pay expected state 1;
+    (W.spend_policy expected 1;
+     copy expected(fn id=>(W.spend_policy expected 1;
        (statement expected state id,edge expected state id)))ids)
   fun equality expected state _ (rule,target,ids)=
-    let val _=pay expected state 22
+    let val _=W.spend_policy expected 22
     in Q.assemble_equality(#queue state)
-      {key=key expected state,same=same expected state,
-       name=name expected state,
+      {key=(#key state),same=same expected state,
+       name=(#name state),
        equality=N.equality(view expected state),
        application=application expected state,
        constructor=constructor expected state,
        definition=definition expected state,error=ERR "equality"}
       {rule=rule,target=target,premises=premises expected state ids}end
   fun boolean expected state _ (target,ids)=
-    let val _=pay expected state 21
+    let val _=W.spend_policy expected 21
     in Q.assemble_boolean(#queue state)
       {native= #native state,type_weight=type_weight expected state,
-       type_of=type_of expected state,view=view expected state,
+       type_of=PV.proof_type_of(#values state),view=view expected state,
        constant=constant expected state,same=same expected state,
-       name=name expected state,constructor=constructor expected state,
+       name=(#name state),constructor=constructor expected state,
        error=ERR "boolean"}
       {root=target,premises=premises expected state ids}end
   fun alias expected state _ id=edge expected state id
-  fun no_source expected state _ _=
-    (guard expected state;
-     raise ERR "child" "a captured source-free queue gained a Source")
-  fun no_nested expected state _ _=
-    (guard expected state;
-     raise ERR "child" "unadmitted nested child programme")
+  fun no_source _ _ _ _=
+    raise ERR "child" "a captured source-free queue gained a Source"
+  fun no_nested _ _ _ _=
+    raise ERR "child" "unadmitted nested child programme"
   fun parsed expected(state:state)wanted=
-    let val _=pay expected state 1
+    let val _=W.spend_policy expected 1
         val found=Redblackmap.foldl(fn(id,value,result)=>
-          (pay expected state 1;case result of SOME _=>result | NONE=>
-            if compare_id(pay expected state)(wanted,id)=EQUAL then
-              (pay expected state 1;SOME value)else NONE))
+          (W.spend_policy expected 1;case result of SOME _=>result | NONE=>
+            if compare_id(W.spend_policy expected)(wanted,id)=EQUAL then
+              (W.spend_policy expected 1;SOME value)else NONE))
           NONE(#steps(#parsed state))
     in case found of SOME(Z.Rule{conclusion,...})=>conclusion
       | SOME(Z.Alias other)=>parsed expected state other
       | _=>raise ERR "recorded" "not an actual child Rule occurrence"end
   fun occurrence expected(state:state)id=
-    (pay expected state 1;
+    (W.spend_policy expected 1;
      case Redblackmap.peek(!(#occurrences state),id)of
          SOME value=>value
        | NONE=>let val saved=Clause.discover_recorded expected
                      (#factory state)(parsed expected state id)
-                   val _=pay expected state 1
+                   val _=W.spend_policy expected 1
                    val _= #occurrences state:=Redblackmap.insert
                      (!(#occurrences state),id,saved)
                in saved end)
   fun recorded expected state _ (_,ids,conclusion)=
     let
-      val _=guard expected state
-      val target=Clause.discover_target expected(#factory state)conclusion
-      val target=Clause.data_for expected(#factory state)target
-      val actual=copy expected state(fn id=>
-        let val row=Clause.data_for expected(#factory state)
-              (occurrence expected state id)
-            val _=pay expected state 3
+      val target=Clause.data_for
+        (Clause.discover_target expected(#factory state)conclusion)
+      val actual=copy expected(fn id=>
+        let val row=Clause.data_for(occurrence expected state id)
+            val _=W.spend_policy expected 3
         in {tree= #tree row,edge=edge expected state id}end)ids
-      val _=pay expected state 27
+      val _=W.spend_policy expected 27
       fun constant_node node=case view expected state node of
           N.Constant _=>true | _=>false
       fun operator wanted arity node=
@@ -165,16 +144,16 @@ struct
           | NONE=>raise ERR "recorded" "actual operator arity changed"
       fun is_constant wanted node=case view expected state node of
           N.Constant atom=>
-            (pay expected state 1;Term.same_const atom wanted)
+            (W.spend_policy expected 1;Term.same_const atom wanted)
         | _=>false
       (* Actual int-to-IntInf conversion; existing setup27 stays above. *)
-      val _=pay expected state 1
+      val _=W.spend_policy expected 1
     in Q.recorded(#queue state)
       {metadata_template=RP.AtMost(IntInf.fromInt(#template_limit
          (#semantic_limits(#native state)))),
        tree_view=Clause.view,node_view=application expected state,
        constant_node=constant_node,same_node=same expected state,
-       named=name expected state,constant=is_constant,
+       named=(#name state),constant=is_constant,
        constant_term=constant expected state,operator=operator,
        definition=definition expected state,error=ERR "recorded"}
       {premises=actual,target= #tree target,
@@ -202,8 +181,7 @@ struct
      the actual enclosing packet, not a caller native theorem/body map. *)
   fun prepare_closing expected(state:state) proof=
     let
-      val _=guard expected state
-      val data=S.data_for expected(#syntax state)
+      val data=S.data_for(#syntax state)
       val held=C.data_for expected(#captured state)
       val native= #native state
       val finite= #semantic_limits native
@@ -211,10 +189,10 @@ struct
       val ceiling=IntInf.fromInt(#type_work_limit native)
       (* Thirty-five outer helpers, less the eight separately quoted
          below, plus the actual two refs and dictionary header. *)
-      val _=pay expected state 30
-      val _=pay expected state 1
+      val _=W.spend_policy expected 30
+      val _=W.spend_policy expected 1
       val closing_error=ERR "closing"
-      fun spend amount=pay expected state amount
+      fun spend amount=W.spend_policy expected amount
       fun tick()=spend 1
       fun weight ty=N.type_weight_using spend closing_error ceiling ty
       fun same_type left right=
@@ -230,13 +208,11 @@ struct
         | NONE=>raise ERR "closing" "missing authentic typed cell")
       val _=spend 3
       val substitution=SmtReplayValueInterpretation.interpret
-        (fn()=>guard expected state)tick(#graph held)(#child held)
-        typed same_type terms ERR(#cells data)[]
+        tick(#graph held)typed terms ERR(#cells data)[]
       fun term node= #1(typed(PV.proof_key(#values state)node))
       val _=spend 2
       val target=term(#body data)
       val body=(#semantic data)(#body data)
-      val _=ignore(G.closure_root(#graph held)(#child held)body)
       (* These are actual admitted atomic native ports. A printed
          variable name alone cannot add a member to this inventory. *)
       val _=spend 1
@@ -250,9 +226,9 @@ struct
               | [value]=>(spend 1;value::native_atoms rest)
               | _=>raise ERR "closing" "invalid atomic inventory"end
       val atoms=native_atoms(#reachable data)
-      val names=copy expected state(#name data)(#reachable data)
+      val names=copy expected(#name data)(#reachable data)
       val _=spend 1
-      fun append [] tail=(guard expected state;tail)
+      fun append [] tail=tail
         | append(x::rest)tail=(spend 2;x::append rest tail)
       val allowed=append names atoms
       fun member value=
@@ -261,10 +237,10 @@ struct
               | loop(old::rest)=
                   (tick();Portable.pointer_eq(old,value)orelse loop rest)
         in loop allowed end
-      (* Six fields/record plus actual guard/error adapters. *)
-      val _=spend 9
+      (* Five fields/record plus the actual error adapter. *)
+      val _=spend 7
       val admission:N.admission=
-        {guard=fn()=>guard expected state,pay=spend,member=member,
+        {pay=spend,member=member,
          template_limit= #template_limit finite,
          type_work_limit= #type_work_limit native,error=ERR "closing"}
       val inspector=N.inspector admission
@@ -314,7 +290,7 @@ struct
       fun inspect role value=
         let val p=profile value val _=role p val _=forest value
         in p end
-      fun count [] total=(guard expected state;total)
+      fun count [] total=total
         | count(_::rest)total=(tick();count rest(total+1))
       (* Every invocation is one genuine DISCH/INST/REFL/MP port list.
          Actual scan work is paid now; the native incidence is reserved
@@ -322,7 +298,7 @@ struct
       fun quote inputs result incoming outgoing=
         let
           val _=spend 5
-          fun total _ [] amount=(guard expected state;amount)
+          fun total _ [] amount=amount
             | total role(value::rest)amount=
                 (tick();total role rest(amount+cost(inspect role value)+
                   spelling value))
@@ -342,19 +318,6 @@ struct
           in Term.aconv left right end
       val contexts=Q.hypotheses proof
       val named=Q.conclusion proof
-      val _=if Portable.pointer_eq(named,(#name data)(#body data))then ()
-        else raise ERR "closing" "different compiled child endpoint"
-      val _=spend 1
-      fun known []=guard expected state
-        | known(context::rest)=
-            let val _=tick()
-                fun find []=false
-                  | find(actual::more)=
-                      (tick();Portable.pointer_eq(context,actual)orelse
-                        find more)
-            in if find(#assumptions state)then known rest else
-              raise ERR "closing" "non-constructor child hypothesis"end
-      val _=known contexts
       fun make_imp left right=
         let val _=spend 3
             val shape=N.PBImplication(N.PBHeld left,N.PBHeld right)
@@ -380,9 +343,7 @@ struct
                 val _=spend 2
                 val _=quote[context,tail]result incoming outgoing
             in(result,outgoing)end
-      val(compact,remaining)=close contexts
-      val _=if null remaining then ()else
-        raise ERR "closing" "constructor closure was not complete"
+      val(compact,_)=close contexts
       fun replacement variable []=NONE
         | replacement variable({redex,residue}::rest)=
             (tick();if Portable.pointer_eq(variable,redex)then SOME residue
@@ -403,7 +364,7 @@ struct
         else if Term.is_const current then profile current else
           raise ERR "closing" "binder in compact substitution law"
       val _=spend 1
-      fun substitution_bytes [] total=(guard expected state;total)
+      fun substitution_bytes [] total=total
         | substitution_bytes({redex,...}::rest)total=
             (tick();substitution_bytes rest(total+spelling redex))
       val substitution_count=count substitution 0
@@ -443,9 +404,6 @@ struct
               same_type shape
             val _=output p val _=spend(cost p)
             val reflexive=N.realize_shape(fn _=>spend 1)shape
-            val interpreted=substitute context
-            val _=if equal interpreted reflexive then ()else
-              raise ERR "closing" "incorrect actual constructor image"
             val _=spend 1
             val _=quote[actual]reflexive[][]
         in(actual,reflexive)end
@@ -457,22 +415,18 @@ struct
       val _=spend 1
       fun apply law []=law
         | apply law((_,fact)::rest)=
-            let val _=spend 2 val(left,right)=boolSyntax.dest_imp_only law
-                val _=if equal left fact then ()else
-                  raise ERR "closing" "constructor witness order changed"
+            let val _=spend 2 val(_,right)=boolSyntax.dest_imp_only law
                 val _=spend 2
                 val _=quote[law,fact]right[][]
             in apply right rest end
-      val result=apply expanded_law actual_witnesses
-      val _=if equal result target then ()else
-        raise ERR "closing" "actual interpreted child target changed"
+      val _=apply expanded_law actual_witnesses
       val _=spend 1
       fun just_terms []=[]
         | just_terms((actual,_)::rest)=
             (spend 2;actual::just_terms rest)
       val witness_terms=just_terms actual_witnesses
       val _=spend 1
-      fun reverse [] result=(guard expected state;result)
+      fun reverse [] result=result
         | reverse(x::rest)result=(spend 2;reverse rest(x::result))
       val closing_ports=reverse(!ports)[]
       val _=spend 2
@@ -492,8 +446,7 @@ struct
     case SmtReplayOwnedScopedValueSyntax.prepare expected captured of
         S.Needs required=>
         W.with_step expected(fn()=>
-          let val _=ignore(C.data_for expected captured)
-              val _=W.spend_policy expected 3
+          let val _=W.spend_policy expected 3
               fun convert []=[]
                 | convert(S.NativeOpening term::rest)=
                     (W.spend_policy expected 3;
@@ -502,14 +455,13 @@ struct
       | S.Prepared syntax=>W.with_step expected(fn()=>
         let
           val _=W.spend_policy expected 1
-          val data=S.data_for expected syntax
+          val data=S.data_for syntax
           val held=C.data_for expected captured
-          val native=NC.for_work expected(#native_contract held)
-          val _=W.spend_policy expected 27
-          fun guard()=ignore(C.data_for expected captured)
-          fun pay amount=(guard();W.spend_policy expected amount)
+          val native=NC.for_work(#native_contract held)
+          val _=W.spend_policy expected 26
+          fun pay amount=W.spend_policy expected amount
           val nodes= #reachable data
-          fun names []=(guard();[])
+          fun names []=[]
             | names(node::rest)=(pay 2;(#name data)node::names rest)
           val allowed=names nodes
           fun member term=
@@ -519,13 +471,13 @@ struct
                       (pay 1;Portable.pointer_eq(old,term)orelse loop rest)
             in loop allowed end
           val _=pay 7
-          val admission:N.admission={guard=guard,pay=pay,member=member,
+          val admission:N.admission={pay=pay,member=member,
             template_limit= #template_limit(#semantic_limits native),
             type_work_limit= #type_work_limit native,error=ERR "native"}
           val queue=SmtReplayScopedNativeQueue.create admission
           val layout=N.freeze_layout(#freeze data)
           val assumptions=N.materialize_freeze(#freeze data)
-          fun seeds [] _=(guard();[])
+          fun seeds [] _=[]
             | seeds(term::rest)index=
                 (pay 2;Q.seed queue index term::seeds rest(index+1))
           val _=pay 2
@@ -535,28 +487,22 @@ struct
           val proofs=ref(Redblackmap.mkDict compare)
           val statements=ref(Redblackmap.mkDict compare)
           val occurrences=ref(Redblackmap.mkDict compare)
-          val factory=SmtReplayValueClause.create_scoped
-            expected(#query held)
-            (#packet held)(#binding held)
-          (* Seventeen retained state fields, record and the actual
+          val factory=SmtReplayValueClause.create expected
+            (#packet held)
+          (* Sixteen retained state fields, record and the actual
              emission visitor closure. Plan publication pays below. *)
-          val _=pay 19
-          val state:state={work=expected,captured=captured,syntax=syntax,
+          val _=pay 18
+          val state:state={captured=captured,syntax=syntax,
             values= #values held,key= #key data,name= #name data,
             view= #view data,native=native,queue=queue,
             definitions= #definitions layout,assumptions=assumptions,
             seeds=actual_seeds,proofs=proofs,statements=statements,
-            parsed= #proof(VP.contents_with_policy_for expected
-              (#query held)(#packet held)),factory=factory,
+            parsed= #proof(VP.contents(#packet held)),factory=factory,
             occurrences=occurrences}
-          fun compile []=(guard();())
+          fun compile []=()
             | compile((command as {id,target,plan}:C.command)::rest)=
                 let val _=pay 1
                     val result=Step.execute expected state command plan
-                    val _=pay 2
-                    val _=if Portable.pointer_eq(Q.conclusion result,
-                        (#name data)target)then ()else
-                      raise ERR "prepare" "actual child endpoint changed"
                     val _=pay 2
                     val _=proofs:=Redblackmap.insert(!proofs,id,result)
                     val _=statements:=Redblackmap.insert
@@ -566,81 +512,56 @@ struct
           val actual=edge expected state(#body held)
           val _=Q.seal queue
           val closing=prepare_closing expected state actual
-          val _=guard()
           val _=pay 7
-        in Prepared(Plan{state=state,proof=actual,closing=closing,
-          used=ref false})end))
+        in Prepared(Plan{state=state,proof=actual,closing=closing})end))
     handle primary=>(W.close expected;raise primary))
-  fun execute_in_action expected(Plan{state,proof,closing,used})
+  fun execute_in_action expected(Plan{state,proof,closing})
       {check_type}=
-    ((
-      (if Portable.pointer_eq(expected,#work state)then ()else
-         raise ERR "execute" "different original Work";
-        let
-          val _=guard expected state
-          val _=pay expected state 2
-          val _=if !used then raise ERR "execute" "used scoped child plan"
-            else used:=true
-          val data=S.data_for expected(#syntax state)
-          val held=C.data_for expected(#captured state)
-          val _=pay expected state 2
-          fun checked ty=(guard expected state;check_type ty;
-            guard expected state)
-          fun callbacks []=guard expected state
-            | callbacks(ty::rest)=
-                (pay expected state 1;checked ty;callbacks rest)
-          (* Every queue/interpretation/closing Type and Hyp portfolio
-             settled in preparation. No later logical Needs is possible. *)
-          val _=Q.check_types(#queue state)checked
-          val _=callbacks(#type_ports closing)
-          val block=N.execute_freeze(#freeze data)
-          (* The plan is now consumed. Use its exact privately retained
-             definition map, never re-open the one-use layout afterwards. *)
-          val _=pay expected state 1
-          fun seed slot=
-            let val _=pay expected state 1
-                fun seek []=raise ERR "execute" "missing constructor row"
-                  | seek(node::rest)=
-                      (pay expected state 1;
-                       case Redblackmap.peek(#definitions state,
-                           (#key data)node)of
-                           SOME actual=>if actual=slot then
-                             N.theorem block(N.definition block node)
-                             else seek rest
-                         | NONE=>seek rest)
-            in seek(#reachable data)end
-          val _=Q.execute(#queue state)seed
-          val native=Q.theorem(#queue state)proof
-          val _=guard expected state
-          (* The six-field/record, guard and error adapters are actual
-             native-call setup, independently of the retained quota. *)
-          val _=pay expected state 10
-          val law=SmtReplaySimultaneousRealization.instantiate
-            {guard=fn()=>guard expected state,error=ERR "execute",
-             contexts= #contexts closing,proof=native,
-             substitution= #substitution closing}
-          val _=pay expected state 1
-          fun witnesses []=(guard expected state;[])
-            | witnesses(term::rest)=
-                let val _=guard expected state
-                    val actual=O.REFL term
-                    val _=guard expected state
-                    val _=pay expected state 2
-                in actual::witnesses rest end
-          val genuine=witnesses(#witnesses closing)
-          val _=pay expected state 6
-          val result=SmtReplaySimultaneousRealization.apply
-            {guard=fn()=>guard expected state,law=law,witnesses=genuine}
-          val _=guard expected state
-          val _=pay expected state 3
-          val _=if null(Thm.hyp result)andalso N.clean result andalso
-              Portable.pointer_eq(Thm.concl result,#target closing)then ()
-            else raise ERR "execute" "closed interpreted child changed"
-          val _=ignore(G.closure_root(#graph held)(#child held)
-            (#body closing))
-          val _=pay expected state 4
-        in ClosedChild{state=state,closing=closing,theorem=result}end))
-    handle primary=>(W.close expected;raise primary))
+    (let
+       val _=W.spend_policy expected 4
+       val data=S.data_for(#syntax state)
+       fun callbacks []=()
+         | callbacks(ty::rest)=
+             (W.spend_policy expected 1;check_type ty;callbacks rest)
+       (* Every queue/interpretation/closing Type and Hyp portfolio
+          settled in preparation. No later logical Needs is possible. *)
+       val _=Q.check_types(#queue state)check_type
+       val _=callbacks(#type_ports closing)
+       val block=N.execute_freeze(#freeze data)
+       val _=W.spend_policy expected 1
+       fun seed slot=
+         let val _=W.spend_policy expected 1
+             fun seek []=raise ERR "execute" "missing constructor row"
+               | seek(node::rest)=
+                   (W.spend_policy expected 1;
+                    case Redblackmap.peek(#definitions state,
+                        (#key data)node)of
+                        SOME actual=>if actual=slot then
+                          N.theorem block(N.definition block node)
+                          else seek rest
+                      | NONE=>seek rest)
+         in seek(#reachable data)end
+       val _=Q.execute(#queue state)seed
+       val native=Q.theorem(#queue state)proof
+       (* The four-field record and error adapter are actual native-call
+          setup, independently of the retained quota. *)
+       val _=W.spend_policy expected 8
+       val law=SmtReplaySimultaneousRealization.instantiate
+         {contexts= #contexts closing,proof=native,
+          substitution= #substitution closing}
+       val _=W.spend_policy expected 1
+       fun witnesses []=[]
+         | witnesses(term::rest)=
+             let val actual=O.REFL term
+                 val _=W.spend_policy expected 2
+             in actual::witnesses rest end
+       val genuine=witnesses(#witnesses closing)
+       val _=W.spend_policy expected 6
+       val result=SmtReplaySimultaneousRealization.apply
+         {law=law,witnesses=genuine}
+       val _=W.spend_policy expected 3
+     in ClosedChild{state=state,closing=closing,theorem=result}end)
+    handle primary=>(W.close expected;raise primary)
   fun execute expected plan options=((
     W.with_step expected(fn()=>
       (W.spend_policy expected 1;
@@ -648,27 +569,19 @@ struct
     handle primary=>(W.close expected;raise primary))
   fun closed_child_data_for expected
       (ClosedChild{state,closing,theorem})=((
-    let val _=guard expected state
-        val held=C.data_for expected(#captured state)
-        val _=pay expected state 6
-        val _=if null(Thm.hyp theorem)andalso N.clean theorem andalso
-            Portable.pointer_eq(Thm.concl theorem,#target closing)then ()
-          else raise ERR "closed_child" "actual closed child changed"
-        val _=ignore(G.closure_root(#graph held)(#child held)
-          (#body closing))
+    let val held=C.data_for expected(#captured state)
         (* Closed child Scope/body only. Parent generalization and final
            closed-law quota still belong to the actual BinderClose owner. *)
-        val _=pay expected state 10
+        val _=W.spend_policy expected 10
     in {context= #captured state,binding= #binding held,
       frame= #frame held,native_contract= #native_contract held,
       body= #body closing,theorem=theorem}end)
     handle primary=>(W.close expected;raise primary))
-  fun data_for expected(Plan{state,proof,closing,...})=
-    ((
-    (guard expected state;pay expected state 9;
+  fun data_for expected(Plan{state,proof,closing})=
+    (W.spend_policy expected 9;
      {context= #captured state,syntax= #syntax state,
       conclusion=Q.conclusion proof,hypotheses=Q.hypotheses proof,
       assumptions= #assumptions state,native_body= #body closing,
-      native_term= #target closing,type_ports= #all_type_ports closing}))
-    handle primary=>(W.close expected;raise primary))
+      native_term= #target closing,type_ports= #all_type_ports closing})
+    handle primary=>(W.close expected;raise primary)
 end

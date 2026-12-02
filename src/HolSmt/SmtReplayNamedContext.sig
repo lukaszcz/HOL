@@ -38,21 +38,20 @@ sig
      Supplied membership is syntax ownership only; the upper consumer
      retains the actual Work/native-contract association. *)
   type admission =
-    {pay:IntInf.int -> unit,member:Term.term -> bool,guard:unit -> unit,
+    {pay:IntInf.int -> unit,member:Term.term -> bool,
      template_limit:int,type_work_limit:int,error:string -> exn}
   type fixed_admission =
-    {pay:IntInf.int -> unit,guard:unit -> unit,
+    {pay:IntInf.int -> unit,
      template_limit:int,type_work_limit:int,error:string -> exn}
   val type_weight : admission -> Type.hol_type -> IntInf.int
   val type_weight_using : (IntInf.int -> unit) -> (string -> exn) ->
     IntInf.int -> Type.hol_type -> IntInf.int
   val inspector : admission -> {profile:Term.term -> profile}
-  (* Syntax metadata only. Each genuine owner keeps its store private;
-     the admission payer must recheck that owner before every store access.
+  (* Syntax metadata only. Each genuine owner keeps its store private.
      A cache grants no native allowance, theorem, Source or scoped port. *)
   type profile_store
   val empty_profile_store_using : (IntInf.int -> unit) -> profile_store
-  (* Owner-prepaid O(1) release only: no guard, debit or callback. *)
+  (* Owner-prepaid O(1) release only: no debit or callback. *)
   val clear_profile_store : profile_store -> unit
   val inspector_with_store : admission -> profile_store ->
     {profile:Term.term -> profile}
@@ -79,7 +78,7 @@ sig
     {proofs:'proof list,shape:shape,hypotheses:Term.term list}
   val matches : shape -> Term.term -> bool
   (* Shared binder-free expression walker. Observe actual visits and
-     construction setup, use genuine guarded profile/Type callbacks, then
+     construction setup, use genuine profile/Type callbacks, then
      bound/quote the complete native portfolio BEFORE realize_shape.
      A caller-provided shape/observer grants no native or proof authority. *)
   val describe_shape : (shape -> unit) -> (Term.term -> profile) ->
@@ -137,7 +136,7 @@ sig
   val named_inst_matches : named_inst_shape -> Term.term -> bool
 
   type 'node operations =
-    {guard:unit -> unit,spend:IntInf.int -> unit,key:'node -> int,
+    {spend:IntInf.int -> unit,key:'node -> int,
      type_of:'node -> Type.hol_type,view:'node -> 'node view,
      name:'node -> Term.term,check_type:Type.hol_type -> unit,
      native_limits:unit -> SmtReplayNativeContract.limits}
@@ -145,8 +144,7 @@ sig
   type edge
   (* All constructors run in the caller's existing action. Sources below
      are formal hypotheses ONLY. Original Source ports belong to the
-     authentic upper consumer. Names must be distinct typed variables.
-     Every retained operation rechecks the supplied lifetime guard. *)
+     authentic upper consumer. Names must be distinct typed variables. *)
   val freeze : 'node operations ->
     {nodes:'node list,sources:'node list,template_limit:int} -> 'node block
   val name : 'node block -> 'node -> Term.term
@@ -156,14 +154,10 @@ sig
   (* Same recursive constructor programme, not a new rule inventory.
      Static complete callbacks avoid a fresh operations box on old paths.
      Generic results have no Source, Scope or theorem authority. *)
-  val constructor_using : ('context -> unit) ->
-    ('node -> 'node view) ->
+  val constructor_using : ('node -> 'node view) ->
     ('context -> 'node -> 'proof) ->
     ('context -> 'node primitive -> 'proof list -> 'proof) ->
     'context -> 'node -> 'proof
-  (* Actual existing tag predicate only; this boolean is not proof,
-     Source, closure or native admission authority. *)
-  val clean : Thm.thm -> bool
   val theorem : 'node block -> edge -> Thm.thm
   val needed_sources : 'node block -> edge -> int list
   val dependencies : 'node block -> edge -> int list
@@ -174,10 +168,9 @@ sig
   (* Only a clean closed proof over admitted compact names can enter.
      This is not original Source admission or a native operand conversion. *)
   val closed : 'node block -> Thm.thm -> edge
-  val retire : 'node block -> unit
   (* Same closed input/owned-name admission and one actual INST as closed.
      Preparation is metadata-only; execution returns a genuine edge of
-     the retained block once. The supplied owner guard remains active. *)
+     the retained block. *)
   type 'node closed_inst_plan
   val prepare_closed_inst : 'node block ->
     {substitution:(Term.term,Term.term)Lib.subst,theorem:Thm.thm} ->
@@ -188,7 +181,7 @@ sig
      must defer its external policy callbacks and settle the whole child
      programme first. This lower plan grants no Source/Scope authority.
      The real future ASSUME incidence is paid during preparation once;
-     execution consumes the private retained programme once, not a caller
+     execution consumes the private retained programme, not a caller
      amount, before minting ordinary formal named edges. *)
   type 'node freeze_plan
   (* Explicit additional formal hypotheses, not original Sources.
@@ -209,7 +202,7 @@ sig
   val execute_freeze : 'node freeze_plan -> 'node block
   (* Authenticated immutable syntax layout only. Its rows are the SAME
      individually bounded sparse ASSUME shapes; dictionary keys retain
-     the original private guarded comparator. Reading this DATA cannot
+     the original private comparator. Reading this DATA cannot
      mint an edge, Source, scoped result or proof/native admission. *)
   val freeze_layout : 'node freeze_plan ->
     {shapes:shape list,definitions:(int,int) Redblackmap.dict,

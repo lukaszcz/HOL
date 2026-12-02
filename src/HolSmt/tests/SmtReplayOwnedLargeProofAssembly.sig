@@ -16,9 +16,9 @@ sig
   (* SAME original Work; one execution, no supplied theorem/Source leaves. *)
   val execute : SmtReplayInvocationWork.portfolio -> plan -> result
   val theorem_for : SmtReplayInvocationWork.portfolio -> result -> Thm.thm
-  (* Semantic DATA from THIS opaque result. Expected Work is checked
-     before activating its held owner. No past Work or raw Source grant. *)
-  val conversion_description_for : SmtReplayInvocationWork.portfolio ->
+  (* Semantic DATA from THIS opaque result. No past Work or raw Source
+     grant. *)
+  val conversion_description_for :
     result -> {graph : SmtReplayGraph.graph,scope : SmtReplayGraph.scope,
       sources : SmtReplaySource.sources,source : SmtReplayGraph.node,
       target : SmtReplayGraph.node}

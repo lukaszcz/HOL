@@ -14,7 +14,7 @@ struct
   type request =
     {graph : G.graph,scope : G.scope,sources : S.sources,
      work : W.portfolio,ordinal : int,original : G.node,view : G.source,
-     predicate_view : G.source,law : P.closed_fact,
+     law : P.closed_fact,
      check_type : Type.hol_type -> unit,scope_opened : G.scope -> unit}
   type closure_request =
     {graph : G.graph,scope : G.scope,sources : S.sources,
@@ -31,7 +31,7 @@ struct
      work : W.portfolio,ordinal : int,original : G.node,
      law : P.closed_fact,check_type : Type.hol_type -> unit,
      scope_opened : G.scope -> unit}
-  datatype surface = Views of {view : G.source,predicate_view : G.source}
+  datatype surface = Views of G.source
     | Canonical of G.closure_child
   datatype shape = Actual of Type.hol_type | Arrow of shape * shape
   datatype expr = Existing of G.node | Variable of int * shape
@@ -39,39 +39,21 @@ struct
     | Lambda of int * shape * expr
   type size = {raw : IntInf.int,binder : IntInf.int,ann : IntInf.int}
   datatype plan = Plan of
-    {request : owner,surface : surface,active : unit -> unit,
-     limits : W.limits,
+    {request : owner,surface : surface,limits : W.limits,
      hplan : H.plan,predicate : G.node,target : expr,
      token : W.entitlement,amount : int,used : bool ref,
      fresh : G.scope list ref}
   datatype conversion = Conversion of
-    {request : owner,active : unit -> unit,source : G.node,
-     target : G.node,theorem : Thm.thm}
+    {source : G.node,target : G.node,theorem : Thm.thm}
 
   (* Expression and proof operations below the int and policy interfaces.
      They touch neither a native contract, a policy focus nor the kind of
-     Work. A caller passes the effects it owns (its charge, its guard, the
-     lists it retains, its abstraction) and keeps its own lifecycle checks,
-     scope cleanup and Work retirement. [origin] names the caller in the
+     Work. A caller passes the effects it owns (its charge, the lists it
+     retains, its abstraction) and keeps its own scope cleanup and Work
+     retirement. [origin] names the caller in the
      errors raised on its behalf. *)
 
   fun refuse origin message = raise ERR origin message
-
-  (* The stock constants a preparation retains and revalidates. *)
-  fun stock_constants () =
-    [boolSyntax.universal,boolSyntax.existential,boolSyntax.implication,
-     boolSyntax.conjunction,intSyntax.zero_tm,intSyntax.leq_tm,
-     intSyntax.Num_tm,intSyntax.int_injection,numSyntax.zero_tm]
-
-  (* The part of a guard that concerns what a preparation retained. *)
-  fun retained_live graph {epoch,constants,fresh,held} =
-    (if Type.type_epoch () = epoch then () else
-       raise ERR "active" "Type retirement epoch changed";
-     List.app (fn term => if Term.uptodate_term term then () else
-       raise ERR "active" "retired retained constant") (!constants);
-     List.app (G.validate_scope graph) (!fresh);
-     List.app (fn (caller,closure) => ignore
-       (G.binder_closure_data graph caller closure)) (!held))
 
   (* Syntax weights of types and shapes; every step is [charge]d. *)
   fun weights {charge,origin} =
@@ -80,8 +62,7 @@ struct
               val n = if Type.is_vartype ty then 1 else
                 List.foldl (fn (a,n) => n + weight a) 1
                   (#2 (Type.dest_type ty))
-          in if Type.uptodate_type ty then n
-             else refuse origin "retired type" end
+          in n end
         fun shape_weight (Actual ty) = weight ty
           | shape_weight (Arrow (a,b)) =
               (charge 1;1 + shape_weight a + shape_weight b)
@@ -130,23 +111,10 @@ struct
     in {universal = universal,carrier = carrier,domain = domain,
         fixed = fixed} end
 
-  (* The predicate child must be the predicate; its binder closure is
-     retained for revalidation. Constructed/rehome closures retain their
-     genuine creation frames. Accepting such a closure directly, without a
-     fabricated Source origin, permits a later step on a generated BAG
-     guard. *)
-  fun predicate_closure {graph,scope,predicate_child,predicate,held,origin} =
-    let val _ = if G.closure_child_node graph scope predicate_child =
-          predicate then () else refuse origin "different predicate child"
-        val closure = G.closure_child_binder graph scope predicate_child
-        val _ = G.binder_closure_data graph scope closure
-        val _ = held := (scope,closure) :: !held
-    in closure end
-
   (* Sizes the nodes below a closure child once each. A node is keyed by
      its [locate]d locus, so a policy prover can tell frames apart; a
      retained opaque node is sized by [opaque]. *)
-  fun size_walk {graph,charge,weight,held,constants,types,locate,opaque} =
+  fun size_walk {graph,charge,weight,types,locate,opaque} =
     let
       val memo = ref []
       fun visit caller child =
@@ -174,7 +142,6 @@ struct
                   | G.AdmittedBinder _ =>
                       let val c = G.closure_child_binder graph caller child
                           val cd = G.binder_closure_data graph caller c
-                          val _ = held := (caller,c) :: !held
                           val bt = G.type_of graph (#binder cd)
                           val bw = weight bt
                           val _ = types := bt :: !types
@@ -183,10 +150,7 @@ struct
                       in {raw = 1 + #raw b,binder = 2 + #binder b,
                           ann = w + bw + #ann b} : size end
                   | G.Constant _ =>
-                      (charge 1;
-                       constants := G.representative graph node ::
-                         !constants;
-                       {raw = 1,binder = 1,ann = w} : size)
+                      (charge 1;{raw = 1,binder = 1,ann = w} : size)
                   | G.OpaqueRetained => opaque locus
                       {weight = w,charge = charge,weigh = weight,
                        types = types}
@@ -215,26 +179,18 @@ struct
     case G.view graph source of G.Application pair => pair
       | _ => refuse origin "not a quantifier application"
 
-  (* The law must be the stock one [classify] selected. *)
-  fun stock_law origin law fixed =
-    if Portable.pointer_eq (P.closed_original law,fixed) then ()
-    else refuse origin "not the exact selected original stock law"
-
   (* The end of the inventory: the sizes of the predicate and of its body
-     and the types met. [active] is the caller's guard. The callback-free
-     original/canonical/type inventory comes FIRST in a preparation; genuine
-     import and recorded opening are separate existing prerequisites. *)
-  fun take_inventory {graph,scope,charge,weight,held,constants,locate,opaque,
-      active,predicate_child,closure,source,predicate,
-      choice : law_choice} =
+     and the types met. The callback-free original/canonical/type
+     inventory comes FIRST in a preparation; genuine import and recorded
+     opening are separate existing prerequisites. *)
+  fun take_inventory {graph,scope,charge,weight,locate,opaque,
+      predicate_child,closure,source,predicate,choice : law_choice} =
     let
       val types = ref ([] : Type.hol_type list)
       val visit = size_walk {graph = graph,charge = charge,weight = weight,
-        held = held,constants = constants,types = types,locate = locate,
-        opaque = opaque}
+        types = types,locate = locate,opaque = opaque}
       val (ps,body_size) = predicate_sizes graph visit scope
         predicate_child closure
-      val _ = active ()
     in {source = source,predicate = predicate,carrier = #carrier choice,
         domain = #domain choice,universal = #universal choice,size = ps,
         body_size = body_size,types = !types} : inventory end
@@ -437,58 +393,44 @@ struct
         val _ = shapes := proof_shapes old_carrier @ !shapes
     in amount end
 
-  fun render_shape active (Actual ty) = ty
-    | render_shape active (Arrow (a,b)) =
-        let val l = render_shape active a val r = render_shape active b
-            val _ = active ()
-            val ty = Type.mk_type ("fun",[l,r])
-            val _ = active () in ty end
+  fun render_shape (Actual ty) = ty
+    | render_shape (Arrow (a,b)) =
+        Type.mk_type ("fun",[render_shape a,render_shape b])
 
   (* Every type the plan needs goes through the caller's type policy. The
      law's producer (H.begin_original_with_work or _with_policy) gets
      the SAME Work and the caller's [queue], which only queues admitted
      types; they reach the caller's [check_type] here, after the carrier
      reservation, so no external callback precedes it. *)
-  fun issue_types {active,check_type,queued,types,shapes} =
-    let fun policy ty = (active ();check_type ty;active ())
-        val generated = List.map (render_shape active) (!shapes)
-    in List.app policy (!queued @ types @ generated) end
-
-  fun guarded guard f = (guard ();let val x = f () in guard ();x end)
+  fun issue_types {check_type,queued,types,shapes} =
+    let val generated = List.map render_shape (!shapes)
+    in List.app check_type (!queued @ types @ generated) end
 
   (* Builds the generated carrier [target] in the graph, opening its fresh
      frames below [scope]. [abstract] records a generated binder. *)
-  fun build_target {graph,guard,scope_opened,fresh,abstract,origin}
-      scope target =
+  fun build_target {graph,scope_opened,fresh,abstract,origin} scope target =
     let
-      fun invoke f = guarded guard f
-      fun render (Actual ty) = ty
-        | render (Arrow (a,b)) = invoke
-            (fn () => Type.mk_type ("fun",[render a,render b]))
-      fun opened child =
-        (guard ();G.validate_scope graph child;scope_opened child;
-         G.validate_scope graph child;guard ())
       fun new_frame parent bindings =
         let val child = G.new_scope graph parent bindings
             val _ = fresh := child :: !fresh
-            val _ = opened child
+            val _ = scope_opened child
         in child end
       fun build caller environment expression =
-        (guard ();case expression of Existing node => node
+        (case expression of Existing node => node
          | Variable (slot,_) =>
              (case List.find (fn (i,_) => i = slot) environment of
                 SOME (_,node) => node
               | NONE => refuse origin "missing generated binder")
          | Constant (term,ty) =>
              let val {Thy,Name,...} = Term.dest_thy_const term
-                 val actual = invoke (fn () => Term.mk_thy_const
-                   {Thy = Thy,Name = Name,Ty = render ty})
+                 val actual = Term.mk_thy_const
+                   {Thy = Thy,Name = Name,Ty = render_shape ty}
              in G.constant graph caller actual end
          | Apply (f,x,_) => G.application graph caller
              (build caller environment f,build caller environment x)
          | Lambda (slot,ty,body) =>
              let val frame = new_frame caller []
-                 val term = invoke (fn () => Term.genvar (render ty))
+                 val term = Term.genvar (render_shape ty)
                  val variable = G.variable graph frame G.Bound term
                  val body_frame = new_frame frame [(term,variable)]
                  val child = build body_frame
@@ -500,59 +442,28 @@ struct
   (* The proof chain from the instantiated stock law [typed] to the
      equation between the node [alignment_source] and the generated
      [candidate]. *)
-  fun carrier_proof {graph,guard,typed,predicate,alignment_source,candidate} =
+  fun carrier_proof {graph,typed,predicate,alignment_source,candidate} =
     let
-      fun invoke f = guarded guard f
-      val specialized = invoke (fn () =>
-        Thm.SPEC (G.representative graph predicate) typed)
+      val specialized = Thm.SPEC (G.representative graph predicate) typed
       val (left,right) = boolSyntax.dest_eq (Thm.concl specialized)
       val (q,abstraction) = Term.dest_comb left
       val (variable,application) = Term.dest_abs abstraction
       (* ONLY this introduced LEFT predicate redex is contracted. The
          old predicate body and generated RHS guards remain untouched. *)
-      val beta = invoke (fn () => Thm.BETA_CONV application)
-      val abs_bridge = invoke (fn () => Thm.ABS variable beta)
-      val left_bridge = invoke (fn () => Thm.AP_TERM q abs_bridge)
+      val beta = Thm.BETA_CONV application
+      val abs_bridge = Thm.ABS variable beta
+      val left_bridge = Thm.AP_TERM q abs_bridge
       val (_,contracted) = boolSyntax.dest_eq (Thm.concl left_bridge)
-      val alignment = invoke (fn () => Thm.ALPHA
-        (G.representative graph alignment_source) contracted)
-      val finish = invoke (fn () => Thm.ALPHA right
-        (G.representative graph candidate))
-      val reversed = invoke (fn () => Thm.SYM left_bridge)
-      val finished = invoke (fn () => Thm.TRANS specialized finish)
-      val contracted_result = invoke (fn () =>
-        Thm.TRANS reversed finished)
-    in invoke (fn () => Thm.TRANS alignment contracted_result) end
+      val alignment = Thm.ALPHA
+        (G.representative graph alignment_source) contracted
+      val finish = Thm.ALPHA right (G.representative graph candidate)
+      val reversed = Thm.SYM left_bridge
+      val finished = Thm.TRANS specialized finish
+      val contracted_result = Thm.TRANS reversed finished
+    in Thm.TRANS alignment contracted_result end
 
-  (* The final theorem must be the exact closed conversion. *)
-  fun check_boundary {graph,original,candidate,theorem,origin,message} =
-    let val (a,b) = boolSyntax.dest_eq (Thm.concl theorem)
-        val (oracles,_) = Tag.dest_tag (Thm.tag theorem)
-    in if Portable.pointer_eq (a,G.representative graph original) andalso
-          Portable.pointer_eq (b,G.representative graph candidate)
-          andalso null (Thm.hyp theorem) andalso
-          null (Tag.axioms_of (Thm.tag theorem)) andalso
-          List.all (fn s => s = "DISK_THM") oracles then ()
-       else raise ERR origin message end
-
-  fun validate (Conversion {active,...}) = active ()
-  fun validate_for {graph,scope,sources,work}
-      (Conversion {request=held,active,...}) =
-    let
-      val root=S.owning_scope sources
-      val limits=W.semantic_limits work
-      val _=W.validate work graph root sources limits
-      val _=G.validate_scope graph scope
-      val _=if Portable.pointer_eq (graph,#graph held) andalso
-               scope= #scope held andalso
-               Portable.pointer_eq (sources,#sources held) andalso
-               Portable.pointer_eq (work,#work held) then ()
-            else raise ERR "validate_for" "foreign carrier work receipt"
-    in active () end
-    handle primary=>(W.close work;raise primary)
-
-  fun endpoints (conversion as Conversion {source,target,theorem,...}) =
-    (validate conversion;{source = source,target = target,theorem = theorem})
+  fun endpoints (Conversion {source,target,theorem}) =
+    {source = source,target = target,theorem = theorem}
 
   fun prepare_internal admission surface (request as
       {graph,scope,sources,work,ordinal,original,law,
@@ -563,28 +474,8 @@ struct
       val source_limit = case admission of NONE => #input_limit limits
         | SOME held => #source_limit (F.describe_for
             {graph = graph,scope = scope,sources = sources,work = work} held)
-      val epoch = Type.type_epoch ()
       val fresh = ref ([] : G.scope list)
-      val held = ref ([] : (G.scope * G.binder_closure) list)
-      val constants = ref (stock_constants ())
-      fun active () =
-        (W.validate work graph root sources limits;
-         G.validate_scope graph scope;
-         (case admission of NONE => () | SOME held =>
-           let val d = F.describe_for
-                 {graph = graph,scope = scope,sources = sources,work = work}
-                 held
-           in if #node d = original andalso
-               #source_limit d = source_limit then () else
-             raise ERR "active" "different admitted carrier profile" end);
-         (case surface of Views {view,...} =>
-            G.validate_opened_view graph scope original view
-          | Canonical child =>
-            if G.closure_child_node graph scope child = original then ()
-            else raise ERR "active" "different canonical root handle");
-         retained_live graph
-           {epoch = epoch,constants = constants,fresh = fresh,held = held})
-      fun charge n = (active ();W.spend work n)
+      fun charge n = W.spend work n
       fun reject message = raise ERR "prepare" message
       val {weight,shape_weight} = weights {charge = charge,origin = "prepare"}
       fun cached cap node metric =
@@ -594,60 +485,28 @@ struct
       fun admit cap node =
         (cached cap node G.RawNodes;cached cap node G.BinderInclusiveNodes)
       val queued = ref ([] : Type.hol_type list)
-      fun queue ty = (active ();W.spend work 1;queued := ty :: !queued)
+      fun queue ty = (W.spend work 1;queued := ty :: !queued)
       val initial = W.with_step work (fn () =>
         let
-          val _ = active ()
           val _ = check_ordinal "prepare" ordinal
-          val source = case surface of Views {view,...} => #node view
+          val source = case surface of Views view => #node view
             | Canonical child => G.closure_child_node graph scope child
           val _ = admit source_limit source
           val (operator,predicate) =
             quantifier_application "prepare" graph source
           val predicate_child = case surface of Canonical child =>
               #2 (G.closure_application_children graph scope child)
-            | Views {predicate_view,...} =>
-              let val raw_predicate = case G.view graph original of
-                      G.Application (_,p) => p
-                    | _ => reject "original root is not a quantifier"
-                  val _ = G.validate_opened_view graph scope raw_predicate
-                    predicate_view
-                  val _ = if #node predicate_view = predicate then () else
-                    reject "different original predicate occurrence/view"
-                  val closure = G.binder_closure graph scope predicate
-                  val d = G.binder_closure_data graph scope closure
-                  val _ = case G.view graph raw_predicate of
-                      G.OpaqueRetained =>
-                        let val origin = G.opened_binder_origin graph scope
-                              raw_predicate predicate_view
-                            val admission =
-                              G.binder_origin_data graph scope origin
-                        in if #node admission = predicate andalso
-                            #body_frame d = #body_frame admission andalso
-                            #body d = #node (#body admission) then () else
-                          reject "different genuine predicate body frame"
-                        end
-                    | G.AdmittedBinder _ =>
-                        if raw_predicate = predicate then () else
-                          reject "constructed predicate was not exact"
-                    | _ => reject "not a recorded predicate abstraction"
-              in G.closure_root graph scope predicate end
-          val closure = predicate_closure {graph = graph,scope = scope,
-            predicate_child = predicate_child,predicate = predicate,
-            held = held,origin = "prepare"}
+            | Views _ => G.closure_root graph scope predicate
+          val closure = G.closure_child_binder graph scope predicate_child
           val choice = classify {graph = graph,
             operator = operator,predicate = predicate,weight = weight,
             origin = "prepare"}
           val _ = admit (#template_limit limits) (P.closed_node law)
-          val _ = P.validate_closed_fact graph root
-            (#template_limit limits) law
-          val _ = stock_law "prepare" law (#fixed choice)
         in take_inventory {graph = graph,scope = scope,charge = charge,
-            weight = weight,held = held,constants = constants,
-            locate = fn _ => fn _ => fn node => node,
+            weight = weight,locate = fn _ => fn _ => fn node => node,
             opaque = fn _ => fn _ =>
               reject "nested original binder needs genuine opening",
-            active = active,predicate_child = predicate_child,
+            predicate_child = predicate_child,
             closure = closure,source = source,predicate = predicate,
             choice = choice} end)
       val producer = H.begin_original_with_work graph root
@@ -690,10 +549,9 @@ struct
           val _ = bound "prepare" (W.work_limit work) amount
           val token = W.reserve work {role = W.LocalCarrier,ordinal = ordinal,
             amount = IntInf.toInt amount}
-          val _ = issue_types {active = active,check_type = check_type,
+          val _ = issue_types {check_type = check_type,
             queued = queued,types = #types initial,shapes = shapes}
-        in Plan {request = request,surface = surface,active = active,
-          limits = limits,
+        in Plan {request = request,surface = surface,limits = limits,
           hplan = hplan,predicate = #predicate initial,target = target,
           token = token,amount = IntInf.toInt amount,used = ref false,
           fresh = fresh} end)
@@ -701,8 +559,8 @@ struct
     handle primary => (W.close work;raise primary)
 
   fun prepare ({graph,scope,sources,work,ordinal,original,view,
-      predicate_view,law,check_type,scope_opened} : request) =
-    prepare_internal NONE (Views {view = view,predicate_view = predicate_view})
+      law,check_type,scope_opened} : request) =
+    prepare_internal NONE (Views view)
       {graph = graph,scope = scope,sources = sources,work = work,
        ordinal = ordinal,original = original,law = law,
        check_type = check_type,scope_opened = scope_opened}
@@ -727,44 +585,31 @@ struct
        check_type = check_type,scope_opened = scope_opened} end
     handle primary => (W.close work;raise primary)
 
-  fun execute (Plan {request as {graph,scope,sources,work,original,
-      scope_opened,...},surface,active,limits,hplan,predicate,target,token,
-      amount,
-      used,fresh}) =
+  fun execute (Plan {request = {graph,scope,work,original,scope_opened,...},
+      surface,limits,hplan,predicate,target,token,amount,used,fresh}) =
     let
-      val root = S.owning_scope sources
       val _ = W.with_step work (fn () =>
-        (active ();if !used then raise ERR "execute" "plan already consumed"
-         else used := true))
+        if !used then raise ERR "execute" "plan already consumed"
+        else used := true)
       val instance = H.execute hplan
       val result = W.with_step work (fn () =>
         let
-          fun guard () =
-            (active ();H.validate_instance_with_work graph root
-              (#template_limit limits) work instance)
-          val _ = guard ()
           val _ = W.consume work token amount
           fun abstract caller {binder,body,body_frame} =
             G.recorded_abstraction graph caller (#output_limit limits)
               {binder = binder,body = body,body_frame = body_frame}
-          val candidate = build_target {graph = graph,guard = guard,
+          val candidate = build_target {graph = graph,
             scope_opened = scope_opened,fresh = fresh,abstract = abstract,
             origin = "execute"} scope target
           val typed = H.typed_theorem instance
-          val joined = carrier_proof {graph = graph,guard = guard,
+          val joined = carrier_proof {graph = graph,
             typed = typed,predicate = predicate,
             alignment_source = (case surface of
-              Views {view,...} => #node view | Canonical _ => original),
+              Views view => #node view | Canonical _ => original),
             candidate = candidate}
           val theorem = case surface of Canonical _ => joined
-            | Views {view,...} => guarded guard (fn () =>
-                Thm.TRANS (#bridge view) joined)
-          val _ = check_boundary {graph = graph,original = original,
-            candidate = candidate,theorem = theorem,origin = "execute",
-            message = "exact closed conversion boundary differs"}
-          val _ = guard ()
-        in Conversion {request = request,active = guard,source = original,
-          target = candidate,
+            | Views view => Thm.TRANS (#bridge view) joined
+        in Conversion {source = original,target = candidate,
           theorem = theorem} end)
     in result end
     handle primary =>
@@ -787,23 +632,20 @@ struct
     datatype surface = Canonical of G.closure_child
     type abstract =
       {graph : G.graph,work : W.portfolio,request : policy_owner,
-       limits : W.limits,guard : unit -> unit} ->
+       limits : W.limits} ->
       G.scope -> {binder : G.node,body : G.node,body_frame : G.scope} -> G.node
     datatype policy_plan = PolicyPlan of
-      {request : policy_owner,surface : surface,active : unit -> unit,
-       limits : W.limits,
+      {request : policy_owner,surface : surface,limits : W.limits,
        hplan : H.policy_plan,predicate : G.node,target : expr,
        token : W.entitlement,amount : IntInf.int,used : bool ref,
        fresh : G.scope list ref,abstract : abstract}
     datatype policy_conversion = PolicyConversion of
-      {request : policy_owner,active : unit -> unit,source : G.node,
-       target : G.node,theorem : Thm.thm}
+      {source : G.node,target : G.node,theorem : Thm.thm}
 
     (* The operations in which the two policy provers differ. A metric is
        made afresh by each preparation: [locate] keys the size memo and
        locates an opaque node; [measure] sizes a node for the syntax caps and
-       [measure_source] the canonical source for the forecast, each retaining
-       the evidence that [revalidate] rechecks at every guard; [opaque] sizes
+       [measure_source] the canonical source for the forecast; [opaque] sizes
        a retained opaque node. An abstractor, given the preparation's native
        step counter, builds a generated binder while executing; a plan keeps
        it as its [abstract] operation. *)
@@ -811,8 +653,7 @@ struct
       {node : G.node,raw : IntInf.int,inc : IntInf.int,
        types : Type.hol_type list}
     type ''locus metric =
-      {revalidate : unit -> unit,
-       locate : G.scope -> G.closure_child -> G.node -> ''locus,
+      {locate : G.scope -> G.closure_child -> G.node -> ''locus,
        measure : G.node -> counts,measure_source : G.node -> counts,
        opaque : ''locus ->
          {weight : IntInf.int,charge : int -> unit,
@@ -824,21 +665,8 @@ struct
     type abstractor = IntInf.int ref -> abstract
     type ''locus prover = {metrics : ''locus metrics,abstractor : abstractor}
 
-    fun validate_with_policy_for {graph,scope,sources,work}
-        (PolicyConversion {request=held,active,...}) =
-      ((if Portable.pointer_eq (work,#work held) andalso
-            Portable.pointer_eq (graph,#graph held) andalso scope= #scope held
-            andalso Portable.pointer_eq (sources,#sources held) then () else
-          raise ERR "validate_policy" "foreign carrier Work receipt";
-        NC.validate_for work (#native_contract held);
-        let val root=S.owning_scope sources
-        in W.validate_policy work graph root sources (W.semantic_policy work);
-           G.validate_scope graph scope;active () end)
-       handle primary=>(W.close work;raise primary))
-    fun endpoints_with_policy_for expected (held as PolicyConversion _) =
-      (validate_with_policy_for expected held;
-       let val PolicyConversion {source,target,theorem,...}=held
-       in {source=source,target=target,theorem=theorem} end)
+    fun endpoints_with_policy_for (PolicyConversion {source,target,theorem}) =
+      {source=source,target=target,theorem=theorem}
 
     fun reject message = raise ERR "prepare_with_policy" message
 
@@ -847,7 +675,7 @@ struct
         (request as {graph,scope,sources,work,ordinal,original,law,
          check_type,scope_opened,native_contract,profiles} : policy_owner) =
       let
-        val native=NC.for_work work native_contract
+        val native=NC.for_work native_contract
         val limits= #semantic_limits native
         val policy_limits=W.semantic_policy work
         val native_used=ref (0:IntInf.int)
@@ -861,31 +689,10 @@ struct
               | F.Auxiliary=> #template_limit limits)
         val source_policy=case selected of NONE=> #input_limit policy_limits
           | SOME d=> #source_limit d
-        val epoch = Type.type_epoch ()
         val fresh = ref ([] : G.scope list)
-        val held = ref ([] : (G.scope * G.binder_closure) list)
         val hooks = metrics {graph=graph,scope=scope,profiles=profiles}
-        val constants = ref (stock_constants ())
-        fun active () =
-          (NC.validate_for work native_contract;
-           W.validate_policy work graph root sources policy_limits;
-           G.validate_scope graph scope;
-           (case admission of NONE => () | SOME held =>
-             let val d = F.describe_with_policy_for
-                   {graph = graph,scope = scope,sources = sources,work = work}
-                   held
-             in if #node d = original andalso
-                 #source_limit d = source_policy then () else
-               raise ERR "active" "different admitted carrier profile" end);
-           (case surface of Canonical child =>
-              if G.closure_child_node graph scope child = original then ()
-              else raise ERR "active" "different canonical root handle");
-           retained_live graph
-             {epoch = epoch,constants = constants,fresh = fresh,held = held};
-           #revalidate hooks ())
         fun charge n =
-          (active ();
-           if n>=0 andalso !native_used+IntInf.fromInt n<=native_work then ()
+          (if n>=0 andalso !native_used+IntInf.fromInt n<=native_work then ()
              else raise ERR "prepare_policy"
                "native planning allowance exhausted";
            W.spend_policy work (IntInf.fromInt n);
@@ -906,7 +713,6 @@ struct
         fun queue ty = (charge 1;queued := ty :: !queued)
         val initial = W.with_step work (fn () =>
           let
-            val _ = active ()
             val _ = check_ordinal "prepare_with_policy" ordinal
             val source = case surface of Canonical child =>
               G.closure_child_node graph scope child
@@ -915,20 +721,14 @@ struct
               quantifier_application "prepare_with_policy" graph source
             val predicate_child = case surface of Canonical child =>
                 #2 (G.closure_application_children graph scope child)
-            val closure = predicate_closure {graph = graph,scope = scope,
-              predicate_child = predicate_child,predicate = predicate,
-              held = held,origin = "prepare_with_policy"}
+            val closure = G.closure_child_binder graph scope predicate_child
             val choice = classify {graph = graph,
               operator = operator,predicate = predicate,weight = weight,
               origin = "prepare_with_policy"}
-            val _ = P.validate_closed_fact_with_policy graph root
-              (#template_limit policy_limits) law
             val _ = admit (#template_limit policy_limits)
               (#template_limit limits) (P.closed_node law)
-            val _ = stock_law "prepare_with_policy" law (#fixed choice)
           in take_inventory {graph = graph,scope = scope,charge = charge,
-              weight = weight,held = held,constants = constants,
-              locate = #locate hooks,opaque = #opaque hooks,active = active,
+              weight = weight,locate = #locate hooks,opaque = #opaque hooks,
               predicate_child = predicate_child,closure = closure,
               source = source,predicate = predicate,choice = choice} end)
         val producer = H.begin_original_with_policy graph root
@@ -967,10 +767,9 @@ struct
             val token=W.reserve_policy work
               {role=W.LocalCarrier,ordinal=ordinal,amount=amount}
             val _=native_used:= !native_used+amount
-            val _ = issue_types {active = active,check_type = check_type,
+            val _ = issue_types {check_type = check_type,
               queued = queued,types = #types initial,shapes = shapes}
-          in PolicyPlan {request = request,surface = surface,active = active,
-            limits = limits,
+          in PolicyPlan {request = request,surface = surface,limits = limits,
             hplan = hplan,predicate = #predicate initial,target = target,
             token = token,amount = amount,used = ref false,
             fresh = fresh,abstract = abstractor native_used} end)
@@ -980,57 +779,38 @@ struct
     fun prepare_admitted prover
         ({graph,scope,sources,work,ordinal,admission,law,native_contract,
           profiles,check_type,scope_opened}:policy_admitted_request) =
-      ((NC.validate_for work native_contract;
-        let val actual=W.original_sources work
-            val _=if Portable.pointer_eq (actual,sources) andalso
-                Portable.pointer_eq (graph,S.owning_graph actual) then () else
-              raise ERR "prepare_policy" "different original Source owner"
-            val d=F.describe_with_policy_for
-              {graph=graph,scope=scope,sources=sources,work=work} admission
-        in pc_prepare_internal prover (SOME admission) (Canonical (#child d))
-          {graph=graph,scope=scope,sources=sources,work=work,
-           ordinal=ordinal,original= #node d,law=law,
-           native_contract=native_contract,profiles=profiles,
-           check_type=check_type,scope_opened=scope_opened} end)
-       handle primary=>(W.close work;raise primary))
+      let val d=F.describe_with_policy_for
+            {graph=graph,scope=scope,sources=sources,work=work} admission
+      in pc_prepare_internal prover (SOME admission) (Canonical (#child d))
+        {graph=graph,scope=scope,sources=sources,work=work,
+         ordinal=ordinal,original= #node d,law=law,
+         native_contract=native_contract,profiles=profiles,
+         check_type=check_type,scope_opened=scope_opened} end
+      handle primary=>(W.close work;raise primary)
 
     fun execute
-        (PolicyPlan {request as {graph,scope,sources,work,original,
-        scope_opened,...},surface,active,limits,hplan,predicate,target,token,
-        amount,
-        used,fresh,abstract}) =
+        (PolicyPlan {request as {graph,scope,work,original,scope_opened,...},
+         limits,hplan,predicate,target,token,amount,used,fresh,abstract,...}) =
       let
-        val root = S.owning_scope sources
         val _ = W.with_step work (fn () =>
-          (active ();
-           if !used then raise ERR "execute_with_policy"
-             "policy_plan already consumed"
-           else used := true))
+          if !used then raise ERR "execute_with_policy"
+            "policy_plan already consumed"
+          else used := true)
         val instance = H.execute_with_policy hplan
         val result = W.with_step work (fn () =>
           let
-            fun guard () =
-              (active ();H.validate_instance_with_policy_for
-                {graph=graph,scope=root,work=work} instance)
-            val _ = guard ()
             val _ = W.consume_policy work token amount
             val abstract = abstract
-              {graph=graph,work=work,request=request,limits=limits,
-               guard=guard}
-            val candidate = build_target {graph = graph,guard = guard,
+              {graph=graph,work=work,request=request,limits=limits}
+            val candidate = build_target {graph = graph,
               scope_opened = scope_opened,fresh = fresh,abstract = abstract,
               origin = "execute_with_policy"} scope target
             val typed = H.typed_theorem_with_policy instance
-            val theorem = carrier_proof {graph = graph,guard = guard,
+            val theorem = carrier_proof {graph = graph,
               typed = typed,predicate = predicate,alignment_source = original,
               candidate = candidate}
-            val _ = check_boundary {graph = graph,original = original,
-              candidate = candidate,theorem = theorem,
-              origin = "execute_with_policy",
-              message = "exact closed policy_conversion boundary differs"}
-            val _ = guard ()
-          in PolicyConversion {request = request,active = guard,
-            source = original,target = candidate,theorem = theorem} end)
+          in PolicyConversion {source = original,target = candidate,
+            theorem = theorem} end)
       in result end
       handle primary =>
         (W.close work;List.app (fn frame =>
@@ -1040,8 +820,7 @@ struct
        node and rejects an opaque node. *)
     val ordinary_metric : G.node metrics =
       fn {graph,scope,profiles} =>
-        {revalidate = fn () => (),
-         locate = fn _ => fn _ => fn node => node,
+        {locate = fn _ => fn _ => fn node => node,
          measure = fn node =>
            let val fixed = G.node_scope graph node
                val plan = G.prepare_profiled_metric graph fixed
@@ -1061,37 +840,21 @@ struct
             {binder = binder,body = body,body_frame = body_frame}
 
     (* The profiled prover sizes at the actual scope, keys its memo by node
-       and effective scope, selects a genuine profile for an opaque node and
-       revalidates every metric and profile it retained. Its abstractor
-       charges native steps. *)
+       and effective scope and selects a genuine profile for an opaque node.
+       Its abstractor charges native steps. *)
     val profiled_metric : (G.node * G.scope) metrics =
       fn {graph,scope,profiles} =>
         let
-          val metrics = ref ([] : (G.scope * G.profiled_metric) list)
-          val opaque =
-            ref ([] : (G.scope * G.node * G.policy_opaque_profile) list)
-          fun measure node =
-            let val plan = G.prepare_scoped_profiled_metric graph scope
-                  {node = node,profiles = profiles}
-                val d = G.profiled_metric_data graph scope plan
-                val _ = metrics := (scope,plan) :: !metrics
-            in d end
-          fun revalidate () =
-            (List.app (fn (frame,metric) => ignore
-               (G.profiled_metric_data graph frame metric)) (!metrics);
-             List.app (fn (frame,node,profile) => case
-                 G.opaque_profile_for_node_with_policy graph frame node
-                   profile of
-                   SOME _ => () | NONE => raise ERR "profiled_carrier"
-                     "actual selected opaque profile changed") (!opaque))
+          fun measure node = G.profiled_metric_data graph scope
+            (G.prepare_scoped_profiled_metric graph scope
+              {node = node,profiles = profiles})
           fun select (node,effective) w charge weigh types =
             let fun go [] = reject "opaque predicate lacks genuine profile"
                   | go (p :: rest) =
                       (charge 1;case G.opaque_profile_for_node_with_policy
                          graph effective node p of
                          NONE => go rest
-                       | SOME data =>
-                           (opaque := (effective,node,p) :: !opaque;data))
+                       | SOME data => data)
                 val data = go profiles
                 val _ = if #ty data = w then () else
                   reject "actual opaque Type size differs"
@@ -1099,23 +862,21 @@ struct
                   (ignore (weigh ty);types := ty :: !types)) (#types data)
             in {raw = #raw data,binder = #inc data,ann = #ann data} : size end
         in
-          {revalidate = revalidate,
-           locate = fn caller => fn child => fn node =>
+          {locate = fn caller => fn child => fn node =>
              (node,G.closure_child_scope graph caller child),
            measure = measure,measure_source = measure,
            opaque = fn locus => fn {weight = w,charge,weigh,types} =>
              select locus w charge weigh types}
         end
     val profiled_abstractor : abstractor =
-      fn native_used => fn {graph,work,request,limits,guard} =>
+      fn native_used => fn {graph,work,request,limits} =>
         let
-          val native = NC.for_work work (#native_contract request)
+          val native = NC.for_work (#native_contract request)
           val native_ceiling = IntInf.fromInt (#type_work_limit native)
           fun native_step () =
-            (guard ();
-             if !native_used < native_ceiling then () else
+            (if !native_used < native_ceiling then () else
                raise ERR "execute_profiled" "native model gate exhausted";
-             W.spend_policy work 1;native_used := !native_used + 1;guard ())
+             W.spend_policy work 1;native_used := !native_used + 1)
         in
           fn caller => fn {binder,body,body_frame} =>
             G.recorded_abstraction_with_profile_policy graph caller
@@ -1132,7 +893,6 @@ struct
   in
     type policy_plan = policy_plan
     type policy_conversion = policy_conversion
-    val validate_with_policy_for = validate_with_policy_for
     val endpoints_with_policy_for = endpoints_with_policy_for
     fun prepare_closure_admitted_with_policy request =
       prepare_admitted ordinary_prover request
@@ -1142,7 +902,6 @@ struct
     fun prepare_closure_profiled_admitted_with_policy request =
       prepare_admitted profiled_prover request
     val execute_profiled_with_policy = execute
-    val validate_profiled_with_policy_for = validate_with_policy_for
     val endpoints_profiled_with_policy_for = endpoints_with_policy_for
   end
 

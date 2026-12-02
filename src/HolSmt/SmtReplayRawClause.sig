@@ -2,7 +2,7 @@
 signature SmtReplayRawClause =
 sig
   type ('node,'tree,'key) operations =
-    {tick:unit -> unit,header:unit -> unit,error:string -> exn,
+    {tick:unit -> unit,error:string -> exn,
      boolean:'node -> unit,constructor:'node -> unit,
      constant:Term.term -> 'node -> bool,
      operands:Term.term -> int -> 'node -> 'node list option,
@@ -14,8 +14,8 @@ sig
      literal:{node:'node,atom:'node,negative:bool} -> 'tree,
      disjunction:{node:'node,left:'tree,right:'tree} -> 'tree,
      copy:unit -> unit,write:unit -> unit}
-  (* Returns discovery-order reversed fallbacks. The caller retains real
-     typed occurrences and ownership guards, and reverses after validation.
+  (* Returns discovery-order reversed fallbacks; the caller retains real
+     typed occurrences and reverses them.
      Dictionary membership is syntax DATA, never a proof/Source permission.
      Units are literal atoms; only the real head is selectively expanded. *)
   val discover : ('node,'tree,'key) operations ->

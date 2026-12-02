@@ -2,9 +2,8 @@
 signature SmtReplayWrapperSession =
 sig
   type session
-  (* The supplied validation must retain this exact original Source object.
-     This is a lifetime/ownership boundary, not a preprocessing theorem. *)
-  (* Establish the exact Source owner before preprocessing discovery. *)
+  (* The goal must be the exact original goal of the Sources. This is a
+     lifetime boundary, not a preprocessing theorem. *)
   val start : SmtReplaySource.sources -> Abbrev.goal -> session
   (* Opaque GP discovery is permitted once, after start. A callback is not
      an aggregate resource or theorem-authority grant. *)
@@ -29,9 +28,8 @@ sig
      No raw sorting, aconv or Hyp transport occurs. *)
   val audit : session -> Abbrev.goal -> Thm.thm -> unit
   val close : session -> unit
-  (* Explicit original Work is compared with cached ownership before any
-     held preprocessing/session activation. No Work is inferred from GP. *)
-  val validate_with_work : SmtReplayInvocationWork.portfolio -> session -> unit
+  (* The Work variants close the given Work on refusal. No Work is
+     inferred from GP. *)
   val discover_with_work : session ->
     (SmtReplaySource.sources ->
       {work : SmtReplayInvocationWork.portfolio,
@@ -46,8 +44,6 @@ sig
 
   val discover_with_policy : SmtReplayInvocationWork.portfolio -> session ->
     (SmtReplaySource.sources -> SmtLib_GraphPreprocess.validation) -> unit
-  val validate_with_policy : SmtReplayInvocationWork.portfolio ->
-    session -> unit
   val preprocessing_with_policy : SmtReplayInvocationWork.portfolio ->
     session -> SmtLib_GraphPreprocess.validation
   val processed_goal_with_policy : SmtReplayInvocationWork.portfolio ->

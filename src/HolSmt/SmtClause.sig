@@ -31,9 +31,8 @@ sig
     (Term.term list -> Term.term list * Thm.thm)
   (* Actual checked clause occurrence DATA, never original Source credit. *)
   type owned_witness
-  val retain_with_work : SmtReplayInvocationWork.portfolio -> clause ->
-    owned_witness
-  val description_for : SmtReplayInvocationWork.portfolio -> owned_witness ->
+  val retain_with_work : clause -> owned_witness
+  val description_for : owned_witness ->
     {theorem:Thm.thm,
      occurrences:{literal:Term.term,negative:bool,atom:Term.term} list}
 end

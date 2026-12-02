@@ -7,7 +7,6 @@ struct
   structure S = SmtReplaySource
   structure V = SmtLib_GraphSourcePortfolio
   structure Scope = SmtReplayOwnedScopeReceipt
-  structure NC = SmtReplayNativeContract
   structure P = SmtReplayProof
   structure C = SmtReplayCanonGraph
   structure Core = SmtReplayOwnedLargeProofCore
@@ -26,35 +25,16 @@ struct
   fun transport_internal finish work
       {validation,openings,native_contract,profiles,ordinal,check_type} =
     ((let
-      (* The retained validation's passive expected-Work fence is first. *)
       val current = W.with_step work (fn () =>
         V.current_facts_with_policy_for work validation)
       val sources = W.original_sources work
       val graph = S.owning_graph sources val scope = S.owning_scope sources
       val frame = Scope.root_with_policy work
-      val epoch = Type.type_epoch () val symbols = Term.term_epoch ()
-      val _ = NC.validate_for work native_contract
-      fun guard () =
-        let val owner = Scope.description_with_policy_for work frame
-            val _ = NC.validate_for work native_contract
-        in if Portable.pointer_eq (#graph owner,graph) andalso
-            #root owner=scope andalso #scope owner=scope andalso
-            Portable.pointer_eq (#sources owner,sources) andalso
-            Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols
-          then () else raise ERR "transport" "original owner or epoch changed"
-        end
       fun action compute = W.with_step work (fn () =>
-        let fun observe () = (guard ();W.spend_policy work 1)
-            val _ = guard () val result = compute observe
-            val _ = guard ()
-        in result end)
-      fun node_key node =
-        (guard ();ignore (G.closure_root graph scope node);G.node_id node)
+        compute (fn () => W.spend_policy work 1))
+      val node_key = G.node_id
       fun registered (original,opened) =
-        let val _ = ignore (node_key original)
-            val _ = ignore (node_key opened)
-            val source = G.cached_opened_view graph scope original
-            val _ = G.validate_opened_view graph scope original source
+        let val source = G.cached_opened_view graph scope original
         in if #node source=opened then () else
           raise ERR "transport" "different registered opening endpoint" end
       val selected = action (fn observe =>
@@ -78,11 +58,7 @@ struct
       val inventory = ref (Redblackmap.mkDict Int.compare :
         (int,item) Redblackmap.dict)
       fun lookup node = action (fn observe =>
-        (observe ();case Redblackmap.peek (!inventory,node_key node) of
-           NONE => NONE
-         | SOME (saved:item) =>
-             if #node saved=node then SOME saved else
-               raise ERR "transport" "different inventory node identity"))
+        (observe ();Redblackmap.peek (!inventory,node_key node)))
       fun saved node = case lookup node of SOME value => value
         | NONE => raise ERR "transport" "missing completed query child"
       fun save (value:item) = action (fn observe =>
@@ -103,10 +79,8 @@ struct
                    let
                      val target = action (fn observe =>
                        (observe ();
-                        case Redblackmap.peek (selected,node_key node) of
-                          NONE => NONE
-                        | SOME (original,opened) =>
-                            (registered (original,opened);SOME opened)))
+                        Option.map #2
+                          (Redblackmap.peek (selected,node_key node))))
                      val value = case target of NONE =>
                            {node=node,row=Atom,changed=false}
                        | SOME opened =>
@@ -123,49 +97,31 @@ struct
       val roots = assumption_nodes @ [goal,denied]
       val _ = scan (List.map Visit roots)
       val proofs = ref (Redblackmap.mkDict Int.compare :
-        (int,G.node * C.graph_conversion) Redblackmap.dict)
+        (int,C.graph_conversion) Redblackmap.dict)
       fun proof node = action (fn observe =>
-        (observe ();case Redblackmap.peek (!proofs,node_key node) of
-           NONE => NONE
-         | SOME (original,recipe) =>
-             if original=node then
-               (C.validate_conversion_for work recipe;SOME recipe)
-             else raise ERR "transport" "different proof node identity"))
+        (observe ();Redblackmap.peek (!proofs,node_key node)))
       fun completed node = case proof node of SOME recipe => recipe
         | NONE => raise ERR "transport" "missing completed child proof"
       fun publish node recipe = action (fn observe =>
-        (observe ();C.validate_conversion_for work recipe;
-         if C.graph_source recipe=node then () else
-           raise ERR "transport" "child proof source differs";
-         proofs := Redblackmap.insert
-           (!proofs,node_key node,(node,recipe))))
+        (observe ();
+         proofs := Redblackmap.insert (!proofs,node_key node,recipe)))
       fun close recipe =
         let
-          val _ = guard ()
           val actual_ordinal = action (fn observe =>
             (observe ();W.unused_policy_ordinal work
               {role=W.FinalFreeze,minimum=ordinal}))
-          val result = Core.execute_with_policy work
+        in
+          Core.execute_with_policy work
             (Core.prepare_in_scope_with_policy work
               {frame=frame,conversion=recipe,ordinal=actual_ordinal,
                native_contract=native_contract,profiles=profiles,
                check_type=check_type})
-          val actual = Core.conversion_description_with_policy_for work result
-          val contract = Core.native_contract_with_policy_for work result
-          val _ = if Portable.pointer_eq (contract,native_contract) andalso
-              Portable.pointer_eq (#graph actual,graph) andalso
-              Portable.pointer_eq (#sources actual,sources) andalso
-              #root actual=scope andalso #scope actual=scope andalso
-              #source actual=C.graph_source recipe andalso
-              #target actual=C.graph_result recipe then () else
-            raise ERR "transport" "different actual compact realization"
-          val _ = guard ()
-        in result end
+        end
       fun cut recipe =
         let val result = close recipe
             val fact = P.completed_policy_source_realization_closed_fact_for
               work
-              (Core.realization_with_policy_for work result)
+              (Core.realization_with_policy_for result)
             val held = P.closed_fact_cut_with_policy_for work
               {frame=frame,fact=fact}
         in action (fn observe =>
@@ -193,7 +149,6 @@ struct
                      build rest)
                 | Open opened =>
                     let
-                      val _ = registered (node,opened)
                       val conversion = Opening.bridge_with_policy work
                         {frame=frame,original=node,opened=opened,
                          native_contract=native_contract,profiles=profiles,
@@ -218,25 +173,21 @@ struct
               (* build closes every changed App on its actual child cuts;
                  an opened leaf already carries its checked conversion.
                  A sole exact root slot is the completed proof, not a new
-                 native admission. Keep the established priced programme. *)
-              val direct = if not (W.ordinary_policy_guard_mode work) then
-                  NONE else action (fn observe =>
-                    (observe ();
-                     case C.graph_conversions_for work recipe of
-                       [converted] =>
-                         if P.conversion_source converted=node andalso
-                             P.conversion_target converted=
-                               C.graph_result recipe then
-                           (W.validate_policy_ordinal_minimum work ordinal;
-                            SOME converted)
-                         else NONE
-                     | _ => NONE))
+                 native admission. *)
+              val direct = action (fn observe =>
+                (observe ();
+                 case C.graph_conversions_for work recipe of
+                   [converted] =>
+                     if P.conversion_source converted=node andalso
+                         P.conversion_target converted=
+                           C.graph_result recipe then
+                       (W.validate_policy_ordinal_minimum work ordinal;
+                        SOME converted)
+                     else NONE
+                 | _ => NONE))
               val converted = case direct of SOME converted => converted
                 | NONE => Core.conversion_with_policy_for work
                     (close recipe)
-              val _ = P.validate_conversion_for work converted
-              val _ = if P.conversion_source converted=node then () else
-                raise ERR "transport" "final proof source differs"
           in SOME converted end
       fun assumptions _ [] = []
         | assumptions index (node::rest) =
@@ -246,10 +197,8 @@ struct
               assumptions (index+1:IntInf.int) rest end
       val selection = assumptions (0:IntInf.int) assumption_nodes
       val positive = conversion goal val negative = conversion denied
-      val _ = guard ()
       val result = V.transport_query_with_policy work validation
         {assumptions=selection,goal=positive,denied=negative}
-      val _ = guard ()
     in finish {validation=result,assumptions=selection,
       goal=positive,denied=negative} end)
      handle primary => (W.close work;raise primary))

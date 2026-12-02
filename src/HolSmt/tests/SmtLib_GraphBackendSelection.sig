@@ -1,4 +1,4 @@
-(* Backend selection DATA over the authenticated outbound query borrow. *)
+(* Backend selection DATA over the outbound query borrow. *)
 signature SmtLib_GraphBackendSelection =
 sig
   type carrier = SmtLib_GraphQueryAnalysis.carrier
@@ -39,8 +39,7 @@ sig
   (* Later checked FINITE rewriting may demand operands not visited during
      marker eligibility. These predicates use the SAME policy, fresh memo
      and ordered evidence as selection, including any existing reports.
-     Entry/exit and every predicate hit retain the original Q borrow guards;
-     closures cannot be used after that borrow expires. No traversal or
+     Closures must not be used after the Q borrow expires. No traversal or
      theorem construction is performed by this continuation interface. *)
   val with_finite_trace :
     SmtLib_GraphQueryAnalysis.outbound_context ->
@@ -54,35 +53,33 @@ sig
       finite_bag_hypothesis:carrier -> carrier option} -> 'a) -> 'a
 
   (* Construct and consume the store, dispatch, features and declaration
-     metadata inside this installation. It binds the exact ordered query,
-     restores every ambient translation cell on success or exception, and
-     expires all context operations. No marker HOL Terms are fabricated. *)
-  val with_context : SmtLib_GraphQueryAnalysis.outbound_context ->
+     metadata inside this installation, under the selection's query borrow.
+     It restores every ambient translation cell on success or exception.
+     No marker HOL Terms are fabricated. *)
+  val with_context :
     selection -> (SmtLib.outbound_backend_context -> 'a) -> 'a
 
   type transport
   (* Capture the actual original selection returned by the shared policy
      during its original borrow. Plain selection records remain DATA, not
-     authority. Seeds come from the actual collection_terms analysis and
-     the supplied selection must retain their exact ordered positions.
-     Only modes/scoped nodes survive; no borrowed callback is saved. The
-     original query association is checked again before seed use. *)
+     authority. Seeds come from the actual collection_terms analysis; the
+     selection supplies only its modes and target. Only modes/scoped nodes
+     survive; no borrowed callback is saved. *)
   val capture_transport : SmtReplayInvocationWork.portfolio ->
     SmtLib_GraphPreprocess.graph_query ->
     SmtLib_GraphQueryAnalysis.outbound_context -> selection -> transport
 
-  (* The actual original selection target is scalar DATA. Expected Work
-     precedes original backing validation, including on retired snapshots.
-     An emitter compares its requested target before any output/preflight;
-     changing the target would require a new original selection. *)
-  val target_for_transport : SmtReplayInvocationWork.portfolio ->
+  (* The actual original selection target is scalar DATA. An emitter
+     compares its requested target before any output/preflight; changing
+     the target would require a new original selection. *)
+  val target_for_transport :
     transport -> {solver:string,version:string option} option
 
-  (* Reborrow the authentic ORIGINAL query for availability and RegLan
-     preflight. Validate exact retained roots, graph/root/Sources before
-     invoking opening or consumer callbacks. Original marker DATA and the
-     actual sequence/target decisions are reused without backend selection.
-     Call outside an action; the borrowed context expires on every outcome. *)
+  (* Reborrow the ORIGINAL query for availability and RegLan preflight.
+     Original marker DATA and the actual sequence/target decisions are
+     reused without backend selection. Call outside an action; the
+     borrowed context expires on every outcome, and a failure retires the
+     Work. *)
   val with_original_context_with_policy :
     SmtReplayInvocationWork.portfolio -> transport ->
     (SmtReplayGraph.scope -> SmtReplayGraph.node -> unit) ->
@@ -90,10 +87,10 @@ sig
       sequence_emission:bool,
       target:{solver:string,version:string option} option} -> 'a) -> 'a
 
-  (* Owns the new query borrow; call outside a Work action. Both authentic
-     queries must retain the exact original graph, root and Sources. Seeded
-     marker propagation uses new roots but original backend modes, without
-     rerunning finite-evidence selection after checked assumption erasure. *)
+  (* Owns the new query borrow; call outside a Work action. The query must
+     share the original graph, root and Sources. Seeded marker propagation
+     uses new roots but original backend modes, without rerunning
+     finite-evidence selection after checked assumption erasure. *)
   val with_transported_context_with_policy :
     SmtReplayInvocationWork.portfolio -> transport ->
     SmtLib_GraphPreprocess.graph_query ->

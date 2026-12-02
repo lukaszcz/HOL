@@ -5,8 +5,8 @@ sig
   (* Uses actual carrier syntax and the existing TypeBase case peel.
      Selector-variable inheritance and scoped syntax both enter the local
      memo key. Only successful completed reasons, including NONE, cache.
-     An explicit override skips every syntax-classification callback while
-     still checking the authenticated borrow. No proof or Source is added. *)
+     An explicit override skips every syntax-classification callback.
+     No proof or Source is added. *)
   val select : SmtLib_GraphQueryAnalysis.outbound_context ->
     {operations:SmtLib_GraphQueryAnalysis.carrier
        SmtLib.outbound_term_translation_operations,

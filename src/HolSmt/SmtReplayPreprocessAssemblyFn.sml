@@ -4,21 +4,13 @@ functor SmtReplayPreprocessAssemblyFn
   (Input:sig
      type block
      type edge
-  datatype validation = Validation of
-    {graph : SmtReplayGraph.graph,  scope : SmtReplayGraph.scope,  sources :
-       SmtReplaySource.sources,
-     assumptions : SmtReplayCanonGraph.graph_conversion list,
-     goal : SmtReplayCanonGraph.graph_conversion,  denied :
-       SmtReplayGraph.node,  roots : SmtReplayGraph.node list}
-    | Portfolio of SmtLib_GraphSourcePortfolio.validation
-     val owner_for:SmtReplayInvocationWork.portfolio -> block ->
-       {graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
-        contract:SmtReplayNativeContract.contract}
-     val sources:SmtReplayInvocationWork.portfolio -> block ->
-       SmtReplayGraph.node list
+     datatype validation = Validation of
+       {graph : SmtReplayGraph.graph,sources : SmtReplaySource.sources,
+        assumptions : SmtReplayCanonGraph.graph_conversion list,
+        goal : SmtReplayCanonGraph.graph_conversion,
+        denied : SmtReplayGraph.node,roots : SmtReplayGraph.node list}
+       | Portfolio of SmtLib_GraphSourcePortfolio.validation
      val source:SmtReplayInvocationWork.portfolio -> block -> int -> edge
-     val name:SmtReplayInvocationWork.portfolio -> block ->
-       SmtReplayGraph.node -> Term.term
      val derive:SmtReplayInvocationWork.portfolio -> block ->
        SmtReplayProof.compact_primitive -> edge list -> edge
      val constructor:SmtReplayInvocationWork.portfolio -> block ->
@@ -31,8 +23,6 @@ functor SmtReplayPreprocessAssemblyFn
      val portfolio_assemble:SmtReplayInvocationWork.portfolio ->
        SmtLib_GraphSourcePortfolio.validation -> block ->
        SmtReplayGraph.node -> edge option
-     val validate_with_policy:SmtReplayInvocationWork.portfolio ->
-       validation -> unit
      val source_nodes:validation -> SmtReplayGraph.node list
      val error:string -> string -> exn
    end) =
@@ -47,26 +37,10 @@ struct
   fun assembler_with_policy work (Portfolio value) block =
         Input.portfolio_assemble work value block
     | assembler_with_policy work (validation as Validation
-        {graph,scope,sources,assumptions,goal,denied,...}) block =
+        {graph,sources,assumptions,goal,denied,...}) block =
       ((W.with_step work (fn () =>
         let
-          val owner = Input.owner_for work block
-          fun valid () =
-            (validate_with_policy work validation;
-             ignore (Input.owner_for work block))
-          val _ = valid ()
-          val _ = if Portable.pointer_eq (graph,#graph owner) andalso
-              G.scope_visible graph (#scope owner) scope then () else
-            raise ERR "policy_assembler" "different graph or invisible scope"
           val originals = source_nodes validation
-          fun prefix [] _ = ()
-            | prefix (_::_) [] =
-                raise ERR "policy_assembler" "original Source prefix absent"
-            | prefix (wanted::rest) (held::tail) =
-                (W.spend_policy work 2;
-                 if wanted=held then prefix rest tail else
-                   raise ERR "policy_assembler" "original Source changed")
-          val _ = prefix originals (Input.sources work block)
           fun source node =
             let fun seek [] _ =
                       raise ERR "policy_assembler" "original Source absent"
@@ -121,9 +95,7 @@ struct
                    find node rest)
           fun assemble node = W.with_step work (fn () =>
             let
-              val _ = valid ()
               val _ = W.spend_policy work 1
-              val _ = ignore (Input.name work block node)
               val result = case saved node (!memo) of
                   SOME edge => SOME edge
                 | NONE =>
@@ -135,9 +107,7 @@ struct
                           (W.spend_policy work 1;
                            memo := (node,held):: !memo)) edge
                     in edge end
-              val _ = valid ()
             in result end)
-          val _ = valid ()
         in assemble end))
        handle primary => (W.close work;raise primary))
 

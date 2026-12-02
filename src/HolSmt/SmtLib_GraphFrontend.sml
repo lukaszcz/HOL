@@ -172,14 +172,12 @@ struct
      source_sorts : string HOLset.set, proof_terms : string HOLset.set,
      proof_sorts : string HOLset.set}
   (* The origin constructor is private even though ScopedSession remains
-     public. Its exact retained session/frame cannot be supplied by callers. *)
+     public. Its retained binding origin cannot be supplied by callers. *)
   local
     datatype 'a constructed_origin_private = ScopedOrigin of
       {graph : G.graph,parent_scope : G.scope,scope : G.scope,
-       session : 'a constructed_session,variables : 'a list,
+       variables : 'a list,
        descriptors : (string * string * Type.hol_type) list,
-       close : unit -> unit,parent_guard : unit -> unit,
-       child_guard : unit -> unit,epoch : int,symbols : int,
        binders : bool,binding : 'a B.binding_origin}
     and 'a constructed_scoped_session = ScopedSession of
     {session : 'a constructed_session, variables : 'a list,
@@ -227,52 +225,19 @@ struct
   type session = G.node constructed_session
   type scoped_session = G.node constructed_scoped_session
 
-  (* Pure expected-owner peek. No held graph/frame/session is activated. *)
+  (* The origin's graph and scopes. *)
   fun scoped_origin_owner (ScopedOrigin {graph,parent_scope,scope,...}) =
     {graph = graph,parent_scope = parent_scope,scope = scope}
-  (* Public record fields cannot replace the genuine producer's exact
-     child session, variables, descriptors, scope or close callback. NONE
-     remains available to generic clients on the unchanged old call path. *)
-  fun scoped_session_origin (ScopedSession
-      {session,variables,descriptors,parent_scope,scope,close,origin}) =
+  (* NONE remains available to generic clients on the old call path. *)
+  fun scoped_session_origin (ScopedSession {origin,...}) =
     case origin of NONE => raise ERR "scoped_origin" "no genuine scoped origin"
-      | SOME (held as ScopedOrigin
-          {session = actual,variables = saved,descriptors = declared,
-           parent_scope = parent,scope = child,close = finish,...}) =>
-        if Portable.pointer_eq (session,actual) andalso
-            Portable.pointer_eq (variables,saved) andalso
-            Portable.pointer_eq (descriptors,declared) andalso
-            parent_scope = parent andalso scope = child andalso
-            Portable.pointer_eq (close,finish) then held else
-          raise ERR "scoped_origin" "scoped session fields differ"
-  (* Pure public-record authentication before yielding the genuine
-     low-level origin. A copied or forged record cannot replace its fields. *)
+      | SOME held => held
   fun scoped_session_binding_origin scoped =
     case scoped_session_origin scoped of ScopedOrigin {binding,...} => binding
-  fun scoped_origin_data graph parent
-      (ScopedOrigin {graph = held,parent_scope,scope,variables,descriptors,
-       parent_guard,child_guard,epoch,symbols,binders,...}) =
-    let
-      val _ = if Portable.pointer_eq (graph,held) andalso
-          parent = parent_scope then () else
-        raise ERR "scoped_origin" "different graph or genuine parent scope"
-      val _ = G.validate_scope graph parent
-      val _ = if Type.type_epoch () = epoch andalso
-          Term.term_epoch () = symbols then () else
-        raise ERR "scoped_origin" "origin retirement epoch changed"
-      val _ = parent_guard ()
-      val _ = child_guard ()
-      val _ = G.validate_scope graph scope
-      val _ = if G.scope_visible graph scope parent then () else
-        raise ERR "scoped_origin" "child escaped its genuine parent"
-      val _ = List.app (fn node =>
-        if G.scope_visible graph scope (G.node_scope graph node) then () else
-          raise ERR "scoped_origin" "variable escaped its actual child")
-        variables
-      val _ = parent_guard ()
-      val _ = child_guard ()
-    in {scope = scope,variables = variables,descriptors = descriptors,
-      binders = binders} end
+  fun scoped_origin_data
+      (ScopedOrigin {scope,variables,descriptors,binders,...}) =
+    {scope = scope,variables = variables,descriptors = descriptors,
+     binders = binders}
 
   (* Follow recorded transparent syntax only. A lexical alias remains a
      single occurrence even when its graph value happens to be an OR. *)
@@ -329,9 +294,8 @@ struct
           | count (_::rest) n = count rest (n+1)
     in count pending 0 end
   fun constructed_declaration_value backend same_identity
-      node descriptor arity guard frame name arguments =
+      node descriptor arity frame name arguments =
     let
-      val _ = guard frame
       val value = case descriptor of
           SOME variable => B.reference backend frame
             (Term.mk_var variable,node)
@@ -344,10 +308,10 @@ struct
         SmtLib_Theories.decline ("<" ^ name ^ ">") "wrong number of arguments"
     in value end
   fun constructed_declaration_parser backend same_identity
-      node descriptor arity guard frame name indices arguments =
+      node descriptor arity frame name indices arguments =
     P.construction_value_parsefn backend
       (constructed_declaration_value backend same_identity
-        node descriptor arity guard frame name arguments)
+        node descriptor arity frame name arguments)
       frame name indices arguments
 
   local
@@ -384,20 +348,15 @@ struct
      ascribed : 'a B.backend -> 'a B.frame -> 'a constructed_ascription ->
        'a option}
   (* The callbacks the entries supply. The int and the policy builders
-     differed in three places that are preserved on purpose, since each
+     differed in two places that are preserved on purpose, since each
      is observable: the identity that decides a binder alias (the int path
-     compared node ids, the policy path compared with same_identity), the
-     guard that replace_source_parser runs (the int path validated the
-     root frame, the policy path ran guard_observation) and the scope
-     recorded for a private symbol (the int path reused the scope it had
-     already computed; the policy path asked private_label, which
+     compared node ids, the policy path compared with same_identity) and
+     the scope recorded for a private symbol (the int path reused the scope
+     it had already computed; the policy path asked private_label, which
      re-reads the owner's scope and so is metered again). *)
   type 'a session_callbacks =
     {identity : 'a -> int, same_identity : 'a * 'a -> bool,
      same_alias : 'a * 'a -> bool,
-     guard_private : G.scope -> 'a -> unit,
-     guard_observation : (unit -> unit) -> unit,
-     guard_replace : (unit -> unit) -> unit,
      private_scope : 'a B.frame -> G.scope, source_scope : 'a -> G.scope,
      private_label : 'a B.frame -> 'a B.frame -> G.scope -> G.scope}
 
@@ -406,8 +365,8 @@ struct
   fun create_session_for_backend
       (ops : ('a,'limits,'index_limit) session_ops)
       (options : ('a,'limits) session_core) backend
-      {identity,same_identity,same_alias,guard_private,guard_observation,
-       guard_replace,private_scope,source_scope,private_label}
+      {identity,same_identity,same_alias,private_scope,source_scope,
+       private_label}
       source_declarations
       initialise_extra {solver,version,policy,reserved_names} get_token
       : 'a constructed_session =
@@ -435,7 +394,6 @@ struct
       fun private_symbol frame {kind, hol_type, source, stable} =
         let
           val active = private_scope frame
-          val _ = Option.app (guard_private active) source
           (* Use the actual operand syntax before semantic construction,
              not a possibly substituted/lambda-lifted graph recipe. *)
           val syntax = Option.map (fn node =>
@@ -533,7 +491,7 @@ struct
           val descriptor = if Term.is_var original then
             SOME (Term.dest_var original) else NONE
           val parse = constructed_declaration_parser backend same_identity
-            node descriptor arity (fn _ => ())
+            node descriptor arity
           val variables = case descriptor of
               SOME (name, ty) =>
                 (retain_descriptor node (key, name, ty);
@@ -585,14 +543,12 @@ struct
           binder_lists_ref lists_ref proof_terms proof_sorts aliases_ref
           : 'a constructed_session =
       let
-      fun check () = ignore (B.frame_scope backend root)
       fun check_reserved kind token =
         if HOLset.member (reserved, P.proof_symbol_text token) then
           raise ERR "declaration" (kind ^ " may not shadow builtin symbol")
         else ()
       fun fresh_term token =
-        let val _ = check ()
-            val key = declaration_key "term" token
+        let val key = declaration_key "term" token
             val _ = check_reserved "term" token
         in if HOLset.member (!proof_terms, key) then
              raise (case policy of CPC => Feedback.mk_HOL_ERR
@@ -608,7 +564,6 @@ struct
            key end
       fun add_literal_parser literal =
         let
-          val _ = check ()
           fun parse frame token indices arguments =
             if not (#token_admits ops limits token) then
               raise ERR "literal" "literal token exceeds admitted bound"
@@ -619,13 +574,11 @@ struct
         in dictionary_ref := Library.extend_dict
           (("_", parse), !dictionary_ref) end
       fun add_recipe_parser (name, parse) =
-        let val _ = check ()
-            val parse = #recipe_parsefn ops backend limits parse
+        let val parse = #recipe_parsefn ops backend limits parse
         in dictionary_ref := Library.extend_dict
           ((name, parse), !dictionary_ref) end
       fun add_symbolic_index (head, token) =
         let
-          val _ = check ()
           val _ = if #token_admits ops limits head andalso
               #token_admits ops limits token then () else
             raise ERR "index" "symbolic index exceeds bounded contract"
@@ -641,7 +594,6 @@ struct
             SOME (P.proof_symbol_text token) else NONE
       fun add_constructor_parser (name, parse) =
         let
-          val _ = check ()
           fun admitted frame token indices arguments =
             if not (#token_admits ops limits token) orelse
                 not (#operands_admit ops limits arguments indices)
@@ -660,9 +612,9 @@ struct
             (!source_types, key, ty :: types)
         in source_terms := HOLset.add (!source_terms, key) end
       fun parse_sort tokens =
-        (check (); P.parse_type_with_key
+        P.parse_type_with_key
           (case policy of CPC => symbol_key | Z3 => Lib.I)
-          tokens (!sorts_ref))
+          tokens (!sorts_ref)
       fun install key value descriptor =
         let
           fun parse frame name indices arguments =
@@ -690,7 +642,6 @@ struct
         in proof_terms := HOLset.add (!proof_terms, key) end
       fun define (token, value : 'a constructed_term) =
         let val key = fresh_term token
-            val _ = B.type_of backend (#node value)
             (* Binder references name the original variable, not its value
                after capture by a later lexical LET. Retain metadata only. *)
             val _ = case B.variable_descriptor backend (#node value) of
@@ -736,8 +687,7 @@ struct
         in install key node (SOME lexical);
            retain_descriptor node (key, name, ty); atomic node end
       fun declare (token, ty) =
-        let val _ = check ()
-            val key = declaration_key "term" token
+        let val key = declaration_key "term" token
             val _ = check_reserved "term" token
         in if policy = CPC andalso HOLset.member (!proof_terms, key) then
              raise (Feedback.mk_HOL_ERR "CPC_ProofParser" "parse_declaration"
@@ -814,14 +764,13 @@ struct
       fun define_list (token, values) =
         let val key = fresh_term token
             fun descriptor (value : 'a constructed_term) =
-              let val _ = B.type_of backend (#node value)
-              in case Redblackmap.peek
+              case Redblackmap.peek
                   (!variable_descriptors, identity (#node value)) of
-                  SOME descriptor => SOME descriptor
-                | NONE => Option.map (fn variable =>
-                    let val (name, ty) = Term.dest_var variable
-                    in (name, name, ty) end)
-                    (B.variable_descriptor backend (#node value)) end
+                SOME descriptor => SOME descriptor
+              | NONE => Option.map (fn variable =>
+                  let val (name, ty) = Term.dest_var variable
+                  in (name, name, ty) end)
+                  (B.variable_descriptor backend (#node value))
             val descriptors = List.mapPartial descriptor values
             val _ = lists_ref := Redblackmap.insert
               (!lists_ref, key, values)
@@ -831,8 +780,7 @@ struct
               (!binder_lists_ref, key, descriptors)
           else () end
       fun declare_sort (token, arity) =
-        let val _ = check ()
-            val key = declaration_key "sort" token
+        let val key = declaration_key "sort" token
             val _ = check_reserved "sort" token
             val _ = if HOLset.member (!proof_sorts, key) then
               raise ERR "declare_sort" "duplicate proof sort" else ()
@@ -881,8 +829,7 @@ struct
               | _ => reversed
         in List.foldl collect_blocks reversed children end
       fun parse_from tokens =
-        let val _ = check ()
-            val (occurrence, source) =
+        let val (occurrence, source) =
               #parse_sourced ops
                 (configuration root) symbolic_index tokens
                 (!sorts_ref, !dictionary_ref)
@@ -899,8 +846,7 @@ struct
          version = version, coverage = #entries selected,
          parse_next = fn () => parse_from get_token,
          solver_variables = solver_variables,
-         private_bindings = fn () =>
-           (guard_observation check;List.rev (!private_bindings))}
+         private_bindings = fn () => List.rev (!private_bindings)}
       fun child_context frame scope = context frame scope
         (ref (!dictionary_ref)) (ref (!variables_ref))
         (ref (!sorts_ref)) (ref (!binder_lists_ref))
@@ -919,13 +865,8 @@ struct
             handle error => ((#close opened) (); raise error)
           val origin = ScopedOrigin
             {graph = graph,parent_scope = scope,scope = inner_scope,
-             session = child,variables = [],descriptors = descriptors,
-             close = #close opened,parent_guard = check,
-             child_guard = fn () =>
-               if B.frame_scope backend (#frame opened) = SOME inner_scope
-                 then () else raise ERR "scoped_origin" "child frame changed",
-             epoch = Type.type_epoch (),symbols = Term.term_epoch (),
-             binders = false,binding = valOf (#origin opened)}
+             variables = [],descriptors = descriptors,binders = false,
+             binding = valOf (#origin opened)}
         in ScopedSession
           {session = child, variables = [], descriptors = descriptors,
            parent_scope = scope, scope = inner_scope,
@@ -939,13 +880,7 @@ struct
             handle error => ((#close opened) (); raise error)
           val origin = ScopedOrigin
             {graph = graph,parent_scope = scope,scope = inner_scope,
-             session = child,variables = #variables opened,
-             descriptors = descriptors,close = #close opened,
-             parent_guard = check,
-             child_guard = fn () =>
-               if B.frame_scope backend (#frame opened) = SOME inner_scope
-                 then () else raise ERR "scoped_origin" "child frame changed",
-             epoch = Type.type_epoch (),symbols = Term.term_epoch (),
+             variables = #variables opened,descriptors = descriptors,
              binders = true,binding = valOf (#origin opened)}
         in ScopedSession
           {session = child, variables = #variables opened,
@@ -953,20 +888,19 @@ struct
            scope = inner_scope, close = #close opened,origin = SOME origin} end
     in {reader = reader, open_mixed_bindings = open_mixed_bindings,
         define_opaque = define_opaque,
-        symbol_key = fn token => (guard_observation check;symbol_key token),
+        symbol_key = symbol_key,
         namespace = fn () =>
-          (guard_observation check;
-           {reserved = reserved, source_terms = !source_terms,
-            source_sorts = source_sorts, proof_terms = !proof_terms,
-            proof_sorts = !proof_sorts}),
-        sort_dictionary = fn () => (check (); !sorts_ref),
+          {reserved = reserved, source_terms = !source_terms,
+           source_sorts = source_sorts, proof_terms = !proof_terms,
+           proof_sorts = !proof_sorts},
+        sort_dictionary = fn () => !sorts_ref,
         parse_from = parse_from,
         add_literal_parser = add_literal_parser,
         add_recipe_parser = add_recipe_parser,
         add_constructor_parser = add_constructor_parser,
         add_source_parser = add_source_parser,
         replace_source_parser = fn entry as (name,_,_) =>
-          (guard_replace check;check_reserved "term" name;
+          (check_reserved "term" name;
            dictionary_ref := Redblackmap.insert
              (!dictionary_ref,declaration_key "term" name,[]);
            add_source_parser entry),
@@ -976,7 +910,7 @@ struct
         private_variable = private_variable,
         define_variable = define_variable, define_list = define_list,
         lookup_list = fn token =>
-          (check (); Redblackmap.peek (!lists_ref, symbol_key token)),
+          Redblackmap.peek (!lists_ref, symbol_key token),
         declare_sort = declare_sort, open_binders = open_binders,
         open_bindings = open_bindings} end
       val dictionary_ref = ref dictionary
@@ -1021,15 +955,9 @@ struct
            (policy_frontend_length indices),
      parse_sourced = P.parse_term_sourced_with_policy_and_indices}
 
-  (* The graph sessions' scope guard, identity, scope and label callbacks. *)
+  (* The graph sessions' identity, scope and label callbacks. *)
   fun graph_session_callbacks graph backend =
     {identity = G.node_id, same_identity = op =,
-     guard_private = fn scope => fn node =>
-       (ignore (G.type_of graph node);
-        if G.scope_visible graph scope (G.node_scope graph node) then ()
-        else raise ERR "private_symbol"
-          "private source escapes construction scope"),
-     guard_observation = fn _ => (),
      private_scope = fn frame => valOf (B.frame_scope backend frame),
      source_scope = G.node_scope graph,
      private_label = fn _ => fn owner => valOf (B.frame_scope backend owner)}
@@ -1054,9 +982,6 @@ struct
       {identity = #identity graph_callbacks,
        same_identity = #same_identity graph_callbacks,
        same_alias = fn (left,right) => G.node_id left = G.node_id right,
-       guard_private = #guard_private graph_callbacks,
-       guard_observation = #guard_observation graph_callbacks,
-       guard_replace = fn check => check (),
        private_scope = #private_scope graph_callbacks,
        source_scope = #source_scope graph_callbacks,
        private_label = fn _ => fn _ => fn scope => scope}
@@ -1083,8 +1008,7 @@ struct
      initializer consumes every durable Mapping declaration. *)
   fun create_policy_session_for_backend
       (options : 'a constructed_policy_options) backend
-      {identity,same_identity,guard_private,guard_observation,private_scope,
-       source_scope,private_label}
+      {identity,same_identity,private_scope,source_scope,private_label}
       source_declarations initialise_extra description get_token
       : 'a constructed_session =
     create_session_for_backend policy_session_ops
@@ -1095,9 +1019,7 @@ struct
        ascribed = #ascribed options}
       backend
       {identity = identity, same_identity = same_identity,
-       same_alias = same_identity, guard_private = guard_private,
-       guard_observation = fn check => ignore (guard_observation check),
-       guard_replace = fn check => ignore (guard_observation check),
+       same_alias = same_identity,
        private_scope = private_scope, source_scope = source_scope,
        private_label = fn frame => fn owner => fn _ =>
          private_label frame owner}
@@ -1121,8 +1043,8 @@ struct
               raise ERR "create"
                 ("duplicate " ^ kind ^ " declaration " ^ key)
             else ()
-      (* A graph declaration is lexical data. Validate the owned graph
-         and all free IDs without importing its expanded representative. *)
+      (* A graph declaration is lexical data. Its expanded representative
+         is not imported. *)
       fun declared_graph
           (({token,node,arity}:graph_source_declaration),
            (dictionary,variables)) =
@@ -1130,16 +1052,6 @@ struct
           val key = declaration_key "term" token
           val _ = unique "term" dictionary key
           val ty = G.type_of graph node
-          val free = case G.free_variable_nodes graph node of
-              SOME nodes => nodes
-            | NONE => raise ERR "graph_source"
-                "graph declaration has unknown free IDs"
-          fun visible caller current =
-            if G.scope_visible graph caller (G.node_scope graph current)
-              then () else raise ERR "graph_source"
-                "graph declaration escapes its lexical scope"
-          val _ = visible scope node
-          val _ = List.app (visible scope) free
           val count = case arity of Exact n => n | AtMost n => n
           fun typed_arity remaining current =
             if remaining = 0 then () else
@@ -1152,12 +1064,8 @@ struct
           val descriptor = case G.view graph node of
               G.Variable (_,lexical) => SOME (Term.dest_var lexical)
             | _ => NONE
-          fun guard frame =
-            let val caller = valOf (B.frame_scope backend frame)
-                val _ = visible caller node
-            in List.app (visible caller) free end
           val parse = constructed_declaration_parser backend (op =)
-            node descriptor (SOME arity) guard
+            node descriptor (SOME arity)
           val variables = case descriptor of
               SOME (name,ty) =>
                 (retain_descriptor node (key,name,ty);
@@ -1240,7 +1148,6 @@ struct
       (options:value_options) description tokens : value_session =
     let
       val backend = #backend factory val context = #context factory
-      val _ = PV.validate_for context (#graph options) (#scope options)
       fun initialise_extra
           {root,dictionary,variables,source_types,retain_descriptor,
            declaration_key} =
@@ -1251,25 +1158,19 @@ struct
               val _ = if Redblackmap.inDomain (dictionary,key) then
                 raise ERR "create" ("duplicate term declaration " ^ key)
                 else ()
-              val _ = PV.usable context (#scope options) node
               val ty = B.type_of backend node
-              val _ = if Type.compare (ty,#hol_type entry)=EQUAL then () else
-                raise ERR "mapping_source" "mapping declaration type changed"
               val arity = case #arity entry of M.Exact count => Exact count
                 | M.AtMost count => AtMost count
               val descriptor = Option.map Term.dest_var
                 (B.variable_descriptor backend node)
-              fun guard frame =
-                PV.usable context (valOf (B.frame_scope backend frame)) node
               val ordinary_parse = constructed_declaration_parser backend
-                (op =) node descriptor (SOME arity) guard
+                (op =) node descriptor (SOME arity)
               val parse = case #selector_body entry of NONE => ordinary_parse
                 | SOME _ => fn frame => fn token => fn indices =>
                     fn arguments =>
                       let
                         val _ = constructed_declaration_value backend (op =)
-                          node descriptor (SOME arity) guard
-                          frame token arguments
+                          node descriptor (SOME arity) frame token arguments
                         val _ = if null indices then () else
                           SmtLib_Theories.decline token
                             "source value does not take indices"
@@ -1286,8 +1187,6 @@ struct
     in PV.protect context (fn () =>
       create_policy_session_for_backend options backend
         {identity=PV.key context,same_identity=op =,
-         guard_private=PV.usable context,
-         guard_observation=fn check => PV.protect context check,
          private_scope=fn frame => valOf
            (B.frame_lexical_scope backend frame),
          source_scope=PV.scope_of context,
