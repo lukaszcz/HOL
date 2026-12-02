@@ -346,28 +346,46 @@ fun eliminate_pairs (work : work) drop_column independent pos neg =
        row :: rev_rows)
       handle DuplicateRow => acc
     fun finish (_, rev_rows) = Rows (List.rev rev_rows)
-    (* A consecutive copy of the current positive row would derive
-       exactly the same rows. Skip it after the current row has been
-       processed, so the first certificates and early exit are retained. *)
+    (* Consecutive copies derive the same rows. Skip them only after
+       processing the first row to retain its certificate and early exit. *)
     fun skip_copies _ [] = []
       | skip_copies key (rest as (next, _) :: others) =
           if compare_key (key, row_key next) = EQUAL then
             skip_copies key others
           else rest
-    fun positives [] kept = finish kept
-      | positives (p :: ps) kept = negatives p ps neg kept
-    and negatives (p, _) ps [] kept =
-          positives (skip_copies (row_key p) ps) kept
-      | negatives p ps (n :: ns) kept =
-          let val row as Lineq (_, _, _, just) = derive p n
+    fun negatives advance done p [] kept = done kept
+      | negatives advance done p (n :: ns) kept =
+          let
+            val row as Lineq (_, _, _, just) = derive p n
+            fun next kept = negatives advance done p (advance n ns) kept
           in
             (* Independent rows are already nontrivial. Classify each
                new row before indexing it, so constant rows need neither
                a key nor another pass at the start of the next round. *)
             if is_trivial_with work row then
               if is_contradictory row then Contradiction just
-              else negatives p ps ns kept
-            else negatives p ps ns (keep (row, kept))
+              else next kept
+            else next (keep (row, kept))
+          end
+    fun positives _ [] kept = finish kept
+      | positives ns ((p as (row, _)) :: ps) kept =
+          negatives (fn _ => Lib.I)
+            (fn kept => positives ns (skip_copies (row_key row) ps) kept)
+            p ns kept
+    fun first_positive [] kept = finish kept
+      | first_positive ((p as (row, _)) :: ps) kept =
+          let
+            (* Collect the retained rows during the first pass and reuse
+               them across the remaining positive rows. *)
+            val retained = ref []
+            fun advance (n as (row, _)) ns =
+              (retained := n :: !retained; skip_copies (row_key row) ns)
+            fun done kept =
+              case skip_copies (row_key row) ps of
+                  [] => finish kept
+                | ps => positives (List.rev (!retained)) ps kept
+          in
+            negatives advance done p neg kept
           end
   in
     if #metered work then
@@ -388,8 +406,8 @@ fun eliminate_pairs (work : work) drop_column independent pos neg =
           (List.foldl keep empty independent) derived)
       end
     else
-      positives pos (List.foldl keep (Redblackmap.mkDict compare_key, [])
-        independent)
+      first_positive pos
+        (List.foldl keep (Redblackmap.mkDict compare_key, []) independent)
   end
 
 (* Elimination traces one line per pivot, so the message is built only

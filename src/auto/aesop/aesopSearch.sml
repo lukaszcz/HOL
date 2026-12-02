@@ -740,7 +740,8 @@ fun unsafe_phase ctxt level budget cache {max_rapps, ...} id tree =
   in
     case choose_unsafe goal of
         NONE =>
-          UnsafeContinue (aesopTree.exhaust_goal id tree)
+          (* ReadyForUnsafe already marks the normalised goal safe-done. *)
+          UnsafeContinue tree
       | SOME (candidate, unsafe, postponed) =>
           let
             val (name, offered) =

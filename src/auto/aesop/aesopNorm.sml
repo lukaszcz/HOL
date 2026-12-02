@@ -22,20 +22,39 @@ datatype application =
 fun penalty ({phase = aesopRule.RNorm value, ...} : rule) = SOME value
   | penalty _ = NONE
 
-fun ordered_rules rules =
+fun already_ordered rules =
   let
-    val positioned =
-      List.mapPartial
-        (fn (index, rule) =>
-          Option.map (fn value => (value, index, rule)) (penalty rule))
-        (Lib.enumerate 0 rules)
-    fun compare ((left, left_index, _), (right, right_index, _)) =
-      case Int.compare (left, right) of
-          EQUAL => Int.compare (left_index, right_index)
-        | order => order
+    fun follows previous [] = true
+      | follows previous ((rule : rule) :: rest) =
+          case #phase rule of
+              aesopRule.RNorm value =>
+                previous <= value andalso follows value rest
+            | _ => false
   in
-    map #3 (Listsort.sort compare positioned)
+    case rules of
+        [] => true
+      | (rule : rule) :: rest =>
+          case #phase rule of
+              aesopRule.RNorm value => follows value rest
+            | _ => false
   end
+
+fun ordered_rules rules =
+  if already_ordered rules then rules
+  else
+    let
+      val positioned =
+        List.mapPartial
+          (fn (index, rule) =>
+            Option.map (fn value => (value, index, rule)) (penalty rule))
+          (Lib.enumerate 0 rules)
+      fun compare ((left, left_index, _), (right, right_index, _)) =
+        case Int.compare (left, right) of
+            EQUAL => Int.compare (left_index, right_index)
+          | order => order
+    in
+      map #3 (Listsort.sort compare positioned)
+    end
 
 fun new_binding created parent child =
   let

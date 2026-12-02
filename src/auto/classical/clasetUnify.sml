@@ -93,6 +93,11 @@ fun pattern_binding store config (head, args) target =
   then Pattern (Term.list_mk_abs (args, target))
   else NoPattern
 
+fun membership_head head =
+  case total dest_thy_const head of
+      SOME {Thy = "bool", Name = "IN", ...} => true
+    | _ => false
+
 (* [IN] is a boolTheory constant, [IN = \x f. f x], so [x IN P] and [P x]
    are one proposition written two ways, and a rule stated with one has to
    meet a goal stated with the other.  The crossing is made here, by
@@ -103,14 +108,10 @@ fun pattern_binding store config (head, args) target =
 fun uncross application =
   case application of
       (head, [item, set]) =>
-        (case total dest_thy_const head of
-             SOME {Thy = "bool", Name = "IN", ...} =>
-               let
-                 val applied = mk_comb (set, item)
-               in
-                 SOME (if is_abs set then beta_conv applied else applied)
-               end
-           | _ => NONE)
+        if membership_head head then
+          let val applied = mk_comb (set, item)
+          in SOME (if is_abs set then beta_conv applied else applied) end
+        else NONE
     | _ => NONE
 
 fun unify store config pair =
@@ -149,12 +150,6 @@ fun unify store config pair =
            A previous component can bind a metavariable or a type. *)
         fun descend current =
           recurse (Portable.pointer_eq (current, typed_store)) current
-        val applied_meta =
-          (clasetMeta.is_meta left_head andalso
-           not (null left_args)) orelse
-          (clasetMeta.is_meta right_head andalso
-           not (null right_args))
-
         fun approximate () =
           if length left_args <> length right_args then NONE
           else if flexible_term config left_head orelse
@@ -196,7 +191,10 @@ fun unify store config pair =
               end
           | _ => NONE
         fun after_patterns () =
-          if applied_meta then approximate () else structural ()
+          if (clasetMeta.is_meta left_head andalso not (null left_args)) orelse
+             (clasetMeta.is_meta right_head andalso not (null right_args))
+          then approximate ()
+          else structural ()
 
         fun try_right_pattern () =
           case pattern_binding typed_store config
@@ -230,10 +228,19 @@ fun unify store config pair =
             | (NONE, SOME right') =>
                 recurse false typed_store (left, right')
             | _ => NONE
+        fun with_crossing attempt =
+          case attempt () of
+              NONE => crossed ()
+            | success => success
       in
-        case try_patterns () of
-            NONE => crossed ()
-          | success => success
+        (* Function prefixes keep their rigid heads. A disagreement can
+           succeed only if membership unfolding changes one of them. *)
+        if same_const left_head right_head then with_crossing structural
+        else if is_const left_head andalso is_const right_head andalso
+                not (membership_head left_head orelse
+                     membership_head right_head)
+        then NONE
+        else with_crossing try_patterns
       end
   in
     recurse false store pair

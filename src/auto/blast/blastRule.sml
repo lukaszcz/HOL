@@ -984,7 +984,8 @@ datatype 'a skolem_names =
     NameList of (string * 'a) list
   | NameTable of (string, 'a) Redblackmap.dict
 
-fun copyRulesWith checkpoint eager_external_skolems
+fun copyRulesWith _ false _ _ _ _ [] = []
+  | copyRulesWith checkpoint eager_external_skolems
       cache vars formula fresh_skolems rules =
   let
     val variable_copies = ref ([] : (var * var) list)
@@ -1202,13 +1203,8 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
 
 fun acquireRulesWith (monitor as {checkpoint, ...} : monitor) measured
       cache claset safe vars formula =
-  let
-    fun instantiate rules =
-      if not measured andalso null rules then []
-      else copyRulesWith checkpoint measured cache vars formula true rules
-  in
-    acquireWith monitor measured cache claset safe vars formula instantiate
-  end
+  acquireWith monitor measured cache claset safe vars formula
+    (copyRulesWith checkpoint measured cache vars formula true)
 
 (* Candidate lookup recognizes the shared no-op as the unmetered query. *)
 val plain_monitor =

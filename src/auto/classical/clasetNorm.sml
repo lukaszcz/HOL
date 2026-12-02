@@ -53,14 +53,11 @@ fun expand_conv tm =
     Thm.SYM (Drule.ETA_CONV (mk_abs (variable, mk_comb (tm, variable))))
   end
 
-fun connective tm =
-  let
-    val (head, arguments) = strip_comb tm
-  in
-    case total dest_thy_const head of
-        NONE => NONE
-      | SOME {Thy, Name, ...} => SOME (Thy, Name, arguments)
-  end
+fun connective (head, arguments) =
+  if is_const head then
+    let val {Thy, Name, ...} = dest_thy_const head
+    in SOME (Thy, Name, arguments) end
+  else NONE
 
 (* [is_hole] tells the crossing which variables stand for an unknown rather
    than for a set.  [?P x] is how a search asks pattern unification to build
@@ -77,15 +74,23 @@ fun connective tm =
    membership form of a goal the way [applied_conv] asks for the applied
    one. *)
 fun formula total is_hole tm =
-  Conv.ORELSEC
-    (Conv.THENC (head_beta_conv, formula total is_hole), shape total is_hole)
-    tm
+  let
+    val application as (head, arguments) = strip_comb tm
+    val fallback = shape total is_hole application
+  in
+    (* strip_comb uses dest_comb, so the spine includes applications
+       inside delayed substitutions. *)
+    if not (null arguments) andalso is_abs head then
+      Conv.ORELSEC
+        (Conv.THENC (head_beta_conv, formula total is_hole), fallback) tm
+    else fallback tm
+  end
 
-and shape total is_hole tm =
+and shape total is_hole (application as (head, _)) tm =
     let
       val descend = formula total is_hole
     in
-      case connective tm of
+      case connective application of
           SOME ("bool", "!", [_]) => binder total is_hole tm
         | SOME ("bool", "?", [_]) => binder total is_hole tm
         | SOME ("bool", "?!", [_]) => binder total is_hole tm
@@ -95,14 +100,14 @@ and shape total is_hole tm =
         | SOME ("min", "==>", [_, _]) => Conv.BINOP_CONV descend tm
         | SOME ("min", "=", [left, _]) =>
             if type_of left = Type.bool then Conv.BINOP_CONV descend tm
-            else atom total is_hole tm
+            else atom total is_hole head tm
         | SOME ("bool", "IN", [_, set]) =>
             if is_abs set then
               Conv.THENC
                 (Conv.REWR_CONV membership_thm,
                  Conv.THENC (BETA_CONV, descend)) tm
             else Conv.ALL_CONV tm
-        | _ => atom total is_hole tm
+        | _ => atom total is_hole head tm
     end
 
 and binder total is_hole tm =
@@ -118,13 +123,12 @@ and binder total is_hole tm =
         Conv.THENC (Conv.RAND_CONV expand_conv, formula total is_hole) tm
     end
 
-and atom total is_hole tm =
+and atom total is_hole head tm =
     (* The type test keeps the conversion total: a caller may hand it a term
-       position, where an application over a variable is not an atom at all.
-       [head_beta_conv] has already fired, so the head is a variable or a
-       constant and never an abstraction. *)
+       position, where an application over a variable is not an atom at
+       all. *)
     if is_comb tm andalso type_of tm = Type.bool andalso
-       (if total then not (is_hole (fst (strip_comb tm)))
+       (if total then not (is_hole head)
         else is_var (rator tm) andalso not (is_hole (rator tm)))
     then Conv.REWR_CONV applied_thm tm
     else Conv.ALL_CONV tm
