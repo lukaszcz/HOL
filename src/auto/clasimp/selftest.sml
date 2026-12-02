@@ -697,6 +697,26 @@ val _ =
 
 val _ =
   check
+    ("conditional witnesses rebuild three separately supported conjuncts",
+     fn () =>
+       let
+         val condition =
+           ``?n:num. witness3_p n /\ witness3_q n /\ witness3_r n``
+         val context_thms =
+           map Thm.ASSUME
+             [``witness3_p (3:num) : bool``, ``witness3_q (3:num) : bool``,
+              ``witness3_r (3:num) : bool``]
+         val result =
+           clasimpLib.witness_subgoaler
+             {stack = [], context_thms = context_thms,
+              recurse = Thm.REFL} condition
+       in
+         Term.aconv (Thm.concl result)
+           (boolSyntax.mk_eq (condition, boolSyntax.T))
+       end)
+
+val _ =
+  check
     ("conditional witness matching follows nested conjunctions",
      fn () =>
        let

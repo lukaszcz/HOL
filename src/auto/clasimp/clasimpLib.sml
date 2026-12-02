@@ -166,22 +166,17 @@ fun witness_subgoaler_with_charge charge : Traverse.subgoaler =
             | NONE =>
                 raise ERR "witness_proof"
                   "matched condition has no context theorem"
+        (* Rebuild the conjunction in the shape strip_conj took apart. *)
+        fun conjuncts term =
+          case Lib.total boolSyntax.dest_conj term of
+              SOME (left, right) =>
+                Thm.CONJ (conjuncts left) (conjuncts right)
+            | NONE => contextual (Term.subst instance term)
         val _ = charge searchBudget.Normalization
-        val body' = Term.subst instance body
         val body_thm =
-          case find_context body' of
+          case find_context (Term.subst instance body) of
               SOME theorem => theorem
-            | NONE =>
-                (case map (contextual o Term.subst instance)
-                        (boolSyntax.strip_conj body) of
-                     [] =>
-                       raise ERR "witness_proof"
-                         "empty contextual condition"
-                   | theorem :: rest =>
-                       List.foldl
-                         (fn (next, combined) =>
-                           Thm.CONJ combined next)
-                         theorem rest)
+            | NONE => conjuncts body
         fun introduce quantified [] theorem = theorem
           | introduce quantified (witness :: rest) theorem =
               let
