@@ -2,10 +2,10 @@ Theory splitIntegration[bare]
 Ancestors
   option
 Libs
-  HolKernel Parse boolLib Tactic Datatype simpExtLib splitLib
+  HolKernel Parse boolLib Tactic Datatype simpLib splitLib
   splitPersistLib
 
-val bool_ss = simpExtLib.lift_simpset boolSimps.bool_ss
+val bool_ss = boolSimps.bool_ss
 
 Datatype:
   split_local = SplitLocalA | SplitLocalB num

@@ -720,14 +720,14 @@ val _ =
        let
          val rules_before = map (#1 o #2) (clasetLib.rules_of
            (clasetLib.the_claset ()))
-         val fragments_before = simpExtLib.all_named_frags ()
+         val fragments_before = simpLib.all_named_frags ()
          val ordinary_fragments_before = simpLib.all_named_frags ()
          val _ = recipe_solves intro_recipe length_reverse_goal
          val _ = recipe_solves rewrite_recipe
            (Thm.concl conjunction_commute)
          val rules_after = map (#1 o #2) (clasetLib.rules_of
            (clasetLib.the_claset ()))
-         val fragments_after = simpExtLib.all_named_frags ()
+         val fragments_after = simpLib.all_named_frags ()
          val ordinary_fragments_after = simpLib.all_named_frags ()
        in
          rules_before = rules_after andalso
@@ -2564,7 +2564,7 @@ val symmetry_through_a_moved_bound : Abbrev.goal =
 
 fun simp_closes theorems =
   (case Tactical.VALID
-          (simpExtLib.SIMP_TAC (clasimpLib.clasimp_ss ()) theorems)
+          (simpLib.SIMP_TAC (clasimpLib.clasimp_ss ()) theorems)
           symmetry_through_a_moved_bound of
        ([], _) => true
      | _ => false)

@@ -3,11 +3,6 @@ struct
 
 open Abbrev HolKernel
 
-(* All simplifier flows in this harness use clasimp's extension simpsets.
-   This local spelling deliberately denotes the extension API, including
-   fragment registration and SF transport, before any rule installation. *)
-structure simpLib = simpExtLib
-
 val ERR = mk_HOL_ERR "benchLib"
 
 (* Force the post-boss carrier registrations into every benchmark image. *)

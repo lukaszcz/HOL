@@ -4,7 +4,7 @@
 ``` hol4
 aesopLib.CS_AESOP_SAFE_TAC :
   aesopLib.aesop_config ->
-  clasetLib.claset -> simpExtLib.simpset -> tactic
+  clasetLib.claset -> simpLib.simpset -> tactic
 ```
 
 ------------------------------------------------------------------------
@@ -12,8 +12,7 @@ aesopLib.CS_AESOP_SAFE_TAC :
 Constructs the context-explicit, configurable form of `AESOP_SAFE_TAC`.
 
 `CS_AESOP_SAFE_TAC config cs ss` normalises and safely saturates with the
-supplied claset and extension simpset. Use a tracked construction such as
-`aesopData.aesop_ss ()`, not an ordinary `srw_ss ()`. It leaves the safe
+supplied claset and simpset, such as `aesopData.aesop_ss ()`. It leaves the safe
 frontier and tries no
 unsafe rules. `config.max_depth` bounds branch depth and normalisation.
 Both configuration fields must be non-negative; `max_rapps` is relevant

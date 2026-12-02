@@ -213,7 +213,7 @@ sig
      rest : thm list}
   (* Recognition uses markerLib.is_directive.  Controls (including
      Split/ExclX) retain identity and input order; this does not require
-     or construct an extension simpset. *)
+     or construct a simpset. *)
   val classify_simp_args : thm list -> simp_arg_split
 
   (* Assemble the classical rules and inserted facts for one tactic

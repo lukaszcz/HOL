@@ -2,7 +2,7 @@
 ## `LINARITH_ext_ss`
 
 ``` hol4
-linarithLib.LINARITH_ext_ss : simpExtLib.ssfrag
+linarithLib.LINARITH_ext_ss : simpLib.ssfrag
 ```
 
 ------------------------------------------------------------------------
@@ -10,7 +10,7 @@ linarithLib.LINARITH_ext_ss : simpExtLib.ssfrag
 Provides the extension-engine version of `LINARITH_ss`.
 
 The fragment behaves as [`LINARITH_ss`](#linarithLib.LINARITH_ss), including
-reading the global `[arith]` facts, but is for adding to a `simpExtLib`
+reading the global `[arith]` facts, but is for adding to a `simpLib`
 simpset.
 
 ### Failure
@@ -20,8 +20,8 @@ As for [`LINARITH_ss`](#linarithLib.LINARITH_ss).
 ### Example
 
 ``` hol4
-val arithmetic_ss = simpExtLib.++
-  (simpExtLib.lift_simpset (BasicProvers.srw_ss ()),
+val arithmetic_ss = simpLib.++
+  (BasicProvers.srw_ss (),
    linarithLib.LINARITH_ext_ss);
 ```
 

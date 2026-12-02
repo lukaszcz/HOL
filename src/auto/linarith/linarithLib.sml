@@ -1660,11 +1660,11 @@ fun linarith_ss reducer =
 
 (* Lift the existing reducer, retaining its context and cache closures. *)
 fun linarith_ext_ss reducer =
-  simpExtLib.named_merge_ss linarith_fragment_name
-    [simpExtLib.SSFRAG
+  simpLib.named_merge_ss linarith_fragment_name
+    [simpLib.SSFRAG
        {name = SOME "LINARITH_DP",
         convs = [], rewrs = [], congs = [], filter = NONE,
-        ac = [], dprocs = [TraverseExt.lift reducer]}]
+        ac = [], dprocs = [reducer]}]
 
 fun LINARITH_REDUCER_BUDGETED ctxt budget =
   linarith_reducer
@@ -1768,7 +1768,7 @@ fun refutable_context theorems =
    every call, since neither the question nor its answer would depend
    on the condition being asked about.  That is a state to report, not
    one to spend a search per side condition rediscovering. *)
-fun linarith_solver_core prove : TraverseExt.ssolver =
+fun linarith_solver_core prove : Traverse.ssolver =
   {name = linarith_solver_name,
    solve = fn {context_thms, ...} => fn tm =>
      (if cache_check tm then prove context_thms tm

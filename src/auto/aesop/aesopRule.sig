@@ -92,7 +92,7 @@ sig
     {name : string, theorem : thm} ->
     {conclusion : rule, assumption : rule}
   val simp_rule_with :
-    {name : string, simpset : simpExtLib.simpset,
+    {name : string, simpset : simpLib.simpset,
      controls : thm list} -> rule
   val simp_rule : thm list -> rule
 
@@ -133,6 +133,6 @@ sig
      conclusion : term,
      assumptions : term list,
      qvars : term HOLset.set,
-     simpset : simpExtLib.simpset,
+     simpset : simpLib.simpset,
      simp_controls : thm list} -> ruleset
 end

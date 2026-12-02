@@ -1,24 +1,5 @@
 open HolKernel testutils
 
-(* Fixtures are tracked from construction, before installing any rewrites.
-   Keep the independent ordinary engine explicit at comparison sites. *)
-structure OrdinarySimp = simpLib
-structure simpLib = simpExtLib
-structure boolSimps =
-struct
-  val bool_ss = simpExtLib.lift_simpset boolSimps.bool_ss
-  val ETA_ss = simpExtLib.lift_ssfrag boolSimps.ETA_ss
-end
-structure pureSimps =
-struct
-  val pure_ss = simpExtLib.lift_simpset pureSimps.pure_ss
-end
-structure Traverse = TraverseExt
-
-(* The ambient default, lifted into the extension engine.  Updates go to
-   the ordinary srw_ss, which also invalidates clasimp's derived caches. *)
-fun lifted_srw_ss () = simpExtLib.lift_simpset (BasicProvers.srw_ss ())
-
 structure SelfTestTactical = Tactical
 structure Tactical =
 struct
@@ -340,8 +321,8 @@ fun public_binding_fixture () =
                     then compiles := !compiles + 1 else ()
           in [item] end handle HOL_ERR _ => [item]
         val _ = BasicProvers.augment_srw_ss
-          [OrdinarySimp.named_rewrites "public_binding_converse" [backward],
-           OrdinarySimp.SSFRAG
+          [simpLib.named_rewrites "public_binding_converse" [backward],
+           simpLib.SSFRAG
              {name=SOME "public_binding_compile",convs=[],rewrs=[],
               ac=[],dprocs=[],congs=[],filter=SOME record}]
         val checked_valid = ref false
@@ -980,8 +961,8 @@ val derived_before =
 val derived_after =
   BasicProvers.with_simpset_updates
     (fn ss =>
-      OrdinarySimp.++
-        (ss, OrdinarySimp.named_rewrites "clasimp-selftest-derived"
+      simpLib.++
+        (ss, simpLib.named_rewrites "clasimp-selftest-derived"
                [derived_rule]))
     (fn () =>
       Conv.QCONV
@@ -1196,8 +1177,8 @@ fun install_iff name theorem =
       clasimpLib.iff_declaration name theorem
     val cs = clasimpLib.add_iff_rules rules clasetLib.empty_cs
     val ss =
-      OrdinarySimp.++
-        (BasicProvers.bool_ss, OrdinarySimp.rewrites [rewrite])
+      simpLib.++
+        (BasicProvers.bool_ss, simpLib.rewrites [rewrite])
   in
     (rules, cs, ss)
   end
@@ -1205,7 +1186,7 @@ fun install_iff name theorem =
 fun simp_rewrites_to ss source target =
   let
     val theorem =
-      Conv.QCONV (OrdinarySimp.SIMP_CONV ss []) source
+      Conv.QCONV (simpLib.SIMP_CONV ss []) source
   in
     Term.aconv
       (snd (boolSyntax.dest_eq (concl theorem))) target
@@ -1464,16 +1445,16 @@ val clasimp_bu_head =
 
 fun clasimp_bu_normalise term =
   let
-    val ss = OrdinarySimp.++
-      (BasicProvers.srw_ss (), OrdinarySimp.rewrites [clasimp_bu_head])
+    val ss = simpLib.++
+      (BasicProvers.srw_ss (), simpLib.rewrites [clasimp_bu_head])
   in
-    boolSyntax.rhs (concl (Conv.QCONV (OrdinarySimp.SIMP_CONV ss []) term))
+    boolSyntax.rhs (concl (Conv.QCONV (simpLib.SIMP_CONV ss []) term))
   end
 
 fun clasimp_bu_child_normalise term =
   let
     val ss =
-      simpLib.++ (lifted_srw_ss (),
+      simpLib.++ (BasicProvers.srw_ss (),
                   simpLib.rewrites [clasimp_bu_head])
   in
     boolSyntax.rhs
@@ -1585,14 +1566,14 @@ val _ =
    a declaration: added plainly it reaches the term first and leaves the
    subject in a form the rule about that subject's head no longer
    addresses. *)
-val clasimp_bu_head_ss = OrdinarySimp.++
-  (BasicProvers.srw_ss (), OrdinarySimp.rewrites [clasimp_bu_head])
+val clasimp_bu_head_ss = simpLib.++
+  (BasicProvers.srw_ss (), simpLib.rewrites [clasimp_bu_head])
 val clasimp_bu_head_ext_ss =
-  simpLib.++ (lifted_srw_ss (), simpLib.rewrites [clasimp_bu_head])
+  simpLib.++ (BasicProvers.srw_ss (), simpLib.rewrites [clasimp_bu_head])
 
 fun clasimp_bu_reduce_with simp_conv ss term =
   boolSyntax.rhs (concl (Conv.QCONV (simp_conv ss []) term))
-val clasimp_bu_reduce = clasimp_bu_reduce_with OrdinarySimp.SIMP_CONV
+val clasimp_bu_reduce = clasimp_bu_reduce_with simpLib.SIMP_CONV
 val clasimp_bu_reduce_ext = clasimp_bu_reduce_with simpLib.SIMP_CONV
 
 val _ =
@@ -1611,8 +1592,8 @@ val _ =
            boolSyntax.T andalso
          aconv
            (clasimp_bu_reduce
-              (OrdinarySimp.++ (clasimp_bu_head_ss,
-                                OrdinarySimp.rewrites [clasimp_bu_rule]))
+              (simpLib.++ (clasimp_bu_head_ss,
+                                simpLib.rewrites [clasimp_bu_rule]))
               term)
            ``clasimp_bu_view (clasimp_bu_step m)``
        end)
@@ -1637,7 +1618,7 @@ val _ =
          val term = ``~clasimp_bu_wrap v``
          val fragment = clasimpLib.normalised_subject_fragment
            [clasimp_bu_rule, boolTheory.TRUTH]
-         val simpset = simpLib.++ (lifted_srw_ss (), fragment)
+         val simpset = simpLib.++ (BasicProvers.srw_ss (), fragment)
        in
          aconv (clasimp_bu_reduce_ext simpset term) term
        end)
@@ -1707,7 +1688,7 @@ val _ =
        aconv
          (clasimp_bu_reduce_ext
             (simpLib.++
-               (lifted_srw_ss (),
+               (BasicProvers.srw_ss (),
                 clasimpLib.normalised_subject_fragment
                   [clasimp_bu_higher_order]))
             ``!n:num.
@@ -3047,7 +3028,7 @@ val _ =
        tactic_fails auto_linarith_tactic auto_arith_fact_goal)
 
 fun unbudgeted_in ctxt =
-  simpExtLib.ASM_SIMP_TAC (clasimpLib.clasimp_ss_of ctxt)
+  simpLib.ASM_SIMP_TAC (clasimpLib.clasimp_ss_of ctxt)
     [auto_linarith_rewrite]
 
 val _ =
@@ -3267,7 +3248,7 @@ val _ =
             ``clasimp_auto_split_result:bool``)
          val plain =
            residual
-             (OrdinarySimp.SIMP_TAC (BasicProvers.srw_ss ()) [])
+             (simpLib.SIMP_TAC (BasicProvers.srw_ss ()) [])
              goal
          val automatic =
            residual (clasimpLib.AUTO_TAC []) goal
@@ -3292,7 +3273,7 @@ val _ =
             ``clasimp_auto_case_result:bool``)
          val plain =
            residual
-             (OrdinarySimp.SIMP_TAC (BasicProvers.srw_ss ()) [])
+             (simpLib.SIMP_TAC (BasicProvers.srw_ss ()) [])
              goal
          val automatic =
            residual (clasimpLib.AUTO_TAC []) goal
@@ -3723,7 +3704,7 @@ val ambient_normalized_goal : goal =
 
 val _ =
   BasicProvers.augment_srw_ss
-    [OrdinarySimp.named_rewrites "clasimpAmbientProbe" [ambient_normal_form]]
+    [simpLib.named_rewrites "clasimpAmbientProbe" [ambient_normal_form]]
 
 val _ =
   check
@@ -3822,7 +3803,7 @@ val _ =
            (ignore (simp_conv ss [] term); true)
            handle Conv.UNCHANGED => false
        in
-         renests OrdinarySimp.SIMP_CONV (BasicProvers.srw_ss ()) andalso
+         renests simpLib.SIMP_CONV (BasicProvers.srw_ss ()) andalso
          not (renests simpLib.SIMP_CONV (clasimpLib.clasimp_ss ()))
        end)
 
@@ -4084,7 +4065,7 @@ val membership_goal : Abbrev.goal =
          set (FILTER clasimp_ext_p clasimp_ext_xs)``)
 
 val membership_ss =
-  simpLib.++ (lifted_srw_ss (),
+  simpLib.++ (BasicProvers.srw_ss (),
               simpLib.rewrites [listTheory.MEM_FILTER])
 
 val _ =
@@ -4143,8 +4124,8 @@ val _ =
     ("an equation between predicates keeps the reading its context has",
      fn () =>
        valid_closes
-         (clasimpLib.with_extensionality (lifted_srw_ss ())
-            (clasimpLib.asm_full_simp (lifted_srw_ss ()) []))
+         (clasimpLib.with_extensionality (BasicProvers.srw_ss ())
+            (clasimpLib.asm_full_simp (BasicProvers.srw_ss ()) []))
          applied_goal)
 
 (* The reading is this layer's default and not the invocation's.
@@ -4165,7 +4146,7 @@ val supplied_reading_goal : Abbrev.goal =
              clasimp_ext_p clasimp_element``)
 
 val supplied_reading_ss =
-  simpLib.++ (lifted_srw_ss (),
+  simpLib.++ (BasicProvers.srw_ss (),
               simpLib.rewrites
                 [boolTheory.FUN_EQ_THM, listTheory.EVERY_MEM])
 
@@ -4203,7 +4184,7 @@ val predicate_reading_goal : Abbrev.goal =
              clasimp_ext_q clasimp_item``)
 
 val predicate_reading_ss =
-  simpLib.++ (lifted_srw_ss (),
+  simpLib.++ (BasicProvers.srw_ss (),
               simpLib.rewrites [listTheory.EVERY_MEM])
 
 val _ =
@@ -5577,8 +5558,8 @@ fun working_simpset_fixture () =
         val before_identity = Portable.pointer_eq
           (before_state,clasimpLib.working_simpset_of previous_raw)
         val _ = BasicProvers.augment_srw_ss
-          [OrdinarySimp.name_ss "work_default"
-             (OrdinarySimp.rewrites_with_names
+          [simpLib.name_ss "work_default"
+             (simpLib.rewrites_with_names
                [({Thy=current_theory (),Name="work_default_source"},original),
                 ({Thy=current_theory (),Name="work_default_reducer"},
                  reducer)])]
@@ -5658,8 +5639,8 @@ fun working_simpset_fixture () =
           in Portable.pointer_eq
                (saved_state,clasimpLib.clasimp_working_simpset ()) end
         val default_compiles = ref 0
-        val instrumented = OrdinarySimp.++
-          (BasicProvers.srw_ss (),OrdinarySimp.SSFRAG
+        val instrumented = simpLib.++
+          (BasicProvers.srw_ss (),simpLib.SSFRAG
             {name=NONE,convs=[],rewrs=[],ac=[],dprocs=[],congs=[],
              filter=SOME (fn theorem =>
                (default_compiles := !default_compiles + 1; [theorem]))})

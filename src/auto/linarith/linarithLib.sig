@@ -50,10 +50,10 @@ sig
   val CACHED_LINARITH : thm list -> conv
   val LINARITH_REDUCER : Traverse.reducer
   val LINARITH_ss : simpLib.ssfrag
-  val LINARITH_ext_ss : simpExtLib.ssfrag
-  val LINARITH_ext_ss_with : thm list -> simpExtLib.ssfrag
-  val linarith_solver : TraverseExt.ssolver
-  val linarith_solver_with_facts : thm list -> TraverseExt.ssolver
+  val LINARITH_ext_ss : simpLib.ssfrag
+  val LINARITH_ext_ss_with : thm list -> simpLib.ssfrag
+  val linarith_solver : Traverse.ssolver
+  val linarith_solver_with_facts : thm list -> Traverse.ssolver
   (* These closures charge the owning invocation for arithmetic search and
      replay inside simplification.  The values above are unbudgeted and
      share the process-wide result cache. *)
@@ -62,8 +62,8 @@ sig
   val LINARITH_ss_budgeted :
     Context.t -> searchBudget.budget -> simpLib.ssfrag
   val LINARITH_ext_ss_budgeted :
-    Context.t -> searchBudget.budget -> simpExtLib.ssfrag
+    Context.t -> searchBudget.budget -> simpLib.ssfrag
   val linarith_solver_budgeted :
-    Context.t -> searchBudget.budget -> TraverseExt.ssolver
+    Context.t -> searchBudget.budget -> Traverse.ssolver
   val clear_linarith_caches : unit -> unit
 end

@@ -27,7 +27,7 @@ fun rewrite_changes_with simp_conv name ss =
   end
 
 val rewrite_changes = rewrite_changes_with simpLib.SIMP_CONV
-val extension_rewrite_changes = rewrite_changes_with simpExtLib.SIMP_CONV
+val extension_rewrite_changes = rewrite_changes_with simpLib.SIMP_CONV
 
 fun has_iff_rewrite name =
   rewrite_changes name (BasicProvers.srw_ss ()) andalso
@@ -100,7 +100,7 @@ fun rewrites_to source target =
       end
   in
     changes simpLib.SIMP_CONV (BasicProvers.srw_ss ()) andalso
-    changes simpExtLib.SIMP_CONV (clasimpLib.clasimp_ss ())
+    changes simpLib.SIMP_CONV (clasimpLib.clasimp_ss ())
   end
 
 end

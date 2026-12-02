@@ -1,9 +1,5 @@
 open HolKernel testutils autoSeedTheory simpLib
 
-(* Ordinary collections and their tests below stay ordinary.  Callers of
-   extension-facing clasimp APIs use the lifted default. *)
-fun lifted_default () = simpExtLib.lift_simpset (BasicProvers.srw_ss ())
-
 val _ = intLinarith.instance
 val _ = Theory.new_theory "seedCollectionSelftest"
 
@@ -28,7 +24,7 @@ val _ =
              val declared = Context.snapshot ()
              fun reduces () = aconv
                (boolSyntax.rhs (concl
-                 (Conv.QCONV (simpExtLib.SIMP_CONV (lifted_default ()) [])
+                 (Conv.QCONV (simpLib.SIMP_CONV (BasicProvers.srw_ss ()) [])
                     ``seed_decl_g p``))) ``p:bool``
              val added = reduces ()
              val _ = clasimpLib.remove_simp_bottom_up name
@@ -433,7 +429,7 @@ val _ =
     ("universal image membership simplifies through an implication",
      fn () =>
        solved
-         (simpExtLib.FULL_SIMP_TAC (clasimpLib.clasimp_ss ()) [])
+         (simpLib.FULL_SIMP_TAC (clasimpLib.clasimp_ss ()) [])
          ``(!y. y IN IMAGE (f : 'a -> 'b) source ==> property y) ==>
            !x. x IN source ==> property (f x)``)
 
@@ -656,7 +652,7 @@ val _ =
      fn () =>
        let
          val rewritten =
-           simpExtLib.SIMP_CONV (clasimpLib.clasimp_ss ())
+           simpLib.SIMP_CONV (clasimpLib.clasimp_ss ())
              [order_side_condition_rule] order_side_condition_goal
        in
          Term.aconv (boolSyntax.rhs (Thm.concl rewritten)) boolSyntax.T
@@ -1012,7 +1008,7 @@ val _ =
     ("a flattened list standing as a set is read as a union",
      fn () =>
        closes_within 20
-         (clasimpLib.asm_full_simp (lifted_default ()) [])
+         (clasimpLib.asm_full_simp (BasicProvers.srw_ss ()) [])
          ([], ``!(xss : 'a list list) (measure : 'a set -> num).
                   measure (set (FLAT xss)) =
                   measure (BIGUNION (IMAGE set (set xss)))``))
@@ -1029,7 +1025,7 @@ val _ =
     ("a zip of two appends with equal prefixes comes apart",
      fn () =>
        closes_within 20
-         (clasimpLib.asm_full_simp (lifted_default ()) [])
+         (clasimpLib.asm_full_simp (BasicProvers.srw_ss ()) [])
          ([], ``!(xs : 'a list) ys zs pair.
                   MEM pair (ZIP (xs ++ ys, xs ++ zs)) <=>
                   MEM pair (ZIP (xs, xs)) \/ MEM pair (ZIP (ys, zs))``))
@@ -1058,7 +1054,7 @@ val _ =
     ("a filtered membership is read the way the source states it",
      fn () =>
        closes_within 20
-         (clasimpLib.asm_full_simp (lifted_default ()) [])
+         (clasimpLib.asm_full_simp (BasicProvers.srw_ss ()) [])
          ([], ``!(xs : num list) P Q.
                   (!x. MEM x xs /\ P x <=> Q x) ==>
                   !y. MEM y (FILTER P xs) ==> Q y``))
@@ -1308,7 +1304,7 @@ val _ =
      fn () =>
        let
          val rewritten =
-           simpExtLib.SIMP_CONV (clasimpLib.clasimp_ss ())
+           simpLib.SIMP_CONV (clasimpLib.clasimp_ss ())
              [image_domain_rule] image_domain_goal
        in
          Term.aconv (boolSyntax.rhs (Thm.concl rewritten)) boolSyntax.T
@@ -1335,7 +1331,7 @@ val _ =
             Term.aconv
               (boolSyntax.rhs
                  (Thm.concl
-                    (simpExtLib.SIMP_CONV (clasimpLib.clasimp_ss ()) [] goal)))
+                    (simpLib.SIMP_CONV (clasimpLib.clasimp_ss ()) [] goal)))
               boolSyntax.T
             handle Conv.UNCHANGED => false)
          [``(!e. MEM e (seed_cons_a::seed_cons_b::seed_cons_xs) ==>
@@ -1484,7 +1480,7 @@ val _ =
             (Term.aconv
                (boolSyntax.rhs
                   (Thm.concl
-                     (simpExtLib.SIMP_CONV (clasimpLib.clasimp_ss ())
+                     (simpLib.SIMP_CONV (clasimpLib.clasimp_ss ())
                         [miniscoping_rule] goal)))
                boolSyntax.T
              handle Conv.UNCHANGED => false))

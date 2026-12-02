@@ -2,7 +2,7 @@
 ## `LINARITH_ext_ss_with`
 
 ``` hol4
-linarithLib.LINARITH_ext_ss_with : thm list -> simpExtLib.ssfrag
+linarithLib.LINARITH_ext_ss_with : thm list -> simpLib.ssfrag
 ```
 
 ------------------------------------------------------------------------

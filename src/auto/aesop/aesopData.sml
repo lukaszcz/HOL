@@ -21,15 +21,15 @@ val aesop_simp_data =
 fun aesop_simp_rewrites_of ctxt =
   #get_global_value_of aesop_simp_data ctxt
 
-(* Start from the lifted srw_ss, NOT clasimp_ss: aesop leaves splitting
+(* Start from srw_ss, NOT clasimp_ss: aesop leaves splitting
    to search.  The unsafe solver is set per context, in aesop_derived_of
    below. *)
 fun aesop_base ss =
   ss
   |> clasimpLib.weaken_cond_congruence
-  |> simpExtLib.set_cond_depth clasimpLib.cond_depth
-  |> (fn ss' => simpExtLib.++ (ss', simpExtLib.lift_ssfrag boolSimps.ETA_ss))
-  |> simpExtLib.set_safe_solvers [clasimpLib.safe_solver]
+  |> simpLib.set_cond_depth clasimpLib.cond_depth
+  |> (fn ss' => simpLib.++ (ss', boolSimps.ETA_ss))
+  |> simpLib.set_safe_solvers [clasimpLib.safe_solver]
 
 (* The simpset is a function of srw_ss, the aesop_simp rewrites and the
    [arith] facts.  The srw_ss state keys the stored value through the
@@ -59,9 +59,9 @@ val aesop_value_of_srw =
            (fn (rewrites, facts) =>
               (case rewrites of
                    [] => Susp.force base
-                 | _ => simpExtLib.++ (Susp.force base,
-                                       simpExtLib.rewrites rewrites))
-              |> simpExtLib.set_unsafe_solvers
+                 | _ => simpLib.++ (Susp.force base,
+                                       simpLib.rewrites rewrites))
+              |> simpLib.set_unsafe_solvers
                    [linarithLib.linarith_solver_with_facts facts])
        end}
 
@@ -69,7 +69,7 @@ val {get = _, get_of = aesop_derived_of} =
   BasicProvers.make_simpset_derived_value
     "aesopData.aesop_ss"
     (fn ss => fn _ => aesop_value_of_srw ss)
-    (fn _ => simpExtLib.empty_ss)
+    (fn _ => simpLib.empty_ss)
 
 fun aesop_ss_of ctxt =
   aesop_derived_of ctxt

@@ -88,8 +88,7 @@ guards.uo: parityLib.uo benchGuards.uo
 guards.exe: guards.uo parityLib.uo benchGuards.uo
 	$(HOLMOSMLC) -o $@ $<
 
-benchLib.uo: ../../simp/src/simpExtLib.uo \
-             ../linarith/instances/intLinarith.uo \
+benchLib.uo: ../linarith/instances/intLinarith.uo \
              ../linarith/instances/realLinarith.uo \
              ../linarith/instances/ratLinarith.uo
 

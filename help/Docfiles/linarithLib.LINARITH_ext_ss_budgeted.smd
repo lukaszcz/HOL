@@ -3,7 +3,7 @@
 
 ``` hol4
 linarithLib.LINARITH_ext_ss_budgeted :
-  Context.t -> searchBudget.budget -> simpExtLib.ssfrag
+  Context.t -> searchBudget.budget -> simpLib.ssfrag
 ```
 
 ------------------------------------------------------------------------

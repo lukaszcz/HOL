@@ -30,12 +30,12 @@ context and answered from a result cache — a simpset fragment, and an
 unsafe extension simplifier solver. Ordinary `LINARITH_ss` is not part
 of `srw_ss()`. The distinct `LINARITH_ext_ss` and budgeted counterpart
 construct extension fragments from the same reducer closure. The solver,
-whose name is `"lin_arith"`, uses `TraverseExt.ssolver` and is installed
+whose name is `"lin_arith"`, uses `Traverse.ssolver` and is installed
 in the tracked clasimp and Aesop simpsets.
 
 Persistent `[arith]` declarations supply extra facts. Persistent
 `[arith_split]` declarations supply P-form operator-splitting rules to the
-full tactics. A `simpExtLib.Split th` argument supplies a rule for one
+full tactics. A `simpLib.Split th` argument supplies a rule for one
 full-tactic invocation. Instance `pre_split` rules handle operators such
 as `MIN`, `MAX`, natural subtraction, and absolute value. The `[arith]`
 and `[arith_split]` sets both initially have no members.

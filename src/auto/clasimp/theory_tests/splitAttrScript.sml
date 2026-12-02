@@ -1,9 +1,9 @@
 Theory splitAttr[bare]
 Libs
-  HolKernel Parse boolLib BasicProvers simpExtLib splitLib
+  HolKernel Parse boolLib BasicProvers simpLib splitLib
   splitPersistLib
 
-val bool_ss = simpExtLib.lift_simpset boolSimps.bool_ss
+val bool_ss = boolSimps.bool_ss
 
 Definition pick_def:
   pick b (x:'a) y = if b then x else y

@@ -5,10 +5,7 @@ open Abbrev HolKernel
 
 (* Select the tracked engine before constructing any clasimp fragments or
    binding sources. Ordinary persistence is deliberately a separate path. *)
-structure OrdinarySimp = simpLib
 structure OrdinaryTraverse = Traverse
-structure simpLib = simpExtLib
-structure Traverse = TraverseExt
 
 val ERR = mk_HOL_ERR "clasimpLib"
 
@@ -542,7 +539,7 @@ fun clasimp_core ss =
      writes the abstraction and the simplifier contracts it only
      sometimes.  The classical search does close some such goals on its
      own -- it is the rewriting that stops at the mismatch. *)
-  |> (fn ss' => simpLib.++ (ss', simpExtLib.lift_ssfrag boolSimps.ETA_ss))
+  |> (fn ss' => simpLib.++ (ss', boolSimps.ETA_ss))
   (* The same mismatch one spelling further on.  Isabelle normalises the
      natural number 1 to [Suc 0] -- One_nat_def is a simp rule there --
      so a fact stated on SUC fires against a goal that bounds by a
@@ -551,7 +548,7 @@ fun clasimp_core ss =
      closes the gap from HOL4's side, deriving the numeral-matching
      variant of each SUC rule as it enters, which leaves HOL4's normal
      form alone. *)
-  |> (fn ss' => simpLib.++ (ss', simpExtLib.lift_ssfrag numSimps.SUC_FILTER_ss))
+  |> (fn ss' => simpLib.++ (ss', numSimps.SUC_FILTER_ss))
   (* The same mismatch again, and this one HOL4's normal form cannot be
      left alone through.  Isabelle's [append_assoc] is a simp rule that
      reads into the right-nested form and its [append_Cons] keeps a cons
@@ -611,7 +608,7 @@ fun clasimp_core ss =
      its own, and it is num only; the int and real instances have no AC
      fragment to point at, which is a limit of this line and not of the
      argument for it. *)
-  |> (fn ss' => simpLib.++ (ss', simpExtLib.lift_ssfrag numSimps.ARITH_AC_ss))
+  |> (fn ss' => simpLib.++ (ss', numSimps.ARITH_AC_ss))
   |> simpLib.set_safe_solvers [safe_solver]
   |> simpLib.set_subgoaler witness_subgoaler
 
@@ -1860,8 +1857,8 @@ fun working_simpset_for (SuppliedViewBinding {table,...}) =
         full= #full data,decisions= #decisions data,plain= #plain data}
   end
 
-(* BasicProvers supplies the initialization seed, not the predecessor,
-   lifted into the extension engine.  The bounded identity/source memo
+(* BasicProvers supplies the initialization seed, not the predecessor.
+   The bounded identity/source memo
    above retains completed tables across changes; the derived value owns
    its lazy working state, for the simpset ss whose LHS views derive from
    base. *)
@@ -1872,37 +1869,37 @@ fun owned_working_simpset base ss = cached_working_simpset base ss
    of their own, added after what they derive from the rest of srw_ss, so
    that a declaration, which changes that fragment alone, does not repeat
    the derivation.  [layered_srw_derivation {base, layered}] memoises
-   [base] of the lift of srw_ss without the fragment on that srw_ss's
-   history without the fragment, and [layered] of that and of the
-   fragment's lift on the fragment's identity: [layered derived add]
+   [base] of srw_ss without the fragment, and [layered] of that and of
+   the fragment on the fragment's identity: [layered derived add]
    receives the delayed [base] and [add], which adds the layer to a
    simpset (or leaves it, when srw_ss carries no declaration).
 
-   The lift reads the history, limit and exclusions of srw_ss and nothing
-   else, so two srw_ss states that agree on them, the fragment aside,
-   derive the same base.  History items are compared by identity and
-   deletions by their names.  Going back to a recent state -- a
-   retraction is one, its predecessor being the state before the
-   declaration -- answers what that state had. *)
+   srw_ss without the fragment is rebuilt by remove_ssfrags, once for
+   each srw_ss.  Two such simpsets derive the same base when their
+   fragments are the same, one by one, and simpLib.rewrite_context_changes
+   and their rewrite handles report no difference between them; this
+   covers deletions, limits, settings and rewrite makers.  Going back to
+   a recent state -- a retraction is one, its predecessor being the
+   state before the declaration -- answers what that state had. *)
 val bottom_up_fragment_name = "clasimp-bottom-up"
 
-fun bottom_up_addition (OrdinarySimp.ADDFRAG fragment) =
-      OrdinarySimp.frag_name fragment = SOME bottom_up_fragment_name
-  | bottom_up_addition _ = false
+fun is_bottom_up fragment =
+  simpLib.frag_name fragment = SOME bottom_up_fragment_name
 
-fun same_history_item (OrdinarySimp.ADDFRAG f, OrdinarySimp.ADDFRAG g) =
-      Portable.pointer_eq (f, g)
-  | same_history_item (OrdinarySimp.DELETE_EVENT a,
-                       OrdinarySimp.DELETE_EVENT b) = a = b
-  | same_history_item (OrdinarySimp.ADDWEAKENER a,
-                       OrdinarySimp.ADDWEAKENER b) = Portable.pointer_eq (a, b)
-  | same_history_item _ = false
+fun without_bottom_up srw =
+  simpLib.remove_ssfrags [bottom_up_fragment_name] srw
+  handle Conv.UNCHANGED => srw
 
-fun same_srw_history ((history, limit, excluded),
-                      (history', limit', excluded')) =
-  limit = limit' andalso excluded = excluded' andalso
-  length history = length history' andalso
-  ListPair.all same_history_item (history, history')
+fun same_derivation_source (a, b) =
+  Portable.pointer_eq (a, b) orelse
+  ListPair.allEq Portable.pointer_eq
+    (simpLib.ssfrags_of a, simpLib.ssfrags_of b) andalso
+  let val {keys, rebuild, ...} = simpLib.rewrite_context_changes (a, b)
+  in
+    null keys andalso not rebuild andalso
+    ListPair.allEq simpLib.same_rewrite_source
+      (simpLib.rewrite_source_handles a, simpLib.rewrite_source_handles b)
+  end
 
 fun same_layer (NONE, NONE) = true
   | same_layer (SOME f, SOME g) = Portable.pointer_eq (f, g)
@@ -1912,31 +1909,21 @@ fun layered_srw_derivation {base, layered} =
   let
     fun add_layer NONE ss = ss
       | add_layer (SOME layer) ss = simpLib.++ (ss, layer)
-    val by_history =
-      memoUtil.bounded_memo 4
-        (fn (recorded, _) => fn (key, _) => same_srw_history (recorded, key))
-        (fn (_, srw) =>
-           let
-             val derived = Susp.delay (fn () =>
-               base (simpExtLib.lift_simpset_without
-                       [bottom_up_fragment_name] srw))
+    val by_source =
+      memoUtil.bounded_memo 4 (Lib.curry same_derivation_source)
+        (fn rest =>
+           let val derived = Susp.delay (fn () => base rest)
            in
-             memoUtil.bounded_memo 4 (fn a => fn b => same_layer (a, b))
+             memoUtil.bounded_memo 4 (Lib.curry same_layer)
                (fn layer => layered derived (add_layer layer))
            end)
+    val by_srw =
+      memoUtil.bounded_memo 4 (Lib.curry Portable.pointer_eq)
+        (fn srw =>
+           (by_source (without_bottom_up srw),
+            List.find is_bottom_up (simpLib.ssfrags_of srw)))
   in
-    fn srw =>
-      let
-        val {history, limit, excluded} = OrdinarySimp.dest_simpset srw
-        val (additions, rest) = List.partition bottom_up_addition history
-        val layer =
-          case additions of
-              OrdinarySimp.ADDFRAG fragment :: _ =>
-                SOME (simpExtLib.lift_ssfrag fragment)
-            | _ => NONE
-      in
-        by_history ((rest, limit, excluded), srw) layer
-      end
+    fn srw => let val (derive, layer) = by_srw srw in derive layer end
   end
 
 (* The derived value is a function of the srw_ss and of the context's
@@ -1960,8 +1947,8 @@ fun derive_clasimp_value core base facts =
 
 val clasimp_value_of_srw =
   layered_srw_derivation
-    {base = fn lifted =>
-       let val core = clasimp_core lifted
+    {base = fn srw =>
+       let val core = clasimp_core srw
        in (core, Susp.delay (fn () => strip_view_procedures core)) end,
      layered = fn derived => fn add =>
        let
@@ -2808,7 +2795,7 @@ fun install_persistent_iffs thyname declarations =
       if null rewrites then ()
       else
         BasicProvers.augment_srw_ss
-          [OrdinarySimp.named_rewrites_with_names (iff_fragment_name thyname)
+          [simpLib.named_rewrites_with_names (iff_fragment_name thyname)
              (map
                 (fn (kname, theorem) =>
                   (iff_simp_kname kname, Drule.SPEC_ALL theorem))
@@ -2982,7 +2969,7 @@ fun ho_rewrite_reducer name rewrites =
 
 fun ho_rewrite_fragment name rewrites =
   simpLib.name_ss name
-    (simpLib.dproc_ss (Traverse.lift (ho_rewrite_reducer name rewrites)))
+    (simpLib.dproc_ss (ho_rewrite_reducer name rewrites))
 
 (* The same reducer for a rule installed for one invocation rather than
    declared. *)
@@ -2992,8 +2979,8 @@ fun normalised_subject_fragment rewrites =
   ho_rewrite_fragment normalised_subject_fragment_name rewrites
 
 fun normalised_subject_fragment_ordinary rewrites =
-  OrdinarySimp.name_ss normalised_subject_fragment_name
-    (OrdinarySimp.dproc_ss
+  simpLib.name_ss normalised_subject_fragment_name
+    (simpLib.dproc_ss
       (ho_rewrite_reducer normalised_subject_fragment_name rewrites))
 
 (* The declarations, as the bottom-up tables below list them.  One
@@ -3015,8 +3002,7 @@ val simp_bottom_up_rewrites : thm list Context.Data.slot = Context.Data.new
    declarations: a proof reads them from the context it runs in, the
    reducer reads nothing ambient, and every cache keyed on the simpset
    follows them.  The simpsets derived here take the fragment as a layer
-   of their own ([layered_srw_derivation]); plain extension-engine
-   simpsets see it through simpExtLib.lift_simpset.
+   of their own ([layered_srw_derivation]).
 
    Replacing removes the fragment from the srw_ss history, which
    diminish_srw_ss does, and adds its successor.  Deleting it with -*
@@ -3028,18 +3014,18 @@ val simp_bottom_up_rewrites : thm list Context.Data.slot = Context.Data.new
    the bottom-up tables record the declarations, and their replay
    installs the fragment again. *)
 fun bottom_up_fragment rewrites =
-  OrdinarySimp.name_ss bottom_up_fragment_name
-    (OrdinarySimp.dproc_ss
+  simpLib.name_ss bottom_up_fragment_name
+    (simpLib.dproc_ss
        (ho_rewrite_reducer bottom_up_fragment_name rewrites))
 
 fun bottom_up_fragment_present () =
   let
     val (sset, _, updates) = BasicProvers.simpset_state ()
     fun queued (BasicProvers.ADD_SSFRAG fragment) =
-          OrdinarySimp.frag_name fragment = SOME bottom_up_fragment_name
+          simpLib.frag_name fragment = SOME bottom_up_fragment_name
       | queued (BasicProvers.REMOVE_RWT _) = false
   in
-    Lib.mem bottom_up_fragment_name (OrdinarySimp.ssfrag_names_of sset) orelse
+    Lib.mem bottom_up_fragment_name (simpLib.ssfrag_names_of sset) orelse
     List.exists queued updates
   end
 

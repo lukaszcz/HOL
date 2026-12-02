@@ -1,12 +1,5 @@
 open HolKernel testutils
 
-(* Every simpset fixture in this suite belongs to the extension API.
-   Keep the familiar local simplifier spelling, but make its type boundary
-   explicit before constructing any fixture or installing any controls. *)
-structure OrdinarySimp = simpLib
-structure simpLib = simpExtLib
-structure Traverse = TraverseExt
-
 structure SelfTestTactical = Tactical
 structure Tactical =
 struct
@@ -74,9 +67,9 @@ val derived_before =
 val derived_after =
   BasicProvers.with_simpset_updates
     (fn ss =>
-      OrdinarySimp.++
+      simpLib.++
         (ss,
-         OrdinarySimp.named_rewrites "aesop-selftest-derived"
+         simpLib.named_rewrites "aesop-selftest-derived"
            [derived_rule]))
     (fn () => rewrite_rhs (aesopData.aesop_ss ()) derived_lhs)
     ()
@@ -3750,14 +3743,14 @@ fun aesop_closes proposition =
   null (residual (aesopLib.AESOP_TAC []) ([], proposition))
 
 val list_strength_ss =
-  OrdinarySimp.named_rewrites "aesop-selftest-list-strength"
+  simpLib.named_rewrites "aesop-selftest-list-strength"
     [listTheory.APPEND, listTheory.LENGTH, listTheory.REVERSE_DEF,
      listTheory.MEM]
 
 fun aesop_list_closes proposition =
   BasicProvers.with_simpset_updates
     (fn ss =>
-      OrdinarySimp.++ (ss, list_strength_ss))
+      simpLib.++ (ss, list_strength_ss))
     aesop_closes proposition
 
 val list_strength_smoke =
@@ -4020,7 +4013,7 @@ val _ =
          val changed = ref saved
          fun change () =
            (BasicProvers.augment_srw_ss
-              [OrdinarySimp.rewrites [context_rule]];
+              [simpLib.rewrites [context_rule]];
             ThmAttribute.local_attribute
               {attrname = "aesop_simp", name = "aesop_context_rule",
                args = [], thm = context_rule};
@@ -4073,9 +4066,9 @@ val stale_simp_goal =
 val stale_simp_closed =
   BasicProvers.with_simpset_updates
     (fn ss =>
-      OrdinarySimp.++
+      simpLib.++
         (ss,
-         OrdinarySimp.named_rewrites "aesop-selftest-stale-rewrite"
+         simpLib.named_rewrites "aesop-selftest-stale-rewrite"
            [stale_rewrite]))
     (fn () => closes_goal stale_tactic stale_simp_goal)
     ()

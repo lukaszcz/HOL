@@ -2,7 +2,7 @@
 ## `linarith_solver_with_facts`
 
 ``` hol4
-linarithLib.linarith_solver_with_facts : thm list -> TraverseExt.ssolver
+linarithLib.linarith_solver_with_facts : thm list -> Traverse.ssolver
 ```
 
 ------------------------------------------------------------------------

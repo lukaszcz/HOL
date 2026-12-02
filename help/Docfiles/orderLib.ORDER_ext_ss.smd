@@ -2,9 +2,9 @@
 ## `ORDER_ext_ss`
 
 ``` hol4
-orderLib.ORDER_ext_ss : simpExtLib.ssfrag
+orderLib.ORDER_ext_ss : simpLib.ssfrag
 orderLib.ORDER_ext_ss_budgeted :
-  searchBudget.budget -> simpExtLib.ssfrag
+  searchBudget.budget -> simpLib.ssfrag
 ```
 
 ------------------------------------------------------------------------
@@ -20,8 +20,8 @@ remain ordinary.
 ### Example
 
 ``` hol4
-val order_ss = simpExtLib.++
-  (simpExtLib.lift_simpset (BasicProvers.srw_ss ()), orderLib.ORDER_ext_ss);
+val order_ss = simpLib.++
+  (BasicProvers.srw_ss (), orderLib.ORDER_ext_ss);
 ```
 
 ### See also

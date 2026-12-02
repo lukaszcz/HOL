@@ -3129,14 +3129,14 @@ val _ =
        let
          val ctxt = Context.snapshot ()
          fun simpset fragment =
-           simpExtLib.++
-             (simpExtLib.++
-                (simpExtLib.empty_ss, simpExtLib.rewrites [min_le_rule]),
+           simpLib.++
+             (simpLib.++
+                (simpLib.empty_ss, simpLib.rewrites [min_le_rule]),
               fragment)
          val goal = ([public_x_le_y, public_y_le_z], min_side_goal)
          fun closes fragment =
            valid_closes
-             (simpExtLib.FULL_SIMP_TAC (simpset fragment) []) goal
+             (simpLib.FULL_SIMP_TAC (simpset fragment) []) goal
          val funded = searchBudget.unbounded ()
          val ordinary_lift = closes linarithLib.LINARITH_ext_ss
          val budgeted_lift =
@@ -3148,7 +3148,7 @@ val _ =
          val cutoff =
            ((ignore
                (Tactical.VALID
-                 (simpExtLib.FULL_SIMP_TAC
+                 (simpLib.FULL_SIMP_TAC
                    (simpset
                      (linarithLib.LINARITH_ext_ss_budgeted ctxt zero)) [])
                  goal ctxt);
@@ -4471,12 +4471,12 @@ val _ =
 fun ext_closes fragment goal =
   (linarithLib.clear_linarith_caches ();
    valid_closes
-     (simpExtLib.FULL_SIMP_TAC
-        (simpExtLib.++ (simpExtLib.empty_ss, fragment)) [])
+     (simpLib.FULL_SIMP_TAC
+        (simpLib.++ (simpLib.empty_ss, fragment)) [])
      goal)
   handle Feedback.HOL_ERR _ => false
 
-fun solver_proves (solver : TraverseExt.ssolver) context_thms tm =
+fun solver_proves (solver : Traverse.ssolver) context_thms tm =
   (ignore
      (#solve solver
         {stack = [],
@@ -4576,9 +4576,9 @@ val _ =
      fn () =>
        linarithLib.linarith_fragment_name = "LINARITH" andalso
        linarithLib.linarith_solver_name = "lin_arith" andalso
-       simpExtLib.frag_name (linarithLib.LINARITH_ext_ss_with []) =
+       simpLib.frag_name (linarithLib.LINARITH_ext_ss_with []) =
          SOME linarithLib.linarith_fragment_name andalso
-       simpExtLib.frag_name linarithLib.LINARITH_ext_ss =
+       simpLib.frag_name linarithLib.LINARITH_ext_ss =
          SOME linarithLib.linarith_fragment_name andalso
        #name linarithLib.linarith_solver =
          linarithLib.linarith_solver_name andalso

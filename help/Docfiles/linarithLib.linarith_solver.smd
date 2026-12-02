@@ -2,7 +2,7 @@
 ## `linarith_solver`
 
 ``` hol4
-linarithLib.linarith_solver : TraverseExt.ssolver
+linarithLib.linarith_solver : Traverse.ssolver
 ```
 
 ------------------------------------------------------------------------
@@ -22,10 +22,10 @@ Solvers of this name, built with
 [`linarith_solver_with_facts`](#linarithLib.linarith_solver_with_facts)
 over the context's `[arith]` facts, are installed in the clasimp and
 Aesop simpsets. One can be suppressed for one invocation with
-[`simpExtLib.ExclX "solver:lin_arith"`](#simpExtLib.ExclX) or removed
-with [`simpExtLib.remove_solver "lin_arith"`](#simpExtLib.remove_solver).
+[`simpLib.ExclX "solver:lin_arith"`](#simpLib.ExclX) or removed
+with [`simpLib.remove_solver "lin_arith"`](#simpLib.remove_solver).
 This solver can be added to another simpset with
-[`simpExtLib.add_unsafe_solver`](#simpExtLib.add_unsafe_solver).
+[`simpLib.add_unsafe_solver`](#simpLib.add_unsafe_solver).
 
 ### Failure
 
@@ -37,14 +37,14 @@ as the solver being inapplicable and may try another solver.
 
 ``` hol4
 val arithmetic_ss =
-  simpExtLib.add_unsafe_solver linarithLib.linarith_solver
-    (simpExtLib.lift_simpset (BasicProvers.srw_ss ()));
+  simpLib.add_unsafe_solver linarithLib.linarith_solver
+    (BasicProvers.srw_ss ());
 
 Theorem linarith_solver_example:
   !x y z : num. x <= y /\ y <= z ==> x <= z
 Proof
   rpt strip_tac >>
-  simpExtLib.FULL_SIMP_TAC arithmetic_ss []
+  simpLib.FULL_SIMP_TAC arithmetic_ss []
 QED
 ```
 
@@ -53,6 +53,6 @@ QED
 [`linarithLib`](#linarithLib),
 [`linarithLib.LINARITH_ss`](#linarithLib.LINARITH_ss),
 [`linarithLib.linarith_solver_with_facts`](#linarithLib.linarith_solver_with_facts),
-[`simpExtLib.add_unsafe_solver`](#simpExtLib.add_unsafe_solver),
-[`simpExtLib.remove_solver`](#simpExtLib.remove_solver),
+[`simpLib.add_unsafe_solver`](#simpLib.add_unsafe_solver),
+[`simpLib.remove_solver`](#simpLib.remove_solver),
 [`linarithData.arith`](#linarithData.arith)

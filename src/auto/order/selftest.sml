@@ -660,9 +660,8 @@ val _ =
          val (miss, miss_cost) = count_primitives (orderData.reduce direct) goal
          val (plain, plain_cost) =
            count_primitives (orderData.reduce uncached) goal
-         val {dprocs, ...} = simpLib.dest_ssfrag ORDER_ss
          val {addcontext, apply, initial, ...} =
-           Traverse.dest_reducer (hd dprocs)
+           Traverse.dest_reducer ORDER_REDUCER
          val context = addcontext (initial, facts)
          fun convert tm = apply
            {solver = K Thm.REFL, conv = K Thm.REFL, context = context,
@@ -946,9 +945,8 @@ val _ =
                (r:num->num->bool) (s:num->num->bool)``
          val goal =
            ``relation$RSUBSET (r:num->num->bool) (s:num->num->bool)``
-         val {dprocs, ...} = simpLib.dest_ssfrag ORDER_ss
          val {addcontext, apply, initial, ...} =
-           Traverse.dest_reducer (hd dprocs)
+           Traverse.dest_reducer ORDER_REDUCER
          fun warmed fact =
            let
              val context = addcontext (initial, [axiom, Thm.ASSUME fact])
@@ -998,9 +996,8 @@ val _ =
     ("ORDER_ss uses the current graph cap and each context's own facts",
      fn () =>
        let
-         val {dprocs, ...} = simpLib.dest_ssfrag ORDER_ss
          val {addcontext, apply, initial, ...} =
-           Traverse.dest_reducer (hd dprocs)
+           Traverse.dest_reducer ORDER_REDUCER
          val axiom =
            Term.mk_comb
              (Term.prim_mk_const {Thy = "relation", Name = "transitive"},
@@ -1083,12 +1080,12 @@ val _ =
                le a b /\ le b c ==> le a c``
          fun run fragment =
            let
-             val ss = simpExtLib.++ (simpExtLib.lift_simpset boolSimps.bool_ss, fragment)
+             val ss = simpLib.++ (boolSimps.bool_ss, fragment)
              val (remaining, validation) =
                Tactical.VALID
                  (Tactical.THEN
                     (Tactical.REPEAT Tactic.STRIP_TAC,
-                     simpExtLib.ASM_SIMP_TAC ss []))
+                     simpLib.ASM_SIMP_TAC ss []))
                  ([], goal) (Context.snapshot ())
            in
              if null remaining then (ignore (validation []); true)

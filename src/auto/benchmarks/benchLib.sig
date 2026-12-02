@@ -205,7 +205,7 @@ sig
      supplied clock and wrapper around simpset preparation. *)
   val run_goal_with_timing :
     {now : unit -> Time.time,
-     prepare : (unit -> simpExtLib.simpset) -> simpExtLib.simpset} ->
+     prepare : (unit -> simpLib.simpset) -> simpLib.simpset} ->
     Time.time -> method_recipe -> corpus_goal -> outcome
 
   val assert_accounting : {

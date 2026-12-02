@@ -2,7 +2,7 @@
 ## `aesop_ss_of`
 
 ``` hol4
-aesopData.aesop_ss_of : Context.t -> simpExtLib.simpset
+aesopData.aesop_ss_of : Context.t -> simpLib.simpset
 ```
 
 ------------------------------------------------------------------------

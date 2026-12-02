@@ -252,8 +252,8 @@ fun ambient_candidates entry =
       List.concat
         (map named_rewrites
           (List.concat
-            (map simpExtLib.frag_rewrites
-              (simpExtLib.ssfrags_of (clasimpLib.clasimp_ss ())))))
+            (map simpLib.frag_rewrites
+              (simpLib.ssfrags_of (clasimpLib.clasimp_ss ())))))
   in
     distinct_by_name (rules @ rewrites)
   end

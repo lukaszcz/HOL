@@ -23,7 +23,7 @@ val result =
     (boolSyntax.dest_eq
       (concl
         (Conv.QCONV
-          (simpExtLib.SIMP_CONV (aesopData.aesop_ss ()) [])
+          (simpLib.SIMP_CONV (aesopData.aesop_ss ()) [])
           source)))
 
 val _ =

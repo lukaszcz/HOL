@@ -19,9 +19,9 @@ sig
      side condition of a conditional rewrite -- the side condition is
      simplified with the same simpset -- and a separate solver for the
      second position would decide nothing the first does not. *)
+  val ORDER_REDUCER : Traverse.reducer  (* the reducer of ORDER_ss *)
   val ORDER_ss : simpLib.ssfrag
   val ORDER_ss_budgeted : searchBudget.budget -> simpLib.ssfrag
-  (* Explicit lifting into the extension traversal; no source import. *)
-  val ORDER_ext_ss : simpExtLib.ssfrag
-  val ORDER_ext_ss_budgeted : searchBudget.budget -> simpExtLib.ssfrag
+  val ORDER_ext_ss : simpLib.ssfrag
+  val ORDER_ext_ss_budgeted : searchBudget.budget -> simpLib.ssfrag
 end

@@ -850,8 +850,8 @@ val _ =
      fn () =>
        let
          val ss =
-           simpExtLib.++ (simpExtLib.lift_simpset boolSimps.bool_ss, linarithLib.LINARITH_ext_ss)
-         val tactic = simpExtLib.FULL_SIMP_TAC ss []
+           simpLib.++ (boolSimps.bool_ss, linarithLib.LINARITH_ext_ss)
+         val tactic = simpLib.FULL_SIMP_TAC ss []
        in
          valid_closes tactic
            ([ileq ix iy, ileq iy iz], conditional_goal (ileq ix iz)) andalso
