@@ -28,11 +28,18 @@ type monitor =
    conversion : unit -> unit,
    checkpoint : unit -> unit}
 
+type templates =
+  {rules : tableau_rule list,
+   shareable : bool Portable.HOLSusp.susp}
+
+val unshared_templates = Portable.HOLSusp.delay (fn () => false)
+val empty_templates = {rules = [], shareable = unshared_templates}
+
 type entry =
   {formula : pterm,
    safe : bool,
    vars : var list,
-   rules : tableau_rule list,
+   rules : templates,
    stamp : int}
 
 datatype head_tag =
@@ -703,7 +710,7 @@ fun find_newest_cached matches entries keys =
       | _ => raise Fail "blastRule.find_newest_cached"
   end
 
-datatype lookup_result = Cached of tableau_rule list | Uncached of cache_key
+datatype lookup_result = Cached of templates | Uncached of cache_key
 
 fun cachedWith measured checkpoint (Cache {contents, hits, ...})
       safe vars formula =
@@ -1146,6 +1153,23 @@ fun copyRulesWith _ false _ _ _ _ [] = []
     mapMeasured checkpoint copy_rule rules
   end
 
+(* A rule with neither variable cells nor Skolem names can be used
+   directly. Classify templates on their first ordinary acquisition,
+   since a cache miss might never be followed by a hit. *)
+fun shareable_rules rules =
+  let
+    fun shareable (Var _) = false
+      | shareable (Skolem _) = false
+      | shareable (Const (_, args)) = List.all shareable args
+      | shareable (Abs (_, body)) = shareable body
+      | shareable (left $ right) = shareable left andalso shareable right
+      | shareable _ = true
+    fun shareable_rule ({pattern, premises, ...} : tableau_rule) =
+      shareable pattern andalso List.all (List.all shareable) premises
+  in
+    List.all shareable_rule rules
+  end
+
 fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
       cache claset safe vars formula use_templates =
   case cachedWith measured checkpoint cache safe vars formula of
@@ -1193,8 +1217,18 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
               end
           val _ = checkpoint ()
           val templates =
-            copyRulesWith checkpoint measured
-              cache vars formula false rules
+            if not measured andalso null rules then empty_templates
+            else
+              let
+                val copies =
+                  copyRulesWith checkpoint measured cache vars formula false
+                    rules
+                val shareable =
+                  if measured then unshared_templates
+                  else Portable.HOLSusp.delay (fn () => shareable_rules copies)
+              in
+                {rules = copies, shareable = shareable}
+              end
           (* The primary key is stable across variable assignments. *)
           val _ = remember cache primary safe vars formula templates
         in
@@ -1204,7 +1238,10 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
 fun acquireRulesWith (monitor as {checkpoint, ...} : monitor) measured
       cache claset safe vars formula =
   acquireWith monitor measured cache claset safe vars formula
-    (copyRulesWith checkpoint measured cache vars formula true)
+    (fn {rules, shareable} =>
+      if not measured andalso
+         (null rules orelse Portable.HOLSusp.force shareable) then rules
+      else copyRulesWith checkpoint measured cache vars formula true rules)
 
 (* Candidate lookup recognizes the shared no-op as the unmetered query. *)
 val plain_monitor =
@@ -1224,7 +1261,7 @@ fun unsafeRules cache claset vars formula =
    still populate the same templates as an ordinary acquisition. *)
 fun hasUnsafeRules cache claset vars formula =
   not (null (acquireWith plain_monitor false cache claset false vars
-    formula Lib.I))
+    formula #rules))
 
 fun safeRulesMeasured monitor cache claset vars formula =
   acquireRulesWith monitor true cache claset true vars formula

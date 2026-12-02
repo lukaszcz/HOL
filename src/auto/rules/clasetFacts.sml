@@ -102,6 +102,8 @@ fun support ({hypotheses, ...} : fact) = hypotheses
 fun fixed_terms ({fixed_terms, ...} : fact) =
   Portable.HOLSusp.force fixed_terms
 fun fixed_types ({fixed_types, ...} : fact) = fixed_types
+fun has_schematic_variables ({loose_terms, loose_types, ...} : fact) =
+  not (null loose_terms andalso null loose_types)
 fun has_schematic_types ({loose_types, ...} : fact) =
   not (null loose_types)
 

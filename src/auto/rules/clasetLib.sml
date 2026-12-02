@@ -9,11 +9,14 @@ type tag = clasetRules.tag
 type brl = clasetRules.brl
 type info = clasetRules.info
 
+type prepared_rule = (thm * hol_type list) Portable.HOLSusp.susp
+type classical_entry = (tag * brl) * prepared_rule option
+
 local
   open clasetRules
 in
 
-type net_entry = tag * brl
+type net_entry = classical_entry
 type netpair = net_entry clasetNet.net * net_entry clasetNet.net
 
 (* [info] is the declaration's canonical rule forms, which [make_rule_decl]
@@ -80,8 +83,16 @@ fun indexed_brl is_elim index th =
     val kind = if is_elim then Elim else Intro
     val form = canonical_form_of kind th
     val tag = {weight = subgoals_of_form is_elim form, index = index}
+    (* A changed canonical form can use binder names chosen against the
+       current signature. Only share preparation for the original theorem. *)
+    val prepared =
+      if Portable.pointer_eq (th, #thm form) then
+        SOME (Portable.HOLSusp.delay (fn () =>
+          (th, HOLset.listItems
+            (HOLset.addList (hyp_tyvars th, type_vars_in_term (concl th))))))
+      else NONE
   in
-    (rule_pattern kind form, (tag, (is_elim, th)))
+    (rule_pattern kind form, ((tag, (is_elim, th)), prepared))
   end
 
 fun insert_brl is_elim index th (inet, enet) =
@@ -108,7 +119,7 @@ fun filter_indexed by_pattern kind th keep net =
 
 fun delete_brl by_pattern kind index th net =
   let
-    fun keep ({index = index', ...} : tag, _) = index' <> index
+    fun keep (({index = index', ...} : tag, _), _) = index' <> index
   in
     filter_indexed by_pattern kind th keep net
   end
@@ -643,12 +654,13 @@ fun dup_part (CS {index = {dup, ...}, ...}) = (dup, empty_distinct)
 fun has_distinct_rules ((_, distinct) : claset_part) =
   not (Redblackmap.isEmpty distinct)
 
-fun match_candidates net tm = candidate_order (clasetNet.match tm net)
+fun match_candidates net tm =
+  candidate_order (map #1 (clasetNet.match tm net))
 
 fun match_intro_candidates (((inet, _), _) : claset_part) =
   match_candidates inet
 fun match_elim_candidates (((_, enet), distinct) : claset_part) tm =
-  candidate_order (clasetNet.match tm enet @
+  candidate_order (map #1 (clasetNet.match tm enet) @
     map distinct_brl (distinct_candidates
       {checkpoint = listUtil.no_checkpoint,
        derive = listUtil.no_checkpoint} distinct
@@ -659,14 +671,15 @@ fun unify_candidates checkpoint net tm =
 
 fun unify_intro_candidates_measured checkpoint
       (((inet, _), _) : claset_part) tm =
-  candidate_order_measured checkpoint (unify_candidates checkpoint inet tm)
+  candidate_order_measured checkpoint
+    (map #1 (unify_candidates checkpoint inet tm))
 
 (* Static nets retain their historical broad skeleton query; only lazy
    pair generation must distinguish true search metas from rigid frees. *)
 fun unify_elim_candidates_lazy (meter as {checkpoint, ...})
       (((_, enet), distinct) : claset_part) tm query =
   let
-    val static = unify_candidates checkpoint enet tm
+    val static = map #1 (unify_candidates checkpoint enet tm)
     (* Declaration and constructor-pair indices are disjoint, so one sort
        suffices. Keep the first sort when comparisons are measured. *)
     val static =
@@ -694,7 +707,7 @@ fun unify_intro_candidates part =
 fun unify_elim_candidates part =
   unify_elim_candidates_measured listUtil.no_checkpoint part
 
-fun classical_candidates {unify, derive, query_metas, flexible_type}
+fun prepared_classical_candidates {unify, derive, query_metas, flexible_type}
       (part as ((inet, enet), distinct) : claset_part)
       {conclusion, assumptions} =
   let
@@ -712,7 +725,7 @@ fun classical_candidates {unify, derive, query_metas, flexible_type}
       in
         if not has_distinct then static
         else
-          static @ map distinct_brl
+          static @ map (fn candidate => (distinct_brl candidate, NONE))
             (distinct_candidates_lazy meter distinct
               {q = q, qvars = fn () => metas q, flexible_type = flexible_type})
       end
@@ -721,8 +734,13 @@ fun classical_candidates {unify, derive, query_metas, flexible_type}
   in
     (* Each tag identifies one indexed rule, even if several spellings
        retrieve it. A single sort gives the same rule order. *)
-    candidate_order (intros @ elims)
+    Listsort.sort
+      (fn (((left, _), _), ((right, _), _)) => compare_tag (left, right))
+      (intros @ elims)
   end
+
+fun classical_candidates config part forms =
+  map #1 (prepared_classical_candidates config part forms)
 
 fun unsafe_percent ({prio, ...} : rulespec) =
   Option.getOpt (prio, 50)

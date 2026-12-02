@@ -29,6 +29,8 @@ sig
   val support : fact -> term list
   val fixed_terms : fact -> term list
   val fixed_types : fact -> hol_type list
+  (* A rigid fact has no conclusion variables that matching can change. *)
+  val has_schematic_variables : fact -> bool
   (* A consumer that fixes assumption types needs another theorem view
      to use this fact at a carrier exposed after the initial goal. *)
   val has_schematic_types : fact -> bool

@@ -134,6 +134,17 @@ sig
     claset_part ->
     {conclusion : term list, assumptions : term list list} -> (tag * brl) list
 
+  (* The shared application form is present for indexed variants that
+     canonicalization already left unchanged. *)
+  type prepared_rule = (thm * hol_type list) Portable.HOLSusp.susp
+  type classical_entry = (tag * brl) * prepared_rule option
+  val prepared_classical_candidates :
+    {unify : bool, derive : unit -> unit,
+     query_metas : term -> term HOLset.set, flexible_type : hol_type -> bool} ->
+    claset_part ->
+    {conclusion : term list, assumptions : term list list} ->
+    classical_entry list
+
   (* Aesop retrieval is unification-based and retains each declaration's
      complete rulespec.  Target candidates comprise Intro rules;
      hypothesis candidates comprise Elim, Dest, and Forward rules.  Safe

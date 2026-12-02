@@ -85,7 +85,8 @@ fun is_canonical checkpoint exemption th =
    quantifier then shadows that free variable in the conclusion).  Such a
    theorem is valid, but specializing and later generalizing with the
    stripped binder itself would make GEN reject the free hypothesis. *)
-fun fresh_forall_vars_with checkpoint th vars =
+fun fresh_forall_vars_with checkpoint _ [] = (checkpoint (); [])
+  | fresh_forall_vars_with checkpoint th vars =
   let
     val _ = checkpoint ()
     val avoids = free_varsl (hyp th)
@@ -109,10 +110,16 @@ fun fresh_forall_vars_with checkpoint th vars =
 fun generalise_parameters checkpoint th =
   let
     val _ = checkpoint ()
-    val (bound, body) = strip_forall (concl th)
-    val pinned = HOLset.addList (hyp_frees th, bound)
+    (* Preserve the order of the genuine free variables without opening
+       the outer binders and filtering those variables back out. *)
     val rigid =
-      List.filter (fn v => not (HOLset.member (pinned, v))) (free_vars body)
+      case free_vars (concl th) of
+          [] => []
+        | variables =>
+            let val pinned = hyp_frees th
+            in
+              List.filter (fn v => not (HOLset.member (pinned, v))) variables
+            end
     val _ = checkpoint ()
   in
     if List.null rigid then th else GENL rigid th

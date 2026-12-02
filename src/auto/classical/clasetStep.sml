@@ -410,11 +410,11 @@ fun tag_equal
   weight1 = weight2 andalso index1 = index2
 
 fun dedup_tagged [] = []
-  | dedup_tagged (entry :: rest) =
+  | dedup_tagged ((entry as ((tag, _), _)) :: rest) =
       let
         fun drop_same [] = []
-          | drop_same (next :: tail) =
-              if tag_equal (#1 entry, #1 next) then drop_same tail
+          | drop_same ((next as ((tag', _), _)) :: tail) =
+              if tag_equal (tag, tag') then drop_same tail
               else next :: tail
       in
         entry :: dedup_tagged (drop_same rest)
@@ -438,7 +438,7 @@ fun dedup_tagged [] = []
    there.  [clasetGoal.lookup_spellings] supplies the forms. *)
 fun candidates derive store mode part forms =
   dedup_tagged
-    (clasetLib.classical_candidates
+    (clasetLib.prepared_classical_candidates
       {unify = mode = clasetUnify.Unify, derive = derive,
        query_metas = HOLset.fromList Term.compare o clasetMeta.metas_of store,
        flexible_type = clasetMeta.is_tymeta} part forms)
@@ -1137,9 +1137,12 @@ fun rule_applications note_skip mode cs duplicated weight_filter get_tagged
       let
         val (asl, _) = clasetGoal.render node pos
         val tagged = get_tagged ()
-        fun applications (entry as (_, (is_elim, theorem))) =
+        fun applications (entry as (_, (is_elim, theorem)), shared) =
           let
-            val prepared = prepare_rule is_elim theorem
+            val prepared =
+              case shared of
+                  SOME prepared => prepared
+                | NONE => prepare_rule is_elim theorem
             val attempt = total
               (try_rule note_skip FullPrefixes mode cs duplicated
                 node pos entry prepared)
@@ -1155,7 +1158,7 @@ fun rule_applications note_skip mode cs duplicated weight_filter get_tagged
           end
 
         fun entries [] = seq.empty
-          | entries ((entry as (tag, _)) :: rest) =
+          | entries ((entry as ((tag, _), _)) :: rest) =
               if weight_filter tag then
                 case seq.cases (applications entry) of
                     NONE => entries rest

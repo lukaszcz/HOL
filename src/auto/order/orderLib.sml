@@ -94,16 +94,20 @@ fun order_fact_views_with _ _ _ [] = []
       case budget of
           NONE => listUtil.distinct_by Term.compare I
         | SOME _ => I
-    val sites =
+    fun collect_sites () =
       case get_sites () of
           ([], concrete) => concrete
         | (goal_sites, []) => goal_sites
         | (goal_sites, concrete) => distinct_sites (goal_sites @ concrete)
     val sites_for =
       case budget of
-          NONE => select_relation_sites sites
-        | SOME _ => (fn _ => sites)
-    fun views entry =
+          NONE =>
+            let val index = Portable.HOLSusp.delay
+              (fn () => select_relation_sites (collect_sites ()))
+            in fn pattern => Portable.HOLSusp.force index pattern end
+        | SOME _ =>
+            let val sites = collect_sites () in fn _ => sites end
+    fun schematic_views entry =
       let
         val schematic = #theorem (clasetFacts.schematic_view entry)
         val contexts =
@@ -127,6 +131,14 @@ fun order_fact_views_with _ _ _ [] = []
       in
         clasetFacts.source entry :: instances
       end
+    fun views entry =
+      (* Matching preserves support and the fixed conclusion variables.
+         Variables bound in the original theorem cannot be instantiated
+         by a substitution for free variables at a selected site. *)
+      if not (Option.isSome budget) andalso
+         not (clasetFacts.has_schematic_variables entry)
+      then [clasetFacts.source entry]
+      else schematic_views entry
   in
     distinct_theorems
       (List.concat (map views (clasetFacts.facts environment)))
