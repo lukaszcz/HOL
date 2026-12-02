@@ -50,8 +50,7 @@ sig
   val CACHED_LINARITH : thm list -> conv
   val LINARITH_REDUCER : Traverse.reducer
   val LINARITH_ss : simpLib.ssfrag
-  val LINARITH_ext_ss : simpLib.ssfrag
-  val LINARITH_ext_ss_with : thm list -> simpLib.ssfrag
+  val LINARITH_ss_with : thm list -> simpLib.ssfrag
   val linarith_solver : Traverse.ssolver
   val linarith_solver_with_facts : thm list -> Traverse.ssolver
   (* These closures charge the owning invocation for arithmetic search and
@@ -60,8 +59,6 @@ sig
   val LINARITH_REDUCER_BUDGETED :
     Context.t -> searchBudget.budget -> Traverse.reducer
   val LINARITH_ss_budgeted :
-    Context.t -> searchBudget.budget -> simpLib.ssfrag
-  val LINARITH_ext_ss_budgeted :
     Context.t -> searchBudget.budget -> simpLib.ssfrag
   val linarith_solver_budgeted :
     Context.t -> searchBudget.budget -> Traverse.ssolver

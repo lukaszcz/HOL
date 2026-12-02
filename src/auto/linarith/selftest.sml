@@ -3124,46 +3124,6 @@ val _ =
 
 val _ =
   check
-    ("LINARITH_ext_ss lifts contexts, nested charges and typed cutoff",
-     fn () =>
-       let
-         val ctxt = Context.snapshot ()
-         fun simpset fragment =
-           simpLib.++
-             (simpLib.++
-                (simpLib.empty_ss, simpLib.rewrites [min_le_rule]),
-              fragment)
-         val goal = ([public_x_le_y, public_y_le_z], min_side_goal)
-         fun closes fragment =
-           valid_closes
-             (simpLib.FULL_SIMP_TAC (simpset fragment) []) goal
-         val funded = searchBudget.unbounded ()
-         val ordinary_lift = closes linarithLib.LINARITH_ext_ss
-         val budgeted_lift =
-           closes (linarithLib.LINARITH_ext_ss_budgeted ctxt funded)
-         val zero =
-           searchBudget.create
-             {candidates = SOME 0, applications = NONE,
-              normalization = NONE}
-         val cutoff =
-           ((ignore
-               (Tactical.VALID
-                 (simpLib.FULL_SIMP_TAC
-                   (simpset
-                     (linarithLib.LINARITH_ext_ss_budgeted ctxt zero)) [])
-                 goal ctxt);
-             false)
-            handle searchBudget.LimitReached
-                     (searchBudget.Candidate, usage) =>
-                     #candidates usage = 0
-                 | _ => false)
-       in
-         ordinary_lift andalso budgeted_lift andalso
-         #candidates (searchBudget.usage funded) > 0 andalso cutoff
-       end)
-
-val _ =
-  check
     ("lin_arith solver uses its supplied arithmetic context",
      fn () =>
        let
@@ -4468,7 +4428,7 @@ val _ =
 (* The fact-taking constructors use exactly the facts given, while the
    context-free ones read the global table each time they run.  The goal
    needs the nonlinear fact, so it separates the two. *)
-fun ext_closes fragment goal =
+fun fragment_closes fragment goal =
   (linarithLib.clear_linarith_caches ();
    valid_closes
      (simpLib.FULL_SIMP_TAC
@@ -4486,24 +4446,24 @@ fun solver_proves (solver : Traverse.ssolver) context_thms tm =
 
 val _ =
   check
-    ("LINARITH_ext_ss_with uses the given facts, not the global table",
+    ("LINARITH_ss_with uses the given facts, not the global table",
      fn () =>
        let
          val goal = ([], nonlinear_closed_goal)
          val without_fact =
-           ext_closes (linarithLib.LINARITH_ext_ss_with []) goal
+           fragment_closes (linarithLib.LINARITH_ss_with []) goal
        in
          not without_fact andalso
          with_arith_export
            (fn () =>
-              not (ext_closes (linarithLib.LINARITH_ext_ss_with []) goal)
+              not (fragment_closes (linarithLib.LINARITH_ss_with []) goal)
               andalso
-              ext_closes
-                (linarithLib.LINARITH_ext_ss_with [nonlinear_closed_fact])
+              fragment_closes
+                (linarithLib.LINARITH_ss_with [nonlinear_closed_fact])
                 goal)
          andalso
-         ext_closes
-           (linarithLib.LINARITH_ext_ss_with [nonlinear_closed_fact])
+         fragment_closes
+           (linarithLib.LINARITH_ss_with [nonlinear_closed_fact])
            goal
        end)
 
@@ -4552,22 +4512,23 @@ val _ =
 
 val _ =
   check
-    ("the context-free LINARITH_ext_ss and solver read the table per run",
+    ("the context-free LINARITH_ss and solver read the table per run",
      fn () =>
        let
          val goal = ([], nonlinear_closed_goal)
-         val fragment = linarithLib.LINARITH_ext_ss
+         val fragment = linarithLib.LINARITH_ss
          val solver = linarithLib.linarith_solver
          val without_fact =
-           ext_closes fragment goal orelse solver_proves solver [] (#2 goal)
+           fragment_closes fragment goal orelse
+           solver_proves solver [] (#2 goal)
        in
          not without_fact andalso
          with_arith_export
            (fn () =>
-              ext_closes fragment goal andalso
+              fragment_closes fragment goal andalso
               (linarithLib.clear_linarith_caches ();
                solver_proves solver [] (#2 goal))) andalso
-         not (ext_closes fragment goal)
+         not (fragment_closes fragment goal)
        end)
 
 val _ =
@@ -4576,9 +4537,9 @@ val _ =
      fn () =>
        linarithLib.linarith_fragment_name = "LINARITH" andalso
        linarithLib.linarith_solver_name = "lin_arith" andalso
-       simpLib.frag_name (linarithLib.LINARITH_ext_ss_with []) =
+       simpLib.frag_name (linarithLib.LINARITH_ss_with []) =
          SOME linarithLib.linarith_fragment_name andalso
-       simpLib.frag_name linarithLib.LINARITH_ext_ss =
+       simpLib.frag_name linarithLib.LINARITH_ss =
          SOME linarithLib.linarith_fragment_name andalso
        #name linarithLib.linarith_solver =
          linarithLib.linarith_solver_name andalso

@@ -20,9 +20,6 @@ context-sensitive cache, which can be reset with
 installed in `srw_ss()`. It uses direct forward arithmetic rather than the
 full tactic's operator-splitting and Boolean preprocessing.
 
-For an extension simpset use
-[`LINARITH_ext_ss`](#linarithLib.LINARITH_ext_ss).
-
 ### Failure
 
 The fragment construction itself does not fail. Its reducer declines terms
@@ -48,8 +45,9 @@ QED
 
 [`linarithLib`](#linarithLib),
 [`linarithLib.linarith_solver`](#linarithLib.linarith_solver),
-[`linarithLib.LINARITH_ext_ss`](#linarithLib.LINARITH_ext_ss),
-[`linarithLib.LINARITH_ext_ss_with`](#linarithLib.LINARITH_ext_ss_with),
+[`linarithLib.LINARITH_ss_with`](#linarithLib.LINARITH_ss_with),
+[`linarithLib.LINARITH_ss_budgeted`](#linarithLib.LINARITH_ss_budgeted),
+[`orderLib.ORDER_ss`](#orderLib.ORDER_ss),
 [`linarithLib.LINARITH_TAC`](#linarithLib.LINARITH_TAC),
 [`simpLib.++`](#simpLib..KAL),
 [`simpLib.SSFRAG`](#simpLib.SSFRAG)

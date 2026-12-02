@@ -22,6 +22,4 @@ sig
   val ORDER_REDUCER : Traverse.reducer  (* the reducer of ORDER_ss *)
   val ORDER_ss : simpLib.ssfrag
   val ORDER_ss_budgeted : searchBudget.budget -> simpLib.ssfrag
-  val ORDER_ext_ss : simpLib.ssfrag
-  val ORDER_ext_ss_budgeted : searchBudget.budget -> simpLib.ssfrag
 end

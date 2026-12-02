@@ -1568,8 +1568,6 @@ val _ =
    addresses. *)
 val clasimp_bu_head_ss = simpLib.++
   (BasicProvers.srw_ss (), simpLib.rewrites [clasimp_bu_head])
-val clasimp_bu_head_ext_ss =
-  simpLib.++ (BasicProvers.srw_ss (), simpLib.rewrites [clasimp_bu_head])
 
 fun clasimp_bu_reduce_with simp_conv ss term =
   boolSyntax.rhs (concl (Conv.QCONV (simp_conv ss []) term))
@@ -1586,7 +1584,7 @@ val _ =
          aconv
            (clasimp_bu_reduce_ext
               (simpLib.++
-                 (clasimp_bu_head_ext_ss,
+                 (clasimp_bu_head_ss,
                   clasimpLib.normalised_subject_fragment [clasimp_bu_rule]))
               term)
            boolSyntax.T andalso
@@ -1605,7 +1603,7 @@ val _ =
        aconv
          (clasimp_bu_reduce_ext
             (simpLib.++
-               (clasimp_bu_head_ext_ss,
+               (clasimp_bu_head_ss,
                 clasimpLib.normalised_subject_fragment [clasimp_bu_rule]))
             ``~clasimp_bu_wrap v``)
          ``clasimp_bu_view v``)
@@ -5473,8 +5471,8 @@ fun working_simpset_fixture () =
           !charged = units andalso
           converted (#stripped decision) ``work_c (work_h x)`` ``work_k x``
         val with_decisions = simpLib.++
-          (simpLib.++ (ambient,orderLib.ORDER_ext_ss),
-           linarithLib.LINARITH_ext_ss)
+          (simpLib.++ (ambient,orderLib.ORDER_ss),
+           linarithLib.LINARITH_ss)
         val decision_state = get with_decisions
         val prior = !charged
         val original_decision = plain decision_state
@@ -5527,8 +5525,8 @@ fun working_simpset_fixture () =
           (BoundedRewrites.Once original)
           (named "work_reducer" reducer simpLib.empty_ss)
         val once_state = get (simpLib.++
-          (simpLib.++ (decision_once,orderLib.ORDER_ext_ss),
-           linarithLib.LINARITH_ext_ss))
+          (simpLib.++ (decision_once,orderLib.ORDER_ss),
+           linarithLib.LINARITH_ss))
         val once_decision = #stripped (decisions once_state)
         val decision_quota = converted once_decision
           ``work_c (work_h x)`` ``work_k x`` andalso
@@ -5899,8 +5897,8 @@ fun bound_working_fixture () =
         val no_arguments = generation (table bare) = generation (table initial)
           andalso Portable.pointer_eq (full bare,old_full)
         val with_dp = simpLib.++
-          (simpLib.++ (ambient,orderLib.ORDER_ext_ss),
-           linarithLib.LINARITH_ext_ss)
+          (simpLib.++ (ambient,orderLib.ORDER_ss),
+           linarithLib.LINARITH_ss)
         val dp_binding = bind (get with_dp) [consumer]
         val dp_state = clasimpLib.working_simpset_for dp_binding
         val dp = decisions dp_state
@@ -5915,8 +5913,8 @@ fun bound_working_fixture () =
         (* An earlier plain pass must not regain a consumed ambient rule. *)
         val once_ss = named "bw_once" (BoundedRewrites.Once source) reducing
         val once_dp = simpLib.++
-          (simpLib.++ (once_ss,orderLib.ORDER_ext_ss),
-           linarithLib.LINARITH_ext_ss)
+          (simpLib.++ (once_ss,orderLib.ORDER_ss),
+           linarithLib.LINARITH_ss)
         val first = Conv.QCONV (simpLib.SIMP_CONV once_dp [])
           ``bw_app (\v. bw_g v) x``
         val consumed = aconv (boolSyntax.rhs (concl first)) result
@@ -5927,8 +5925,8 @@ fun bound_working_fixture () =
         val twice_ss = named "bw_twice" (BoundedRewrites.Ntimes source 2)
           reducing
         val twice_dp = simpLib.++
-          (simpLib.++ (twice_ss,orderLib.ORDER_ext_ss),
-           linarithLib.LINARITH_ext_ss)
+          (simpLib.++ (twice_ss,orderLib.ORDER_ss),
+           linarithLib.LINARITH_ss)
         val twice_binding = bind (get twice_dp) [consumer]
         val twice_state = clasimpLib.working_simpset_for twice_binding
         val shared = converted twice_binding (full twice_state) retained result

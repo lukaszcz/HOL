@@ -1071,46 +1071,6 @@ val _ =
 
 val _ =
   check
-    ("ORDER_ext_ss lifts context collection and budget cutoffs",
-     fn () =>
-       let
-         val goal =
-           ``!le a b c.
-               relation$WeakLinearOrder le ==>
-               le a b /\ le b c ==> le a c``
-         fun run fragment =
-           let
-             val ss = simpLib.++ (boolSimps.bool_ss, fragment)
-             val (remaining, validation) =
-               Tactical.VALID
-                 (Tactical.THEN
-                    (Tactical.REPEAT Tactic.STRIP_TAC,
-                     simpLib.ASM_SIMP_TAC ss []))
-                 ([], goal) (Context.snapshot ())
-           in
-             if null remaining then (ignore (validation []); true)
-             else false
-           end
-         val funded = searchBudget.unbounded ()
-         val zero =
-           searchBudget.create
-             {candidates = SOME 0, applications = NONE,
-              normalization = NONE}
-         val ordinary_lift = run ORDER_ext_ss
-         val budgeted_lift = run (ORDER_ext_ss_budgeted funded)
-         val cutoff =
-           ((ignore (run (ORDER_ext_ss_budgeted zero)); false)
-            handle searchBudget.LimitReached
-                     (searchBudget.Candidate, usage) =>
-                     #candidates usage = 0
-                 | _ => false)
-       in
-         ordinary_lift andalso budgeted_lift andalso
-         #candidates (searchBudget.usage funded) > 0 andalso cutoff
-       end)
-
-val _ =
-  check
     ("order contexts keep input order and the first alpha-equivalent axiom",
      fn () =>
        let

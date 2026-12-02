@@ -1658,14 +1658,6 @@ fun linarith_ss reducer =
         convs = [], rewrs = [], congs = [], filter = NONE,
         ac = [], dprocs = [reducer]}]
 
-(* Lift the existing reducer, retaining its context and cache closures. *)
-fun linarith_ext_ss reducer =
-  simpLib.named_merge_ss linarith_fragment_name
-    [simpLib.SSFRAG
-       {name = SOME "LINARITH_DP",
-        convs = [], rewrs = [], congs = [], filter = NONE,
-        ac = [], dprocs = [reducer]}]
-
 fun LINARITH_REDUCER_BUDGETED ctxt budget =
   linarith_reducer
     (decide "CACHED_LINARITH" o memo_budgeted_with_arith ctxt budget)
@@ -1676,14 +1668,9 @@ fun LINARITH_ss_budgeted ctxt budget =
 val LINARITH_REDUCER = linarith_reducer CACHED_LINARITH
 
 val LINARITH_ss = linarith_ss LINARITH_REDUCER
-val LINARITH_ext_ss = linarith_ext_ss LINARITH_REDUCER
 
-fun LINARITH_ext_ss_with facts =
-  linarith_ext_ss
-    (linarith_reducer (cached_decide_from (fixed_envelope facts)))
-
-fun LINARITH_ext_ss_budgeted ctxt budget =
-  linarith_ext_ss (LINARITH_REDUCER_BUDGETED ctxt budget)
+fun LINARITH_ss_with facts =
+  linarith_ss (linarith_reducer (cached_decide_from (fixed_envelope facts)))
 
 (* Whether a context could refute F at all.  Every row the procedure
    builds comes from a premise it can decompose, and the nonnegativity

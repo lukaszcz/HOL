@@ -597,7 +597,7 @@ fun clasimp_core ss =
      about an atom wherever the traversal meets one: the atom the
      rewriting has left standing, and the side condition of a conditional
      rewrite, which is simplified with this same simpset. *)
-  |> (fn ss' => simpLib.++ (ss', orderLib.ORDER_ext_ss))
+  |> (fn ss' => simpLib.++ (ss', orderLib.ORDER_ss))
   (* The other half of the arithmetic layer.  HOL4's own arithmetic
      simproc fragment normalises a linear term as well as deciding an
      atom -- [std_ss ++ numSimps.ARITH_DP_ss] answers [LENGTH l - 1 - n]
@@ -628,7 +628,7 @@ fun clasimp_with_facts core facts =
      fast_nat_arith_simproc anyway".  The layer carried only that half,
      so an unfolded interval left a linear fact about num -- an atom in
      the goal rather than the condition of a rewrite -- standing. *)
-  simpLib.++ (core, linarithLib.LINARITH_ext_ss_with facts)
+  simpLib.++ (core, linarithLib.LINARITH_ss_with facts)
   |> simpLib.add_unsafe_solver
        (linarithLib.linarith_solver_with_facts facts)
 
@@ -2043,12 +2043,12 @@ fun budgeted_decisions_of ctxt budget
   let
     val with_order =
       if order then
-        simpLib.++ (stripped, orderLib.ORDER_ext_ss_budgeted budget)
+        simpLib.++ (stripped, orderLib.ORDER_ss_budgeted budget)
       else stripped
     val with_linarith =
       if linarith then
         simpLib.++
-          (with_order, linarithLib.LINARITH_ext_ss_budgeted ctxt budget)
+          (with_order, linarithLib.LINARITH_ss_budgeted ctxt budget)
       else with_order
   in
     if linarith orelse solver then

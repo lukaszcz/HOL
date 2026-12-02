@@ -846,11 +846,11 @@ val _ =
 
 val _ =
   check
-    ("LINARITH_ext_ss discharges int real and rat side conditions",
+    ("LINARITH_ss discharges int real and rat side conditions",
      fn () =>
        let
          val ss =
-           simpLib.++ (boolSimps.bool_ss, linarithLib.LINARITH_ext_ss)
+           simpLib.++ (boolSimps.bool_ss, linarithLib.LINARITH_ss)
          val tactic = simpLib.FULL_SIMP_TAC ss []
        in
          valid_closes tactic
