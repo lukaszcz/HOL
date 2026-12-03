@@ -19,9 +19,6 @@ val hol_proof_reason =
 val generated_definition_reason =
   "generated specification or recursion artifact; replay consumes its " ^
   "public definition theorem"
-val unconsumed_reason =
-  "no replay code consumes it any more; it is due for removal from the " ^
-  "theory"
 val string_semantic_reason =
   "semantic definition or specification for Z3 proof vocabulary; replay " ^
   "consumes its derived compute or transition rules"
@@ -47,6 +44,9 @@ val non_replay_exports : exemption list =
       "smt_seq_nth_spec"
     ] @
   exempt "HolSmt" hol_proof_reason [
+      "INT_LE_LMUL_EXP",
+      "INT_LE_RMUL_EXP",
+      "REAL_ZERO_FACTOR_NONNEG",
       "smt_ediv_bounds_neg_aux",
       "smt_ediv_bounds_neg_bridge",
       "smt_ediv_bounds_pos_aux",
@@ -64,20 +64,6 @@ val non_replay_exports : exemption list =
   exempt "HolSmt" generated_definition_reason [
       "smt_seq_replace_all_aux_compute",
       "smt_seq_replace_all_aux_ind"
-    ] @
-  exempt "HolSmt" unconsumed_reason [
-      "DISJ_ELIM_1",
-      "DISJ_ELIM_2",
-      "INT_LE_LMUL_EXP",
-      "INT_LE_RMUL_EXP",
-      "NNF_CONJ",
-      "NNF_DISJ",
-      "NNF_NOT_NOT",
-      "REAL_ZERO_FACTOR_NONNEG",
-      "xor_cnf_neg1",
-      "xor_cnf_neg2",
-      "xor_cnf_pos1",
-      "xor_cnf_pos2"
     ] @
   exempt "smtstringz3" string_semantic_reason [
       "aut_accept_def",

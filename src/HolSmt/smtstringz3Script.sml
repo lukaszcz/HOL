@@ -1321,35 +1321,3 @@ Proof
   simp [seq_tail_def, smtstringTheory.smtstr_len_def,
         smtstringTheory.smtstr_rep_def]
 QED
-
-(* Ground EVAL checks for TASK_03's cursor interpretation. *)
-Triviality aut_accept_catalog_eval:
-  aut_state (SmtStr [97; 98]) 0 = SmtStr [97; 98] /\
-  aut_state (SmtStr [97; 98]) 1 = SmtStr [98] /\
-  aut_state (SmtStr [97; 98]) 2 = SmtStr [] /\
-  aut_accept (SmtStr [97]) 0
-    (reglan_range (SmtStr [97]) (SmtStr [122])) /\
-  aut_accept (SmtStr [97]) 1 (reglan_to_re (SmtStr [])) /\
-  ~aut_accept (SmtStr [97; 98]) 1 (reglan_to_re (SmtStr [])) /\
-  aut_accept (SmtStr [97; 98]) 1 reglan_allchar
-Proof
-  EVAL_TAC
-QED
-
-Triviality z3_internal_eval:
-  seq_unit 97 = SmtStr [97] /\
-  seq_tail (SmtStr [10; 20; 30]) 0 = SmtStr [20; 30] /\
-  seq_tail (SmtStr [10; 20; 30]) 1 = SmtStr [30] /\
-  seq_eq (SmtStr [1; 2]) (SmtStr [1; 2]) /\
-  seq_nth_i (SmtStr [10; 20; 30]) 1 = 20 /\
-  char_is_digit 48 /\ char_is_digit 57 /\
-  ~char_is_digit 47 /\ ~char_is_digit 58 /\
-  seq_digit2int 48 = 0 /\ seq_digit2int 57 = 9 /\
-  seq_digit 53 = 5 /\
-  seq_stoi (SmtStr [52; 50]) 0 = 4 /\
-  seq_stoi (SmtStr [52; 50]) 1 = 42 /\
-  char_bit 0 3 /\ char_bit 1 3 /\ ~char_bit 2 3
-Proof
-  simp [seq_nth_i_def, smtstringTheory.smtstr_rep_def] >>
-  EVAL_TAC
-QED

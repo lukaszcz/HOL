@@ -103,16 +103,6 @@ Proof
   simp [DIV_LT_X, smtfp_jam_even_lt, EVEN_MULT, MULT_ASSOC]
 QED
 
-Theorem smtfp_jam_div_pow:
-  1 <= k ==>
-  smtfp_jam n d DIV 2 ** k = n DIV 2 ** (d + k)
-Proof
-  strip_tac >>
-  `EVEN (2 ** k) /\ 0 < 2 ** k` by simp [EVEN_EXP_IFF] >>
-  drule smtfp_jam_div >>
-  simp [EXP_ADD, MULT_COMM]
-QED
-
 Theorem num_mod_lt_cut[local]:
   0 < divisor ==>
   (x MOD divisor < a <=>
@@ -751,73 +741,6 @@ Proof
   once_rewrite_tac [GSYM MULT_ASSOC] >> simp []
 QED
 
-Theorem smtfp_alignment_individual_bounds[local]:
-  (s : num) < 2 ** ((f : num) + 1) /\
-  (t : num) < 2 ** (f + 1) ==>
-  s * 2 ** MIN (gap : num) 3 < 2 ** (f + 4) /\
-  smtfp_jam t (gap - 3) < 2 ** (f + 1)
-Proof
-  strip_tac >>
-  `2 ** MIN gap 3 <= 8` by
-    (`MIN gap 3 <= 3` by simp [] >>
-     `2 ** MIN gap 3 <= 2 ** 3` by fs [EXP_BASE_LE_MONO] >>
-     fs []) >>
-  `s * 2 ** MIN gap 3 < 2 ** (f + 4)` by
-    (`s * 2 ** MIN gap 3 < 2 ** (f + 1) * 8` by
-       (MATCH_MP_TAC num_product_strict_bound >> simp []) >>
-     `(2 : num) ** (f + 1) * 8 = (2 : num) ** (f + 4)` by
-       MATCH_ACCEPT_TAC num_two_power_plus_four_times_eight >>
-     qpat_x_assum `(2 : num) ** (f + 1) * 8 = _`
-       (fn theorem => once_rewrite_tac [GSYM theorem]) >>
-     first_assum ACCEPT_TAC) >>
-  `EVEN ((2 : num) ** (f + 1))` by
-    (simp [EXP_ADD, EVEN_EXISTS] >>
-     qexists_tac `2 ** f` >> simp [MULT_COMM]) >>
-  `smtfp_jam t (gap - 3) < 2 ** (f + 1)` by
-    (`smtfp_jam t (gap - 3) < 2 ** (f + 1) <=>
-      t < 2 ** (f + 1) * 2 ** (gap - 3)` by
-       (MATCH_MP_TAC smtfp_jam_even_lt >> simp []) >>
-     qpat_x_assum `smtfp_jam _ _ < _ <=> _`
-       (fn theorem => once_rewrite_tac [theorem]) >>
-     MATCH_MP_TAC num_lt_scaled >> simp []) >>
-  simp []
-QED
-
-Theorem smtfp_alignment_retained_bounds:
-  (s : num) < 2 ** ((f : num) + 1) /\
-  (t : num) < 2 ** (f + 1) ==>
-  s * 2 ** MIN (gap : num) 3 < 2 ** (f + 4) /\
-  smtfp_jam t (gap - 3) < 2 ** (f + 1) /\
-  s * 2 ** MIN gap 3 + smtfp_jam t (gap - 3) <
-    2 ** (f + 5) /\
-  s * 2 ** MIN gap 3 - smtfp_jam t (gap - 3) <
-    2 ** (f + 4)
-Proof
-  strip_tac >>
-  `s * 2 ** MIN gap 3 < 2 ** (f + 4) /\
-   smtfp_jam t (gap - 3) < 2 ** (f + 1)` by
-    (MATCH_MP_TAC smtfp_alignment_individual_bounds >> simp []) >>
-  `2 ** (f + 1) <= 2 ** (f + 4)` by
-    (`f + 1 <= f + 4` by Omega.OMEGA_TAC >>
-     fs [EXP_BASE_LE_MONO]) >>
-  `smtfp_jam t (gap - 3) < 2 ** (f + 4)` by
-    (MATCH_MP_TAC LESS_LESS_EQ_TRANS >>
-     qexists_tac `2 ** (f + 1)` >> simp []) >>
-  rpt conj_tac
-  >- first_assum ACCEPT_TAC
-  >- first_assum ACCEPT_TAC
-  >- (`s * 2 ** MIN gap 3 + smtfp_jam t (gap - 3) <
-       2 ** (f + 4) + 2 ** (f + 4)` by
-        (MATCH_MP_TAC num_sum_strict_double >> simp []) >>
-      `(2 : num) ** (f + 5) =
-       (2 : num) ** (f + 4) + (2 : num) ** (f + 4)` by
-        irule num_two_power_plus_five >>
-      qpat_x_assum `(2 : num) ** (f + 5) = _`
-        (fn theorem => once_rewrite_tac [theorem]) >>
-      first_assum ACCEPT_TAC)
-  >- Omega.OMEGA_TAC
-QED
-
 Definition smtfp_bounded_align_def:
   smtfp_bounded_align retained_scale exponent significand =
     if retained_scale <= exponent then
@@ -882,14 +805,6 @@ Definition smtfp_pair_trace_def:
       else if ya <= xa then xa - ya else ya - xa
     in (scale, xa, ya, sign, magnitude)
 End
-
-Theorem smtfp_bounded_align_exact:
-  (retained_scale : num) <= exponent ==>
-  smtfp_bounded_align retained_scale exponent significand =
-  significand * 2 ** (exponent - retained_scale)
-Proof
-  simp [smtfp_bounded_align_def]
-QED
 
 Theorem smtfp_bounded_addsub_trace_small_gap:
   MAX (smtfp_circuit_exp (smtfp_rep x).Exponent)

@@ -921,6 +921,180 @@ struct
        List.app check [(true,private_goal),(false,mixed_goal)]
     end
 
+  (* Ground values of the SMT-LIB string, regex and Z3 sequence
+     definitions, including the totalization and empty-string cases.
+     Moved verbatim from the smtstring and smtstringz3 theory scripts;
+     each label is the name the statement had there. *)
+  fun ground_values () =
+  let
+    fun check (name, statement, tactic) =
+      (testutils.tprint ("String definition ground values: " ^ name);
+       ignore (prove (statement (), tactic));
+       testutils.OK ())
+  in
+    List.app check [
+    ("smtstr_core_eval", fn () => ``
+      smtstr_concat (SmtStr [1; 2]) (SmtStr [3]) =
+        SmtStr [1; 2; 3] /\
+      smtstr_len (SmtStr [10; 20; 30]) = 3 /\
+      smtstr_at (SmtStr [10; 20]) (-1) = SmtStr [] /\
+      smtstr_at (SmtStr [10; 20]) 0 = SmtStr [10] /\
+      smtstr_at (SmtStr [10; 20]) 2 = SmtStr [] /\
+      smtstr_at (SmtStr []) 0 = SmtStr [] /\
+      smtstr_substr (SmtStr [10; 20; 30]) (-1) 2 = SmtStr [] /\
+      smtstr_substr (SmtStr [10; 20; 30]) 1 0 = SmtStr [] /\
+      smtstr_substr (SmtStr [10; 20; 30]) 1 (-1) = SmtStr [] /\
+      smtstr_substr (SmtStr [10; 20; 30]) 3 1 = SmtStr [] /\
+      smtstr_substr (SmtStr [10; 20; 30]) 1 5 =
+        SmtStr [20; 30] /\
+      smtstr_prefixof (SmtStr []) (SmtStr [1; 2]) /\
+      smtstr_prefixof (SmtStr [1]) (SmtStr [1; 2]) /\
+      smtstr_suffixof (SmtStr []) (SmtStr [1; 2]) /\
+      smtstr_suffixof (SmtStr [2]) (SmtStr [1; 2]) /\
+      smtstr_contains (SmtStr [1; 2; 3]) (SmtStr [2; 3]) /\
+      smtstr_contains (SmtStr [1; 2; 3]) (SmtStr []) /\
+      smtstr_indexof (SmtStr [1; 2; 1; 2]) (SmtStr [1; 2]) 1 = 2 /\
+      smtstr_indexof (SmtStr [1; 2]) (SmtStr [3]) 0 = -1 /\
+      smtstr_indexof (SmtStr [1; 2]) (SmtStr [1]) (-1) = -1 /\
+      smtstr_indexof (SmtStr [1; 2]) (SmtStr []) 2 = 2 /\
+      smtstr_indexof (SmtStr [1; 2]) (SmtStr []) 3 = -1 /\
+      smtstr_indexof (SmtStr []) (SmtStr []) 0 = 0 /\
+      smtstr_lt (SmtStr [1; 2]) (SmtStr [1; 3]) /\
+      ~smtstr_lt (SmtStr [1; 2]) (SmtStr [1; 2]) /\
+      smtstr_le (SmtStr [1; 2]) (SmtStr [1; 2]) /\
+      smtstr_char 196607 = SmtStr [196607] /\
+      str_inj "Az" = SmtStr [65; 122] /\
+      smtstr_rep (SmtStr [196607]) = [196607]``, EVAL_TAC),
+    ("smtstr_a2_eval", fn () => ``
+      smtstr_replace (SmtStr [97; 98; 99; 97; 98; 99])
+        (SmtStr [98; 99]) (SmtStr [88]) =
+          SmtStr [97; 88; 97; 98; 99] /\
+      smtstr_replace (SmtStr [97; 98]) (SmtStr []) (SmtStr [88]) =
+        SmtStr [88; 97; 98] /\
+      smtstr_replace (SmtStr [97; 98]) (SmtStr [99]) (SmtStr [88]) =
+        SmtStr [97; 98] /\
+      smtstr_replace_all (SmtStr [97; 98; 97]) (SmtStr [97])
+        (SmtStr [99]) = SmtStr [99; 98; 99] /\
+      smtstr_replace_all (SmtStr [97; 98]) (SmtStr [])
+        (SmtStr [99]) = SmtStr [97; 98] /\
+      smtstr_replace_all (SmtStr [97; 97; 97]) (SmtStr [97; 97])
+        (SmtStr [98]) = SmtStr [98; 97] /\
+      smtstr_replace_re (SmtStr [97; 98])
+        (reglan_union (reglan_to_re (SmtStr [97]))
+                      (reglan_to_re (SmtStr [97; 98]))) (SmtStr [120]) =
+        SmtStr [120; 98] /\
+      smtstr_replace_re (SmtStr [97; 98])
+        (reglan_union (reglan_to_re (SmtStr [98]))
+                      (reglan_to_re (SmtStr [97; 98]))) (SmtStr [120]) =
+        SmtStr [120] /\
+      smtstr_replace_re (SmtStr [97; 98])
+        (reglan_to_re (SmtStr [])) (SmtStr [120]) =
+          SmtStr [120; 97; 98] /\
+      smtstr_replace_re_all (SmtStr [97; 98; 97])
+        (reglan_union (reglan_to_re (SmtStr []))
+                      (reglan_to_re (SmtStr [97]))) (SmtStr [120]) =
+        SmtStr [120; 98; 120] /\
+      smtstr_replace_re_all (SmtStr [97; 98])
+        (reglan_to_re (SmtStr [])) (SmtStr [120]) =
+          SmtStr [97; 98] /\
+      smtstr_replace_re_all (SmtStr [97; 98]) reglan_allchar
+        (SmtStr [120]) = SmtStr [120; 120] /\
+      smtstr_is_digit (SmtStr [48]) /\
+      smtstr_is_digit (SmtStr [57]) /\
+      ~smtstr_is_digit (SmtStr []) /\
+      ~smtstr_is_digit (SmtStr [48; 49]) /\
+      ~smtstr_is_digit (SmtStr [47]) /\
+      smtstr_to_code (SmtStr [196607]) = 196607 /\
+      smtstr_to_code (SmtStr []) = -1 /\
+      smtstr_to_code (SmtStr [1; 2]) = -1 /\
+      smtstr_from_code 0 = SmtStr [0] /\
+      smtstr_from_code 196607 = SmtStr [196607] /\
+      smtstr_from_code (-1) = SmtStr [] /\
+      smtstr_from_code 196608 = SmtStr [] /\
+      smtstr_to_int (SmtStr [48; 48; 49; 50; 51]) = 123 /\
+      smtstr_to_int (SmtStr []) = -1 /\
+      smtstr_to_int (SmtStr [45; 49]) = -1 /\
+      smtstr_from_int 0 = SmtStr [48] /\
+      smtstr_from_int 123 = SmtStr [49; 50; 51] /\
+      smtstr_from_int (-123) = SmtStr [] /\
+      smtstr_to_int (smtstr_from_int 9876) = 9876``, EVAL_TAC),
+    ("reglan_eval", fn () => ``
+      ~smt_in_re (SmtStr []) reglan_none /\
+      smt_in_re (SmtStr [1; 196607]) reglan_all /\
+      smt_in_re (SmtStr [65]) reglan_allchar /\
+      ~smt_in_re (SmtStr [65; 66]) reglan_allchar /\
+      smt_in_re (SmtStr [1; 2]) (reglan_to_re (SmtStr [1; 2])) /\
+      smt_in_re (SmtStr [66])
+        (reglan_range (SmtStr [65]) (SmtStr [67])) /\
+      ~smt_in_re (SmtStr [68])
+        (reglan_range (SmtStr [65]) (SmtStr [67])) /\
+      ~smt_in_re (SmtStr [66])
+        (reglan_range (SmtStr [65; 66]) (SmtStr [67])) /\
+      smt_in_re (SmtStr [1; 2])
+        (reglan_concat (reglan_to_re (SmtStr [1]))
+           (reglan_to_re (SmtStr [2]))) /\
+      smt_in_re (SmtStr [2])
+        (reglan_union (reglan_to_re (SmtStr [1]))
+           (reglan_to_re (SmtStr [2]))) /\
+      smt_in_re (SmtStr [2])
+        (reglan_inter
+           (reglan_range (SmtStr [1]) (SmtStr [3]))
+           (reglan_range (SmtStr [2]) (SmtStr [4]))) /\
+      smt_in_re (SmtStr [1])
+        (reglan_diff (reglan_range (SmtStr [1]) (SmtStr [3]))
+           (reglan_to_re (SmtStr [2]))) /\
+      ~smt_in_re (SmtStr [2])
+        (reglan_diff (reglan_range (SmtStr [1]) (SmtStr [3]))
+           (reglan_to_re (SmtStr [2]))) /\
+      smt_in_re (SmtStr [2]) (reglan_comp (reglan_to_re (SmtStr [1]))) /\
+      ~smt_in_re (SmtStr [1]) (reglan_comp (reglan_to_re (SmtStr [1]))) /\
+      smt_in_re (SmtStr [196607]) (reglan_comp reglan_none) /\
+      smt_in_re (SmtStr [1; 1]) (reglan_star (reglan_to_re (SmtStr [1]))) /\
+      smt_in_re (SmtStr []) (reglan_star (reglan_to_re (SmtStr [1]))) /\
+      smt_in_re (SmtStr [1]) (reglan_plus (reglan_to_re (SmtStr [1]))) /\
+      ~smt_in_re (SmtStr []) (reglan_plus (reglan_to_re (SmtStr [1]))) /\
+      smt_in_re (SmtStr []) (reglan_opt (reglan_to_re (SmtStr [1]))) /\
+      smt_in_re (SmtStr [1]) (reglan_opt (reglan_to_re (SmtStr [1]))) /\
+      smt_in_re (SmtStr [1; 1])
+        (reglan_power (reglan_to_re (SmtStr [1])) 2) /\
+      ~smt_in_re (SmtStr [1])
+        (reglan_power (reglan_to_re (SmtStr [1])) 2) /\
+      smt_in_re (SmtStr [])
+        (reglan_loop (reglan_to_re (SmtStr [1])) 0 0) /\
+      ~smt_in_re (SmtStr [])
+        (reglan_loop (reglan_to_re (SmtStr [1])) 1 0) /\
+      smt_in_re (SmtStr [1])
+        (reglan_loop (reglan_to_re (SmtStr [1])) 1 3) /\
+      smt_in_re (SmtStr [1; 1; 1])
+        (reglan_loop (reglan_to_re (SmtStr [1])) 1 3) /\
+      ~smt_in_re (SmtStr [1; 1; 1; 1])
+        (reglan_loop (reglan_to_re (SmtStr [1])) 1 3)``, EVAL_TAC),
+    ("aut_accept_catalog_eval", fn () => ``
+      aut_state (SmtStr [97; 98]) 0 = SmtStr [97; 98] /\
+      aut_state (SmtStr [97; 98]) 1 = SmtStr [98] /\
+      aut_state (SmtStr [97; 98]) 2 = SmtStr [] /\
+      aut_accept (SmtStr [97]) 0
+        (reglan_range (SmtStr [97]) (SmtStr [122])) /\
+      aut_accept (SmtStr [97]) 1 (reglan_to_re (SmtStr [])) /\
+      ~aut_accept (SmtStr [97; 98]) 1 (reglan_to_re (SmtStr [])) /\
+      aut_accept (SmtStr [97; 98]) 1 reglan_allchar``, EVAL_TAC),
+    ("z3_internal_eval", fn () => ``
+      seq_unit 97 = SmtStr [97] /\
+      seq_tail (SmtStr [10; 20; 30]) 0 = SmtStr [20; 30] /\
+      seq_tail (SmtStr [10; 20; 30]) 1 = SmtStr [30] /\
+      seq_eq (SmtStr [1; 2]) (SmtStr [1; 2]) /\
+      seq_nth_i (SmtStr [10; 20; 30]) 1 = 20 /\
+      char_is_digit 48 /\ char_is_digit 57 /\
+      ~char_is_digit 47 /\ ~char_is_digit 58 /\
+      seq_digit2int 48 = 0 /\ seq_digit2int 57 = 9 /\
+      seq_digit 53 = 5 /\
+      seq_stoi (SmtStr [52; 50]) 0 = 4 /\
+      seq_stoi (SmtStr [52; 50]) 1 = 42 /\
+      char_bit 0 3 /\ char_bit 1 3 /\ ~char_bit 2 3``,
+     simp [smtstringz3Theory.seq_nth_i_def, smtstr_rep_def] >>
+     EVAL_TAC)]
+  end
+
   fun run () = List.app (fn (name,action) =>
     (testutils.tprint ("Task41 String " ^ name);
      action ();testutils.OK ()))

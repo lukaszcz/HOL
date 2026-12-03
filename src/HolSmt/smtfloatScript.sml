@@ -1248,13 +1248,6 @@ Proof
   simp [smtfp_pack_rounding_def, smtfp_unpack_rounding_def]
 QED
 
-Theorem smtfp_pack_rounding_injective[local]:
-  smtfp_pack_rounding mode1 = smtfp_pack_rounding mode2 <=>
-  mode1 = mode2
-Proof
-  metis_tac [smtfp_unpack_pack_rounding]
-QED
-
 (* -------------------------------------------------------------------------
    Proved outbound transfer kit for native binary_ieee terms
    ------------------------------------------------------------------------- *)
@@ -2173,43 +2166,6 @@ Proof
      metis_tac [binary_ieeePropsTheory.round_representable_zero]) >>
   simp [smt_real_to_fp_def, smt_float_round_def] >>
   fs []
-QED
-
-Theorem smt_float_round_RTZ_zero[local]:
-  2 <= dimindex(:'w) /\ float_is_zero (x : ('t,'w) float) ==>
-  smt_float_round RTZ (x.Sign = 1w) (float_to_real x) = x
-Proof
-  strip_tac >>
-  imp_res_tac binary_ieeeTheory.float_is_zero_to_real >>
-  fs [binary_ieeePropsTheory.float_to_real_EQ0_cases] >>
-  `smt_float_to_fp RTZ
-       (float_plus_zero (:'t # 'w) : ('t,'w) float) =
-     float_plus_zero (:'t # 'w)` by
-    simp [smt_float_to_fp_shared_zero, to_binary_rounding_def] >>
-  `smt_float_to_fp RTZ
-       (float_minus_zero (:'t # 'w) : ('t,'w) float) =
-     float_minus_zero (:'t # 'w)` by
-    simp [smt_float_to_fp_shared_zero, to_binary_rounding_def] >>
-  fs [smt_float_to_fp_def]
-QED
-
-Theorem smt_float_to_fp_RTZ_nonzero[local]:
-  2 <= dimindex(:'w) /\ float_is_finite (x : ('t,'w) float) /\
-  ~float_is_zero x ==> smt_float_to_fp RTZ x = x
-Proof
-  strip_tac >> irule smt_float_to_fp_shared_roundtrip >>
-  simp [to_binary_rounding_def]
-QED
-
-Theorem smt_float_round_RTZ_representable[local]:
-  2 <= dimindex(:'w) /\ float_is_finite (x : ('t,'w) float) ==>
-  smt_float_round RTZ (x.Sign = 1w) (float_to_real x) = x
-Proof
-  strip_tac >> Cases_on `float_is_zero x`
-  >- metis_tac [smt_float_round_RTZ_zero] >>
-  drule_all smt_float_to_fp_RTZ_nonzero >>
-  simp [smt_float_to_fp_def,
-        binary_ieeePropsTheory.float_value_eq_float_to_real]
 QED
 
 Theorem float32_ieee_one_ground[simp]:
@@ -11289,20 +11245,6 @@ Proof
   `((smtfp_bits 0w 0w 0w : ('t,'w) smtfp) = smtfp_pzero)` by
     simp [smtfp_bits_pzero] >>
   metis_tac [smtfp_add_circuit_RTN_pzero]
-QED
-
-Theorem smtfp_infinity_same_sign_tiny[local]:
-  float_value (smtfp_rep (x : ('t,'w) smtfp)) = Infinity /\
-  float_value (smtfp_rep y) = Infinity /\
-  (smtfp_rep x).Sign = (smtfp_rep y).Sign ==>
-  x = y
-Proof
-  strip_tac >> irule (iffLR smtfp_rep_11) >>
-  Cases_on `smtfp_rep x` >> Cases_on `smtfp_rep y` >>
-  Cases_on `c0 = -1w` >> Cases_on `c1 = 0w` >>
-  Cases_on `c0' = -1w` >> Cases_on `c1' = 0w` >>
-  fs [binary_ieeeTheory.float_value_def,
-      binary_ieeeTheory.float_component_equality]
 QED
 
 Theorem smtfp_add_RNE_finite_comm[local]:

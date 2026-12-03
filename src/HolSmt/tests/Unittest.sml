@@ -38530,6 +38530,7 @@ let
     ("structured_named_obligations", SmtReplayStructuredTests.run),
     ("sequence_named_obligations", SmtReplaySequenceTests.run),
     ("string_named_obligations", SmtReplayStringTests.run),
+    ("string_definition_ground_values", SmtReplayStringTests.ground_values),
     ("bag_named_obligations", bag_named_obligations),
     ("library_shared_term_walks", library_shared_term_walks),
     ("smt_pointer_table", smt_pointer_table),

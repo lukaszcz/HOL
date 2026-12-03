@@ -541,9 +541,6 @@ Definition reglan_loop_lang_def:
      reglan_loop_lang p i n s)
 End
 
-val reglan_loop_lang_compute_thm =
-  DB.fetch "smtstring" "reglan_loop_lang_compute";
-
 (* The word-level semantics.  The auxiliary language operators decompose a
    word into arbitrary 'num list' pieces, so the recursive clauses cannot be
    phrased as 'smt_in_re (SmtStr u) r': 'SmtStr u' is unconstrained when 'u'
@@ -1108,14 +1105,6 @@ Proof
   simp [flat_map_singleton, every_map_singleton]
 QED
 
-Theorem REPLICATE_small[local]:
-  REPLICATE 1 c = [c] /\
-  REPLICATE 2 c = [c; c] /\
-  REPLICATE 3 c = [c; c; c]
-Proof
-  EVAL_TAC
-QED
-
 Theorem REPLICATE_eq_cons[local]:
   (d::u = REPLICATE j c) <=>
   ?m. j = SUC m /\ d = c /\ u = REPLICATE m c
@@ -1208,13 +1197,6 @@ Proof
   simp [flat_map_singleton, every_map_singleton3]
 QED
 
-Theorem reglan_loop_lang_singletons:
-  reglan_loop_lang (\u. ?c. p c /\ u = [c]) i n s <=>
-  ?j. i <= j /\ j <= n /\ LENGTH s = j /\ EVERY p s
-Proof
-  simp [reglan_loop_lang_bounds, reglan_repeat_singletons]
-QED
-
 Theorem reglan_loop_lang_singleton:
   reglan_loop_lang (\u. u = [c]) i n s <=>
   ?j. i <= j /\ j <= n /\ s = REPLICATE j c
@@ -1305,83 +1287,6 @@ Proof
         smtstr_rep_eq_nil]
 QED
 
-(* Named instances for the bounds the recorded Z3 corpus uses.  They are
-   corollaries of the general lemmas above, not independent proofs. *)
-
-Theorem smt_in_re_loop_singleton_0_1:
-  c <= 196607 ==>
-  (smt_in_re s (reglan_loop (reglan_to_re (SmtStr [c])) 0 1) <=>
-   s = SmtStr [] \/ s = SmtStr [c])
-Proof
-  rw [smt_in_re_loop_singleton] >>
-  eq_tac >> rw []
-  >- (`j = 0 \/ j = 1` by decide_tac >> fs [REPLICATE_small])
-  >- (qexists `0` >> simp [])
-  >> qexists `1` >>
-  simp [REPLICATE_small]
-QED
-
-Theorem smt_in_re_loop_singleton_0_2:
-  c <= 196607 ==>
-  (smt_in_re s (reglan_loop (reglan_to_re (SmtStr [c])) 0 2) <=>
-   s = SmtStr [] \/ s = SmtStr [c] \/ s = SmtStr [c; c])
-Proof
-  rw [smt_in_re_loop_singleton] >>
-  eq_tac >> rw []
-  >- (`j = 0 \/ j = 1 \/ j = 2` by decide_tac >> fs [REPLICATE_small])
-  >- (qexists `0` >> simp [])
-  >- (qexists `1` >> simp [REPLICATE_small])
-  >> qexists `2` >>
-  simp [REPLICATE_small]
-QED
-
-Theorem smt_in_re_loop_singleton_1_3:
-  c <= 196607 ==>
-  (smt_in_re s (reglan_loop (reglan_to_re (SmtStr [c])) 1 3) <=>
-   s = SmtStr [c] \/ s = SmtStr [c; c] \/ s = SmtStr [c; c; c])
-Proof
-  rw [smt_in_re_loop_singleton] >>
-  eq_tac >> rw []
-  >- (`j = 1 \/ j = 2 \/ j = 3` by decide_tac >> fs [REPLICATE_small])
-  >- (qexists `1` >> simp [REPLICATE_small])
-  >- (qexists `2` >> simp [REPLICATE_small])
-  >> qexists `3` >>
-  simp [REPLICATE_small]
-QED
-
-Theorem smt_in_re_loop_nullable_singleton_0_1:
-  c <= 196607 ==>
-  (smt_in_re s
-      (reglan_loop
-        (reglan_union (reglan_to_re (SmtStr [c])) (reglan_to_re (SmtStr [])))
-        0 1) <=>
-   s = SmtStr [] \/ s = SmtStr [c])
-Proof
-  rw [smt_in_re_loop_nullable_singleton] >>
-  eq_tac >> rw []
-  >- (`m = 0 \/ m = 1` by decide_tac >> fs [REPLICATE_small])
-  >- (qexists `0` >> simp [])
-  >> qexists `1` >>
-  simp [REPLICATE_small]
-QED
-
-Theorem smt_in_re_loop_nullable_singleton_1_2:
-  c <= 196607 ==>
-  (smt_in_re s
-      (reglan_loop
-        (reglan_union (reglan_to_re (SmtStr [c])) (reglan_to_re (SmtStr [])))
-        1 2) <=>
-   s = SmtStr [] \/ s = SmtStr [c] \/ s = SmtStr [c; c])
-Proof
-  rw [smt_in_re_loop_nullable_singleton] >>
-  eq_tac >> rw []
-  >- (`m = 0 \/ m = 1 \/ m = 2` by decide_tac >> fs [REPLICATE_small])
-  >- (qexists `0` >> simp [])
-  >- (qexists `1` >> simp [REPLICATE_small])
-  >> qexists `2` >>
-  simp [REPLICATE_small]
-QED
-
 Theorem reglan_repeat_nil:
   reglan_repeat p n [] <=> n = 0 \/ p []
 Proof
@@ -1404,16 +1309,6 @@ Proof
   Induct_on `n` >>
   simp [reglan_loop_lang_def, reglan_repeat_nil] >>
   numLib.ARITH_TAC
-QED
-
-Theorem reglan_dot_cons:
-  (!t. p (c::t) <=> dp t) /\
-  (!t. q (c::t) <=> dq t) ==>
-  (reglan_dot p q (c::s) <=>
-   reglan_dot dp q s \/ p [] /\ dq s)
-Proof
-  rw [reglan_dot_def] >>
-  metis_tac [listTheory.APPEND_EQ_CONS]
 QED
 
 Theorem reglan_dot_cons_unfold:
@@ -1669,13 +1564,6 @@ Proof
   qexists `ss ++ ss'` >> simp []
 QED
 
-Theorem reglan_kstar_single:
-  p u ==> reglan_kstar p u
-Proof
-  strip_tac >> simp [reglan_kstar_relaxed] >>
-  qexists `[u]` >> simp []
-QED
-
 Theorem reglan_dot_assoc:
   reglan_dot (reglan_dot p q) r s <=>
   reglan_dot p (reglan_dot q r) s
@@ -1820,26 +1708,6 @@ Proof
   qexistsl [`[]`, `s`] >> simp [reglan_kstar_nil]
 QED
 
-Theorem reglan_equiv_star_swap:
-  reglan_equiv
-    (reglan_concat (reglan_star r) r)
-    (reglan_concat r (reglan_star r))
-Proof
-  simp [reglan_equiv_def, re_lang_def] >>
-  CONV_TAC (DEPTH_CONV ETA_CONV) >>
-  simp [reglan_kstar_dot_comm]
-QED
-
-Theorem reglan_equiv_star_repeat:
-  reglan_equiv
-    (reglan_concat (reglan_star r) (reglan_star r))
-    (reglan_star r)
-Proof
-  simp [reglan_equiv_def, re_lang_def] >>
-  CONV_TAC (DEPTH_CONV ETA_CONV) >>
-  simp [reglan_kstar_dot_subsume]
-QED
-
 Theorem reglan_equiv_star_none:
   reglan_equiv (reglan_star reglan_none)
     (reglan_to_re (SmtStr []))
@@ -1862,15 +1730,6 @@ Proof
   simp [reglan_equiv_def, re_lang_def] >>
   CONV_TAC (DEPTH_CONV ETA_CONV) >>
   simp [reglan_kstar_idem]
-QED
-
-Theorem reglan_equiv_star_drop_epsilon:
-  reglan_equiv
-    (reglan_star (reglan_union r (reglan_to_re (SmtStr []))))
-    (reglan_star r)
-Proof
-  simp [reglan_equiv_def, re_lang_def, reglan_kstar_drop_epsilon,
-        smtstr_rep_def]
 QED
 
 Theorem reglan_equiv_star_subsume_right:
@@ -2060,26 +1919,6 @@ Proof
   metis_tac [listTheory.APPEND_ASSOC]
 QED
 
-Theorem reglan_equiv_star_union_allchar:
-  reglan_equiv
-    (reglan_star (reglan_union r reglan_allchar))
-    (reglan_star reglan_allchar)
-Proof
-  simp [reglan_equiv_def, re_lang_def, reglan_kstar_allchar] >>
-  gen_tac >> eq_tac >> strip_tac
-  >- (irule reglan_kstar_wf >>
-      qexists `\x. re_lang r x \/
-        ?c. c <= 196607 /\ x = [c]` >>
-      conj_tac
-      >- (gen_tac >> strip_tac >> fs [] >>
-          metis_tac [re_lang_wf]) >>
-      first_assum ACCEPT_TAC) >>
-  fs [reglan_kstar_relaxed] >>
-  qexists `MAP (\c. [c]) u` >>
-  simp [listTheory.EVERY_MAP, flat_map_singleton] >>
-  fs [listTheory.EVERY_MEM] >> metis_tac []
-QED
-
 Theorem reglan_star_union_allchar_lang:
   reglan_kstar
     (\u. re_lang r u \/ re_lang reglan_allchar u) s <=>
@@ -2102,21 +1941,6 @@ QED
 Theorem reglan_equiv_union_const:
   smt_in_re s r ==>
   reglan_equiv (reglan_union (reglan_to_re s) r) r
-Proof
-  simp [reglan_equiv_def, re_lang_def, smt_in_re_rep] >> metis_tac []
-QED
-
-Theorem reglan_equiv_inter_cstring:
-  smt_in_re s r ==>
-  reglan_equiv (reglan_inter (reglan_to_re s) r)
-    (reglan_to_re s)
-Proof
-  simp [reglan_equiv_def, re_lang_def, smt_in_re_rep] >> metis_tac []
-QED
-
-Theorem reglan_equiv_inter_cstring_none:
-  ~smt_in_re s r ==>
-  reglan_equiv (reglan_inter (reglan_to_re s) r) reglan_none
 Proof
   simp [reglan_equiv_def, re_lang_def, smt_in_re_rep] >> metis_tac []
 QED
@@ -2193,30 +2017,6 @@ Theorem reglan_equiv_all:
   reglan_equiv reglan_all (reglan_star reglan_allchar)
 Proof
   simp [reglan_equiv_def, re_lang_def, reglan_kstar_allchar]
-QED
-
-Theorem reglan_equiv_union_all:
-  reglan_equiv (reglan_union r reglan_all) reglan_all
-Proof
-  simp [reglan_equiv_def, re_lang_def] >> metis_tac [re_lang_wf]
-QED
-
-Theorem reglan_equiv_inter_all:
-  reglan_equiv (reglan_inter r reglan_all) r
-Proof
-  simp [reglan_equiv_def, re_lang_def] >> metis_tac [re_lang_wf]
-QED
-
-Theorem reglan_equiv_union_all_left:
-  reglan_equiv (reglan_union reglan_all r) reglan_all
-Proof
-  simp [reglan_equiv_def, re_lang_def] >> metis_tac [re_lang_wf]
-QED
-
-Theorem reglan_equiv_inter_all_left:
-  reglan_equiv (reglan_inter reglan_all r) r
-Proof
-  simp [reglan_equiv_def, re_lang_def] >> metis_tac [re_lang_wf]
 QED
 
 Theorem reglan_equiv_union_star_all:
@@ -2494,61 +2294,6 @@ Proof
   simp [] >>
   qexists `m` >>
   simp []
-QED
-
-Theorem re_deriv_loop_singleton_1_3:
-  c <= 196607 ==>
-  (smt_in_re s
-      (re_deriv d (reglan_loop (reglan_to_re (SmtStr [c])) 1 3)) <=>
-   d = c /\ smt_in_re s (reglan_loop (reglan_to_re (SmtStr [c])) 0 2))
-Proof
-  rw [re_deriv_loop_singleton]
-QED
-
-Theorem re_deriv_loop_singleton_0_2:
-  c <= 196607 ==>
-  (smt_in_re s
-      (re_deriv d (reglan_loop (reglan_to_re (SmtStr [c])) 0 2)) <=>
-   d = c /\ smt_in_re s (reglan_loop (reglan_to_re (SmtStr [c])) 0 1))
-Proof
-  rw [re_deriv_loop_singleton]
-QED
-
-Theorem re_deriv_loop_singleton_0_1:
-  c <= 196607 ==>
-  (smt_in_re s
-      (re_deriv d (reglan_loop (reglan_to_re (SmtStr [c])) 0 1)) <=>
-   d = c /\ smt_in_re s (reglan_to_re (SmtStr [])))
-Proof
-  rw [re_deriv_loop_singleton, smt_in_re_loop_empty]
-QED
-
-Theorem re_deriv_loop_nullable_singleton_1_2:
-  c <= 196607 ==>
-  (smt_in_re s
-      (re_deriv d
-        (reglan_loop
-          (reglan_union (reglan_to_re (SmtStr [c])) (reglan_to_re (SmtStr [])))
-          1 2)) <=>
-   d = c /\
-   smt_in_re s
-     (reglan_loop
-       (reglan_union (reglan_to_re (SmtStr [c])) (reglan_to_re (SmtStr [])))
-       0 1))
-Proof
-  rw [re_deriv_loop_nullable_singleton]
-QED
-
-Theorem re_deriv_loop_nullable_singleton_0_1:
-  c <= 196607 ==>
-  (smt_in_re s
-      (re_deriv d
-        (reglan_loop
-          (reglan_union (reglan_to_re (SmtStr [c])) (reglan_to_re (SmtStr [])))
-          0 1)) <=>
-   d = c /\ smt_in_re s (reglan_to_re (SmtStr [])))
-Proof
-  rw [re_deriv_loop_nullable_singleton, smt_in_re_loop_empty]
 QED
 
 Theorem smt_in_re_deriv[compute]:
@@ -3301,44 +3046,6 @@ Proof
   simp [smtstr_find_re_none]
 QED
 
-Theorem smtstr_shortest_re_aux_lower:
-  smtstr_shortest_re_aux r s n k = SOME m ==> n <= m
-Proof
-  qid_spec_tac `n` >>
-  Induct_on `k` >>
-  simp [smtstr_shortest_re_aux_def] >>
-  rw [] >>
-  res_tac >>
-  decide_tac
-QED
-
-Theorem smtstr_shortest_re_nonempty:
-  smtstr_shortest_re F r s = SOME n ==> 0 < n
-Proof
-  Cases_on `s` >>
-  simp [smtstr_shortest_re_def] >>
-  strip_tac >>
-  drule smtstr_shortest_re_aux_lower >>
-  decide_tac
-QED
-
-Theorem smtstr_find_re_aux_nonempty:
-  smtstr_find_re_aux F r i s = SOME (j, n) ==> 0 < n
-Proof
-  qid_spec_tac `i` >>
-  Induct_on `s` >>
-  rw [smtstr_find_re_aux_def] >>
-  BasicProvers.every_case_tac >>
-  fs [] >>
-  metis_tac [smtstr_shortest_re_nonempty]
-QED
-
-Theorem smtstr_find_re_nonempty:
-  smtstr_find_re F r s = SOME (i, n) ==> 0 < n
-Proof
-  metis_tac [smtstr_find_re_def, smtstr_find_re_aux_nonempty]
-QED
-
 Definition smtstr_replace_re_all_aux_def:
   (smtstr_replace_re_all_aux 0 (s : num list) r u = s) /\
   (smtstr_replace_re_all_aux (SUC fuel) s r u =
@@ -3534,20 +3241,6 @@ QED
 
 (* The ASCIInumbers bridge and SMT-LIB's divergent error cases. *)
 
-Theorem smtstr_to_int_ascii:
-  s <> SmtStr [] /\ smtstr_digits s ==>
-  smtstr_to_int s =
-    &ASCIInumbers$num_from_dec_string (MAP CHR (smtstr_rep s))
-Proof
-  simp [smtstr_to_int_def]
-QED
-
-Theorem smtstr_to_int_empty:
-  smtstr_to_int (SmtStr []) = -1
-Proof
-  simp [smtstr_to_int_def]
-QED
-
 Theorem smtstr_to_int_nondigit:
   ~smtstr_digits s ==> smtstr_to_int s = -1
 Proof
@@ -3647,23 +3340,6 @@ Proof
   `smtstr_digits (smtstr_from_int n)` by
     simp [smtstr_from_int_ascii, smtstr_digits_num_to_dec_string] >>
   metis_tac [smtstr_contains_preserves_digits]
-QED
-
-Theorem smtstr_to_int_from_int:
-  0 <= n ==> smtstr_to_int (smtstr_from_int n) = n
-Proof
-  strip_tac >>
-  `smtstr_from_int n =
-     SmtStr (MAP ORD (ASCIInumbers$num_to_dec_string (Num n)))` by
-    metis_tac [smtstr_from_int_ascii] >>
-  `smtstr_digits (smtstr_from_int n)` by
-    simp [smtstr_digits_num_to_dec_string] >>
-  `smtstr_from_int n <> SmtStr []` by
-    metis_tac [smtstr_from_int_nonempty] >>
-  simp [smtstr_to_int_def, smtstr_rep_def,
-        listTheory.MAP_MAP_o,
-        combinTheory.o_DEF, ASCIInumbersTheory.toNum_toString,
-        integerTheory.INT_OF_NUM]
 QED
 
 (* Replay algebra.  The TASK_02 draft_length recording rewrites "abc" to a
@@ -3790,23 +3466,6 @@ Theorem smtstr_len_char:
   c <= 196607 ==> smtstr_len (smtstr_char c) = 1
 Proof
   simp [smtstr_len_def, smtstr_rep_char]
-QED
-
-Theorem smtstr_unit_concat:
-  c <= 196607 ==>
-  smtstr_concat (smtstr_char c) s = SmtStr (c::smtstr_rep s)
-Proof
-  simp [smtstr_concat_def, smtstr_rep_char]
-QED
-
-Theorem smtstr_literal3_units:
-  a <= 196607 /\ b <= 196607 /\ c <= 196607 ==>
-  smtstr_concat (smtstr_char a)
-    (smtstr_concat (smtstr_char b) (smtstr_char c)) =
-      SmtStr [a; b; c]
-Proof
-  strip_tac >>
-  simp [smtstr_concat_def, smtstr_rep_char, smtstr_rep_def]
 QED
 
 (* TASK_02 draft_regex_membership uses prefix witnesses; the contains and
@@ -4673,14 +4332,6 @@ Proof
             smtstr_indexof_aux_def, smtstr_rep_def])
 QED
 
-Theorem smtstr_contains_empty_pattern:
-  smtstr_contains s (SmtStr [])
-Proof
-  rw [smtstr_contains_def, smtstr_rep_def,
-      rich_listTheory.IS_SUBLIST_APPEND] >>
-  qexistsl [`smtstr_rep s`, `[]`] >> simp []
-QED
-
 Theorem smtstr_contains_empty_source:
   smtstr_contains (SmtStr []) s <=> s = SmtStr []
 Proof
@@ -4965,15 +4616,6 @@ Proof
   simp [listTheory.LLEX_THM]
 QED
 
-Theorem LLEX_num_trichotomy[local]:
-  !l1 l2 : num list. LLEX $< l1 l2 \/ l1 = l2 \/ LLEX $< l2 l1
-Proof
-  Induct >>
-  Cases_on `l2` >>
-  simp [listTheory.LLEX_THM] >>
-  metis_tac [arithmeticTheory.LESS_LESS_CASES]
-QED
-
 Theorem smtstr_lt_irrefl:
   ~smtstr_lt s s
 Proof
@@ -4987,24 +4629,6 @@ Proof
   metis_tac [smtstr_lt_irrefl]
 QED
 
-Theorem smtstr_lt_trans:
-  smtstr_lt s t /\ smtstr_lt t u ==> smtstr_lt s u
-Proof
-  `transitive (LLEX ($< : num -> num -> bool))` by
-    (irule listTheory.LLEX_transitive >>
-     simp [relationTheory.transitive_def] >>
-     decide_tac) >>
-  fs [smtstr_lt_def] >>
-  metis_tac [relationTheory.transitive_def]
-QED
-
-Theorem smtstr_lt_trichotomy:
-  smtstr_lt s t \/ s = t \/ smtstr_lt t s
-Proof
-  simp [smtstr_lt_def] >>
-  metis_tac [LLEX_num_trichotomy, smtstr_rep_11]
-QED
-
 Theorem smtstr_le_refl:
   smtstr_le s s
 Proof
@@ -5015,19 +4639,6 @@ Theorem smtstr_lt_imp_le:
   smtstr_lt s t ==> smtstr_le s t
 Proof
   simp [smtstr_le_def]
-QED
-
-Theorem smtstr_le_trans:
-  smtstr_le s t /\ smtstr_le t u ==> smtstr_le s u
-Proof
-  rw [smtstr_le_def] >>
-  metis_tac [smtstr_lt_trans]
-QED
-
-Theorem smtstr_le_total:
-  smtstr_le s t \/ smtstr_le t s
-Proof
-  metis_tac [smtstr_lt_trichotomy, smtstr_le_def]
 QED
 
 Theorem LLEX_num_common_prefix[local]:
@@ -5060,13 +4671,6 @@ Proof
   rw [smtstr_len_def, smtstr_substr_def,
       smtstr_rep_def,
       listTheory.LENGTH_TAKE_EQ] >>
-  simp [arithmeticTheory.MIN_DEF]
-QED
-
-Theorem smtstr_len_substr_source_bound:
-  smtstr_len (smtstr_substr s i n) <= smtstr_len s
-Proof
-  rw [smtstr_len_substr, smtstr_len_def] >>
   simp [arithmeticTheory.MIN_DEF]
 QED
 
@@ -5872,14 +5476,6 @@ Proof
   >- simp [smtstr_concat_nil_left]
 QED
 
-Theorem smtstr_concat_common_prefix:
-  (smtstr_concat (smtstr_concat s x) y =
-   smtstr_concat (smtstr_concat s u) v) <=>
-  (smtstr_concat x y = smtstr_concat u v)
-Proof
-  simp [smtstr_concat_assoc, smtstr_concat_left_cancel]
-QED
-
 Theorem smtstr_concat_self_prefix:
   (s = smtstr_concat (smtstr_concat s x) y) <=>
   (SmtStr [] = smtstr_concat x y)
@@ -5955,87 +5551,6 @@ Proof
   `0 < LENGTH (smtstr_rep s) - Num i` by decide_tac >>
   simp [smtstr_at_def, smtstr_len_substr,
         arithmeticTheory.MIN_DEF]
-QED
-
-Theorem smtstr_len_at_bound:
-  smtstr_len (smtstr_at s i) <= 1
-Proof
-  rw [smtstr_len_at]
-QED
-
-Theorem smtstr_at_zero:
-  s = SmtStr [] \/
-  smtstr_at s 0 = SmtStr [EL 0 (smtstr_rep s)]
-Proof
-  Cases_on `smtstr_rep s` >>
-  fs [smtstr_rep_eq_nil, smtstr_at_in_range]
-QED
-
-Theorem smtstr_substr_zero_one:
-  smtstr_substr s 0 1 = smtstr_at s 0
-Proof
-  simp [smtstr_at_def]
-QED
-
-Theorem smtstr_indexof_aux_bounds:
-  smtstr_indexof_aux t n s = SOME k ==>
-    n <= k /\ k <= n + LENGTH s
-Proof
-  qid_spec_tac `n` >>
-  Induct_on `s` >>
-  rw [smtstr_indexof_aux_def] >>
-  res_tac >>
-  decide_tac
-QED
-
-Theorem smtstr_indexof_lower_bound:
-  0 <= smtstr_indexof s t i ==> i <= smtstr_indexof s t i
-Proof
-  rw [smtstr_indexof_def] >>
-  BasicProvers.every_case_tac >>
-  fs [] >>
-  drule smtstr_indexof_aux_bounds >>
-  intLib.ARITH_TAC
-QED
-
-Theorem smtstr_indexof_upper_bound:
-  0 <= smtstr_indexof s t i ==>
-    smtstr_indexof s t i <= smtstr_len s
-Proof
-  rw [smtstr_indexof_def, smtstr_len_def] >>
-  BasicProvers.every_case_tac >>
-  fs [] >>
-  drule smtstr_indexof_aux_bounds >>
-  simp [] >>
-  intLib.ARITH_TAC
-QED
-
-Theorem smtstr_indexof_negative:
-  smtstr_indexof s t i < 0 <=> smtstr_indexof s t i = -1
-Proof
-  rw [smtstr_indexof_def] >>
-  BasicProvers.every_case_tac >>
-  simp []
-QED
-
-(* TASK_02 draft_str_to_int records digit2int values 0--9.  These official
-   conversion facts expose the corresponding code-point and digit bounds. *)
-
-Theorem smtstr_is_digit_to_code_bounds:
-  smtstr_is_digit s ==>
-    48 <= smtstr_to_code s /\ smtstr_to_code s <= 57
-Proof
-  strip_tac >>
-  fs [smtstr_is_digit_def, smtstr_to_code_def]
-QED
-
-Theorem smtstr_from_code_to_code:
-  0 <= n /\ Num n <= 196607 ==>
-    smtstr_to_code (smtstr_from_code n) = n
-Proof
-  rw [smtstr_from_code_def, smtstr_to_code_def,
-      smtstr_rep_def] >>
-  intLib.ARITH_TAC
 QED
 
 (* TASK_02 draft_re_comp/draft_re_loop aut.accept clauses unfold one
@@ -6256,178 +5771,4 @@ Proof
           irule (Conv.BETA_RULE (PURE_REWRITE_RULE [LET_THM]
             cpc_preferred_choice_guarded)) >>
           qexists_tac `pieces` >> fs []))
-QED
-
-Theorem smt_in_re_concat_cons:
-  EVERY (\x. x <= 196607) (c::s) ==>
-  (smt_in_re (SmtStr (c::s)) (reglan_concat r1 r2) <=>
-   smt_in_re (SmtStr s) (reglan_concat (re_deriv c r1) r2) \/
-   re_nullable r1 /\ smt_in_re (SmtStr s) (re_deriv c r2))
-Proof
-  strip_tac >>
-  `smt_in_re (SmtStr (c::s)) (reglan_concat r1 r2) <=>
-   smt_in_re (SmtStr s) (re_deriv c (reglan_concat r1 r2))` by
-    simp [re_deriv_correct] >>
-  pop_assum SUBST1_TAC >>
-  Cases_on `re_nullable r1` >>
-  simp [re_deriv_def, smt_in_re_def]
-QED
-
-Theorem smt_in_re_star_cons:
-  EVERY (\x. x <= 196607) (c::s) ==>
-  (smt_in_re (SmtStr (c::s)) (reglan_star r) <=>
-   smt_in_re (SmtStr s)
-     (reglan_concat (re_deriv c r) (reglan_star r)))
-Proof
-  strip_tac >>
-  `smt_in_re (SmtStr (c::s)) (reglan_star r) <=>
-   smt_in_re (SmtStr s) (re_deriv c (reglan_star r))` by
-    simp [re_deriv_correct] >>
-  pop_assum SUBST1_TAC >>
-  simp [re_deriv_def]
-QED
-
-(* Ground checks pin the SMT-LIB totalization and empty-string cases. *)
-
-Triviality smtstr_core_eval:
-  smtstr_concat (SmtStr [1; 2]) (SmtStr [3]) =
-    SmtStr [1; 2; 3] /\
-  smtstr_len (SmtStr [10; 20; 30]) = 3 /\
-  smtstr_at (SmtStr [10; 20]) (-1) = SmtStr [] /\
-  smtstr_at (SmtStr [10; 20]) 0 = SmtStr [10] /\
-  smtstr_at (SmtStr [10; 20]) 2 = SmtStr [] /\
-  smtstr_at (SmtStr []) 0 = SmtStr [] /\
-  smtstr_substr (SmtStr [10; 20; 30]) (-1) 2 = SmtStr [] /\
-  smtstr_substr (SmtStr [10; 20; 30]) 1 0 = SmtStr [] /\
-  smtstr_substr (SmtStr [10; 20; 30]) 1 (-1) = SmtStr [] /\
-  smtstr_substr (SmtStr [10; 20; 30]) 3 1 = SmtStr [] /\
-  smtstr_substr (SmtStr [10; 20; 30]) 1 5 =
-    SmtStr [20; 30] /\
-  smtstr_prefixof (SmtStr []) (SmtStr [1; 2]) /\
-  smtstr_prefixof (SmtStr [1]) (SmtStr [1; 2]) /\
-  smtstr_suffixof (SmtStr []) (SmtStr [1; 2]) /\
-  smtstr_suffixof (SmtStr [2]) (SmtStr [1; 2]) /\
-  smtstr_contains (SmtStr [1; 2; 3]) (SmtStr [2; 3]) /\
-  smtstr_contains (SmtStr [1; 2; 3]) (SmtStr []) /\
-  smtstr_indexof (SmtStr [1; 2; 1; 2]) (SmtStr [1; 2]) 1 = 2 /\
-  smtstr_indexof (SmtStr [1; 2]) (SmtStr [3]) 0 = -1 /\
-  smtstr_indexof (SmtStr [1; 2]) (SmtStr [1]) (-1) = -1 /\
-  smtstr_indexof (SmtStr [1; 2]) (SmtStr []) 2 = 2 /\
-  smtstr_indexof (SmtStr [1; 2]) (SmtStr []) 3 = -1 /\
-  smtstr_indexof (SmtStr []) (SmtStr []) 0 = 0 /\
-  smtstr_lt (SmtStr [1; 2]) (SmtStr [1; 3]) /\
-  ~smtstr_lt (SmtStr [1; 2]) (SmtStr [1; 2]) /\
-  smtstr_le (SmtStr [1; 2]) (SmtStr [1; 2]) /\
-  smtstr_char 196607 = SmtStr [196607] /\
-  str_inj "Az" = SmtStr [65; 122] /\
-  smtstr_rep (SmtStr [196607]) = [196607]
-Proof
-  EVAL_TAC
-QED
-
-Triviality smtstr_a2_eval:
-  smtstr_replace (SmtStr [97; 98; 99; 97; 98; 99])
-    (SmtStr [98; 99]) (SmtStr [88]) =
-      SmtStr [97; 88; 97; 98; 99] /\
-  smtstr_replace (SmtStr [97; 98]) (SmtStr []) (SmtStr [88]) =
-    SmtStr [88; 97; 98] /\
-  smtstr_replace (SmtStr [97; 98]) (SmtStr [99]) (SmtStr [88]) =
-    SmtStr [97; 98] /\
-  smtstr_replace_all (SmtStr [97; 98; 97]) (SmtStr [97])
-    (SmtStr [99]) = SmtStr [99; 98; 99] /\
-  smtstr_replace_all (SmtStr [97; 98]) (SmtStr [])
-    (SmtStr [99]) = SmtStr [97; 98] /\
-  smtstr_replace_all (SmtStr [97; 97; 97]) (SmtStr [97; 97])
-    (SmtStr [98]) = SmtStr [98; 97] /\
-  smtstr_replace_re (SmtStr [97; 98])
-    (reglan_union (reglan_to_re (SmtStr [97]))
-                  (reglan_to_re (SmtStr [97; 98]))) (SmtStr [120]) =
-    SmtStr [120; 98] /\
-  smtstr_replace_re (SmtStr [97; 98])
-    (reglan_union (reglan_to_re (SmtStr [98]))
-                  (reglan_to_re (SmtStr [97; 98]))) (SmtStr [120]) =
-    SmtStr [120] /\
-  smtstr_replace_re (SmtStr [97; 98])
-    (reglan_to_re (SmtStr [])) (SmtStr [120]) =
-      SmtStr [120; 97; 98] /\
-  smtstr_replace_re_all (SmtStr [97; 98; 97])
-    (reglan_union (reglan_to_re (SmtStr []))
-                  (reglan_to_re (SmtStr [97]))) (SmtStr [120]) =
-    SmtStr [120; 98; 120] /\
-  smtstr_replace_re_all (SmtStr [97; 98])
-    (reglan_to_re (SmtStr [])) (SmtStr [120]) =
-      SmtStr [97; 98] /\
-  smtstr_replace_re_all (SmtStr [97; 98]) reglan_allchar
-    (SmtStr [120]) = SmtStr [120; 120] /\
-  smtstr_is_digit (SmtStr [48]) /\
-  smtstr_is_digit (SmtStr [57]) /\
-  ~smtstr_is_digit (SmtStr []) /\
-  ~smtstr_is_digit (SmtStr [48; 49]) /\
-  ~smtstr_is_digit (SmtStr [47]) /\
-  smtstr_to_code (SmtStr [196607]) = 196607 /\
-  smtstr_to_code (SmtStr []) = -1 /\
-  smtstr_to_code (SmtStr [1; 2]) = -1 /\
-  smtstr_from_code 0 = SmtStr [0] /\
-  smtstr_from_code 196607 = SmtStr [196607] /\
-  smtstr_from_code (-1) = SmtStr [] /\
-  smtstr_from_code 196608 = SmtStr [] /\
-  smtstr_to_int (SmtStr [48; 48; 49; 50; 51]) = 123 /\
-  smtstr_to_int (SmtStr []) = -1 /\
-  smtstr_to_int (SmtStr [45; 49]) = -1 /\
-  smtstr_from_int 0 = SmtStr [48] /\
-  smtstr_from_int 123 = SmtStr [49; 50; 51] /\
-  smtstr_from_int (-123) = SmtStr [] /\
-  smtstr_to_int (smtstr_from_int 9876) = 9876
-Proof
-  EVAL_TAC
-QED
-
-Triviality reglan_eval:
-  ~smt_in_re (SmtStr []) reglan_none /\
-  smt_in_re (SmtStr [1; 196607]) reglan_all /\
-  smt_in_re (SmtStr [65]) reglan_allchar /\
-  ~smt_in_re (SmtStr [65; 66]) reglan_allchar /\
-  smt_in_re (SmtStr [1; 2]) (reglan_to_re (SmtStr [1; 2])) /\
-  smt_in_re (SmtStr [66])
-    (reglan_range (SmtStr [65]) (SmtStr [67])) /\
-  ~smt_in_re (SmtStr [68])
-    (reglan_range (SmtStr [65]) (SmtStr [67])) /\
-  ~smt_in_re (SmtStr [66])
-    (reglan_range (SmtStr [65; 66]) (SmtStr [67])) /\
-  smt_in_re (SmtStr [1; 2])
-    (reglan_concat (reglan_to_re (SmtStr [1])) (reglan_to_re (SmtStr [2]))) /\
-  smt_in_re (SmtStr [2])
-    (reglan_union (reglan_to_re (SmtStr [1])) (reglan_to_re (SmtStr [2]))) /\
-  smt_in_re (SmtStr [2])
-    (reglan_inter
-       (reglan_range (SmtStr [1]) (SmtStr [3])) (reglan_range (SmtStr [2]) (SmtStr [4]))) /\
-  smt_in_re (SmtStr [1])
-    (reglan_diff (reglan_range (SmtStr [1]) (SmtStr [3])) (reglan_to_re (SmtStr [2]))) /\
-  ~smt_in_re (SmtStr [2])
-    (reglan_diff (reglan_range (SmtStr [1]) (SmtStr [3])) (reglan_to_re (SmtStr [2]))) /\
-  smt_in_re (SmtStr [2]) (reglan_comp (reglan_to_re (SmtStr [1]))) /\
-  ~smt_in_re (SmtStr [1]) (reglan_comp (reglan_to_re (SmtStr [1]))) /\
-  smt_in_re (SmtStr [196607]) (reglan_comp reglan_none) /\
-  smt_in_re (SmtStr [1; 1]) (reglan_star (reglan_to_re (SmtStr [1]))) /\
-  smt_in_re (SmtStr []) (reglan_star (reglan_to_re (SmtStr [1]))) /\
-  smt_in_re (SmtStr [1]) (reglan_plus (reglan_to_re (SmtStr [1]))) /\
-  ~smt_in_re (SmtStr []) (reglan_plus (reglan_to_re (SmtStr [1]))) /\
-  smt_in_re (SmtStr []) (reglan_opt (reglan_to_re (SmtStr [1]))) /\
-  smt_in_re (SmtStr [1]) (reglan_opt (reglan_to_re (SmtStr [1]))) /\
-  smt_in_re (SmtStr [1; 1])
-    (reglan_power (reglan_to_re (SmtStr [1])) 2) /\
-  ~smt_in_re (SmtStr [1])
-    (reglan_power (reglan_to_re (SmtStr [1])) 2) /\
-  smt_in_re (SmtStr [])
-    (reglan_loop (reglan_to_re (SmtStr [1])) 0 0) /\
-  ~smt_in_re (SmtStr [])
-    (reglan_loop (reglan_to_re (SmtStr [1])) 1 0) /\
-  smt_in_re (SmtStr [1])
-    (reglan_loop (reglan_to_re (SmtStr [1])) 1 3) /\
-  smt_in_re (SmtStr [1; 1; 1])
-    (reglan_loop (reglan_to_re (SmtStr [1])) 1 3) /\
-  ~smt_in_re (SmtStr [1; 1; 1; 1])
-    (reglan_loop (reglan_to_re (SmtStr [1])) 1 3)
-Proof
-  EVAL_TAC
 QED

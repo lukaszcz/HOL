@@ -159,12 +159,6 @@ Proof
   simp []
 QED
 
-Theorem smt_seq_extract_empty_start_neg[local]:
-  i < 0 ==> (smt_seq_extract (s : 'a list) i n = [])
-Proof
-  simp [smt_seq_extract_def]
-QED
-
 (* CPC's Seq dictionary exposes the defining conditional directly.  These
    body-form corollaries let replay consume the same checked bounds without
    depending on the surface spelling retained by a parser occurrence. *)
@@ -552,15 +546,6 @@ Proof
   metis_tac []
 QED
 
-Theorem smt_seq_extract_drop_concat_prefix_assoc[local]:
-  &(LENGTH (s1 : 'a list)) <= n ==>
-  (smt_seq_extract (s1 ++ (s2 ++ s3)) n m =
-   smt_seq_extract (s2 ++ s3) (n - &(LENGTH s1)) m)
-Proof
-  metis_tac [smt_seq_extract_drop_concat_prefix,
-             listTheory.APPEND_ASSOC]
-QED
-
 Theorem smt_seq_extract_drop_prefix:
   &(LENGTH (prefix : 'a list)) <= n ==>
   (smt_seq_extract (prefix ++ tail) n m =
@@ -914,15 +899,6 @@ Proof
     qexistsl [`pre`, `[]`] >>
     simp []) >>
   simp []
-QED
-
-Theorem smt_seq_indexof_concat_occurrence_segments[local]:
-  smt_seq_indexof ((pre : 'a list) ++ t ++ u ++ v) t 0 =
-  smt_seq_indexof (pre ++ t) t 0
-Proof
-  `pre ++ t ++ u ++ v = (pre ++ t) ++ (u ++ v)` by simp [] >>
-  asm_rewrite_tac [] >>
-  simp [smt_seq_indexof_concat_occurrence]
 QED
 
 Theorem smt_seq_indexof_known_occurrence_suffix:
@@ -2119,13 +2095,6 @@ Proof
   Cases_on `l` >> Cases_on `l'` >> fs []
 QED
 
-Theorem smt_seq_contains_empty_pattern[local]:
-  IS_SUBLIST (s : 'a list) []
-Proof
-  rw [rich_listTheory.IS_SUBLIST_APPEND] >>
-  qexistsl [`s`, `[]`] >> simp []
-QED
-
 Theorem smt_seq_replace_empty_result_nonempty_forward[local]:
   z <> ([] : 'a list) /\ (smt_seq_replace x y z = []) ==>
   ((x = []) /\ y <> [])
@@ -2323,20 +2292,6 @@ Theorem list_append_neq_same_length:
   ((s ++ u = t ++ v) = F)
 Proof
   simp [CONJUNCT1 listTheory.APPEND_11_LENGTH]
-QED
-
-Theorem list_neq_append_same_length[local]:
-  (LENGTH (s : 'a list) = LENGTH t) /\ s <> t ==>
-  ((s = t ++ u) = F)
-Proof
-  metis_tac [list_eq_append_same_length]
-QED
-
-Theorem list_neq_prepend_same_length[local]:
-  (LENGTH (s : 'a list) = LENGTH t) /\ s <> t ==>
-  ((s = u ++ t) = F)
-Proof
-  metis_tac [list_eq_prepend_same_length]
 QED
 
 Theorem list_neq_append_same_int_length[local]:
@@ -2909,22 +2864,6 @@ QED
   (* exclusive or *)
   val xor_def = bossLib.Define `xor x y = ~(x <=> y)`
 
-  (* Small free-variable clauses for the checked named XOR producer.
-     Each native input is at most nineteen raw nodes. These are derived
-     during the ordinary theory build, with no axiom or replay-time proof. *)
-  val xor_cnf_pos1 = s ("xor_cnf_pos1", Tactical.prove
-    (``~(xor x y) \/ (x \/ y)``,
-     Tactical.THEN (REWRITE_TAC [xor_def], tautLib.TAUT_TAC)))
-  val xor_cnf_pos2 = s ("xor_cnf_pos2", Tactical.prove
-    (``~(xor x y) \/ (~x \/ ~y)``,
-     Tactical.THEN (REWRITE_TAC [xor_def], tautLib.TAUT_TAC)))
-  val xor_cnf_neg1 = s ("xor_cnf_neg1", Tactical.prove
-    (``xor x y \/ (~x \/ y)``,
-     Tactical.THEN (REWRITE_TAC [xor_def], tautLib.TAUT_TAC)))
-  val xor_cnf_neg2 = s ("xor_cnf_neg2", Tactical.prove
-    (``xor x y \/ (x \/ ~y)``,
-     Tactical.THEN (REWRITE_TAC [xor_def], tautLib.TAUT_TAC)))
-
   (* array_ext[T] yields an index i such that select A i <> select B i
      (provided A and B are different arrays of type T) *)
   val array_ext_def = bossLib.Define `array_ext A B = @i. A i <> B i`
@@ -2950,17 +2889,10 @@ QED
   val _ = s ("NOT_NOT_INTRO", T ``!p. p <=> ~~p``)
   val _ = s ("NOT_REVERSE", T ``(p <=> ~q) ==> (q <=> ~p)``)
   val _ = s ("NOT_FALSE", T ``!p. p ==> ~p ==> F``)
-  val _ = s ("NNF_CONJ", T
-    ``!p q r s. (~p <=> r) ==> (~q <=> s) ==> (~(p /\ q) <=> r \/ s)``)
-  val _ = s ("NNF_DISJ", T
-    ``!p q r s. (~p <=> r) ==> (~q <=> s) ==> (~(p \/ q) <=> r /\ s)``)
-  val _ = s ("NNF_NOT_NOT", T ``!p q. (p <=> q) ==> (~~p <=> q)``)
   val _ = s ("NEG_IFF_1_1", T ``(q <=> p) ==> ~(p <=> ~q)``)
   val _ = s ("NEG_IFF_1_2", T ``~(p <=> ~q) ==> (q <=> p)``)
   val _ = s ("NEG_IFF_2_1", T ``(p <=> ~q) ==> ~(p <=> q)``)
   val _ = s ("NEG_IFF_2_2", T ``~(p <=> q) ==> (p <=> ~q)``)
-  val _ = s ("DISJ_ELIM_1", T ``!p q r. (p \/ q ==> r) ==> p ==> r``)
-  val _ = s ("DISJ_ELIM_2", T ``!p q r. (p \/ q ==> r) ==> q ==> r``)
   val _ = s ("IMP_DISJ_1", T ``(p ==> q) ==> ~p \/ q``)
   val _ = s ("IMP_DISJ_2", T ``(~p ==> q) ==> p \/ q``)
   val _ = s ("IMP_FALSE", T ``!p. (~p ==> F) ==> p``)
