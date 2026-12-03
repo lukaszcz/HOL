@@ -110,6 +110,19 @@ fun cgoal_terms ({params, asl, w} : cgoal) = params @ (w :: asl)
 fun avoid_goals goals avoids =
   Term.FVL (List.concat (map cgoal_terms goals)) avoids
 
+(* The parent assumptions already contributed their free variables. *)
+fun avoid_assumptions parent child avoids =
+  if Portable.pointer_eq (parent, child) then avoids
+  else
+    case (parent, child) of
+        (_, []) => avoids
+      | ([], _) => Term.FVL child avoids
+      | (old :: old_tail, asm :: tail) =>
+          if Portable.pointer_eq (old_tail, child) then avoids
+          else if Portable.pointer_eq (old, asm) then
+            avoid_assumptions old_tail tail avoids
+          else avoid_assumptions parent tail (Term.FVL [asm] avoids)
+
 fun register_eigens [] store = SOME store
   | register_eigens (param :: rest) store =
       if clasetMeta.is_eigen store param then register_eigens rest store
@@ -329,10 +342,22 @@ fun replace_goal (node as Node {marks_aligned, ...})
     (* The shared store already owns every inherited goal parameter. *)
     val register =
       if Portable.pointer_eq (store node, store') then children else goals'
+    fun child_avoids () =
+      case children of
+          [] => avoids node
+        | _ =>
+            let
+              val inherited = #asl (goal_at node pos)
+              fun add ({params, asl, w} : cgoal, found) =
+                avoid_assumptions inherited asl
+                  (Term.FVL [w] (Term.FVL params found))
+            in
+              List.foldl add (avoids node) children
+            end
   in
     make_node goals' count' (register_params register store')
       (replay node) (level node) paths' marks'
-      (avoid_goals children (avoids node))
+      (child_avoids ())
   end
 
 fun cons_assumption asm ({params, asl, w} : cgoal) =

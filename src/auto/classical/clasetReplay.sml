@@ -677,16 +677,14 @@ fun blast_hyp_orientation_for recorded equality =
               is_var variable andalso
               not (clasetMeta.is_meta variable) andalso
               not (free_in variable other)
-            val eliminate_left =
-              SOME (EliminateLeft, left, right, contracted_thm)
-            val eliminate_right =
-              SOME (EliminateRight, right, left, SYM contracted_thm)
             fun first_suitable [] = NONE
               | first_suitable (EliminateLeft :: rest) =
-                  if suitable left right then eliminate_left
+                  if suitable left right then
+                    SOME (EliminateLeft, left, right, contracted_thm)
                   else first_suitable rest
               | first_suitable (EliminateRight :: rest) =
-                  if suitable right left then eliminate_right
+                  if suitable right left then
+                    SOME (EliminateRight, right, left, SYM contracted_thm)
                   else first_suitable rest
             fun preference NONE = [EliminateLeft, EliminateRight]
               | preference (SOME EliminateLeft) =
@@ -716,20 +714,25 @@ fun blast_hyp_subst_tac_at position recorded (asl, w) ctxt =
               "selected assumption is not a suitable equality"
     val remaining =
       delete_nth "BLAST_HYP_SUBST_TAC_AT" asl position
-    val substitution = [{redex = old, residue = replacement}]
-    fun substituted tm = Term.subst substitution tm
-    fun affected tm = not (aconv (substituted tm) tm)
-    val changed_mask =
+    val _ =
       case recorded_changed of
-          NONE => map affected remaining
-        | SOME mask =>
-            if length mask = length remaining then mask
+          SOME mask =>
+            if length mask = length remaining then ()
             else
               raise mk_HOL_ERR "clasetReplay"
                 "BLAST_HYP_SUBST_TAC_AT"
                 "recorded changed mask has the wrong length"
+        | NONE => ()
+    val substituted = Term.subst [{redex = old, residue = replacement}]
+    val substituted_remaining = map substituted remaining
+    val changed_mask =
+      case recorded_changed of
+          NONE =>
+            ListPair.map (fn (tm, tm') => not (aconv tm' tm))
+              (remaining, substituted_remaining)
+        | SOME mask => mask
     fun partition [] [] changed unchanged =
-          (List.rev changed, List.rev unchanged)
+          List.revAppend (changed, List.rev unchanged)
       | partition (true :: flags) (tm :: terms) changed unchanged =
           partition flags terms (tm :: changed) unchanged
       | partition (false :: flags) (tm :: terms) changed unchanged =
@@ -737,9 +740,8 @@ fun blast_hyp_subst_tac_at position recorded (asl, w) ctxt =
       | partition _ _ _ _ =
           raise mk_HOL_ERR "clasetReplay" "BLAST_HYP_SUBST_TAC_AT"
             "recorded changed mask has the wrong length"
-    val (changed, unchanged) =
-      partition changed_mask remaining [] []
-    val reordered = map substituted (changed @ unchanged)
+    val reordered =
+      partition changed_mask substituted_remaining [] []
     val target = substituted w
     val (children, validation0) =
       Tactic.SUBST_ALL_TAC equality_thm (remaining, w) ctxt
@@ -772,9 +774,11 @@ fun BLAST_HYP_SUBST_TAC (goal as (asl, _)) ctxt =
     fun first _ [] =
           raise mk_HOL_ERR "clasetReplay" "BLAST_HYP_SUBST_TAC"
             "no suitable equality assumption"
-      | first position (_ :: rest) =
-          (#2 (blast_hyp_subst_tac_at position NONE goal ctxt)
-           handle HOL_ERR _ => first (position + 1) rest)
+      | first position (assumption :: rest) =
+          if is_eq assumption then
+            (#2 (blast_hyp_subst_tac_at position NONE goal ctxt)
+             handle HOL_ERR _ => first (position + 1) rest)
+          else first (position + 1) rest
   in
     first 1 asl
   end

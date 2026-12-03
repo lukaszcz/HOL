@@ -723,7 +723,10 @@ fun cachedWith measured checkpoint (Cache {contents, hits, ...})
           (checkpoint ();
            left = right andalso same_measured (lefts, rights))
       | same_measured _ = false
-    val same = if measured then same_measured else ListPair.allEq (op =)
+    val same =
+      if measured then same_measured
+      else fn pair =>
+        Portable.pointer_eq pair orelse ListPair.allEq (op =) pair
     val equal = if measured then aconvMeasured checkpoint else aconv
     fun matches entry =
       #safe entry = safe andalso
@@ -945,6 +948,15 @@ fun isVarForm (Var _) = true
       name = {Thy = "bool", Name = "~"}
   | isVarForm _ = false
 
+(* The declaration indices of the two safe partitions are disjoint. *)
+fun merge_candidates [] right = right
+  | merge_candidates left [] = left
+  | merge_candidates (left as (first as (tag1, _)) :: rest1)
+                     (right as (second as (tag2, _)) :: rest2) =
+      if clasetRules.compare_tag (tag1, tag2) = GREATER then
+        second :: merge_candidates left rest2
+      else first :: merge_candidates rest1 right
+
 fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       claset safe formula =
   if not (isGoal formula) andalso isVarForm formula then []
@@ -973,14 +985,13 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       val initial = select first
       val order = clasetRules.candidate_order_measured checkpoint
     in
-      (* Individual partitions are already ordered. Keep the final sort
-         for measured lookups and when joining two nonempty partitions. *)
+      (* Individual partitions are already ordered. Measured lookups
+         still poll at the original final sort's comparisons. *)
       if safe then
         let val later = select (clasetLib.safep_part claset)
         in
-          if not measured andalso null initial then later
-          else if not measured andalso null later then initial
-          else order (appendMeasured checkpoint initial later)
+          if measured then order (appendMeasured checkpoint initial later)
+          else merge_candidates initial later
         end
       else if measured then order initial
       else initial
@@ -995,7 +1006,7 @@ datatype 'a skolem_names =
   | NameTable of (string, 'a) Redblackmap.dict
 
 fun copyRulesWith _ false _ _ _ _ _ [] = []
-  | copyRulesWith checkpoint eager_external_skolems
+  | copyRulesWith checkpoint measured
       cache vars formula fresh_skolems plan rules =
   let
     val variable_copies = ref ([] : (var * var) list)
@@ -1024,7 +1035,7 @@ fun copyRulesWith _ false _ _ _ _ _ [] = []
           NameTable entries =>
             NameTable (Redblackmap.insert (entries, name, value))
         | NameList entries =>
-            if eager_external_skolems orelse length entries < 8 then
+            if measured orelse length entries < 8 then
               NameList (entry :: entries)
             else
               NameTable
@@ -1081,7 +1092,7 @@ fun copyRulesWith _ false _ _ _ _ _ [] = []
     val external_skolems =
       Portable.HOLSusp.delay collect_external_skolems
     val _ =
-      if eager_external_skolems then
+      if measured then
         ignore (Portable.HOLSusp.force external_skolems)
       else ()
 
@@ -1145,15 +1156,21 @@ fun copyRulesWith _ false _ _ _ _ _ [] = []
     fun copy_premises premises =
       mapMeasured checkpoint copy_premise premises
 
+    (* Each stored conversion has its own local cells, including when it
+       copies cached canonical data. Its only borrowed cells are in vars,
+       which are kept directly. The sole pseudo-rule may also borrow from
+       the formula, which cannot contain these newly converted locals.
+       Template storage and freshening preserve that separation. Keep the
+       full lookup history when measured so the checkpoints stay the same. *)
     fun copy_rule
           ({origin, pattern, premises, hidden_assumptions} : tableau_rule) =
       (checkpoint ();
+       if measured then () else variable_copies := [];
        {origin = origin,
         pattern = copy_term pattern,
         premises = copy_premises premises,
         hidden_assumptions = hidden_assumptions})
 
-    (* All copied rules use the same maps, even across a shared rule. *)
     fun copy_at _ [] rest = rest
       | copy_at _ _ [] = raise Fail "blastRule.copy_at"
       | copy_at index (positions as position :: later) (rule :: rest) =

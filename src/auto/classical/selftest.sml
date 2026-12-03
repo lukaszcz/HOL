@@ -1736,6 +1736,29 @@ val _ =
 
 val _ =
   test
+    ("replacement assumptions preserve fresh names across shared lists",
+     fn () =>
+       let
+         val removed = Term.mk_var ("removed_assumption", bool_ty)
+         val inserted = Term.mk_var ("inserted_assumption", bool_ty)
+         val suffix = [goal_q]
+         val parent = {params = [], asl = goal_p :: removed :: suffix,
+                       w = goal_r}
+         val child = {params = [], asl = goal_p :: inserted :: suffix,
+                      w = goal_r}
+         val node = clasetGoal.create
+           {goals = [parent], store = clasetMeta.empty, level = 0}
+         val replaced = clasetGoal.replace_goal node
+           {pos = 1, children = [child], store = clasetGoal.store node}
+         fun avoided candidate =
+           let val (fresh, _) = clasetGoal.fresh_eigen replaced candidate
+           in not (Term.aconv fresh candidate) end
+       in
+         avoided removed andalso avoided inserted
+       end)
+
+val _ =
+  test
     ("elim alternatives delete one positional assumption from every child",
      fn () =>
        let

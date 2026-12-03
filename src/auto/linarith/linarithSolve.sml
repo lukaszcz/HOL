@@ -434,6 +434,57 @@ fun eliminate_pairs (work : work) drop_column independent pos neg =
        handle FoundContradiction just => Contradiction just)
   end
 
+(* A positive coefficient gives a lower bound and a negative coefficient
+   gives an upper bound. Compare the bounds with integer products and
+   produce a certificate for the first conflict in the original
+   positive-then-negative pair order. *)
+fun eliminate_last_column work (first_pos :: remaining_pos)
+      (neg as first_neg :: remaining_neg) =
+      let
+        fun upper (Lineq (k, ty, _, _), c) =
+          (Arbint.~ k, Arbint.~ c, ty = Lt)
+        fun compare_bounds (k, c) (k', c') =
+          Arbint.compare (Arbint.* (k, c'), Arbint.* (k', c))
+        fun tighter (k, c, strict) (k', c', strict') =
+          case compare_bounds (k, c) (k', c') of
+              LESS => true
+            | EQUAL => strict andalso not strict'
+            | GREATER => false
+        fun conflict (Lineq (k, ty, _, _), c) (k', c', strict) =
+          case compare_bounds (k, c) (k', c') of
+              GREATER => true
+            | EQUAL => strict orelse ty = Lt
+            | LESS => false
+        val combine = elim_var_with work (SOME 0)
+        fun certificate positive negative =
+          let val Lineq (_, _, _, proof) = combine positive negative
+          in proof end
+        val first as Lineq (_, _, _, first_proof) =
+          combine first_pos first_neg
+        fun scan_upper strongest [] =
+              Option.mapPartial
+                (fn positive =>
+                  Option.map (certificate positive)
+                    (List.find (conflict positive o upper) neg))
+                (List.find (fn positive => conflict positive strongest)
+                   remaining_pos)
+          | scan_upper strongest (negative :: rest) =
+              let val bound = upper negative in
+                (* Only a tighter bound can be the first conflict. *)
+                if not (tighter bound strongest) then
+                  scan_upper strongest rest
+                else if conflict first_pos bound then
+                  SOME (certificate first_pos negative)
+                else scan_upper bound rest
+              end
+      in
+        if is_contradictory first then
+          SOME first_proof
+        else
+          scan_upper (upper first_neg) remaining_neg
+      end
+  | eliminate_last_column _ _ _ = NONE
+
 (* Elimination traces one line per pivot, so the message is built only
    once the level has asked for it. *)
 fun trace (work : work) message = traceUtil.trace (#level work) 2 message
@@ -508,11 +559,14 @@ fun elim_rows_with (work : work) column nontrivial ineqs =
                            dependent
                      in
                        report_pivot "inequality" v;
-                       case eliminate_pairs work drop_column
-                              independent pos neg of
-                           Rows rows =>
-                             next drop_column (not (#metered work)) rows
-                         | Contradiction just => SOME just
+                       if not (#metered work) andalso width = 1 then
+                         eliminate_last_column work pos neg
+                       else
+                         case eliminate_pairs work drop_column
+                                independent pos neg of
+                             Rows rows =>
+                               next drop_column (not (#metered work)) rows
+                           | Contradiction just => SOME just
                      end)
       end
   in

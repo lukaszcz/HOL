@@ -1345,6 +1345,61 @@ val _ =
 
 val negated_conclusion_tm = boolSyntax.mk_neg conclusion_tm
 
+val _ =
+  check
+    ("final-column bounds keep strictness and the first conflicting pair",
+     fn () =>
+       let
+         val atom = Term.mk_var ("linarith_bound_atom", numSyntax.num)
+         val integer = Arbrat.fromInt
+         fun bound (coefficient, constant, rel) =
+           SOME (Decomp
+             {lhs = [], lhs_const = integer constant,
+              rhs = [(atom, integer coefficient)], rhs_const = integer 0,
+              rel = rel, discrete = false, negated = false})
+         fun agrees bounds expected =
+           let
+             fun indices NONE = NONE
+               | indices (SOME [Added (Asm left, Asm right)]) =
+                   SOME (left, right)
+               | indices _ = raise Fail "unexpected final-column certificate"
+             val hypotheses =
+               map (fn row => (conclusion_tm, bound row)) bounds
+             val config = {neq_limit = 0, split_limit = 0}
+             val (_, actual) =
+               prove_decomposed traceUtil.silent config
+                 (Lib.K NONE) (Lib.K false) hypotheses conclusion_tm
+             val reference =
+               prove_decomposed_budgeted traceUtil.silent
+                 (searchBudget.unbounded ()) config
+                 (Lib.K NONE) (Lib.K false) hypotheses conclusion_tm
+           in
+             indices actual = expected andalso
+             (case reference of
+                  CertificateFound {justifications, ...} =>
+                    indices actual = indices (SOME justifications)
+                | CertificateExhausted => not (Option.isSome actual)
+                | CertificateLimitReached _ => false)
+           end
+       in
+         (* A nonzero interval, and equal endpoints with and without a
+            strict bound. *)
+         agrees [(3, 5, REL_LT), (~2, ~5, REL_LE)] NONE andalso
+         agrees [(3, 6, REL_LE), (~2, ~4, REL_LE)] NONE andalso
+         agrees [(1, 2, REL_LE), (~1, ~2, REL_LT)]
+           (SOME (0, 1)) andalso
+         agrees [(1, 2, REL_LE), (~1, ~2, REL_LE), (~1, ~2, REL_LT)]
+           (SOME (0, 2)) andalso
+         agrees [(1, 1, REL_LE), (1, 2, REL_LE), (~1, ~2, REL_LE),
+                 (~1, ~2, REL_LT)]
+           (SOME (1, 3)) andalso
+         (* A later lower bound and the tightest upper bound also give
+            conflicts, but the first pair uses neither. *)
+         agrees [(1, 2, REL_LE), (1, 3, REL_LE), (~1, ~4, REL_LE),
+                 (~1, ~2, REL_LE), (~1, ~2, REL_LT), (~1, ~1, REL_LE)]
+           (SOME (0, 4))
+       end)
+
 fun from_negated_conclusion tm =
   if Term.aconv tm negated_conclusion_tm then SOME contradiction
   else NONE

@@ -612,14 +612,15 @@ fun pruneWith checkpoint clashes state pruned
   if branches = 1 then choices
   else
     let
-      val all_marks = mapMeasured checkpoint choiceMark choices
-      val remaining =
-        prunePlanWith checkpoint clashes
+      (* Keep the preliminary checkpoints without copying the choices. *)
+      val _ = appMeasured checkpoint (fn _ => ()) choices
+      val (remaining, _) =
+        pruneChoicesWith checkpoint clashes choiceMark
           {branches = branches,
            next_vars = next_vars,
            trail_mark = trailSize state,
            trail = trailVars state,
-           choices = all_marks}
+           choices = choices}
       val removed =
         lengthMeasured checkpoint choices -
         lengthMeasured checkpoint remaining

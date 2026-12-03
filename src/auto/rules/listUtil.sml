@@ -36,13 +36,10 @@ fun partitionMeasured checkpoint pred [] = ([], [])
 
 fun mapPartialMeasured checkpoint f [] = []
   | mapPartialMeasured checkpoint f (item :: items) =
-      let
-        val _ = checkpoint ()
-        val result = f item
-        val rest = mapPartialMeasured checkpoint f items
-      in
-        case result of NONE => rest | SOME value => value :: rest
-      end
+      (checkpoint ();
+       case f item of
+           NONE => mapPartialMeasured checkpoint f items
+         | SOME value => value :: mapPartialMeasured checkpoint f items)
 
 fun concatMapMeasured checkpoint f [] = []
   | concatMapMeasured checkpoint f (item :: items) =

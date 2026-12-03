@@ -2115,6 +2115,64 @@ fun same_rule_lists_alpha (left_rules, right_rules) =
     same_list same_rule (left_rules, right_rules)
   end
 
+val _ =
+  test
+    ("mixed rule cache paths keep stored locals separate",
+     fn () =>
+       let
+         val predicate = mk_var ("copy_scope_P", bool --> bool)
+         val x = mk_var ("copy_scope_x", bool)
+         val universal = mk_forall (x, mk_comb (predicate, x))
+         val theorem =
+           GENL [predicate, x]
+             (DISCH universal (SPEC x (ASSUME universal)))
+         val spec = {kind = clasetRules.Intro, safe = true, prio = NONE}
+         val cs = clasetLib.empty_cs
+           |> clasetLib.add_derived_rule spec ("scope_first", theorem)
+           |> clasetLib.add_derived_rule spec ("scope_second", theorem)
+         val branch = ref NONE
+         val local_cell = ref NONE
+         val imp = Const ({Thy = "min", Name = "==>"}, [])
+         val formula = mkGoal (imp $ Var branch $ Var local_cell)
+         val monitor : blastRule.monitor =
+           {candidate = fn () => (), conversion = fn () => (),
+            checkpoint = fn () => ()}
+         fun plain cache = blastRule.safeRules cache cs [branch] formula
+         fun measured cache =
+           blastRule.safeRulesMeasured monitor cache cs [branch] formula
+         fun locals rule = List.filter (fn cell => cell <> branch)
+           (rule_cells rule)
+         fun separate left right =
+           List.all (fn cell => not (mem_var (cell, right))) left
+         fun check cold warm =
+           let
+             val cache = blastRule.newCache traceUtil.silent
+             val original = cold cache
+             val reused = warm cache
+             fun scoped [first, second, pseudo] =
+                   (case (#origin first, #origin second, #origin pseudo) of
+                        (blastRule.Stored _, blastRule.Stored _,
+                         blastRule.ImpIntro) =>
+                          not (null (locals first)) andalso
+                          not (null (locals second)) andalso
+                          separate (locals first) (locals second) andalso
+                          separate (locals pseudo)
+                            (locals first @ locals second) andalso
+                          rule_skolem_dependencies first = [branch] andalso
+                          rule_skolem_dependencies second = [branch]
+                      | _ => false)
+               | scoped _ = false
+           in
+             scoped original andalso scoped reused andalso
+             separate (List.concat (map locals original))
+               (List.concat (map locals reused)) andalso
+             same_rule_lists_alpha (original, reused) andalso
+             blastRule.hitCount cache = 1
+           end
+       in
+         check plain measured andalso check measured plain
+       end)
+
 fun same_traces_alpha (left_trace, right_trace) =
   let
     val compare = new_alpha_comparator ()

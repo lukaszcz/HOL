@@ -1535,14 +1535,18 @@ fun blast_hyp_subst_results_in ctxt (node, pos) =
     (fn () =>
       let
         val prepared = prepare_blast_hyp_subst node pos
-        val positions =
-          List.tabulate
-            (#assumption_count prepared, fn index => index + 1)
+        val (assumptions, _) = #goal prepared
+        (* The orientation check contracts only the equality's operands. *)
+        fun scan _ [] found = List.rev found
+          | scan position (assumption :: rest) found =
+              if is_eq assumption then
+                case blast_hyp_subst_in ctxt prepared
+                       {position = position, recorded = NONE} of
+                    NONE => scan (position + 1) rest found
+                  | SOME direct => scan (position + 1) rest (direct :: found)
+              else scan (position + 1) rest found
       in
-        List.mapPartial
-          (fn position =>
-            blast_hyp_subst_in ctxt prepared
-              {position = position, recorded = NONE}) positions
+        scan 1 assumptions []
       end)
 
 fun blast_hyp_subst_results_at_in ctxt
