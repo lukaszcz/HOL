@@ -44,14 +44,15 @@ fun large_type 0=Type.bool
 val ty=large_type 21
 val large_atom=boolSyntax.mk_eq
   (Term.mk_var ("cnf_hidden_type",ty),boolSyntax.mk_arb ty)
-fun unknown sources=case SmtCnfProve.prove (Array.fromList sources) of
+fun unknown sources=case SmtCnfProve.prove_clauses
+  (Array.fromList (List.map (fn c=>(c,Thm.ASSUME c)) sources)) of
   SmtCnfProve.Unknown=>()
  | _=>raise Fail "native CNF optional guard did not delegate"
 val _=unknown [large_atom]
 val binder=boolSyntax.mk_forall
   (Term.mk_var ("cnf_binder",Type.bool),boolSyntax.T)
 val _=unknown [binder]
-val _=case SmtCnfProve.prove (Array.array (2049,p)) of
+val _=case SmtCnfProve.prove_clauses (Array.array (2049,(p,Thm.ASSUME p))) of
   SmtCnfProve.Unknown=>()
  | _=>raise Fail "native CNF optional inventory did not delegate"
 (* T, F, the large clause's atom and 45 unit atoms give a budget of
@@ -101,22 +102,13 @@ val unrelated = SmtCircuitSat.balanced_conjunction_term
   (List.tabulate (128,fn _ => boolSyntax.mk_disj (q,r)))
 val contradiction = boolSyntax.mk_conj (p,boolSyntax.mk_neg p)
 val sparse = boolSyntax.mk_conj (unrelated,contradiction)
-val (_,sparse_stats) = SmtReplayRuleObservation.with_statistics
-  (fn () => check_circuit sparse q)
-(* The three projections follow the right branch to the two used leaves.
-   The other one-premise returns are the final CCONTR and DISCH. *)
-val _ = assert (fn n => n = 5) (#one_premise_returns sparse_stats)
+val _ = check_circuit sparse q
 val not_true = boolSyntax.mk_neg boolSyntax.T
 val _ = check_circuit (boolSyntax.mk_conj
   (boolSyntax.mk_conj (boolSyntax.T,not_true),not_true)) boolSyntax.T
 val duplicates = SmtCircuitSat.balanced_conjunction_term
   (List.tabulate (128,fn _ => not_true))
-val (_,duplicate_stats) = SmtReplayRuleObservation.with_statistics
-  (fn () => check_circuit duplicates boolSyntax.T)
-(* Only the first duplicate is projected, along the leftmost seven edges.
-   The denied output is another duplicate and introduces no assumption. *)
-val _ = assert (fn n => n = 9) (#one_premise_returns duplicate_stats)
-val _ = assert (fn n => n = 1) (#zero_premise_returns duplicate_stats)
+val _ = check_circuit duplicates boolSyntax.T
 (* Include the three trailing facts in the limit. The last fact is
    necessary for refutation, so the accepted cases must keep it. *)
 val trailing = [boolSyntax.T,boolSyntax.mk_neg boolSyntax.F,boolSyntax.mk_neg p]

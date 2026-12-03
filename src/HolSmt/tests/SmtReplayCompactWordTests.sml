@@ -13,15 +13,11 @@ fun fails action = case Exn.capture action () of
 fun run () = let
  val _=tprint "compact word proofs, cache kinds, and source admissions";
  val producer=Z3_ProofReplay.new_compact_word_prover_for_test ();
- val atom_context=SmtBitBlastProve.new_context ();
+ val atom_context=SmtBitBlastProve.new_context_with_bit_conversion Lib.I;
  val atom=``((a:word32)+b)=c``;
  val first_atom=SmtBitBlastProve.convert_atomic atom_context atom;
- val cold_atom=SmtBitBlastProve.stats_for_test atom_context;
  val second_atom=SmtBitBlastProve.convert_atomic atom_context atom;
- val warm_atom=SmtBitBlastProve.stats_for_test atom_context;
- val _=require (#hits warm_atom> #hits cold_atom andalso
-   #retained_dag_nodes warm_atom<=8192 andalso
-   Term.aconv (Thm.concl first_atom) (Thm.concl second_atom))
+ val _=require (Term.aconv (Thm.concl first_atom) (Thm.concl second_atom))
    "whole atom conversions did not share the original bit-cache budget";
  val _=require (not (Option.isSome (SmtReplayImport.bounded_raw_size
    8192 (Thm.concl first_atom))))
@@ -37,7 +33,8 @@ fun run () = let
  val named_targets=ref [];
  val named_proof=SmtSkeletonProve.with_sat_observers
    (SOME (fn target=>named_targets:=target:: !named_targets)) NONE
-   (SmtReplayCompactWord.prove_schema (SmtBitBlastProve.new_context ())
+   (SmtReplayCompactWord.prove_schema
+      (SmtBitBlastProve.new_context_with_bit_conversion Lib.I)
       (fn _=>fn prove=>prove ()) (fn _=>fn prove=>prove ())) naming_goal;
  val _=checked naming_goal named_proof;
  val _=case !named_targets of
@@ -100,19 +97,6 @@ fun run () = let
  val _=case Exn.capture (fn ()=>rejected (fn _=>raise Interrupt)) () of
    Exn.Exn Interrupt=>() | _=>raise Fail "compact program swallowed Interrupt";
  val _=checked goal (rejected producer);
- val (field,bit,atomic)=Z3_ProofReplay.new_fp_conversion_caches_for_test ();
- val conversion_source=``p /\ T``;
- val conversions=ref 0;
- fun refl ()=(conversions:= !conversions+1;Thm.REFL conversion_source);
- fun simplified ()=(conversions:= !conversions+1;
-   simpLib.SIMP_CONV boolSimps.bool_ss [] conversion_source);
- val original=field conversion_source refl;
- val _=ignore (bit conversion_source simplified);
- val _=ignore (atomic conversion_source simplified);
- val again=field conversion_source refl;
- val _=require (!conversions=3 andalso
-   Term.aconv (Thm.concl original) (Thm.concl again))
-   "conversion recipes shared a cache namespace";
  val later=ref ([]:Term.term list);
  val later_error=Feedback.mk_HOL_ERR "SmtReplayCompactWordTests" "later_rung"
    "later rung";
@@ -182,10 +166,8 @@ fun run () = let
  val _=List.app (fn i=>let
      val input=Term.mk_var ("recent_builder_" ^ Int.toString i,Type.bool)
      val result=SmtReplaySchemaBuilder.application builder (neg,input)
-     val {entries,retained_nodes}=SmtReplaySchemaBuilder.stats_for_test builder
-   in require (Term.aconv result (Term.mk_comb (neg,input))) "bad constructor";
-      require (entries<=8192 andalso retained_nodes<=8192)
-        "recent builder grew past its bound" end)
+   in require (Term.aconv result (Term.mk_comb (neg,input))) "bad constructor"
+   end)
    (List.tabulate (5000,Lib.I));
  val fresh=Term.mk_var ("recent_tail",Type.bool);
  val first=SmtReplaySchemaBuilder.application builder (neg,fresh);

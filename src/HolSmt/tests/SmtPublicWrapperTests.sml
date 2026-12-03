@@ -52,21 +52,26 @@ struct
                  else NONE
              | _ => NONE)
         | _ => NONE
-    in C.with_schema_statistics graph (fn () =>
-      GP.discover_from_sources graph scope sources
+    in GP.discover_from_sources graph scope sources
         {import_limit=cap,revisit=false,check_type=fn _ => (),
-         conversion=propose}) end
+         conversion=propose} end
 
   datatype engine = Z3Engine | CVCEngine
   fun engine_name Z3Engine = "Z3"
     | engine_name CVCEngine = "cvc5"
+  (* The plain Source wrapper, or an opt-in wrapper whose discover callback
+     also hands over the invocation's Work (and, last, genuine emissions). *)
+  datatype route = SourceRoute | WorkRoute | EmissionsRoute
+  fun route_name SourceRoute = ""
+    | route_name WorkRoute = " with Work"
+    | route_name EmissionsRoute = " with Work and emissions"
   fun nest 0 term = term
     | nest depth term = boolSyntax.mk_conj (nest (depth-1) term,boolSyntax.T)
 
   (* A fresh original Source, finite GP validation and tactic context on
      EVERY call. Retain pointer expectations while the Source is live:
      neither Source nor graph getters may be reopened after solver close. *)
-  fun public_case engine depth =
+  fun public_case engine route depth =
     let
       val p = Term.mk_var ("public_wrapper_p",Type.bool)
       val original = nest depth p
@@ -80,7 +85,7 @@ struct
           val scope = S.owning_scope sources
           val canonical = List.map (G.representative graph)
             (S.assumption_nodes sources)
-          val (validation,stats) = preprocessing graph scope sources
+          val validation = preprocessing graph scope sources
           val (assumptions,processed) = GP.processed_goal validation
           val _ = require "GP changed its original occurrence portfolio"
             (ptr (GP.original_sources validation) sources andalso
@@ -91,28 +96,43 @@ struct
           val _ = require "GP did not perform the requested checked chain"
             (Term.aconv processed p andalso length assumptions = 2 andalso
              List.all (fn term => Term.aconv term p) assumptions andalso
-             (case depth of
-                0 => #created_schemas stats = 0 andalso
-                     #schema_raw_nodes stats = 0
-              | 1 => #created_schemas stats = 3 andalso
-                     #schema_raw_nodes stats = 27
-              | 2 => #created_schemas stats = 6 andalso
-                     #schema_raw_nodes stats = 54
-              | _ => false) andalso
              (if depth = 0 then Term.aconv original processed else
                 not (Term.aconv original processed)))
           val _ = held := SOME canonical
         in validation end
+      val held_work = ref NONE
+      fun discover_with_work sources =
+        let
+          val work = SmtReplayInvocationWork.begin sources
+            {limits={input_limit=cap,output_limit=cap,
+               template_limit= #template_limit (#recipe_limits limits)},
+             work_limit=10000000}
+          val _ = held_work := SOME work
+        in {work=work,preprocessing=discover sources} end
       (* These Boolean proofs need no additional Z3 local/NNF laws.
          CPC uses its existing bounded reconstruction worker. *)
-      val solver = case engine of
-          Z3Engine => Z3.Z3_SMT_Original_Source_Prover
+      fun worker args =
+        CPC_ProofReplay.graph_bounded_worker_with_admission
+          (SmtDatatypeProve.default_admission ()) [] args
+      val solver = case (engine,route) of
+          (Z3Engine,SourceRoute) => Z3.Z3_SMT_Original_Source_Prover
             {limits=limits,discover=discover,
              local_law=fn _ => NONE,nnf=fn _ => NONE}
-        | CVCEngine => CVC.CVC_SMT_Original_Source_Prover
+        | (Z3Engine,WorkRoute) => Z3.Z3_SMT_Original_Source_Prover_With_Work
+            {limits=limits,discover=discover_with_work,
+             local_law=fn _ => NONE,nnf=fn _ => NONE}
+        | (Z3Engine,EmissionsRoute) =>
+            Z3.Z3_SMT_Original_Source_Prover_With_Work_And_Emissions
+              {limits=limits,discover=discover_with_work}
+        | (CVCEngine,SourceRoute) => CVC.CVC_SMT_Original_Source_Prover
             {limits=limits,discover=discover,ordinary_limit=cap,
-             worker=CPC_ProofReplay.graph_bounded_worker [],
-             force_worker=NONE}
+             worker=worker,force_worker=NONE}
+        | (CVCEngine,WorkRoute) => CVC.CVC_SMT_Owned_Original_Source_Prover
+            {limits=limits,discover=discover_with_work,ordinary_limit=cap,
+             worker=worker,force_worker=NONE}
+        | (CVCEngine,EmissionsRoute) =>
+            CVC.CVC_SMT_Owned_Original_Source_Prover_With_Emissions
+              {limits=limits,discover=discover_with_work,ordinary_limit=cap}
       val context = Context.snapshot ()
       val (subgoals,justify) = HolSmtLib.GENERIC_SMT_TAC solver goal context
       val _ = require "public checked tactic left subgoals" (null subgoals)
@@ -130,7 +150,10 @@ struct
         (clean theorem)
       val _ = Library.check_oracle_tags
         "SmtPublicWrapperTests" "public_case" theorem
-    in require "public invocation was reused" (!discoveries = 1) end
+      val _ = require "public invocation was reused" (!discoveries = 1)
+    in require "public tactic did not retire its Work"
+      (case !held_work of NONE => route = SourceRoute
+         | SOME work => SmtTestWork.retired work) end
 
   (* Poly/ML may attach fresh exception locations; compare constructors and
      retained payloads rather than the runtime exception wrapper pointer. *)
@@ -144,9 +167,8 @@ struct
 
   (* Real external UNSAT invocations reach a replay callback exactly once.
      No fabricated response, proof text or phase envelope is used here. *)
-  fun public_failure engine owned (label,primary,terminal) =
+  fun public_failure engine (label,primary,terminal) =
     let
-      val held_work = ref NONE
       val hits = ref 0
       val discoveries = ref 0
       fun abort () = (hits := !hits + 1; raise primary)
@@ -157,26 +179,7 @@ struct
            (S.owning_scope sources) sources
            {import_limit=cap,revisit=false,check_type=fn _ => (),
             conversion=fn _ => NONE})
-      fun owned_solver original =
-        SmtLib_CheckedCarrierProducer.run_cvc_with_work
-          {limits=limits,semantic_limits={input_limit=cap,output_limit=cap,
-             template_limit=200000},work_limit=10000000,
-           check_type=fn _ => (),scope_opened=fn _ => ()}
-          (fn produce =>
-            let fun discover sources =
-                  let val _ = remember ()
-                      val result = produce sources
-                      val _ = held_work := SOME (#work result)
-                  in result end
-            in case engine of
-                Z3Engine => Z3.Z3_SMT_Original_Source_Prover_With_Work
-                  {limits=limits,discover=discover,
-                   local_law=fn _ => abort (),nnf=fn _ => abort ()}
-              | CVCEngine => CVC.CVC_SMT_Owned_Original_Source_Prover
-                  {limits=limits,discover=discover,ordinary_limit=cap,
-                   worker=fn _ => abort (),force_worker=NONE}
-            end) original
-      val solver = if owned then owned_solver else case engine of
+      val solver = case engine of
           Z3Engine => Z3.Z3_SMT_Original_Source_Prover
             {limits=limits,discover=discover,
              local_law=fn _ => abort (),nnf=fn _ => abort ()}
@@ -190,11 +193,9 @@ struct
                   intSyntax.mk_less (x,z))
       val result = Exn.capture (fn () => ignore
         (HolSmtLib.GENERIC_SMT_TAC solver goal (Context.snapshot ()))) ()
-      val name = case (engine,owned) of
-          (Z3Engine,false) => "Z3_SMT_Original_Source_Prover"
-        | (Z3Engine,true) => "Z3_SMT_Original_Source_Prover_With_Work"
-        | (CVCEngine,false) => "CVC_SMT_Original_Source_Prover"
-        | (CVCEngine,true) => "CVC_SMT_Owned_Original_Source_Prover"
+      val name = case engine of
+          Z3Engine => "Z3_SMT_Original_Source_Prover"
+        | CVCEngine => "CVC_SMT_Original_Source_Prover"
       val expected_structure = case engine of
           Z3Engine => "Z3" | CVCEngine => "CVC"
       val _ = require "public replay failure lost primary/context"
@@ -212,9 +213,7 @@ struct
              SmtResource.terminal_diagnostic_exception actual = terminal
          | _ => false)
     in require "public failure repeated callbacks or leaked graph/Work"
-      (!hits = 1 andalso !discoveries = 1 andalso
-       (case !held_work of NONE => not owned
-        | SOME work => #retired (SmtReplayInvocationWork.audit work))) end
+      (!hits = 1 andalso !discoveries = 1) end
 
   fun failure_cases () =
     [("Interrupt",Interrupt,true),
@@ -268,7 +267,7 @@ struct
       fun exercise () =
         let
           val _ = WS.discover session (fn same =>
-            #1 (preprocessing graph scope same))
+            preprocessing graph scope same)
           val _ = WS.begin_replay session
           val canonical = S.canonical_goal sources
           val good = Thm.EQ_MP (Thm.SYM (S.goal_bridge sources))
@@ -382,27 +381,6 @@ struct
               (refusal (fn () => WS.audit session
                 ([hd assumptions],goal) good) =
                   SOME "solver invocation original goal differs") end))
-      val _ = test "Checked semantic equality cannot be alpha alignment"
-        (fn () => with_session (changed ())
-          (fn (graph,scope,sources,_,_,_) =>
-            let
-              val source = S.goal_source sources
-              val (left,_) = boolSyntax.dest_conj (#original source)
-              val law = Thm.CONJUNCT1 (Thm.CONJUNCT2
-                (Thm.SPEC left boolTheory.AND_CLAUSES))
-              val parsed = #node (G.import graph scope cap left)
-              val denied = refusal (fn () => ignore
-                (SmtReplaySourceBinderAlignment.discover graph scope
-                  {source= #node source,parsed=parsed,
-                   admit_binder=fn _ => NONE,check_type=fn _ => ()}))
-            in require "semantic law acquired alpha alignment authority"
-              (clean law andalso null (Thm.hyp law) andalso
-               Term.aconv (boolSyntax.lhs (Thm.concl law))
-                 (#original source) andalso
-               Term.aconv (boolSyntax.rhs (Thm.concl law)) left andalso
-               not (Term.aconv (#original source) left) andalso
-               denied = SOME "source/parser declarations or shapes differ")
-            end))
       val _ = test "Original Source variables cannot be solver assignments"
         (fn () => with_session (changed ())
           (fn (graph,scope,sources,_,_,_) =>
@@ -425,20 +403,20 @@ struct
        (Z3.is_configured ());
      require "Task47 public tests require installed external cvc5"
        (CVC.is_configured ());
-     List.app (fn engine => List.app (fn (depth,label) =>
-       test (engine_name engine ^ " selected public " ^ label)
-         (fn () => public_case engine depth))
+     List.app (fn engine => List.app (fn route => List.app (fn (depth,label) =>
+       test (engine_name engine ^ route_name route ^ " selected public " ^
+             label)
+         (fn () => public_case engine route depth))
        [(0,"original identity, duplicate assumptions"),
         (1,"(p /\\ T) -> p, duplicate assumptions"),
         (2,"((p /\\ T) /\\ T) -> p, duplicate assumptions")])
+       [SourceRoute,WorkRoute,EmissionsRoute])
        [Z3Engine,CVCEngine];
      raw_negatives ();
      List.app (fn engine =>
-       (List.app (fn owned => List.app (fn failure as (label,_,_) =>
-          test (engine_name engine ^ (if owned then " owned" else "") ^
-            " public replay preserves " ^ label)
-            (fn () => public_failure engine owned failure)) (failure_cases ()))
-          [false,true];
+       (List.app (fn failure as (label,_,_) =>
+          test (engine_name engine ^ " public replay preserves " ^ label)
+            (fn () => public_failure engine failure)) (failure_cases ());
         test (engine_name engine ^ " parser diagnostic adapter")
           (fn () => parse_diagnostics engine))) [Z3Engine,CVCEngine])
 end

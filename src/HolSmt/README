@@ -34,8 +34,8 @@ SolverSpec.sml          Definition of SMT solvers.
 TRUSTED_CODE_BASE.md    Higher-order trusted-translation note.
 tests/                  The test suite: selftest.sml, Unittest.{sig,sml},
                         *Tests.sml, fixtures and the modules only tests
-                        reach.  Its Holmakefile builds selftest.exe, the
-                        smttestheap and the selftest shard logs.
+                        reach.  Its Holmakefile builds selftest.exe and
+                        the selftest shard logs.
 Yices.sml               Functions to invoke the Yices SMT solver.
 Z3.sml                  Functions to invoke the Z3 SMT solver.
 Z3_ProformaThms.sml     Proforma theorems, used for Z3 proof reconstruction.
@@ -564,8 +564,8 @@ enumerated unsupported diagnostic, or because the solver reports `sat`,
 `unknown` or an error.  No checked path falls back to an oracle.
 
 The `smtreplayheap` built by `Holmake` preloads these replay libraries (not
-solver entry points or workload state) for drivers; the sharded selftest
-uses `tests/smttestheap`, which adds the test-only replay modules.
+solver entry points or workload state) for drivers and the sharded
+selftest.
 
 Trusted-code-base boundary and soundness audit:
 
@@ -831,8 +831,7 @@ heap and drivers with:
   bin/Holmake -C src/HolSmt
 
 The external validation runner should invoke the drivers directly through
-the own-build `smtreplayheap`; the Holmake selftest shards use
-`tests/smttestheap`, built on top of it.  On Poly/ML,
+the own-build `smtreplayheap`, as the Holmake selftest shards do.  On Poly/ML,
 `.uo` files are source-loading manifests: starting from `smtheap` recompiles
 the replay libraries in every process. Build `smtreplayheap` incrementally
 in each tree/kernel; never copy a heap from another build. It preloads only

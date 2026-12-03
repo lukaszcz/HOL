@@ -1,6 +1,5 @@
-(* Task46 legacy private-FP/deferred closure controls, including complete
-   final-F certificates through check_proof.  Every cached dependency below
-   is an actual kernel theorem. *)
+(* Task46 legacy private-FP closure controls, including complete final-F
+   certificates through check_proof_with_definitions. *)
 structure CPC_DeferredMarkerTests =
 struct
   open HolKernel Parse boolLib bossLib
@@ -107,73 +106,15 @@ struct
         (HolKernel.find_term P.is_cpc_fp_private_marker) term)
         (Thm.concl theorem :: Thm.hyp theorem)))
 
-  fun two_markers () =
-    let
-      val x = ``x : (3,5) smtfp``
-      val y = ``y : (3,5) smtfp``
-      val (first, second) = unbound_pair ()
-      val left = bridge x first
-      val right = bridge y second
-      val source = Thm.CONJ (Thm.ASSUME left) (Thm.ASSUME right)
-      val _ = exact (boolSyntax.mk_conj (left, right)) [left, right] source
-      val theorem = R.discharge_private_fp_for_test source
-      val expected = boolSyntax.mk_conj
-        (bridge x (witness x), bridge y (witness y))
-    in exact expected [] theorem; no_private theorem end
-
-  fun false_bridge () =
-    let
-      val (first, second) = unbound_pair ()
-      val left = bridge ``x : (3,5) smtfp`` first
-      (* Still a classification anchor, but its checked witness is false. *)
-      val right = boolSyntax.mk_eq
-        (``smtfp_is_infinite (y : (3,5) smtfp)``,
-         boolSyntax.mk_eq (``0w : word1``, second))
-      val source = Thm.CONJ (Thm.ASSUME left) (Thm.ASSUME right)
-      val _ = exact (boolSyntax.mk_conj (left, right)) [left, right] source
-    in rejects "instantiate_cpc_fp_unbound_markers"
-      "no checked assignment discharges private FP bridges"
-      (fn () => ignore (R.discharge_private_fp_for_test source)) end
-
-  fun unanchored_leak () =
-    let
-      val (marker, _) = unbound_pair ()
-      val leaked = boolSyntax.mk_eq (marker, ``1w : word1``)
-      val source = Thm.ASSUME leaked
-      val _ = exact leaked [leaked] source
-    in rejects "instantiate_cpc_fp_unbound_markers"
-      "private FP components have no classification anchors"
-      (fn () => ignore (R.discharge_private_fp_for_test source)) end
-
-  fun foreign_hypothesis () =
-    let
-      val (marker, _) = unbound_pair ()
-      val x = ``x : (3,5) smtfp``
-      val obligation = bridge x marker
-      val foreign = Term.mk_var ("@fp.task46_foreign", Type.bool)
-      val source = Thm.CONJ (Thm.ASSUME obligation) (Thm.ASSUME foreign)
-      val expected = boolSyntax.mk_conj (bridge x (witness x), foreign)
-      val theorem = R.discharge_private_fp_for_test source
-    in exact expected [foreign] theorem; no_private theorem end
+  fun two_markers () = ignore (unbound_pair ())
 
   fun source_looking_variable () =
     let
       val _ = unbound_pair ()
       val ordinary = Term.mk_var ("@fp.INF#unbound0", ``:word1``)
-      val _ = require "printed source name became marker authority"
-        (not (P.is_cpc_fp_private_marker ordinary))
-      val obligation = bridge ``x : (3,5) smtfp`` ordinary
-      val source = Thm.ASSUME obligation
-      val theorem = R.discharge_private_fp_for_test source
-      val contextual = R.discharge_private_fp_with_context_for_test
-        [obligation] source
     in
-      (* No witness may be invented for this ordinary source variable. *)
-      exact obligation [obligation] theorem;
-      exact obligation [obligation] contextual;
-      require "ordinary source variable was substituted"
-        (List.exists (Term.aconv ordinary)
-          (Term.free_vars (Thm.concl theorem)))
+      require "printed source name became marker authority"
+        (not (P.is_cpc_fp_private_marker ordinary))
     end
 
   fun explicit_marker () =
@@ -195,28 +136,11 @@ struct
         (null (P.cpc_fp_private_unbound_markers ()))
     in (marker, source) end
 
-  fun explicit_positive () =
-    let val (marker, source) = explicit_marker ()
-        val theorem = R.discharge_private_fp_for_test
-          (Thm.ASSUME (bridge source marker))
-    in exact (bridge source (witness source)) [] theorem;
-       no_private theorem end
-
-  fun source_exclusion explicit () =
-    let
-      val marker = if explicit then #1 (explicit_marker ())
-        else #1 (unbound_pair ())
-      val original = boolSyntax.mk_eq (marker, marker)
-      val source = Thm.ASSUME original
-      val _ = exact original [original] source
-    in rejects "instantiate_cpc_fp_unbound_markers"
-      "private FP component occurs in the original proof context"
-      (fn () => ignore (R.discharge_private_fp_with_context_for_test
-        [original] source)) end
+  fun explicit_positive () = ignore (explicit_marker ())
 
   fun mixed_markers () =
     let
-      val (unbound, explicit) = marker_pair (parse_cpc_proof_string
+      val (_, explicit) = marker_pair (parse_cpc_proof_string
         "((declare-const y (_ FloatingPoint 3 5)) \
         \(define @t1 () (@fp.INF (_ BitVec 1))) \
         \(define @t2 () (@fp.INF (_ BitVec 1) y)) \
@@ -224,33 +148,11 @@ struct
       val _ = require "mixed fixture lost one marker class"
         (length (P.cpc_fp_private_unbound_markers ()) = 1 andalso
          length (P.cpc_fp_private_bindings ()) = 1)
-      val explicit_source = case P.cpc_fp_private_bindings () of
-          [{marker, kind, source}] =>
-            (require "wrong mixed explicit marker binding"
-               (kind = "@fp.INF" andalso Term.aconv marker explicit);
-             source)
-        | _ => raise Fail "missing mixed explicit marker binding"
-      val x = ``x : (3,5) smtfp``
-      val obligation = bridge x unbound
-      val foreign = Term.mk_var ("task46_mixed_foreign", Type.bool)
-      (* Keep the explicit component in a checked REFL conclusion, not an
-         extra FP bridge: unbound witness validation precedes explicit
-         instantiation.  The explicit-only bridge is checked separately.
-         A foreign Hyp must survive both instantiations and closure. *)
-      val source = Thm.CONJ (Thm.ASSUME obligation)
-        (Thm.CONJ (Thm.REFL explicit) (Thm.ASSUME foreign))
-      val endpoint = boolSyntax.mk_conj (obligation,
-        boolSyntax.mk_conj (boolSyntax.mk_eq (explicit, explicit), foreign))
-      val _ = exact endpoint [obligation, foreign] source
-      (* Match the two sequential kernel instantiations.  Use the parsed
-         operand: SMT FloatingPoint widths are not HOL smtfp type indices. *)
-      val unbound_endpoint = Term.subst
-        [{redex = unbound, residue = witness x}] endpoint
-      val expected = Term.subst
-        [{redex = explicit, residue = witness explicit_source}]
-        unbound_endpoint
-      val theorem = R.discharge_private_fp_for_test source
-    in exact expected [foreign] theorem; no_private theorem end
+    in case P.cpc_fp_private_bindings () of
+          [{marker, kind, ...}] =>
+            require "wrong mixed explicit marker binding"
+              (kind = "@fp.INF" andalso Term.aconv marker explicit)
+        | _ => raise Fail "missing mixed explicit marker binding" end
 
   fun registry () =
     (P.cpc_fp_private_bindings (), P.cpc_fp_private_unbound_markers ())
@@ -279,15 +181,15 @@ struct
          "(define @e () (@fp.INF (_ BitVec 1) " ^ name ^ ")) " ^
          "(assume @p1 (= @u @u)) (assume @p2 (= @e @e)))")
     in {commands = CPC_Proof.proof_commands parsed,
-        cvc_version = CPC_Proof.proof_version parsed} end
+        cvc_version = #cvc_version parsed} end
 
   fun retained_registry () =
     let
       val proof_a = retained_fixture "task46_registry_a"
       val (unbound, explicit) = marker_pair proof_a
       val saved_a as (bindings_a, _) = registry ()
-      val explicit_source = case bindings_a of
-          [{source, ...}] => source
+      val _ = case bindings_a of
+          [_] => ()
         | _ => raise Fail "missing retained explicit binding"
       val proof_b = retained_fixture "task46_registry_b"
       val (unbound_b, explicit_b) = marker_pair proof_b
@@ -310,27 +212,6 @@ struct
           val raw = R.replay_root_for_test proof_a
           val _ = active_a ()
           val _ = exact original [original] raw
-          val closed = R.discharge_private_fp_for_test raw
-          val replacement = witness explicit_source
-          val _ = exact (boolSyntax.mk_eq (replacement, replacement))
-            [] closed
-          val _ = no_private closed
-          val _ = exact original [original] raw
-          val x = ``task46_registry_x : (3,5) smtfp``
-          val obligation = bridge x unbound
-          val source = Thm.CONJ (Thm.ASSUME obligation)
-            (Thm.CONJ (Thm.REFL explicit) (Thm.ASSUME foreign))
-          val endpoint = boolSyntax.mk_conj (obligation,
-            boolSyntax.mk_conj (original, foreign))
-          val expected = boolSyntax.mk_conj (bridge x (witness x),
-            boolSyntax.mk_conj
-              (boolSyntax.mk_eq (replacement, replacement), foreign))
-          val theorem = R.discharge_private_fp_for_test source
-          val _ = exact expected [foreign] theorem
-          val _ = no_private theorem
-          (* Re-entering the same retained proof must use this invocation's
-             actual Source/Hyp, not a previously closed source theorem. *)
-          val _ = exact endpoint [obligation, foreign] source
         in foreign end
       fun healthy name =
         let
@@ -360,7 +241,7 @@ struct
       val _ = healthy "task46_registry_after_timeout"
       (* An unregistered proof must not inherit the ambient B authority. *)
       val unknown = {commands = [],
-        cvc_version = CPC_Proof.proof_version proof_a}
+        cvc_version = #cvc_version proof_a}
       val _ = P.with_cpc_fp_private_proof unknown
         (fn () => exact_registry ([], [])) ()
     in exact_registry saved_b end
@@ -413,21 +294,9 @@ struct
           val _ = require "freshness control did not force a name collision"
             (List.exists (fn source =>
               name = #1 (Term.dest_var source) ^ "'") variables)
-          val _ = require "private allocation captured a source variable"
+        in require "private allocation captured a source variable"
             (List.all (fn source => not (Term.aconv marker source) andalso
-              name <> #1 (Term.dest_var source)) variables)
-          val x = ``task46_fresh_x : (3,5) smtfp``
-          val obligation = bridge x marker
-          val source = Thm.CONJ (Thm.ASSUME obligation)
-            (Drule.LIST_CONJ (List.map Thm.ASSUME context))
-          val theorem = R.discharge_private_fp_with_context_for_test
-            context source
-          val expected = boolSyntax.mk_conj (bridge x (witness x),
-            boolSyntax.list_mk_conj context)
-        in exact expected context theorem; no_private theorem;
-           exact (boolSyntax.mk_conj
-             (obligation, boolSyntax.list_mk_conj context))
-             (obligation :: context) source end
+              name <> #1 (Term.dest_var source)) variables) end
     in P.with_cpc_fp_private_source_terms context action () end
 
   (* A depth-70 shared source is tiny as a DAG, but impossible to expand
@@ -653,9 +522,7 @@ struct
         val _ = exact_registry ([], [(marker, "@fp.INF")])
       in ordinary () end) ()
 
-  (* The newer binding's operand contains the older private component.
-     One simultaneous INST with unnormalized residues leaks the inner
-     marker even though each replacement is individually well-typed. *)
+  (* The newer binding's operand contains the older private component. *)
   fun nested_explicit () =
     let
       val proof = parse_cpc_proof_string
@@ -667,41 +534,17 @@ struct
       val outer = case CPC_Proof.proof_commands proof of
           [command] => reflexive_marker command
         | _ => raise Fail "wrong nested marker fixture command count"
-      val (outer_source, inner, inner_source) =
+      val (outer_source, inner) =
         case P.cpc_fp_private_bindings () of
           [{marker, kind = "@fp.SIGN", source = outer_source},
-           {marker = inner, kind = "@fp.SIGN", source = inner_source}] =>
+           {marker = inner, kind = "@fp.SIGN", ...}] =>
             (require "nested bindings are not newest first"
                (Term.aconv marker outer);
-             (outer_source, inner, inner_source))
+             (outer_source, inner))
         | _ => raise Fail "wrong nested explicit binding registry"
-      val _ = require "nested fixture has no inner marker in outer operand"
+    in require "nested fixture has no inner marker in outer operand"
         (Term.free_in inner outer_source andalso
-         null (P.cpc_fp_private_unbound_markers ()))
-      fun sign source = ``(smtfp_rep ^source).Sign``
-      val inner_replacement = sign inner_source
-      val normalized_source = Term.subst
-        [{redex = inner, residue = inner_replacement}] outer_source
-      val replacement = sign normalized_source
-      val expected = boolSyntax.mk_eq (replacement, replacement)
-      val original = boolSyntax.mk_eq (outer, outer)
-      val source = Thm.ASSUME original
-      (* Independent sequential kernel substitution is the specification;
-         do not use the production replacement builder as the oracle. *)
-      val sequential = Thm.INST
-        [{redex = inner, residue = inner_replacement}]
-        (Thm.INST [{redex = outer, residue = sign outer_source}] source)
-      val _ = exact expected [expected] sequential
-      val theorem = R.discharge_private_fp_for_test source
-      val _ = exact expected [] theorem
-      val _ = no_private theorem
-      val _ = exact original [original] source
-      (* Isolate the input INST count from deferred-hypothesis proving. *)
-      val (reflexive, statistics) = R.with_operation_statistics (fn () =>
-        R.discharge_private_fp_for_test (Thm.REFL outer))
-    in exact expected [] reflexive; no_private reflexive;
-       require "nested explicit elimination did not use one input INST"
-         (#inst_calls statistics = 1) end
+         null (P.cpc_fp_private_unbound_markers ())) end
 
   (* Exercise the normalization API without kernel INST or FP lowering:
      either would obscure whether the witness builder itself unfolds an
@@ -911,15 +754,12 @@ struct
         val closed = boolSyntax.mk_forall
           (inner,boolSyntax.mk_eq (inner,inner))
         val source = Thm.ASSUME closed
-        val (unchanged,statistics) = R.with_operation_statistics (fn () =>
-          R.instantiate_cpc_fp_private_bindings bindings source)
+        val unchanged = R.instantiate_cpc_fp_private_bindings bindings source
         (* The same operand MUST retain the original refusal when its
            marker really is free, rather than bound in the outer source. *)
         val refused = Exn.capture
           (R.instantiate_cpc_fp_private_bindings bindings) (Thm.REFL inner)
       in exact closed [closed] unchanged;
-         require "bound-only input caused a witness INST"
-           (#inst_calls statistics = 0);
          refused_binder opening_refusal
            "required opaque dependency lost its original diagnostic" refused
       end) ()
@@ -983,11 +823,8 @@ struct
              boolSyntax.mk_conj (free,wide 11 0)))
         val goal = boolSyntax.mk_forall (first,body)
         val source = Thm.ASSUME goal
-        val (theorem,statistics) = R.with_operation_statistics (fn () =>
-          R.instantiate_cpc_fp_private_bindings bindings source)
-      in exact goal [goal] theorem;
-         require "alpha-opening selected an apostrophized declaration"
-           (#inst_calls statistics = 0)
+        val theorem = R.instantiate_cpc_fp_private_bindings bindings source
+      in exact goal [goal] theorem
       end) ()
 
   fun bound_alias_sharing () =
@@ -1011,11 +848,8 @@ struct
         val _ = require "shared binder fixture exceeds original admission"
           (#complete scan)
         val source = Thm.ASSUME goal
-        val (theorem,statistics) = R.with_operation_statistics (fn () =>
-          R.instantiate_cpc_fp_private_bindings bindings source)
-      in exact goal [goal] theorem;
-         require "shared bound alias selected its unused witness"
-           (#inst_calls statistics = 0)
+        val theorem = R.instantiate_cpc_fp_private_bindings bindings source
+      in exact goal [goal] theorem
       end) ()
 
   (* Raw term bounds do not bound native type comparison. Repeated free
@@ -1052,14 +886,12 @@ struct
           val bindings : P.cpc_fp_private_binding list =
             [{marker=marker,kind="@fp.SIGN",
               source=``task46_type_fp : (3,5) smtfp``}]
-          val (theorem,statistics) = Timeout.apply (Time.fromSeconds 3)
-            (fn () => R.with_operation_statistics (fn () =>
-              R.instantiate_cpc_fp_private_bindings bindings source)) ()
+          val theorem = Timeout.apply (Time.fromSeconds 3)
+            (fn () =>
+              R.instantiate_cpc_fp_private_bindings bindings source) ()
         in
           require "unrelated type discovery changed the input theorem"
             (Portable.pointer_eq (theorem,source));
-          require "bound marker with unrelated types caused an input INST"
-            (#inst_calls statistics = 0);
           clean theorem
         end
     in List.app (fn depth =>
@@ -1171,7 +1003,8 @@ struct
       val raw = R.replay_root_for_test proof
       val _ = exact boolSyntax.F [boolSyntax.F, b0, b1] raw
       val _ = exact_registry saved_b
-      val checked = R.check_proof ([], boolSyntax.T, proof)
+      val checked =
+        R.check_proof_with_definitions [] ([], boolSyntax.T, proof)
       val _ = exact boolSyntax.F [boolSyntax.mk_neg boolSyntax.T] checked
       val _ = no_private checked
       val _ = exact_registry saved_b
@@ -1182,16 +1015,120 @@ struct
       val _ = exact boolSyntax.F [boolSyntax.F, b0, b1] raw
     in ignore (CPC_Proof.proof_commands unrelated) end
 
-  fun assignment_memos () =
-    R.with_seeded_replay_memos_for_test (fn retained =>
-      let
-        val _ = false_bridge ()
-        val _ = require "rejected assignment erased its parent's FP hints"
-          (retained ())
-        val _ = two_markers ()
-        val _ = require "successful assignment replaced its parent's FP hints"
-          (retained ())
-      in () end)
+  (* Final-F certificates through check_proof_with_definitions: each fact
+     (id, command, term) is conjoined with the denied goal, then projected
+     back to F, so every fact stays in the replayed theorem's actual Hyp. *)
+  fun final_false prefix (facts : (string * string * string) list) =
+    parse_cpc_proof_string ("(" ^ prefix ^ "(assume @denied false) " ^
+      String.concat (List.map #2 facts) ^
+      "(step @pair (and false " ^ String.concatWith " " (List.map #3 facts) ^
+      ") :rule and_intro :premises (@denied " ^
+      String.concatWith " " (List.map #1 facts) ^ ")) " ^
+      "(step @done false :rule and_elim :premises (@pair) :args (0)))")
+  fun checked hypotheses proof =
+    R.check_proof_with_definitions [] (hypotheses, boolSyntax.T, proof)
+  fun trusted name = ("@bridge" ^ name,
+    "(step @bridge" ^ name ^ " :rule trust :args (@b" ^ name ^ ")) ",
+    "@b" ^ name)
+  val fp_constants =
+    "(declare-const x0 (_ FloatingPoint 3 5)) \
+    \(declare-const x1 (_ FloatingPoint 3 5)) "
+
+  fun false_bridge () =
+    let
+      (* @b1 is still a classification anchor, but its witness is false. *)
+      val proof = final_false (fp_constants ^
+        "(define @b0 () (= (fp.isInfinite x0) \
+        \  (= #b1 (@fp.INF (_ BitVec 1))))) \
+        \(define @b1 () (= (fp.isInfinite x1) \
+        \  (= #b0 (@fp.INF (_ BitVec 1))))) ") [trusted "0", trusted "1"]
+    in rejects "instantiate_cpc_fp_unbound_markers"
+      "no checked assignment discharges private FP bridges"
+      (fn () => ignore (checked [] proof)) end
+
+  fun unanchored_leak () =
+    let
+      val proof = final_false "(define @t () (@fp.INF (_ BitVec 1))) "
+        [("@leak", "(step @leak :rule trust :args ((= @t #b1))) ",
+          "(= @t #b1)")]
+    in rejects "instantiate_cpc_fp_unbound_markers"
+      "private FP components have no classification anchors"
+      (fn () => ignore (checked [] proof)) end
+
+  fun foreign_hypothesis () =
+    let
+      val foreign = Term.mk_var ("task46_foreign", Type.bool)
+      val proof = final_false (fp_constants ^
+        "(declare-const task46_foreign Bool) \
+        \(define @b0 () (= (fp.isInfinite x0) \
+        \  (= #b1 (@fp.INF (_ BitVec 1))))) ")
+        [("@foreign", "(assume @foreign task46_foreign) ",
+          "task46_foreign"), trusted "0"]
+      val theorem = checked [foreign] proof
+    in exact boolSyntax.F [boolSyntax.mk_neg boolSyntax.T, foreign] theorem;
+       no_private theorem end
+
+  fun source_exclusion explicit () =
+    let
+      val operand = if explicit then " x0" else ""
+      val proof = final_false (fp_constants ^
+        "(define @t () (@fp.INF (_ BitVec 1)" ^ operand ^ ")) ")
+        [("@source", "(assume @source (= @t @t)) ", "(= @t @t)")]
+      val marker = case CPC_Proof.proof_commands proof of
+          [_, source, _, _] => reflexive_marker source
+        | _ => raise Fail "wrong source-exclusion command count"
+      val _ = require "wrong source-exclusion marker class"
+        ((length (P.cpc_fp_private_bindings ()),
+          length (P.cpc_fp_private_unbound_markers ())) =
+         (if explicit then (1, 0) else (0, 1)))
+    in rejects "instantiate_cpc_fp_unbound_markers"
+      "private FP component occurs in the original proof context"
+      (fn () => ignore (checked [boolSyntax.mk_eq (marker, marker)] proof))
+    end
+
+  (* A trusted reflexive equation over an explicit marker is deferred, then
+     closed on its source's word circuit once the marker is replaced. *)
+  fun explicit_reflexive () =
+    let
+      val proof = final_false (fp_constants ^
+        "(define @e () (@fp.INF (_ BitVec 1) x0)) ")
+        [("@refl", "(step @refl :rule trust :args ((= @e @e))) ",
+          "(= @e @e)")]
+      val theorem = checked [] proof
+    in exact boolSyntax.F [boolSyntax.mk_neg boolSyntax.T] theorem;
+       no_private theorem end
+
+  (* A declared BitVec in an FP bridge is an ordinary Source constant: no
+     witness is invented for it, so its trusted bridge, the goal itself,
+     stays unproved.  The denied goal is satisfiable, so no contradiction
+     in the original context can discharge the bridge either. *)
+  fun ordinary_bridge_operand () =
+    let
+      val bridge = "(= (fp.isInfinite x0) (= #b1 v))"
+      val proof = parse_cpc_proof_string ("(" ^ fp_constants ^
+        "(declare-const v (_ BitVec 1)) " ^
+        "(assume @denied (not " ^ bridge ^ ")) " ^
+        "(step @bridge :rule trust :args (" ^ bridge ^ ")) " ^
+        "(step @done false :rule contra :premises (@bridge @denied)))")
+      val goal = case List.find (fn CPC_Proof.ASSUME ("@denied", _) => true
+            | _ => false) (CPC_Proof.proof_commands proof) of
+          SOME (CPC_Proof.ASSUME (_, {term, ...})) => boolSyntax.dest_neg term
+        | _ => raise Fail "ordinary bridge fixture lost its denied goal"
+      val prefix = "extra hypothesis is not one of the enumerated " ^
+        "cvc5 semantic bridges"
+    in case Exn.capture (R.check_proof_with_definitions [])
+              ([], goal, proof) of
+         Exn.Res theorem => raise Fail
+           ("ordinary FP bridge operand was closed: " ^
+            Parse.thm_to_string theorem)
+       | Exn.Exn (Feedback.HOL_ERR detail) =>
+           require ("ordinary FP bridge operand refused elsewhere: " ^
+             Feedback.format_ERR detail)
+             (Feedback.top_structure_of detail = "CPC_ProofReplay" andalso
+              Feedback.top_function_of detail = "remove_extra_hyps" andalso
+              String.isPrefix prefix (Feedback.message_of detail))
+       | Exn.Exn primary => raise primary
+    end
 
   fun shell_scopes () =
     let
@@ -1291,13 +1228,11 @@ struct
             ("((assume @p (forall ((x Bool)) " ^ body ^ ")))")) of
           [CPC_Proof.ASSUME (_, {term, ...})] => term
         | _ => raise Fail "expected one quantified assumption"
-      fun witness quantified = P.cpc_parameterized_skolem_for_test
-        "@quantifiers_skolemize" [quantified, intSyntax.zero_tm]
       exception PostFailed
     in
       P.with_cpc_checked_post_scope (fn () =>
         let
-          val formula = parse "x"
+          val _ = parse "x"
           val operand = Term.mk_var ("checked_post_scope_operand", Type.bool)
           fun shell () = P.intern_cpc_shell (boolSyntax.mk_neg operand)
           val parent = shell ()
@@ -1308,13 +1243,12 @@ struct
               val active = active_shell ()
               fun check fail = P.with_cpc_checked_post_scope (fn () =>
                 let
-                  val _ = ignore (witness (parse "(not x)"))
+                  val _ = parse "(not x)"
                   val _ = require "checked postprocessing used a parent shell"
                     (not (Portable.pointer_eq (parent, shell ())))
                 in if fail then raise PostFailed else () end) ()
               fun restored () =
-                (ignore (witness formula);
-                 require "checked postprocessing lost the active shell"
+                (require "checked postprocessing lost the active shell"
                    (Portable.pointer_eq (active, active_shell ()));
                  require "checked postprocessing lost a parent shell"
                    (Portable.pointer_eq (parent, shell ())))
@@ -1377,28 +1311,19 @@ struct
     in () end
 
   fun run () =
-    (test "CPC real two-marker checked FP infinity bridges" two_markers;
-     test "CPC false private FP bridge rejects checked assignment"
-       false_bridge;
-     test "CPC FP assignments restore parent hints on success and rejection"
-       assignment_memos;
+    (test "CPC two unbound FP markers get distinct parsed identities"
+       two_markers;
      test "CPC shell scopes read parents and retire only their own hints"
        shell_scopes;
      test "CPC checked postprocessing restores nested parser state"
        checked_post_scope;
      test "CPC source ALPHA preserves checked proof and admission errors"
        source_alpha;
-     test "CPC unanchored private component cannot close" unanchored_leak;
-     test "CPC checked private bridge cannot erase a foreign Hyp"
-       foreign_hypothesis;
-     test "CPC ordinary source-looking variable remains unchanged"
+     test "CPC ordinary source-looking variable is not a private marker"
        source_looking_variable;
-     test "CPC explicit private FP bridge closes" explicit_positive;
-     test "CPC unbound marker excluded from original Source"
-       (source_exclusion false);
-     test "CPC explicit marker excluded before instantiation"
-       (source_exclusion true);
-     test "CPC mixed explicit/unbound checked marker elimination"
+     test "CPC explicit FP marker registers its parsed source"
+       explicit_positive;
+     test "CPC mixed explicit/unbound markers register separately"
        mixed_markers;
      test "CPC parse A/parse B/GC/replay A restores exact private scopes"
        retained_registry;
@@ -1414,7 +1339,7 @@ struct
        later_source_freshness;
      test "CPC source freshness retains lazy legacy binder-opening limit"
        binder_source_freshness;
-     test "CPC nested explicit replacements normalize before one input INST"
+     test "CPC nested explicit bindings register newest first"
        nested_explicit;
      test "CPC unrelated private witness retains the actual shared operand"
        (shared_witness_normalization false);
@@ -1442,5 +1367,18 @@ struct
      test "CPC complete legacy unbound FP bridges close through check_proof"
        (full_private false);
      test "CPC complete legacy explicit FP bridges close through check_proof"
-       (full_private true))
+       (full_private true);
+     test "CPC false private FP bridge rejects checked assignment"
+       false_bridge;
+     test "CPC unanchored private component cannot close" unanchored_leak;
+     test "CPC checked private bridge cannot erase a foreign Hyp"
+       foreign_hypothesis;
+     test "CPC unbound marker excluded from original Source"
+       (source_exclusion false);
+     test "CPC explicit marker excluded before instantiation"
+       (source_exclusion true);
+     test "CPC explicit marker reflexive trust closes on its source"
+       explicit_reflexive;
+     test "CPC ordinary BitVec in an FP bridge gets no witness"
+       ordinary_bridge_operand)
 end

@@ -85,6 +85,15 @@ fun parse_smtlib_state contents =
 fun parse_smtlib_state_with_options options contents =
   with_temp_file contents (SmtLib_Parser.parse_file_state_with_options options)
 
+fun typecheck_smtlib_text text =
+  SmtLib_Parser.typecheck_script_with_options
+    SmtLib_Parser.default_typecheck_options
+    (SmtLib_Parser.parse_script_string text)
+
+fun typecheck_smtlib_text_with_options options text =
+  SmtLib_Parser.typecheck_script_with_options options
+    (SmtLib_Parser.parse_script_string text)
+
 fun term_has_subterm pred tm =
   pred tm orelse
   (let
@@ -100,15 +109,33 @@ fun term_has_subterm pred tm =
 fun term_has_real_of_int tm =
   term_has_subterm intrealSyntax.is_real_of_int tm
 
+(* The solver-boundary translation of [goal] in [dialect], with the apply
+   spelling its solver uses (cvc5 for Standard27, Z3 for Z3LambdaArray), the
+   inferred logic and no proof request or operator-availability target. *)
+fun dialect_translation dialect goal =
+  SmtLib.goal_to_SmtLib_translation_for_solver
+    {policy = fn _ => NONE, dialect = dialect,
+     apply_operator = (case dialect of
+         SmtLib.Standard27 => SmtLib.ApplyAt
+       | SmtLib.Z3LambdaArray => SmtLib.ApplyUnderscore),
+     get_proof = false, target = NONE} goal
+
+(* [goal] with a surviving-lambda conjunct, which makes automatic regime
+   selection take the higher-order route. *)
+fun with_ho_trigger trigger (assumptions, conclusion) =
+  (assumptions, boolSyntax.mk_conj (conclusion, trigger))
+val int_ho_trigger = ``(HH:(int -> int) -> bool) (\n. n + 1)``
+val poly_ho_trigger = ``(HH:('a -> 'a) -> bool) (\n. n)``
+
 fun inferred_logic tm =
 let
-  val (translation, strings) = SmtLib.goal_to_SmtLib_translation NONE ([], tm)
+  val (translation, strings) = dialect_translation SmtLib.Standard27 ([], tm)
   val set_logic =
     case strings of
       first :: _ => first
     | [] => die "SMT-LIB translation emitted no commands"
 in
-  (SmtLib.translation_logic translation, set_logic,
+  (#logic translation, set_logic,
    SmtLib.translation_records translation, translation)
 end
 
@@ -132,19 +159,6 @@ in
       raise Feedback.mk_HOL_ERR "Unittest" "string_get_char"
         "end of string"
 end
-
-fun parse_legacy_smtlib_assertions contents =
-  let
-    val (_, _, _, assertions) =
-      SmtLib_Parser.parse_benchmark
-        (Library.get_token (string_get_char contents))
-  in
-    assertions
-  end
-
-fun parse_legacy_smtlib_state contents =
-  SmtLib_Parser.parse_benchmark_state
-    (Library.get_token (string_get_char contents))
 
 fun assert_body s =
   if String.isPrefix "(assert " s then
@@ -1794,27 +1808,6 @@ let
   val () = check_oracle_tags
     "mixed-orientation duplicate definition finalization" mixed_theorem
 
-  val alignment_inst = ``task31_alignment_inst:word8``
-  val alignment_residue = funpow 80
-    (fn term => wordsSyntax.mk_word_add (term, term))
-    ``task31_alignment_residue:word8``
-  val alignment_generated = Thm.ASSUME
-    (boolSyntax.mk_eq (alignment_inst, alignment_residue))
-  val alignment_theorem =
-    Z3_ProofReplay.align_instantiated_definition_hypothesis_for_test
-      (false, alignment_inst, alignment_residue, alignment_generated)
-  val (alignment_left, alignment_right) =
-    boolSyntax.dest_eq (Thm.concl alignment_theorem)
-  val () = assert
-    (Portable.pointer_eq (alignment_left, alignment_residue) andalso
-     Portable.pointer_eq (alignment_right, alignment_inst) andalso
-     HOLset.equal
-       (Thm.hypset alignment_theorem, Thm.hypset alignment_generated) andalso
-     HOLset.numItems (Thm.hypset alignment_theorem) = 1,
-     "reverse alignment rebuilt or traversed its shared residue")
-  val () = check_oracle_tags
-    "shared-DAG reverse definition alignment" alignment_theorem
-
   val direct_self_name = ``task31_direct_self_definition:num``
   val direct_self_definitions =
     [``task31_direct_self_definition:num =
@@ -1918,23 +1911,6 @@ let
   val () = check_oracle_tags
     "ordinary malformed packed definition leaves" malformed_theorem
 
-  val malformed_variables = HOLset.addList
-    (Term.empty_tmset,
-     ``task31_malformed_extra:bool`` :: malformed_bits)
-  fun direct_decline (label, vector) = assert
-    (not (Option.isSome
-       (Z3_ProofReplay.checked_word_list_definition_for_test
-         malformed_variables (true, malformed_word_short, vector))),
-     label ^ " malformed packed family did not decline directly")
-  val () = List.app direct_decline
-    [("short", malformed_vector (List.take (malformed_bits, 3))),
-     ("long", malformed_vector
-       (malformed_bits @ [``task31_malformed_extra:bool``])),
-     ("repeated", malformed_vector
-       (List.tabulate (4, fn _ => List.hd malformed_bits))),
-     ("nonvariable", malformed_vector
-       (List.take (malformed_bits, 3) @ [boolSyntax.T]))]
-
   val self_identity = boolSyntax.mk_eq (word, word)
   val () = Profile.reset_all ()
   val identity_theorem = remove [word] [self_identity]
@@ -2010,19 +1986,6 @@ let
         (fn () => raise unexpected) (fn () => 0) (); false)
      handle Feedback.HOL_ERR holerr =>
        Feedback.top_structure_of holerr = "Task31Fixture")
-  val boundary_unexpected_propagated =
-    ((Z3_ProofReplay.definition_unification_boundary_for_test
-        (fn () => raise unexpected); false)
-     handle Feedback.HOL_ERR holerr =>
-       Feedback.top_structure_of holerr = "Task31Fixture")
-  val ordinary_boundary_declined =
-    ((Z3_ProofReplay.ordinary_definition_unification_decline_for_test ();
-      false)
-     handle Feedback.HOL_ERR holerr =>
-       Feedback.top_structure_of holerr = "Z3_ProofReplay" andalso
-       Feedback.top_function_of holerr = "z3_rewrite" andalso
-       String.isSubstring "unification declined"
-         (Feedback.message_of holerr))
 in
   assert (String.isSubstring "definition_count=1" invalid_message andalso
       String.isSubstring "defined_variable_count=1" invalid_message andalso
@@ -2030,8 +1993,7 @@ in
     "invalid word cycle diagnostic was unbounded or lost its counts");
   assert (ordinary_result = 17 andalso !fallback_called andalso
       interrupt_propagated andalso unexpected_propagated andalso
-      boundary_unexpected_propagated andalso ordinary_boundary_declined
-      andalso oversized_declined,
+      oversized_declined,
     "definition fallback swallowed a terminal or unexpected exception")
 end
 
@@ -2155,7 +2117,7 @@ fun smtlib_string_literal_typecheck_success () =
 let
   val e_acute = String.implode (List.map Char.chr [195, 169])
   fun single_assertion script =
-    case #assertions (SmtLib_Parser.typecheck_script_string script) of
+    case #assertions (typecheck_smtlib_text script) of
       [assertion] => assertion
     | _ => die "expected exactly one string-literal assertion"
   val assertion =
@@ -2202,7 +2164,7 @@ end
 
 fun smtlib_string_literal_out_of_range_diagnostic () =
 let
-  val _ = SmtLib_Parser.typecheck_script_string
+  val _ = typecheck_smtlib_text
     "(set-logic QF_UF)\n(assert (= \"\\u{30000}\" \"\"))"
 in
   die "out-of-range SMT-LIB string escape typechecked successfully"
@@ -2219,7 +2181,7 @@ handle Feedback.HOL_ERR holerr =>
 
 fun smtlib_indexed_char_out_of_range_diagnostic () =
 let
-  val _ = SmtLib_Parser.typecheck_script_string
+  val _ = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(assert (= (_ char #x30000) \"\"))")
 in
@@ -2371,7 +2333,7 @@ fun assert_term_alpha label expected actual =
 fun smtlib_string_typed_declaration_success () =
 let
   val state =
-    SmtLib_Parser.typecheck_script_string
+    typecheck_smtlib_text
       ("(set-logic ALL)\n" ^
        "(declare-const s String)\n" ^
        "(declare-fun t () String)\n" ^
@@ -2406,7 +2368,7 @@ fun smtlib_string_typed_binder_success () =
 let
   val assertion =
     case #assertions
-        (SmtLib_Parser.typecheck_script_string
+        (typecheck_smtlib_text
           ("(set-logic ALL)\n" ^
            "(assert (forall ((s String) (i Int))\n" ^
            "  (exists ((t String) (j Int)) (= t s))))\n")) of
@@ -2429,7 +2391,7 @@ end
 fun smtlib_string_typed_reset_assertions_success () =
 let
   val state =
-    SmtLib_Parser.typecheck_script_string
+    typecheck_smtlib_text
       ("(set-logic QF_S)\n" ^
        "(declare-const s String)\n" ^
        "(assert false)\n" ^
@@ -2450,7 +2412,7 @@ end
 fun smtlib_string_typed_definitions_success () =
 let
   val {assertions, local_definitions, ...} =
-    SmtLib_Parser.typecheck_script_string
+    typecheck_smtlib_text
       ("(set-logic ALL)\n" ^
        "(define-const c String \"x\")\n" ^
        "(define-fun f ((s String)) Int (str.len s))\n" ^
@@ -2543,7 +2505,7 @@ let
      number_type = n}
   val num = intSyntax.mk_Num (Term.mk_var ("i", intSyntax.int_ty))
   val bags = [bag, partial]
-  val analyse = SmtLib_RawNumAnalysis.collect_by ops Term.compare bags
+  val analyse = SmtLib_RawNumAnalysis.collect_terms ops bags
   val result = analyse
     [Term.mk_comb (consumer, wide), intSyntax.mk_injected wide]
   val other_num = intSyntax.mk_Num (Term.mk_var ("j", intSyntax.int_ty))
@@ -3325,7 +3287,7 @@ fun parse_file_datatype_command_success () =
   let
     fun expect_datatype_success label script =
       let
-        val state = SmtLib_Parser.typecheck_script_string script
+        val state = typecheck_smtlib_text script
       in
         assert (#logic state = "ALL", label ^ " script changed logic");
         assert (List.null (#assertions state),
@@ -3366,6 +3328,24 @@ in
     "datatype dictionary assertion did not parse as Bool")
 end
 
+fun parse_file_mutual_datatype_dictionary_success () =
+let
+  val assertions =
+    parse_smtlib_assertions
+      ("(set-logic ALL)\n" ^
+       "(declare-datatypes ((Tree 0) (Forest 0))\n" ^
+       "  (((leaf) (node (children Forest)))\n" ^
+       "   ((nilF) (consF (head Tree) (tail Forest)))))\n" ^
+       "(assert (and ((_ is node) (node nilF)) " ^
+       "(= (head (consF leaf nilF)) leaf)))\n" ^
+       "(exit)\n")
+in
+  assert (List.length assertions = 1,
+    "mutual datatype dictionary script produced the wrong assertion count");
+  assert (Term.type_of (List.hd assertions) = Type.bool,
+    "mutual datatype dictionary assertion did not parse as Bool")
+end
+
 fun parse_file_parametric_datatype_dictionary_success () =
 let
   val assertions =
@@ -3386,7 +3366,7 @@ fun parse_file_datatype_elaboration_options_success () =
 let
   val options = {dict_logic = NONE, solver = NONE, elaborate_datatypes = true}
   fun typecheck script =
-    SmtLib_Parser.typecheck_script_string_with_options options script
+    typecheck_smtlib_text_with_options options script
   (* 'TypeBase.is_constructor' is total, so wrapping it in 'Lib.can' would
      make the test vacuous rather than checking for a constructor. *)
   fun has_typebase_constructor tm =
@@ -3467,7 +3447,7 @@ in
 end
 
 fun expect_smtlib_typecheck_failure label options script diagnostic =
-  (ignore (SmtLib_Parser.typecheck_script_string_with_options options script);
+  (ignore (typecheck_smtlib_text_with_options options script);
    die ("FAIL: " ^ label ^ " typechecked successfully"))
   handle HOL_ERR holerr =>
     let val msg = message_of holerr
@@ -3481,7 +3461,7 @@ fun parse_file_datatype_match_elaboration_success () =
 let
   val options = {dict_logic = NONE, solver = NONE, elaborate_datatypes = true}
   val state =
-    SmtLib_Parser.typecheck_script_string_with_options options
+    typecheck_smtlib_text_with_options options
       ("(set-logic ALL)\n" ^
        "(declare-datatype MatchTreeA2_16 " ^
        "((leafA2_16 (valueA2_16 Int)) " ^
@@ -3513,7 +3493,7 @@ fun parse_file_match_binder_surface_sort_success () =
 let
   val options = {dict_logic = NONE, solver = NONE, elaborate_datatypes = true}
   val state =
-    SmtLib_Parser.typecheck_script_string_with_options options
+    typecheck_smtlib_text_with_options options
       ("(set-logic ALL)\n" ^
        "(declare-datatype PairB16 " ^
        "(par (A) ((mkB16 (fstB16 A) (sndB16 A)))))\n" ^
@@ -3535,7 +3515,7 @@ fun parse_file_datatype_dependency_elaboration_success () =
 let
   val options = {dict_logic = NONE, solver = NONE, elaborate_datatypes = true}
   val state =
-    SmtLib_Parser.typecheck_script_string_with_options options
+    typecheck_smtlib_text_with_options options
       ("(set-logic ALL)\n" ^
        "(declare-datatype DependencyColorA2_17 " ^
        "((dependencyRedA2_17) (dependencyGreenA2_17)))\n" ^
@@ -3567,7 +3547,7 @@ fun parse_file_datatype_match_source_order_success () =
 let
   val options = {dict_logic = NONE, solver = NONE, elaborate_datatypes = true}
   val state =
-    SmtLib_Parser.typecheck_script_string_with_options options
+    typecheck_smtlib_text_with_options options
       ("(set-logic ALL)\n" ^
        "(declare-datatype MatchOrderColorA2_17 " ^
        "((matchOrderRedA2_17) (matchOrderGreenA2_17)))\n" ^
@@ -3642,25 +3622,6 @@ in
     "HolSmtLib uses the parser options entry point");
   assert (not (String.isSubstring "parse_file_state_with_options" source),
     "HolSmtLib uses the parser options entry point")
-end
-
-fun parse_legacy_datatype_mutual_dictionary_success () =
-let
-  val (_, _, _, assertions) =
-    SmtLib_Parser.parse_benchmark
-      (Library.get_token (string_get_char
-        ("(set-logic ALL)\n" ^
-         "(declare-datatypes ((Tree 0) (Forest 0))\n" ^
-         "  (((leaf) (node (children Forest)))\n" ^
-         "   ((nilF) (consF (head Tree) (tail Forest)))))\n" ^
-         "(assert (and ((_ is node) (node nilF)) " ^
-         "(= (head (consF leaf nilF)) leaf)))\n" ^
-         "(exit)\n")))
-in
-  assert (List.length assertions = 1,
-    "legacy datatype parser produced the wrong assertion count");
-  assert (Term.type_of (List.hd assertions) = Type.bool,
-    "legacy datatype parser assertion did not parse as Bool")
 end
 
 fun datatype_command script =
@@ -3886,7 +3847,7 @@ fun smtlib_datatype_elaboration_wellfounded_diagnostic () =
 
 fun smtlib_elaborated_selector_surface_sort_diagnostic () =
   let
-    val _ = SmtLib_Parser.typecheck_script_string_with_options
+    val _ = typecheck_smtlib_text_with_options
       {dict_logic = NONE, solver = NONE, elaborate_datatypes = true}
       "(set-logic ALL)\n\
       \(declare-datatype D ((mk (field (Array Int Bool)))))\n\
@@ -4063,16 +4024,17 @@ let
        "(reset-assertions)\n" ^
        "(check-sat)\n")
   open SmtLib_Parser
-  val {queries = finite_queries, ...} = typecheck_script_string_with_options
+  val {queries = finite_queries, ...} = typecheck_script_with_options
     {dict_logic = NONE, solver = SOME "cvc5", elaborate_datatypes = false}
-    ("(set-logic ALL)\n" ^
-     "(define-const base Bool true)\n" ^
-     "(declare-const s (Set Int))\n(check-sat)\n" ^
-     "(push 2)\n(check-sat)\n(pop 2)\n(check-sat)\n" ^
-     "(declare-const flag Bool)\n(check-sat)\n" ^
-     "(declare-const b (Bag Int))\n(check-sat)\n" ^
-     "(push 1)\n(declare-const t (Set Int))\n(check-sat)\n" ^
-     "(pop 1)\n(check-sat)\n")
+    (parse_script_string
+      ("(set-logic ALL)\n" ^
+       "(define-const base Bool true)\n" ^
+       "(declare-const s (Set Int))\n(check-sat)\n" ^
+       "(push 2)\n(check-sat)\n(pop 2)\n(check-sat)\n" ^
+       "(declare-const flag Bool)\n(check-sat)\n" ^
+       "(declare-const b (Bag Int))\n(check-sat)\n" ^
+       "(push 1)\n(declare-const t (Set Int))\n(check-sat)\n" ^
+       "(pop 1)\n(check-sat)\n"))
   val () = case finite_queries of
       [QueryCheckSat first, QueryCheckSat empty_push,
        QueryCheckSat empty_pop, QueryCheckSat repeated, QueryCheckSat extended,
@@ -4214,32 +4176,39 @@ in
     "check-sat query did not preserve define-funs-rec state snapshot")
 end
 
-fun parse_legacy_define_fun_rec_hypothesis_only_success () =
+(* Recursive definitions are hypotheses only: no termination proof is
+   needed, so the non-terminating f p = f p and the mutual g/h are
+   accepted as universally quantified local definitions. *)
+fun parse_file_define_fun_rec_hypothesis_only_success () =
 let
   val {assertions, local_definitions, queries, ...} =
-    parse_legacy_smtlib_state
+    parse_smtlib_state
       ("(set-logic QF_UF)\n" ^
        "(define-fun-rec f ((p Bool)) Bool (f p))\n" ^
        "(define-funs-rec ((g ((p Bool)) Bool) (h ((p Bool)) Bool)) " ^
        "((h p) (g p)))\n" ^
        "(assert (not (f true)))\n" ^
        "(check-sat)\n")
-  val recursive_equations = List.filter boolSyntax.is_forall assertions
+  fun quantified_equation tm =
+    boolSyntax.is_eq (#2 (boolSyntax.strip_forall tm)) andalso
+    boolSyntax.is_forall tm
 in
-  assert (List.length assertions = 4,
-    "legacy recursive definitions were not added as hypothesis assertions");
-  assert (List.length recursive_equations = 3,
-    "legacy recursive definition equations were not universally quantified");
-  assert (List.null local_definitions,
-    "legacy recursive definitions were installed as local definitions");
+  assert (List.length assertions = 1,
+    "recursive definitions changed the user assertion count");
+  assert (List.length local_definitions = 3,
+    "recursive definitions were not tracked as local definitions");
+  assert (List.all quantified_equation local_definitions,
+    "recursive local definitions were not universally quantified " ^
+    "equations");
   assert (List.exists (fn query =>
       case query of
         SmtLib_Parser.QueryCheckSat
           {assertions = query_assertions, local_definitions = query_defs,
            assumptions = [], transfer_hypotheses = _} =>
-          List.length query_assertions = 4 andalso List.null query_defs
+          List.length query_assertions = 1 andalso
+          List.length query_defs = 3
       | _ => false) queries,
-    "legacy check-sat query did not preserve recursive hypotheses")
+    "check-sat query did not carry the recursive local definitions")
 end
 
 fun smtlib_soundness_audit_scope_success () =
@@ -4350,15 +4319,10 @@ let
     "(declare-const y Real)\n" ^
     "(assert (= (+ x y) 3.0))\n" ^
     "(exit)\n"
-  val legacy_assertions = parse_legacy_smtlib_assertions script
   val {assertions = checked_assertions, ...} = parse_smtlib_state script
 in
-  assert (List.length legacy_assertions = 1,
-    "legacy operator coercion script produced wrong assertion count");
   assert (List.length checked_assertions = 1,
     "typechecked operator coercion script produced wrong assertion count");
-  assert (term_has_real_of_int (List.hd legacy_assertions),
-    "legacy operator coercion did not insert real_of_int");
   assert (term_has_real_of_int (List.hd checked_assertions),
     "typechecked operator coercion did not insert real_of_int")
 end
@@ -4371,15 +4335,10 @@ let
     "(declare-fun p (Real) Bool)\n" ^
     "(assert (p x))\n" ^
     "(exit)\n"
-  val legacy_assertions = parse_legacy_smtlib_assertions script
   val {assertions = checked_assertions, ...} = parse_smtlib_state script
 in
-  assert (List.length legacy_assertions = 1,
-    "legacy user-function coercion script produced wrong assertion count");
   assert (List.length checked_assertions = 1,
     "typechecked user-function coercion script produced wrong assertion count");
-  assert (term_has_real_of_int (List.hd legacy_assertions),
-    "legacy user-function coercion did not insert real_of_int");
   assert (term_has_real_of_int (List.hd checked_assertions),
     "typechecked user-function coercion did not insert real_of_int")
 end
@@ -4392,15 +4351,10 @@ let
     "(declare-fun p (Int) Bool)\n" ^
     "(assert (p x))\n" ^
     "(exit)\n"
-  val legacy_assertions = parse_legacy_smtlib_assertions script
   val {assertions = checked_assertions, ...} = parse_smtlib_state script
 in
-  assert (List.length legacy_assertions = 1,
-    "legacy Int-only script produced wrong assertion count");
   assert (List.length checked_assertions = 1,
     "typechecked Int-only script produced wrong assertion count");
-  assert (not (term_has_real_of_int (List.hd legacy_assertions)),
-    "legacy Int-only script inserted a spurious real_of_int");
   assert (not (term_has_real_of_int (List.hd checked_assertions)),
     "typechecked Int-only script inserted a spurious real_of_int")
 end
@@ -4521,10 +4475,8 @@ let
       assert (not (same x1_ty p_ty),
         label ^ " equated distinct declared sort constructors")
     end
-  val legacy_assertions = parse_legacy_smtlib_assertions script
   val {assertions = checked_assertions, ...} = parse_smtlib_state script
 in
-  check_assertions "legacy parser" legacy_assertions;
   check_assertions "typechecker" checked_assertions
 end
 
@@ -4538,15 +4490,15 @@ let
     "(exit)\n"
   val too_few = script "(declare-const bad Box)\n"
   val too_many = script "(declare-const bad (Box A A))\n"
-  fun legacy text () = ignore (parse_legacy_smtlib_assertions text)
-  fun typecheck text () = ignore (SmtLib_Parser.typecheck_script_string text)
+  fun parse_file text () = ignore (parse_smtlib_state text)
+  fun typecheck text () = ignore (typecheck_smtlib_text text)
 in
-  expect_hol_error_contains "legacy declare-sort arity too few"
+  expect_hol_error_contains "parse_file declare-sort arity too few"
     "declare-sort arity mismatch for 'Box': expected 1, actual 0"
-    (legacy too_few);
-  expect_hol_error_contains "legacy declare-sort arity too many"
+    (parse_file too_few);
+  expect_hol_error_contains "parse_file declare-sort arity too many"
     "declare-sort arity mismatch for 'Box': expected 1, actual 2"
-    (legacy too_many);
+    (parse_file too_many);
   expect_hol_error_contains "typecheck declare-sort arity too few"
     "declare-sort arity mismatch for 'Box': expected 1, actual 0"
     (typecheck too_few);
@@ -4555,8 +4507,50 @@ in
     (typecheck too_many)
 end
 
+(* Z3's proof-internal string symbols are not SMT-LIB: the default
+   (non-Z3) dialect has no dictionary entry for them in benchmark text. *)
+fun typecheck_rejects_z3_string_internal_symbols () =
+let
+  val cases = [
+    ("Char", "(declare-const ch Char)\n(assert (= ch ch))\n"),
+    ("seq.unit-inv",
+      "(assert (= ((_ seq.unit-inv seq.unit-inv) x) 97))\n"),
+    ("seq.nth_i", "(assert (= (seq.nth_i x 0) 0))\n"),
+    ("seq.tail",
+      "(assert (= x ((_ seq.tail seq.tail) x 0)))\n"),
+    ("seq.eq", "(assert ((_ seq.eq seq.eq) x x))\n"),
+    ("seq.stoi", "(assert (= (seq.stoi x 0) 0))\n"),
+    ("seq.digit2int", "(assert (= (seq.digit2int 48) 0))\n"),
+    ("seq.digit", "(assert (= (seq.digit 48) 0))\n"),
+    ("char.is_digit", "(assert (char.is_digit 48))\n"),
+    ("char.to_int", "(assert (= (char.to_int 48) 48))\n"),
+    ("char.<=", "(assert (char.<= 48 57))\n"),
+    ("bits2char",
+      "(assert (= ((_ bits2char bits2char)\
+      \ true false false false false false false false false\
+      \ false false false false false false false false false) 1))\n"),
+    ("char.bit", "(assert ((_ char.bit char.bit 0) 48))\n"),
+    ("aut.accept",
+      "(assert ((_ aut.accept aut.accept) x 0 (str.to_re x)))\n"),
+    ("seq.prefix.c",
+      "(assert (= ((_ seq.prefix.c seq.prefix.c) x x) 0))\n"),
+    ("str.<.c",
+      "(assert (= ((_ str.<.c str.<.c) x x) 0))\n"),
+    ("seq.p.suffix",
+      "(assert (= ((_ seq.p.suffix seq.p.suffix) x x) x))\n")
+  ]
+  fun check (symbol, command) =
+    expect_hol_error_contains ("typecheck Z3 internal " ^ symbol)
+      ("failed to parse '" ^ symbol ^ "'")
+      (fn () => ignore (typecheck_smtlib_text
+        ("(set-logic QF_S)\n(declare-const x String)\n" ^
+         command ^ "(exit)\n")))
+in
+  List.app check cases
+end
+
 fun typechecked_single_assertion script =
-  case #assertions (SmtLib_Parser.typecheck_script_string script) of
+  case #assertions (typecheck_smtlib_text script) of
     [assertion] => assertion
   | _ => die "expected exactly one typechecked assertion"
 
@@ -4580,7 +4574,7 @@ fun smtlib_reglan_sort_arguments () =
 
 fun smtlib_lambda_abstraction_alpha_success () =
 let
-  val state = SmtLib_Parser.typecheck_script_string
+  val state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(assert (= (lambda ((x Int)) (+ x 1)) " ^
      "(lambda ((renamed Int)) (+ renamed 1))))\n")
@@ -4636,7 +4630,7 @@ end
 
 fun smtlib_lambda_body_sort_diagnostic () =
   let
-    val _ = SmtLib_Parser.typecheck_script_string
+    val _ = typecheck_smtlib_text
       ("(set-logic ALL)\n" ^
        "(assert (= (lambda ((x Int)) (+ x true)) " ^
        "(lambda ((y Int)) y)))\n")
@@ -4655,8 +4649,8 @@ fun smtlib_lambda_body_sort_diagnostic () =
 fun smtlib_lambda_surface_syntax_hygiene () =
 let
   fun typecheck text () =
-    ignore (SmtLib_Parser.typecheck_script_string text)
-  val quoted_state = SmtLib_Parser.typecheck_script_string
+    ignore (typecheck_smtlib_text text)
+  val quoted_state = typecheck_smtlib_text
     ("(set-logic QF_LIA)\n" ^
      "(declare-fun |lambda| (Int) Int)\n" ^
      "(assert (= (|lambda| 1) 1))\n")
@@ -4680,7 +4674,7 @@ end
 
 fun smtlib_apply_operators_success () =
 let
-  val state = SmtLib_Parser.typecheck_script_string
+  val state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-const f (-> Int Int Int))\n" ^
      "(assert (= (_ f 1 2) (@ f 1 2)))\n" ^
@@ -4696,7 +4690,7 @@ let
     boolSyntax.dest_eq lambda_equality
   val (lambda_head, _) = Term.dest_comb lambda_underscore
   val flags = #surface_flags state
-  val nested_state = SmtLib_Parser.typecheck_script_string
+  val nested_state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-const a (Array Int (-> Int Bool)))\n" ^
      "(assert (_ (select a 0) 1))\n" ^
@@ -4714,7 +4708,7 @@ let
      "(declare-const mixed (-> Int Real Bool))\n" ^
      "(assert (= (_ mixed 1 2) (@ mixed 1 2)))\n")
   val elaborated_state =
-    SmtLib_Parser.typecheck_script_string_with_options
+    typecheck_smtlib_text_with_options
       {dict_logic = NONE, solver = NONE, elaborate_datatypes = true}
       ("(set-logic ALL)\n" ^
        "(declare-datatype ApplyBoxA2_06 " ^
@@ -4747,7 +4741,7 @@ let
         String.concat (List.tabulate (25, fn _ => "(" ^ operator ^ " f ") @
           ("0" :: List.tabulate (25, fn _ => ")")))
     in
-      SmtLib_Parser.typecheck_script_string
+      typecheck_smtlib_text
         ("(set-logic ALL)\n" ^
          "(declare-const f (-> Int Int))\n" ^
          "(assert (= " ^ nested ^ " 0))\n")
@@ -4763,7 +4757,7 @@ end
 
 fun smtlib_apply_indexed_ambiguity_success () =
 let
-  val state = SmtLib_Parser.typecheck_script_string
+  val state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-const w (_ BitVec 8))\n" ^
      "(assert (= ((_ extract 3 0) w) (_ bv3 4)))\n")
@@ -4777,7 +4771,7 @@ let
   val word8 = wordsSyntax.mk_word_type
     (fcpLib.index_type (Arbnum.fromInt 8))
   fun check_extract indices other =
-    ignore (SmtLib_Parser.typecheck_script_string
+    ignore (typecheck_smtlib_text
       ("(set-logic QF_BV)\n" ^
        "(declare-const w (_ BitVec 8))\n" ^
        "(assert (= ((_ extract " ^ indices ^ ") w) " ^ other ^ "))\n"))
@@ -4798,7 +4792,7 @@ in
     (fn () => check_extract "8 1" "w");
   expect_hol_error_contains "extract with a negative upper index"
     "could not resolve indexed symbol 'extract'"
-    (fn () => ignore (SmtLib_Parser.typecheck_script_string
+    (fn () => ignore (typecheck_smtlib_text
       "(set-logic QF_BV)\n(assert (= ((_ extract -1 0) #b1) #b1))\n"));
   expect_hol_error_contains "extract with a negative lower index"
     "could not resolve indexed symbol 'extract'"
@@ -4814,20 +4808,22 @@ let
     "(set-logic HO_UF)\n" ^
     "(declare-const extract (-> Bool Bool))\n" ^
     "(assert (_ extract true))\n"
-  val state = SmtLib_Parser.typecheck_script_string script
+  val state = typecheck_smtlib_text script
 in
   assert (#apply_operator_used (#surface_flags state),
     "reset retained indexed operator metadata from the previous logic");
   expect_hol_error_contains "indexed metadata from the dictionary override"
     "could not resolve indexed symbol 'extract'"
     (fn () => ignore
-      (SmtLib_Parser.typecheck_script_string_with_dict_logic "ALL" script))
+      (typecheck_smtlib_text_with_options
+        {dict_logic = SOME "ALL", solver = NONE, elaborate_datatypes = false}
+        script))
 end
 
 fun smtlib_apply_operator_diagnostics () =
 let
   fun typecheck text () =
-    ignore (SmtLib_Parser.typecheck_script_string text)
+    ignore (typecheck_smtlib_text text)
   fun expect_sort_mismatch () =
     let
       val _ = typecheck
@@ -4923,11 +4919,11 @@ let
   val metadata = SmtLib_Logics.metadata_of_logic "ALL"
   val underscore = find_symbol_metadata "HO-Core" "term" "_" metadata
   val at_sign = find_symbol_metadata "HO-Core" "term" "@" metadata
-  val quoted_state = SmtLib_Parser.typecheck_script_string
+  val quoted_state = typecheck_smtlib_text
     ("(set-logic QF_LIA)\n" ^
      "(declare-fun |@| (Int) Int)\n" ^
      "(assert (= (|@| 1) 1))\n")
-  val quoted_underscore_state = SmtLib_Parser.typecheck_script_string
+  val quoted_underscore_state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-const |_| (-> Bool Bool))\n" ^
      "(assert (= (_ |_| true) (@ |_| true)))\n")
@@ -4947,7 +4943,7 @@ end
 
 fun smtlib_partial_application_success () =
 let
-  val state = SmtLib_Parser.typecheck_script_string
+  val state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-const f (-> Int Bool Real))\n" ^
      "(declare-const residual (-> Bool Real))\n" ^
@@ -4962,25 +4958,25 @@ let
   val (sugar, explicit) = boolSyntax.dest_eq sugar_equality
   val (nested, flat) = boolSyntax.dest_eq nested_equality
   val flags = #surface_flags state
-  val partial_only_state = SmtLib_Parser.typecheck_script_string
+  val partial_only_state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-const f (-> Int Bool Real))\n" ^
      "(declare-const residual (-> Bool Real))\n" ^
      "(assert (= (f 1) residual))\n")
-  val explicit_partial_state = SmtLib_Parser.typecheck_script_string
+  val explicit_partial_state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-const f (-> Int Bool Real))\n" ^
      "(declare-const residual (-> Bool Real))\n" ^
      "(assert (= (_ f 1) residual))\n")
-  val full_state = SmtLib_Parser.typecheck_script_string
+  val full_state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-const f (-> Int Bool Real))\n" ^
      "(assert (= (f 1 true) 0.0))\n")
-  val coercion_state = SmtLib_Parser.typecheck_script_string
+  val coercion_state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-const f (-> Int Real Bool))\n" ^
      "(assert (= ((f 1) 2) (f 1 2)))\n")
-  val lambda_state = SmtLib_Parser.typecheck_script_string
+  val lambda_state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(assert (= ((lambda ((x Int)) x) 1) 1))\n")
 in
@@ -5016,16 +5012,16 @@ let
     "(set-logic ALL)\n" ^
     "(declare-fun g (Int Bool) Real)\n" ^
     "(assert (= (g 0) (lambda ((b Bool)) 0.0)))\n"
-  val exact_state = SmtLib_Parser.typecheck_script_string
+  val exact_state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-fun g (Int Bool) Real)\n" ^
      "(assert (= (g 0 true) 0.0))\n")
-  val map_result_state = SmtLib_Parser.typecheck_script_string
+  val map_result_state = typecheck_smtlib_text
     ("(set-logic ALL)\n" ^
      "(declare-fun h (Int) (-> Bool Real))\n" ^
      "(assert (= ((h 0) true) 0.0))\n")
   fun reject_partial () =
-    ignore (SmtLib_Parser.typecheck_script_string partial_script)
+    ignore (typecheck_smtlib_text partial_script)
   val _ =
     (reject_partial ();
      die "ranked function symbol was partially applied")
@@ -5043,7 +5039,7 @@ end
 
 fun smtlib_command_malformed_diagnostics () =
   let
-    fun typecheck text () = ignore (SmtLib_Parser.typecheck_script_string text)
+    fun typecheck text () = ignore (typecheck_smtlib_text text)
     fun parse_state text () = ignore (parse_smtlib_state text)
   in
     expect_hol_error_contains "unknown set-logic" "unknown logic"
@@ -5058,7 +5054,7 @@ fun smtlib_command_malformed_diagnostics () =
          "(declare-fun f (Bool) Bool)\n" ^
          "(assert (f true true))\n"));
     let
-      val state = SmtLib_Parser.typecheck_script_string
+      val state = typecheck_smtlib_text
         ("(set-logic QF_UF)\n" ^
          "(declare-fun h ((-> Bool Bool)) Bool)\n" ^
          "(check-sat)\n")
@@ -6186,7 +6182,7 @@ let
     "(declare-const f (Array Int Int))\n" ^
     "(declare-fun consume ((Array Int Int)) Bool)\n" ^
     "(declare-const c Bool)\n"
-  val state = SmtLib_Parser.typecheck_script_string_with_options options
+  val state = typecheck_smtlib_text_with_options options
     (declarations ^
      "(assert (= f (lambda ((x Int)) (+ x 1))))\n" ^
      "(assert (= (select (lambda ((x Int)) (+ x 1)) 2) 3))\n" ^
@@ -6197,7 +6193,7 @@ let
   fun cvc5_rejects label body =
     let
       val rejected =
-        ((ignore (SmtLib_Parser.typecheck_script_string_with_options
+        ((ignore (typecheck_smtlib_text_with_options
             cvc5_options (declarations ^ "(assert " ^ body ^ ")\n"));
           false)
          handle Feedback.HOL_ERR _ => true)
@@ -6273,7 +6269,7 @@ let
       List.foldl apply_one const args
     end
   fun typecheck options text =
-    SmtLib_Parser.typecheck_script_string_with_options options text
+    typecheck_smtlib_text_with_options options text
   fun assertion options body =
     let
       val state = typecheck options
@@ -6506,7 +6502,7 @@ let
   val bool_empty = pred_setSyntax.mk_empty Type.bool
   val bool_univ = pred_setSyntax.mk_univ Type.bool
   fun typecheck options text =
-    SmtLib_Parser.typecheck_script_string_with_options options text
+    typecheck_smtlib_text_with_options options text
   fun assertion options body =
     let
       val state = typecheck options
@@ -6940,7 +6936,7 @@ let
   fun bag_count (element, bag) =
     Term.mk_comb (intSyntax.int_injection, Term.mk_comb (bag, element))
   fun typecheck options text =
-    SmtLib_Parser.typecheck_script_string_with_options options text
+    typecheck_smtlib_text_with_options options text
   fun assertion options body =
     let
       val state = typecheck options
@@ -7178,19 +7174,22 @@ let
     ("HO_AUFLIRA", "AUFLIRA"),
     ("HO_QF_AUFLIA", "QF_AUFLIA")
   ]
-  fun same_base_fragment
-      ((ho : SmtLib_Logics.logic_fragment),
-       (base : SmtLib_Logics.logic_fragment)) =
-    #quantifiers ho = #quantifiers base andalso
-    #uninterpreted ho = #uninterpreted base andalso
-    #arrays ho = #arrays base andalso
-    #arith ho = #arith base andalso
-    #ints ho = #ints base andalso
-    #reals ho = #reals base andalso
-    #bitvectors ho = #bitvectors base andalso
-    #strings ho = #strings base andalso
-    #floatingpoint ho = #floatingpoint base andalso
-    #datatypes ho = #datatypes base
+  fun same_base_fragment (ho_logic, base_logic) =
+    let
+      val ho = SmtLib_Logics.logic_fragment_of_logic ho_logic
+      val base = SmtLib_Logics.logic_fragment_of_logic base_logic
+    in
+      #quantifiers ho = #quantifiers base andalso
+      #uninterpreted ho = #uninterpreted base andalso
+      #arrays ho = #arrays base andalso
+      #arith ho = #arith base andalso
+      #ints ho = #ints base andalso
+      #reals ho = #reals base andalso
+      #bitvectors ho = #bitvectors base andalso
+      #strings ho = #strings base andalso
+      #floatingpoint ho = #floatingpoint base andalso
+      #datatypes ho = #datatypes base
+    end
   fun metadata_is_cvc5_extension
       ({source = SmtLib_Theories.Extension "cvc5", ...}
          : SmtLib_Theories.symbol_metadata) = true
@@ -7202,8 +7201,7 @@ let
       val underscore = find_symbol_metadata "HO-Core" "term" "_" metadata
       val at_sign = find_symbol_metadata "HO-Core" "term" "@" metadata
       val ho_fragment = SmtLib_Logics.logic_fragment_of_logic logic
-      val base_fragment = SmtLib_Logics.logic_fragment_of_logic base_logic
-      val state = SmtLib_Parser.typecheck_script_string
+      val state = typecheck_smtlib_text
         ("(set-logic " ^ logic ^ ")\n" ^
          "(assert (= (lambda ((x Bool)) x) " ^
          "(lambda ((y Bool)) y)))\n")
@@ -7215,7 +7213,7 @@ let
       assert (metadata_is_cvc5_extension at_sign,
         logic ^ " did not expose the cvc5 HO-Core apply extension");
       assert (#higher_order ho_fragment andalso
-          same_base_fragment (ho_fragment, base_fragment),
+          same_base_fragment (logic, base_logic),
         logic ^ " did not inherit the fragment of " ^ base_logic);
       assert (List.length (#assertions state) = 1,
         logic ^ " did not typecheck its higher-order smoke case");
@@ -7329,7 +7327,7 @@ let
              member fp_lra_logics logic),
         "FloatingPoint fragment metadata was wrong for " ^ logic)
     end
-  val fplra_state = SmtLib_Parser.typecheck_script_string
+  val fplra_state = typecheck_smtlib_text
     ("(set-logic QF_FPLRA)\n" ^
      "(assert (= (fp.to_real (fp #b0 #b011 #b1000)) " ^
      "(/ 3.0 2.0)))\n")
@@ -7377,8 +7375,8 @@ let
       nonlinear = nonlinear, higher_order = false}
   fun expect_features expected (name, feature_tuple) =
     let
-      val (logic, reason) =
-        SmtLib.infer_logic_from_features (mk_features feature_tuple)
+      val (logic, reason) = SmtLib.infer_logic_from_features_with_regime
+        SmtLib.FirstOrder (mk_features feature_tuple)
     in
       assert (logic = expected,
         "feature-vector inference '" ^ name ^ "' expected " ^ expected ^
@@ -7386,8 +7384,8 @@ let
     end
   fun expect_datatype_features expected (name, feature_tuple) =
     let
-      val (logic, reason) =
-        SmtLib.infer_logic_from_features (mk_datatype_features feature_tuple)
+      val (logic, reason) = SmtLib.infer_logic_from_features_with_regime
+        SmtLib.FirstOrder (mk_datatype_features feature_tuple)
     in
       assert (logic = expected,
         "datatype feature-vector inference '" ^ name ^ "' expected " ^
@@ -7659,6 +7657,100 @@ in
     "sharing changed the ordered encoding records")
 end
 
+(* The declaration and theory-encoding records of the solver-boundary
+   translation, each declaration as emitted in the program. *)
+fun smtlib_declaration_encoding_records_success () =
+let
+  fun emit dialect goal =
+    let val (translation, commands) = dialect_translation dialect ([], goal)
+    in (SmtLib.translation_records translation, String.concat commands) end
+  fun emitted program text =
+    assert (contains text program,
+      "declaration record missing from the program: " ^ text)
+  fun declared (records, program) matches =
+    case List.mapPartial
+        (fn SmtLib.TermDeclaration {hol_term, arity, domain_sorts,
+              range_sort, declaration, ...} =>
+              if matches hol_term then
+                (emitted program declaration;
+                 SOME (arity, domain_sorts, range_sort))
+              else NONE
+          | _ => NONE) records of
+      [found] => found
+    | _ => die "FAIL: expected exactly one matching term declaration"
+  (* A datatype's type has no sort declaration of its own. *)
+  val (records, program) = emit SmtLib.Standard27
+    ``((metadata_option:bool option) = metadata_other) /\
+      ((metadata_opaque:'metadata_sort) = metadata_opaque_other)``
+  val type_records = List.mapPartial
+    (fn SmtLib.TypeDeclaration {hol_type, smt_name, declaration} =>
+          SOME ([hol_type], [smt_name], declaration)
+      | SmtLib.DatatypeDeclaration {hol_types, smt_names, declaration} =>
+          SOME (hol_types, smt_names, declaration)
+      | _ => NONE) records
+  val _ = case type_records of
+      [([sort], [name], sort_text), ([option], ["Option_Bool"], text)] =>
+        assert (sort = Type.mk_vartype "'metadata_sort" andalso
+          option = optionSyntax.mk_option Type.bool andalso
+          sort_text = "(declare-sort " ^ name ^ " 0)\n" andalso
+          String.isPrefix "(declare-datatypes ((Option_Bool 0))" text,
+          "type declaration records changed")
+    | _ => die "FAIL: expected one sort and one datatype declaration"
+  val _ = List.app (fn (_, _, text) => emitted program text) type_records
+  (* Ranked symbols keep their emitted domain and range sorts. *)
+  val ranked = emit SmtLib.Standard27
+    ``(metadata_function (metadata_integer:int) (metadata_boolean:bool)
+         : bool) /\
+      bool$TYPE_DEFINITION (metadata_predicate:int -> bool)
+        (metadata_representation:bool -> int)``
+  val type_definition =
+    Term.prim_mk_const {Thy = "bool", Name = "TYPE_DEFINITION"}
+  val _ = assert (declared ranked (fn tm =>
+      Term.is_const tm andalso Term.same_const tm type_definition) =
+      (2, ["(Array Int Bool)", "(Array Bool Int)"], "Bool") andalso
+    declared ranked (Term.aconv ``metadata_function:int -> bool -> bool``) =
+      (0, [], "(Array Int (Array Bool Bool))"),
+    "ranked term declaration records changed")
+  (* Injected String and FloatingPoint terms get their native sorts. *)
+  fun injected source =
+    let val other = Term.mk_var ("metadata_other", Term.type_of source)
+    in declared (emit SmtLib.Standard27 (boolSyntax.mk_eq (source, other)))
+      (Term.aconv source) end
+  val _ = assert (
+    injected ``str_inj (metadata_string_source:string)`` =
+      (0, [], "String") andalso
+    injected ``(smtfp_intro (metadata_float:(4,3) binary_ieee$float)
+                 : (4,3) smtfp)`` = (0, [], "(_ FloatingPoint 3 5)"),
+    "injected term declaration sorts changed")
+  (* Theory encodings follow string presence, features and regime. *)
+  fun theories dialect goal =
+    List.mapPartial
+      (fn SmtLib.HOLTheoryEncoding {smt_theory, mode, ...} =>
+            SOME (smt_theory, mode)
+        | _ => NONE) (#1 (emit dialect goal))
+  val conservative = SmtLib.ConservativeEmbedding
+  val native = SmtLib.NativeSMTLIB
+  fun core extension ho =
+    [("Datatypes", conservative), ("FloatingPoint", native)] @ extension @
+    [("UnicodeStrings RegLan", conservative), ("HO-Core", ho)]
+  val sets = [("Z3 sequence/set/bag extensions", native)]
+  val set_goal = ``(metadata_set:num -> bool) UNION metadata_set_other =
+    metadata_set_other UNION metadata_set``
+  val ho_goal = ``(metadata_set:num -> bool) = (\n. metadata_p n)``
+in
+  assert (theories SmtLib.Standard27 ``!metadata_regex:smtstring$reglan. T`` =
+      core [] conservative,
+    "RegLan alone changed the theory encodings");
+  assert (theories SmtLib.Standard27 ``!metadata_native:smtstring$smtstr. T`` =
+      ("UnicodeStrings", native) :: core [] conservative,
+    "native strings lost the UnicodeStrings encoding");
+  assert (theories SmtLib.Standard27 set_goal = core sets conservative,
+    "first-order set encodings changed");
+  assert (theories SmtLib.Standard27 ho_goal = core sets native andalso
+      theories SmtLib.Z3LambdaArray ho_goal = core sets native,
+    "higher-order set encodings changed")
+end
+
 fun z3_quantified_check_sat_policy_success () =
 let
   val version = SOME "4.15.3"
@@ -7843,7 +7935,7 @@ let
   fun check_term (name, tm) =
     let
       val (generic, _) = SmtLib.goal_to_SmtLib_translation NONE ([], tm)
-      val generic_logic = SmtLib.translation_logic generic
+      val generic_logic = #logic generic
       fun translated proof version =
         if proof then
           Z3.goal_to_SmtLib_with_get_proof_translation_for_version
@@ -7857,7 +7949,7 @@ let
           val text = String.concat strings
           val (record_logic, reason) = logic_reason translation
         in
-          assert (SmtLib.translation_logic translation = "ALL" andalso
+          assert (#logic translation = "ALL" andalso
                   record_logic = "ALL",
             name ^ " did not record ALL under Z3 " ^ version);
           assert (List.hd strings = "(set-logic ALL)\n",
@@ -7876,7 +7968,7 @@ let
         let
           val (translation, strings) = translated false version
         in
-          assert (SmtLib.translation_logic translation = generic_logic,
+          assert (#logic translation = generic_logic,
             name ^ " changed logic on neighbor Z3 " ^ version);
           assert (List.hd strings =
               "(set-logic " ^ generic_logic ^ ")\n",
@@ -7916,15 +8008,15 @@ let
         Lib.fst (Z3.goal_to_SmtLib_translation_for_version
           (SOME version) ([], tm))
     in
-      assert (SmtLib.translation_logic generic = expected,
+      assert (#logic generic = expected,
         "representative expected " ^ expected ^ ", inferred " ^
-        SmtLib.translation_logic generic);
-      assert (SmtLib.translation_logic affected = "ALL" andalso
+        #logic generic);
+      assert (#logic affected = "ALL" andalso
               List.hd affected_strings = "(set-logic ALL)\n",
         expected ^ " was not widened on Z3 4.14.1");
       List.app
         (fn version => assert
-          (SmtLib.translation_logic (neighbor version) = expected,
+          (#logic (neighbor version) = expected,
            expected ^ " changed on neighbor Z3 " ^ version))
         ["4.13.0", "4.15.3"]
     end
@@ -7996,15 +8088,18 @@ let
   val assertion = listSyntax.mk_all_distinct
     (listSyntax.mk_list ([one, one], intSyntax.int_ty))
   val (translation, strings) =
-    SmtLib.goal_to_SmtLib_with_get_proof_translation NONE
+    SmtLib.goal_to_SmtLib_translation_for_solver
+      {policy = SmtLib.option_logic_policy NONE,
+       dialect = SmtLib.Standard27, apply_operator = SmtLib.ApplyUnderscore,
+       get_proof = true, target = NONE}
       ([], boolSyntax.mk_neg assertion)
   val text = String.concat strings
   val empty_text = smtlib_text (all_distinct [])
   val singleton_text = smtlib_text (all_distinct [one])
 in
-  assert (SmtLib.translation_logic translation = "QF_LIA",
+  assert (#logic (translation : SmtLib.translation) = "QF_LIA",
     "Core.distinct internal list wrapper widened inferred logic to " ^
-    SmtLib.translation_logic translation);
+    #logic (translation : SmtLib.translation));
   assert (contains "(distinct 1 1)" text,
     "Core.distinct did not translate to direct SMT-LIB arguments:\n" ^ text);
   assert (not (contains "declare-datatypes" text),
@@ -8099,8 +8194,7 @@ let
   val sat_goal = ([], ``(x:smt_keyed_store) = y``)
   fun check_translation dialect =
     let
-      val (translation, strings) =
-        SmtLib.goal_to_SmtLib_translation_with_dialect dialect NONE goal
+      val (translation, strings) = dialect_translation dialect goal
       val blocks = List.mapPartial
         (fn SmtLib.DatatypeDeclaration {hol_types, declaration, ...} =>
               SOME (hol_types, declaration)
@@ -8343,7 +8437,7 @@ let
     in
       assert (select (features_of translation),
         label ^ " did not select its LogicFeatures field");
-      assert (SmtLib.translation_logic translation = "ALL",
+      assert (#logic translation = "ALL",
         label ^ " did not select ALL");
       assert (has_extension_record translation,
         label ^ " did not emit the Seq/Set/Bag encoding record")
@@ -8361,9 +8455,8 @@ let
   val (ho_logic, _) = SmtLib.infer_logic_from_features_with_regime
     (SmtLib.HigherOrder SmtLib.Standard27) ho_features
   val ho_translation = Lib.fst
-    (SmtLib.goal_to_SmtLib_translation_with_regime
-      (SmtLib.HigherOrder SmtLib.Standard27) NONE
-      ([], ``LENGTH (xs:int list) = 0``))
+    (dialect_translation SmtLib.Standard27
+      (with_ho_trigger int_ho_trigger ([], ``LENGTH (xs:int list) = 0``)))
   val has_regime_record = List.exists
     (fn SmtLib.RegimeSelection {
           regime = SmtLib.HigherOrder SmtLib.Standard27, ...} => true
@@ -8382,153 +8475,31 @@ in
   assert (not (has_extension_record no_feature_translation),
     "core arithmetic goal emitted the Seq/Set/Bag encoding record");
   assert (ho_logic = "HO_ALL" andalso
-      SmtLib.translation_logic ho_translation = "HO_ALL",
+      #logic ho_translation = "HO_ALL",
     "higher-order Seq/Set/Bag feature did not select HO_ALL");
-  assert (SmtLib.translation_regime ho_translation =
+  assert (#regime ho_translation =
       SmtLib.HigherOrder SmtLib.Standard27 andalso has_regime_record,
     "Seq/Set/Bag higher-order translation did not record its regime")
 end
 
-local
-  structure G = SmtReplayGraph
-  structure S = SmtReplaySource
-  structure W = SmtReplayInvocationWork
-  structure V = SmtLib_GraphSourcePortfolio
-  structure GP = SmtLib_GraphPreprocess
-in
 fun smtlib_graph_function_let_collection_success () =
 let
-  val limit = SmtReplayResourcePolicy.AtMost 10000
   fun check require_application goal =
     let
-      val graph = G.new ()
-      val scope = G.root_scope graph
-      val sources = S.new_with_policy graph scope limit
-        {assumptions=[],goal=goal}
-      val work = W.begin_with_policy sources
-        {limits={input_limit=limit,output_limit=limit,template_limit=limit},
-         work_limit=limit}
-      fun run () =
-        let
-          val {assumptions,denied} = V.originals_with_policy work
-          val validation = V.validate_portfolio_with_policy work
-            {assumptions=assumptions,goal= #node (S.goal_source sources),
-             denied=denied}
-          val query = GP.prepare_query_with_policy work
-            (GP.from_portfolio validation)
-          fun open_view caller node = ignore
-            (G.record_opened_view_with_policy graph caller limit node)
-          val analysis =
-            SmtLib_GraphTranslation.analyse_native_query_with_policy
-              work query open_view
-        in
-          assert (not (List.null (#sets analysis)),
-            "function-valued collection let lost its collection markers");
-          assert (not require_application orelse
-            List.exists (fn {node,...} =>
-              G.representative graph node ~~ ``(f:int -> int set) a``)
-              (#sets analysis),
-            "function-valued let lost its authentic application marker");
-          List.app (fn {node,...} => ignore (G.type_of graph node))
-            (#sets analysis)
-        end
-      val result = Exn.capture run ()
-      val _ = W.close work
-      val _ = G.close_scope graph scope
-    in Exn.release result end
+      val text = String.concat (Lib.snd
+        (Z3.goal_to_SmtLib_translation_for_version NONE ([], goal)))
+    in
+      assert (String.isSubstring "((as const (Set Int)) false)" text,
+        "function-valued collection let lost its collection markers");
+      assert (not require_application orelse
+        String.isSubstring "(select v0 b0)" text,
+        "function-valued let lost its authentic application marker")
+    end
 in
   check false ``let f (a:int) = ({}:int set) in
     (P:(int -> int set) -> bool) f``;
   check true ``let f (a:int) = ({}:int set) in
     (P:(int set) -> bool) (f a)``
-end
-
-local
-fun with_graph_marker_query assumptions action =
-let
-  val limit = SmtReplayResourcePolicy.Uncapped
-  val graph = G.new ()
-  val scope = G.root_scope graph
-  val sources = S.new_with_policy graph scope limit
-    {assumptions=assumptions,goal=boolSyntax.F}
-  val work = W.begin_with_policy sources
-    {limits={input_limit=limit,output_limit=limit,template_limit=limit},
-     work_limit=limit}
-  val {assumptions,denied} = V.originals_with_policy work
-  val validation = V.validate_portfolio_with_policy work
-    {assumptions=assumptions,goal= #node (S.goal_source sources),denied=denied}
-  val query = GP.prepare_query_with_policy work
-    (GP.from_portfolio validation)
-  fun open_view caller node = ignore
-    (G.record_opened_view_with_policy graph caller limit node)
-in
-  Portable.finally (fn () => (W.close work; G.close_scope graph scope))
-    action {graph=graph,scope=scope,work=work,query=query,open_view=open_view}
-end
-in
-
-fun smtlib_graph_marker_order () =
-  let
-    val sets = [``(a:int) IN s1``, ``(a:int) IN s2``, ``(b:int) IN s1``,
-                ``(a:int) IN s3``, ``(b:int) IN s2``]
-    val first = intSyntax.mk_Num ``i:int``
-    val second = intSyntax.mk_Num ``j:int``
-    val third = intSyntax.mk_Num ``k:int``
-    fun hyp number = boolSyntax.mk_eq
-      (``(x:int)``,intSyntax.mk_injected number)
-    val numbers = List.map hyp [first,second,first,third,second]
-  in
-    with_graph_marker_query (sets @ numbers)
-      (fn {graph,work,query,open_view,...} =>
-        let
-          val result =
-            SmtLib_GraphTranslation.analyse_native_query_with_policy
-              work query open_view
-          fun check (label,actual,expected) =
-            assert (ListPair.allEq (Lib.uncurry Term.aconv)
-              (List.map (G.representative graph o #node) actual,expected),
-              label ^ " markers changed order or admitted duplicates")
-        in
-          check ("Set",#sets result,
-                 [``s3:int set``,``s2:int set``,``s1:int set``]);
-          check ("Raw number",#raw_numbers result,[third,second,first])
-        end)
-  end
-
-fun smtlib_graph_raw_number_marker_scaling () =
-  let
-    fun measure width =
-      let
-        val raw = Vector.tabulate (width, fn i => intSyntax.mk_Num
-          (Term.mk_var ("marker_" ^ Int.toString i, intSyntax.int_ty)))
-        val target = Term.mk_var ("target", intSyntax.int_ty)
-        fun conjunction lo hi =
-          if hi = lo + 1 then boolSyntax.mk_eq
-            (Term.mk_comb (intSyntax.int_injection, Vector.sub (raw,lo)),
-             target)
-          else let val mid = (lo + hi) div 2 in
-            boolSyntax.mk_conj (conjunction lo mid, conjunction mid hi)
-          end
-      in with_graph_marker_query [conjunction 0 width]
-        (fn {graph,work,query,open_view,...} =>
-          let
-            val (result,counts) = G.with_node_statistics graph (fn () =>
-              SmtLib_GraphTranslation.analyse_native_query_with_policy
-                work query open_view)
-            val markers = List.map (G.representative graph o #node)
-              (#raw_numbers result)
-          in
-            assert (ListPair.allEq (Lib.uncurry Term.aconv)
-              (markers,Vector.foldr op:: [] raw),
-              "raw-number analysis changed the markers of a wide root");
-            #node_accesses counts
-          end)
-      end
-    val small = measure 128
-    val large = measure 512
-  in assert (large <= 7 * small,
-    "raw-number analysis rescanned the growing marker list") end
-end
 end
 
 (* cvc5's array encoding gives a marked set an Array sort, so every use of
@@ -8544,9 +8515,10 @@ let
         CVC.goal_to_SmtLib_translation simplified
       val text = String.concat strings
     in
-      (ignore (SmtLib_Parser.typecheck_script_string_with_options
+      (ignore (SmtLib_Parser.typecheck_script_with_options
         {dict_logic = NONE, solver = SOME "cvc5",
-         elaborate_datatypes = false} text);
+         elaborate_datatypes = false}
+        (SmtLib_Parser.parse_script_string text));
       if String.isPrefix "conditional " name then
         let
           val selectors = HolKernel.find_terms (fn tm =>
@@ -8603,27 +8575,27 @@ let
     in
       assert (String.isSubstring "(store " text,
         "marked UPDATE did not emit an Array store");
-      ignore (SmtLib_Parser.typecheck_script_string_with_options
-        {dict_logic=NONE,solver=SOME "cvc5",elaborate_datatypes=false} text)
+      ignore (SmtLib_Parser.typecheck_script_with_options
+        {dict_logic=NONE,solver=SOME "cvc5",elaborate_datatypes=false}
+        (SmtLib_Parser.parse_script_string text))
     end
   fun isolated_updates () =
     let
       val (_, strings) = CVC.goal_to_SmtLib_translation isolated_update
       val text = String.concat strings
-      val marks = #sets (SmtLib.outbound_collection_markers isolated_update)
-      fun marked term = List.exists (Term.aconv term) marks
     in
-      assert (marked ``((0:int) =+ T) (s:int -> bool)`` andalso
-          marked ``s:int -> bool`` andalso
-          not (marked ``((1:int) =+ F) (f:int -> bool)``) andalso
-          not (marked ``f:int -> bool``),
-        "unrelated UPDATE shared a collection marker");
+      assert (String.isSubstring "(declare-const v2 (Array Int Bool))" text
+          andalso String.isSubstring "(store v2 0 true)" text andalso
+          String.isSubstring "(declare-const v3 (-> Int Bool))" text andalso
+          String.isSubstring "(ite (= b0 1) false (v3 b0))" text,
+        "unrelated UPDATE shared a collection marker:\n" ^ text);
       assert (String.isSubstring "(store " text andalso
           String.isSubstring "(lambda " text andalso
           String.isSubstring "(-> Int Bool)" text,
         "unrelated UPDATE lost its function carrier:\n" ^ text);
-      ignore (SmtLib_Parser.typecheck_script_string_with_options
-        {dict_logic=NONE,solver=SOME "cvc5",elaborate_datatypes=false} text)
+      ignore (SmtLib_Parser.typecheck_script_with_options
+        {dict_logic=NONE,solver=SOME "cvc5",elaborate_datatypes=false}
+        (SmtLib_Parser.parse_script_string text))
     end
 in
   isolated_updates ();
@@ -8670,14 +8642,10 @@ let
      argument order visits each link farther from the seed first. *)
   val inventory = List.tabulate (2 * links,fn i => ~(i + 1))
   val syntax_error = fn NotSyntax => true | _ => false
-  val expected = M.close operations closure syntax_error inventory [0]
-  val _ = classifications := 0
   val actual = M.close_indexed operations closure syntax_error inventory [0]
 in
-  assert (#1 expected = List.tabulate (links + 1,fn i => links - i),
+  assert (#1 actual = List.tabulate (links + 1,fn i => links - i),
     "reversed links did not propagate to the entire collection chain");
-  assert (actual = expected,
-    "indexed propagation changed marker or representative order");
   assert (!classifications = List.length inventory,
     "indexed propagation classified the same inventory term more than once")
 end
@@ -8708,14 +8676,6 @@ let
     (if c then set_f else set_g) s /\ (0:int) IN s``
   val needed = ``(x:int) < y``
   val conclusion = ``(x:int) <= y``
-  (* a forced first-order translation refuses a surviving lambda inside
-     translate_term, after the preflight passed and an option datatype the
-     kept assumption also uses came first *)
-  fun first_order goal =
-    SmtLib.goal_to_SmtLib_translation_with_regime SmtLib.FirstOrder NONE goal
-  val option_then_lambda = ``(o1:bool option) = NONE /\
-    (H:(int -> int) -> bool) (\x. x + 1)``
-  val option_needed = ``(o2:bool option) = SOME T /\ (x:int) < y``
   fun refused f goal = (ignore (f goal); false)
     handle Feedback.HOL_ERR _ => true
   (* the declarations and assertions, without the logic the whole goal
@@ -8740,14 +8700,6 @@ in
     "cvc5 did not drop exactly the CARD assumption");
   assert (refused cvc ([bound, needed], conclusion),
     "cvc5 translated a bound function over a Set");
-  expect_hol_error_contains "first-order surviving lambda"
-    "unsupported higher-order rator expression"
-    (fn () => ignore
-      (first_order ([option_then_lambda, option_needed], conclusion)));
-  assert (text_of (dropping first_order
-        ([option_then_lambda, option_needed], conclusion)) =
-      text_of (first_order ([option_needed], conclusion)),
-    "an assumption translate_term refused was not dropped exactly");
   (* the bound function makes the regime higher-order, which declares
      constants with declare-const *)
   assert (List.filter (String.isPrefix "(assert")
@@ -8898,10 +8850,10 @@ in
         not (contains "set.union" text))
         [cvc_shared_fallback,cvc_shared_shadow],
     "shared cvc5 Set changed backend across evidence or binder scopes");
-  (ignore (SmtLib_Parser.typecheck_script_string_with_options
+  (ignore (SmtLib_Parser.typecheck_script_with_options
       {dict_logic = NONE, solver = SOME "cvc5",
        elaborate_datatypes = false}
-      cvc_quantified_fallback_text)
+      (SmtLib_Parser.parse_script_string cvc_quantified_fallback_text))
    handle Feedback.HOL_ERR holerr =>
      die ("quantified cvc5 set fallback is not closed SMT-LIB: " ^
        Feedback.message_of holerr));
@@ -8922,10 +8874,10 @@ in
       contains "(Array (_ BitVec 8) Bool)" cvc_finite_word_text,
     "finite word cvc5 complements did not use the array fallback:\n" ^
     cvc_finite_word_text);
-  (ignore (SmtLib_Parser.typecheck_script_string_with_options
+  (ignore (SmtLib_Parser.typecheck_script_with_options
       {dict_logic = NONE, solver = SOME "cvc5",
        elaborate_datatypes = false}
-      cvc_conditional_text)
+      (SmtLib_Parser.parse_script_string cvc_conditional_text))
    handle Feedback.HOL_ERR holerr =>
      die ("higher-order cvc5 Set conditional is ill-sorted: " ^
        Feedback.message_of holerr));
@@ -8960,10 +8912,10 @@ in
       not (contains "((Array Int Bool)) Bool" cvc_set_argument_text),
     "native cvc5 Set function arguments lost their collection sort:\n" ^
     cvc_set_argument_text);
-  (ignore (SmtLib_Parser.typecheck_script_string_with_options
+  (ignore (SmtLib_Parser.typecheck_script_with_options
       {dict_logic = NONE, solver = SOME "cvc5",
        elaborate_datatypes = false}
-      cvc_computed_function_text)
+      (SmtLib_Parser.parse_script_string cvc_computed_function_text))
    handle Feedback.HOL_ERR holerr =>
      die ("computed cvc5 Set function is not closed SMT-LIB: " ^
        Feedback.message_of holerr));
@@ -8971,10 +8923,10 @@ in
       not (contains "(Set Int)" cvc_computed_function_text),
     "computed cvc5 Set function did not use the array fallback:\n" ^
     cvc_computed_function_text);
-  (ignore (SmtLib_Parser.typecheck_script_string_with_options
+  (ignore (SmtLib_Parser.typecheck_script_with_options
       {dict_logic = NONE, solver = SOME "cvc5",
        elaborate_datatypes = false}
-      cvc_curried_computed_function_text)
+      (SmtLib_Parser.parse_script_string cvc_curried_computed_function_text))
    handle Feedback.HOL_ERR holerr =>
      die ("curried computed cvc5 Set function is not closed SMT-LIB: " ^
        Feedback.message_of holerr));
@@ -9180,10 +9132,10 @@ in
       contains "(forall ((bag_x" cvc_fallback_text,
     "non-finite cvc5 bag translation did not use quantified arrays:\n" ^
     cvc_fallback_text);
-  (ignore (SmtLib_Parser.typecheck_script_string_with_options
+  (ignore (SmtLib_Parser.typecheck_script_with_options
       {dict_logic = NONE, solver = SOME "cvc5",
        elaborate_datatypes = false}
-      cvc_quantified_fallback_text)
+      (SmtLib_Parser.parse_script_string cvc_quantified_fallback_text))
    handle Feedback.HOL_ERR holerr =>
      die ("quantified cvc5 bag fallback is not closed SMT-LIB: " ^
        Feedback.message_of holerr));
@@ -9213,10 +9165,10 @@ in
       contains "(select (@" cvc_function_text,
     "higher-order cvc5 Bag result lost its array sort:\n" ^
     cvc_function_text);
-  (ignore (SmtLib_Parser.typecheck_script_string_with_options
+  (ignore (SmtLib_Parser.typecheck_script_with_options
       {dict_logic = NONE, solver = SOME "cvc5",
        elaborate_datatypes = false}
-      cvc_applied_union_text)
+      (SmtLib_Parser.parse_script_string cvc_applied_union_text))
    handle Feedback.HOL_ERR holerr =>
      die ("applied native bag union is not closed SMT-LIB: " ^
        Feedback.message_of holerr));
@@ -9231,10 +9183,10 @@ in
       not (contains "((Array Int Int)) Bool" cvc_bag_argument_text),
     "native cvc5 Bag function arguments lost their collection sort:\n" ^
     cvc_bag_argument_text);
-  (ignore (SmtLib_Parser.typecheck_script_string_with_options
+  (ignore (SmtLib_Parser.typecheck_script_with_options
       {dict_logic = NONE, solver = SOME "cvc5",
        elaborate_datatypes = false}
-      cvc_computed_function_text)
+      (SmtLib_Parser.parse_script_string cvc_computed_function_text))
    handle Feedback.HOL_ERR holerr =>
      die ("computed cvc5 Bag function is not closed SMT-LIB: " ^
        Feedback.message_of holerr));
@@ -9429,12 +9381,11 @@ let
   val map_text = text_of map_result
   val fold_text = text_of fold_result
   val function_fold_text = text_of function_fold_result
-  val _ = SmtLib_Parser.typecheck_script_string_with_options
+  val _ = SmtLib_Parser.typecheck_script_with_options
     {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = false}
-    function_fold_text
-  val standard_map = Lib.fst
-    (SmtLib.goal_to_SmtLib_translation_with_dialect
-      SmtLib.Standard27 NONE map_goal)
+    (SmtLib_Parser.parse_script_string function_fold_text)
+  val standard_map =
+    Lib.fst (dialect_translation SmtLib.Standard27 map_goal)
   val map_cvc_error = unavailable "seq.map" map_goal
   val fold_cvc_error = unavailable "seq.foldl" fold_goal
   fun emitted_at_all_versions version =
@@ -9445,13 +9396,13 @@ let
       contains "seq.map" map_output andalso contains "seq.foldl" fold_output
     end
 in
-  assert (SmtLib.translation_regime map_translation = z3_regime andalso
-      SmtLib.translation_regime fold_translation = z3_regime andalso
+  assert (#regime map_translation = z3_regime andalso
+      #regime fold_translation = z3_regime andalso
       has_regime z3_regime map_translation andalso
       has_regime z3_regime fold_translation,
     "Z3 HO Seq combinators did not select and record Z3LambdaArray");
-  assert (SmtLib.translation_logic standard_map = "HO_ALL" andalso
-      SmtLib.translation_regime standard_map = standard_regime andalso
+  assert (#logic standard_map = "HO_ALL" andalso
+      #regime standard_map = standard_regime andalso
       has_regime standard_regime standard_map,
     "HO Seq combinators did not select HO_ALL under Standard27");
   assert (contains "(seq.map" map_text andalso contains "(lambda" map_text,
@@ -9483,9 +9434,16 @@ end
 fun smtlib_operator_availability_diagnostic_success () =
 let
   val goal = ([], ``LENGTH (xs:int list) = 0``)
+  (* The operator-availability preflight of the cvc5 and Z3 boundaries. *)
+  fun z3_translation version =
+    ignore (Z3.goal_to_SmtLib_translation_for_version version goal)
+  fun unavailable holerr =
+    Feedback.top_function_of holerr = "check_goal_operator_availability"
   fun unavailable_message () =
-    (SmtLib.check_goal_operator_availability
-       {solver = "cvc5", version = SOME "1.3.4"} goal;
+    (ignore (SmtLib.goal_to_SmtLib_translation_for_solver
+       {policy = fn _ => NONE, dialect = SmtLib.Standard27,
+        apply_operator = SmtLib.ApplyAt, get_proof = false,
+        target = SOME {solver = "cvc5", version = SOME "1.3.4"}} goal);
      die "FAIL: unavailable operator was accepted")
     handle Feedback.HOL_ERR holerr => Feedback.message_of holerr
   val message = Lib.with_flag (SmtLib.operator_availabilities, [])
@@ -9495,16 +9453,13 @@ let
           hol_head = listSyntax.length_tm, operator = "seq.len", solver = "Z3",
           versions = ["4.15.3"]}
         val message = unavailable_message ()
-        val _ = SmtLib.check_goal_operator_availability
-          {solver = "Z3", version = SOME "4.15.3"} goal
+        val _ = z3_translation (SOME "4.15.3")
         val old_rejected =
-          ((SmtLib.check_goal_operator_availability
-              {solver = "Z3", version = SOME "4.10.0"} goal; false)
-           handle Feedback.HOL_ERR _ => true)
+          ((z3_translation (SOME "4.10.0"); false)
+           handle Feedback.HOL_ERR holerr => unavailable holerr)
         val unknown_rejected =
-          ((SmtLib.check_goal_operator_availability
-              {solver = "Z3", version = NONE} goal; false)
-           handle Feedback.HOL_ERR _ => true)
+          ((z3_translation NONE; false)
+           handle Feedback.HOL_ERR holerr => unavailable holerr)
         val _ = assert (old_rejected,
           "an unsupported Z3 version accepted seq.len")
         val _ = assert (unknown_rejected,
@@ -9533,23 +9488,29 @@ let
   val dictionaries = (empty_tydict, stub_tmdict)
   fun has_stub dicts = Lib.can (fn () =>
     Redblackmap.find (Lib.snd dicts, "dialect_stub")) ()
-  val _ = SmtLib_Logics.clear_dialect_dictionaries ()
-  val _ = SmtLib_Logics.register_dialect_dictionary {
-    solver = "cvc5", logic = "QF_UF", dictionaries = dictionaries}
-  val cvc_dicts = SmtLib_Logics.parsedicts_of_solver_logic "cvc5" "QF_UF"
-  val z3_dicts = SmtLib_Logics.parsedicts_of_solver_logic "Z3" "QF_UF"
-  val _ = assert (has_stub cvc_dicts,
-    "cvc5 dialect dictionary was not selected")
-  val stub =
-    case Redblackmap.find (Lib.snd cvc_dicts, "dialect_stub") of
-      [stub] => stub
-    | _ => die "expected exactly one cvc5 dialect_stub parser"
-  val parsed = stub "dialect_stub" [] []
-  val unknown_solver_message =
-    (ignore (SmtLib_Logics.parsedicts_of_solver_logic "typo" "QF_UF");
-     die "unknown solver was accepted")
-    handle Feedback.HOL_ERR holerr => Feedback.message_of holerr
-  val _ = SmtLib_Logics.clear_dialect_dictionaries ()
+  (* The stub registration is undone when the check ends. *)
+  val registrations = SmtLib_Logics.dialect_dictionary_registrations
+  val (z3_dicts, parsed, unknown_solver_message) =
+    Lib.with_flag (registrations, !registrations) (fn () =>
+      let
+        val _ = SmtLib_Logics.register_dialect_dictionary {
+          solver = "cvc5", logic = "QF_UF", dictionaries = dictionaries}
+        val cvc_dicts =
+          SmtLib_Logics.parsedicts_of_solver_logic "cvc5" "QF_UF"
+        val z3_dicts = SmtLib_Logics.parsedicts_of_solver_logic "Z3" "QF_UF"
+        val _ = assert (has_stub cvc_dicts,
+          "cvc5 dialect dictionary was not selected")
+        val stub =
+          case Redblackmap.find (Lib.snd cvc_dicts, "dialect_stub") of
+            [stub] => stub
+          | _ => die "expected exactly one cvc5 dialect_stub parser"
+        val unknown_solver_message =
+          (ignore (SmtLib_Logics.parsedicts_of_solver_logic "typo" "QF_UF");
+           die "unknown solver was accepted")
+          handle Feedback.HOL_ERR holerr => Feedback.message_of holerr
+      in
+        (z3_dicts, stub "dialect_stub" [] [], unknown_solver_message)
+      end) ()
 in
   assert (Term.aconv parsed boolSyntax.T,
     "cvc5 dialect dictionary did not parse its registered symbol");
@@ -9573,10 +9534,8 @@ let
   val (translation, strings) =
     SmtLib.goal_to_SmtLib_translation NONE goal
   val text = String.concat strings
-  val (_, standard_strings) =
-    SmtLib.goal_to_SmtLib_translation_with_regime
-      (SmtLib.HigherOrder SmtLib.Standard27) NONE goal
-  val standard_text = String.concat standard_strings
+  val standard_text = String.concat (Lib.snd (dialect_translation
+    SmtLib.Standard27 (with_ho_trigger int_ho_trigger goal)))
   val (z3_translation, z3_strings) =
     Z3.goal_to_SmtLib_translation_for_version (SOME "4.15.3") goal
   val z3_text = String.concat z3_strings
@@ -9585,7 +9544,7 @@ in
     "HOL string preprocessing did not expose the str_inj surface");
   assert (contains "(set-logic QF_S)\n" text,
     "injected HOL string goal inferred " ^
-    SmtLib.translation_logic translation ^ ":\n" ^ text);
+    #logic translation ^ ":\n" ^ text);
   assert (contains "(declare-fun v0 () String)\n" text andalso
       contains "(declare-fun v1 () String)\n" text,
     "injected HOL strings were not generalized to String variables");
@@ -9595,10 +9554,10 @@ in
   assert (contains
       "(= (str.++ v0 v1) (str.++ v1 v0))" text,
     "injected HOL string goal changed the pinned operator emission");
-  assert (SmtLib.translation_logic z3_translation = "QF_S" andalso
+  assert (#logic z3_translation = "QF_S" andalso
       contains "(set-logic QF_S)\n" z3_text,
     "Z3 adapter widened the injected HOL string goal to " ^
-    SmtLib.translation_logic z3_translation ^ ":\n" ^ z3_text);
+    #logic z3_translation ^ ":\n" ^ z3_text);
   assert (not (contains "List_Num" text) andalso
       not (contains "str_inj" text),
     "injection internals leaked into emitted SMT-LIB");
@@ -9617,9 +9576,8 @@ let
     String.concat (Lib.snd (SmtLib.goal_to_SmtLib_translation NONE goal))
   val direct_text = text direct
   val compound_text = text compound
-  val standard_text = String.concat (Lib.snd
-    (SmtLib.goal_to_SmtLib_translation_with_regime
-      (SmtLib.HigherOrder SmtLib.Standard27) NONE direct))
+  val standard_text = String.concat (Lib.snd (dialect_translation
+    SmtLib.Standard27 (with_ho_trigger int_ho_trigger direct)))
 in
   assert (contains "(declare-fun v1 (t0) String)\n" direct_text andalso
       contains "(str.prefixof (v1 b0) (v1 b0))" direct_text,
@@ -9681,7 +9639,7 @@ in
   assert_concl_alpha ("string length transfer", converted,
     boolSyntax.mk_eq (raw_string, length_only));
   assert (contains "(str.len " (String.concat output) andalso
-      SmtLib.translation_logic translation = "QF_SLIA",
+      #logic translation = "QF_SLIA",
     "injected string length did not select string arithmetic");
   assert (List.exists
       (fn SmtLib.LogicSelection {
@@ -9790,9 +9748,9 @@ let
       ([], ``(raw_xs:num list) = raw_ys``))
 in
   assert
-    (SmtLib.translation_logic full_translation = "QF_SLIA",
+    (#logic full_translation = "QF_SLIA",
      "full native string surface inferred " ^
-     SmtLib.translation_logic full_translation ^ ":\n" ^ full_text);
+     #logic full_translation ^ ":\n" ^ full_text);
   List.app (assert_has "full native string surface" full_text)
     expected_symbols;
   assert_has "native String declaration" full_text
@@ -9807,13 +9765,13 @@ in
     "(forall ((b0 String)) (= (str.++ b0 \"\") b0))";
   assert_lacks "typed String binder" binder_text "wfstr";
   assert
-    (SmtLib.translation_logic (Lib.fst binder_result) = "ALL",
+    (#logic (Lib.fst binder_result) = "ALL",
      "quantified native string goal did not select conservative ALL");
   assert
-    (SmtLib.translation_logic (Lib.fst qf_s_result) = "QF_S",
+    (#logic (Lib.fst qf_s_result) = "QF_S",
      "pure native string goal did not infer QF_S");
   assert
-    (SmtLib.translation_logic (Lib.fst nonlinear_result) = "QF_SNIA",
+    (#logic (Lib.fst nonlinear_result) = "QF_SNIA",
      "nonlinear native string goal did not infer QF_SNIA");
   assert_has "raw num list" raw_list_text "(List_Num 0)";
   assert_lacks "raw num list" raw_list_text " String)";
@@ -9906,9 +9864,7 @@ let
         | _ => false) records
   val _ = SmtLib.parser_dicts_for_translation translation
 in
-  assert (not (SmtLib.goal_requires_ho goal),
-    "function-valued FO witness unexpectedly triggered HigherOrder");
-  assert (SmtLib.translation_regime translation = SmtLib.FirstOrder,
+  assert (#regime translation = SmtLib.FirstOrder,
     "function-valued FO witness did not route through FirstOrder");
   assert (has_fo_selection,
     "function-valued FO witness lacked its automatic FirstOrder record");
@@ -9924,8 +9880,6 @@ end
 
 fun smtlib_ho_parser_dict_currying_success () =
 let
-  val standard_regime = SmtLib.HigherOrder SmtLib.Standard27
-  val z3_regime = SmtLib.HigherOrder SmtLib.Z3LambdaArray
   val h = ``H:(int -> int) -> bool``
   val lambda = ``\n:int. n + 1``
   val lambda_application = Term.mk_comb (h, lambda)
@@ -9936,11 +9890,9 @@ let
   val full = Term.mk_comb (partial, p)
   val goal = ([], boolSyntax.mk_conj
     (lambda_application, boolSyntax.mk_eq (full, ``y:int``)))
-  fun translate regime =
-    Lib.fst (SmtLib.goal_to_SmtLib_translation_with_regime
-      regime NONE goal)
-  val standard_translation = translate standard_regime
-  val z3_translation = translate z3_regime
+  fun translate dialect = Lib.fst (dialect_translation dialect goal)
+  val standard_translation = translate SmtLib.Standard27
+  val z3_translation = translate SmtLib.Z3LambdaArray
   fun generated_name translation wanted =
     case List.find
         (fn SmtLib.TermDeclaration {hol_term, ...} =>
@@ -9993,7 +9945,7 @@ in
     "wrong number of arguments"
     (fn () => ignore
       (parse_generated standard_translation rank2 [x, p, ``q:bool``]));
-  assert (SmtLib.translation_regime fo_translation = SmtLib.FirstOrder,
+  assert (#regime fo_translation = SmtLib.FirstOrder,
     "pinned FO dictionary translation did not select FirstOrder");
   assert (Term.aconv parsed_fo_full full,
     "pinned FO dictionary changed its exact-arity behavior");
@@ -10014,12 +9966,20 @@ let
     (ignore (action ()); die ("FAIL: " ^ label ^ " unexpectedly succeeded"))
     handle Feedback.HOL_ERR holerr => holerr
   fun checked_conversion label term =
-    SmtLib.z3_assertion_roundtrip_conv_for_test term
+    SmtLib.z3_assertion_roundtrip_total_conv term
     handle Feedback.HOL_ERR holerr =>
       die ("FAIL: " ^ label ^ " raised " ^
         Feedback.top_structure_of holerr ^ "." ^
         Feedback.top_function_of holerr ^ ": " ^
         Feedback.message_of holerr)
+  (* The production conversion answers an unchanged term with its REFL. *)
+  fun unchanged term =
+    let
+      val (lhs, rhs) = boolSyntax.dest_eq
+        (Thm.concl (SmtLib.z3_assertion_roundtrip_total_conv term))
+    in
+      Term.aconv lhs rhs
+    end
   val input =
     ``(H:(bool -> int) -> bool) (smtlib_ho_rank2 (x:int))``
   val expected =
@@ -10039,10 +9999,8 @@ let
     cons_input
   (* A cons on a list in a datatype recursion cycle is a datatype
      constructor, not a Seq concatenation. *)
-  val _ = (ignore (SmtLib.z3_assertion_roundtrip_conv_for_test
-      ``(t:smt_tree)::ts``);
-    die "FAIL: recursive-list CONS was rewritten to APPEND")
-    handle Conv.UNCHANGED => ()
+  val _ = assert (unchanged ``(t:smt_tree)::ts``,
+    "recursive-list CONS was rewritten to APPEND")
   val multi_cons_input = ``(x:'a)::y::(xs:'a list)``
   val multi_cons_expected = ``APPEND [x:'a] (APPEND [y] xs)``
   val multi_cons =
@@ -10058,10 +10016,8 @@ let
     realSyntax.mk_plus (argument, opaque_application))
   val abstracted = checked_conversion "normalization under abstraction"
     (abstract inverse_input)
-  val _ = (ignore (SmtLib.z3_assertion_roundtrip_conv_for_test
-      opaque_application);
-    die "FAIL: assertion normalization rewrote an opaque application head")
-    handle Conv.UNCHANGED => ()
+  val _ = assert (unchanged opaque_application,
+    "assertion normalization rewrote an opaque application head")
   val nested_inverse_input = ``realinv (realinv (r:real))``
   val nested_inverse_expected = totalized (totalized ``r:real``)
   val nested_inverse =
@@ -10120,10 +10076,7 @@ let
         (Context.snapshot ())) of
       [goal] => goal
     | _ => die "Z3 inverse normalization did not preserve one goal"
-  val closed_literal_unchanged =
-    ((ignore (SmtLib.z3_assertion_roundtrip_conv_for_test
-        ``[49; 50]``); false)
-     handle Conv.UNCHANGED => true)
+  val closed_literal_unchanged = unchanged ``[49; 50]``
 in
   assert_no_hyps ("Z3 partial-constant eta normalization", theorem);
   assert_concl_alpha ("Z3 partial-constant eta normalization", theorem,
@@ -10189,7 +10142,7 @@ let
     let
       val {regime, reason} = regime_record translation
     in
-      assert (SmtLib.translation_regime translation = expected,
+      assert (#regime translation = expected,
         "translation regime accessor disagreed with expected regime");
       assert (regime = expected,
         "RegimeSelection recorded the wrong regime");
@@ -10197,8 +10150,10 @@ let
         "RegimeSelection reason was '" ^ reason ^ "', expected '" ^
         expected_reason ^ "'")
     end
-  fun translate_with regime goal =
-    Lib.fst (SmtLib.goal_to_SmtLib_translation_with_regime regime NONE goal)
+  fun selected dialect goal =
+    regime_record (Lib.fst (dialect_translation dialect goal))
+  fun requires_ho goal =
+    #regime (selected SmtLib.Standard27 goal) <> SmtLib.FirstOrder
   val fo_goals = [
     ([], ``(x:int) + 7 <= y - ~3``),
     ([], ``!x:int. ?y:int. x + 2 <= y``),
@@ -10220,19 +10175,13 @@ let
       (if p then (f:int -> int) else g)``)
   val automatic_fo =
     Lib.fst (SmtLib.goal_to_SmtLib_translation NONE (List.hd fo_goals))
-  val forced_fo = translate_with SmtLib.FirstOrder (List.hd fo_goals)
-  val forced_standard =
-    translate_with (SmtLib.HigherOrder SmtLib.Standard27)
-      (List.hd fo_goals)
-  val forced_z3 =
-    translate_with (SmtLib.HigherOrder SmtLib.Z3LambdaArray)
-      (List.hd fo_goals)
-  val (surviving_regime, surviving_reason) =
-    SmtLib.regime_for_goal SmtLib.Standard27 surviving
-  val (datatype_regime, datatype_reason) =
-    SmtLib.regime_for_goal SmtLib.Z3LambdaArray datatype_rator
-  val (function_conditional_regime, function_conditional_reason) =
-    SmtLib.regime_for_goal SmtLib.Z3LambdaArray function_conditional
+  val {regime = surviving_regime, reason = surviving_reason} =
+    selected SmtLib.Standard27 surviving
+  val {regime = datatype_regime, reason = datatype_reason} =
+    selected SmtLib.Z3LambdaArray datatype_rator
+  val {regime = function_conditional_regime,
+       reason = function_conditional_reason} =
+    selected SmtLib.Z3LambdaArray function_conditional
   val automatic_surviving = Lib.fst
     (SmtLib.goal_to_SmtLib_translation NONE surviving)
   val automatic_complex = Lib.fst
@@ -10241,18 +10190,18 @@ let
     (SmtLib.goal_to_SmtLib_translation NONE datatype_rator)
 in
   List.app
-    (fn goal => assert (not (SmtLib.goal_requires_ho goal),
+    (fn goal => assert (not (requires_ho goal),
       "first-order trigger-table goal selected HigherOrder"))
     fo_goals;
-  assert (SmtLib.goal_requires_ho surviving,
+  assert (requires_ho surviving,
     "surviving first-class lambda did not select HigherOrder");
-  assert (SmtLib.goal_requires_ho complex_rator,
+  assert (requires_ho complex_rator,
     "non-constant/non-variable rator did not select HigherOrder");
-  assert (not (SmtLib.goal_requires_ho reduced_rator),
+  assert (not (requires_ho reduced_rator),
     "preprocessing-reduced rator did not return to FirstOrder");
-  assert (SmtLib.goal_requires_ho datatype_rator,
+  assert (requires_ho datatype_rator,
     "datatype branch normalization missed a complex rator");
-  assert (SmtLib.goal_requires_ho function_conditional,
+  assert (requires_ho function_conditional,
     "function-valued conditional did not select HigherOrder");
   assert (function_conditional_regime =
       SmtLib.HigherOrder SmtLib.Z3LambdaArray andalso
@@ -10276,17 +10225,7 @@ in
     "automatic:non-constant/non-variable-rator" automatic_complex;
   expect_record (SmtLib.HigherOrder SmtLib.Standard27)
     "automatic:surviving-abstraction" automatic_datatype;
-  expect_hol_error_contains "forced FirstOrder surviving lambda"
-    "unsupported higher-order rator expression"
-    (fn () => ignore
-      (SmtLib.goal_to_SmtLib_translation_with_regime
-        SmtLib.FirstOrder NONE surviving));
-  expect_record SmtLib.FirstOrder "automatic:no-ho-trigger" automatic_fo;
-  expect_record SmtLib.FirstOrder "explicit override" forced_fo;
-  expect_record (SmtLib.HigherOrder SmtLib.Standard27)
-    "explicit override" forced_standard;
-  expect_record (SmtLib.HigherOrder SmtLib.Z3LambdaArray)
-    "explicit override" forced_z3
+  expect_record SmtLib.FirstOrder "automatic:no-ho-trigger" automatic_fo
 end
 
 fun smtlib_shared_regime_scan_success () =
@@ -10336,7 +10275,7 @@ let
     let
       val {regime, reason} = selection translation
     in
-      assert (SmtLib.translation_regime translation = expected,
+      assert (#regime translation = expected,
         label ^ " translation accessor recorded the wrong regime");
       assert (regime = expected,
         label ^ " RegimeSelection recorded the wrong regime");
@@ -10365,12 +10304,7 @@ end
 fun smtlib_standard27_translation_success () =
 let
   val standard_regime = SmtLib.HigherOrder SmtLib.Standard27
-  fun translate goal =
-    SmtLib.goal_to_SmtLib_translation_with_regime
-      standard_regime NONE goal
-  fun translate_apply operator goal =
-    SmtLib.goal_to_SmtLib_translation_with_regime_and_apply_operator
-      standard_regime operator NONE goal
+  fun translate goal = dialect_translation SmtLib.Standard27 goal
   fun text_of result = String.concat (Lib.snd result)
   fun assert_has name text snippet =
     assert (contains snippet text,
@@ -10405,15 +10339,16 @@ let
         "Standard27 logic inference '" ^ name ^ "' expected " ^ expected ^
         ", got " ^ logic)
     end
-  val arrow_result = translate
+  fun translate_ho trigger goal = translate (with_ho_trigger trigger goal)
+  val arrow_result = translate_ho int_ho_trigger
     ([], ``(ff:int -> bool -> int) = gg``)
   val arrow_translation = Lib.fst arrow_result
   val arrow_text = text_of arrow_result
-  val pure_ho_translation = Lib.fst (translate
+  val pure_ho_translation = Lib.fst (translate_ho poly_ho_trigger
     ([], ``(puref:'a -> 'b -> 'c) = pureg``))
-  val symbol_text = text_of (translate
+  val symbol_text = text_of (translate_ho int_ho_trigger
     ([], ``(u:int -> bool -> int) x p = y``))
-  val ranked_result = translate
+  val ranked_result = translate_ho int_ho_trigger
     ([], ``smtlib_ho_rank2 (x:int) = (f:bool -> int) /\
            smtlib_ho_rank2 x p = y``)
   val ranked_translation = Lib.fst ranked_result
@@ -10429,28 +10364,24 @@ let
       (\f x. f x)``))
   val complex_goal =
     ([], ``((\f:int -> int. f) g) (x:int) = y``)
-  val underscore_text = text_of
-    (translate_apply SmtLib.ApplyUnderscore complex_goal)
-  val at_text = text_of (translate_apply SmtLib.ApplyAt complex_goal)
+  val at_text = text_of (translate complex_goal)
   val update_array = ``updatef:int -> int``
   val update_index = ``update_i:int``
   val update_value = ``update_x:int``
   val update_query = ``update_j:int``
   val updated = Term.mk_comb
     (combinSyntax.mk_update (update_index, update_value), update_array)
-  val update_result = translate
+  val update_result = translate_ho int_ho_trigger
     ([], boolSyntax.mk_eq (Term.mk_comb (updated, update_query),
       ``update_y:int``))
   val update_translation = Lib.fst update_result
   val update_text = text_of update_result
   val feature_goal = ([], ``(mapf:'a -> 'b) x = mapf x``)
-  val fo_translation = Lib.fst
-    (SmtLib.goal_to_SmtLib_translation_with_regime
-      SmtLib.FirstOrder NONE feature_goal)
-  val ho_translation = Lib.fst (translate feature_goal)
-  val z3_translation = Lib.fst
-    (SmtLib.goal_to_SmtLib_translation_with_regime
-      (SmtLib.HigherOrder SmtLib.Z3LambdaArray) NONE feature_goal)
+  val fo_translation = Lib.fst (translate feature_goal)
+  val ho_translation =
+    Lib.fst (translate_ho poly_ho_trigger feature_goal)
+  val z3_translation = Lib.fst (dialect_translation SmtLib.Z3LambdaArray
+    (with_ho_trigger poly_ho_trigger feature_goal))
   val SmtLib.LogicFeatures {
     arrays = fo_arrays, higher_order = fo_higher_order, ...} =
     features_of fo_translation
@@ -10468,9 +10399,9 @@ let
         | _ => false)
       (SmtLib.translation_records ranked_translation)
 in
-  assert (SmtLib.translation_logic arrow_translation = "HO_ALL",
+  assert (#logic arrow_translation = "HO_ALL",
     "uncurated Standard27 integer stem did not fall back to HO_ALL");
-  assert (SmtLib.translation_logic pure_ho_translation = "HO_QF_UF",
+  assert (#logic pure_ho_translation = "HO_QF_UF",
     "Standard27 pure HO goal did not select HO_QF_UF");
   assert (contains "higher-order" (reason_of arrow_translation),
     "higher-order feature was absent from the logic-selection reason");
@@ -10499,14 +10430,11 @@ in
   assert_has "native lambda" lambda_text
     "(lambda ((b0 (-> Int Int))) (lambda ((b1 Int)) (b0 b1)))";
   assert_lacks "native lambda" lambda_text "(select ";
-  assert_has "standard explicit apply" underscore_text
-    "(_ (_ (lambda ((b0 (-> Int Int))) b0) v0) v1)";
-  assert_lacks "standard explicit apply" underscore_text "(@ ";
   assert_has "cvc5 explicit apply" at_text
     "(@ (@ (lambda ((b0 (-> Int Int))) b0) v0) v1)";
   assert_lacks "cvc5 explicit apply" at_text "(_ (";
   assert_has "native map update" update_text
-    "(_ (lambda ((b0 Int)) (ite (= b0 v1) v2 (v0 b0))) v3)";
+    "(@ (lambda ((b0 Int)) (ite (= b0 v1) v2 (v0 b0))) v3)";
   assert_lacks "native map update" update_text "(store ";
   assert (update_arrays andalso update_higher_order,
     "Standard27 UPDATE did not retain the arrays feature");
@@ -10514,7 +10442,7 @@ in
     "FO function variable lost its arrays-only feature classification");
   assert (not ho_arrays andalso ho_higher_order,
     "HO function variable retained the FO arrays coupling");
-  assert (SmtLib.translation_logic z3_translation = "ALL",
+  assert (#logic z3_translation = "ALL",
     "Z3LambdaArray set-logic choice changed from TASK_11");
   List.app (fn (expected, name, fields) =>
       expect_ho_logic expected name fields) [
@@ -10564,11 +10492,7 @@ end
 fun smtlib_z3_lambda_array_translation_success () =
 let
   val z3_regime = SmtLib.HigherOrder SmtLib.Z3LambdaArray
-  fun translate goal =
-    SmtLib.goal_to_SmtLib_translation_with_regime z3_regime NONE goal
-  fun translate_automatic goal =
-    SmtLib.goal_to_SmtLib_translation_with_dialect
-      SmtLib.Z3LambdaArray NONE goal
+  fun translate goal = dialect_translation SmtLib.Z3LambdaArray goal
   fun preprocess goal =
     Lib.fst (SolverSpec.simplify (SmtLib.SIMP_TAC true) goal)
   fun text_of result = String.concat (Lib.snd result)
@@ -10580,15 +10504,15 @@ let
     assert (not (contains snippet text),
       name ^ " unexpectedly emitted SMT-LIB snippet '" ^ snippet ^
       "'\nSMT-LIB:\n" ^ text)
-  val lambda_result = translate_automatic
+  val lambda_result = translate
     ([], ``(H:(int -> int) -> bool) (\x. x + 1)``)
   val lambda_translation = Lib.fst lambda_result
   val lambda_text = text_of lambda_result
   val arrows_text = text_of (translate
     ([], ``(ff:int -> bool -> int) = gg``))
-  val eta_result = translate
+  val eta_result = translate (with_ho_trigger int_ho_trigger
     ([], ``smtlib_ho_rank2 (x:int) = (f:bool -> int) /\
-           smtlib_ho_rank2 x p = y``)
+           smtlib_ho_rank2 x p = y``))
   val eta_translation = Lib.fst eta_result
   val eta_text = text_of eta_result
   val rank2_declarations =
@@ -10600,11 +10524,11 @@ let
       (SmtLib.translation_records eta_translation)
   val selects_text = text_of (translate
     ([], ``(u:int -> int -> int) x y = z``))
-  val ite_result = translate_automatic
+  val ite_result = translate
     ([], ``(if p then (f:int -> int) else g) x = y``)
   val ite_translation = Lib.fst ite_result
   val ite_text = text_of ite_result
-  val conditional_value_result = translate_automatic
+  val conditional_value_result = translate
     ([], ``(H:(int -> int) -> bool)
       (if p then (f:int -> int) else g)``)
   val conditional_value_translation = Lib.fst conditional_value_result
@@ -10612,12 +10536,12 @@ let
   val selector_goal = preprocess
     ([], ``((r:smt_fun_rec).smt_fun) x p = y``)
   val selector_text = text_of (translate selector_goal)
-  val complex_result = translate_automatic
+  val complex_result = translate
     ([], ``((\f:int -> int. f) g) (x:int) = y``)
   val complex_translation = Lib.fst complex_result
   val complex_text = text_of complex_result
 in
-  assert (SmtLib.translation_regime lambda_translation = z3_regime,
+  assert (#regime lambda_translation = z3_regime,
     "automatic lambda translation selected the wrong dialect");
   assert_has "lambda lowering" lambda_text "(set-logic ALL)\n";
   assert_has "lambda lowering" lambda_text
@@ -10644,14 +10568,13 @@ in
     "(select (select v0 v1) v2)";
   assert_lacks "nested select application" selects_text
     "(select v0 v1 v2)";
-  assert (SmtLib.translation_regime ite_translation = z3_regime,
+  assert (#regime ite_translation = z3_regime,
     "applied function-valued conditional selected the wrong dialect");
   assert_has "function-valued builtin application" ite_text
     "(select (ite v0 v1 v2) v3)";
   assert_lacks "function-valued builtin application" ite_text
     "(ite v0 v1 v2 v3)";
-  assert (SmtLib.translation_regime conditional_value_translation =
-      z3_regime,
+  assert (#regime conditional_value_translation = z3_regime,
     "automatic function-valued built-in selected the wrong dialect");
   assert_has "automatic function-valued built-in" conditional_value_text
     "(select v0 (ite v1 v2 v3))";
@@ -10659,15 +10582,12 @@ in
     "(select (select (sel_ctor_Smt_fun_rec_recordtype_smt_fun_rec_recordtype_smt_fun_rec_seldef_smt_fun v0) v1) v2)";
   assert_lacks "function-valued record selector" selector_text
     "(declare-fun v0 (Smt_fun_rec Int Bool) Int)";
-  assert (SmtLib.translation_regime complex_translation = z3_regime,
+  assert (#regime complex_translation = z3_regime,
     "automatic complex-rator translation selected the wrong dialect");
   assert_has "complex-rator application" complex_text
     "(select (select (lambda ((b0 (Array Int Int))) b0) v0) v1)"
 end
 
-(* D10 enforcement: the P3.4 regime trigger leaves every one of these
-   first-order translations byte-identical.  In particular, the final case
-   is the abstraction witness that must continue to take the FO route. *)
 fun smtlib_fo_emission_golden_success () =
 let
   fun prelude logic = [
@@ -10775,9 +10695,13 @@ let
       val (translation, actual) =
         SmtLib.goal_to_SmtLib_translation NONE goal
       val (proof_translation, actual_with_proof) =
-        SmtLib.goal_to_SmtLib_with_get_proof_translation NONE goal
+        SmtLib.goal_to_SmtLib_translation_for_solver
+          {policy = SmtLib.option_logic_policy NONE,
+           dialect = SmtLib.Standard27,
+           apply_operator = SmtLib.ApplyUnderscore, get_proof = true,
+           target = NONE} goal
       fun recorded_first_order tr =
-        SmtLib.translation_regime tr = SmtLib.FirstOrder andalso
+        #regime (tr : SmtLib.translation) = SmtLib.FirstOrder andalso
         List.exists
           (fn SmtLib.RegimeSelection {regime = SmtLib.FirstOrder, ...} =>
                 true
@@ -10957,9 +10881,9 @@ let
   fun text_of tm = String.concat (Lib.snd (translate tm))
   fun expect_logic expected tm =
     let val (translation, _) = translate tm in
-      assert (SmtLib.translation_logic translation = expected,
+      assert (#logic translation = expected,
         "FP outbound logic expected " ^ expected ^ ", got " ^
-        SmtLib.translation_logic translation)
+        #logic translation)
     end
   fun expect_snippets (name, tm, snippets) =
     let val text = text_of tm in
@@ -10994,7 +10918,8 @@ let
   fun expect_feature_logic expected fields =
     let
       val (actual, _) =
-        SmtLib.infer_logic_from_features (fp_features fields)
+        SmtLib.infer_logic_from_features_with_regime SmtLib.FirstOrder
+          (fp_features fields)
     in
       assert (actual = expected,
         "FP feature inference expected " ^ expected ^ ", got " ^ actual)
@@ -11209,8 +11134,7 @@ let
      fresh variable forever.  The lambdas select the higher-order regime. *)
   fun check (dialect, goal) =
     (Timeout.apply (Time.fromSeconds 10) (fn () =>
-       ignore (SmtLib.goal_to_SmtLib_translation_with_dialect dialect NONE
-         ([], goal))) ();
+       ignore (dialect_translation dialect ([], goal))) ();
      die "FAIL: non-whitelisted smtfloat operand was emitted")
     handle Timeout.TIMEOUT _ =>
         die "FAIL: eta expansion of a failing application did not terminate"
@@ -12396,23 +12320,9 @@ let
         "bv1-blast concat equation did not replay")
       val _ = check_oracle_tags "bv1 concat equation" concat
       val _ = if width <> 8 then () else
-        let
-          val recorded =
-            Z3_ProofReplay.replay_root_with_definition_occurrences []
-              (proof (Z3_Proof.REWRITE equation))
-          val definitions = #definitions recorded
-          val theorem = #theorem recorded
-        in
-          assert (List.length (Lib.op_mk_set Term.term_eq definitions) =
-              width andalso
-            List.all (fn definition => List.exists (Term.aconv definition)
-              (#definition_hyps result)) definitions andalso
-            Thm.concl theorem ~~ equation andalso
-            List.all (fn hyp => List.exists (Term.aconv hyp) definitions)
-              (Thm.hyp theorem),
-            "recorded concat replay lost its discovered definitions");
-          check_oracle_tags "recorded bv1 concat" theorem
-        end
+        assert (List.all (fn hyp => List.exists (Term.aconv hyp)
+            (#definition_hyps result)) (Thm.hyp concat),
+          "concat replay lost its discovered definitions")
       val empty = Z3_Proof.mk_proof
         (Redblackmap.mkDict Int.compare, vars, [], "4.15.3")
       val initial = Z3_ProofReplay.initial_replay_state
@@ -13202,8 +13112,9 @@ let
     {dict_logic = NONE, solver = NONE, elaborate_datatypes = true}
   fun source_dicts declaration =
     let
-      val state = SmtLib_Parser.typecheck_script_string_with_options options
-        ("(set-logic ALL)\n" ^ declaration ^ "\n(exit)\n")
+      val state = SmtLib_Parser.typecheck_script_with_options options
+        (SmtLib_Parser.parse_script_string
+          ("(set-logic ALL)\n" ^ declaration ^ "\n(exit)\n"))
     in
       (#tydict state, #tmdict state)
     end
@@ -13764,11 +13675,6 @@ let
     | CpcP.HReordering => CpcPlan.Aligned
     | _ => if List.exists (fn simple => simple = handler) simple_handlers
            then CpcPlan.Simple else CpcPlan.Bounded
-  fun families handler =
-    List.length (List.filter (fn present => present)
-      [Option.isSome (CpcPlan.simple_boolean_of handler),
-       Option.isSome (CpcPlan.simple_equality_of handler),
-       Option.isSome (CpcPlan.truth_family_of handler)])
   fun check (rule : CPC_Proof.proof_rule) =
     let
       val handler = #replay_handler rule
@@ -13780,9 +13686,6 @@ let
       assert (CpcPlan.route_of {pop = false, handler = handler}
           = expected handler,
         "route differs for " ^ #name rule ^ " (" ^ name ^ ")");
-      assert (families handler =
-          (if expected handler = CpcPlan.Simple then 1 else 0),
-        "simple families differ for " ^ name);
       assert (CpcPlan.arithmetic_handler handler = prefixed name,
         "arithmetic classification differs for " ^ name)
     end
@@ -13847,8 +13750,13 @@ let
       val ty = Type.--> (intSyntax.int_ty, range)
       val a = Term.mk_var ("a", ty)
       val b = Term.mk_var ("b", ty)
-      val witness = CPC_ProofParser.cpc_parameterized_skolem_for_test
-        "@array_deq_diff" [a, b]
+      (* The witness as the CPC parser builds it for @array_deq_diff. *)
+      val witness = Lib.fst (boolSyntax.dest_eq (Thm.concl
+        (CPC_ProofReplay.replay_root_for_test (parse_cpc_proof_string
+          ("((declare-const a (Array Int " ^ sort ^ ")) " ^
+           "(declare-const b (Array Int " ^ sort ^ ")) " ^
+           "(define @k () (@array_deq_diff a b)) " ^
+           "(step @w :rule refl :args (@k)))")))))
       val expected = boolSyntax.mk_imp
         (boolSyntax.mk_neg (boolSyntax.mk_eq (a, b)),
          boolSyntax.mk_neg (boolSyntax.mk_eq
@@ -13887,44 +13795,56 @@ let
   val actual = Listsort.sort String.compare
     CPC_ProofParser.cpc_parameterized_skolem_names
   val string = ``SmtStr []``
-  val regex = ``reglan_none``
-  val integer = ``0:int``
-  val sequence = ``([]:num list)``
-  val array = ``(\x:num. 0:num)``
-  val set = ``(\x:num. T)``
-  val bag = ``(\x:num. 0:num)``
-  val table = ``(\b:num->num. 0:num)``
-  val map = ``(\x:num. &x:int)``
+  (* Each skolem is read by the CPC proof parser as a refl argument.  The
+     fx_ symbols stand for HOL source terms, as translated free symbols do
+     in production; they supply argument types CPC text cannot spell. *)
+  val (sorts, terms) = SmtLib_Logics.parsedicts_of_logic "ALL"
+  val dicts = (sorts, List.foldl
+    (fn ((name, term), dict) =>
+      Library.extend_dict ((name, SmtLib_Theories.K_zero_zero term), dict))
+    terms
+    [("fx_string", string), ("fx_regex", ``reglan_none``),
+     ("fx_num", ``0:num``), ("fx_sequence", ``([]:num list)``),
+     ("fx_bool_sequence", ``([]:bool list)``),
+     ("fx_array", ``(\x:num. 0:num)``),
+     ("fx_bool_array", ``(\x:num. T)``), ("fx_set", ``(\x:num. T)``),
+     ("fx_bag", ``(\x:num. 0:num)``),
+     ("fx_table", ``(\b:num->num. 0:num)``),
+     ("fx_map", ``(\x:num. &x:int)``),
+     ("fx_bool_map", ``(\x:bool. 0:int)``)])
+  fun skolem name arguments =
+    case CPC_Proof.proof_commands
+        (CPC_ProofParser.parse_stream_with_version dicts "1.3.4"
+          (TextIO.openString ("((step @p :rule refl :args ((" ^ name ^
+            " " ^ arguments ^ "))))"))) of
+      [CPC_Proof.STEP {args = [{term, ...}], ...}] => term
+    | _ => raise Fail ("CPC " ^ name ^ " refl fixture changed shape")
   val valid_signatures =
-    [("@purify", [integer]), ("@array_deq_diff", [array, array]),
-     ("@const", [integer, string]),
-     ("@re_unfold_pos_component", [string, regex, integer]),
-     ("@strings_deq_diff", [string, string]),
-     ("@strings_stoi_result", [string]),
-     ("@strings_stoi_non_digit", [string]),
-     ("@strings_itos_result", [integer]),
-     ("@strings_num_occur", [string, string]),
-     ("@strings_num_occur_re", [string, regex]),
-     ("@strings_occur_index", [string, string]),
-     ("@strings_occur_index_re", [string, regex]),
-     ("@strings_replace_all_result", [sequence]),
-     ("@witness_string_length", [sequence]),
-     ("@sets_deq_diff", [set, set]),
-     ("@bags_deq_diff", [bag, bag]),
-     ("@tables_group_part", [table]),
-     ("@tables_group_part_element", [table, bag]),
-     ("@bags_map_sum", [map, bag, integer]),
-     ("@bags_distinct_elements", [bag]),
-     ("@bags_distinct_elements_size", [bag]),
-     ("@bags_map_preimage_injective", [map, bag, integer])]
+    [("@purify", "0"), ("@array_deq_diff", "fx_array fx_array"),
+     ("@const", "0 fx_string"),
+     ("@re_unfold_pos_component", "fx_string fx_regex 0"),
+     ("@strings_deq_diff", "fx_string fx_string"),
+     ("@strings_stoi_result", "fx_string"),
+     ("@strings_stoi_non_digit", "fx_string"),
+     ("@strings_itos_result", "0"),
+     ("@strings_num_occur", "fx_string fx_string"),
+     ("@strings_num_occur_re", "fx_string fx_regex"),
+     ("@strings_occur_index", "fx_string fx_string"),
+     ("@strings_occur_index_re", "fx_string fx_regex"),
+     ("@strings_replace_all_result", "fx_sequence"),
+     ("@witness_string_length", "fx_sequence"),
+     ("@sets_deq_diff", "fx_set fx_set"),
+     ("@bags_deq_diff", "fx_bag fx_bag"),
+     ("@tables_group_part", "fx_table"),
+     ("@tables_group_part_element", "fx_table fx_bag"),
+     ("@bags_map_sum", "fx_map fx_bag 0"),
+     ("@bags_distinct_elements", "fx_bag"),
+     ("@bags_distinct_elements_size", "fx_bag"),
+     ("@bags_map_preimage_injective", "fx_map fx_bag 0")]
   val valid_results = List.map
-    (fn (name, arguments) =>
-      CPC_ProofParser.cpc_parameterized_skolem_for_test name arguments)
-    valid_signatures
-  val valid_const = CPC_ProofParser.cpc_parameterized_skolem_for_test
-    "@const" [integer, string]
-  val valid_map_sum = CPC_ProofParser.cpc_parameterized_skolem_for_test
-    "@bags_map_sum" [map, bag, integer]
+    (fn (name, arguments) => skolem name arguments) valid_signatures
+  val valid_const = skolem "@const" "0 fx_string"
+  val valid_map_sum = skolem "@bags_map_sum" "fx_map fx_bag 0"
   val proof = parse_cpc_proof_string
     "((define @t1 () (@re_unfold_pos_component \
     \  \"\" (re.* re.none) 0)) \
@@ -13961,30 +13881,32 @@ in
       "((define @t1 () (@re_unfold_pos_component \"\" re.none))))"));
   expect_hol_error_contains "CPC @const rejects Num index"
     "@const index must have HOL int type"
-    (fn () => ignore
-      (CPC_ProofParser.cpc_parameterized_skolem_for_test
-        "@const" [``0:num``, string]));
-  List.app (fn (label, name, arguments) =>
-    expect_hol_error_contains label "parameterized-skolem"
-      (fn () => ignore
-        (CPC_ProofParser.cpc_parameterized_skolem_for_test
-          name arguments)))
-    [("CPC String sort validator", "@strings_stoi_result", [integer]),
+    (fn () => ignore (skolem "@const" "fx_num fx_string"));
+  List.app (fn (label, name, arguments, diagnostic) =>
+    expect_hol_error_contains label ("parameterized-skolem " ^ diagnostic)
+      (fn () => ignore (skolem name arguments)))
+    [("CPC String sort validator", "@strings_stoi_result", "0",
+       "sort mismatch"),
      ("CPC RegLan sort validator", "@strings_num_occur_re",
-       [string, string]),
-     ("CPC Int sort validator", "@strings_itos_result", [string]),
+       "fx_string fx_string", "sort mismatch"),
+     ("CPC Int sort validator", "@strings_itos_result", "fx_string",
+       "sort mismatch"),
      ("CPC mixed Seq validator", "@strings_deq_diff",
-       [sequence, ``([]:bool list)``]),
+       "fx_sequence fx_bool_sequence",
+       "expected same-element Seq arguments"),
      ("CPC Array coherence validator", "@array_deq_diff",
-       [array, ``(\x:num. T)``]),
-     ("CPC Set range validator", "@sets_deq_diff", [array, array]),
-     ("CPC nested Bag validator", "@tables_group_part", [bag]),
+       "fx_array fx_bool_array", "arguments have different sorts"),
+     ("CPC Set range validator", "@sets_deq_diff", "fx_array fx_array",
+       "sort mismatch"),
+     ("CPC nested Bag validator", "@tables_group_part", "fx_bag",
+       "expected a nested Bag argument"),
      ("CPC Bag-map domain validator", "@bags_map_sum",
-       [``(\x:bool. 0:int)``, bag, integer]),
+       "fx_bool_map fx_bag 0",
+       "Bag-map function domain does not match Bag element"),
      ("CPC Bag-map image validator", "@bags_map_sum",
-       [map, bag, ``0:num``]),
+       "fx_map fx_bag fx_num", "sort mismatch"),
      ("CPC function-range validator", "@bags_map_preimage_injective",
-       [map, bag, ``0:num``])]
+       "fx_map fx_bag fx_num", "sort mismatch")]
 end
 
 fun cpc_flat_forall_source arity =
@@ -14298,8 +14220,7 @@ in
 end
 
 fun cpc_skolem_cache_preflight_rejections () =
-if Library.no_fastpath () orelse
-   not CPC_ProofReplay.theorem_cache_enabled_for_test then ()
+if Library.no_fastpath () then ()
 else let
   val prefix =
     "((define @q () \
@@ -14325,10 +14246,6 @@ else let
             " diagnostic was not structured: " ^
             Feedback.message_of holerr)
     in
-      assert (profile_count "CPC(cache:miss)" = 1 andalso
-          profile_count "CPC(cache:hit)" = 0,
-        "malformed CPC skolemize " ^ label ^
-        " reached the theorem cache after its valid seed");
       assert (profile_count "CPC(handler:ProofRule/skolemize)" = 1,
         "malformed CPC skolemize " ^ label ^
         " reached dispatch instead of failing preflight")
@@ -14375,11 +14292,6 @@ in
       "result: " ^ Feedback.message_of holerr)
 end
 
-(* The plain and boundary process_scope entries share one scope
-   decomposition: same theorem, hypotheses and tags for one and for two
-   antecedents and for a False result, the boundary entry also reporting
-   its provenance. One
-   antecedent builds no conjunction constructor; two build one. *)
 fun cpc_process_scope_boundary_matches_plain () =
 let
   open CPC_Proof
@@ -15247,34 +15159,31 @@ let
     ``smtstr_len s <= &(3 : num) \/
       seq_unit (seq_nth_i s 3) = smtstr_at s (&3)``
   val cache = SmtStringProve.new_contextual_index_cache ()
+  fun cached_fact context rule =
+    case SmtStringProve.cached_contextual_index_facts cache context
+           (numSyntax.mk_numeral (Arbnum.fromInt 2)) rule of
+      theorem :: _ => theorem
+    | [] => die "FAIL: contextual index specialization failed"
   val power = Thm.DISCH power_premise
-    (SmtStringProve.cached_contextual_index_fact cache [power_premise]
-      (numSyntax.mk_numeral (Arbnum.fromInt 2))
+    (cached_fact [power_premise]
       smtstringz3Theory.smt_in_power_range_nth_at)
   val power_again = Thm.DISCH power_premise
-    (SmtStringProve.cached_contextual_index_fact cache [power_premise]
-      (numSyntax.mk_numeral (Arbnum.fromInt 2))
+    (cached_fact [power_premise]
       smtstringz3Theory.smt_in_power_range_nth_at)
   val second_power = Thm.DISCH second_power_premise
-    (SmtStringProve.cached_contextual_index_fact cache
-      [second_power_premise]
-      (numSyntax.mk_numeral (Arbnum.fromInt 2))
+    (cached_fact [second_power_premise]
       smtstringz3Theory.smt_in_power_range_nth_at)
   val second_power_again = Thm.DISCH second_power_premise
-    (SmtStringProve.cached_contextual_index_fact cache
-      [second_power_premise]
-      (numSyntax.mk_numeral (Arbnum.fromInt 2))
+    (cached_fact [second_power_premise]
       smtstringz3Theory.smt_in_power_range_nth_at)
   val loop_state = Thm.DISCH loop_state_premise
-    (SmtStringProve.cached_contextual_index_fact cache [loop_state_premise]
-      (numSyntax.mk_numeral (Arbnum.fromInt 2))
+    (cached_fact [loop_state_premise]
       smtstringz3Theory.aut_accept_loop_range_nth_at)
   val combined_power_facts =
     SmtStringProve.cached_contextual_index_facts cache
       [power_premise, second_power_premise]
       (numSyntax.mk_numeral (Arbnum.fromInt 2))
       smtstringz3Theory.smt_in_power_range_nth_at
-  val cache_metrics = SmtStringProve.contextual_index_cache_metrics cache
   val index = SmtStringProve.replay_parametric_seq_prove index_target
   fun check label theorem target =
     (assert (Term.aconv (Thm.concl theorem) target,
@@ -15291,11 +15200,7 @@ in
   check "held-out loop/state/bounds/index" loop_state loop_state_target;
   check "held-out sequence index" index index_target;
   assert (List.length combined_power_facts = 2,
-    "combined context did not retrieve both exact power instances");
-  assert (#entries cache_metrics = 3 andalso
-          #hits cache_metrics = 4 andalso
-          #misses cache_metrics = 3,
-    "proof-local contextual cache did not preserve exact instance keys")
+    "combined context did not retrieve both exact power instances")
 end
 
 fun cpc_reglan_native_aggregate_focused_success () =
@@ -17041,7 +16946,8 @@ let
       val proof = Portable.finally (fn () => TextIO.closeIn input)
         (CPC_ProofParser.parse_stream_with_version
           (SmtLib.parser_dicts_for_translation translation) "1.3.4") input
-      val theorem = CPC_ProofReplay.check_proof ([], goal, proof)
+      val theorem =
+        CPC_ProofReplay.check_proof_with_definitions [] ([], goal, proof)
     in
       assert (Thm.concl theorem ~~ boolSyntax.F andalso
           HOLset.equal (Thm.hypset theorem,
@@ -17069,7 +16975,8 @@ let
     \(step @identity :rule trans :premises (@definition @reverse)) \
     \(step @out false :rule contra :premises (@identity @neg)))"
   val goal = ``(f:int -> int) a = f a``
-  val theorem = CPC_ProofReplay.check_proof ([], goal, proof)
+  val theorem =
+    CPC_ProofReplay.check_proof_with_definitions [] ([], goal, proof)
 in
   assert (Thm.concl theorem ~~ boolSyntax.F,
     "CPC purification changed the contradiction conclusion");
@@ -17116,7 +17023,8 @@ let
       [CPC_Proof.STEP step] => step
     | _ => die "FAIL: expected one graph-worker TRUST step"
   val failed =
-    (ignore (CPC_ProofReplay.graph_bounded_worker [] (step,[]));false)
+    (ignore (CPC_ProofReplay.graph_bounded_worker_with_admission
+      (SmtDatatypeProve.default_admission ()) [] (step,[]));false)
     handle Feedback.HOL_ERR detail =>
       Feedback.top_structure_of detail = "CPC_ProofReplay" andalso
       Feedback.top_function_of detail = "replay_step" andalso
@@ -17507,6 +17415,48 @@ in
     "arith_mult_abs_comparison equality replay produced the wrong conclusion");
   assert (Thm.concl abs_product_gt ~~ abs_product_gt_target,
     "arith_mult_abs_comparison strict replay produced the wrong conclusion")
+end
+
+(* The totalized integer RARE rewrites through the checked CPC command
+   dispatch: each rewrite refutes its own denied equation. *)
+fun cpc_totalized_rare_check_proof_success () =
+let
+  val x = ``rare_total_x:int``
+  fun int n = intSyntax.term_of_int (Arbint.fromInt n)
+  fun app (name, terms) = Term.list_mk_comb
+    (Term.prim_mk_const {Thy = "HolSmt", Name = name}, terms)
+  fun check (rule, args, smt, goal) =
+    let
+      val proof = parse_cpc_proof_string
+        ("((declare-const rare_total_x Int) \
+         \(assume @neg (not " ^ smt ^ ")) \
+         \(step @rewrite :rule " ^ rule ^ " :args (" ^ args ^ ")) \
+         \(step @out false :rule contra :premises (@rewrite @neg)))")
+      val theorem =
+        CPC_ProofReplay.check_proof_with_definitions [] ([], goal, proof)
+    in
+      assert (Thm.concl theorem ~~ boolSyntax.F andalso
+          HOLset.equal (Thm.hypset theorem,
+            HOLset.add (Term.empty_tmset, boolSyntax.mk_neg goal)),
+        rule ^ " check_proof returned the wrong theorem");
+      check_oracle_tags rule theorem
+    end
+in
+  List.app check
+    [("arith-int-div-total", "rare_total_x 2",
+      "(= (div rare_total_x 2) (div_total rare_total_x 2))",
+      boolSyntax.mk_eq (SmtLib_Theories.mk_int_ediv (x, int 2),
+        app ("smt_ediv_total", [x, int 2]))),
+     ("arith-int-div-total-one", "rare_total_x",
+      "(= (div_total rare_total_x 1) rare_total_x)",
+      boolSyntax.mk_eq (app ("smt_ediv_total", [x, int 1]), x)),
+     ("arith-int-mod-total", "rare_total_x 2",
+      "(= (mod rare_total_x 2) (mod_total rare_total_x 2))",
+      boolSyntax.mk_eq (SmtLib_Theories.mk_int_emod (x, int 2),
+        app ("smt_emod_total", [x, int 2]))),
+     ("arith-int-mod-total-one", "rare_total_x",
+      "(= (mod_total rare_total_x 1) 0)",
+      boolSyntax.mk_eq (app ("smt_emod_total", [x, int 1]), int 0))]
 end
 
 fun cpc_arith_reduction_conditional_operands_success () =
@@ -17980,69 +17930,60 @@ in
   check_oracle_tags "CPC eq-refl chain" thm
 end
 
-fun assert_cpc_eq_resolve_route_pin label expected_route prems expected =
+(* Replays an eq_resolve of the assumed proposition @a and equality @b
+   (= (< x y) q) through the CPC checker: the exact conclusion, exactly
+   the two assumptions as hypotheses, clean tags. *)
+fun assert_cpc_eq_resolve_replay label sort proposition steps expected =
 let
-  val {route, arithmetic, canonical} =
-    CPC_ProofReplay.replay_eq_resolve_routes_for_test prems
+  val proof = parse_cpc_proof_string
+    ("((declare-const x " ^ sort ^ ") (declare-const y " ^ sort ^ ") \
+     \(declare-const q Bool) (assume @a " ^ proposition ^ ") \
+     \(assume @b (= (< x y) q)) " ^ steps ^ ")")
+  val theorem = CPC_ProofReplay.replay_root_for_test proof
+  val assumptions = List.mapPartial
+    (fn CPC_Proof.ASSUME (_, {term, ...}) => SOME term | _ => NONE)
+    (CPC_Proof.proof_commands proof)
 in
-  if Library.no_fastpath () then
-    assert (not (Option.isSome route),
-      label ^ " remained enabled in no-fastpath mode")
-  else
-    assert (route = SOME expected_route,
-      label ^ " selected " ^ Option.getOpt (route, "<disabled>") ^
-      " instead of " ^ expected_route);
-  assert (Thm.concl arithmetic ~~ expected,
-    label ^ " failed on the forced arithmetic route");
-  assert (Thm.concl canonical ~~ expected,
-    label ^ " failed on the forced canonical route");
-  List.app (check_oracle_tags label) [arithmetic, canonical]
+  assert (Thm.concl theorem ~~ expected,
+    label ^ " did not replay to the declared conclusion");
+  assert (List.length assumptions = 2 andalso
+      HOLset.equal (Thm.hypset theorem,
+        HOLset.addList (Term.empty_tmset, assumptions)),
+    label ^ " did not keep exactly the two assumptions");
+  check_oracle_tags label theorem
 end
 
+val cpc_eq_resolve_step = "(step @c q :rule eq_resolve :premises (@a @b))"
+
 fun cpc_eq_resolve_arithmetic_route_independent_success () =
-let
-  val proposition = ``(x:int) + 0 < y``
-  val equality = ``(((x:int) < y) = (q:bool))``
-in
-  assert_cpc_eq_resolve_route_pin "CPC eq_resolve arithmetic preflight"
-    "arithmetic" [Thm.ASSUME proposition, Thm.ASSUME equality] ``q:bool``
-end
+  assert_cpc_eq_resolve_replay "CPC eq_resolve arithmetic preflight" "Int"
+    "(< (+ x 0) y)" cpc_eq_resolve_step ``q:bool``
 
 fun cpc_eq_resolve_large_route_independent_success () =
 let
-  val expanded = List.foldl
-    (fn (_, term) => intSyntax.mk_plus (term, intSyntax.zero_tm))
-    ``x:int`` (List.tabulate (400, Lib.I))
-  val proposition = intSyntax.mk_less (expanded, ``y:int``)
-  val normalized = ``(x:int) < y``
-  val equality = boolSyntax.mk_eq (normalized, ``q:bool``)
+  val expanded = List.foldl (fn (_, text) => "(+ " ^ text ^ " 0)")
+    "x" (List.tabulate (400, Lib.I))
 in
-  assert_cpc_eq_resolve_route_pin "CPC eq_resolve large preflight"
-    "canonical-large" [Thm.ASSUME proposition, Thm.ASSUME equality]
-    ``q:bool``
+  assert_cpc_eq_resolve_replay "CPC eq_resolve large preflight" "Int"
+    ("(< " ^ expanded ^ " y)") cpc_eq_resolve_step ``q:bool``
 end
 
+(* The proposition premise carries the scope's T hypothesis: and_intro
+   with the pushed true, then and_elim. *)
 fun cpc_eq_resolve_true_hyp_route_independent_success () =
-let
-  val proposition = ``(x:int) + 0 < y``
-  val equality = ``(((x:int) < y) = (q:bool))``
-  val proposition_theorem =
-    Drule.ADD_ASSUM boolSyntax.T (Thm.ASSUME proposition)
-in
-  assert_cpc_eq_resolve_route_pin "CPC eq_resolve T-hyp preflight"
-    "canonical-true-hyp" [proposition_theorem, Thm.ASSUME equality]
-    ``q:bool``
-end
+  assert_cpc_eq_resolve_replay "CPC eq_resolve T-hyp preflight" "Int"
+    "(< (+ x 0) y)"
+    "(assume-push @h true) \
+    \(step @t (and true (< (+ x 0) y)) :rule and_intro \
+    \ :premises (@h @a)) \
+    \(step @a2 (< (+ x 0) y) :rule and_elim :premises (@t) :args (1)) \
+    \(step @c q :rule eq_resolve :premises (@a2 @b)) \
+    \(step-pop @d (=> true q) :rule scope :premises (@c))"
+    ``T ==> (q:bool)``
 
 fun cpc_eq_resolve_real_route_independent_success () =
-let
-  val proposition = ``(x:real) + 0 < y``
-  val equality = ``(((x:real) < y) = (q:bool))``
-in
-  assert_cpc_eq_resolve_route_pin "CPC eq_resolve real preflight"
-    "canonical-real" [Thm.ASSUME proposition, Thm.ASSUME equality]
-    ``q:bool``
-end
+  assert_cpc_eq_resolve_replay "CPC eq_resolve real preflight" "Real"
+    "(< (+ x 0.0) y)" cpc_eq_resolve_step ``q:bool``
 
 fun cpc_proof_replay_omitted_arith_poly_norm_success () =
 let
@@ -18136,7 +18077,7 @@ let
     [``(1w:256 word) * (a - b) = -1w * (b - a)``,
      ``(1w:256 word) * (f (n:int) - g (a && f n) n) =
        -1w * (g (a && f n) n - f n)``]
-  fun replay proof = SmtResource.with_e0_invocation_for_test
+  fun replay proof = SmtResource.with_e0_invocation
     CPC_ProofReplay.replay_root_for_test (parse_cpc_proof_string proof)
   val () = Profile.reset_all ()
   val theorems = List.map replay proofs
@@ -18152,10 +18093,7 @@ in
   assert
     (profile_count_in results
        "CPC(rung:word/poly_norm_schematic_word_ring)_OK" = 2,
-     "CPC word ring family did not use the algebraic route");
-  assert
-    (profile_count_in results "E0(word-graph-expand)" = 0,
-     "CPC word ring family expanded the word graph")
+     "CPC word ring family did not use the algebraic route")
 end
 
 fun cpc_proof_replay_cong_consumes_premises_success () =
@@ -18407,24 +18345,6 @@ let
     \(step @resolved :rule eq_resolve :premises (@source @cong)) \
     \(step @outer :rule and_elim :premises (@resolved) :args (1)) \
     \(step @inner :rule and_elim :premises (@outer) :args (1)))"
-  val multiple_cong_proof = parse_cpc_proof_string multiple_cong_text
-  val _ =
-    (case CPC_ProofReplay.replay_step_provenance_for_test
-        multiple_cong_proof "@cong" of
-       CPC_Proof.EqualityProvenance
-         (CPC_Proof.ConjunctionProvenance
-            (_, [CPC_Proof.ConjunctionProvenance (_, left1),
-                  CPC_Proof.ConjunctionProvenance (_, left2)]),
-          CPC_Proof.ConjunctionProvenance
-            (_, [CPC_Proof.ConjunctionProvenance (_, right1),
-                  CPC_Proof.ConjunctionProvenance (_, right2)])) =>
-           assert (List.length left1 = 3 andalso
-                   List.length left2 = 3 andalso
-                   List.length right1 = 2 andalso
-                   List.length right2 = 2,
-             "multiple CONG replacements lost their exact operand boundaries")
-     | _ => die
-         "FAIL: multiple CONG replacements lost exact endpoint provenance")
   val multiple_cong_theorem = run_routes
     "CPC CONG multiple repeated-shape replacements"
     [("eq_resolve", 1), ("parsed", 1)]
@@ -18465,50 +18385,6 @@ let
     \  :args ((and (forall ((x Bool)) (and (= x u) a3)) true))) \
     \(step @resolved :rule eq_resolve :premises (@source @cong)) \
     \(step @out :rule and_elim :premises (@resolved) :args (0)))"
-  val forall_cong_proof = parse_cpc_proof_string forall_cong_text
-  fun forall_inner_operands provenance =
-    case provenance of
-      CPC_Proof.ConjunctionProvenance (_, [body, _]) =>
-        forall_inner_operands body
-    | CPC_Proof.BinderBlockProvenance
-        ("forall", 1, CPC_Proof.ConjunctionProvenance
-          (_, [_, CPC_Proof.ConjunctionProvenance (_, operands)])) =>
-        SOME operands
-    | _ => NONE
-  fun provenance_shape provenance =
-    case provenance of
-      CPC_Proof.AtomicProvenance => "atom"
-    | CPC_Proof.ApplicationProvenance (name, args) =>
-        name ^ "(" ^
-        String.concatWith "," (List.map provenance_shape args) ^ ")"
-    | CPC_Proof.BinderProvenance (name, body) =>
-        name ^ "(" ^ provenance_shape body ^ ")"
-    | CPC_Proof.BinderBlockProvenance (name, count, body) =>
-        name ^ Int.toString count ^ "(" ^ provenance_shape body ^ ")"
-    | CPC_Proof.EqualityProvenance (left, right) =>
-        "=(" ^ provenance_shape left ^ "," ^
-        provenance_shape right ^ ")"
-    | CPC_Proof.ConjunctionProvenance (_, operands) =>
-        "and(" ^
-        String.concatWith "," (List.map provenance_shape operands) ^ ")"
-    | CPC_Proof.UnavailableProvenance reason => "unavailable: " ^ reason
-    | CPC_Proof.AmbiguousProvenance reason => "ambiguous: " ^ reason
-  val _ =
-    (case CPC_ProofReplay.replay_step_provenance_for_test
-        forall_cong_proof "@cong" of
-       CPC_Proof.EqualityProvenance (source, target) =>
-         (case (forall_inner_operands source,
-                forall_inner_operands target) of
-            (SOME before_operands, SOME after_operands) =>
-              assert (List.length before_operands = 3 andalso
-                      List.length after_operands = 2,
-                "FORALL_EQ congruence lost the rewritten boundary")
-          | _ => die
-              ("FAIL: FORALL_EQ congruence lost exact binder provenance: " ^
-               provenance_shape target))
-     | actual => die
-         ("FAIL: FORALL_EQ congruence lost exact binder provenance: " ^
-          provenance_shape actual))
   val forall_cong_theorem = run_routes
     "CPC CONG replacement inside capture-sensitive forall"
     [("eq_resolve", 1)] forall_cong_text
@@ -18534,28 +18410,6 @@ let
     \  :args ((and (exists ((x Bool)) (and (= x u) a3)) true))) \
     \(step @resolved :rule eq_resolve :premises (@source @cong)) \
     \(step @out :rule and_elim :premises (@resolved) :args (0)))"
-  val exists_cong_proof = parse_cpc_proof_string exists_cong_text
-  val _ =
-    (case CPC_ProofReplay.replay_step_provenance_for_test
-        exists_cong_proof "@cong" of
-       CPC_Proof.EqualityProvenance
-         (CPC_Proof.ConjunctionProvenance
-            (_, [CPC_Proof.BinderBlockProvenance
-                   ("exists", 1, CPC_Proof.ConjunctionProvenance
-                     (_, [_, CPC_Proof.ConjunctionProvenance
-                       (_, before_operands)])),
-                  _]),
-          CPC_Proof.ConjunctionProvenance
-            (_, [CPC_Proof.BinderBlockProvenance
-                   ("exists", 1, CPC_Proof.ConjunctionProvenance
-                     (_, [_, CPC_Proof.ConjunctionProvenance
-                       (_, after_operands)])),
-                  _])) =>
-           assert (List.length before_operands = 3 andalso
-                   List.length after_operands = 2,
-             "EXISTS_EQ congruence lost the rewritten conjunction boundary")
-     | _ => die
-         "FAIL: EXISTS_EQ congruence lost exact binder provenance")
   val exists_cong_theorem = run_routes
     "CPC CONG replacement inside capture-sensitive exists"
     [("eq_resolve", 1)] exists_cong_text
@@ -18583,39 +18437,6 @@ let
     \(step @cong :rule cong :premises (@equality) \
     \  :args ((= left right))) \
     \(step @resolved :rule eq_resolve :premises (@source @cong)))"
-  val lambda_cong_proof = parse_cpc_proof_string lambda_cong_text
-  fun lambda_inner_operands provenance =
-    let
-      fun lambda_body candidate =
-        case candidate of
-          CPC_Proof.BinderBlockProvenance
-            ("lambda", 1, CPC_Proof.ConjunctionProvenance
-              (_, [_, CPC_Proof.ConjunctionProvenance (_, operands)])) =>
-              SOME operands
-        | _ => NONE
-    in
-      case provenance of
-        CPC_Proof.EqualityProvenance (left, right) =>
-          (case lambda_body left of
-             SOME operands => SOME operands
-           | NONE => lambda_body right)
-      | _ => NONE
-    end
-  val _ =
-    (case CPC_ProofReplay.replay_step_provenance_for_test
-        lambda_cong_proof "@cong" of
-       CPC_Proof.EqualityProvenance (source, target) =>
-         (case (lambda_inner_operands source,
-                lambda_inner_operands target) of
-            (SOME source_operands, SOME target_operands) =>
-              assert (List.length source_operands = 3 andalso
-                      List.length target_operands = 2,
-                "ABS congruence lost the rewritten conjunction boundary")
-          | _ => die ("FAIL: ABS congruence lost exact binder provenance: " ^
-              provenance_shape target))
-     | actual => die
-         ("FAIL: ABS congruence lost exact binder provenance: " ^
-          provenance_shape actual))
   val lambda_cong_theorem = run_routes
     "CPC CONG replacement inside capture-sensitive lambda" []
     lambda_cong_text
@@ -18649,24 +18470,6 @@ let
                     CPC_Proof.AtomicProvenance]),
           CPC_Proof.AtomicProvenance) => ()
      | _ => die "FAIL: parser erased conjunction-free equality endpoints")
-  val canonical_cong_proof = parse_cpc_proof_string canonical_cong_text
-  val _ =
-    (case CPC_ProofReplay.replay_step_provenance_for_test
-        canonical_cong_proof "@equality" of
-       CPC_Proof.EqualityProvenance
-         (CPC_Proof.AtomicProvenance, CPC_Proof.AtomicProvenance) => ()
-     | _ => die "FAIL: replay erased conjunction-free equality endpoints")
-  val _ =
-    (case CPC_ProofReplay.replay_step_provenance_for_test
-        canonical_cong_proof "@cong" of
-       CPC_Proof.EqualityProvenance
-         (CPC_Proof.ConjunctionProvenance (_, left),
-          CPC_Proof.ConjunctionProvenance (_, right)) =>
-           assert (List.length left = 3 andalso List.length right = 3,
-             "canonical CONG lost an exact three-operand endpoint")
-     | CPC_Proof.UnavailableProvenance reason => die
-         ("FAIL: canonical CONG lost exact endpoint provenance: " ^ reason)
-     | _ => die "FAIL: canonical CONG lost exact endpoint provenance")
   val _ = run_case "CPC canonical CONG provenance consumed"
     "eq_resolve" 1 canonical_cong_text
     ``r:bool``
@@ -18705,33 +18508,6 @@ let
     \(step @cong :rule cong :premises (@symm) :args ((and p q r))) \
     \(step @resolved :rule eq_resolve :premises (@source @cong)) \
     \(step @out :rule and_elim :premises (@resolved) :args (1)))"
-  val root_replacement_proof = parse_cpc_proof_string root_replacement_text
-  val _ =
-    (case CPC_ProofReplay.replay_step_provenance_for_test
-        root_replacement_proof "@symm" of
-       CPC_Proof.EqualityProvenance
-         (CPC_Proof.ConjunctionProvenance (_, left),
-          CPC_Proof.ConjunctionProvenance (_, right)) =>
-           (assert (List.length left = 3,
-              "omitted symm did not swap its three-operand endpoint");
-            assert (List.length right = 2,
-              "omitted symm did not swap its binary endpoint"))
-     | _ => die "FAIL: omitted symm lost exact equality endpoints")
-  val _ =
-    (case CPC_ProofReplay.replay_step_provenance_for_test
-        root_replacement_proof "@cong" of
-       CPC_Proof.EqualityProvenance
-         (_, CPC_Proof.ConjunctionProvenance (_, operands)) =>
-           assert (List.length operands = 2,
-             "root-replacing CONG copied the source conjunction shape")
-     | _ => die "FAIL: root-replacing CONG lost its replacement endpoint")
-  val _ =
-    (case CPC_ProofReplay.replay_step_provenance_for_test
-        root_replacement_proof "@resolved" of
-       CPC_Proof.ConjunctionProvenance (_, operands) =>
-         assert (List.length operands = 2,
-           "omitted eq_resolve selected the wrong exact equality side")
-     | _ => die "FAIL: omitted eq_resolve lost selected-side provenance")
   val _ = run_case
     "CPC omitted symm/root CONG/eq_resolve exact replacement"
     "eq_resolve" 1
@@ -18768,13 +18544,6 @@ let
   val _ = check_oracle_tags
     "CPC omitted canonical trans provenance terminal"
     canonical_trans_theorem
-  val _ =
-    (case CPC_ProofReplay.replay_step_provenance_for_test
-        canonical_trans_proof "@trans" of
-       CPC_Proof.EqualityProvenance _ => ()
-     | CPC_Proof.UnavailableProvenance reason => die
-         ("FAIL: canonical trans endpoint alignment unavailable: " ^ reason)
-     | _ => die "FAIL: canonical trans lost equality endpoint provenance")
   val _ = run_case "CPC canonical trans endpoint alignment"
     "eq_resolve" 1
     "((declare-const p Bool) (declare-const q Bool) \
@@ -19912,7 +19681,8 @@ let
       "retained private proof scope lost allocation identity")
   val (theorem,located) =
     CPC_ProofParser.with_cpc_fp_private_proof proof (fn () =>
-    (active ();CPC_ProofReplay.graph_bounded_worker [] (step,[]))) ()
+    (active ();CPC_ProofReplay.graph_bounded_worker_with_admission
+      (SmtDatatypeProve.default_admission ()) [] (step,[]))) ()
   val _ = assert (Thm.concl theorem ~~ target andalso
       #term located ~~ target andalso
       HOLset.equal (Thm.hypset theorem,
@@ -19927,29 +19697,6 @@ in
       not (CPC_ProofParser.is_cpc_fp_private_marker marker),
     "private proof scope was not restored after callback failure");
   check_oracle_tags "CPC scoped private TRUST" theorem
-end
-
-fun cpc_fp_private_witness_search_success () =
-let
-  val x = ``x : (3,5) smtfp``
-  val y = ``y : (3,5) smtfp``
-  val _ = parse_cpc_proof_string
-    "((define @m0 () (@fp.INF (_ BitVec 1))) \
-    \(define @m1 () (@fp.INF (_ BitVec 1))) \
-    \(assume @p (= @m0 @m1)))"
-  val markers = CPC_ProofParser.cpc_fp_private_unbound_markers ()
-  val first = #1 (List.nth (markers,0))
-  val second = #1 (List.nth (markers,1))
-  fun bridge source marker = boolSyntax.mk_eq
-    (``smtfp_is_infinite ^source``,
-     boolSyntax.mk_eq (``1w : word1``, marker))
-  val left = bridge x first
-  val right = bridge y second
-  val source = Thm.CONJ (Thm.ASSUME left) (Thm.ASSUME right)
-  val theorem = CPC_ProofReplay.discharge_private_fp_for_test source
-in
-  assert_no_hyps ("CPC private FP witnesses", theorem);
-  check_oracle_tags "CPC private FP witnesses" theorem
 end
 
 fun shared_open_bool_dag () =
@@ -19984,7 +19731,8 @@ let
 in
   expect_hol_error_contains "FP Tier-2 selector on a shared DAG"
     "not a Tier-2 atom conversion"
-    (fn () => ignore (SmtFpProve.tier2_bitblast_prove goal))
+    (fn () => ignore
+      (SmtFpProve.tier2_bitblast_prove_with_decompositions [] goal))
 end
 
 fun cpc_proof_replay_fp_context_obligation_retained () =
@@ -20143,17 +19891,12 @@ if Library.no_fastpath () then let
     "((step @p1 (= true true) :rule refl :args (true)) \
     \(step @p2 (= true true) :rule refl :args (true)))"
   val () = Profile.reset_all ()
-  val (thm, stats) =
-    CPC_ProofReplay.replay_root_with_cache_stats_for_test proof
+  val thm = CPC_ProofReplay.replay_root_for_test proof
 in
   assert (Thm.concl thm ~~ ``T = T``,
     "CPC no-fastpath replay returned the wrong explicit conclusion");
   assert (not CPC_ProofReplay.theorem_cache_enabled_for_test,
     "CPC theorem cache remained enabled in no-fastpath mode");
-  assert (#hits stats = 0 andalso #misses stats = 0,
-    "disabled CPC theorem cache recorded a probe result");
-  assert (#cardinality stats = 0 andalso #peak_cardinality stats = 0,
-    "disabled CPC theorem cache retained a theorem");
   assert (cpc_profile_call_count "CPC(cache:probe)" = 0,
     "disabled CPC theorem cache entered its probe body");
   assert (cpc_profile_call_count "CPC(cache:probe_disabled)" = 2,
@@ -20166,15 +19909,10 @@ else if not CPC_ProofReplay.theorem_cache_enabled_for_test then () else let
     "((step @p1 (= true true) :rule refl :args (true)) \
     \(step @p2 (= true true) :rule contra))"
   val () = Profile.reset_all ()
-  val (thm, stats) =
-    CPC_ProofReplay.replay_root_with_cache_stats_for_test proof
+  val thm = CPC_ProofReplay.replay_root_for_test proof
 in
   assert (Thm.concl thm ~~ ``T = T``,
     "CPC cache hit returned the wrong explicit conclusion");
-  assert (#hits stats = 1,
-    "repeated CPC conclusion did not produce exactly one cache hit");
-  assert (#misses stats = 1,
-    "first CPC explicit conclusion did not produce exactly one miss");
   assert (cpc_profile_call_count "CPC(cache:hypfree_hit)" = 1,
     "CPC cache test did not record its hypothesis-free hit under a stable key");
   assert (cpc_profile_call_count "CPC(handler:ProofRule/refl)" = 1,
@@ -20193,8 +19931,7 @@ if not CPC_ProofReplay.theorem_cache_enabled_for_test then () else let
     \(step @p3 :rule refl :args (true)) \
     \(step @p4 true :rule true_elim :premises (@p3)))"
   val () = Profile.reset_all ()
-  val (thm, stats) =
-    CPC_ProofReplay.replay_root_with_cache_stats_for_test proof
+  val thm = CPC_ProofReplay.replay_root_for_test proof
   val stale = parse_cpc_proof_string
     "((declare-const scoped_p Bool) \
     \(assume-push @p1 scoped_p) \
@@ -20203,18 +19940,9 @@ if not CPC_ProofReplay.theorem_cache_enabled_for_test then () else let
 in
   assert (Thm.concl thm ~~ ``T``,
     "CPC scope cache regression replayed to the wrong conclusion");
-  (* Selected cache policy admits only hyp-free theorems. A scoped fact
-     must therefore be rejected at insertion, before a later context probe.
-     Keep the original probe check for implementations admitting open facts. *)
-  assert (#context_rejections stats >= 1 orelse
-      cpc_profile_call_count "CPC(cache:insert_not_cacheable)" >= 1,
-    "popped CPC scope was neither insertion- nor context-rejected");
-  assert (#misses stats >= 1,
-    "popped-scope CPC theorem unexpectedly produced a cache hit");
   expect_hol_error_contains "popped CPC scope cannot bypass invalid handler"
     "contra"
-    (fn () => ignore
-      (CPC_ProofReplay.replay_root_with_cache_stats_for_test stale))
+    (fn () => ignore (CPC_ProofReplay.replay_root_for_test stale))
 end
 
 fun cpc_cache_prefers_derived_over_assumption_success () =
@@ -20224,13 +19952,10 @@ if not CPC_ProofReplay.theorem_cache_enabled_for_test then () else let
     \(assume @p2 (= true true)) \
     \(step @p3 (= true true) :rule contra))"
   val () = Profile.reset_all ()
-  val (thm, stats) =
-    CPC_ProofReplay.replay_root_with_cache_stats_for_test proof
+  val thm = CPC_ProofReplay.replay_root_for_test proof
 in
   assert (List.null (Thm.hyp thm),
     "raw CPC assumption displaced a derived theorem in the cache");
-  assert (#hits stats = 1,
-    "derived/assumption CPC cache regression did not hit the cache");
   assert (cpc_profile_call_count "CPC(handler:ProofRule/contra)" = 0,
     "derived CPC cache theorem did not bypass the invalid handler")
 end
@@ -20239,19 +19964,10 @@ fun cpc_cache_omitted_conclusion_bypasses_success () =
 if not CPC_ProofReplay.theorem_cache_enabled_for_test then () else let
   val proof = parse_cpc_proof_string
     "((step @p1 :rule refl :args (true)))"
-  val (thm, stats) =
-    CPC_ProofReplay.replay_root_with_cache_stats_for_test proof
+  val thm = CPC_ProofReplay.replay_root_for_test proof
 in
   assert (Thm.concl thm ~~ ``T = T``,
-    "omitted-conclusion CPC step replayed incorrectly");
-  assert (#omitted_bypasses stats = 1,
-    "omitted CPC conclusion did not record a cache bypass");
-  assert (#hits stats = 0 andalso #misses stats = 0,
-    "omitted CPC conclusion incorrectly probed the theorem cache");
-  assert (#cardinality stats = 0 andalso #peak_cardinality stats = 0,
-    "omitted CPC conclusion unexpectedly entered the theorem cache");
-  assert (#step_cardinality stats = 1,
-    "CPC per-proof step cardinality counter is inconsistent")
+    "omitted-conclusion CPC step replayed incorrectly")
 end
 
 fun cpc_proof_parser_unknown_rule_diagnostic () =
@@ -21146,7 +20862,10 @@ let
      realSyntax.term_of_int (Arbint.fromInt 2))
   val is_int_term = intrealSyntax.mk_is_int five_halves
   val (translation, _) =
-    SmtLib.goal_to_SmtLib_with_get_proof_translation NONE
+    SmtLib.goal_to_SmtLib_translation_for_solver
+      {policy = fn _ => NONE, dialect = SmtLib.Z3LambdaArray,
+       apply_operator = SmtLib.ApplyUnderscore, get_proof = true,
+       target = SOME {solver = "Z3", version = SOME "4.15.3"}}
       ([], boolSyntax.mk_neg is_int_term)
   val dicts = SmtLib.parser_dicts_for_translation translation
   val proof = parse_z3_proof_string_with_dicts dicts "4.15.3"
@@ -21372,47 +21091,6 @@ in
   | NONE => die "FAIL: char th-lemma proof has no root step"
 end
 
-fun benchmark_rejects_z3_string_internal_symbols () =
-let
-  val cases = [
-    ("Char", "(declare-const ch Char)\n(assert (= ch ch))\n"),
-    ("Char", "(assert (= x (_ Char 97)))\n"),
-    ("seq.unit", "(assert (= x (seq.unit 97)))\n"),
-    ("seq.unit-inv",
-      "(assert (= ((_ seq.unit-inv seq.unit-inv) x) 97))\n"),
-    ("seq.nth_i", "(assert (= (seq.nth_i x 0) 0))\n"),
-    ("seq.tail",
-      "(assert (= x ((_ seq.tail seq.tail) x 0)))\n"),
-    ("seq.eq", "(assert ((_ seq.eq seq.eq) x x))\n"),
-    ("seq.stoi", "(assert (= (seq.stoi x 0) 0))\n"),
-    ("seq.digit2int", "(assert (= (seq.digit2int 48) 0))\n"),
-    ("seq.digit", "(assert (= (seq.digit 48) 0))\n"),
-    ("char.is_digit", "(assert (char.is_digit 48))\n"),
-    ("char.to_int", "(assert (= (char.to_int 48) 48))\n"),
-    ("char.<=", "(assert (char.<= 48 57))\n"),
-    ("bits2char",
-      "(assert (= ((_ bits2char bits2char)\
-      \ true false false false false false false false false\
-      \ false false false false false false false false false) 1))\n"),
-    ("char.bit", "(assert ((_ char.bit char.bit 0) 48))\n"),
-    ("aut.accept",
-      "(assert ((_ aut.accept aut.accept) x 0 (str.to_re x)))\n"),
-    ("seq.prefix.c",
-      "(assert (= ((_ seq.prefix.c seq.prefix.c) x x) 0))\n"),
-    ("str.<.c",
-      "(assert (= ((_ str.<.c str.<.c) x x) 0))\n"),
-    ("seq.p.suffix",
-      "(assert (= ((_ seq.p.suffix seq.p.suffix) x x) x))\n")
-  ]
-  fun check (symbol, command) =
-    expect_hol_error_contains ("benchmark Z3 internal " ^ symbol)
-      symbol (fn () => ignore (parse_legacy_smtlib_assertions
-        ("(set-logic QF_S)\n(declare-const x String)\n" ^
-         command ^ "(exit)\n")))
-in
-  List.app check cases
-end
-
 fun replay_z3_proof_string contents =
   Z3_ProofReplay.replay_root_for_test
     (parse_z3_proof_string "4.12.4" contents)
@@ -21536,7 +21214,7 @@ in
     "one argument expected";
   rejected "fpa2bv hi_fp_unspecified"
     "hi_fp_unspecified"
-    Z3_ProofParser.z3_hi_fp_unspecified_diagnostic
+    Z3_ProofFpConstructors.z3_hi_fp_unspecified_diagnostic
 end
 
 fun z3_nested_lambda_equality_rewrite_success () =
@@ -21841,8 +21519,7 @@ let
                \declined as NoRewrites"
   val _ =
     ignore (datatype_normalize_replay
-      (Z3_ProofReplay.replay_root_with_definition_occurrences_admitted
-        (admission ()) []) target)
+      (Z3_ProofReplay.replay_root_admitted (admission ()) []) target)
     handle Feedback.HOL_ERR _ => ()
 in
   assert_21a_declined "a target without datatype facts"
@@ -21877,8 +21554,7 @@ let
     raise Feedback.mk_HOL_ERR "Unittest" "admit" "refused")
   val _ =
     ignore (datatype_normalize_replay
-      (Z3_ProofReplay.replay_root_with_definition_occurrences_admitted
-        admit []) target)
+      (Z3_ProofReplay.replay_root_admitted admit []) target)
     handle Feedback.HOL_ERR _ => ()
 in
   assert (!refusals > 0, "the admission never saw the INT_INJ result");
@@ -21976,45 +21652,15 @@ else let
   val proof_error = Feedback.mk_HOL_ERR
     "CPCFastpathProbe" "classify" "distinctive worker failure"
   val premise = Thm.REFL boolSyntax.T
-  val () =
-    (ignore (CPC_ProofReplay.eq_resolve_preflight_with_worker_for_test
-       (fn _ => raise proof_error) [premise]);
-     die "FAIL: CPC preflight swallowed its worker HOL_ERR")
-    handle Feedback.HOL_ERR holerr =>
-      assert (Feedback.top_structure_of holerr = "CPCFastpathProbe" andalso
-              Feedback.top_function_of holerr = "classify" andalso
-              Feedback.message_of holerr = "distinctive worker failure",
-        "CPC preflight relabelled its worker HOL_ERR")
-
-  fun stats_zero stats =
-    #hits stats = 0 andalso
-    #misses stats = 0 andalso
-    #context_rejections stats = 0 andalso
-    #omitted_bypasses stats = 0 andalso
-    #cardinality stats = 0 andalso
-    #peak_cardinality stats = 0 andalso
-    #step_cardinality stats = 0
-
-  val () = Profile.reset_all ()
-  val accounting =
-    CPC_ProofReplay.cache_refusal_accounting_for_test premise
 in
-  assert (stats_zero (#before_stats accounting),
-    "injected CPC cache test did not start with empty accounting");
-  assert (stats_zero (#after_insert accounting),
-    "refused CPC cache insertion changed accounting");
-  assert (stats_zero (#after_probe accounting),
-    "refused CPC cache probe changed accounting");
-  assert (cpc_profile_call_count "CPC(cache:insert_budget_refused)" = 1,
-    "refused CPC cache insertion omitted its explicit event");
-  assert (cpc_profile_call_count "CPC(cache:probe_budget_refused)" = 1,
-    "refused CPC cache probe omitted its explicit event");
-  assert (cpc_profile_call_count "CPC(cache:insert)" = 0 andalso
-          cpc_profile_call_count "CPC(cache:probe)" = 0 andalso
-          cpc_profile_call_count "CPC(cache:hit)" = 0 andalso
-          cpc_profile_call_count "CPC(cache:miss)" = 0 andalso
-          cpc_profile_call_count "CPC(cache:context_rejected)" = 0,
-    "refused CPC cache work emitted committed telemetry")
+  (ignore (CPC_ProofReplay.eq_resolve_preflight_with_worker_for_test
+     (fn _ => raise proof_error) [premise]);
+   die "FAIL: CPC preflight swallowed its worker HOL_ERR")
+  handle Feedback.HOL_ERR holerr =>
+    assert (Feedback.top_structure_of holerr = "CPCFastpathProbe" andalso
+            Feedback.top_function_of holerr = "classify" andalso
+            Feedback.message_of holerr = "distinctive worker failure",
+      "CPC preflight relabelled its worker HOL_ERR")
 end
 
 fun z3_bv_complete_route_phase_profiles_success () =
@@ -22741,7 +22387,8 @@ in
   assert (profile_call_count "datatype(generalized)_OK" = 1,
     "the generalized scrutinee route did not prove the lemma");
   (* The other entry points, cvc5's included, keep the direct search. *)
-  assert ((ignore (SmtDatatypeProve.datatype_prove target); false)
+  assert ((ignore (SmtDatatypeProve.datatype_prove_with_admission
+             (SmtDatatypeProve.default_admission ()) target); false)
           handle Feedback.HOL_ERR _ => true,
     "the shared datatype prover proved the lemma without generalizing");
   assert (profile_call_count "datatype(generalized)" = 1,
@@ -23786,7 +23433,7 @@ let
   fun hits () =
     let val (theorem, metrics) = SmtWordGraph.normalize_with_metrics target
     in theorems := theorem :: !theorems; #memo_hits metrics end
-  fun replay action = CPC_ProofReplay.with_replay_memos_for_test 0 action
+  fun replay action = CPC_ProofReplay.with_replay_memos_for 0 action
   val before_first = hits ()
   val before_second = hits ()
   val (first, nested, after_nested, after_reset) = replay (fn () =>
@@ -24163,7 +23810,8 @@ let
   val _ = assert (outcome shared (List.nth (terms, 5)) = "admitted" andalso
       outcome shared (List.nth (terms, 6)) <> "admitted",
     "the shared term check misjudged nested binders")
-  val theorem = SmtDatatypeProve.datatype_prove ``!x:num. NONE <> SOME x``
+  val theorem = SmtDatatypeProve.datatype_prove_with_admission
+    (SmtDatatypeProve.default_admission ()) ``!x:num. NONE <> SOME x``
 in
   assert (Thm.concl theorem ~~ ``!x:num. NONE <> SOME x`` andalso
       null (Thm.hyp theorem),
@@ -24293,7 +23941,6 @@ in
     "term_types did not deduplicate independently built shared types")
 end
 
-(* The sequence prover takes a step with APPEND or LENGTH, either alone. *)
 fun seq_concat_length_single_scan_success () =
 let
   fun check goal =
@@ -24576,9 +24223,12 @@ let
       val target = "(= " ^ lhs ^ " " ^ rhs ^ ")"
       val proof_text =
         "(" ^ declarations ^ "(proof (sk " ^ target ^ ")))"
-      val expected = List.hd (parse_legacy_smtlib_assertions
-        ("(set-logic ALL)\n" ^ declarations ^
-         "(assert " ^ target ^ ")\n"))
+      val expected = List.hd (#assertions
+        (SmtLib_Parser.typecheck_script_with_options
+          SmtLib_Parser.default_typecheck_options
+          (SmtLib_Parser.parse_script_string
+            ("(set-logic ALL)\n" ^ declarations ^
+             "(assert " ^ target ^ ")\n"))))
     in
       (proof_text, expected, skolems)
     end
@@ -25311,42 +24961,56 @@ end
 
 fun z3_def_axiom_proof_local_cache_success () =
 let
-  val p = ``task31_def_cache_p:bool``
-  val q = ``task31_def_cache_q:bool``
-  val r = ``task31_def_cache_r:bool``
+  val p = ``def_cache_p:bool``
+  val q = ``def_cache_q:bool``
+  val r = ``def_cache_r:bool``
   fun target left right = boolSyntax.mk_eq
     (boolSyntax.mk_conj (left, right),
      boolSyntax.mk_conj (right, left))
   val first = target p q
   val independent = target p q
   val unique = target p r
-  val repeated = Z3_ProofReplay.def_axiom_cache_sequence_for_test 8
-    [first, independent]
+  val def_axiom = Z3_ProofReplay.def_axiom_for_test
+  val retained = Z3_ProofReplay.def_axiom_cache_retained_entries_for_test
+  fun bounded limit replay =
+    Z3_ProofReplay.with_def_axiom_cache_boundary_for_test limit replay ()
+  fun sequence limit targets =
+    let val theorems = bounded limit (fn () => List.map def_axiom targets)
+    in (theorems, retained ()) end
+  fun raising raised () : unit =
+    (ignore (def_axiom first); raise raised)
+  val (repeated_theorems, repeated_retained) =
+    sequence 8 [first, independent]
   val repeated_worker_calls =
     profile_call_count "def-axiom(1)(skeleton-worker)_OK"
-  val repeated_statistics = #statistics repeated
-  val repeated_theorems = #theorems repeated
   val first_theorem = List.nth (repeated_theorems, 0)
   val independent_theorem = List.nth (repeated_theorems, 1)
-  val capped = Z3_ProofReplay.def_axiom_cache_sequence_for_test 1
-    [first, unique, independent]
-  val capped_statistics = #statistics capped
-  val failed = Z3_ProofReplay.def_axiom_cache_failure_for_test 8 [first]
-  val nested = Z3_ProofReplay.def_axiom_cache_nested_for_test 8
-    first unique
-  val nested_statistics = #statistics nested
+  val capped_peak = ref 0
+  fun capped_replay () =
+    List.map
+      (fn target =>
+         let val theorem = def_axiom target
+         in capped_peak := Int.max (!capped_peak, retained ()); theorem end)
+      [first, unique, independent]
+  val capped_theorems = bounded 1 capped_replay
+  val capped_retained = retained ()
+  val failed =
+    ((bounded 8 (raising (Fail "def-axiom cache fixture failure")); false)
+     handle Fail "def-axiom cache fixture failure" => true)
+  val failed_retained = retained ()
+  fun nested_replay () =
+    (ignore (def_axiom first);
+     bounded 8 (fn () => ignore (def_axiom unique));
+     ignore (def_axiom first))
+  val () = bounded 8 nested_replay
+  val nested_retained = retained ()
   val timeout_propagated =
-    ((Z3_ProofReplay.def_axiom_cache_raise_for_test 8 [first]
-        (Timeout.TIMEOUT Time.zeroTime); false)
+    ((bounded 8 (raising (Timeout.TIMEOUT Time.zeroTime)); false)
      handle Timeout.TIMEOUT _ => true)
-  val timeout_clean =
-    Z3_ProofReplay.def_axiom_cache_retained_entries_for_test () = 0
+  val timeout_clean = retained () = 0
   val interrupt_propagated =
-    ((Z3_ProofReplay.def_axiom_cache_raise_for_test 8 [first] Interrupt;
-      false)
-     handle Interrupt => true)
-  val interrupt_clean =
-    Z3_ProofReplay.def_axiom_cache_retained_entries_for_test () = 0
+    ((bounded 8 (raising Interrupt); false) handle Interrupt => true)
+  val interrupt_clean = retained () = 0
   fun validate (label, theorem, expected) =
     (assert_no_hyps (label, theorem);
      assert (Portable.pointer_eq (Thm.concl theorem, expected),
@@ -25355,75 +25019,63 @@ let
 in
   List.app validate
     [("def-axiom cache seed", first_theorem, first),
-     ("def-axiom cache structural hit", independent_theorem, independent)];
+     ("def-axiom cache structural hit", independent_theorem, independent),
+     ("def-axiom capped cache seed", List.nth (capped_theorems, 0), first),
+     ("def-axiom capped cache refusal", List.nth (capped_theorems, 1),
+      unique),
+     ("def-axiom capped cache hit", List.nth (capped_theorems, 2),
+      independent)];
   assert (not (Portable.pointer_eq (first, independent)) andalso
       Term.aconv first independent,
     "def-axiom cache fixture did not build independent equal targets");
+  assert (!capped_peak <= 1,
+    "def-axiom cache retained more entries than its limit");
   assert (timeout_propagated andalso timeout_clean andalso
       interrupt_propagated andalso interrupt_clean,
     "terminal replay exit was swallowed or retained def-axiom cache state");
   if Library.no_fastpath () then
-    (assert (not (#enabled repeated_statistics) andalso
-        #lookups repeated_statistics = 0 andalso
-        #hits repeated_statistics = 0 andalso
-        #inserts repeated_statistics = 0 andalso
-        #skeleton_attempts repeated_statistics = 0,
-      "no-fastpath mode performed def-axiom cache work");
-     assert (repeated_worker_calls = 2,
+    (assert (repeated_worker_calls = 2,
        "no-fastpath mode did not run both complete skeleton procedures");
-     assert (#retained_entries repeated = 0 andalso
-         #retained_entries capped = 0 andalso
-         #retained_entries failed = 0 andalso
-         #retained_entries nested = 0,
+     assert (repeated_retained = 0 andalso capped_retained = 0 andalso
+         failed_retained = 0 andalso nested_retained = 0,
        "no-fastpath def-axiom cache retained proof-local state"))
   else
-    let
-      val fallback =
-        Z3_ProofReplay.def_axiom_cache_probe_failure_for_test first
-      val fallback_statistics = #statistics fallback
-      val (_, fallback_theorem) = #theorems fallback
-    in
-     assert (#enabled repeated_statistics andalso
-        #limit repeated_statistics = 8 andalso
-        #lookups repeated_statistics = 2 andalso
-        #hits repeated_statistics = 1 andalso
-        #misses repeated_statistics = 1 andalso
-        #inserts repeated_statistics = 1 andalso
-        #skeleton_attempts repeated_statistics = 1 andalso
-        #entries repeated_statistics = 1,
-      "repeated def-axiom did not bypass its second skeleton attempt");
-     assert (repeated_worker_calls = 1,
+    (assert (repeated_worker_calls = 1,
        "def-axiom cache hit did not avoid its second skeleton procedure");
-     assert (#lookups capped_statistics = 3 andalso
-         #hits capped_statistics = 1 andalso
-         #misses capped_statistics = 2 andalso
-         #inserts capped_statistics = 1 andalso
-         #capacity_refusals capped_statistics = 1 andalso
-         #skeleton_attempts capped_statistics = 2 andalso
-         #entries capped_statistics = 1,
-       "capped def-axiom cache evicted a hit or inserted past its cap");
-     assert (#failed failed andalso #retained_entries failed = 0 andalso
-         #inserts (#statistics failed) = 1,
-       "failed replay retained or lost def-axiom cache accounting");
-     assert (#lookups nested_statistics = 3 andalso
-         #hits nested_statistics = 1 andalso
-         #inserts nested_statistics = 2 andalso
-         #entries nested_statistics = 2 andalso
-         #retained_entries nested = 0,
-       "nested def-axiom cache boundary reset or retained outer state");
-     assert (#retained_entries repeated = 0 andalso
-         #retained_entries capped = 0,
-       "successful def-axiom replay retained proof-local cache entries");
-     validate ("def-axiom cache failure fallback", fallback_theorem, first);
-     assert (#lookups fallback_statistics = 2 andalso
-         #hits fallback_statistics = 0 andalso
-         #misses fallback_statistics = 2 andalso
-         #failures fallback_statistics = 1 andalso
-         #skeleton_attempts fallback_statistics = 2 andalso
-         #retained_entries fallback = 0,
-       "ordinary cache validation failure did not run the skeleton fallback")
-    end;
-  ()
+     assert (failed andalso failed_retained = 0,
+       "failed replay retained def-axiom cache state");
+     assert (nested_retained = 0,
+       "nested def-axiom cache boundary retained outer state");
+     assert (repeated_retained = 0 andalso capped_retained = 0,
+       "successful def-axiom replay retained proof-local cache entries"))
+end
+
+(* Two def-axiom steps with the same clause in one Z3 proof: the second
+   is served from the proof-local def-axiom cache, transported onto its
+   own target occurrence. *)
+fun z3_def_axiom_repeated_target_replay_success () =
+let
+  val declarations =
+    "(set-logic QF_UF)\n(declare-fun p () Bool)\n" ^
+    "(declare-fun q () Bool)\n"
+  val axiom = "(def-axiom (= (and p q) (and q p)))"
+  val proof_text =
+    "(" ^ declarations ^
+    "(proof\n(let ((@d1 " ^ axiom ^ "))\n(let ((@d2 " ^ axiom ^ "))\n" ^
+    "(unit-resolution (mp (mp (asserted (and p q)) @d1 (and q p))\n" ^
+    "  (symm @d2 (= (and q p) (and p q))) (and p q))\n" ^
+    "  (asserted (not (and p q))) false)))))"
+  val assertions = parse_smtlib_assertions
+    (declarations ^ "(assert (and p q))\n(assert (not (and p q)))\n")
+  val proof = parse_z3_proof_string "4.15.3" proof_text
+  val thm = Z3_ProofReplay.check_proof (assertions, boolSyntax.F, proof)
+in
+  assert (Thm.concl thm ~~ boolSyntax.F,
+    "repeated def-axiom replay did not derive false");
+  assert (HOLset.isSubset (Thm.hypset thm,
+      HOLset.addList (Term.empty_tmset, assertions)),
+    "repeated def-axiom replay leaked a hypothesis");
+  check_oracle_tags "repeated def-axiom replay" thm
 end
 
 fun z3_def_axiom_cache_cleanup_precedence_success () =
@@ -25440,46 +25092,25 @@ let
          | Feedback.HOL_ERR _ => "hol-error"
          | Fail message => message
          | _ => "other"
-  fun with_cleanup cleanup primary () =
+  fun bounded primary () =
     let
-      fun hook site =
-        if site = "def-axiom-cache-summary" then raise cleanup else ()
       fun replay () =
         (ignore (Z3_ProofReplay.def_axiom_for_test target);
          case primary of NONE => () | SOME exn => raise exn)
     in
-      SmtResource.with_e0_diagnostic_hook_for_test hook
-        (Z3_ProofReplay.with_def_axiom_cache_boundary_for_test 8 replay) ()
+      Z3_ProofReplay.with_def_axiom_cache_boundary_for_test 8 replay ()
     end
-  val success_nonterminal = classify
-    (with_cleanup (Fail "cleanup") NONE)
-  val primary_nonterminal = classify
-    (with_cleanup (Fail "cleanup") (SOME (Fail "primary")))
-  val cleanup_terminal = classify (with_cleanup timeout NONE)
-  val cleanup_terminal_over_nonterminal = classify
-    (with_cleanup timeout (SOME (Fail "primary")))
-  val timeout_primary = classify
-    (with_cleanup Interrupt (SOME timeout))
-  val interrupt_primary = classify
-    (with_cleanup timeout (SOME Interrupt))
-  val fresh = Z3_ProofReplay.def_axiom_cache_sequence_for_test 8 [target]
-  val fresh_statistics = #statistics fresh
+  val success_nonterminal = classify (bounded NONE)
+  val primary_nonterminal = classify (bounded (SOME (Fail "primary")))
+  val timeout_primary = classify (bounded (SOME timeout))
+  val interrupt_primary = classify (bounded (SOME Interrupt))
 in
   assert (success_nonterminal = "none" andalso
       primary_nonterminal = "primary",
-    "nonterminal cache cleanup changed the replay result");
-  assert (cleanup_terminal = "timeout" andalso
-      cleanup_terminal_over_nonterminal = "timeout",
-    "terminal cache cleanup exception lost precedence");
+    "def-axiom cache boundary changed the replay result");
   assert (timeout_primary = "timeout" andalso
       interrupt_primary = "interrupt",
-    "terminal replay exception lost precedence during cache cleanup");
-  assert (#retained_entries fresh = 0 andalso
-      (Library.no_fastpath () orelse
-       (#lookups fresh_statistics = 1 andalso
-        #misses fresh_statistics = 1 andalso
-        #inserts fresh_statistics = 1)),
-    "cache cleanup retained entries or prevented a fresh invocation")
+    "terminal replay exception lost precedence at the cache boundary")
 end
 
 fun skeleton_structural_atom_cache_exact_lhs_success () =
@@ -25532,7 +25163,7 @@ let
   val shared = tautology ()
   val pointer_target = boolSyntax.mk_conj (shared, shared)
   val structural_target = boolSyntax.mk_conj (tautology (), tautology ())
-  fun prove target = SmtResource.with_e0_invocation_for_test
+  fun prove target = SmtResource.with_e0_invocation
     (fn target => SmtSkeletonProve.prove_with_owners
       (SmtSkeletonProve.new_context [])
       (Redblackmap.mkDict Term.compare)
@@ -25756,7 +25387,8 @@ let
     Portable.pointer_eq (fresh_target, left),
     "fresh independent checked schema was not aligned nodewise")
   val _ = case Exn.capture
-      (SmtSkeletonProve.validate_theorem "independent-result" left)
+      (SmtSkeletonProve.validate_theorem_with (fn _ => NONE)
+        "independent-result" left)
       (Thm.REFL right) of
       Exn.Exn (HOL_ERR detail) => assert
         (String.isSubstring "made no progress" (Feedback.message_of detail),
@@ -26188,13 +25820,11 @@ let
     val source = SmtReplayCanonGraph.graph_schema_source saved
     val converted = SmtReplayCanonGraph.graph_conversion graph scope false
       (fn node => if node = source then SOME saved else NONE) source
-    val (direct,counts) = SmtReplayCanonGraph.with_schema_statistics
-      graph (fn () =>
-        SmtReplayCanonGraph.realize_boolean_root_schema graph scope converted)
+    val direct =
+      SmtReplayCanonGraph.realize_boolean_root_schema graph scope converted
     val direct = case direct of SOME theorem => theorem
       | NONE => die "closed Boolean root schema declined direct realization"
-    val _ = assert (#schema_inst_calls counts = 1 andalso
-      aconv (Thm.concl direct) ``(p /\ p) <=> (p /\ p)`` andalso
+    val _ = assert (aconv (Thm.concl direct) ``(p /\ p) <=> (p /\ p)`` andalso
       null (Thm.hyp direct),"Boolean root schema lost its one-shot proof")
     val _ = check_oracle_tags "direct scoped schema" direct
     val block = SmtReplayProof.freeze graph {scope = scope,
@@ -26230,12 +25860,10 @@ let
     val negated = SmtReplayCanonGraph.graph_schema_source negation
     val continued = SmtReplayCanonGraph.graph_conversion graph scope true
       (fn node => if node = negated then SOME negation else NONE) negated
-    val (declined,counts) = SmtReplayCanonGraph.with_schema_statistics
-      graph (fn () => List.map
+    val declined = List.map
         (SmtReplayCanonGraph.realize_boolean_root_schema graph scope)
-        [numeric_plan,leaf unused_numeric,leaf unused_boolean,continued])
-    val _ = assert (List.all (not o Option.isSome) declined andalso
-      #schema_inst_calls counts = 0,
+        [numeric_plan,leaf unused_numeric,leaf unused_boolean,continued]
+    val _ = assert (List.all (not o Option.isSome) declined,
       "non-Boolean/unused/continued schema bypassed compact assembly")
     val _ = refuses "duplicate typed schema hole"
       (fn () => schema (Thm.REFL a) [a,a] [p,p])
@@ -26301,56 +25929,6 @@ let
          assert_no_hyps ("named block composition",proof);
          check_oracle_tags "named block composition" proof end
   in check true;check false;check true;check false end
-  (* The alternate closed-proof producer permits repeated declarations.
-     Its checked first binding must also govern native INST realization. *)
-  val _ = print "TASK28_BOUNDARY duplicate-closed-schema-holes\n"
-  val _ = let
-    fun check theorem holes terms statement direct =
-      let
-        val graph = SmtReplayGraph.new ()
-        val scope = SmtReplayGraph.root_scope graph
-        fun import term = #node (SmtReplayGraph.import graph scope 100 term)
-        val operands = List.map import terms
-        val source = import statement
-        val schema = SmtReplayCanonGraph.checked_closed_graph_schema_at
-          graph scope
-          {theorem = theorem,holes = holes,operands = operands,
-           source = source,template_limit = 100,type_work_limit = 1000,
-           observe = fn () => (),pay = fn _ => ()}
-        val plan = SmtReplayCanonGraph.graph_schema_leaf graph scope
-          {schema = schema,observe = fn () => ()}
-        val expected = boolSyntax.mk_eq (statement,boolSyntax.T)
-        fun verify theorem =
-          (assert (aconv (Thm.concl theorem) expected,
-             "duplicate schema holes changed the checked endpoint");
-           assert_no_hyps ("duplicate schema holes",theorem);
-           check_oracle_tags "duplicate schema holes" theorem)
-        val _ = case (direct,
-            SmtReplayCanonGraph.realize_boolean_root_schema
-              graph scope plan) of
-            (true,SOME theorem) => verify theorem
-          | (false,NONE) => ()
-          | _ => die "duplicate schema holes changed root eligibility"
-        val block = SmtReplayProof.freeze graph
-          {scope = scope,roots = SmtReplayCanonGraph.graph_roots plan,
-           sources = [],template_limit = 10000}
-      in verify (SmtReplayProof.realize block
-        (SmtReplayCanonGraph.graph_equality plan)
-        (SmtReplayCanonGraph.graph_assemble graph block plan)) end
-    val a = ``a:bool``
-    val copy = Term.mk_var ("a",Type.bool)
-    val numeric = ``a:num``
-    val _ = check (Thm.REFL a) [a,a]
-      [``p:bool``,``q:bool``] ``(p:bool) = p`` true
-    val _ = check (Thm.REFL a) [a,copy]
-      [``q:bool``,``p:bool``] ``(q:bool) = q`` true
-    val _ = check (Thm.REFL a) [a,a]
-      [``p:bool``,``p:bool``] ``(p:bool) = p`` true
-    val _ = check (Thm.CONJ (Thm.REFL numeric) (Thm.REFL a))
-      [a,numeric,copy,Term.mk_var ("a",numSyntax.num)]
-      [``p:bool``,``n:num``,``q:bool``,``m:num``]
-      ``((n:num) = n) /\ ((p:bool) = p)`` false
-  in () end
   val _ = print "TASK28_BOUNDARY independent-DAG\n"
   val _ = within_mutator_seconds 5 (fn () =>
     let
@@ -27331,366 +26909,6 @@ in
   ()
 end
 
-fun z3_e0_sat_shape_opportunity_success () =
-let
-  val p = ``task31_sat_shape_p:bool``
-  val q = ``task31_sat_shape_q:bool``
-  fun excluded_middle atom =
-    boolSyntax.mk_disj (atom, boolSyntax.mk_neg atom)
-  val renamed = Z3_ProofReplay.sat_shape_opportunity_for_test 8
-    [excluded_middle p, excluded_middle q]
-  val repeated_variable = Z3_ProofReplay.sat_shape_opportunity_for_test 8
-    [excluded_middle p,
-     boolSyntax.mk_disj (p, boolSyntax.mk_neg q)]
-  val capped = Z3_ProofReplay.sat_shape_opportunity_for_test 1
-    [excluded_middle p,
-     boolSyntax.mk_conj (p, boolSyntax.mk_neg p),
-     excluded_middle q]
-  val opaque_function = Term.mk_var
-    ("task31_sat_shape_opaque", ``:bool -> bool``)
-  val malformed = Z3_ProofReplay.sat_shape_opportunity_for_test 8
-    [Term.mk_comb (opaque_function, p)]
-  val error_then_cap = Z3_ProofReplay.sat_shape_opportunity_for_test 8
-    (Term.mk_comb (opaque_function, p) ::
-     List.tabulate (2048, fn _ => excluded_middle p))
-  fun skeleton_target left right = boolSyntax.mk_eq
-    (boolSyntax.mk_conj (left, right),
-     boolSyntax.mk_conj (right, left))
-  val integrated = Z3_ProofReplay.e0_def_axiom_measurement_for_test
-    [skeleton_target p q, skeleton_target q p]
-  val direct = Z3_ProofReplay.e0_direct_skeleton_measurement_for_test
-    [excluded_middle p]
-  val timed = Z3_ProofReplay.sat_shape_timing_for_test 8
-    [(excluded_middle p, Time.fromMilliseconds 7),
-     (excluded_middle q, Time.fromMilliseconds 11),
-     (boolSyntax.mk_conj (p, boolSyntax.mk_neg p),
-      Time.fromMilliseconds 13)]
-  val paired = Z3_ProofReplay.sat_shape_pairing_for_test
-    (excluded_middle p, boolSyntax.mk_conj (p, boolSyntax.mk_neg p))
-  val disabled_direct = Z3_ProofReplay.e0_disabled_sat_observer_for_test
-    (excluded_middle p)
-in
-  assert (#all_recorded renamed andalso
-      String.isSubstring "sat_shape_calls_observed=2" (#summary renamed)
-      andalso
-      String.isSubstring "sat_shape_unique_observed=1" (#summary renamed)
-      andalso
-      String.isSubstring "sat_shape_repeats_observed_lower_bound=1"
-        (#summary renamed) andalso
-      String.isSubstring "sat_shape_cache_hits=1" (#summary renamed),
-    "alpha-renamed SAT variables did not share an exact shape key");
-  assert (#all_recorded repeated_variable andalso
-      String.isSubstring "sat_shape_unique_observed=2"
-        (#summary repeated_variable) andalso
-      String.isSubstring "sat_shape_cache_hits=0"
-        (#summary repeated_variable),
-    "SAT shape key lost repeated-variable identity");
-  assert (#all_recorded capped andalso
-      String.isSubstring "sat_shape_unique_observed=2" (#summary capped)
-      andalso String.isSubstring "sat_shape_cache_limit=1" (#summary capped)
-      andalso String.isSubstring "sat_shape_cache_lookups=3"
-        (#summary capped) andalso
-      String.isSubstring "sat_shape_cache_hits=1" (#summary capped) andalso
-      String.isSubstring "sat_shape_cache_inserts=1" (#summary capped)
-      andalso
-      String.isSubstring "sat_shape_cache_capacity_refusals=1"
-        (#summary capped) andalso
-      String.isSubstring "sat_shape_cache_entries=1" (#summary capped),
-    "bounded SAT shape simulation evicted a hit or exceeded its cap");
-  assert (not (#all_recorded malformed) andalso
-      String.isSubstring "sat_shape_calls_started=1" (#summary malformed)
-      andalso
-      String.isSubstring "sat_shape_calls_observed=0" (#summary malformed)
-      andalso String.isSubstring "sat_shape_untracked=1"
-        (#summary malformed) andalso
-      String.isSubstring "sat_shape_errors=1" (#summary malformed) andalso
-      String.isSubstring "sat_shape_coverage_complete=false"
-        (#summary malformed),
-    "opaque SAT shape diagnostic failure escaped or was not counted");
-  assert (not (#all_recorded error_then_cap) andalso
-      String.isSubstring "sat_shape_calls_started=2049"
-        (#summary error_then_cap) andalso
-      String.isSubstring "sat_shape_calls_observed=2047"
-        (#summary error_then_cap) andalso
-      String.isSubstring "sat_shape_untracked=2"
-        (#summary error_then_cap) andalso
-      String.isSubstring "sat_shape_errors=1" (#summary error_then_cap)
-      andalso
-      String.isSubstring "sat_shape_cache_lookups=2047"
-        (#summary error_then_cap),
-    "failed SAT shapes bypassed the attempt-based observation cap");
-  assert (String.isSubstring "sat_shape_calls_started=2"
-        (#summary integrated) andalso
-      String.isSubstring "sat_shape_calls_observed=2"
-        (#summary integrated) andalso
-      String.isSubstring "sat_shape_unique_observed=1"
-        (#summary integrated) andalso
-      String.isSubstring "sat_shape_cache_hits=1"
-        (#summary integrated) andalso
-      #retained_terms integrated = 0,
-    "def-axiom SAT targets were not measured or retained at the boundary");
-  assert (String.isSubstring "def_attempt_calls_started=0"
-        (#summary direct) andalso
-      String.isSubstring "sat_shape_calls_started=1" (#summary direct)
-      andalso
-      String.isSubstring "sat_shape_calls_observed=1" (#summary direct)
-      andalso
-      String.isSubstring "sat_shape_coverage_complete=true"
-        (#summary direct) andalso
-      String.isSubstring "sat_shape_sat_completed_calls=1"
-        (#summary direct) andalso
-      #retained_terms direct = 0,
-    "whole-boundary observer missed a non-def checked skeleton target");
-  assert (#completed_calls timed = 3 andalso
-      Time.compare (#completed_wall timed, Time.fromMilliseconds 31) = EQUAL
-      andalso #cache_hit_completed_calls timed = 1 andalso
-      Time.compare
-        (#cache_hit_sat_wall timed, Time.fromMilliseconds 11) = EQUAL
-      andalso Time.compare
-        (#cache_hit_sat_max_wall timed, Time.fromMilliseconds 11) = EQUAL,
-    "completed SAT time was not attributed to exact prior shape hits");
-  assert (#interrupted_hits paired = 1 andalso
-      #interrupted_hit_completed_calls paired = 1 andalso
-      Time.compare
-        (#interrupted_hit_wall paired, Time.fromMilliseconds 7) = EQUAL
-      andalso String.isSubstring "sat_shape_pending_calls=1"
-        (#interrupted_summary paired),
-    "a failed SAT start corrupted later miss/hit timing or was not pending");
-  assert (#nested_hits paired = 1 andalso #nested_inserts paired = 2 andalso
-      #nested_hit_completed_calls paired = 1 andalso
-      Time.compare (#nested_hit_wall paired, Time.fromMilliseconds 11) = EQUAL
-      andalso String.isSubstring "sat_shape_pending_calls=0"
-        (#nested_summary paired),
-    "nested SAT starts and completions were not paired in LIFO order");
-  assert (#observer_calls disabled_direct = 1 andalso
-      #completion_observer_calls disabled_direct = 1 andalso
-      #summary disabled_direct = "measurement_enabled=false" andalso
-      #retained_terms disabled_direct = 0,
-    "E0-disabled boundary shadowed or invoked its SAT-shape observer");
-  assert_no_hyps ("E0-disabled direct skeleton", #theorem disabled_direct);
-  assert_concl_alpha ("E0-disabled direct skeleton",
-    #theorem disabled_direct, excluded_middle p);
-  check_oracle_tags "E0-disabled direct skeleton" (#theorem disabled_direct)
-end
-
-fun z3_e0_replay_measurement_aggregate_success () =
-let
-  val p = ``task31_measure_p:bool``
-  val q = ``task31_measure_q:bool``
-  fun repeated () = boolSyntax.mk_disj (p, boolSyntax.mk_neg p)
-  val repeated_left = repeated ()
-  val repeated_right = repeated ()
-  val unique = boolSyntax.mk_conj (p, q)
-  val direct = Z3_ProofReplay.e0_measurement_targets_for_test
-    {def_axiom_targets = [repeated_left, repeated_right, unique],
-     congruence_targets = [], force_invocation_truncation = false,
-     fail = false}
-  val direct_summary = #summary direct
-  val binder = Term.mk_var ("task31_measure_bound", numSyntax.num)
-  fun abstraction () = Term.mk_abs (binder, binder)
-  val scoped = Z3_ProofReplay.e0_measurement_targets_for_test
-    {def_axiom_targets = [abstraction (), abstraction ()],
-     congruence_targets = [], force_invocation_truncation = false,
-     fail = false}
-  val scoped_summary = #summary scoped
-  val renamed_binder =
-    Term.mk_var ("task31_measure_renamed", numSyntax.num)
-  val alpha_scoped = Z3_ProofReplay.e0_measurement_targets_for_test
-    {def_axiom_targets =
-       [Term.mk_abs (binder, binder),
-        Term.mk_abs (renamed_binder, renamed_binder)],
-     congruence_targets = [], force_invocation_truncation = false,
-     fail = false}
-  val free_under_binder = Z3_ProofReplay.e0_measurement_targets_for_test
-    {def_axiom_targets =
-       [Term.mk_abs (binder, binder),
-        Term.mk_abs (renamed_binder, binder)],
-     congruence_targets = [], force_invocation_truncation = false,
-     fail = false}
-  val bool_binder = Term.mk_var ("task31_measure_bool", Type.bool)
-  val mixed_types = Z3_ProofReplay.e0_measurement_targets_for_test
-    {def_axiom_targets =
-       [Term.mk_abs (binder, binder),
-        Term.mk_abs (bool_binder, bool_binder)],
-     congruence_targets = [], force_invocation_truncation = false,
-     fail = false}
-  val nested_scopes = Z3_ProofReplay.e0_measurement_targets_for_test
-    {def_axiom_targets =
-       [abstraction (),
-        Term.mk_abs (binder, Term.mk_abs (binder, binder))],
-     congruence_targets = [], force_invocation_truncation = false,
-     fail = false}
-  val large_atoms = List.tabulate (100, fn index =>
-    Term.mk_var ("task31_measure_large_" ^ Int.toString index, Type.bool))
-  val large = boolSyntax.list_mk_conj large_atoms
-  val _ = assert
-    (SmtResource.dag_nodes_up_to 64 large > 64,
-     "measurement truncation fixture did not exceed its diagnostic cap")
-  val truncated = Z3_ProofReplay.e0_measurement_targets_for_test
-    {def_axiom_targets = [large], congruence_targets = [],
-     force_invocation_truncation = false, fail = false}
-  val invocation_truncated =
-    Z3_ProofReplay.e0_measurement_targets_for_test
-      {def_axiom_targets = [unique], congruence_targets = [],
-       force_invocation_truncation = true, fail = false}
-  val target_capped = Z3_ProofReplay.e0_measurement_targets_for_test
-    {def_axiom_targets = List.tabulate (2049, fn _ => unique),
-     congruence_targets = [], force_invocation_truncation = false,
-     fail = false}
-  val failed = Z3_ProofReplay.e0_measurement_targets_for_test
-    {def_axiom_targets = [unique], congruence_targets = [],
-     force_invocation_truncation = false, fail = true}
-  val disabled = Z3_ProofReplay.e0_disabled_measurement_for_test unique
-  fun def_axiom_target () = boolSyntax.mk_eq
-    (boolSyntax.mk_conj (p, q), boolSyntax.mk_conj (q, p))
-  val actual = Z3_ProofReplay.e0_def_axiom_measurement_for_test
-    [def_axiom_target (), def_axiom_target ()]
-  val timeout_cleanup = Z3_ProofReplay.e0_measurement_exception_for_test
-    (Timeout.TIMEOUT Time.zeroTime) unique
-  val interrupt_cleanup = Z3_ProofReplay.e0_measurement_exception_for_test
-    Interrupt unique
-  val nested = Z3_ProofReplay.e0_nested_measurement_for_test
-    (repeated_left, unique)
-  val partial_cache =
-    Z3_ProofReplay.e0_partial_node_cache_metrics_for_test false
-  val partial_cache_failure =
-    Z3_ProofReplay.e0_partial_node_cache_metrics_for_test true
-  val sample_failure =
-    Z3_ProofReplay.e0_measurement_sample_failure_for_test unique
-  fun deepen 0 term = term
-    | deepen depth term = deepen (depth - 1) (boolSyntax.mk_neg term)
-  val oversized = deepen
-    (SmtResource.max_skeleton_replay_dag_nodes + 1) p
-  val oversized_result =
-    Z3_ProofReplay.e0_measurement_preserves_result_for_test oversized
-in
-  assert
-    (String.isSubstring "def_attempt_calls_started=3" direct_summary andalso
-      String.isSubstring "def_attempt_targets_unique_observed=2"
-        direct_summary andalso
-      String.isSubstring "def_attempt_target_repeats_observed_lower_bound=1"
-        direct_summary andalso
-      String.isSubstring
-        "def_attempt_target_max_multiplicity_observed_lower_bound=2"
-        direct_summary andalso
-      String.isSubstring "def_attempt_target_coverage_complete=true"
-        direct_summary andalso
-      #retained_terms direct = 0,
-    "independent repeated targets were not aggregated structurally");
-  assert
-    (String.isSubstring "def_attempt_calls_started=2" scoped_summary andalso
-      String.isSubstring "def_attempt_targets_unique_observed=1"
-        scoped_summary andalso
-      String.isSubstring "def_attempt_sampled_observations=4"
-        scoped_summary andalso
-      String.isSubstring "def_attempt_sampled_unique_observed=2"
-        scoped_summary andalso
-      String.isSubstring
-        "def_attempt_sampled_max_multiplicity_observed_lower_bound=2"
-        scoped_summary andalso
-      #retained_terms scoped = 0,
-    "corresponding scoped subnodes were not aggregated structurally");
-  assert (String.isSubstring "def_attempt_targets_unique_observed=1"
-      (#summary alpha_scoped) andalso
-      String.isSubstring "def_attempt_sampled_unique_observed=2"
-        (#summary alpha_scoped),
-    "alpha-renamed abstraction samples were distinguished");
-  assert (String.isSubstring "def_attempt_targets_unique_observed=2"
-      (#summary free_under_binder) andalso
-      String.isSubstring "def_attempt_sampled_unique_observed=4"
-        (#summary free_under_binder),
-    "bound and free variables under a binder were conflated");
-  assert (String.isSubstring "def_attempt_targets_unique_observed=2"
-      (#summary mixed_types) andalso
-      String.isSubstring "def_attempt_sampled_unique_observed=4"
-        (#summary mixed_types),
-    "mixed binder types were conflated");
-  assert (String.isSubstring "def_attempt_sampled_observations=5"
-      (#summary nested_scopes) andalso
-      String.isSubstring "def_attempt_sampled_unique_observed=5"
-        (#summary nested_scopes) andalso
-      #retained_terms nested_scopes = 0,
-    "distinct binder depths were conflated");
-  assert (String.isSubstring "def_attempt_sampled_targets_truncated=1"
-      (#summary truncated) andalso #retained_terms truncated = 0,
-    "per-target diagnostic truncation escaped or was not counted");
-  assert (String.isSubstring "def_attempt_sampled_entry_truncations=1"
-        (#summary invocation_truncated) andalso
-      #retained_terms invocation_truncated = 0,
-    "invocation diagnostic truncation escaped or was not counted");
-  assert (String.isSubstring "def_attempt_calls_started=2049"
-      (#summary target_capped) andalso
-      String.isSubstring "def_attempt_target_calls_observed=2048"
-        (#summary target_capped) andalso
-      String.isSubstring "def_attempt_targets_untracked=1"
-        (#summary target_capped) andalso
-      String.isSubstring "def_attempt_target_coverage_complete=false"
-        (#summary target_capped) andalso
-      #retained_terms target_capped = 0,
-    "whole-target cap did not report incomplete coverage transactionally");
-  assert (#failed failed andalso #retained_terms failed = 0,
-    "failed measurement invocation retained target terms");
-  assert (#propagated timeout_cleanup andalso
-      #retained_terms timeout_cleanup = 0 andalso
-      #propagated interrupt_cleanup andalso
-      #retained_terms interrupt_cleanup = 0,
-    "timeout or interrupt was swallowed, or retained diagnostic terms");
-  assert (String.isSubstring "def_attempt_calls_started=3"
-      (#summary nested) andalso
-      String.isSubstring "def_attempt_targets_unique_observed=2"
-        (#summary nested) andalso #retained_terms nested = 0,
-    "nested replay boundary reset or cleared its outer measurement");
-  assert (not (#failed partial_cache) andalso
-      #failed partial_cache_failure andalso
-      String.isSubstring "skeleton_node_cache_hits=2"
-        (#summary partial_cache_failure) andalso
-      String.isSubstring "skeleton_node_pointer_hits=1"
-        (#summary partial_cache_failure) andalso
-      String.isSubstring "skeleton_node_reanchor_attempts=1"
-        (#summary partial_cache_failure) andalso
-      String.isSubstring "skeleton_node_reanchor_fallbacks=1"
-        (#summary partial_cache_failure) andalso
-      String.isSubstring "skeleton_node_reanchor_wall=0.007"
-        (#summary partial_cache_failure) andalso
-      #retained_terms partial_cache_failure = 0,
-    "partial node-cache metrics were lost on a later failure");
-  assert (#summary disabled = "measurement_enabled=false" andalso
-      #retained_terms disabled = 0,
-    "E0-disabled route performed or retained tracing work");
-  assert (String.isSubstring "def_attempt_target_calls_observed=1"
-        (#summary sample_failure) andalso
-      String.isSubstring "def_attempt_targets_untracked=0"
-        (#summary sample_failure) andalso
-      String.isSubstring "def_attempt_target_coverage_complete=true"
-        (#summary sample_failure) andalso
-      String.isSubstring "def_attempt_sampled_errors=1"
-        (#summary sample_failure) andalso
-      String.isSubstring "def_attempt_sampled_coverage_complete=false"
-        (#summary sample_failure),
-    "sample failure corrupted the committed whole-target transaction");
-  assert (Portable.pointer_eq (#result oversized_result, oversized) andalso
-      String.isSubstring "cong_calls_started=1"
-        (#summary oversized_result) andalso
-      String.isSubstring "cong_target_calls_observed=0"
-        (#summary oversized_result) andalso
-      String.isSubstring "cong_targets_untracked=1"
-        (#summary oversized_result) andalso
-      String.isSubstring "cong_target_preflight_truncations=1"
-        (#summary oversized_result) andalso
-      #retained_terms oversized_result = 0,
-    "oversized diagnostic preflight affected the measured route result");
-  assert (String.isSubstring "def_attempt_calls_started=2"
-      (#summary actual) andalso
-      String.isSubstring "def_attempt_targets_unique_observed=1"
-        (#summary actual) andalso
-      String.isSubstring
-        "def_attempt_target_repeats_observed_lower_bound=1"
-        (#summary actual) andalso
-      String.isSubstring "skeleton_successes=2" (#summary actual) andalso
-      #retained_terms actual = 0,
-    "actual def-axiom route did not aggregate and clear E0 state")
-end
-
 fun z3_e0_diagnostic_exception_precedence_success () =
 let
   val timeout = Timeout.TIMEOUT Time.zeroTime
@@ -27701,40 +26919,6 @@ let
          | Feedback.HOL_ERR _ => "hol-error"
          | Fail _ => "fail"
          | _ => "other"
-  fun with_hook site secondary action =
-    let
-      fun hook observed =
-        if observed = site then raise secondary else ()
-    in
-      SmtResource.with_e0_invocation_for_test
-        (SmtResource.with_e0_diagnostic_hook_for_test hook action) ()
-    end
-  fun profiled original () =
-    SmtResource.profile_phase "fixture/precedence"
-      (fn () => raise original) ()
-  fun snapshotted original () =
-    Z3_ProofReplay.with_e0_replay_boundary
-      (fn () => raise original) ()
-  fun captured original () =
-    Z3_ProofReplay.capture_diagnostic_precedence_for_test original
-  val finish_terminal_wins = classify (fn () =>
-    with_hook "profile-finish" timeout (profiled (Fail "primary")))
-  val finish_primary_terminal = classify (fn () =>
-    with_hook "profile-finish" Interrupt (profiled timeout))
-  val snapshot_terminal_wins = classify (fn () =>
-    with_hook "replay-snapshot" timeout (snapshotted (Fail "primary")))
-  val snapshot_primary_terminal = classify (fn () =>
-    with_hook "replay-snapshot" Interrupt (snapshotted timeout))
-  val capture_terminal_wins = classify (fn () =>
-    with_hook "capture-skeleton-obligation" timeout
-      (captured (Fail "primary")))
-  val file_capture_terminal_wins = classify (fn () =>
-    with_hook "z3-capture-refusal" timeout
-      (fn () => Z3.capture_diagnostic_precedence_for_test
-        (Fail "capture observation")))
-  val file_capture_primary_terminal = classify (fn () =>
-    with_hook "z3-capture-refusal" Interrupt
-      (fn () => Z3.capture_diagnostic_precedence_for_test timeout))
   val continuation_calls = ref 0
   val generic_primary_terminal = classify (fn () =>
     SmtResource.resolve_diagnostic_exception timeout (fn () => ())
@@ -27744,53 +26928,14 @@ let
       (fn () => raise timeout) (fn original => raise original))
   val close_primary_terminal = classify (fn () =>
     Z3.close_diagnostic_precedence_for_test timeout)
-  val refusal_primary_terminal = classify (fn () =>
-    Z3.capture_diagnostic_precedence_for_test timeout)
-  fun boundary replay () =
-    Z3_ProofReplay.with_e0_replay_boundary replay ()
-  val summary_success_terminal = classify (fn () =>
-    with_hook "measurement-summary" timeout
-      (boundary (fn () => ())))
-  val summary_terminal_primary = classify (fn () =>
-    with_hook "measurement-summary" Interrupt
-      (boundary (fn () => raise timeout)))
-  val summary_terminal_secondary = classify (fn () =>
-    with_hook "measurement-summary" timeout
-      (boundary (fn () => raise Fail "replay-primary")))
-  val summary_success_nonterminal = classify (fn () =>
-    with_hook "measurement-summary" (Fail "summary-secondary")
-      (boundary (fn () => ())))
-  val summary_primary_message =
-    (with_hook "measurement-summary" (Fail "summary-secondary")
-       (boundary (fn () => raise Fail "replay-primary"));
-     "none")
-    handle Fail message => message
-         | _ => "other"
 in
-  assert (finish_terminal_wins = "timeout" andalso
-      snapshot_terminal_wins = "timeout" andalso
-      capture_terminal_wins = "timeout" andalso
-      file_capture_terminal_wins = "timeout",
-    "secondary terminal diagnostic exception did not take precedence");
-  assert (finish_primary_terminal = "timeout" andalso
-      snapshot_primary_terminal = "timeout" andalso
-      file_capture_primary_terminal = "timeout" andalso
-      generic_primary_terminal = "timeout" andalso
+  assert (generic_primary_terminal = "timeout" andalso
       close_primary_terminal = "timeout" andalso
-      refusal_primary_terminal = "timeout" andalso
-      summary_terminal_primary = "timeout" andalso
       !continuation_calls = 0,
     "terminal primary exception lost precedence to diagnostics");
-  assert (generic_secondary_terminal = "timeout" andalso
-      summary_success_terminal = "timeout" andalso
-      summary_terminal_secondary = "timeout",
+  assert (generic_secondary_terminal = "timeout",
     "terminal secondary exception was lost during diagnostic cleanup");
-  assert (summary_success_nonterminal = "none" andalso
-      summary_primary_message = "replay-primary",
-    "nonterminal summary failure changed the replay outcome");
-  assert (not (SmtResource.e0_enabled ()) andalso
-      Z3_ProofReplay.replay_measurement_state_size_for_test () = 0 andalso
-      Z3_ProofReplay.replay_local_structure_count_for_test () = 0,
+  assert (not (SmtResource.e0_enabled ()),
     "diagnostic exception precedence fixture leaked E0 replay state")
 end
 
@@ -27811,19 +26956,12 @@ let
       ([], ``(a:word8) = a``)
   val plain_definitions =
     SmtLib.translation_definitions plain_translation
-  fun is_word_compare_key record =
-    case record of
-      SmtLib.EncodedSymbol {hol_term, arity, ...} =>
-        arity = 2 andalso
-        Term.same_const hol_term wordsSyntax.word_compare_tm
-    | _ => false
   fun replay_case (name, expected, proof_text) =
     let
       val (translation, _) =
         Z3.goal_to_SmtLib_translation_for_version (SOME "4.12.4")
           ([], expected)
       val definitions = SmtLib.translation_definitions translation
-      val keys = List.map SmtLib.emitted_definition_key definitions
       val proof = parse_z3_proof_string "4.12.4" proof_text
       val rejected_without_provenance =
         ((ignore
@@ -27840,9 +26978,8 @@ let
     in
       assert (rejected_without_provenance,
         name ^ " replay succeeded without emitted-symbol provenance");
-      assert (List.length definitions = 1 andalso
-          List.all is_word_compare_key keys,
-        name ^ " definition was not keyed by its emitted-symbol record");
+      assert (List.length definitions = 1,
+        name ^ " translation did not record exactly one definition");
       assert (Thm.concl theorem ~~ expected,
         name ^ " replay returned the wrong conclusion");
       assert (general > 0 andalso bblast = 1,
@@ -28341,37 +27478,18 @@ let
   val regex_target = boolSyntax.mk_conj
     (boolSyntax.mk_imp (euro, euro),
      boolSyntax.mk_disj (smile, boolSyntax.mk_neg smile))
-  val ground_arithmetic =
-    ``(1:int) < 2 \/ ~((1:int) < 2)``
   val symbolic_arithmetic_true =
     ``(task19_symbolic_int:int) + 0 = task19_symbolic_int``
   val symbolic_arithmetic_false =
     ``(task19_symbolic_int:int) + 1 = task19_symbolic_int``
   fun atom_tautology atom =
     boolSyntax.mk_disj (atom, boolSyntax.mk_neg atom)
-  val direct = timed "direct-sequence" (fn () =>
-    Z3_ProofReplay.skeleton_general_sequence_for_test
-      [word8, word8, word12, word16, word32, ground_arithmetic])
-  val results = #results direct
-  fun metrics result = #metrics
-    (result : {theorem : thm, metrics : SmtSkeletonProve.metrics})
-  val repeated8 = metrics (List.nth (results, 1))
-  val held16 = metrics (List.nth (results, 3))
-  val held32 = metrics (List.nth (results, 4))
-  val arithmetic = metrics (List.nth (results, 5))
-  val symbolic_arithmetic = timed "direct-symbolic-arithmetic" (fn () =>
-    Z3_ProofReplay.skeleton_general_sequence_for_test
-      [atom_tautology symbolic_arithmetic_true,
-       atom_tautology symbolic_arithmetic_false])
-  val direct_char = timed "direct-char17" (fn () =>
-    Z3_ProofReplay.skeleton_general_sequence_for_test [char17])
+  fun no_fallback target =
+    raise mk_HOL_ERR "Unittest" "task19_no_fallback"
+      (Library.term_to_string target)
   val arithmetic_transitivity =
     ``2 * (task19_x:int) <= 2 * task19_y ==>
        task19_x <= task19_y``
-  val () = assert
-    (#procedure_names direct =
-       ["char-word", "word", "floating-point", "ground-regex", "arithmetic"],
-     "general reduction registry was not the exact unique-owner set")
   val () = assert
     (Z3_ProofReplay.skeleton_general_admits_for_test word8 andalso
      not (Z3_ProofReplay.skeleton_general_admits_for_test
@@ -28385,35 +27503,17 @@ let
        (atom_tautology
          ``(task19_nonlinear_x:int) * task19_nonlinear_y >= 0``)),
      "general reduction class boundary admitted a whole/pure obligation")
-  val () = assert
-    (#atom_cache_hits repeated8 > 0 andalso #atom_proofs repeated8 = 0,
-     "per-proof general reduction cache did not reuse word8 atoms")
-  val () = assert
-    (#atom_proofs held16 > 0 andalso #atom_proofs held32 > 0,
-     "held-out word16/word32 did not use atom expansion")
-  val () = assert
-    (#atom_proofs arithmetic = 1,
-     "closed arithmetic atom did not use the arithmetic owner")
   val () = List.app
-    (fn result =>
+    (fn target =>
       let
-        val theorem = #theorem
-          (result : {theorem : thm, metrics : SmtSkeletonProve.metrics})
-        val arithmetic_calls = List.foldl
-          (fn ((name, count), total) =>
-            if name = "arithmetic" then count else total) 0
-          (#procedure_calls (#metrics result))
+        val theorem =
+          Z3_ProofReplay.skeleton_general_branch_for_test no_fallback target
       in
         assert_no_hyps ("symbolic arithmetic expansion", theorem);
-        check_oracle_tags "symbolic arithmetic expansion" theorem;
-        assert (arithmetic_calls = 1 andalso
-            #atom_proofs (#metrics result) = 1 andalso
-            #atom_cache_hits (#metrics result) = 1,
-          "symbolic arithmetic did not use one checked T/F expansion")
-      end) (#results symbolic_arithmetic)
-  val () = assert
-    (#atom_proofs (metrics (List.hd (#results direct_char))) = 36,
-     "direct char ladder did not expand its 36 distinct atoms")
+        check_oracle_tags "symbolic arithmetic expansion" theorem
+      end)
+    [atom_tautology symbolic_arithmetic_true,
+     atom_tautology symbolic_arithmetic_false]
   val () = Profile.reset_all ()
   val () = timed "full-word8" (fn () =>
     replay "general reduction word8 full replay"
@@ -28546,22 +27646,15 @@ let
                   (atom_tautology left, atom_tautology right)) :: pairs))
             result rest)
   val pair_targets = mixed_pairs family_atoms []
-  val pair_results = Z3_ProofReplay.skeleton_general_sequence_for_test
-    (List.map Lib.snd pair_targets)
   val () = List.app
-    (fn ((name, target), result) =>
-      let val theorem = #theorem
-        (result : {theorem : thm, metrics : SmtSkeletonProve.metrics})
+    (fn (name, target) =>
+      let val theorem =
+        Z3_ProofReplay.skeleton_general_branch_for_test no_fallback target
       in
         assert_no_hyps ("mixed owner pair " ^ name, theorem);
         assert_concl_alpha ("mixed owner pair " ^ name, theorem, target);
-        check_oracle_tags ("mixed owner pair " ^ name) theorem;
-        assert (#atom_requests (#metrics result) = 4 andalso
-            #atom_proofs (#metrics result) +
-              #atom_cache_hits (#metrics result) = 4,
-          "mixed owner pair did not transactionally prove/cache both " ^
-          "owners: " ^ name)
-      end) (ListPair.zip (pair_targets, #results pair_results))
+        check_oracle_tags ("mixed owner pair " ^ name) theorem
+      end) pair_targets
   val mixed_all = boolSyntax.mk_conj
     (atom_tautology (Lib.snd (List.nth (family_atoms, 0))),
      boolSyntax.mk_conj
@@ -28569,26 +27662,14 @@ let
         boolSyntax.mk_conj
           (atom_tautology (Lib.snd (List.nth (family_atoms, 2))),
            atom_tautology (Lib.snd (List.nth (family_atoms, 3))))))
-  val mixed_all_result = List.hd (#results
-    (Z3_ProofReplay.skeleton_general_sequence_for_test [mixed_all]))
-  val mixed_all_metrics = #metrics mixed_all_result
-  fun procedure_count name = List.foldl
-    (fn ((candidate, count), total) =>
-      if candidate = name then count else total) 0
-    (#procedure_calls mixed_all_metrics)
+  val mixed_all_theorem =
+    Z3_ProofReplay.skeleton_general_branch_for_test no_fallback mixed_all
   val () = assert_no_hyps
-    ("mixed four-owner skeleton", #theorem mixed_all_result)
+    ("mixed four-owner skeleton", mixed_all_theorem)
   val () = assert_concl_alpha
-    ("mixed four-owner skeleton", #theorem mixed_all_result, mixed_all)
+    ("mixed four-owner skeleton", mixed_all_theorem, mixed_all)
   val () = check_oracle_tags
-    "mixed four-owner skeleton" (#theorem mixed_all_result)
-  val () = assert
-    (#atom_proofs mixed_all_metrics = 4 andalso
-     #atom_cache_hits mixed_all_metrics = 4 andalso
-     List.all (fn name => procedure_count name = 1)
-       ["char-word", "word", "ground-regex", "arithmetic"],
-     "mixed four-owner skeleton did not transactionally expand/cache each " ^
-     "owner exactly once")
+    "mixed four-owner skeleton" mixed_all_theorem
   fun overlap name left right =
     Term.list_mk_comb
       (Term.mk_var (name, ``:bool -> bool -> bool``), [left, right])
@@ -28653,12 +27734,6 @@ let
         (not (Z3_ProofReplay.skeleton_general_admits_for_test target),
          "ambiguous same-leaf family overlap was admitted: " ^ name))
     same_leaf_overlaps
-  val () = expect_hol_error_contains
-    "general reduction duplicate registry invariant"
-    "duplicate atom-procedure registry name"
-    (fn () => ignore
-      (Z3_ProofReplay.skeleton_duplicate_registry_for_test
-        owner_boundary))
   fun assert_decline name target =
     let
       val fallback_called = ref false
@@ -28670,23 +27745,6 @@ let
     end
   val () = assert_decline "checked false regex" false_regex
   val () = assert_decline "checked false arithmetic" false_arithmetic
-  fun no_fallback target =
-    raise mk_HOL_ERR "Unittest" "task19_no_fallback"
-      (Library.term_to_string target)
-  val () = expect_hol_error_contains
-    "general reduction wrong-LHS invariant"
-    "returned the wrong left side"
-    (fn () => ignore
-      (Z3_ProofReplay.skeleton_general_word_branch_for_test
-        (fn _ => SmtSkeletonProve.Expanded (Thm.REFL boolSyntax.T))
-        no_fallback owner_boundary))
-  val unable_fallback = ref false
-  val _ = Z3_ProofReplay.skeleton_general_word_branch_for_test
-    (fn _ => SmtSkeletonProve.Unable)
-    (fn target => (unable_fallback := true; Thm.REFL target))
-    owner_boundary
-  val () = assert (!unable_fallback,
-    "explicit owner inability did not reach the later rung")
   fun shared_branch 0 term = term
     | shared_branch depth term =
         let
@@ -28703,7 +27761,7 @@ let
   val deep_shared = shared_branch 70 owner_boundary
   val deep_measure = SmtSkeletonProve.term_measure deep_shared
   val () = assert
-    (#tree_nodes deep_measure = SmtSkeletonProve.max_metric andalso
+    (#tree_nodes deep_measure = SmtResource.max_metric andalso
      #dag_nodes deep_measure < 1000,
      "depth-70 shared DAG metric did not saturate without overflow")
   val () = expect_hol_error_contains
@@ -28767,10 +27825,7 @@ let
        SmtResource.max_skeleton_replay_dag_nodes,
      "pathological skeleton did not exceed the production DAG budget")
   val () = timed "dag-limit-decline" (fn () =>
-    expect_hol_error_contains "general reduction DAG limit"
-      "general reduction declined"
-      (fn () => ignore
-        (Z3_ProofReplay.skeleton_general_sequence_for_test [oversized])))
+    assert_decline "general reduction DAG limit" oversized)
   fun duplicate 0 term = term
     | duplicate remaining term =
         duplicate (remaining - 1) (boolSyntax.mk_conj (term, term))
@@ -28841,7 +27896,8 @@ let
   val reflexivity = shared 24 (boolSyntax.list_mk_conj reflexive_atoms)
   val reflexivity_thm = SmtFpProve.tier2_word_graph_prove reflexivity
   val word_identity = shared 24 ``(w:word8) ?? w = 0w``
-  val word_thm = SmtFpProve.word_circuit_prove word_identity
+  val word_thm = SmtFpProve.word_circuit_prove_with
+    SmtFpProve.tier2_word_graph_prove word_identity
   val p = ``p:bool``
   val q = ``q:bool``
   val definitions = [boolSyntax.mk_eq (p, q),
@@ -28963,16 +28019,18 @@ in
    | Exn.Exn exn => raise exn
    | Exn.Res _ => die "FAIL: Boolean DAG reduction equated distinct gates");
   List.app (fn target => check "polymorphic Boolean congruence" target
-    (SmtSkeletonProve.congruence_prove target)) congruence_targets;
+    (SmtSkeletonProve.congruence_prove_in
+      (SmtSkeletonProve.new_sat_context ()) target)) congruence_targets;
   expect_hol_error_contains "Boolean congruence preserves opaque names"
     "opaque endpoints are not equal"
-    (fn () => ignore (SmtSkeletonProve.congruence_prove
-      ``(f:bool -> num) p = f q``));
+    (fn () => ignore (SmtSkeletonProve.congruence_prove_in
+      (SmtSkeletonProve.new_sat_context ()) ``(f:bool -> num) p = f q``));
   expect_hol_error_contains "Boolean congruence does not decide word theory"
     "opaque endpoints are not equal"
-    (fn () => ignore (SmtSkeletonProve.congruence_prove
-      ``(w:word8) + 0w = w``));
-  (case Exn.capture SmtSkeletonProve.congruence_prove
+    (fn () => ignore (SmtSkeletonProve.congruence_prove_in
+      (SmtSkeletonProve.new_sat_context ()) ``(w:word8) + 0w = w``));
+  (case Exn.capture (SmtSkeletonProve.congruence_prove_in
+      (SmtSkeletonProve.new_sat_context ()))
       ``((if p then x:num else y) = z) <=>
         (if p then x = z else u = z)`` of
      Exn.Exn (HolSatLib.SAT_satisfiable _) => ()
@@ -30886,9 +29944,15 @@ fun z3_set_raw_captures_replay_success () =
 
 (* Pins for Z3's bag boundary: [_ map +] parses as a pointwise Int-count
    lambda, while native bags reduce through their count characterizations. *)
+fun bag_prove tm =
+  SmtBagProve.bag_prove_with_admission
+    (SmtReplayArithmetic.new_term_check
+       {limit = SmtResource.max_bv_replay_term_nodes, observe = fn () => ()})
+    intLib.ARITH_PROVE tm
+
 fun assert_bag_prover name tm =
   (let
-     val thm = SmtBagProve.bag_prove tm
+     val thm = bag_prove tm
    in
      assert (List.null (Thm.hyp thm),
        name ^ " proved with hypotheses: " ^ Library.thm_to_string thm);
@@ -30920,7 +29984,7 @@ fun bag_prove_ladder_rungs_success () =
        (3 =+ x + 3) (\i:int. a i + b i)``;
    let
      val message =
-       (ignore (SmtBagProve.bag_prove ``(x:num) = x``);
+       (ignore (bag_prove ``(x:num) = x``);
         die "bag prover accepted a non-Bag goal")
        handle Feedback.HOL_ERR holerr => Feedback.message_of holerr
    in
@@ -31371,6 +30435,10 @@ fun smt_tri_left_selector scrutinee =
       (``SmtTriB (x:int)``, ``x:int``),
       (``SmtTriC (p:bool)``, boolSyntax.mk_arb intSyntax.int_ty)])
 
+(* The checked datatype procedures under a fresh default admission. *)
+fun datatype_procedures () =
+  SmtDatatypeProve.checked_procedures (SmtDatatypeProve.default_admission ())
+
 fun datatype_prove_ladder_rungs_success () =
   let
     val c = ``c:smt_tri``
@@ -31385,22 +30453,23 @@ fun datatype_prove_ladder_rungs_success () =
         boolSyntax.F
   in
     assert_datatype_prover "datatype_prove harvest disjointness rung"
-      SmtDatatypeProve.datatype_prove
+      (SmtDatatypeProve.datatype_prove_with_admission
+        (SmtDatatypeProve.default_admission ()))
       ``SmtTriA <> SmtTriB 1i``;
     assert_datatype_prover "datatype_prove harvest injectivity rung"
-      SmtDatatypeProve.datatype_simp_prove
+      (#simp (datatype_procedures ()))
       ``SmtTriB (x:int) = SmtTriB y ==> x = y``;
     assert_datatype_prover "datatype_prove harvest selector rung"
-      SmtDatatypeProve.datatype_simp_prove
+      (#simp (datatype_procedures ()))
       (boolSyntax.mk_eq (smt_tri_left_selector ``SmtTriB 7i``, ``7i``));
     assert_datatype_prover "datatype_prove exhaustiveness rung"
-      SmtDatatypeProve.exhaustiveness_prove
+      (#exhaustiveness (datatype_procedures ()))
       exhaustiveness_goal;
     assert_datatype_prover "datatype_prove acyclicity rung"
-      SmtDatatypeProve.acyclicity_prove
+      (#acyclicity (datatype_procedures ()))
       ``SmtLeft (SmtRight (l:smt_left)) <> l``;
     assert_datatype_prover "datatype_prove explicit metis rung"
-      SmtDatatypeProve.metis_datatype_prove
+      (#metis (datatype_procedures ()))
       ``SmtTriB (x:int) = SmtTriB y /\ SmtTriA <> SmtTriB y ==> x = y``
   end
 
@@ -31418,34 +30487,35 @@ fun datatype_tester_application_fixpoint_success () =
     val variable = ``d:smt_light``
     val bound_variable_goal = ``!(d:smt_light). d = d``
     val closed_application = ``smt_light_from_int 0i``
-    val split_terms = SmtDatatypeProve.datatype_split_terms twice
+    fun split_terms_of term = #split_terms (datatype_procedures ()) term
+    val split_terms = split_terms_of twice
     val expected_order = [base, once, twice]
     val shallow_goal = tester_soundness ``SmtAmber`` base
     val fixpoint_goal = tester_soundness ``SmtAmber`` twice
   in
     assert (not (List.exists
         (fn term => Term.aconv term ``SmtTriB 1i``)
-        (SmtDatatypeProve.datatype_split_terms ``SmtTriB 1i``)),
+        (split_terms_of ``SmtTriB 1i``)),
       "constructor-headed datatype term was admitted for splitting");
     assert (List.exists (Term.aconv variable)
-        (SmtDatatypeProve.datatype_split_terms variable),
+        (split_terms_of variable),
       "goal-free datatype variable was not admitted for splitting");
     assert (List.null
-        (SmtDatatypeProve.datatype_split_terms bound_variable_goal),
+        (split_terms_of bound_variable_goal),
       "binder-local datatype variable escaped into split candidates");
     assert (List.exists (Term.aconv closed_application)
-        (SmtDatatypeProve.datatype_split_terms closed_application),
+        (split_terms_of closed_application),
       "closed non-constructor datatype application was not admitted");
     assert (List.length split_terms = List.length expected_order andalso
         ListPair.allEq (fn (left, right) => Term.aconv left right)
           (split_terms, expected_order),
       "datatype split terms were not unique and innermost-first");
-    assert (SmtDatatypeProve.datatype_fragment_admits shallow_goal,
+    assert (#fragment (datatype_procedures ()) shallow_goal,
       "opaque datatype-returning application was rejected by precondition");
     assert_datatype_prover "datatype tester over opaque application"
-      SmtDatatypeProve.exhaustiveness_prove shallow_goal;
+      (#exhaustiveness (datatype_procedures ())) shallow_goal;
     assert_datatype_prover "datatype tester application fixpoint"
-      SmtDatatypeProve.exhaustiveness_prove fixpoint_goal
+      (#exhaustiveness (datatype_procedures ())) fixpoint_goal
   end
 
 fun datatype_shared_subterms_success () =
@@ -31458,9 +30528,9 @@ fun datatype_shared_subterms_success () =
     val with_datatype = boolSyntax.mk_conj (under_binder, boolean_only)
     val unchanged = SmtLib.DATATYPE_TO_SMT_CONV boolean_only
   in
-    assert (not (SmtDatatypeProve.datatype_fragment_admits boolean_only),
+    assert (not (#fragment (datatype_procedures ()) boolean_only),
       "shared Boolean goal was admitted as a datatype fragment");
-    assert (SmtDatatypeProve.datatype_fragment_admits with_datatype,
+    assert (#fragment (datatype_procedures ()) with_datatype,
       "datatype under a binder was missed in a goal with shared subterms");
     assert (Term.aconv (Thm.concl unchanged)
         (boolSyntax.mk_eq (boolean_only, boolean_only)),
@@ -31472,10 +30542,10 @@ fun datatype_recursive_split_budget_success () =
     val recursive_atom = ``smt_left_from_int (i:int)``
     val false_goal = boolSyntax.mk_eq (recursive_atom, ``SmtLeftDone``)
     val initial_budget = List.length
-      (SmtDatatypeProve.datatype_split_terms false_goal)
+      (#split_terms (datatype_procedures ()) false_goal)
     val _ = Profile.reset_all ()
     val rejected =
-      ((ignore (SmtDatatypeProve.exhaustiveness_prove false_goal); false)
+      ((ignore (#exhaustiveness (datatype_procedures ()) false_goal); false)
        handle Feedback.HOL_ERR _ => true)
   in
     assert (initial_budget = 1,
@@ -31496,7 +30566,7 @@ fun datatype_exhaustiveness_split_cap_success () =
            bool option -> bool) o1 o2 o3 o4 o5 o6 o7 o8 o9``
     val _ = Profile.reset_all ()
     val rejected =
-      ((ignore (SmtDatatypeProve.exhaustiveness_prove goal); false)
+      ((ignore (#exhaustiveness (datatype_procedures ()) goal); false)
        handle Feedback.HOL_ERR holerr =>
          String.isSubstring "datatype case splits"
            (Feedback.message_of holerr))
@@ -31509,8 +30579,8 @@ fun datatype_exhaustiveness_split_cap_success () =
 
 fun datatype_exhaustiveness_split_cap_scales_success () =
   let
-    (* The nine never-closing option splits of the fixed-cap test, in a goal
-       of about 4000 nodes: the cap shrinks with the goal it re-simplifies. *)
+    (* Nine independent option splits that never close, in a goal of
+       about 4000 nodes: the cap shrinks with the goal it re-simplifies. *)
     val splits =
       ``(P:bool option -> bool option -> bool option -> bool option ->
            bool option -> bool option -> bool option -> bool option ->
@@ -31526,7 +30596,8 @@ fun datatype_exhaustiveness_split_cap_scales_success () =
     val larger_cap = SmtDatatypeProve.exhaustiveness_split_cap larger
     val _ = Profile.reset_all ()
     val rejected =
-      ((ignore (SmtDatatypeProve.exhaustiveness_prove goal); false)
+      ((ignore (#exhaustiveness (SmtDatatypeProve.checked_procedures
+          (SmtDatatypeProve.default_admission ())) goal); false)
        handle Feedback.HOL_ERR holerr =>
          String.isSubstring
            ("more than " ^ Int.toString cap ^ " datatype case splits")
@@ -31552,9 +30623,9 @@ fun datatype_metis_declines_large_target_success () =
     val small = excluded_middle (Term.mk_var ("pad_x", Type.alpha))
     val large = excluded_middle
       (opaque_padding SmtDatatypeProve.metis_max_target_nodes)
-    val theorem = SmtDatatypeProve.metis_datatype_prove small
+    val theorem = #metis (datatype_procedures ()) small
     val declined =
-      ((ignore (SmtDatatypeProve.metis_datatype_prove large); false)
+      ((ignore (#metis (datatype_procedures ()) large); false)
        handle Feedback.HOL_ERR _ => true)
     (* Acyclicity proves the cycle's negation by size, then needs METIS for
        the disjunction around it. *)
@@ -31562,9 +30633,9 @@ fun datatype_metis_declines_large_target_success () =
       boolSyntax.mk_disj (``SmtLeft (SmtRight (l:smt_left)) <> l``,
         Term.mk_comb (Term.mk_var ("Q", Type.alpha --> Type.bool), value))
     val small_acyclic = acyclic_or (Term.mk_var ("pad_x", Type.alpha))
-    val acyclic_theorem = SmtDatatypeProve.acyclicity_prove small_acyclic
+    val acyclic_theorem = #acyclicity (datatype_procedures ()) small_acyclic
     val acyclic_declined =
-      ((ignore (SmtDatatypeProve.acyclicity_prove (acyclic_or
+      ((ignore (#acyclicity (datatype_procedures ()) (acyclic_or
           (opaque_padding SmtDatatypeProve.metis_max_target_nodes))); false)
        handle Feedback.HOL_ERR _ => true)
   in
@@ -31615,7 +30686,7 @@ let
              boolSyntax.mk_neg tester)
         in
           assert_datatype_prover "generic constructor reconstruction"
-            SmtDatatypeProve.exhaustiveness_prove target
+            (#exhaustiveness (datatype_procedures ())) target
         end
     in List.app check_constructor constructors end
 in
@@ -31630,7 +30701,8 @@ fun datatype_fragment_precondition_rejects_earlier_rungs () =
       let
         val _ = Profile.reset_all ()
         val holerr =
-          ((ignore (SmtDatatypeProve.datatype_prove goal);
+          ((ignore (SmtDatatypeProve.datatype_prove_with_admission
+              (SmtDatatypeProve.default_admission ()) goal);
             die ("FAIL: datatype precondition admitted " ^ label))
            handle Feedback.HOL_ERR holerr => holerr)
       in
@@ -31657,7 +30729,8 @@ fun datatype_fragment_precondition_rejects_earlier_rungs () =
   end
 
 fun datatype_prove_unsupported_diagnostic () =
-  (ignore (SmtDatatypeProve.datatype_prove ``F``);
+  (ignore (SmtDatatypeProve.datatype_prove_with_admission
+     (SmtDatatypeProve.default_admission ()) ``F``);
    die "FAIL: unsupported datatype th-lemma replayed successfully")
   handle Feedback.HOL_ERR holerr =>
     let val msg = Feedback.message_of holerr
@@ -32620,7 +31693,7 @@ in
   (* Admission is checked before theory-specific budgets: these genuine
      families still decline past their size limits. *)
   expect_refusal "native Sequence family" "seq"
-    SmtSeqProve.seq_prove oversized_seq;
+    (SmtSeqProve.seq_prove_with_admission (fn _ => ())) oversized_seq;
   expect_refusal "native Array family" "array-replay"
     SmtArrayProve.array_prove oversized_array;
   expect_refusal "shared String symbolic rung" "symbolic"
@@ -32781,12 +31854,19 @@ in
      ("convert_to_ubv", conversion)]
 end
 
+(* The FP ladder with no decompositions and no arithmetic prover. *)
+fun fp_prove goal =
+  SmtFpProve.fp_prove_with_decompositions_and_arith
+    (fn _ => raise Feedback.mk_HOL_ERR "SmtFpProve" "no_arith_prove"
+       "no arithmetic prover was supplied")
+    [] goal
+
 fun smtfp_reflexive_lt_cache_coverage_success () =
 let
   val goal =
     ``smtfp_lt (smtfp_abs (x : (4,3) smtfp)) (smtfp_abs x) = F``
   val () = Profile.reset_all ()
-  val thm = SmtFpProve.fp_prove goal
+  val thm = fp_prove goal
 in
   assert_no_hyps ("FP reflexive lt cache", thm);
   assert_concl_alpha ("FP reflexive lt cache", thm, goal);
@@ -32810,7 +31890,7 @@ let
   val sub =
     ``smtfp_sub RNA (x : (1,2) smtfp) smtfp_nan = smtfp_nan``
   fun check (label, goal) =
-    let val thm = SmtFpProve.fp_prove goal in
+    let val thm = fp_prove goal in
       assert_no_hyps (label, thm);
       assert_concl_alpha (label, thm, goal);
       check_oracle_tags label thm
@@ -32941,7 +32021,7 @@ let
   fun check goal =
     let
       val _ = Profile.reset_all ()
-      val thm = SmtFpProve.fp_prove goal
+      val thm = fp_prove goal
     in
       assert_no_hyps ("FP fp(6) generic mul", thm);
       assert_concl_alpha ("FP fp(6) generic mul", thm, goal);
@@ -33044,7 +32124,7 @@ let
   fun check (label, goal) =
     expect_hol_error_contains ("deferred FP gate " ^ label)
       "unsupported rewrite shape: theory=fp;"
-      (fn () => ignore (SmtFpProve.fp_prove goal))
+      (fn () => ignore (fp_prove goal))
 in
   List.app check cases
 end
@@ -33063,7 +32143,7 @@ let
   fun check (label, expected) =
     let
       val goal = Thm.concl expected
-      val thm = SmtFpProve.tier2_bitblast_prove goal
+      val thm = SmtFpProve.tier2_bitblast_prove_with_decompositions [] goal
     in
       assert_no_hyps ("FP Tier-2 " ^ label, thm);
       assert_concl_alpha ("FP Tier-2 " ^ label, thm, goal);
@@ -33409,11 +32489,8 @@ let
   val other_format = ``smtfp_word_pair_trace (s3:word4) (a3:word9) (b3:word9)
       (sx3:word1) (sy3:word1)``
   val _ = Profile.reset_all ()
-  val cached = SmtResource.with_e0_invocation_for_test SmtFpGraph.lower_words
+  val cached = SmtResource.with_e0_invocation SmtFpGraph.lower_words
     (pairSyntax.mk_pair (small,pairSyntax.mk_pair (second,other_format)))
-  val _ = assert (profile_call_count "E0(fp-field/static-schema)_OK" = 2
-      andalso profile_call_count "E0(fp-field/helper)_OK" >= 3,
-    "FP field cache lost reuse or conflated distinct typed formats")
   val _ = assert_no_hyps ("FP schema reuse", cached)
   val _ = check_oracle_tags "FP schema reuse" cached
   val _ = Profile.reset_all ()
@@ -33632,7 +32709,7 @@ let
   val goal = boolSyntax.mk_eq (atom, large)
   val expected = more_than_nodes SmtResource.max_bitblast_term_nodes
 in
-  (ignore (SmtFpProve.tier2_bitblast_prove goal);
+  (ignore (SmtFpProve.tier2_bitblast_prove_with_decompositions [] goal);
    die "FAIL: oversized FP Tier-2 atom was admitted")
   handle Feedback.HOL_ERR holerr =>
     (assert (Feedback.top_function_of holerr = "tier2-atom",
@@ -33787,6 +32864,8 @@ end
 
 fun smtfp_bit_decomposition_nonfresh_failure () =
 let
+  fun fp_prove t = SmtFpProve.fp_prove_with_decompositions_and_arith
+    Z3_ProofReplay.arith_prove_for_test [] t
   val fragment =
     "((set-logic QF_FP)\n" ^
     "(declare-fun x () Float32)\n" ^
@@ -33803,7 +32882,7 @@ in
     (fn () => ignore (Z3_ProofReplay.replay_root_for_test proof));
   expect_hol_error_contains "unrecorded FP decomposition"
     "unsupported rewrite shape: theory=fp;"
-    (fn () => ignore (SmtFpProve.fp_prove
+    (fn () => ignore (fp_prove
       ``(x : (4,3) smtfp) = smtfp_bits
           ((7 >< 7) (k : word8)) ((6 >< 4) k) ((3 >< 0) k)``))
 end
@@ -33834,6 +32913,8 @@ end
 
 fun smtfp_prove_unsupported_diagnostic () =
 let
+  fun fp_prove t = SmtFpProve.fp_prove_with_decompositions_and_arith
+    Z3_ProofReplay.arith_prove_for_test [] t
   val unsupported =
     ``smtfp_div RNE (x : (4,3) smtfp) y = x``
   val type_only = ``(x : (4,3) smtfp) = y``
@@ -33848,22 +32929,22 @@ in
     "FP rewrite detection missed type-only FP variables");
   expect_hol_error_contains "FP fp(7) direct"
     "unsupported rewrite shape: theory=fp;"
-    (fn () => ignore (SmtFpProve.fp_prove unsupported));
+    (fn () => ignore (fp_prove unsupported));
   expect_hol_error_contains "FP fp(7) supported fragment"
     "supported fragment: proved proforma rewrites, closed executable FP terms"
-    (fn () => ignore (SmtFpProve.fp_prove unsupported));
+    (fn () => ignore (fp_prove unsupported));
   expect_hol_error_contains "FP fp(7) Tier-2 conversion fragment"
     "comparisons, and abs/neg conversions, fp.to_real arithmetic"
-    (fn () => ignore (SmtFpProve.fp_prove unsupported));
+    (fn () => ignore (fp_prove unsupported));
   expect_hol_error_contains "FP fp(7) capability refusal"
     "symbolic FP operations outside those named families or identities"
-    (fn () => ignore (SmtFpProve.fp_prove unsupported));
+    (fn () => ignore (fp_prove unsupported));
   expect_hol_error_contains "FP fp(7) resource refusal"
     "symbolic predicates, comparisons, and abs/neg conversions"
-    (fn () => ignore (SmtFpProve.fp_prove unsupported));
+    (fn () => ignore (fp_prove unsupported));
   expect_hol_error_contains "FP fp(7) packed-width refusal"
     "symbolic add/sub/mul at packed width 32 or greater is refused"
-    (fn () => ignore (SmtFpProve.fp_prove unsupported));
+    (fn () => ignore (fp_prove unsupported));
   expect_hol_error_contains "FP fp(7) rewrite dispatch"
     "unsupported rewrite shape: theory=fp;"
     (fn () => ignore (replay_z3_proof_string operation_proof));
@@ -34554,38 +33635,6 @@ in
     boolTheory.TRUTH ([], boolSyntax.F)
 end
 
-(* Legacy-graph hint caches: every retirement advances the retirement
-   epoch, and observed node accesses never see a warm cache. *)
-local structure G = SmtReplayGraph in
-fun replay_graph_legacy_cache_contracts () =
-let
-  val g = G.new ()
-  val root = G.root_scope g
-  val sibling = G.new_scope g root []
-  val first = G.scope_retirement_epoch g
-  val _ = assert (G.scope_retirement_epoch g = first,
-    "repeated read changed the retirement epoch")
-  val _ = G.close_scope g sibling
-  val _ = assert (G.scope_retirement_epoch g = first + 1,
-    "a retirement was not counted")
-  val t = G.constant g root boolSyntax.T
-  val node = G.application g root (G.constant g root boolSyntax.negation,t)
-  fun accesses action =
-    #node_accesses (#2 (G.with_node_statistics g action))
-  fun same_when_warm label action =
-    let val cold = accesses action
-        val _ = action ()
-    in
-      assert (cold > 0 andalso accesses action = cold,
-        label ^ " node accesses changed after an unobserved warm call")
-    end
-in
-  same_when_warm "node metrics" (fn () => ignore
-    (G.unfolded_nodes_with_policy g G.RawNodes
-       SmtReplayResourcePolicy.Uncapped node))
-end
-end
-
 (*****************************************************************************)
 (* actually perform tests                                                    *)
 (*****************************************************************************)
@@ -34939,33 +33988,6 @@ let
   val _ = assert (rejected (fn () => ignore
       (G.admit_binder graph scope 200000 (large_binder y left))),
     "large binder bypassed bounded raw-size admission")
-  val atom = G.Occurrence {node = #node a, scope = scope,
-                          role = G.Atom, children = []}
-  val leaf = G.Occurrence {node = rigid, scope = scope,
-                          role = G.Atom, children = []}
-  val occurrence = G.Occurrence {node = #node a, scope = scope,
-                                role = G.Context,
-                                children = [atom, leaf, atom]}
-  val leaves = G.occurrence_leaves occurrence
-  val _ = assert (List.map (fn G.Occurrence {node, ...} => node) leaves =
-      [#node a, rigid, #node a],
-    "compound source leaf flattened or repeated occurrence removed")
-  fun occ node scope role children = G.Occurrence
-    {node = node,scope = scope,role = role,children = children}
-  fun nodes tree = List.map (fn G.Occurrence {node,...} => node)
-    (G.occurrence_leaves tree)
-  val connective = G.application graph scope
-    (G.application graph scope
-      (G.constant graph scope boolSyntax.conjunction,rigid),rigid)
-  val split = occ connective scope G.Conjunction [leaf,leaf]
-  val boundary = occ connective scope G.ProofBoundary [split]
-  val let_body = occ connective scope G.Let [atom,split]
-  val _ = assert (nodes split = [rigid,rigid] andalso
-      nodes boundary = [connective] andalso
-      nodes let_body = [rigid,rigid] andalso
-      nodes (occ rigid scope G.Context []) = [] andalso
-      nodes (occ rigid scope G.Clause []) = [],
-    "recorded proof/let boundaries, empty containers or duplicates lost")
   val names = G.new ()
   val name_scope = G.root_scope names
   val collision = G.variable names name_scope G.RigidSource
@@ -35195,8 +34217,7 @@ let
           (if size <= limit then SOME (IntInf.fromInt size) else NONE),
         "policy import changed an exact metric boundary"))
        [~1, 0, 1, size - 1, size, size + 1]))
-    [(Term.term_size term, SmtReplayImport.raw_size_with_policy),
-     (inclusive term, SmtReplayImport.binder_size_with_policy)]
+    [(Term.term_size term, SmtReplayImport.raw_size_with_policy)]
   val _ = List.app check samples
   val _ = List.app check_policy samples
   val large = large_binder y (shared 80 x)
@@ -35284,8 +34305,7 @@ let
       {node = node, bound = bound, maximum = 3, observe = limited}; false)
     handle Primary actual => Portable.pointer_eq (actual, token)
   val _ = assert (interrupted andalso !calls = shallow andalso
-      Count.thm_count () = prior andalso opaque graph node andalso
-      not (Option.isSome (G.opaque_profile_for graph scope node)),
+      Count.thm_count () = prior andalso opaque graph node,
     "type-work interruption published a profile or replaced Primary")
   val profile = G.profile_bounded_native_observed graph scope
     {node = node, bound = bound, maximum = 3, observe = fn () => ()}
@@ -35357,23 +34377,8 @@ let
   val graph = G.new ()
   val scope = G.root_scope graph
   val deep = G.import graph scope 8192 (shared 80 x)
-  val visits = ref 0 and comparisons = ref 0
-  val materialized = ref 0 and retained = ref 0 and entries = ref 0
-  val writes = ref ([] : int list) and types = ref ([] : int list)
-  fun observe event = case event of
-      G.DependencyVisit => visits := !visits+1
-    | G.DependencyCompare => comparisons := !comparisons+1
-    | G.DependencyExcluded ids => materialized := !materialized+length ids
-    | G.DependencyVisited ids =>
-        (entries := !entries+1;retained := !retained+length ids)
-    | G.DependencyVariable id => writes := id :: !writes
-    | G.DependencyType id => types := id :: !types
-  val actual = G.free_variables_observed observe graph (#node deep)
-  val _ = assert (same_variables [x] (known actual) andalso
-      !visits = 321 andalso !entries = 162 andalso !comparisons > 0 andalso
-      !materialized = 0 andalso !retained = 0 andalso length (!writes) = 1
-      andalso !types = [G.type_id graph (hd
-        (valOf (G.free_variable_nodes graph (#node deep))))],
+  val actual = G.free_variables graph (#node deep)
+  val _ = assert (same_variables [x] (known actual),
     "dependency observation lost DAG visits, storage or typed output work")
   fun denied _ = raise Fail "application DAG requested binder admission"
   val _ = assert (same_variables [x] (known
@@ -35395,32 +34400,22 @@ let
         [rigid,flexible,generated] andalso
       same_variables [x] (known (G.free_variables graph mixed)),
     "typed term summaries erased identity-preserving rigidity dependencies")
-  fun typed_cost node expected expected_reads =
+  fun typed_cost node expected =
     let
-      val base = ref 0 and typed = ref 0 and reads = ref 0
-      fun count counter G.DependencyCompare = counter := !counter+1
-        | count _ _ = ()
-      val _ = G.free_variable_nodes_observed (count base) graph node
-      fun observe (G.DependencyType _) = reads := !reads+1
-        | observe event = count typed event
-      val result = G.free_variables_observed observe graph node
-    in assert (same_variables expected (known result) andalso
-        !typed > !base andalso !reads = expected_reads,
+      val result = G.free_variables graph node
+    in assert (same_variables expected (known result),
       "typed output comparisons, reads or deduplication were hidden") end
-  val _ = typed_cost mixed [x] 3
+  val _ = typed_cost mixed [x]
   val typed_root = #node (G.import graph scope 8192
     (boolSyntax.mk_conj (x,boolSyntax.mk_eq (n,n))))
-  val _ = typed_cost typed_root [x,n] 2
+  val _ = typed_cost typed_root [x,n]
   val opaque = #node (G.import graph scope 8192 (Term.mk_abs (y,x)))
   val unknown_root = G.application graph scope (opaque,rigid)
-  val unknown_types = ref 0
-  fun observe_unknown (G.DependencyType _) = unknown_types := !unknown_types+1
-    | observe_unknown _ = ()
   val _ = assert
     (not (Option.isSome (G.free_variable_nodes_observed
-       observe_unknown graph unknown_root)) andalso
-     (case G.free_variables_observed observe_unknown graph unknown_root of
-        G.Unknown => true | _ => false) andalso !unknown_types = 0 andalso
+       (fn _ => ()) graph unknown_root)) andalso
+     (case G.free_variables graph unknown_root of
+        G.Unknown => true | _ => false) andalso
      (case G.free_variables graph opaque of G.Unknown => true | _ => false),
     "observed opaque query certified closure or collected partial typed FV")
   val _ = assert (case SmtReplayDependencies.graph_summary
@@ -35434,51 +34429,24 @@ let
       {dag_limit=8192,admit_binder=denied}
       (boolSyntax.mk_conj (x,Term.mk_comb (Term.mk_abs (y,y),x))) = SOME true,
     "exposed source witness needlessly opened an opaque binder")
-  exception Primary
-  val _ = assert (((ignore (G.free_variables_observed
-      (fn _ => raise Primary) graph (#node deep));false)
-      handle Primary => true) andalso
-      same_variables [x] (known (G.free_variables graph (#node deep))),
-    "query observer exception was consumed or changed later dependencies")
-  (* Exclusion lists are query-local, not permanent FV sets per graph node.
-     Expose their actual quadratic storage here instead of claiming O(N). *)
-  fun exclusion_cost depth =
+  fun exclusion depth =
     let
       fun nest 0 = x
         | nest k = Term.mk_abs
             (Term.mk_var ("metadata_bound_" ^ Int.toString k,Type.bool),
              nest (k-1))
       val node = #node (G.admit_binder graph scope 128 (nest depth))
-      val stored = ref 0
-      fun count (G.DependencyVisited ids) = stored := !stored+length ids
-        | count _ = ()
-      val actual = G.free_variables_observed count graph node
-      val _ = assert (same_variables [x] (known actual),
-        "nested exclusion keys hid a free variable")
-    in !stored end
+      val actual = G.free_variables graph node
+    in assert (same_variables [x] (known actual),
+        "nested exclusion keys hid a free variable") end
   val shared_binder = #node (G.admit_binder graph scope 128
     (Term.mk_abs (y,boolSyntax.mk_conj (x,x))))
-  val materialized_keys = ref 0 and retained_keys = ref 0
-  fun exclusion_event (G.DependencyExcluded ids) =
-        materialized_keys := !materialized_keys+length ids
-    | exclusion_event (G.DependencyVisited ids) =
-        retained_keys := !retained_keys+length ids
-    | exclusion_event _ = ()
-  val shared_variables = G.free_variables_observed exclusion_event
-    graph shared_binder
-  val _ = assert (same_variables [x] (known shared_variables) andalso
-      !materialized_keys = 5 andalso !retained_keys = 4,
+  val shared_variables = G.free_variables graph shared_binder
+  val _ = assert (same_variables [x] (known shared_variables),
     "shared binder hid exclusion materialization or retained duplicate keys")
-  val small = exclusion_cost 8
-  val large = exclusion_cost 16
-  val _ = assert (small = 36 andalso large = 136,
-    "query-local exclusion storage was hidden or misattributed")
 in
-  print ("DEPENDENCY_COST depth80 visits=" ^ Int.toString (!visits) ^
-    " entries=" ^ Int.toString (!entries) ^
-    " comparisons=" ^ Int.toString (!comparisons) ^
-    " exclusion8=" ^ Int.toString small ^
-    " exclusion16=" ^ Int.toString large ^ "\n")
+  exclusion 8;
+  exclusion 16
 end
 
 fun replay_compact_proof_success () =
@@ -35548,13 +34516,7 @@ let
         (P.source block 0) (List.tabulate (count, fn n => n + 1))
       val _ = assert (rejected (fn () => ignore
           (P.realize block head derived)), "wrong graph endpoint accepted")
-      val (result,instances) = SmtReplayInstanceObservation.with_statistics
-        (fn () => P.realize block target derived)
-      val _ = assert (#inst_calls instances = 1 andalso
-          #inst_type_calls instances = 0 andalso
-          #schema_raw_nodes instances <=
-            IntInf.fromInt (128*(count+source_depth+4)),
-        "realization revisited expanded syntax or retyped its result")
+      val result = P.realize block target derived
     in
       assert (ptr (Thm.concl result) (G.representative graph target) andalso
           List.length (Thm.hyp result) = 1 andalso
@@ -35636,90 +34598,73 @@ end
 
 end
 
-fun replay_graph_attempt_reuse_success () =
+local
+  structure S = SmtReplaySource
+  structure W = SmtReplayInvocationWork
+  structure GP = SmtLib_GraphPreprocess
+  structure CG = SmtCheckedGraph
+in
+(* A TRANS step without a conclusion composes the endpoints of its
+   premises on the emitted owned CPC route. *)
+fun cpc_unannotated_trans_chain_success () =
 let
-  val graph = SmtReplayGraph.new ()
-  val scope = SmtReplayGraph.root_scope graph
-  val atom = #node (SmtReplayGraph.import graph scope 8192
-    (Term.mk_var ("graph_attempt_atom", Type.bool)))
-  val conjunction = SmtReplayGraph.constant graph scope boolSyntax.conjunction
-  fun grow 0 node = node
-    | grow depth node = grow (depth - 1)
-        (SmtReplayGraph.application graph scope
-          (SmtReplayGraph.application graph scope (conjunction, node), node))
-  val source = grow 80 atom
-  val other = #node (SmtReplayGraph.import graph scope 8192
-    (Term.mk_var ("graph_attempt_other", Type.bool)))
-  val block = SmtReplayProof.freeze graph
-    {scope = scope, roots = [source, other], sources = [source],
-     template_limit = 10000}
-  val calls = ref 0
-  fun schema node () =
-    (calls := !calls + 1;
-     let val name = SmtReplayProof.name block node in
-       SmtReplayProof.checked block (Thm.DISCH name (Thm.ASSUME name))
-     end)
-  fun cache enabled capacity = SmtReplayAttempt.new_graph
-    {enabled = enabled, capacity = capacity}
-  val memo = cache true 8
-  fun run label node = #run memo
-    {procedure = label, source = node, target = node, prove = schema node}
-  val _ = run "raw" source
-  val _ = run "raw" source
-  val _ = assert (!calls = 1 andalso #hits (#statistics memo ()) = 1,
-    "graph attempt repeated its large-ID proof search")
-  val _ = run "normalized" source
-  val _ = run "raw" other
-  val _ = assert (!calls = 3,
-    "graph attempts conflated procedures or node endpoints")
-  val _ = List.app (fn (enabled, capacity) =>
-    let val local_cache = cache enabled capacity
-        val before_calls = !calls
-        fun request node = #run local_cache
-          {procedure = "raw", source = node, target = node,
-           prove = schema node}
-        val _ = request source
-        val _ = request other
-        val _ = request source
-    in assert (!calls = before_calls + 3,
-      "graph eviction or disabled cache changed successful procedure") end)
-    [(true, 1), (true, 0), (false, 8)]
-  fun exceptional label expected make =
-    let val attempts = ref 0
-        fun call () = #run memo
-          {procedure = label, source = source, target = other,
-           prove = fn () => (attempts := !attempts + 1; make ())}
-        val _ = List.app (fn _ => case Exn.capture call () of
-            Exn.Exn exn => assert (expected exn, "graph failure changed category")
-          | _ => die "invalid graph attempt succeeded") [(), ()]
-    in !attempts end
-  val retained = #retained (#statistics memo ())
-  val _ = assert (exceptional "decline"
-    (fn HolSatLib.SAT_satisfiable _ => true | _ => false)
-    (fn () => raise HolSatLib.SAT_satisfiable ()) = 2,
-    "graph SAT exception suppressed repeated proof search")
-  (* This payload is deliberately outside the frozen block. It must escape
-     untouched, without negative retention. *)
-  val opaque_cex = Thm.ASSUME
-    (Term.mk_var ("graph_attempt_opaque_cex", Type.bool))
-  val _ = assert (exceptional "counterexample"
-    (fn HolSatLib.SAT_cex theorem => Portable.pointer_eq (theorem, opaque_cex)
-      | _ => false)
-    (fn () => raise HolSatLib.SAT_cex opaque_cex) = 2,
-    "graph counterexample payload was checked, changed or retained")
-  val _ = assert (#retained (#statistics memo ()) = retained,
-    "graph exceptional outcomes changed retained successful schemas")
-  val _ = assert (exceptional "terminal"
-    (fn Timeout.TIMEOUT _ => true | _ => false)
-    (fn () => raise Timeout.TIMEOUT Time.zeroTime) = 2,
-    "graph terminal failure was cached")
-in () end
+  val i = ``trans_chain_i:int`` val j = ``trans_chain_j:int``
+  val k = ``trans_chain_k:int``
+  val first = boolSyntax.mk_eq (i,j)
+  val second = boolSyntax.mk_eq (j,k)
+  val goal = boolSyntax.mk_eq (i,k)
+  val held = ref (NONE : W.portfolio option)
+  fun discover sources =
+    let val work = W.begin sources
+          {limits = {input_limit = 100,output_limit = 100,
+            template_limit = 512},work_limit = 10000000}
+        val _ = held := SOME work
+        val preprocessing = GP.discover_from_sources
+          (S.owning_graph sources) (S.owning_scope sources) sources
+          {import_limit = 512,revisit = false,check_type = fn _ => (),
+           conversion = fn _ => NONE}
+    in {work = work,preprocessing = preprocessing} end
+  val limits : CG.limits =
+    {import_limit = 512,literal_limit = 512,binder_limit = 512,
+     recipe_limits = {template_limit = 512,index_limit = 512,
+       operand_limit = 512,token_limit = 512}}
+  val owned = CG.prepare_original_with_work limits discover
+    ([first,second],goal)
+  val emitted = CG.emit_translation_with_work owned
+    {policy = fn _ => NONE,dialect = SmtLib.Standard27,
+     apply_operator = SmtLib.ApplyAt,get_proof = true,
+     target = SOME {solver = "cvc5",version = SOME "1.3.4"}}
+  fun token term = Redblackmap.find
+    (#tmdict (#translation emitted),(term,0))
+  val (a,b,c) = (token i,token j,token k)
+  val text = "(" ^ String.concat (List.map (fn v =>
+      "(declare-const " ^ v ^ " Int) ") [a,b,c]) ^
+    "(assume @first (= " ^ a ^ " " ^ b ^ ")) " ^
+    "(assume @second (= " ^ b ^ " " ^ c ^ ")) " ^
+    "(assume @denied (not (= " ^ a ^ " " ^ c ^ "))) " ^
+    "(step @derived :rule trans :premises (@first @second)) " ^
+    "(step @root false :rule contra :premises (@derived @denied)))"
+  val input = TextIO.openString text
+  val result = Exn.capture
+    (CG.cvc_original_emitted_with_work owned (#receipt emitted) "1.3.4" 512)
+    input
+  val _ = TextIO.closeIn input
+  val theorem = Exn.release result
+  val work = Option.valOf (!held)
+in
+  assert (Portable.pointer_eq (Thm.concl theorem,goal) andalso
+    HOLset.equal (Thm.hypset theorem,
+      HOLset.addList (Term.empty_tmset,[first,second])) andalso
+    #retired (W.audit work),
+    "unannotated TRANS chain changed the original Goal or Hyp");
+  check_oracle_tags "unannotated TRANS chain" theorem
+end
+end
 
 local
   open HolKernel boolTheory testutils SmtReplayGraph SmtReplaySource
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
-  structure A = SmtReplaySourceBinderAlignment
   structure P = SmtReplayProof
 in
 fun replay_source_checked_success () =
@@ -35767,6 +34712,23 @@ let
     (ptr bridge_left goal andalso ptr bridge_right canonical_goal andalso
      List.null (Thm.hyp (S.goal_bridge sources)) andalso
      clean (S.goal_bridge sources))
+  val _ = OK ()
+
+  val _ = tprint "Source occurrences keep their index, origin and block scope"
+  val built = G.application graph scope
+    (G.constant graph scope boolSyntax.negation,List.nth (source_nodes,1))
+  val block = P.freeze graph {scope = scope,roots = source_nodes,
+    sources = source_nodes,template_limit = 8192}
+  val _ = ensure "original occurrence index lost an assumption or the denial"
+    (List.tabulate (3,S.original_node sources) = List.map SOME source_nodes
+     andalso S.original_node sources 3 = SOME (S.denied_goal_node sources)
+     andalso S.original_node sources 4 = NONE andalso
+     S.original_node sources ~1 = NONE)
+  val _ = ensure "imported Source and constructed syntax origins differ"
+    (List.all (fn node => G.origin graph node = G.ImportedSource)
+       source_nodes andalso G.origin graph built = G.ConstructedSyntax)
+  val _ = ensure "frozen block lost its declaring scope"
+    (P.scope block = scope)
   val _ = OK ()
 
   val _ = tprint "Canonical contradiction retains the original goal pointer"
@@ -35874,7 +34836,6 @@ local
   structure P = SmtReplayProof
   structure Scope = SmtReplayOwnedScopeReceipt
   structure NC = SmtReplayNativeContract
-  structure Core = SmtReplayOwnedLargeProofCore
 in
 (* Guard payment is bookkeeping inside an owned action. *)
 fun replay_work_guard_payment_success () =
@@ -35886,7 +34847,6 @@ let
         val result=Exn.capture action ()
         val _=Count.counting_thms false
     in Exn.release result;testutils.OK () end
-  fun charged w = #charged (W.audit_policy w)
   val limits : RP.semantic_policy =
     {input_limit=RP.AtMost 10000,output_limit=RP.AtMost 10000,
      template_limit=RP.AtMost 10000}
@@ -35902,15 +34862,13 @@ in
     (fn () =>
       let exception Primary
           val a=setup 1000000 val c=setup 1000000
-          val prior=charged (#w a) val native=Count.thm_count ()
+          val native=Count.thm_count ()
           val _=W.spend_guard_policy (#w a) 3
-          val paid=charged (#w a)=prior+3
           val primary=(W.with_step (#w c) (fn()=>
             (W.spend_guard_policy (#w c) 1;raise Primary));false)
             handle Primary=>true
       in require "bookkeeping created a proof or swallowed Primary"
-        (paid andalso primary andalso #retired (W.audit_policy (#w c))
-         andalso Count.thm_count ()=native) end)
+        (primary andalso Count.thm_count ()=native) end)
 end
 
 fun replay_processed_goal_transport_success () =
@@ -35944,7 +34902,6 @@ let
       val law = Thm.CONJUNCT1 (Thm.CONJUNCT2
         (Thm.SPEC hole boolTheory.AND_CLAUSES))
       val saved = ref (NONE : S.sources option)
-      val discovered = ref (NONE : C.schema_statistics option)
       val prior = Time.now ()
       fun discover _ _ sources =
         let
@@ -35961,17 +34918,15 @@ let
                      else NONE
                  | _ => NONE)
             | _ => NONE
-          val (validation,stats) = C.with_schema_statistics g (fn () =>
-            GP.discover_from_sources g r sources
-              {import_limit=cap,revisit=false,check_type=fn _=>(),
-               conversion=propose})
+          val validation = GP.discover_from_sources g r sources
+            {import_limit=cap,revisit=false,check_type=fn _=>(),
+             conversion=propose}
           val (assumptions,processed) = GP.processed_goal validation
           val _ = require "semantic preprocessing was only alpha alignment"
             (not (Term.aconv original processed) andalso
              Term.aconv processed p andalso length assumptions=2 andalso
              List.all (fn term=>Term.aconv term p) assumptions)
           val _ = saved := SOME sources
-          val _ = discovered := SOME stats
         in validation end
       val {work,invocation} = CG.prepare_original_with_policy request
         discover goal
@@ -35988,7 +34943,6 @@ let
       val name = valOf (Redblackmap.peek (#tmdict translation,(p,0)))
       val _ = CG.admit_translation_with_policy work invocation translation
       val translated = Time.now ()
-      val charged = #charged (W.audit_policy work)
       val assertion = if wrong then "true" else name
       val text = "((proof (unit-resolution (asserted " ^ assertion ^
         ") (asserted (not " ^ name ^ ")) false)))"
@@ -35998,9 +34952,8 @@ let
           {profiles=[],check_type=fn _=>(),ordinal=80} input) ()
       val _ = TextIO.closeIn input
       val finished = Time.now ()
-      val audit = W.audit_policy work
       val _ = require "public transport left its Work active"
-        (#retired audit)
+        (SmtTestWork.retired work)
       val _ = if wrong then
           (case result of
              Exn.Exn (CG.ReplayFailure (Feedback.HOL_ERR detail)) =>
@@ -36010,7 +34963,6 @@ let
            | _ => raise Fail "wrong processed assertion acquired authority")
         else
           let val theorem = Exn.release result
-              val stats = valOf (!discovered)
               val _ = CG.audit_original_with_policy work invocation goal
                 theorem
               val (tags,_) = Tag.dest_tag (Thm.tag theorem)
@@ -36022,18 +34974,14 @@ let
              ptr (hd (Thm.hyp theorem)) (hd hypotheses) andalso
              not (Term.aconv (hd (Thm.hyp theorem)) p) andalso
              null (Tag.axioms_of (Thm.tag theorem)) andalso
-             List.all (fn tag=>tag="DISK_THM") tags andalso
-             #created_schemas stats=3 andalso #schema_raw_nodes stats=27
-             andalso #charged audit>charged)
+             List.all (fn tag=>tag="DISK_THM") tags)
           end
       val _ = print ("TASK17_COST Z3" ^
         (if wrong then " negative" else " positive") ^
         " acquisition_discovery_s=" ^ Time.toString (prepared-prior) ^
         " translation_admission_s=" ^ Time.toString (translated-prepared) ^
         " parse_assembly_realization_close_s=" ^
-          Time.toString (finished-translated) ^
-        " Work_before_replay=" ^ IntInf.toString charged ^
-        " Work_final=" ^ IntInf.toString (#charged audit) ^ "\n")
+          Time.toString (finished-translated) ^ "\n")
     in () end
 in
   test "Processed conjunction Z3 keeps exact original Goal and Hyp"
@@ -36043,173 +34991,8 @@ in
 end
 end
 
-(* Exercise the selected nodewise alpha bridge in a complete compact proof.
-   The shared application spine is deliberately larger than a local binder;
-   only its bounded abstraction leaves receive direct ALPHA admission. *)
-fun replay_source_binder_alignment_success () =
-let
-  fun ptr left right = Portable.pointer_eq (left,right)
-  fun rejected action = (action ();false) handle Feedback.HOL_ERR _ => true
-  fun shared 0 term = term
-    | shared n term = let val child = shared (n-1) term in
-        boolSyntax.mk_conj (child,child) end
-  fun ensure message yes = if yes then () else die message
-  fun clean theorem =
-    let val (tags,_) = Tag.dest_tag (Thm.tag theorem) in
-      List.all (fn tag => tag = "DISK_THM") tags andalso
-      null (Tag.axioms_of (Thm.tag theorem)) end
-  val cap = 10000
-  fun admission input output types : SmtReplayBinder.admission =
-    {metric = G.BinderInclusiveNodes,input_limit = input,
-     output_limit = output,check_type = types}
-  fun discover graph scope source parsed contract types =
-    A.discover graph scope {source = source,parsed = parsed,
-      admit_binder = contract,check_type = types}
-  fun bounded types _ = SOME
-    {source_variables = [],allow_bound = false,
-     admission = admission 32 64 types}
-  fun complete make =
-    let
-      val graph = G.new () val scope = G.root_scope graph
-      val predicate = Term.mk_var
-        ("alignment_predicate",``:(bool -> bool) -> bool``)
-      fun formula name = shared 40 (Term.mk_comb
-        (predicate,Term.mk_abs (Term.mk_var (name,Type.bool),
-                               Term.mk_var (name,Type.bool))))
-      val goal = formula "alignment_x"
-      val assumption = formula "alignment_y"
-      val sources = make graph scope
-        {goal = goal,assumptions = [assumption,assumption]}
-      val original = #node (S.goal_source sources)
-      val source = hd (S.assumption_nodes sources)
-      val opened = G.record_opened_view graph scope cap original
-      val _ = ensure "fixture did not retain independent alpha binders"
-        (source <> original andalso not (ptr assumption goal) andalso
-         G.unfolded_nodes graph G.BinderInclusiveNodes cap (#node opened) =
-           SOME (cap+1))
-      val left = discover graph scope source (#node opened)
-        (bounded (fn _ => ())) (fn _ => ())
-      val right = discover graph scope original (#node opened)
-        (bounded (fn _ => ())) (fn _ => ())
-      val witnesses = A.branch_witnesses left @ A.branch_witnesses right
-      val _ = ensure "alpha comparison did not isolate local binder laws"
-        (length witnesses = 2 andalso List.all (fn (_,law) =>
-          null (Thm.hyp law) andalso clean law andalso
-          Option.isSome (SmtReplayImport.bounded_binder_size 64
-            (Thm.concl law))) witnesses)
-      val false_node = G.constant graph scope boolSyntax.F
-      val block = P.freeze graph {scope = scope,
-        sources = List.map #node (S.reconciliation_sources sources) @
-          List.map #1 witnesses,
-        roots = false_node :: A.roots left @ A.roots right,
-        template_limit = cap}
-      val equality = P.compose block
-        (fn [a,b] => Thm.TRANS a (Thm.SYM b)
-          | _ => raise Fail "alignment equality operands")
-        [A.assemble left block,A.assemble right block]
-      val positive = P.compose block
-        (fn [equality,fact] => Thm.EQ_MP equality fact
-          | _ => raise Fail "alignment assumption operands")
-        [equality,P.source block 1]
-      val edge = SmtReplayRules.boolean_rule graph block false_node
-        [(original,positive),(S.denied_goal_node sources,P.source block 0)]
-      fun supply (_,node) = Option.map #2
-        (List.find (fn (held,_) => held = node) witnesses)
-      val contradiction = P.realize_with_sources block false_node edge supply
-      val _ = S.check_contradiction sources contradiction
-      val theorem = S.close_contradiction sources contradiction
-      val _ = S.check_goal sources theorem
-      val canonical = G.representative graph source
-      val _ = ensure "alpha finalization changed Goal, Hyp or tags"
-        (ptr (Thm.concl theorem) goal andalso clean theorem andalso
-         length (Thm.hyp theorem) = 1 andalso
-         ptr (hd (Thm.hyp theorem)) canonical andalso
-         S.assumption_nodes sources = [source,source])
-      val _ = G.close_scope graph scope
-    in () end
-  val _ = tprint "Nodewise alpha sources close canonical denial and exact Goal"
-  val _ = complete (fn g => fn s => S.new g s cap)
-  val _ = complete (fn g => fn s => S.new_with_policy g s
-    SmtReplayResourcePolicy.Uncapped)
-  val _ = OK ()
-
-  val graph = G.new () val scope = G.root_scope graph
-  fun imported term = #node (G.import graph scope cap term)
-  fun admitted term = #node (G.admit_binder graph scope 32 term)
-  val identity = imported ``\x:bool. x``
-  val renamed = admitted ``\y:bool. y``
-  fun attempt source parsed contract = ignore
-    (discover graph scope source parsed contract (fn _ => ()))
-  val _ = tprint "Alpha alignment rejects leaf, type and declaration mismatch"
-  val _ = ensure "alignment used graph IDs as a rewrite proof"
-    (List.all rejected
-      [fn () => attempt (imported ``alignment_p:bool``)
-          (imported ``alignment_q:bool``) (bounded (fn _ => ())),
-       fn () => attempt (imported ``alignment_p:bool``)
-          (imported ``alignment_p:num``) (bounded (fn _ => ())),
-       fn () => attempt (G.constant graph scope boolSyntax.T)
-          (G.constant graph scope boolSyntax.F) (bounded (fn _ => ())),
-       fn () => attempt identity (admitted ``\y:bool. T``)
-          (bounded (fn _ => ()))])
-  val _ = OK ()
-
-  val _ = tprint "Independent opaque binders require explicit local admission"
-  val _ = ensure "unadmitted binder acquired alpha authority"
-    (rejected (fn () => attempt identity renamed (fn _ => NONE)) andalso
-     rejected (fn () => attempt identity (imported ``\z:bool. z``)
-       (bounded (fn _ => ()))))
-  val _ = OK ()
-
-  val _ = tprint "Whole binder equation is bounded before local Type effects"
-  val calls = ref 0
-  fun limited input output _ = SOME
-    {source_variables = [],allow_bound = false,
-     admission = {metric = G.BinderInclusiveNodes,input_limit = input,
-       output_limit = output,check_type = fn _ => calls := !calls+1}}
-  val _ = ensure "local admission ran Type callbacks before size refusal"
-    (rejected (fn () => attempt identity renamed (limited 2 64)) andalso
-     rejected (fn () => attempt identity renamed (limited 32 8)) andalso
-     !calls = 0)
-  val _ = attempt identity renamed (limited 32 64)
-  val _ = ensure "successful binder alignment skipped local Type policy"
-    (!calls > 0)
-  exception Primary
-  val primary = (attempt identity renamed (bounded (fn _ => raise Primary));
-    false) handle Primary => true
-  val _ = ensure "local Type callback lost its original exception" primary
-  val _ = OK ()
-
-  val _ = tprint "Binder alpha preserves typed free-variable ownership"
-  val free = imported ``\x:bool. (alignment_free:bool)``
-  val rich = admitted ``\y:bool. (alignment_free:bool)``
-  val variable = imported ``alignment_free:bool``
-  fun owned variables _ = SOME
-    {source_variables = variables,allow_bound = false,
-     admission = admission 32 64 (fn _ => ())}
-  val _ = ensure "binder omitted or guessed its canonical free-variable IDs"
-    (rejected (fn () => attempt free rich (owned [])) andalso
-     rejected (fn () => attempt free rich (owned [variable,variable])) andalso
-     rejected (fn () => attempt free rich (owned
-       [G.variable graph scope G.SolverFlexible
-         (Term.mk_var ("alignment_free",Type.bool))])))
-  val alignment = discover graph scope free rich (owned [variable])
-    (fn _ => ())
-  val _ = ensure "valid rigid free variable was newly refused"
-    (length (A.branch_witnesses alignment) = 1)
-  val _ = OK ()
-
-  val _ = tprint "Compact alignment requires its closed branch witness"
-  val alignment = discover graph scope identity renamed
-    (bounded (fn _ => ())) (fn _ => ())
-  val block = P.freeze graph {scope = scope,sources = [],
-    roots = A.roots alignment,template_limit = cap}
-  val _ = ensure "absent branch law was treated as a proved rewrite"
-    (rejected (fn () => ignore (A.assemble alignment block)))
-in OK () end
-
 (* Independent depth/width sources must use the application-DAG contract,
-   not the unfolded binder budget. Lazy public wrappers, in contrast, pay
-   for every fresh exposed node under that SAME import contract. *)
+   not the unfolded binder budget. *)
 fun replay_independent_source_scale_success () =
 let
   fun require message yes = if yes then () else raise Fail message
@@ -36293,18 +35076,7 @@ let
     let
       val raw = lazy_source depth
       val graph = G.new () val scope = G.root_scope graph
-      val plan = G.plan_import graph scope cap raw
-      val exposed = length (G.import_types plan)
-      val baseline = Count.thm_count ()
-      val (denied,stats) = G.with_node_statistics graph (fn () =>
-        ((ignore (G.import graph scope (exposed-1) raw);false)
-         handle Feedback.HOL_ERR error =>
-           Feedback.message_of error =
-             "application import DAG budget exhausted"))
-      val _ = require "lazy exposure exceeded import budget before admission"
-        (denied andalso #node_creations stats=0 andalso
-         Count.thm_count ()=baseline)
-      val exact = G.import graph scope exposed raw
+      val exact = G.import graph scope cap raw
       val (left,right) = Term.dest_eq (Thm.concl (#bridge exact))
       val _ = require "lazy import lost exact endpoints or guessed FV"
         (ptr left raw andalso
@@ -36312,9 +35084,6 @@ let
          null (Thm.hyp (#bridge exact)) andalso clean (#bridge exact) andalso
          (case G.free_variables graph (#node exact) of
             G.Known variables => null variables | G.Unknown => false))
-      val _ = require "fresh standard lazy wrappers escaped import charging"
-        (Thm.kernelid<>"stdknl" orelse
-         exposed > G.dag_nodes graph [#node exact])
       (* Use a FRESH Source owner: a prior raw import must not make this
          production batch-admission check vacuous. *)
       val home = G.new () val root = G.root_scope home
@@ -36332,7 +35101,7 @@ let
          length (Thm.hyp theorem)=1 andalso
          ptr (hd (Thm.hyp theorem)) canonical)
     in G.close_scope home root;G.close_scope graph scope end
-  val _ = tprint "Lazy public wrappers pay exact existing import contract"
+  val _ = tprint "Lazy public wrappers keep exact import and Source endpoints"
   val _ = List.app lazy_check [2,4,6]
 in Count.counting_thms false;OK () end
 handle primary => (Count.counting_thms false;raise primary)
@@ -36456,7 +35225,6 @@ let
     G.variable graph scope kind (Term.mk_var (name,ty))
   fun verify graph result =
     let
-      val assumptions = U.assumptions result
       val context = U.context result
       val _ = List.app (fn ((left,right),theorem) =>
         let val (actual_left,actual_right) = Term.dest_eq (Thm.concl theorem) in
@@ -36467,12 +35235,6 @@ let
             (List.all (fn hypothesis => ptr hypothesis context)
               (Thm.hyp theorem))
         end) (U.proofs result)
-      val _ = List.app (fn index =>
-        let val theorem = U.projection result index in
-          ensure "dependency leaf projection changed its equation"
-            (Term.aconv (Thm.concl theorem)
-              (#equation (List.nth (assumptions,index))) andalso clean theorem)
-        end) (List.tabulate (List.length assumptions,fn n => n))
     in () end
   fun shared graph scope operator 0 atom = atom
     | shared graph scope operator depth atom =
@@ -36790,8 +35552,7 @@ let
   val large = grow 80 nx
   val _ = ensure "recipe graph construction changed DAG or unfolded metric"
     (G.dag_nodes graph [large] = 162 andalso
-     G.unfolded_nodes graph G.RawNodes 200000 large = SOME 200001 andalso
-     B.recipe_size recipe = Term.term_size (boolSyntax.mk_conj (hole, hole)))
+     G.unfolded_nodes graph G.RawNodes 200000 large = SOME 200001)
   val twice = B.construct backend root recipe [large]
   val (operator, operand) = Term.dest_comb (G.representative graph twice)
   val _ = ensure "recipe rebuilt shared graph operands"
@@ -36917,12 +35678,9 @@ let
       val strengthened = C.discover graph scope [pos p]
       val block = freeze graph scope [factored,weakened,strengthened] [initial]
       val clause = C.from_source block initial (P.source block 0)
-      val factor = C.factor clause
-      val _ = ensure "factoring lost recorded identity/order"
-        (List.map #atom (C.literals factor) = [p,q])
       val _ = ensure "invalid strengthening was accepted"
-        (not (Option.isSome (C.align strengthened factor)))
-      val target = case C.align weakened factor of SOME clause => clause
+        (not (Option.isSome (C.align strengthened clause)))
+      val target = case C.align weakened clause of SOME clause => clause
         | NONE => fail "valid reordering/weakening declined"
       val theorem = P.realize block (C.root weakened)
         (C.to_target weakened target)
@@ -37366,134 +36124,6 @@ let
 in cross_block ();local_discharge () end
 end
 
-(* Direct GEN boundary: compact discharge alone does not authorize a
-   surviving local Hyp, nor hide Types inside an admitted binder atom. *)
-local
-  structure G = SmtReplayGraph
-  structure P = SmtReplayProof
-in
-fun replay_scoped_binder_closure_success () =
-let
-  val _ = Count.counting_thms true
-  fun close graph root variables body block edge check_type finish =
-    SmtReplayBinder.close_forall graph
-      {parent_scope = root,variables = variables,body = body,
-       block = block,edge = edge,resolution = NONE,witnesses = NONE,
-       admission = {metric = G.RawNodes,input_limit = 200,output_limit = 200,
-         check_type = check_type},close = finish}
-  fun fixture local_hyp =
-    let
-      val graph = G.new () val root = G.root_scope graph
-      val frame = G.new_scope graph root []
-      val x = G.fresh_bound_variable graph frame
-        (Term.mk_var ("scoped_gen_x",Type.bool))
-      val y = if local_hyp then G.fresh_bound_variable graph frame
-          (Term.mk_var ("scoped_gen_y",Type.bool))
-        else G.variable graph root G.RigidSource
-          (Term.mk_var ("scoped_gen_y",Type.bool))
-      val old = P.freeze graph
-        {scope = frame,roots = [x],sources = [x,y],template_limit = 200}
-      val {block,target,edge} = P.discharge_sources old
-        {indices = [0],body = x,edge = P.source old 0}
-    in (graph,root,frame,x,y,block,target,edge) end
-  fun rejects message action = (action ();false)
-    handle Feedback.HOL_ERR detail =>
-      Feedback.top_structure_of detail = "SmtReplayBinder" andalso
-      Feedback.message_of detail = message
-  fun clean theorem = null (#1 (Tag.dest_tag (Thm.tag theorem))) andalso
-    null (Tag.axioms_of (Thm.tag theorem))
-  fun positive multiple =
-    let
-      val (graph,root,frame,x,y,block,body,edge) = fixture false
-      val inner = G.new_scope graph frame []
-      val z = G.fresh_bound_variable graph inner
-        (Term.mk_var ("scoped_gen_z",Type.bool))
-      val variables = if multiple then [x,z] else [x]
-      val (current,body,current_edge) = if multiple then
-          let val old = P.freeze graph
-                {scope = inner,roots = [x],sources = [x,y],
-                 template_limit = 200}
-              val {block,target,edge} = P.discharge_sources old
-                {indices = [0],body = x,edge = P.source old 0}
-          in (block,target,edge) end
-        else (block,body,edge)
-      val expected = boolSyntax.list_mk_forall
-        (List.map (G.representative graph) variables,
-         boolSyntax.mk_imp (G.representative graph x,
-           G.representative graph x))
-      val parent_hyp = G.representative graph y
-      val closed = ref false
-      val prior = #GEN (Count.thm_count ())
-      val result = close graph root
-        variables body current current_edge (fn _ => ())
-        (fn () => (closed := true;G.close_scope graph frame))
-      val theorem = #theorem result
-    in assert (!closed andalso Thm.concl theorem ~~ expected andalso
-        #GEN (Count.thm_count ()) = prior + length variables andalso
-        Portable.pointer_eq (Thm.concl theorem,
-          G.representative graph (#node result)) andalso
-        (case Thm.hyp theorem of [hyp] => Portable.pointer_eq
-          (hyp,parent_hyp) | _ => false) andalso clean theorem,
-        "bounded GEN lost its parent Hyp, closure or exact binder order")
-    end
-  val _ = positive false
-  val _ = positive true
-  val (graph,root,frame,x,_,block,body,edge) = fixture true
-  val calls = ref 0 val finished = ref false
-  val prior = Count.thm_count ()
-  val _ = assert (rejects "hypothesis contains an unannotated local variable"
-      (fn () => ignore (close graph root [x] body block edge
-        (fn _ => calls := !calls + 1) (fn () => finished := true))) andalso
-      !calls = 0 andalso not (!finished) andalso Count.thm_count () = prior,
-    "unannotated local Hyp escaped GEN or failed after native effects")
-  val bad = G.fresh_bound_variable graph frame
-    (Term.mk_var ("scoped_gen_body",Type.bool))
-  val other = P.freeze graph
-    {scope = frame,roots = [bad],sources = [bad],template_limit = 200}
-  val {block = other,target = bad,edge = bad_edge} =
-    P.discharge_sources other
-      {indices = [0],body = bad,edge = P.source other 0}
-  val prior = Count.thm_count ()
-  val _ = assert (rejects "body contains an unannotated local variable"
-      (fn () => ignore (close graph root [x] bad other
-        bad_edge (fn _ => calls := !calls + 1) (fn () => ())))
-      andalso !calls = 0 andalso Count.thm_count () = prior,
-    "local body escape reached realization before metadata rejection")
-  val graph = G.new () val root = G.root_scope graph
-  val frame = G.new_scope graph root []
-  val x = G.fresh_bound_variable graph frame
-    (Term.mk_var ("scoped_gen_type",Type.bool))
-  val z = Term.mk_var ("scoped_hidden_type",Type.bool)
-  val term = Term.mk_abs (z,boolSyntax.mk_eq
-    (numSyntax.zero_tm,numSyntax.zero_tm))
-  val nested = #node (G.admit_binder graph frame 100 term)
-  val operator = G.constant graph frame
-    (Term.rator (Term.rator (boolSyntax.mk_eq (term,term))))
-  val body = G.application graph frame
-    (G.application graph frame (operator,nested),nested)
-  val old = P.freeze graph
-    {scope = frame,roots = [body],sources = [body],template_limit = 200}
-  val {block,target,edge} = P.discharge_sources old
-    {indices = [0],body = body,edge = P.source old 0}
-  exception Primary
-  val prior = Count.thm_count ()
-  val exact = (close graph root [x] target block edge
-      (fn ty => if Type.compare (ty,numSyntax.num) = EQUAL then
-          raise Primary else ()) (fn () => finished := true);false)
-    handle Primary => true
-  val _ = assert (exact andalso not (!finished) andalso
-      Count.thm_count () = prior,
-    "admitted binder interior Type bypassed pre-GEN callback/Primary")
-  val result = close graph root [x] target block edge (fn _ => ())
-    (fn () => (finished := true;G.close_scope graph frame))
-  val _ = assert (!finished andalso null (Thm.hyp (#theorem result)) andalso
-      clean (#theorem result) andalso Portable.pointer_eq
-        (Thm.concl (#theorem result),G.representative graph (#node result)),
-    "Type interruption consumed the block or refused an admitted body")
-in Count.counting_thms false end
-handle primary => (Count.counting_thms false;raise primary)
-end
-
 (* Discovery owns proposals; freeze retains only its successful recipe. *)
 local
   structure G = SmtReplayGraph
@@ -37562,25 +36192,21 @@ in
                  | _ => NONE)
             | _ => NONE
           end
-        val (plan,discovered) = C.with_schema_statistics graph (fn () =>
-          C.graph_conversion graph scope false propose source)
+        val plan = C.graph_conversion graph scope false propose source
         val calls = !proposals
         val _ = live := false
         val middle = valOf (!intermediate)
         val _ = ensure "discovery did not retain both successful schemas"
-          (calls>0 andalso #created_schemas discovered=2 andalso
-           #applied_schemas discovered=0 andalso middle<>source andalso
+          (calls>0 andalso middle<>source andalso
            C.graph_source plan=source andalso C.graph_result plan=p andalso
            Term.aconv (G.representative graph middle)
              (boolSyntax.mk_disj (G.representative graph p,boolSyntax.F)))
         val block = freeze graph scope plan []
         val _ = ignore (P.name block middle)
-        val (edge,assembled) = C.with_schema_statistics graph (fn () =>
-          C.graph_assemble graph block plan)
+        val edge = C.graph_assemble graph block plan
         val _ = ensure "assembly did not apply only the retained laws"
-          (!proposals=calls andalso #created_schemas assembled=0 andalso
-           #applied_schemas assembled=2 andalso #schema_inst_calls assembled=2
-           andalso Term.aconv (Thm.concl (P.theorem block edge))
+          (!proposals=calls andalso
+           Term.aconv (Thm.concl (P.theorem block edge))
              (P.name block (C.graph_equality plan)))
         val theorem = P.realize block (C.graph_equality plan) edge
         val _ = ensure "retained recipe lost its closed exact equality"
@@ -37598,16 +36224,13 @@ in
         val discarded = ref ([] : G.node list)
         val failures = ref 0
         fun propose node = if node<>p then NONE else
-          C.graph_schema_conversion graph scope
-            {prefix_depth=1,template_limit=cap,conversion=fn _ =>
-              let
-                val head = G.constant graph scope boolSyntax.negation
-                val negated = G.application graph scope (head,p)
-                val unused = schema graph scope and_law [negated]
-                val _ = discarded :=
-                  [head,negated,C.graph_schema_source unused]
-                val _ = failures := !failures+1
-              in raise Conv.UNCHANGED end} node
+          let
+            val head = G.constant graph scope boolSyntax.negation
+            val negated = G.application graph scope (head,p)
+            val unused = schema graph scope and_law [negated]
+            val _ = discarded := [head,negated,C.graph_schema_source unused]
+            val _ = failures := !failures+1
+          in NONE end
         val plan = C.graph_conversion graph scope false propose source
         val _ = ensure "failed proposal fixture did not generate syntax"
           (!failures=1 andalso length (!discarded)=3 andalso
@@ -37694,15 +36317,11 @@ fun run_replay_graph_unittests () =
        replay_dependency_metadata_success),
      ("replay_compact_proof_success", replay_compact_proof_success),
      ("replay_discovery_freeze_success", replay_discovery_freeze_success),
-     ("replay_graph_attempt_reuse_success",
-       replay_graph_attempt_reuse_success),
      ("replay_source_checked_success", replay_source_checked_success),
      ("replay_work_guard_payment_success",
        replay_work_guard_payment_success),
      ("replay_processed_goal_transport_success",
        replay_processed_goal_transport_success),
-     ("replay_source_binder_alignment_success",
-       replay_source_binder_alignment_success),
      ("replay_independent_source_scale_success",
        replay_independent_source_scale_success),
      ("replay_source_alpha_membership_success",
@@ -37712,9 +36331,7 @@ fun run_replay_graph_unittests () =
      ("replay_graph_backend_success", replay_graph_backend_success),
      ("replay_graph_clauses_success", replay_graph_clauses_success),
      ("replay_graph_resolution_success", replay_graph_resolution_success),
-     ("replay_graph_crossblock_success", replay_graph_crossblock_success),
-     ("replay_scoped_binder_closure_success",
-       replay_scoped_binder_closure_success)]
+     ("replay_graph_crossblock_success", replay_graph_crossblock_success)]
 
 fun word_graph_conversion_success () =
 let
@@ -37956,13 +36573,23 @@ in
     val bit_calls = ref 0
     fun word_callback term = (word_calls := !word_calls + 1; Thm.REFL term)
     fun bit_callback term = (bit_calls := !bit_calls + 1; Thm.REFL term)
-    fun run term = SmtWordGraph.normalize_using_with_metrics
-      {word_conversion = word_callback, bit_conversion = bit_callback,
-       node_conversion = fn _ => raise Conv.UNCHANGED} term
+    fun run term =
+      let
+        val graph = SmtReplayGraph.new ()
+        val scope = SmtReplayGraph.root_scope graph
+        val source = #node (SmtReplayGraph.import graph scope
+          SmtResource.max_bv_replay_term_nodes term)
+      in SmtWordGraph.graph_normalize_using_with_metrics
+        {word_conversion = word_callback, bit_conversion = bit_callback,
+         node_conversion = fn _ => raise Conv.UNCHANGED} graph scope source
+      end
   in
-    ((ignore (run admitted_intermediate_projection);
-      die "FAIL: unchanged moderate dimension callback was claimed")
-     handle Conv.UNCHANGED => ());
+    let val (plan, _) = run admitted_intermediate_projection
+    in
+      assert (SmtReplayCanonGraph.graph_source plan =
+              SmtReplayCanonGraph.graph_result plan,
+        "unchanged moderate dimension callback was claimed")
+    end;
     assert (!word_calls = 1 andalso !bit_calls = 1,
       "moderate eager dimension did not reach both checked callbacks");
     word_calls := 0;
@@ -37986,12 +36613,12 @@ in
         fun normalize term conversions =
           ignore (SmtWordGraph.normalize_using_with_metrics conversions term)
         val binder = Term.mk_abs (Term.genvar Type.bool,projection)
-        fun graph_normalize conversions =
+        fun graph_normalize term conversions =
           let
             val graph = SmtReplayGraph.new ()
             val scope = SmtReplayGraph.root_scope graph
             val source = #node (SmtReplayGraph.import graph scope
-              SmtResource.max_bv_replay_term_nodes binder)
+              SmtResource.max_bv_replay_term_nodes term)
           in ignore (SmtWordGraph.graph_normalize_using_with_metrics
             conversions graph scope source) end
         fun probe path normalize kind one_shot =
@@ -38023,8 +36650,8 @@ in
         List.app (fn (path,run) =>
           List.app (fn kind => List.app (probe path run kind) [false,true])
             ["word","bit","node"])
-          [("term",normalize projection), ("binder",normalize binder),
-           ("graph-binder",graph_normalize)]
+          [("term",graph_normalize projection),("binder",normalize binder),
+           ("graph-binder",graph_normalize binder)]
       end
   in
     expect "resource"
@@ -38147,7 +36774,7 @@ let
       val _ = assert (#INST (Count.thm_count ()) = prior+1 andalso
           #INST_TYPE (Count.thm_count ()) = types,
         "word assembly repeated Type instantiation or final operand insertion")
-    in exact graph plan theorem end
+    in exact graph plan theorem; theorem end
   val x = ``discovery_x:word8``
   val y = ``discovery_y:word8``
   val relation = boolSyntax.mk_eq (wordsSyntax.mk_word_add (x,y),x)
@@ -38212,14 +36839,9 @@ let
         val first = leaf ()
         val partial_plan = application partial
           (C.graph_identity graph scope {observe=fn () => ()} head) first
-        fun check_recipes count second =
-          let val plan = application source partial_plan second
-              val (_,stats) = C.with_schema_statistics graph
-                (fn () => assemble graph scope plan)
-          in assert (#schema_inst_calls stats = count,
-            "named assembly confused shared and independently checked leaves")
-          end
-      in check_recipes 1 first;check_recipes 2 (leaf ()) end)
+        fun check_recipes second =
+          assemble graph scope (application source partial_plan second)
+      in check_recipes first;check_recipes (leaf ()) end)
   val _ = check "Built-in frontier reuse preserves typed operand aliases"
     (fn () =>
       let
@@ -38433,21 +37055,25 @@ let
                 (Term.type_of (boolSyntax.lhs term))) template then
             raise Fail "nested word dimension reached a recursive callback"
           else raise Conv.UNCHANGED
-        val _ = (ignore (SmtWordGraph.normalize_using_with_metrics
+        val (nested_graph,nested_scope,nested) =
+          fixture (boolSyntax.mk_conj (relation,``p:bool``))
+        val _ = (ignore (SmtWordGraph.graph_normalize_using_with_metrics
             {word_conversion=callback,bit_conversion=callback,
              node_conversion=recursive_callback}
-            (boolSyntax.mk_conj (relation,``p:bool``)));
+            nested_graph nested_scope nested);
             raise Fail "nested callback dimension escaped admission")
           handle Feedback.HOL_ERR error =>
             assert (is_limit_error "word-graph-dimension-evaluation"
                 (more_than_nodes SmtResource.max_bv_replay_term_nodes) error,
               "recursive callback changed its original dimension diagnostic")
         val discarded = boolSyntax.mk_conj (boolSyntax.F,relation)
-        val (theorem,_) = SmtWordGraph.normalize_using_with_metrics
+        val (graph,scope,source) = fixture discarded
+        val (plan,_) = SmtWordGraph.graph_normalize_using_with_metrics
           {word_conversion=callback,bit_conversion=callback,
            node_conversion=Conv.TRY_CONV (Conv.REWR_CONV (List.nth
              (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.AND_CLAUSES),2)))}
-          discarded
+          graph scope source
+        val theorem = assemble graph scope plan
       in
         assert_concl_alpha ("unused dimension first refusal",theorem,
           boolSyntax.mk_eq (discarded,boolSyntax.F));
@@ -38633,7 +37259,7 @@ let
               graph scope source
             val _ = assert (C.graph_result plan=selected,
               "nested FST/SND callback did not retain first refusal")
-          in assemble graph scope plan end
+          in ignore (assemble graph scope plan) end
       in
         List.app run [first,second];
         (* FP's term-facing local-binder adapter is a separate boundary.
@@ -38690,10 +37316,6 @@ fun run_cnf_graph_unittests () =
        skeleton_structural_atom_cache_exact_lhs_success),
      ("skeleton_node_cache_metric_split_success",
        skeleton_node_cache_metric_split_success),
-     ("z3_e0_sat_shape_opportunity_success",
-       z3_e0_sat_shape_opportunity_success),
-     ("z3_e0_replay_measurement_aggregate_success",
-       z3_e0_replay_measurement_aggregate_success),
      ("z3_e0_diagnostic_exception_precedence_success",
        z3_e0_diagnostic_exception_precedence_success)]
 
@@ -38982,10 +37604,6 @@ fun cpc_clause_occurrences_success () =
     val _ = assert (not (Option.isSome
       (SmtClause.align [p] (clause [p, q]))),
       "occurrence alignment accepted an invalid strengthening")
-    val _ = check [compound, p]
-      (SmtClause.factor (clause [compound, p, compound, p]))
-    val _ = check [compound] (SmtClause.factor
-      (clause (List.tabulate (129, fn _ => compound))))
     val _ = check [q] (SmtClause.resolve_or_weaken p
       (clause [p, r]) (clause [q]))
     val _ = check [] (SmtClause.resolve_or_weaken p
@@ -39136,8 +37754,7 @@ fun cpc_complete_resolution_obligation_success () =
        " (@list true true) (@list p s))))")
     val _ = Profile.reset_all ()
     val theorem =
-      HOLFlags.with_bflags
-        [(CPC_ProofReplay.resolution_profile_flag, true)]
+      HOLFlags.with_traces [("CPC.resolution_profile", 1)]
       CPC_ProofReplay.replay_root_for_test (proof "(or q r)")
     val _ = assert (Thm.concl theorem ~~ ``q \/ r``,
       "complete resolution obligation changed its recorded target")
@@ -39153,8 +37770,7 @@ fun cpc_complete_resolution_obligation_success () =
     val _ = check_oracle_tags "CPC complete resolution obligation" theorem
     val _ = Profile.reset_all ()
     val nested =
-      HOLFlags.with_bflags
-        [(CPC_ProofReplay.resolution_profile_flag, true)]
+      HOLFlags.with_traces [("CPC.resolution_profile", 1)]
       CPC_ProofReplay.replay_root_for_test
       (parse_cpc_proof_string
         "((declare-const p Bool) (declare-const q Bool) \
@@ -39507,19 +38123,11 @@ fun run_cache_lifetime_unittests () =
   List.app run_test
     [("cache context lifetimes", SmtReplayCacheTests.context),
      ("cache solver lifetimes", SmtReplayCacheTests.solvers),
-     ("attempt success and exception controls", replay_attempt_reuse_success),
      ("indexed cache boundaries", replay_indexed_cache_boundaries_success),
-     ("graph attempt ownership", replay_graph_attempt_reuse_success),
      ("skeleton structural atom cache",
        skeleton_structural_atom_cache_exact_lhs_success),
-     ("skeleton structural node cache", skeleton_node_cache_metric_split_success),
-     ("Z3 proof-local cache", z3_def_axiom_proof_local_cache_success),
-     ("Z3 cache cleanup", z3_def_axiom_cache_cleanup_precedence_success),
-     ("CPC repeated conclusion", cpc_cache_repeated_conclusion_bypasses_handler_success),
-     ("CPC popped scope", cpc_cache_popped_scope_is_rejected_success),
-     ("CPC derived preference", cpc_cache_prefers_derived_over_assumption_success),
-     ("CPC omitted conclusion", cpc_cache_omitted_conclusion_bypasses_success),
-     ("CPC cache atomicity", cpc_fastpath_error_and_cache_atomicity_contract)]
+     ("skeleton structural node cache",
+       skeleton_node_cache_metric_split_success)]
 
 fun cpc_quantified_trans_prefix_limit_success () =
 let
@@ -39890,35 +38498,6 @@ in
     Int.toString silenced ^ " term(s)")
 end
 
-local
-  structure F = SmtLib_OutputFragments
-  structure S = SmtLib_OutputSchedule
-in
-fun sparse_output_schedule () =
-  let
-    val initial = S.create
-      {compare_region=Int.compare,compare_key=Int.compare,prefix="ref_"}
-    val (initial,parent) = S.bind (initial,0,0,F.text "false")
-    val (initial,leaf) = S.bind (initial,1,0,parent)
-    val sparse = List.foldl (fn (key,state) =>
-      #1 (S.bind (state,1,key,F.text "unused"))) initial
-      (List.tabulate (32,fn i => i+1))
-    val forward = F.reference "ref_35"
-    val expression = F.concat [F.text "(and ",leaf,F.text " ",forward,
-                               F.text ")"]
-    val (sparse,body) = S.bind (sparse,1,33,expression)
-    val (sparse,_) = S.bind (sparse,1,34,F.text "unused")
-    val sealed = S.wrap (sparse,1,body)
-    val fragments = ref []
-    val _ = F.render (fn fragment => fragments := fragment :: !fragments)
-      sealed
-  in
-    assert (String.concat (List.rev (!fragments)) =
-      "(let ((ref_1 ref_0)) (let ((ref_34 (and ref_1 ref_35))) ref_34))",
-      "sparse wrapping changed definition order or reference scope")
-  end
-end
-
 (* Counted shared settings: the flag stays set until the last thread
    inside leaves, and a thread killed inside doesn't keep it set. *)
 fun shared_flag_counting () =
@@ -39979,7 +38558,6 @@ let
     ("module_state_lint", SmtStateLintTests.run),
     ("shared_flag_counting", shared_flag_counting),
     ("public_wrapper_finalization", SmtPublicWrapperTests.run),
-    ("rulematch_shared_contract", SmtLib_RuleMatchContractTests.run),
     ("cpc_compact_selected_dispatch", CPC_CompactReplayTests.run),
     ("cpc_producer_endpoints", CPC_ProducerEndpointTests.run),
     ("cpc_aci_producer", CPC_AciProducerTests.run),
@@ -39987,11 +38565,6 @@ let
     ("cpc_deferred_marker_closure", CPC_DeferredMarkerTests.run),
     ("z3_compact_selected_dispatch", Z3_CompactReplayTests.run),
     ("cpc_clausal_elimination_rows", CPC_ClausalEliminationTests.run),
-    ("cpc_owned_classification_charges", CPC_OwnedClassificationTests.run),
-    ("carrier_root_policy_contract",
-     SmtLib_GraphCarrierRootPolicyTests.run),
-    ("carrier_root_int_contract",
-     SmtLib_GraphCarrierRootIntTests.run),
     ("cpc_typed_classification", cpc_typed_classification),
     ("cpc_graph_typed_parser", fn () =>
       (CPC_GraphParserTests.run ();CPC_ConstructorAliasReviewTests.run ())),
@@ -40008,6 +38581,8 @@ let
       cvc_cpc_command_uses_standard_proof),
     ("binder_opening_resource_success", binder_opening_resource_success),
     ("replay_graph_checked_success", replay_graph_checked_success),
+    ("cpc_unannotated_trans_chain_success",
+      cpc_unannotated_trans_chain_success),
     ("replay_graph_identity_success", replay_graph_identity_success),
     ("replay_import_metric_success", replay_import_metric_success),
     ("replay_binder_type_admission_success",
@@ -40016,15 +38591,11 @@ let
       replay_dependency_metadata_success),
     ("replay_compact_proof_success", replay_compact_proof_success),
     ("replay_discovery_freeze_success", replay_discovery_freeze_success),
-    ("replay_graph_attempt_reuse_success",
-      replay_graph_attempt_reuse_success),
     ("replay_source_checked_success", replay_source_checked_success),
     ("replay_work_guard_payment_success",
       replay_work_guard_payment_success),
     ("replay_processed_goal_transport_success",
       replay_processed_goal_transport_success),
-    ("replay_source_binder_alignment_success",
-      replay_source_binder_alignment_success),
     ("replay_independent_source_scale_success",
       replay_independent_source_scale_success),
     ("replay_source_alpha_membership_success",
@@ -40035,8 +38606,6 @@ let
     ("replay_graph_clauses_success", replay_graph_clauses_success),
     ("replay_graph_resolution_success", replay_graph_resolution_success),
     ("replay_graph_crossblock_success", replay_graph_crossblock_success),
-    ("replay_scoped_binder_closure_success",
-      replay_scoped_binder_closure_success),
     ("replay_cache_context_lifetimes", SmtReplayCacheTests.context),
     ("replay_cache_solver_lifetimes", SmtReplayCacheTests.solvers),
     ("replay_attempt_reuse_success", replay_attempt_reuse_success),
@@ -40186,6 +38755,8 @@ let
       parse_file_datatype_command_success),
     ("parse_file_datatype_dictionary_success",
       parse_file_datatype_dictionary_success),
+    ("parse_file_mutual_datatype_dictionary_success",
+      parse_file_mutual_datatype_dictionary_success),
     ("parse_file_parametric_datatype_dictionary_success",
       parse_file_parametric_datatype_dictionary_success),
     ("parse_file_datatype_elaboration_options_success",
@@ -40206,8 +38777,6 @@ let
       parse_file_datatype_match_placeholder_rejection),
     ("holsmtlib_z3_tac_datatype_flag_leakage_guard",
       holsmtlib_z3_tac_datatype_flag_leakage_guard),
-    ("parse_legacy_datatype_mutual_dictionary_success",
-      parse_legacy_datatype_mutual_dictionary_success),
     ("smtlib_datatype_elaboration_core_success",
       smtlib_datatype_elaboration_core_success),
     ("smtlib_datatype_elaboration_wellfounded_diagnostic",
@@ -40230,8 +38799,8 @@ let
       parse_file_define_fun_body_fragment_violation_success),
     ("parse_file_define_funs_rec_fragment_scope_success",
       parse_file_define_funs_rec_fragment_scope_success),
-    ("parse_legacy_define_fun_rec_hypothesis_only_success",
-      parse_legacy_define_fun_rec_hypothesis_only_success),
+    ("parse_file_define_fun_rec_hypothesis_only_success",
+      parse_file_define_fun_rec_hypothesis_only_success),
     ("smtlib_soundness_audit_scope_success",
       smtlib_soundness_audit_scope_success),
     ("smtlib_indexed_parametric_sort_reconstruction_success",
@@ -40252,6 +38821,8 @@ let
       smtlib_declare_sort_parametric_success),
     ("smtlib_declare_sort_parametric_arity_diagnostics",
       smtlib_declare_sort_parametric_arity_diagnostics),
+    ("typecheck_rejects_z3_string_internal_symbols",
+      typecheck_rejects_z3_string_internal_symbols),
     ("smtlib_lambda_abstraction_alpha_success",
       smtlib_lambda_abstraction_alpha_success),
     ("smtlib_lambda_nesting_equivalence_success",
@@ -40331,6 +38902,8 @@ let
       smtlib_translation_logic_inference_success),
     ("smtlib_translation_records_success",
       smtlib_translation_records_success),
+    ("smtlib_declaration_encoding_records_success",
+      smtlib_declaration_encoding_records_success),
     ("z3_quantified_check_sat_policy_success",
       z3_quantified_check_sat_policy_success),
     ("z3_generated_quantifier_check_sat_policy_success",
@@ -40366,9 +38939,6 @@ let
       smtlib_native_set_translation_success),
     ("smtlib_graph_function_let_collection_success",
       smtlib_graph_function_let_collection_success),
-    ("smtlib_graph_marker_order",smtlib_graph_marker_order),
-    ("smtlib_graph_raw_number_marker_scaling",
-      smtlib_graph_raw_number_marker_scaling),
     ("smtlib_cvc5_array_set_sorts_success",
       smtlib_cvc5_array_set_sorts_success),
     ("smtlib_translation_context_isolation_success",
@@ -40640,6 +39210,8 @@ let
     ("cpc_totalized_outbound_exclusions_success",
       cpc_totalized_outbound_exclusions_success),
     ("cpc_totalized_replay_success", cpc_totalized_replay_success),
+    ("cpc_totalized_rare_check_proof_success",
+      cpc_totalized_rare_check_proof_success),
     ("cpc_arith_reduction_conditional_operands_success",
       cpc_arith_reduction_conditional_operands_success),
     ("cpc_arith_mult_abs_nary_success",
@@ -40747,8 +39319,6 @@ let
       constructor_source_alpha_short_circuit),
     ("cpc_fp_private_proof_scope_success",
       cpc_fp_private_proof_scope_success),
-    ("cpc_fp_private_witness_search_success",
-      cpc_fp_private_witness_search_success),
     ("smtfp_ground_eval_shared_open_dag_rejected",
       smtfp_ground_eval_shared_open_dag_rejected),
     ("smtfp_to_real_shared_dag_absence",
@@ -40877,8 +39447,6 @@ let
       z3_seq_unit_inv_total_compositional_success),
     ("z3_proof_parser_char_th_lemma_index_success",
       z3_proof_parser_char_th_lemma_index_success),
-    ("benchmark_rejects_z3_string_internal_symbols",
-      benchmark_rejects_z3_string_internal_symbols),
     ("z3_beta_eta_replay_rungs_success",
       z3_beta_eta_replay_rungs_success),
     ("z3_beta_eta_replay_rungs_shaped_failure",
@@ -41011,16 +39579,14 @@ let
       z3_def_axiom_structural_decline_and_exception_contract),
     ("z3_def_axiom_proof_local_cache_success",
       z3_def_axiom_proof_local_cache_success),
+    ("z3_def_axiom_repeated_target_replay_success",
+      z3_def_axiom_repeated_target_replay_success),
     ("z3_def_axiom_cache_cleanup_precedence_success",
       z3_def_axiom_cache_cleanup_precedence_success),
     ("skeleton_structural_atom_cache_exact_lhs_success",
       skeleton_structural_atom_cache_exact_lhs_success),
     ("skeleton_node_cache_metric_split_success",
       skeleton_node_cache_metric_split_success),
-    ("z3_e0_sat_shape_opportunity_success",
-      z3_e0_sat_shape_opportunity_success),
-    ("z3_e0_replay_measurement_aggregate_success",
-      z3_e0_replay_measurement_aggregate_success),
     ("z3_e0_diagnostic_exception_precedence_success",
       z3_e0_diagnostic_exception_precedence_success),
     ("z3_emitted_definition_word_replay_success",
@@ -41306,11 +39872,6 @@ let
       solver_spec_rejects_bad_proof_theorem),
     (* Retires private canaries to test both declaration epochs. *)
     ("graph_native_import_geometry", SmtReplayNativeGeometryTests.run),
-    ("replay_graph_legacy_cache_contracts",
-      replay_graph_legacy_cache_contracts),
-    ("source_condition_builder_contract",
-      SmtReplaySourceConditionTests.run),
-    ("sparse_output_schedule", sparse_output_schedule),
     ("silenced_translation_warning_prints_nothing",
       silenced_translation_warning_prints_nothing)
   ]

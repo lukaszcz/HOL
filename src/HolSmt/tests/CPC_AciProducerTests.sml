@@ -10,7 +10,8 @@ struct
        null (Tag.axioms_of (Thm.tag theorem)) andalso
        List.all (fn name => name = "DISK_THM")
          (#1 (Tag.dest_tag (Thm.tag theorem))))
-  fun product target = case CPC_AciProducer.produce target of
+  fun product target =
+    case CPC_AciProducer.produce_with Thm.INST target of
       SOME result => result
     | NONE => raise Fail "Boolean ACI producer declined a valid schema"
   fun check target =
@@ -20,7 +21,7 @@ struct
     end
   fun reject target =
     require "false Boolean ACI equality accepted"
-      (not (Option.isSome (CPC_AciProducer.produce target)))
+      (not (Option.isSome (CPC_AciProducer.produce_with Thm.INST target)))
   fun test label action =
     (testutils.tprint label;action ();testutils.OK ())
   val a = Term.mk_var ("aci_producer_a",Type.bool)

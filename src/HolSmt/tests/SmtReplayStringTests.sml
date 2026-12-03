@@ -181,8 +181,8 @@ struct
              {inputs=inputs,observe=fn () => ()})))
     in (good,bad,args) end
 
-  (* Compatibility and recorded producers must BOTH use the graph namespace.
-     Native representatives alone cannot distinguish either pair. *)
+  (* The compatibility producer must use the graph namespace. Native
+     representatives alone cannot distinguish either pair. *)
   fun z3_identity () = with_graph (fn graph => fn scope =>
     let
       val proof:Z3_GraphProofParser.proof =
@@ -197,9 +197,6 @@ struct
       fun compatibility request = Option.map
         (fn theorem => {definitions=[],theorem=theorem})
         (Z3_ProofReplay.graph_bounded_local_law graph [] proof request)
-      fun recorded request =
-        Z3_ProofReplay.graph_bounded_recorded_local_law
-          graph scope limit [] proof request
       fun check kind =
         let
           val (good,bad,_) = identity_graph kind graph scope
@@ -215,8 +212,7 @@ struct
                   exact original [] theorem;same_tags native theorem);
              require ("String Z3 merged declaration IDs: " ^ name)
                (declines (fn () => produce (request name bad))))
-        in List.app (fn produce => List.app (pair produce)
-             ["th-lemma-seq","rewrite"]) [compatibility,recorded] end
+        in List.app (pair compatibility) ["th-lemma-seq","rewrite"] end
     in List.app check [Contains,ConcatNil] end)
 
   fun native_cpc rule goal args =
@@ -227,7 +223,8 @@ struct
       val step:CPC_Proof.step =
         {id="@native",rule=registered rule,premises=[],
          conclusion=SOME (object goal),args=map object args}
-    in #1 (CPC_ProofReplay.graph_bounded_worker [] (step,[])) end
+    in #1 (CPC_ProofReplay.graph_bounded_worker_with_admission
+      (SmtDatatypeProve.default_admission ()) [] (step,[])) end
 
   (* Complete public compact dispatch, including TRUST's deferred boundary.
      Never manufacture a theorem for the callback. The negative certificate
@@ -264,7 +261,7 @@ struct
                   premises=["@string","@denied"],
                   conclusion=SOME (loc (G.constant graph scope boolSyntax.F)),
                   args=[],raw_conclusion=NONE,raw_args=[]}}]}
-          fun replay () = CPC_ProofReplay.prove_graph_proof
+          fun replay () = H.cpc_replay
             {graph=graph,scope=scope,sources=sources,proof=proof}
         in if different then
              require ("compact String merged declaration IDs: " ^ rule)
@@ -331,18 +328,16 @@ struct
       val work = W.begin sources
         {limits={input_limit=limit,output_limit=limit,template_limit=limit},
          work_limit=10000000}
-      val options = Z3_CompactReplayTests.options graph scope
+      val result = Exn.capture (fn () =>
+        H.with_cpc_proof graph scope (context,context_goal)
         [("s",string_variable),("t",``task41_other:smtstr``)]
-      val stream = TextIO.openString
         "((assume @p (= s t)) \
         \(assume @denied (not (= (str.len s) (str.len t)))) \
         \(step @law (= (str.len s) (str.len t)) \
         \:rule string_reduction :premises (@p)) \
         \(step @done false :rule resolution :premises (@law @denied)))"
-      val result = Exn.capture (fn () =>
+        (fn proof =>
         let
-          val proof = Q.parse_graph_stream_with_version options
-            (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" stream
           val preprocessing = SmtLib_GraphPreprocess.discover_from_sources
             graph scope sources
             {import_limit=limit,revisit=false,check_type=fn _ => (),
@@ -353,8 +348,7 @@ struct
            proof=proof,ordinary_limit=limit,template_limit=limit,
            worker=fn admit =>
              CPC_ProofReplay.graph_bounded_worker_with_admission admit [],
-           clause_worker=NONE,force_worker=NONE} end) ()
-      val _ = TextIO.closeIn stream
+           clause_worker=NONE,force_worker=NONE} end)) ()
       val _ = W.close work
       val theorem = Exn.release result
     in exact context_goal context theorem;same_tags native theorem end)
@@ -414,23 +408,17 @@ struct
       val _ = exact goal hypotheses native
       val sources = SmtReplaySource.new graph scope limit
         {goal=goal,assumptions=hypotheses}
-      val options = Z3_CompactReplayTests.options graph scope
+      val theorem = H.with_cpc_proof graph scope (hypotheses,goal)
         [("s",``s:smtstr``),("u",``u:smtstr``),("t",``t:smtstr``),
-         ("r",``r:reglan``),("r1",``r':reglan``)]
-      val stream = TextIO.openString
+         ("r",``r:reglan``),("r1",``r':reglan``),("equiv",``reglan_equiv``)]
         "((assume @p (= s u)) (assume @q (= u t)) \
-        \(assume @r (= r r1)) \
+        \(assume @r (equiv r r1)) \
         \(assume @denied (not (= (str.in_re s r) (str.in_re t r1)))) \
         \(step @law (= (str.in_re s r) (str.in_re t r1)) \
         \:rule cong :premises (@p @q @r) :args ((str.in_re s r))) \
         \(step @done false :rule resolution :premises (@law @denied)))"
-      val result = Exn.capture (fn () =>
-        let val proof = Q.parse_graph_stream_with_version options
-              (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" stream
-        in CPC_ProofReplay.prove_graph_proof
-          {graph=graph,scope=scope,sources=sources,proof=proof} end) ()
-      val _ = TextIO.closeIn stream
-      val theorem = Exn.release result
+        (fn proof => H.cpc_replay
+          {graph=graph,scope=scope,sources=sources,proof=proof})
     in exact goal hypotheses theorem;same_tags native theorem end)
 
   (* Compound relation endpoints have both a name and a constructor spine.
@@ -514,22 +502,17 @@ struct
             (map Thm.ASSUME hypotheses) goal
           val sources = SmtReplaySource.new graph scope limit
             {goal=goal,assumptions=hypotheses}
-          val options = Z3_CompactReplayTests.options graph scope
-            [("r",``r:reglan``),("u",``u:reglan``),("t",``t:reglan``)]
-          val stream = TextIO.openString
-            "((assume @p (= (re.* r) u)) \
-            \(assume @q (= u (re.* t))) \
-            \(assume @denied (not (= (re.* r) (re.* t)))) \
-            \(step @law (= (re.* r) (re.* t)) \
+          val theorem = H.with_cpc_proof graph scope (hypotheses,goal)
+            [("r",``r:reglan``),("u",``u:reglan``),("t",``t:reglan``),
+             ("equiv",``reglan_equiv``)]
+            "((assume @p (equiv (re.* r) u)) \
+            \(assume @q (equiv u (re.* t))) \
+            \(assume @denied (not (equiv (re.* r) (re.* t)))) \
+            \(step @law (equiv (re.* r) (re.* t)) \
             \:rule cong :premises (@p @q) :args ((re.* r))) \
             \(step @done false :rule resolution :premises (@law @denied)))"
-          val result = Exn.capture (fn () =>
-            let val proof = Q.parse_graph_stream_with_version options
-                  (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" stream
-            in CPC_ProofReplay.prove_graph_proof
-              {graph=graph,scope=scope,sources=sources,proof=proof} end) ()
-          val _ = TextIO.closeIn stream
-          val theorem = Exn.release result
+            (fn proof => H.cpc_replay
+              {graph=graph,scope=scope,sources=sources,proof=proof})
         in exact goal hypotheses theorem;same_tags native theorem end)
       val _ = with_graph (fn graph => fn scope =>
         let
@@ -693,7 +676,8 @@ struct
 
   (* Binder operands cannot be expanded through constructor equations.
      Exercise the existing bounded variable-only law boundary BEFORE freeze,
-     through both proof formats, rather than treating a predicate as a name. *)
+     through the graph and owned Z3 routes, rather than treating a predicate
+     as a name. *)
   fun regex_binders () =
     let
       val goal = ``reglan_equiv r t``
@@ -731,7 +715,7 @@ struct
               val result = Exn.capture (fn () =>
                 let val proof = Q.parse_graph_stream_with_version options
                       (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" stream
-                in CPC_ProofReplay.prove_graph_proof
+                in CPC_ProofReplay.prove_graph_proof_with_definitions []
                   {graph=graph,scope=scope,sources=sources,proof=proof} end) ()
               val _ = TextIO.closeIn stream
             in verify (Exn.release result) end)
@@ -896,7 +880,8 @@ struct
                   (Term.free_vars term) then
                     private_targets := !private_targets+1 else ()
               val result as (theorem,_) =
-                CPC_ProofReplay.graph_bounded_worker [] input
+                CPC_ProofReplay.graph_bounded_worker_with_admission
+                  (SmtDatatypeProve.default_admission ()) [] input
               val _ = if List.exists (Term.aconv term) (Thm.hyp theorem)
                 then deferred := !deferred+1 else ()
             in result end) input

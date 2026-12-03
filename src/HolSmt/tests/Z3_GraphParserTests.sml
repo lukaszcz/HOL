@@ -1,36 +1,24 @@
 (* Focused Z3 parser regressions. Complements selftest groups 386 and 433.
    No parser packet is treated as an inference certificate. Only SMALL
    semantic projections below are reconstructed, then kernel-compared. *)
-val _ = load "Z3_GraphValueProofParser"
 structure Z3_GraphParserTests =
 struct
   open HolKernel Parse boolLib bossLib
   structure G = SmtReplayGraph
-  structure S = SmtReplaySource
-  structure W = SmtReplayInvocationWork
-  structure V = SmtLib_GraphSourcePortfolio
-  structure GP = SmtLib_GraphPreprocess
-  structure T = SmtLib_GraphTranslation
   structure F = SmtLib_GraphFrontend
-  structure PV = SmtLib_GraphParserValue
-  structure MD = SmtLib_GraphDeclarationMetadata
   structure RP = SmtReplayResourcePolicy
   structure Z = Z3_GraphProofParser
-  structure ZV = Z3_GraphValueProofParser
-  structure VP = SmtLib_GraphValueProof
   structure Packet = SmtLib_GraphProof
   val cap = RP.AtMost 1000000000
   val maximum = 512
   val compound = ``task34_p /\ task34_q``
   val source_terms = [("task34_compound",compound)]
   val version = "4.15.3"
-  type env = {graph:G.graph,scope:G.scope,sources:S.sources,
-    work:W.portfolio,metadata:MD.metadata}
-  datatype route = Finite | Policy | Value
-  val routes = [Finite,Policy,Value]
+  type env = {graph:G.graph,scope:G.scope}
+  datatype route = Finite | Policy
+  val routes = [Finite,Policy]
   fun route_name Finite = "finite"
     | route_name Policy = "policy"
-    | route_name Value = "Value"
   fun require message yes = if yes then () else raise Fail message
   val failures = ref ([]:string list)
   fun test label action =
@@ -49,49 +37,10 @@ struct
         let val char = String.sub (text,!next)
         in next := !next+1;SOME char end end
   fun wrap body = "((proof " ^ body ^ "))"
-  fun owned action =
-    let
-      val graph = G.new () val scope = G.root_scope graph
-      val sources = S.new graph scope 10000
-        {assumptions=[compound],goal=compound}
-      val work = W.begin_with_policy sources
-        {limits={input_limit=cap,output_limit=cap,template_limit=cap},
-         work_limit=cap}
-      fun run () =
-        let
-          val {assumptions,denied} = V.originals_with_policy work
-          val validation = V.validate_portfolio_with_policy work
-            {assumptions=assumptions,goal= #node (S.goal_source sources),
-             denied=denied}
-          val query = GP.prepare_query_with_policy work
-            (GP.from_portfolio validation)
-          fun open_view caller node = ignore
-            (G.record_opened_view_with_policy graph caller
-              (RP.AtMost 10000) node)
-          val metadata = T.with_outbound_query_analysis_with_policy work
-            query open_view (fn context =>
-              SmtLib.outbound_with_backend_context
-                {sequence_emission=false,set_backend=SmtLib.Z3Set,
-                 bag_backend=SmtLib.Z3ArrayBag,
-                 has_set_terms=false,has_bag_terms=false}
-                (fn backend =>
-                  let
-                    val operations =
-                      SmtLib_GraphCarrierOperations.make_with_datatypes
-                        context {sequence_emission=false}
-                        {term_to_string=fn _ =>
-                          raise Fail "unexpected Task34 formatter"}
-                    val emission = SmtLib_GraphDispatcher.emit context
-                      {operations=operations,regime=SmtLib.FirstOrder,
-                       apply_operator=SmtLib.ApplyUnderscore,
-                       prefix="task34_emitted_",roots=[(0,#goal context)]}
-                  in MD.freeze context
-                    {graph=graph,scope=scope,regime=SmtLib.FirstOrder,
-                     backend=backend,operations=operations,emission=emission}
-                  end))
-        in action ({graph=graph,scope=scope,sources=sources,
-          work=work,metadata=metadata}:env) end
-    in finally run (fn () => (W.close work;G.close_scope graph scope)) end
+  fun fresh action =
+    let val graph = G.new () val scope = G.root_scope graph
+    in finally (fn () => action ({graph=graph,scope=scope}:env))
+      (fn () => G.close_scope graph scope) end
   fun finite_options (e:env) : F.options =
     {graph= #graph e,scope= #scope e,logic="ALL",sources=source_terms,
      sorts=Redblackmap.mkDict String.compare,binder_lists=[],
@@ -100,7 +49,6 @@ struct
        operand_limit=10000,token_limit=10000},
      special=fn _ => fn _ => NONE,
      ascribed=fn _ => fn _ => fn _ => NONE}
-  (* These options are genuinely carrier-polymorphic, as in group386. *)
   fun policy_options (e:env) : 'a F.constructed_policy_options =
     {graph= #graph e,scope= #scope e,logic="ALL",sources=source_terms,
      sorts=Redblackmap.mkDict String.compare,binder_lists=[],
@@ -112,46 +60,16 @@ struct
   fun native_packet route (e:env) text = case route of
       Finite =>
         let val stream = TextIO.openString text
-        in finally (fn () => Z.create_packet (finite_options e)
-          version stream) (fn () => TextIO.closeIn stream) end
-    | Policy => Z.create_packet_with_policy_from_input
-        (policy_options e) version (input text)
-    | Value => raise Fail "Value is not a native packet"
-  fun value_packet (e:env) text =
-    ZV.create_packet_with_policy_from_input (#work e) (policy_options e)
-      (#metadata e) version (input text)
+        in finally (fn () => Z.create_using F.create_session
+          (finite_options e) version stream)
+          (fn () => TextIO.closeIn stream) end
+    | Policy => Z.create_using_with_policy_from_input
+        F.create_session_with_policy (policy_options e) version (input text)
   fun bounded term = require "Task34 raw projection exceeds bound512"
     (Option.isSome (SmtReplayImport.bounded_raw_size maximum term))
   fun native_raw (e:env) node =
     let val term = G.representative (#graph e) node
     in bounded term;term end
-  (* proof_view also covers retained compound Source leaves. No opaque
-     fallback, aconv-only success or unbounded Value expansion is allowed. *)
-  fun value_raw context value =
-    let
-      val remaining = ref maximum
-      fun walk environment node =
-        let val _ = require "Task34 Value projection exceeds bound512"
-              (!remaining>0)
-            val _ = remaining := !remaining-1
-            val key = PV.proof_key context node
-        in case List.find (fn (saved,_) => saved=key) environment of
-            SOME (_,term) => term
-          | NONE => case PV.proof_view context node of
-              PV.ProofVariable (_,atom) => atom
-            | PV.ProofConstant atom => atom
-            | PV.ProofApplication (f,x) =>
-                Term.mk_comb (walk environment f,walk environment x)
-            | PV.ProofAbstraction {binder,body,...} =>
-                let val variable = Term.genvar
-                      (PV.proof_type_of context binder)
-                in Term.mk_abs (variable,walk
-                  ((PV.proof_key context binder,variable)::environment)
-                  body) end
-            | PV.ProofOpaque => raise Fail "opaque Task34 projection"
-        end
-      val result = walk [] (PV.proof_term context value)
-    in bounded result;result end
   fun normalize term = Conv.QCONV
     (DEPTH_CONV BETA_CONV THENC
      simpLib.SIMP_CONV pureSimps.pure_ss [boolTheory.LET_THM] THENC
@@ -303,7 +221,7 @@ struct
             end
         | check (_,_,()) = ()
     in Redblackmap.foldl check () (#steps proof) end
-  fun with_native_using selected route text action = owned (fn e =>
+  fun with_native_using selected route text action = fresh (fn e =>
     let val held = native_packet route e text
         val proof = Packet.proof held
     in finally (fn () =>
@@ -312,29 +230,16 @@ struct
              | NONE => raise Fail "unknown native binder dependencies") proof;
            action e proof)) (fn () => Packet.close held)
     end)
-  fun with_value_using selected text action = owned (fn e =>
-    let val held = value_packet e text
-    in finally (fn () => W.with_step (#work e) (fn () =>
-          let val current = VP.contents held
-              val _ = check_bound_usage selected
-                (PV.free_variables (#context current)) (#proof current)
-          in action e (#context current) (#proof current) end))
-          (fn () => VP.close held)
-    end)
   fun with_native route = with_native_using NONE route
-  fun with_value text = with_value_using NONE text
   fun compare_routes selected label text expected old =
     let
       fun checked observed =
         (compare (expected,observed);
          case old of NONE => () | SOME previous => compare (previous,observed))
       fun run route = test (label ^ " / " ^ route_name route) (fn () =>
-        case route of Value => with_value_using selected text
-            (fn _ => fn context => fn proof =>
-              checked (graph_observation (value_raw context) proof))
-        | _ => with_native_using selected route text
-            (fn e => fn proof =>
-              checked (graph_observation (native_raw e) proof)))
+        with_native_using selected route text
+          (fn e => fn proof =>
+            checked (graph_observation (native_raw e) proof)))
     in List.app run routes end
   fun positive_using selected label body expected =
     let
@@ -356,11 +261,10 @@ struct
       (label ^ " / legacy unsupported: simultaneous LET")
       (wrap body) expected NONE
   fun negative_matching accepts label body = List.app (fn route =>
-    test (label ^ " / " ^ route_name route) (fn () => owned (fn e =>
+    test (label ^ " / " ^ route_name route) (fn () => fresh (fn e =>
       let
-        val diagnostic = (case route of
-            Value => (VP.close (value_packet e (wrap body));NONE)
-          | _ => (Packet.close (native_packet route e (wrap body));NONE))
+        val diagnostic =
+          (Packet.close (native_packet route e (wrap body));NONE)
           handle Feedback.HOL_ERR detail => SOME (Feedback.message_of detail)
       in case diagnostic of
           NONE => raise Fail "malformed lexical input published a proof packet"
@@ -387,10 +291,9 @@ struct
           | NONE => raise Fail "first-error fixture unexpectedly accepted" end
       val expected = diagnostic (fn () => ignore (legacy text))
     in List.app (fn route => test (label ^ " / " ^ route_name route)
-      (fn () => owned (fn e =>
-        let val actual = diagnostic (fn () => case route of
-                Value => VP.close (value_packet e text)
-              | _ => Packet.close (native_packet route e text))
+      (fn () => fresh (fn e =>
+        let val actual = diagnostic (fn () =>
+              Packet.close (native_packet route e text))
         in require "native first HOL_ERR triple changed" (actual=expected)
         end))) routes end
   (* Identity/occurrence checks from group433 supplement semantic bridges.
@@ -453,11 +356,8 @@ struct
            disjunction earlier andalso disjunction after) end
       else () end
   fun shadow label body mode = List.app (fn route =>
-    test (label ^ " / " ^ route_name route) (fn () => case route of
-      Value => with_value (wrap body) (fn _ => fn context => fn proof =>
-        check_shadow mode (fn value => case PV.view context value of
-          PV.Variable (G.Bound,_) => true | _ => false) proof)
-    | _ => with_native route (wrap body) (fn e => fn proof =>
+    test (label ^ " / " ^ route_name route) (fn () =>
+      with_native route (wrap body) (fn e => fn proof =>
         check_shadow mode (fn node => case G.view (#graph e) node of
           G.Variable (G.Bound,_) => true | _ => false) proof))) routes
   fun annotated_occurrences () =
@@ -492,15 +392,8 @@ struct
           | _ => false) end
     in List.app (fn route => test
       ("annotated alias retains Source/clause occurrences / " ^
-       route_name route) (fn () => case route of
-          Value => with_value text (fn e => fn context => fn proof =>
-            check F.value_clause_occurrences (fn value =>
-              case PV.proof_graph_reference context
-                  (PV.proof_term context value) of
-                SOME {graph,node,...} =>
-                  Portable.pointer_eq (graph,#graph e) andalso source e node
-              | NONE => false) proof)
-        | _ => with_native route text (fn e => fn proof =>
+       route_name route) (fn () =>
+          with_native route text (fn e => fn proof =>
             check F.clause_occurrences (source e) proof))) routes end
   (* Group409 distinguishes substitution DATA from a proof LET's retained
      clause. A LET with an explicit OR body remains transparent; only its
@@ -525,11 +418,8 @@ struct
                       | _ => raise Fail "term LET copied RHS occurrences")
                | _ => raise Fail "term LET occurrence disappeared")
             else () end
-      in case route of
-          Value => with_value (wrap body) (fn _ => fn _ =>
-            check F.value_clause_occurrences)
-        | _ => with_native route (wrap body) (fn _ =>
-            check F.clause_occurrences)
+      in with_native route (wrap body) (fn _ =>
+          check F.clause_occurrences)
       end)) routes)
     [("term LET OR alias stays one literal",
       "(asserted (let ((a (or true false))) a))",1,true),
@@ -541,8 +431,7 @@ struct
       "(asserted (or (let ((a (or true false))) a) false))",2,false)]
 
   (* Unlike parser-only positives, every inference here is valid. Replay
-     the original packet, not an observation rebuilt as a synthetic proof.
-     Value projection remains semantic-only; no projection is replayed. *)
+     the original packet, not an observation rebuilt as a synthetic proof. *)
   fun replay_positive label body goal =
     let
       val text = wrap body
@@ -558,9 +447,11 @@ struct
         val _ = checked old
         fun replay route = with_native route text (fn e => fn proof =>
           let
-            val theorem = Z3_GraphProofReplay.replay (#graph e) (#scope e)
+            val theorem = Z3_GraphProofReplay.replay_with_sources_using []
+              (#graph e) (#scope e)
               {proof=proof,template_limit=maximum,
-               local_law=fn _ => raise Fail "refl needed a local fallback"}
+               local_law=fn _ => raise Fail "refl needed a local fallback",
+               nnf=fn _ => NONE}
             val _ = checked theorem
           in bridge (Thm.concl old) (Thm.concl theorem) end)
       in List.app replay [Finite,Policy] end) end

@@ -94,6 +94,9 @@ struct
          ``smtfp_add RNE (smtfp_bits 0w 3w 0w : (4,3)smtfp)
              (smtfp_bits 0w 3w 0w) = smtfp_bits 0w 4w 0w``,
          ``smtfp_unpack_rounding (smtfp_pack_rounding RNE) = RNE``]
+      val fp_prove = SmtFpProve.fp_prove_with_decompositions_and_arith
+        (fn _ => raise Feedback.mk_HOL_ERR "SmtFpProve" "no_arith_prove"
+           "no arithmetic prover was supplied") []
       fun check original =
         let
           val calls = ref 0
@@ -106,12 +109,12 @@ struct
                   val _ = require "FP operator, field or mode was hidden"
                     (null types andalso List.all
                       (fn {residue,...} => Term.is_var residue) substitution)
-                in SmtFpProve.fp_prove named end
+                in fp_prove named end
             | procedure _ = raise Fail "FP schema arity"
-          val result = SmtReplayArithmetic.prove graph scope
+          val result = SmtReplayArithmetic.prove_admitted graph scope
             {inputs=[H.import graph scope original],template_limit=limit,
-             observe=fn _ => (),procedure=procedure}
-          val native = SmtFpProve.fp_prove original
+             observe=fn _ => (),procedure=fn _ => procedure}
+          val native = fp_prove original
           val _ = require "FP worker was retried or bypassed" (!calls=1)
           val _ = require "FP transport changed full tags"
             (Tag.dest_tag (Thm.tag native) =
@@ -200,7 +203,7 @@ struct
                   premises=["@fp","@denied"],
                   conclusion=SOME (loc (G.constant graph scope boolSyntax.F)),
                   args=[],raw_conclusion=NONE,raw_args=[]}}]}
-          fun replay () = CPC_ProofReplay.prove_graph_proof
+          fun replay () = H.cpc_replay
             {graph=graph,scope=scope,sources=sources,proof=proof}
         in if different then
              require "CPC FP evaluate merged graph declarations"

@@ -29,7 +29,7 @@ cvc5, Yices) with checked proof reconstruction.
 cd src/HolSmt
 Holmake <module>.uo    # compile one changed module, e.g. Z3_ProofReplay.uo
 Holmake                # library, both heaps and drivers
-cd tests && Holmake    # test suite: selftest.exe and smttestheap
+cd tests && Holmake    # test suite: selftest.exe and the test units
 ```
 
 Plain `Holmake` works here (no `--holstate` needed).  `tests/` holds the
@@ -124,8 +124,7 @@ proofs are assembled over them and realized once on the source terms.
 Only the public interface of the unchanged stock kernels is used — never
 add kernel operations, private kernel access, axioms or global graph
 constants, and never treat graph IDs/hashes/pointer equality as proof.
-`smtreplayheap` preloads these libraries for drivers; `tests/smttestheap`
-adds the test-only modules for selftest shards.
+`smtreplayheap` preloads these libraries for drivers and selftest shards.
 
 **Theory re-provers (shared by both replay engines):** arithmetic th-lemmas
 go through the `arith_prove` ladder (linear deciders, then the nonlinear SOS

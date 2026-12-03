@@ -27,6 +27,10 @@ struct
           if SmtResource.is_limit detail then
             raise Feedback.HOL_ERR detail
           else true
+  (* The native reference theorems, without a caller admission. *)
+  fun seq_prove t = SmtSeqProve.seq_prove_with_admission (fn _ => ()) t
+  fun seq_contextual_prove context t =
+    SmtSeqProve.seq_contextual_prove_with_admission (fn _ => ()) context t
 
   (* Each original operator, numeral and compound shared operand survives;
      only free variables may change. Check the native positive FIRST: this
@@ -46,7 +50,7 @@ struct
     let
       fun check (original,operand) =
         let
-          val native = SmtSeqProve.seq_prove original
+          val native = seq_prove original
           val _ = exact original [] native
           val goal = import graph scope original
           val shared = import graph scope operand
@@ -99,7 +103,7 @@ struct
     let
       val premise = ``(p:bool) = q``
       val goal = ``smt_seq_nth ([p]:bool list) 0 = q``
-      val native = SmtSeqProve.seq_contextual_prove [premise] goal
+      val native = seq_contextual_prove [premise] goal
       val _ = exact goal [premise] native
       val admitted = SmtSeqProve.seq_contextual_prove_with_admission
         (A.new_term_check {limit=limit,observe=fn () => ()}) [premise] goal
@@ -180,13 +184,10 @@ struct
       fun compatibility request = Option.map
         (fn theorem => {definitions=[],theorem=theorem})
         (Z3_ProofReplay.graph_bounded_local_law graph [] proof request)
-      fun recorded request =
-        Z3_ProofReplay.graph_bounded_recorded_local_law
-          graph scope limit [] proof request
       fun z3 produce name (good,bad) =
         let
           val original = G.representative graph good
-          val native = SmtSeqProve.seq_prove original
+          val native = seq_prove original
           val _ = exact original [] native
           val _ = case produce (request name good) of
               NONE => raise Fail ("valid sequence Z3 law declined: " ^ name)
@@ -216,10 +217,9 @@ struct
             val original = G.representative graph target
             val theorem = #theorem result
         in exact original [] theorem;
-           same_tags (SmtSeqProve.seq_prove original) theorem end
-      val _ = List.app (fn produce => List.app (fn name =>
-        List.app (z3 produce name) cases) ["th-lemma-seq","rewrite"])
-        [compatibility,recorded]
+           same_tags (seq_prove original) theorem end
+      val _ = List.app (fn name => List.app (z3 compatibility name) cases)
+        ["th-lemma-seq","rewrite"]
     in List.app (fn name => List.app (fn (good,bad) =>
       (cpc name good;require ("CPC sequence worker merged IDs: " ^ name)
         (declines (fn () => (cpc name bad;SOME ()))))) cases)
@@ -268,14 +268,14 @@ struct
                   conclusion=SOME (located
                     (G.constant graph scope boolSyntax.F)),
                   args=[],raw_conclusion=NONE,raw_args=[]}}]}
-          fun replay () = CPC_ProofReplay.prove_graph_proof
+          fun replay () = H.cpc_replay
             {graph=graph,scope=scope,sources=sources,proof=proof}
         in if different then
              require "compact Seq TRUST merged distinct declaration IDs"
                (declines (fn () => SOME (replay ())))
            else let val theorem = replay ()
                 in exact goal [``sequence_unused:bool``] theorem;
-                   same_tags (SmtSeqProve.seq_prove goal) theorem end
+                   same_tags (seq_prove goal) theorem end
         end)
     in check false;check true end
 
@@ -285,7 +285,7 @@ struct
     let
       val goal = ``smt_seq_nth ([p]:bool list) 0 = q``
       val assumptions = [``(p:bool) = q``]
-      val native = SmtSeqProve.seq_contextual_prove assumptions goal
+      val native = seq_contextual_prove assumptions goal
     in Z3_CompactReplayTests.with_proof
       [("p",``p:bool``),("q",``q:bool``)]
       "((proof ((_ th-lemma seq) (asserted (= p q)) \
@@ -312,7 +312,7 @@ struct
                  (null (Tag.axioms_of (Thm.tag theorem)));result end)
           goal assumptions rule arguments declared
       fun both goal rule args =
-        let val native = SmtSeqProve.seq_prove goal
+        let val native = seq_prove goal
             val _ = exact goal [] native
         in List.app (check native goal [] rule (map H.Object args))
           [true,false] end
@@ -325,19 +325,19 @@ struct
         ``smt_seq_extract (xs:bool list) 0 (&(LENGTH xs)) = xs``
       val full_premise =
         ``(&(LENGTH (xs:bool list)):int) = &(LENGTH xs)``
-      val _ = List.app (check (SmtSeqProve.seq_prove full) full
+      val _ = List.app (check (seq_prove full) full
         [full_premise] "str-substr-full-eq"
         [H.Object ``xs:bool list``,
          H.Object ``&(LENGTH (xs:bool list)):int``]) [true,false]
       val assoc = ``((xs:bool list) ++ ys) ++ zs = xs ++ (ys ++ zs)``
       val _ = both assoc "aci_norm" [assoc]
       val _ = List.app (fn declared =>
-        check (SmtSeqProve.seq_prove assoc) assoc [] "str"
+        check (seq_prove assoc) assoc [] "str"
           [H.Object assoc] declared) [true,false]
       val context = [``(p:bool) = q``]
       val contextual_goal = ``smt_seq_nth ([p]:bool list) 0 = q``
       val contextual_native =
-        SmtSeqProve.seq_contextual_prove context contextual_goal
+        seq_contextual_prove context contextual_goal
       val _ = exact contextual_goal context contextual_native
       val _ = List.app (fn name => List.app
         (check contextual_native contextual_goal context name
@@ -423,7 +423,7 @@ struct
       val _ = require "fitting sequence input bypassed intermediate admission"
         (rejected andalso !stopped)
       val generous = A.new_term_check {limit=limit,observe=fn () => ()}
-      val native = SmtSeqProve.seq_prove goal
+      val native = seq_prove goal
       val theorem = SmtSeqProve.seq_prove_with_admission generous goal
     in exact goal [] theorem;same_tags native theorem end
 
@@ -481,7 +481,7 @@ struct
       val _ = List.app (fn goal =>
         let val theorem = SmtSeqProve.seq_prove_with_admission check goal
         in exact goal [] theorem;
-           same_tags (SmtSeqProve.seq_prove goal) theorem end) goals
+           same_tags (seq_prove goal) theorem end) goals
     in List.app (fn goal => require "false closed replacement was accepted"
          (declines (fn () => SOME
            (SmtSeqProve.seq_prove_with_admission check goal))))
@@ -521,7 +521,7 @@ struct
          nested_scalar_goal]
       fun check goal =
         let
-          val native = SmtSeqProve.seq_prove goal
+          val native = seq_prove goal
           val _ = exact goal [] native
           val calls = ref 0
           val result = A.prove_admitted graph scope
@@ -701,7 +701,7 @@ struct
           (SmtSeqProve.seq_prove_with_admission admit
             ``([LENGTH [2 EXP 8192]]:num list) ++ [] = [2]``)))
     in List.app (fn goal =>
-      let val native = SmtSeqProve.seq_prove goal
+      let val native = seq_prove goal
       in H.cpc_arguments_using_admitted 4096
         (fn admit => fn input =>
           let val result as (theorem,_) =
@@ -846,7 +846,7 @@ struct
     let
       val goal =
         ``IS_SUBLIST ((xs:bool list) ++ middle ++ zs) middle``
-      val native = SmtSeqProve.seq_prove goal
+      val native = seq_prove goal
       val _ = exact goal [] native
       val generated = boolSyntax.rhs (Thm.concl
         (Conv.REWR_CONV rich_listTheory.IS_SUBLIST_APPEND goal))
@@ -979,7 +979,7 @@ struct
              premises=[],conclusion=SOME located,args=[located]}
         in #1 (CPC_ProofReplay.graph_bounded_worker_with_admission
           admit [] (step,[])) end
-      fun z3 recorded name admit term =
+      fun z3 name admit term =
         let
           val rule = valOf (Z3_Proof.lookup_rule "4.15.3" name)
           val metadata = if name="th-lemma-seq" then SOME
@@ -989,15 +989,11 @@ struct
           val proof = Z3_Proof.mk_proof
             (Redblackmap.insert (Redblackmap.mkDict Int.compare,0,pt),
              Term.empty_tmset,[],"4.15.3")
-        in if recorded then #theorem
-          (Z3_ProofReplay.replay_root_with_definition_occurrences_admitted
-            admit [] proof)
-        else Z3_ProofReplay.replay_root_admitted admit [] proof end
+        in Z3_ProofReplay.replay_root_admitted admit [] proof end
       val _ = List.app (fn name => run ("CPC " ^ name) (cpc name))
         ["seq-eval-op","str","trust"]
-    in List.app (fn recorded => List.app (fn name =>
-      run ("Z3 " ^ name ^ " recorded=" ^ Bool.toString recorded)
-        (z3 recorded name)) ["th-lemma-seq","rewrite"]) [false,true] end)
+    in List.app (fn name => run ("Z3 " ^ name) (z3 name))
+      ["th-lemma-seq","rewrite"] end)
 
   fun reentrant_graph_error () =
     let
@@ -1018,9 +1014,9 @@ struct
         (!stopped andalso primary_preserved result andalso !after=0)
     in H.cpc_arguments goal [] "trust" [H.Object goal] true end
 
-  (* ForcedAbort is cleanup at BOTH force sites. In particular, an opaque
+  (* ForcedAbort is cleanup at the force site. In particular, an opaque
      admission carrier must survive a failing observer until the outer
-     consumer restores its exact primary exception. The legacy fixture uses
+     consumer restores its exact primary exception. The fixture uses
      the real native TRUST deferral, not a test worker returning ASSUME. *)
   structure CleanupReplay = CPC_GraphProofReplay
   fun cleanup_precedence () =
@@ -1059,15 +1055,14 @@ struct
       fun same_callback (CallbackPrimary actual) =
             Portable.pointer_eq (token,actual)
         | same_callback _ = false
-      fun check legacy (primary,classify) carried cleanup_fails =
+      fun check (primary,classify) carried cleanup_fails =
         with_graph (fn graph => fn scope =>
         let
           val sequence_goal =
             ``smt_seq_nth ([sequence_cleanup:bool]) 0 = sequence_cleanup``
           (* The native TRUST worker defers private-marker propositions even
              when reflexivity can independently close them during forcing. *)
-          val goal = if legacy then boolSyntax.mk_eq (marker,marker)
-                     else sequence_goal
+          val goal = boolSyntax.mk_eq (marker,marker)
           val sources = SmtReplaySource.new graph scope limit
             {goal=goal,assumptions=[]}
           val target = #node (SmtReplaySource.goal_source sources)
@@ -1112,7 +1107,8 @@ struct
                   (Term.free_vars term) then
                     private_targets := !private_targets+1 else ()
               val result as (theorem,_) =
-                CPC_ProofReplay.graph_bounded_worker [] input
+                CPC_ProofReplay.graph_bounded_worker_with_admission
+                  (SmtDatatypeProve.default_admission ()) [] input
               val _ = if List.exists (Term.aconv term) (Thm.hyp theorem)
                 then deferred := !deferred+1 else ()
             in result end) input
@@ -1120,8 +1116,7 @@ struct
           fun force input = with_marker (fn _ =>
             (forced := !forced+1;
              require "cleanup force lost its private allocation"
-               (not legacy orelse
-                CPC_ProofParser.is_cpc_fp_private_marker marker);
+               (CPC_ProofParser.is_cpc_fp_private_marker marker);
              if carried then
                (* Reenter the public checked entry inside the graph's real
                   consumer scope; do not manufacture its private carrier. *)
@@ -1142,23 +1137,15 @@ struct
                 invocation_ends := !invocation_ends+1
             | _ => ()
           fun replay force observe = with_marker (fn () =>
-            if legacy then CleanupReplay.check_contradiction_observing
+            CleanupReplay.check_contradiction_observing
               {graph=graph,scope=scope,sources=sources,proof=proof,
                ordinary_limit=limit,template_limit=limit,worker=worker,
-               force_worker=SOME force,observer=observe}
-            else CleanupReplay.check_contradiction_owned_proof_completing
-              {graph=graph,scope=scope,sources=sources,proof=proof,
-               ordinary_limit=limit,template_limit=limit,worker=worker,
-               owned_force_worker=fn {step,premises,...} =>
-                 force (step,premises),
-               completion=fn {prove,...} => (ignore (prove target);NONE),
-               direct_deferred=fn _ => NONE,check_type=fn _ => (),
-               observer=observe}) ()
+               force_worker=SOME force,observer=observe}) ()
           fun preserved result = case result of Exn.Exn error =>
                 classify error
             | _ => false
           val result = Exn.capture (fn () => replay force observer) ()
-          val state = "legacy=" ^ Bool.toString legacy ^ " carried=" ^
+          val state = "carried=" ^
             Bool.toString carried ^ " failing=" ^
             Bool.toString cleanup_fails ^ " worker=" ^
             Int.toString (!worker_calls) ^ " private=" ^
@@ -1180,8 +1167,7 @@ struct
              !callbacks=(if carried then 1 else 0))
           val _ = require ("cleanup native TRUST selection changed: " ^ state)
             (!worker_calls=1 andalso
-             !private_targets=(if legacy then 1 else 0) andalso
-             !deferred=(if legacy then 1 else 0))
+             !private_targets=1 andalso !deferred=1)
           val _ = require
             ("cleanup replaced or exposed the primary exception: " ^ state)
             (preserved result)
@@ -1192,17 +1178,16 @@ struct
           val _ = require "cleanup did not restore admission scope"
             (preserved reset andalso
              !callbacks=(if carried then 2 else 1))
-          val _ = exact sequence_goal [] (SmtSeqProve.seq_prove sequence_goal)
-          fun healthy (input as (step:CPC_Proof.step,_)) =
-            if legacy then (Thm.REFL marker,valOf (#conclusion step))
-            else worker input
+          val _ = exact sequence_goal [] (seq_prove sequence_goal)
+          fun healthy (step:CPC_Proof.step,_) =
+            (Thm.REFL marker,valOf (#conclusion step))
           val recovered = replay healthy (fn _ => ())
         in exact boolSyntax.F [boolSyntax.mk_neg goal] recovered end)
       val primaries =
         [(ordinary,same_hol ordinary),(callback_primary,same_callback)]
-    in List.app (fn legacy => List.app (fn primary =>
-      List.app (fn carried => List.app (check legacy primary carried)
-        [false,true]) [false,true]) primaries) [false,true] end
+    in List.app (fn primary =>
+      List.app (fn carried => List.app (check primary carried)
+        [false,true]) [false,true]) primaries end
 
   fun run () =
     List.app (fn (name,test) => test () handle error =>

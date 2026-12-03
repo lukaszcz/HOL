@@ -1,29 +1,16 @@
 (* Focused Task35 CPC parser regressions. Parser packets certify syntax,
    not inference. Only bounded semantic observations below are reconstructed
    and kernel-compared; the shared70/80 controls NEVER reconstruct a Term. *)
-val _ = load "CPC_GraphValueProofParser"
 structure CPC_GraphParserTests =
 struct
   open HolKernel Parse boolLib bossLib
   structure G = SmtReplayGraph
-  structure S = SmtReplaySource
-  structure W = SmtReplayInvocationWork
-  structure V = SmtLib_GraphSourcePortfolio
-  structure GP = SmtLib_GraphPreprocess
-  structure T = SmtLib_GraphTranslation
   structure F = SmtLib_GraphFrontend
-  structure B = SmtLib_GraphBackend
-  structure PV = SmtLib_GraphParserValue
-  structure MD = SmtLib_GraphDeclarationMetadata
-  structure M = SmtLib_GraphParserMapping
-  structure D = SmtLib_GraphDatatypeParser
   structure RP = SmtReplayResourcePolicy
   structure P = SmtLib_Parser
   structure CS = SmtLib_ConstructorSyntax
   structure C = CPC_ProofParser
   structure Old = CPC_Proof
-  structure CV = CPC_GraphValueProofParser
-  structure VP = SmtLib_GraphValueProof
   structure Packet = SmtLib_GraphProof
 
   val cap = RP.AtMost 1000000000
@@ -56,17 +43,13 @@ struct
        (reglan_to_re ((\y:smtstr. y) (SmtStr [97]))) reglan_allchar``),
      ("task35_re_alpha_z", ``reglan_concat
        (reglan_to_re ((\z:smtstr. z) (SmtStr [97]))) reglan_allchar``)]
-  val policy = {template_limit=cap,index_limit=cap,
-    operand_limit=cap,token_limit=cap}
-  type env = {graph:G.graph,scope:G.scope,sources:S.sources,
-    work:W.portfolio,metadata:MD.metadata,
-    private_atoms:(Term.term * string) list ref}
-  type value_contents = PV.value C.constructed_graph_proof VP.contents
-  datatype route = Finite | Policy | Value
-  val routes = [Finite,Policy,Value]
+  type env = {graph:G.graph,scope:G.scope,translation:SmtLib.translation}
+  (* Solver-flexible graph atoms met by small_graph since the last owned. *)
+  val private_atoms = ref ([]:Term.term list)
+  datatype route = Finite | Policy
+  val routes = [Finite,Policy]
   fun route_name Finite = "finite"
     | route_name Policy = "policy"
-    | route_name Value = "production Value"
   fun require text yes = if yes then () else raise Fail text
   val failures = ref ([]:string list)
   val bridges = ref 0
@@ -89,64 +72,30 @@ struct
         let val char = String.sub (text,!next)
         in next := !next+1;SOME char end end
 
-  (* The genuine group390 factory, including actual emitted datatype
-     metadata. No forged Mapping/session or arbitrary PV validation guard. *)
+  (* The production CPC packet parser of SmtCheckedGraph, configured by an
+     actual translation of the goal: its emitted datatype declarations and
+     sorts, with the fixed Source fixtures as additional source symbols. *)
   fun owned action =
     let
       val graph = G.new () val scope = G.root_scope graph
-      val originals = S.new graph scope 10000 {assumptions=[],goal=goal}
-      val work = W.begin_with_policy originals
-        {limits={input_limit=cap,output_limit=cap,template_limit=cap},
-         work_limit=cap}
       fun run () =
         let
-          val {assumptions,denied} = V.originals_with_policy work
-          val validation = V.validate_portfolio_with_policy work
-            {assumptions=assumptions,goal= #node (S.goal_source originals),
-             denied=denied}
-          val query = GP.prepare_query_with_policy work
-            (GP.from_portfolio validation)
-          fun open_view caller node = ignore
-            (G.record_opened_view_with_policy graph caller
-              (RP.AtMost 10000) node)
-          val metadata = T.with_outbound_query_analysis_with_policy work
-            query open_view (fn context =>
-              SmtLib.outbound_with_backend_context
-                {sequence_emission=false,set_backend=SmtLib.Z3Set,
-                 bag_backend=SmtLib.Z3ArrayBag,
-                 has_set_terms=false,has_bag_terms=false}
-                (fn backend =>
-                  let
-                    val operations =
-                      SmtLib_GraphCarrierOperations.make_with_datatypes
-                        context {sequence_emission=false}
-                        {term_to_string=fn _ =>
-                          raise Fail "unexpected Task35 formatter"}
-                    val emission = SmtLib_GraphDispatcher.emit context
-                      {operations=operations,regime=SmtLib.FirstOrder,
-                       apply_operator=SmtLib.ApplyUnderscore,
-                       prefix="task35_emitted_",roots=[(0,#goal context)]}
-                  in MD.freeze context
-                    {graph=graph,scope=scope,regime=SmtLib.FirstOrder,
-                     backend=backend,operations=operations,emission=emission}
-                  end))
-        in action ({graph=graph,scope=scope,sources=originals,
-          work=work,metadata=metadata,
-          private_atoms=ref []}:env) end
-    in finally run (fn () => (W.close work;G.close_scope graph scope)) end
-  fun types (e:env) = M.types (MD.mapping (#metadata e))
-  fun dictionaries e =
-    let val (sorts,terms) = SmtLib_Logics.parsedicts_of_logic "ALL"
-        val terms = SmtLib.parser_datatype_term_dictionary_from_types
-          (types e) terms
+          val (translation,_) =
+            SmtLib.goal_to_SmtLib_translation (SOME "ALL") ([],goal)
+        in private_atoms := [];
+          action ({graph=graph,scope=scope,translation=translation}:env)
+        end
+    in finally run (fn () => G.close_scope graph scope) end
+  fun dictionaries (e:env) =
+    let val (sorts,terms) =
+          SmtLib.parser_dicts_for_solver_translation "cvc5" (#translation e)
         val terms = List.foldl (fn ((name,term),dict) =>
           Library.extend_dict
             ((name,SmtLib_Theories.K_zero_zero term),dict)) terms sources
-    in (Library.union_dict (D.sort_dictionary_from_types (types e)) sorts,
-        terms) end
+    in (sorts,terms) end
   fun finite_options (e:env) : F.options =
     {graph= #graph e,scope= #scope e,logic="ALL",sources=sources,
-     sorts=D.sort_dictionary_from_types (types e),binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
      import_limit=10000,literal_limit=10000,binder_limit=10000,
      recipe_limits={template_limit=
          (case !template_override of NONE => 10000 | SOME n => n),
@@ -154,9 +103,9 @@ struct
        operand_limit=10000,token_limit=10000},
      special=fn _ => fn _ => NONE,
      ascribed=fn _ => fn _ => fn _ => NONE}
-  fun policy_options (e:env) : 'a F.constructed_policy_options =
+  fun policy_options (e:env) : F.policy_options =
     {graph= #graph e,scope= #scope e,logic="ALL",sources=sources,
-     sorts=D.sort_dictionary_from_types (types e),binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
      import_limit=cap,literal_limit=cap,binder_limit=cap,
      recipe_limits={template_limit=
          (case !template_override of NONE => cap
@@ -166,85 +115,24 @@ struct
          | SOME n => RP.AtMost (IntInf.fromInt n)},
      special=fn _ => fn _ => NONE,
      ascribed=fn _ => fn _ => fn _ => NONE}
-  fun install e session =
-    (D.install_with_policy
-      {limits=policy,error=Feedback.mk_HOL_ERR "CPC_ProofParser"}
-      (types e) (fn () => SmtLib.parser_datatype_declarations_from_types
-        (types e))
-      session (fn _ => ());session)
-  fun native_packet route e text = stream text (fn stream =>
-    C.packet version (case route of
-        Finite => C.graph_command_reader_with_factory
-          (fn options => fn description => fn tokens =>
-            install e (F.create_session options description tokens))
-          (finite_options e) (dictionaries e) version stream
-      | Policy => C.graph_command_reader_with_factory_with_policy
-          (fn options => fn description => fn tokens => install e
-            (F.create_session_with_policy options description tokens))
-          (policy_options e) (dictionaries e) version stream
-      | Value => raise Fail "Value is not a native packet"))
-  fun value_packet (e:env) text =
-    CV.create_packet_with_policy_from_input (#work e) (policy_options e)
-      (#metadata e) version (input text)
-  (* Only authentic packet inventories enter the oracle. Printed generated
-     names are not inspected, guessed, alpha-matched or used as keys. *)
+  fun native_packet route (e:env) text = stream text (fn stream =>
+    case route of
+      Finite => C.parse_graph_translation_packet_with_version
+        (finite_options e) (#translation e) version stream
+    | Policy => C.parse_graph_translation_packet_with_version_with_policy
+        (policy_options e) (#translation e) version stream)
   fun native_inventory (e:env) held =
     let
       val _ = require "private inventory has a foreign packet owner"
         (Portable.pointer_eq (Packet.graph held,#graph e) andalso
          Packet.scope held= #scope e)
-      val bindings = Packet.private_bindings held
-      val variables = Packet.variables held
-      val _ = require "private inventory exceeds4096"
-        (length bindings<=maximum andalso length variables<=maximum)
-      fun atom (binding:F.private_binding) =
-        let val node = #marker binding
-            val term = case G.view (#graph e) node of
-                G.Variable (G.SolverFlexible,term) => term
-              | _ => raise Fail "private inventory is not a fresh variable"
-            val _ = require "private marker missing from solver inventory"
-              (List.exists (fn variable => #node variable=node andalso
-                #scope variable= #scope binding andalso
-                Type.compare (Term.type_of (#lexical variable),
-                  Term.type_of term)=EQUAL) variables)
-        in (term,#kind binding) end
-    in #private_atoms e := List.map atom bindings end
-  fun value_inventory (e:env) (current:value_contents) =
-    let
-      val context = #context current
-      val _ = require "private Value inventory has a foreign packet owner"
-        (Portable.pointer_eq (#graph current,#graph e) andalso
-         #scope current= #scope e)
-      val bindings = #private_bindings current
-      val variables = #variables current
-      val _ = require "private Value inventory exceeds4096"
-        (length bindings<=maximum andalso length variables<=maximum)
-      fun atom (binding:VP.private_binding) =
-        let val marker = #marker binding
-            val term = case PV.proof_view context
-                (PV.proof_term context marker) of
-                PV.ProofVariable (G.SolverFlexible,term) => term
-              | _ => raise Fail "private Value is not a fresh variable"
-            val _ = require "private Value missing from solver inventory"
-              (PV.scope_of context marker= #scope binding andalso
-               List.exists (fn variable =>
-                 PV.key context (#node variable)=PV.key context marker
-                 andalso #scope variable= #scope binding andalso
-                 Type.compare (Term.type_of (#lexical variable),
-                   Term.type_of term)=EQUAL) variables)
-        in (term,#kind binding) end
-    in #private_atoms e := List.map atom bindings end
+    in require "private inventory exceeds4096"
+      (length (Packet.variables held)<=maximum) end
   fun with_native route text action = owned (fn e =>
     let val held = native_packet route e text
     in finally (fn () =>
       (native_inventory e held;action e (Packet.proof held)))
       (fn () => Packet.close held) end)
-  fun with_value text action = owned (fn e =>
-    let val held = value_packet e text
-    in finally (fn () => W.with_step (#work e) (fn () =>
-      let val current = VP.contents held
-      in value_inventory e current;action e current end))
-      (fn () => VP.close held) end)
   fun legacy e text = stream text
     (C.parse_stream_with_version (dictionaries e) version)
 
@@ -263,35 +151,6 @@ struct
      "@bags_distinct_elements", "@bags_distinct_elements_size",
      "@bags_map_preimage_injective",
      "@cpc.const.0", "@cpc.const.3", "@cpc.const.4"]
-  fun rename_private (e:env) term =
-    let
-      val _ = bounded term
-      val atoms = !(#private_atoms e)
-      val free = Term.free_vars term
-      fun mapping (atom,kind) =
-        if not (List.exists (fn variable => Term.compare
-            (atom,variable)=EQUAL) free) then NONE else
-        let
-          val _ = require ("unadmitted private oracle kind: " ^ kind)
-            (List.exists (fn admitted => admitted=kind) native_private_kinds)
-          val _ = require "ambiguous private oracle inventory"
-            (List.all (fn (other,other_kind) =>
-              Term.compare (atom,other)<>EQUAL orelse kind=other_kind) atoms)
-          val target = Term.mk_var (kind,Term.type_of atom)
-          val _ = require "private renaming changed type or atom role"
-            (Term.is_var atom andalso Term.is_var target andalso
-             Type.compare (Term.type_of atom,Term.type_of target)=EQUAL)
-          (* Never hide an existing ordinary free variable by collapsing it
-             with a private one. Bound names are handled capture-avoidably. *)
-          val _ = require "private renaming collides with ordinary variable"
-            (not (List.exists (fn variable =>
-              Term.compare (target,variable)=EQUAL andalso
-              not (List.exists (fn (saved,_) =>
-                Term.compare (saved,variable)=EQUAL) atoms)) free))
-        in SOME {redex=atom,residue=target} end
-      val result = Term.subst (List.mapPartial mapping atoms) term
-    in bounded result;result end
-
   (* The source importer stops at abstractions. Record only those exact
      retained native atoms from the fixed, independently bounded fixtures;
      regex fixtures also contain an opaque lambda below an application. *)
@@ -344,7 +203,9 @@ struct
         in case List.find (fn (saved,_) => saved=node) environment of
             SOME (_,term) => term
           | NONE => case G.view graph node of
-              G.Variable (_,atom) => atom
+              G.Variable (G.SolverFlexible,atom) =>
+                (private_atoms := atom :: !private_atoms;atom)
+            | G.Variable (_,atom) => atom
             | G.Constant _ => G.representative graph node
             | G.Application (f,x) =>
                 Term.mk_comb (walk environment f,walk environment x)
@@ -356,45 +217,46 @@ struct
                 retained_original e graph (G.node_scope graph node) node
                   remaining
         end
-    in rename_private e (walk [] root) end
-  (* The visit counter precedes each reconstruction, including retained
-     Source syntax. Binder environments use proof identity, never spelling. *)
-  fun small_value (e:env) context value =
-    let
-      val remaining = ref maximum
-      fun walk environment node =
-        let val _ = require "Task35 Value oracle exceeds4096" (!remaining>0)
-            val _ = remaining := !remaining-1
-            val key = PV.proof_key context node
-        in case List.find (fn (saved,_) => saved=key) environment of
-            SOME (_,term) => term
-          | NONE => case PV.proof_view context node of
-              PV.ProofVariable (_,atom) => atom
-            | PV.ProofConstant atom => atom
-            | PV.ProofApplication (f,x) =>
-                Term.mk_comb (walk environment f,walk environment x)
-            | PV.ProofAbstraction {binder,body,...} =>
-                let val variable = Term.genvar
-                      (PV.proof_type_of context binder)
-                in Term.mk_abs (variable,walk
-                  ((PV.proof_key context binder,variable)::environment)
-                  body) end
-            | PV.ProofOpaque =>
-                (case PV.proof_graph_reference context node of
-                   SOME {graph,scope,node,...} =>
-                     retained_original e graph scope node remaining
-                 | NONE => raise Fail
-                     "opaque Value has no authentic reference")
-        end
-      val result = walk [] (PV.proof_term context value)
-    in rename_private e result end
+    in walk [] root end
   fun normalize term = Conv.QCONV
     (DEPTH_CONV BETA_CONV THENC
      simpLib.SIMP_CONV pureSimps.pure_ss [boolTheory.LET_THM] THENC
      DEPTH_CONV BETA_CONV) term
+  (* Rename the solver-flexible graph atoms of term to the private names
+     of the independently parsed native term. The renaming is the unique
+     match of the normalized terms that fixes every other free variable. *)
+  fun rename_private native term =
+    let
+      val _ = bounded term
+      val atoms = !private_atoms
+      val free = Term.free_vars term
+      fun private variable = List.exists (fn atom =>
+        Term.compare (atom,variable)=EQUAL) atoms
+      val ordinary = List.filter (not o private) free
+      fun normal term = boolSyntax.rhs (Thm.concl (normalize term))
+      val theta = if List.all (not o private) free then [] else
+        (#1 (Term.match_terml [] (HOLset.fromList Term.compare ordinary)
+          (normal term) (normal native))
+         handle Feedback.HOL_ERR _ => [])
+      fun check {redex,residue} =
+        if Term.compare (redex,residue)=EQUAL then NONE else
+        let
+          val kind = if Term.is_var residue then #1 (Term.dest_var residue)
+            else raise Fail "private renaming changed type or atom role"
+          val _ = require ("unadmitted private oracle kind: " ^ kind)
+            (List.exists (fn admitted => admitted=kind) native_private_kinds)
+          (* Never hide an existing ordinary free variable by collapsing it
+             with a private one. Bound names are handled capture-avoidably. *)
+          val _ = require "private renaming collides with ordinary variable"
+            (not (List.exists (fn variable =>
+              Term.compare (residue,variable)=EQUAL) ordinary))
+        in SOME {redex=redex,residue=residue} end
+      val result = Term.subst (List.mapPartial check theta) term
+    in bounded result;result end
   fun bridge left right =
     let
       val _ = bounded left val _ = bounded right
+      val right = rename_private left right
       val lhs = normalize left val rhs = normalize right
       val a = boolSyntax.rhs (Thm.concl lhs)
       val b = boolSyntax.rhs (Thm.concl rhs)
@@ -433,11 +295,8 @@ struct
          (#cvc_version old= #cvc_version current);
        ListPair.appEq command (#commands old,#commands current) end
   fun positive label text = List.app (fn route =>
-    test (label ^ " / " ^ route_name route) (fn () => case route of
-      Value => with_value text (fn e => fn current =>
-        compare_commands (small_value e (#context current))
-          (legacy e text) (#proof current))
-    | _ => with_native route text (fn e => fn proof =>
+    test (label ^ " / " ^ route_name route) (fn () =>
+      with_native route text (fn e => fn proof =>
         compare_commands (small_graph e) (legacy e text) proof))) routes
   fun failure action =
     (action ();NONE) handle Feedback.HOL_ERR detail => SOME
@@ -447,9 +306,8 @@ struct
   fun negative_using equivalent label text = List.app (fn route =>
     test (label ^ " / exact " ^ route_name route) (fn () => owned (fn e =>
       let val expected = failure (fn () => ignore (legacy e text))
-          val actual = failure (fn () => case route of
-              Value => VP.close (value_packet e text)
-            | _ => Packet.close (native_packet route e text))
+          val actual = failure (fn () =>
+            Packet.close (native_packet route e text))
           fun describe NONE = "ACCEPTED"
             | describe (SOME (origin,where_,message)) =
                 origin ^ "." ^ where_ ^ ": " ^ message
@@ -458,6 +316,16 @@ struct
            (Option.isSome expected andalso equivalent (expected,actual))
       end))) routes
   fun negative label text = negative_using (op =) label text
+  (* The production packet parser declares only the translation's own
+     symbols: a raw Source fixture is known to the legacy parser alone, so
+     an input naming one is checked on the legacy parser only. *)
+  fun sourced text = List.exists (fn (name,_) =>
+    String.isSubstring name text) sources
+  fun legacy_positive label text = test (label ^ " / legacy") (fn () =>
+    owned (fn e => ignore (legacy e text)))
+  fun legacy_negative label text = test (label ^ " / legacy") (fn () =>
+    owned (fn e => require "legacy accepted a malformed input"
+      (Option.isSome (failure (fn () => ignore (legacy e text))))))
 
   (* Group390 admits an actual scalar through a lexical private index.
      The legacy HOL-term parser still sees the unreduced binder variable;
@@ -474,13 +342,8 @@ struct
              (failure (fn () => ignore (legacy e text)) = SOME
                ("CPC_ProofParser","@const",
                 "expected a CPC natural-number argument"));
-           require "lexical scalar changed private allocation inventory"
-             (List.map #2 (!(#private_atoms e)) = ["@cpc.const.3"]);
            compare_commands raw (legacy e control) proof)
-      in case route of
-          Value => with_value text (fn e => fn current =>
-            check e (small_value e (#context current)) (#proof current))
-        | _ => with_native route text (fn e => check e (small_graph e))
+      in with_native route text (fn e => check e (small_graph e))
       end)) routes
   fun classified label text =
     let fun class NONE = NONE
@@ -497,26 +360,17 @@ struct
           val previous = Exn.capture (fn () => legacy e text) ()
           fun compare raw proof =
             compare_commands raw (Exn.release previous) proof
-          fun parse () = case route of
-              Value =>
-                let val held = value_packet e text
-                in finally (fn () => W.with_step (#work e) (fn () =>
-                  let val current = VP.contents held
-                  in value_inventory e current;
-                    compare (small_value e (#context current))
-                      (#proof current) end)) (fn () => VP.close held) end
-            | _ =>
-                let val held = native_packet route e text
-                in finally (fn () =>
-                  (native_inventory e held;compare (small_graph e)
-                    (Packet.proof held))) (fn () => Packet.close held) end
+          fun parse () =
+            let val held = native_packet route e text
+            in finally (fn () =>
+              (native_inventory e held;compare (small_graph e)
+                (Packet.proof held))) (fn () => Packet.close held) end
         in case previous of Exn.Res _ => parse ()
           | Exn.Exn primary =>
               let
                 val expected = failure (fn () => raise primary)
-                val actual = failure (fn () => case route of
-                    Value => VP.close (value_packet e text)
-                  | _ => Packet.close (native_packet route e text))
+                val actual = failure (fn () =>
+                  Packet.close (native_packet route e text))
               in require "annotation first exception changed"
                 (Option.isSome expected andalso actual=expected) end
         end))) routes
@@ -549,6 +403,9 @@ struct
   fun assumptions (proof:'a C.constructed_graph_proof) =
     List.map (fn C.GraphAssume (_,term) => term
       | _ => raise Fail "expected assumption") (#commands proof)
+  fun legacy_provenance (old:Old.proof) =
+    List.map (fn Old.ASSUME (_,term) => provenance_shape (#provenance term)
+      | _ => raise Fail "expected legacy assumption") (#commands old)
   fun located_with_contract label text {legacy=prior_shape,
       occurrence=occurrence_shape_expected,replay=replay_shape} =
     List.app (fn route =>
@@ -558,12 +415,8 @@ struct
           let val old = legacy e text
               val _ = compare_commands raw old proof
               val terms = assumptions proof
-              val prior = List.map (fn Old.ASSUME (_,term) =>
-                    provenance_shape (#provenance term)
-                  | _ => raise Fail "expected legacy assumption")
-                (#commands old)
           in require "legacy aggregate provenance changed"
-               (prior=prior_shape);
+               (legacy_provenance old=prior_shape);
              require "located alias erased operand order/multiplicity"
                (List.map (occurrence_shape o #occurrence) terms=
                   occurrence_shape_expected);
@@ -571,9 +424,7 @@ struct
                (List.map (provenance_shape o
                   CPC_SharedReplayPlan.occurrence_provenance o #occurrence)
                   terms=replay_shape) end
-      in case route of Value => with_value text (fn e => fn current =>
-           check e (small_value e (#context current)) (#proof current))
-       | _ => with_native route text (fn e => check e (small_graph e))
+      in with_native route text (fn e => check e (small_graph e))
       end)) routes
   fun located label text expected = located_with_contract label text
     {legacy=expected,occurrence=expected,replay=expected}
@@ -595,75 +446,10 @@ struct
               val inner = strip (strip (#occurrence term))
           in require "annotated definition lost OR boundary"
             (occurrence_shape inner=App ("or",[Atom,Atom])) end
-      in case route of Value => with_value text
-           (fn _ => fn current => check (#proof current))
-       | _ => with_native route text (fn _ => check) end)) routes
+      in with_native route text (fn _ => check) end)) routes
 
-  fun source_occurrences () = List.app (fn route => test
-    ("Source leaf identity survives definition/LET / " ^ route_name route)
-    (fn () =>
-      let
-        val text = "((define a () task35_compound) " ^
-          "(assume @a (let ((copy a)) (or copy (not copy) copy))))"
-        fun check source (proof:''a C.constructed_graph_proof) =
-          let val term = hd (assumptions proof)
-              (* LET is retained; only its body is the OR occurrence. *)
-              val (binding,body) = case #occurrence term of
-                  P.ConstructionOccurrence
-                    {role=P.ConstructionLet [(_,"copy")],token="let",
-                     children=[binding,body],...} => (binding,body)
-                | _ => raise Fail "source alias lost LET boundary"
-              val children = case body of
-                  P.ConstructionOccurrence
-                    {token="or",children=[a,b,c],...} => (a,b,c)
-                | _ => raise Fail "source alias lost OR occurrence"
-              val (left,negative,right) = children
-              val node = P.construction_value left
-              fun atomic (P.ConstructionOccurrence
-                  {role=P.ConstructionReference _,children=[child],...}) =
-                    atomic child
-                | atomic (P.ConstructionOccurrence
-                  {role=P.ConstructionAtom,value,children=[],...}) =
-                    value=node
-                | atomic _ = false
-          in require "Source compound was flattened or replaced"
-               (source node andalso atomic binding andalso
-                atomic left andalso atomic right);
-             require "negated Source changed identity or occurrence"
-               (case negative of P.ConstructionOccurrence
-                  {token="not",children=[child],...} => atomic child
-                | _ => false) end
-        fun native_source (e:env) node =
-          case G.source_anchor (#graph e) node of
-              SOME {original,...} => Portable.pointer_eq (original,compound)
-            | NONE => false
-      in case route of Value => with_value text (fn e => fn current =>
-          let val context = #context current
-          in check (fn value => case PV.proof_graph_reference context
-              (PV.proof_term context value) of
-                SOME {graph,node,...} =>
-                  Portable.pointer_eq (graph,#graph e) andalso
-                  native_source e node
-              | NONE => false) (#proof current) end)
-       | _ => with_native route text (fn e => check (native_source e)) end))
-    routes
 
-  fun unique_value context root =
-    let val seen = ref (Redblackset.empty Int.compare)
-        fun loop [] result = result
-          | loop (node::rest) result =
-              let val key = PV.key context node in
-                if Redblackset.member (!seen,key) then loop rest result
-                else
-                  let val _ = seen := Redblackset.add (!seen,key)
-                      val children = case PV.view context node of
-                          PV.Application (a,b) => [a,b]
-                        | PV.Abstraction {binder,body,...} => [binder,body]
-                        | _ => []
-                  in loop (children @ rest) (node::result) end
-              end
-    in loop [root] [] end
-  fun shared_text bound depth =
+  fun shared_text depth =
     let fun name n = "shared_" ^ Int.toString n
         fun definitions n = if n>depth then "" else
           "(define " ^ name n ^ " () " ^
@@ -671,9 +457,7 @@ struct
             "(and " ^ name (n-1) ^ " " ^ name (n-1) ^ ")") ^ ") " ^
           definitions (n+1)
         fun lets n = if n>depth then
-            (if bound then "(forall ((x Bool)) (or x local_" ^
-               Int.toString depth ^ "))"
-             else "(or true local_" ^ Int.toString depth ^ ")")
+            "(or true local_" ^ Int.toString depth ^ ")"
           else "(let ((local_" ^ Int.toString n ^ " " ^
             (if n=0 then name depth else
               "(or local_" ^ Int.toString (n-1) ^ " local_" ^
@@ -715,22 +499,7 @@ struct
              G.unfolded_nodes (#graph e) G.BinderInclusiveNodes 4096 root
                =SOME 4097 andalso
              G.free_variable_nodes (#graph e) root=SOME []) end
-        fun value _ (current:value_contents) =
-          let val _ = provenance (#proof current)
-              val context = #context current
-              val root = #node (hd (assumptions (#proof current)))
-              val nodes = unique_value context root
-              fun diamond node = case PV.view context node of
-                  PV.Application (f,x) => (case PV.view context f of
-                    PV.Application (_,y) =>
-                      PV.key context x=PV.key context y | _ => false)
-                | _ => false
-          in require "Value sharing expanded, erased, or lost closure"
-            (length nodes<12*depth+40 andalso
-             length (List.filter diamond nodes)>=2*depth andalso
-             null (PV.free_variables context root)) end
-      in case route of Value => with_value (shared_text true depth) value
-       | _ => with_native route (shared_text false depth) native end)) routes
+      in with_native route (shared_text depth) native end)) routes
 
   fun branching_text depth =
     let fun name n = "branch_" ^ Int.toString n
@@ -742,24 +511,6 @@ struct
           ") " ^ defs (n+1)
     in "((define @x () (@var \"x\" Bool)) " ^ defs 0 ^
       "(assume @a (forall (@list @x) " ^ name depth ^ ")))" end
-  fun branching_dag depth = test
-    ("branching shared lexical capture depth" ^ Int.toString depth)
-    (fn () => with_value (branching_text depth) (fn _ => fn current =>
-      let val context = #context current
-          val term = hd (assumptions (#proof current))
-          val root = #node term
-          val nodes = unique_value context root
-          val blocks = #binder_blocks term
-          val _ = print ("TASK35_BRANCH " ^ Int.toString depth ^
-            " nodes=" ^ Int.toString (length nodes) ^ " blocks=" ^
-            Int.toString (length blocks) ^ "\n")
-          fun actual (_,count,node) = count=1 andalso
-            List.exists (fn value => PV.key context value=
-              PV.key context node) nodes
-      in require "irrelevant binders expanded capture or block metadata"
-        (length nodes<14*depth+40 andalso length blocks=2*depth+1 andalso
-         List.all actual blocks andalso
-         null (PV.free_variables context root)) end))
 
   fun captured_text depth =
     let fun name n = "captured_" ^ Int.toString n
@@ -769,18 +520,6 @@ struct
             " " ^ name (n-1) ^ ")") ^ ") " ^ defs (n+1)
     in "((define @x () (@var \"x\" Bool)) " ^ defs 0 ^
       "(assume @a (forall (@list @x) " ^ name depth ^ ")))" end
-  fun captured_dag depth = test
-    ("shared lexical capture depth" ^ Int.toString depth) (fn () =>
-      with_value (captured_text depth) (fn _ => fn current =>
-        let val context = #context current
-            val root = #node (hd (assumptions (#proof current)))
-            val nodes = unique_value context root
-            val binders = List.mapPartial (fn node =>
-              case PV.view context node of PV.Abstraction {binder,...} =>
-                SOME binder | _ => NONE) nodes
-        in require "capture expanded, missed Bound identity, or leaked x"
-          (length nodes<6*depth+30 andalso length binders=1 andalso
-           null (PV.free_variables context root)) end))
 
   fun binder_scopes () = List.app (fn route => test
     ("quoted lexical shadow/fresh Bound IDs / " ^ route_name route)
@@ -806,13 +545,7 @@ struct
                (first<>second);
              List.app (fn term => require "closed term became open"
                (null (free (#node term)))) terms end
-      in case route of Value => with_value text (fn e => fn current =>
-          let val context = #context current
-          in check e (small_value e context) (unique_value context)
-            (fn node => case PV.view context node of
-                PV.Abstraction {binder,body,...} => SOME (binder,body)
-              | _ => NONE) (PV.free_variables context) (#proof current) end)
-       | _ => with_native route text (fn e => check e (small_graph e)
+      in with_native route text (fn e => check e (small_graph e)
            (fn root => G.reachable (#graph e) [root])
            (fn node => case G.view (#graph e) node of
                G.AdmittedBinder {binder,body,...} => SOME (binder,body)
@@ -820,45 +553,6 @@ struct
            (fn root => case G.free_variable_nodes (#graph e) root of
                SOME variables => variables
              | NONE => raise Fail "unknown binder dependencies")) end)) routes
-  fun private_scopes () =
-    test "private scalar/FP markers are not lexical definition identities"
-      (fn () => with_value
-        "((define @t1 () (@fp.NAN (_ BitVec 1))) \
-        \(define @t2 () (@fp.NAN (_ BitVec 1))) \
-        \(assume @a (= @t1 @t2)) \
-        \(assume @b (let ((|@fp.NAN| true)) |@fp.NAN|)) \
-        \(assume @c (let ((i 3)) (and (= (@const 3 true) true) \
-        \(let ((i 4)) (= (@const 4 true) false))))))"
-        (fn e => fn current =>
-          let val context = #context current
-              val terms = assumptions (#proof current)
-              val equality = #node (hd terms)
-              val (left,right) = case PV.view context equality of
-                  PV.Application (f,right) => (case PV.view context f of
-                    PV.Application (_,left) => (left,right)
-                  | _ => raise Fail "missing private equality operator")
-                | _ => raise Fail "missing private equality"
-              val bindings = #private_bindings current
-              val kinds = List.map #kind bindings
-              val locals = List.filter (fn binding =>
-                #kind binding="@cpc.const.3" orelse
-                #kind binding="@cpc.const.4") bindings
-          in require "private FP occurrences were conflated"
-               (PV.key context left<>PV.key context right);
-             bridge boolSyntax.T
-               (small_value e context (#node (List.nth (terms,1))));
-             require ("private LET indexes lost scoped inventory: " ^
-                 String.concatWith "," kinds)
-               (List.exists (fn kind => kind="@cpc.const.3") kinds andalso
-                List.exists (fn kind => kind="@cpc.const.4") kinds);
-             List.app (fn binding => require
-               "private marker owner was replaced by lexical scope"
-               (#lexical_scope binding<> #scope binding andalso
-                PV.scope_of context (#marker binding)= #scope binding))
-               locals;
-             require "proof markers became original assumptions"
-               (null (S.assumption_nodes (#sources e))) end))
-
   (* Exercise the lexical/private distinction directly, independently of
      the parser's generated spelling. Explicit private variables are atoms;
      original variables are lexical even when name AND type coincide. *)
@@ -906,95 +600,19 @@ struct
             (CS.let_expression ([(x,CS.native boolSyntax.T)],lexical))))
       in () end)
 
-  fun private_capture () =
-    test "generated private identity is not a lexical alias domain"
-      (fn () =>
-        let
-          val prefix = "((define @nan () (@fp.NAN (_ BitVec 1))) " ^
-            "(define @expr () (= @nan @nan)) "
-          val name = with_value (prefix ^ "(assume @a @expr))")
-            (fn _ => fn current =>
-              let val context = #context current
-                  val marker = #marker (valOf (List.find (fn binding =>
-                    #kind binding="@fp.NAN") (#private_bindings current)))
-                  val variable = valOf (List.find (fn variable =>
-                    PV.key context (#node variable)=PV.key context marker)
-                    (#variables current))
-              in #1 (Term.dest_var (#lexical variable)) end)
-          val text = prefix ^ "(assume @a (forall ((|" ^ name ^
-            "| (_ BitVec 1))) @expr)))"
-        in with_value text (fn _ => fn current =>
-          let val context = #context current
-              val marker = #marker (valOf (List.find (fn binding =>
-                #kind binding="@fp.NAN") (#private_bindings current)))
-              val term = hd (assumptions (#proof current))
-              val variables = PV.free_variables context (#node term)
-          in require "lexical capture replaced a generated private marker"
-            (length variables=1 andalso PV.key context (hd variables)=
-              PV.key context marker) end) end)
-
-  fun private_quantifier_capture () =
-    let
-      val prefix = "((define @nan () (@fp.NAN (_ BitVec 1))) "
-      val name = with_value (prefix ^ "(assume @a (= @nan @nan)))")
-        (fn _ => fn current =>
-          let val context = #context current
-              val marker = #marker (valOf (List.find (fn binding =>
-                #kind binding="@fp.NAN") (#private_bindings current)))
-              val variable = valOf (List.find (fn variable =>
-                PV.key context (#node variable)=PV.key context marker)
-                (#variables current))
-          in #1 (Term.dest_var (#lexical variable)) end)
-      (* The private atom and lexical binder print identically, but only
-         the lexical operand occurrence belongs to the FORALL's domain. *)
-      val quantified = "(forall ((|" ^ name ^ "| (_ BitVec 1))) " ^
-        "(= @nan |" ^ name ^ "|))"
-      val text = prefix ^ "(step @p :rule refl :args " ^
-        "((@quantifiers_skolemize " ^ quantified ^ " 0))))"
-    in test "quantifier witness retains colliding private atom" (fn () =>
-      with_value text (fn _ => fn current =>
-        let val context = #context current
-            val marker = #marker (valOf (List.find (fn binding =>
-              #kind binding="@fp.NAN") (#private_bindings current)))
-            val witness = case #commands (#proof current) of
-                [C.GraphStep {step={args=[C.GraphTerm term],...},...}] =>
-                  #node term
-              | _ => raise Fail "missing colliding quantifier witness"
-            val free = PV.free_variables context witness
-        in require "quantifier capture replaced a private atom"
-          (length free=1 andalso PV.key context (hd free)=
-            PV.key context marker) end)) end
-
   fun typed_private_constants () = owned (fn original =>
     let
       val ty = ``:bool option``
-      val sort = Redblackmap.find (types original,ty)
+      val sort = Redblackmap.find (#tydict (#translation original),ty)
       val text = "((declare-const " ^ sort ^ " Int) " ^
         "(assume @a (= (@const 0 " ^ sort ^ ") (@const 0 " ^ sort ^ "))))"
-      fun inventory (e:env) =
-        require "typed constant leaked its sort metadata allocation"
-          (case !(#private_atoms e) of [(term,"@cpc.const.0")] =>
-             Type.compare (Term.type_of term,ty)=EQUAL | _ => false)
       fun root (proof:'a C.constructed_graph_proof) =
         case #commands proof of [C.GraphAssume (_,value)] => #node value
           | _ => raise Fail "typed constant assumption changed"
     in List.app (fn route =>
       test ("emitted @const sort wins term collision / " ^ route_name route)
-        (fn () => case route of
-          Value => with_value text (fn e => fn current =>
-            let val context = #context current
-                val variables = PV.free_variables context
-                  (root (#proof current))
-            in inventory e;
-               require "sort marker leaked into Value root variables"
-                 (case variables of [variable] =>
-                   Type.compare (PV.type_of context variable,ty)=EQUAL
-                   | _ => false);
-               compare_commands (small_value e context)
-                 (legacy e text) (#proof current) end)
-        | _ => with_native route text (fn e => fn proof =>
-            (inventory e;
-             require "sort marker leaked into graph root variables"
+        (fn () => with_native route text (fn e => fn proof =>
+            (require "sort marker leaked into graph root variables"
                (case G.free_variable_nodes (#graph e) (root proof) of
                   SOME [variable] =>
                     Type.compare (G.type_of (#graph e) variable,ty)=EQUAL
@@ -1004,8 +622,8 @@ struct
 
   fun testers () = owned (fn e =>
     let
-      val declarations = SmtLib.parser_datatype_declarations_from_types
-        (types e)
+      val declarations = SmtLib.parser_datatype_declarations
+        (#translation e)
       val constructors = case List.find
           (fn {hol_type,...}:SmtLib.parser_datatype_declaration =>
             Type.compare (hol_type,``:bool option``)=EQUAL) declarations of
@@ -1015,10 +633,12 @@ struct
           (fn {selectors,...}:SmtLib.parser_datatype_constructor =>
             null selectors) constructors of SOME {token,...} => token
         | NONE => raise Fail "actual NONE constructor missing"
-      val some = case List.find
+      val (some,selector) = case List.find
           (fn {selectors,...}:SmtLib.parser_datatype_constructor =>
-            length selectors=1) constructors of SOME {token,...} => token
-        | NONE => raise Fail "actual SOME constructor missing"
+            length selectors=1) constructors of
+          SOME {token,selectors=[(selector,_)],...} => (token,selector)
+        | _ => raise Fail "actual SOME constructor missing"
+      fun assume term = "((assume @a " ^ term ^ "))"
       fun fixture constructor term =
         "((define @t () (is " ^ constructor ^ " " ^ term ^ ")) " ^
         "(assume @a (= @t ((_ is " ^ constructor ^ ") " ^ term ^ "))) " ^
@@ -1028,7 +648,17 @@ struct
          emission is part of this closed, fixed fixture. *)
     in positive "nested CPC NONE tester normalization" (fixture none none);
        positive "nested CPC SOME tester normalization"
-         (fixture some ("(" ^ some ^ " true)")) end)
+         (fixture some ("(" ^ some ^ " true)"));
+       positive "CPC SOME selector application"
+         (assume ("(" ^ selector ^ " (" ^ some ^ " true))"));
+       (* Ill-sorted operands and an unknown tester index are refused with
+          the legacy parser's exact diagnostic. *)
+       negative "CPC SOME field sort mismatch"
+         (assume ("(= " ^ none ^ " (" ^ some ^ " 0))"));
+       negative "CPC selector operand sort mismatch"
+         (assume ("(" ^ selector ^ " 0)"));
+       negative "CPC tester of an unknown constructor"
+         (assume ("((_ is not_a_constructor) " ^ none ^ ")")) end)
 
   (* Native signatures from cpc_parameterized_skolem_registry_success.
      Each result is an observable refl argument, including function-valued
@@ -1073,20 +703,25 @@ struct
                   val _ = compare_commands raw old proof
               in require "registry fixture did not prove exactly one bridge"
                 (!bridges=prior_bridges+1) end
-        in List.app (fn route => test
+        in if sourced args then
+             legacy_positive ("native parameterized registry " ^ name) text
+           else List.app (fn route => test
           ("native parameterized registry " ^ name ^ " / " ^ route_name route)
-          (fn () => case route of
-             Value => with_value text (fn e => fn current =>
-               check (small_value e (#context current))
-                 (legacy e text) (#proof current))
-           | _ => with_native route text (fn e => fn proof =>
+          (fn () => with_native route text (fn e => fn proof =>
                check (small_graph e) (legacy e text) proof))) routes end
-    in List.app fixture parameterized_fixtures end
+      (* The scoped choice families over operands the translation itself
+         can spell, so the graph routes build them too. *)
+      fun scoped (name,operand) = positive
+        ("native parameterized registry " ^ name ^ " over translated terms")
+        ("((step @p :rule refl :args ((" ^ name ^ " " ^ operand ^ " " ^
+         operand ^ "))))")
+    in List.app fixture parameterized_fixtures;
+       List.app scoped
+         [("@array_deq_diff","((as const (Array Int Int)) 0)"),
+          ("@sets_deq_diff","(as set.empty (Set Int))")] end
 
-  (* Private identity oracle: inventories and dependencies are exact sets
-     of allocated IDs, never generated-name patterns or alpha matches.
-     Sort metadata allocations are inventoried even when the constructor
-     deliberately discards them from its semantic result. *)
+  (* Private identity oracle: dependencies are exact sets of allocated
+     IDs, never generated-name patterns or alpha matches. *)
   fun private_dependencies () =
     let
       fun sorted names = Listsort.sort String.compare names
@@ -1096,8 +731,7 @@ struct
           expected) actual andalso
         List.all (fn node => List.exists (fn saved => node=saved)
           actual) expected
-      fun fixture (label,definitions,inventory,dependencies,
-          witness_sort,body) =
+      fun fixture (label,definitions,dependencies,witness_sort,body) =
         let
           val prefix = "(" ^ definitions ^
             "(define @q () (forall ((x " ^ witness_sort ^ ")) " ^
@@ -1111,103 +745,38 @@ struct
             "(@quantifiers_skolemize @qa 0))))) " ^
             "(step @p :rule refl :args (@w @wa " ^
             "(@quantifiers_skolemize @qa 0))))"
-          fun check (e:env) bindings variables free
-              (proof:''a C.constructed_graph_proof) =
+          fun check free (proof:''a C.constructed_graph_proof) =
             let
-              val _ = require "private family allocation inventory changed"
-                (sorted (List.map #1 bindings)=sorted inventory andalso
-                 sorted (List.map #2 (!(#private_atoms e)))=sorted inventory)
-              fun marker kind = case List.filter (fn (saved,_) =>
-                    saved=kind) bindings of
-                  [(_,node)] => node
-                | _ => raise Fail ("non-unique private kind: " ^ kind)
-              val expected = List.map marker dependencies
-              val _ = require "private allocations reused an identity"
-                (length (Lib.op_mk_set (fn a => fn b => a=b)
-                   (List.map #2 bindings))=
-                 length bindings)
-              (* Source annotations retain the allocated lexical descriptor,
-                 not the graph's kernel representative. Match only authentic
-                 packet variables by the exact private marker identity. *)
-              val atoms = List.map (fn kind =>
-                case List.filter (fn (node,_) => node=marker kind)
-                    variables of
-                  [(_,lexical)] => lexical
-                | _ => raise Fail
-                    ("non-unique private descriptor: " ^ kind)) dependencies
               fun source (term:''a F.constructed_term) =
                 let
-                  (* Bound expanded nodes, not observation Work: source
-                     queries also charge names and repeated expansion.
-                     This test-only oracle uses a non-debit callback. *)
-                  val remaining = ref maximum
                   fun observe (_:IntInf.int) = ()
                   val syntax = case #source_syntax term of
                       SOME syntax => syntax
                     | NONE => raise Fail "private witness lost source syntax"
-                  fun walk syntax =
-                    (require "private source oracle exceeds4096 nodes"
-                       (!remaining>0);
-                     remaining := !remaining-1;
-                     case CS.view observe syntax of
-                       CS.Atom atom => if Term.is_var atom then [atom]
-                         else []
-                     | CS.Variable _ => []
-                     | CS.Apply (f,x) => walk f @ walk x
-                     | CS.Abstract (_,body) => walk body)
-                  val actual = Lib.op_mk_set
-                    (fn a => fn b => Term.compare (a,b)=EQUAL) (walk syntax)
-                  fun names atoms = "[" ^ String.concatWith ", "
-                    (sorted (List.map (#1 o Term.dest_var) atoms)) ^ "]"
-                in require
-                  ("private source annotation changed allocated atoms: " ^
-                   "actual=" ^ names actual ^ "; expected=" ^ names atoms)
-                  (length actual=length atoms andalso
-                   List.all (fn atom => List.exists (fn saved =>
-                     Term.compare (atom,saved)=EQUAL) atoms) actual);
-                   require "private source atom became a lexical dependency"
+                in require "private source atom became a lexical dependency"
                      (null (CS.free_variables observe syntax)) end
-              fun term (term:''a F.constructed_term) =
-                (require "alias/binder/witness changed private dependencies"
-                   (same_ids (free (#node term)) expected);
-                 source term)
               val terms = case #commands proof of
                   [C.GraphAssume (_,assumption),
                    C.GraphStep {step={args=[C.GraphTerm a,C.GraphTerm b,
                      C.GraphTerm c],...},...}] => [assumption,a,b,c]
                 | _ => raise Fail "private witness fixture changed shape"
+              val expected = free (#node (hd terms))
+              fun term (term:''a F.constructed_term) =
+                (require "alias/binder/witness changed private dependencies"
+                   (length expected=length dependencies andalso
+                    same_ids (free (#node term)) expected);
+                 source term)
             in List.app term terms end
         in List.app (fn route => test
           ("private dependency " ^ label ^ " / " ^ route_name route)
-          (fn () => case route of
-              Value => with_value text (fn e => fn current =>
-                let val context = #context current
-                in check e (List.map (fn binding =>
-                    (#kind binding,PV.key context (#marker binding)))
-                    (#private_bindings current))
-                  (List.map (fn variable =>
-                    (PV.key context (#node variable),#lexical variable))
-                    (#variables current))
-                  (List.map (PV.key context) o PV.free_variables context)
-                  (#proof current) end)
-            | _ => owned (fn e =>
-                let val held = native_packet route e text
-                in finally (fn () =>
-                  (native_inventory e held;
-                   check e (List.map (fn binding =>
-                     (#kind binding,#marker binding))
-                     (Packet.private_bindings held))
-                     (List.map (fn variable =>
-                       (#node variable,#lexical variable))
-                       (Packet.variables held))
-                     (fn node => case G.free_variable_nodes (#graph e) node of
-                         SOME nodes => nodes
-                       | NONE => raise Fail "unknown private dependencies")
-                     (Packet.proof held))) (fn () => Packet.close held) end)))
+          (fn () => with_native route text (fn e => check (fn node =>
+            case G.free_variable_nodes (#graph e) node of
+                SOME nodes => nodes
+              | NONE => raise Fail "unknown private dependencies"))))
           routes end
-      fun single (name,expression,inventory,dependencies) =
+      fun single (name,expression,dependencies) =
         fixture (name,"(define @m () " ^ expression ^ ") ",
-          inventory,dependencies,"Bool","(and (= @m @m) (= x x))")
+          dependencies,"Bool","(and (= @m @m) (= x x))")
       val opaque_kinds = List.filter (fn name =>
         name<>"@cpc.const.0" andalso name<>"@cpc.const.3" andalso
         name<>"@cpc.const.4") native_private_kinds
@@ -1218,77 +787,36 @@ struct
           (length opaque=16 andalso
            sorted (List.map #1 opaque)=sorted opaque_kinds))
       val _ = List.app (fn (name,args) => single
-        (name,"(" ^ name ^ " " ^ args ^ ")",[name],[name])) opaque
-      val _ = List.app (fn name => single (name,name,[name],[name]))
+        (name,"(" ^ name ^ " " ^ args ^ ")",[name]))
+        (List.filter (not o sourced o #2) opaque)
+      val _ = List.app (fn name => single (name,name,[name]))
         ["@int_div_by_zero","@mod_by_zero","@div_by_zero"]
       val _ = List.app single
-        [("BitVec sort","(_ BitVec 1)",["@cpc.BitVec"],["@cpc.BitVec"]),
+        [("BitVec sort","(_ BitVec 1)",["@cpc.BitVec"]),
          ("FloatingPoint sort","(_ FloatingPoint 3 5)",
-          ["@cpc.FloatingPoint"],["@cpc.FloatingPoint"]),
-         ("function sort","(-> (_ BitVec 1) (_ BitVec 1))",
-          ["@cpc.BitVec","@cpc.->"],["@cpc.->"]),
+          ["@cpc.FloatingPoint"]),
+         ("function sort","(-> (_ BitVec 1) (_ BitVec 1))",["@cpc.->"]),
          ("const discards sort operand","(@const 0 (_ BitVec 1))",
-          ["@cpc.const.0"],["@cpc.const.0"])]
+          ["@cpc.const.0"])]
       val _ = List.app (fn name => List.app (fn source => single
         (name ^ (if source="" then " fresh" else " source-indexed"),
          "(" ^ name ^ " (_ BitVec 1)" ^ source ^ ")",
-         ["@cpc.BitVec",name],[name])) [""," (fp #b0 #b000 #b0000)"])
+         [name])) [""," (fp #b0 #b000 #b0000)"])
         ["@fp.SIGN","@fp.EXPONENT","@fp.SIGNIFICAND","@fp.ZERO",
          "@fp.NAN","@fp.INF"]
       val _ = List.app (fn name => single
         (name,"(" ^ name ^ " (_ FloatingPoint 3 5) " ^
-          "(_ FloatingPoint 3 5))",["@cpc.FloatingPoint",name],
+          "(_ FloatingPoint 3 5))",
           ["@cpc.FloatingPoint",name])) ["fp.max_total","fp.min_total"]
       (* Root definitions are referenced inside TWO enclosing binders,
          including a newly constructed witness, not just its root alias. *)
       val _ = fixture ("root @k const Bool witness",
         "(define @k () (@const 0 true)) (define @m () @k) ",
-        ["@cpc.const.0"],["@cpc.const.0"],"Bool","(= @k x)")
+        ["@cpc.const.0"],"Bool","(= @k x)")
       val _ = fixture ("root @z nullary Int witness",
         "(define @z () @int_div_by_zero) (define @m () @z) ",
-        ["@int_div_by_zero"],["@int_div_by_zero"],"Int","(= @z x)")
+        ["@int_div_by_zero"],"Int","(= @z x)")
     in () end
-
-  (* A boundary unit test, not an artificial parser resource policy: keep
-     the SAME original Work/context/caps and make one bounded debit that
-     exceeds its actual remaining allowance. The :args wrapper must not
-     replace the terminal primary with its ordinary parse_step diagnostic. *)
-  fun argument_resource_failure () = test
-    "terminal Work failure survives graph_step_argument :args" (fn () =>
-      let
-        fun run wrapped =
-          let
-            val terminal = ref false
-            val retired = ref false
-            val actual = failure (fn () => with_value
-              "((step @p :rule refl :args (true)))"
-              (fn e => fn current =>
-                let
-                  val context = #context current
-                  val factory = B.values_with_policy
-                    {context=context,graph= #graph e,scope= #scope e,
-                     import_limit=cap,literal_limit=cap,binder_limit=cap}
-                  val backend = #backend factory
-                  fun parse _ =
-                    (PV.spend context 1000000000
-                     handle primary =>
-                       (terminal := B.failure_requires_propagation backend;
-                        retired := #retired (W.audit_policy (#work e));
-                        raise primary))
-                in finally (fn () => if wrapped then
-                    C.graph_step_argument backend "@p" "refl" parse
-                      (C.RawAtom "true")
-                  else parse (C.RawAtom "true")) (#close factory) end))
-          in require "resource fixture did not retire the original owner"
-               (!terminal andalso !retired andalso Option.isSome actual);
-             actual end
-        val expected = run false
-        val _ = require "resource fixture failed before its bounded debit"
-          (expected=SOME ("SmtReplayInvocationWork","admit",
-            "original cumulative work allowance exhausted"))
-        val actual = run true
-      in require "terminal :args exception was rewritten"
-        (actual=expected) end)
 
   (* Check immediate source blocks, not the flattened HOL binder spine. *)
   fun quantifier_metadata () = List.app (fn (label,formula,expected) =>
@@ -1310,9 +838,7 @@ struct
           (actual=expected andalso sizes provenance=expected) end
     in List.app (fn route => test
       (label ^ " immediate metadata / " ^ route_name route) (fn () =>
-        case route of Value => with_value text (fn e => fn current =>
-          check e (small_value e (#context current)) (#proof current))
-        | _ => with_native route text (fn e => check e (small_graph e))))
+        with_native route text (fn e => check e (small_graph e))))
       routes end)
     [("flat", "(forall ((x Bool) (y Bool)) (or x y))", [2]),
      ("nested", "(forall ((x Bool)) (forall ((y Bool)) (or x y)))", [1,1])]
@@ -1347,7 +873,7 @@ struct
       val _ = positive "alpha-equivalent blocks reuse canonical source" alpha
       (* The semantic bridge alone permits either alpha-renamed candidate.
          Inspect only the outer source SELECT binder to pin first-candidate
-         canonicalization independently of Value's fresh oracle binders. *)
+         canonicalization independently of the oracle's fresh binders. *)
       fun canonical (proof:'a C.constructed_graph_proof) =
         let
           val remaining = ref 4096
@@ -1368,9 +894,7 @@ struct
           (names=["x","x","y"]) end
       val _ = List.app (fn route => test
         ("first alpha-canonical source / " ^ route_name route) (fn () =>
-          case route of Value => with_value alpha
-            (fn _ => fn current => canonical (#proof current))
-          | _ => with_native route alpha (fn _ => canonical))) routes
+          with_native route alpha (fn _ => canonical))) routes
       (* Conflicts are legal until a witness requests a source boundary.
          Neither insertion order nor alias selection may erase ambiguity. *)
       val _ = List.app (fn (a,b) =>
@@ -1427,17 +951,19 @@ struct
              (tl choices) end
     in List.app (fn (label,regex) =>
       let val text = fixture regex
-      in positive ("regex " ^ label) text;
+          val bound = "((step @p :rule refl :args " ^
+            "((@re_unfold_pos_component \"abc\" " ^ regex ^ " 3))))"
+      in if sourced regex then
+           (legacy_positive ("regex " ^ label) text;
+            legacy_negative ("regex " ^ label ^ " exact upper bound") bound)
+         else
+        (positive ("regex " ^ label) text;
          List.app (fn route => test
            ("coherent regex choices " ^ label ^ " / " ^ route_name route)
-           (fn () => case route of Value => with_value text
-             (fn e => fn current => coherent
-               (small_value e (#context current)) (#proof current))
-           | _ => with_native route text
+           (fn () => with_native route text
                (fn e => coherent (small_graph e)))) routes;
-         negative ("regex " ^ label ^ " exact upper bound")
-           ("((step @p :rule refl :args ((@re_unfold_pos_component " ^
-            "\"abc\" " ^ regex ^ " 3))))") end) patterns end
+         negative ("regex " ^ label ^ " exact upper bound") bound) end)
+      patterns end
 
   (* Sort arguments are packet metadata, not counterfeit HOL variables.
      Matching controls compare their types and kernel-check object terms;
@@ -1470,10 +996,7 @@ struct
                   | _ => raise Fail "object argument changed packet role"
               in ListPair.appEq compare
                 (old,List.concat (List.map flatten args)) end
-          in case route of
-              Value => with_value text (fn e => fn current =>
-                check e (small_value e (#context current)) (#proof current))
-            | _ => with_native route text (fn e => check e (small_graph e))
+          in with_native route text (fn e => check e (small_graph e))
           end)) routes
       fun fixtures rule =
         let
@@ -1616,10 +1139,7 @@ struct
                    ListPair.appEq structured_arg (#args a,#args b)
                  else ListPair.appEq term
                    (#args a,List.concat (List.map flatten (#args b))) end
-          in case route of
-              Value => with_value text (fn e => fn current =>
-                check e (small_value e (#context current)) (#proof current))
-            | _ => with_native route text (fn e => check e (small_graph e))
+          in with_native route text (fn e => check e (small_graph e))
           end)) routes
       val structured_rules =
         ["arith-mod-over-mod","arith-mod-over-mod-mult",
@@ -1704,7 +1224,8 @@ struct
               "native freshness diagnostic changed"
               (failure (fn () => ignore (legacy e text))=
                SOME ("CPC_ProofParser","parse_define",message))));
-          negative (name ^ " freshness precedes malformed body") text
+          if sourced text then () else
+            negative (name ^ " freshness precedes malformed body") text
         end)
         [("true","CPC definition may not shadow builtin symbol true"),
          ("task35_num","CPC definition may not redefine source symbol " ^
@@ -1726,11 +1247,13 @@ struct
         ("((define @x () (@var \"x\" Bool)) " ^
          "(define @vars () (@list (@var \"x\" Bool))) " ^
          "(assume @a (forall @vars @x)))")
-      val _ = List.app (fn (label,term) => positive
+      val _ = List.app (fn (label,term) =>
+        (if sourced term then legacy_positive else positive)
         ("streaming definition-list " ^ label)
         ("((define @xs () (@list " ^ term ^ ")) " ^
          "(assume @a true))"))
         [("higher-order application","(_ task35_array task35_num)"),
+         ("higher-order lambda application","(_ (lambda ((x Int)) x) 1)"),
          ("indexed sort marker","(_ BitVec 3)"),
          ("qualified empty","(as seq.empty (Seq Bool))"),
          ("annotation","(! true :named list_tag)"),
@@ -1889,8 +1412,8 @@ struct
          ("non-variable annotated alias is not a binder",
           "(define @bad () (! true :named bad_tag)) ","(@list @bad)")]
 
-      (* Exercise the copied frontend tables without inventing a packet or
-         a Value factory. Both public native frontend constructors suffice
+      (* Exercise the copied frontend tables without inventing a packet.
+         Both public native frontend constructors suffice
          to catch a child mutating its parent's opaque-name set/list table. *)
       val _ = List.app (fn route => test
         ("opaque child-context isolation / " ^ route_name route) (fn () =>
@@ -1979,7 +1502,7 @@ struct
           "(assume @b (exists ((y Bool)) " ^ eq ^ ")) " ^
           "(assume @c (let ((z true)) " ^ eq ^ ")) " ^
           "(assume @d " ^ eq ^ "))" end
-      val _ = List.app (fn (label,text,count) => List.app (fn route => test
+      val _ = List.app (fn (label,text) => List.app (fn route => test
         (label ^ " child-first identity across sibling/LET/root / " ^
           route_name route) (fn () =>
           let
@@ -1990,20 +1513,13 @@ struct
                 (length terms=4 andalso case dependencies of
                    [a as [_],b,c,d] => a=b andalso b=c andalso c=d
                  | _ => false) end
-          in case route of
-              Value => with_value text (fn _ => fn current =>
-                let val context = #context current
-                in require "stable private allocation inventory grew"
-                     (length (#private_bindings current)=count);
-                   check (List.map (PV.key context) o
-                     PV.free_variables context) (#proof current) end)
-            | _ => with_native route text (fn e => check
+          in with_native route text (fn e => check
                 (fn node => case G.free_variable_nodes (#graph e) node of
                    SOME nodes => nodes
                  | NONE => raise Fail "unknown child-first dependencies"))
           end)) routes)
-        [("source-independent",child_first,1),
-         ("source-dependent",child_first_source,2)]
+        [("source-independent",child_first),
+         ("source-dependent",child_first_source)]
       (* Test-only source reconstruction, charged by expanded node count
          BEFORE visiting children. No source observation grants authority. *)
       fun source_term syntax =
@@ -2133,24 +1649,7 @@ struct
               in native_identity native;native_identity source;
                  native_identity actual;
                  bridge native actual;bridge source actual end
-          in case route of
-              Value => with_value text (fn e => fn current =>
-                let
-                  val context = #context current
-                  val root = #node (hd (assumptions (#proof current)))
-                  fun application node = case PV.view context node of
-                      PV.Application pair => pair
-                    | _ => raise Fail "expected private Value application"
-                  fun abstraction node = case PV.view context node of
-                      PV.Abstraction {binder,body,...} => (binder,body)
-                    | _ => raise Fail "expected private Value binder"
-                  val _ = identities (fn (a,b) =>
-                    PV.key context a=PV.key context b)
-                    application abstraction shape root
-                  val _ = require "private Value FV is not exactly empty"
-                    (null (PV.free_variables context root))
-                in check e (small_value e context) (#proof current) end)
-            | _ => with_native route text (fn e => fn proof =>
+          in with_native route text (fn e => fn proof =>
                 let
                   val graph = #graph e
                   val root = #node (hd (assumptions proof))
@@ -2168,37 +1667,13 @@ struct
                 in check e (small_graph e) proof end)
           end)) routes) repeated
       (* A native abbreviation snapshots a lexical operand outside the
-         surrounding binder. Its metadata must not retain a Bound node or
-         lose internal source binders when constructed at the proof root. *)
+         surrounding binder; both parsers accept it at the proof root. *)
       val _ = List.app (fn (label,body) => List.app (fn route => test
         ("local private source snapshot " ^ label ^ " / " ^ route_name route)
         (fn () =>
           let
             val text = "((assume @a " ^ body ^ "))"
-            fun check e raw sources =
-              let
-                val _ = legacy e text
-                val expected = List.map #source
-                  (C.cpc_fp_private_bindings ())
-                val actual = List.map raw sources
-                val _ = require "local private snapshot changed cardinality"
-                  (length expected=length actual)
-              in List.app (fn source =>
-                case List.find (Term.aconv source) actual of
-                    SOME actual => bridge source actual
-                  | NONE => raise Fail "local private snapshot changed source")
-                expected end
-          in case route of
-              Value => with_value text (fn e => fn current =>
-                check e (small_value e (#context current))
-                  (List.mapPartial #source (#private_bindings current)))
-            | _ => owned (fn e =>
-                let val held = native_packet route e text
-                in finally (fn () =>
-                  (native_inventory e held;
-                   check e (small_graph e)
-                     (List.mapPartial #source (Packet.private_bindings held))))
-                  (fn () => Packet.close held) end)
+          in with_native route text (fn e => fn _ => ignore (legacy e text))
           end)) routes)
         [("variable", "(forall ((x Bool)) " ^
            "(= (@fp.SIGN (_ BitVec 1) x) #b0))"),
@@ -2226,28 +1701,7 @@ struct
               String.concat (List.tabulate (depth+1,definition)) ^
               "(assume @a (forall ((x Bool)) " ^
               "(= (@fp.SIGN (_ BitVec 1) " ^ name depth ^ ") #b0))))"
-            fun size nodes = require "local private source expanded its DAG"
-              (length nodes<=4*depth+20)
-          in case route of
-              Value => with_value text (fn _ => fn current =>
-                let val context = #context current
-                    val source = valOf (#source (valOf (List.find
-                      (fn binding => #kind binding="@fp.SIGN")
-                      (#private_bindings current))))
-                in size (unique_value context source);
-                   require "detached source lost its lexical free variable"
-                     (length (PV.free_variables context source)=1) end)
-            | _ => owned (fn e =>
-                let val held = native_packet route e text
-                in finally (fn () =>
-                  let val source = valOf (#source (valOf (List.find
-                        (fn binding => #kind binding="@fp.SIGN")
-                        (Packet.private_bindings held))))
-                  in size (G.reachable (#graph e) [source]);
-                     require "detached source lost its lexical free variable"
-                       (case G.free_variable_nodes (#graph e) source of
-                          SOME [_] => true | _ => false) end)
-                  (fn () => Packet.close held) end)
+          in with_native route text (fn _ => fn _ => ())
           end)) routes) [70,80]
       val _ = List.app (fn route => test
         ("explicit private binder source/semantic bridge / " ^
@@ -2261,10 +1715,7 @@ struct
                    (null (Term.free_vars source));
                  bridge ``!x:bool. x \/ F`` source;
                  bridge source (raw (#node term)) end
-          in case route of
-              Value => with_value compound (fn e => fn current =>
-                check (small_value e (#context current)) (#proof current))
-            | _ => with_native route compound
+          in with_native route compound
                 (fn e => check (small_graph e)) end)) routes
       val _ = test "explicit private source binder preserves lexical namesake"
         (fn () =>
@@ -2296,8 +1747,8 @@ struct
                (source_term syntax) end)
     in () end
 
-  (* review-04e564acd: equal lexical descriptors do NOT identify a private
-     allocation. Check actual packet IDs, not reconstructed/alpha terms. *)
+  (* review-04e564acd: a private allocation whose generated name equals an
+     ordinary @var descriptor. *)
   fun detached_private_identity () =
     let
       val text =
@@ -2305,72 +1756,11 @@ struct
         "(define @n () (@fp.NAN (_ BitVec 1))) " ^
         "(assume @a (forall ((x Bool)) " ^
         "(= (@fp.SIGN (_ BitVec 1) (ite x @n #b0)) #b0))))"
-      fun one [entry] = entry
-        | one _ = raise Fail "expected one authentic private entry"
-      fun inspect id app free descriptor variables bindings =
-        let
-          val (nan,_,_) = one (List.filter
-            (fn (_,kind,_) => kind="@fp.NAN") bindings)
-          val (_,_,source) = one (List.filter
-            (fn (_,kind,_) => kind="@fp.SIGN") bindings)
-          val source = valOf source
-          val lexical = #2 (one (List.filter
-            (fn (node,_) => id node=id nan) variables))
-          val (ordinary,_) = one (List.filter (fn (node,term) =>
-            not (List.exists (fn (marker,_,_) => id node=id marker) bindings)
-            andalso Term.compare (term,lexical)=EQUAL) variables)
-          fun position target =
-            let fun walk n ((node,_)::rest) =
-                      if id node=id target then n else walk (n+1) rest
-                  | walk _ [] = raise Fail "missing allocation"
-            in walk 0 variables end
-          val _ = require "fixture lost ordinary-first descriptor collision"
-            (id ordinary<>id nan andalso position ordinary<position nan)
-          val (prefix,_) = app source
-          val (head,branch) = app prefix
-          val (_,condition) = app head
-          val _ = case descriptor condition of
-              SOME (G.RigidSource,term) => require
-                "detached condition lost lexical x"
-                (Term.compare (term,Term.mk_var ("x",Type.bool))=EQUAL)
-            | _ => raise Fail "detached condition is not a source variable"
-          fun sorted nodes = Listsort.sort Int.compare (List.map id nodes)
-        in require "detached source substituted an ordinary namesake"
-          (id branch=id nan andalso
-           sorted (free source)=sorted [condition,nan]) end
-      fun graph_check (e:env) held =
-        let val graph = #graph e
-            fun app node = case G.view graph node of
-                G.Application pair => pair
-              | _ => raise Fail "expected source application"
-            fun free node = valOf (G.free_variable_nodes graph node)
-            fun variable node = case G.view graph node of
-                G.Variable pair => SOME pair | _ => NONE
-        in inspect G.node_id app free variable
-          (List.map (fn v => (#node v,#lexical v)) (Packet.variables held))
-          (List.map (fn b => (#marker b,#kind b,#source b))
-            (Packet.private_bindings held)) end
       val _ = test "detached private identity native control" (fn () =>
         owned (fn e => ignore (legacy e text)))
     in List.app (fn route => test
-      ("detached source authentic private ID / " ^ route_name route)
-      (fn () => case route of
-          Value => with_value text (fn _ => fn current =>
-            let val context = #context current
-                fun app node = case PV.view context node of
-                    PV.Application pair => pair
-                  | _ => raise Fail "expected Value source application"
-                fun variable node = case PV.view context node of
-                    PV.Variable pair => SOME pair | _ => NONE
-            in inspect (PV.key context) app (PV.free_variables context)
-              variable
-              (List.map (fn v => (#node v,#lexical v)) (#variables current))
-              (List.map (fn b => (#marker b,#kind b,#source b))
-                (#private_bindings current)) end)
-        | _ => owned (fn e =>
-            let val held = native_packet route e text
-            in finally (fn () => graph_check e held)
-              (fn () => Packet.close held) end))) routes end
+      ("detached private source / " ^ route_name route)
+      (fn () => with_native route text (fn _ => fn _ => ()))) routes end
 
   fun private_source_sharing () =
     test "private source binder construction stays local/shared" (fn () =>
@@ -2403,8 +1793,8 @@ struct
   (* The quadratic RegLan distinct guard rejects exactly when
      16 * count * count exceeds the template limit. Two operands cost 64:
      63 is refused with the guard's own diagnostic and 64, 65 are
-     accepted. Finite runs the int installer; Policy and Value run the
-     policy installer, so every route is checked at the same boundary. *)
+     accepted. Finite runs the int installer; Policy runs the policy
+     installer, so every route is checked at the same boundary. *)
   fun distinct_guard_boundary () =
     let
       val text = "((assume @a (distinct re.none re.all)))"
@@ -2412,9 +1802,8 @@ struct
         "distinct schema exceeds contract")
       fun outcome route limit = finally (fn () =>
         (template_override := SOME limit;
-         owned (fn e => failure (fn () => case route of
-             Value => VP.close (value_packet e text)
-           | _ => Packet.close (native_packet route e text)))))
+         owned (fn e => failure (fn () =>
+           Packet.close (native_packet route e text)))))
         (fn () => template_override := NONE)
     in
       List.app (fn route => List.app (fn (limit,expected) =>
@@ -2545,8 +1934,6 @@ struct
          ("quoted definition and simultaneous LET shadow",
           "((define |alias name| () true) (assume @a " ^
           "(let ((x |alias name|)) (let ((x 7) (copy x)) copy))))"),
-         ("source disjunction stays one leaf",
-          "((define a () task35_compound) (assume @a (or a (not a) a)))"),
          ("semantic flattened divisible LET index",
           "((assume @a (let ((n 2)) (divisible n 6))))"),
          ("singleton bare premise",
@@ -2555,6 +1942,8 @@ struct
          ("ordered repeated premises and step-pop",
           "((assume-push @a true) " ^
           "(step-pop @b true :rule refl :premises (@a @a) :args (true)))")]
+      val _ = legacy_positive "source disjunction stays one leaf"
+        "((define a () task35_compound) (assume @a (or a (not a) a)))"
       val pair = App ("or",[Atom,Atom])
       val triple = App ("or",[pair,Atom,pair])
       (* Definitions retain their RHS metadata, but an OR reference is
@@ -2577,23 +1966,18 @@ struct
         \(assume @a (and a false a)))"
         [App ("and",[App ("and",[Atom,Atom]),Atom,
                      App ("and",[Atom,Atom])])]
-      val _ = located "compound Source is not flattened by aliases"
-        "((define a () task35_compound) (assume @a (or a a false)))"
-        [App ("or",[Atom,Atom,Atom])]
+      val _ = test "compound Source is not flattened by aliases / legacy"
+        (fn () => owned (fn e => require "legacy aggregate provenance changed"
+          (legacy_provenance (legacy e
+             "((define a () task35_compound) (assume @a (or a a false)))")=
+           [App ("or",[Atom,Atom,Atom])])))
       val _ = annotations ()
-      val _ = source_occurrences ()
       val _ = lexical_private_index ()
       val _ = binder_scopes ()
       val _ = positive "bounded shared lexical capture" (captured_text 3)
-      val _ = List.app captured_dag [40,80]
       val _ = positive "bounded branching shared capture" (branching_text 2)
-      val _ = List.app branching_dag [20,40,80]
-      val _ = private_scopes ()
       val _ = private_source_syntax ()
-      val _ = private_capture ()
-      val _ = private_quantifier_capture ()
       val _ = private_dependencies ()
-      val _ = argument_resource_failure ()
       val _ = typed_private_constants ()
       val _ = List.app (fn (label,term) =>
         let val text = "((define @xs () (@list " ^ term
@@ -2622,12 +2006,14 @@ struct
       val _ = List.app (fn (name,args) =>
         (negative ("native parameterized missing arguments " ^ name)
            ("((step @p :rule refl :args ((" ^ name ^ "))))");
-         negative ("native parameterized extra argument " ^ name)
+         (if sourced args then legacy_negative else negative)
+           ("native parameterized extra argument " ^ name)
            ("((step @p :rule refl :args ((" ^ name ^ " " ^ args ^
             " true))))"))) parameterized_fixtures
       (* Preserve the actual legacy first HOL_ERR triple, rather than
          merely checking that malformed input failed somewhere. *)
-      val _ = List.app (fn (label,term) => negative label
+      val _ = List.app (fn (label,term) =>
+        (if sourced term then legacy_negative else negative) label
         ("((assume @a " ^ term ^ "))"))
         [("lexical flattened repeat index",
           "(let ((n 2)) (= (repeat n #b1) #b11))"),

@@ -10,6 +10,7 @@ struct
   structure R = Z3_GraphProofReplay
   structure W = SmtReplayInvocationWork
   structure GP = SmtLib_GraphPreprocess
+  structure RP = SmtReplayResourcePolicy
   val maximum = 10000
   fun require message yes = if yes then () else raise Fail message
   fun clean theorem =
@@ -32,12 +33,21 @@ struct
        operand_limit=maximum,token_limit=maximum},
      special=fn _ => fn _ => NONE,
      ascribed=fn _ => fn _ => fn _ => NONE}
+  fun policy_options graph scope sources : F.policy_options =
+    {graph=graph,scope=scope,logic="ALL",sources=sources,
+     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     import_limit=RP.from_int maximum,literal_limit=RP.from_int maximum,
+     binder_limit=RP.from_int maximum,
+     recipe_limits=RP.recipe_from_ints {template_limit=maximum,
+       index_limit=maximum,operand_limit=maximum,token_limit=maximum},
+     special=fn _ => fn _ => NONE,
+     ascribed=fn _ => fn _ => fn _ => NONE}
   fun with_proof sources text action =
     let
       val graph = G.new () val scope = G.root_scope graph
       val stream = TextIO.openString text
-      val packet = Z.create_packet (options graph scope sources)
-        "4.15.3" stream
+      val packet = Z.create_using_with_policy F.create_session_with_policy
+        (policy_options graph scope sources) "4.15.3" stream
       fun close () = (Q.close packet;TextIO.closeIn stream;
         G.close_scope graph scope)
       val outcome = Exn.capture (fn () => action graph scope

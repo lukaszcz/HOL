@@ -18,32 +18,6 @@ EXTRA_CLEANS = selftest.exe $(wildcard holsmt-selftest-*.log)
 
 ifdef POLY
 HOLHEAP = ../smtreplayheap
-
-# The library's replay heap plus the test-only replay modules, so that
-# shards do not compile them from source at start-up.
-TEST_REPLAY_DEPS = SmtLib_GraphLawTypeInstance SmtLib_GraphCarrierRoot \
-              SmtLib_CarrierLaws SmtLib_CarrierTopDepthFn \
-              SmtLib_OwnedCarrierTraversal SmtLib_OwnedCarrierSourceStage \
-              SmtLib_OwnedPositiveGoalSourceStage SmtReplayOwnedTransport \
-              SmtReplayOwnedCompactApplication \
-              SmtReplayOwnedRawCompactApplication SmtReplayFocusAdmission \
-              SmtReplayLambdaPreflight SmtReplayOwnedLambda \
-              SmtReplayOwnedAlpha SmtLib_TraversalRootRecognition \
-              SmtReplayRecordedBeta SmtLib_GraphTheoremDiscovery \
-              SmtLib_GraphNumTheoremStage SmtLib_GraphIntBagCarrier \
-              SmtLib_GraphIntBagPortfolio CPC_GraphNativeAdmission \
-              SmtReplaySourceBinderAlignment SmtLib_GraphPreprocessFacts \
-              SmtLib_GraphScopedRecipe SmtLib_GraphNumComparison \
-              SmtLib_GraphNumArithmetic SmtLib_FixedNumericSimple \
-              SmtLib_OwnedFixedNumSourceStage \
-              SmtLib_OwnedNaturalSequentTransfer \
-              SmtLib_OwnedStrippedNaturalQuery
-EXTRA_CLEANS += smttestheap
-all: smttestheap
-smttestheap: $(HOLHEAP) $(patsubst %,%.uo,$(TEST_REPLAY_DEPS))
-	$(protect $(HOLDIR)/bin/hol) --gcthreads=1 --maxheap=2800 \
-		buildheap $(DEBUG_FLAG) -o $@ \
-		-b $(protect $(HOLHEAP)) $(TEST_REPLAY_DEPS)
 endif
 
 ifdef HOLSELFTESTLEVEL
@@ -74,11 +48,11 @@ all: $(HOLSMT_SELFTEST_LOGS)
 
 ifdef POLY
 # A .uo is a source-loading manifest on Poly/ML, not compiled ML code.
-# Restore the test heap rather than compile its modules in every shard.
-holsmt-selftest-%.log: selftest.uo smttestheap
+# Restore the replay heap rather than compile the library in every shard.
+holsmt-selftest-%.log: selftest.uo $(HOLHEAP)
 	$(tee HOL4_SELFTEST_SHARD=$(subst -,/,$*) $(HOLDIR)/bin/hol \
 	  --gcthreads=1 --maxheap $(HOLSMT_SELFTEST_MAXHEAP) run \
-	  --holstate=smttestheap selftest 2>&1,$@)
+	  --holstate=$(HOLHEAP) selftest 2>&1,$@)
 else
 holsmt-selftest-%.log: selftest.exe
 	$(tee HOL4_SELFTEST_SHARD=$(subst -,/,$*) ./selftest.exe 2>&1,$@)
@@ -87,32 +61,6 @@ endif
 
 # Holdep misses unqualified functor applications and alias-only module
 # references; these prerequisites keep every module here loadable.
-CPC_OwnedClassificationTests.uo: CPC_OwnedValueNamedReplay.uo
-CPC_OwnedValueNamedReplay.uo: SmtReplayValueAtomPairs.uo
-CPC_OwnedValueProofReplay.uo: SmtReplaySparseValueRealization.uo \
-  SmtReplayValueFinalFn.uo
-SmtLib_GraphBackendSelection.uo: SmtLib_GraphQueryFeatures.uo
-SmtLib_GraphCarrierResidual.uo: SmtLib_CarrierHoPartMatch.uo \
-  SmtLib_CarrierPureRewrite.uo
-SmtLib_GraphCheckedQueryOpening.uo: SmtLib_GraphCheckedOpening.uo
-SmtLib_GraphFiniteQueryTransport.uo: SmtLib_GraphFiniteLawDAG.uo \
-  SmtLib_GraphScopedCongruence.uo
-SmtLib_GraphNumericRuleMatch.uo: SmtLib_RuleMatchSharedFn.uo
-SmtLib_GraphQueryEmission.uo: SmtLib_GraphQueryAvailability.uo \
-  SmtLib_GraphQueryRegime.uo
-SmtLib_OwnedPositiveGoalSourceStage.uo: SmtLib_PositiveGoalSourceStageFn.uo
-SmtLib_RuleMatchContractTests.uo: SmtLib_LocalContextRuleMatch.uo
-SmtLib_RuleMatchSharedFn.uo: SmtLib_RuleMatchTreeFn.uo
 SmtReplayBagTests.uo: SmtReplayArithmeticTests.uo
-SmtReplayOwnedScopedValueProgramme.uo: Z3_NamedReplayStepFn.uo
-SmtReplayOwnedScopedValueSyntax.uo: SmtReplayValueNames.uo
-SmtReplaySourceConditionTests.uo: SmtLib_OwnedNamedContextSeeds.uo
 SmtReplayStringTests.uo: SmtReplayArithmeticTests.uo
 SmtReplayStructuredTests.uo: SmtReplayArithmeticTests.uo
-SmtReplayValueRealization.uo: SmtReplayValueRealizationFn.uo
-SmtReplayValueRealizationFn.uo: SmtReplayOwnedValueProof.uo
-Z3_OwnedValueProofReplay.uo: SmtReplaySparseValueRealization.uo \
-  SmtReplayValueFinalFn.uo
-Z3_OwnedValueSolver.uo: SmtLib_GraphFiniteBinderLaw.uo \
-  SmtLib_GraphQueryEmission.uo \
-  Z3_OwnedValueProofReplay.uo

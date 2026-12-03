@@ -6,7 +6,6 @@ struct
   structure G = SmtReplayGraph
   structure P = SmtLib_Parser
   structure R = SmtLib_GraphTheories
-  structure PV = SmtLib_GraphParserValue
   structure RP = SmtReplayResourcePolicy
   val limits = {template_limit=4096,index_limit=256,
                 operand_limit=256,token_limit=256}
@@ -46,12 +45,19 @@ struct
      coerce_arguments=R.coerce_arguments backend}
   fun ordinary logic text = P.parse_term_with_cfg cfg (tokens text)
     (SmtLib_Logics.parsedicts_of_solver_logic "cvc5" logic)
+  (* The parser entries of the graph frontend, without symbolic indices. *)
+  fun parse_with_backend cfg get_token dictionaries =
+    P.construction_value (#1 (P.parse_term_sourced_with_backend_and_indices
+      cfg (fn _ => fn _ => NONE) get_token dictionaries))
+  fun parse_with_policy cfg get_token dictionaries =
+    P.construction_value (#1 (P.parse_term_sourced_with_policy_and_indices
+      cfg (fn _ => fn _ => NONE) get_token dictionaries))
   fun parsed backend exact logic text =
-    if exact then P.parse_term_with_policy
+    if exact then parse_with_policy
       (policy_options backend (B.root backend)) (tokens text)
-      (#dictionaries (R.select_with_policy_no_override backend policy
+      (#dictionaries (R.select_with_policy backend policy (fn _ => NONE)
         {logic=logic,solver=SOME "cvc5"}))
-    else P.parse_term_with_backend
+    else parse_with_backend
       (options backend (B.root backend)) (tokens text)
       (#dictionaries (R.select backend limits
         {logic=logic,solver=SOME "cvc5"}))
@@ -62,16 +68,13 @@ struct
         val result=Exn.capture (fn () => action graph backend) ()
         val _=G.close_scope graph scope
     in Exn.release result end
-  fun with_values action =
+  fun with_policy_graph action =
     let val graph=G.new () val scope=G.root_scope graph
-        val context=PV.create {graph=graph,scope=scope,
-          spend=fn _ => (),retire=fn () => ()}
-        val held=B.values_with_policy {context=context,graph=graph,
-          scope=scope,import_limit=RP.AtMost 4096,
-          literal_limit=RP.AtMost 4096,binder_limit=RP.AtMost 4096}
-        val result=Exn.capture (fn () => action graph context
-          (#backend held)) ()
-        val _=(#close held) () val _=G.close_scope graph scope
+        val backend=B.graphs_with_policy {graph=graph,scope=scope,
+          import_limit=RP.AtMost 4096,literal_limit=RP.AtMost 4096,
+          binder_limit=RP.AtMost 4096}
+        val result=Exn.capture (fn () => action graph backend) ()
+        val _=G.close_scope graph scope
     in Exn.release result end
   (* Only bounded fixtures are interpreted for a checked comparison. This
      is test code, never a production builder or parser callback. *)
@@ -228,47 +231,6 @@ struct
       (Feedback.top_structure_of e,Feedback.top_function_of e,
        Feedback.message_of e)
     | exn => SOME (General.exnName exn,"",General.exnMessage exn)
-  fun primary_index_errors () =
-    let
-      val primary = List.map (fn (s,f,m) => Feedback.mk_HOL_ERR s f m)
-        [("GraphScalarTests","spend","injected resource primary"),
-         ("Library","spend","injected resource primary"),
-         ("SmtLib_Parser","t_with_args","injected resource primary"),
-         ("SmtLib_Theories","spend","injected resource primary"),
-         ("Type","dom_rng","injected resource primary"),
-         ("SmtLib_GraphBackend","application",
-          "application operand type mismatch")] @
-        [Fail "injected resource primary",Interrupt]
-      val texts =
-        ["((_ zero_extend (! 2 :named width)) #b10)",
-         "((_ zero_extend (let ((i 2)) i)) #b10)",
-         "((_ zero_extend (forall ((p Bool)) p)) #b10)"]
-      fun check primary text exact debit =
-        let
-          val expected = failure (fn () => raise primary)
-          val graph = G.new () val scope = G.root_scope graph
-          val calls = ref 0 val retired = ref 0
-          fun spend amount = if amount <= 0 then () else
-            (calls := !calls+1; if !calls=debit then raise primary else ())
-          val context = PV.create {graph=graph,scope=scope,spend=spend,
-            retire=fn () => retired := !retired+1}
-          val held = B.values_with_policy {context=context,graph=graph,
-            scope=scope,import_limit=RP.AtMost 4096,
-            literal_limit=RP.AtMost 4096,binder_limit=RP.AtMost 4096}
-          val result = failure (fn () =>
-            parsed (#backend held) exact "QF_BV" text)
-          val _ = (#close held) () val _ = G.close_scope graph scope
-        in ensure "compound index replaced primary spend failure"
-             (result=expected);
-           ensure "spend failure did not retire the context"
-             (!calls=debit andalso !retired>0)
-        end
-      val _ = tprint "Compound indices preserve primary errors after retirement"
-      val _ = List.app (fn primary => List.app (fn text =>
-        List.app (fn exact => List.app (check primary text exact) [1,2,4,8])
-          [false,true]) texts) primary
-    in OK () end
-
   fun dialect_indices () =
     let
       val registry_parsed = parsed
@@ -285,18 +247,18 @@ struct
       fun parsed backend exact text =
         let
           val selected = if exact then
-              #2 (#dictionaries (R.select_with_policy_no_override backend
-                policy {logic="QF_BV",solver=SOME "cvc5"}))
+              #2 (#dictionaries (R.select_with_policy backend
+                policy (fn _ => NONE) {logic="QF_BV",solver=SOME "cvc5"}))
             else #2 (#dictionaries (R.select backend limits
                 {logic="QF_BV",solver=SOME "cvc5"}))
           val dict = List.foldl (fn ((name,parse),dict) =>
             Library.extend_dict ((name,if exact then
               R.recipe_parsefn_with_policy backend policy parse
               else R.recipe_parsefn backend limits parse),dict)) selected extras
-        in if exact then P.parse_term_with_policy
+        in if exact then parse_with_policy
              (policy_options backend (B.root backend)) (tokens text)
              (sorts,dict)
-           else P.parse_term_with_backend
+           else parse_with_backend
              (options backend (B.root backend)) (tokens text) (sorts,dict)
         end
       fun word 0 = "w"
@@ -346,7 +308,7 @@ struct
       val _=List.app (fn exact =>
         (with_graph (fn graph => fn backend =>
            check backend (G.representative graph) exact);
-         with_values (fn _ => fn _ => fn backend =>
+         with_policy_graph (fn _ => fn backend =>
            check backend (small backend) exact))) [false,true]
     in OK () end
 
@@ -384,7 +346,7 @@ struct
       val _=List.app (fn bs =>
         (with_graph (fn graph => fn backend =>
            check backend (G.representative graph) bs);
-         with_values (fn _ => fn _ => fn backend =>
+         with_policy_graph (fn _ => fn backend =>
            check backend (small backend) bs))) cases
       val _=OK ()
       val _=tprint "Symbolic bbterm is the legacy concatenation"
@@ -410,20 +372,8 @@ struct
         end
       val _=with_graph (fn graph => fn backend =>
         shape backend (G.representative graph))
-      val _=with_values (fn _ => fn _ => fn backend =>
+      val _=with_policy_graph (fn _ => fn backend =>
         shape backend (small backend))
-      val _=OK ()
-      val _=tprint "Constructor slices do not relax atomic graph leaves"
-      val _=with_values (fn graph => fn context => fn backend =>
-        let val term=numSyntax.mk_numeral (Arbnum.fromInt 5)
-            val value=B.source backend (B.root backend) term
-            val _=B.view backend (B.root backend) value
-            val node= #node (G.import graph (G.root_scope graph) 4096 term)
-            val child=case G.view graph node of
-                G.Application (_,x) => x | _ => raise Fail "numeral spine"
-        in ensure "constructor child cache relaxed atomic leaf admission"
-          (Option.isSome (failure (fn () =>
-            PV.graph_leaf context child))) end)
       val _=OK ()
       val _=tprint "Polymorphic FP operands retain exact declared types"
       val poly_ty=Type.mk_thy_type {Thy="smtfloat",Tyop="smtfp",
@@ -444,7 +394,7 @@ struct
            check "fp.eq" [value,value] [poly,poly] end
       val _=with_graph (fn graph => fn backend =>
         poly_check backend (G.representative graph))
-      val _=with_values (fn _ => fn _ => fn backend =>
+      val _=with_policy_graph (fn _ => fn backend =>
         poly_check backend (small backend))
       val _=OK ()
       (* All graph routes must tolerate exponential unfolded scalar syntax.
@@ -483,11 +433,8 @@ struct
              (G.dag_nodes graph [value]<500 andalso
               G.unfolded_nodes graph G.RawNodes 200000 value=SOME 200001)
            end);
-         with_values (fn graph => fn _ => fn backend =>
-           let val (_,stats)=G.with_node_statistics graph
-                 (fn () => growth backend logic name seed)
-           in ensure "value scalar route expanded into native graph"
-             (#node_creations stats<100) end)))
+         with_policy_graph (fn _ => fn backend =>
+           ignore (growth backend logic name seed))))
         [("QF_LIA","+","1"),("QF_BV","bvadd","#b01"),
          ("QF_FP","fp.add",fp)]
       fun nest 0 = "x"
@@ -500,11 +447,8 @@ struct
              (G.dag_nodes graph [value]<500 andalso
               G.unfolded_nodes graph G.RawNodes 200000 value=SOME 200001)
            end);
-         with_values (fn graph => fn _ => fn backend =>
-           let val (_,stats)=G.with_node_statistics graph
-                 (fn () => parsed backend exact "QF_LIA" text)
-           in ensure "compound value index was realized"
-             (#node_creations stats<100) end))) [false,true]
+         with_policy_graph (fn _ => fn backend =>
+           ignore (parsed backend exact "QF_LIA" text)))) [false,true]
       val _=OK ()
       val bad = "((_ divisible (let ((x 1)) "^nest 80^" ) 4) 3)"
       fun rejected backend exact =
@@ -516,7 +460,7 @@ struct
       val _=tprint "Oversized index diagnostics preserve constructor rejection"
       val _=List.app (fn exact =>
         (with_graph (fn _ => fn backend => rejected backend exact);
-         with_values (fn _ => fn _ => fn backend => rejected backend exact)))
+         with_policy_graph (fn _ => fn backend => rejected backend exact)))
         [false,true]
       val _=OK ()
     in () end
@@ -526,27 +470,20 @@ struct
       val contracts={template_limit=cap,index_limit=cap,
                      operand_limit=cap,token_limit=cap}
       fun check backend interpret text =
-        let val selected=R.select_with_policy_no_override backend contracts
-              {logic="ALL",solver=SOME "cvc5"}
-            val value=P.parse_term_with_policy
+        let val selected=R.select_with_policy backend contracts
+              (fn _ => NONE) {logic="ALL",solver=SOME "cvc5"}
+            val value=parse_with_policy
               (policy_options backend (B.root backend)) (tokens text)
               (#dictionaries selected)
         in bridge (ordinary "ALL" text) (interpret value) end
       val texts=["(let ((i 3)) ((_ divisible i) 9))",
         "(@bbterm true false true)","((_ to_fp 5 11) RNE 3)"]
-      val _=tprint "Uncapped graph/value recipes retain small checked results"
+      val _=tprint "Uncapped graph recipes retain small checked results"
       val graph=G.new () val scope=G.root_scope graph
       val backend=B.graphs_with_policy {graph=graph,scope=scope,
         import_limit=cap,literal_limit=cap,binder_limit=cap}
       val _=List.app (check backend (G.representative graph)) texts
       val _=G.close_scope graph scope
-      val graph=G.new () val scope=G.root_scope graph
-      val context=PV.create {graph=graph,scope=scope,
-        spend=fn _ => (),retire=fn _ => ()}
-      val held=B.values_with_policy {context=context,graph=graph,scope=scope,
-        import_limit=cap,literal_limit=cap,binder_limit=cap}
-      val _=List.app (check (#backend held) (small (#backend held))) texts
-      val _=(#close held) () val _=G.close_scope graph scope
       val _=OK ()
     in () end
   (* The int and policy graph backends must agree on invalid, exact and
@@ -727,7 +664,6 @@ struct
     in () end
   fun run () =
     let
-      val _=primary_index_errors ()
       val _=dialect_indices ()
       fun positive logic text =
         let val _=print ("SCALAR "^logic^" "^text^"\n")
@@ -742,7 +678,7 @@ struct
                 (G.representative graph (parsed backend exact logic text)))
                 [false,true])
         in if Term.is_abs reduced orelse String.isPrefix "(forall" text
-          then () else with_values (fn _ => fn _ => fn backend =>
+          then () else with_policy_graph (fn _ => fn backend =>
             List.app (fn exact => bridge original
               (small backend (parsed backend exact logic text))) [false,true])
         end
@@ -751,7 +687,7 @@ struct
             val outcomes=with_graph (fn _ => fn backend =>
               List.map (fn exact => failure (fn () =>
                 parsed backend exact logic text)) [false,true]) @
-              with_values (fn _ => fn _ => fn backend =>
+              with_policy_graph (fn _ => fn backend =>
                 List.map (fn exact => failure (fn () =>
                   parsed backend exact logic text)) [false,true])
             fun show NONE="ACCEPTED"

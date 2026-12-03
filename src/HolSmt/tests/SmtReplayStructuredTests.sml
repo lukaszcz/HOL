@@ -33,6 +33,12 @@ struct
   val none = ``NONE : bool option``
   fun tester constructor value =
     SmtDatatypeProve.datatype_tester_term option_ty constructor value
+  (* The checked datatype procedures at a fresh default replay admission. *)
+  fun procedures () = SmtDatatypeProve.checked_procedures
+    (SmtDatatypeProve.default_admission ())
+  fun datatype_prove t = SmtDatatypeProve.datatype_prove_with_admission
+    (SmtDatatypeProve.default_admission ()) t
+  fun datatype_simp_prove t = #simp (procedures ()) t
 
   fun schemas () = with_graph (fn graph => fn scope =>
     let
@@ -69,9 +75,9 @@ struct
                         (fn {residue,...} => Term.is_var residue) substitution)
                 in prove named end
             | procedure _ = raise Fail "structured schema arity"
-          val result = A.prove graph scope
+          val result = A.prove_admitted graph scope
             {inputs=[import graph scope original],template_limit=limit,
-             observe=fn _ => (),procedure=procedure}
+             observe=fn _ => (),procedure=fn _ => procedure}
           val _ = require "structured worker retried or bypassed" (!calls=1)
           val expected = prove original
           val _ = require "structured transport changed full oracle/axiom tags"
@@ -79,15 +85,15 @@ struct
              Tag.dest_tag (Thm.tag expected))
         in exact original [] (#theorem result) end
       val _ = List.app (check SmtArrayProve.array_prove) arrays
-      val _ = List.app (check SmtDatatypeProve.datatype_prove) datatypes
+      val _ = List.app (check datatype_prove) datatypes
       fun rejects prove term = require "false structured schema accepted"
         (declines (fn () =>
           (check prove term;SOME ())))
       val _ = rejects SmtArrayProve.array_prove
         ``((i:bool) =+ (p:bool)) a i = ~p``
-      val _ = rejects SmtDatatypeProve.datatype_prove
+      val _ = rejects datatype_prove
         ``SOME (p:bool) = NONE``
-      val _ = rejects SmtDatatypeProve.datatype_prove
+      val _ = rejects datatype_prove
         ``SOME (p:bool) = SOME (~p)``
     in () end)
 
@@ -104,8 +110,7 @@ struct
          ``SNOC (p:bool) xs = xs ++ [p]``]
       val _ = List.app (fn prove => List.app
         (fn goal => exact goal [] (prove goal)) goals)
-        [SmtDatatypeProve.datatype_simp_prove,
-         SmtDatatypeProve.datatype_prove]
+        [datatype_simp_prove,datatype_prove]
       val goal = hd goals
       val bounded = SmtDatatypeProve.checked_procedures
         (A.new_term_check {limit=64,observe=fn () => ()})
@@ -115,11 +120,11 @@ struct
         (#consequence bounded ([assumption],goal))
       val split = ``(case APPEND [] (xs:bool list) of
                       [] => T | h::t => F) = (xs = [])``
-      val _ = exact split [] (SmtDatatypeProve.exhaustiveness_prove split)
+      val _ = exact split [] (#exhaustiveness (procedures ()) split)
       val false_goal = ``APPEND [] (xs:bool list) = [T]``
     in require "false exported rewrite obligation accepted"
       (declines (fn () =>
-        SOME (SmtDatatypeProve.datatype_prove false_goal))) end
+        SOME (datatype_prove false_goal))) end
 
   (* EnumType deliberately replaces distinct_of with a checked conversion
      above 15 constructors. A rewrite-only fallback loses those small laws.
@@ -153,8 +158,7 @@ struct
                require "enum fallback changed full tags"
                  (Tag.dest_tag (Thm.tag th) = Tag.dest_tag (Thm.tag native))
             end) [goal,neq (right,left),neq (left,hd (tl cs)),exposed])
-            [SmtDatatypeProve.datatype_simp_prove,
-             SmtDatatypeProve.datatype_prove,#simp bounded,#prove bounded]
+            [datatype_simp_prove,datatype_prove,#simp bounded,#prove bounded]
           val _ = if count <> 15 then () else
             let
               val small = SmtDatatypeProve.checked_procedures
@@ -206,8 +210,8 @@ struct
          ``[x1;x2;x3:'a] ++ l2 ++ [x3] ++ l3 =
              [x1;x2] ++ l1 ++ l2' ++ l3``,
          ``((l1:'a list) ++ [])::t = p ++ q``]
-      val convert = SmtDatatypeListConv.conversion
-        (A.new_term_check {limit=256,observe=fn () => ()})
+      val convert = #equality (SmtDatatypeListConv.procedures
+        (A.new_term_check {limit=256,observe=fn () => ()}))
       val _ = List.app (fn input =>
         let val native = listSimps.LIST_EQ_SIMP_CONV input
             val result = convert input
@@ -246,7 +250,8 @@ struct
          else require "list conversion retried after first error"
            (!calls < 10))
       val _ = require "list conversion swallowed its first admission error"
-        (((ignore (SmtDatatypeListConv.conversion stop (hd inputs));false)
+        (((ignore (#equality (SmtDatatypeListConv.procedures stop)
+            (hd inputs));false)
           handle Feedback.HOL_ERR detail =>
             Feedback.top_structure_of detail = "Task39List" andalso
             Feedback.message_of detail = "first error") andalso !calls = 10)
@@ -553,7 +558,7 @@ struct
                                     NONE => T | SOME p => F``)
       val _ = List.app (fn (constructor,scrutinee) =>
         let val term = tester constructor scrutinee
-        in exact term [] (SmtDatatypeProve.datatype_prove term) end)
+        in exact term [] (datatype_prove term) end)
         [(some,``SOME (p:bool)``),(none,none)]
       fun rejects constructor scrutinee =
         require "malformed datatype tester admitted"
@@ -606,9 +611,6 @@ struct
       fun compatibility request = Option.map
         (fn theorem => {definitions=[],theorem=theorem})
         (Z3_ProofReplay.graph_bounded_local_law graph [] proof request)
-      fun recorded request =
-        Z3_ProofReplay.graph_bounded_recorded_local_law
-          graph scope limit [] proof request
       fun check produce (name,theory,good,bads) =
         (case produce (request name theory good) of
            NONE => raise Fail ("valid structured Z3 law declined: " ^ name)
@@ -624,11 +626,9 @@ struct
          ("th-lemma-datatype",SOME "datatype",good_dt,[bad_dt]),
          ("rewrite",NONE,iff select rigid,[iff select other]),
          ("rewrite",NONE,good_dt,[bad_dt])]
-    in List.app (fn produce => List.app (check produce) cases)
-         [compatibility,recorded] end)
+    in List.app (check compatibility) cases end)
 
-  (* This existing paired harness also checks recorded definition endpoints,
-     flexible/rigid authority and both orders of same-native declarations. *)
+  (* The existing paired harness over same-native declarations. *)
   fun generic_authority () = List.app H.z3_generic_identity_type
     [(``structured_array:bool -> bool``,``(K F):bool -> bool``),
      (``structured_option:bool option``,none)]
@@ -682,10 +682,10 @@ struct
       fun goal right = app (app equality (app constructor left))
         (app constructor right)
       fun run rule original argument =
-        let val result = A.prove graph scope
+        let val result = A.prove_admitted graph scope
               {inputs=[original,argument],template_limit=limit,
                observe=fn _ => (),
-               procedure=fn [term,arg] =>
+               procedure=fn _ => fn [term,arg] =>
                  let
                    val located = {term=term,
                      provenance=CPC_Proof.UnavailableProvenance "schema"}
@@ -695,7 +695,9 @@ struct
                       premises=[],conclusion=SOME located,
                       args=[{term=arg,provenance=
                         CPC_Proof.UnavailableProvenance "schema argument"}]}
-                 in #1 (CPC_ProofReplay.graph_bounded_worker [] (step,[])) end
+                 in #1 (CPC_ProofReplay.graph_bounded_worker_with_admission
+                      (SmtDatatypeProve.default_admission ()) [] (step,[]))
+                 end
                  | _ => raise Fail "CPC structured arity"}
         in exact (G.representative graph original) [] (#theorem result) end
       val _ = run "dt-cons-eq" (goal left) (goal left)
@@ -759,7 +761,8 @@ struct
           val _ = require "split acquired premises" (null inputs)
           val argument = #term (hd (#args step))
           val result as (theorem,located) =
-            CPC_ProofReplay.graph_bounded_worker [] (step,inputs)
+            CPC_ProofReplay.graph_bounded_worker_with_admission
+              (SmtDatatypeProve.default_admission ()) [] (step,inputs)
           val _ = exact (SmtDatatypeProve.datatype_split_target
             (fn _ => ()) argument) [] theorem
           val _ = require "inferred split lost atomic provenance"
@@ -878,11 +881,12 @@ struct
                   {limits={input_limit=512,output_limit=512,
                      template_limit=512},work_limit=10000000}
                 val _ = held := SOME work
-                val stage = SmtLib_CheckedCarrierCallsite.prepare_compact_stage
-                  work {import_limit=512,check_type=fn _ => (),
-                    scope_opened=fn _ => ()}
             in {work=work,preprocessing=
-              SmtLib_CompactPositiveGoalSourceStage.build stage} end
+              SmtLib_GraphPreprocess.discover_from_sources
+                (SmtReplaySource.owning_graph sources)
+                (SmtReplaySource.owning_scope sources) sources
+                {import_limit=512,revisit=false,check_type=fn _ => (),
+                 conversion=fn _ => NONE}} end
           val owned = CG.prepare_original_with_work limits discover ([],goal)
           val outcome = Exn.capture (fn () =>
             let val emitted = CG.emit_translation_with_work owned

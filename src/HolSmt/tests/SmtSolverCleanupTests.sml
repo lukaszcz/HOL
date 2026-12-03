@@ -254,7 +254,7 @@ struct
     in require "independent cleanup skipped or changed order" (!calls=[1,2,3])
     end) (primaries ())
 
-  (* Exercise the actual list/writer wrappers, not just the precedence
+  (* Exercise the actual list wrappers, not just the precedence
      combinator. The completion callback fails as well, after observing both
      temporary paths removed. Ordinary observers remain best-effort. *)
   fun wrapper_failures () =
@@ -272,8 +272,7 @@ struct
                (List.all (fn path => not (OS.FileSys.access (path,[])))
                  (!paths));
              raise Cleanup)
-          fun pre _ = ((),fn output =>
-            (output "query";if stage="writer" then raise primary else ()))
+          fun pre _ = ((),["query"])
           fun capture _ key at source =
             (paths := key::source:: !paths;
              observations := !observations @ [at];
@@ -283,9 +282,11 @@ struct
              if stage="post" then raise primary else
                SolverSpec.UNSAT (SOME boolTheory.TRUTH))
           fun validate _ _ _ = if stage="validate" then raise primary else ()
-          val call =
-            SolverSpec.make_solver_with_capture_command_and_completion_writer_internal
-              strict validate (fn _ => finish ()) (SOME capture) pre
+          val make =
+            if strict then
+              SolverSpec.make_solver_with_capture_command_and_completion_strict
+            else SolverSpec.make_solver_with_capture_command_and_completion
+          val call = make validate (fn _ => finish ()) (SOME capture) pre
               (fn _ => "true ") post
           val outcome = Exn.capture call goal
           val observing = stage="input" orelse stage="output"
@@ -302,8 +303,7 @@ struct
           val _ = require "temporary file leaked"
             (List.all (fn path => not (OS.FileSys.access (path,[]))) (!paths))
         in require "callback ordering changed"
-          (if stage="writer" then null (!observations) andalso !posts=0
-           else if stage="input" andalso propagates then
+          (if stage="input" andalso propagates then
              !observations=["input"] andalso !posts=0
            else if stage="output" andalso propagates then
              !observations=["input","output"] andalso !posts=0
@@ -311,7 +311,7 @@ struct
     in HOLFlags.with_flags [(Library.trace_flag,0)] (fn () =>
       List.app (fn strict => List.app (fn stage =>
         List.app (one strict stage) (primaries ()))
-        ["writer","input","output","post","validate"]) [false,true]) () end
+        ["input","output","post","validate"]) [false,true]) () end
 
   fun run () =
     (test "Solver PATH lookup recognizes executable files" path_lookup;

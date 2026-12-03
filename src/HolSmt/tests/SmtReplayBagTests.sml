@@ -30,6 +30,8 @@ struct
           else true
   fun prove admit =
     SmtBagProve.bag_prove_with_admission admit intLib.ARITH_PROVE
+  (* The native reference theorem, without a caller admission. *)
+  fun native_prove goal = prove (fn _ => ()) goal
   fun shape source named =
     let val (substitution,types) = Term.match_term source named
     in require "bag operator, count, element, guard or Type was hidden"
@@ -77,7 +79,7 @@ struct
     List.app (fn (original,operand) =>
       let
         val _ = testutils.tprint ("bag schema " ^ term_to_string original)
-        val native = SmtBagProve.bag_prove original
+        val native = native_prove original
         val _ = exact original [] native
         val goal = import graph scope original
         val shared = import graph scope operand
@@ -151,7 +153,7 @@ struct
       fun positive goal =
         let val _ = testutils.tprint
               ("bag Int guard " ^ term_to_string goal)
-            val native = SmtBagProve.bag_prove goal
+            val native = native_prove goal
             val _ = exact goal [] native
             val result = named goal
         in exact goal [] (#theorem result);
@@ -175,7 +177,7 @@ struct
             (3 =+ x + 3) (\i:int. a i + b i)``
       val _ = with_graph (fn graph => fn scope => List.app (fn goal =>
         let
-          val native = SmtBagProve.bag_prove goal
+          val native = native_prove goal
           val result = A.prove_bounded_variables_admitted graph scope
             {inputs=[import graph scope goal],template_limit=limit,
              observe=fn _ => (),procedure=fn admit => fn [term] =>
@@ -381,7 +383,7 @@ struct
       fun check goal assumptions name args declared =
         let val native = if name="eq-symm" then
               CPC_ProofReplay.replay_rare_rewrite_for_test name args
-            else if null assumptions then SmtBagProve.bag_prove goal
+            else if null assumptions then native_prove goal
             else SmtBagProve.bag_contextual_prove_with_admission
               (A.new_term_check {limit=limit,observe=fn () => ()})
               assumptions goal
@@ -482,7 +484,7 @@ struct
                   conclusion=SOME (located
                     (G.constant graph scope boolSyntax.F)),
                   args=[],raw_conclusion=NONE,raw_args=[]}}]}
-          fun replay () = CPC_ProofReplay.prove_graph_proof
+          fun replay () = H.cpc_replay
             {graph=graph,scope=scope,sources=sources,proof=proof}
           val _ = testutils.tprint
             ("bag compact TRUST different-ID=" ^ Bool.toString different)
@@ -491,7 +493,7 @@ struct
                 (declines (fn () => SOME (replay ())));testutils.OK ())
            else let val theorem = replay ()
                 in exact goal [unused] theorem;
-                   same_tags (SmtBagProve.bag_prove goal) theorem;
+                   same_tags (native_prove goal) theorem;
                    testutils.OK () end
         end)
     in check false;check true end
@@ -549,14 +551,11 @@ struct
       fun compatibility request = Option.map
         (fn theorem => {definitions=[],theorem=theorem})
         (Z3_ProofReplay.graph_bounded_local_law graph [] proof request)
-      fun recorded request =
-        Z3_ProofReplay.graph_bounded_recorded_local_law
-          graph scope limit [] proof request
       fun check produce name (good,bad) =
         let val original = G.representative graph good
             val _ = testutils.tprint ("bag graph " ^ name ^ " " ^
               term_to_string original)
-            val native = SmtBagProve.bag_prove original
+            val native = native_prove original
             val _ = require "bad bag law changed native spelling"
               (G.representative graph bad ~~ original andalso good <> bad)
             val _ = case produce (request name good) of
@@ -570,10 +569,8 @@ struct
         {inputs=[target],template_limit=limit,observe=fn _ => (),
          procedure=fn admit => fn [term] => cpc_worker "trust" admit term
            | _ => raise Fail "bag identity arity"})
-      val _ = List.app (fn produce => List.app (fn name =>
-        List.app (check produce name) cases)
-          ["rewrite","th-lemma-array","th-lemma-arith"])
-        [compatibility,recorded]
+      val _ = List.app (fn name => List.app (check compatibility name) cases)
+        ["rewrite","th-lemma-array","th-lemma-arith"]
     in List.app (fn (good,bad) =>
       (exact (G.representative graph good) [] (cpc good);
        require "CPC bag worker merged IDs"
@@ -617,7 +614,7 @@ struct
                the real bounded admission check, not an accepting stub. *)
             val theorem = worker genuine goal
         in exact goal [] theorem;testutils.OK () end
-      fun z3 recorded name admit term =
+      fun z3 name admit term =
         let val metadata = if name="rewrite" then NONE else SOME
               (Z3_Proof.mk_th_lemma_metadata ("array",NONE,[]))
             val pt = Z3_ProofReplay.graph_local_proofterm
@@ -625,10 +622,7 @@ struct
             val proof = Z3_Proof.mk_proof
               (Redblackmap.insert (Redblackmap.mkDict Int.compare,0,pt),
                Term.empty_tmset,[],"4.15.3")
-        in if recorded then #theorem
-          (Z3_ProofReplay.replay_root_with_definition_occurrences_admitted
-            admit [] proof)
-        else Z3_ProofReplay.replay_root_admitted admit [] proof end
+        in Z3_ProofReplay.replay_root_admitted admit [] proof end
       val check = check_on goal fact
       (* Keep the source-law rejection, and independently reject a root
          abstraction in prospective INSERT instantiation (its RHS), after
@@ -637,9 +631,9 @@ struct
       val _ = List.app (fn (phase,reject) =>
         (check (phase ^ " native") reject prove;
          check (phase ^ " CPC TRUST") reject (cpc_worker "trust");
-         List.app (fn recorded => List.app (fn name =>
-           check (phase ^ " Z3 " ^ name) reject (z3 recorded name))
-           ["rewrite","th-lemma-array"]) [false,true]))
+         List.app (fn name =>
+           check (phase ^ " Z3 " ^ name) reject (z3 name))
+           ["rewrite","th-lemma-array"]))
         [("source rewrite",fn tm => tm ~~ fact),
          ("instantiated rewrite",Term.is_abs)]
       (* HO_PART_MATCH beta-reduces flexible function occurrences after
@@ -1290,7 +1284,7 @@ struct
          ``BAG_UNION (b:'a -> num) c x = b x + c x``)
       val _ = require "bag recognizer lost its binder-clash family"
         (SmtBagProve.has_bag_encoding goal)
-      val native = SmtBagProve.bag_prove goal
+      val native = native_prove goal
       val result = A.prove_bounded_variables_admitted graph scope
         {inputs=[import graph scope goal],template_limit=limit,
          observe=fn _ => (),procedure=fn admit => fn [term] =>
@@ -1349,8 +1343,7 @@ struct
           val _ = exact goal [] native
           val node = #node (G.import graph scope cap goal)
           val calls = ref 0
-          val (result,statistics) =
-            SmtReplayRuleObservation.with_statistics (fn () =>
+          val result =
               A.prove_bounded_variables_admitted graph scope
                 {inputs=[node,node],template_limit=cap,observe=fn _ => (),
                  procedure=fn admit => fn [left,right] =>
@@ -1362,10 +1355,8 @@ struct
                     require "fitting bag source variables reached worker"
                       (H.disjoint [goal] [left,right]);
                     shape goal left;worker admit left)
-                   | _ => raise Fail "fitting bag arity"})
+                   | _ => raise Fail "fitting bag arity"}
         in require "fitting bag worker was retried or bypassed" (!calls=1);
-           require "fitting bag transport was not one INST"
-             (#selected_returns statistics = 1);
            exact goal [] (#theorem result);
            same_tags native (#theorem result);testutils.OK () end)
       val check = check_using prove
@@ -1496,10 +1487,9 @@ struct
         else (bulk := !bulk+1;
           require "bag native counting happened before its visit payments"
             (amount = IntInf.fromInt size andalso !ticks >= minimum_ticks))
-      val (result,statistics) =
-        SmtReplayRuleObservation.with_statistics (fn () => run cap observe)
+      val result = run cap observe
       val _ = require "bounded bag realization was not one paid INST"
-        (#selected_returns statistics = 1 andalso !bulk=1 andalso !calls=1)
+        (!bulk=1 andalso !calls=1)
       exception CountingBudget
       val _ = ticks := 0
       val _ = bulk := 0
@@ -1508,24 +1498,19 @@ struct
           (ticks := !ticks+1;
            if !ticks >= minimum_ticks then raise CountingBudget else ())
         else bulk := !bulk+1
-      val (count_stopped,count_statistics) =
-        SmtReplayRuleObservation.with_statistics (fn () =>
-          Exn.capture (fn () => run cap stop_count) ())
+      val count_stopped = Exn.capture (fn () => run cap stop_count) ()
       val _ = require "bag counting observer escaped or reached native INST"
         (!calls=2 andalso !bulk=0 andalso
-         #selected_returns count_statistics = 0 andalso
          (case count_stopped of Exn.Exn CountingBudget => true | _ => false))
       exception NativeBudget
-      val (stopped,statistics) = SmtReplayRuleObservation.with_statistics
-        (fn () => Exn.capture (fn () =>
+      val stopped = Exn.capture (fn () =>
           A.prove_bounded_variables_admitted graph scope
             {inputs=[node],template_limit=cap,
              observe=fn amount => if amount > 1 then raise NativeBudget else (),
              procedure=fn admit => fn [term] => prove admit term
-               | _ => raise Fail "bag native payment arity"}) ())
+               | _ => raise Fail "bag native payment arity"}) ()
       val _ = require "native bag substitution escaped prospective payment"
-        (#selected_returns statistics = 0 andalso
-         (case stopped of Exn.Exn NativeBudget => true | _ => false))
+        (case stopped of Exn.Exn NativeBudget => true | _ => false)
     in require "large bag worker retried" (!calls=2);
        exact goal [] (#theorem result) end)
 

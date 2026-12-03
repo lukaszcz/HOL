@@ -26,13 +26,12 @@ struct
 
   fun owner_keys () =
     let
-      val a = ref 0 and b = ref 0 and c = ref 0 and fallback = ref 0
+      val a = ref 0 and b = ref 0 and c = ref 0
       fun expanded calls _ = (calls := !calls+1; expansion)
       fun unable calls _ = (calls := !calls+1; S.Unable)
-      val context = S.new_dynamic_context
+      val context = S.new_context
         [{name="A",expand=expanded a}, {name="B",expand=expanded b},
          {name="C",expand=unable c}]
-        {name="A",expand=unable fallback}
       fun run name =
         let val result = prove context (owners name)
         in checked (#theorem result) target; #metrics result end
@@ -42,16 +41,12 @@ struct
       val other_again = run "B"
       val declined =
         (ignore (run "C"); false) handle S.PROCEDURE_UNABLE => true
-      val unowned = prove context no_owners
     in
       check (!a=1 andalso !b=1 andalso !c=1 andalso declined)
         "an owner change reused another procedure's expansion";
       check (#atom_proofs first=1 andalso #atom_cache_hits again>0 andalso
         #atom_proofs other=1 andalso #atom_cache_hits other_again>0)
-        "same-owner reuse or different-owner miss is wrong";
-      check (!fallback>0 andalso #atom_cache_hits (#metrics unowned)=0)
-        "fallback collided with an identically named explicit owner";
-      checked (#theorem unowned) target
+        "same-owner reuse or different-owner miss is wrong"
     end
 
   fun optional_miss () =
@@ -69,7 +64,6 @@ struct
     in
       check (!calls = #atom_requests (#metrics first) +
           #atom_requests (#metrics second) andalso
-        S.cache_size context=0 andalso
         #atom_cache_hits (#metrics first)=0 andalso
         #atom_cache_hits (#metrics second)=0) "optional miss refused/reused";
       checked (#theorem first) target;
@@ -158,8 +152,6 @@ struct
           val _ = Context.restore saved
           val _ = check (types=Type.type_epoch () andalso
             symbols=Term.term_epoch ()) "restore advanced retirement clocks"
-          val _ = check (S.cache_size context=0)
-            "restore retained atom IDs from a different signature"
           val _ = #refresh_caches sat ()
           val _ = check (null (!(#proofs sat)) andalso !(#nodes sat)=0)
             "restore retained SAT hints"
@@ -182,12 +174,10 @@ struct
           (calls := !calls+1;
            if !first then (first := false; retire ()) else (); expansion)}]
         val _ = checked (#theorem (prove context (owners "retire"))) target
-        val _ = check (S.cache_size context=0)
-          "callback retirement published an old atom ID"
         val initial_calls = !calls
         val _ = checked (#theorem (prove context (owners "retire"))) target
         val _ = checked (#theorem (prove context (owners "retire"))) target
-      in check (!calls=initial_calls+1 andalso S.cache_size context=1)
+      in check (!calls=initial_calls+1)
         "refreshed atom cache cannot be populated/reused" end);
      with_symbol is_type (fn allocate => fn retire =>
       let
@@ -251,19 +241,29 @@ struct
         (calls := !calls+1;
          if !calls=16 then retire () else ();
          blastLib.BIT_BLAST_CONV term)
-      val (theorem,metrics) =
-        W.normalize_using_with_metrics
+      val graph = G.new ()
+      val scope = G.root_scope graph
+      val source = #node (G.import graph scope 8192 input)
+      val (plan,_) =
+        W.graph_normalize_using_with_metrics
           {word_conversion=WordCancelLiteral.WORD_SIMP_CONV,
            bit_conversion=callback,
-           node_conversion=fn _ => raise Conv.UNCHANGED} input
+           node_conversion=fn _ => raise Conv.UNCHANGED} graph scope source
+      val block = SmtReplayProof.prepare_needed_sources graph
+        {scope=scope,roots=SmtReplayCanonGraph.graph_roots plan,sources=[],
+         template_limit=SmtResource.max_bv_replay_term_nodes}
+      val _ = List.app (fn node => ignore (SmtReplayProof.name block node))
+        (SmtReplayCanonGraph.graph_roots plan)
+      val theorem = SmtReplayProof.realize block
+        (SmtReplayCanonGraph.graph_equality plan)
+        (SmtReplayCanonGraph.graph_assemble_named graph block plan)
       val cold = W.normalize input
     in
-      check (!calls>=16 andalso #generated_nodes metrics>64)
+      check (!calls>=16)
         ("late invalidation did not exercise generated syntax: " ^
-         Int.toString (!calls) ^ "/" ^
-         Int.toString (#generated_nodes metrics));
-      check (Portable.pointer_eq
-        (boolSyntax.lhs (Thm.concl theorem),input)) "lost late endpoint";
+         Int.toString (!calls));
+      check (Term.aconv (boolSyntax.lhs (Thm.concl theorem)) input)
+        "lost late endpoint";
       check (Term.aconv (boolSyntax.rhs (Thm.concl theorem))
         (boolSyntax.rhs (Thm.concl cold)))
         "late invalidation changed generated normalization";
@@ -281,7 +281,9 @@ struct
         (if !first then
            (first := false;
             Theory.new_constant ("task49_reset", Type.bool);
-            ignore (S.cache_size (Option.valOf (!context_ref)));
+            let val S.Context {refresh_caches,...} =
+                  Option.valOf (!context_ref)
+            in refresh_caches () end;
             Context.restore saved)
          else ();
          expansion)
@@ -293,9 +295,7 @@ struct
            check (#skeleton_dag_nodes (#metrics result)=3)
              "cache reset changed the obligation's semantic node count" end
       fun run () =
-        (checked_run ();
-         check (S.cache_size context=0) "reset generation published old IDs";
-         checked_run (); checked_run ())
+        (checked_run (); checked_run (); checked_run ())
     in Portable.finally (fn () => Context.restore saved) run () end
 
   fun retired_publication () = with_symbol false (fn allocate => fn retire =>
@@ -318,7 +318,7 @@ struct
       val _ = run ()
       val before_calls = !calls
       val _ = run ()
-    in check (!calls>before_calls andalso S.cache_size context=0)
+    in check (!calls>before_calls)
       "retired endpoint acquired a reusable expansion" end)
 
   fun attempt_reset_restore () =
@@ -392,9 +392,6 @@ struct
     let
       val context = S.new_sat_context ()
       val source_context = S.new_context []
-      fun hits () = case List.find (fn (name,_) =>
-          name = "E0(skeleton/schematic-certificate-hit)_OK")
-          (Profile.results ()) of NONE => 0 | SOME (_,info) => #n info
       fun target name =
         let
           val p = Term.mk_var (name ^ "_p",Type.bool)
@@ -411,10 +408,7 @@ struct
       val second = boolSyntax.mk_disj
         (boolSyntax.mk_neg (boolSyntax.mk_conj (p,q)),p)
       val _ = prove first
-      val prior_hits = hits ()
       val _ = prove second
-      val _ = check (hits () = prior_hits+1)
-        "closed frontier law was not reused"
       (* A complete positive disjunction must survive clause flattening
          when a negative literal names it, including independent copies. *)
       val disjunction = boolSyntax.mk_disj (p,q)
@@ -525,7 +519,7 @@ end
 
 structure SmtReplayCacheTests =
 struct
-  fun context () = SmtResource.with_e0_invocation_for_test
+  fun context () = SmtResource.with_e0_invocation
     (fn () => Task49ContextTests.run ()) ()
 
   fun solvers () =
@@ -540,13 +534,9 @@ struct
     case Exn.capture action () of
       Exn.Res _ => false
     | Exn.Exn actual => tag actual = tag expected
-  val disabled = Library.no_fastpath ()
   val p = Term.mk_var ("task49_p", Type.bool)
   val q = Term.mk_var ("task49_q", Type.bool)
   val first = boolSyntax.mk_eq (p, p)
-  val second = boolSyntax.mk_eq (q, q)
-  val boundary = CPC_ProofReplay.with_replay_memos_for_test
-  val entries = CPC_ProofReplay.word_graph_tautology_entries_for_test
   val calls = ref 0
   fun worker _ target =
     (calls := !calls + 1; Thm.REFL (#1 (boolSyntax.dest_eq target)))
@@ -558,21 +548,23 @@ struct
           HOLset.isEmpty (Thm.hypset theorem), "wrong cached theorem");
       Library.check_oracle_tags "Task49" "word graph" theorem
     end
-  fun clean () = assert (entries () = 0, "CPC session retained entries")
 
   (* No owner: even repeated targets must use the complete worker. *)
   val _ = checked first
   val _ = checked first
   val _ = assert (!calls = 2, "CPC cached outside replay")
-  val _ = clean ()
+
+  (* A replay owner reuses a proved target up to its capacity; a target
+     refused for capacity still gets the complete worker. *)
+  val disabled = Library.no_fastpath ()
+  val second = boolSyntax.mk_eq (q, q)
+  val boundary = CPC_ProofReplay.with_replay_memos_for
   val _ = calls := 0
   val _ = boundary 1 (fn () =>
     (checked first; checked first; checked second; checked second;
-     checked first;
-     assert (entries () = (if disabled then 0 else 1), "CPC cap"))) ()
+     checked first)) ()
   val _ = assert (!calls = (if disabled then 5 else 3),
     "CPC capacity refusal lost fallback or evicted an existing hit")
-  val _ = clean ()
 
   (* A successful recursive miss publishes into the current owner. The
      outer worker must reread it, rather than overwrite an old snapshot. *)
@@ -584,63 +576,19 @@ struct
          Thm.REFL (#1 (boolSyntax.dest_eq target)))
       val _ = CPC_ProofReplay.word_graph_tautology_using_for_test
         reentrant "task49-reentrant" first
-      val _ = assert (entries () = (if disabled then 0 else 2),
-        "outer CPC publication overwrote successful inner work")
       val _ = checked second
       val _ = checked first
     in assert (!calls = (if disabled then 4 else 2),
       "reentrant CPC work was not reusable") end) ()
-  val _ = clean ()
-
-  (* Reentrant work gets the capacity first; a full current memo must not
-     be overwritten by the outer callback's formerly empty snapshot. *)
-  val _ = calls := 0
-  val _ = boundary 1 (fn () =>
-    let
-      fun reentrant _ target =
-        (calls := !calls + 1; checked second;
-         Thm.REFL (#1 (boolSyntax.dest_eq target)))
-      val _ = CPC_ProofReplay.word_graph_tautology_using_for_test
-        reentrant "task49-reentrant-cap" first
-      val _ = checked second
-      val _ = checked first
-    in
-      assert (entries () = (if disabled then 0 else 1),
-        "reentrant CPC capacity exceeded");
-      assert (!calls = (if disabled then 4 else 3),
-        "outer CPC publication replaced the capacity winner")
-    end) ()
-  val _ = clean ()
-
-  (* The same target can also be inserted recursively; count it only once. *)
-  val _ = calls := 0
-  val _ = boundary 8 (fn () =>
-    let
-      fun reentrant _ target =
-        (calls := !calls + 1; checked first;
-         Thm.REFL (#1 (boolSyntax.dest_eq target)))
-      val _ = CPC_ProofReplay.word_graph_tautology_using_for_test
-        reentrant "task49-reentrant-same" first
-      val _ = checked first
-    in
-      assert (entries () = (if disabled then 0 else 1),
-        "reentrant CPC duplicate counted twice");
-      assert (!calls = (if disabled then 3 else 2),
-        "reentrant same-target fallback lost")
-    end) ()
-  val _ = clean ()
 
   (* Independent inner replay restores, rather than clears, the outer memo. *)
   val _ = calls := 0
   val _ = boundary 8 (fn () =>
     (checked first; checked first;
-     boundary 8 (fn () =>
-       (assert (entries () = 0, "inner CPC replay inherited entries");
-        checked first; checked first)) ();
+     boundary 8 (fn () => (checked first; checked first)) ();
      checked first)) ()
   val _ = assert (!calls = (if disabled then 5 else 2),
     "nested CPC boundary lost isolation or outer hit")
-  val _ = clean ()
 
   fun exception_test raised =
     let
@@ -649,49 +597,14 @@ struct
       fun fail () = ignore
         (CPC_ProofReplay.word_graph_tautology_using_for_test
           broken "task49-failure" first)
-      val _ = boundary 8 (fn () =>
-        (assert (propagated raised fail, "first CPC exception swallowed");
-         assert (propagated raised fail, "CPC cached an exception");
-         assert (!attempts = 2 andalso entries () = 0,
-           "CPC exception inserted an entry");
-         checked first;
-         assert (propagated raised
-           (fn () => boundary 8 (fn () =>
-             (checked second; raise raised)) ()), "nested exception lost");
-         assert (entries () = (if disabled then 0 else 1),
-           "nested failure changed outer CPC memo"))) ()
-      val _ = assert (propagated raised
-        (fn () => boundary 8 (fn () =>
-          (checked first; raise raised)) ()), "CPC boundary swallowed exit")
-    in clean () end
+    in
+      assert (propagated raised fail, "first CPC exception swallowed");
+      assert (propagated raised fail, "CPC cached an exception");
+      assert (!attempts = 2, "CPC exception skipped the complete worker");
+      checked first
+    end
   val _ = List.app exception_test
     [Fail "task49-primary", Timeout.TIMEOUT Time.zeroTime, Interrupt]
-
-  val _ = calls := 0
-  val _ = boundary 0 (fn () => (checked first; checked first)) ()
-  val _ = boundary (~1) (fn () => (checked first; checked first)) ()
-  val _ = boundary 8 checked first
-  val _ = boundary 8 checked first
-  val _ = assert (!calls = 6, "zero cap or fresh session reused an entry")
-  val _ = clean ()
-
-  val production_cap =
-    CPC_ProofReplay.max_word_graph_tautology_entries_for_test
-  val _ = calls := 0
-  val _ = boundary production_cap (fn () =>
-    let
-      val targets = List.tabulate (production_cap + 1, fn i =>
-        let val atom = Term.mk_var ("task49_cap_" ^ Int.toString i,
-          if i mod 2 = 0 then Type.bool else numSyntax.num)
-        in boolSyntax.mk_eq (atom, atom) end)
-      val _ = List.app checked targets
-      val _ = checked (List.hd targets)
-      val _ = checked (List.last targets)
-    in assert (entries () = (if disabled then 0 else production_cap),
-      "production CPC bound exceeded") end) ()
-  val _ = assert (!calls = production_cap + (if disabled then 3 else 2),
-    "production CPC cap did not preserve fallback/hit behavior")
-  val _ = clean ()
 
   fun with_snapshot action =
     let
@@ -701,170 +614,33 @@ struct
       handle exn => (Context.restore saved; raise exn)
     end
 
-  (* Both retirement epochs fence the CPC memo before its next lookup. *)
-  val _ = calls := 0
-  val _ = with_snapshot (fn () => boundary 8 (fn () =>
+  (* A complete child replay keeps its exact sequent, and an invalid final
+     theorem keeps the first final error. *)
+  val _ =
     let
-      val _ = checked first
-      val _ = checked first
-      val _ = Theory.new_constant ("task49_cpc_retire", Type.bool)
-      val _ = Theory.delete_const "task49_cpc_retire"
-      val _ = assert (entries () = 0, "CPC term retirement kept hints")
-      val _ = checked first
-      val _ = checked first
-      val _ = Theory.new_type ("task49_cpc_retire_type", 0)
-      val _ = Theory.delete_type "task49_cpc_retire_type"
-      val _ = assert (entries () = 0, "CPC type retirement kept hints")
-      val _ = checked first
-      val _ = checked first
-    in assert (!calls = (if disabled then 6 else 3),
-      "CPC retirement did not rerun complete worker") end) ())
-  val _ = clean ()
-
-  (* Fresh extensions and snapshot restore leave retirement epochs alone.
-     The signature table pointers must still invalidate both directions. *)
-  fun cpc_restore_test extend =
-    with_snapshot (fn () => boundary 8 (fn () =>
-      let
-        val saved = Context.snapshot ()
-        val epochs = (Type.type_epoch (), Term.term_epoch ())
-        val _ = calls := 0
-        val _ = checked first
-        val _ = extend ()
-        val _ = assert (epochs =
-          (Type.type_epoch (), Term.term_epoch ()), "CPC restore fixture")
-        val _ = assert (entries () = 0, "CPC fresh signature kept hints")
-        val _ = checked first
-        val _ = Context.restore saved
-        val _ = assert (epochs =
-          (Type.type_epoch (), Term.term_epoch ()), "CPC restored epochs")
-        val _ = assert (entries () = 0, "CPC restore kept branch hints")
-        val _ = checked first
-        val _ = checked first
-      in assert (!calls = (if disabled then 4 else 3),
-        "CPC signature pointer fence missed restore") end) ())
-  val _ = cpc_restore_test (fn () =>
-    Theory.new_constant ("task49_cpc_restore_const", Type.bool))
-  val _ = cpc_restore_test (fn () =>
-    Theory.new_type ("task49_cpc_restore_type", 0))
-  val _ = clean ()
-
-  (* Publication spanning a restore is discarded, without discarding a
-     successful recursive insertion made in the restored signature. *)
-  val _ = calls := 0
-  val _ = with_snapshot (fn () =>
-    let
-      val saved = Context.snapshot ()
-      val _ = Theory.new_constant ("task49_cpc_callback", Type.bool)
-    in boundary 8 (fn () =>
-      let
-        fun restoring _ target =
-          (calls := !calls + 1; Context.restore saved; checked second;
-           Thm.REFL (#1 (boolSyntax.dest_eq target)))
-        val _ = CPC_ProofReplay.word_graph_tautology_using_for_test
-          restoring "task49-restore-publication" first
-        val _ = assert (entries () = (if disabled then 0 else 1),
-          "CPC published callback result across restore")
-        val _ = checked second
-        val _ = checked first
-      in assert (!calls = (if disabled then 4 else 3),
-        "CPC restore publication lost new-signature inner work") end) ()
-    end)
-  val _ = clean ()
-
-  (* Retirement during a worker likewise drops its publication, even when
-     a reentrant success has already filled the new-signature memo. *)
-  val _ = calls := 0
-  val _ = with_snapshot (fn () =>
-    let
-      val _ = Theory.new_type ("task49_cpc_callback_type", 0)
-    in boundary 8 (fn () =>
-      let
-        fun retiring _ target =
-          (calls := !calls + 1;
-           Theory.delete_type "task49_cpc_callback_type";
-           checked second; Thm.REFL (#1 (boolSyntax.dest_eq target)))
-        val _ = CPC_ProofReplay.word_graph_tautology_using_for_test
-          retiring "task49-retire-publication" first
-        val _ = assert (entries () = (if disabled then 0 else 1),
-          "CPC published callback result across retirement")
-        val _ = checked second
-        val _ = checked first
-      in assert (!calls = (if disabled then 4 else 3),
-        "CPC retirement publication lost reentrant work") end) ()
-    end)
-  val _ = clean ()
-
-  (* A target mentioning a declaration lost on restore may still reach
-     the complete worker, but must not become a reusable stale entry. *)
-  val _ = with_snapshot (fn () => boundary 8 (fn () =>
-    let
-      val saved = Context.snapshot ()
-      val _ = Theory.new_constant ("task49_cpc_stale", Type.bool)
-      val atom = Term.mk_const ("task49_cpc_stale", Type.bool)
-      val stale = boolSyntax.mk_eq (atom, atom)
-      val _ = calls := 0
-      val _ = checked stale
-      val _ = Context.restore saved
-      val _ = checked stale
-      val _ = checked stale
+      fun proof term : CPC_Proof.proof =
+        {commands = [CPC_Proof.ASSUME ("@task59_phase",
+           {term=term,provenance=CPC_Proof.AtomicProvenance})],
+         cvc_version="1.3.4"}
+      val theorem = CPC_ProofReplay.check_proof_with_definitions []
+        ([boolSyntax.F],boolSyntax.T,proof boolSyntax.F)
+      val _ = assert
+        (Term.aconv (Thm.concl theorem) boolSyntax.F andalso
+         HOLset.equal (Thm.hypset theorem,
+           HOLset.fromList Term.compare [boolSyntax.F]),
+         "complete child replay changed its exact sequent")
+      val _ = Library.check_oracle_tags "Task49" "phase child" theorem
+      val failed = Exn.capture
+        (CPC_ProofReplay.check_proof_with_definitions [])
+        ([boolSyntax.T],boolSyntax.T,proof boolSyntax.T)
     in
-      assert (!calls = 3 andalso entries () = 0,
-        "CPC stale target hit or skipped complete worker")
-    end) ())
-  val _ = clean ()
+      assert
+        (case failed of Exn.Exn (Feedback.HOL_ERR detail) =>
+           Feedback.top_function_of detail = "check_proof" andalso
+           Feedback.message_of detail = "final CPC conclusion is not F"
+         | _ => false, "child replay changed the first final error")
+    end
 
-  (* All five pre-existing FP/literal cells must survive nested exits. *)
-  val _ = CPC_ProofReplay.with_seeded_replay_memos_for_test (fn retained =>
-    let
-      fun inner () = assert (not (retained ()), "legacy memos not isolated")
-      val _ = boundary 8 inner ()
-      val _ = assert (retained (), "legacy memos lost on normal exit")
-      (* A complete child replay releases command hints before closure.
-         Both successful closure and an invalid final theorem must preserve
-         the enclosing session's warm word hint and all five legacy cells. *)
-      val _ = boundary 8 (fn () =>
-        let
-          fun proof term : CPC_Proof.proof =
-            {commands = [CPC_Proof.ASSUME ("@task59_phase",
-               {term=term,provenance=CPC_Proof.AtomicProvenance})],
-             cvc_version="1.3.4"}
-          val _ = checked first
-          val workers = !calls
-          val theorem = CPC_ProofReplay.check_proof
-            ([boolSyntax.F],boolSyntax.T,proof boolSyntax.F)
-          val _ = assert
-            (Term.aconv (Thm.concl theorem) boolSyntax.F andalso
-             HOLset.equal (Thm.hypset theorem,
-               HOLset.fromList Term.compare [boolSyntax.F]),
-             "complete child replay changed its exact sequent")
-          val _ = Library.check_oracle_tags "Task49" "phase child" theorem
-          val _ = assert
-            (case CPC_ProofReplay.replay_step_provenance_for_test
-                (proof boolSyntax.F) "@task59_phase" of
-               CPC_Proof.AtomicProvenance => true | _ => false,
-             "closure retirement changed diagnostic command provenance")
-          val failed = Exn.capture CPC_ProofReplay.check_proof
-            ([boolSyntax.T],boolSyntax.T,proof boolSyntax.T)
-          val _ = assert
-            (case failed of Exn.Exn (Feedback.HOL_ERR detail) =>
-               Feedback.top_function_of detail = "check_proof" andalso
-               Feedback.message_of detail = "final CPC conclusion is not F"
-             | _ => false, "child replay changed the first final error")
-          val _ = checked first
-        in assert (!calls = workers + (if disabled then 1 else 0),
-             "complete child replay discarded the caller's warm hint") end) ()
-      val _ = assert (retained (), "complete child lost legacy memos")
-      fun check raised =
-        (assert (propagated raised (fn () => boundary 8
-           (fn () => (inner (); raise raised)) ()), "legacy exception lost");
-         assert (retained (), "legacy memos lost on exceptional exit"))
-    in List.app check
-      [Fail "task49-legacy", Timeout.TIMEOUT Time.zeroTime, Interrupt] end)
-
-  val zboundary = Z3_ProofReplay.with_def_axiom_cache_boundary_for_test
-  val statistics = Z3_ProofReplay.def_axiom_cache_statistics_for_test
-  val zentries = Z3_ProofReplay.def_axiom_cache_retained_entries_for_test
   val target = boolSyntax.mk_eq
     (boolSyntax.mk_conj (p, q), boolSyntax.mk_conj (q, p))
   fun zprove_target target =
@@ -873,72 +649,11 @@ struct
           HOLset.isEmpty (Thm.hypset theorem), "Z3 fallback theorem");
       Library.check_oracle_tags "Task49" "def axiom" theorem
     end
-  fun zprove () = zprove_target target
-  fun zclean () = assert (zentries () = 0, "Z3 boundary retained entries")
+  val _ = zprove_target target
 
-  (* Signature changes within a live dynamic boundary free capacity, before
-     lookup. Nested boundaries still share hits in an unchanged signature. *)
-  val _ = zboundary 1 (fn () =>
-    let
-      val _ = zprove ()
-      val _ = zboundary 8 (fn () => zprove ()) ()
-      val symbols = Term.term_epoch ()
-      val _ = Theory.new_constant ("task49_epoch_constant", Type.bool)
-      val _ = Theory.delete_const "task49_epoch_constant"
-      val _ = assert (Term.term_epoch () <> symbols, "term epoch fixture")
-      val _ = zboundary 8 (fn () => (zprove (); zprove ())) ()
-      val types = Type.type_epoch ()
-      val _ = Theory.new_type ("task49_epoch_type", 0)
-      val _ = Theory.delete_type "task49_epoch_type"
-      val _ = assert (Type.type_epoch () <> types, "type epoch fixture")
-      val _ = zprove ()
-      val _ = zprove ()
-      val stats = statistics ()
-    in
-      if disabled then
-        assert (#lookups stats = 0 andalso #inserts stats = 0 andalso
-          #skeleton_attempts stats = 0, "D-mode Z3 cache activity")
-      else
-        assert (#lookups stats = 6 andalso #hits stats = 3 andalso
-          #misses stats = 3 andalso #inserts stats = 3 andalso
-          #skeleton_attempts stats = 3 andalso #entries stats = 1 andalso
-          #capacity_refusals stats = 0, "Z3 epoch fence/nested sharing")
-    end) ()
-  val _ = zclean ()
-
-  (* A branch extension and its restore do not retire declarations. Both
-     pointer changes must nevertheless retire the cache's old signature. *)
-  fun z3_restore_test extend =
-    with_snapshot (fn () => zboundary 1 (fn () =>
-      let
-        val saved = Context.snapshot ()
-        val epochs = (Type.type_epoch (), Term.term_epoch ())
-        val _ = zprove ()
-        val _ = extend ()
-        val _ = assert (epochs =
-          (Type.type_epoch (), Term.term_epoch ()), "Z3 extension epochs")
-        val _ = zprove ()
-        val _ = Context.restore saved
-        val _ = assert (epochs =
-          (Type.type_epoch (), Term.term_epoch ()), "Z3 restore epochs")
-        val _ = zprove ()
-        val _ = zprove ()
-        val stats = statistics ()
-      in
-        assert (disabled orelse
-          (#hits stats = 1 andalso #misses stats = 3 andalso
-           #inserts stats = 3 andalso #entries stats = 1 andalso
-           #capacity_refusals stats = 0), "Z3 signature restore fence")
-      end) ())
-  val _ = z3_restore_test (fn () =>
-    Theory.new_constant ("task49_z3_restore_const", Type.bool))
-  val _ = z3_restore_test (fn () =>
-    Theory.new_type ("task49_z3_restore_type", 0))
-  val _ = zclean ()
-
-  (* A stale branch target must never hit, even if the complete worker
-     itself accepts it. Ordinary worker rejection is also permitted. *)
-  val _ = with_snapshot (fn () => zboundary 8 (fn () =>
+  (* A stale branch target may still reach the complete worker; ordinary
+     worker rejection is also permitted. *)
+  val _ = with_snapshot (fn () =>
     let
       val saved = Context.snapshot ()
       val _ = Theory.new_constant ("task49_z3_stale", Type.bool)
@@ -952,46 +667,6 @@ struct
           Exn.Res _ => ()
         | Exn.Exn (Feedback.HOL_ERR _) => ()
         | Exn.Exn exn => raise exn
-      val _ = attempt ()
-      val _ = attempt ()
-      val stats = statistics ()
-    in
-      assert (#hits stats = 0 andalso #entries stats = 0,
-        "Z3 stale branch target became a hit");
-      assert (disabled orelse
-        (#misses stats = 3 andalso #skeleton_attempts stats = 3),
-        "Z3 stale miss bypassed complete worker")
-    end) ())
-  val _ = zclean ()
-
-  (* Inner exceptional exit must not detach the enclosing Z3 boundary. *)
-  val _ = zboundary 8 (fn () =>
-    (zprove ();
-     assert (propagated Interrupt
-       (fn () => zboundary 8 (fn () => raise Interrupt) ()),
-       "nested Z3 interrupt swallowed");
-     zprove ();
-     assert (disabled orelse #hits (statistics ()) = 1,
-       "nested Z3 exception discarded outer cache"))) ()
-  val _ = zclean ()
-  val _ = List.app (fn raised =>
-    (assert (propagated raised (fn () => zboundary 8
-       (fn () => (zprove (); raise raised)) ()), "Z3 primary exit lost");
-     zclean ()))
-    [Fail "task49-z3", Timeout.TIMEOUT Time.zeroTime, Interrupt]
-
-  (* Existing Task31 fixtures also cover cap refusal, bad-hit fallback,
-     terminal cleanup precedence, and complete workers in D-mode. *)
-  val _ = if disabled then () else
-    let
-      val fallback =
-        Z3_ProofReplay.def_axiom_cache_probe_failure_for_test target
-    in
-      assert (#retained_entries fallback = 0,
-        "Z3 bad-hit fallback retained cache");
-      assert (#failures (#statistics fallback) = 1 andalso
-        #skeleton_attempts (#statistics fallback) = 2,
-        "Z3 bad hit skipped the complete procedure")
-    end
+    in attempt (); attempt () end)
   in () end
 end

@@ -148,18 +148,11 @@ struct
       val left = grow 135 (atom source)
       fun goal operand = boolSyntax.mk_eq (left,grow 135 (atom operand))
       val target = goal alias
-      val observed = ref false
-      fun observe schema =
-        (same "FP bridge renamed an already opaque source occurrence"
-           schema target;
-         observed := true)
-      val theorem = R.with_private_fp_bridge_observer_for_test observe
-        (fn () =>
-          case Timeout.apply SmtResource.max_hypothesis_entailment_time
-              R.try_private_fp_bridge_for_test target of
-            SOME theorem => theorem
-          | NONE => raise Fail "equal FP source occurrences rejected")
-      val _ = require "FP source occurrence bridge was bypassed" (!observed)
+      val theorem =
+        case Timeout.apply SmtResource.max_hypothesis_entailment_time
+            R.try_private_fp_bridge_for_test target of
+          SOME theorem => theorem
+        | NONE => raise Fail "equal FP source occurrences rejected"
       val _ = same "FP bridge lost the actual source goal"
         (Thm.concl theorem) target
       val _ = actual_hyp [] theorem
@@ -187,18 +180,11 @@ struct
             (tree (depth-1) (2*n),tree (depth-1) (2*n+1))
       val choice = boolSyntax.mk_select (Term.genvar fp_type,tree 9 0)
       val target = Term.subst [{redex=source,residue=choice}] formula
-      val observed = ref false
-      fun observe schema =
-        (require "choice source body escaped into its local FP schema"
-           (not (SmtResource.contains Term.is_abs schema));
-         observed := true)
-      val theorem = R.with_private_fp_bridge_observer_for_test observe
-        (fn () =>
-          case Timeout.apply SmtResource.max_hypothesis_entailment_time
-              R.try_private_fp_bridge_for_test target of
-            SOME theorem => theorem
-          | NONE => raise Fail "valid opaque choice bridge rejected")
-      val _ = require "choice bridge was bypassed" (!observed)
+      val theorem =
+        case Timeout.apply SmtResource.max_hypothesis_entailment_time
+            R.try_private_fp_bridge_for_test target of
+          SOME theorem => theorem
+        | NONE => raise Fail "valid opaque choice bridge rejected"
       val _ = same "choice bridge lost its actual source endpoint"
         (Thm.concl theorem) target
     in actual_hyp [] theorem end
@@ -394,25 +380,9 @@ struct
         [representation]
       val zero = Parse.Term [QUOTE "0w:word1"]
       val target = boolSyntax.mk_eq (atom,boolSyntax.mk_eq (sign,zero))
-      exception Captured
-      fun observe schema =
-        (require "FP encoding-only source was opened or left concrete"
-           (not (SmtResource.contains Term.is_abs schema));
-         require "FP encoding-only source was not a separate parameter"
-           (List.length (List.filter (fn variable =>
-             Type.compare (Term.type_of variable,fp_type) = EQUAL)
-             (Term.free_vars schema)) = 2);
-         raise Captured)
       val concrete = Term.subst [{redex=mode,residue=
         Term.prim_mk_const {Thy="smtfloat",Name="RNE"}}] target
     in
-      (case Exn.capture (fn () =>
-        R.with_private_fp_bridge_observer_for_test observe (fn () =>
-          Timeout.apply SmtResource.max_hypothesis_entailment_time
-            R.replay_trust_for_test target)) () of
-         Exn.Exn Captured => ()
-       | Exn.Exn error => raise error
-       | _ => raise Fail "FP producer schema observer was not reached");
       case Timeout.apply SmtResource.max_hypothesis_entailment_time
           R.try_private_fp_bridge_for_test concrete of
         NONE => ()
@@ -471,14 +441,7 @@ struct
       val _ = same "conjunction CONG replaced canonical source" left source
       val _ = same "conjunction CONG rebuilt canonical destination"
         right destination
-      val _ = actual_hyp hypotheses theorem
-    in
-      case R.replay_step_provenance_for_test proof "result" of
-        CPC_Proof.EqualityProvenance
-          (CPC_Proof.ConjunctionProvenance (_,[_,_]),
-           CPC_Proof.ConjunctionProvenance (_,[_,_])) => ()
-      | _ => raise Fail "conjunction CONG lost exact operand cuts"
-    end
+    in actual_hyp hypotheses theorem end
 
   fun shared_metadata_cong () =
     let

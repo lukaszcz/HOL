@@ -3,16 +3,12 @@
    ite_elim1/2 and not_ite_elim1/2.
 
    One table of rows (premise text, premise term, expected literals with
-   their operand provenance, or a refusal) is read by three engines:
+   their operand provenance, or a refusal) is read by two engines:
    - term replay (CPC_ProofReplay.replay_root_for_test), here;
    - the graph consumer, here, through
      CPC_GraphProofReplay.check_contradiction_observing, the same entry
      that the string_named_obligations group uses; its CommandEnd events
-     report the literal and provenance that discovery inferred;
-   - the owned Value consumer, in selftest postlude 417, which reads the
-     rows and bindings from here and checks verdicts, dependencies, the
-     recorded OR boundary and refusals (its charged Work is harvested out
-     of tree, not checked). *)
+     report the literal and provenance that discovery inferred. *)
 structure CPC_ClausalEliminationTests =
 struct
   open HolKernel boolLib
@@ -33,27 +29,16 @@ struct
   type literal = {positive : bool,atom : atom}
   (* Refuse carries a substring of the diagnostic. *)
   datatype outcome = Accept of literal list | Refuse of string
-  (* A resolution step that consumes the derived clause: [unit] is
-     assumed refuted, and [result] is what remains. Resolution reads the
-     clause's recorded OR boundary, so it is accepted only when the owned
-     consumer recorded the clause as an OR of its literals. *)
   datatype family = Implication | Equivalence | Conditional
   (* What a row exercises; checks select rows by it, never by label. *)
   datatype case_kind = ValidPremise | AtomicLeafPremise | WrongOperand
-    | NoNegation | PremiseIsT | BadArity | ReversedClause | OrBoundary
-  type follow = {unit : literal,result : literal}
+    | NoNegation | PremiseIsT | BadArity
   type row =
     {label : string,rule : string,family : family,kind : case_kind,
      premise : string,term : term,
-     (* The clause the rule derives from a valid premise, as text: the
-        owned consumer needs a declared conclusion. *)
-     declared : string,
-     (* When present, the outcomes describe this step's result. *)
-     follow : follow option,
      (* NONE: the engine has no such case. Term replay has no bound
         names. *)
-     term_replay : outcome option,graph : outcome option,
-     owned : outcome option}
+     term_replay : outcome option,graph : outcome option}
 
   fun literal_text ({positive,atom={text,...}}:literal) =
     if positive then text else "(not " ^ text ^ ")"
@@ -63,19 +48,9 @@ struct
     if positive then prov else Prov.ApplicationProvenance ("not",[prov])
   fun refutation ({positive,atom}:literal):literal =
     {positive=not positive,atom=atom}
-  (* The literals whose refutation the proof assumes: the clause's own,
-     or the follow-up step's result and then its resolved unit. *)
-  fun final_literals (row:row) lits = case #follow row of
-      SOME {unit,result} => [result,unit]
-    | NONE => lits
-
   (* The clause a rule derives and the provenance the graph consumer
      reports for it: a single literal keeps its own, several are joined
      by an OR node. *)
-  fun clause_text lits = case lits of
-      [] => "false"
-    | [lit] => literal_text lit
-    | _ => "(or " ^ String.concatWith " " (List.map literal_text lits) ^ ")"
   fun clause_term lits = case lits of
       [] => boolSyntax.F
     | _ => boolSyntax.list_mk_disj (List.map literal_term lits)
@@ -143,7 +118,7 @@ struct
       [Implication,Equivalence,Conditional])
 
   (* The diagnostic of each refused shape: the shared worker's, which term
-     replay and the graph consumer report, and the owned consumer's. *)
+     replay and the graph consumer report. *)
   datatype refusal = Wrong | Missing | ReducedToT | Chained
   fun refusal family negated kind =
     let
@@ -160,19 +135,11 @@ struct
       | (Conditional,false,_) => "premise is not a conditional"
       | (Conditional,true,_) => "premise is not a negated conditional"
     end
-  fun owned_refusal family negated kind =
-    case (family,negated,kind) of
-        (_,true,Missing) => "expected negation"
-      | (Implication,true,ReducedToT) => "expected negation"
-      | (Equivalence,true,ReducedToT) => "expected negation"
-      | (Equivalence,_,_) => "expected relation premise"
-      | _ => "incorrect rule operand constructor"
 
-  fun row label kind family rule premise term declared outcome owned : row =
+  fun row label kind family rule premise term outcome : row =
     {label=rule ^ ": " ^ label,rule=rule,family=family,kind=kind,
-     premise=premise,term=term,
-     declared=declared,follow=NONE,term_replay=SOME outcome,
-     graph=SOME outcome,owned=SOME owned}
+     premise=premise,term=term,term_replay=SOME outcome,
+     graph=SOME outcome}
 
   (* The expected literals of a rule over the given operands. *)
   fun rule_literals operands rule =
@@ -200,54 +167,23 @@ struct
           val (premise,premise_term) = wrap (text,term)
           val (wrong_text,wrong_term) = wrap ("p",p)
           val atomic_name = if negated then "not_" ^ bound else bound
-          val declared = clause_text lits
-          fun refuse kind = (Refuse (refusal family negated kind),
-            Refuse (owned_refusal family negated kind))
-          fun row' label kind premise term declared (outcome,owned) =
-            row label kind family rule premise term declared outcome owned
+          fun refuse kind = Refuse (refusal family negated kind)
+          fun row' label kind premise term outcome =
+            row label kind family rule premise term outcome
           val valid = row' "valid premise" ValidPremise premise
-            premise_term declared
-            (Accept lits,Accept lits)
-          (* The owned consumer cannot read the left literal of a negated
-             implication from an atomic leaf. *)
+            premise_term (Accept lits)
           val flat = List.map flatten lits
           val leaf = {label=rule ^ ": atomic premise provenance",rule=rule,
             family=family,kind=AtomicLeafPremise,premise=atomic_name,
-            term=premise_term,declared=declared,
-            follow=NONE,term_replay=NONE,graph=SOME (Accept flat),
-            owned=SOME (if rule = "not_implies_elim1" then
-              Refuse "declared rule endpoint differs" else Accept flat)}
+            term=premise_term,term_replay=NONE,graph=SOME (Accept flat)}
           val wrong = row' "wrong constructor" WrongOperand wrong_text
-            wrong_term declared (refuse Wrong)
-          val missing = row' "missing negation" NoNegation text term declared
+            wrong_term (refuse Wrong)
+          val missing = row' "missing negation" NoNegation text term
             (refuse Missing)
-          val to_t = row' "premise reduced to T" PremiseIsT "true" T "true"
-            (if family = Conditional then (reduced,reduced)
-             else if family = Equivalence andalso not negated then
-               (reduced,Refuse (owned_refusal family negated ReducedToT))
+          val to_t = row' "premise reduced to T" PremiseIsT "true" T
+            (if family = Conditional then reduced
+             else if family = Equivalence andalso not negated then reduced
              else refuse ReducedToT)
-          val reversed = if List.length lits < 2 then [] else
-            [{label=rule ^ ": reversed declared clause",rule=rule,
-              family=family,kind=ReversedClause,premise=premise,
-              term=premise_term,
-              declared=clause_text (List.rev lits),follow=NONE,
-              term_replay=NONE,
-              graph=NONE,
-              owned=SOME (Refuse "declared rule endpoint differs")}]
-          (* The recorded OR boundary: observed by resolving the derived
-             clause against the refutation of its first literal. The rules
-             with a single literal record no boundary to observe (the
-             clause is a literal, whose provenance no accept/refuse
-             decision reads), and neither do the children of the OR (a
-             literal's own provenance is only copied to the result). *)
-          val observed = case lits of
-              [first,second] =>
-                [{label=rule ^ ": recorded OR boundary resolves",rule=rule,
-                  family=family,kind=OrBoundary,premise=premise,
-                  term=premise_term,declared=declared,
-                  follow=SOME {unit=first,result=second},term_replay=NONE,
-                  graph=NONE,owned=SOME (Accept lits)}]
-            | _ => []
           val arity = case family of
               Implication =>
                 let
@@ -257,15 +193,14 @@ struct
                   val lits = List.map flatten (rule_literals
                     {a=a,b=nested,c=a,y=a,n=a} rule)
                 in [row "malformed arity (three operands)" BadArity family rule
-                     text term
-                     (clause_text lits) (Accept lits) (Accept lits)] end
+                     text term (Accept lits)] end
             | Equivalence =>
                 let
                   val (text,term) = wrap ("(= p r q)",
                     boolSyntax.mk_conj (boolSyntax.mk_eq (p,r),
                       boolSyntax.mk_eq (r,q)))
                 in [row' "malformed arity (chained equality)" BadArity text
-                     term declared (refuse Chained)] end
+                     term (refuse Chained)] end
             (* The parser cannot build a conditional with another operand
                count: (ite ..) is checked for exactly three arguments, so
                a malformed ITE arity exists only as a constructed occurrence
@@ -273,8 +208,7 @@ struct
             | Conditional => []
         in
           valid :: leaf :: wrong ::
-          (if negated then [missing] else []) @ [to_t] @ arity @ reversed @
-          observed
+          (if negated then [missing] else []) @ [to_t] @ arity
         end
     in
       List.concat (List.map rows_of (rule_table ops))
@@ -320,75 +254,92 @@ struct
        operand_limit=4096,token_limit=4096},
      special=fn _ => fn _ => NONE,ascribed=fn _ => fn _ => fn _ => NONE}
 
-  (* The proof assumes the premise, assumes the refutation of each literal
-     the proof is expected to end with, infers the clause, applies the
-     row's follow-up step if any, and closes with CONTRA. Without
-     Inferred the steps carry no conclusion, so the graph consumer
-     reports the provenance it inferred (a declared conclusion would
-     replace it). With Declared the conclusions are declared, as the owned
-     consumer requires (the row's clause), and checked against the
-     literals in their exact order. *)
-  datatype conclusions = Inferred | Declared
-  fun proof_text (row:row) lits mode =
+  (* The text with each symbol of [names] replaced by its declared token. *)
+  fun rename names text =
     let
-      val final = final_literals row lits
-      val refuted = List.map refutation final
+      fun delimiter c = Char.isSpace c orelse c = #"(" orelse c = #")"
+      fun symbol word =
+        case List.find (fn (name,_) => name = word) names of
+          SOME (_,token) => token
+        | NONE => word
+      fun flush word acc = if List.null word then acc
+        else symbol (String.implode (List.rev word)) :: acc
+      fun scan [] word acc = flush word acc
+        | scan (c::rest) word acc =
+            if delimiter c then scan rest [] (String.str c :: flush word acc)
+            else scan rest (c::word) acc
+    in String.concat (List.rev (scan (String.explode text) [] [])) end
+
+  (* The proof assumes the premise, assumes the refutation of each literal
+     of the clause, infers the clause and closes with CONTRA. The steps
+     carry no conclusion, so the graph consumer reports the provenance it
+     inferred (a declared conclusion would replace it). *)
+  fun proof_text (row:row) lits =
+    let
+      val refuted = List.map refutation lits
       val names = List.tabulate (List.length refuted,
         fn i => "@a" ^ Int.toString i)
       val assumes = ListPair.map (fn (name,lit) =>
         "(assume " ^ name ^ " " ^ literal_text lit ^ ") ")
         (names,refuted)
-      fun conclusion text = case mode of Declared => text ^ " "
-        | Inferred => ""
-      val step = "(step @clause " ^ conclusion (#declared row) ^
-        ":rule " ^ #rule row ^ " :premises (@input))"
-      val follow = case #follow row of NONE => ""
-        | SOME {result,...} =>
-            " (step @next " ^ conclusion (literal_text result) ^
-            ":rule resolution :premises (@clause @a1))"
-      val last = case #follow row of NONE => "@clause" | SOME _ => "@next"
-      val finish = if List.null final then "" else
-        " (step @done false :rule contra :premises (" ^ last ^ " " ^
-        String.concatWith " " (case #follow row of NONE => names
-          | SOME _ => [List.hd names]) ^ "))"
+      val step = "(step @clause :rule " ^ #rule row ^ " :premises (@input))"
+      val finish = if List.null lits then "" else
+        " (step @done false :rule contra :premises (@clause " ^
+        String.concatWith " " names ^ "))"
     in
       "((assume @input " ^ #premise row ^ ") " ^ String.concat assumes ^
-      step ^ follow ^ finish ^ ")"
+      step ^ finish ^ ")"
     end
 
-  (* The command whose inferred result the graph consumer reports (rows
-     with a follow-up step are not run through it). *)
-  fun observed_serial (row:row) lits =
-    1 + List.length (final_literals row lits)
+  (* The command whose inferred result the graph consumer reports. *)
+  fun observed_serial lits = 1 + List.length lits
 
   fun graph_consumer_with modify (p,q,r) (row:row) lits =
     let
-      val bound = [("p",p),("q",q),("r",r)] @ bindings (p,q,r)
-      val refuted = List.map refutation (final_literals row lits)
+      val refuted = List.map refutation lits
       val graph = G.new () val scope = G.root_scope graph
       val sources = S.new graph scope 4096
         {assumptions= #term row :: List.map literal_term refuted,
          goal=boolSyntax.F}
-      val serial = observed_serial row lits
+      val serial = observed_serial lits
       val inferred = ref NONE
       fun observer (R.CommandEnd {serial=seen,node,provenance}) =
             if seen = serial then
               inferred := SOME (G.representative graph node,provenance)
             else ()
         | observer _ = ()
-      val input = TextIO.openString (proof_text row lits Inferred)
+      (* The parser reads the variables by the query's declared tokens. *)
+      val translation =
+        CPC_CompactReplayTests.cvc_translation (S.original_goal sources)
+      val names = List.mapPartial (fn (name,variable) =>
+        Option.map (fn token => (name,token))
+          (Redblackmap.peek (#tmdict translation,(variable,0))))
+        [("p",p),("q",q),("r",r)]
+      (* A premise bound to one name exists only as parser bindings, never
+         in a query translation: those rows bind the variables and the
+         premises by name. *)
+      val bound = #kind row = AtomicLeafPremise
+      val input = TextIO.openString
+        (if bound then proof_text row lits
+         else rename names (proof_text row lits))
       fun run () =
         let
-          val packet = Q.parse_graph_packet_with_version
-            (graph_options graph scope bound)
-            (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" input
+          val packet = if bound then
+              Q.parse_graph_packet_with_version
+                (graph_options graph scope
+                   ([("p",p),("q",q),("r",r)] @ bindings (p,q,r)))
+                (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" input
+            else Q.parse_graph_translation_packet_with_version
+              (graph_options graph scope []) translation "1.3.4" input
+          fun worker args =
+            CPC_ProofReplay.graph_bounded_worker_with_admission
+              (SmtDatatypeProve.default_admission ()) [] args
           val outcome = Exn.capture (fn () =>
             R.check_contradiction_observing
               {graph=graph,scope=scope,sources=sources,
                proof=modify (SmtLib_GraphProof.proof packet),
                ordinary_limit=4096,template_limit=4096,
-               worker=CPC_ProofReplay.graph_bounded_worker [],
-               force_worker=NONE,observer=observer}) ()
+               worker=worker,force_worker=NONE,observer=observer}) ()
           val _ = SmtLib_GraphProof.close packet
         in outcome end
       val outcome = Exn.capture run ()
@@ -510,7 +461,7 @@ struct
      require (#label row ^ ": graph proof did not close") closed;
      require (#label row ^ ": graph proof used a foreign hypothesis")
        (subset hyps (boolSyntax.mk_neg boolSyntax.F :: #term row ::
-          List.map (literal_term o refutation) (final_literals row lits))))
+          List.map (literal_term o refutation) lits)))
 
   fun check_graph vars (row:row) = case #graph row of
       NONE => ()

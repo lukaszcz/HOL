@@ -1,7 +1,10 @@
-(* Prepared policy executions must fund their complete callback-free
-   native extent. No top-level tests: the selftest runner calls run().
+(* Prepared policy executions run exactly their native rule, return the
+   expected theorem and are refused exactly below their cost; prepared
+   Symmetry realizes binder and cloned-name premises and fixed names keep
+   their Type identity. No top-level tests: the selftest runner calls
+   run().
 
-   The fixture and balance adjustment follow selftest group 278. External
+   The fixture follows selftest group 278. External
    callback order, Primary and caught reentry are covered by groups 35/49;
    these five prepared execution suffixes have no external callback. *)
 structure SmtReplayPrimitiveWorkTests =
@@ -12,13 +15,11 @@ struct
   structure P = SmtReplayProof
   structure NC = SmtReplayNativeContract
   structure RP = SmtReplayResourcePolicy
-  structure O = SmtReplayRuleObservation
   structure R = ReplayRedblackPrivateWork
 
   fun require text yes = if yes then () else raise Fail text
   fun test label action =
     (testutils.tprint label; action (); testutils.OK ())
-  fun charged w = #charged (W.audit_policy w)
   val metadata : RP.semantic_policy =
     {input_limit=RP.Uncapped,output_limit=RP.Uncapped,
      template_limit=RP.Uncapped}
@@ -31,10 +32,10 @@ struct
     let
       fun integers key value (direct,planned) =
         let
-          val dp = R.insert_int (direct,key,allowance)
-          val pp = R.insert_int (planned,key,allowance)
-          val _ = require "ordinary map changed insertion geometry"
-            (R.int_insertion_cost dp = R.int_insertion_cost pp)
+          val pp = R.scope_plan_insert_int
+            (R.new_scope_meter_with_policy
+               {limit=RP.AtMost allowance,charged=ref 0})
+            (planned,key)
           val next = R.put_int (direct,key,value)
           val expected = R.finish_int (planned,pp,value)
           val _ = require "ordinary map changed persistent contents"
@@ -116,15 +117,16 @@ struct
     let
       val s = G.import_with_policy g r RP.Uncapped (Thm.concl proof)
       val v = G.record_opened_view_with_policy g r RP.Uncapped (#node s)
-    in P.record_closed_from_import_with_policy g r
-      {node= #node v,theorem=proof,template_limit=RP.Uncapped,
+    in P.record_closed_from_import g r
+      {node= #node v,theorem=proof,template_limit=8192,
        check_type=fn _ => ()}
     end
 
   fun block w n roots facts =
     let
-      val f = P.prepare_original_realization_frontier_with_policy w
-        {roots=roots,closed_facts=facts,conversions=[]}
+      val f = P.prepare_scoped_original_realization_frontier_with_policy w
+        {frame=SmtReplayOwnedScopeReceipt.root_with_policy w,roots=roots,
+         additional_sources=[],closed_facts=facts,conversions=[]}
       val t = W.with_step w (fn () =>
         P.prepare_owned_realization_tables_with_policy w f)
       val p = W.with_step w (fn () =>
@@ -196,7 +198,11 @@ struct
        Tag.dep_of a = Tag.dep_of b
     end
 
-  fun probe instruction leave = fixture (fn (g,r,w,n) =>
+  val exhausted = "original cumulative work allowance exhausted"
+  (* Spend `spend` inside the execution action, then execute. Returns
+     whether the execution ran. A refusal precedes every native rule and
+     retires the Work; `funded` inspects a successful execution. *)
+  fun attempt instruction spend funded = fixture (fn (g,r,w,n) =>
     let
       val law = fact g r boolTheory.TRUTH
       val t = P.closed_node law
@@ -204,81 +210,172 @@ struct
         boolSyntax.negation)
       val b = block w n [t,opnode] [law]
       val (execute,expected) = prepare w b t opnode law instruction
-      val start = ref (charged w)
-      fun action () =
-        let
-          val _ = case leave of NONE => () | SOME balance =>
-            let
-              val initial = charged w
-              val _ = W.spend_policy w 0
-              val overhead = charged w - initial
-            in case W.remaining_policy w of
-                 RP.AtMost left =>
-                   W.spend_policy w (left-balance-overhead)
-               | _ => raise Fail "lost finite Work"
-            end
-          (* audit is DATA, so checking the balance cannot itself spend. *)
-          val _ = case leave of NONE => () | SOME balance =>
-            require "balance adjustment did not leave the requested Work"
-              (allowance-charged w=balance)
-          val _ = start := charged w
-        in execute () end
       val prior = Count.thm_count ()
-      val (outcome,statistics) = O.with_statistics (fn () =>
-        Exn.capture (fn () => W.with_step w action) ())
-      (* Includes the action's real return, but NOT a later theorem query. *)
-      val cost = charged w - !start
+      val outcome = Exn.capture (fn () => W.with_step w (fn () =>
+        (W.spend_policy w spend;execute ()))) ()
       val after_count = Count.thm_count ()
-      val success = case outcome of
-          Exn.Res edge =>
-            let
-              val rule_count = case instruction of
-                  ReflexiveName => #REFL after_count - #REFL prior
-                | ApplyNamedArgument => #AP_THM after_count - #AP_THM prior
-                | Symmetry => #SYM after_count - #SYM prior
-                | ClosedInst => #INST after_count - #INST prior
-                | Conjunction => #CONJ after_count - #CONJ prior
-              val _ = require "funded execution omitted its native rule"
-                (rule_count=1 andalso #total after_count - #total prior=1
-                 andalso #selected_returns statistics=1 andalso
-                 not (#retired (W.audit_policy w)))
-              (* A policy theorem query is paid separately. Check exact
-                 Goal/Hyp/full Tag on the ample baseline only: querying at
-                 the execution cutoff would wrongly enlarge the tested
-                 extent, after a native effect had occurred. *)
-              val _ = case leave of SOME _ => () | NONE =>
-                let val proof = W.with_step w (fn () => P.theorem b edge)
-                in require "execution changed exact Goal/Hyp/full Tag"
-                  (same_theorem proof expected) end
-            in true end
-        | Exn.Exn (Feedback.HOL_ERR detail) =>
-            (require "Work refusal followed a native effect or lost owner"
-               (Feedback.message_of detail =
-                  "original cumulative work allowance exhausted" andalso
-                #selected_returns statistics=0 andalso
-                after_count=prior andalso #retired (W.audit_policy w));
-             false)
-        | Exn.Exn ReplayRedblackPrivateWork.Limit =>
-            (require "name lookup refusal followed a native effect"
-               (#selected_returns statistics=0 andalso after_count=prior
-                andalso #retired (W.audit_policy w)); false)
-        | Exn.Exn primary => raise primary
-    in (cost,success) end)
+    in case outcome of
+        Exn.Res edge =>
+          let
+            val rule_count = case instruction of
+                ReflexiveName => #REFL after_count - #REFL prior
+              | ApplyNamedArgument => #AP_THM after_count - #AP_THM prior
+              | Symmetry => #SYM after_count - #SYM prior
+              | ClosedInst => #INST after_count - #INST prior
+              | Conjunction => #CONJ after_count - #CONJ prior
+            val _ = require "funded execution omitted its native rule"
+              (rule_count=1 andalso #total after_count - #total prior=1
+               andalso not (SmtTestWork.retired w))
+          in funded (w,b,edge,expected);true end
+      | Exn.Exn (Feedback.HOL_ERR detail) =>
+          (require "Work refusal followed a native effect or kept Work"
+             (Feedback.message_of detail=exhausted andalso
+              after_count=prior andalso SmtTestWork.retired w);
+           false)
+      | Exn.Exn ReplayRedblackPrivateWork.Limit =>
+          (require "name lookup refusal followed a native effect"
+             (after_count=prior andalso SmtTestWork.retired w);
+           false)
+      | Exn.Exn primary => raise primary
+    end)
 
-  fun check instruction =
+  fun probe instruction = ignore (attempt instruction 0
+    (fn (w,b,edge,expected) =>
+      let
+        (* A policy theorem query is paid separately. *)
+        val proof = W.with_step w (fn () => P.theorem b edge)
+      in require "execution changed exact Goal/Hyp/full Tag"
+        (same_theorem proof expected) end))
+
+  (* The largest prior spend that still funds the execution leaves no
+     Work after it, one unit less leaves exactly one unit, and one unit
+     more is refused (by the execution, or by the spend itself when the
+     preparation already paid the whole execution). *)
+  fun cutoff instruction =
     let
-      val (cost,success) = probe instruction NONE
-      val _ = require "ample baseline failed or had negative execution charge"
-        (success andalso cost>=0)
-      fun verify balance =
-        let val (paid,succeeded) = probe instruction (SOME balance)
-        in require "prepared execution changed its complete funded cutoff"
-          (succeeded=(balance>=cost) andalso
-           (not succeeded orelse paid=cost))
+      fun funds spend = attempt instruction spend (fn _ => ())
+      fun search low high = if high-low <= 1 then low else
+        let val middle = (low+high) div 2
+        in if funds middle then search middle high else search low middle
         end
-      fun sweep balance = if balance>cost+1 then () else
-        (verify balance; sweep (balance+1))
-    in sweep 0 end
+      val _ = require "ample execution was refused" (funds 0)
+      val most = search 0 (allowance+1)
+      fun refuses_one w = (W.spend_policy w 1;false)
+        handle Feedback.HOL_ERR detail =>
+          Feedback.message_of detail=exhausted
+      val exact = attempt instruction most (fn (w,_,_,_) =>
+        require "funded execution left Work behind" (refuses_one w))
+      val under = attempt instruction (most-1) (fn (w,_,_,_) =>
+        require "execution charge depends on the balance"
+          (not (refuses_one w) andalso refuses_one w))
+    in require "prepared execution changed its funded cutoff"
+      (exact andalso under andalso not (funds (most+1))) end
+
+  (* The block CPC replay freezes for the int Work route, rooted at a
+     variable of Type ty. *)
+  fun named_block ty action =
+    let
+      val g = G.new ()
+      val r = G.root_scope g
+      val s = S.new g r 10000 {goal=boolSyntax.T,assumptions=[]}
+      val w = W.begin s {limits=
+        {input_limit=5,output_limit=1,template_limit=10000},
+        work_limit=5000000}
+      val outcome = Exn.capture (fn () =>
+        let
+          val node = #node (G.import g r 10000
+            (Term.mk_var ("primitive_work_operand",ty)))
+          val b = W.with_step w (fn () =>
+            P.freeze_owned_realization_tables_plan w
+              (P.prepare_owned_realization_tables w
+                (P.prepare_original_realization_frontier_with_extras w
+                  {roots=[node],additional_sources=[],closed_facts=[],
+                   conversions=[]})))
+        in action (g,w,b,node) end) ()
+      val work_cleanup = Exn.capture (fn () => W.close w) ()
+      val scope_cleanup = Exn.capture (fn () => G.close_scope g r) ()
+    in case outcome of
+         Exn.Exn primary => raise primary
+       | Exn.Res value =>
+           (Exn.release work_cleanup;Exn.release scope_cleanup;value)
+    end
+
+  (* Symmetry over a checked premise: a closed binder, a clone of a block
+     name, shadowed same-name binders or an INST_TYPE binder. *)
+  fun symmetry ty premise_of = named_block ty (fn (_,w,b,node) =>
+    let
+      val (premise,proof) = W.with_step w (fn () =>
+        let val premise = premise_of (P.name b node)
+            val edge = P.execute_primitive w
+              (P.prepare_primitive w b P.Symmetry [P.checked b premise])
+        in (premise,P.theorem b edge) end)
+    in require "symmetry changed exact Goal/Hyp/full Tag"
+      (same_theorem proof (Thm.SYM premise) andalso
+       not (SmtTestWork.retired w)) end)
+
+  (* Fixed-name Type identity: the block name keeps the node's own Type,
+     and its REFL is exactly REFL of that name. *)
+  fun authentic_type () =
+    let fun nested 0 = Type.bool
+          | nested n = Type.mk_type ("fun",[Type.bool,nested (n-1)])
+    in named_block (nested 8) (fn (g,w,b,node) =>
+      let
+        val (variable,proof) = W.with_step w (fn () =>
+          let val variable = P.name b node
+              val edge = P.execute_primitive w
+                (P.prepare_primitive w b (P.ReflexiveName node) [])
+          in (variable,P.theorem b edge) end)
+      in require "authentic identity changed its Type or endpoint"
+        (Portable.pointer_eq (Term.type_of variable,G.type_of g node)
+         andalso same_theorem proof (Thm.REFL variable) andalso
+         not (SmtTestWork.retired w)) end)
+    end
+  (* A distinct but equal Type of the block name still has a fixed SYM. *)
+  val distinct_type = Type.mk_vartype "'primitive_distinct"
+  fun distinct_clone name =
+    let val clone = Term.mk_var (#1 (Term.dest_var name),
+          Type.mk_vartype "'primitive_distinct")
+    in require "clone shares the block name's Type"
+         (not (Portable.pointer_eq (Term.type_of name,Term.type_of clone)));
+       Thm.REFL clone end
+  (* The checked gate refuses a block name at a wrong Type. *)
+  fun wrong_type () = named_block Type.bool (fn (_,w,b,node) =>
+    let
+      val refused = (W.with_step w (fn () =>
+          let val name = #1 (Term.dest_var (P.name b node))
+              val wrong = Term.mk_var (name,Type.mk_type
+                ("fun",[Type.bool,Type.bool]))
+          in ignore (P.checked b (Thm.REFL wrong)) end);NONE)
+        handle Feedback.HOL_ERR err => SOME (Feedback.message_of err)
+    in require "wrong Type entered the fixed proof block"
+      (refused=SOME "unowned compact variable" andalso
+       SmtTestWork.retired w) end)
+  (* Preparation keeps its owning action's own exception. *)
+  exception Primary of unit ref
+  fun keeps_primary () = named_block Type.bool (fn (_,w,b,node) =>
+    let
+      val token = ref ()
+      val kept = (W.with_step w (fn () =>
+          (ignore (P.prepare_primitive w b (P.ReflexiveName node) []);
+           raise Primary token));false)
+        handle Primary actual => Portable.pointer_eq (actual,token)
+    in require "fixed preparation replaced Primary or kept Work"
+      (kept andalso SmtTestWork.retired w) end)
+
+  fun identity name ty =
+    let val v = Term.mk_var (name,ty) in Term.mk_abs (v,v) end
+  fun closed_binder _ = Thm.REFL (identity "primitive_bound" Type.bool)
+  fun cloned_name name =
+    let val clone = Term.mk_var (Term.dest_var name)
+    in require "clone is the block name itself"
+         (not (Portable.pointer_eq (name,clone)));
+       Thm.REFL clone end
+  fun shadowed _ =
+    let val a = Term.mk_var ("primitive_shadow",Type.alpha)
+        val c = Term.mk_var ("primitive_shadow",Type.bool)
+    in Thm.REFL (Term.mk_abs (a,Term.mk_abs (c,c))) end
+  fun instantiated _ = Thm.INST_TYPE [{redex=Type.alpha,residue=Type.bool}]
+    (Thm.REFL (identity "primitive_lazy" Type.alpha))
 
   fun run () =
     let
@@ -286,16 +383,35 @@ struct
         (Count.counting_thms true;
          test "Ordinary fixed tables retain exact later plan costs"
            ordinary_tables;
-         test "Prepared named REFL funds its complete native extent"
-           (fn () => check ReflexiveName);
-         test "Prepared named AP_THM funds its complete native extent"
-           (fn () => check ApplyNamedArgument);
-         test "Prepared policy symmetry funds its complete native extent"
-           (fn () => check Symmetry);
-         test "Prepared closed named INST funds its complete native extent"
-           (fn () => check ClosedInst);
-         test "Prepared policy boolean funds its complete native extent"
-           (fn () => check Conjunction))) ()
+         test "Prepared named REFL executes its exact native rule"
+           (fn () => probe ReflexiveName);
+         test "Prepared named AP_THM executes its exact native rule"
+           (fn () => probe ApplyNamedArgument);
+         test "Prepared policy symmetry executes its exact native rule"
+           (fn () => probe Symmetry);
+         test "Prepared closed named INST executes its exact native rule"
+           (fn () => probe ClosedInst);
+         test "Prepared policy boolean executes its exact native rule"
+           (fn () => probe Conjunction);
+         test "Prepared executions are refused exactly below their cost"
+           (fn () => List.app cutoff
+              [ReflexiveName,ApplyNamedArgument,Symmetry,ClosedInst,
+               Conjunction]);
+         test "Symmetry realizes a closed binder premise"
+           (fn () => symmetry Type.bool closed_binder);
+         test "Symmetry realizes an equal-name cloned premise"
+           (fn () => symmetry Type.bool cloned_name);
+         test "Symmetry realizes shadowed same-name binders"
+           (fn () => symmetry Type.bool shadowed);
+         test "Symmetry realizes an INST_TYPE binder premise"
+           (fn () => symmetry Type.bool instantiated);
+         test "Fixed-name REFL keeps the authentic Type" authentic_type;
+         test "Distinct equal Type reaches the fixed SYM"
+           (fn () => symmetry distinct_type distinct_clone);
+         test "Checked gate refuses a block name at a wrong Type"
+           wrong_type;
+         test "Fixed preparation keeps the owning action's exception"
+           keeps_primary)) ()
       val _ = Count.counting_thms false
     in Exn.release outcome end
 end

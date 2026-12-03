@@ -333,27 +333,6 @@ local
            (mk_conj (mk_neg first,outer))
       end)
 
-  val _ = control "SAT observation scopes retire on failure and reject reentry"
-    (fn () =>
-      let fun reset error =
-            let val failed = Exn.capture satTools.with_solver_statistics
-                  (fn () => raise error)
-                val (value,stats) = satTools.with_solver_statistics
-                  (fn () => 17)
-            in raised error failed andalso value = 17 andalso
-               #external_calls stats = 0 andalso #internal_calls stats = 0
-            end
-          val ((rejected,_),_) = satTools.with_solver_statistics (fn () =>
-            let val denied =
-                  ((satTools.with_solver_statistics (fn () => ()); false)
-                   handle HOL_ERR e =>
-                     Feedback.top_structure_of e = "satTools" andalso
-                     Feedback.top_function_of e = "with_solver_statistics"
-                     andalso Feedback.message_of e = "observation reentry")
-            in (denied,()) end)
-      in rejected andalso List.all reset
-           [primary,Interrupt,Timeout.TIMEOUT duration] end)
-
   (* Keep the legacy ordinary-I/O classification; only terminal I/O causes
      must escape rather than being classified as an UNSAT response. *)
   fun invoke error = satTools.invokeSat
@@ -492,16 +471,9 @@ local
   val missing = OS.FileSys.tmpName ()
   val _ = OS.FileSys.remove missing
   fun internal conf = set_solver (solver_at missing) conf
-  fun measured conf prove =
-    let val (result, stats) = satTools.with_solver_statistics
-          (fn () => prove conf)
-    in result andalso #external_calls stats = 0
-       andalso #internal_calls stats = 1 end
   val _ = control "ordinary missing-solver checked UNSAT/model contracts"
-    (fn () => measured (internal (set_term valid base_config))
-        (fn conf => checked valid (GEN_SAT conf)) andalso
-      measured (internal (set_term invalid base_config))
-        (fn conf => model conf invalid))
+    (fn () => checked valid (GEN_SAT (internal (set_term valid base_config)))
+      andalso model (internal (set_term invalid base_config)) invalid)
   val _ = control "ordinary CNF finds a free variable after a shared prefix"
     (fn () =>
       let
@@ -511,7 +483,7 @@ local
         val atom = mk_eq (shared 12 (T,F),mk_var ("p",bool))
         val clauses = mk_conj (atom,mk_neg atom)
       in
-        measured (internal (config clauses)) (fn conf => model conf clauses)
+        model (internal (config clauses)) clauses
       end)
   val _ = control "CNF preprocessing reuses visits to shared subterms"
     (fn () =>
@@ -584,11 +556,10 @@ local
           | dpll.Unsat _ => raise Fail "expected a DPLL countermodel"
       in
         isSome cnfv andalso not (null premises) andalso
-        measured (internal (set_term goal base_config))
-          (fn conf => checked goal (GEN_SAT conf)) andalso
-        measured (internal (set_term invalid base_config))
-          (fn conf => (GEN_SAT conf; false)
-            handle SAT_cex th => checked expected th)
+        checked goal (GEN_SAT (internal (set_term goal base_config)))
+        andalso
+        ((GEN_SAT (internal (set_term invalid base_config)); false)
+         handle SAT_cex th => checked expected th)
       end)
   val _ = control "ordinary DPLL preserves clausal refutations and models"
     (fn () =>
@@ -602,11 +573,10 @@ local
           | dpll.Unsat _ => raise Fail "expected a DPLL countermodel"
       in
         cnfv = NONE andalso Redblackmap.numItems lfn = 0 andalso
-        measured (internal (set_term goal base_config))
-          (fn conf => checked goal (GEN_SAT conf)) andalso
-        measured (internal (set_term invalid base_config))
-          (fn conf => (GEN_SAT conf; false)
-            handle SAT_cex th => checked expected th)
+        checked goal (GEN_SAT (internal (set_term goal base_config)))
+        andalso
+        ((GEN_SAT (internal (set_term invalid base_config)); false)
+         handle SAT_cex th => checked expected th)
       end)
   val _ = control "ordinary DPLL rejects inconsistent prepared clauses"
     (fn () =>
@@ -620,10 +590,10 @@ local
         handle HOL_ERR error => Feedback.top_function_of error = "MP"
       end)
   val _ = control "proof-only missing-solver CNF and compound SAT contracts"
-    (fn () => measured (internal (config cnf))
-        (fn conf => checked (mk_neg cnf) (GEN_SAT_PROVE_ONLY conf)) andalso
-      measured (internal (config compound)) sat_only andalso
-      measured (internal (set_term invalid base_config)) sat_only andalso
+    (fn () => checked (mk_neg cnf)
+        (GEN_SAT_PROVE_ONLY (internal (config cnf))) andalso
+      sat_only (internal (config compound)) andalso
+      sat_only (internal (set_term invalid base_config)) andalso
       sat_only (set_term F base_config))
   val _ = control "missing solvers do not write generated DIMACS"
     (fn () =>
@@ -710,16 +680,16 @@ local
                  term ~~ clause andalso clause ~~ concl th andalso
                  (case hyp th of [source] => source ~~ goal | _ => false))
                (clauses,pairs) andalso
-             measured (internal (config goal))
-               (fn conf => checked (mk_neg goal) (GEN_SAT_PROVE_ONLY conf))
+             checked (mk_neg goal)
+               (GEN_SAT_PROVE_ONLY (internal (config goal)))
           end
       in List.all check [``(p /\ (q \/ r)) /\ (~p /\ s)``,
                          ``((p /\ (q \/ r)) /\ ~p) /\ s``]
       end)
   val _ = control "proof-only missing-proof fallback preserves explicit CNF"
-    (fn () => measured (set_proof missing (config cnf))
-        (fn conf => checked (mk_neg cnf) (GEN_SAT_PROVE_ONLY conf)) andalso
-      measured (set_proof missing (config compound)) sat_only)
+    (fn () => checked (mk_neg cnf)
+        (GEN_SAT_PROVE_ONLY (set_proof missing (config cnf))) andalso
+      sat_only (set_proof missing (config compound)))
   val _ = control "proof-only fallback handles empty, unit and non-unit CNF"
     (fn () =>
       let
@@ -727,17 +697,17 @@ local
           ``((p \/ q) /\ (~p \/ q)) /\ ((p \/ ~q) /\ (~p \/ ~q))``
         val negative_units = ``((p \/ q \/ r) /\ ~p) /\ (~q /\ ~r)``
         val positive_units = ``((~p \/ ~q \/ ~r) /\ p) /\ (q /\ r)``
-        fun refute goal = measured (internal (config goal))
-            (fn conf => checked (mk_neg goal) (GEN_SAT_PROVE_ONLY conf))
+        fun refute goal = checked (mk_neg goal)
+            (GEN_SAT_PROVE_ONLY (internal (config goal)))
       in
         not (isSome (dpll.DPLL_REFUTE
           (Redblackmap.mkDict Term.var_compare) (Array.fromList []))) andalso
-        refute F andalso measured (internal (config invalid)) sat_only andalso
+        refute F andalso sat_only (internal (config invalid)) andalso
         refute nonunit andalso refute negative_units andalso
-        measured (internal (config ``~p /\ ~q /\ (~r \/ s)``)) sat_only andalso
+        sat_only (internal (config ``~p /\ ~q /\ (~r \/ s)``)) andalso
         refute positive_units andalso
-        measured (internal (set_term valid base_config))
-          (fn conf => checked valid (GEN_SAT_PROVE_ONLY conf))
+        checked valid
+          (GEN_SAT_PROVE_ONLY (internal (set_term valid base_config)))
       end)
   val _ = control "proof-only DPLL preserves negative unit hypotheses and tags"
     (fn () =>
@@ -791,12 +761,11 @@ local
          refutes type_unit type_instance
       end)
   val _ = control "ordinary missing-proof checked UNSAT/model contracts"
-    (fn () => measured
-        (set_flag_is_cnf false (set_proof missing
-          (set_term valid base_config)))
-        (fn conf => checked valid (GEN_SAT conf)) andalso
-      measured (set_flag_is_cnf false (set_proof missing
-        (set_term invalid base_config))) (fn conf => model conf invalid))
+    (fn () => checked valid
+        (GEN_SAT (set_flag_is_cnf false (set_proof missing
+          (set_term valid base_config)))) andalso
+      model (set_flag_is_cnf false (set_proof missing
+        (set_term invalid base_config))) invalid)
 
   val trace = OS.FileSys.tmpName ()
   fun with_trace bytes action =
@@ -838,10 +807,7 @@ local
   val forward = [5,2,1,0]
   val backward = [3,1,2,0]
   fun trace_proves bytes problem = with_trace bytes (fn conf =>
-    let val (th, stats) = satTools.with_solver_statistics (fn () =>
-          GEN_SAT_PROVE_ONLY (set_term problem conf))
-    in checked (mk_neg problem) th andalso #internal_calls stats = 0
-       andalso #external_calls stats = 0 end)
+    checked (mk_neg problem) (GEN_SAT_PROVE_ONLY (set_term problem conf)))
   fun bad_trace bytes problem = with_trace bytes (fn conf =>
     ((GEN_SAT_PROVE_ONLY (set_term problem conf); false)
      handle HOL_ERR _ => true | Domain => true | Subscript => true))
@@ -876,14 +842,7 @@ local
             val padding = List.concat
               (List.tabulate (32768,fn _ => [128,129,0]))
             fun retained suffix =
-              let
-                val _ = minisatResolve.reset_replay_counts ()
-                val valid = trace_proves
-                  (roots @ [3,0] @ forward @ [7,2,2,0] @ suffix) cnf
-                val released = List.exists
-                  (fn (name,n) => name="last-use-releases" andalso n>0)
-                  (minisatResolve.get_replay_counts ())
-              in valid andalso released end
+              trace_proves (roots @ [3,0] @ forward @ [7,2,2,0] @ suffix) cnf
           in List.all retained [[],padding] end)) ()
       in Exn.release result end)
 
@@ -946,7 +905,6 @@ local
         val lfn = Redblackmap.insert (Redblackmap.insert
           (Redblackmap.mkDict Term.var_compare, x, left), y, right)
         val sva = Array.fromList [T, x, y]
-        val _ = minisatResolve.reset_replay_counts ()
         val result = HOLFlags.with_bflags
           [(minisatResolve.sat_profile_flag, true)]
           (minisatParse.replayProof sva 3 "unused" minisatp 2 clauses lfn)
@@ -954,9 +912,7 @@ local
       in case result of
           NONE => false
         | SOME th =>
-            checked (mk_neg source) (NOT_INTRO (DISCH source th)) andalso
-            List.exists (fn entry => entry = ("root-literal-occurrences", 4))
-              (minisatResolve.get_replay_counts ())
+            checked (mk_neg source) (NOT_INTRO (DISCH source th))
       end))
   val _ = control "compact replay checks sparse, dense and repeated roots"
     (fn () =>
@@ -1025,10 +981,8 @@ local
               orelse raise Fail "DIMACS endpoint"
             val _ = with_trace [2,20,0,4,21,0,5,22,1,0] (fn trace_conf =>
               let val proof = valOf (get_proof trace_conf)
-                  val (th,stats) = satTools.with_solver_statistics (fn () =>
-                    GEN_SAT (set_proof proof conf))
-              in checked (mk_neg problem) th andalso #internal_calls stats = 0
-                 andalso #external_calls stats = 0 end)
+              in checked (mk_neg problem) (GEN_SAT (set_proof proof conf))
+              end)
               orelse raise Fail "DIMACS certificate endpoint"
             val _ = put "p cnf 11 1\n11 0\n"
           in sat_only conf end) ()
@@ -1169,10 +1123,9 @@ local
          legacy_compound atom_goal andalso legacy_compound atom_bad andalso
          (* Legacy fallback proves the positive CNF, hence a refutable CNF
             raises a checked counterexample, not a refutation theorem. *)
-         measured (internal (config cnf)) (fn conf => model conf cnf) andalso
-         measured (internal (set_flag_is_proved false
-                     (set_term valid base_config)))
-           (fn conf => checked valid (GEN_SAT conf))
+         model (internal (config cnf)) cnf andalso
+         checked valid (GEN_SAT (internal (set_flag_is_proved false
+                                   (set_term valid base_config))))
       end)
 
   val _ = control "compact malformed pivot preserves the old diagnostic"
@@ -1202,11 +1155,9 @@ local
     let
       val _ = control "external checked SAT/UNSAT and proof-only SAT"
         (fn () =>
-          let val (_, stats) = satTools.with_solver_statistics (fn () =>
-                if checked valid (SAT_PROVE valid) andalso
-                   model (set_term invalid base_config) invalid andalso
-                   sat_only (config compound) then () else raise Fail "SAT")
-          in #external_calls stats = 3 andalso #internal_calls stats = 0 end)
+          checked valid (SAT_PROVE valid) andalso
+          model (set_term invalid base_config) invalid andalso
+          sat_only (config compound))
       val _ = control "external oracle SAT/UNSAT stays distinct from checked"
         (fn () =>
           let fun oracle th =

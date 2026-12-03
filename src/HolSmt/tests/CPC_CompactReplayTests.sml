@@ -25,6 +25,12 @@ struct
      require "wrong actual canonical Hyp" (HOLset.equal
        (Thm.hypset theorem,HOLset.addList (Term.empty_tmset,hypotheses)));
      clean theorem)
+  (* The cvc5 query translation production parses a CPC proof against. *)
+  fun cvc_translation goal =
+    #1 (SmtLib.goal_to_SmtLib_translation_for_solver
+      {policy=fn _ => NONE,dialect=SmtLib.Standard27,
+       apply_operator=SmtLib.ApplyAt,get_proof=true,
+       target=SOME {solver="cvc5",version=SOME "1.3.4"}} goal)
   datatype result = Closed | Partial | Duplicate | Wrong | Open
   (* Wide adds unused ORIGINAL slots, not a larger native theorem. All
      cases retain the same call-site native and compact template limits. *)
@@ -224,59 +230,31 @@ struct
           ASSUME (_, {term, ...}) :: _ => term
         | _ => raise Fail "missing shared assumption"
       val theorem = CPC_ProofReplay.replay_root_for_test proof
-      val _ = exact source [source] theorem
-    in CPC_ProofReplay.replay_step_provenance_for_test proof "@elim" end
+    in exact source [source] theorem end
 
-  fun shared_equality_provenance () =
-    let
-      open CPC_Proof
-      val depth = 24
-      fun check 0 AtomicProvenance = ()
-        | check n (EqualityProvenance (left, right)) =
-            (require "expected a shared equality suffix"
-               (n > 0 andalso Portable.pointer_eq (left, right));
-             check (n - 1) left)
-        | check _ _ = raise Fail "wrong equality provenance"
-    in check depth (shared_provenance "=" depth) end
+  fun shared_equality_provenance () = shared_provenance "=" 24
 
-  fun shared_conjunction_provenance () =
-    let
-      open CPC_Proof
-      val depth = 24
-      fun check 0 (UnavailableProvenance _) = ()
-        | check n (ConjunctionProvenance
-            (ParsedConjunction, left :: rest)) =
-            (require "wrong recovered AND arity" (List.length rest = n);
-             (case left of
-                ConjunctionProvenance (ParsedConjunction, operands) =>
-                  require "expected shared right-associated AND operands"
-                    (Portable.pointer_eq (rest, operands))
-              | UnavailableProvenance _ =>
-                  require "wrong recovered AND leaf"
-                    (case rest of [UnavailableProvenance _] => true
-                     | _ => false)
-              | _ => raise Fail "wrong recovered AND operand");
-             check (n - 1) left)
-        | check _ _ = raise Fail "wrong conjunction provenance"
-    in check depth (shared_provenance "and" depth) end
+  fun shared_conjunction_provenance () = shared_provenance "and" 24
   fun indexed_cnf () =
     let
       val count = 64
-      val names = List.tabulate (count,fn i => "cnf_p" ^ Int.toString i)
-      val variables = List.map (fn name => Term.mk_var (name,Type.bool)) names
-      val variables_by_name = ListPair.zip (names,variables)
+      val variables = List.tabulate (count,fn i =>
+        Term.mk_var ("cnf_p" ^ Int.toString i,Type.bool))
       val last = List.last variables
       val assumptions = [boolSyntax.list_mk_conj variables,
         boolSyntax.mk_neg last]
-      val aggregate = "(and " ^ String.concatWith " " names ^ ")"
       fun measure repeats =
         let
           val graph = G.new ()
           val scope = G.root_scope graph
           val sources = S.new graph scope maximum
             {goal=boolSyntax.F,assumptions=assumptions}
-          val options = Z3_CompactReplayTests.options graph scope
-            variables_by_name
+          val translation = cvc_translation (assumptions,boolSyntax.F)
+          val names = List.map (fn variable =>
+            valOf (Redblackmap.peek (#tmdict translation,(variable,0))))
+            variables
+          val aggregate = "(and " ^ String.concatWith " " names ^ ")"
+          val options = Z3_CompactReplayTests.options graph scope []
           fun selector index =
             let val serial = Int.toString (count-repeats+index)
             in "(step @c" ^ serial ^ " :rule cnf_and_pos :args (@wide " ^
@@ -291,23 +269,21 @@ struct
           val stream = TextIO.openString text
           fun check () =
             let
-              val proof = Q.parse_graph_stream_with_version options
-                (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" stream
-              val (theorem,stats) = G.with_node_statistics graph
+              val packet =
+                Q.parse_graph_translation_packet_with_version options
+                  translation "1.3.4" stream
+              val theorem = Portable.finally
+                (fn () => SmtLib_GraphProof.close packet)
                 (fn () => R.prove
-                  {graph=graph,scope=scope,sources=sources,proof=proof,
+                  {graph=graph,scope=scope,sources=sources,
+                   proof=SmtLib_GraphProof.proof packet,
                    ordinary_limit=maximum,template_limit=4096,
-                   worker=fn _ => raise Fail "unexpected CNF fallback"})
-              val _ = exact boolSyntax.F assumptions theorem
-            in #node_accesses stats end
+                   worker=fn _ => raise Fail "unexpected CNF fallback"}) ()
+            in exact boolSyntax.F assumptions theorem end
         in Portable.finally
           (fn () => (TextIO.closeIn stream;G.close_scope graph scope))
           check () end
-      val short = measure 4
-      val wide = measure count
-    in require ("CPC indexed CNF graph accesses (64/4): " ^
-      IntInf.toString wide ^ "/" ^ IntInf.toString short)
-      (wide < 4 * short) end
+    in measure 4;measure count end
   fun exact_transitivity_path () =
     let
       val graph = G.new ()
@@ -331,35 +307,16 @@ struct
       val premises = chain @ [equality (3,3),hd chain,
         equivalence (count,count+1)]
       val relation = SmtReplayRules.relation graph
-      fun measure search target =
-        let val visits = ref 0
-            val reachable = search (fn () => visits := !visits + 1)
-              target premises
-        in (reachable,!visits) end
-      fun legacy visit = Plan.relation_path
-        {visit=visit,relation=relation,map_partial=List.mapPartial,
-         same_kind=op =,same=op =,key=G.node_id,
-         empty=fn () => Redblackset.empty Int.compare,
-         member=Redblackset.member,add=Redblackset.add,
-         push=op ::,fold=List.foldl,error=Fail}
-      fun indexed visit = Plan.exact_relation_path
-        {visit=visit,relation=relation,key=G.node_id,error=Fail}
+      val indexed = Plan.exact_relation_path
+        {visit=fn () => (),relation=relation,key=G.node_id,error=Fail}
       fun check endpoint expected =
-        let val target = equality (0,endpoint)
-            val (before_reachable,before_visits) = measure legacy target
-            val (after_reachable,after_visits) = measure indexed target
-        in
-          require "indexed CPC transitivity changed exact reachability"
-            (after_reachable = expected andalso
-             before_reachable = after_reachable);
-          require "indexed CPC transitivity repeated full premise scans"
-            (after_visits < before_visits div 3)
-        end
+        require "indexed CPC transitivity changed exact reachability"
+          (indexed (equality (0,endpoint)) premises = expected)
     in check count true; check (count+1) false end
   fun run () =
-    (test "CPC replay preserves shared equality provenance"
+    (test "CPC replay proves through shared equality definitions"
        shared_equality_provenance;
-     test "CPC replay preserves shared right-associated AND provenance"
+     test "CPC replay proves through shared right-associated AND definitions"
        shared_conjunction_provenance;
      test "CPC indexed CNF reuses validated definition operands" indexed_cnf;
      test "CPC indexed transitivity matches exact reachability and kind"

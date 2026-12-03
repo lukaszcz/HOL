@@ -78,20 +78,66 @@ struct
                    end;
                    Thm.REFL left)
               | procedure _ = raise Fail "wrong input arity"
-            val result = A.prove graph scope
+            val result = A.prove_admitted graph scope
               {inputs=[node,node],template_limit=limit,
-               observe=fn _ => (),procedure=procedure}
+               observe=fn _ => (),procedure=fn _ => procedure}
         in exact (boolSyntax.mk_eq (original,original)) []
              (#theorem result) end
     in List.app check expressions end)
+
+  (* The production CPC graph replay with the bounded workers, over the
+     original Sources and without preprocessing. *)
+  fun cpc_replay {graph,scope,sources,proof} =
+    CPC_GraphProofReplay.prove_admitted_using
+      {graph=graph,scope=scope,sources=sources,proof=proof,
+       preprocessing=NONE,work=NONE,clause_worker=NONE,
+       ordinary_limit=SmtResource.max_bv_replay_term_nodes,
+       template_limit=SmtResource.max_bv_replay_term_nodes,
+       worker=fn admit =>
+         CPC_ProofReplay.graph_bounded_worker_with_admission admit [],
+       force_worker=SOME (CPC_ProofReplay.graph_bounded_force_worker [])}
+  (* Parse CPC proof text against the production cvc5 translation of
+     (assumptions,goal) and pass its proof to use. Each atom of the text
+     named in names stands for the token emitted for that term. *)
+  fun with_cpc_proof graph scope (assumptions,goal) names text use =
+    let
+      val (translation,_) = SmtLib.goal_to_SmtLib_translation_for_solver
+        {policy=fn _ => NONE,dialect=SmtLib.Standard27,
+         apply_operator=SmtLib.ApplyAt,get_proof=true,
+         target=SOME {solver="cvc5",version=SOME "1.3.4"}}
+        (assumptions,goal)
+      fun token term =
+        case Redblackmap.foldl (fn ((emitted,_),name,found) =>
+            if Term.aconv emitted term then SOME name else found) NONE
+            (#tmdict translation) of
+          SOME name => name
+        | NONE => raise Fail ("no emitted token: " ^ term_to_string term)
+      fun atom name = case Lib.assoc1 name names of
+          SOME (_,term) => token term
+        | NONE => name
+      fun delimiter c = Char.isSpace c orelse c = #"(" orelse c = #")"
+      fun scan (i,start,pieces) =
+        let val piece = atom (String.substring (text,start,i-start))
+        in if i = size text then String.concat (rev (piece::pieces))
+           else if delimiter (String.sub (text,i)) then
+             scan (i+1,i+1,String.str (String.sub (text,i))::piece::pieces)
+           else scan (i+1,start,pieces) end
+      val stream = TextIO.openString (scan (0,0,[]))
+      fun replay () =
+        let val packet = Q.parse_graph_translation_packet_with_version
+              (Z3_CompactReplayTests.options graph scope []) translation
+              "1.3.4" stream
+        in Portable.finally (fn () => SmtLib_GraphProof.close packet)
+             (fn () => use (SmtLib_GraphProof.proof packet)) () end
+    in Portable.finally (fn () => TextIO.closeIn stream) replay () end
 
   fun negatives () = with_graph (fn graph => fn scope =>
     let
       val original = ``(x:int) = 1``
       val node = import graph scope original
-      fun run procedure = ignore (A.prove graph scope
+      fun run procedure = ignore (A.prove_admitted graph scope
         {inputs=[node],template_limit=limit,observe=fn _ => (),
-         procedure=procedure})
+         procedure=fn _ => procedure})
       val _ = require "false rigid source assignment accepted"
         (refuses (fn () => run (fn [term] =>
           Z3_ProofReplay.arith_prove_for_test term
@@ -103,17 +149,17 @@ struct
         (refuses (fn () => run (fn _ => Thm.REFL ``foreign:int``)))
       val bound = ``\u:int. u + x``
       val binder = import graph scope bound
-      val result = A.prove graph scope
+      val result = A.prove_admitted graph scope
         {inputs=[binder],template_limit=limit,observe=fn _ => (),
-         procedure=fn [term] =>
+         procedure=fn _ => fn [term] =>
            (require "bounded binder syntax was hidden"
               (Term.is_abs term andalso disjoint [bound] [term]);Thm.REFL term)
            | _ => raise Fail "arity"}
       val _ = exact (boolSyntax.mk_eq (bound,bound)) [] (#theorem result)
       val beta = ``(\u:int. u + 1) x = x + 1``
-      val result = A.prove graph scope
+      val result = A.prove_admitted graph scope
         {inputs=[import graph scope beta],template_limit=limit,
-         observe=fn _ => (),procedure=fn [term] =>
+         observe=fn _ => (),procedure=fn _ => fn [term] =>
            Library.arith_prove_with_cases term
            | _ => raise Fail "arity"}
       val _ = exact beta [] (#theorem result)
@@ -125,22 +171,22 @@ struct
       val beta = boolSyntax.mk_eq
         (Term.mk_comb (Term.mk_abs (collision,
            intSyntax.mk_plus (collision,x)),``0:int``),x)
-      val result = A.prove graph scope
+      val result = A.prove_admitted graph scope
         {inputs=[import graph scope beta],template_limit=limit,
-         observe=fn _ => (),procedure=fn [term] =>
+         observe=fn _ => (),procedure=fn _ => fn [term] =>
            Library.arith_prove_with_cases term
            | _ => raise Fail "arity"}
       val _ = exact beta [] (#theorem result)
       val calls = ref 0
       fun counted _ = (calls := !calls+1;boolTheory.TRUTH)
       val _ = require "over-limit arithmetic ran its procedure"
-        (refuses (fn () => ignore (A.prove graph scope
+        (refuses (fn () => ignore (A.prove_admitted graph scope
           {inputs=[node],template_limit=1,observe=fn _ => (),
-           procedure=counted})) andalso !calls=0)
+           procedure=fn _ => counted})) andalso !calls=0)
       val sentinel = "arithmetic observer sentinel"
-      val raised = ((ignore (A.prove graph scope
+      val raised = ((ignore (A.prove_admitted graph scope
         {inputs=[node],template_limit=limit,
-         observe=fn _ => raise Fail sentinel,procedure=counted});false)
+         observe=fn _ => raise Fail sentinel,procedure=fn _ => counted});false)
         handle Fail message => message=sentinel)
     in require "arithmetic observer error was retried or replaced"
          (raised andalso !calls=0) end)
@@ -191,9 +237,9 @@ struct
         (paid := !paid+amount;
          require "repeated shared annotations exhausted original Work"
            (!paid <= 10000000))
-      val result = A.prove graph scope
+      val result = A.prove_admitted graph scope
         {inputs=[node,node],template_limit=limit,observe=observe,
-         procedure=fn [left,right] =>
+         procedure=fn _ => fn [left,right] =>
            (calls := !calls+1;
             require "large annotations changed shared arithmetic operands"
               (Portable.pointer_eq (left,right));
@@ -225,9 +271,10 @@ struct
       val node = #node (G.retain_source graph scope term)
       val called = ref false
       val refused =
-        ((ignore (A.prove graph scope
+        ((ignore (A.prove_admitted graph scope
            {inputs=[node],template_limit=limit,observe=fn _ => (),
-            procedure=fn _ => (called := true;boolTheory.TRUTH)});false)
+            procedure=fn _ => fn _ =>
+              (called := true;boolTheory.TRUTH)});false)
          handle Feedback.HOL_ERR actual => type_tree_refusal actual)
       val _ = require "binder Type limit changed its refusal or ran worker"
         (refused andalso not (!called))
@@ -254,18 +301,18 @@ struct
              List.all (fn node => List.exists (fn other => node=other) actual)
                expected)
         | NONE => raise Fail "arithmetic dependencies became unknown"
-      val result = A.prove graph scope
+      val result = A.prove_admitted graph scope
         {inputs=[goal],template_limit=limit,observe=fn _ => (),
-         procedure=fn terms => (two_names terms;
+         procedure=fn _ => fn terms => (two_names terms;
            Library.arith_prove_with_cases (hd terms))}
       val _ = dependencies [rigid,generated] (#node result)
       val binder = import graph scope ``\u:int. u + x``
       fun check frame direct reversed =
         let
           val inputs = if reversed then [direct,binder] else [binder,direct]
-          val result = A.prove graph frame
+          val result = A.prove_admitted graph frame
             {inputs=inputs,template_limit=limit,observe=fn _ => (),
-             procedure=fn terms =>
+             procedure=fn _ => fn terms =>
                let val _ = two_names terms
                    val direct = List.nth (terms,if reversed then 0 else 1)
                    val original = List.nth (terms,if reversed then 1 else 0)
@@ -306,9 +353,9 @@ struct
       fun check expected input =
         let
           val calls = ref 0
-          val result = A.prove graph scope
+          val result = A.prove_admitted graph scope
             {inputs=[input],template_limit=limit,observe=fn _ => (),
-             procedure=fn [term] =>
+             procedure=fn _ => fn [term] =>
                (calls := !calls+1;
                 require "distinct identities INSIDE binder were merged"
                   (HOLset.numItems (Term.FVL [term] Term.empty_tmset)=
@@ -352,9 +399,9 @@ struct
         (Term.rator (Term.rator ``(x:int) = y``))
       val goal = G.application graph scope
         (G.application graph scope (equality,application),rhs)
-      val result = A.prove graph scope
+      val result = A.prove_admitted graph scope
         {inputs=[goal],template_limit=limit,observe=fn _ => (),
-         procedure=fn [term] => Library.arith_prove_with_cases term
+         procedure=fn _ => fn [term] => Library.arith_prove_with_cases term
            | _ => raise Fail "arity"}
     in exact ``(\u:int. u + 1) x = x + 1`` [] (#theorem result) end)
 
@@ -618,32 +665,29 @@ struct
       val work = W.begin sources
         {limits={input_limit=limit,output_limit=limit,template_limit=limit},
          work_limit=10000000}
-      val options = Z3_CompactReplayTests.options graph scope
+      val theorem = with_cpc_proof graph scope (assumptions,boolSyntax.F)
         [("x",``x:int``),("y",``y:int``)]
-      val stream = TextIO.openString
         "((assume @p0 (<= x y)) (assume @p1 (< y x)) \
         \(step @law (or (not (<= x y)) (not (< y x))) :rule arith) \
         \(step @part (not (< y x)) :rule resolution \
         \:premises (@law @p0)) \
         \(step @done false :rule resolution :premises (@part @p1)))"
-      val proof = Q.parse_graph_stream_with_version options
-        (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" stream
-      val preprocessing = SmtLib_GraphPreprocess.discover_from_sources
-        graph scope sources
-        {import_limit=limit,revisit=false,check_type=fn _ => (),
-         conversion=fn _ => NONE}
-      val theorem =
-        CPC_GraphProofReplay.prove_admitted_using
-        {graph=graph,scope=scope,sources=sources,
-          preprocessing=SOME preprocessing,work=SOME work,
-          proof=proof,ordinary_limit=limit,template_limit=limit,
-          worker=fn admit =>
-            CPC_ProofReplay.graph_bounded_worker_with_admission admit [],
-          clause_worker=SOME (fn admit =>
-            CPC_ProofReplay.graph_bounded_worker_with_clause_admitted
-              admit work []),
-          force_worker=NONE}
-      val _ = TextIO.closeIn stream val _ = W.close work
+        (fn proof =>
+          let val preprocessing = SmtLib_GraphPreprocess.discover_from_sources
+                graph scope sources
+                {import_limit=limit,revisit=false,check_type=fn _ => (),
+                 conversion=fn _ => NONE}
+          in CPC_GraphProofReplay.prove_admitted_using
+            {graph=graph,scope=scope,sources=sources,
+              preprocessing=SOME preprocessing,work=SOME work,
+              proof=proof,ordinary_limit=limit,template_limit=limit,
+              worker=fn admit =>
+                CPC_ProofReplay.graph_bounded_worker_with_admission admit [],
+              clause_worker=SOME (fn admit =>
+                CPC_ProofReplay.graph_bounded_worker_with_clause_admitted
+                  admit work []),
+              force_worker=NONE} end)
+      val _ = W.close work
     in exact boolSyntax.F assumptions theorem end)
 
   fun z3_cases () =
@@ -782,10 +826,10 @@ struct
                arguments=[],law=law}))) end
     in check (equation zero);check (equation other) end)
 
-  (* Generic rule names must not restore native-name equality or grant
-     definition authority to arithmetic holes. Pair generic rejections with
-     valid requests through BOTH local producers, so unsupported dispatch or
-     resource refusal cannot masquerade as an identity check. *)
+  (* Generic rule names must not restore native-name equality for
+     arithmetic holes. Pair generic rejections with valid requests through
+     the local producer, so unsupported dispatch or resource refusal cannot
+     masquerade as an identity check. *)
   fun z3_generic_identity_type (native,zero_term) =
     with_graph (fn graph => fn root =>
     let
@@ -832,9 +876,6 @@ struct
         (fn theorem => {definitions=[],theorem=theorem})
         (Z3_ProofReplay.graph_bounded_local_law graph []
           (proof variables) request)
-      fun recorded variables request =
-        Z3_ProofReplay.graph_bounded_recorded_local_law graph scope limit []
-          (proof variables) request
       fun declines action =
         (case action () of NONE => true | SOME _ => false)
         handle Conv.UNCHANGED => true
@@ -908,44 +949,7 @@ struct
            (declines (fn () => produce (request "quant_inst"
              (disj (neg universal) (app (app predicate rigid) other))
              [] [rigid]))))
-      val _ = List.app check
-        [("compatibility",compatibility []),("recorded",recorded [])]
-      (* Only the actual visible SolverFlexible declaration may authorize
-         state_define. An unused same-native declaration must not replace it
-         in either list order; a listed rigid node is still rigid. *)
-      fun introduction node = request "intro_def" (eq node zero) [] []
-      fun rejects_definition message variables node =
-        require message (declines (fn () =>
-          recorded variables (introduction node)))
-      val _ = rejects_definition
-        "rigid intro-def borrowed same-native flexible authority"
-        [flexible,unused] rigid
-      val _ = rejects_definition "listing rigid vars granted authority"
-        [rigid] rigid
-      val _ = rejects_definition "listing generated vars granted authority"
-        [other] other
-      val _ = rejects_definition "unlisted flexible target gained authority"
-        [unused] flexible
-      fun defines variables node =
-        let val request = introduction node
-            val target = #target request
-        in case recorded variables request of
-          NONE => raise Fail "actual flexible intro-def was refused"
-        | SOME {definitions,theorem} =>
-            (require "intro-def recorded another declaration's graph ID"
-               (definitions = [target]);
-             require "intro-def lost its actual flexible endpoint"
-               (case R.operands graph boolSyntax.equality 2
-                   (hd definitions) of
-                  SOME [left,right] => left=node andalso right=zero
-                | _ => false);
-             exact (G.representative graph
-               (R.implication graph scope [target] target)) [] theorem)
-        end
-      val _ = defines [flexible] flexible
-      val _ = List.app (fn variables =>
-        (defines variables flexible;defines variables unused))
-        [[flexible,unused],[unused,flexible]]
+      val _ = check ("compatibility",compatibility [])
       val _ = G.close_scope graph instance_scope
       val _ = G.close_scope graph binder_scope
       val _ = G.close_scope graph scope

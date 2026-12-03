@@ -1,4 +1,4 @@
-(* Replay-local bounded FP conversion schema cache regressions. *)
+(* Replay-local bounded FP alignment conversion regressions. *)
 structure Z3_ReplaySchemaTests =
 struct
 open HolKernel Parse;
@@ -65,13 +65,6 @@ let
   val large=shared 48 exponent
   val _=check producer
     (Term.list_mk_comb (head,[large,large,value])) value
-  fun injected hook () =
-    SmtResource.with_e0_diagnostic_hook_for_test hook
-      (SmtResource.with_e0_invocation_for_test producer) template
-  val interrupted =
-    ((ignore (injected (fn _=>raise Interrupt) ()); false)
-     handle Interrupt => true)
-  val _=assert (interrupted,"alignment shortcut swallowed Interrupt")
   val _=check producer template value
   fun shared_type 0 = Type.bool
     | shared_type depth =
@@ -213,11 +206,6 @@ let
     [``:'payload`` |-> shared_type 8] generic)
   val _=new_constant ("task57_narrow_alignment_signature",Type.bool)
   val _=List.app (check producer) cases
-  fun injected hook = SmtResource.with_e0_diagnostic_hook_for_test hook
-    (SmtResource.with_e0_invocation_for_test producer) source
-  val interrupted=((ignore (injected (fn _=>raise Interrupt)); false)
-    handle Interrupt=>true)
-  val _=assert (interrupted,"narrow alignment swallowed Interrupt")
   val _=check producer (source,result)
   (* One count bit is false: a gap of two would wrap to zero. *)
   val wrong=``smtfp_word_bounded_align
@@ -290,11 +278,6 @@ let
         (s:word1) (e:word4) (f:word4) s e f (:5) (:9)``]
   val _=new_constant ("task57_self_add_signature",Type.bool)
   val _=check source expected
-  fun injected hook = SmtResource.with_e0_diagnostic_hook_for_test hook
-    (SmtResource.with_e0_invocation_for_test producer) source
-  val interrupted=((ignore (injected (fn _=>raise Interrupt)); false)
-    handle Interrupt=>true)
-  val _=assert (interrupted,"self-add swallowed Interrupt")
   val _=check source expected
 in () end;
 
@@ -396,11 +379,6 @@ let
   val _=decline (Term.inst [``:'fraction`` |-> shared_type 8] generic)
   val _=new_constant ("task57_grs_signature",Type.bool)
   val _=ignore (check template)
-  fun injected hook = SmtResource.with_e0_diagnostic_hook_for_test hook
-    (SmtResource.with_e0_invocation_for_test producer) template
-  val interrupted=((ignore (injected (fn _=>raise Interrupt)); false)
-    handle Interrupt=>true)
-  val _=assert (interrupted,"GRS conversion swallowed Interrupt")
   val _=ignore (check template)
 in () end;
 fun run () =

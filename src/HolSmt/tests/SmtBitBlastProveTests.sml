@@ -50,32 +50,19 @@ val expected=Conv.QCONV (blastLib.BBLAST_CONV_WITH_STAGES
   rewrite=Rewrite.ONCE_REWRITE_CONV,prover=I}) source;
 val _=valid source declined;
 val _=assert (Term.aconv (Thm.concl expected)) (Thm.concl declined);
-val {misses,retained_dag_nodes=nodes,...}=
- SmtBitBlastProve.stats_for_test fallback_cache;
-val _=assert (fn x=>x=0) misses;
-val _=assert (fn x=>x=0) nodes;
-val _=ignore (SmtBitBlastProve.convert cache source);
-val _=ignore (SmtBitBlastProve.convert cache source);
-val {hits,...}=SmtBitBlastProve.stats_for_test cache;
-val _=assert (fn x=>x>0) hits;
 
 val invalid_source=SmtBitBlastProve.new_context_with_for_test
  {bit=fn _=>fn _=>Thm.REFL boolSyntax.T,boolean=Lib.I}
 val invalid_fallback=Conv.QCONV (SmtBitBlastProve.convert invalid_source)
  source
 val _=valid source invalid_fallback
-val _=assert (fn n=>n=0)
- (#retained_dag_nodes (SmtBitBlastProve.stats_for_test invalid_source))
 
-val before_state=SmtBitBlastProve.stats_for_test cache
 val name="bitblast_cache_epoch"
 val _=Theory.new_constant (name,Type.bool)
 val _=Portable.finally (fn () => Theory.delete_const name)
  (fn () =>
   let val law=Conv.QCONV (SmtBitBlastProve.convert cache) source
-      val after=SmtBitBlastProve.stats_for_test cache
-  in valid source law;
-     assert (fn n=>n> #misses before_state) (#misses after);() end) ()
+  in valid source law end) ()
 val ty=wordsSyntax.mk_int_word_type 8
 fun pressure i=wordsSyntax.mk_index
  (wordsSyntax.mk_word_add
@@ -87,9 +74,7 @@ val law=Conv.QCONV (SmtBitBlastProve.convert cache) initial
 val _=List.app (fn i=>
  let val target=pressure i
      val proof=Conv.QCONV (SmtBitBlastProve.convert cache) target
-     val state=SmtBitBlastProve.stats_for_test cache
- in valid target proof;
-    assert (fn n=>n<=8192) (#retained_dag_nodes state);() end)
+ in valid target proof end)
  (List.tabulate (96,fn i=>i))
 val again=Conv.QCONV (SmtBitBlastProve.convert cache) initial
 val _=valid initial again

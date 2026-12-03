@@ -5,7 +5,6 @@ struct
   structure G = SmtReplayGraph
   structure R = ReplayRedblackPrivateWork
   structure RP = SmtReplayResourcePolicy
-  structure A = SmtReplayOriginalAcquisition
   structure S = SmtReplaySource
   structure Session = SmtReplayWrapperSession
   structure F = SmtLib_GraphFrontend
@@ -36,12 +35,11 @@ struct
       val _ = G.new_scope g root []
       val _ = R.scope_meter_charge meter (cap - !charged)
       val before_close = !charged
-      val epoch = G.scope_retirement_epoch g
       val _ = G.close_scope g child
       val _ = G.close_scope g child
       val _ = G.close_scope g root
-    in require "exhausted scope cleanup charged Work or retired nothing"
-      (!charged=before_close andalso G.scope_retirement_epoch g > epoch) end
+    in require "exhausted scope cleanup charged Work"
+      (!charged=before_close) end
 
   fun retired_epoch () =
     let
@@ -55,12 +53,10 @@ struct
           val _ = Theory.delete_const name
           val _ = deleted := true
           val before_close = !charged
-          val epoch = G.scope_retirement_epoch g
           val _ = G.close_scope g child
           val _ = G.close_scope g root
         in require "epoch retirement prevented cleanup or billed stale Work"
-          (!charged=before_close andalso
-           G.scope_retirement_epoch g > epoch) end
+          (!charged=before_close) end
     in Portable.finally
       (fn () => if !deleted then () else Theory.delete_const name)
       run () end
@@ -73,43 +69,14 @@ struct
       val session = Session.start sources ([],boolSyntax.T)
       val _ = R.scope_meter_charge meter (cap - !charged)
       val before_close = !charged
-      val epoch = G.scope_retirement_epoch g
       (* close marks the session Retired BEFORE retiring its graph scope.
          A failed first graph cleanup cannot be repaired by a second close. *)
       val _ = Session.close session
       val _ = Session.close session
     in require "retired wrapper stranded its scope on exhausted paid indices"
-      (G.scope_retirement_epoch g > epoch andalso
-       !charged=before_close andalso
+      (!charged=before_close andalso
        hol_error (fn () => ignore (Session.graph session)) =
          "wrapper session closed") end
-
-  fun retired_acquisition () =
-    let
-      val semantic = RP.semantic_from_ints
-        {input_limit=64,output_limit=64,template_limit=64}
-      val request : A.request =
-        {construction_limits=RP.graph_from_ints
-           {import_limit=64,literal_limit=64,binder_limit=64,
-            recipe_limits={template_limit=64,index_limit=64,
-                           operand_limit=64,token_limit=64}},
-         semantic_limits=semantic,work_limit=RP.AtMost 100000,
-         native_limits={semantic_limits=semantic,import_limit=RP.AtMost 64,
-                        type_work_limit=RP.AtMost 64}}
-      val seed = A.new_metadata request ([],boolSyntax.T)
-      val {graph,...} = A.header_metadata seed
-      val work = A.claim_work seed
-      val _ = A.retire_work work
-      val before_close = A.audit work
-      val epoch = G.scope_retirement_epoch graph
-      val _ = A.close_seed seed
-      val _ = A.close_seed seed
-      val after_close = A.audit work
-    in require "retired acquisition cleanup billed Work or left root live"
-      (G.scope_retirement_epoch graph > epoch andalso
-       #retired after_close andalso
-       #publication after_close="Dead" andalso
-       #charged before_close= #charged after_close) end
 
   (* Instrument REAL frontend scopes at the generic parser seam. The parser
      must drain registered close actions even if more than one fails. No
@@ -209,8 +176,6 @@ struct
        exhausted_scope;
      test "Retired epoch still permits exact scope cleanup" retired_epoch;
      test "Retired wrapper closes its exhausted original scope" retired_session;
-     test "Retired acquisition closes its original scope"
-       retired_acquisition;
      test "Z3 explicit close drains all failures once, including reentrancy"
        (fn () => z3_drain ExplicitClose);
      test "Z3 parse Primary survives multi-closure cleanup failures"

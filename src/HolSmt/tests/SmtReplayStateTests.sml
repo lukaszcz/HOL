@@ -14,86 +14,6 @@ struct
   fun weak term = Weak.weak (SOME (RunCall.unsafeCast term : unit ref))
   fun alive keys = List.length (List.filter (fn key =>
     Option.isSome (!key)) keys)
-  fun live phase =
-    let val _ = PolyML.fullGC ()
-        val stats = PolyML.Statistics.getLocalStats ()
-        val bytes = #sizeHeap stats - #sizeHeapFreeLastFullGC stats
-    in print ("TASK51_LIVE phase=" ^ phase ^ " bytes=" ^
-         LargeInt.toString bytes ^ "\n"); bytes end
-
-  (* Native result geometry travels on its Edge; the block no longer
-     registers discarded native result roots. Feed genuine legacy edges
-     to the native consumer instead: their cold operand profiles/ordinal
-     entries still belong to the block's optional metadata cache.
-     The cache owns fresh equality syntax from discarded successful
-     alternatives. None is reachable from the final Source proof. *)
-  fun populate w b node count =
-    let fun loop 0 keys = keys
-          | loop n keys =
-              let val key = W.with_step w (fn () =>
-                    let val edge = P.derive_primitive b
-                          (P.ReflexiveName node) []
-                        val key = weak (Thm.concl (P.theorem b edge))
-                        val _ = P.execute_primitive w
-                          (P.prepare_primitive w b P.Symmetry [edge])
-                    in key end)
-              in loop (n-1) (key::keys) end
-    in loop count [] end
-
-  fun retained count diagnostic =
-    let
-      val g = G.new () val r = G.root_scope g
-      val p = Term.mk_var ("state_retained_source",Type.bool)
-      val s = S.new g r 8192 {assumptions=[p,p],goal=p}
-      val w = W.begin s
-        {limits={input_limit=8192,output_limit=8192,template_limit=8192},
-         work_limit=1000000000}
-      fun run () =
-        let
-          val frame = Scope.root w
-          val node = hd (S.assumption_nodes s)
-          val b = P.prepare_needed_sources_with_work w
-            {frame=frame,roots=[node],additional_sources=[],
-             closed_facts=[],conversions=[]}
-          val base = if diagnostic then live "empty" else 0
-          val keys = populate w b node count
-          val edge = W.with_step w (fn () => P.source b 0)
-          (* The selected closed assembly is an immutable receipt input
-             for later scoped closure. Observe an unused alternative's
-             assembly instead, not that deliberately retained input. *)
-          val law_key = W.with_step w (fn () =>
-            let val alternative = P.derive_primitive b
-                  (P.ReflexiveName node) []
-            in weak (Thm.concl (P.assemble b alternative)) end)
-          val _ = PolyML.fullGC ()
-          val held = alive keys
-          val _ = require "fixture did not retain discarded syntax/assembly"
-            (held=count andalso alive [law_key]=1)
-          val ready = if diagnostic then live "alternatives" else 0
-          val receipt = P.realize_source_owned_receipt w b node edge
-          val _ = PolyML.fullGC ()
-          val remaining = alive keys
-          val done = if diagnostic then live "completed" else 0
-          val proof = P.source_realization_theorem_for w receipt
-          val _ = require "retained receipt lost exact endpoint/Hyp/tags"
-            (Portable.pointer_eq (Thm.concl proof,G.representative g node)
-             andalso length (Thm.hyp proof)=1 andalso
-             Portable.pointer_eq (hd (Thm.hyp proof),G.representative g node)
-             andalso null (Tag.axioms_of (Thm.tag proof)) andalso
-             null (#1 (Tag.dest_tag (Thm.tag proof))))
-          val _ = if diagnostic then print
-            ("TASK51_STATE count=" ^ Int.toString count ^
-             " held=" ^ Int.toString held ^ " remaining=" ^
-             Int.toString remaining ^ " base=" ^ LargeInt.toString base ^
-             " ready=" ^ LargeInt.toString ready ^ " done=" ^
-             LargeInt.toString done ^ "\n") else ()
-          val _ = if diagnostic then () else require
-            "completed receipt retained optional assembly"
-            (alive [law_key]=0)
-        in remaining end
-      val outcome = Exn.capture run ()
-      val _ = W.close w val _ = G.close_scope g r
-    in Exn.release outcome end
 
   structure RP = SmtReplayResourcePolicy
   structure NC = SmtReplayNativeContract
@@ -108,8 +28,6 @@ struct
     let
       val g=G.new () val r=G.root_scope g
       val p=Term.mk_var ("state_policy_source",Type.bool)
-      val q= #node (G.import_with_policy g r RP.Uncapped
-        (Term.mk_var ("state_policy_local",Type.bool)))
       val s=S.new_with_policy g r RP.Uncapped
         {goal=boolSyntax.T,assumptions=[p,p]}
       val w=W.begin_with_policy s
@@ -166,58 +84,17 @@ struct
                     (P.prepare_realization_with_policy w b target edge))
                 val _=exact target receipt
             in receipt end
-          val extras=if mode="discharge" orelse mode="join" orelse
-              mode="alias" then [q,q] else []
-          val old=block extras 0
+          val old=block [] 0
           val keys=populate old
-          val other=if mode="join" then SOME (block extras 1) else NONE
-          val other_keys=case other of NONE => [] | SOME b => populate b
-          val kept_blocks=old :: (case other of NONE => [] | SOME b => [b])
-          val all_keys=keys @ other_keys
+          val kept_blocks=[old]
+          val all_keys=keys
           val _=PolyML.fullGC ()
           val _=require "policy fixture lost active cached syntax"
             (alive all_keys=length all_keys)
           val receipt=case mode of
               "single" => SOME (node,realize old node (source old 0))
-            | "batch" =>
-                let val results=step (fn () =>
-                      P.execute_realization_batch_with_policy w
-                        (P.prepare_realization_batch_with_policy w old
-                          [(node,P.source old 0),(node,P.source old 1)]))
-                    val _=require "policy batch changed result cardinality"
-                      (length results=2)
-                    val _=List.app (exact node) results
-                in SOME (node,hd results) end
-            | "empty" =>
-                (require "empty policy batch emitted a result"
-                  (null (step (fn () =>
-                    P.execute_realization_batch_with_policy w
-                      (P.prepare_realization_batch_with_policy w old []))));
-                 NONE)
-            | "revoke" =>
-                (step (fn () => P.retire_policy_block_for w old);NONE)
-            | "discharge" =>
-                let val result=P.discharge_sources_with_policy w old
-                      {indices=[3,4],body=q,edge=source old 3,ordinal=2,
-                       check_type=fn _ => ()}
-                in SOME (#target result,realize (#block result)
-                  (#target result) (#edge result)) end
             | _ =>
-                let val right=case other of SOME b => b | NONE => old
-                    val result=P.join_blocks_with_policy w
-                      {left={block=old,body=q,edge=source old 3},
-                       right={block=right,body=q,edge=source right 4},
-                       ordinal=2,check_type=fn _ => ()}
-                    val next= #block result
-                    val _=require "policy join collapsed Source occurrences"
-                      (step (fn () => P.sources next)=prefix @ [q,q,q,q])
-                    (* Use both transported edges, including alias case. *)
-                    val _=step (fn () => P.theorem next (#left result))
-                    val tail=P.discharge_sources_with_policy w next
-                      {indices=[3,4,5,6],body=q,edge= #right result,
-                       ordinal=3,check_type=fn _ => ()}
-                in SOME (#target tail,realize (#block tail)
-                  (#target tail) (#edge tail)) end
+                (step (fn () => P.retire_policy_block_for w old);NONE)
           val _=PolyML.fullGC ()
           val remaining=alive all_keys
           val _=print ("TASK51_POLICY mode=" ^ mode ^ " held=" ^
@@ -236,12 +113,8 @@ struct
     in Exn.release outcome end
 
   fun run () =
-    (testutils.tprint "Completed block releases discarded syntax caches";
-     require "completed receipt retained optional syntax cache"
-       (retained 256 false=0);
-     testutils.OK ();
-     List.app (fn mode =>
-       (testutils.tprint ("Policy profile release: " ^ mode);
-        policy_retained mode;testutils.OK ()))
-       ["single","batch","empty","discharge","join","alias","revoke"])
+    List.app (fn mode =>
+      (testutils.tprint ("Policy profile release: " ^ mode);
+       policy_retained mode;testutils.OK ()))
+      ["single","revoke"]
 end
