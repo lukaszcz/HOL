@@ -1358,10 +1358,12 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
          mergeUnsafe,initialFormulasOf,initialBranchOf,
          cleanupRun} = searchWorkers
 
-    (* A function, not a worker: a record field cannot be polymorphic.  The
-       plain build's inert checkpoint makes it [List.length]. *)
+    val measured = case instrumentation of Stats => false | On _ => true
+
     fun lengthAt mark values =
-      lengthMeasured (fn () => checkpointAt mark) values
+      if measured then
+        lengthMeasured (fn () => checkpointAt mark) values
+      else List.length values
 
     (* Measured search still polls while visiting each pending branch. *)
     val branchCountAt =
@@ -1449,11 +1451,17 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               let
                 val _ = checkpointAt mark
                 val pattern = #pattern rule
-                val rule_vars = addVarsAt mark (pattern, [])
+                val compatible = ruleHasCompatibleMajor rule formula
+                (* Measured attempts retain the pattern's checkpoints
+                   even when the major cannot match. *)
+                val rule_vars =
+                  if compatible orelse measured then
+                    addVarsAt mark (pattern, [])
+                  else []
                 val _ = checkpointAt mark
                 val _ = noteAttempt ()
               in
-                if not (ruleHasCompatibleMajor rule formula) then
+                if not compatible then
                   deeper other
                 else if not
                      (unifyAt mark
@@ -1665,29 +1673,33 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                   fun exhausted () =
                     if updated then next () else backtrack choices
 
-                  (* Reordering is not free: it is the one part of a safe
-                     rule that commits, so it is priced like an
-                     instantiating safe rule and a branch can afford only
-                     as many reorderings as its remaining depth pays
-                     for. *)
-                  val retry_lim = lim' - instantiationPenalty rule_count
-
                   (* Sibling branches that share an unbound variable are
                      not independent: whichever is attempted first decides
                      the variable and the other inherits that decision.
                      Both orders are equally safe, so which sibling leads
                      is a genuine choice, and on failure the split is
                      retried with each of the others leading. *)
-                  fun retry [] = exhausted ()
-                    | retry (index :: rest) =
+                  fun retry _ [] = exhausted ()
+                    | retry retry_lim (index :: rest) =
                         (case blastRule.rotatePremises index rule of
-                             NONE => retry rest
+                             NONE => retry retry_lim rest
                            | SOME variant =>
                                (rollbackAt unified;
                                 preserve
-                                  (fn PRV => SOME (fn () => retry rest)
+                                  (fn PRV =>
+                                        SOME (fn () => retry retry_lim rest)
                                     | _ => NONE)
                                   (fn () => descend retry_lim variant)))
+
+                  (* A branch pays for reordering out of its remaining
+                     depth, at the same price as an instantiating safe
+                     rule. *)
+                  fun retry_split () =
+                    let val retry_lim = lim' - instantiationPenalty rule_count
+                    in
+                      if retry_lim < 0 then exhausted ()
+                      else retry retry_lim (sharedLeads prems)
+                    end
                 in
                   if contraposing then
                     prv
@@ -1699,10 +1711,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                           assumptions = assumptions} :: brs)
                   else
                     preserve
-                      (fn PRV =>
-                            SOME (fn () =>
-                              if retry_lim < 0 then exhausted ()
-                              else retry (sharedLeads prems))
+                      (fn PRV => SOME retry_split
                         | _ => NONE)
                       (fn () => descend lim' rule)
                 end

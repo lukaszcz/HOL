@@ -389,6 +389,32 @@ val _ =
 
 val _ =
   check
+    ("a prepared graph keeps its first path after indexing",
+     fn () =>
+       let
+         fun fact left right = Thm.ASSUME (long_order_edge left right)
+         val chain = List.rev (List.tabulate (30, fn i => fact i (i + 1)))
+         val first = [fact 30 31, fact 31 32]
+         val later = [fact 30 33, fact 33 32, fact 30 32]
+         val facts = Thm.ASSUME long_order_axiom :: chain @ first @ later
+         val contexts = orderData.contexts_unmetered facts
+         val prepare = orderSolve.prepare_using contexts facts
+         (* A reversed chain needs the index before it reaches its end. *)
+         val reverse_target = long_order_edge 0 30
+         val warm = prepare reverse_target
+         val revisit = prepare reverse_target
+         val target = long_order_edge 30 32
+         val reused = prepare target
+         val ordinary = orderSolve.prove_using contexts facts target
+       in
+         Term.aconv (Thm.concl revisit) reverse_target andalso
+         Lib.list_eq Term.aconv (Thm.hyp warm) (Thm.hyp revisit) andalso
+         Term.aconv (Thm.concl reused) target andalso
+         Lib.list_eq Term.aconv (Thm.hyp ordinary) (Thm.hyp reused)
+       end)
+
+val _ =
+  check
     ("distinct sources in one graph keep their own first proof paths",
      fn () =>
        let

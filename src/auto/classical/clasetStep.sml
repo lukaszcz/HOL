@@ -788,11 +788,9 @@ fun try_rule note_skip policy mode origin node pos
             rule_validation normalized_rule supplied_thms data target
     val old_params = #params (clasetGoal.goal_at node pos)
     fun child_eigens ({params, ...} : clasetGoal.cgoal) =
-      map (fst o dest_var)
-        (List.filter
-          (fn parameter =>
-            not (tmem parameter old_params))
-          params)
+      (* Both child constructors append fresh parameters to the input. *)
+      if Portable.pointer_eq (params, old_params) then []
+      else map (fst o dest_var) (List.drop (params, length old_params))
     val new_eigens = map child_eigens children
     val created = #metas fresh
     val (original, variant) = origin ()
@@ -2386,26 +2384,29 @@ fun sift keep metas sequence =
 fun guess_free metas = sift not metas
 fun guessing metas = sift (fn guessed => guessed) metas
 
+fun first_guess_free metas deferred current =
+  case seq.cases current of
+      NONE => (NONE, deferred)
+    | SOME (direct, rest) =>
+        if guessed_meta metas direct then
+          first_guess_free metas (direct :: deferred) rest
+        else (SOME (direct, rest), deferred)
+
 (* Stable: the deferred alternatives keep their order among themselves,
    and reaching the first guess-free one costs only the guesses it passes
    -- the very alternatives the search would otherwise have expanded
    first. *)
+fun guesses_last_after metas deferred current =
+  seq.delay
+    (fn () =>
+      case first_guess_free metas deferred current of
+          (NONE, deferred) => seq.fromList (List.rev deferred)
+        | (SOME (first, rest), deferred) =>
+            seq.cons first (guesses_last_after metas deferred rest))
+
 fun guesses_last metas sequence =
   if List.null metas then sequence
-  else
-    let
-      fun ordered deferred current =
-        seq.delay
-          (fn () =>
-            case seq.cases current of
-                NONE => seq.fromList (List.rev deferred)
-              | SOME (direct, rest) =>
-                  if guessed_meta metas direct then
-                    ordered (direct :: deferred) rest
-                  else seq.cons direct (ordered deferred rest))
-    in
-      ordered [] sequence
-    end
+  else guesses_last_after metas [] sequence
 
 fun guess_free_first cascade cs (input as (node, _)) =
   guesses_last (undetermined_metas node) (cascade cs input)
@@ -2436,26 +2437,25 @@ fun unsafe_rung derive fast cs (input as (node, _)) =
       else
         seq.delay
           (fn () =>
-            case seq.cases
-                   (guesses_last metas (inst_cascade derive cs input)) of
-                NONE => guesses_last metas (unsafe_cascade cs input)
-              | SOME (first, rest) =>
-                  if guessed_meta metas first then
-                    let
-                      (* The two passes use the same unsafe rule order.
-                         Share lookup while keeping attempts independent. *)
-                      val tagged = Portable.HOLSusp.delay
-                        (fn () => unsafe_candidates cs input)
-                      fun unsafe () =
-                        unsafe_applications cs
-                          (fn () => Portable.HOLSusp.force tagged) input
-                    in
-                      lazy_append (guess_free metas (unsafe ()))
-                        (fn () =>
-                          lazy_append (seq.cons first rest)
-                            (fn () => guessing metas (unsafe ())))
-                    end
-                  else seq.cons first rest)
+            case first_guess_free metas [] (inst_cascade derive cs input) of
+                (NONE, []) => guesses_last metas (unsafe_cascade cs input)
+              | (NONE, deferred) =>
+                  let
+                    (* The two passes use the same unsafe rule order.
+                       Share lookup while keeping attempts independent. *)
+                    val tagged = Portable.HOLSusp.delay
+                      (fn () => unsafe_candidates cs input)
+                    fun unsafe () =
+                      unsafe_applications cs
+                        (fn () => Portable.HOLSusp.force tagged) input
+                  in
+                    lazy_append (guess_free metas (unsafe ()))
+                      (fn () =>
+                        lazy_append (seq.fromList (List.rev deferred))
+                          (fn () => guessing metas (unsafe ())))
+                  end
+              | (SOME (first, rest), deferred) =>
+                  seq.cons first (guesses_last_after metas deferred rest))
     end
 
 fun general_step_in derive ctxt fast cs (input as (node, _)) =

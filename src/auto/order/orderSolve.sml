@@ -141,12 +141,23 @@ fun settle target path (ReachedList reached_nodes) =
   | settle target path (ReachedIndex table) =
       ReachedIndex (Termtab.update (target, path) table)
 
+type outgoing = {bucket : (int * edge) list, suffix : edge list}
+
 fun outgoing_edges edges =
   let
-    fun add (edge : edge, (index, outgoing)) =
-      (index + 1, Termtab.cons_list (#source edge, (index, edge)) outgoing)
+    fun scan _ [] outgoing = outgoing
+      | scan index (suffix as (edge : edge) :: rest) outgoing =
+          let
+            fun add ({bucket, suffix} : outgoing) =
+              {bucket = (index, edge) :: bucket, suffix = suffix}
+          in
+            scan (index + 1) rest
+              (Termtab.map_default
+                (#source edge, {bucket = [], suffix = suffix})
+                add outgoing)
+          end
   in
-    #2 (List.foldl add (0, Termtab.empty) edges)
+    scan 0 edges Termtab.empty
   end
 
 structure TermGraph = Graph(
@@ -174,14 +185,26 @@ fun cyclic_components edges =
   end
 
 type graph_indexes =
-  {outgoing : (int * edge) list Termtab.table Portable.HOLSusp.susp,
+  {outgoing : outgoing Termtab.table option ref,
    components : int Termtab.table Portable.HOLSusp.susp}
 
 (* Each crossing search decides when it needs the component index. Prepared
    queries that keep the same edges can share the result. *)
 fun graph_indexes edges : graph_indexes =
-  {outgoing = Portable.HOLSusp.delay (fn () => outgoing_edges edges),
+  {outgoing = ref NONE,
    components = Portable.HOLSusp.delay (fn () => cyclic_components edges)}
+
+fun force_outgoing edges outgoing =
+  case !outgoing of
+      SOME index => index
+    | NONE =>
+        let val index = outgoing_edges edges
+        in outgoing := SOME index; index end
+
+fun outgoing_bucket outgoing source =
+  case Termtab.lookup outgoing source of
+      SOME entry => #bucket (entry : outgoing)
+    | NONE => []
 
 (* A scan can use a newly reached node at later edges in the same round.
    Earlier edges must wait for the next round. Schedule just the edges
@@ -197,8 +220,7 @@ fun indexed_rounds work relax outgoing source nodes =
       if aconv (#target edge) source orelse
          Option.isSome (reached work known (#target edge)) then pending
       else Redblackmap.insert (pending, (round, index), edge)
-    fun outgoing_from from =
-      Option.getOpt (Termtab.lookup outgoing from, [])
+    fun outgoing_from from = outgoing_bucket outgoing from
     val initial = ReachedIndex nodes
     fun seed from pending =
       List.foldl
@@ -246,9 +268,8 @@ fun reachable work transitivity edges outgoing observe source =
                      edges))
            | SOME _ =>
                let
-                 val bucket = Option.getOpt
-                   (Termtab.lookup (Portable.HOLSusp.force outgoing) source,
-                    [])
+                 val bucket =
+                   outgoing_bucket (force_outgoing edges outgoing) source
                  (* The bucket is reversed. Put the first original edge
                     first so it still supplies the proof. *)
                  fun add ((_, e : edge), nodes) = (#target e, #path e) :: nodes
@@ -296,10 +317,10 @@ fun reachable work transitivity edges outgoing observe source =
                   | NONE => (known, changed)))
           (* A changing round settles a new target from the finite
              edge list. *)
-          fun rounds left reached =
+          fun rounds left reached scan =
             let
               val (reached', changed) =
-                List.foldl relax (reached, false) edges
+                List.foldl relax (reached, false) scan
             in
               if not changed then reached'
               else
@@ -307,14 +328,21 @@ fun reachable work transitivity edges outgoing observe source =
                     ReachedIndex nodes =>
                       if left = 1 then
                         indexed_rounds work relax
-                          (Portable.HOLSusp.force outgoing) source nodes
-                      else rounds (left - 1) reached'
-                  | ReachedList _ => rounds 0 reached'
+                          (force_outgoing edges outgoing) source nodes
+                      else rounds (left - 1) reached' edges
+                  | ReachedList _ => rounds 0 reached' edges
             end
         in
-          (* Small or forward chains often finish before an index pays
-             for itself. Metered searches keep the complete scans. *)
-          rounds (if Option.isSome (#max_nodes work) then 2 else 0) empty
+          (* Only an edge out of the source can settle the first node.
+             If the index is ready, skip earlier edges on the first scan.
+             Later scans still revisit the entire list in order. *)
+          case (empty, !outgoing) of
+              (ReachedIndex _, SOME index) =>
+                (case Termtab.lookup index source of
+                     SOME {suffix, ...} => rounds 2 empty suffix
+                   | NONE => empty)
+            | (ReachedIndex _, NONE) => rounds 2 empty edges
+            | (ReachedList _, _) => rounds 0 empty edges
         end
 
 fun reach_from work transitive distinctions edges
@@ -366,7 +394,7 @@ fun reach_from work transitive distinctions edges
                   else NONE)
               fun has_edges tm =
                 Option.isSome
-                  (Termtab.lookup (Portable.HOLSusp.force outgoing) tm)
+                  (Termtab.lookup (force_outgoing edges outgoing) tm)
               fun same_cycle source target =
                 case Portable.HOLSusp.force crossing_components of
                     NONE => true

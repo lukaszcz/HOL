@@ -68,7 +68,7 @@ fun norm_term store tm =
 
 val term_size = HolKernel.term_size
 
-fun goals_size store goals =
+fun goals_size store renders goals =
   let
     val total = ref 0
     fun size_term tm =
@@ -85,7 +85,7 @@ fun goals_size store goals =
           if Portable.pointer_eq (asm, normalized) then Lib.SAME
           else Lib.DIFF normalized
         end)
-    fun one ({asl, w, ...} : cgoal, (pos, changed)) =
+    fun measure ({asl, w, ...} : cgoal, (pos, changed)) =
       let
         val w' = size_term w
         val changed' =
@@ -97,6 +97,24 @@ fun goals_size store goals =
       in
         (pos + 1, changed')
       end
+    fun reuse (goal as {asl, w, ...} : cgoal, state as (pos, changed)) =
+      case Inttab.lookup renders pos of
+          NONE => measure (goal, state)
+        | SOME (rendered as (asl', w'), _) =>
+            let
+              val amount = List.foldl (fn (asm, sum) => term_size asm + sum)
+                (term_size w') asl'
+              (* The size snapshot also serves later render cache misses. *)
+              val changed' =
+                if Portable.pointer_eq (w, w') andalso
+                   ListPair.allEq Portable.pointer_eq (asl, asl')
+                then changed
+                else Inttab.update (pos, rendered) changed
+            in
+              total := !total + amount;
+              (pos + 1, changed')
+            end
+    val one = if Inttab.is_empty renders then measure else reuse
     val (_, changed) = List.foldl one (1, Inttab.empty) goals
   in
     {total = !total, changed = changed}
@@ -210,12 +228,12 @@ fun replay_length node = clasetReplay.length (replay node)
 fun level (Node {level, ...}) = level
 fun goal_paths (Node {paths, ...}) = paths
 fun binding_marks (Node {marks, ...}) = marks
-fun size (Node {size, goals, store, ...}) =
+fun size (Node {size, goals, store, renders, ...}) =
   case !size of
       SOME {total, ...} => total
     | NONE =>
         let
-          val computed = goals_size store goals
+          val computed = goals_size store (!renders) goals
           val _ = size := SOME computed
         in
           #total computed

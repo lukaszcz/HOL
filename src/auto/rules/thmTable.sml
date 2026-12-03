@@ -48,7 +48,8 @@ fun apply_delta delta table =
     | ThmSetData.REMOVE key => Symtab.delete_safe key table
 
 fun thms_of (data : table data) ctxt =
-  map #2 (Symtab.dest (#get_global_value_of data ctxt))
+  Symtab.fold_rev (fn (_, theorem) => fn thms => theorem :: thms)
+    (#get_global_value_of data ctxt) []
 
 fun thms data = thms_of data (Context.snapshot ())
 

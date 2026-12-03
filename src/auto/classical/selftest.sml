@@ -1944,7 +1944,7 @@ val _ =
          val (m, store) =
            clasetMeta.new_meta {allow = [], ty = bool_ty} clasetMeta.empty
          val bound = the_store (clasetMeta.bind (m, boolSyntax.T) store)
-         val node = clasetGoal.create
+         fun make_node () = clasetGoal.create
            {goals =
               [{params = [], asl = [goal_q], w = goal_p},
                {params = [], asl = [goal_p, m, goal_q], w = m}],
@@ -1957,13 +1957,20 @@ val _ =
             store = clasetMeta.empty, level = 0}
          fun same_goal ((asl, w), (asl', w')) =
            Lib.list_eq Term.aconv asl asl' andalso Term.aconv w w'
+         fun agrees node =
+           clasetGoal.size node = 6 andalso
+           Term.aconv (clasetGoal.canonical_rendering node)
+             (clasetGoal.canonical_rendering expected) andalso
+           ListPair.allEq same_goal
+             (clasetGoal.render_goals node, clasetGoal.render_goals expected)
+           andalso
+           same_goal (clasetGoal.render node 1, clasetGoal.render expected 1)
+           andalso
+           same_goal (clasetGoal.render node 2, clasetGoal.render expected 2)
+         val warmed = make_node ()
+         val _ = clasetGoal.render warmed 2
        in
-         clasetGoal.size node = 6 andalso
-         Term.aconv (clasetGoal.canonical_rendering node)
-           (clasetGoal.canonical_rendering expected) andalso
-         same_goal (clasetGoal.render node 1, clasetGoal.render expected 1)
-         andalso
-         same_goal (clasetGoal.render node 2, clasetGoal.render expected 2)
+         agrees (make_node ()) andalso agrees warmed
        end)
 
 val _ =

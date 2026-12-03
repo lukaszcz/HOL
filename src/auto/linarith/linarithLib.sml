@@ -610,11 +610,32 @@ fun augmentation_round_with work processed known terms =
         (Termtab.insert_set atom seen,
          facts_for_with work atom @ facts)
     val (seen, facts) = foldl inspect (processed, []) candidates
-    val unique = distinct_thms_with work facts
-    fun stale theorem =
-      (candidate work; Termtab.defined known (Thm.concl theorem))
+    val (known', fresh) =
+      case #budget (work : work) of
+          SOME _ =>
+            let
+              val unique = distinct_thms_with work facts
+              fun stale theorem =
+                (candidate work; Termtab.defined known (Thm.concl theorem))
+            in
+              (known, List.filter (not o stale) unique)
+            end
+        | NONE =>
+            let
+              (* The branch and the round use the same conclusion key.
+                 Keep the first fresh theorem and carry its key forward. *)
+              fun keep (theorem, entry as (seen, kept)) =
+                let val conclusion = Thm.concl theorem
+                in
+                  if Termtab.defined seen conclusion then entry
+                  else (Termtab.insert_set conclusion seen, theorem :: kept)
+                end
+              val (known', kept) = List.foldl keep (known, []) facts
+            in
+              (known', List.rev kept)
+            end
   in
-    (seen, List.filter (not o stale) unique)
+    (seen, known', fresh)
   end
 
 (* Augmentation runs to a fixpoint, because a contributed fact's own
@@ -632,7 +653,7 @@ fun augmentation_with work function limit processed assumptions =
           (candidate work; Termtab.insert_set tm seen)) known terms
     fun loop known processed added rounds terms =
       let
-        val (processed', facts) =
+        val (processed', known', facts) =
           augmentation_round_with work processed known terms
       in
         if null facts then (processed', List.rev added)
@@ -640,8 +661,12 @@ fun augmentation_with work function limit processed assumptions =
         else
           let
             val conclusions = List.map Thm.concl facts
+            val known'' =
+              case #budget (work : work) of
+                  NONE => known'
+                | SOME _ => remember conclusions known'
           in
-            loop (remember conclusions known) processed'
+            loop known'' processed'
               (List.revAppend (facts, added)) (rounds + 1) conclusions
           end
       end

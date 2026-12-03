@@ -230,15 +230,21 @@ fun norm_ty store ty =
 
 val norm_type = norm_ty
 
+fun registered_meta store name tm =
+  case Redblackmap.peek (#metas store, name) of
+      NONE => NONE
+    | entry as SOME registered =>
+        if norm_ty store (type_of tm) = norm_ty store (type_of registered)
+        then entry
+        else NONE
+
+fun owns_named_meta store name tm =
+  Option.isSome (registered_meta store name tm)
+
 fun owned_meta store tm =
   case meta_name tm of
     NONE => false
-  | SOME name =>
-      (case Redblackmap.peek (#metas store, name) of
-         NONE => false
-       | SOME registered =>
-           norm_ty store (type_of tm) =
-           norm_ty store (type_of registered))
+  | SOME name => owns_named_meta store name tm
 
 fun owned_tymeta store ty =
   case tymeta_name ty of
@@ -279,7 +285,7 @@ fun walk_with store instantiate tm =
       in
         case meta_name current' of
           SOME name =>
-            if owned_meta store current' then
+            if owns_named_meta store name current' then
               (case Redblackmap.peek (#tm_bindings store, name) of
                  SOME residue => recurse residue
                | NONE => current')
@@ -417,17 +423,12 @@ fun ordinary_binding store variable =
   case meta_name variable of
       NONE => NONE
     | SOME name =>
-        if not (owned_meta store variable) then NONE
-        else
-          case Redblackmap.peek (#tm_bindings store, name) of
-              NONE => NONE
-            | SOME residue =>
-                (case Redblackmap.peek (#metas store, name) of
-                     NONE =>
-                       raise mk_HOL_ERR "clasetMeta"
-                         "ordinary_binding"
-                         "a term binding has no registered metavariable"
-                   | SOME redex => SOME (name, redex, residue))
+        (case registered_meta store name variable of
+             NONE => NONE
+           | SOME redex =>
+               case Redblackmap.peek (#tm_bindings store, name) of
+                   NONE => NONE
+                 | SOME residue => SOME (name, redex, residue))
 
 fun ordinary_expansion normalize store =
   {instantiate = inst_types store,
@@ -471,7 +472,7 @@ fun norm store tm =
 fun insert_meta store (m, metas) =
   case meta_name m of
     SOME name =>
-      if owned_meta store m then Redblackmap.insert (metas, name, m)
+      if owns_named_meta store name m then Redblackmap.insert (metas, name, m)
       else metas
   | NONE => metas
 
@@ -558,7 +559,7 @@ fun bind (m, tm) store =
   case meta_name m of
     NONE => NONE
   | SOME name =>
-      if not (owned_meta store m) orelse
+      if not (owns_named_meta store name m) orelse
          Redblackmap.inDomain (#tm_bindings store, name)
       then NONE
       else
@@ -568,7 +569,8 @@ fun bind (m, tm) store =
           fun valid_variable variable =
             case meta_name variable of
                 NONE => true
-              | SOME other => other <> name andalso owned_meta store variable
+              | SOME other =>
+                  other <> name andalso owns_named_meta store other variable
           val same_type =
             norm_ty store (type_of m) = norm_ty store (type_of residue)
         in
