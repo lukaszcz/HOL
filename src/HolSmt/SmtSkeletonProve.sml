@@ -2129,13 +2129,15 @@ struct
           val _ = work := 0
           val atoms = ref (Redblackmap.mkDict term_order)
           val substitution = ref []
-          (* A gate input may itself be a disjunction spread along the clause
-             spine.  Preserve any occurrence of that complete input as one
-             atom, rather than flattening it and losing the gate relation. *)
+          (* A gate input, or the operand of a negated input, may itself be a
+             disjunction spread along the clause spine.  Preserve any
+             occurrence of that complete input as one atom, rather than
+             flattening it and losing the gate relation. *)
+          val inputs = List.concat (List.map
+            (fn term => Option.getOpt (skeleton_children term, []))
+            (HOLset.listItems exposed))
           val stops = HOLset.addList (empty_terms,
-            List.concat (List.map
-              (fn term => Option.getOpt (skeleton_children term, []))
-              (HOLset.listItems exposed)) @
+            inputs @ List.filter boolSyntax.is_disj (List.map base inputs) @
             (* The opaque attempt must also keep complete positive
                disjunctions named by negative literals. Flattening p \/ q
                in (p \/ q) \/ ~(p \/ q) loses its complementary occurrence.

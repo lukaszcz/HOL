@@ -25169,10 +25169,90 @@ in
   assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
     "oversized def-axiom changed its conclusion");
   check_oracle_tags "oversized def-axiom" theorem;
-  assert (profile_call_count "def-axiom(0)(clause-frontier)" = 1 andalso
-      profile_call_count "def-axiom(0)(clause-frontier)_OK" = 0 andalso
-      profile_call_count "def-axiom(1)(bounded)_OK" = 0,
-    "oversized def-axiom passed a bounded rung")
+  assert (profile_call_count "def-axiom(0)(clause-frontier)_OK" = 1 andalso
+      profile_call_count "def-axiom(1)(bounded)" = 0,
+    "oversized gate clause did not stay on the clause frontier")
+end
+
+(* A multiplexer chain, p' = p /\ a \/ ~p /\ b, nested past the skeleton's
+   DAG admission: a few thousand distinct subterms and more than 2^1000
+   occurrences, so a procedure that walks a clause over it as a tree does
+   not finish.  The chain is itself a disjunction. *)
+fun def_axiom_shared_circuit name =
+let
+  fun nest 0 = Term.mk_var (name, Type.bool)
+    | nest n =
+        let
+          val p = nest (n - 1)
+          fun input suffix = Term.mk_var
+            (name ^ "_" ^ suffix ^ Int.toString n, Type.bool)
+        in
+          boolSyntax.mk_disj
+            (boolSyntax.mk_conj (p, input "a"),
+             boolSyntax.mk_conj (boolSyntax.mk_neg p, input "b"))
+        end
+in
+  nest (SmtResource.max_skeleton_replay_dag_nodes div 4)
+end
+
+fun assert_shared_def_axiom label target =
+let
+  val theorem =
+    Timeout.apply (Time.fromSeconds 10) Z3_ProofReplay.def_axiom_for_test
+      target
+    handle Timeout.TIMEOUT _ => die ("FAIL: " ^ label ^ " did not terminate")
+in
+  assert_concl_alpha (label, theorem, target);
+  assert_no_hyps (label, theorem);
+  check_oracle_tags label theorem
+end
+
+fun z3_def_axiom_shared_excluded_middle_terminates () =
+let
+  val p = def_axiom_shared_circuit "def_axiom_shared"
+in
+  assert_shared_def_axiom "shared excluded-middle def-axiom"
+    (boolSyntax.mk_disj (p, boolSyntax.mk_disj
+      (``def_axiom_shared_other:bool``, boolSyntax.mk_neg p)))
+end
+
+(* Tseitin clauses of conditional and equivalence gates whose inputs are
+   shared circuits past the skeleton's DAG admission.  The clause frontier
+   proves each from its literals and the gate's immediate inputs. *)
+fun z3_def_axiom_shared_gate_frontier () =
+let
+  val p = def_axiom_shared_circuit "def_axiom_gate_p"
+  val q = def_axiom_shared_circuit "def_axiom_gate_q"
+  val r = ``def_axiom_gate_r:bool``
+  fun disj3 (a, b, c) = boolSyntax.mk_disj (a, boolSyntax.mk_disj (b, c))
+  val neg = boolSyntax.mk_neg
+  val () = Profile.reset_all ()
+  val () = assert_shared_def_axiom "shared conditional gate def-axiom"
+    (disj3 (neg (boolSyntax.mk_cond (p, q, r)), neg p, q))
+  val () = assert_shared_def_axiom "shared equivalence gate def-axiom"
+    (disj3 (neg (boolSyntax.mk_eq (p, q)), neg p, q))
+in
+  assert (profile_call_count "def-axiom(0)(clause-frontier)_OK" = 2,
+    "shared gate def-axioms did not use the clause frontier")
+end
+
+(* The gate input ~q is negated and q, a disjunction, is a literal of the
+   clause: the frontier keeps q whole instead of flattening it into the
+   clause. *)
+fun z3_def_axiom_negated_disjunction_input () =
+let
+  val p = def_axiom_shared_circuit "def_axiom_input_p"
+  val q = def_axiom_shared_circuit "def_axiom_input_q"
+  val r = ``def_axiom_input_r:bool``
+  val target = boolSyntax.mk_disj
+    (boolSyntax.mk_cond (p, boolSyntax.mk_neg q, r),
+     boolSyntax.mk_disj (boolSyntax.mk_neg p, q))
+  val () = Profile.reset_all ()
+  val () = assert_shared_def_axiom "negated disjunction input def-axiom"
+    target
+in
+  assert (profile_call_count "def-axiom(0)(clause-frontier)_OK" = 1,
+    "negated disjunction input did not use the clause frontier")
 end
 
 fun z3_def_axiom_structural_decline_and_exception_contract () =
@@ -40921,6 +41001,12 @@ let
       z3_def_axiom_word_circuit_success),
     ("z3_def_axiom_skeleton_size_ordering",
       z3_def_axiom_skeleton_size_ordering),
+    ("z3_def_axiom_shared_excluded_middle_terminates",
+      z3_def_axiom_shared_excluded_middle_terminates),
+    ("z3_def_axiom_shared_gate_frontier",
+      z3_def_axiom_shared_gate_frontier),
+    ("z3_def_axiom_negated_disjunction_input",
+      z3_def_axiom_negated_disjunction_input),
     ("z3_def_axiom_structural_decline_and_exception_contract",
       z3_def_axiom_structural_decline_and_exception_contract),
     ("z3_def_axiom_proof_local_cache_success",

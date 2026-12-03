@@ -5479,15 +5479,17 @@ local
 
   fun z3_def_axiom (state : state, t) =
     (* Prove the small gate clause before inspecting its potentially large
-       Boolean inputs.  Only the bounded template is specialized. *)
+       Boolean inputs.  Only the bounded template is specialized.  The
+       frontier reads the literals and the immediate arguments of one
+       connective, counting each step against its spine bound, and keeps
+       those arguments as opaque atoms, so it needs no admission on the size
+       of the clause. *)
     SmtResource.or_else
       (fn () =>
         (state, profile "def-axiom(0)(clause-frontier)"
           (SmtResource.with_resource_step_time "Skeleton" "z3-def-axiom"
-            (fn target =>
-              (ignore (admitted_def_axiom_measure (fn _ => ()) target);
-               def_axiom_clause_frontier state
-                 max_def_axiom_boolean_spine_nodes target))) t))
+            (def_axiom_clause_frontier state
+               max_def_axiom_boolean_spine_nodes)) t))
       (fn () =>
     (* Apply bounded structural definition-clause rules before abstracting
        arbitrary theory atoms into the generic checked-SAT skeleton.  All
@@ -5505,16 +5507,20 @@ local
     SmtResource.or_else
       (fn () => (state, def_axiom_word_circuit_route t))
       (fn () =>
+    (* or (or ... p ...) (not p) *)
+    (* or (or ... (not p) ...) p *)
+    (* This looks only at the disjunction spine, so it comes before the
+       simplifier, which walks the clause as a tree: a clause over a shared
+       Boolean circuit can have a few thousand distinct subterms and more
+       than 10^8 occurrences of them. *)
+    SmtResource.or_else
+      (fn () => (state, Library.gen_excluded_middle t))
+      (fn () =>
     (* Array-encoded Set literals appear in Z3's Tseitin clauses as a
        select of the parsed EMPTY/UNIV predicate.  Normalize those recorded
        const-array forms before the propositional def-axiom cases below. *)
     SmtResource.or_else
       (fn () => (state, SmtArrayProve.set_simp_prove t))
-      (fn () =>
-    (* or (or ... p ...) (not p) *)
-    (* or (or ... (not p) ...) p *)
-    SmtResource.or_else
-      (fn () => (state, Library.gen_excluded_middle t))
       (fn () =>
     (* ~ALL_DISTINCT [x; y; z] \/ x <> y /\ x <> z /\ y <> z *)
     (* ~(ALL_DISTINCT [x; y; z] /\ T) \/ x <> y /\ x <> z /\ y <> z *)
