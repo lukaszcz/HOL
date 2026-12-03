@@ -488,6 +488,10 @@ fun metas_of_normalized store tm =
 fun metas_of store tm =
   if has_term_metas store then collect_metas store (norm store tm) else []
 
+fun occurs_unbound store tm =
+  has_term_metas store andalso
+  List.exists (owned_meta store) (free_vars (norm store tm))
+
 fun same_var left right = aconv left right
 
 fun is_eigen store variable =

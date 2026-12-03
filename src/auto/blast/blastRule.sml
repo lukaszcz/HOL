@@ -28,12 +28,15 @@ type monitor =
    conversion : unit -> unit,
    checkpoint : unit -> unit}
 
+datatype copy_plan = ShareAll | CopyAll | CopyAt of int list
+
 type templates =
   {rules : tableau_rule list,
-   shareable : bool Portable.HOLSusp.susp}
+   copy_plan : copy_plan Portable.HOLSusp.susp}
 
-val unshared_templates = Portable.HOLSusp.delay (fn () => false)
-val empty_templates = {rules = [], shareable = unshared_templates}
+val unshared_templates = Portable.HOLSusp.delay (fn () => CopyAll)
+val empty_templates =
+  {rules = [], copy_plan = Portable.HOLSusp.delay (fn () => ShareAll)}
 
 type entry =
   {formula : pterm,
@@ -991,9 +994,9 @@ datatype 'a skolem_names =
     NameList of (string * 'a) list
   | NameTable of (string, 'a) Redblackmap.dict
 
-fun copyRulesWith _ false _ _ _ _ [] = []
+fun copyRulesWith _ false _ _ _ _ _ [] = []
   | copyRulesWith checkpoint eager_external_skolems
-      cache vars formula fresh_skolems rules =
+      cache vars formula fresh_skolems plan rules =
   let
     val variable_copies = ref ([] : (var * var) list)
     val skolem_copies = ref (NameList [])
@@ -1149,14 +1152,24 @@ fun copyRulesWith _ false _ _ _ _ [] = []
         pattern = copy_term pattern,
         premises = copy_premises premises,
         hidden_assumptions = hidden_assumptions})
+
+    (* All copied rules use the same maps, even across a shared rule. *)
+    fun copy_at _ [] rest = rest
+      | copy_at _ _ [] = raise Fail "blastRule.copy_at"
+      | copy_at index (positions as position :: later) (rule :: rest) =
+          if index = position then
+            copy_rule rule :: copy_at (index + 1) later rest
+          else rule :: copy_at (index + 1) positions rest
   in
-    mapMeasured checkpoint copy_rule rules
+    case plan of
+        ShareAll => rules
+      | CopyAll => mapMeasured checkpoint copy_rule rules
+      | CopyAt positions => copy_at 0 positions rules
   end
 
 (* A rule with neither variable cells nor Skolem names can be used
-   directly. Classify templates on their first ordinary acquisition,
-   since a cache miss might never be followed by a hit. *)
-fun shareable_rules rules =
+   directly. Classify templates on their first ordinary cache hit. *)
+fun plan_copies rules =
   let
     fun shareable (Var _) = false
       | shareable (Skolem _) = false
@@ -1166,8 +1179,15 @@ fun shareable_rules rules =
       | shareable _ = true
     fun shareable_rule ({pattern, premises, ...} : tableau_rule) =
       shareable pattern andalso List.all (List.all shareable) premises
+
+    fun collect _ _ [] [] = ShareAll
+      | collect _ false _ [] = CopyAll
+      | collect _ true indices [] = CopyAt (List.rev indices)
+      | collect index shared indices (rule :: rest) =
+          if shareable_rule rule then collect (index + 1) true indices rest
+          else collect (index + 1) shared (index :: indices) rest
   in
-    List.all shareable_rule rules
+    collect 0 false [] rules
   end
 
 fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
@@ -1203,8 +1223,18 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
               let
                 fun weight_at_most_one ({weight, ...} : clasetRules.tag, _) =
                   weight <= 1
+                (* Ordinary candidates are sorted by weight. Share the
+                   suffix beyond the pseudo-rule insertion point. *)
+                fun split [] = ([], [])
+                  | split (items as item :: rest) =
+                      if weight_at_most_one item then
+                        let val (early, late) = split rest
+                        in (item :: early, late) end
+                      else ([], items)
                 val (early, late) =
-                  partitionMeasured checkpoint weight_at_most_one tagged
+                  if measured then
+                    partitionMeasured checkpoint weight_at_most_one tagged
+                  else split tagged
                 val early_rules = mapPartialMeasured checkpoint convert early
                 val late_rules = mapPartialMeasured checkpoint convert late
               in
@@ -1222,12 +1252,12 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
               let
                 val copies =
                   copyRulesWith checkpoint measured cache vars formula false
-                    rules
-                val shareable =
+                    CopyAll rules
+                val copy_plan =
                   if measured then unshared_templates
-                  else Portable.HOLSusp.delay (fn () => shareable_rules copies)
+                  else Portable.HOLSusp.delay (fn () => plan_copies copies)
               in
-                {rules = copies, shareable = shareable}
+                {rules = copies, copy_plan = copy_plan}
               end
           (* The primary key is stable across variable assignments. *)
           val _ = remember cache primary safe vars formula templates
@@ -1238,10 +1268,16 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
 fun acquireRulesWith (monitor as {checkpoint, ...} : monitor) measured
       cache claset safe vars formula =
   acquireWith monitor measured cache claset safe vars formula
-    (fn {rules, shareable} =>
-      if not measured andalso
-         (null rules orelse Portable.HOLSusp.force shareable) then rules
-      else copyRulesWith checkpoint measured cache vars formula true rules)
+    (fn {rules, copy_plan} =>
+      let val plan = if measured then CopyAll
+                     else Portable.HOLSusp.force copy_plan
+      in
+        case plan of
+            ShareAll => rules
+          | _ =>
+              copyRulesWith checkpoint measured cache vars formula true
+                plan rules
+      end)
 
 (* Candidate lookup recognizes the shared no-op as the unmetered query. *)
 val plain_monitor =

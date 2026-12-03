@@ -488,7 +488,7 @@ fun connected_split_goal (assumptions, conclusion) =
     fun occurrence_count counts atom =
       Option.getOpt (Termtab.lookup counts atom, 0)
     fun count_atom (atom, counts) =
-      Termtab.update (atom, occurrence_count counts atom + 1) counts
+      Termtab.map_default (atom, 0) (fn n => n + 1) counts
     val counts =
       List.foldl (fn ((_, atoms), counts) => List.foldl count_atom counts atoms)
         Termtab.empty entries
@@ -1250,9 +1250,8 @@ fun context_forward theorems conclusion =
     Lib.rev_itlist PROVE_HYP theorems theorem
   end
 
-(* What the result cache is keyed on, and the guard RCACHE applies before
-   the cached procedure.  A doubly negated relation is admitted because it
-   is the second rung of the ladder below asked about a negated one:
+(* Callers apply this guard before building the cache context. A doubly
+   negated relation is the second query when deciding a negated one:
    ~~(x <= y) decomposes nowhere itself, while the question it asks -- is
    x <= y provable? -- is one the procedure answers. *)
 fun cache_check tm =
@@ -1278,9 +1277,8 @@ fun cache_check tm =
    ladder's second rung is a different term and so a different key, and
    is never answered out of the first rung's recorded failure.
 
-   RCACHE calls it only on terms cache_check admits.  It declines rather
-   than failing under its own name: it is private, and CACHED_LINARITH and
-   the solver report a declined question under theirs. *)
+   Each query has passed cache_check, or is F when RCACHE tries a
+   contradiction. The public callers report declines under their names. *)
 fun cached_procedure theorems tm =
   case attempt (context_forward theorems) tm of
       SOME theorem => EQT_INTRO theorem
@@ -1358,7 +1356,7 @@ fun linarith_vars tm =
 
 val (unguarded_cached_linarith, linarith_cache) =
   Cache.RCACHE {capacity = 2000, per_key_cap = 50}
-    (linarith_vars, cache_check, cache_visible_procedure)
+    (linarith_vars, K true, cache_visible_procedure)
 
 fun clear_linarith_caches () = Cache.clear_cache linarith_cache
 
@@ -1491,14 +1489,10 @@ fun fixed_envelope facts =
 fun with_envelope (source_facts, extend) prove =
   Lib.rev_itlist PROVE_HYP source_facts (prove extend)
 
-(* Testing RCACHE's guard before reading the source keeps the reducer from
-   building the [arith] context for every boolean subterm the arithmetic
-   has no row for. *)
+(* The conversion and solver screen queries before calling this. *)
 fun cached_with_source source context tm =
-  if not (cache_check tm) then decline ""
-  else
-    with_envelope (source ())
-      (fn extend => cached_prove (extend context) tm)
+  with_envelope (source ())
+    (fn extend => cached_prove (extend context) tm)
 
 (* The ladder of decide, climbed with a cache question per rung: a
    conversion must answer T or F, so a term the first rung leaves
@@ -1508,13 +1502,19 @@ fun cached_with_source source context tm =
    search is spent on it.  The failure reported is the first rung's, so
    that the hint names the term the caller asked about. *)
 fun cached_decide_from source context tm =
-  (case attempt (cached_with_source source context) tm of
-       SOME equation => equation
-     | NONE =>
-         (case attempt (cached_with_source source context)
-                 (boolSyntax.mk_neg tm) of
-              SOME equation => EQF_INTRO (EQT_ELIM equation)
-            | NONE => no_proof "CACHED_LINARITH" (unregistered_hint tm)))
+  let
+    (* Screen each query before collecting its [arith] context. *)
+    fun ask query =
+      if cache_check query then cached_with_source source context query
+      else decline ""
+  in
+    case attempt ask tm of
+        SOME equation => equation
+      | NONE =>
+          (case attempt ask (boolSyntax.mk_neg tm) of
+               SOME equation => EQF_INTRO (EQT_ELIM equation)
+             | NONE => no_proof "CACHED_LINARITH" (unregistered_hint tm))
+  end
   handle Declined _ =>
     no_proof "CACHED_LINARITH" (unregistered_hint tm)
 

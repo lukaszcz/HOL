@@ -132,12 +132,12 @@ fun expand_at step cs pos node =
 fun expand_settled_first step cs node =
   let
     val count = clasetGoal.goal_count node
-    fun choose pos =
-      if pos > count then 1
-      else if clasetGoal.stands_on_unknown node pos then choose (pos + 1)
-      else pos
   in
-    if count = 0 then seq.empty else expand_at step cs (choose 1) node
+    if count = 0 then seq.empty
+    else
+      expand_at step cs
+        (clasetGoal.first_settled_position node {start = 1, count = count})
+        node
   end
 
 fun expand_first step cs node =

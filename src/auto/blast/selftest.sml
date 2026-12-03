@@ -2628,6 +2628,44 @@ val _ =
 
 val _ =
   test
+    ("mixed cache hits freshen local rule cells",
+     fn () =>
+       let
+         val p = mk_var ("mixed_cache_p", bool)
+         val cs =
+           clasetLib.add_intros
+             [("mixed_ground", DISCH F boolTheory.TRUTH),
+              ("mixed_mutable", GEN p (DISCH p boolTheory.TRUTH))]
+             clasetLib.empty_cs
+         val cache = blastRule.newCache traceUtil.silent
+         val formula = mkGoal (blastRule.fromGoalTerm T)
+         fun fetch () = blastRule.unsafeRules cache cs [] formula
+         fun mutable_cells rules =
+           case List.partition (null o rule_cells) rules of
+               ([_], [rule]) => rule_cells rule
+             | _ => raise Fail "expected one ground and one mutable rule"
+         val initial = fetch ()
+         val warm = fetch ()
+         val assigned = mutable_cells warm
+         val _ = List.app (fn cell => cell := SOME False) assigned
+         val fresh = fetch ()
+         val cells = mutable_cells fresh
+         val monitor : blastRule.monitor =
+           {candidate = fn () => (), conversion = fn () => (),
+            checkpoint = fn () => ()}
+         val measured_cache = blastRule.newCache traceUtil.silent
+         val measured =
+           blastRule.unsafeRulesMeasured monitor measured_cache cs [] formula
+       in
+         List.all (fn cell => !cell = NONE) cells andalso
+         not (List.exists (fn cell => mem_var (cell, assigned)) cells) andalso
+         same_rule_lists_alpha (initial, fresh) andalso
+         same_rule_lists_alpha (measured, fresh) andalso
+         blastRule.hitCount cache = 2
+       end)
+
+val _ =
+  test
     ("completed measured searches have exact phase counters",
      fn () =>
        let

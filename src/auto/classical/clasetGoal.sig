@@ -54,6 +54,8 @@ sig
      conclusion constrains the unknown, so only a step that guesses it
      closes the goal. *)
   val stands_on_unknown : node -> int -> bool
+  (* Return [start] if all goals in the range stand on unknowns. *)
+  val first_settled_position : node -> {start : int, count : int} -> int
   val replace_goal : node ->
                      {pos : int, children : cgoal list, store : store} ->
                      node

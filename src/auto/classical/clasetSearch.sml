@@ -241,7 +241,7 @@ fun active_completed source child =
           completed (clasetGoal.goal_paths child)
         end
 
-fun discard_subtree child frames =
+fun discard_subtree child source frame rest =
   let
     val visible =
       Portable.HOLSusp.delay
@@ -259,7 +259,8 @@ fun discard_subtree child frames =
                      (count, frame :: rest)
                    else discard (count + 1) rest)
   in
-    discard 0 frames
+    if binding_clashes visible source child then (0, frame :: rest)
+    else discard 1 rest
   end
 
 (* A state identical to one of its own ancestors adds nothing: [expand] is a
@@ -286,18 +287,14 @@ fun DEPTH_SOLVE level expand initial =
                   NONE => depth used rest
                 | SOME (current, siblings) =>
                     let
-                      val rest0 =
+                      val next_frame =
                         {source = #source frame, states = siblings,
-                         ancestors = #ancestors frame} :: rest
-                      val completed =
-                        case #source frame of
-                            NONE => false
-                          | SOME source => active_completed source current
-                      val rest1 =
-                        if completed then
+                         ancestors = #ancestors frame}
+                      fun prune source =
+                        if active_completed source current then
                           let
                             val (discarded, kept) =
-                              discard_subtree current rest0
+                              discard_subtree current source next_frame rest
                             val _ =
                               last_pruning_count :=
                                 !last_pruning_count + discarded
@@ -312,7 +309,11 @@ fun DEPTH_SOLVE level expand initial =
                           in
                             kept
                           end
-                        else rest0
+                        else next_frame :: rest
+                      val rest1 =
+                        case #source frame of
+                            NONE => next_frame :: rest
+                          | SOME source => prune source
                     in
                       if List.null (clasetGoal.goals current) andalso
                          not (member_node current used)

@@ -2734,7 +2734,8 @@ val _ =
            [ax, boolSyntax.mk_neg ay, ay, boolSyntax.mk_neg ax]
          val implications =
            [ax, boolSyntax.mk_imp (ay, phase1_qa), ay,
-            boolSyntax.mk_imp (ax, phase1_qa)]
+            boolSyntax.mk_imp (ax, phase1_qa),
+            boolSyntax.mk_neg phase1_pa, boolSyntax.mk_neg phase1_qa]
          fun positions select assumptions =
            let
              val goal = (assumptions, phase1_ra)

@@ -277,7 +277,18 @@ fun stands_on_unknown node pos =
   let
     val {w, ...} = goal_at node pos : cgoal
   in
-    not (null (clasetMeta.metas_of (store node) w))
+    clasetMeta.occurs_unbound (store node) w
+  end
+
+fun first_settled_position node {start, count} =
+  let
+    val unknown = clasetMeta.occurs_unbound (store node)
+    fun scan _ 0 _ = start
+      | scan pos remaining (({w, ...} : cgoal) :: rest) =
+          if unknown w then scan (pos + 1) (remaining - 1) rest else pos
+      | scan _ _ [] = start
+  in
+    scan start count (List.drop (goals node, start - 1))
   end
 
 fun delete_nth function_name pos values =

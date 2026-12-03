@@ -198,7 +198,8 @@ fun list_seq thunk = seq.delay (fn () => seq.fromList (thunk ()))
 
 type closing_goal =
   {input : node * goalpos, asl : term list, store : clasetMeta.store,
-   normalized_w : term, positioned : (int * term * term) list}
+   normalized_w : term, positioned : (int * term * term) list,
+   indexed : (int * term) list Termtab.table Portable.HOLSusp.susp}
 
 (* Normalize assumptions in positional order. Once an assumption closes
    the goal, neither the caller taking just that result nor the remaining
@@ -243,17 +244,9 @@ fun assumption_results store normalized_w asl fallback =
     scan 1 asl []
   end
 
-fun assumption_lookup positioned (_ :: _ :: _) =
-      let
-        val index =
-          List.foldr
-            (fn ((pos, asm, normalized), table) =>
-              Termtab.cons_list (normalized, (pos, asm)) table)
-            Termtab.empty positioned
-      in
-        Termtab.lookup_list index
-      end
-  | assumption_lookup positioned _ =
+fun assumption_lookup _ indexed (_ :: _ :: _) =
+      Termtab.lookup_list (Portable.HOLSusp.force indexed)
+  | assumption_lookup positioned _ _ =
       fn term =>
         List.mapPartial
           (fn (pos, asm, normalized) =>
@@ -261,14 +254,14 @@ fun assumption_lookup positioned (_ :: _ :: _) =
           positioned
 
 fun contradiction_results
-      ({store, normalized_w, positioned, ...} : closing_goal) =
+      ({store, normalized_w, positioned, indexed, ...} : closing_goal) =
   seq.delay
     (fn () =>
       let
         val negatives =
           List.filter (fn (_, _, normalized) => is_neg normalized)
             positioned
-        val lookup = assumption_lookup positioned negatives
+        val lookup = assumption_lookup positioned indexed negatives
 
         fun results (neg_pos, neg_tm, normalized_neg) =
           let
@@ -306,7 +299,7 @@ fun contradiction_results
       end)
 
 fun mp_results
-      ({input = (node, pos), asl, store, normalized_w, positioned}
+      ({input = (node, pos), asl, store, normalized_w, positioned, indexed}
        : closing_goal) =
   seq.delay
     (fn () =>
@@ -319,7 +312,7 @@ fun mp_results
                 (fn sides => (imp_pos, imp_tm, normalized_imp, sides))
                 (total dest_imp_only normalized_imp))
             positioned
-        val lookup = assumption_lookup positioned implications
+        val lookup = assumption_lookup positioned indexed implications
 
         fun results
             (imp_pos, imp_tm, normalized_imp, (antecedent, consequent)) =
@@ -392,7 +385,12 @@ fun closing_results methods (input as (node, pos)) =
             fun fallback positioned =
               first_nonempty methods
                 {input = input, asl = asl, store = store,
-                 normalized_w = normalized_w, positioned = positioned}
+                 normalized_w = normalized_w, positioned = positioned,
+                 indexed = Portable.HOLSusp.delay (fn () =>
+                   List.foldr
+                     (fn ((pos, asm, normalized), table) =>
+                       Termtab.cons_list (normalized, (pos, asm)) table)
+                     Termtab.empty positioned)}
           in
             assumption_results store normalized_w asl fallback
           end
@@ -1393,10 +1391,10 @@ fun swapped_builtin_results_in ctxt (node, pos) =
 fun has_metavariables node pos =
   let
     val (asl, w) = clasetGoal.render node pos
+    val terms = w :: asl
   in
-    List.exists clasetMeta.is_meta (free_varsl (w :: asl)) orelse
-    List.exists clasetMeta.is_tymeta
-      (List.concat (map type_vars_in_term (w :: asl)))
+    List.exists clasetMeta.is_meta (free_varsl terms) orelse
+    List.exists (List.exists clasetMeta.is_tymeta o type_vars_in_term) terms
   end
 
 fun internal_hyp_subst_results_in ctxt (node, pos) =
@@ -2490,13 +2488,10 @@ fun depth_step_in_with derive ctxt cs part bound (node, pos) =
             (* The children occupy [target] upwards, and solving one
                moves the rest down into its place, so the offset is
                taken afresh against the children that are left. *)
-            fun settled offset =
-              if offset >= count then 0
-              else if clasetGoal.stands_on_unknown current (target + offset)
-              then settled (offset + 1)
-              else offset
+            val settled = clasetGoal.first_settled_position current
+              {start = target, count = count}
           in
-            seq.bind (solve_one m (current, target + settled 0))
+            seq.bind (solve_one m (current, settled))
               (solve_many m target (count - 1))
           end
 
