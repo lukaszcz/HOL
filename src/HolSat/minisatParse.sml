@@ -97,8 +97,6 @@ fun getIntBranch next id h =
 (* the var component of the first pair is a dummy value ~1 *)
 fun addBranch_using next consume lfn cl sva tc id =
     let val (br,brl) = getIntBranch next id (id-(rshift tc))
-        val _ = if brl <= 1 then () else
-          (count "derived-clauses" 1; count "resolution-edges" (brl - 1))
         val res = if brl=1 (*(tl br = []) *)
                   then false (* delete *)
                   else
@@ -141,12 +139,7 @@ fun read_root next prepare lit1 id =
     let val orc = (rshift lit1)-1
           (*-1 because right now orc's in proof log start at 1*)
         val first = next ()
-        val _ = if sat_profile () then
-          let val length = fold_root next (fn (_, n) => n + 1) first 1 in
-            count "root-clauses" 1;
-            count "root-literal-occurrences" length
-          end
-          else fold_root next (fn _ => ()) first ()
+        val _ = fold_root next (fn _ => ()) first ()
     in prepare orc id
     end
 
@@ -262,7 +255,7 @@ fun read_live_trace path lfn make_roots sva vc clauseth fin =
           read_root next (cached_root_preparation lfn roots clauseth cl)
       fun release ci =
           if Portable.pointer_eq (Dynarray.sub (cl,ci),TRUTH) then ()
-          else (Dynarray.update (cl,ci,TRUTH); count "last-use-releases" 1)
+          else Dynarray.update (cl,ci,TRUTH)
       val (consume, advance) =
           case uses of
               (* Streaming replay has no reference counts to update. *)

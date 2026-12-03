@@ -24,16 +24,6 @@ fun sat_tracer () =
       (fn message => (Feedback.HOL_MESG ("HOL SAT: " ^ message ());
                       TextIO.flushOut TextIO.stdOut))
     else (fn _ => ())
-val replay_counts = ThreadCell.new (fn () => ([] : (string * int) list))
-fun count name amount =
-    if not (sat_profile ()) then () else
-      let val prior = case List.find (fn (saved, _) => saved = name)
-          (!(replay_counts ())) of SOME (_, value) => value | NONE => 0 in
-        replay_counts () := (name, prior + amount) ::
-          List.filter (fn (saved, _) => saved <> name) (!(replay_counts ()))
-      end
-fun reset_replay_counts () = replay_counts () := []
-fun get_replay_counts () = !(replay_counts ())
 
 fun l2hh (h0::h1::t) = (h0,h1,t)
   | l2hh _ = raise Match
@@ -283,10 +273,6 @@ fun resolveChain lfn sva cl (nl,lnl) rci =
         val r1 = resolve_step vi r0 c1i
         val res = List.foldl (fn ((vi,ci),th) =>
                                  resolve_step vi th ci) r1 nlt
-        (* This diagnostic counts surviving literals and the root context
-           together because dual clauses carry both as hypotheses. *)
-        val _ = if not (sat_profile ()) then () else
-          count "derived-dual-hypotheses" (HOLset.numItems (hypset res))
         val _ = Dynarray.update(cl,rci,res)
     in () end
 end
