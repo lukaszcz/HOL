@@ -346,46 +346,69 @@ fun eliminate_pairs (work : work) drop_column independent pos neg =
        row :: rev_rows)
       handle DuplicateRow => acc
     fun finish (_, rev_rows) = Rows (List.rev rev_rows)
-    (* Consecutive copies derive the same rows. Skip them only after
-       processing the first row to retain its certificate and early exit. *)
+    (* Skip adjacent copies before looking up distinct runs in the index. *)
     fun skip_copies _ [] = []
       | skip_copies key (rest as (next, _) :: others) =
           if compare_key (key, row_key next) = EQUAL then
             skip_copies key others
           else rest
-    fun negatives advance done p [] kept = done kept
-      | negatives advance done p (n :: ns) kept =
-          let
-            val row as Lineq (_, _, _, just) = derive p n
-            fun next kept = negatives advance done p (advance n ns) kept
+    (* A repeated input yields the same derived rows against every row
+       of the opposite sign. Discover distinct rows as the search needs
+       them so that the first certificate and early exit are preserved. *)
+    fun distinct_rows () =
+      let
+        val seen = ref (Redblackmap.mkDict compare_key)
+        fun unseen [] = []
+          | unseen (rest as (row, _) :: others) =
+              let val key = row_key row
+              in
+                (seen := Redblackmap.insertWith duplicate (!seen, key, ());
+                 rest)
+                handle DuplicateRow => unseen (skip_copies key others)
+              end
+        fun advance (row, _) rest =
+          let val key = row_key row
           in
-            (* Independent rows are already nontrivial. Classify each
-               new row before indexing it, so constant rows need neither
-               a key nor another pass at the start of the next round. *)
-            if is_trivial_with work row then
-              if is_contradictory row then Contradiction just
-              else next kept
-            else next (keep (row, kept))
+            case skip_copies key rest of
+                [] => []
+              | rest =>
+                  (if Redblackmap.isEmpty (!seen) then
+                     seen := Redblackmap.insert (!seen, key, ())
+                   else ();
+                   unseen rest)
           end
-    fun positives _ [] kept = finish kept
-      | positives ns ((p as (row, _)) :: ps) kept =
-          negatives (fn _ => Lib.I)
-            (fn kept => positives ns (skip_copies (row_key row) ps) kept)
-            p ns kept
+      in
+        advance
+      end
+    exception FoundContradiction of injust
+    fun pair p (n, kept) =
+      let val row as Lineq (_, _, _, just) = derive p n
+      in
+        (* Independent rows are already nontrivial. Classify each new
+           row before indexing, so constant rows need no key. *)
+        if is_trivial_with work row then
+          if is_contradictory row then raise FoundContradiction just
+          else kept
+        else keep (row, kept)
+      end
     fun first_positive [] kept = finish kept
-      | first_positive ((p as (row, _)) :: ps) kept =
+      | first_positive (p :: ps) kept =
           let
-            (* Collect the retained rows during the first pass and reuse
-               them across the remaining positive rows. *)
-            val retained = ref []
-            fun advance (n as (row, _)) ns =
-              (retained := n :: !retained; skip_copies (row_key row) ns)
-            fun done kept =
-              case skip_copies (row_key row) ps of
-                  [] => finish kept
-                | ps => positives (List.rev (!retained)) ps kept
+            val next_positive = distinct_rows ()
+            val next_negative = distinct_rows ()
+            fun positives _ [] kept = finish kept
+              | positives ns (p :: ps) kept =
+                  let val kept = List.foldl (pair p) kept ns
+                  in positives ns (next_positive p ps) kept end
+            fun negatives [] retained kept =
+                  (case next_positive p ps of
+                       [] => finish kept
+                     | ps => positives (List.rev retained) ps kept)
+              | negatives (n :: ns) retained kept =
+                  let val kept = pair p (n, kept)
+                  in negatives (next_negative n ns) (n :: retained) kept end
           in
-            negatives advance done p neg kept
+            negatives neg [] kept
           end
   in
     if #metered work then
@@ -406,8 +429,9 @@ fun eliminate_pairs (work : work) drop_column independent pos neg =
           (List.foldl keep empty independent) derived)
       end
     else
-      first_positive pos
-        (List.foldl keep (Redblackmap.mkDict compare_key, []) independent)
+      (first_positive pos
+         (List.foldl keep (Redblackmap.mkDict compare_key, []) independent)
+       handle FoundContradiction just => Contradiction just)
   end
 
 (* Elimination traces one line per pivot, so the message is built only
@@ -464,25 +488,32 @@ fun elim_rows_with (work : work) column nontrivial ineqs =
               (case choose_blowup_with work noneqs of
                  NONE => NONE
                | SOME (v, width) =>
-                   let
-                     (* Removing a column copies the prefix of every
-                        independent row. Keep late pivots to bound that cost. *)
-                     val drop_column =
-                       if v <= width div 2 then dropped v else NONE
-                     val (independent, dependent) =
-                       partition_pivot_with work v drop_column nontriv
-                     val (pos, neg) =
-                       List.partition
-                         (fn (_, c) => (candidate work; ai_pos c))
-                         dependent
-                   in
-                     report_pivot "inequality" v;
-                     case eliminate_pairs work drop_column
-                            independent pos neg of
-                         Rows rows =>
-                           next drop_column (not (#metered work)) rows
-                       | Contradiction just => SOME just
-                   end)
+                   (* On the last column, zero can witness consistency
+                      without constructing any of the constant rows. *)
+                   if not (#metered work) andalso width = 1 andalso
+                      not (List.exists is_contradictory noneqs)
+                   then (report_pivot "inequality" v; NONE)
+                   else
+                     let
+                       (* Removing a column copies the prefix of every
+                          independent row. Keep late pivots to bound
+                          that cost. *)
+                       val drop_column =
+                         if v <= width div 2 then dropped v else NONE
+                       val (independent, dependent) =
+                         partition_pivot_with work v drop_column nontriv
+                       val (pos, neg) =
+                         List.partition
+                           (fn (_, c) => (candidate work; ai_pos c))
+                           dependent
+                     in
+                       report_pivot "inequality" v;
+                       case eliminate_pairs work drop_column
+                              independent pos neg of
+                           Rows rows =>
+                             next drop_column (not (#metered work)) rows
+                         | Contradiction just => SOME just
+                     end)
       end
   in
     case List.find (fn row => (candidate work; is_contradictory row)) triv of

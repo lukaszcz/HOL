@@ -203,12 +203,6 @@ fun dependencies_union
   {terms = HOLset.union (left_terms, right_terms),
    types = HOLset.union (left_types, right_types)}
 
-fun dependencies_intersection
-      ({terms = left_terms, types = left_types} : dependencies)
-      ({terms = right_terms, types = right_types} : dependencies) =
-  {terms = HOLset.intersection (left_terms, right_terms),
-   types = HOLset.intersection (left_types, right_types)}
-
 fun dependencies_difference
       ({terms = left_terms, types = left_types} : dependencies)
       ({terms = right_terms, types = right_types} : dependencies) =
@@ -243,6 +237,37 @@ fun subtract_split_dependencies
   in
     {terms = subtract (pending_terms, retained_terms),
      types = subtract (pending_types, retained_types)}
+  end
+
+fun split_assignments ({terms, types} : dependencies)
+      ({terms = parent_terms, types = parent_types} : dependencies) =
+  let
+    fun split compare (assigned, parent) =
+      let
+        val assignments = HOLset.numItems assigned
+        val dependencies = HOLset.numItems parent
+        fun assign (item, result as (relevant, unassigned)) =
+          if HOLset.member (parent, item) then
+            (HOLset.add (relevant, item), HOLset.delete (unassigned, item))
+          else result
+      in
+        if assignments = 0 then (assigned, parent)
+        (* A small, sparse assignment set only needs to inspect its own
+           keys. Ordered merges avoid repeated deletions on larger sets. *)
+        else if assignments <= 16 andalso assignments <= dependencies div 8
+        then
+          HOLset.foldl assign (HOLset.empty compare, parent) assigned
+        else
+          let val relevant = HOLset.intersection (assigned, parent)
+          in (relevant, HOLset.difference (parent, relevant)) end
+      end
+    val (assigned_terms, unassigned_terms) =
+      split clasetMeta.meta_compare (terms, parent_terms)
+    val (assigned_types, unassigned_types) =
+      split Type.compare (types, parent_types)
+  in
+    ({terms = assigned_terms, types = assigned_types},
+     {terms = unassigned_terms, types = unassigned_types})
   end
 
 fun extend_priority priority aesopRule.RSafe = priority
@@ -972,9 +997,8 @@ fun copying_sources_on_path tree parent relevant_assigned
 
 fun copying_sources tree (parent : goal) assigned child_specs =
   let
-    val relevant_assigned =
-      dependencies_intersection assigned (#deps parent)
-    val unassigned = dependencies_difference (#deps parent) relevant_assigned
+    val (relevant_assigned, unassigned) =
+      split_assignments assigned (#deps parent)
     val dropped_candidates =
       if dependencies_empty unassigned then unassigned
       else

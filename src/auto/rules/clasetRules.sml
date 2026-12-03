@@ -545,9 +545,8 @@ fun PERMUTE_PREMISES_RULE kind order th =
       (apply_assumed core prems)
   end
 
-fun ext_info ({kind, safe, ...} : rulespec) th =
+fun ext_info_of_canonical ({kind, safe, ...} : rulespec) th' =
   let
-    val th' = canonical_rule_of kind th
     fun check_premises () =
       let
         val conclusion = concl th'
@@ -610,6 +609,9 @@ fun ext_info ({kind, safe, ...} : rulespec) th =
       | Forward => forward_info ()
       | Norm => norm_info ()
   end
+
+fun ext_info spec th =
+  ext_info_of_canonical spec (canonical_rule_of (#kind spec) th)
 
 datatype safe_class = Safe0 | SafeP
 
@@ -740,9 +742,22 @@ fun reserve_decl_indices count
   (next, Decls {next = next - count, byconcl = byconcl, byname = byname,
                 ordered = ordered, derived = derived})
 
-fun make_decl {name, spec, weight, info, orig} =
+fun assemble_decl name spec weight info orig : decl =
   {name = name, spec = spec, tag = {weight = weight, index = 0},
-   info = info, orig = canonical_rule_of (#kind spec) orig}
+   info = info, orig = orig}
+
+fun make_decl {name, spec, weight, info, orig} =
+  assemble_decl name spec weight info (canonical_rule_of (#kind spec) orig)
+
+fun make_rule_decl spec (name, th) =
+  let
+    val kind = #kind spec
+    val orig = canonical_rule_of kind th
+    val info = ext_info_of_canonical spec orig
+    val weight = subgoals_of (is_elim kind, #1 (#rl info))
+  in
+    assemble_decl name spec weight info orig
+  end
 
 fun get_decls (Decls {byconcl, ...}) th =
   case Termtab.lookup byconcl (canonical_key th) of

@@ -863,6 +863,45 @@ val _ =
 
 val _ =
   check
+    ("FM keeps the first certificate with interleaved duplicate rows",
+     fn () =>
+       let
+         val pattern = map (fn (coeffs, k) => SOME (fm_row coeffs k))
+           [((1, 1), 0), ((1, 1), ~1), ((~1, 0), 0), ((~1, 0), ~1),
+            ((0, ~1), 1), ((0, ~1), 0)]
+         val rows = List.concat (List.tabulate (12, fn _ => pattern))
+         val items = map
+           (fn (i, row) =>
+             (Term.mk_var ("fm_interleaved_" ^ Int.toString i, Type.bool),
+              row))
+           (Lib.enumerate 0 rows)
+         fun first (Added (Added (Asm 0, Asm 2), Asm 4)) = true
+           | first _ = false
+       in
+         Option.getOpt (Option.map first (fm_refute rows), false) andalso
+         (case fm_budgeted (searchBudget.unbounded ()) items of
+              CertificateFound {justifications = [just], ...} => first just
+            | _ => false)
+       end)
+
+val _ =
+  check
+    ("FM checks strict bounds before accepting zero on the last column",
+     fn () =>
+       let
+         fun bound rel n =
+           SOME (Decomp {lhs = [], lhs_const = Arbrat.zero, rel = rel,
+                         rhs = fm_scaled_x n, rhs_const = Arbrat.zero,
+                         discrete = false, negated = false})
+         fun contradiction (SOME (Added (Asm 0, Asm 1))) = true
+           | contradiction _ = false
+       in
+         not (Option.isSome (fm_refute [bound REL_LE 1, bound REL_LE (~1)]))
+         andalso contradiction (fm_refute [bound REL_LT 1, bound REL_LE (~1)])
+       end)
+
+val _ =
+  check
     ("FM charges each row pair inside a broad elimination round",
      fn () =>
        let

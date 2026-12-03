@@ -445,8 +445,7 @@ fun candidates derive store mode part forms =
 
 fun type_variables th =
   HOLset.listItems
-    (HOLset.fromList Type.compare
-      (List.concat (map type_vars_in_term (concl th :: hyp th))))
+    (HOLset.addList (hyp_tyvars th, type_vars_in_term (concl th)))
 
 fun freshen_prepared node pos (canonical, types) =
   let
@@ -637,31 +636,31 @@ fun replay_theorem normalized_rule store =
   end
 
 fun theorem_equal left right =
-  aconv (concl left) (concl right) andalso
-  Lib.list_eq aconv (hyp left) (hyp right)
+  Portable.pointer_eq (left, right) orelse
+  (aconv (concl left) (concl right) andalso
+   HOLset.equal (hypset left, hypset right))
 
 (* The derived-conclusion index supplies declarations in claset order.
    Replay needs the first matching hypotheses and variant. *)
 fun rule_origin cs duplicated theorem =
   let
+    fun matches NONE = false
+      | matches (SOME variant) = theorem_equal theorem variant
     fun inspect ({spec, thm = original, info, ...} : clasetLib.aesop_rule) =
       let
         val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped)} = info
         val made =
           case #kind spec of clasetRules.Dest => MakeElim | _ => Plain
       in
-        if theorem_equal theorem plain andalso not duplicated then
+        if not duplicated andalso theorem_equal theorem plain then
           SOME (original, made)
-        else if Option.getOpt
-                  (Option.map (theorem_equal theorem) swapped, false)
-                andalso not duplicated
-        then SOME (original, Swapped)
+        else if not duplicated andalso matches swapped then
+          SOME (original, Swapped)
         else if theorem_equal theorem duplicate then
           SOME (original, Duplicate)
-        else if Option.getOpt
-                  (Option.map (theorem_equal theorem) dup_swapped, false)
-        then SOME (original, Duplicate)
-        else if theorem_equal theorem plain then SOME (original, made)
+        else if matches dup_swapped then SOME (original, Duplicate)
+        else if duplicated andalso theorem_equal theorem plain then
+          SOME (original, made)
         else NONE
       end
     fun search [] = (theorem, if duplicated then Duplicate else Plain)
@@ -671,6 +670,18 @@ fun rule_origin cs duplicated theorem =
              | NONE => search rest)
   in
     search (clasetLib.rules_for_derived_concl cs (concl theorem))
+  end
+
+(* A rule's replay origin is independent of the selected major premise.
+   Resolve it on the first successful application and reuse it for the
+   rest of this rule's alternatives. *)
+fun replay_origin shared cs duplicated theorem =
+  let fun origin () = rule_origin cs duplicated theorem
+  in
+    if shared then
+      let val cached = Portable.HOLSusp.delay origin
+      in fn () => Portable.HOLSusp.force cached end
+    else origin
   end
 
 datatype prefix_policy = FullPrefixes | ExactBlastPrefixes
@@ -697,7 +708,7 @@ fun skip_note ctxt () =
 
 fun no_note () = ()
 
-fun try_rule note_skip policy mode cs duplicated node pos
+fun try_rule note_skip policy mode origin node pos
     (tag, (is_elim, theorem)) prepared assumption =
   let
     val (asl, w) = clasetGoal.render node pos
@@ -786,7 +797,7 @@ fun try_rule note_skip policy mode cs duplicated node pos
           params)
     val new_eigens = map child_eigens children
     val created = #metas fresh
-    val (original, variant) = rule_origin cs duplicated theorem
+    val (original, variant) = origin ()
 
     fun replay_instance store =
       {theorem = replay_theorem normalized_rule store, elim = is_elim,
@@ -1143,9 +1154,13 @@ fun rule_applications note_skip mode cs duplicated weight_filter get_tagged
               case shared of
                   SOME prepared => prepared
                 | NONE => prepare_rule is_elim theorem
+            val many_majors =
+              is_elim andalso
+              (case asl of _ :: _ :: _ => true | _ => false)
+            val origin = replay_origin many_majors cs duplicated theorem
             val attempt = total
-              (try_rule note_skip FullPrefixes mode cs duplicated
-                node pos entry prepared)
+              (try_rule note_skip FullPrefixes mode origin
+                 node pos entry prepared)
           in
             if is_elim then
               map_numbered_results (attempt o SOME) asl
@@ -1212,6 +1227,8 @@ fun supplied_rule_results_with charge note_skip selector policy mode cs
     val tag : clasetLib.tag = {weight = 0, index = 0}
     val entry = (tag, (elim, theorem))
     val prepared = prepare_rule elim theorem
+    val origin = replay_origin (elim andalso selector = AllMajors)
+      cs false theorem
 
     fun attempt assumption =
       seq.delay
@@ -1219,7 +1236,7 @@ fun supplied_rule_results_with charge note_skip selector policy mode cs
           (charge ();
            case total
             (fn () =>
-              try_rule note_skip policy mode cs false node pos entry prepared
+              try_rule note_skip policy mode origin node pos entry prepared
                 assumption) ()
           of
               SOME direct => seq.result direct

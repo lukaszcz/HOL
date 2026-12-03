@@ -241,9 +241,6 @@ fun make_rule_decl_with_info spec info (name, th) =
                info = info, orig = th}
   end
 
-fun make_rule_decl spec (named_th as (_, th)) =
-  make_rule_decl_with_info spec (ext_info spec th) named_th
-
 fun add_decl_by extend decl
       (cs as CS {decls, wrappers, index, distinct}) =
   case extend decl decls of
@@ -1556,6 +1553,8 @@ fun transport_rules {safe_only}
 
 fun transport_rule_theorem (decl : transport_rule) = #orig decl
 
+(* Admission canonicalizes the original against the signature at the
+   time the returned function is called. *)
 fun prepare_transported_rule ({spec, info, ...} : transport_rule) theorem =
   let
     val derived_info = ext_info spec theorem

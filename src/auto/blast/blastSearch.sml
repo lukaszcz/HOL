@@ -424,7 +424,7 @@ fun instantiationPenalty n = 1 + log4 n
    charge the level here instead of inheriting it from a rule count.
    Assignments to the rule's own variables are how a rule is matched,
    not how a formula is guessed, and are not charged. *)
-fun guessedShapeWith checkpoint {assigned, rule_vars} =
+fun chosenShapeWith checkpoint rule_vars =
   let
     fun rigid term =
       (checkpoint ();
@@ -442,8 +442,11 @@ fun guessedShapeWith checkpoint {assigned, rule_vars} =
             NONE => false
           | SOME body => rigid body))
   in
-    existsMeasured checkpoint chosen assigned
+    chosen
   end
+
+fun guessedShapeWith checkpoint {assigned, rule_vars} =
+  existsMeasured checkpoint (chosenShapeWith checkpoint rule_vars) assigned
 
 fun guessedShape query = guessedShapeWith (fn () => ()) query
 
@@ -461,6 +464,17 @@ fun guessedAt checkpoint state mark rule_vars =
   guessedShapeWith checkpoint
     {assigned = assignedSinceWith checkpoint state mark,
      rule_vars = rule_vars}
+
+fun guessedAtPlain state mark rule_vars =
+  let
+    val chosen = chosenShapeWith listUtil.no_checkpoint rule_vars
+    fun scan _ 0 = false
+      | scan [] _ = false
+      | scan (variable :: rest) remaining =
+          chosen variable orelse scan rest (remaining - 1)
+  in
+    scan (trailVars state) (trailSize state - mark)
+  end
 
 fun recursivePremiseMeasured checkpoint pattern premise =
   let
@@ -1089,6 +1103,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
          varsInVarsAt=fn _ => vars_in_vars,
          foldPremVarsAt=fn _ => foldPremVars,
          unifyAt=fn _ => unifyPlain,
+         chosenAt=guessedAtPlain state,
          tryCloseAt=fn _ => tryClose,
          pruneAt=fn _ => prunePlain,
          equalSubstAt=fn _ => equalTrackedSubst,
@@ -1274,6 +1289,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                    foldPremVarsMeasured (at mark),
                  unifyAt=fn mark =>
                    unifyMeasuredWith cleanupException (at mark) state,
+                 (* Keep the polls for the whole prefix before examining
+                    assignment shapes. *)
+                 chosenAt=fn mark => guessedAt (at mark) state mark,
                  tryCloseAt=fn mark =>
                    tryTrackedCloseMeasured cleanupException (at mark) state,
                  pruneAt=fn mark =>
@@ -1331,8 +1349,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
     val {checkpointAt,rollbackAt,noteSafeRuleAttempt,
          noteUnificationSuccess,noteEqualityAttempt,noteEqualitySuccess,
          noteLiteralAttempt,noteLiteralSuccess,addVarsAt,varsInVarsAt,
-         foldPremVarsAt,unifyAt,tryCloseAt,pruneAt,equalSubstAt,joinMdAt,
-         negGoalsAt,mapNegLitsAt,existsGoalAt,addTrackedLitAt,
+         foldPremVarsAt,unifyAt,chosenAt,tryCloseAt,pruneAt,equalSubstAt,
+         joinMdAt,negGoalsAt,mapNegLitsAt,existsGoalAt,addTrackedLitAt,
          appendUnsafeAt,safeRulesFor,unsafeRulesFor,hasUnsafeRulesFor,
          noteUnsafeRuleAttempt,
          mapPairAt,requeueGammaAt,recursivePremiseAt,mayUndoAt,normAt,
@@ -1448,9 +1466,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                     fun limAfter unchanged =
                       if updated then
                         lim - instantiationPenalty rule_count -
-                        (if guessedAt (fn () => checkpointAt mark)
-                              state mark rule_vars
-                         then 1 else 0)
+                        (if chosenAt mark rule_vars then 1 else 0)
                       else unchanged
                   in
                     fire {rule = rule, other = other, updated = updated,

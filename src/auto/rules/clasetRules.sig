@@ -76,6 +76,7 @@ sig
   val reserve_decl_indices : int -> decls -> int * decls
   val make_decl : {name : string, spec : rulespec, weight : int,
                    info : info, orig : thm} -> decl
+  val make_rule_decl : rulespec -> string * thm -> decl
   val extend_decl : decl -> decls -> decl option * decls
   val extend_derived_decl : decl -> decls -> decl option * decls
   val remove_decl : string -> decls -> decl list * decls
