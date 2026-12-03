@@ -45,7 +45,7 @@ sig
      plan is returned. Successful meter delta equals the ordinary plan cost.
      Costs INCLUDE reservations for future finish work, not just work already
      performed. Abandonment/stale finish never refunds these reservations.
-     Read costs and finish using the ordinary methods above WITHOUT charging
+     Read answers and finish using the ordinary methods above WITHOUT charging
      the plan cost again; the one-shot/base-identity rules are unchanged.
      Batch listing pays only its own cost, NOT its underlying batch cost;
      use scope_plan_insert_int_batch to pay for that batch separately. *)

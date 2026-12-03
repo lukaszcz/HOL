@@ -10,7 +10,8 @@ sig
      edge : SmtReplayProof.edge,
      witnesses : (int * SmtReplayGraph.node -> Thm.thm option) option,
      canonical_sources : SmtReplayGraph.node list,
-     admission : SmtReplayBinder.admission,
+     admission : {metric : SmtReplayGraph.metric,input_limit : int,
+       output_limit : int,check_type : Type.hol_type -> unit},
      close : unit -> unit}
   (* Preserve owned parent-frame hypothesis nodes. A raw re-import must not
      change ancestor Bound IDs to source variables. *)

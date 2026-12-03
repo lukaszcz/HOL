@@ -105,21 +105,6 @@ struct
       (C.is_cpc_fp_private_marker other andalso
        not (C.is_cpc_fp_private_marker (hd markers))) end
 
-  (* Full parser/replay fixtures for an existing CPC Boolean harness. *)
-  val fixtures =
-    [("cnf_or_pos reference",
-      "((define @o () (or true false)) " ^
-      "(step @p :rule cnf_or_pos :args (@o)))"),
-     ("cnf_or_neg reference",
-      "((define @o () (or true false)) " ^
-      "(step @p :rule cnf_or_neg :args (@o 0)))"),
-     ("not_or_elim reference",
-      "((define @o () (or (not false) true)) " ^
-      "(assume @a (not @o)) " ^
-      "(step @p (not (not false)) :rule not_or_elim " ^
-      ":premises (@a) :args (0)) " ^
-      "(step @done false :rule not_not_elim :premises (@p)))")]
-
   fun run () =
     (testutils.tprint "CPC explicit OR constructor alias metadata";
      metadata ();testutils.OK ();

@@ -1243,8 +1243,7 @@ struct
       else reanchor_cached_theorem occurrence theorem
     end
 
-  fun validate_theorem_with (_ : term -> int option)
-      procedure atom theorem =
+  fun validate_theorem_with procedure atom theorem =
     let
       (* A cache index (including an exhausted one) grants no admission. *)
       val order = new_semantic_order ()
@@ -1276,17 +1275,6 @@ struct
     in
       theorem
     end
-
-  fun procedure_names (Context {procedures, ...}) =
-    List.map #name procedures
-
-  fun procedure_named procedures name =
-    case List.filter (fn procedure => #name procedure = name) procedures of
-      [procedure] => procedure
-    | [] => raise ERR "procedure_named"
-        ("unknown classified atom owner: " ^ name)
-    | _ => raise ERR "procedure_named"
-        ("duplicate classified atom owner: " ^ name)
 
   (* Force HolSat's checked equality-to-T path; EQT_ELIM recovers the
      requested theorem by a kernel inference. *)
@@ -2565,7 +2553,12 @@ struct
           NONE => (Thm.REFL atom, false)
         | SOME name =>
             let
-              val {expand, ...} = procedure_named procedures name
+              val {expand, ...} =
+                case List.find (fn procedure => #name procedure = name)
+                    procedures of
+                  SOME procedure => procedure
+                | NONE => raise ERR "procedure_named"
+                    ("unknown classified atom owner: " ^ name)
               val _ = atom_requests := !atom_requests + 1
               val _ = distinct_atoms := HOLset.add (!distinct_atoms, atom)
               val cache_key = if reusable () then Option.map
@@ -2588,7 +2581,7 @@ struct
                   | Expanded theorem =>
                       let
                         val theorem = nodewise_exact_left atom
-                          (validate_theorem_with atom_index name atom theorem)
+                          (validate_theorem_with name atom theorem)
                         val _ = owned_atoms := !owned_atoms + 1
                         val _ = case cache_key of NONE => ()
                           | SOME id =>

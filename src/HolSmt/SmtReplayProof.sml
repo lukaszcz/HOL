@@ -7,9 +7,6 @@ struct
   structure R = ReplayRedblackPrivateWork
   structure W = SmtReplayInvocationWork
   structure Scope = SmtReplayOwnedScopeReceipt
-  val _ = ReplayRedblackPrivateWork.peek_int
-  val _ = SmtReplayInvocationWork.spend
-  val _ = SmtReplayOwnedScopeReceipt.description_for
   val ERR = Feedback.mk_HOL_ERR "SmtReplayProof"
 
   datatype boundary = datatype SmtReplayNamedContext.boundary
@@ -6270,7 +6267,7 @@ struct
      nodes:(G.node * Term.term) pr_fixed_plan,
      definitions:int pr_fixed_plan,
      definition_rows:(int * IntInf.int) list,
-     source_count:IntInf.int,closed_count:IntInf.int,total_count:IntInf.int}
+     source_count:IntInf.int}
   fun prepare_owned_realization_tables_with_policy work frontier =
     ((W.spend_policy work 0;
       let
@@ -6313,8 +6310,7 @@ struct
         val _=W.spend_policy work 3
       in PRRealizationTables {frontier=frontier,
           naming=naming,names=names,nodes=nodes,definitions=definitions,
-          definition_rows=definition_rows,source_count=source_count,
-          closed_count=total_closed,total_count=total_count}
+          definition_rows=definition_rows,source_count=source_count}
       end)
      handle primary=>(W.close work;raise primary))
 
@@ -6327,9 +6323,7 @@ struct
     {tables:policy_realization_tables_plan,
      contract:PRNativeContract.contract,
      types:pr_native_type list,check_type:Type.hol_type -> unit,
-     compact:pr_native_size,actual:pr_native_size option,
-     results:(G.node * pr_native_size option) list,
-     native_template:int,leaf_count:int}
+     compact:pr_native_size,native_template:int}
 
   (* All shapes here precede every Type/Term payload constructor. The finite
      ceilings are ONLY the genuine retained native caller contract. *)
@@ -6464,19 +6458,14 @@ struct
         val sizes=definitions_sizes reachable
           (conversions_sizes conversions (facts_sizes closed_facts
             (sources_sizes sources (0,0,0,0,SOME(0,0,0)))))
-        val (leaf_total,cr,ci,ca,actual_sum)=sizes
+        val (leaf_total,cr,ci,ca,_)=sizes
         val _=if leaf_total<=IntInf.fromInt native_template then () else
           raise ERR "policy_native_freeze" "native leaf incidence exceeds cap"
-        (* This narrowing follows the genuine native template admission;
-           it supplies actual Vector/tree positions, never policy limits. *)
-        val leaf_count=IntInf.toInt leaf_total
         fun context raw inc ann:pr_native_size=
           if leaf_total=0 then atom PRBooleanType else
             {raw=raw+3*(leaf_total-1),inc=inc+3*(leaf_total-1),
              ann=ann+conjunction_overhead*(leaf_total-1),ty=PRBooleanType}
         val compact=context cr ci ca
-        val expanded=Option.map (fn (raw,inc,ann)=>context raw inc ann)
-          actual_sum
         val _=if leaf_total>1 then
             (ignore (generated_type conjunction_type);
              ignore (generated_type conjunction_partial)) else ()
@@ -6486,8 +6475,7 @@ struct
             raise ERR "policy_native_freeze" label
         val _=bound native_template "compact native Context/H exceeds cap"
           compact
-        val results=List.map (fn node=>
-          (charge 1;(node,actual scope node))) roots
+        val _=List.app (fn node=>(charge 1;ignore (actual scope node))) roots
         val root_types=List.map (fn node=>
           (charge 1;PRActualType (G.type_of graph node))) reachable
         val types=root_types @ List.rev (!generated)
@@ -6516,9 +6504,8 @@ struct
           {role=W.FinalFreeze,ordinal=ordinal,amount=amount}
         val _=W.consume_policy expected entitlement amount
       in PRNativeFreezePlan {tables=tables,contract=contract,types=types,
-          check_type=check_type,compact=compact,actual=expanded,
-          results=results,native_template=native_template,
-          leaf_count=leaf_count} end)
+          check_type=check_type,compact=compact,
+          native_template=native_template} end)
      handle primary=>(W.close expected;raise primary))
 
   (* Only this private finisher mints PolicyFixedTable, from the SAME
@@ -6783,8 +6770,7 @@ struct
      No realized residue is passed to matching, INST_TYPE or ALPHA. *)
   datatype policy_realization_plan = PolicyRealizationPlan of
     {block:block,contract:SmtReplayNativeContract.contract,target:G.node,
-     proof:Thm.thm,substitution:(Term.term,Term.term) Lib.subst,
-     batch_weight:IntInf.int}
+     proof:Thm.thm,substitution:(Term.term,Term.term) Lib.subst}
   datatype policy_source_realization = PolicySourceRealization of
     {block:block,contract:SmtReplayNativeContract.contract,target:G.node,
      theorem:Thm.thm,sources:G.node list}
@@ -6816,8 +6802,7 @@ struct
           val amount=5+raw+inc+ann+8*count+count*(count+2)
           val _=pp_future work amount
       in PolicyRealizationPlan {block=block,contract= #contract owner,
-          target=target,proof=proof,substitution=replacements,
-          batch_weight=raw+inc+ann} end)
+          target=target,proof=proof,substitution=replacements} end)
      handle primary=>(W.close work;raise primary))
 
   (* Private callback-free native programmes. Every graph read, including

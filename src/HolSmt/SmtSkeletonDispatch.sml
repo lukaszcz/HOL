@@ -57,7 +57,7 @@ struct
     SmtSkeletonProve.Expanded (conversion atom)
     handle Conv.UNCHANGED => SmtSkeletonProve.Unable
 
-  fun floating_point_attempt _ atom =
+  fun floating_point_attempt atom =
     SmtSkeletonProve.Expanded (SmtFpGraph.lower_atom atom)
     handle Conv.UNCHANGED => SmtSkeletonProve.Unable
          | SmtFpGraph.Declined _ => SmtSkeletonProve.Unable
@@ -78,44 +78,26 @@ struct
            | NONE => SmtSkeletonProve.Unable)
     end
 
-  fun context_with_word_conversion arith_prove word_conversion =
+  fun new_context arith_prove =
     SmtSkeletonProve.new_context
       [{name = "char-word",
         expand = conversion_attempt
           SmtStringProve.char_word_expansion_conv},
        {name = "word",
-        expand = conversion_attempt word_conversion},
+        expand = conversion_attempt SmtWordGraph.normalize},
        {name = "floating-point",
-        expand = floating_point_attempt word_conversion},
+        expand = floating_point_attempt},
        {name = "ground-regex",
         expand = conversion_attempt SmtStringProve.ground_eval_conv},
        {name = "arithmetic",
         expand = arithmetic_attempt arith_prove}]
 
-  fun new_context arith_prove =
-    context_with_word_conversion arith_prove SmtWordGraph.normalize
-
-  val procedure_names = SmtSkeletonProve.procedure_names
-
-  fun distinct strings =
-    let
-      fun loop _ [] = true
-        | loop seen (name :: rest) =
-            not (HOLset.member (seen, name)) andalso
-            loop (HOLset.add (seen, name)) rest
-    in
-      loop (HOLset.empty String.compare) strings
-    end
-
   local
     (* The target's DAG exceeds max_skeleton_replay_dag_nodes. *)
     exception TooLarge
   in
-  fun analyze context target =
+  fun analyze target =
     let
-      val names = procedure_names context
-      val _ = if distinct names then () else
-        raise ERR "analyze" "duplicate atom-procedure registry name"
       val term_order = SmtSkeletonProve.new_cache_order
         SmtResource.max_bv_replay_term_nodes
       val feature_cache = ref (Redblackmap.mkDict term_order)
@@ -222,7 +204,7 @@ struct
           (case SmtResource.with_resource_step_time
               "Skeleton" "general-reduction-ownership"
               (SmtResource.profile_phase
-                "skeleton/ownership-analysis" (analyze context))
+                "skeleton/ownership-analysis" analyze)
               target of
             NONE => Declined
           | SOME {owners, target_measure} =>

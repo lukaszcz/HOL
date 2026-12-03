@@ -848,7 +848,7 @@ struct
       end)
   fun finish_with_policy owner=
     protect owner(fn()=>
-      let val Invocation{work,graph,sources,stack,last,profiles,...}=owner
+      let val Invocation{work,graph,stack,last,profiles,...}=owner
           val _=if List.null(!stack)then ()else
             raise ERR "finish" "unclosed scope"
           val final=case !last of SOME value=>value
@@ -859,7 +859,7 @@ struct
                 raise ERR "finish" "last actual node is not false"
             | _=>raise ERR "finish" "last actual node is not false"
           val edge=evaluate owner(#recipe final)
-          val theorem=action owner(fn()=>
+      in action owner(fn()=>
             let val block=current owner
                 val plan=P.prepare_realization_with_policy work block
                   (#node final)edge
@@ -869,8 +869,7 @@ struct
                 val closure=P.prepare_source_close_with_policy work receipt
                   {profiles=profiles,check_type=policy owner}
             in P.execute_source_close_with_policy work closure end)
-          val _=S.check_goal sources theorem
-      in theorem end)
+      end)
   fun prove_with_policy work native request=
     let val owner=begin_with_policy work native request
         fun loop()=case replay_next_with_policy owner of

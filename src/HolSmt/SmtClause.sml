@@ -4,30 +4,6 @@
 structure SmtClause :> SmtClause =
 struct
   val ERR = Feedback.mk_HOL_ERR "SmtClause"
-  type clause_meter =
-    {clause_objects:IntInf.int ref,clause_accesses:IntInf.int ref,
-     selected_proof_returns:IntInf.int ref,inst_calls:IntInf.int ref,
-     schema_raw_nodes:IntInf.int ref,index_hits:IntInf.int ref,
-     index_misses:IntInf.int ref}
-  val clause_meter : unit -> clause_meter option ref =
-    ThreadCell.new (fn () => NONE)
-  fun observe select = case !(clause_meter ()) of NONE => ()
-    | SOME fields => let val cell = select fields in cell := !cell+1 end
-  fun returned proof = (observe #selected_proof_returns;proof)
-  fun rule1 operation argument = returned (operation argument)
-  fun rule2 operation first second = returned (operation first second)
-  fun rule3 operation first second third =
-    returned (operation first second third)
-  fun observed_inst substitutions proof =
-    (case !(clause_meter ()) of NONE =>
-        SmtReplayRuleObservation.INST substitutions proof
-      | SOME fields =>
-        let
-          val profile = SmtReplayInstanceObservation.input_profile proof
-          val _ = #inst_calls fields := !(#inst_calls fields)+1
-          val _ = #schema_raw_nodes fields := !(#schema_raw_nodes fields)+
-            #raw profile
-        in returned (SmtReplayRuleObservation.INST substitutions proof) end)
   val bucket_count = 4093
   fun same left right = Portable.pointer_eq (left, right) orelse
     Term.aconv left right
@@ -53,8 +29,8 @@ struct
   fun term [] = boolSyntax.F
     | term [literal] = literal
     | term (literal :: rest) = boolSyntax.mk_disj (literal, term rest)
-  fun literals (Clause {literals, ...}) = (observe #clause_accesses;literals)
-  fun theorem (Clause {thm, ...}) = (observe #clause_accesses;thm)
+  fun literals (Clause {literals, ...}) = literals
+  fun theorem (Clause {thm, ...}) = thm
   fun occurrence literal =
     case Lib.total boolSyntax.dest_neg literal of
       SOME atom => {literal = literal, negative = true, atom = atom}
@@ -78,23 +54,16 @@ struct
           (index, key, [(literal, first)])) end
       val (_, index) = List.foldr add
         (List.length literals, Redblackmap.mkDict Int.compare) literals
-    in observe #clause_objects;
-      Clause {literals = literals, thm = thm, index = index} end
+    in Clause {literals = literals, thm = thm, index = index} end
   (* The occurrence list and its Boolean types were checked when indexed.
      Check the replacement theorem against that same typed endpoint. *)
   fun replace_theorem (Clause {literals,thm = previous,index}) thm =
     (check_endpoint (Thm.concl previous) thm;
-     observe #clause_objects;
      Clause {literals = literals,thm = thm,index = index})
   fun find literal (Clause {index, ...}) =
     let val key = hash 6 literal in
-      let val _ = observe #clause_accesses
-          val result = Option.map #2 (List.find (fn (saved, _) =>
-            same saved literal)
-            (Option.getOpt (Redblackmap.peek (index, key), [])))
-          val _ = case result of SOME _ => observe #index_hits
-            | NONE => observe #index_misses
-      in result end
+      Option.map #2 (List.find (fn (saved, _) => same saved literal)
+        (Option.getOpt (Redblackmap.peek (index, key), [])))
     end
   fun contains literal clause = Option.isSome (find literal clause)
 
@@ -109,46 +78,46 @@ struct
   (* Move exactly the indexed occurrence.  Each recursive step uses a small
      general equality; it never reinterprets a literal's internal syntax. *)
   fun extract 0 [literal] _ =
-        ([], (rule1 SmtReplayRuleObservation.SYM)
-          ((rule2 SmtReplayRuleObservation.SPEC) literal right_false))
+        ([], SmtReplayRuleObservation.SYM
+          (SmtReplayRuleObservation.SPEC literal right_false))
     | extract 0 (_ :: rest) source =
-        (rest, (rule1 SmtReplayRuleObservation.REFL) source)
+        (rest, SmtReplayRuleObservation.REFL source)
     | extract position (literal :: rest) source =
         let
           val (remaining, tail_eq) =
             extract (position - 1) rest (#2 (boolSyntax.dest_disj source))
           val result =
             if List.null remaining then
-              (rule2 SmtReplayRuleObservation.D_SPECL)
+              SmtReplayRuleObservation.D_SPECL
                 [literal, boolSyntax.lhs (Thm.concl tail_eq)] swap
             else
               let
                 val (pivot, suffix) =
                   boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl tail_eq))
                 val lifted = Conv.RAND_CONV (fn _ => tail_eq) source
-                val moved = (rule2 SmtReplayRuleObservation.D_SPECL)
+                val moved = SmtReplayRuleObservation.D_SPECL
                   [literal, pivot, suffix] move
-              in (rule2 SmtReplayRuleObservation.TRANS) lifted moved end
+              in SmtReplayRuleObservation.TRANS lifted moved end
         in (literal :: remaining, result) end
     | extract _ [] _ = raise ERR "extract" "invalid literal occurrence"
 
   fun merge left right left_term right_term =
     let
-      fun nonempty [_] source = (rule1 SmtReplayRuleObservation.REFL)
+      fun nonempty [_] source = SmtReplayRuleObservation.REFL
             (boolSyntax.mk_disj (source, right_term))
         | nonempty (literal :: rest) source =
             let
               val (_, suffix) = boolSyntax.dest_disj source
-              val associated = (rule2 SmtReplayRuleObservation.D_SPECL)
+              val associated = SmtReplayRuleObservation.D_SPECL
                 [literal, suffix, right_term] associate
               val tail_eq = nonempty rest suffix
               val lifted = Conv.RAND_CONV (fn _ => tail_eq)
                 (boolSyntax.rhs (Thm.concl associated))
-            in (rule2 SmtReplayRuleObservation.TRANS) associated lifted end
+            in SmtReplayRuleObservation.TRANS associated lifted end
         | nonempty [] _ = raise ERR "merge" "expected nonempty clause"
     in case (left, right) of
-        ([], _) => (rule2 SmtReplayRuleObservation.SPEC) right_term left_false
-      | (_, []) => (rule2 SmtReplayRuleObservation.SPEC) left_term right_false
+        ([], _) => SmtReplayRuleObservation.SPEC right_term left_false
+      | (_, []) => SmtReplayRuleObservation.SPEC left_term right_false
       | _ => nonempty left left_term
     end
 
@@ -170,16 +139,16 @@ struct
               #2 (boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl equality)))
             val left_term = residual first_eq
             val right_term = residual second_eq
-            val law = (rule2 SmtReplayRuleObservation.D_SPECL)
+            val law = SmtReplayRuleObservation.D_SPECL
               [atom, left_term, right_term]
               (if negative then negative_resolution else positive_resolution)
-            val resolved = (rule2 SmtReplayRuleObservation.MP)
-              ((rule2 SmtReplayRuleObservation.MP) law
-                ((rule2 SmtReplayRuleObservation.EQ_MP)
+            val resolved = SmtReplayRuleObservation.MP
+              (SmtReplayRuleObservation.MP law
+                (SmtReplayRuleObservation.EQ_MP
                   first_eq first_thm))
-              ((rule2 SmtReplayRuleObservation.EQ_MP)
+              (SmtReplayRuleObservation.EQ_MP
                 second_eq second_thm)
-            val merged = (rule2 SmtReplayRuleObservation.EQ_MP)
+            val merged = SmtReplayRuleObservation.EQ_MP
               (merge left right left_term right_term) resolved
           in SOME (from_literals (left @ right) merged) end
       | _ => NONE
@@ -196,10 +165,9 @@ struct
           val {negative, atom, ...} = occurrence pivot
           val opposite = if negative then atom else boolSyntax.mk_neg atom
           fun retain projection clause =
-            (observe #clause_accesses;
-             replace_theorem clause
-               ((rule1 projection) ((rule2 SmtReplayRuleObservation.CONJ)
-                 (theorem first) (theorem second))))
+            replace_theorem clause
+              (projection (SmtReplayRuleObservation.CONJ
+                (theorem first) (theorem second)))
         in
           case resolve opposite first second of
             SOME result => result
@@ -220,28 +188,28 @@ struct
         let
           fun introduce 0 [_] _ thm = thm
             | introduce 0 (_ :: _) suffix thm =
-                (rule2 SmtReplayRuleObservation.DISJ1) thm
+                SmtReplayRuleObservation.DISJ1 thm
                   (#2 (boolSyntax.dest_disj suffix))
             | introduce n (head :: rest) suffix thm =
-                (rule2 SmtReplayRuleObservation.DISJ2) head
+                SmtReplayRuleObservation.DISJ2 head
                   (introduce (n - 1) rest
                     (#2 (boolSyntax.dest_disj suffix)) thm)
             | introduce _ [] _ _ =
                 raise ERR "align" "invalid target occurrence"
         in if position < 0 then
-             (rule2 SmtReplayRuleObservation.D_CONTR) target_term
-               ((rule1 SmtReplayRuleObservation.ASSUME) literal)
+             SmtReplayRuleObservation.D_CONTR target_term
+               (SmtReplayRuleObservation.ASSUME literal)
            else introduce position target target_term
-             ((rule1 SmtReplayRuleObservation.ASSUME) literal) end
+             (SmtReplayRuleObservation.ASSUME literal) end
       fun derive [] [] thm =
-            (rule2 SmtReplayRuleObservation.D_CONTR) target_term thm
+            SmtReplayRuleObservation.D_CONTR target_term thm
         | derive [literal] [SOME position] thm =
-            (rule2 SmtReplayRuleObservation.D_PROVE_HYP) thm
+            SmtReplayRuleObservation.D_PROVE_HYP thm
               (insert literal position)
         | derive (literal :: rest) (SOME position :: positions) thm =
-            (rule3 SmtReplayRuleObservation.DISJ_CASES) thm
+            SmtReplayRuleObservation.DISJ_CASES thm
               (insert literal position)
-              (derive rest positions ((rule1 SmtReplayRuleObservation.ASSUME)
+              (derive rest positions (SmtReplayRuleObservation.ASSUME
                 (#2 (boolSyntax.dest_disj (Thm.concl thm)))))
         | derive _ _ _ = raise ERR "align" "invalid occurrence mapping"
     in
@@ -250,7 +218,7 @@ struct
       else
         let
           val destination = from_literals target
-            ((rule1 SmtReplayRuleObservation.ASSUME) target_term)
+            (SmtReplayRuleObservation.ASSUME target_term)
           val source_literals = literals source
           val mapping = SmtReplayClauseOccurrences.alignment_mapping
             List.map same boolSyntax.F find destination source_literals
@@ -278,8 +246,8 @@ struct
           let val key = hash 6 tm
               val bucket = Option.getOpt (Redblackmap.peek (!atoms, key), [])
           in case List.find (fn (saved, _) => same saved tm) bucket of
-              SOME (_, variable) => (observe #index_hits;variable)
-            | NONE => (observe #index_misses;
+              SOME (_, variable) => variable
+            | NONE =>
                 let val variable = Term.genvar Type.bool
                 in
                   atoms := Redblackmap.insert (!atoms, key,
@@ -287,7 +255,7 @@ struct
                   substitutions := {redex = variable, residue = tm} ::
                     !substitutions;
                   variable
-                end)
+                end
           end
       fun literal tm = case Lib.total boolSyntax.dest_neg tm of
           SOME body => boolSyntax.mk_neg (atom body)
@@ -304,11 +272,11 @@ struct
             let
               val half = count div 2
               val (remaining, result) = projections half clauses
-                ((rule1 SmtReplayRuleObservation.CONJUNCT1) thm) result
+                (SmtReplayRuleObservation.CONJUNCT1 thm) result
             in projections (count - half) remaining
-              ((rule1 SmtReplayRuleObservation.CONJUNCT2) thm) result end
+              (SmtReplayRuleObservation.CONJUNCT2 thm) result end
       val (_, reversed) = projections (List.length sources) sources
-        ((rule1 SmtReplayRuleObservation.ASSUME) root) []
+        (SmtReplayRuleObservation.ASSUME root) []
       val schema_premises = List.rev reversed
       val result = case schema_premises of
           [] => raise ERR "resolve_chain" "empty premise list"
@@ -336,14 +304,15 @@ struct
         NONE => NONE
       | SOME (checked, recorded_literals) =>
           let
-            val law = (rule2 SmtReplayRuleObservation.DISCH)
+            val law = SmtReplayRuleObservation.DISCH
               root (theorem checked)
             val _ = List.null (Thm.hyp law) orelse
               raise ERR "resolve_chain" "schema retained extra hypotheses"
-            val instantiated = observed_inst (!substitutions) law
+            val instantiated =
+              SmtReplayRuleObservation.INST (!substitutions) law
             val actual_roots = SmtCircuitSat.balanced_conjunction
               (List.map theorem premises)
-            val result = (rule2 SmtReplayRuleObservation.MP)
+            val result = SmtReplayRuleObservation.MP
               instantiated actual_roots
             val literals = case recorded_literals of
                 SOME literals => literals
@@ -364,12 +333,12 @@ struct
           val bucket = Option.getOpt (Redblackmap.peek (!saved, key), [])
         in
           case List.find (fn (source, _) => same source literal) bucket of
-            SOME (_, bridge) => (observe #index_hits;bridge)
-          | NONE => (observe #index_misses;
+            SOME (_, bridge) => bridge
+          | NONE =>
               let
                 val bridge = conversion literal
                   handle Conv.UNCHANGED =>
-                    (rule1 SmtReplayRuleObservation.REFL) literal
+                    SmtReplayRuleObservation.REFL literal
                 val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl bridge)
                 val _ = same lhs literal andalso
                     Term.type_of rhs = Type.bool andalso
@@ -390,12 +359,12 @@ struct
                         (literal, bridge) :: bucket);
                       size := !size + 1
                     end
-              in bridge end)
+              in bridge end
         end
       val disjunction = Term.rator (Term.rator
         (boolSyntax.mk_disj (boolSyntax.T, boolSyntax.T)))
       fun normalize [] =
-            ([], (rule1 SmtReplayRuleObservation.REFL) boolSyntax.F)
+            ([], SmtReplayRuleObservation.REFL boolSyntax.F)
         | normalize [literal] =
             let val bridge = literal_bridge literal
             in ([boolSyntax.rhs (Thm.concl bridge)], bridge) end
@@ -403,9 +372,9 @@ struct
             let
               val bridge = literal_bridge literal
               val (tail, tail_bridge) = normalize rest
-              val whole = (rule1 SmtReplayRuleObservation.MK_COMB)
-                ((rule1 SmtReplayRuleObservation.MK_COMB)
-                  ((rule1 SmtReplayRuleObservation.REFL) disjunction, bridge),
+              val whole = SmtReplayRuleObservation.MK_COMB
+                (SmtReplayRuleObservation.MK_COMB
+                  (SmtReplayRuleObservation.REFL disjunction, bridge),
                   tail_bridge)
             in (boolSyntax.rhs (Thm.concl bridge) :: tail, whole) end
     in normalize end

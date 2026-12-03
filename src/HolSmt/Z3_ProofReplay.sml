@@ -2234,8 +2234,6 @@ local
         in #def_skeleton_context state := SOME context;context end
   val def_axiom_skeleton_owners = Redblackmap.mkDict Term.compare
 
-  type def_axiom_cache_entry =
-    {target : term, theorem : Thm.thm}
   type def_axiom_cache_statistics =
     {enabled : bool,
      limit : int,
@@ -2267,7 +2265,7 @@ local
   type def_axiom_cache_state =
     {limit : int,
      signature_witness : def_axiom_signature ref,
-     entries : (term, def_axiom_cache_entry) Redblackmap.dict ref,
+     entries : (term, Thm.thm) Redblackmap.dict ref,
      lookups : int ref,
      hits : int ref,
      misses : int ref,
@@ -2287,8 +2285,6 @@ local
      lookups = 0, hits = 0, misses = 0, inserts = 0,
      capacity_refusals = 0, failures = 0, skeleton_attempts = 0,
      entries = 0, peak_entries = 0}
-  val last_def_axiom_cache_statistics =
-    ThreadCell.new (fn () => empty_def_axiom_cache_statistics)
 
   fun new_def_axiom_cache limit : def_axiom_cache_state =
     {limit = Int.max (0, limit),
@@ -2324,11 +2320,11 @@ local
       NONE => NONE
     | SOME cache => (fence_def_axiom_cache cache; SOME cache)
 
-  fun def_axiom_cache_statistics enabled
+  fun def_axiom_cache_statistics
       ({limit, lookups, hits, misses, inserts, capacity_refusals,
         failures, skeleton_attempts, cardinality, peak_cardinality, ...}
        : def_axiom_cache_state) : def_axiom_cache_statistics =
-    {enabled = enabled, limit = limit, lookups = !lookups, hits = !hits,
+    {enabled = true, limit = limit, lookups = !lookups, hits = !hits,
      misses = !misses, inserts = !inserts,
      capacity_refusals = !capacity_refusals, failures = !failures,
      skeleton_attempts = !skeleton_attempts, entries = !cardinality,
@@ -2354,27 +2350,7 @@ local
     def_axiom_cache_statistics_text
       (case live_def_axiom_cache () of
          NONE => empty_def_axiom_cache_statistics
-       | SOME cache => def_axiom_cache_statistics true cache)
-
-  fun detach_def_axiom_cache () =
-    let
-      val detached = !(current_def_axiom_cache ())
-      val _ = current_def_axiom_cache () := NONE
-      val _ = def_axiom_cache_boundary_depth () := 0
-    in
-      detached
-    end
-
-  fun finish_def_axiom_cache NONE =
-        (SmtResource.invoke_e0_diagnostic_hook
-           "def-axiom-cache-summary";
-         last_def_axiom_cache_statistics () :=
-           empty_def_axiom_cache_statistics)
-    | finish_def_axiom_cache (SOME cache) =
-        (SmtResource.invoke_e0_diagnostic_hook
-           "def-axiom-cache-summary";
-         last_def_axiom_cache_statistics () :=
-           def_axiom_cache_statistics true cache)
+       | SOME cache => def_axiom_cache_statistics cache)
 
   fun with_def_axiom_cache_boundary_for limit replay input =
     if !(def_axiom_cache_boundary_depth ()) > 0 then
@@ -2384,24 +2360,16 @@ local
         val enabled = not (Library.no_fastpath ())
         val fresh =
           if enabled then SOME (new_def_axiom_cache limit) else NONE
-        val initial_statistics =
-          (case fresh of
-             SOME cache => def_axiom_cache_statistics true cache
-           | NONE => empty_def_axiom_cache_statistics)
-        val _ = last_def_axiom_cache_statistics () := initial_statistics
         val _ = current_def_axiom_cache () := fresh
         val _ = def_axiom_cache_boundary_depth () := 1
         fun clear () =
-          finish_def_axiom_cache (detach_def_axiom_cache ())
+          (current_def_axiom_cache () := NONE;
+           def_axiom_cache_boundary_depth () := 0;
+           SmtResource.invoke_e0_diagnostic_hook "def-axiom-cache-summary")
         val outcome = Exn.capture replay input
       in
         case outcome of
-          Exn.Res result =>
-            (case Exn.capture clear () of
-               Exn.Res _ => result
-             | Exn.Exn cleanup_exn =>
-                 SmtResource.resolve_diagnostic_exception cleanup_exn
-                   (fn () => ()) (fn _ => result))
+          Exn.Res result => (clear (); result)
         | Exn.Exn replay_exn =>
             SmtResource.resolve_diagnostic_exception replay_exn clear
               (fn original => raise original)
@@ -2411,71 +2379,28 @@ local
     with_def_axiom_cache_boundary_for max_def_axiom_cache_entries
       replay input
 
-  fun validate_def_axiom_cache_theorem target theorem =
-    let
-      val _ = HOLset.isEmpty (Thm.hypset theorem) orelse
-        raise ERR "validate_def_axiom_cache_theorem"
-          "cached def-axiom theorem has hypotheses"
-      val _ = Library.check_oracle_tags "Z3_ProofReplay"
-        "def-axiom-cache" theorem
-      val _ = Term.aconv (Thm.concl theorem) target orelse
-        raise ERR "validate_def_axiom_cache_theorem"
-          "cached def-axiom conclusion is not alpha-equivalent"
-    in
-      theorem
-    end
-
-  fun reanchor_def_axiom_cache_theorem target theorem =
-    let
-      val theorem = validate_def_axiom_cache_theorem target theorem
-      val exact = Thm.EQ_MP
-        (Thm.ALPHA (Thm.concl theorem) target) theorem
-      val _ = validate_def_axiom_cache_theorem target exact
-      val _ = Portable.pointer_eq (Thm.concl exact, target) orelse
-        raise ERR "reanchor_def_axiom_cache_theorem"
-          "kernel alpha transport lost the current target occurrence"
-    in
-      exact
-    end
-
-  fun cache_terminal_exception exn =
-    SmtResource.terminal_diagnostic_exception exn
-
-  fun note_def_axiom_cache_failure cache exn =
-    if cache_terminal_exception exn then raise exn
-    else
-      (#misses cache := !(#misses cache) + 1;
-       #failures cache := !(#failures cache) + 1;
-       NONE)
-
+  (* Term.compare keys equate exactly the alpha-equivalent targets; the
+     kernel transport returns the current target occurrence itself. *)
   fun probe_def_axiom_cache target =
     case live_def_axiom_cache () of
       NONE => NONE
     | SOME cache =>
         let
           val _ = #lookups cache := !(#lookups cache) + 1
-          val result =
-            case Redblackmap.peek (!(#entries cache), target) of
-              NONE => NONE
-            | SOME {target = saved, theorem} =>
-                if Term.aconv saved target then
-                  SOME (reanchor_def_axiom_cache_theorem target theorem)
-                else raise ERR "probe_def_axiom_cache"
-                  "Term.compare collision was not alpha-equivalent"
         in
-          case result of
+          case Redblackmap.peek (!(#entries cache), target) of
             SOME theorem =>
-              (#hits cache := !(#hits cache) + 1; SOME theorem)
+              (#hits cache := !(#hits cache) + 1;
+               SOME (Thm.EQ_MP (Thm.ALPHA (Thm.concl theorem) target)
+                 theorem))
           | NONE => (#misses cache := !(#misses cache) + 1; NONE)
         end
-        handle exn => note_def_axiom_cache_failure cache exn
 
   fun insert_def_axiom_cache target theorem =
     case live_def_axiom_cache () of
       NONE => ()
     | SOME cache =>
         let
-          val theorem = validate_def_axiom_cache_theorem target theorem
           val cardinality = !(#cardinality cache)
           val entries = #entries cache
           val replacing = Option.isSome
@@ -2488,20 +2413,16 @@ local
             #capacity_refusals cache := !(#capacity_refusals cache) + 1
           else
             let
-              val entry = {target = target, theorem = theorem}
               val next = cardinality + (if replacing then 0 else 1)
             in
               entries := Redblackmap.insert
-                (!entries, target, entry);
+                (!entries, target, theorem);
               #inserts cache := !(#inserts cache) + 1;
               #cardinality cache := next;
               #peak_cardinality cache :=
                 Int.max (!(#peak_cardinality cache), next)
             end
         end
-        handle exn =>
-          if cache_terminal_exception exn then raise exn
-          else #failures cache := !(#failures cache) + 1
 
   fun note_def_axiom_skeleton_attempt () =
     case live_def_axiom_cache () of

@@ -6,7 +6,6 @@ struct
   open CPC_GraphClosedPrivateComponent
   open CPC_GraphProofReplay CPC_GraphLexicalTransport
   open SmtReplayDependencies
-  local open SmtReplayRules in end
 
   (* HOL4_CPC_REPLAY_TRACE: "1" traces replay, "full" also each detail. *)
   datatype trace_level = TraceOff | TraceOn | TraceFull
@@ -25,19 +24,6 @@ local
 
   val reglan_ty =
     Type.mk_thy_type {Thy = "smtstring", Tyop = "reglan", Args = []}
-  type operation_fields =
-    {inst : IntInf.int ref,inst_type : IntInf.int ref,
-     steps : IntInf.int ref,premises : IntInf.int ref,
-     hits : IntInf.int ref,misses : IntInf.int ref}
-  val operation_observation =
-    ThreadCell.new (fn () => (NONE : operation_fields option))
-  fun observe_operation select = case !(operation_observation ()) of NONE => ()
-    | SOME fields => let val count = select fields
-                    in count := !count + 1 end
-  fun observed_inst substitution theorem =
-    (observe_operation #inst;Thm.INST substitution theorem)
-  fun observed_inst_type substitution theorem =
-    (observe_operation #inst_type;Thm.INST_TYPE substitution theorem)
 
   val rare_seq_contains_refl = HolSmtTheory.IS_SUBLIST_refl
 
@@ -872,7 +858,6 @@ local
               (commit_rejections context_rejections;
                #hits (#cache_stats state) :=
                  !(#hits (#cache_stats state)) + 1;
-               observe_operation #hits;
                profile_event "CPC(cache:hit)";
                if hypfree then profile_event "CPC(cache:hypfree_hit)"
                else ();
@@ -881,7 +866,6 @@ local
               (commit_rejections context_rejections;
                #misses (#cache_stats state) :=
                  !(#misses (#cache_stats state)) + 1;
-               observe_operation #misses;
                profile_event "CPC(cache:miss)";
                raise ERR "cached_thm"
                  "no alpha-identical cached CPC theorem")
@@ -3721,7 +3705,7 @@ local
       val substitutions = List.map
         (fn (atom, variable) => {redex = variable, residue = atom})
         (!atoms)
-      val instantiated = observed_inst substitutions implication_theorem
+      val instantiated = Thm.INST substitutions implication_theorem
     in
       List.foldl (fn (premise, theorem) => Thm.MP theorem premise)
         instantiated premises
@@ -3824,7 +3808,7 @@ local
     case List.filter (fn variable =>
         is_smtstr_type (Term.type_of variable))
       (Term.free_vars (Thm.concl theorem)) of
-      [variable] => observed_inst
+      [variable] => Thm.INST
         [{redex = variable, residue = sequence}] theorem
     | _ => raise ERR "instantiate_smtstr" "expected one String variable"
 
@@ -4111,12 +4095,11 @@ local
   (* Subsequent schematic producers export their owned constructor shells
      immediately. Keeping only SYM/BV canonical is insufficient: e.g. an
      unretained XOR identity can make CONG find its right operand first and
-     expand it backwards. The original INST/observation still occurs once;
+     expand it backwards. The original INST still occurs once;
      this optional checked transport never interns an opaque residue. *)
-  val unretained_observed_inst = observed_inst
   fun observed_inst substitution theorem =
     let
-      val instantiated = unretained_observed_inst substitution theorem
+      val instantiated = Thm.INST substitution theorem
       val template = Thm.concl theorem
       val operands = List.map
         (fn {redex,residue} => (redex,residue)) substitution
@@ -8468,8 +8451,6 @@ local
     (Redblackmap.mkDict Term.compare :
       (Term.term, Thm.thm) Redblackmap.dict))
   val fp_atom_bridge_laws = ThreadCell.new (fn () => ([] : Thm.thm list))
-  val private_fp_bridge_observer =
-    ThreadCell.new (fn () => (NONE : (Term.term -> unit) option))
 
   val rounding_partition_law =
     smtfloatReplayRoundingTheory.smtfp_rounding_onehot
@@ -8849,7 +8830,7 @@ local
                      Int.toString width);
                    TextIO.flushOut TextIO.stdOut)
                 else ()
-              val schema = observed_inst_type
+              val schema = Thm.INST_TYPE
                 [{redex = Type.alpha,
                   residue = fcpSyntax.mk_int_numeric_type width}]
                 blastTheory.BITWISE_MUL
@@ -10621,11 +10602,6 @@ local
                   in observed_inst source_substitutions theorem end
               val schematic_target = target
               val _ = trace_bridge "sources retained"
-              (* Test-only: observe the schema the local laws see, i.e. the
-                 target with every abstracted source replaced. *)
-              val _ = case !(private_fp_bridge_observer ()) of
-                  NONE => ()
-                | SOME observe => observe (abstract_sources target)
               val schematic_sources = !sources
               val arithmetic_leaf_ss = simpLib.++
                 (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss)
@@ -19563,7 +19539,6 @@ local
        A graph invocation owns the outer scope when this worker is nested. *)
     SmtSeqProve.with_admission_errors (fn () =>
     let
-      val _ = observe_operation #steps
       val {id, conclusion = located_conclusion, rule, premises,
         args = located_args} = step
       val conclusion = Option.map
@@ -19573,9 +19548,6 @@ local
       val premise_steps = List.map
         (find_step "replay_step" state) premises
       val prems = List.map step_theorem premise_steps
-      val _ = case !(operation_observation ()) of NONE => ()
-        | SOME fields => #premises fields := !(#premises fields) +
-            IntInf.fromInt (List.length premise_steps)
       fun opaque theorem =
         let
           val term = Thm.concl theorem
@@ -23180,7 +23152,7 @@ in
           | SOME (variable, replacement) =>
               let
                 val substitution = [{redex = variable, residue = replacement}]
-                val theorem = unretained_observed_inst substitution theorem
+                val theorem = Thm.INST substitution theorem
                 val obligations = HOLset.addList (Term.empty_tmset,
                   List.map (Term.subst substitution) (HOLset.listItems live))
               in close obligations theorem end

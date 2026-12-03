@@ -47,7 +47,7 @@ datatype translation_record =
   | HOLTheoryEncoding of {feature : string, smt_theory : string,
                           mode : encoding_mode, parse : bool,
                           typecheck : bool, translate : bool,
-                          replay : bool, notes : string,
+                          notes : string,
                           proof_obligation : string}
 
 (* A proved HOL definition attached to the exact EncodedSymbol record that
@@ -506,7 +506,6 @@ local
     is_injected_float : 'term -> bool,
     injected_string_operator : 'term -> string,
     dest_injected_string_operation : 'term -> string * 'term list,
-    is_injected_string_expression : 'term -> bool,
     is_injected_string_operation : 'term -> bool,
     dest_parsed_bag_literal : 'term -> 'term * 'term,
     is_parsed_bag_literal : 'term -> bool,
@@ -683,7 +682,6 @@ local
      is_injected_float = is_injected_float,
      injected_string_operator = injected_string_operator,
      dest_injected_string_operation = dest_injected_string_operation,
-     is_injected_string_expression = is_injected_string_expression,
      is_injected_string_operation = is_injected_string_operation,
      dest_parsed_bag_literal = dest_parsed_bag_literal,
      is_parsed_bag_literal = is_parsed_bag_literal,
@@ -3709,7 +3707,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = false,
           notes =
             "HOL strings are rewritten through the proved str_inj transfer " ^
             "kit; literals retain their content, other closed injected " ^
@@ -3736,7 +3733,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = true,
           notes =
             "SMT-LIB datatype commands are parsed/typechecked; HOL TypeBase " ^
             "datatypes are emitted as native SMT-LIB Datatypes with checked " ^
@@ -3754,7 +3750,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = true,
           notes =
             "The canonical-NaN smtfp carrier and its native operators are " ^
             "emitted as SMT-LIB FloatingPoint.  Native binary_ieee terms " ^
@@ -3781,7 +3776,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = true,
           notes =
             if sequences andalso sets andalso bags then
               "Stock list, pred_set, and bag operations emit their native " ^
@@ -3814,7 +3808,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = false,
           notes =
             "Native smtstring/RegLan terms use the UnicodeStrings surface; " ^
             "HOL regex libraries have no implicit RegLan injection.",
@@ -3845,7 +3838,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = false,
           notes = ho_notes,
           proof_obligation =
             "Checked replay must reconstruct lambda, beta/eta, partial " ^

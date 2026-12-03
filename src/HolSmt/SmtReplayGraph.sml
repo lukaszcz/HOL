@@ -2,7 +2,6 @@
 structure SmtReplayGraph :> SmtReplayGraph =
 struct
   structure R = ReplayRedblackPrivateWork
-  val _ = ReplayRedblackPrivateWork.peek_int
   val ERR = Feedback.mk_HOL_ERR "SmtReplayGraph"
   datatype node = Node of {id : int}
   datatype scope = Scope of {id : int}
@@ -19,9 +18,9 @@ struct
   (* Captured only by genuine initial admission, never reconstructed by a
      getter or adopted from a later canonical/source-anchor lookup. *)
   type admitted_binder_origin =
-    {scope : scope,first_input : Term.term,
+    {scope : scope,
      binder_term : Term.term,binder : node,frame : scope,
-     body_frame : scope,body : source,node : node,first_whole : source,
+     body_frame : scope,body : source,node : node,
      raw : IntInf.int,epoch : int,symbols : int}
   (* Closure provenance is canonical constructor metadata, not raw Source. *)
   type binder_closure_creation =
@@ -43,8 +42,6 @@ struct
     | OpenedApplication of node * node
   type opened_record =
     {source : source, recipe : opened_recipe, raw : IntInf.int option}
-  type identity_opened_record =
-    {source : source,roots : closure_child list}
   datatype opaque_profile = OpaqueProfile of
     {scope : scope,node : node,
      raw : int,inc : int,ann : IntInf.int,ty : IntInf.int,
@@ -91,21 +88,13 @@ struct
      validation_changes : IntInf.int ref,
      nodes : entry R.int_map ref,
      scopes : frame R.int_map ref,
-     (* Alias of the SAME root frame's retirement cell, never a lease. *)
-     root_active : bool ref,
      indices : semantic_indices,
      imports : (Term.term * int * source * native_raw ref)
        list Array.array,
-     (* Immutable native geometry only, NOT saved profile/lifetime authority.
-        Rows are published solely by completed genuine policy captures. *)
-     native_raw_geometry : (node * Term.term * IntInf.int) list ref,
      binders : (int, (Term.term, admitted_binder_origin) Redblackmap.dict)
                Redblackmap.dict ref,
-     binder_origins : (int, admitted_binder_origin) Redblackmap.dict ref,
      binder_closures : (int,binder_closure_record) Redblackmap.dict ref,
      opened_views : ((int * int), opened_record) Redblackmap.dict ref,
-     identity_views : ((int * int),identity_opened_record list)
-       Redblackmap.dict ref,
      partial_profiles : (int,opaque_profile list) Redblackmap.dict ref,
      reserved : R.string_set ref,
      placeholders : Term.term R.int_map ref,
@@ -164,7 +153,6 @@ struct
           {parent = NONE, active = root_active,
            bindings = Redblackmap.mkDict
              (pair_compare String.compare Int.compare)})),
-       root_active = root_active,
        indices = LegacyIndices
          {keys=ref (Redblackmap.mkDict key_compare),
           types=ref (Redblackmap.mkDict type_compare),
@@ -174,13 +162,9 @@ struct
           frames=Array.tabulate (256,fn slot => (slot+1,vacant)),
           metrics=ref (Redblackmap.mkDict Int.compare),recent=ref []},
        imports = Array.array (4093, []),
-       native_raw_geometry = ref [],
        binders = ref (Redblackmap.mkDict Int.compare),
-       binder_origins = ref (Redblackmap.mkDict Int.compare),
        binder_closures = ref (Redblackmap.mkDict Int.compare),
        opened_views = ref (Redblackmap.mkDict
-         (pair_compare Int.compare Int.compare)),
-       identity_views = ref (Redblackmap.mkDict
          (pair_compare Int.compare Int.compare)),
        partial_profiles = ref (Redblackmap.mkDict Int.compare),
        reserved = ref (R.empty_string ()),
@@ -1339,20 +1323,16 @@ struct
              AFTER the whole source bridge passes its endpoint checks. *)
           val admission : admitted_binder_origin =
             {scope = scope,
-             first_input = original,
              binder_term = binder_term,binder = binder,frame = frame,
              body_frame = body_frame,body = body,node = node,
-             first_whole = source,raw = raw,epoch = epoch,symbols = symbols}
-          (* Stage both immutable dictionaries before publishing references.
+             raw = raw,epoch = epoch,symbols = symbols}
+          (* Stage the immutable dictionary before publishing the reference.
              Missing/partial metadata always fails closed in new getters. *)
           val next_binders = Redblackmap.insert (!(#binders g),scope_id scope,
             Redblackmap.insert (table,original,admission))
-          val next_origins = Redblackmap.insert
-            (!(#binder_origins g),node_id node,admission)
           val _ = validation_change g
           val _ = #binders g := next_binders
           val _ = validation_change g
-          val _ = #binder_origins g := next_origins
         in (source,admission) end
     end
 
@@ -2105,20 +2085,16 @@ struct
              AFTER the whole source bridge passes its endpoint checks. *)
           val admission : admitted_binder_origin =
             {scope = scope,
-             first_input = original,
              binder_term = binder_term,binder = binder,frame = frame,
              body_frame = body_frame,body = body,node = node,
-             first_whole = source,raw = raw,epoch = epoch,symbols = symbols}
-          (* Stage both immutable dictionaries before publishing references.
+             raw = raw,epoch = epoch,symbols = symbols}
+          (* Stage the immutable dictionary before publishing the reference.
              Missing/partial metadata always fails closed in new getters. *)
           val next_binders = Redblackmap.insert (!(#binders g),scope_id scope,
             Redblackmap.insert (table,original,admission))
-          val next_origins = Redblackmap.insert
-            (!(#binder_origins g),node_id node,admission)
           val _ = validation_change g
           val _ = #binders g := next_binders
           val _ = validation_change g
-          val _ = #binder_origins g := next_origins
         in (source,admission) end
     end
 
@@ -2310,7 +2286,8 @@ struct
       val semantic_keys : node R.graph_key_map=
         R.scope_empty_graph_key meter
       val empty_placeholders : Term.term R.int_map=R.empty_int ()
-      (* Geometry registry cell and SAME-root active alias, on birth meter. *)
+      (* Fixed birth-meter debit; its amount is part of the accepted
+         constructor administration. *)
       val _=R.scope_meter_charge meter 2
     in
       {next = ref 0, next_scope = ref 1,
@@ -2318,19 +2295,14 @@ struct
        validation_changes = ref 0,
        nodes = ref (R.empty_int ()),
        scopes = ref scopes,
-       root_active = #active frame,
        indices = PaidIndices
          {root=Scope {id=0},meter=meter,
           types=ref semantic_types,keys=ref semantic_keys,recent=ref [],
           empty_placeholders=empty_placeholders},
        imports = Array.array (4093, []),
-       native_raw_geometry = ref [],
        binders = ref (Redblackmap.mkDict Int.compare),
-       binder_origins = ref (Redblackmap.mkDict Int.compare),
        binder_closures = ref (Redblackmap.mkDict Int.compare),
        opened_views = ref (Redblackmap.mkDict
-         (pair_compare Int.compare Int.compare)),
-       identity_views = ref (Redblackmap.mkDict
          (pair_compare Int.compare Int.compare)),
        partial_profiles = ref (Redblackmap.mkDict Int.compare),
        reserved = ref (R.empty_string ()),

@@ -877,7 +877,7 @@ struct
               let
                 val type_admission = SmtWordGraph.new_type_admission ()
                 val limit = SmtResource.max_bv_replay_term_nodes
-                val admission : SmtReplayBinder.admission =
+                val admission =
                   {metric = G.RawNodes,input_limit = limit,
                    output_limit = limit,
                    check_type =
@@ -934,22 +934,17 @@ struct
          SmtReplaySource.assumption_nodes sources) graph scope
         {proof = proof,template_limit = template_limit,local_law = local_law,
          nnf = nnf}
-      val _ = SmtReplaySource.check_contradiction sources theorem
     in SmtReplaySource.close_contradiction sources theorem end
   fun check_proof_with_preprocessed_sources_using graph scope
       (args as {sources,preprocessing,proof,template_limit,local_law,nnf}) =
     let val theorem = replay_with_preprocessed_sources_using graph scope args
-        val _ = SmtReplaySource.check_contradiction sources theorem
     in SmtReplaySource.close_contradiction sources theorem end
   fun check_proof_with_preprocessed_sources_with_work_using work graph scope
       (args as {sources,preprocessing,proof,template_limit,local_law,nnf}) =
     let
       val theorem = replay_with_preprocessed_sources_with_work_using
         work graph scope args
-      val _ = SmtReplaySource.check_contradiction sources theorem
-      val result = SmtReplaySource.close_contradiction sources theorem
-      val _ = SmtReplaySource.check_goal sources result
-    in result end
+    in SmtReplaySource.close_contradiction sources theorem end
     handle primary => (SmtReplayInvocationWork.close work;raise primary)
 
 end

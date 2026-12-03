@@ -102,7 +102,8 @@ solver timeout.  `Z3_TAC` = `GENERIC_SMT_TAC Z3.Z3_SMT_Prover`; `CVC_TAC` =
   definitions is behind `elaborate_datatypes` (default **false** for library
   users; drivers enable it).  `SmtLib_Datatypes.sml` does the elaboration.
   `define-fun-rec` elaborates to a fresh uninterpreted function plus its
-  defining equation as a quantified hypothesis (no termination proofs).
+  universally quantified defining equation, recorded as a local definition
+  of the query, not an assertion (no termination proofs).
 
 **Z3 checked replay:** `Z3.sml` (invoke, parse only `unsat`, check oracle
 tags) → `Z3_ProofParser.sml` (untrusted proof text through the version-gated

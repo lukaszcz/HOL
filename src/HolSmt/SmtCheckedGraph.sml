@@ -42,9 +42,10 @@ struct
           val parsed = parse (options limits graph scope translation) input
             handle error => raise ParseFailure error
           val _ = packet := SOME parsed
-          val result = replay graph scope sources (Q.proof parsed)
+          val result =
+            let val result = replay graph scope sources (Q.proof parsed)
+            in S.check_goal sources result; result end
             handle error => raise ReplayFailure error
-          val _ = S.check_goal sources result
         in result end
       val outcome = Exn.capture work ()
       (* Attempt both closes. A replay primary survives all cleanup errors. *)
@@ -228,8 +229,8 @@ struct
 
   fun cvc_original_with_work
       (owned as OwnedInvocation
-        {invocation = invocation as Invocation
-          {limits,session,...},work,...}) translation version
+        {invocation = Invocation {limits,session,...},work,...})
+      translation version
       {ordinary_limit,worker,force_worker} input =
     let
       val graph = W.graph session val scope = W.scope session
@@ -253,10 +254,10 @@ struct
       | Exn.Res theorem =>
           (Exn.release packet_close;Exn.release scope_close;theorem) end
 
-  fun cvc_original_with_clauses_and_work_impl prove
+  fun cvc_original_with_clauses_and_work_impl
       (owned as OwnedInvocation
-        {invocation = invocation as Invocation
-          {limits,session,...},work,...}) translation version
+        {invocation = Invocation {limits,session,...},work,...})
+      translation version
       {ordinary_limit,worker,clause_worker,force_worker} input =
     let
       val graph = W.graph session val scope = W.scope session
@@ -270,7 +271,7 @@ struct
               handle error => raise ParseFailure error
             val _ = packet := SOME parsed
         in SmtResource.profile_phase "cvc/emitted-replay-total"
-          (prove work session)
+          (D.prove_cpc_admitted_with_clauses_and_work_using work session)
           {proof = Q.proof parsed,ordinary_limit = ordinary_limit,
            template_limit = #template_limit (#recipe_limits limits),
            worker = worker,clause_worker = clause_worker,
@@ -285,8 +286,8 @@ struct
 
   fun z3_original_with_work
       (owned as OwnedInvocation
-        {invocation = invocation as Invocation
-          {limits,session,...},work,...}) translation version
+        {invocation = Invocation {limits,session,...},work,...})
+      translation version
       {local_law,nnf} input =
     let
       val graph = W.graph session val scope = W.scope session
@@ -320,8 +321,7 @@ struct
         val worker = Emissions.admitted_worker_for work receipt
         val force = Emissions.force_worker_for work receipt
         val clause_worker = Emissions.admitted_clause_worker_for work receipt
-    in cvc_original_with_clauses_and_work_impl
-      D.prove_cpc_admitted_with_clauses_and_work_using owned translation version
+    in cvc_original_with_clauses_and_work_impl owned translation version
       {ordinary_limit = ordinary_limit,worker = worker,
        clause_worker = clause_worker,
        force_worker = SOME force} input end

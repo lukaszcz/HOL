@@ -8356,7 +8356,7 @@ let
       (fn SmtLib.HOLTheoryEncoding {
             feature, smt_theory = "UnicodeStrings",
             mode = SmtLib.NativeSMTLIB, parse = true,
-            typecheck = true, translate = true, replay = false,
+            typecheck = true, translate = true,
             proof_obligation, ...} =>
             contains "HOL strings" feature
             andalso contains "Checked replay" proof_obligation
@@ -8369,7 +8369,7 @@ let
     List.exists
       (fn SmtLib.HOLTheoryEncoding {
             smt_theory = "FloatingPoint", mode = SmtLib.NativeSMTLIB,
-            translate = true, replay = true, notes,
+            translate = true, notes,
             proof_obligation, ...} =>
             contains "canonical-NaN smtfp" notes andalso
             contains "native_float_transfer_infos" proof_obligation andalso
@@ -8379,7 +8379,7 @@ let
     List.exists
       (fn SmtLib.HOLTheoryEncoding {
             smt_theory = "Datatypes", parse = true, typecheck = true,
-            translate = true, replay = true, notes, ...} =>
+            translate = true, notes, ...} =>
             contains "native SMT-LIB Datatypes" notes
         | _ => false) records
   val has_bag_matrix_row =
@@ -8391,7 +8391,7 @@ let
     List.exists
       (fn SmtLib.HOLTheoryEncoding {
             smt_theory = "UnicodeStrings RegLan",
-            translate = true, replay = false, notes, ...} =>
+            translate = true, notes, ...} =>
             contains "no implicit RegLan injection" notes
         | _ => false) records
   val _ = SmtLib.parser_dicts_for_translation translation
@@ -8426,7 +8426,7 @@ let
     List.exists
       (fn SmtLib.HOLTheoryEncoding {
             smt_theory = "Z3 sequence/set/bag extensions",
-            translate = true, replay = true, proof_obligation, ...} =>
+            translate = true, proof_obligation, ...} =>
               contains "SmtSeqProve" proof_obligation andalso
               contains "cvc5 CPC replay" proof_obligation
         | _ => false)
@@ -25370,10 +25370,8 @@ let
   fun atom () = wordsSyntax.mk_word_bit
     (numSyntax.zero_tm, word_shared 40)
   val dispatch_target = boolSyntax.mk_imp (atom (), atom ())
-  val context = SmtSkeletonDispatch.new_context
-    (fn _ => raise Fail "ownership analysis invoked a prover")
   val _ = assert (Option.isSome
-    (SmtSkeletonDispatch.analyze context dispatch_target),
+    (SmtSkeletonDispatch.analyze dispatch_target),
     "independent word copies lost ownership dispatch")
   val fresh = SmtReplayAttempt.new
     {enabled = true, capacity = 4, hash = fn _ => 0}
@@ -25385,8 +25383,7 @@ let
     Portable.pointer_eq (fresh_target, left),
     "fresh independent checked schema was not aligned nodewise")
   val _ = case Exn.capture
-      (SmtSkeletonProve.validate_theorem_with (fn _ => NONE)
-        "independent-result" left)
+      (SmtSkeletonProve.validate_theorem_with "independent-result" left)
       (Thm.REFL right) of
       Exn.Exn (HOL_ERR detail) => assert
         (String.isSubstring "made no progress" (Feedback.message_of detail),
@@ -26028,8 +26025,6 @@ let
       (fn () => ignore (SmtResource.term_children binder))
     val _ = assert (is_limit_error "term_children" binder_body_limit original,
       "binder fixture did not reach the original raw-size limit")
-    val context = SmtSkeletonDispatch.new_context
-      (fn _ => raise Fail "binder analysis invoked a prover")
     val _ = List.app (fn action =>
       let val detail = diagnostic action in
         assert (is_limit_error "binder-opening"
@@ -26041,7 +26036,7 @@ let
       [fn () => ignore (SmtSkeletonProve.admitted_dest_abs binder),
        fn () => ignore (SmtSkeletonProve.term_children binder),
        fn () => ignore (SmtSkeletonProve.term_measure binder),
-       fn () => ignore (SmtSkeletonDispatch.analyze context binder)]
+       fn () => ignore (SmtSkeletonDispatch.analyze binder)]
     val admission = SmtSkeletonProve.new_type_admission_context ()
     val optional = diagnostic (fn () => #admit_abstraction admission
       "skeleton-cache-abstraction" binder)
@@ -26070,9 +26065,7 @@ let
     val _ = assert (#dag_nodes measured = maximum andalso
       measured = SmtResource.term_measure target,
       "gate-sized binder fixture changed its original DAG count")
-    val context = SmtSkeletonDispatch.new_context
-      (fn _ => raise Fail "metric analysis invoked a prover")
-  in ignore (SmtSkeletonDispatch.analyze context target) end
+  in ignore (SmtSkeletonDispatch.analyze target) end
   val _ = print "TASK28_BOUNDARY polymorphic-schema\n"
   val _ = within_mutator_seconds 5 (fn () =>
     let
@@ -26082,7 +26075,7 @@ let
       "generic typed orientation lost an opaque operand") end) ()
   (* An absent optional index must not enable whole-term alpha validation. *)
   val _ = within_mutator_seconds 5 (fn () =>
-    assert ((ignore (SmtSkeletonProve.validate_theorem_with (fn _ => NONE)
+    assert ((ignore (SmtSkeletonProve.validate_theorem_with
         "no-index" left (Thm.REFL right));false)
       handle HOL_ERR detail => String.isSubstring "made no progress"
         (Feedback.message_of detail),
@@ -34831,9 +34824,6 @@ local
   structure C = SmtReplayCanonGraph
   structure GP = SmtLib_GraphPreprocess
   structure CG = SmtCheckedGraph
-  structure P = SmtReplayProof
-  structure Scope = SmtReplayOwnedScopeReceipt
-  structure NC = SmtReplayNativeContract
 in
 (* Guard payment is bookkeeping inside an owned action. *)
 fun replay_work_guard_payment_success () =
@@ -36284,33 +36274,6 @@ in
 end
 end
 
-fun run_replay_graph_unittests () =
-  List.app run_test
-    [("replay_graph_checked_success", replay_graph_checked_success),
-     ("replay_graph_identity_success", replay_graph_identity_success),
-     ("replay_import_metric_success", replay_import_metric_success),
-     ("replay_binder_type_admission_success",
-       replay_binder_type_admission_success),
-     ("replay_dependency_metadata_success",
-       replay_dependency_metadata_success),
-     ("replay_compact_proof_success", replay_compact_proof_success),
-     ("replay_discovery_freeze_success", replay_discovery_freeze_success),
-     ("replay_source_checked_success", replay_source_checked_success),
-     ("replay_work_guard_payment_success",
-       replay_work_guard_payment_success),
-     ("replay_processed_goal_transport_success",
-       replay_processed_goal_transport_success),
-     ("replay_independent_source_scale_success",
-       replay_independent_source_scale_success),
-     ("replay_source_alpha_membership_success",
-       replay_source_alpha_membership_success),
-     ("replay_graph_unify_success", replay_graph_unify_success),
-     ("replay_graph_unify_witness_success", SmtReplayUnifyTests.run),
-     ("replay_graph_backend_success", replay_graph_backend_success),
-     ("replay_graph_clauses_success", replay_graph_clauses_success),
-     ("replay_graph_resolution_success", replay_graph_resolution_success),
-     ("replay_graph_crossblock_success", replay_graph_crossblock_success)]
-
 fun word_graph_conversion_success () =
 let
   val x = ``x : word8``
@@ -37257,46 +37220,6 @@ in Count.counting_thms false end
 handle primary => (Count.counting_thms false; raise primary)
 end
 
-fun run_word_graph_unittests () =
-  List.app run_test
-    [("word_graph_conversion_success", word_graph_conversion_success),
-     ("word_graph_wide_bitwise_success", word_graph_wide_bitwise_success),
-     ("word_graph_boolean_circuit_success",
-       word_graph_boolean_circuit_success),
-     ("word_graph_discovery_invariants_success",
-       word_graph_discovery_invariants_success)]
-
-fun run_binder_resource_unittests () =
-  run_test
-    ("binder_opening_resource_success", binder_opening_resource_success)
-
-fun run_fp_graph_unittests () =
-  (run_test ("smtfp_graph_stage1_success", smtfp_graph_stage1_success);
-   run_test ("smtfp_compact_field_templates_success",
-     smtfp_compact_field_templates_success))
-
-fun run_cnf_graph_unittests () =
-  List.app run_test
-    [("skeleton_nodewise_leaf_type_admission_success",
-       skeleton_nodewise_leaf_type_admission_success),
-     ("skeleton_typed_cnf_graph_success",
-       skeleton_typed_cnf_graph_success),
-     ("skeleton_polarity_graph_success", skeleton_polarity_graph_success),
-     ("skeleton_native_cnf_boundary_success", SmtCnfProveTests.run),
-     ("z3_bitblast_stage_cache_boundary", SmtBitBlastProveTests.run),
-     ("z3_word_program_cache_boundary", SmtReplayWordProgramTests.run),
-     ("replay_nodewise_bridge_cache_boundary", SmtReplayTermBridgeTests.run),
-     ("word_cancel_literal_boundary", WordCancelLiteralTests.run),
-     ("z3_schema_builder_sharing_boundary", SmtReplaySchemaBuilderTests.run),
-     ("z3_hypothesis_presence_fastpath_boundary",
-       Z3_HypothesisPresenceTests.run),
-     ("skeleton_structural_atom_cache_exact_lhs_success",
-       skeleton_structural_atom_cache_exact_lhs_success),
-     ("skeleton_node_cache_metric_split_success",
-       skeleton_node_cache_metric_split_success),
-     ("z3_e0_diagnostic_exception_precedence_success",
-       z3_e0_diagnostic_exception_precedence_success)]
-
 fun cpc_chain_resolution_success () =
   let
     val declarations = "(declare-const p Bool) (declare-const q Bool) \
@@ -38097,16 +38020,6 @@ in () end
 fun bag_named_obligations () =
   (SmtReplayBagTests.run ();bag_realization_admission_success ())
 
-fun run_cache_lifetime_unittests () =
-  List.app run_test
-    [("cache context lifetimes", SmtReplayCacheTests.context),
-     ("cache solver lifetimes", SmtReplayCacheTests.solvers),
-     ("indexed cache boundaries", replay_indexed_cache_boundaries_success),
-     ("skeleton structural atom cache",
-       skeleton_structural_atom_cache_exact_lhs_success),
-     ("skeleton structural node cache",
-       skeleton_node_cache_metric_split_success)]
-
 fun cpc_quantified_trans_prefix_limit_success () =
 let
   val variables = List.tabulate
@@ -38517,8 +38430,7 @@ let
   val () = print "Running unit tests...\n\n"
   val tests = [
     (* Native sharing forces full GC. Keep its short anti-unfolding guards
-       on a cold heap, before the allocation-heavy replay groups, as in the
-       focused word-graph runner. Every input and watchdog stays unchanged. *)
+       on a cold heap, before the allocation-heavy replay groups. *)
     ("skeleton_nodewise_leaf_type_admission_success",
      skeleton_nodewise_leaf_type_admission_success),
     ("z3_compact_word_program_boundary", SmtReplayCompactWordTests.run),

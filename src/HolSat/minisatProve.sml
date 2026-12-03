@@ -256,12 +256,12 @@ fun gen_sat_with check_sat_model conf =
             profile_stage "initialise"
               (initialise check_sat_model complete_model infile is_cnf) tm
         fun fallback () =
-            if check_sat_model then
-              if is_cnf orelse isSome infile then DPLL_TAUT (dest_neg ntm)
-              else DPLL_TAUT_PREPARED (dest_neg ntm) cnfv lfn clauseth
-            else case DPLL_REFUTE lfn clauseth of
-                SOME th => th
-              | NONE => raise SAT_satisfiable ()
+          if check_sat_model then
+            if is_cnf orelse isSome infile then DPLL_TAUT (dest_neg ntm)
+            else DPLL_TAUT_PREPARED (dest_neg ntm) cnfv lfn clauseth
+          else case DPLL_REFUTE lfn clauseth of
+              SOME th => th
+            | NONE => raise SAT_satisfiable ()
         val nr = Array.length clauseth
         fun report_cnf () = sat_trace (fn () =>
           "CNF done variables=" ^ int_to_string vc ^

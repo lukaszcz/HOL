@@ -1,7 +1,6 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 structure SmtReplayBinderEquality :> SmtReplayBinderEquality =
 struct
-  open SmtReplayGraph SmtReplayProof SmtReplayBinder
   structure G = SmtReplayGraph
   structure P = SmtReplayProof
   val ERR = Feedback.mk_HOL_ERR "SmtReplayBinderEquality"
@@ -9,7 +8,9 @@ struct
     {parent_scope : G.scope,variables : G.node list,
      body : G.node,target : G.node,block : P.block,edge : P.edge,
      witnesses : (int * G.node -> Thm.thm option) option,
-     canonical_sources : G.node list,admission : SmtReplayBinder.admission,
+     canonical_sources : G.node list,
+     admission : {metric : G.metric,input_limit : int,output_limit : int,
+       check_type : Type.hol_type -> unit},
      close : unit -> unit}
   datatype kind = datatype SmtReplayBinderClose.kind
   fun clean theorem =

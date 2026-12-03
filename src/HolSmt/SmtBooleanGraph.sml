@@ -4,19 +4,6 @@
 structure SmtBooleanGraph =
 struct
   val ERR = Feedback.mk_HOL_ERR "SmtBooleanGraph"
-  local
-    type focus_meter =
-      {first_insertions:IntInf.int ref,focus_visits:IntInf.int ref,
-       cache_hits:IntInf.int ref,cache_misses:IntInf.int ref,
-       selected_proof_returns:IntInf.int ref}
-    val focus_meter : unit -> focus_meter option ref =
-      ThreadCell.new (fn () => NONE)
-    fun observe select = case !(focus_meter ()) of NONE => ()
-      | SOME fields => let val cell = select fields in cell := !cell+1 end
-    fun returned proof = (observe #selected_proof_returns;proof)
-    fun rule1 operation arg = returned (operation arg)
-    fun rule2 operation a b = returned (operation a b)
-  in
   val bucket_count = 16381
   fun same left right = Portable.pointer_eq (left, right) orelse
     Term.aconv left right
@@ -137,12 +124,11 @@ struct
           right
         end
       fun circuit_depth depth tm =
-        (observe #focus_visits;
-         let val key = hash 4 tm in
+        let val key = hash 4 tm in
          case peek memo key tm of
-          SOME result => (observe #cache_hits;result)
+          SOME result => result
         | NONE =>
-            let val _ = observe #cache_misses
+            let
               val _ = Term.type_of tm = Type.bool orelse
                 raise ERR "new" "non-Boolean circuit node"
               fun internal_with proof skeleton =
@@ -194,9 +180,8 @@ struct
                 else converted unfold
               val _ = insert memo key tm result
               val _ = nodes := !nodes + 1
-              val _ = observe #first_insertions
             in result end
-         end)
+         end
     in
       {circuit = circuit_depth 0,
        definitions = fn () => List.rev (!definitions),
@@ -218,11 +203,13 @@ struct
         if List.null definitions then HolSatLib.SAT_PROVE_ONLY root
         else
           let val implication = SmtCircuitSat.prove_cnf (cnf, root) in
-            (rule2 SmtReplayRuleObservation.DISCH) definition_term ((rule2 SmtReplayRuleObservation.MP) implication
-              ((rule2 SmtReplayRuleObservation.EQ_MP) equivalence ((rule1 SmtReplayRuleObservation.ASSUME) definition_term)))
+            SmtReplayRuleObservation.DISCH definition_term
+              (SmtReplayRuleObservation.MP implication
+                (SmtReplayRuleObservation.EQ_MP equivalence
+                  (SmtReplayRuleObservation.ASSUME definition_term)))
           end)
       val instantiated = profile "instantiate"
-        (fn () => (rule2 SmtReplayRuleObservation.INST) substitutions law)
+        (fn () => SmtReplayRuleObservation.INST substitutions law)
       val result = if List.null definitions then instantiated else
         profile "discharge" (fn () =>
           let
@@ -233,15 +220,17 @@ struct
               let
                 val (left, right) = boolSyntax.dest_eq equation
                 val proof = case bridge of
-                    NONE => (rule2 SmtReplayRuleObservation.ALPHA) left right
-                  | SOME theorem => (rule2 SmtReplayRuleObservation.TRANS) ((rule2 SmtReplayRuleObservation.ALPHA) left original)
-                      ((rule2 SmtReplayRuleObservation.TRANS) theorem
-                        ((rule2 SmtReplayRuleObservation.ALPHA) (boolSyntax.rhs (Thm.concl theorem)) right))
+                    NONE => SmtReplayRuleObservation.ALPHA left right
+                  | SOME theorem => SmtReplayRuleObservation.TRANS
+                      (SmtReplayRuleObservation.ALPHA left original)
+                      (SmtReplayRuleObservation.TRANS theorem
+                        (SmtReplayRuleObservation.ALPHA
+                          (boolSyntax.rhs (Thm.concl theorem)) right))
               in proof end
             val proofs = ListPair.mapEq prove_definition
               (definitions, equations)
             val conjunction = SmtCircuitSat.balanced_conjunction proofs
-          in (rule2 SmtReplayRuleObservation.MP) instantiated conjunction end)
+          in SmtReplayRuleObservation.MP instantiated conjunction end)
       val _ = List.null (Thm.hyp result) orelse
         raise ERR "prove_cnf_using" "graph proof retained assumptions"
       val _ = Library.check_oracle_tags "SmtBooleanGraph" "CNF proof" result
@@ -306,19 +295,16 @@ struct
          identity even when their representative is a large compound term. *)
       fun discover [] _ result = List.rev result
         | discover (node :: pending) seen result =
-            (observe #focus_visits;
-             if Redblackset.member (seen, G.node_id node) then
-              (observe #cache_hits;discover pending seen result)
+            if Redblackset.member (seen, G.node_id node) then
+              discover pending seen result
             else
-              let val _ = observe #cache_misses
-                  val seen = Redblackset.add (seen, G.node_id node)
-                  val _ = observe #first_insertions
+              let val seen = Redblackset.add (seen, G.node_id node)
               in
                 case gate node of
                   NONE => discover pending seen result
                 | SOME operands =>
                     discover (operands @ pending) seen (node :: result)
-              end)
+              end
     in discover roots (Redblackset.empty Int.compare) [] end
 
   (* Assemble a checked Boolean step under an existing compact context.
@@ -353,14 +339,14 @@ struct
       let
         val definitions = List.take (proofs,definition_count)
         val facts = List.drop (proofs,definition_count)
-        val definition_proof = (rule2 SmtReplayRuleObservation.EQ_MP) equivalence
+        val definition_proof = SmtReplayRuleObservation.EQ_MP equivalence
           (SmtCircuitSat.balanced_conjunction definitions)
         val antecedent = if List.null facts then definition_proof
-          else (rule2 SmtReplayRuleObservation.CONJ) definition_proof
+          else SmtReplayRuleObservation.CONJ definition_proof
             (SmtCircuitSat.balanced_conjunction facts)
-      in (rule2 SmtReplayRuleObservation.MP) implication antecedent end) (definitions @ facts)
+      in SmtReplayRuleObservation.MP implication antecedent end)
+      (definitions @ facts)
     end
 
-  end
   end
 end

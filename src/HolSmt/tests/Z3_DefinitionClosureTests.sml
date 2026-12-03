@@ -2,7 +2,6 @@
 structure Z3_DefinitionClosureTests =
 struct
   open HolKernel Parse testutils
-  structure E = SmtReplayDefinitionEnvironment
   structure P = Z3_DefinitionProjection
   fun require message yes = if yes then () else raise Fail message
   fun refuses action = (action ();false) handle Feedback.HOL_ERR _ => true

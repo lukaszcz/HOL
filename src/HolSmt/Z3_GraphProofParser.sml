@@ -17,7 +17,7 @@ struct
     {rule : proof_rule, premises : proof_id list,
      conclusion : 'a F.constructed_term,
      arguments : 'a F.constructed_term list,
-     metadata : th_lemma_metadata option, accepts_bind : bool}
+     metadata : th_lemma_metadata option}
     | Alias of proof_id
     | Bind of {binding : 'a F.constructed_scoped_session, body : proof_id,
                lambda_blocks : int list}
@@ -486,11 +486,9 @@ struct
                       error "proof ID used as a term argument") indices)
                 else error "indexed term-argument rule expects one conclusion"
           val conclusion = boolean (parse_value session aliases conclusion)
-          val accepts_bind = List.exists (Lib.equal (#replay_handler rule))
-            ["nnf_neg", "nnf_pos", "quant_intro"]
         in ProofId (save (Rule {rule = rule, premises = proofs,
           conclusion = conclusion, arguments = arguments,
-          metadata = metadata, accepts_bind = accepts_bind})) end
+          metadata = metadata})) end
       val no_aliases : (string, 'a constructed_value) Redblackmap.dict =
         Redblackmap.mkDict String.compare
       fun declaration name domain range =

@@ -89,8 +89,8 @@ struct
          (pay 2;alpha_atom_cost pay left+alpha_atom_cost pay right)
      | _=>(pay 1;raise AlphaOpaque))
   datatype plan=Plan of
-    {sources:SmtReplaySource.sources,goal:Term.term,canonical:Term.term,
-     bridge:Thm.thm,proof:Thm.thm,types:Type.hol_type list,
+    {goal:Term.term,canonical:Term.term,bridge:Thm.thm,proof:Thm.thm,
+     types:Type.hol_type list,
      check_type:Type.hol_type -> unit,direct:bool}
   fun prepare
       {work,native=(native:SmtReplayNativeContract.limits),
@@ -270,19 +270,18 @@ struct
         val _=if callback_work<=ceiling then ()else
           fail "final Source callback Type forest exceeds caller cap"
         val _=future(closure_work+callback_work+60)
-    in Plan{sources=sources,goal=goal,canonical=canonical,bridge=bridge,
+    in Plan{goal=goal,canonical=canonical,bridge=bridge,
       proof=proof,types=forest,check_type=check_type,direct=direct}end
-  fun execute expected (Plan{sources,goal,canonical,bridge,proof,types,
+  fun execute expected (Plan{goal,canonical,bridge,proof,types,
       check_type,direct}) =
     ((let val _=List.app check_type types
-          val result=if direct then
-              SmtReplayRuleObservation.CCONTR goal proof
-            else
-              let val canonical_proof=
-                    SmtReplayRuleObservation.CCONTR canonical proof
-              in SmtReplayRuleObservation.EQ_MP
-                (SmtReplayRuleObservation.SYM bridge) canonical_proof end
-          val _=SmtReplaySource.check_goal sources result
-      in result end)
+      in if direct then
+          SmtReplayRuleObservation.CCONTR goal proof
+        else
+          let val canonical_proof=
+                SmtReplayRuleObservation.CCONTR canonical proof
+          in SmtReplayRuleObservation.EQ_MP
+            (SmtReplayRuleObservation.SYM bridge) canonical_proof end
+      end)
      handle primary=>(W.close expected;raise primary))
 end

@@ -2,7 +2,6 @@
 
 structure SmtReplaySource :> SmtReplaySource =
 struct
-  open SmtReplayGraph
   structure G = SmtReplayGraph
   structure A = SmtReplayOriginalAcquisition
   val ERR = Feedback.mk_HOL_ERR "SmtReplaySource"
@@ -191,9 +190,7 @@ struct
       (* Delete the canonical denied goal from its canonical hypothesis set.
          Only then transport the conclusion to the exact original object. *)
       val canonical = Thm.CCONTR (canonical_goal sources) theorem
-      val result = Thm.EQ_MP (Thm.SYM (goal_bridge sources)) canonical
-      val _ = check_goal sources result
-    in result end
+    in Thm.EQ_MP (Thm.SYM (goal_bridge sources)) canonical end
     | close_contradiction (OriginalSources binding) theorem =
         A.source_binding_close_contradiction binding theorem
   fun new_with_policy graph scope maximum {goal, assumptions} =

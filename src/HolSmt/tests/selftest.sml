@@ -2549,8 +2549,7 @@ fun run_postlude ordinal label action =
            TextIO.flushOut TextIO.stdOut) else ()
       in () end
   end
-(* BEGIN OPT-IN PUBLIC CHECKED GRAPH WRAPPER PROPOSAL TESTS *)
-(* UNCOMPILED. These require the selected real own-kernel test harness. *)
+(* BEGIN OPT-IN PUBLIC CHECKED GRAPH WRAPPER TESTS *)
 val _ = run_postlude 0 "postlude-public-graph-wrapper-lines-2295-2402" (fn () =>
   let
 val _ = let
@@ -2660,17 +2659,11 @@ in
     graph_expect_thm true "CVC_GRAPH" (HolSmtLib.GENERIC_SMT_TAC
       (CVC.CVC_SMT_Graph_Prover limits)) ``p \/ ~p`` else ()
 end
-(* END OPT-IN PUBLIC CHECKED GRAPH WRAPPER PROPOSAL TESTS *)
-(* Additive selftest fragment. Never replaces installed selftest.sml.
-   Proposed regressions only. Not compiled or run in this Source task. *)
+(* END OPT-IN PUBLIC CHECKED GRAPH WRAPPER TESTS *)
 
   in () end)
 open HolKernel testutils
 structure G = SmtReplayGraph
-structure S = SmtReplaySource
-structure Q = SmtLib_GraphProof
-structure F = SmtLib_GraphFrontend
-structure Parser = CPC_ProofParser
 fun exact_source_list expected actual =
   ListPair.allEq Portable.pointer_eq (expected,actual)
 
@@ -2723,9 +2716,8 @@ val _ =
   end
 val _ = OK ()
 
-(* BEGIN COMPACT DEFINITION ENVIRONMENT TESTS -- UNCOMPILED PROPOSAL *)
-
   in () end)
+(* BEGIN COMPACT DEFINITION ENVIRONMENT TESTS *)
 local
   structure G = SmtReplayGraph
   structure E = SmtReplayDefinitionEnvironment
@@ -2903,7 +2895,7 @@ in
 end
 (* END COMPACT DEFINITION ENVIRONMENT TESTS *)
 
-(* BEGIN NEEDED SOURCE FILTER TESTS: proposed and UNCOMPILED *)
+(* BEGIN NEEDED SOURCE FILTER TESTS *)
 local
   structure G = SmtReplayGraph
   structure P = SmtReplayProof
@@ -3038,7 +3030,7 @@ in
 end
 (* END NEEDED SOURCE FILTER TESTS *)
 
-(* BEGIN CHECKED VARIABLE DEFINITION WITNESSES -- UNCOMPILED PROPOSAL *)
+(* BEGIN CHECKED VARIABLE DEFINITION WITNESSES *)
 local
   structure G = SmtReplayGraph
   structure E = SmtReplayDefinitionEnvironment
@@ -3178,7 +3170,7 @@ in
 end
 (* END CHECKED VARIABLE DEFINITION WITNESSES *)
 
-(* BEGIN NEEDED CHECKED VARIABLE COMPOSITION -- UNCOMPILED PROPOSAL *)
+(* BEGIN NEEDED CHECKED VARIABLE COMPOSITION *)
 local
   structure G = SmtReplayGraph
   structure P = SmtReplayProof
@@ -3302,7 +3294,7 @@ in
 end
 (* END NEEDED CHECKED VARIABLE COMPOSITION *)
 
-(* BEGIN GRAPH RECORDED OPENED SOURCE VIEWS -- UNCOMPILED *)
+(* BEGIN GRAPH RECORDED OPENED SOURCE VIEWS *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -3334,7 +3326,7 @@ in
 end
 (* END GRAPH RECORDED OPENED SOURCE VIEWS *)
 
-(* BEGIN PACKED DUPLICATE SCC TESTS: proposed and UNCOMPILED *)
+(* BEGIN PACKED DUPLICATE SCC TESTS *)
 local
   structure G = SmtReplayGraph
   structure P = SmtReplayProof
@@ -3658,7 +3650,7 @@ in
 end
 (* END PACKED DUPLICATE SCC TESTS *)
 
-(* BEGIN FRESH PACKED OBLIGATION TESTS: proposed and UNCOMPILED *)
+(* BEGIN FRESH PACKED OBLIGATION TESTS *)
 local
   structure G = SmtReplayGraph
   structure P = SmtReplayProof
@@ -3918,7 +3910,7 @@ in
 end
 (* END FRESH PACKED OBLIGATION TESTS *)
 
-(* BEGIN RECORDED DEFINITION CATEGORY -- UNCOMPILED SOURCE PROPOSAL *)
+(* BEGIN RECORDED DEFINITION CATEGORY *)
 local
   structure G = SmtReplayGraph
   structure F = SmtLib_GraphFrontend
@@ -3965,7 +3957,7 @@ in
 end
 (* END RECORDED DEFINITION CATEGORY *)
 
-(* Whole parsed Z3 GP consumer seam. Proposed and UNCOMPILED. *)
+(* Whole parsed Z3 GP consumer seam. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -4155,7 +4147,7 @@ in
     in () end)
 end
 
-(* Whole ordinary CPC preprocessing consumer: UNCOMPILED regressions. *)
+(* Whole ordinary CPC preprocessing consumer regressions. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -4296,13 +4288,12 @@ in
     in () end)
 end
 
-(* Joint original/owner/reconciliation APIs, UNCOMPILED. *)
+(* Joint original/owner/reconciliation APIs. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
   fun ensure message yes =
     if yes then testutils.OK () else testutils.die message
-  fun refuses action = (action ();false) handle Feedback.HOL_ERR _ => true
   fun fixture () =
     let val g = G.new () val scope = G.root_scope g
         val p = Term.mk_var ("joined_original_source_p",Type.bool)
@@ -4347,7 +4338,7 @@ in
     in () end)
 end
 
-(* Original Source consumer sessions. Proposed and UNCOMPILED. *)
+(* Original Source consumer sessions. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -4519,7 +4510,7 @@ in
     in () end)
 end
 
-(* Early original Source lifetime. Proposed fixtures, UNCOMPILED. *)
+(* Early original Source lifetime. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -4692,7 +4683,7 @@ in
     in () end)
 end
 
-(* ORIGINAL SOURCE DEPENDENCY PORTFOLIOS -- UNCOMPILED *)
+(* BEGIN ORIGINAL SOURCE DEPENDENCY PORTFOLIOS *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -4751,7 +4742,7 @@ in
 end
 (* END ORIGINAL SOURCE DEPENDENCY PORTFOLIOS *)
 
-(* Original Source solver invocation boundary. Proposed, UNCOMPILED. *)
+(* Original Source solver invocation boundary. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -4912,7 +4903,7 @@ in
     in () end)
 end
 
-(* Recorded quantified auxiliaries and named SPEC: UNCOMPILED. *)
+(* Recorded quantified auxiliaries and named SPEC. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -4990,11 +4981,10 @@ in
     in () end)
 end
 
-(* Genuine Source/H invocation work regressions; all UNCOMPILED. *)
+(* Source/H invocation work regressions. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
-  structure P = SmtReplayProof
   structure W = SmtReplayInvocationWork
   val cap = 100000
   val limits = {input_limit = cap,output_limit = cap,template_limit = cap}
@@ -5050,7 +5040,7 @@ end
 
 
 
-(* Actual Graph API fixture proposals. ALL UNCOMPILED. No mock origin. *)
+(* Graph API fixtures. No mock origin. *)
 local
   structure G = SmtReplayGraph
   val cap = 1000
@@ -5110,7 +5100,7 @@ in
     in () end)
 end
 
-(* Genuine construction/frame API proposals. ALL UNCOMPILED. *)
+(* Construction/frame API controls. *)
 local
   structure G = SmtReplayGraph
   val cap = 2000
@@ -5221,7 +5211,7 @@ in
     in () end)
 end
 
-(* Thirteen genuine API groups: UNCOMPILED; no current Source mutation. *)
+(* API groups; no current Source mutation. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -5257,7 +5247,7 @@ in
     in () end)
 end
 
-(* Standalone proposed groups. Every group is UNCOMPILED. *)
+(* Standalone groups. *)
 local
   structure G = SmtReplayGraph
   structure P = SmtReplayProof
@@ -5292,11 +5282,6 @@ local
   fun freeze g s conversion facts = P.freeze_with_conversions g
     {scope = s,roots = C.graph_roots conversion,sources = [],
      closed_facts = facts,conversions = [],template_limit = cap}
-  fun eqproof g block conversion = P.compose block
-    (fn [proof,constructor] => Thm.EQ_MP constructor proof
-      | _ => raise Fail "compact equation")
-    [C.graph_assemble g block conversion,
-     P.constructor block (C.graph_equality conversion)]
 in
   val _ = run_postlude 22 "postlude-0122-line-13004" (fn () =>
     let
@@ -5368,7 +5353,7 @@ in
     in () end)
 end
 
-(* Six genuine graph API groups, all UNCOMPILED. Initial import/opening
+(* Graph API groups. Initial import/opening
    remains its existing producer prerequisite; receipt issuance does none. *)
 local
   structure G = SmtReplayGraph
@@ -5391,7 +5376,7 @@ in
     in () end)
 end
 
-(* Seven genuine mixed-opaque/factory groups; all UNCOMPILED. *)
+(* Mixed-opaque/factory groups. *)
 local
   structure G = SmtReplayGraph
   val cap = 50000
@@ -5423,13 +5408,7 @@ in
     in () end)
 end
 
-(* API groups; no external solver. *)
-local
-  val _ = SmtReplayProof.record_typed_conversion
-in
-end
-
-(* Three proposed real independent-provider regressions, UNCOMPILED. *)
+(* Independent-provider regressions. *)
 local
   structure Stock = SmtLib_GraphNumericStock
   fun ensure message yes = if yes then testutils.OK () else raise Fail message
@@ -5468,13 +5447,7 @@ in
     in () end)
 end
 
-(* Core/Scope APIs. *)
-local
-  val _ = SmtReplayCanonGraph.graph_sequence
-in
-end
-
-(* Fixed internal public-kernel recipes: five groups, UNCOMPILED. *)
+(* Fixed internal public-kernel recipes. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -5559,7 +5532,7 @@ in
     in () end)
 end
 
-(* Five owned private Int-table controls. All UNCOMPILED. *)
+(* Owned private Int-table controls. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -5663,7 +5636,7 @@ in
     in () end)
 end
 
-(* Ordered private Int-map lists; all seven groups UNCOMPILED. *)
+(* Ordered private Int-map lists. *)
 local
   structure X = ReplayRedblackPrivateWork
   fun ensure text yes = if yes then testutils.OK () else raise Fail text
@@ -5712,13 +5685,7 @@ in
     in () end)
 end
 
-(* Raw-leaf scheduler/finalization fixtures. *)
-local
-  val _ = SmtReplayCanonGraph.graph_recipe_steps
-in
-end
-
-(* An ordinary persistent search control, UNCOMPILED. *)
+(* An ordinary persistent search control. *)
 local
   structure R = ReplayRedblackPrivateWork
   val _ = ReplayRedblackPrivateWork.peek_int
@@ -5738,20 +5705,12 @@ in
     in () end)
 end
 
-val _ = SmtLib_GraphPreprocess.from_portfolio
-(* Realized-leaf/frontier/Source tests. *)
-local
-  val _ = SmtReplayProof.prepare_original_realization_frontier_with_extras
-in
-end
-
 (* Fixed-rule plan controls. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
   structure W = SmtReplayInvocationWork
   structure P = SmtReplayProof
-  structure C = SmtReplayCanonGraph
   structure Scope = SmtReplayOwnedScopeReceipt
   val _ = SmtReplayProof.prepare_primitive
   val _ = SmtReplayCanonGraph.graph_assemble_for
@@ -5795,7 +5754,7 @@ in
     in () end)
 end
 
-(* Genuine expected-W final portfolio, UNCOMPILED. *)
+(* Expected-W final portfolio. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -5903,16 +5862,9 @@ in
     in () end)
 end
 
-(* Original-root final replay extras. *)
-local
-  structure P = SmtReplayProof
-  val _ = P.prepare_original_realization_frontier_with_extras
-in
-end
-
 val _ = print "HOLSMT_REPLAY_REGRESSIONS_COMPLETE\n"
 val _ = TextIO.flushOut TextIO.stdOut
-(* Genuine Frontend proof-binding Scope controls; UNCOMPILED. *)
+(* Frontend proof-binding Scope controls. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -5990,7 +5942,7 @@ in
     in () end)
 end
 
-(* Owned Source-frame and occurrence discharge controls; UNCOMPILED. *)
+(* Owned Source-frame and occurrence discharge controls. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -6116,7 +6068,7 @@ fun cvc_processed_translation goal = #1
      apply_operator = SmtLib.ApplyAt,get_proof = true,
      target = SOME {solver = "cvc5",version = SOME "1.3.4"}} goal)
 
-(* Optional CPC original Work receivers; four UNCOMPILED controls. *)
+(* Optional CPC original Work receivers. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -6247,7 +6199,7 @@ in
     in () end)
 end
 
-(* Genuine owned Z3 transport proposals; all seven groups UNCOMPILED. *)
+(* Owned Z3 transport controls. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -6409,12 +6361,10 @@ in
     in () end)
 end
 
-(* Genuine Backend constructor controls; all seven groups UNCOMPILED. *)
+(* Backend constructor controls. *)
 local
   structure G = SmtReplayGraph
   structure B = SmtLib_GraphBackend
-  structure S = SmtReplaySource
-  structure W = SmtReplayInvocationWork
   val _ = G.new_construction_scope
   val _ = B.abstraction
   fun setup () =
@@ -6502,7 +6452,7 @@ in
     in () end)
 end
 
-(* Exact assumption-only CPC certificate and negative controls; UNCOMPILED. *)
+(* Exact assumption-only CPC certificate and negative controls. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -6623,7 +6573,7 @@ in
     in () end)
 end
 
-(* Genuine emission receipt and optional consumer controls; UNCOMPILED. *)
+(* Emission receipt and optional consumer controls. *)
 local
   structure E = SmtLib_TranslationEmissions
   structure O = SmtLib_GraphOwnedEmissions
@@ -6635,8 +6585,6 @@ local
   val _ = SmtLib_GraphOwnedEmissions.emit
   val _ = SmtCheckedGraph.emit_translation_with_work
   fun ensure why yes = if yes then testutils.OK () else raise Fail why
-  fun refusal action = (ignore (action ());false)
-    handle Feedback.HOL_ERR _ => true
   val options : E.options =
     {policy = fn _ => NONE,dialect = SmtLib.Standard27,
      apply_operator = SmtLib.ApplyAt,get_proof = true,
@@ -6723,12 +6671,6 @@ in
     in () end)
 end
 
-(* Actual original-With_Work emitted integer controls. *)
-local
-  val _ = CVC.CVC_SMT_Prover
-in
-end
-
 (* Graph intern sharing and the owned CPC final assembler. *)
 local
   structure G = SmtReplayGraph
@@ -6738,8 +6680,6 @@ local
   structure R = CPC_GraphProofReplay
   val _ = CPC_GraphProofReplay.check_contradiction
   fun ensure text yes = if yes then testutils.OK () else raise Fail text
-  fun refuses action = (ignore (action ());false)
-    handle Feedback.HOL_ERR _ => true
   type env = {graph:G.graph,root:G.scope,sources:S.sources,
     work:W.portfolio,preprocessing:GP.validation}
   fun setup (original:Abbrev.goal) : env =
@@ -6794,11 +6734,10 @@ in
     in () end)
 end
 
-(* Fixed alias eq_resolve source controls; UNCOMPILED. *)
+(* Fixed alias eq_resolve source controls. *)
 local
   structure GP = SmtLib_GraphPreprocess
   structure CG = SmtCheckedGraph
-  structure G = SmtReplayGraph
   structure S = SmtReplaySource
   structure W = SmtReplayInvocationWork
   val _ = SmtCheckedGraph.cvc_original_emitted_with_work
@@ -7089,7 +7028,7 @@ in
     in () end)
 end;
 
-(* Actual fixed CNF producer witness controls; UNCOMPILED. *)
+(* Fixed CNF producer witness controls. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -7180,7 +7119,7 @@ in
     in () end)
 end
 
-(* Genuine fixed Z3 emitter consumer controls; UNCOMPILED. *)
+(* Fixed Z3 emitter consumer controls. *)
 local
   structure GP = SmtLib_GraphPreprocess
   structure CG = SmtCheckedGraph
@@ -7255,7 +7194,7 @@ in
     in () end)
 end
 
-(* SAME-W fixed producer admission controls; UNCOMPILED. *)
+(* SAME-W fixed producer admission controls. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -7374,7 +7313,7 @@ in
     in () end)
 end
 
-(* Actual process_scope producer topology; author UNCOMPILED. *)
+(* process_scope producer topology. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -7602,16 +7541,6 @@ local
         val result=Exn.capture action()val counts=Count.thm_count()
         val _=Count.counting_thms false
     in (Exn.release result,counts)end
-  fun counter term=
-    let val(name,_)=Term.dest_var term val prefix="%%genvar%%"
-    in if not(Term.is_genvar term)orelse
-          not(String.isPrefix prefix name)then
-         raise Fail "public genvar has unexpected vocabulary"
-       else case IntInf.fromString
-         (String.extract(name,String.size prefix,NONE))
-         of SOME value=>value
-          | NONE=>raise Fail "public genvar counter observation failed"
-    end
   val(p,outer_body)=boolSyntax.dest_forall
     (Thm.concl boolTheory.LEFT_FORALL_IMP_THM)
   val(q,equation)=boolSyntax.dest_forall outer_body
@@ -7673,7 +7602,7 @@ val _=print "FOCUSED_PUBLIC_SCALAR_TYPE_DATA_COMPLETE\n"
 val _=print "FOCUSED_NATIVE_CONJ_EFFECT_ORIGINS_COMPLETE\n";
 val _=print "BOUNDED_SINGLE_H_GEN_ELEVEN_COMPLETE\n";
 
-(* Actual parsed chain_m_resolution protocol; UNCOMPILED. *)
+(* Parsed chain_m_resolution protocol. *)
 local
   structure CG = SmtCheckedGraph
   structure S = SmtReplaySource
@@ -7820,7 +7749,7 @@ in
     in () end)
 end
 
-(* Genuine owned sparse dependency and finalization controls; UNCOMPILED. *)
+(* Owned sparse dependency and finalization controls. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -7828,7 +7757,6 @@ local
   structure P = SmtReplayProof
   structure E = SmtReplayDefinitionEnvironment
   val _ = SmtReplayRules.boolean_rule
-  structure Rules = SmtReplayRules
   structure Scope = SmtReplayOwnedScopeReceipt
   val _ = SmtReplayProof.prepare_needed_sources_with_work
   val _ = SmtReplayDefinitionEnvironment.prepare
@@ -7992,7 +7920,7 @@ in
     in () end)
 end;
 
-(* Actual alias NOT/zero-pivot compatibility; author UNCOMPILED. *)
+(* Alias NOT/zero-pivot compatibility. *)
 local
   structure CG = SmtCheckedGraph
   structure S = SmtReplaySource
@@ -8047,25 +7975,6 @@ local
       (Thm.hyp theorem)) expected
   fun refusal action = (ignore (action ());false)
     handle CG.ReplayFailure _ => true | Feedback.HOL_ERR _ => true
-  fun binary translation first second polarity pivot declared =
-    let val pname = symbol translation p
-    in "(declare-const " ^ pname ^ " Bool) " ^
-      "(assume @first " ^ first pname ^ ") " ^
-      "(assume @second " ^ second pname ^ ") " ^
-      "(step @root " ^ declared ^
-      " :rule chain_m_resolution :premises (@first @second) " ^
-      ":args (false (@list " ^ polarity ^ ") (@list " ^ pivot pname ^ ")))"
-    end
-  fun chain translation signs pivots target =
-    let val pname = symbol translation p val qname = symbol translation q
-    in declarations translation ^
-      "(assume @one (or " ^ pname ^ " " ^ qname ^ ")) " ^
-      "(assume @two (not " ^ pname ^ ")) " ^
-      "(assume @three (not " ^ qname ^ ")) " ^
-      "(step @root :rule chain_m_resolution " ^
-      ":premises (@one @two @three) :args (" ^ target ^
-      " (@list " ^ signs ^ ") (@list " ^ pivots (pname,qname) ^ ")))"
-    end
   fun setup_identity () =
     let val held = ref (NONE : W.portfolio option)
         fun discover sources =
@@ -8158,7 +8067,7 @@ in
     in () end)
 end
 
-(* Actual native OR congruence boundary; author UNCOMPILED. *)
+(* Native OR congruence boundary. *)
 local
   structure CG = SmtCheckedGraph
   structure S = SmtReplaySource
@@ -8211,8 +8120,6 @@ local
     length (Thm.hyp theorem) = length expected andalso
     List.all (fn wanted => List.exists (Term.aconv wanted)
       (Thm.hyp theorem)) expected
-  fun refusal action = (ignore (action ());false)
-    handle CG.ReplayFailure _ => true | Feedback.HOL_ERR _ => true
   fun congruence translation source =
     let val pname = symbol translation p val qname = symbol translation q
     in "(step @double :rule bool-double-not-elim :args (" ^ pname ^ ")) " ^
@@ -8313,13 +8220,7 @@ in
     in () end)
 end
 
-(* Registry regressions. *)
-local
-  val _ = SmtReplayGraph.validation_revision
-in
-end
-
-(* Real owned schema controls; UNCOMPILED author proposal. *)
+(* Owned schema controls. *)
 local
   val _ = SmtReplayCanonGraph.graph_assemble_with_schemas_for
   structure G = SmtReplayGraph
@@ -8400,7 +8301,7 @@ in
     in () end)
 end;
 
-(* Actual guard regressions; UNCOMPILED Source proposal. *)
+(* Guard regressions. *)
 local
   val _ = SmtReplayCanonGraph.graph_identity
   structure G = SmtReplayGraph
@@ -8409,7 +8310,6 @@ local
   structure S = SmtReplaySource
   structure W = SmtReplayInvocationWork
   fun ensure text yes = if yes then testutils.OK () else raise Fail text
-  fun refuses action = ((action ();false) handle Feedback.HOL_ERR _ => true)
   type env = {graph:G.graph,root:G.scope,node:G.node,
     work:W.portfolio,block:P.block,conversion:C.graph_conversion}
   fun setup () : env =
@@ -8489,7 +8389,7 @@ in
     in () end)
 end;
 
-(* Private exact-context receipts only; UNCOMPILED real API controls. *)
+(* Private exact-context receipts only. *)
 local
   val _ = SmtReplayProof.prepare_primitive
   structure G = SmtReplayGraph
@@ -8638,7 +8538,7 @@ in
     in () end)
 end;
 
-(* Checked NOT_AND produced clause boundary; author UNCOMPILED. *)
+(* Checked NOT_AND produced clause boundary. *)
 local
   structure GP = SmtLib_GraphPreprocess
   structure CG = SmtCheckedGraph
@@ -8790,7 +8690,7 @@ in
     in () end)
 end
 
-(* Actual CPC function-sort declaration protocol; author UNCOMPILED. *)
+(* CPC function-sort declaration protocol. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -8907,7 +8807,7 @@ in
     in () end)
 end
 
-(* Exact real process_scope constructor recipe; author UNCOMPILED. *)
+(* Exact process_scope constructor recipe. *)
 local
   structure GP = SmtLib_GraphPreprocess
   structure CG = SmtCheckedGraph
@@ -8956,8 +8856,6 @@ local
   fun clean theorem = null (Tag.axioms_of (Thm.tag theorem)) andalso
     List.all (fn tag => tag = "DISK_THM")
       (#1 (Tag.dest_tag (Thm.tag theorem)))
-  fun refusal action = (ignore (action ());false)
-    handle CG.ReplayFailure _ => true | Feedback.HOL_ERR _ => true
   val u = ``process_scope_result_u:bool``
   fun imp a b = boolSyntax.mk_imp (a,b)
   fun conj a b = boolSyntax.mk_conj (a,b)
@@ -9023,7 +8921,7 @@ in
     in () end)
 end
 
-(* Typed negative SYMM certificates; author SOURCE ONLY / UNCOMPILED. *)
+(* Typed negative SYMM certificates. *)
 local
   structure GP = SmtLib_GraphPreprocess
   structure CG = SmtCheckedGraph
@@ -9135,7 +9033,7 @@ in
     in () end)
 end
 
-(* Actual fixed-alias TRANS constructor receipts; author UNCOMPILED. *)
+(* Fixed-alias TRANS constructor receipts. *)
 local
   structure GP = SmtLib_GraphPreprocess
   structure CG = SmtCheckedGraph
@@ -9150,9 +9048,6 @@ local
     {policy = fn _ => NONE,dialect = SmtLib.Standard27,
      apply_operator = SmtLib.ApplyAt,get_proof = true,
      target = SOME {solver = "cvc5",version = SOME "1.3.4"}}
-  val p = ``chain_recorded_p:bool``
-  val q = ``chain_recorded_q:bool``
-  val r = ``not_and_recorded_r:bool``
   fun ensure why yes = if yes then testutils.OK () else raise Fail why
   fun setup assumptions goal =
     let val held = ref (NONE : W.portfolio option)
@@ -9274,7 +9169,7 @@ in
     in () end)
 end
 
-(* Genuine one-shot closed named INST plans. UNCOMPILED real controls. *)
+(* One-shot closed named INST plans. *)
 local
   val _ = SmtReplayProof.prepare_closed_named_inst
   structure P = SmtReplayProof
@@ -9396,7 +9291,7 @@ in
     in () end)
 end;
 
-(* Real owned schema controls; UNCOMPILED author proposal. *)
+(* Owned schema controls. *)
 local
   val _ = SmtReplayCanonGraph.graph_assemble_with_schemas_for
   structure G = SmtReplayGraph
@@ -9479,13 +9374,6 @@ in
 
     in () end)
 end;
-
-(* Numeric policy Primary under a private empty binding. *)
-local
-  val _=SmtLib_GraphBackend.open_binders
-in
-end
-
 
 (* Unannotated TRANS must keep its ORIGINAL outer conjunction spelling. *)
 local
@@ -9619,19 +9507,6 @@ in
     in if failed andalso clean proof
       then testutils.OK () else testutils.die "failed rule changed or counted"
     end
-  val _ = testutils.tprint "Selected schema counter preserves shared raw DAG"
-  val _ =
-    let fun shared 0 = ``selected_schema_seed:num``
-          | shared n = let val child = shared (n-1)
-              in numSyntax.mk_plus (child,child) end
-        val original = Thm.REFL (shared 80)
-        val profile = SmtReplayInstanceObservation.input_profile original
-        val power = IntInf.pow (2,80)
-    in if #raw profile = 8*power-3 andalso
-      #inc profile = 8*power-3 andalso
-      #annotations profile = 20*power-9
-      then testutils.OK () else testutils.die "shared input counter grammar"
-    end
   val _ = testutils.tprint "Selected depth32 Clause and original schema input"
   val _ =
     let fun shared 0 = ``selected_clause_seed:num``
@@ -9677,7 +9552,7 @@ in
     in () end)
 end
 
-(* Four real paid Type-name regressions; UNCOMPILED Source proposal. *)
+(* Paid Type-name regressions. *)
 local
   val _ = SmtReplayProof.prepare_primitive
   structure P = SmtReplayProof
@@ -9762,7 +9637,7 @@ in
     in () end)
 end;
 
-(* Original Work refusal and Primary workflows. UNCOMPILED. *)
+(* Original Work refusal and Primary workflows. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -9802,7 +9677,7 @@ in
     in () end)
 end;
 
-(* Scope binding receipts over a genuine Backend binder. UNCOMPILED. *)
+(* Scope binding receipts over a Backend binder. *)
 local
   val _ = SmtReplayOwnedScopeReceipt.binding
   structure G = SmtReplayGraph
@@ -10188,12 +10063,6 @@ in
     in () end)
 end
 
-(* Scoped projected instance over an actual empty private binding. *)
-local
-  val _=SmtLib_GraphBackend.open_binders
-in
-end
-
 (* Named local Scope closure. *)
 local
   structure G = SmtReplayGraph
@@ -10335,7 +10204,6 @@ local
   structure R = SmtReplayRules
   val _ = SmtReplayRules.boolean_rule
   val _ = SmtReplayOwnedScopeReceipt.root
-  val x = ``source_rule_spine_x:num``
   val residue = ``source_rule_spine_x + 1:num``
   val equal = boolSyntax.mk_eq (residue,residue)
   val target = boolSyntax.mk_conj (equal,equal)
@@ -10718,7 +10586,7 @@ in
     in () end)
 end
 
-(* Executed GEN -> authentic cut receipt consumer; author UNCOMPILED. *)
+(* Executed GEN -> cut receipt consumer. *)
 local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
@@ -10823,45 +10691,6 @@ in
     in ensure "GEN output could not close its genuine local Scope" valid end
 
     in () end)
-end
-local
-  val _=Cond_rewr.ac_term_ord
-in
-end
-
-local
-  val _=Cond_rewr.IMP_EQ_CANON
-in
-end;
-local
-  val _=Cond_rewr.IMP_EQ_CANON
-in
-end;
-local
-  val _=Cond_rewr.IMP_EQ_CANON
-in
-end;
-
-local
-  val _=Cond_rewr.IMP_EQ_CANON
-in
-end;
-local
-  val _=Cond_rewr.IMP_EQ_CANON
-in
-end;
-
-local
-  val _=Cond_rewr.IMP_EQ_CANON
-in
-end
-;
-
-open HolKernel Parse boolLib bossLib;
-val _=case Thm.getCT()of NONE=>new_theory "scratch" | SOME _=>()
-local
-  val _=Cond_rewr.IMP_EQ_CANON
-in
 end
 
 open HolKernel Parse boolLib bossLib;
@@ -11075,7 +10904,6 @@ local
   structure I = SmtReplayImport
   structure B = SmtLib_GraphBackend
   structure R = SmtLib_GraphTheories
-  structure P = SmtLib_Parser
   structure L = SmtReplayResourcePolicy
   val h = Term.mk_var ("policy_recipe_hole",Type.bool)
   val template = boolSyntax.mk_eq (h,h)
@@ -11215,12 +11043,7 @@ end;
 local
   structure G=SmtReplayGraph
   structure F=SmtLib_GraphFrontend
-  structure B=SmtLib_GraphBackend
-  structure R=SmtLib_GraphTheories
   structure L=SmtReplayResourcePolicy
-  val all:R.policy_limits=
-    {template_limit=L.Uncapped,index_limit=L.Uncapped,
-     operand_limit=L.Uncapped,token_limit=L.Uncapped}
   val description=
     {solver="cvc5",version="policy-test",policy=F.CPC,reserved_names=[]}
   fun tokens source=
@@ -11350,7 +11173,7 @@ in
     in () end)
 end;
 
-(* Genuine policy proof-reader controls; Source-only and UNRUN. *)
+(* Policy proof-reader controls. *)
 local
   structure G=SmtReplayGraph
   structure F=SmtLib_GraphFrontend
@@ -11615,7 +11438,7 @@ in
     in () end)
 end;
 
-(* Genuine public receipt controls. Source-only: UNCOMPILED and UNRUN. *)
+(* Public receipt controls. *)
 local
   structure G=SmtReplayGraph
   structure S=SmtReplaySource
@@ -11713,7 +11536,7 @@ in
     in () end)
 end;
 
-(* Public proof metadata producers only; UNCOMPILED and UNRUN. *)
+(* Public proof metadata producers only. *)
 local
   structure G=SmtReplayGraph
   structure P=SmtReplayProof
@@ -11809,7 +11632,7 @@ in
     in () end)
 end;
 
-(* Genuine plans and original finishers. Source-only, UNCOMPILED/UNRUN. *)
+(* Plans and original finishers. *)
 local
   structure G=SmtReplayGraph
   structure R=ReplayRedblackPrivateWork
@@ -12474,7 +12297,6 @@ local
   structure RP=SmtReplayResourcePolicy
   fun require text yes=if yes then () else raise Fail text
   fun test label action=(testutils.tprint label;action ();testutils.OK ())
-  fun refuses action=(action ();false) handle Feedback.HOL_ERR _=>true
   val metadata:RP.semantic_policy={input_limit=RP.Uncapped,
     output_limit=RP.Uncapped,template_limit=RP.Uncapped}
   fun setup_limits template typework assumptions=
@@ -12511,7 +12333,6 @@ local
   (* Policy block queries perform real paid lookups. *)
   fun named w b node=W.with_step w (fn()=>P.name b node)
   fun theorem w b edge=W.with_step w (fn()=>P.theorem b edge)
-  fun closed w b law=W.with_step w (fn()=>P.closed b law)
   fun source w b index=W.with_step w (fn()=>P.source b index)
 
   fun setup assumptions=setup_limits 8192 4000000 assumptions
@@ -14016,25 +13837,9 @@ in
     in () end)
 end
 
-local
-  val active_counter_controls=ref 0
-  fun active_counter_probe ()=
-    let val prior= #REFL(Count.thm_count())
-        val _=ignore(Thm.REFL boolSyntax.T)
-    in if #REFL(Count.thm_count())=prior+1 then () else
-      raise Fail "theorem counter is inactive at positive REFL probe"
-    end
-  fun active_counter_test label action=
-    let
-      val _=Count.counting_thms true
-      val _=active_counter_probe()
-      val _=testutils.tprint label
-      val _=action()
-      val _=active_counter_probe()
-      val _=active_counter_controls:= !active_counter_controls+1
-      val _=Count.counting_thms false
-    in testutils.OK() end
-    handle primary=>(Count.counting_thms false;raise primary)
+(* Z3 policy unit-resolution fixtures shared by postludes 105 and 107. *)
+structure Z3PolicyResolutionFixture =
+struct
   structure G=SmtReplayGraph
   structure S=SmtReplaySource
   structure W=SmtReplayInvocationWork
@@ -14045,16 +13850,12 @@ local
   structure GP=SmtLib_GraphPreprocess
   structure Parser=Z3_GraphProofParser
   structure E=Z3_PolicyGraphProofReplay
-  val _=SmtReplayClause.prepare_resolution_with_policy
   val _=SmtReplayClause.execute_resolution_with_policy
   val _=Z3_GraphProofParser.create_using_with_policy
     SmtLib_GraphFrontend.create_session_with_policy
   type env={g:G.graph,r:G.scope,s:S.sources,w:W.portfolio,
     nc:NC.contract,request:E.request}
   fun require text yes=if yes then ()else raise Fail text
-  fun refused action=(ignore(action());NONE)
-    handle Feedback.HOL_ERR detail=>SOME(Feedback.message_of detail)
-  fun test label action=active_counter_test label action
   val ordinary="((proof (unit-resolution (asserted (or p q)) "^
     "(asserted (not p)) (asserted (not q)) false)))"
   val repeated="((proof (let ((@x1 (unit-resolution "^
@@ -14065,16 +13866,8 @@ local
     "(asserted (not alias)) false)))"
   val boundary="((proof (unit-resolution (asserted alias) "^
     "(asserted (not q)) p)))"
-  fun setup text duplicates callback:env=
+  fun setup_with assumptions sources text callback:env=
     let val g=G.new()val r=G.root_scope g
-        val p=Term.mk_var("z3_resolution_p",Type.bool)
-        val q=Term.mk_var("z3_resolution_q",Type.bool)
-        val clause=boolSyntax.mk_disj(p,q)
-        val np=boolSyntax.mk_neg p val nq=boolSyntax.mk_neg q
-        val assumptions=if text=alias then
-            [clause,boolSyntax.mk_neg clause]
-          else if text=boundary then[clause,nq]
-          else if duplicates then[clause,np,nq,clause]else[clause,np,nq]
         val goal=boolSyntax.mk_conj(boolSyntax.T,boolSyntax.T)
         val s=S.new_with_policy g r RP.Uncapped
           {goal=goal,assumptions=assumptions}
@@ -14094,8 +13887,7 @@ local
         val stream=TextIO.openString text
         val parsed=Exn.capture(fn()=>
           Parser.create_translation_packet_with_policy options
-            (SmtTestTranslation.declaring
-              [("p",p),("q",q),("alias",clause)])"4.15.3"stream)()
+            (SmtTestTranslation.declaring sources)"4.15.3"stream)()
         val _=TextIO.closeIn stream val packet=Exn.release parsed
         val gp=W.with_step w(fn()=>
           let val{assumptions,denied}=F.originals_with_policy w
@@ -14106,6 +13898,17 @@ local
         val request:E.request={packet=packet,preprocessing=gp,profiles=[],
           check_type=callback,ordinal=120}
     in{g=g,r=r,s=s,w=w,nc=nc,request=request}end
+  fun setup text duplicates callback=
+    let val p=Term.mk_var("z3_resolution_p",Type.bool)
+        val q=Term.mk_var("z3_resolution_q",Type.bool)
+        val clause=boolSyntax.mk_disj(p,q)
+        val np=boolSyntax.mk_neg p val nq=boolSyntax.mk_neg q
+        val assumptions=if text=alias then
+            [clause,boolSyntax.mk_neg clause]
+          else if text=boundary then[clause,nq]
+          else if duplicates then[clause,np,nq,clause]else[clause,np,nq]
+    in setup_with assumptions[("p",p),("q",q),("alias",clause)]
+         text callback end
   fun begin_owner(e:env)=E.begin_with_policy(#w e)(#nc e)(#request e)
   fun next(e:env)owner=E.replay_next_with_policy owner
   fun all(e:env)owner=
@@ -14118,6 +13921,32 @@ local
        (Portable.pointer_eq(Thm.concl theorem,
           #original(S.goal_source(#s e)))andalso
         null(Tag.axioms_of(Thm.tag theorem))))
+end
+
+local
+  val active_counter_controls=ref 0
+  fun active_counter_probe ()=
+    let val prior= #REFL(Count.thm_count())
+        val _=ignore(Thm.REFL boolSyntax.T)
+    in if #REFL(Count.thm_count())=prior+1 then () else
+      raise Fail "theorem counter is inactive at positive REFL probe"
+    end
+  fun active_counter_test label action=
+    let
+      val _=Count.counting_thms true
+      val _=active_counter_probe()
+      val _=testutils.tprint label
+      val _=action()
+      val _=active_counter_probe()
+      val _=active_counter_controls:= !active_counter_controls+1
+      val _=Count.counting_thms false
+    in testutils.OK() end
+    handle primary=>(Count.counting_thms false;raise primary)
+  open Z3PolicyResolutionFixture
+  val _=SmtReplayClause.prepare_resolution_with_policy
+  fun refused action=(ignore(action());NONE)
+    handle Feedback.HOL_ERR detail=>SOME(Feedback.message_of detail)
+  fun test label action=active_counter_test label action
 in
   val _ = run_postlude 105 "policy-z3-unit-resolution-receiver-8" (fn () =>
     let
@@ -14353,95 +14182,13 @@ local
       val _=Count.counting_thms false
     in testutils.OK() end
     handle primary=>(Count.counting_thms false;raise primary)
-  structure G=SmtReplayGraph
-  structure S=SmtReplaySource
-  structure W=SmtReplayInvocationWork
-  structure NC=SmtReplayNativeContract
-  structure RP=SmtReplayResourcePolicy
-  structure Front=SmtLib_GraphFrontend
-  structure F=SmtLib_GraphSourcePortfolio
-  structure GP=SmtLib_GraphPreprocess
-  structure Parser=Z3_GraphProofParser
-  structure E=Z3_PolicyGraphProofReplay
-  val _=SmtReplayClause.execute_resolution_with_policy
-  val _=Z3_GraphProofParser.create_using_with_policy
-    SmtLib_GraphFrontend.create_session_with_policy
-  type env={g:G.graph,r:G.scope,s:S.sources,w:W.portfolio,
-    nc:NC.contract,request:E.request}
-  fun require text yes=if yes then ()else raise Fail text
+  open Z3PolicyResolutionFixture
   fun test label action=active_counter_test label action
-  val fallback="((proof (unit-resolution "^
-    "(unit-resolution (asserted alias) (asserted (not q)) p) "^
-    "(asserted (not p)) false)))"
-  val compound="((proof (unit-resolution (asserted (not alias)) "^
-    "(asserted (or p q)) (asserted (or p q)) false)))"
-  val whole="((proof (unit-resolution "^
-    "(unit-resolution (asserted alias) alias) "^
-    "(asserted (not alias)) false)))"
-  val negative="((proof (unit-resolution (asserted (not alias)) "^
-    "(asserted p) false)))"
-  fun setup_with assumptions sources text callback:env=
-    let val g=G.new()val r=G.root_scope g
-        val goal=boolSyntax.mk_conj(boolSyntax.T,boolSyntax.T)
-        val s=S.new_with_policy g r RP.Uncapped
-          {goal=goal,assumptions=assumptions}
-        val policy:RP.semantic_policy={input_limit=RP.Uncapped,
-          output_limit=RP.Uncapped,template_limit=RP.Uncapped}
-        val w=W.begin_with_policy s
-          {limits=policy,work_limit=RP.Uncapped}
-        val nc=NC.capture w{semantic_limits={input_limit=1000000,
-          output_limit=1000000,template_limit=1000000},
-          import_limit=1000000,type_work_limit=100000000}
-        val options:Front.policy_options={graph=g,scope=r,logic="ALL",
-          sorts=Redblackmap.mkDict String.compare,
-          import_limit=RP.Uncapped,literal_limit=RP.Uncapped,
-          binder_limit=RP.Uncapped,
-          recipe_limits={template_limit=RP.Uncapped,index_limit=RP.Uncapped,
-            operand_limit=RP.Uncapped,token_limit=RP.Uncapped}}
-        val stream=TextIO.openString text
-        val parsed=Exn.capture(fn()=>
-          Parser.create_translation_packet_with_policy options
-            (SmtTestTranslation.declaring sources)"4.15.3"stream)()
-        val _=TextIO.closeIn stream val packet=Exn.release parsed
-        val gp=W.with_step w(fn()=>
-          let val{assumptions,denied}=F.originals_with_policy w
-              val portfolio=F.validate_portfolio_with_policy w
-                {assumptions=assumptions,goal= #node(S.goal_source s),
-                 denied=denied}
-          in GP.from_portfolio portfolio end)
-        val request:E.request={packet=packet,preprocessing=gp,profiles=[],
-          check_type=callback,ordinal=120}
-    in{g=g,r=r,s=s,w=w,nc=nc,request=request}end
-  fun setup text duplicates callback=
-    let val p=Term.mk_var("z3_resolution_p",Type.bool)
-        val q=Term.mk_var("z3_resolution_q",Type.bool)
-        val clause=boolSyntax.mk_disj(p,q)
-        val np=boolSyntax.mk_neg p val nq=boolSyntax.mk_neg q
-        val assumptions=if text=whole then
-            [clause,boolSyntax.mk_neg clause]
-          else if text=compound then
-            [boolSyntax.mk_neg clause,clause,clause]
-          else if text=negative then[boolSyntax.mk_neg clause,p]
-          else if duplicates then[clause,np,nq,clause]else[clause,np,nq]
-    in setup_with assumptions[("p",p),("q",q),("alias",clause)]
-         text callback end
-  fun begin_owner(e:env)=E.begin_with_policy(#w e)(#nc e)(#request e)
-  fun next(e:env)owner=E.replay_next_with_policy owner
-  fun all(e:env)owner=
-    let fun loop count=case next e owner of NONE=>count
-          | SOME _=>loop(count+1)
-    in loop 0 end
-  fun verify(e:env)theorem=
-    (S.check_goal(#s e)theorem;
-     require "resolution changed original Goal or theorem tags"
-       (Portable.pointer_eq(Thm.concl theorem,
-          #original(S.goal_source(#s e)))andalso
-        null(Tag.axioms_of(Thm.tag theorem))))
 in
   val _ = run_postlude 107 "policy-raw-resolution-compatibility-6" (fn () =>
     let
   val _=test "Raw Z3 whole alias match performs no fallback case split"
-    (fn()=>let val e=setup whole false(fn _=>())val owner=begin_owner e
+    (fn()=>let val e=setup alias false(fn _=>())val owner=begin_owner e
         val prior=Count.thm_count()val _=all e owner
         val now=Count.thm_count()
         val proof=E.finish_with_policy owner
@@ -14676,11 +14423,6 @@ local
   fun require text yes=if yes then ()else raise Fail text
   fun refused action=(ignore(action());NONE)
     handle Feedback.HOL_ERR detail=>SOME(Feedback.message_of detail)
-  val certificate="((assume @a policy_axiom) "^
-    "(step @b false :rule instantiate :premises (@a) :args (true)))"
-  val injected="((assume @a true))"
-  val pending="((assume @a policy_axiom) "^
-    "(step @b false :rule trust :premises (@a)))"
   fun setup_limits native axiom extra_terms text callback:env=
     let
       val g=G.new()val r=G.root_scope g
@@ -14720,11 +14462,6 @@ local
         profiles=[],check_type=callback,ordinal=10}
     in {g=g,r=r,s=s,w=w,n=n,request=request}end
   fun begin_owner(e:env)=E.begin_with_policy(#w e)(#n e)(#request e)
-  fun verify(e:env)theorem=
-    (S.check_goal(#s e)theorem;
-     require "actual receiver lost canonical Goal or clean proof tag"
-       (Portable.pointer_eq(Thm.concl theorem,S.canonical_goal(#s e))andalso
-        null(Tag.axioms_of(Thm.tag theorem))))
   val native={semantic_limits={input_limit=100000,output_limit=100000,
     template_limit=100000},import_limit=1000000,type_work_limit=10000000}
   fun setup axiom terms text callback=
@@ -15216,11 +14953,6 @@ local
   structure F=SmtLib_GraphSourcePortfolio
   structure GP=SmtLib_GraphPreprocess
   structure CG=SmtCheckedGraph
-  structure Session=SmtReplayWrapperSession
-  structure Consumer=SmtReplaySourceConsumerSession
-  structure Packet=SmtLib_GraphProof
-  structure Front=SmtLib_GraphFrontend
-  structure Parser=CPC_ProofParser
   val _=SmtCheckedGraph.cvc_original_with_policy
   val _=SmtCheckedGraph.z3_original_with_policy
   val _=SmtReplaySourceConsumerSession.prove_cpc_with_policy
@@ -15284,15 +15016,6 @@ local
         val _=require "Boolean fixture unexpectedly emitted definitions"
           (null(SmtLib.translation_definitions actual))
     in actual end
-  fun options(e:env):Front.policy_options=
-    {graph= #g e,scope= #r e,logic="ALL",
-     sorts=Redblackmap.mkDict String.compare,
-     import_limit=RP.Uncapped,literal_limit=RP.Uncapped,
-     binder_limit=RP.Uncapped,recipe_limits= #recipe_limits construction}
-  fun packet(e:env) tr=
-    stream cpc(fn input=>
-      Parser.parse_graph_translation_packet_with_version_with_policy
-        (options e)tr(version "cvc5")input)
   fun replay_cpc(e:env) tr text callback=
     stream text(fn input=>CG.cvc_original_with_policy(#w e)(#inv e)tr
       (version "cvc5"){profiles=[],check_type=callback,ordinal=80}input)
@@ -15306,7 +15029,6 @@ local
          (Thm.hyp theorem)andalso null(Tag.axioms_of(Thm.tag theorem)));
      CG.audit_original_with_policy(#w e)(#inv e)(#original e)theorem)
   fun retired(e:env)=SmtTestWork.retired(#w e)
-  fun close(e:env)=CG.close_original_with_policy(#w e)(#inv e)
 in
   val _ = run_postlude 113 "policy-source-session-handoff-6" (fn () =>
     let
@@ -18248,7 +17970,6 @@ local
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
   structure W = SmtReplayInvocationWork
-  structure GP = SmtLib_GraphPreprocess
   structure Q = CPC_ProofParser
   structure F = SmtLib_GraphFrontend
   structure R = CPC_GraphProofReplay

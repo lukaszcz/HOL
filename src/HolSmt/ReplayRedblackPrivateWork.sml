@@ -8,9 +8,6 @@ struct
                                              ('k,'a) tree
   datatype 'a int_map = IntMap of int * (int,'a) tree
   datatype string_set = StringSet of int * (string,unit) tree
-  type cost = {work : IntInf.int, views : IntInf.int,
-    comparisons : IntInf.int, string_bytes : IntInf.int,
-    plan_nodes : IntInf.int, finish_nodes : IntInf.int}
   exception Limit
   exception StalePlan
   (* A coupled private counter adapter, not an invocation or quote grant.
@@ -48,42 +45,18 @@ struct
               | EQUAL => (scope_meter_charge meter 1;SOME value)))
     in walk tree end
 
-  datatype ledger = Ledger of {ceiling : IntInf.int option,
-    meter : scope_meter option,
-    work : IntInf.int ref, views : IntInf.int ref,
-    comparisons : IntInf.int ref, string_bytes : IntInf.int ref,
-    plan_nodes : IntInf.int ref, finish_nodes : IntInf.int ref}
-  fun ledger_with_meter cap meter =
-    (* Fixed setup is admitted before the six counter references/record.
-       Arithmetic/primitive string representation costs remain qualified.
-       Coupling is only to the original typed meter, never a payer callback. *)
-    if (case cap of SOME c => c < 16 | NONE => false) then raise Limit
-    else
-      (case meter of NONE => () | SOME m => scope_meter_charge m 16;
-       Ledger {ceiling=cap,meter=meter,work=ref 16,views=ref 0,
-         comparisons=ref 0,string_bytes=ref 0,plan_nodes=ref 0,
-         finish_nodes=ref 0})
-  fun spend (Ledger {ceiling,meter,work,...}) n =
-    let val next = !work + n in
-      if n < 0 orelse (case ceiling of SOME c => next > c | NONE => false)
-      then raise Limit
-      else
-        (case meter of NONE => () | SOME m => scope_meter_charge m n;
-         work := next)
-    end
+  (* A planning ledger charges the original typed meter, never a payer
+     callback; its fixed setup is admitted first.
+     Arithmetic/primitive string representation costs remain qualified. *)
+  fun ledger_with_meter meter = (scope_meter_charge meter 16;meter)
+  val spend = scope_meter_charge
   (* Every coupled debit precedes its effects, including future-finish
      reservations. Refusal retains prior debits; abandonment or a stale
      finish never refunds them. Finish methods do not charge again. *)
-  fun counter l r n = (spend l n;r := !r+n)
-  fun view_tick (l as Ledger {views,...}) = counter l views 1
-  fun compare_tick (l as Ledger {comparisons,...}) = counter l comparisons 1
-  fun cost (Ledger {work,views,comparisons,string_bytes,
-                    plan_nodes,finish_nodes,...}) : cost =
-    {work= !work,views= !views,comparisons= !comparisons,
-     string_bytes= !string_bytes,plan_nodes= !plan_nodes,
-     finish_nodes= !finish_nodes}
+  fun view_tick l = spend l 1
+  fun compare_tick l = spend l 1
   fun int_compare l pair = (compare_tick l;Int.compare pair)
-  fun string_compare (l as Ledger {string_bytes,...}) (a,b) =
+  fun string_compare l (a,b) =
     let
       val _ = compare_tick l
       val _ = spend l 2
@@ -94,7 +67,7 @@ struct
          if i = na then if i = nb then EQUAL else LESS
          else if i = nb then GREATER
          else
-           let val _ = counter l string_bytes 2
+           let val _ = spend l 2
                val x = String.sub(a,i)
                val y = String.sub(b,i)
            in spend l 1;
@@ -117,15 +90,12 @@ struct
          (spend l 4;Node(c,Held a,k,Known v,Held b))
      | Future {color,left,key,datum,right,...} =>
          (spend l 1;Node(color,left,key,datum,right)))
-  fun node (l as Ledger {plan_nodes,finish_nodes,...}) instructions
-           (c,a,k,v,b) =
+  fun node l instructions (c,a,k,v,b) =
     let
       (* One plan record, ref, link and program cons; replay includes reverse
          cons, instruction visit, two child slots, datum, T, slot and case. *)
       val _ = spend l 4
-      val _ = plan_nodes := !plan_nodes+1
       val _ = spend l 10
-      val _ = finish_nodes := !finish_nodes+1
       val link = Future {color=c,left=a,key=k,datum=v,right=b,result=ref NONE}
       val _ = instructions := link :: !instructions
     in link end
@@ -293,10 +263,8 @@ struct
   fun same_int pair = Portable.pointer_eq pair
   fun empty_int () = IntMap(0,E)
   fun empty_string () = StringSet(0,E)
-  datatype 'a int_lookup = IntLookup of
-    {answer : 'a option,cost : cost}
-  datatype string_lookup = StringLookup of
-    {answer : bool,cost : cost}
+  datatype 'a int_lookup = IntLookup of 'a option
+  datatype string_lookup = StringLookup of bool
   fun search l compare tree key =
     (view_tick l;
      case tree of E => NONE
@@ -306,35 +274,29 @@ struct
           LESS => search l compare left key
         | GREATER => search l compare right key
         | EQUAL => (spend l 1;SOME v)))
-  fun plan_lookup_int cap meter (IntMap(_,tree),key) =
-    let val l=ledger_with_meter cap meter
+  fun scope_plan_lookup_int meter (IntMap(_,tree),key) =
+    let val l=ledger_with_meter meter
         val answer=search l (int_compare l) tree key
         val _=spend l 8
-    in IntLookup {answer=answer,cost=cost l} end
-  fun scope_plan_lookup_int meter args =
-    plan_lookup_int NONE (SOME meter) args
-  fun plan_lookup_string cap meter (StringSet(_,tree),key) =
-    let val l=ledger_with_meter cap meter
+    in IntLookup answer end
+  fun scope_plan_lookup_string meter (StringSet(_,tree),key) =
+    let val l=ledger_with_meter meter
         val answer=Option.isSome(search l (string_compare l) tree key)
         val _=spend l 8
-    in StringLookup {answer=answer,cost=cost l} end
-  fun scope_plan_lookup_string meter args =
-    plan_lookup_string NONE (SOME meter) args
-  fun int_lookup_value (_,IntLookup {answer,...}) = answer
-  fun string_lookup_value (_,StringLookup {answer,...}) = answer
+    in StringLookup answer end
+  fun int_lookup_value (_,IntLookup answer) = answer
+  fun string_lookup_value (_,StringLookup answer) = answer
 
   datatype 'a int_batch = IntBatch of
     {root : (int,'a) link,
-     instructions : (int,'a) link list,count : int,payloads : int,
-     cost : cost}
+     instructions : (int,'a) link list,count : int,payloads : int}
   type 'a int_insertion = 'a int_batch
   datatype string_insertion = StringInsertion of
     {root : (string,unit) link,
-     instructions : (string,unit) link list,count : int,
-     cost : cost}
-  fun plan_batch_with_meter cap meter (IntMap(count,tree),keys) =
+     instructions : (string,unit) link list,count : int}
+  fun scope_plan_insert_int_batch meter (IntMap(count,tree),keys) =
     let
-      val l=ledger_with_meter cap meter
+      val l=ledger_with_meter meter
       val _=spend l 2
       val instructions=ref []
       fun loop remaining root count ordinal =
@@ -353,9 +315,7 @@ struct
          and plan fields. *)
       val _=spend l (IntInf.fromInt n*3+16)
     in IntBatch {root=root,instructions= !instructions,count=count,
-      payloads=n,cost=cost l} end
-  fun scope_plan_insert_int_batch meter args =
-    plan_batch_with_meter NONE (SOME meter) args
+      payloads=n} end
   fun scope_plan_insert_int meter (base,key) =
     scope_plan_insert_int_batch meter (base,[key])
   fun read_link (Held tree) = tree
@@ -380,18 +340,16 @@ struct
      replay instructions (Array.fromList values);
      IntMap(count,read_link root))
   fun finish_int (current,plan,value) = finish_int_batch(current,plan,[value])
-  fun plan_string_with_meter cap meter (StringSet(count,tree),key) =
+  fun scope_plan_insert_string meter (StringSet(count,tree),key) =
     let
-      val l=ledger_with_meter cap meter
+      val l=ledger_with_meter meter
       val _=spend l 2
       val instructions=ref []
       val (root,fresh)=set_insert l instructions (string_compare l)
                                       (Held tree) key
       val _=spend l 16
     in StringInsertion {root=root,instructions= !instructions,
-      count=if fresh then count+1 else count,cost=cost l} end
-  fun scope_plan_insert_string meter args =
-    plan_string_with_meter NONE (SOME meter) args
+      count=if fresh then count+1 else count} end
   fun finish_string
       (_,StringInsertion {root,instructions,count,...}) =
     (replay instructions (Array.fromList []);
@@ -593,7 +551,7 @@ struct
   datatype 'a list_value = HeldValue of 'a
     | ProducedValue of (int,'a) tree option ref
   datatype 'a int_batch_listing = IntBatchListing of
-    {batch : 'a int_batch,rows : (int * 'a list_value) list,cost : cost}
+    {batch : 'a int_batch,rows : (int * 'a list_value) list}
 
   fun listing_rows l link =
     let
@@ -631,13 +589,13 @@ struct
          | _ => raise StalePlan)
 
   fun scope_plan_list_int_batch meter (batch as IntBatch {root,...}) =
-    let val l=ledger_with_meter NONE (SOME meter)
+    let val l=ledger_with_meter meter
         (* Final captured batch plan reference, future binding wrapper and
            final empty-list case. Underlying batch finish has its OWN
            retained authentic cost. *)
         val _=spend l 24
         val rows=listing_rows l root
-    in IntBatchListing {batch=batch,rows=rows,cost=cost l} end
+    in IntBatchListing {batch=batch,rows=rows} end
   fun finish_int_batch_with_listing
       (current,IntBatchListing {batch,...},values) =
     finish_int_batch(current,batch,values)

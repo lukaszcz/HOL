@@ -66,7 +66,7 @@ struct
     {plan : plan, original_target : Term.term, lexical_target : Term.term,
      original_premises : CPC_Proof.located_term list,
      lexical_premises : CPC_Proof.located_term list,
-     lexical_step : CPC_Proof.step, input_variables : Term.term HOLset.set}
+     input_variables : Term.term HOLset.set}
   fun new {packet,sources,ordinary_limit,check_type} =
     let val graph = Q.graph packet
         val _ = if ordinary_limit > 0 then () else
@@ -147,15 +147,12 @@ struct
         fun translate (value : CPC_Proof.located_term) =
           {term = translated (#term value),provenance = #provenance value}
         val lexical_target = translated expected
-        val lexical_step = {id = #id step,rule = #rule step,
-          premises = #premises step,args = List.map translate (#args step),
-          conclusion = SOME (translate conclusion)}
         val lexical_premises = List.map translate premises
         val input_variables = variable_set (List.concat
           (List.map Term.free_vars (List.map translated inputs)))
     in Prepared {plan = plan,original_target = expected,
          lexical_target = lexical_target,original_premises = premises,
-         lexical_premises = lexical_premises,lexical_step = lexical_step,
+         lexical_premises = lexical_premises,
          input_variables = input_variables} end
   fun premises (Prepared {lexical_premises,...}) = lexical_premises
   fun restore (Prepared {plan = Plan {limit,check_type,reverse,...},
