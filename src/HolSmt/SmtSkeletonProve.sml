@@ -12,7 +12,6 @@ struct
 
   datatype context = Context of
     {procedures : atom_procedure list,
-     fallback : atom_procedure option,
      atom_index : term -> int option,
      atom_cache : (string * int * int, thm) Redblackmap.dict ref,
      cache_generation : unit ref ref,
@@ -257,14 +256,6 @@ struct
 
   fun new_cache_live_check () =
     live_check_with_hints (cache_signature ()) (new_live_memo ())
-
-  fun cache_size (Context {atom_cache, refresh_caches, ...}) =
-    (refresh_caches (); Redblackmap.numItems (!atom_cache))
-
-  (* Admission and proof reconstruction share this exact DAG-aware metric.
-     In particular, String dispatch must not reject a compact shared term by
-     its exponentially larger unfolded tree before this engine sees it. *)
-  val max_metric = SmtResource.max_metric
   val saturated_add = SmtResource.saturated_add
   val phase = SmtResource.profile_phase
 
@@ -1045,7 +1036,7 @@ struct
   fun tree_nodes term = #tree_nodes (term_measure term)
   fun dag_nodes term = #dag_nodes (term_measure term)
 
-  fun make_context_with_index_limit index_limit procedures fallback =
+  fun make_context_with_index_limit index_limit procedures =
     let
       fun order ((name, role, id), (name', role', id')) =
         case String.compare (name, name') of
@@ -1065,22 +1056,17 @@ struct
            atom_cache := Redblackmap.mkDict order;
            signature_witness := cache_signature ())
     in Context
-      {procedures = procedures, fallback = fallback,
+      {procedures = procedures,
        atom_index = fn term => (refresh_caches (); (!index) term),
        atom_cache = atom_cache, cache_generation = cache_generation,
        refresh_caches = refresh_caches}
     end
 
-  fun make_context procedures fallback = make_context_with_index_limit
-    SmtResource.max_bv_replay_term_nodes procedures fallback
-
-  fun new_context procedures = make_context procedures NONE
+  fun new_context procedures = make_context_with_index_limit
+    SmtResource.max_bv_replay_term_nodes procedures
 
   fun new_context_with_index_limit maximum procedures =
-    make_context_with_index_limit maximum procedures NONE
-
-  fun new_dynamic_context procedures fallback =
-    make_context procedures (SOME fallback)
+    make_context_with_index_limit maximum procedures
 
   (* Build left = right one physical node at a time.  Both endpoint anchors
      compare only a newly built outer node whose children already have the
@@ -1291,14 +1277,8 @@ struct
       theorem
     end
 
-  fun validate_theorem procedure atom theorem =
-    validate_theorem_with
-      (new_cache_index SmtResource.max_bv_replay_term_nodes)
-      procedure atom theorem
-
-  fun procedure_names (Context {procedures, fallback, ...}) =
-    List.map #name procedures @
-      (case fallback of NONE => [] | SOME procedure => [#name procedure])
+  fun procedure_names (Context {procedures, ...}) =
+    List.map #name procedures
 
   fun procedure_named procedures name =
     case List.filter (fn procedure => #name procedure = name) procedures of
@@ -2468,11 +2448,8 @@ struct
         "SmtSkeletonProve" "Boolean congruence" exact
     in exact end
 
-  fun congruence_prove target =
-    congruence_prove_in (new_sat_context ()) target
-
   fun prove_with_owners
-      (Context {procedures, fallback, atom_index, atom_cache,
+      (Context {procedures, atom_index, atom_cache,
                 cache_generation, refresh_caches}) owners
       (target_measure : {tree_nodes : int, dag_nodes : int}) target =
     let
@@ -2584,21 +2561,15 @@ struct
           calls := Redblackmap.insert (!calls, name, count + 1)
         end
       fun raw_expand atom =
-        case (case Redblackmap.peek (owners, atom) of
-                SOME name =>
-                  SOME (name, procedure_named procedures name, true)
-              | NONE => Option.map (fn procedure =>
-                  (#name procedure, procedure, false)) fallback) of
+        case Redblackmap.peek (owners, atom) of
           NONE => (Thm.REFL atom, false)
-        | SOME (name, procedure, required) =>
+        | SOME name =>
             let
-              val {expand, ...} = procedure
+              val {expand, ...} = procedure_named procedures name
               val _ = atom_requests := !atom_requests + 1
               val _ = distinct_atoms := HOLset.add (!distinct_atoms, atom)
-              (* Explicit owners and fallback are distinct even if named
-                 alike. An atom ID alone does not identify its expansion. *)
               val cache_key = if reusable () then Option.map
-                (fn id => (name, if required then 0 else 1, id))
+                (fn id => (name, 0, id))
                 (atom_index atom) else NONE
               fun prove () =
                 let
@@ -2613,9 +2584,7 @@ struct
                   val _ = atom_time := Time.+ (!atom_time, elapsed)
                 in
                   case expansion of
-                    Unable =>
-                      if required then raise PROCEDURE_UNABLE
-                      else (Thm.REFL atom, false)
+                    Unable => raise PROCEDURE_UNABLE
                   | Expanded theorem =>
                       let
                         val theorem = nodewise_exact_left atom
@@ -2672,23 +2641,7 @@ struct
             end
         in
           case skeleton_children term of
-            NONE =>
-              (case fallback of
-                 NONE => raw_expand term
-               | SOME _ =>
-                   let
-                     val (first, changed) = raw_expand term
-                   in
-                     if changed then
-                       let
-                         val residue = boolSyntax.rhs (Thm.concl first)
-                         val (rest, rest_changed) = visit residue
-                       in
-                         (Thm.TRANS first rest,
-                          changed orelse rest_changed)
-                       end
-                     else (first, changed)
-                   end)
+            NONE => raw_expand term
           | SOME children =>
               (case Option.mapPartial
                   (#peek (!nodes)) cache_key of

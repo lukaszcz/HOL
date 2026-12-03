@@ -5,8 +5,7 @@ struct
   open HolKernel
 
   type context = {
-    application: term * term -> term,
-    stats: unit -> {entries:int, retained_nodes:int}
+    application: term * term -> term
   }
 
   fun build replace : context =
@@ -98,15 +97,11 @@ struct
               end
         end
     in
-      {application = application,
-       stats = fn () => {entries = !entries, retained_nodes = !retained}}
+      {application = application}
     end
-
-  fun new_context () = build false
   fun new_recent_context () = build true
 
   fun application (context : context) = #application context
-  fun stats_for_test (context : context) = #stats context ()
 
   (* The owning index already retains these exact physical keys. Forward
      every first visit, decline and exception; a positive hit skips only

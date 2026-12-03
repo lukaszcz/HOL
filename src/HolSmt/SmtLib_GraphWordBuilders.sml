@@ -2,7 +2,6 @@
 structure SmtLib_GraphWordBuilders :> SmtLib_GraphWordBuilders =
 struct
   structure B = SmtLib_GraphBackend
-  structure P = SmtLib_Parser
   structure RP = SmtReplayResourcePolicy
   structure T = SmtLib_Theories
   val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphWordBuilders"

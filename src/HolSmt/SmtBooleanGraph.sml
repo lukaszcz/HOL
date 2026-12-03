@@ -17,24 +17,6 @@ struct
     fun rule1 operation arg = returned (operation arg)
     fun rule2 operation a b = returned (operation a b)
   in
-    type boolean_statistics =
-      {first_insertions:IntInf.int,focus_visits:IntInf.int,
-       cache_hits:IntInf.int,cache_misses:IntInf.int,
-       selected_proof_returns:IntInf.int}
-    fun with_boolean_statistics action =
-      let val fields : focus_meter =
-            {first_insertions=ref 0,focus_visits=ref 0,cache_hits=ref 0,
-             cache_misses=ref 0,selected_proof_returns=ref 0}
-          val _ = focus_meter () := SOME fields
-          val outcome = Exn.capture action ()
-          val _ = focus_meter () := NONE
-          val counts : boolean_statistics =
-            {first_insertions= !(#first_insertions fields),
-             focus_visits= !(#focus_visits fields),
-             cache_hits= !(#cache_hits fields),
-             cache_misses= !(#cache_misses fields),
-             selected_proof_returns= !(#selected_proof_returns fields)}
-      in (Exn.release outcome,counts) end
   val bucket_count = 16381
   fun same left right = Portable.pointer_eq (left, right) orelse
     Term.aconv left right

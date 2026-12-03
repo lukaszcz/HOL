@@ -95,26 +95,22 @@ struct
     in (sorts,terms) end
   fun finite_options (e:env) : F.options =
     {graph= #graph e,scope= #scope e,logic="ALL",sources=sources,
-     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,
      import_limit=10000,literal_limit=10000,binder_limit=10000,
      recipe_limits={template_limit=
          (case !template_override of NONE => 10000 | SOME n => n),
        index_limit=case !index_override of NONE => 10000 | SOME n => n,
-       operand_limit=10000,token_limit=10000},
-     special=fn _ => fn _ => NONE,
-     ascribed=fn _ => fn _ => fn _ => NONE}
+       operand_limit=10000,token_limit=10000}}
   fun policy_options (e:env) : F.policy_options =
     {graph= #graph e,scope= #scope e,logic="ALL",sources=sources,
-     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,
      import_limit=cap,literal_limit=cap,binder_limit=cap,
      recipe_limits={template_limit=
          (case !template_override of NONE => cap
            | SOME n => RP.AtMost (IntInf.fromInt n)),
        operand_limit=cap,token_limit=cap,
        index_limit=case !index_override of NONE => cap
-         | SOME n => RP.AtMost (IntInf.fromInt n)},
-     special=fn _ => fn _ => NONE,
-     ascribed=fn _ => fn _ => fn _ => NONE}
+         | SOME n => RP.AtMost (IntInf.fromInt n)}}
   fun native_packet route (e:env) text = stream text (fn stream =>
     case route of
       Finite => C.parse_graph_translation_packet_with_version

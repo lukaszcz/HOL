@@ -53,17 +53,8 @@ struct
         else []
     | NONE => []
 
-  fun computed_pairs operations collection_terms =
-    computed_pairs_with operations
-      (fn term => member operations term collection_terms)
-
   fun computed_applications_with operations is_marked subterms =
     List.concat (List.map (computed_pairs_with operations is_marked) subterms)
-
-  fun computed_applications operations collection_terms subterms =
-    if List.null collection_terms then []
-    else computed_applications_with operations
-      (fn term => member operations term collection_terms) subterms
 
   fun scan_mixed_argument (operations : 'term operations) observe subterms =
     let
@@ -83,27 +74,6 @@ struct
     in
       scan_terms subterms
     end
-
-  fun has_mixed_argument operations collection_terms subterms =
-    if List.null collection_terms then false
-    else
-      let
-        val positions = ref []
-        fun observe function (index,argument) =
-          let
-            val marked = member operations argument collection_terms
-            val saved = List.find (fn (other,other_index,_) =>
-              index = other_index andalso (#same operations) (function,other))
-              (!positions)
-          in
-            case saved of
-              SOME (_,_,other_marked) => marked <> other_marked
-            | NONE =>
-                (positions := (function,index,marked) :: !positions; false)
-          end
-      in
-        scan_mixed_argument operations observe subterms
-      end
 
   fun has_mixed_argument_with operations compare key is_marked subterms =
     let
@@ -126,15 +96,6 @@ struct
     in
       scan_mixed_argument operations observe subterms
     end
-
-  fun has_mixed_argument_by operations compare key collection_terms subterms =
-    if List.null collection_terms then false
-    else
-      let
-        val marked = Redblackset.addList (Redblackset.empty compare,
-          List.map key collection_terms)
-      in has_mixed_argument_with operations compare key
-        (fn term => Redblackset.member (marked,key term)) subterms end
 
   fun scan_bound_application (operations : 'term operations)
       memoize is_marked roots =
@@ -162,20 +123,7 @@ struct
             end)
     in List.exists (visit []) roots end
 
-  fun has_bound_application_with_memo operations memoize collection_terms
-      roots =
-    not (List.null collection_terms) andalso
-    scan_bound_application operations memoize
-      (fn term => member operations term collection_terms) roots
-
-  val has_bound_application_with_memo_and_membership = scan_bound_application
-
   fun has_bound_application_with operations is_marked roots =
     scan_bound_application operations
       (fn _ => fn _ => fn compute => compute ()) is_marked roots
-
-  fun has_bound_application operations collection_terms roots =
-    not (List.null collection_terms) andalso
-    has_bound_application_with operations
-      (fn term => member operations term collection_terms) roots
 end

@@ -13,6 +13,4 @@ sig
   val prove : context -> Conv.conv
   val new_context_with_for_test :
     {bit:Conv.conv -> Conv.conv,boolean:Conv.conv -> Conv.conv} -> context
-  val stats_for_test : context ->
-    {hits:int,misses:int,evictions:int,retained_dag_nodes:int}
 end

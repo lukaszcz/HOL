@@ -28,28 +28,10 @@ functor SmtReplayCanonAssemblyFn
       {source : SmtReplayGraph.node, result : SmtReplayGraph.node,
        equality : SmtReplayGraph.node,
        first : graph_conversion,second : graph_conversion}
-    | DirectRealizedSequence of
-      {source : SmtReplayGraph.node, result : SmtReplayGraph.node,
-       equality : SmtReplayGraph.node,
-       first : graph_conversion,second : graph_conversion,
-       first_slot : SmtReplayProof.closed_conversion, second_slot :
-       SmtReplayProof.closed_conversion}
     | ApplicationGraphConversion of
       {source : SmtReplayGraph.node, result : SmtReplayGraph.node,
        equality : SmtReplayGraph.node,
        left : graph_conversion,right : graph_conversion}
-    | RealizedGraphConversion of
-      {legacy : graph_conversion,realization : SmtReplayProof.realization}
-    | PolicyGraphConversion of
-      {frame:SmtReplayOwnedScopeReceipt.receipt,
-       legacy:graph_conversion,slot:SmtReplayProof.closed_conversion,
-       realization:SmtReplayProof.policy_source_realization option,
-       canonical_cut:SmtReplayProof.policy_closed_fact_cut option}
-    | PolicySequenceGraphConversion of
-      {frame:SmtReplayOwnedScopeReceipt.receipt,
-       source:SmtReplayGraph.node, result:SmtReplayGraph.node,
-       equality:SmtReplayGraph.node,
-       first:graph_conversion,second:graph_conversion}
      val name:SmtReplayInvocationWork.portfolio -> block ->
        SmtReplayGraph.node -> Term.term
      val definition:SmtReplayInvocationWork.portfolio -> block ->
@@ -67,8 +49,6 @@ functor SmtReplayCanonAssemblyFn
        inst_plan
      val execute_inst:SmtReplayInvocationWork.portfolio -> inst_plan -> edge
      val graph_equality:graph_conversion -> SmtReplayGraph.node
-     val observe_schema:SmtReplayGraph.graph -> IntInf.int -> IntInf.int ->
-       IntInf.int -> bool -> unit
      val error:string -> string -> exn
    end) =
 struct
@@ -114,13 +94,8 @@ struct
            case object of GraphConversion {steps,...}=>
              Redblackmap.app (fn(_,GraphStep {schema,...})=>
                (spend 1;Option.app prepare schema)) steps
-           | RealizedGraphConversion {legacy,...}=>collect legacy
-           | PolicyGraphConversion _=>()
-           | PolicySequenceGraphConversion {first,second,...}=>
-               (collect first;collect second)
            | SequenceGraphConversion {first,second,...}=>
                (collect first;collect second)
-           | DirectRealizedSequence _=>()
            | ApplicationGraphConversion {left,right,...}=>
                (collect left;collect right))
       (* Every genuine schema INST is prepared before any native rule. *)
@@ -139,8 +114,6 @@ struct
                     "unprepared original schema"
               val instantiated=Input.execute_inst
                 expected plan
-              val _=observe_schema graph 1
-                (IntInf.fromInt admitted_size) 1 true
               val proof=trans (expansion left)
                 (trans instantiated (symmetry(expansion right)))
               val _=spend 1
@@ -158,19 +131,6 @@ struct
         (assemble object)
       and fresh (GraphConversion {source,equality,steps,...})=
             legacy source equality steps
-        | fresh (RealizedGraphConversion {legacy=object,...})=assemble object
-        | fresh (object as PolicyGraphConversion {slot,...})=
-            named (graph_equality object)
-              (Input.conversion expected block slot)
-        | fresh (object as PolicySequenceGraphConversion
-            {first,second,...})=
-            named (graph_equality object)
-              (trans (opened first) (opened second))
-        | fresh (object as DirectRealizedSequence
-            {first_slot,second_slot,...})=
-            named (graph_equality object)
-              (trans (Input.conversion expected block first_slot)
-                     (Input.conversion expected block second_slot))
         | fresh (object as SequenceGraphConversion {first,second,...})=
             named (graph_equality object) (trans (opened first) (opened
               second))

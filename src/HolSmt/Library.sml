@@ -1477,10 +1477,6 @@ struct
       walk (tm, [])
     end
 
-  fun exists_subterm predicate tm =
-    Option.isSome (HolKernel.gen_find_term
-      (fn (_, subterm) => if predicate subterm then SOME () else NONE) tm)
-
   local
   fun exists_subterm_pruned
         descend_abs skip_app test_app test_abs test_atom tm =

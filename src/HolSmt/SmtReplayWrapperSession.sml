@@ -42,13 +42,6 @@ struct
     (active session;validation := SOME prepared)
   fun discover (session as Session {sources,...}) callback =
     checked session (fn () => discovered session (callback sources))
-  fun prepare graph scope sources original validation =
-    let
-      val _ = if exact (S.original_goal sources,original) then () else
-        raise ERR "prepare" "original Source occurrence portfolio differs"
-    in Session {graph = graph,scope = scope,sources = sources,
-      original = original,validation = ref (SOME validation),
-      phase = ref Open} end
   fun graph (session as Session {graph,...}) = (active session;graph)
   fun scope (session as Session {scope,...}) = (active session;scope)
   fun sources (session as Session {sources,...}) = (active session;sources)
@@ -56,8 +49,6 @@ struct
     (active session;case !validation of SOME prepared => prepared
      | NONE => raise ERR "preprocessing" "preprocessing is not prepared")
   fun processed_goal session = GP.processed_goal (preprocessing session)
-  fun roots session = GP.roots (preprocessing session) @
-    GP.source_nodes (preprocessing session)
   fun begin_replay session = checked session (fn () => ())
   fun accept (session as Session {sources,phase,...}) theorem =
     checked session (fn () =>
@@ -99,6 +90,5 @@ struct
     closing expected (fn () => checked session (fn () =>
       discovered session (callback sources)))
   val preprocessing_with_policy = preprocessing_with_work
-  val processed_goal_with_policy = processed_goal_with_work
   val audit_with_policy = audit_with_work
 end

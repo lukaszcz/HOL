@@ -43,20 +43,16 @@ struct
       (fn () => G.close_scope graph scope) end
   fun finite_options (e:env) : F.options =
     {graph= #graph e,scope= #scope e,logic="ALL",sources=source_terms,
-     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,
      import_limit=10000,literal_limit=10000,binder_limit=10000,
      recipe_limits={template_limit=10000,index_limit=10000,
-       operand_limit=10000,token_limit=10000},
-     special=fn _ => fn _ => NONE,
-     ascribed=fn _ => fn _ => fn _ => NONE}
+       operand_limit=10000,token_limit=10000}}
   fun policy_options (e:env) : 'a F.constructed_policy_options =
     {graph= #graph e,scope= #scope e,logic="ALL",sources=source_terms,
-     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,
      import_limit=cap,literal_limit=cap,binder_limit=cap,
      recipe_limits={template_limit=cap,index_limit=cap,
-       operand_limit=cap,token_limit=cap},
-     special=fn _ => fn _ => NONE,
-     ascribed=fn _ => fn _ => fn _ => NONE}
+       operand_limit=cap,token_limit=cap}}
   fun native_packet route (e:env) text = case route of
       Finite =>
         let val stream = TextIO.openString text

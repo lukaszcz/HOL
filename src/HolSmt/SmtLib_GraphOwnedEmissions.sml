@@ -3,7 +3,6 @@ struct
   structure W = SmtReplayInvocationWork
   structure GP = SmtLib_GraphPreprocess
   structure E = SmtLib_TranslationEmissions
-  val _ = CPC_ProofReplay.graph_bounded_worker
   val _ = CPC_ProofReplay.graph_bounded_force_worker
   val _ = SmtLib_TranslationEmissions.emit
   val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphOwnedEmissions"
@@ -25,7 +24,6 @@ struct
   fun force_worker_for expected receipt =
     protect expected
       (CPC_ProofReplay.graph_bounded_force_worker (selected receipt))
-  val _ = CPC_ProofReplay.graph_bounded_worker_with_clause
   (* The naming boundary supplies its actual per-rule cap and Work observer.
      Keep these separate from the legacy factories above: no default policy
      may replace the invocation's admission continuation. *)

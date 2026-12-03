@@ -2,51 +2,14 @@
 structure Z3_DefinitionClosureTests =
 struct
   open HolKernel Parse testutils
-  structure G = SmtReplayGraph
   structure E = SmtReplayDefinitionEnvironment
-  structure D = SmtReplayGroundDefinitions
   structure P = Z3_DefinitionProjection
-  val limit = 10000
   fun require message yes = if yes then () else raise Fail message
   fun refuses action = (action ();false) handle Feedback.HOL_ERR _ => true
   fun clean theorem =
     let val (tags,_) = Tag.dest_tag (Thm.tag theorem)
     in null (Tag.axioms_of (Thm.tag theorem)) andalso
        List.all (fn tag => tag = "DISK_THM") tags end
-  fun imported graph scope term = #node (G.import graph scope limit term)
-  fun ground () =
-    let
-      val graph = G.new () val scope = G.root_scope graph
-      val terms = [``((\x:num. x) 2) = 2``,``(2:num) DIV 1 = 2``,
-        ``(1w:word8)+1w=2w``,``(\x:num. x)=(\x:num. x)``,
-        ``(q:num)=q``,``(1:num)=2``]
-      val nodes = List.map (imported graph scope) terms
-      val sources = nodes @ [hd nodes]
-      val plan = D.prepare_complete_recorded graph
-        {allocated=[],sources=sources,needed=sources,
-         definitions=nodes,limit=limit}
-      val proofs = D.execute plan {check_type=fn _ => ()}
-      val _ = require "complete ground category/order/duplicates differ"
-        (List.map #1 proofs = List.take (nodes,5) @ [hd nodes] andalso
-         Portable.pointer_eq (#2 (hd proofs),#2 (List.last proofs)))
-      val _ = List.app (fn (node,theorem) =>
-        require "ground discharge lost exact original Source/Hyp/tags"
-          (Portable.pointer_eq (Thm.concl theorem,
-             G.representative graph node) andalso
-           null (Thm.hyp theorem) andalso clean theorem)) proofs
-      val calls = ref 0
-      val _ = require "complete ground admission followed type callback"
-        (refuses (fn () => ignore (D.execute
-          (D.prepare_complete_recorded graph
-            {allocated=[],sources=sources,needed=sources,
-             definitions=nodes,limit=1})
-          {check_type=fn _ => calls := !calls+1})) andalso !calls=0)
-      val empty = D.execute (D.prepare_complete_recorded graph
-        {allocated=[],sources=sources,needed=sources,
-         definitions=[],limit=limit}) {check_type=fn _ => calls := !calls+1}
-    in require "assertion truth inferred definition authority"
-      (null empty andalso !calls=0) end
-
   fun legacy_controls () =
     let
       val x = ``closure_legacy_x:num`` val y = ``closure_legacy_y:num``
@@ -280,8 +243,6 @@ struct
      no_new_refusals ();OK ();
      tprint "Packed SCC keeps checked word identities and affected binders";
      packed_laws ();OK ();
-     tprint "Complete ground definitions retain checked legacy families";
-     ground ();OK ();
      tprint "Legacy one-shot definition closure preserves unused/cycle policy";
      legacy_controls ();OK ())
 end

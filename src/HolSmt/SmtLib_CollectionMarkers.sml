@@ -175,26 +175,6 @@ struct
       case List.find (fn arg => member arg terms) args of
         SOME arg => (head,index,arg) :: acc | NONE => acc) [] arguments
 
-  fun close (operations : 'term operations)
-      (closure : 'term closure_operations) is_syntax_error inventory seeds =
-    if List.null seeds then ([],[]) else
-    let
-      val (arguments,results) = closure_groups operations closure inventory
-      fun connect nodes terms =
-        if List.exists (fn term => (#member operations) term terms) nodes then
-          List.foldl (fn (term,acc) => (#add operations) term acc) terms nodes
-        else terms
-      val propagate = propagate operations closure is_syntax_error connect
-      fun spread groups terms = Redblackmap.foldl
-        (fn (_,nodes,acc) => connect nodes acc) terms groups
-      fun fixed terms =
-        let val next = List.foldl propagate terms inventory
-            val next = spread results (spread arguments next)
-        in if List.length next = List.length terms then next
-           else fixed next end
-      val terms = fixed seeds
-    in (terms,parameters_for (#member operations) arguments terms) end
-
   fun close_indexed (operations : 'term operations)
       (closure : 'term closure_operations) is_syntax_error inventory seeds =
     if List.null seeds then ([],[]) else

@@ -1844,14 +1844,6 @@ local
         Library.extend_dict ((name, parse), dict))
       tmdict cpc_parameterized_skolem_registry
 
-  fun cpc_parameterized_skolem_for_test name args =
-    case List.find
-        (fn ({name = candidate, ...}: cpc_skolem_entry) =>
-          candidate = name) cpc_parameterized_skolem_registry of
-      SOME {parse, ...} => parse name [] args
-    | NONE => cpc_skolem_error "cpc_parameterized_skolem_for_test"
-        ("unknown parameterized skolem " ^ name)
-
   fun cpc_function_sort token indices args =
     if token = "->" andalso List.null indices andalso
        List.length args >= 2 then
@@ -2158,13 +2150,6 @@ local
         | read ")" = raise ERR "read_raw_term" "unexpected closing parenthesis"
         | read token = RawAtom token
     in read (get_token ()) end
-
-  fun raw_tokens raw =
-    let
-      fun collect (RawAtom token, acc) = token :: acc
-        | collect (RawList entries, acc) =
-            ")" :: List.foldl collect ("(" :: acc) entries
-    in List.rev (collect (raw, [])) end
 
   (* Replay a buffered tree without allocating a flat list of its tokens. *)
   fun raw_token_stream_using enter_list raw exhausted =
@@ -4238,7 +4223,6 @@ local
 in
   datatype raw_term = datatype raw_term
   val read_raw_term = read_raw_term
-  val raw_tokens = raw_tokens
   val raw_token_stream = raw_token_stream
   val normalize_cpc_testers = normalize_cpc_testers
   val validate_raw_term = validate_raw_term
@@ -4248,8 +4232,6 @@ in
   val cpc_indexed_term_registry = cpc_indexed_term_registry
   val with_cpc_deindexed_entries = with_cpc_deindexed_entries
   val cpc_parameterized_skolem_names = cpc_parameterized_skolem_names
-  val cpc_parameterized_skolem_for_test =
-    cpc_parameterized_skolem_for_test
   val cpc_re_unfold_pos_decomposition = cpc_re_unfold_pos_decomposition
   val cpc_re_unfold_pos_regexps = cpc_re_unfold_pos_regexps
   val cpc_re_unfold_pos_component = cpc_re_unfold_pos_component
@@ -4391,9 +4373,6 @@ in
      Portable.finally clear_parse_tables (parse_stream_impl dicts version)
        instream)
 end
-
-  fun parse_stream dicts instream =
-    parse_stream_with_version dicts unknown_cvc_version instream
 
   (* Explicitly audited CPC constructors receive only bounded typed holes.
      Shape-dependent BV/FP and skolem builders remain separate adapters. *)
@@ -5263,12 +5242,6 @@ end
 
   end
 
-  (* Additive direct-ID frontend. This reads terms for graph proof records;
-     script/rule reconstruction still uses the compatibility entry above
-     until its specialized graph adapters and certificate gates pass. *)
-  type graph_located_term = SmtLib_GraphFrontend.term
-  type graph_step = proof_rule SmtLib_GraphFrontend.step
-
   local
     val reserved_names =
       let
@@ -5284,19 +5257,6 @@ end
        reserved_names=reserved_names}
   end
 
-  fun graph_term_reader_with_version options version instream =
-    let
-      val version = resolve_version version
-      val terms = SmtLib_GraphFrontend.create_session options
-        (graph_policy_description version)
-        (SmtLib_Parser.make_cpc_proof_stream_tokenizer instream)
-      val _ = install_graph_recipes options terms
-      val _ = (#add_literal_parser terms)
-        (fn token => cpc_literal_parsefn token [] [])
-    in #reader terms end
-  fun graph_term_reader options instream =
-    graph_term_reader_with_version options unknown_cvc_version instream
-
   (* Complete incremental command grammar. Semantic arguments retain their
      source occurrence trees; list/index/sort/hint roles are separate data,
      never counterfeit HOL terms. Proof-block lifetime belongs to replay. *)
@@ -5304,7 +5264,6 @@ end
       GraphTerm of 'a F.constructed_term
     | GraphList of 'a constructed_graph_argument list | GraphIndex of int
     | GraphSort of Type.hol_type | GraphHint of raw_term
-  type graph_argument = G.node constructed_graph_argument
   type 'a constructed_graph_rule_step =
     {id : string, rule : proof_rule, premises : string list,
      conclusion : 'a F.constructed_term option,
@@ -5754,36 +5713,21 @@ end
     end
 
   local
-  fun graph_locations_using meter_masks (backend:'a B.backend) symbol_key =
+  fun graph_locations_using (backend:'a B.backend) symbol_key =
     let
       val serial = ref 0
       val definitions = ref (Redblackmap.mkDict String.compare)
       fun binding occurrence =
         (serial := !serial + 1;(!serial,occurrence))
-      datatype masks =
-          Metered of string list
-        | Indexed of string Redblackset.set
-      val empty = if meter_masks then Metered []
-        else Indexed (Redblackset.empty String.compare)
-      fun extend names (Metered outer) = Metered (names @ outer)
-        | extend names (Indexed outer) =
-            Indexed (List.foldl (fn (name,set) =>
-              Redblackset.add (set,name)) outer names)
+      val empty = Redblackset.empty String.compare
+      fun extend names outer =
+        List.foldl (fn (name,set) => Redblackset.add (set,name)) outer names
       fun lookup_definition key = Redblackmap.peek (!definitions,key)
-      fun lookup token (Indexed names) =
-            let val key = symbol_key token in
-              if Redblackset.member (names,key) then NONE
-              else lookup_definition key
-            end
-        | lookup token (Metered names) =
-            (* The Value reader charges both the candidate and the guarded
-               symbol lookup. Preserve the order and count of these calls. *)
-            let
-              fun walk [] = lookup_definition (symbol_key token)
-                | walk (key::rest) =
-                    (B.syntax_spend backend 1;
-                     if key=symbol_key token then NONE else walk rest)
-            in walk names end
+      fun lookup token names =
+        let val key = symbol_key token in
+          if Redblackset.member (names,key) then NONE
+          else lookup_definition key
+        end
       fun resolve environment
           (P.ConstructionOccurrence {value,role,token,children}) =
         let
@@ -5835,7 +5779,7 @@ end
           (!definitions,symbol_key name,binding (#occurrence term))
     in {locate=locate,define=define} end
 
-  fun graph_command_reader_using_locations meter_masks
+  fun graph_command_reader_using_locations
       install_recipes make_session options
       (declaration_dicts:dicts) requested_version make_token
       : 'a constructed_graph_command_reader =
@@ -5855,7 +5799,7 @@ end
         indexed (#lookup_list terms) (#symbol_key terms) (#define_list terms)
       val _ = (#add_literal_parser terms)
         (fn token => cpc_literal_parsefn token [] [])
-      val locations = graph_locations_using meter_masks
+      val locations = graph_locations_using
         (#backend (#reader terms)) (#symbol_key terms)
       val known = ref (HOLset.empty String.compare)
       val snapshots = ref ([] : string HOLset.set list)
@@ -6180,44 +6124,26 @@ end
           "unexpected end of CPC proof wrapper"
     in {next = checked_next, terms = terms, cvc_version = version} end
 
-  fun graph_command_reader_using_factory meter_masks make_session
+  fun graph_command_reader_using_factory make_session
       (options : SmtLib_GraphFrontend.options)
       (declaration_dicts : dicts) requested_version instream
       : graph_command_reader =
-    graph_command_reader_using_locations meter_masks install_graph_recipes
+    graph_command_reader_using_locations install_graph_recipes
       make_session options declaration_dicts requested_version
       (fn () => P.make_cpc_proof_stream_tokenizer instream)
 
-  fun graph_policy_reader_using_factory meter_masks
+  fun graph_policy_reader_using_factory
       make_session (options:F.policy_options) declaration_dicts
       requested_version make_token : graph_command_reader =
-    graph_command_reader_using_locations meter_masks
+    graph_command_reader_using_locations
       install_graph_recipes_with_policy make_session options declaration_dicts
       requested_version make_token
 
   in
-  fun graph_locations backend symbol_key =
-    graph_locations_using true backend symbol_key
-
-  fun graph_command_reader_for_backend_with_policy install_recipes
-      make_session options declaration_dicts requested_version make_token =
-    graph_command_reader_using_locations true install_recipes make_session
-      options declaration_dicts requested_version make_token
-
-  fun graph_command_reader_with_factory make_session options dicts version
-      input =
-    graph_command_reader_using_factory true make_session options dicts
-      version input
 
   fun graph_command_reader_with_version options declaration_dicts version input =
-    graph_command_reader_using_factory false F.create_session
+    graph_command_reader_using_factory F.create_session
       options declaration_dicts version input
-
-  fun graph_configured_command_reader_with_version
-      (configured : F.configured_options) declaration_dicts version input =
-    graph_command_reader_using_factory false
-      (fn _ => F.create_configured_session configured)
-      (#base configured) declaration_dicts version input
 
   fun packet requested_version (reader : graph_command_reader)
       : graph_proof SmtLib_GraphProof.packet =
@@ -6234,11 +6160,6 @@ end
           options declaration_dicts version input
     in packet version reader end
 
-  fun parse_graph_configured_packet_with_version configured declaration_dicts
-      version input =
-    packet version (graph_configured_command_reader_with_version
-      configured declaration_dicts version input)
-
   fun parse_graph_translation_packet_with_version options translation
       version input =
     let
@@ -6247,61 +6168,13 @@ end
       val make_session = fn _ =>
         SmtLib_GraphTranslation.create_session options translation
       val dicts = SmtLib.parser_dicts_for_solver_translation "cvc5" translation
-    in packet version (graph_command_reader_using_factory false make_session
+    in packet version (graph_command_reader_using_factory make_session
       (#base configured) dicts version input) end
 
   fun parse_graph_stream_with_version options declaration_dicts version input
       : graph_proof =
     SmtLib_GraphProof.proof
       (parse_graph_packet_with_version options declaration_dicts version input)
-
-  fun graph_term_reader_with_version_with_policy options version instream =
-    let
-      val version = resolve_version version
-      val terms = SmtLib_GraphFrontend.create_session_with_policy options
-        (graph_policy_description version)
-        (SmtLib_Parser.make_cpc_proof_stream_tokenizer instream)
-      val _ = install_graph_recipes_with_policy options terms
-      val _ = (#add_literal_parser terms)
-        (fn token => cpc_literal_parsefn token [] [])
-    in #reader terms end
-  fun graph_term_reader_with_policy options instream =
-    graph_term_reader_with_version_with_policy options unknown_cvc_version instream
-
-
-
-  fun graph_command_reader_with_factory_with_policy_token_factory
-      make_session options dicts version make_token =
-    graph_policy_reader_using_factory true make_session options dicts
-      version make_token
-
-  fun graph_command_reader_with_factory_with_policy make_session
-      options declaration_dicts version instream =
-    graph_command_reader_with_factory_with_policy_token_factory
-      make_session options declaration_dicts version
-      (fn () => P.make_cpc_proof_stream_tokenizer instream)
-
-  fun graph_command_reader_with_version_with_policy options declaration_dicts version input =
-    graph_policy_reader_using_factory false F.create_session_with_policy
-      options declaration_dicts version
-      (fn () => P.make_cpc_proof_stream_tokenizer input)
-
-  fun graph_configured_command_reader_with_version_with_policy
-      (configured : F.policy_configured_options) declaration_dicts version input =
-    graph_policy_reader_using_factory false
-      (fn _ => F.create_configured_session_with_policy configured)
-      (#base configured) declaration_dicts version
-      (fn () => P.make_cpc_proof_stream_tokenizer input)
-
-  fun parse_graph_packet_with_version_with_policy options declaration_dicts version input =
-    let val reader = graph_command_reader_with_version_with_policy
-          options declaration_dicts version input
-    in packet version reader end
-
-  fun parse_graph_configured_packet_with_version_with_policy configured declaration_dicts
-      version input =
-    packet version (graph_configured_command_reader_with_version_with_policy
-      configured declaration_dicts version input)
 
   fun parse_graph_translation_packet_with_version_with_policy_token_factory
       options translation version make_token =
@@ -6312,7 +6185,7 @@ end
         SmtLib_GraphTranslation.create_session_with_policy options translation
       val dicts = SmtLib.parser_dicts_for_solver_translation "cvc5" translation
     in packet version
-      (graph_policy_reader_using_factory false
+      (graph_policy_reader_using_factory
         make_session (#base configured) dicts version make_token) end
 
   fun parse_graph_translation_packet_with_version_with_policy options translation
@@ -6326,11 +6199,6 @@ end
     parse_graph_translation_packet_with_version_with_policy_token_factory
       options translation version
       (fn () => P.make_cpc_proof_tokenizer_from_input input)
-
-  fun parse_graph_stream_with_version_with_policy options declaration_dicts version input
-      : graph_proof =
-    SmtLib_GraphProof.proof
-      (parse_graph_packet_with_version_with_policy options declaration_dicts version input)
 
   end
 

@@ -359,6 +359,5 @@ struct
      Completed admissions can supply raw DATA through Graph's observed
      getter; a miss here still uses the original count-only programme. *)
   val raw_size_with_policy = size_with_policy false
-  val binder_size_with_policy = size_with_policy true
 
 end

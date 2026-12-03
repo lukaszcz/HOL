@@ -42,12 +42,6 @@ struct
         | read_token ")" = raise ERR "read" "unexpected closing delimiter"
         | read_token token = Atom token
     in read_token (tokens ()) end
-  fun token_list raw =
-    let
-      fun collect (Atom token, acc) = token :: acc
-        | collect (List entries, acc) =
-            ")" :: List.foldl collect ("(" :: acc) entries
-    in List.rev (collect (raw, [])) end
   fun buffered raw action =
     let val pending = ref [raw]
         val parents = ref []
@@ -563,13 +557,6 @@ struct
       SmtLib_GraphProof.new requested_version
       (fn () => P.make_proof_stream_tokenizer input) (fn _ => ())
       make_terms end
-
-  fun create_packet options version input =
-    create_using F.create_session options version input
-  fun create_configured_packet
-      (configured : F.configured_options) version input =
-    create_using (fn _ => F.create_configured_session configured)
-      (#base configured) version input
   fun create_translation_packet options translation version input =
     let
       val configured = SmtLib_GraphTranslation.configured_options
@@ -577,8 +564,6 @@ struct
     in create_using
       (fn _ => SmtLib_GraphTranslation.create_session options translation)
       (#base configured) version input end
-  fun create options version input : proof =
-    SmtLib_GraphProof.proof (create_packet options version input)
 
   fun create_using_with_policy_token_factory_for_backend
       (observations:'a policy_observations) publish make_session
@@ -612,17 +597,6 @@ struct
         | SOME _ => raise ERR "parse" "trailing Z3 proof syntax"
     in create_using_with_policy_token_factory make_session options version
       (fn () => P.make_proof_input_tokenizer input) check_complete end
-
-  fun create_packet_with_policy options version input =
-    create_using_with_policy F.create_session_with_policy options version input
-  fun create_packet_with_policy_from_input options version input =
-    create_using_with_policy_from_input F.create_session_with_policy
-      options version input
-  fun create_configured_packet_with_policy
-      (configured : F.policy_configured_options) version input =
-    create_using_with_policy
-      (fn _ => F.create_configured_session_with_policy configured)
-      (#base configured) version input
   fun create_translation_packet_with_policy options translation version input =
     let
       val configured = SmtLib_GraphTranslation.configured_options_with_policy
@@ -640,32 +614,8 @@ struct
       (fn _ => SmtLib_GraphTranslation.create_session_with_policy
         options translation)
       (#base configured) version input end
-  fun create_with_policy options version input : proof =
-    SmtLib_GraphProof.proof (create_packet_with_policy options version input)
 
   local
-    datatype recorded = Recorded of
-      {packet : proof SmtLib_GraphProof.packet,
-       definitions : SmtLib.emitted_definition list}
   in
-    type recorded_translation = recorded
-    fun create_recorded_translation_packet options translation version input =
-      let
-        val packet = create_translation_packet
-          options translation version input
-        val definitions = SmtLib.translation_definitions translation
-          handle error => (SmtLib_GraphProof.close packet;raise error)
-      in Recorded {packet = packet,definitions = definitions} end
-    fun create_recorded_translation_packet_with_policy options translation
-        version input =
-      let
-        val packet = create_translation_packet_with_policy
-          options translation version input
-        val definitions = SmtLib.translation_definitions translation
-          handle error => (SmtLib_GraphProof.close packet;raise error)
-      in Recorded {packet = packet,definitions = definitions} end
-    fun recorded_packet (Recorded {packet,...}) = packet
-    fun recorded_translation_definitions (Recorded {definitions,...}) =
-      definitions
   end
 end

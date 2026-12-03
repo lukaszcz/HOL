@@ -647,10 +647,6 @@ local
               "supplier raised parser EOF"
     in make_proof_tokenizer_with_eof false false false NONE
       (fn () => raise ProofEOF) checked_input end
-  val make_z3_proof_stream_tokenizer =
-    make_proof_stream_tokenizer_with_policy true false true NONE
-  fun make_bounded_z3_proof_stream_tokenizer gate =
-    make_proof_stream_tokenizer_with_policy true false true (SOME gate)
 
   fun decoded_proof_token prefix token =
     if String.isPrefix prefix token then
@@ -2498,21 +2494,6 @@ local
         B.application backend frame (function, argument)) value arguments
     else SmtLib_Theories.decline token "source value does not take indices"
 
-  (* Existing ordinary clients can select the new grammar with their actual
-     term dictionary; this adapter is never used for graph dictionaries. *)
-  fun construction_term_dictionary (dictionary : Term.term dict)
-      : Term.term construction_dict =
-    let
-      fun term_index (LiteralIndex term) = term
-        | term_index (ValueIndex (term, _)) = term
-        | term_index (LexicalIndex (term, _)) = term
-        | term_index (SourceIndex (term, _)) = term
-        | term_index (SymbolIndex name) =
-            Term.mk_var (name, Type.mk_vartype "'smtlib_index")
-      fun adapt parse _ token indices arguments =
-        parse token (List.map term_index indices) arguments
-    in Redblackmap.map (fn (_, parses) => List.map adapt parses) dictionary end
-
   (* Lexical bindings are nullary dictionary entries, not a separate
      rejection path. On applied/indexed uses they decline so older entries
      (including builtins and the literal catch-all) can still be tried.
@@ -3285,23 +3266,6 @@ local
       (Option.isSome o SmtReplayImport.bounded_raw_size (#index_limit cfg))
       cfg symbolic_index get_token dictionaries
 
-  fun parse_term_recorded_with_backend_and_indices cfg symbolic_index
-      get_token dictionaries =
-    #1 (parse_term_sourced_with_backend_and_indices cfg symbolic_index
-      get_token dictionaries)
-
-  fun parse_term_sourced_with_backend cfg get_token dictionaries =
-    parse_term_sourced_with_backend_and_indices cfg
-      (fn _ => fn _ => NONE) get_token dictionaries
-
-  fun parse_term_recorded_with_backend cfg get_token dictionaries =
-    parse_term_recorded_with_backend_and_indices cfg
-      (fn _ => fn _ => NONE) get_token dictionaries
-
-  fun parse_term_with_backend cfg get_token dictionaries =
-    construction_value
-      (parse_term_recorded_with_backend cfg get_token dictionaries)
-
   fun parse_term_sourced_with_policy_and_indices
       (cfg : 'a policy_construction_cfg) symbolic_index get_token
       dictionaries =
@@ -3309,112 +3273,11 @@ local
       (Option.isSome o SmtReplayImport.raw_size_with_policy (#index_limit cfg))
       cfg symbolic_index get_token dictionaries
 
-  fun parse_term_recorded_with_policy_and_indices cfg symbolic_index
-      get_token dictionaries =
-    #1 (parse_term_sourced_with_policy_and_indices cfg symbolic_index
-      get_token dictionaries)
-
-  fun parse_term_sourced_with_policy cfg get_token dictionaries =
-    parse_term_sourced_with_policy_and_indices cfg
-      (fn _ => fn _ => NONE) get_token dictionaries
-
-  fun parse_term_recorded_with_policy cfg get_token dictionaries =
-    parse_term_recorded_with_policy_and_indices cfg
-      (fn _ => fn _ => NONE) get_token dictionaries
-
-  fun parse_term_with_policy cfg get_token dictionaries =
-    construction_value
-      (parse_term_recorded_with_policy cfg get_token dictionaries)
-
-  end
-
-  (***************************************************************************)
-  (* parsing of benchmarks                                                   *)
-  (***************************************************************************)
-
-  (* we simply ignore all following tokens up to the next ")" *)
-  fun parse_set_info get_token =
-    if get_token () = ")" then
-      ()
-    else
-      parse_set_info get_token
-
-  val parse_set_option = parse_set_info
-
-  fun parse_get_info get_token =
-    let
-      val keyword = get_token ()
-      val _ = Library.expect_token ")" (get_token ())
-    in
-      keyword
-    end
-
-  val parse_get_option = parse_get_info
-
-  (* returns the SMT-LIB logic name and its type/term dictionaries *)
-  fun parse_set_logic get_token =
-  let
-    val logic = get_token ()
-    val (tydict, tmdict) = SmtLib_Logics.parsedicts_of_logic logic
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    (logic, tydict, tmdict)
-  end
-
-  (* returns an extended 'tydict' *)
-  fun parse_declare_sort_with_names key_of name_of get_token tydict =
-  let
-    val source_name = get_token ()
-    val key = key_of source_name
-    val name = name_of source_name
-    val arity_text = get_token ()
-    val arity =
-      case Int.fromString arity_text of
-        SOME n =>
-          if n < 0 then raise ERR "parse_declare_sort"
-            ("declare-sort arity for '" ^ name ^ "' must be non-negative")
-          else n
-      | NONE => raise ERR "parse_declare_sort"
-          ("declare-sort arity for '" ^ name ^
-           "' must be a numeral, got '" ^ arity_text ^ "'")
-    val _ = Library.expect_token ")" (get_token ())
-    val parsefn = declared_sort_parsefn name arity
-  in
-    Library.extend_dict ((key, parsefn), tydict)
-  end
-
-
-  fun parse_declare_sort get_token tydict =
-    parse_declare_sort_with_names Lib.I Lib.I get_token tydict
-
-  fun parse_define_sort get_token tydict =
-  let
-    val _ = get_token ()
-    val _ = Library.expect_token "(" (get_token ())
-    fun skip_params () =
-      if get_token () = ")" then ()
-      else skip_params ()
-    fun skip_balanced 0 = ()
-      | skip_balanced depth =
-          (case get_token () of
-             "(" => skip_balanced (depth + 1)
-           | ")" => skip_balanced (depth - 1)
-           | _ => skip_balanced depth)
-    fun skip_sort () =
-      case get_token () of
-        "(" => skip_balanced 1
-      | ")" => raise ERR "parse_define_sort" "missing sort body"
-      | _ => ()
-    val _ = skip_params ()
-    val _ = skip_sort ()
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    tydict
   end
 
   (* returns an extended 'tmdict' *)
   fun parse_declare_const_fun_with_type_key symbol_key parse_types get_token
-      (tydict, tmdict) =
+      (tydict, tmdict : Term.term dict) =
   let
     val name = get_token ()
     val domain_types =
@@ -3438,359 +3301,7 @@ local
   end
 
   val parse_declare_const_fun = parse_declare_const_fun_with_type_key Lib.I
-  val parse_declare_const = parse_declare_const_fun false
   val parse_declare_fun = parse_declare_const_fun true
-
-  fun legacy_datatype_type name =
-    Type.mk_vartype ("'smtlib_dt_" ^ name)
-
-  fun legacy_extend_datatype_sort command name arity_text tydict =
-  let
-    val arity =
-      case Int.fromString arity_text of
-        SOME n => n
-      | NONE => raise ERR command
-          ("declare-datatypes arity for '" ^ name ^
-           "' must be a numeral, got '" ^ arity_text ^ "'")
-    val _ =
-      if arity = 0 then ()
-      else raise ERR command
-        ("declare-datatypes arity for '" ^ name ^
-         "': unsupported legacy parser arity " ^ arity_text)
-    val datatype_ty = legacy_datatype_type name
-    fun parse_ty token indices args =
-      if List.null indices andalso List.null args then
-        datatype_ty
-      else
-        SmtLib_Theories.decline ("<" ^ name ^ ">") "wrong number of arguments"
-  in
-    Library.extend_dict ((name, parse_ty), tydict)
-  end
-
-  fun parse_datatype_decl_body get_token command name datatype_ty tydict tmdict =
-  let
-    fun add_constructor (ctor_name, selectors, tmdict) =
-      let
-        val arg_tys = List.map Lib.snd selectors
-        val ctor_tm = Term.mk_var (ctor_name,
-          boolSyntax.list_mk_fun (arg_tys, datatype_ty))
-        val args_count = List.length arg_tys
-        fun ctor_parse token indices args =
-          if List.null indices andalso List.length args = args_count then
-            list_mk_comb_coerce_int_to_real ctor_tm arg_tys args
-          else
-            SmtLib_Theories.decline ("<" ^ ctor_name ^ ">") "wrong number of arguments"
-        fun selector_entry ((selector_name, selector_ty), tmdict) =
-          let
-            val selector_tm = Term.mk_var (selector_name,
-              Type.--> (datatype_ty, selector_ty))
-            fun selector_parse token indices args =
-              if List.null indices andalso List.length args = 1 then
-                list_mk_comb_coerce_int_to_real selector_tm [datatype_ty] args
-              else
-                SmtLib_Theories.decline ("<" ^ selector_name ^ ">")
-                  "wrong number of arguments"
-          in
-            Library.extend_dict ((selector_name, selector_parse), tmdict)
-          end
-        fun tester_parse token indices args =
-          case (indices, args) of
-            ([index], [arg]) =>
-              let
-                val index_name = Lib.fst (Term.dest_var index)
-              in
-                if index_name = ctor_name then
-                  Term.list_mk_comb
-                    (Term.mk_var ("is_" ^ ctor_name,
-                       Type.--> (datatype_ty, Type.bool)),
-                     [arg])
-                else
-                  SmtLib_Theories.decline ("<is " ^ ctor_name ^ ">")
-                    "tester constructor mismatch"
-              end
-          | _ => SmtLib_Theories.decline ("<is " ^ ctor_name ^ ">")
-              "one constructor index and one argument expected"
-        val tmdict = Library.extend_dict ((ctor_name, ctor_parse), tmdict)
-        val tmdict = Library.extend_dict (("is", tester_parse), tmdict)
-      in
-        List.foldl selector_entry tmdict selectors
-      end
-
-    fun parse_selector selectors =
-      let
-        val selector_name = get_token ()
-        val selector_ty = parse_type get_token tydict
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        (selector_name, selector_ty) :: selectors
-      end
-
-    fun parse_constructor_open tmdict =
-      let
-        val ctor_name = get_token ()
-        fun selectors acc =
-          let val token = get_token ()
-          in
-            if token = ")" then List.rev acc
-            else (
-              Library.expect_token "(" token;
-              selectors (parse_selector acc)
-            )
-          end
-        val selectors = selectors []
-      in
-        add_constructor (ctor_name, selectors, tmdict)
-      end
-
-    val _ = Library.expect_token "(" (get_token ())
-    val first = get_token ()
-    val _ =
-      if first = "par" then
-        raise ERR command
-          "parametric datatype declarations are parsed by the script AST but not installed in the HOL dictionary"
-      else
-        Library.expect_token "(" first
-
-    fun constructors tmdict =
-      let
-        val tmdict = parse_constructor_open tmdict
-        val token = get_token ()
-      in
-        if token = ")" then tmdict
-        else (
-          Library.expect_token "(" token;
-          constructors tmdict
-        )
-      end
-
-    val tmdict = constructors tmdict
-  in
-    tmdict
-  end
-
-  fun parse_declare_datatype get_token (tydict, tmdict) =
-  let
-    val name = get_token ()
-    val datatype_ty = legacy_datatype_type name
-    val tydict = legacy_extend_datatype_sort "declare-datatype" name "0" tydict
-    val tmdict = parse_datatype_decl_body get_token "declare-datatype"
-      name datatype_ty tydict tmdict
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    (tydict, tmdict)
-  end
-
-  fun parse_declare_datatypes get_token (tydict, tmdict) =
-  let
-    fun parse_binding acc =
-      let
-        val token = get_token ()
-      in
-        if token = ")" then
-          List.rev acc
-        else
-          let
-            val _ = Library.expect_token "(" token
-            val name = get_token ()
-            val arity = get_token ()
-            val _ = Library.expect_token ")" (get_token ())
-          in
-            parse_binding ((name, arity) :: acc)
-          end
-      end
-
-    val _ = Library.expect_token "(" (get_token ())
-    val bindings = parse_binding []
-    val _ =
-      if List.null bindings then
-        raise ERR "declare-datatypes" "empty declare-datatypes command"
-      else ()
-    val tydict =
-      List.foldl
-        (fn ((name, arity), tydict) =>
-          legacy_extend_datatype_sort "declare-datatypes" name arity tydict)
-        tydict bindings
-
-    fun parse_decls [] tmdict =
-      let val token = get_token ()
-      in
-        Library.expect_token ")" token;
-        tmdict
-      end
-      | parse_decls ((name, _) :: rest) tmdict =
-        let
-          val datatype_ty = legacy_datatype_type name
-          val tmdict = parse_datatype_decl_body get_token "declare-datatypes"
-            name datatype_ty tydict tmdict
-        in
-          parse_decls rest tmdict
-        end
-
-    val _ = Library.expect_token "(" (get_token ())
-    val tmdict = parse_decls bindings tmdict
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    (tydict, tmdict)
-  end
-
-  fun define_fun_signature name vars range_type tmdict =
-  let
-    val domain_types = List.map (Term.type_of o Lib.snd) vars
-    val tm = Term.mk_var (name,
-      boolSyntax.list_mk_fun (domain_types, range_type))
-    val args_count = List.length domain_types
-    fun parsefn token indices args =
-      if List.null indices andalso List.length args = args_count then
-        list_mk_comb_coerce_int_to_real tm domain_types args
-      else
-        SmtLib_Theories.decline ("<" ^ name ^ ">") "wrong number of arguments"
-    val tmdict = Library.extend_dict ((name, parsefn), tmdict)
-  in
-    (tm, tmdict)
-  end
-
-  fun define_fun_equation tm vars definiens =
-  let
-    val vars = List.map Lib.snd vars
-  in
-    boolSyntax.list_mk_forall (vars,
-      boolSyntax.mk_eq (Term.list_mk_comb (tm, vars), definiens))
-  end
-
-  fun define_fun_term name vars range_type definiens tmdict =
-  let
-    val (tm, tmdict) = define_fun_signature name vars range_type tmdict
-    val definition = define_fun_equation tm vars definiens
-  in
-    (tmdict, definition)
-  end
-
-  fun parse_define_const get_token (tydict, tmdict) =
-  let
-    val name = get_token ()
-    val range_type = parse_type get_token tydict
-    val definiens = parse_term get_token (tydict, tmdict)
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    define_fun_term name [] range_type definiens tmdict
-  end
-
-  (* returns an extended 'tmdict', and the definition (as a formula) *)
-  fun parse_define_fun get_token (tydict, tmdict) =
-  let
-    val name = get_token ()
-    val vars = parse_sorted_vars smtlib_cfg get_token tydict
-    val range_type = parse_type get_token tydict
-    val vars = List.map
-      (fn (key, name, typ) => (key, Term.mk_var (name, typ))) vars
-    (* variables don't take arguments *)
-    fun var_parsefn var token indices args =
-      if List.null indices andalso List.null args then
-        var
-      else
-        SmtLib_Theories.decline ("<" ^ Hol_pp.term_to_string var ^ ">")
-          "wrong number of arguments"
-    val definiens_tmdict = List.foldl Library.extend_dict tmdict
-      (List.map (Lib.apsnd var_parsefn) vars)
-    val definiens = parse_term get_token (tydict, definiens_tmdict)
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    define_fun_term name vars range_type definiens tmdict
-  end
-
-  fun add_sorted_vars_to_legacy_tmdict vars tmdict =
-  let
-    fun var_parsefn var token indices args =
-      if List.null indices andalso List.null args then
-        var
-      else
-        SmtLib_Theories.decline ("<" ^ Hol_pp.term_to_string var ^ ">")
-          "wrong number of arguments"
-  in
-    List.foldl Library.extend_dict tmdict
-      (List.map (Lib.apsnd var_parsefn) vars)
-  end
-
-  fun parse_legacy_fun_signature get_token tydict =
-  let
-    val _ = Library.expect_token "(" (get_token ())
-    val name = get_token ()
-    val vars = parse_sorted_vars smtlib_cfg get_token tydict
-    val range_type = parse_type get_token tydict
-    val _ = Library.expect_token ")" (get_token ())
-    val vars = List.map
-      (fn (key, name, typ) => (key, Term.mk_var (name, typ))) vars
-  in
-    (name, vars, range_type)
-  end
-
-  fun parse_define_fun_rec get_token (tydict, tmdict) =
-  let
-    val name = get_token ()
-    val vars = parse_sorted_vars smtlib_cfg get_token tydict
-    val range_type = parse_type get_token tydict
-    val vars = List.map
-      (fn (key, name, typ) => (key, Term.mk_var (name, typ))) vars
-    val (tm, tmdict) = define_fun_signature name vars range_type tmdict
-    val definiens_tmdict = add_sorted_vars_to_legacy_tmdict vars tmdict
-    val definiens = parse_term get_token (tydict, definiens_tmdict)
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    (tmdict, define_fun_equation tm vars definiens)
-  end
-
-  fun parse_define_funs_rec get_token (tydict, tmdict) =
-  let
-    fun parse_signatures tmdict specs =
-      let val token = get_token ()
-      in
-        if token = ")" then
-          (tmdict, List.rev specs)
-        else
-          let
-            val get_token' = Library.undo_look_ahead [token] get_token
-            val (name, vars, range_type) =
-              parse_legacy_fun_signature get_token' tydict
-            val (tm, tmdict) =
-              define_fun_signature name vars range_type tmdict
-          in
-            parse_signatures tmdict ((tm, vars) :: specs)
-          end
-      end
-
-    fun malformed_count () =
-      raise ERR "define-funs-rec"
-        "malformed recursive definition block: function signature count does not match body count"
-
-    fun parse_bodies tmdict [] definitions =
-      let val token = get_token ()
-      in
-        if token = ")" then List.rev definitions else malformed_count ()
-      end
-      | parse_bodies tmdict ((tm, vars) :: specs) definitions =
-        let val token = get_token ()
-        in
-          if token = ")" then
-            malformed_count ()
-          else
-            let
-              val get_token' = Library.undo_look_ahead [token] get_token
-              val body_tmdict = add_sorted_vars_to_legacy_tmdict vars tmdict
-              val definiens = parse_term get_token' (tydict, body_tmdict)
-              val definition = define_fun_equation tm vars definiens
-            in
-              parse_bodies tmdict specs (definition :: definitions)
-            end
-        end
-
-    val _ = Library.expect_token "(" (get_token ())
-    val (tmdict, specs) = parse_signatures tmdict []
-    val _ = Library.expect_token "(" (get_token ())
-    val definitions = parse_bodies tmdict specs []
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    (tmdict, definitions)
-  end
 
   type assertion_frame = {
     tydict: Type.hol_type dict,
@@ -3806,103 +3317,6 @@ local
     queries: query_command list
   }
 
-  fun frame_tydict ({tydict, ...}: assertion_frame) = tydict
-  fun frame_tmdict ({tmdict, ...}: assertion_frame) = tmdict
-  fun frame_assertions ({assertions, ...}: assertion_frame) = assertions
-  fun frame_named_assertions ({named_assertions, ...}: assertion_frame) =
-    named_assertions
-  fun frame_local_definitions ({local_definitions, ...}: assertion_frame) =
-    local_definitions
-
-  fun mk_frame tydict tmdict = {
-    tydict = tydict,
-    tmdict = tmdict,
-    assertions = [],
-    named_assertions = [],
-    local_definitions = []
-  }
-
-  fun current_frame ({frames, ...}: command_state) =
-    case frames of
-      frame :: _ => frame
-    | [] => raise ERR "current_frame" "empty assertion stack"
-
-  fun current_dicts state =
-    let val frame = current_frame state
-    in (frame_tydict frame, frame_tmdict frame) end
-
-  fun update_current_frame f ({logic, frames, queries}: command_state) =
-    case frames of
-      frame :: rest => {logic = logic, frames = f frame :: rest, queries = queries}
-    | [] => raise ERR "update_current_frame" "empty assertion stack"
-
-  fun update_current_dicts (tydict, tmdict) state =
-    update_current_frame
-      (fn frame => {
-        tydict = tydict,
-        tmdict = tmdict,
-        assertions = frame_assertions frame,
-        named_assertions = frame_named_assertions frame,
-        local_definitions = frame_local_definitions frame
-      }) state
-
-  fun add_assertion assertion name state =
-    update_current_frame
-      (fn frame => {
-        tydict = frame_tydict frame,
-        tmdict = frame_tmdict frame,
-        assertions = assertion :: frame_assertions frame,
-        named_assertions =
-          (case name of
-             NONE => frame_named_assertions frame
-           | SOME n => (n, assertion) :: frame_named_assertions frame),
-        local_definitions = frame_local_definitions frame
-      }) state
-
-  fun add_definition assertion state =
-    update_current_frame
-      (fn frame => {
-        tydict = frame_tydict frame,
-        tmdict = frame_tmdict frame,
-        assertions = frame_assertions frame,
-        named_assertions = frame_named_assertions frame,
-        local_definitions = assertion :: frame_local_definitions frame
-      }) state
-
-  fun add_assertions assertions state =
-    List.foldl
-      (fn (assertion, state) => add_assertion assertion NONE state)
-      state assertions
-
-  fun add_query query ({logic, frames, queries}: command_state) =
-    {logic = logic, frames = frames, queries = query :: queries}
-
-  fun active_assertions ({frames, ...}: command_state) =
-    List.concat (List.map (List.rev o frame_assertions) (List.rev frames))
-
-  fun active_named_assertions ({frames, ...}: command_state) =
-    List.concat
-      (List.map (List.rev o frame_named_assertions) (List.rev frames))
-
-  fun active_local_definitions ({frames, ...}: command_state) =
-    List.concat
-      (List.map (List.rev o frame_local_definitions) (List.rev frames))
-
-  fun check_sat_query state assumptions =
-    QueryCheckSat {
-      assumptions = assumptions,
-      assertions = active_assertions state,
-      local_definitions = active_local_definitions state,
-      transfer_hypotheses = []
-    }
-
-  fun new_state logic tydict tmdict =
-    {logic = logic, frames = [mk_frame tydict tmdict], queries = []}
-
-  fun dest_state cmd (SOME x) = x
-    | dest_state cmd NONE     =
-        raise ERR "dest_state" ("received " ^ cmd ^ " before set-logic")
-
   fun parse_stack_count cmd NONE = 1
     | parse_stack_count cmd (SOME token) =
         (case Int.fromString token of
@@ -3913,397 +3327,15 @@ local
          | NONE => raise ERR cmd ("expected non-negative integer, got '" ^
              token ^ "'"))
 
-  fun push_frames 0 state = state
-    | push_frames n ({logic, frames, queries}: command_state) =
-        let
-          val top = current_frame {logic = logic, frames = frames, queries = queries}
-          val frame = mk_frame (frame_tydict top) (frame_tmdict top)
-        in
-          push_frames (n - 1)
-            {logic = logic, frames = frame :: frames, queries = queries}
-        end
-
-  fun pop_frames 0 state = state
-    | pop_frames n ({logic, frames, queries}: command_state) =
-        (case frames of
-           _ :: rest =>
-             if List.null rest then
-               raise ERR "pop" "pop scope underflow: cannot pop the base assertion scope"
-             else
-               pop_frames (n - 1)
-                 {logic = logic, frames = rest, queries = queries}
-         | [] => raise ERR "pop" "empty assertion stack")
-
-  fun reset_assertions ({logic, frames, queries}: command_state) =
-    let
-      fun reset_frame frame = {
-        tydict = frame_tydict frame,
-        tmdict = frame_tmdict frame,
-        assertions = [],
-        named_assertions = [],
-        local_definitions = frame_local_definitions frame
-      }
-    in
-      {logic = logic, frames = List.map reset_frame frames, queries = queries}
-    end
-
-  fun parse_top_level_assertion get_token (tydict, tmdict) =
-  let
-    fun parse_attributes depth named =
-      let
-        val token = get_token ()
-      in
-        if token = ")" then
-          if depth = 0 then named else parse_attributes (depth - 1) named
-        else if token = "(" then
-          parse_attributes (depth + 1) named
-        else if token = ":named" andalso depth = 0 then
-          parse_attributes depth (SOME (get_token ()))
-        else
-          parse_attributes depth named
-      end
-
-    val first = get_token ()
-  in
-    if first = "(" then
-      let
-        val second = get_token ()
-      in
-        if second = "!" then
-          let
-            val term = parse_term get_token (tydict, tmdict)
-            val name = parse_attributes 0 NONE
-          in
-            (term, name)
-          end
-        else
-          let
-            val get_token' = Library.undo_look_ahead [first, second] get_token
-          in
-            (parse_term get_token' (tydict, tmdict), NONE)
-          end
-      end
-    else
-      (parse_term_aux smtlib_cfg get_token (tydict, tmdict) first [], NONE)
-  end
-
   fun query_warning cmd msg =
     WARNING cmd ("parsed command is not meaningful in proof reconstruction " ^
       "mode: " ^ msg)
 
   fun empty_surface_flags () = SmtLib_Logics.empty_surface_flags
 
-  fun finalize_state cmd state : command_state_snapshot =
-  let
-    val command_state as {logic, queries, ...} = dest_state cmd state
-    val (tydict, tmdict) = current_dicts command_state
-  in
-    {logic = logic,
-     tydict = tydict,
-     tmdict = tmdict,
-     assertions = active_assertions command_state,
-     named_assertions = active_named_assertions command_state,
-     local_definitions = active_local_definitions command_state,
-     queries = List.rev queries,
-     surface_flags = empty_surface_flags ()}
-  end
-
-  (* returns the logic's name, its 'tydict', its 'tmdict' extended with
-     declared function symbols, and a list of asserted formulas *)
-  and parse_command command get_token state =
-    case command of "set-info" =>
-      let
-        val _ = parse_set_info get_token
-      in
-        parse_commands get_token state
-      end
-    | "set-option" =>
-      let
-        val _ = parse_set_option get_token
-      in
-        parse_commands get_token state
-      end
-    | "set-logic" =>
-      let
-        val _ = not (Option.isSome state) orelse
-          raise ERR "parse_commands" "set-logic issued more than once"
-        val (logic, tydict, tmdict) = parse_set_logic get_token
-      in
-        parse_commands get_token (SOME (new_state logic tydict tmdict))
-      end
-    | "get-info" =>
-      let
-        val option = parse_get_info get_token
-        val command_state = dest_state "get-info" state
-      in
-        parse_commands get_token
-          (SOME (add_query (QueryGetInfo option) command_state))
-      end
-    | "get-option" =>
-      let
-        val option = parse_get_option get_token
-        val command_state = dest_state "get-option" state
-      in
-        parse_commands get_token
-          (SOME (add_query (QueryGetOption option) command_state))
-      end
-    | "declare-sort" =>
-      let
-        val command_state = dest_state "declare-sort" state
-        val (tydict, tmdict) = current_dicts command_state
-        val tydict = parse_declare_sort get_token tydict
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "define-sort" =>
-      let
-        val command_state = dest_state "define-sort" state
-        val (tydict, tmdict) = current_dicts command_state
-        val tydict = parse_define_sort get_token tydict
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "declare-const" =>
-      let
-        val command_state = dest_state "declare-const" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (_, tmdict) = parse_declare_const get_token (tydict, tmdict)
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "declare-fun" =>
-      let
-        val command_state = dest_state "declare-fun" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (_, tmdict) = parse_declare_fun get_token (tydict, tmdict)
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "define-const" =>
-      let
-        val command_state = dest_state "define-const" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tmdict, def) = parse_define_const get_token (tydict, tmdict)
-        val command_state = update_current_dicts (tydict, tmdict) command_state
-      in
-        parse_commands get_token (SOME (add_definition def command_state))
-      end
-    | "define-fun" =>
-      let
-        val command_state = dest_state "define-fun" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tmdict, def) = parse_define_fun get_token (tydict, tmdict)
-        val command_state = update_current_dicts (tydict, tmdict) command_state
-      in
-        parse_commands get_token (SOME (add_definition def command_state))
-      end
-    | "define-fun-rec" =>
-      let
-        val command_state = dest_state "define-fun-rec" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tmdict, def) = parse_define_fun_rec get_token (tydict, tmdict)
-        val command_state = update_current_dicts (tydict, tmdict) command_state
-      in
-        parse_commands get_token (SOME (add_assertion def NONE command_state))
-      end
-    | "define-funs-rec" =>
-      let
-        val command_state = dest_state "define-funs-rec" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tmdict, defs) = parse_define_funs_rec get_token (tydict, tmdict)
-        val command_state = update_current_dicts (tydict, tmdict) command_state
-      in
-        parse_commands get_token (SOME (add_assertions defs command_state))
-      end
-    | "declare-datatype" =>
-      let
-        val command_state = dest_state "declare-datatype" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tydict, tmdict) = parse_declare_datatype get_token
-          (tydict, tmdict)
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "declare-datatypes" =>
-      let
-        val command_state = dest_state "declare-datatypes" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tydict, tmdict) = parse_declare_datatypes get_token
-          (tydict, tmdict)
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "assert" =>
-      let
-        val command_state = dest_state "assert" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (assertion, name) =
-          parse_top_level_assertion get_token (tydict, tmdict)
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token
-          (SOME (add_assertion assertion name command_state))
-      end
-    | "push" =>
-      let
-        val command_state = dest_state "push" state
-        val next = get_token ()
-        val count =
-          if next = ")" then 1
-          else parse_stack_count "push" (SOME next)
-        val _ = if next = ")" then () else Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token (SOME (push_frames count command_state))
-      end
-    | "pop" =>
-      let
-        val command_state = dest_state "pop" state
-        val next = get_token ()
-        val count =
-          if next = ")" then 1
-          else parse_stack_count "pop" (SOME next)
-        val _ = if next = ")" then () else Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token (SOME (pop_frames count command_state))
-      end
-    | "reset" =>
-      let
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token NONE
-      end
-    | "reset-assertions" =>
-      let
-        val command_state = dest_state "reset-assertions" state
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token (SOME (reset_assertions command_state))
-      end
-    | "check-sat" =>
-      let
-        val command_state = dest_state "check-sat" state
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token
-          (SOME (add_query (check_sat_query command_state []) command_state))
-      end
-    | "check-sat-assuming" =>
-      let
-        val command_state = dest_state "check-sat-assuming" state
-        val assumptions = parse_term_list get_token (current_dicts command_state)
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token
-          (SOME (add_query (check_sat_query command_state assumptions)
-            command_state))
-      end
-    | "get-proof" =>
-      let
-        val command_state = dest_state "get-proof" state
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token (SOME (add_query QueryGetProof command_state))
-      end
-    | "get-unsat-assumptions" =>
-      let
-        val command_state = dest_state "get-unsat-assumptions" state
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token
-          (SOME (add_query QueryGetUnsatAssumptions command_state))
-      end
-    | "get-unsat-core" =>
-      let
-        val command_state = dest_state "get-unsat-core" state
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token
-          (SOME (add_query QueryGetUnsatCore command_state))
-      end
-    | "get-model" =>
-      let
-        val command_state = dest_state "get-model" state
-        val _ = Library.expect_token ")" (get_token ())
-        val _ = query_warning "get-model" "models are not produced by Z3_TAC"
-      in
-        parse_commands get_token (SOME (add_query QueryGetModel command_state))
-      end
-    | "get-value" =>
-      let
-        val command_state = dest_state "get-value" state
-        val terms = parse_term_list get_token (current_dicts command_state)
-        val _ = Library.expect_token ")" (get_token ())
-        val _ = query_warning "get-value"
-          "term values are not produced by Z3_TAC"
-      in
-        parse_commands get_token
-          (SOME (add_query (QueryGetValue terms) command_state))
-      end
-    | "get-assignment" =>
-      let
-        val command_state = dest_state "get-assignment" state
-        val _ = Library.expect_token ")" (get_token ())
-        val _ = query_warning "get-assignment"
-          "assignments are not produced by Z3_TAC"
-      in
-        parse_commands get_token
-          (SOME (add_query QueryGetAssignment command_state))
-      end
-    | "get-assertions" =>
-      let
-        val command_state = dest_state "get-assertions" state
-        val _ = Library.expect_token ")" (get_token ())
-        val _ = query_warning "get-assertions"
-          "assertion output is not produced by Z3_TAC"
-      in
-        parse_commands get_token
-          (SOME (add_query QueryGetAssertions command_state))
-      end
-    | "echo" =>
-      let
-        val _ = get_token ()
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token state
-      end
-    | "exit" =>
-      finalize_state "exit" state
-        before Library.expect_token ")" (get_token ())
-    | _ =>
-      raise ERR "parse_commands" ("unknown command '" ^ command ^ "'")
-
-  (* returns the logic's name, its 'tydict', its 'tmdict' extended with
-     declared function symbols, and a list of asserted formulas *)
-  and parse_commands get_token state =
-  let
-    val tok = SOME (get_token ())
-      (* assume an error to be end-of-stream *)
-      handle _ => NONE
-  in
-    case tok of
-      NONE => finalize_state "(end-of-stream)" state
-    | SOME t => (
-        Library.expect_token "(" t;
-        parse_command (get_token ()) get_token state
-      )
-  end
-
   fun legacy_result_of_state
     ({logic, tydict, tmdict, assertions, ...}: command_state_snapshot) =
     (logic, tydict, tmdict, assertions)
-
-  (* entry point into the parser (i.e., the grammar's start symbol) *)
-  fun parse_benchmark_state get_token =
-    parse_commands get_token NONE
-
-  fun parse_benchmark get_token =
-    legacy_result_of_state (parse_benchmark_state get_token)
 
   (***************************************************************************)
   (* source-located typechecking and HOL term construction                    *)
@@ -7826,22 +6858,6 @@ local
            handle Feedback.HOL_ERR _ => raise primary)
     end
 
-  fun typecheck_script_with_dict_logic dict_logic script =
-    typecheck_script_with_options
-      {dict_logic = dict_logic, solver = NONE, elaborate_datatypes = false} script
-
-  fun typecheck_script script =
-    typecheck_script_with_options default_typecheck_options script
-
-  fun typecheck_script_string text =
-    typecheck_script (parse_script_string text)
-
-  fun typecheck_script_string_with_dict_logic dict_logic text =
-    typecheck_script_with_dict_logic (SOME dict_logic) (parse_script_string text)
-
-  fun typecheck_script_string_with_options options text =
-    typecheck_script_with_options options (parse_script_string text)
-
   (* Build the exact selector interpretation installed by datatype
      elaboration for one TypeBase constructor field.  Parser clients that
      validate an already-installed datatype use this to distinguish
@@ -7897,30 +6913,17 @@ in
 
   val loc_of = loc_of
   val node_of = node_of
-  val source_pos_to_string = source_pos_to_string
-  val source_span_to_string = source_span_to_string
   val parse_script_string = parse_script_string
   val parse_script_file = parse_script_file
   val install_datatype_elaborator = install_datatype_elaborator
   val default_typecheck_options = default_typecheck_options
-  val typecheck_script = typecheck_script
   val typecheck_script_with_options = typecheck_script_with_options
   val typecheck_script_for_checked_driver = typecheck_script_for_checked_driver
-  val typecheck_script_with_dict_logic = typecheck_script_with_dict_logic
-  val typecheck_script_string = typecheck_script_string
-  val typecheck_script_string_with_options =
-    typecheck_script_string_with_options
-  val typecheck_script_string_with_dict_logic =
-    typecheck_script_string_with_dict_logic
 
   val smtlib_mk_let_bindings = smtlib_mk_let_bindings
   val smtlib_mk_let = smtlib_mk_let
 
   val parse_declare_fun = parse_declare_fun
-  val parse_declare_sort = parse_declare_sort
-  val parse_declare_sort_with_names = parse_declare_sort_with_names
-  val parse_declare_const_fun_with_type_key =
-    parse_declare_const_fun_with_type_key
 
   val parse_type = parse_type
   val parse_type_with_key = parse_type_with_key
@@ -7937,25 +6940,13 @@ in
   val parse_term_with_cfg = parse_term_with_cfg
   val parse_term = parse_term
   val parse_term_list = parse_term_list
-  val parse_term_with_backend = parse_term_with_backend
-  val parse_term_recorded_with_backend = parse_term_recorded_with_backend
-  val parse_term_sourced_with_backend = parse_term_sourced_with_backend
   val parse_term_sourced_with_backend_and_indices =
     parse_term_sourced_with_backend_and_indices
-  val parse_term_recorded_with_backend_and_indices =
-    parse_term_recorded_with_backend_and_indices
   val apply_construction_symbol = apply_construction_symbol
-  val apply_construction_symbol_with_policy = apply_construction_symbol
-  val parse_term_recorded_with_policy_and_indices =
-    parse_term_recorded_with_policy_and_indices
-  val parse_term_recorded_with_policy = parse_term_recorded_with_policy
-  val parse_term_sourced_with_policy = parse_term_sourced_with_policy
   val parse_term_sourced_with_policy_and_indices =
     parse_term_sourced_with_policy_and_indices
-  val parse_term_with_policy = parse_term_with_policy
   val construction_recipe_parsefn = construction_recipe_parsefn
   val construction_value_parsefn = construction_value_parsefn
-  val construction_term_dictionary = construction_term_dictionary
   val make_proof_stream_tokenizer = make_proof_stream_tokenizer
   val cpc_recursive_binders = cpc_recursive_binders
   val cpc_recursive_named_binders = cpc_recursive_named_binders
@@ -7963,14 +6954,9 @@ in
   val make_cpc_proof_tokenizer_from_input =
     make_cpc_proof_tokenizer_from_input
   val make_proof_input_tokenizer = make_proof_input_tokenizer
-  val make_z3_proof_stream_tokenizer = make_z3_proof_stream_tokenizer
-  val make_bounded_z3_proof_stream_tokenizer =
-    make_bounded_z3_proof_stream_tokenizer
   val proof_string_token = proof_string_token
   val proof_quoted_symbol_token = proof_quoted_symbol_token
   val proof_symbol_text = proof_symbol_text
-  val parse_benchmark_state = parse_benchmark_state
-  val parse_benchmark = parse_benchmark
 
   (* 'parse_file' parses an SMT-LIB 2 benchmark, returning the
      benchmark's logic, two dictionaries containing all types and

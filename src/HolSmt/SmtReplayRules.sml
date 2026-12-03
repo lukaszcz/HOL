@@ -171,31 +171,6 @@ struct
   val apply_implication_law_with_policy=
     ImplicationLaw.apply_implication_law_with_policy
 
-  (* The ordinary propositional fallback retains the existing SAT engine.
-     Its genuine target/premise edges, not a callback theorem, enter P. *)
-  fun apply_law_with_policy work graph block request =
-    let val {law=(law_node,law_edge),target,premises}=request
-        fun implication node=case G.view graph node of
-            G.Application(part,tail)=>
-              (case G.view graph part of G.Application(head,antecedent)=>
-                  (case G.view graph head of G.Constant _=>
-                     if Term.same_const(G.representative graph head)
-                         boolSyntax.implication then SOME(antecedent,tail)
-                     else NONE
-                   | _=>NONE)
-                | _=>NONE)
-          | _=>NONE
-        fun chain node []=node=target
-          | chain node ((wanted,_)::rest)=
-              (SmtReplayInvocationWork.spend_policy work 1;
-               case implication node of SOME(antecedent,tail)=>
-                 antecedent=wanted andalso chain tail rest | NONE=>false)
-    in if chain law_node premises then
-         apply_implication_law_with_policy work graph block request
-       else boolean_graph_with_policy work block
-         {root=target,premises=(law_node,law_edge)::premises}
-    end handle primary=>(SmtReplayInvocationWork.close work;raise primary)
-
   (* Actual compact equality assembly for the CPC/Z3 policy receivers.
      No raw proof callback, replacement NC or expanded operand is accepted.
      The authentic Block owns every name, definition and incoming edge. *)

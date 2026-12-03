@@ -4,10 +4,6 @@
 structure SmtClause :> SmtClause =
 struct
   val ERR = Feedback.mk_HOL_ERR "SmtClause"
-  type clause_statistics =
-    {clause_objects:IntInf.int,clause_accesses:IntInf.int,
-     selected_proof_returns:IntInf.int,inst_calls:IntInf.int,
-     schema_raw_nodes:IntInf.int,index_hits:IntInf.int,index_misses:IntInf.int}
   type clause_meter =
     {clause_objects:IntInf.int ref,clause_accesses:IntInf.int ref,
      selected_proof_returns:IntInf.int ref,inst_calls:IntInf.int ref,
@@ -17,23 +13,6 @@ struct
     ThreadCell.new (fn () => NONE)
   fun observe select = case !(clause_meter ()) of NONE => ()
     | SOME fields => let val cell = select fields in cell := !cell+1 end
-  fun with_clause_statistics action =
-    let val fields : clause_meter =
-          {clause_objects=ref 0,clause_accesses=ref 0,
-           selected_proof_returns=ref 0,inst_calls=ref 0,
-           schema_raw_nodes=ref 0,index_hits=ref 0,index_misses=ref 0}
-        val _ = clause_meter () := SOME fields
-        val outcome = Exn.capture action ()
-        val _ = clause_meter () := NONE
-        val counts : clause_statistics =
-          {clause_objects= !(#clause_objects fields),
-           clause_accesses= !(#clause_accesses fields),
-           selected_proof_returns= !(#selected_proof_returns fields),
-           inst_calls= !(#inst_calls fields),
-           schema_raw_nodes= !(#schema_raw_nodes fields),
-           index_hits= !(#index_hits fields),
-           index_misses= !(#index_misses fields)}
-    in (Exn.release outcome,counts) end
   fun returned proof = (observe #selected_proof_returns;proof)
   fun rule1 operation argument = returned (operation argument)
   fun rule2 operation first second = returned (operation first second)
@@ -282,23 +261,6 @@ struct
           else NONE
         end
     end
-  fun factor source =
-    let
-      val seen = ref (Redblackmap.mkDict Int.compare)
-      fun unique [] kept = List.rev kept
-        | unique (literal :: rest) kept =
-            let val key = hash 6 literal
-                val bucket = Option.getOpt (Redblackmap.peek (!seen, key), [])
-            in
-              if List.exists (same literal) bucket then
-                (observe #index_hits;unique rest kept)
-              else (observe #index_misses;
-                    seen := Redblackmap.insert (!seen, key, literal :: bucket);
-                    unique rest (literal :: kept))
-            end
-      val target = unique (literals source) []
-    in case align target source of SOME result => result
-       | NONE => raise ERR "factor" "exact factoring declined" end
 
   (* Prove in a Boolean schema with one balanced root assumption.  Actual
      atoms are substituted once, after the supplied pivot chain and target

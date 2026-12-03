@@ -1,12 +1,5 @@
 structure SmtReplayRuleObservation :> SmtReplayRuleObservation =
 struct
-  type statistics =
-    {selected_returns:IntInf.int,
-     theorem_operand_edges:IntInf.int,
-     zero_premise_returns:IntInf.int,
-     one_premise_returns:IntInf.int,
-     two_premise_returns:IntInf.int,
-     three_premise_returns:IntInf.int}
   type meter =
     {selected_returns:IntInf.int ref,
      theorem_operand_edges:IntInf.int ref,
@@ -16,30 +9,6 @@ struct
      two_premise_returns:IntInf.int ref,
      three_premise_returns:IntInf.int ref}
   val meter : unit -> meter option ref = ThreadCell.new (fn () => NONE)
-  fun observe action =
-    let val fields : meter =
-          {selected_returns=ref 0,
-           theorem_operand_edges=ref 0,
-           spec_returns=ref 0,
-           zero_premise_returns=ref 0,
-           one_premise_returns=ref 0,
-           two_premise_returns=ref 0,
-           three_premise_returns=ref 0}
-        val _ = meter () := SOME fields
-        val outcome = Exn.capture action ()
-        val _ = meter () := NONE
-        val counts : statistics =
-          {selected_returns= !(#selected_returns fields),
-           theorem_operand_edges= !(#theorem_operand_edges fields),
-           zero_premise_returns= !(#zero_premise_returns fields),
-           one_premise_returns= !(#one_premise_returns fields),
-           two_premise_returns= !(#two_premise_returns fields),
-           three_premise_returns= !(#three_premise_returns fields)}
-    in (Exn.release outcome,counts, !(#spec_returns fields)) end
-  fun with_statistics action =
-    let val (result,counts,_) = observe action in (result,counts) end
-  fun with_spec_statistics action =
-    let val (result,_,spec) = observe action in (result,spec) end
   (* This helper is private. Public typed wrappers select their OWN actual
      theorem-argument arity, after the unchanged rule returns successfully.
      Repeated theorem arguments are repeated edges, not distinct identities. *)
@@ -85,8 +54,6 @@ struct
   fun D_EQF_ELIM a = returned 1 (Drule.EQF_ELIM a)
   fun D_PROVE_HYP a b = returned 2 (Drule.PROVE_HYP a b)
   fun D_SPECL a b = returned 1 (Drule.SPECL a b)
-  fun SUBST_LITERAL variable equality template proof = returned 2
-    (Thm.SUBST[{redex=variable,residue=equality}]template proof)
   fun INST a b = returned 1 (SmtReplayInstanceObservation.inst a b)
   fun INST_TYPE a b = returned 1 (SmtReplayInstanceObservation.inst_type a b)
   fun inst_ty_term (terms,types) proof =

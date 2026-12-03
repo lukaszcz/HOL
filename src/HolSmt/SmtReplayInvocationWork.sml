@@ -5,11 +5,9 @@ struct
   structure G = SmtReplayGraph
   structure S = SmtReplaySource
   structure R = ReplayRedblackPrivateWork
-  structure B = SmtLib_GraphBackend
   val ERR = Feedback.mk_HOL_ERR "SmtReplayInvocationWork"
   type limits = {input_limit : int,output_limit : int,template_limit : int}
-  datatype role = LawInstance | LocalCarrier | GoalDenial | ClosedRecord
-    | FactAssembly | FinalFreeze
+  datatype role = FinalFreeze
   datatype phase = Live | Retired
   datatype portfolio = Portfolio of
     {sources : S.sources,limits : limits,limit : int,used : int ref,
@@ -147,21 +145,6 @@ struct
         policy_spend p (IntInf.fromInt amount)
     | spend (p as OriginalPortfolio _) _ =
         original_int_refusal p "spend"
-  fun reserve (p as Portfolio {names,...}) {role,ordinal,amount} =
-    let val _ = active p
-        val _ = if ordinal >= 0 andalso amount > 0 then () else
-          fail p "reserve" "malformed future entitlement"
-        val _ = spend p 1
-        val _ = spend p amount
-        val _ = spend p 1 (* retained token/table entry *)
-        val token = Entitlement (ref (IntInf.fromInt amount))
-        val _ = names := ((role,ordinal),token) :: !names
-    in token end
-    | reserve (p as PolicyPortfolio _) {role,ordinal,amount} =
-        policy_reserve p
-          {role=role,ordinal=ordinal,amount=IntInf.fromInt amount}
-    | reserve (p as OriginalPortfolio _) _ =
-        original_int_refusal p "reserve"
   fun consume (p as OriginalPortfolio _) _ _ =
         original_int_refusal p "consume"
     | consume p (Entitlement remaining) amount =
@@ -207,21 +190,6 @@ struct
   fun work_policy (OriginalPortfolio {request,...}) = #work_limit request
     | work_policy (p as PolicyPortfolio {limit,...}) = (active p;limit)
     | work_policy p = RP.from_int (work_limit p)
-  (* Current budget DATA, never a future freshness lease. *)
-  fun remaining_policy (OriginalPortfolio {work,...}) = A.remaining work
-    | remaining_policy (p as PolicyPortfolio {limit,used,...}) =
-        (active p;RP.remaining limit (!used))
-    | remaining_policy p =
-        let val limit=work_limit p val {charged,...}=audit p
-        in RP.remaining (RP.from_int limit) (IntInf.fromInt charged) end
-  fun audit_policy (OriginalPortfolio {work,...}) =
-        let val held=A.audit work
-        in {charged= #charged held,retired= #retired held} end
-    | audit_policy (PolicyPortfolio {used,phase,...}) =
-        {charged= !used,retired=case !phase of Retired=>true | _=>false}
-    | audit_policy p =
-        let val {charged,retired}=audit p
-        in {charged=IntInf.fromInt charged,retired=retired} end
   fun spend_policy (p as OriginalPortfolio _) amount =
         original_spend p amount
     | spend_policy (p as PolicyPortfolio _) amount = policy_spend p amount
@@ -307,58 +275,11 @@ struct
   (* Exact closed PREFIX forwarding. A owns its action and retained owner;
      no A Work, counter, proof, semantic Source or executor is exposed. *)
   type original_context = A.ordered_original_context
-  fun prepare_ordered_original_context (OriginalPortfolio {work,...}) =
-        A.prepare_ordered_original_context work
-    | prepare_ordered_original_context p =
-        fail p "ordered_original_context" "not an original portfolio"
-  fun ordered_original_progress_for
-      (OriginalPortfolio {work,...}) context =
-        A.ordered_original_progress_for work context
-    | ordered_original_progress_for p _ =
-        fail p "ordered_original_progress" "not an original portfolio"
-
-  (* Closed SAME-work programmes. A owns the actual action itself.
-     No proof, A Work, G context/storage, Source or mutable table escapes. *)
-  fun advance_ordered_boolean_original
-      (OriginalPortfolio {work,...}) context =
-        A.advance_ordered_boolean_original work context
-    | advance_ordered_boolean_original p _ =
-        fail p "ordered_boolean_original" "not an original portfolio"
-  fun complete_ordered_boolean_denial
-      (OriginalPortfolio {work,...}) context =
-        A.complete_ordered_boolean_denial work context
-    | complete_ordered_boolean_denial p _ =
-        fail p "ordered_boolean_denial" "not an original portfolio"
   fun prepare_ordered_original_sources
       (OriginalPortfolio {work,...}) context =
         A.prepare_ordered_original_sources work context
     | prepare_ordered_original_sources p _ =
         fail p "ordered_source_preparation" "not an original portfolio"
-  fun ordered_source_preparation_for
-      (OriginalPortfolio {work,...}) context =
-        A.ordered_source_preparation_for work context
-    | ordered_source_preparation_for p _ =
-        fail p "ordered_source_preparation" "not an original portfolio"
-
-  (* Closed goal proof on the SAME retained A Work and context.
-     A owns its action, finite quota admission, genuine native calls and
-     retirement.
-     raw_false is theorem DATA; no Source/Work/counter is extracted.
-     Successful proof return does not publish semantic S Ready. *)
-  fun finalise_ordered_boolean_goal
-      (OriginalPortfolio {work,...}) context raw_false =
-        A.finalise_ordered_boolean_goal work context raw_false
-    | finalise_ordered_boolean_goal p _ _ =
-        fail p "ordered_boolean_finaliser" "not an original portfolio"
-
-  (* SAME hidden original Work/context; A owns action and admission.
-     A retained function-child receipt stays private and does not complete
-     a Boolean original or publish a Source. No extra I action/guard. *)
-  fun prepare_ordered_function_child
-      (OriginalPortfolio {work,...}) context =
-        A.prepare_ordered_function_child work context
-    | prepare_ordered_function_child p _ =
-        fail p "ordered_function_child" "not an original portfolio"
 
   (* Fixed producer completion on the SAME hidden Work/context. A owns
      actual action/admission/publication; no caller Ready flag or Source. *)
@@ -438,36 +359,6 @@ struct
     if !used then () else
       (used := true;close portfolio;G.close_scope graph scope)
 
-  (* Closed SAME-work staging/commit. A owns the action, actual payment
-     and retirement. No extra I action. *)
-  type ordered_proof_scope = A.ordered_proof_scope
-  fun open_ordered_proof_scope (OriginalPortfolio {work,...}) context =
-        A.open_ordered_proof_scope work context
-    | open_ordered_proof_scope p _ =
-        fail p "ordered_proof_scope" "not an original portfolio"
-  fun ordered_proof_scope_for (OriginalPortfolio {work,...}) context held =
-        A.ordered_proof_scope_for work context held
-    | ordered_proof_scope_for p _ _ =
-        fail p "ordered_proof_scope" "not an original portfolio"
-  fun close_ordered_proof_scope (OriginalPortfolio {work,...}) context held =
-        A.close_ordered_proof_scope work context held
-    | close_ordered_proof_scope p _ _ =
-        fail p "ordered_proof_scope" "not an original portfolio"
-
-  (* Fixed forwarding of the SAME hidden Work and original context.
-     Stage is opaque public-view DATA, never Source/native permission. *)
-  type external_original_stage = A.external_original_stage
-  fun prepare_ordered_external_original
-      (OriginalPortfolio {work,...}) context =
-        A.prepare_ordered_external_original work context
-    | prepare_ordered_external_original p _ =
-        fail p "external_original_stage" "not an original portfolio"
-  fun ordered_external_original_summary_for
-      (OriginalPortfolio {work,...}) context stage =
-        A.ordered_external_original_summary_for work context stage
-    | ordered_external_original_summary_for p _ _ =
-        fail p "external_original_stage" "not an original portfolio"
-
   (* A owns immutable paid chunks; distinct formats retain distinct types. *)
   datatype paid_cpc_certificate = PaidCpcCertificate of
     A.paid_cpc_certificate
@@ -500,66 +391,4 @@ struct
   fun with_z3_certificate_input work (PaidZ3Certificate held) consume =
     with_certificate_input "with_z3_certificate_input"
       A.with_z3_certificate_input work held consume
-
-  (* Reused completed slots need the same final input check, but neither
-     an issued-name traversal nor a fresh reservation/native realization. *)
-  fun validate_policy_ordinal_minimum work minimum =
-    ((active work;
-      if minimum>=0 then () else
-        fail work "unused_policy_ordinal" "negative ordinal minimum")
-     handle primary => (close work;raise primary))
-  fun unused_policy_ordinal work {role,minimum} =
-    ((let
-      val _ = validate_policy_ordinal_minimum work minimum
-      val _ = spend_policy work 1
-      (* Borrow the actual immutable issued-list spine. No ordinal token,
-         mutable counter, future allowance or replacement names is made. *)
-      val entries = case work of
-          Portfolio {names,...} => !names
-        | PolicyPortfolio {names,...} => !names
-        | OriginalPortfolio {names,...} => !names
-      fun largest [] highest = highest
-        | largest (((held,index),_)::rest) highest =
-            (spend_policy work 1;
-             largest rest (if held=role then
-               SOME (case highest of NONE => index
-                 | SOME prior => Int.max (prior,index)) else highest))
-      fun successor index = case Int.maxInt of
-          SOME maximum => if index=maximum then NONE else SOME (index+1)
-        | NONE => SOME (index+1)
-      fun issued _ [] = (spend_policy work 1;false)
-        | issued candidate (((held,index),_)::rest) =
-            (spend_policy work 1;
-             (held=role andalso index=candidate) orelse
-             issued candidate rest)
-      fun gap candidate =
-        if not (issued candidate entries) then candidate else
-          case successor candidate of SOME next => gap next
-          | NONE => fail work "unused_policy_ordinal"
-              "no unused ordinal at or above minimum"
-      val result = case largest entries NONE of NONE => minimum
-        | SOME highest => if highest<minimum then minimum else
-            case successor highest of SOME next => next
-            | NONE => gap minimum
-    in result end) handle primary => (close work;raise primary))
-
-  datatype value_factory = ValueFactory of B.value_backend
-  fun close_value_factory (ValueFactory factory) = (#close factory) ()
-  fun value_factory_data_for expected (ValueFactory factory) =
-    (active expected;factory)
-  fun create_value_factory_with_policy expected
-      {graph,scope,import_limit,literal_limit,binder_limit} =
-    ((let
-      val context = SmtLib_GraphParserValue.create
-        {graph=graph,scope=scope,spend=spend_policy expected,
-         retire=fn () => close expected}
-      val captured = Exn.capture (fn () => B.values_with_policy
-        {context=context,graph=graph,scope=scope,
-         import_limit=import_limit,literal_limit=literal_limit,
-         binder_limit=binder_limit}) ()
-    in case captured of Exn.Res factory => ValueFactory factory
-      | Exn.Exn primary =>
-          (ignore (Exn.capture SmtLib_GraphParserValue.close context);
-           raise primary)
-    end) handle primary => (close expected;raise primary))
 end

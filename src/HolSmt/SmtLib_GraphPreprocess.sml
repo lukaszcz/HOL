@@ -7,7 +7,6 @@ struct
   structure S = SmtReplaySource
   structure C = SmtReplayCanonGraph
   structure V = SmtLib_GraphSourcePortfolio
-  structure W = SmtReplayInvocationWork
   val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphPreprocess"
   datatype validation = Validation of
     {graph : G.graph, sources : S.sources,
@@ -15,8 +14,6 @@ struct
      goal : C.graph_conversion, denied : G.node, roots : G.node list}
     | Portfolio of V.validation
   val from_portfolio = Portfolio
-  fun portfolio_validation (Portfolio value) = SOME value
-    | portfolio_validation (Validation _) = NONE
   fun original_sources (Portfolio value) = V.original_sources value
     | original_sources (Validation {sources,...}) = sources
   fun processed_assumptions (Portfolio value) =
@@ -33,21 +30,6 @@ struct
     let val sources = original_sources validation in
       S.assumption_nodes sources @ [S.denied_goal_node sources] end
 
-  fun same_original_sources validation expected =
-    Portable.pointer_eq (original_sources validation,expected) andalso
-    let
-      (* Preserve the original paid projections and their order without
-         copying the assumption prefixes to append the denied goal. *)
-      val sources = original_sources validation
-      val actual_nodes = S.assumption_nodes sources
-      val actual_denied = S.denied_goal_node sources
-      val expected_nodes = S.assumption_nodes expected
-      val expected_denied = S.denied_goal_node expected
-    in
-      (Portable.pointer_eq (actual_nodes,expected_nodes) orelse
-       actual_nodes = expected_nodes) andalso actual_denied = expected_denied
-    end
-
   fun roots (Portfolio value) = V.roots value
     | roots (Validation {roots,...}) = roots
 
@@ -57,35 +39,6 @@ struct
     | conversions (Validation _) = []
   fun closed_facts (Portfolio value) = V.closed_facts value
     | closed_facts (Validation _) = []
-
-  fun discover graph scope
-      {goal = (assumptions,goal),import_limit,revisit,check_type,conversion} =
-    let
-      val sources = S.new graph scope import_limit
-        {goal = goal,assumptions = assumptions}
-      val original_goal = #node (G.import graph scope import_limit goal)
-      val original_assumptions = S.assumption_nodes sources
-      val original_denied = S.denied_goal_node sources
-      val admitted = ref (Redblackset.empty Int.compare)
-      fun admit node =
-        let val id = G.type_id graph node in
-          if Redblackset.member (!admitted,id) then () else
-            (check_type (G.type_of graph node);
-             admitted := Redblackset.add (!admitted,id)) end
-      val _ = List.app admit (G.block_reachable graph
-        (original_goal :: original_denied :: original_assumptions))
-      fun propose node = (admit node;conversion node)
-      val assumptions = List.map
-        (C.graph_conversion graph scope revisit propose) original_assumptions
-      val goal = C.graph_conversion graph scope revisit propose original_goal
-      val operator = G.constant graph scope
-        (Term.rator (boolSyntax.mk_neg boolSyntax.T))
-      val denied = G.application graph scope (operator,C.graph_result goal)
-      val roots = original_denied :: denied ::
-        List.concat (List.map C.graph_roots (goal :: assumptions))
-      val _ = List.app admit (G.block_reachable graph roots)
-    in Validation {graph = graph,sources = sources,
-      assumptions = assumptions,goal = goal,denied = denied,roots = roots} end
 
   fun discover_from_sources graph scope sources
       {import_limit,revisit,check_type,conversion} =
@@ -184,97 +137,6 @@ struct
                     (!memo,G.node_id node,edge)) edge
               in edge end
     in assemble end
-  fun prepare_final_frontier_with_work work validation {roots = extra} =
-    let val root_nodes = roots validation
-        val combined = W.with_step work (fn () =>
-          let fun prepend [] = root_nodes
-                | prepend (node :: rest) =
-                  (W.spend work 2;node :: prepend rest)
-          in prepend extra end)
-    in P.prepare_original_realization_frontier work
-      {roots = combined,closed_facts = closed_facts validation,
-       conversions = conversions validation} end
-
-  fun template_policy (Portfolio value) = SOME (V.template_policy value)
-    | template_policy (Validation _) = NONE
-
-  (* Copy graph metadata while the caller's same Work owns this action.
-     No representative, expanded term, native effect or fresh Source is
-     obtained. Ordered duplicate assumptions remain separate occurrences. *)
-  fun processed_nodes_with_policy_for expected validation =
-    ((W.with_step expected (fn () =>
-        let
-          val _ = W.spend_policy expected 16
-          val result = case validation of
-              Portfolio value =>
-                let val {assumptions,goal} =
-                      V.processed_nodes_in_action_with_policy_for
-                        expected value
-                in {assumptions=assumptions,goal=goal,
-                    denied=V.processed_denied_goal value} end
-            | Validation {assumptions,goal,denied,...} =>
-                let
-                  fun copy [] = (W.spend_policy expected 1; [])
-                    | copy (conversion :: rest) =
-                        (W.spend_policy expected 3;
-                         C.graph_result conversion :: copy rest)
-                in {assumptions=copy assumptions,
-                    goal=C.graph_result goal,denied=denied} end
-        in result end))
-     handle primary => (W.close expected;raise primary))
-
-  datatype graph_query = GraphQuery of
-    {preprocessing:validation,
-     graph:G.graph,scope:G.scope,sources:S.sources,
-     assumptions:G.node list,goal:G.node,denied:G.node}
-
-  fun query_preprocessing_with_policy_for expected
-      (GraphQuery {preprocessing,...}) =
-    (W.with_step expected (fn () =>
-      (W.spend_policy expected 1;preprocessing))
-     handle primary => (W.close expected;raise primary))
-
-  fun prepare_query_with_policy expected preprocessing =
-    ((let
-        val {assumptions,goal,denied} =
-          processed_nodes_with_policy_for expected preprocessing
-      in W.with_step expected (fn () =>
-        let
-          val _ = W.spend_policy expected 64
-          val sources = W.original_sources expected
-          val {graph,scope} = S.owner_for_scope_guard sources
-        in GraphQuery
-            {preprocessing=preprocessing,
-             graph=graph,scope=scope,sources=sources,
-             assumptions=assumptions,goal=goal,denied=denied}
-        end) end)
-     handle primary => (W.close expected;raise primary))
-
-  fun query_nodes_with_policy_for expected
-      (GraphQuery {graph,scope,sources,assumptions,goal,denied,...}) =
-    (W.with_step expected (fn () =>
-      (W.spend_policy expected 16;
-       (* Immutable list sharing needs no second occurrence copy. *)
-       {graph=graph,scope=scope,sources=sources,
-        assumptions=assumptions,goal=goal,denied=denied}))
-     handle primary => (W.close expected;raise primary))
-
-  (* Preserve the actual original Source prefix and genuine checked leaves.
-     Policy metadata carries no native realization or binder permission. *)
-  fun prepare_final_frontier_with_policy work validation {roots=extra} =
-    ((let
-        val root_nodes=roots validation
-        val combined=W.with_step work (fn () =>
-          let
-            fun prepend []=root_nodes
-              | prepend (node::rest)=
-                  (W.spend_policy work 2;node::prepend rest)
-          in prepend extra end)
-      in P.prepare_original_realization_frontier_with_policy work
-          {roots=combined,closed_facts=closed_facts validation,
-           conversions=conversions validation}
-      end)
-     handle primary=>(W.close work;raise primary))
 
   (* Graph preprocessing uses the same original Work and native block as
      portfolio preprocessing. Each proof step is a fixed policy primitive. *)
@@ -297,23 +159,5 @@ struct
        val portfolio_assemble=V.assembler_with_policy
      end)
   val assembler_with_policy=OrdinaryPolicyAssembly.assembler_with_policy
-
-  structure SparsePolicyAssembly=SmtReplayPreprocessAssemblyFn
-    (struct
-       type block=P.policy_sparse_block
-       type edge=P.policy_sparse_edge
-       datatype validation = datatype validation
-       val source_nodes=source_nodes
-       val error=ERR
-       val sources=P.policy_sparse_sources_for
-       val source=P.policy_sparse_source_for
-       val name=P.policy_sparse_name_for
-       val derive=P.policy_sparse_primitive_for
-       val constructor=P.policy_sparse_constructor_for
-       val definition=P.policy_sparse_definition_for
-       val graph_assemble=C.graph_assemble_sparse_with_policy
-       val portfolio_assemble=V.assembler_sparse_with_policy
-     end)
-  val assembler_sparse_with_policy=SparsePolicyAssembly.assembler_with_policy
 
 end

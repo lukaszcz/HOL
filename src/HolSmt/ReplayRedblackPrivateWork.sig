@@ -1,18 +1,13 @@
 (* Fixed-comparator persistent tables; no generic table conversion. *)
 signature ReplayRedblackPrivateWork =
 sig
-  type cost = {work : IntInf.int, views : IntInf.int,
-    comparisons : IntInf.int, string_bytes : IntInf.int,
-    plan_nodes : IntInf.int, finish_nodes : IntInf.int}
   exception Limit
   (* Only Work couples this adapter to its original private counter.
      No caller-created adapter is accepted by an owned consumer. Creating
      a standalone meter confers no Work ownership or pricing authority. *)
   type scope_meter
   val new_scope_meter : {limit:int,charged:int ref} -> scope_meter
-  val same_scope_meter : scope_meter * scope_meter -> bool
   val scope_meter_charge : scope_meter -> IntInf.int -> unit
-  val scope_meter_charged : scope_meter -> int
   exception StalePlan
   type 'a int_map
   val scope_lookup_int : scope_meter -> 'a int_map * int -> 'a option
@@ -27,37 +22,19 @@ sig
   val put_int : 'a int_map * int * 'a -> 'a int_map
   val add_string : string_set * string -> string_set
   val list_int : 'a int_map -> (int * 'a) list
-  val insert_int_batch : 'a int_map * int list * IntInf.int -> 'a int_batch
-  val int_batch_cost : 'a int_batch -> cost
   val finish_int_batch : 'a int_map * 'a int_batch * 'a list -> 'a int_map
   val empty_int : unit -> 'a int_map
   val empty_string : unit -> string_set
   val same_int : 'a int_map * 'a int_map -> bool
-  val same_string : string_set * string_set -> bool
-  val lookup_int : 'a int_map * int * IntInf.int -> 'a int_lookup
-  val int_lookup_cost : 'a int_lookup -> cost
   val int_lookup_value : 'a int_map * 'a int_lookup -> 'a option
-  val lookup_string : string_set * string * IntInf.int -> string_lookup
-  val string_lookup_cost : string_lookup -> cost
   val string_lookup_value : string_set * string_lookup -> bool
-  val insert_int : 'a int_map * int * IntInf.int -> 'a int_insertion
-  val int_insertion_cost : 'a int_insertion -> cost
   val finish_int : 'a int_map * 'a int_insertion * 'a -> 'a int_map
-  val insert_string : string_set * string * IntInf.int -> string_insertion
-  val string_insertion_cost : string_insertion -> cost
   val finish_string : string_set * string_insertion -> string_set
-  (* Fixed ordered traversal. Costs include future pair/list copies.
-     No caller fold/comparator or numItems estimate is priced. *)
-  type 'a int_listing
   type 'a int_batch_listing
-  val list_int_plan : 'a int_map * IntInf.int -> 'a int_listing
-  val int_listing_cost : 'a int_listing -> cost
-  val finish_list_int : 'a int_map * 'a int_listing -> (int * 'a) list
   (* Traversal of the SAME retained symbolic batch root before payload mint.
      ONLY this finish binds the listing to the exact returned table object.
      An independently finished batch leaves the listing unbound. *)
   val list_int_batch_plan : 'a int_batch * IntInf.int -> 'a int_batch_listing
-  val int_batch_listing_cost : 'a int_batch_listing -> cost
   val finish_int_batch_with_listing :
     'a int_map * 'a int_batch_listing * 'a list -> 'a int_map
   val finish_batch_list_int :
@@ -83,27 +60,12 @@ sig
     scope_meter -> string_set * string -> string_insertion
   val scope_plan_insert_int_batch :
     scope_meter -> 'a int_map * int list -> 'a int_batch
-  val scope_plan_list_int : scope_meter -> 'a int_map -> 'a int_listing
   val scope_plan_list_int_batch :
     scope_meter -> 'a int_batch -> 'a int_batch_listing
 
   val new_scope_meter_with_policy :
     {limit:SmtReplayResourcePolicy.limit,charged:IntInf.int ref} -> scope_meter
   val scope_meter_charged_policy : scope_meter -> IntInf.int
-  val lookup_int_with_policy :
-    'a int_map * int * SmtReplayResourcePolicy.limit -> 'a int_lookup
-  (* Same real plans, instructions, costs, and one-shot finish methods.
-     Uncapped is an absent planning ceiling, not a maximum integer. *)
-  val insert_int_batch_with_policy : 'a int_map * int list *
-    SmtReplayResourcePolicy.limit -> 'a int_batch
-  val insert_int_with_policy : 'a int_map * int *
-    SmtReplayResourcePolicy.limit -> 'a int_insertion
-  val insert_string_with_policy : string_set * string *
-    SmtReplayResourcePolicy.limit -> string_insertion
-  val lookup_string_with_policy : string_set * string *
-    SmtReplayResourcePolicy.limit -> string_lookup
-  val list_int_batch_plan_with_policy : 'a int_batch *
-    SmtReplayResourcePolicy.limit -> 'a int_batch_listing
 
   (* Real same-counter snapshot AFTER this query's successful debit.
      Ordinary integer ScopeMeter is unsupported and raises Domain. *)
@@ -122,8 +84,6 @@ sig
   type 'a graph_key_map
   val scope_compare_graph_key : scope_meter -> graph_key * graph_key -> order
   val scope_empty_graph_key : scope_meter -> 'a graph_key_map
-  val scope_same_graph_key :
-    scope_meter -> 'a graph_key_map * 'a graph_key_map -> bool
   val scope_graph_key_count : scope_meter -> 'a graph_key_map -> int
   val scope_lookup_graph_key :
     scope_meter -> 'a graph_key_map * graph_key -> 'a option

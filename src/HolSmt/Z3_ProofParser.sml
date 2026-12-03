@@ -649,14 +649,6 @@ local
   val proof_rule_builtin_entries =
     List.concat (List.map proof_rule_builtin proof_rule_registry)
 
-  (***************************************************************************)
-  (* Z3-internal fpa2bv term symbols                                        *)
-  (***************************************************************************)
-
-  val z3_hi_fp_unspecified_diagnostic =
-    Z3_ProofFpConstructors.z3_hi_fp_unspecified_diagnostic
-  val z3_hi_fp_unspecified = Z3_ProofFpConstructors.z3_hi_fp_unspecified
-
   val z3_builtin_dict = Library.dict_from_list
     (proof_rule_builtin_entries @ Z3_ProofConstructors.entries @
      Z3_ProofFpConstructors.entries @ [
@@ -1510,68 +1502,10 @@ local
 
   fun parse_file dicts path =
     parse_file_with_version dicts unknown_z3_version path
-
-  type graph_term = SmtLib_GraphFrontend.term
-  type graph_step = proof_rule SmtLib_GraphFrontend.step
-  (* Terms and retained rule metadata have direct graph records. The legacy
-     :'pt proofterm encoding remains on the compatibility stream entry. *)
-  fun graph_term_reader_with_version options version instream =
-    let
-      val terms = SmtLib_GraphFrontend.create_session options
-        {solver = "Z3", version = resolve_version version,
-         policy = SmtLib_GraphFrontend.Z3,
-         reserved_names = List.map #1
-           (Z3_ProofConstructors.entries @ Z3_ProofFpConstructors.entries)}
-        (SmtLib_Parser.make_proof_stream_tokenizer instream)
-      val _ = List.app (#add_recipe_parser terms)
-        (("=", Z3_ProofConstructors.equality) :: Z3_ProofConstructors.entries)
-      val _ = List.app (#add_recipe_parser terms)
-        (Z3_ProofFpConstructors.bounded_entries
-          (#index_limit (#recipe_limits options)))
-      val _ = (#add_literal_parser terms) Z3_ProofLiterals.numeric
-      val _ = (#add_literal_parser terms)
-        (Z3_ProofLiterals.bounded_word
-          (#index_limit (#recipe_limits options)))
-    in #reader terms end
-  fun graph_term_reader options instream =
-    graph_term_reader_with_version options unknown_z3_version instream
-  type graph_proof = Z3_GraphProofParser.proof
-  fun parse_graph_packet_with_version options version input =
-    Z3_GraphProofParser.create_packet options version input
-  fun parse_graph_configured_packet_with_version configured version input =
-    Z3_GraphProofParser.create_configured_packet configured version input
   fun parse_graph_translation_packet_with_version options translation
       version input =
     Z3_GraphProofParser.create_translation_packet
       options translation version input
-  fun parse_graph_stream_with_version options version input =
-    Z3_GraphProofParser.create options version input
-  fun parse_graph_stream options input =
-    parse_graph_stream_with_version options unknown_z3_version input
-  fun graph_term_reader_with_version_with_policy options version instream =
-    let
-      val terms = SmtLib_GraphFrontend.create_session_with_policy options
-        {solver = "Z3", version = resolve_version version,
-         policy = SmtLib_GraphFrontend.Z3,
-         reserved_names = List.map #1
-           (Z3_ProofConstructors.entries @ Z3_ProofFpConstructors.entries)}
-        (SmtLib_Parser.make_proof_stream_tokenizer instream)
-      val _ = List.app (#add_recipe_parser terms)
-        (("=", Z3_ProofConstructors.equality) :: Z3_ProofConstructors.entries)
-      val _ = List.app (#add_recipe_parser terms)
-        (Z3_ProofFpConstructors.entries_with_policy
-          (#index_limit (#recipe_limits options)))
-      val _ = (#add_literal_parser terms) Z3_ProofLiterals.numeric
-      val _ = (#add_literal_parser terms)
-        (Z3_ProofLiterals.word_with_policy
-          (#index_limit (#recipe_limits options)))
-    in #reader terms end
-  fun graph_term_reader_with_policy options instream =
-    graph_term_reader_with_version_with_policy options unknown_z3_version instream
-  fun parse_graph_packet_with_version_with_policy options version input =
-    Z3_GraphProofParser.create_packet_with_policy options version input
-  fun parse_graph_configured_packet_with_version_with_policy configured version input =
-    Z3_GraphProofParser.create_configured_packet_with_policy configured version input
   fun parse_graph_translation_packet_with_version_with_policy options translation
       version input =
     Z3_GraphProofParser.create_translation_packet_with_policy
@@ -1580,45 +1514,17 @@ local
       options translation version input =
     Z3_GraphProofParser.create_translation_packet_with_policy_from_input
       options translation version input
-  fun parse_graph_stream_with_version_with_policy options version input =
-    Z3_GraphProofParser.create_with_policy options version input
-  fun parse_graph_stream_with_policy options input =
-    parse_graph_stream_with_version_with_policy options unknown_z3_version input
 
 in
-  val z3_hi_fp_unspecified_diagnostic = z3_hi_fp_unspecified_diagnostic
   val parse_stream_with_version = parse_stream_with_version
   val parse_stream = parse_stream
-  val parse_file_with_version = parse_file_with_version
   val parse_file = parse_file
-  type graph_term = graph_term
-  type graph_step = graph_step
-  type graph_proof = graph_proof
-  val parse_graph_packet_with_version = parse_graph_packet_with_version
-  val parse_graph_configured_packet_with_version =
-    parse_graph_configured_packet_with_version
   val parse_graph_translation_packet_with_version =
     parse_graph_translation_packet_with_version
-  val parse_graph_stream_with_version = parse_graph_stream_with_version
-  val parse_graph_stream = parse_graph_stream
-  val graph_term_reader_with_version = graph_term_reader_with_version
-  val graph_term_reader = graph_term_reader
-  val graph_term_reader_with_version_with_policy =
-    graph_term_reader_with_version_with_policy
-  val graph_term_reader_with_policy =
-    graph_term_reader_with_policy
-  val parse_graph_packet_with_version_with_policy =
-    parse_graph_packet_with_version_with_policy
-  val parse_graph_configured_packet_with_version_with_policy =
-    parse_graph_configured_packet_with_version_with_policy
   val parse_graph_translation_packet_with_version_with_policy =
     parse_graph_translation_packet_with_version_with_policy
   val parse_graph_translation_packet_with_version_with_policy_from_input =
     parse_graph_translation_packet_with_version_with_policy_from_input
-  val parse_graph_stream_with_version_with_policy =
-    parse_graph_stream_with_version_with_policy
-  val parse_graph_stream_with_policy =
-    parse_graph_stream_with_policy
 end  (* local *)
 
 end

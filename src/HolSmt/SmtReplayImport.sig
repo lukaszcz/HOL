@@ -63,7 +63,5 @@ sig
      finite excess, never absence of syntax. No default or raw-child grant. *)
   val raw_size_with_policy : SmtReplayResourcePolicy.limit ->
     Term.term -> IntInf.int option
-  val binder_size_with_policy : SmtReplayResourcePolicy.limit ->
-    Term.term -> IntInf.int option
 
 end

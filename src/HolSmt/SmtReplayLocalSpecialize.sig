@@ -9,8 +9,7 @@ sig
     {node:SmtReplayGraph.node,
      profiles:SmtReplayGraph.policy_opaque_profile list} -> metric
   val metric_data : SmtReplayGraph.graph -> SmtReplayGraph.scope -> metric ->
-    {node:SmtReplayGraph.node,raw:IntInf.int,inc:IntInf.int,
-     types:Type.hol_type list}
+    {node:SmtReplayGraph.node,raw:IntInf.int,inc:IntInf.int}
 
   type profile={raw:IntInf.int,inc:IntInf.int,ann:IntInf.int,ty:IntInf.int}
   type profile_operations=

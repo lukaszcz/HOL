@@ -15,13 +15,9 @@ sig
     SmtReplayProof.edge -> clause
   val literals : clause -> literal list
   val proof : clause -> SmtReplayProof.edge
-  val contains : literal -> clause -> bool
 
   (* Existing checked clause algorithms operate only on compact names. *)
-  val resolve : literal -> clause -> clause -> clause option
-  val resolve_or_weaken : literal -> clause -> clause -> clause
   val align : occurrences -> clause -> clause option
-  val factor : clause -> clause
   val resolve_chain :
     {pivots : literal list, premises : clause list,
      target : occurrences option} -> clause option
@@ -43,7 +39,6 @@ sig
   (* Actual constructor/rator definitions required by the bridge. Names
      include opaque atoms as DATA; they are not extra ordinary roots. *)
   val roots_with_policy_for : policy_occurrences -> SmtReplayGraph.node list
-  val recorded_with_policy_for : policy_occurrences -> literal list
 
   type policy_clause
   type policy_resolution
@@ -57,23 +52,5 @@ sig
      check_type:Type.hol_type->unit} -> policy_resolution
   val execute_resolution_with_policy : SmtReplayInvocationWork.portfolio ->
     policy_resolution -> SmtReplayProof.edge
-
-  type policy_raw_occurrences
-  (* Action-owning factory. Unit tails are atomic even when explicit OR;
-     source head fallback is a separate checked, activated-only witness. *)
-  val discover_raw_resolution_with_policy :
-    SmtReplayInvocationWork.portfolio ->
-    SmtReplayOwnedScopeReceipt.receipt ->
-    {head:SmtLib_GraphFrontend.term,units:SmtLib_GraphFrontend.term list,
-     target:SmtLib_GraphFrontend.term} -> policy_raw_occurrences
-  val raw_roots_with_policy_for :
-    policy_raw_occurrences -> SmtReplayGraph.node list
-  (* Owns one action. Existing execute_resolution_with_policy consumes the
-     genuine same plan; no public raw theorem or unowned fallback input. *)
-  val prepare_raw_resolution_with_policy :
-    SmtReplayInvocationWork.portfolio -> SmtReplayProof.block ->
-    policy_raw_occurrences ->
-    {premises:SmtReplayProof.edge list,check_type:Type.hol_type->unit} ->
-    policy_resolution
 
 end

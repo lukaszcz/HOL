@@ -371,11 +371,6 @@ structure Z3 = struct
     parse ()
     handle Feedback.HOL_ERR holerr => classify_proof_parse_error holerr
 
-  fun capture_diagnostic_precedence_for_test original =
-    SmtResource.resolve_diagnostic_exception original
-      (fn () => SmtResource.invoke_e0_diagnostic_hook
-        "z3-capture-refusal") (fn _ => ())
-
   fun close_diagnostic_precedence_for_test original =
     SmtResource.resolve_diagnostic_exception original
       (fn () => ()) (fn _ => ())

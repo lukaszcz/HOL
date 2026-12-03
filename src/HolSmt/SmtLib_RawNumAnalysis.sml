@@ -132,8 +132,6 @@ struct
         [] roots
     end
 
-  fun collect_by operations compare = collect_by_using operations compare NONE
-
   fun collect_terms (operations : Term.term operations) bag_terms roots =
     let
       val branches = Array.array (127, [])

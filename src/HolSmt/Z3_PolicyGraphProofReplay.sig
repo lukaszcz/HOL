@@ -11,16 +11,8 @@ sig
     SmtReplayNativeContract.contract -> request -> invocation
   val replay_next_with_policy : invocation ->
     {id:Z3_GraphProofParser.proof_id,node:SmtReplayGraph.node} option
-  val step_with_policy_for :
-    invocation -> Z3_GraphProofParser.proof_id ->
-    {block:SmtReplayProof.block,node:SmtReplayGraph.node,
-     edge:SmtReplayProof.edge}
   val finish_with_policy : invocation -> Thm.thm
   val prove_with_policy : SmtReplayInvocationWork.portfolio ->
     SmtReplayNativeContract.contract -> request -> Thm.thm
-  (* Genuine raw compatibility receiver; the recorded entry is unchanged.
-     Both factories retain the same original Work/Source/native contract. *)
-  val begin_raw_with_policy : SmtReplayInvocationWork.portfolio ->
-    SmtReplayNativeContract.contract -> request -> invocation
 
 end

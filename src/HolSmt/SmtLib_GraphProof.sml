@@ -23,8 +23,6 @@ struct
   fun graph (Packet {graph, ...}) = graph
   fun scope (Packet {scope, ...}) = scope
   fun solver (Packet {solver, ...}) = solver
-  fun versions (Packet {versions, ...}) = versions
   fun variables (Packet {variables, ...}) = variables
-  fun private_bindings (Packet {private_bindings, ...}) = private_bindings
   fun close (Packet {close, ...}) = close ()
 end

@@ -134,13 +134,6 @@ struct
         fun find_node _ []=NONE
           | find_node n((old,p)::rest)=
               (tick();if old=n then SOME p else find_node n rest)
-        fun opaque node=
-          let fun seek []=fail "final Source lacks actual opaque profile"
-                | seek(p::rest)=
-                    (tick();case G.opaque_profile_for_node_with_policy
-                       graph scope node p of SOME data=>data
-                     | NONE=>seek rest)
-          in seek profiles end
         (* No Term destructor or binder opening precedes this genuine graph
            acquisition. Source import itself only exposes applications;
            its opaque leaves retain the identical original term object. *)
@@ -151,11 +144,6 @@ struct
                     let val x=graph_shape a val y=graph_shape b
                     in {raw=1+ #raw x+ #raw y,inc=1+ #inc x+ #inc y,
                         ann=ty+ #ann x+ #ann y,ty=ty}end
-                | G.OpaqueRetained=>
-                    let val data=opaque node
-                        val _=types:=List.revAppend(#types data,!types)
-                    in {raw= #raw data,inc= #inc data,ann= #ann data,ty=ty}
-                    end
                 | G.Variable _=>{raw=1,inc=1,ann=ty,ty=ty}
                 | G.Constant _=>{raw=1,inc=1,ann=ty,ty=ty}
                 | _=>fail "Source import geometry needs its genuine producer"

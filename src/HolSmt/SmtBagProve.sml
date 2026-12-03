@@ -1364,15 +1364,9 @@ struct
     {prove=fn arith => protect (bag_prove_with_arith arith),
      contextual=protect contextual}
   end
-
-  fun default_admission () = SmtReplayArithmetic.new_term_check
-    {limit=SmtResource.max_bv_replay_term_nodes,observe=fn () => ()}
   fun bag_prove_with_admission admit arith =
     #prove (checked_procedures admit) arith
   fun bag_contextual_prove_with_admission admit context t =
     #contextual (checked_procedures admit) (context,t)
-  fun bag_prove_with_arith arith t =
-    bag_prove_with_admission (default_admission ()) arith t
-  fun bag_prove t = bag_prove_with_arith intLib.ARITH_PROVE t
 
 end

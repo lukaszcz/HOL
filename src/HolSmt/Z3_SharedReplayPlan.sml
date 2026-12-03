@@ -3,15 +3,12 @@ structure Z3_SharedReplayPlan :> Z3_SharedReplayPlan =
 struct
   structure Z = Z3_GraphProofParser
   structure Registry = Z3_Proof
-  datatype resolution_mode=RecordedResolution|LegacyRawResolution
   datatype ('node,'syntax) plan=Original of 'node
     | OriginalSlot of int * 'node
     | Alias of Z.proof_id
     | Equality of string * 'node * Z.proof_id list
     | Boolean of 'node * Z.proof_id list
     | Resolution of 'node * Z.proof_id list *
-        'syntax SmtLib_GraphFrontend.constructed_term
-    | RawResolution of 'node * Z.proof_id list *
         'syntax SmtLib_GraphFrontend.constructed_term
     | ScopedEquality of 'node * Z.proof_id
     | Quantified of
@@ -47,9 +44,8 @@ struct
          if held=rule then normalize observer (#replay_handler held) else
            raise error "packet" "proof rule differs from actual registry")
     | NONE=>raise error "packet" "proof rule is outside actual version"
-  val canonical_name=canonical
   fun classify_using bindings
-      (operations:('node,'syntax) operations) {version,mode} command =
+      (operations:('node,'syntax) operations) {version} command =
     case command of Z.Alias other=>
                   ((#prior operations) other,Alias other)
               | Z.Bind _=>raise (#error operations) "packet"
@@ -140,10 +136,7 @@ struct
                           if null premises then raise (#error operations)
                             "unit-resolution"
                             "empty actual ordered premises"else
-                            (case mode of RecordedResolution=>
-                               Resolution(target,premises,conclusion)
-                             | LegacyRawResolution=>
-                               RawResolution(target,premises,conclusion))
+                            Resolution(target,premises,conclusion)
                       | "mp"=>Boolean(target,premises)
                       | "mp-eq"=>Boolean(target,premises)
                       | "not-or-elim"=>Boolean(target,premises)
@@ -156,6 +149,4 @@ struct
                 in(target,programme)end
   fun classify operations options command=
     classify_using false operations options command
-  fun classify_with_bindings operations options command=
-    classify_using true operations options command
 end

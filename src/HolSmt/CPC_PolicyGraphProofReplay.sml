@@ -12,7 +12,6 @@ struct
   structure Q=CPC_ProofParser
   structure R=SmtReplayRules
   val _=SmtReplayRules.boolean_graph_with_policy
-  val _=CPC_ProofReplay.PolicyNative.prepare_specialize_with_policy
   val _=SmtReplayProof.constructor_with_policy
   val _=SmtReplayProof.initial_scope_layout_with_policy_for
   val _=SmtReplayProof.capture_scope_snapshot_with_policy
@@ -847,11 +846,6 @@ struct
           val _=remaining:=tail val _=cursor:=serial+1
         in SOME answer end
       end)
-  fun step_with_policy_for owner id=
-    protect owner(fn()=>
-      let val entry=action owner(fn()=>lookup owner id)
-          val edge=evaluate owner(#recipe entry)
-      in {block=current owner,node= #node entry,edge=edge} end)
   fun finish_with_policy owner=
     protect owner(fn()=>
       let val Invocation{work,graph,sources,stack,last,profiles,...}=owner

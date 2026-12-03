@@ -11,12 +11,6 @@ sig
     SmtReplayNativeContract.contract -> request -> invocation
   val replay_next_with_policy :
     invocation -> {serial:int,id:string,node:SmtReplayGraph.node} option
-  (* The returned edge belongs to the returned actual current Block;
-     Consuming it invalidates subsequent operations on this invocation.
-     A replacement Block revokes all earlier published Block handles. *)
-  val step_with_policy_for : invocation -> string ->
-    {block:SmtReplayProof.block,node:SmtReplayGraph.node,
-     edge:SmtReplayProof.edge}
   val finish_with_policy : invocation -> Thm.thm
   val prove_with_policy : SmtReplayInvocationWork.portfolio ->
     SmtReplayNativeContract.contract -> request -> Thm.thm

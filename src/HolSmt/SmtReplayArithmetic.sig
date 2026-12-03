@@ -37,8 +37,4 @@ sig
      observe : IntInf.int -> unit,
      procedure : (Term.term -> unit) -> Term.term list -> Thm.thm} ->
     {theorem : Thm.thm, node : SmtReplayGraph.node}
-  val prove : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    {inputs : SmtReplayGraph.node list, template_limit : int,
-     observe : IntInf.int -> unit, procedure : Term.term list -> Thm.thm} ->
-    {theorem : Thm.thm, node : SmtReplayGraph.node}
 end

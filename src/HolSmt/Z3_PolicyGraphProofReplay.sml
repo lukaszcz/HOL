@@ -9,19 +9,15 @@ struct
   structure GP=SmtLib_GraphPreprocess
   structure Packet=SmtLib_GraphProof
   structure Z=Z3_GraphProofParser
-  structure Registry=Z3_Proof
   structure P=SmtReplayProof
   structure R=SmtReplayRules
   structure C=SmtReplayClause
   val _=SmtReplayClause.discover_recorded_with_policy
   val _=SmtReplayClause.prepare_resolution_with_policy
-  val _=SmtReplayClause.discover_raw_resolution_with_policy
-  val _=SmtReplayClause.prepare_raw_resolution_with_policy
   val _=SmtReplayClause.execute_resolution_with_policy
   val _=SmtReplaySource.owning_graph
   val _=SmtLib_GraphProof.graph
   val _=Z3_Proof.lookup_rule
-  val _=Z3_GraphProofParser.create_packet_with_policy
   val _=SmtLib_GraphPreprocess.assembler_with_policy
   val _=SmtReplayRules.boolean_graph_with_policy
   val _=SmtReplayRules.equality_rule_with_policy
@@ -47,8 +43,6 @@ struct
      plans:(Z.proof_id,plan)Redblackmap.dict ref,
      laws:(Z.proof_id,P.closed_fact)Redblackmap.dict ref,
      facts:P.closed_fact list ref,roots:G.node list ref,ordinal:int ref,
-     mode:resolution_mode,
-     raw_batches:(Z.proof_id,C.policy_raw_occurrences)Redblackmap.dict ref,
      occurrences:(Z.proof_id,C.policy_occurrences)Redblackmap.dict ref,
      targets:(Z.proof_id,C.policy_occurrences)Redblackmap.dict ref,
      edges:(Z.proof_id,entry)Redblackmap.dict ref}
@@ -65,7 +59,7 @@ struct
      | NONE=>raise ERR "registry" "premise is not a completed command")
   (* Normalization is part of the same shared registry classifier. *)
   fun plan_packet(owner as Invocation
-      {work,graph,sources,packet,preprocessing,mode,...})=
+      {work,graph,sources,packet,preprocessing,...})=
     let
       val proof=Packet.proof packet
       val marks=ref(Redblackmap.mkDict Z.compare_id)
@@ -143,7 +137,7 @@ struct
              prior=node,located=located,processed=processed,
              original_slot=original_slot,operands=operands,
              keep=keep,error=ERR}
-            {version= #z3_version proof,mode=mode} (step id)
+            {version= #z3_version proof} (step id)
             val _=tick owner val _=keep target
             val _=endpoints:=Redblackmap.insert(!endpoints,id,target)
             val _=ordered:=(id,plan):: !ordered
@@ -160,7 +154,7 @@ struct
   (* Occurrence factories own actions, so packet planning finishes first.
      Only actual resolution premises/targets acquire these witnesses. *)
   fun prepare_resolution_occurrences(owner as Invocation
-      {work,frame,packet,roots,occurrences,targets,raw_batches,...})
+      {work,frame,packet,roots,occurrences,targets,...})
       root_ids ordered=
     let
       val proof=Packet.proof packet
@@ -199,19 +193,6 @@ struct
                 val _=retain target
             in action owner(fn()=>
               (tick owner;targets:=Redblackmap.insert(!targets,id,target)))end
-        | prepare(id,RawResolution(_,ids,parsed_target))=
-            let
-              val(head,tail)=case ids of first::rest=>(first,rest)
-                | []=>raise ERR "unit-resolution" "empty raw premises"
-              val saved=C.discover_raw_resolution_with_policy work frame
-                {head=parsed head,units=List.map parsed tail,
-                 target=parsed_target}
-            in action owner(fn()=>
-              let val _=List.app add_root
-                    (C.raw_roots_with_policy_for saved)
-                  val _=tick owner
-              in raw_batches:=Redblackmap.insert(!raw_batches,id,saved)end)
-            end
         | prepare _=()
     in List.app prepare ordered end
 
@@ -254,8 +235,7 @@ struct
      premises are resolved BEFORE the caller-owned primitive rule action.
      The law branch never invokes NativeSPEC: only first publication does. *)
   fun evaluate(owner as Invocation
-      {work,graph,plans,laws,edges,assemble,occurrences,targets,
-       raw_batches,...})id=
+      {work,graph,plans,laws,edges,assemble,occurrences,targets,...})id=
     let
       val block=current owner
       val saved=action owner(fn()=>
@@ -311,17 +291,6 @@ struct
                 val plan=C.prepare_resolution_with_policy work
                   {premises=premises,target=wanted,check_type=policy owner}
               in(target,C.execute_resolution_with_policy work plan)end
-          | RawResolution(target,ids,_)=>
-              let
-                val completed=List.map(fn input=>evaluate owner input)ids
-                val saved=action owner(fn()=>
-                  (tick owner;case Redblackmap.peek(!raw_batches,id)of
-                     SOME value=>value|NONE=>raise ERR "unit-resolution"
-                       "actual raw occurrence batch was not prepared"))
-                val prepared=C.prepare_raw_resolution_with_policy work block
-                  saved{premises=List.map(fn value:entry=> #edge value)
-                    completed,check_type=policy owner}
-              in(target,C.execute_resolution_with_policy work prepared)end
           | Quantified{target,...}=>action owner(fn()=>
               let val _=tick owner
                   val law=case Redblackmap.peek(!laws,id)of SOME held=>held
@@ -357,7 +326,7 @@ struct
       in rebuild owner end
     | _=>()
 
-  fun begin_resolution_with_policy mode work native
+  fun begin_with_policy work native
       ({packet,preprocessing,profiles,check_type,ordinal}:request)=
     ((let
         val _=if ordinal>=0 then ()else raise ERR "begin" "negative ordinal"
@@ -370,7 +339,6 @@ struct
           block=ref NONE,assemble=ref NONE,
           remaining=ref[],plans=ref(Redblackmap.mkDict Z.compare_id),
           laws=ref(Redblackmap.mkDict Z.compare_id),facts=ref[],roots=ref[],
-          mode=mode,raw_batches=ref(Redblackmap.mkDict Z.compare_id),
           occurrences=ref(Redblackmap.mkDict Z.compare_id),
           targets=ref(Redblackmap.mkDict Z.compare_id),
           ordinal=ref ordinal,edges=ref(Redblackmap.mkDict Z.compare_id)}
@@ -384,11 +352,6 @@ struct
         val _=rebuild owner
       in owner end)handle primary=>(W.close work;raise primary))
 
-  fun begin_with_policy work native request=
-    begin_resolution_with_policy RecordedResolution work native request
-  fun begin_raw_with_policy work native request=
-    begin_resolution_with_policy LegacyRawResolution work native request
-
   fun replay_next_with_policy owner=
     protect owner(fn()=>
       let val Invocation{remaining,...}=owner
@@ -399,11 +362,6 @@ struct
               val _=remaining:=tail
           in SOME{id=id,node= #node entry}end
       end)
-
-  fun step_with_policy_for owner id=
-    protect owner(fn()=>
-      let val entry=evaluate owner id
-      in {block=current owner,node= #node entry,edge= #edge entry} end)
   fun finish_with_policy owner=
     protect owner(fn()=>
       let val Invocation{work,graph,packet,profiles,...}=owner

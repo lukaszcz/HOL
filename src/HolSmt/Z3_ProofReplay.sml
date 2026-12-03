@@ -25,7 +25,6 @@ local
   val op |-> = Lib.|->
 
   val ERR = Feedback.mk_HOL_ERR "Z3_ProofReplay"
-  val WARNING = Feedback.HOL_WARNING "Z3_ProofReplay"
 
   (* Compatibility queries use owned typed constructor dependencies. The
      old uncapped definition importer receives no new whole-root quota;
@@ -124,15 +123,10 @@ local
   val NOT_NOT_INTRO = HolSmtTheory.NOT_NOT_INTRO
   val NOT_REVERSE = HolSmtTheory.NOT_REVERSE
   val NOT_FALSE = HolSmtTheory.NOT_FALSE
-  val NNF_CONJ = HolSmtTheory.NNF_CONJ
-  val NNF_DISJ = HolSmtTheory.NNF_DISJ
-  val NNF_NOT_NOT = HolSmtTheory.NNF_NOT_NOT
   val NEG_IFF_1_1 = HolSmtTheory.NEG_IFF_1_1
   val NEG_IFF_1_2 = HolSmtTheory.NEG_IFF_1_2
   val NEG_IFF_2_1 = HolSmtTheory.NEG_IFF_2_1
   val NEG_IFF_2_2 = HolSmtTheory.NEG_IFF_2_2
-  val DISJ_ELIM_1 = HolSmtTheory.DISJ_ELIM_1
-  val DISJ_ELIM_2 = HolSmtTheory.DISJ_ELIM_2
   val IMP_DISJ_1 = HolSmtTheory.IMP_DISJ_1
   val IMP_DISJ_2 = HolSmtTheory.IMP_DISJ_2
   val IMP_FALSE = HolSmtTheory.IMP_FALSE
@@ -1655,9 +1649,6 @@ local
     SmtResource.or_else
       (fn () => profile "nnf[structural]" nnf_structural_prove (thms, t))
       (fn () => profile "nnf[metis-fallback]" metis_prove (thms, t))
-
-  val INT_LE_RMUL_EXP = HolSmtTheory.INT_LE_RMUL_EXP
-  val INT_LE_LMUL_EXP = HolSmtTheory.INT_LE_LMUL_EXP
   val INT_LE_MUL2 = HolSmtTheory.INT_LE_MUL2
 
   fun int_product_bound_tac (asl, w) =
@@ -1705,8 +1696,6 @@ local
         else Tactical.NO_TAC)
        ORELSE
        REPEAT STRIP_TAC THEN int_product_bound_tac))
-
-  val REAL_ZERO_FACTOR_NONNEG = HolSmtTheory.REAL_ZERO_FACTOR_NONNEG
   val REAL_ZERO_FACTOR_NONNEG_CLAUSE =
     HolSmtTheory.REAL_ZERO_FACTOR_NONNEG_CLAUSE
 
@@ -2360,11 +2349,6 @@ local
     " def_cache_skeleton_attempts=" ^ Int.toString skeleton_attempts ^
     " def_cache_entries=" ^ Int.toString entries ^
     " def_cache_peak_entries=" ^ Int.toString peak_entries
-
-  fun current_def_axiom_cache_statistics () =
-    case live_def_axiom_cache () of
-      NONE => !(last_def_axiom_cache_statistics ())
-    | SOME cache => def_axiom_cache_statistics true cache
 
   fun current_def_axiom_cache_text () =
     def_axiom_cache_statistics_text
@@ -3381,16 +3365,6 @@ local
      latest_proof_step () := clear_step_local (!(latest_proof_step ()));
      first_failed_proof_step () :=
        clear_step_local (!(first_failed_proof_step ())))
-
-  fun replay_local_structure_count () =
-    let
-      fun present NONE = 0
-        | present (SOME {local_info = NONE, ...}) = 0
-        | present (SOME {local_info = SOME _, ...}) = 1
-    in
-      present (!(active_proof_step ())) + present (!(latest_proof_step ())) +
-      present (!(first_failed_proof_step ()))
-    end
 
   fun emit_replay_snapshot exn =
     let
@@ -10786,106 +10760,6 @@ local
       consume (entry, dependencies)
     end
 
-  fun align_instantiated_definition_hypothesis
-      (name_on_left, inst, residue, theorem) =
-    let
-      (* The selected name does not occur in [residue], by the elimination
-         occurs-check.  Constructing the post-INST hypothesis from these
-         existing nodes therefore avoids substituting through a shared RHS. *)
-      val target =
-        if name_on_left then boolSyntax.mk_eq (inst, residue)
-        else boolSyntax.mk_eq (residue, inst)
-      val candidate = if name_on_left then theorem else Thm.SYM theorem
-    in
-      Thm.EQ_MP (Thm.ALPHA (Thm.concl candidate) target) candidate
-    end
-
-  fun word_list_outer_candidate (left, right) =
-    if bitstringSyntax.is_v2w right then SOME (left, right, true)
-    else if bitstringSyntax.is_v2w left then SOME (right, left, false)
-    else NONE
-
-  fun checked_word_list_definition
-      var_set (name_on_left, left, right) =
-    case word_list_outer_candidate (left, right) of
-      NONE => NONE
-    | SOME (word, vector, vector_on_right) =>
-        let
-          val (list_tm, index_ty) = bitstringSyntax.dest_v2w vector
-          val detailed =
-            if listSyntax.is_list list_tm andalso
-               wordsSyntax.is_word_type (Term.type_of word) andalso
-               fcpSyntax.is_numeric_type index_ty andalso
-               fcpSyntax.is_numeric_type
-                 (wordsSyntax.dest_word_type (Term.type_of word)) then
-              let
-                val (bits, _) = listSyntax.dest_list list_tm
-                val width = List.length bits
-                val word_width = fcpSyntax.dest_int_numeric_type
-                  (wordsSyntax.dest_word_type (Term.type_of word))
-                val vector_width =
-                  fcpSyntax.dest_int_numeric_type index_ty
-                val valid_bits = List.all
-                  (fn bit => Term.is_var bit andalso
-                    Term.type_of bit = Type.bool andalso
-                    HOLset.member (var_set, bit)) bits
-                val valid_dimensions = word_width = width andalso
-                  vector_width = width
-                val valid =
-                  if not (valid_bits andalso valid_dimensions) then false
-                  else
-                    let
-                      val bit_set = HOLset.addList
-                        (HOLset.empty Term.var_compare, bits)
-                      val word_variables =
-                        replay_free_variables
-                          "checked_word_list_definition" word
-                    in
-                      HOLset.numItems bit_set = width andalso
-                      List.all
-                        (fn bit => not
-                          (HOLset.member (word_variables, bit))) bits
-                    end
-              in
-                if valid then SOME (bits, index_ty) else NONE
-              end
-            else NONE
-        in
-          case detailed of
-            NONE => NONE
-          | SOME (bits, index_ty) =>
-              let
-                val width = List.length bits
-                val word_var = Term.mk_var
-                  ("packed_definition_word", Term.type_of word)
-                fun bit_definition (index, bit) =
-                  boolSyntax.mk_eq (bit, wordsSyntax.mk_word_bit
-                    (numSyntax.term_of_int (width - index - 1),
-                     word_var))
-                val definitions = List.map bit_definition
-                  (ListPair.zip (List.tabulate (width, Lib.I), bits))
-                val schema_vector = bitstringSyntax.mk_v2w
-                  (listSyntax.mk_list (bits, Type.bool), index_ty)
-                val conclusion = boolSyntax.mk_eq
-                  (word_var, schema_vector)
-                val schema = boolSyntax.list_mk_imp
-                  (definitions, conclusion)
-                val () = require_bv_family
-                  "remove-definitions-word-list-instantiation" schema
-                val theorem = Tactical.TAC_PROOF
-                  ((definitions, conclusion),
-                   Tactical.THEN
-                     (bossLib.ASM_SIMP_TAC (bossLib.srw_ss()) [],
-                      Library.replay_BBLAST_TAC))
-                val theorem = Thm.INST [word_var |-> word] theorem
-                val theorem =
-                  if vector_on_right then theorem else Thm.SYM theorem
-              in
-                SOME (align_instantiated_definition_hypothesis
-                  (name_on_left, left, right, theorem))
-              end
-        end
-
   local
     structure G = SmtReplayGraph
     structure E = SmtReplayDefinitionEnvironment
@@ -11275,9 +11149,6 @@ in
       (definition, lhs, rhs, self_dependent) =
     prove_self_word_identity
       (definition, lhs, rhs, self_dependent, true)
-  val align_instantiated_definition_hypothesis_for_test =
-    align_instantiated_definition_hypothesis
-  val checked_word_list_definition_for_test = checked_word_list_definition
   fun definition_dependency_summary_for_test definition =
     let
       val variables = replay_free_variables
@@ -11290,12 +11161,6 @@ in
     end
   val with_expected_instantiation_fallback_for_test =
     with_expected_instantiation_fallback
-  fun definition_unification_boundary_for_test action =
-    definition_unification_boundary action
-    handle REWRITE_BOUNDARY error => raise error
-  fun ordinary_definition_unification_decline_for_test () =
-    definition_unification_boundary
-      (fn () => raise ORDINARY_DEFINITION_UNIFICATION_DECLINE)
   val remove_extra_hyps = remove_extra_hyps
   fun remove_hyps_for_test (asl, g, thm) =
     let val expected = boolSyntax.mk_neg g :: asl
@@ -11321,9 +11186,6 @@ in
     ground_subterm_eval_max_calls
   fun new_fp_field_cache_for_test () = #field_law (new_fp_context ())
   fun new_fp_node_index_for_test () = #node_id (new_fp_context ())
-  fun new_fp_conversion_caches_for_test () =
-    let val context=new_fp_context ()
-    in (#field_law context,#bit_law context,#atomic_law context) end
   fun new_compact_word_prover_for_test () =
     let val context=new_fp_context ()
     in SmtReplayCompactWord.prove_schema (#bitblast context)
@@ -11348,14 +11210,10 @@ in
   val with_e0_replay_boundary = with_e0_replay_boundary
   val with_def_axiom_cache_boundary_for_test =
     with_def_axiom_cache_boundary_for
-  fun def_axiom_cache_statistics_for_test () =
-    current_def_axiom_cache_statistics ()
   fun def_axiom_cache_retained_entries_for_test () =
     case !(current_def_axiom_cache ()) of
       NONE => 0
     | SOME cache => !(#cardinality cache)
-  fun replay_local_structure_count_for_test () =
-    replay_local_structure_count ()
   fun replay_measurement_state_size_for_test () =
     case !(current_replay_measurement ()) of
       NONE => 0
@@ -11399,60 +11257,17 @@ in
   val bv_th_lemma_basic_branch_for_test = bv_th_lemma_basic_branch
   val arith_bv_fallback_for_test = arith_bv_fallback
 
-  fun skeleton_general_sequence_for_test targets =
-    let
-      val context = SmtSkeletonDispatch.new_context arith_prove
-    in
-      {procedure_names = SmtSkeletonDispatch.procedure_names context,
-       results = List.map (SmtSkeletonDispatch.prove context) targets,
-       cache_size = SmtSkeletonProve.cache_size context}
-    end
-
   fun skeleton_general_admits_for_test target =
     case SmtSkeletonDispatch.attempt
         (SmtSkeletonDispatch.new_context arith_prove) target of
       SmtSkeletonDispatch.Proved _ => true
     | SmtSkeletonDispatch.Declined => false
 
-  fun skeleton_general_word_branch_for_test word_expand fallback target =
-    let
-      fun unable _ = SmtSkeletonProve.Unable
-      val context = SmtSkeletonProve.new_context
-        [{name = "char-word", expand = unable},
-         {name = "word", expand = word_expand},
-         {name = "ground-regex", expand = unable},
-         {name = "arithmetic", expand = unable}]
-    in
-      case SmtSkeletonDispatch.attempt context target of
-        SmtSkeletonDispatch.Proved result => #theorem result
-      | SmtSkeletonDispatch.Declined => fallback target
-    end
-
-  fun skeleton_general_arithmetic_branch_for_test arith_prove fallback
-      target =
-    let
-      val context = SmtSkeletonDispatch.new_context arith_prove
-    in
-      case SmtSkeletonDispatch.attempt context target of
-        SmtSkeletonDispatch.Proved result => #theorem result
-      | SmtSkeletonDispatch.Declined => fallback target
-    end
-
   fun skeleton_general_branch_for_test fallback target =
     case SmtSkeletonDispatch.attempt
         (SmtSkeletonDispatch.new_context arith_prove) target of
       SmtSkeletonDispatch.Proved result => #theorem result
     | SmtSkeletonDispatch.Declined => fallback target
-
-  fun skeleton_duplicate_registry_for_test target =
-    let
-      fun unable _ = SmtSkeletonProve.Unable
-      val context = SmtSkeletonProve.new_context
-        [{name = "word", expand = unable},
-         {name = "word", expand = unable}]
-    in
-      SmtSkeletonDispatch.attempt context target
-    end
 
   val concat_bit_type = wordsSyntax.mk_int_word_type 1
 
@@ -11697,71 +11512,6 @@ in
       def_axiom_skeleton_prove state target
     end
 
-  fun def_axiom_cache_sequence_for_test limit targets =
-  let
-    fun replay () = List.map def_axiom_for_test targets
-    val theorems = with_def_axiom_cache_boundary_for limit replay ()
-  in
-    {theorems = theorems,
-     statistics = !(last_def_axiom_cache_statistics ()),
-     retained_entries = def_axiom_cache_retained_entries_for_test ()}
-  end
-
-  fun def_axiom_cache_failure_for_test limit targets =
-  let
-    fun replay () =
-      (List.app (ignore o def_axiom_for_test) targets;
-       raise Fail "def-axiom cache fixture failure")
-    val failed =
-      ((with_def_axiom_cache_boundary_for limit replay (); false)
-       handle Fail "def-axiom cache fixture failure" => true)
-  in
-    {failed = failed,
-     statistics = !(last_def_axiom_cache_statistics ()),
-     retained_entries = def_axiom_cache_retained_entries_for_test ()}
-  end
-
-  fun def_axiom_cache_raise_for_test limit targets raised =
-  let
-    fun replay () =
-      (List.app (ignore o def_axiom_for_test) targets; raise raised)
-  in
-    with_def_axiom_cache_boundary_for limit replay ()
-  end
-
-  fun def_axiom_cache_nested_for_test limit outer_target inner_target =
-  let
-    fun inner () = ignore (def_axiom_for_test inner_target)
-    fun outer () =
-      (ignore (def_axiom_for_test outer_target);
-       with_def_axiom_cache_boundary_for limit inner ();
-       ignore (def_axiom_for_test outer_target))
-    val _ = with_def_axiom_cache_boundary_for limit outer ()
-  in
-    {statistics = !(last_def_axiom_cache_statistics ()),
-     retained_entries = def_axiom_cache_retained_entries_for_test ()}
-  end
-
-  fun def_axiom_cache_probe_failure_for_test target =
-  let
-    fun replay () =
-      let
-        val first = def_axiom_for_test target
-        val cache = valOf (!(current_def_axiom_cache ()))
-        val bad = {target = target, theorem = Thm.ASSUME target}
-        val _ = #entries cache := Redblackmap.insert
-          (!(#entries cache), target, bad)
-        val second = def_axiom_for_test target
-      in
-        (first, second)
-      end
-    val theorems = with_def_axiom_cache_boundary_for 8 replay ()
-  in
-    {theorems = theorems,
-     statistics = !(last_def_axiom_cache_statistics ()),
-     retained_entries = def_axiom_cache_retained_entries_for_test ()}
-  end
-
   fun e0_measurement_targets_for_test
       {def_axiom_targets, congruence_targets, force_invocation_truncation,
        fail} =
@@ -11813,11 +11563,6 @@ in
     {result = result, summary = !(last_replay_measurement_summary ()),
      retained_terms = replay_measurement_state_size_for_test ()}
   end
-
-  fun capture_diagnostic_precedence_for_test original =
-    SmtResource.resolve_diagnostic_exception original
-      (fn () => SmtResource.invoke_e0_diagnostic_hook
-        "capture-skeleton-obligation") (fn primary => raise primary)
 
   fun e0_def_axiom_measurement_for_test targets =
   let
@@ -11913,68 +11658,6 @@ in
      retained_terms = replay_measurement_state_size_for_test ()}
   end
 
-  fun sat_shape_opportunity_for_test cache_limit targets =
-  let
-    val measurement = new_sat_shape_measurement cache_limit
-    fun record target =
-      let val result = record_sat_shape_target measurement target
-          val _ = record_sat_shape_completion measurement Time.zeroTime
-      in result end
-    val results = List.map record targets
-  in
-    {all_recorded = List.all Lib.I results,
-     summary = sat_shape_measurement_text measurement,
-     retained_shapes = Redblackmap.numItems (!(#shapes measurement)) +
-       Redblackmap.numItems (!(#cache_entries measurement))}
-  end
-
-  fun sat_shape_timing_for_test cache_limit observations =
-  let
-    val measurement = new_sat_shape_measurement cache_limit
-    fun record (target, elapsed) =
-      (ignore (record_sat_shape_target measurement target);
-       ignore (record_sat_shape_completion measurement elapsed))
-    val _ = List.app record observations
-  in
-    {summary = sat_shape_measurement_text measurement,
-     completed_calls = !(#completed_calls measurement),
-     completed_wall = !(#completed_wall measurement),
-     cache_hit_completed_calls =
-       !(#cache_hit_completed_calls measurement),
-     cache_hit_sat_wall = !(#cache_hit_sat_wall measurement),
-     cache_hit_sat_max_wall = !(#cache_hit_sat_max_wall measurement)}
-  end
-
-  fun sat_shape_pairing_for_test (repeated_target, nested_target) =
-  let
-    val interrupted = new_sat_shape_measurement 8
-    val _ = record_sat_shape_target interrupted repeated_target
-    val _ = record_sat_shape_target interrupted repeated_target
-    val _ = record_sat_shape_completion interrupted
-      (Time.fromMilliseconds 5)
-    val _ = record_sat_shape_target interrupted repeated_target
-    val _ = record_sat_shape_completion interrupted
-      (Time.fromMilliseconds 7)
-    val nested = new_sat_shape_measurement 8
-    val _ = record_sat_shape_target nested repeated_target
-    val _ = record_sat_shape_completion nested Time.zeroTime
-    val _ = record_sat_shape_target nested repeated_target
-    val _ = record_sat_shape_target nested nested_target
-    val _ = record_sat_shape_completion nested (Time.fromMilliseconds 3)
-    val _ = record_sat_shape_completion nested (Time.fromMilliseconds 11)
-  in
-    {interrupted_summary = sat_shape_measurement_text interrupted,
-     interrupted_hits = !(#cache_hits interrupted),
-     interrupted_hit_completed_calls =
-       !(#cache_hit_completed_calls interrupted),
-     interrupted_hit_wall = !(#cache_hit_sat_wall interrupted),
-     nested_summary = sat_shape_measurement_text nested,
-     nested_hits = !(#cache_hits nested),
-     nested_inserts = !(#cache_inserts nested),
-     nested_hit_completed_calls = !(#cache_hit_completed_calls nested),
-     nested_hit_wall = !(#cache_hit_sat_wall nested)}
-  end
-
   fun e0_disabled_measurement_for_test target =
   let
     val _ = current_replay_measurement () := NONE
@@ -12058,8 +11741,6 @@ in
           (profile "check_proof(total)" (check_proof_impl definitions)))) args
 
   fun check_proof args : Thm.thm = check_proof_with_definitions [] args
-
-  val check_graph_proof = Z3_GraphProofReplay.check_proof
   structure ReplayGraph = SmtReplayGraph
 
   (* Keep the ordinary NNF pointwise/optional-lift policy. These are actual
@@ -12320,226 +12001,6 @@ in
 
   val graph_bounded_local_law = graph_bounded_local_law_using (fn _ => ())
 
-  fun record_definition_occurrences (s : state) : state = {
-    datatype_admit = #datatype_admit s,
-    allowed_asserted_hyps = #allowed_asserted_hyps s,
-    assertion_projections = #assertion_projections s,
-    asserted_hyps = #asserted_hyps s,definition_hyps = #definition_hyps s,
-    definition_occurrences_rev = SOME [],flexible_vars = #flexible_vars s,
-    thm_cache = #thm_cache s,large_thm_cache = #large_thm_cache s,
-    var_set = #var_set s,bit_decompositions = #bit_decompositions s,
-    concat_bits = #concat_bits s,
-    translation_definitions = #translation_definitions s,
-    skeleton_context = #skeleton_context s,word_context = #word_context s,
-    frontier_context = #frontier_context s,
-    def_skeleton_context = #def_skeleton_context s,
-    fp_context = #fp_context s,
-    string_index_cache = #string_index_cache s,z3_version = #z3_version s}
-
-  fun replay_root_with_definition_occurrences_admitted admit definitions proof =
-    SmtSeqProve.with_admission_errors (fn () =>
-    let
-      val initial = discover_concat_bits proof
-        (record_definition_occurrences
-          (new_replay_state_admitted admit
-            (proof_asserted_hyps proof) definitions proof))
-      val ((state,_),theorem) =
-        thm_of_proofterm ((initial,proof),ID 0) Lib.I
-    in {theorem = theorem,
-        definitions = List.rev
-          (Option.valOf (#definition_occurrences_rev state)),
-        asserted = HOLset.listItems (#asserted_hyps state),
-        translation_definitions = #translation_definitions state} end)
-
-  fun replay_root_with_definition_occurrences definitions proof =
-    replay_root_with_definition_occurrences_admitted
-      (SmtDatatypeProve.default_admission ()) definitions proof
-
-  (* Opt-in local compatibility bridge. The category comes only from
-     actual state_define calls, never from asserted or intro_def spelling.
-     This isolated bounded replay does not carry legacy state across nodes. *)
-  fun graph_bounded_recorded_local_law graph scope template_limit definitions
-      (proof : Z3_GraphProofParser.proof)
-      ({rule,metadata,target,premises,arguments,law}
-        : Z3_GraphProofReplay.local_request) =
-    let
-      val limit = Int.min
-        (template_limit,SmtResource.max_bitblast_term_nodes)
-      val _ = if limit > 0 then () else raise Conv.UNCHANGED
-      fun admitted node =
-        List.all (fn metric =>
-          case ReplayGraph.unfolded_nodes graph metric limit node of
-            SOME size => size <= limit | NONE => false)
-          [ReplayGraph.RawNodes,ReplayGraph.BinderInclusiveNodes]
-      val nodes = law :: List.map #node arguments
-      val _ = if List.all admitted nodes then () else raise Conv.UNCHANGED
-      val type_admission = SmtWordGraph.new_type_admission ()
-      val _ = List.app (fn node => SmtWordGraph.admit_primitive_type
-        type_admission (ReplayGraph.type_of graph node))
-        (ReplayGraph.block_reachable graph nodes)
-      val conclusion = ReplayGraph.representative graph target
-      val premise_terms = List.map (ReplayGraph.representative graph) premises
-      val variable_terms =
-        List.map (ReplayGraph.representative graph) (#vars proof)
-      (* Both routes use the same ordinary handler and state_define recorder.
-         Arithmetic supplies named operands, never a second proof procedure. *)
-      fun replay admit conclusion premise_terms argument_terms variable_terms =
-        let
-          val pt = graph_local_proofterm rule metadata conclusion
-            premise_terms argument_terms
-          val vars = HOLset.addList (Term.empty_tmset,variable_terms)
-          val ordinary = mk_proof
-            (Redblackmap.insert (Redblackmap.mkDict Int.compare,0,pt),vars,[],
-             #z3_version proof)
-            val produced =
-              replay_root_with_definition_occurrences_admitted
-                admit definitions ordinary
-            val theorem = #theorem produced
-            val theorem = Thm.EQ_MP
-              (Thm.ALPHA (Thm.concl theorem) conclusion) theorem
-        in {theorem=theorem,definitions= #definitions produced,
-            asserted= #asserted produced,
-            translation_definitions= #translation_definitions produced} end
-      (* Output definitions are admitted before graph import/type/ground
-         operations, including arithmetic schema realization. The bounded
-         handler has already run; unknown definitions are not pre-admitted. *)
-      fun admitted_term term =
-        let fun walk ([],_) = ()
-              | walk (term :: rest,count) =
-                  if count >= limit then raise Conv.UNCHANGED
-                  else if Term.is_comb term then
-                    let val (left,right) = Term.dest_comb term in
-                      walk (left :: right :: rest,count+1) end
-                  else if Term.is_const term orelse Term.is_var term then
-                    walk (rest,count+1)
-                  else raise Conv.UNCHANGED
-        in walk ([term],0) end
-      fun admitted_result theorem recorded premise_terms known_terms =
-        let
-          val available = HOLset.addList (Term.empty_tmset,
-            recorded @ premise_terms)
-          val _ = if HOLset.isSubset (Thm.hypset theorem,available) then () else
-            raise ERR "graph_bounded_recorded_local_law"
-              "legacy handler retained an unrecorded hypothesis"
-          val _ = List.app admitted_term recorded
-          val known = Term.FVL known_terms Term.empty_tmset
-        in List.app (fn term => if HOLset.isSubset
-            (Term.FVL [term] Term.empty_tmset,known) then ()
-            else raise Conv.UNCHANGED) recorded end
-      val argument_nodes = List.map #node arguments
-      val argument_arity = length argument_nodes
-      val arithmetic = graph_named_law (fn _ => ()) graph rule
-        (target :: premises @ argument_nodes)
-      val (theorem,recorded,named_definitions) = if arithmetic then
-        let
-          val count = ref 0
-          val arity = 1 + List.length premises
-          val variables = graph_arithmetic_variables (fn _ => ()) graph
-            (target :: premises @ argument_nodes) (#vars proof)
-          fun procedure admit terms =
-            let
-              val operands = List.take (terms,arity)
-              val premise_terms = tl operands
-              val produced = replay admit (hd operands) premise_terms
-                (List.take (List.drop (terms,arity),argument_arity))
-                (List.drop (terms,arity+argument_arity))
-              val theorem = #theorem produced
-              val recorded = #definitions produced
-              val _ = admitted_result theorem recorded premise_terms terms
-              (* Match the recorded import's primitive-Type gate BEFORE
-                 the adapter constructs graph nodes for these definitions. *)
-              fun admit_types term =
-                (SmtWordGraph.admit_primitive_type type_admission
-                   (Term.type_of term);
-                 if Term.is_comb term then
-                   let val (left,right) = Term.dest_comb term
-                   in admit_types left;admit_types right end else ())
-              val _ = List.app admit_types recorded
-              val _ = count := List.length recorded
-              (* The recorded caller requires ALL premise ports, even unused
-                 ones. Definition occurrence order and duplicates also stay. *)
-            in List.foldr (fn (term,result) => Thm.DISCH term result)
-                 theorem (recorded @ premise_terms) end
-          val inputs = target :: premises @ argument_nodes @ variables
-          val result = graph_named_prover (fn _ => ()) graph inputs
-            graph scope
-            {inputs = inputs,
-             template_limit = limit,observe = fn _ => (),
-             procedure = procedure}
-          (* Read transported definition nodes from the checked result, not
-             by reimporting native names, which could merge graph identities. *)
-          fun definitions_of 0 _ = []
-            | definitions_of n node =
-                (case ReplayGraph.view graph node of
-                   ReplayGraph.Application (part,tail) =>
-                     (case ReplayGraph.view graph part of
-                        ReplayGraph.Application (head,antecedent) =>
-                          (case ReplayGraph.view graph head of
-                             ReplayGraph.Constant _ =>
-                               if Term.same_const
-                                   (ReplayGraph.representative graph head)
-                                   boolSyntax.implication then
-                                 antecedent :: definitions_of (n-1) tail
-                               else raise Conv.UNCHANGED
-                           | _ => raise Conv.UNCHANGED)
-                      | _ => raise Conv.UNCHANGED)
-                 | _ => raise Conv.UNCHANGED)
-          val nodes = definitions_of (!count) (#node result)
-          val recorded = List.map (ReplayGraph.representative graph) nodes
-          val theorem = List.foldl (fn (term,result) =>
-            Thm.MP result (Thm.ASSUME term)) (#theorem result)
-              (recorded @ premise_terms)
-        in (theorem,recorded,SOME nodes) end
-      else
-        let val produced = replay (SmtDatatypeProve.default_admission ())
-              conclusion premise_terms
-              (List.map (ReplayGraph.representative graph) argument_nodes)
-              variable_terms
-        in (#theorem produced,#definitions produced,NONE) end
-      val _ = admitted_result theorem recorded premise_terms
-        (conclusion :: premise_terms @ variable_terms)
-      (* No fresh variable authority. Bind only the original actual parsed
-         solver-variable nodes; ordinary Source variables keep their role. *)
-      val known = List.foldl (fn (node,set) =>
-        Term.FVL [ReplayGraph.representative graph node] set)
-        Term.empty_tmset (law :: #vars proof)
-      val _ = List.app (fn term => if HOLset.isSubset
-        (Term.FVL [term] Term.empty_tmset,known)
-        then () else raise Conv.UNCHANGED) recorded
-      val original_nodes = case named_definitions of SOME nodes => nodes
-        | NONE =>
-            let
-              val child = ReplayGraph.new_scope graph scope
-                (List.map (fn node =>
-                  (ReplayGraph.representative graph node,node)) (#vars proof))
-              fun import () =
-                let
-                  val plans =
-                    ReplayGraph.plan_imports graph child limit recorded
-                  val _ = List.app (fn plan => List.app
-                    (SmtWordGraph.admit_primitive_type type_admission)
-                    (ReplayGraph.import_types plan)) plans
-                  val imported = List.map ReplayGraph.execute_import plans
-                  val rehomed = List.map
-                    (ReplayGraph.rehome graph scope o #node) imported
-                in List.map #node rehomed end
-              val nodes = import () handle error =>
-                ((ReplayGraph.close_scope graph child handle _ => ());
-                 raise error)
-              val _ = ReplayGraph.close_scope graph child
-            in nodes end
-      val actual_law = SmtReplayRules.implication graph scope
-        (original_nodes @ premises) target
-      val exact = Thm.EQ_MP (Thm.ALPHA (Thm.concl theorem) conclusion) theorem
-      val conditional = List.foldr (fn (term,theorem) =>
-        Thm.DISCH term theorem) exact (recorded @ premise_terms)
-      val aligned = Thm.EQ_MP (Thm.ALPHA (Thm.concl conditional)
-        (ReplayGraph.representative graph actual_law)) conditional
-    in if List.null (Thm.hyp aligned) then
-         SOME {definitions = original_nodes,theorem = aligned}
-       else NONE end
-    handle Conv.UNCHANGED => NONE
-
   fun check_graph_proof_with_definitions definitions graph scope
       args =
     with_def_axiom_cache_boundary
@@ -12550,25 +12011,6 @@ in
              local_law = graph_bounded_local_law graph definitions proof,
              nnf = graph_bounded_nnf graph})))
       args
-
-  fun check_recorded_graph_translation_packet recorded
-      {sources,template_limit} =
-    let
-      val packet = Z3_GraphProofParser.recorded_packet recorded
-      val graph = SmtLib_GraphProof.graph packet
-      val scope = SmtLib_GraphProof.scope packet
-      val proof = SmtLib_GraphProof.proof packet
-      val definitions =
-        Z3_GraphProofParser.recorded_translation_definitions recorded
-    in with_def_axiom_cache_boundary
-      (SmtResource.with_e0_invocation (with_e0_replay_boundary
-        (fn () => Z3_GraphProofReplay.check_proof_with_recorded_definitions_using
-          graph scope {sources = sources,proof = proof,
-            template_limit = template_limit,
-            local_law = graph_bounded_local_law graph definitions proof,
-            recorded_law = graph_bounded_recorded_local_law
-              graph scope template_limit definitions proof,
-            nnf = graph_bounded_nnf graph}))) () end
 
 end  (* local *)
 

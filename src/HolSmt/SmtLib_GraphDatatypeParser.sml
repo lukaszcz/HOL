@@ -5,10 +5,6 @@ struct
   structure F = SmtLib_GraphFrontend
   structure P = SmtLib_Parser
   structure R = SmtLib_GraphTheories
-  fun sort_dictionary_from_types types =
-    Redblackmap.foldl (fn (ty,token,dictionary) =>
-      Redblackmap.insert (dictionary,token,[SmtLib_Theories.K_zero_zero ty]))
-      (Redblackmap.mkDict String.compare) types
 
   fun install_with_policy
       {limits:SmtReplayResourcePolicy.recipe_policy,error}

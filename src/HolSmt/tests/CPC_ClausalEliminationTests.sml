@@ -248,11 +248,10 @@ struct
 
   fun graph_options graph scope bindings : F.options =
     {graph=graph,scope=scope,logic="ALL",sources=bindings,
-     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,
      import_limit=4096,literal_limit=4096,binder_limit=4096,
      recipe_limits={template_limit=4096,index_limit=4096,
-       operand_limit=4096,token_limit=4096},
-     special=fn _ => fn _ => NONE,ascribed=fn _ => fn _ => fn _ => NONE}
+       operand_limit=4096,token_limit=4096}}
 
   (* The text with each symbol of [names] replaced by its declared token. *)
   fun rename names text =

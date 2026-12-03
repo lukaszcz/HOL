@@ -106,8 +106,6 @@ struct
 
   fun literals (Clause {literals,...}) = literals
   fun proof (Clause {proof,...}) = proof
-  fun contains literal (Clause {block,graph,compact,...}) =
-    C.contains (compact_literal graph block literal) compact
 
   fun same_literal ({atom = left,negative = l} : literal)
       ({atom = right,negative = r} : literal) = left = right andalso l = r
@@ -157,17 +155,6 @@ struct
     in Clause {block = block,graph = graph,scope = scope,literals = literals,
       compact = compact,proof = edge,layout = layout} end
 
-  fun resolve pivot (first as Clause {block,graph,compact,...})
-      (second as Clause {compact = next,...}) =
-    Option.map (finish first (literals first @ literals second)
-      [first,second] NONE)
-      (C.resolve (compact_literal graph block pivot) compact next)
-  fun resolve_or_weaken pivot
-      (first as Clause {block,graph,compact,...})
-      (second as Clause {compact = next,...}) =
-    finish first (literals first @ literals second) [first,second] NONE
-      (C.resolve_or_weaken (compact_literal graph block pivot) compact next)
-
   fun to_target (target as Occurrences {literals,...})
       (clause as Clause {block,literals = source_literals,...}) =
     let
@@ -193,9 +180,6 @@ struct
             else NONE
         | NONE => NONE
     end
-
-  fun factor (source as Clause {compact,...}) =
-    finish source (literals source) [source] NONE (C.factor compact)
 
   fun resolve_chain {pivots,premises,target} =
     case premises of
@@ -281,8 +265,7 @@ struct
 
   (* Factory owns one action. An alias remains one literal in tree;
      expanded is separate actual target-only constructor evidence. *)
-  fun po_discover_role unit_atom expand_target expected frame
-      (term:F.term)=
+  fun po_discover expand_target expected frame (term:F.term)=
     ((let
         val graph= #graph(Scope.description_with_policy_for expected frame)
         val target= #node term
@@ -332,7 +315,7 @@ struct
                     (!semantic_memo,key,tree)
               in tree end
           end
-        val {literal_node,recorded,semantic}=SmtReplayNamedClause.discover
+        val {recorded,semantic}=SmtReplayNamedClause.discover
           {node=node,is_constant=is_constant,operands=operands,
            need_constructor=need_constructor,same_node=op =,
            occurrence_node=Parser.construction_value,root=policy_tree_root,
@@ -345,10 +328,7 @@ struct
               val entries=case entries of [_]=>
                     if is_constant boolSyntax.F target then []else entries
                 | _=>entries
-              val(tree,literals)=if unit_atom then
-                  let val(tree,value)=literal_node target
-                  in(tree,[value])end
-                else recorded entries target
+              val(tree,literals)=recorded entries target
               val expanded=if expand_target then SOME(semantic target)
                 else NONE
           in PolicyOccurrences{root=target,tree=tree,expanded=expanded,
@@ -357,16 +337,12 @@ struct
     in W.with_step expected build end)
      handle primary=>(W.close expected;raise primary))
 
-  fun po_discover expand_target expected frame term=
-    po_discover_role false expand_target expected frame term
-
   fun discover_recorded_with_policy expected frame term=
     po_discover false expected frame term
   fun discover_target_with_policy expected frame term=
     po_discover true expected frame term
 
   fun roots_with_policy_for saved= #roots(po_data saved)
-  fun recorded_with_policy_for saved= #literals(po_data saved)
 
   datatype policy_clause=PolicyClause of
     {block:P.block,occurrences:policy_occurrences,edge:P.edge}
@@ -396,105 +372,6 @@ struct
   fun execute_resolution_with_policy expected(PolicyResolution plan)=
     ((W.with_step expected(fn()=>
         P.execute_unit_resolution_with_policy expected plan))
-     handle primary=>(W.close expected;raise primary))
-
-  (* Distinct Boolean tags model compact named syntax, not equality of
-     original semantic Terms. Node keys denote authentic typed names only. *)
-  datatype policy_raw_occurrences=PolicyRawOccurrences of
-    {head:policy_occurrences,units:policy_occurrences list,
-     target:policy_occurrences,fallbacks:P.policy_clause_tree list,
-     roots:G.node list,names:G.node list}
-  fun raw_data(PolicyRawOccurrences data)=data
-
-  fun discover_raw_resolution_with_policy expected frame
-      {head,units,target}=
-    ((let
-        val graph= #graph(Scope.description_with_policy_for expected frame)
-        (* These factories own separate actions. No caller action encloses
-           them; the following metadata phase has no external callback. *)
-        val first=discover_recorded_with_policy expected frame head
-        val rest=List.map(po_discover_role true false expected frame)units
-        val wanted=discover_target_with_policy expected frame target
-        val tokens=first::wanted::rest
-        fun tick()=W.spend_policy expected 1
-        fun fail text=raise ERR "raw_resolution" text
-        fun metadata()=
-          let
-            val roots=ref(List.concat(List.map
-              (fn saved=> #roots(po_data saved))tokens))
-            val names=ref(List.concat(List.map
-              (fn saved=> #names(po_data saved))tokens))
-            val remember_name=node_inventory tick names
-            val remember_root=node_inventory tick roots
-            fun own node=(tick();remember_name node)
-            fun boolean node=
-              (own node;if Type.compare(G.type_of graph node,Type.bool)=EQUAL
-                then ()else fail "non-Boolean dictionary key")
-            fun constructor node=
-              (own node;
-               remember_root node;
-               case G.view graph node of G.Constant _=>()
-                 | G.Application(operator,operand)=>
-                     (own operand;constructor operator)
-                 | _=>fail "fallback lacks actual constructor spine")
-            fun constant wanted node=
-              (boolean node;case G.view graph node of G.Constant _=>
-                 Term.same_const(G.representative graph node)wanted
-               | _=>false)
-            fun operands wanted arity node=
-              let fun walk current arguments=
-                    (own current;case G.view graph current of
-                        G.Application(operator,operand)=>
-                          (own operand;walk operator(operand::arguments))
-                      | G.Constant _=>
-                          if Term.same_const(G.representative graph current)
-                              wanted andalso List.length arguments=arity
-                            then SOME arguments else NONE
-                      | _=>NONE)
-              in walk node []end
-            val reversed_fallbacks=SmtReplayRawClause.discover
-              {tick=tick,error=ERR "raw_resolution",
-               boolean=boolean,constructor=constructor,constant=constant,
-               operands=operands,node_key=G.node_id,
-               compare_node=fn(x,y)=>Int.compare(G.node_id x,G.node_id y),
-               compare_key=Int.compare,compare_ordinal=IntInf.compare,
-               root=policy_tree_root,
-               view=fn tree=>case tree of
-                   P.PolicyClauseFalse node=>
-                     SmtReplayNamedClause.ClauseFalse node
-                 | P.PolicyClauseLiteral data=>
-                     SmtReplayNamedClause.ClauseLiteral data
-                 | P.PolicyClauseOr data=>SmtReplayNamedClause.ClauseOr data,
-               literal=P.PolicyClauseLiteral,
-               disjunction=P.PolicyClauseOr,
-               copy=fn()=>(),write=fn()=>()}
-              {head=fn()=> #tree(po_data first),units=rest,
-               unit_tree=fn saved=> #tree(po_data saved),
-               target=fn()=>
-                 case #expanded(po_data wanted)of SOME tree=>tree
-                   | NONE=>fail "actual target expansion missing"}
-          in PolicyRawOccurrences{head=first,units=rest,target=wanted,
-            fallbacks=List.rev reversed_fallbacks,roots= !roots,names= !names}
-          end
-    in W.with_step expected metadata end)
-     handle primary=>(W.close expected;raise primary))
-
-  fun raw_roots_with_policy_for saved= #roots(raw_data saved)
-
-  fun prepare_raw_resolution_with_policy expected block saved
-      {premises,check_type}=
-    ((W.with_step expected(fn()=>
-        let val data=raw_data saved
-            fun source(occurrences,edge)=
-              PolicyClause{block=block,occurrences=occurrences,edge=edge}
-            val clauses=ListPair.mapEq source(#head data:: #units data,
-              premises)
-            val wanted=po_data(#target data)
-        in PolicyResolution(P.prepare_raw_unit_resolution_with_policy
-             expected block
-             {premises=List.map pc_input clauses,target= #tree wanted,
-              target_expanded= #expanded wanted,fallbacks= #fallbacks data,
-              check_type=check_type})end))
      handle primary=>(W.close expected;raise primary))
 
 end

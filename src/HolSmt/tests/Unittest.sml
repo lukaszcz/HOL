@@ -8972,8 +8972,6 @@ let
         "term:" ^ smt_name ^ ":" ^ Int.toString arity ^ ":" ^
         String.concatWith "," domain_sorts ^ ":" ^ range_sort ^ ":" ^
         declaration
-    | SmtLib.DefinitionRecord {smt_name, sort, definition, ...} =>
-        "def:" ^ smt_name ^ ":" ^ sort ^ ":" ^ definition
     | SmtLib.EncodedSymbol {smt_symbol, arity, ...} =>
         "sym:" ^ smt_symbol ^ ":" ^ Int.toString arity
     | SmtLib.HOLTheoryEncoding {feature, smt_theory, notes, ...} =>
@@ -35636,36 +35634,6 @@ let
        List.all (fn hypothesis => List.exists (ptr hypothesis) expected)
          (Thm.hyp theorem) andalso clean theorem)
 
-  fun resolution depth reverse =
-    let
-      val graph = G.new () val scope = G.root_scope graph
-      val p = source graph scope "clause_p"
-      val q = source graph scope "clause_q"
-      val r = source graph scope "clause_r"
-      val disjunction = G.constant graph scope boolSyntax.disjunction
-      fun grow 0 node = node
-        | grow count node = grow (count-1)
-            (G.application graph scope
-              (G.application graph scope (disjunction,node),node))
-      val atom = grow depth p
-      val first = C.discover graph scope [pos atom,pos q]
-      val second = C.discover graph scope [neg atom,pos r]
-      val target = C.discover graph scope
-        (if reverse then [pos r,pos q] else [pos q,pos r])
-      val block = freeze graph scope [target] [first,second]
-      val left = C.from_source block first (P.source block 0)
-      val right = C.from_source block second (P.source block 1)
-      val result = if reverse then C.resolve (neg atom) right left
-        else C.resolve (pos atom) left right
-      val resolved = case result of SOME clause => clause
-        | NONE => fail "recorded graph pivot declined"
-      val _ = ensure "compound atom was flattened by resolution"
-        (List.length (C.literals resolved) = 2)
-      val theorem = P.realize block (C.root target)
-        (C.to_target target resolved)
-      val expected = List.map (G.representative graph o C.root) [first,second]
-    in check graph target expected theorem end
-
   fun alignment () =
     let
       val graph = G.new () val scope = G.root_scope graph
@@ -35807,10 +35775,6 @@ let
         (C.to_target target weakened)
     in check graph target [G.representative graph (C.root first)] theorem end
 
-  val _ = tprint "Graph clauses resolve exact compound literals and both pivots"
-  val _ = List.app (fn (depth,reverse) => resolution depth reverse)
-    [(0,false),(0,true),(80,false),(80,true)]
-  val _ = OK ()
   val _ = tprint "Graph clause factoring, weakening and strengthening checks"
   val _ = alignment ()
   val _ = OK ()

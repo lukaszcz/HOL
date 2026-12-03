@@ -13,11 +13,6 @@ sig
      congruence:'edge list -> 'edge,equality_mp:'edge list -> 'edge,
      conjunction:'edge list -> 'edge,conjunct_left:'edge list -> 'edge,
      error:string -> exn}
-  (* Each supplied proof concludes the equality between its two named
-     endpoints. No synthetic PV wrapper is used. *)
-  val assemble_with_equations : (('node * 'node) * 'edge) list ->
-    ('node,'edge) operations ->
-    {rule:string,target:'node,premises:('node * 'edge) list} -> 'edge
   val assemble : ('node,'edge) operations ->
     {rule:string,target:'node,premises:('node * 'edge) list} -> 'edge
 end

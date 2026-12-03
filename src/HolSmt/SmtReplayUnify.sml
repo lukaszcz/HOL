@@ -22,10 +22,6 @@ struct
   fun roots (Result {roots,...}) = roots
   fun context (Result {context,...}) = context
   fun proofs (Result {proofs,...}) = proofs
-  fun projection (Result {projections,...}) index =
-    if index >= 0 andalso index < Vector.length projections then
-      Vector.sub (projections,index)
-    else raise ERR "projection" "unknown dependency leaf"
   fun pair_compare ((a,b),(c,d)) =
     case Int.compare (a,c) of EQUAL => Int.compare (b,d) | order => order
 

@@ -1,10 +1,8 @@
 signature SmtReplaySchemaBuilder =
 sig
   type context
-  val new_context : unit -> context
   val new_recent_context : unit -> context
   val application : context -> Term.term * Term.term -> Term.term
-  val stats_for_test : context -> {entries:int, retained_nodes:int}
   (* One synchronous traversal with a stable resolver and declaration
      lifetime. Only completed physical IDs are retained. *)
   val node_ids_for_call : (Term.term -> int) -> Term.term -> int

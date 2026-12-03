@@ -40,9 +40,6 @@ struct
        "and acyclicity lemmas; conclusion=" ^
        Library.term_to_string t)
 
-  fun add_ty ty tys = if List.exists (fn ty' => ty' = ty) tys then tys
-                      else ty :: tys
-
   local
     fun closure_for initial =
       let
@@ -1359,19 +1356,10 @@ struct
     SmtResource.max_bv_replay_term_nodes
   fun datatype_prove_with_admission admit t =
     #prove (checked_procedures admit) t
-  fun datatype_prove t = datatype_prove_with_admission (default_admission ()) t
   fun datatype_prove_without_metis_with_admission admit t =
     #prove_without_metis (checked_procedures admit) t
   fun datatype_prove_generalizing_with_admission admit t =
     #prove_generalizing (checked_procedures admit) t
-  fun datatype_simp_prove t =
-    #simp (checked_procedures (default_admission ())) t
-  fun exhaustiveness_prove t =
-    #exhaustiveness (checked_procedures (default_admission ())) t
-  fun acyclicity_prove t =
-    #acyclicity (checked_procedures (default_admission ())) t
-  fun metis_datatype_prove t =
-    #metis (checked_procedures (default_admission ())) t
   fun datatype_consequence_prove (assumptions,conclusion) =
     #consequence (checked_procedures (default_admission ()))
       (assumptions,conclusion)
@@ -1413,9 +1401,5 @@ struct
           val r_thm = normalize r
         in Normalized (l_thm, r_thm) end
     end
-  fun datatype_split_terms t =
-    #split_terms (checked_procedures (default_admission ())) t
-  fun datatype_fragment_admits t =
-    #fragment (checked_procedures (default_admission ())) t
 
 end

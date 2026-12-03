@@ -24,11 +24,9 @@ struct
   fun options (limits : limits) graph scope
       (translation : SmtLib.translation) : SmtLib_GraphFrontend.options =
     {graph = graph,scope = scope,logic = #logic translation,sources = [],
-     sorts = Redblackmap.mkDict String.compare,binder_lists = [],
+     sorts = Redblackmap.mkDict String.compare,
      import_limit = #import_limit limits,literal_limit = #literal_limit limits,
-     binder_limit = #binder_limit limits,recipe_limits = #recipe_limits limits,
-     special = fn _ => fn _ => NONE,
-     ascribed = fn _ => fn _ => fn _ => NONE}
+     binder_limit = #binder_limit limits,recipe_limits = #recipe_limits limits}
 
   fun run limits translation (assumptions,goal) parse replay input =
     let
@@ -558,12 +556,11 @@ struct
       ({construction_limits,...}:policy_request) graph scope
       (translation:SmtLib.translation):SmtLib_GraphFrontend.policy_options=
     {graph=graph,scope=scope,logic= #logic translation,sources=[],
-     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,
      import_limit= #import_limit construction_limits,
      literal_limit= #literal_limit construction_limits,
      binder_limit= #binder_limit construction_limits,
-     recipe_limits= #recipe_limits construction_limits,
-     special=fn _=>fn _=>NONE,ascribed=fn _=>fn _=>fn _=>NONE}
+     recipe_limits= #recipe_limits construction_limits}
 
   fun cvc_original_with_policy_parser parse_packet expected saved
       translation version

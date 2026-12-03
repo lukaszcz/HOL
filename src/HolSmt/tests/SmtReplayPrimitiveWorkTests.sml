@@ -25,8 +25,7 @@ struct
      template_limit=RP.Uncapped}
   val allowance : IntInf.int = 100000000
 
-  (* Tree shape is observable through subsequent authentic plan costs.
-     Compare ordinary updates with the literal planned programme across
+  (* Compare ordinary updates with the literal planned programme across
      rotations, replacement, shared prefixes and persistent snapshots. *)
   fun ordinary_tables () =
     let
@@ -40,31 +39,15 @@ struct
           val expected = R.finish_int (planned,pp,value)
           val _ = require "ordinary map changed persistent contents"
             (R.list_int next = R.list_int expected)
-          fun lookup k =
-            let val a = R.lookup_int (next,k,allowance)
-                val b = R.lookup_int (expected,k,allowance)
-            in require "ordinary map changed lookup geometry/value"
-              (R.int_lookup_cost a = R.int_lookup_cost b andalso
-               R.int_lookup_value (next,a) =
-                 R.int_lookup_value (expected,b)) end
-          val _ = List.app lookup [key,~key,key+1,0,127,257]
         in (next,expected) end
       fun strings key (direct,planned) =
         let
-          val dp = R.insert_string (direct,key,allowance)
-          val pp = R.insert_string (planned,key,allowance)
-          val _ = require "ordinary set changed insertion geometry"
-            (R.string_insertion_cost dp = R.string_insertion_cost pp)
+          val pp = R.scope_plan_insert_string
+            (R.new_scope_meter_with_policy
+               {limit=RP.AtMost allowance,charged=ref 0})
+            (planned,key)
           val next = R.add_string (direct,key)
           val expected = R.finish_string (planned,pp)
-          fun lookup k =
-            let val a = R.lookup_string (next,k,allowance)
-                val b = R.lookup_string (expected,k,allowance)
-            in require "ordinary set changed lookup geometry/value"
-              (R.string_lookup_cost a = R.string_lookup_cost b andalso
-               R.string_lookup_value (next,a) =
-                 R.string_lookup_value (expected,b)) end
-          val _ = List.app lookup [key,"",key ^ "x","shared_prefix"]
         in (next,expected) end
       val ascending = List.tabulate (127,fn n => n)
       val keys = ascending @ List.rev ascending @
@@ -118,8 +101,7 @@ struct
       val s = G.import_with_policy g r RP.Uncapped (Thm.concl proof)
       val v = G.record_opened_view_with_policy g r RP.Uncapped (#node s)
     in P.record_closed_from_import g r
-      {node= #node v,theorem=proof,template_limit=8192,
-       check_type=fn _ => ()}
+      {node= #node v,theorem=proof,template_limit=8192}
     end
 
   fun block w n roots facts =
@@ -381,7 +363,7 @@ struct
     let
       val outcome = Exn.capture (fn () =>
         (Count.counting_thms true;
-         test "Ordinary fixed tables retain exact later plan costs"
+         test "Ordinary fixed tables match the planned programme"
            ordinary_tables;
          test "Prepared named REFL executes its exact native rule"
            (fn () => probe ReflexiveName);

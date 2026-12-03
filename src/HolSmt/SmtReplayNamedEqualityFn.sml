@@ -2,8 +2,6 @@
    caller-owned port. *)
 signature SmtReplayNamedEqualityInput =
 sig
-  type proof
-  val concl : proof -> Term.term
 end
 
 functor SmtReplayNamedEqualityFn (Native:SmtReplayNamedEqualityInput) =

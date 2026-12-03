@@ -274,10 +274,6 @@ fun prove_vector clauses = Refuted (refute clauses)
   handle Satisfiable witness => Model witness
        | Decline => Unknown;
 
-fun prove clauses =
-  if Array.length clauses > clause_limit then Unknown
-  else prove_vector (Array.vector clauses);
-
 fun prove_clauses clauses =
   let val count = Array.length clauses in
     if count > clause_limit then Unknown

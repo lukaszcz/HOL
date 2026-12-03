@@ -6,8 +6,6 @@ sig
     SmtReplayWrapperSession.session
   val discover : SmtReplayWrapperSession.session ->
     (SmtReplaySource.sources -> SmtLib_GraphPreprocess.validation) -> unit
-  val prepare : SmtReplaySource.sources -> Abbrev.goal ->
-    SmtLib_GraphPreprocess.validation -> SmtReplayWrapperSession.session
 
   (* Replay, check the original result while its scope is live, then retire
      that exact scope. The caller retains the session for late immutable
@@ -35,13 +33,6 @@ sig
     {proof : Z3_GraphProofParser.proof,template_limit : int,
      local_law : Z3_GraphProofReplay.local_request -> Thm.thm option,
      nnf : Z3_GraphProofReplay.nnf_request -> Thm.thm option} -> Thm.thm
-
-  val prove_cpc_with_clauses_and_work_using :
-    SmtReplayInvocationWork.portfolio -> SmtReplayWrapperSession.session ->
-    {proof:CPC_ProofParser.graph_proof,ordinary_limit:int,
-     template_limit:int,worker:CPC_GraphProofReplay.worker,
-     clause_worker:CPC_GraphProofReplay.clause_worker,
-     force_worker:CPC_GraphProofReplay.worker option} -> Thm.thm
   val prove_cpc_admitted_with_clauses_and_work_using :
     SmtReplayInvocationWork.portfolio -> SmtReplayWrapperSession.session ->
     {proof:CPC_ProofParser.graph_proof,ordinary_limit:int,

@@ -48,8 +48,6 @@ sig
   val context : result -> Term.term
   val proofs : result ->
     ((SmtReplayGraph.node * SmtReplayGraph.node) * Thm.thm) list
-  (* Exact dependency leaf projection from the recorded split tree. *)
-  val projection : result -> int -> Thm.thm
 
   (* Results contain only compact theorems. The caller must independently
      discharge solver assignment obligations and close constructor facts

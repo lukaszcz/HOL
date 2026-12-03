@@ -9,15 +9,11 @@ sig
      an aggregate resource or theorem-authority grant. *)
   val discover : session ->
     (SmtReplaySource.sources -> SmtLib_GraphPreprocess.validation) -> unit
-  val prepare : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    SmtReplaySource.sources -> Abbrev.goal ->
-    SmtLib_GraphPreprocess.validation -> session
   val graph : session -> SmtReplayGraph.graph
   val scope : session -> SmtReplayGraph.scope
   val sources : session -> SmtReplaySource.sources
   val preprocessing : session -> SmtLib_GraphPreprocess.validation
   val processed_goal : session -> Abbrev.goal
-  val roots : session -> SmtReplayGraph.node list
   val begin_replay : session -> unit
   (* Only an exact original-goal theorem with canonical permitted Hyp may
      enter this boundary. Processed-goal theorems are not accepted. *)
@@ -46,8 +42,6 @@ sig
     (SmtReplaySource.sources -> SmtLib_GraphPreprocess.validation) -> unit
   val preprocessing_with_policy : SmtReplayInvocationWork.portfolio ->
     session -> SmtLib_GraphPreprocess.validation
-  val processed_goal_with_policy : SmtReplayInvocationWork.portfolio ->
-    session -> Abbrev.goal
   val audit_with_policy : SmtReplayInvocationWork.portfolio -> session ->
     Abbrev.goal -> Thm.thm -> unit
 end

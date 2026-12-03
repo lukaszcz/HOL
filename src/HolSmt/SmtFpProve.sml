@@ -371,8 +371,6 @@ struct
       end
     else tier2_bv_prove t
 
-  val word_circuit_prove = word_circuit_prove_with tier2_word_graph_prove
-
   val tier2_case_id = "tier2-atom"
   val packed_bits_case_id = "tier2-packed-bits"
 
@@ -441,9 +439,6 @@ struct
            SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes t;
          definition_bitblast_uncapped_with word_prover definitions t)) t
 
-  val definition_bitblast_prove =
-    definition_bitblast_prove_with tier2_word_graph_prove
-
   fun tier2_bitblast_uncapped decompositions t =
   let
     val decomposition_thms = List.map
@@ -473,9 +468,6 @@ struct
           (SmtResource.check_nodes tier2_case_id SmtResource.term_nodes_up_to
              SmtResource.max_bitblast_term_nodes t;
            tier2_bitblast_uncapped decompositions t)) t
-
-  fun tier2_bitblast_prove t =
-    tier2_bitblast_prove_with_decompositions [] t
 
   fun mentions_to_real t =
     dag_contains "fp-to-real-domain"
@@ -734,9 +726,6 @@ struct
       (trace_rung ("declined=" ^ name);
        continuation ())
 
-  fun next_rung prover t continuation =
-    next_named_rung "external" prover t continuation
-
   fun fp_prove_with_context_mode symbolic_prover arith_prove
       eligible_decompositions all_decompositions t =
     let
@@ -795,13 +784,5 @@ struct
   fun fp_prove_with_decompositions_and_arith arith_prove decompositions =
     fp_prove_with_context_mode symbolic_arithmetic_prove arith_prove
       decompositions decompositions
-
-  fun no_arith_prove _ =
-    raise ERR "no_arith_prove" "no arithmetic prover was supplied"
-
-  fun fp_prove_with_decompositions decompositions =
-    fp_prove_with_decompositions_and_arith no_arith_prove decompositions
-
-  fun fp_prove t = fp_prove_with_decompositions [] t
 
 end

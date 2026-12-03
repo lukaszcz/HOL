@@ -1352,7 +1352,6 @@ struct
   fun seq_contextual_prove_with_admission admit =
     #contextual (checked_procedures admit)
   fun seq_prove t = #prove (default ()) t
-  fun seq_contextual_prove context t = #contextual (default ()) context t
   fun concat_length_prove t = #concat_length (default ()) t
   fun unit_empty_prove t = #unit_empty (default ()) t
   fun access_prove t = #access (default ()) t

@@ -82,7 +82,7 @@ struct
     P.construction_value (#1 (sourced_with_policy cfg get_token dictionaries))
   fun policy_dictionaries backend solver =
     literals backend (#dictionaries
-      (R.select_with_policy backend policy (fn _ => NONE)
+      (R.select_with_policy backend policy
         {logic=logic solver,solver=SOME solver}))
   fun int_dictionaries backend solver =
     literals backend (#dictionaries (R.select backend limits
@@ -153,18 +153,15 @@ struct
      policy=if solver="Z3" then F.Z3 else F.CPC,reserved_names=[]}
   fun frontend_options graph solver : F.options =
     {graph=graph,scope=G.root_scope graph,logic=logic solver,sources=[],
-     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,
      import_limit=maximum,literal_limit=maximum,binder_limit=maximum,
-     recipe_limits=limits,special=fn _ => fn _ => NONE,
-     ascribed=fn _ => fn _ => fn _ => NONE}
+     recipe_limits=limits}
   fun frontend_policy_options_at recipe_limits graph solver
       : 'a F.constructed_policy_options =
     {graph=graph,scope=G.root_scope graph,logic=logic solver,sources=[],
-     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,
      import_limit=policy_maximum,literal_limit=policy_maximum,
-     binder_limit=policy_maximum,recipe_limits=recipe_limits,
-     special=fn _ => fn _ => NONE,
-     ascribed=fn _ => fn _ => fn _ => NONE}
+     binder_limit=policy_maximum,recipe_limits=recipe_limits}
   fun frontend_policy_options graph solver =
     frontend_policy_options_at policy graph solver
   fun graph_session graph exact solver =
@@ -254,7 +251,7 @@ struct
       fun dictionaries backend exact =
         let
           val (_,dictionary) = if exact then #dictionaries
-              (R.select_with_policy backend policy (fn _ => NONE)
+              (R.select_with_policy backend policy
                 {logic="HO_ALL",solver=SOME "cvc5"})
             else #dictionaries (R.select backend limits
               {logic="HO_ALL",solver=SOME "cvc5"})
@@ -320,7 +317,7 @@ struct
       val native = List.foldl Library.extend_dict native entries
       fun dictionaries backend exact =
         let val (_,dictionary) = if exact then #dictionaries
-              (R.select_with_policy backend policy (fn _ => NONE)
+              (R.select_with_policy backend policy
                 {logic="ALL",solver=SOME "Z3"})
             else #dictionaries (R.select backend limits
               {logic="ALL",solver=SOME "Z3"})
@@ -835,7 +832,7 @@ struct
         let
           val text=family n
           val (_,dictionary)= #dictionaries
-            (R.select_with_policy backend policy (fn _ => NONE)
+            (R.select_with_policy backend policy
               {logic="HO_ALL",solver=SOME "cvc5"})
           val dictionary=List.foldl Library.extend_dict dictionary
             [("dup",adapt backend duplicate),("as",adapt backend ascribe)]
@@ -904,7 +901,7 @@ struct
                   val frame=B.root backend
                   val (sorts,dictionary)= #dictionaries
                     (if exact then R.select_with_policy
-                       backend policy (fn _ => NONE)
+                       backend policy
                        {logic=logic "cvc5",solver=SOME "cvc5"}
                      else R.select backend limits
                        {logic=logic "cvc5",solver=SOME "cvc5"})
@@ -1228,7 +1225,7 @@ struct
       val {solver,entry,token,indices,arguments,result_type,...}=sample
       val frame=B.root backend
       val (_,dictionary)= #dictionaries
-        (if exact then R.select_with_policy backend policy (fn _ => NONE)
+        (if exact then R.select_with_policy backend policy
            {logic=logic solver,solver=SOME solver}
          else R.select backend limits {logic=logic solver,solver=SOME solver})
       (* Pin the exact selected overload: a successful sibling must not

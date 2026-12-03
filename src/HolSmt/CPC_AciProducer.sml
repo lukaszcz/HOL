@@ -12,7 +12,6 @@
 structure CPC_AciProducer =
 struct
   open HolKernel
-  val ERR = Feedback.mk_HOL_ERR "CPC_AciProducer"
   val maximum = SmtResource.max_skeleton_replay_dag_nodes
   exception Declined
 
@@ -259,6 +258,4 @@ struct
             in SOME {template=template,operands=operands,theorem=theorem}
             end
     in work () end
-
-  val produce = produce_with Thm.INST
 end

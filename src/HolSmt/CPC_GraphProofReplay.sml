@@ -1,12 +1,9 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 structure CPC_GraphProofReplay :> CPC_GraphProofReplay =
 struct
-  local open CPC_GraphNativeReservation in end
-  local open CPC_GraphOwnedResult SmtReplayResolve in end
-  exception OwnedEndpointAdapter = CPC_GraphOwnedResult.Adapter
   open SmtReplayGraph SmtReplayProof SmtReplaySource SmtReplayClause
        SmtReplayRules SmtReplayCanonGraph SmtLib_GraphFrontend
-       CPC_ProofParser CPC_Proof SmtRegLanProve SmtReplaySupport
+       CPC_ProofParser CPC_Proof SmtRegLanProve
   structure G = SmtReplayGraph
   structure P = SmtReplayProof
   structure C = SmtReplayClause
@@ -25,25 +22,11 @@ struct
   type clause_worker = CPC_Proof.step * CPC_Proof.located_term list ->
     {theorem:Thm.thm,located:CPC_Proof.located_term,
      clause:SmtClause.owned_witness option}
-  datatype producer_origin_gap = OriginTemplateQuota | OriginHypAlignment
-  type producer_origin =
-    {serial : int,target : SmtReplayGraph.node,
-     equation : SmtReplayGraph.node * SmtReplayGraph.node,
-     law_node : SmtReplayGraph.node,law : Thm.thm,
-     checked_local_law : Thm.thm,
-     premises : {index : int,node : SmtReplayGraph.node,
-                 command_occurrence : int option} list,
-     actual_hypotheses : int list,
-     support_indices : (int * int) list,
-     support : SmtReplaySupport.certificate,
-     deferred : SmtReplayGraph.node option}
   datatype worker_event =
       CommandBegin of {serial : int,command : CPC_ProofParser.graph_command}
     | CommandEnd of {serial : int,node : SmtReplayGraph.node,
                      provenance : CPC_Proof.term_provenance}
     | CheckedLocalLaw of {serial : int,law : Thm.thm}
-    | CheckedProducerOrigin of producer_origin
-    | ProducerOriginUnavailable of {serial : int,gap : producer_origin_gap}
     | ForcedBegin of {serial : int,step : CPC_Proof.step}
     | ForcedEnd of {serial : int,theorem : Thm.thm,
                     located : CPC_Proof.located_term}
@@ -51,45 +34,7 @@ struct
     | InvocationEnd
     | InvocationAbort
   type observer = worker_event -> unit
-  type observed_statistics =
-    {nodes : G.node_statistics,proofs : P.proof_statistics,
-     schemas : SmtReplayCanonGraph.schema_statistics,
-     assembly_hits : IntInf.int,assembly_misses : IntInf.int}
-  datatype assembly_observation = AssemblyObservation of
-    {graph : G.graph,hits : IntInf.int ref,misses : IntInf.int ref}
-  val assembly_observation =
-    ThreadCell.new (fn () => (NONE : assembly_observation option))
-  fun observe_assembly graph hit = case !(assembly_observation ()) of NONE => ()
-    | SOME (AssemblyObservation fields) =>
-        if Portable.pointer_eq (graph,#graph fields) then
-          let val cell = if hit then #hits fields else #misses fields
-          in cell := !cell+1 end else ()
-  type direct_deferred_request =
-    {serial : int,step : CPC_Proof.step,target : G.node,
-     theorem : Thm.thm,located : CPC_Proof.located_term,
-     hypothesis : Term.term}
-  type direct_deferred = direct_deferred_request -> unit option
-  type owned_force_request =
-    {serial : int,target : SmtReplayGraph.node,step : CPC_Proof.step,
-     premises : CPC_Proof.located_term list}
-  type owned_force_worker = owned_force_request ->
-    Thm.thm * CPC_Proof.located_term
-  type completion_request =
-    {root : SmtReplayGraph.node,
-     mandatory : {serial : int,target : SmtReplayGraph.node} list}
-  type completion_result =
-    {resolution : SmtReplayResolve.resolution,contradiction : Thm.thm,
-     witnesses : {serial : int,original : SmtReplayGraph.node,
-       target : SmtReplayGraph.node,witness : Thm.thm} list}
-  type completion = completion_request -> completion_result option
-  type owned_completion_request =
-    {root : SmtReplayGraph.node,
-     mandatory : {serial : int,target : SmtReplayGraph.node} list,
-     prove : SmtReplayGraph.node -> Thm.thm}
-  type owned_completion = owned_completion_request -> completion_result option
   exception ObserverFailure of exn
-  exception NativeCompletionAdapter
-  exception OriginGap of producer_origin_gap
   type fact =
     {node : G.node, provenance : term_provenance,
      clause : C.occurrences option}
@@ -109,7 +54,6 @@ struct
     | ObligationLaw of
         {obligation : G.node,law : G.node,theorem : Thm.thm,
          selected : (G.node * Thm.thm * step list) option}
-    | NativeObligation of CPC_GraphNativeReservation.origin
     | Scope of {hypothesis : G.node, body : step}
   fun fact (Step {fact,...}) = fact
   fun serial (Step {serial,...}) = serial
@@ -210,13 +154,7 @@ struct
   fun check_contradiction_admitted_impl admitted_worker admitted_clause_worker
       {graph,scope,sources,proof : Q.graph_proof,ordinary_limit,
        template_limit,worker : worker,force_worker : worker option,
-       observer : observer,history_mode,check_type,
-       completion : completion option,
-       direct_deferred : direct_deferred option,
-       owned_force_worker : owned_force_worker option,
-       owned_completion : owned_completion option,
-       native_reservation : ({serial : int,step : Q.graph_rule_step} ->
-         CPC_GraphNativeReservation.origin option) option,
+       observer : observer,
         preprocessing : GP.validation option,
         owned_work : W.portfolio option,
         clause_worker : clause_worker option} =
@@ -242,11 +180,6 @@ struct
              if SmtResource.terminal_diagnostic_exception error then
                raise error else ())
       fun work_phase phase = work_checkpoint phase (fn () => "")
-      val extended_mode = Option.isSome completion orelse
-        Option.isSome direct_deferred orelse
-        Option.isSome owned_force_worker orelse
-        Option.isSome owned_completion orelse
-        Option.isSome native_reservation
       fun notify event = observer event
         handle error => raise ObserverFailure error
       (* Only ordinary HOL_ERR failures can enter another proof alternative.
@@ -711,14 +644,6 @@ struct
                         (G.representative graph (#node value))) theorem
                   in (exact,graph_fact graph scope (#node value)
                       (#provenance located)) end
-                else if extended_mode andalso Portable.pointer_eq
-                    (#term located,G.representative graph (#node value)) then
-                  let val (checked,located) = CPC_GraphOwnedResult.align
-                        {graph = graph,
-                         ordinary_limit = ordinary_limit,target = #node value,
-                         theorem = theorem,located = located,premises = inputs}
-                  in (checked,graph_fact graph scope (#node value)
-                      (#provenance located)) end
                 else ordinary_import ()
           val current = exact_target (#conclusion step) current
           val ordinary_hypotheses = List.map
@@ -752,28 +677,18 @@ struct
               val _ = if direct then
                   if G.dag_nodes graph [#node current] > 256 orelse
                      List.null free orelse List.exists private free then ()
-                  else if (case direct_deferred of NONE => false
-                      | SOME checked => Option.isSome (checked
-                          {serial = !counter,step = ordinary_step (),
-                           target = #node current,theorem = worker_theorem,
-                           located = worker_located,hypothesis = hypothesis}))
-                    then ()
                   else raise ERR "trust" "wrong direct deferred hypothesis"
                 else if not (List.null variables) andalso same_variables ()
                     andalso Term.aconv body target andalso
                     not (List.exists private free) then ()
                   else raise ERR "trust" "wrong universally closed obligation"
               val (obligation,transported) =
-                if extended_mode andalso direct andalso
-                    Portable.pointer_eq (hypothesis,target) then
-                  (#node current,theorem)
-                else
-                  let val source =
-                        G.import graph scope ordinary_limit hypothesis
-                      val supplied = Thm.EQ_MP (Thm.SYM (#bridge source))
-                        (Thm.ASSUME (G.representative graph (#node source)))
-                  in (#node source,
-                    Thm.MP (Thm.DISCH hypothesis theorem) supplied) end
+                let val source =
+                      G.import graph scope ordinary_limit hypothesis
+                    val supplied = Thm.EQ_MP (Thm.SYM (#bridge source))
+                      (Thm.ASSUME (G.representative graph (#node source)))
+                in (#node source,
+                  Thm.MP (Thm.DISCH hypothesis theorem) supplied) end
               val _ = if direct then () else
                 generalizations := Redblackmap.insert
                   (!generalizations,G.node_id obligation,
@@ -842,102 +757,6 @@ struct
             (Thm.ALPHA (Thm.concl closed) (G.representative graph law)) closed
           val _ = notify (CheckedLocalLaw
             {serial = !counter,law = closed})
-          fun origin () =
-            case R.equality graph (#node current) of
-              NONE => ()
-            | SOME equation =>
-            let
-              (* Exact actual kernel hypotheses select input occurrences.
-                 Preserve the full recorded inventory separately. *)
-              fun hypothesis term =
-                let fun find [] _ = raise OriginGap OriginHypAlignment
-                      | find (node :: rest) index =
-                          if Portable.pointer_eq
-                              (term,G.representative graph node)
-                          then (index,node)
-                          else find rest (index+1)
-                in find nodes 0 end
-              val (used,selected_nodes) = ListPair.unzip
-                (Listsort.sort (fn ((i,_),(j,_)) => Int.compare (i,j))
-                  (List.map hypothesis (Thm.hyp theorem)))
-              val minimal = R.implication graph scope selected_nodes
-                (#node current)
-              val expected = G.representative graph minimal
-              fun whole term =
-                case
-                  (SmtReplayImport.bounded_raw_size ordinary_limit term,
-                   SmtReplayImport.bounded_binder_size ordinary_limit term) of
-                  (SOME raw,SOME inclusive) => (raw,inclusive)
-                | _ => raise OriginGap OriginTemplateQuota
-              (* Strict pointer hypotheses and conclusion make this the
-                 exact prospective DISCH result, before any new kernel work. *)
-              val (right_raw,right_inclusive) = whole expected
-              val _ = if 3+2*right_raw <= ordinary_limit andalso
-                  3+2*right_inclusive <= ordinary_limit then ()
-                else raise OriginGap OriginTemplateQuota
-              val reachable = G.block_reachable graph
-                (minimal :: #node current :: selected_nodes)
-              val costs = List.mapPartial (fn node => case G.view graph node of
-                  G.Constant _ => SOME 5 | G.Application _ => SOME 7
-                | _ => NONE) reachable
-              val context_size = if null costs then 1 else
-                List.foldl (op +) 0 costs + 3*(length costs-1)
-              val _ = if context_size+4+3*(length selected_nodes+1) <=
-                  template_limit then () else
-                raise OriginGap OriginTemplateQuota
-              val _ = List.app (check_type o G.type_of graph) reachable
-              val conditional = List.foldr (fn (node,proof) =>
-                Thm.DISCH (G.representative graph node) proof)
-                theorem selected_nodes
-              val (left_raw,left_inclusive) = whole (Thm.concl conditional)
-              val _ = if left_raw = right_raw andalso
-                  left_inclusive = right_inclusive then () else
-                raise ERR "producer_origin" "prospective conditional changed"
-              val conditional = Thm.EQ_MP
-                (Thm.ALPHA (Thm.concl conditional) expected) conditional
-              val _ = if null (Thm.hyp conditional) then () else
-                raise ERR "producer_origin" "conditional law is not closed"
-              val _ = Library.check_oracle_tags "CPC_GraphProofReplay"
-                "producer_origin" conditional
-              val certificate = SmtReplaySupport.discover graph scope
-                {roots = [minimal],premises = selected_nodes @ [minimal],
-                 target = #node current,template_limit = template_limit,
-                 check_type = check_type,
-                 prove = fn {constructor,premise,...} =>
-                   let
-                     fun apply [] _ cursor proof =
-                           if cursor = #node current then proof else
-                             raise ERR "producer_origin" "wrong conditional end"
-                       | apply (expected :: rest) index cursor proof =
-                           (case R.operands graph boolSyntax.implication 2
-                               cursor of SOME [left,right] =>
-                             if left = expected then
-                               apply rest (index+1) right
-                                 (Thm.MP (Thm.EQ_MP (constructor cursor) proof)
-                                   (premise index)) else
-                                 raise ERR "producer_origin"
-                                   "changed antecedent"
-                            | _ => raise ERR "producer_origin"
-                                "missing antecedent")
-                   in apply selected_nodes 0 minimal
-                     (premise (length selected_nodes)) end}
-              val recorded = Lib.mapi (fn index => fn step =>
-                {index = index,node = node step,
-                 command_occurrence = SOME (serial step)}) premises
-              val recorded = recorded @ (case obligation of NONE => []
-                | SOME node => [{index = length recorded,node = node,
-                                 command_occurrence = NONE}])
-            in notify (CheckedProducerOrigin
-              {serial = !counter,target = #node current,equation = equation,
-               law_node = minimal,law = conditional,checked_local_law = closed,
-               premises = recorded,actual_hypotheses = used,
-               support_indices = Lib.mapi (fn index => fn original =>
-                 (index,original)) used,
-               support = certificate,deferred = obligation}) end
-          val _ = if history_mode then
-              (origin () handle OriginGap gap => notify
-                (ProducerOriginUnavailable {serial = !counter,gap = gap}))
-            else ()
           (* Keep the recorded occurrence inventory and all worker/observer
              callbacks above unchanged. Only the checked bounded theorem's
              Hyp selects the law we will actually replay. A repeated premise
@@ -1839,8 +1658,7 @@ struct
                           "fixed rewrite is not typed equality"
                     val recorded = P.record_closed_from_import graph scope
                       {node = #node opened,theorem = theorem,
-                       template_limit = template_limit,
-                       check_type = check_type}
+                       template_limit = template_limit}
                 in SOME recorded end
           fun normalize node =
             K.graph_conversion_with_closed graph scope
@@ -1957,16 +1775,7 @@ struct
         let
           val premises = List.map find (#premises step)
           val handler = #replay_handler (#rule step)
-          val reserved =
-            if pop orelse handler <> CPC_Proof.HTrust then NONE else
-            case native_reservation of NONE => NONE
-              | SOME reserve => reserve {serial = !counter,step = step}
-          val (current,route) = case reserved of SOME origin =>
-              let val target = case #conclusion step of SOME target => target
-                    | NONE => raise ERR "native_reservation"
-                        "native reservation lacks recorded endpoint"
-              in (located_fact graph scope target,NativeObligation origin) end
-            | NONE => (if pop then
+          val (current,route) = (if pop then
               if handler <> CPC_Proof.HScope then raise ERR "scope"
                 "step-pop does not use the registered scope rule"
               else case !pushes of
@@ -2107,8 +1916,7 @@ struct
         (int,Thm.thm * (Term.term * SmtReplayImport.raw_bound) list)
           Redblackmap.dict)
       fun force_obligation_using raw_for admit_for obligation =
-        if not (Option.isSome force_worker orelse
-                      Option.isSome owned_force_worker) then
+        if not (Option.isSome force_worker) then
                     raise ERR "obligation"
                       "no independently checked fact proves deferred obligation"
                   else let
@@ -2128,11 +1936,7 @@ struct
                         fun execute () = let
                         val _ = notify (ForcedBegin
                           {serial = occurrence,step = step})
-                        val (theorem,result) = case owned_force_worker of
-                            SOME checked => checked
-                              {serial = occurrence,target = obligation,
-                               step = step,premises = []}
-                          | NONE => valOf force_worker (step,[])
+                        val (theorem,result) = valOf force_worker (step,[])
                         val _ = Library.check_oracle_tags
                           "CPC_GraphProofReplay" "force_obligation" theorem
                         val _ = List.app admit_for
@@ -2185,9 +1989,6 @@ struct
                  (theorem,!held))))
           in theorem end)
       fun ordinary_completion () = let
-      val _ = if List.exists (fn step => case recipe step of
-          NativeObligation _ => true | _ => false) completed then
-        raise NativeCompletionAdapter else ()
       val obligation_proofs = ref (Redblackmap.mkDict Int.compare)
       val checked_facts = List.foldl (fn (step,table) =>
         let val key = G.node_id (node step) in
@@ -2329,7 +2130,6 @@ struct
                         {law = (law,source law),target = target,
                           premises = premises () @
                             [(obligation,source obligation)]}
-                    | NativeObligation _ => raise NativeCompletionAdapter
                     | Scope _ =>
                         let val law = scope_law step
                         in if List.null local_assumptions then source law else
@@ -2408,7 +2208,6 @@ struct
             | Resolution _ => "resolution" | Alignment => "alignment"
             | ClosedLaw _ => "closed-law"
             | ObligationLaw _ => "obligation-law"
-            | NativeObligation _ => "native-obligation"
             | Scope _ => "scope"
           fun record_exact law theorem = meta (fn () =>
                   let
@@ -2511,8 +2310,7 @@ struct
                       [G.RawNodes,G.BinderInclusiveNodes]
                   in P.record_closed_exact graph scope
                       {node=law,theorem=theorem,
-                       template_limit=template_limit,
-                       check_type=check_type} end)
+                       template_limit=template_limit} end)
           fun capture step law theorem arguments =
             case meta (fn () => Redblackmap.peek (!captured,serial step)) of
               SOME (fact,spine) => (fact,spine)
@@ -3072,10 +2870,9 @@ struct
                   fun assemble recorded =
                     let val step=selected_step recorded
                     in (case Redblackmap.peek (!memo,serial step) of
-                      SOME edge => (observe_assembly graph true;edge)
+                      SOME edge => edge
                     | NONE =>
                       let
-                        val _ = observe_assembly graph false
                         fun premises () = list_map
                           (fn premise => (node premise,assemble premise))
                           (premise_list step)
@@ -3388,7 +3185,6 @@ struct
                              in visit (copy_append children rest) (count+1)
                                   (total+1) end)
                       val value = visit [ty] 0 (0:IntInf.int)
-                      val _ = check_type ty
                     in value end
                   type forced_profile =
                     {raw:IntInf.int,inc:IntInf.int,weight:IntInf.int}
@@ -3713,8 +3509,6 @@ struct
                               val safe = case recipe current of
                                   ObligationLaw {obligation=target,...} =>
                                     not (forbidden target)
-                                | NativeObligation _ =>
-                                    not (forbidden (node current))
                                 | _ => true
                           in safe andalso List.all inspect
                             (premise_list current) end
@@ -3790,10 +3584,10 @@ struct
                     | SOME proof =>
                   let
                     val plan = P.prepare_source_generalization work
-                      {source=proof,target=obligation,check_type=check_type}
+                      {source=proof,target=obligation}
                     val generated = P.execute_source_generalization work plan
                   in SmtReplayOwnedSourceGeneralizationConsumer.execute work
-                    {generalized=generated,check_type=check_type} end end end
+                    {generalized=generated} end end end
                 fun actual_candidates [] = generalized ()
                   | actual_candidates (candidate::rest) =
                       if meta (fn () =>
@@ -4023,7 +3817,6 @@ struct
           val block_roots = ref []
           val law_nodes = ref []
           val alias_facts = ref ([] : P.closed_fact list)
-          val alias_conversions = ref ([] : P.closed_conversion list)
           val obligations = ref ([] : G.node list)
           fun inventory step =
             if Redblackset.member (!seen,serial step) then () else
@@ -4052,9 +3845,7 @@ struct
                    (List.app (fn conversion =>
                       (block_roots := K.graph_roots conversion @ !block_roots;
                        alias_facts := K.graph_closed_facts conversion @
-                         !alias_facts;
-                       alias_conversions := K.graph_conversions conversion @
-                         !alias_conversions)) conversions;
+                         !alias_facts)) conversions;
                     List.app inventory (premise_list step))
                | OwnedAliasTransitivity {premises,target} =>
                    (case owned_work of NONE => raise ERR "alias_transitivity"
@@ -4064,9 +3855,7 @@ struct
                            (block_roots := K.graph_roots conversion @
                               !block_roots;
                             alias_facts := K.graph_closed_facts conversion @
-                              !alias_facts;
-                            alias_conversions := K.graph_conversions
-                              conversion @ !alias_conversions))
+                              !alias_facts))
                            (target::premises);
                          List.app inventory (premise_list step)))
 
@@ -4155,7 +3944,6 @@ struct
                         (tick 3;cuts := Redblackset.addList (!cuts,
                           [G.node_id (P.conversion_source conversion),
                            G.node_id (P.conversion_target conversion)]))
-                      val _ = List.app endpoints (!alias_conversions)
                       val _ = List.app endpoints (GP.conversions validation)
                       fun walk [] total = (tick 1;total)
                         | walk (current::rest) total =
@@ -4198,8 +3986,7 @@ struct
                        additional_sources = extras,
                        closed_facts = !alias_facts @
                          GP.closed_facts validation,
-                       conversions = !alias_conversions @
-                         GP.conversions validation}
+                       conversions = GP.conversions validation}
                   val _ = complete_phase "frontier.after"
                   val footprint =
                     P.realization_frontier_footprint_for work frontier
@@ -4249,9 +4036,9 @@ struct
             | SOME validation => GP.assembler validation block
           val memo = ref (Redblackmap.mkDict Int.compare)
           fun assemble step = case Redblackmap.peek (!memo,serial step) of
-              SOME edge => (observe_assembly graph true;edge)
+              SOME edge => edge
             | NONE =>
-                let val _ = observe_assembly graph false
+                let
                   val target = node step
                   fun premises () = List.map
                     (fn premise => (node premise,assemble premise))
@@ -4439,7 +4226,7 @@ struct
                                       | NONE => try rest))
                         in try bodies end
                 fun forced () =
-                  if extended_mode orelse Option.isSome owned_work then
+                  if Option.isSome owned_work then
                     force_obligation obligation
                   else (case force_worker of
                     NONE => raise ERR "obligation"
@@ -4552,61 +4339,8 @@ struct
             ignore (close_obligation [] obligation)
         | _ => ()) completed
       in complete root [] [] end
-      val mandatory = if not extended_mode then [] else
-        List.mapPartial (fn step => case recipe step of
-          NativeObligation _ =>
-            SOME {serial = serial step,target = node step}
-        | ObligationLaw {obligation,...} =>
-            SOME {serial = serial step,target = obligation}
-        | _ => NONE) completed
-      fun completion_permitted theorem =
-        (Library.check_oracle_tags "CPC_GraphProofReplay"
-           "completion" theorem;
-         if null (Tag.axioms_of (Thm.tag theorem)) andalso
-             hypotheses_permitted theorem then () else
-           raise ERR "completion" "unpermitted actual witness Hyp or axiom")
-      fun accept ({resolution,contradiction,witnesses} : completion_result) =
-        let
-          val _ = List.app (fn node =>
-            if SmtReplayResolve.node resolution node = node then () else
-              raise ERR "completion" "original Source was changed")
-            canonical_sources
-          val _ = if length witnesses = length mandatory then () else
-            raise ERR "completion" "mandatory occurrence inventory changed"
-          val witness_index = List.foldl (fn (value, index) =>
-              Redblackmap.insertWith (fn _ => NONE)
-                (index, #serial value, SOME value))
-            (Redblackmap.mkDict Int.compare) witnesses
-          fun validate {serial = expected,target = original} =
-            let val value = case Redblackmap.peek (witness_index, expected) of
-                    SOME (SOME value) => value
-                  | _ => raise ERR "completion" "missing unique occurrence"
-                val {target,witness,original = recorded,...} = value
-                val _ = if recorded = original andalso
-                    target = SmtReplayResolve.node resolution original then ()
-                  else raise ERR "completion" "normalized occurrence changed"
-            in completion_permitted witness end
-          val _ = List.app validate mandatory
-          val _ = completion_permitted contradiction
-          val actual = Thm.hyp contradiction
-          val retained = if index_hypotheses then
-                hypothesis_index actual o G.representative graph
-              else fn source => List.exists (fn term =>
-                Portable.pointer_eq (term,G.representative graph source))
-                actual
-          val _ = if List.all retained canonical_sources then () else
-            raise ERR "completion" "mandatory original Source was removed"
-        in contradiction end
-      fun complete_owned close =
-        case close {root = node root,mandatory = mandatory,
-                    prove = force_obligation} of
-          NONE => ordinary_completion ()
-        | SOME result => accept result
       val _ = work_phase "completion.before"
-      val theorem = case owned_completion of SOME close => complete_owned close
-        | NONE => case completion of NONE => ordinary_completion ()
-          | SOME close => case close {root = node root,mandatory = mandatory} of
-              NONE => ordinary_completion () | SOME result => accept result
+      val theorem = ordinary_completion ()
       val _ = work_phase "completion.after"
       val _ = SmtReplaySource.check_contradiction sources theorem
       val _ = notify InvocationEnd
@@ -4635,9 +4369,7 @@ struct
          ordinary_limit=ordinary_limit,template_limit=template_limit,
          worker=fn request => worker fallback request,
          force_worker=force_worker,
-         observer=fn _ => (),history_mode=false,check_type=fn _ => (),
-         completion=NONE,direct_deferred=NONE,owned_force_worker=NONE,
-         owned_completion=NONE,native_reservation=NONE,
+         observer=fn _ => (),
          preprocessing=preprocessing,owned_work=work,
          clause_worker=Option.map
            (fn produce => fn request => produce fallback request) clause_worker}
@@ -4654,21 +4386,6 @@ struct
       {graph = graph,scope = scope,sources = sources,proof = proof,
        ordinary_limit = ordinary_limit,template_limit = template_limit,
        worker = worker,force_worker = force_worker,observer = observer,
-       history_mode = false,check_type = fn _ => (),completion = NONE,
-       direct_deferred = NONE,owned_force_worker = NONE,
-       owned_completion = NONE,native_reservation = NONE,
-        preprocessing = NONE,owned_work = NONE,clause_worker = NONE}
-  fun check_contradiction_owned_proof_completing
-      {graph,scope,sources,proof,ordinary_limit,template_limit,worker,
-       observer,check_type,completion,direct_deferred,owned_force_worker} =
-    check_contradiction_observing_impl
-      {graph = graph,scope = scope,sources = sources,proof = proof,
-       ordinary_limit = ordinary_limit,template_limit = template_limit,
-       worker = worker,force_worker = NONE,observer = observer,
-       history_mode = true,check_type = check_type,completion = NONE,
-       direct_deferred = SOME direct_deferred,
-       owned_force_worker = SOME owned_force_worker,
-       owned_completion = SOME completion,native_reservation = NONE,
         preprocessing = NONE,owned_work = NONE,clause_worker = NONE}
   fun check_contradiction_using
       {graph,scope,sources,proof,ordinary_limit,template_limit,
@@ -4692,9 +4409,6 @@ struct
       {graph = graph,scope = scope,sources = sources,proof = proof,
        ordinary_limit = ordinary_limit,template_limit = template_limit,
        worker = worker,force_worker = force_worker,observer = fn _ => (),
-       history_mode = false,check_type = fn _ => (),completion = NONE,
-       direct_deferred = NONE,owned_force_worker = NONE,
-       owned_completion = NONE,native_reservation = NONE,
        preprocessing = SOME preprocessing,owned_work = NONE,
        clause_worker = NONE}
   (* Optional original-Work receiver. All legacy/default entries above
@@ -4706,65 +4420,16 @@ struct
       {graph = graph,scope = scope,sources = sources,proof = proof,
        ordinary_limit = ordinary_limit,template_limit = template_limit,
        worker = worker,force_worker = force_worker,observer = fn _ => (),
-       history_mode = false,check_type = fn _ => (),completion = NONE,
-       direct_deferred = NONE,owned_force_worker = NONE,
-       owned_completion = NONE,native_reservation = NONE,
        preprocessing = SOME preprocessing,owned_work = SOME work,
        clause_worker = NONE}
-  (* Same owner/source checks; only the fixed ordinary worker additionally
-     retains its actual opaque clause witness. Old entry above stays NONE. *)
-  fun check_contradiction_preprocessed_with_clauses_and_work_using work
-      {graph,scope,sources,preprocessing,proof,ordinary_limit,template_limit,
-       worker,clause_worker,force_worker} =
-    check_contradiction_observing_impl
-      {graph = graph,scope = scope,sources = sources,proof = proof,
-       ordinary_limit = ordinary_limit,template_limit = template_limit,
-       worker = worker,force_worker = force_worker,observer = fn _ => (),
-       history_mode = false,check_type = fn _ => (),completion = NONE,
-       direct_deferred = NONE,owned_force_worker = NONE,
-       owned_completion = NONE,native_reservation = NONE,
-       preprocessing = SOME preprocessing,owned_work = SOME work,
-       clause_worker = SOME clause_worker}
-  fun check_contradiction_preprocessed_observed_with_work_using work
-      (input as {graph,scope,...}) =
-    let
-      fun protected action = action ()
-        handle primary => (W.close work;raise primary)
-      fun run () =
-        let
-          val fields = {graph = graph,hits = ref (0 : IntInf.int),
-                        misses = ref (0 : IntInf.int)}
-          val _ = assembly_observation () := SOME (AssemblyObservation fields)
-          val outcome = Exn.capture (fn () =>
-            check_contradiction_preprocessed_with_work_using work input) ()
-          val _ = assembly_observation () := NONE
-        in (Exn.release outcome,(!(#hits fields),!(#misses fields))) end
-      val ((((theorem,(hits,misses)),schemas),proofs),nodes) =
-        protected (fn () => G.with_node_statistics graph (fn () =>
-          P.with_proof_statistics work (fn () =>
-            SmtReplayCanonGraph.with_schema_statistics graph run)))
-      val statistics : observed_statistics =
-        {nodes = nodes,proofs = proofs,schemas = schemas,
-         assembly_hits = hits,assembly_misses = misses}
-    in {theorem = theorem,statistics = statistics} end
 
   fun prove_preprocessed_with_work_using work (input as {sources,...}) =
     SmtReplaySource.close_contradiction sources
       (check_contradiction_preprocessed_with_work_using work input)
 
-  fun prove_preprocessed_with_clauses_and_work_using work
-      (input as {sources,...}) =
-    SmtResource.profile_phase "cvc/graph-source-finalization"
-      (SmtReplaySource.close_contradiction sources)
-      (check_contradiction_preprocessed_with_clauses_and_work_using
-         work input)
-
   fun prove_preprocessed_using (input as {sources,...}) =
     SmtReplaySource.close_contradiction sources
       (check_contradiction_preprocessed_using input)
-  fun prove_using (input as {sources,...}) =
-    SmtReplaySource.close_contradiction sources
-      (check_contradiction_using input)
   fun prove (input as {sources,...}) =
     SmtReplaySource.close_contradiction sources (check_contradiction input)
 end

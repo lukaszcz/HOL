@@ -157,7 +157,6 @@ struct
          lexical_target = lexical_target,original_premises = premises,
          lexical_premises = lexical_premises,lexical_step = lexical_step,
          input_variables = input_variables} end
-  fun step (Prepared {lexical_step,...}) = lexical_step
   fun premises (Prepared {lexical_premises,...}) = lexical_premises
   fun restore (Prepared {plan = Plan {limit,check_type,reverse,...},
       original_target,lexical_target,original_premises,lexical_premises,

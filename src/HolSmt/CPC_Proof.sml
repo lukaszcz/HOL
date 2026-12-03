@@ -5,9 +5,7 @@ struct
 
   datatype rule_namespace = ProofRule | RareRewrite
 
-  datatype proof_version_support = AllCVCVersions
-                                 | CVCVersionPrefixes of string list
-                                 | CVCVersions of string list
+  datatype proof_version_support = CVCVersions of string list
 
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
@@ -2015,10 +2013,7 @@ struct
 
   fun version_supported version (rule : proof_rule) =
     case #version_support rule of
-      AllCVCVersions => true
-    | CVCVersions versions => List.exists (Lib.equal version) versions
-    | CVCVersionPrefixes prefixes =>
-        List.exists (fn prefix => String.isPrefix prefix version) prefixes
+      CVCVersions versions => List.exists (Lib.equal version) versions
 
   local
     (* Most congruence and transitivity steps match near the head. Keep
@@ -2118,6 +2113,5 @@ struct
   }
 
   fun proof_commands (proof : proof) = #commands proof
-  fun proof_version (proof : proof) = #cvc_version proof
 
 end

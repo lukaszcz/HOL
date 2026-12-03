@@ -5,7 +5,6 @@ struct
   open SmtReplayGraph
   structure G = SmtReplayGraph
   structure C = SmtLib_ConstructorSyntax
-  structure PV = SmtLib_GraphParserValue
   type constructor_inputs =
     {indices:C.syntax list,arguments:C.syntax list}
   type constructor_state =
@@ -329,40 +328,6 @@ struct
             (* The existing original only, not constructed graph syntax. *)
             (C.native (G.representative graph node),NONE)
     in source_syntax_walk (fn _ => ()) Int.compare key expand original end
-
-  fun value_source_syntax context descriptor original =
-    PV.protect context (fn () =>
-      let
-        fun compare ((lk,li),(rk,ri)) =
-          case Int.compare (lk,rk) of EQUAL => Int.compare (li,ri)
-            | order => order
-        fun expand
-            (visit : PV.proof_term -> C.syntax * Term.term option) current =
-          case PV.proof_view context current of
-            PV.ProofVariable (_,term) =>
-              let val lexical = case descriptor
-                        (PV.proof_key context current) of
-                      SOME lexical => lexical | NONE => term
-              in (C.variable lexical,SOME lexical) end
-          | PV.ProofConstant term => (C.native term,NONE)
-          | PV.ProofApplication (f,x) =>
-              (C.application (#1 (visit f),#1 (visit x)),NONE)
-          | PV.ProofAbstraction {binder,body,...} =>
-              let val (_,variable) = visit binder
-                  val lexical = case variable of SOME term => term
-                    | NONE => raise ERR "source_syntax" "nonvariable binder"
-              in (C.abstraction (lexical,#1 (visit body)),NONE) end
-          | PV.ProofOpaque =>
-              (case PV.proof_graph_reference context current of
-                 SOME {graph,node,...} =>
-                   (case G.view graph node of
-                      G.OpaqueRetained =>
-                        (PV.spend context 1;
-                         (C.native (G.representative graph node),NONE))
-                    | _ => raise ERR "source_syntax" "not original syntax")
-               | NONE => raise ERR "source_syntax" "missing original syntax")
-      in source_syntax_walk (PV.spend context) compare
-        (PV.proof_key context) expand (PV.proof_term context original) end)
 
   datatype 'a alias_view = AliasAtom
     | AliasApplication of 'a * 'a | AliasBinder of 'a * 'a
@@ -801,10 +766,6 @@ struct
     case #1 (frame_parts frame) of
       NONE => NONE | SOME {construction, ...} => SOME construction
 
-  fun frame_lexical_scope backend frame =
-    case #1 (frame_parts frame) of
-      NONE => NONE | SOME {lexical, ...} => SOME lexical
-
   (* No caller scope or origin constructor is public. *)
   fun opened_origin (backend as Backend {graph,...}) parent child
       variables descriptors binders =
@@ -814,8 +775,6 @@ struct
            parent_scope = valOf (frame_scope backend parent),
            scope = valOf (frame_scope backend child),variables = variables,
            descriptors = descriptors,binders = binders})
-  fun binding_origin_owner (BindingOrigin {graph,parent_scope,scope,...}) =
-    {graph = graph,parent_scope = parent_scope,scope = scope}
   fun binding_origin_data
       (BindingOrigin {scope,variables,descriptors,binders,...}) =
     {scope = scope,variables = variables,descriptors = descriptors,
@@ -896,9 +855,6 @@ struct
   datatype recipe = Recipe of
     {syntax : syntax, holes : Type.hol_type vector,
      result : Type.hol_type, size : int}
-
-  fun recipe_type (Recipe {result, ...}) = result
-  fun recipe_size (Recipe {size, ...}) = size
 
   (* The size-independent part of recipe compilation, shared by the int
      and exact policy recipes, which differ only in how the template size
@@ -1017,12 +973,6 @@ struct
         {syntax : syntax,holes : Type.hol_type vector,
          result : Type.hol_type,size : IntInf.int}
   val recipe_policy_int_limit = SmtReplayResourcePolicy.to_int_limit
-  fun recipe_type_with_policy (FinitePolicyRecipe recipe) =
-        recipe_type recipe
-    | recipe_type_with_policy (ExactPolicyRecipe {result,...}) = result
-  fun recipe_size_with_policy (FinitePolicyRecipe recipe) =
-        IntInf.fromInt (recipe_size recipe)
-    | recipe_size_with_policy (ExactPolicyRecipe {size,...}) = size
   fun compile_exact_policy_recipe {template, holes, template_limit} =
     let
       val size = measured_template SmtReplayImport.raw_size_with_policy
@@ -1060,195 +1010,4 @@ struct
           {graph=graph,scope=scope,import_limit=imports,
            literal_limit=literals,binder_limit=binders}
       | _ => exact_graphs_with_policy request
-
-  type value_backend =
-    {backend:PV.value backend,context:PV.context,close:unit -> unit}
-  fun values_with_policy
-      {context,graph,scope,import_limit,literal_limit,binder_limit}
-      : value_backend =
-    let
-      val _ = if List.all SmtReplayResourcePolicy.positive
-          [import_limit,literal_limit,binder_limit] then () else
-        raise ERR "values" "nonpositive public import contract"
-      val index_callbacks = new_index_callbacks ()
-      fun step () = PV.spend context 1
-      fun protect action = PV.protect context action
-      fun scopes (SOME fields) = fields
-        | scopes NONE = raise ERR "values" "missing value environment"
-      fun lexical environment = #lexical (scopes environment)
-      fun construction environment = #construction (scopes environment)
-      val descriptors = ref (Redblackmap.mkDict Int.compare)
-      fun proof_compare ((lk,li),(rk,ri)) =
-        (step ();
-         case Int.compare (lk,rk) of EQUAL => Int.compare (li,ri)
-           | order => order)
-      val proof_descriptors = ref (Redblackmap.mkDict proof_compare)
-      fun retain lexical value = protect (fn () =>
-        (descriptors := Redblackmap.insert
-           (!descriptors,PV.key context value,lexical);
-         step ();
-         proof_descriptors := Redblackmap.insert
-           (!proof_descriptors,
-            PV.proof_key context (PV.proof_term context value),lexical);
-         value))
-      fun descriptor value =
-        case Redblackmap.peek (!descriptors,PV.key context value) of
-          SOME term => SOME term
-        | NONE => (case PV.view context value of
-            PV.Variable (_,term) => SOME term | _ => NONE)
-      val variables = ref ([] : PV.value solver_variable list)
-      val recorded = ref (Redblackset.empty Int.compare)
-      fun record lexical value =
-        let val id = PV.key context value in
-          if Redblackset.member (!recorded,id) then () else
-            (recorded := Redblackset.add (!recorded,id);
-             variables := {node=value,lexical=lexical,
-               scope=SOME (PV.scope_of context value)} :: !variables);
-          retain lexical value
-        end
-      fun private_compare ((ls,lt),(rs,rt)) =
-        case Int.compare (ls,rs) of EQUAL => Term.compare (lt,rt)
-          | result => result
-      val private_variables = ref (Redblackmap.mkDict private_compare)
-      fun fresh environment term = record term
-        (PV.fresh_flexible context (construction environment) term)
-      fun flexible environment term =
-        let val index = (G.scope_id (construction environment),term)
-            val fallback = case Redblackmap.peek (!private_variables,index) of
-                SOME value => value
-              | NONE => let val value = fresh environment term
-                            val _ = private_variables := Redblackmap.insert
-                              (!private_variables,index,value)
-                        in value end
-            val value = PV.reference context (lexical environment)
-              (term,fallback)
-        in case PV.view context value of PV.Variable (G.SolverFlexible,_) =>
-            record term value | _ => value end
-      fun regular value =
-        case descriptor value of NONE => NONE
-        | SOME term =>
-            (case Redblackmap.peek (!private_variables,
-                (G.scope_id (PV.scope_of context value),term)) of
-               SOME original => if PV.key context original=
-                   PV.key context value then SOME term else NONE
-             | NONE => NONE)
-      fun capture environment identities (root,blocks) =
-        capture_blocks (scoped_alias
-        {spend=PV.spend context,key=PV.key context,
-         free=fn value => SOME (PV.free_variables context value),
-         resolve=fn value =>
-           case List.find (fn (old,_) =>
-               (step ();PV.key context old=PV.key context value)) identities of
-             SOME (_,bound) => bound
-           | NONE => case regular value of NONE => value
-             | SOME term => PV.reference context (lexical environment)
-                 (term,value),
-         visible=fn scope => fn value =>
-           G.scope_visible graph scope (PV.scope_of context value),
-         atom=fn scope => fn value =>
-           if G.scope_visible graph scope (PV.scope_of context value) then
-             value
-           else case PV.view context value of
-               PV.Constant term => PV.literal context scope literal_limit term
-             | _ => case PV.proof_graph_reference context
-                   (PV.proof_term context value) of
-                 SOME {graph,node,...} =>
-                   (case G.source_anchor graph node of
-                      SOME {original,...} =>
-                        PV.import context scope literal_limit original
-                    | NONE => value)
-               | NONE => value,
-         view=fn value => case PV.constructor_view context value of
-             PV.Application pair => AliasApplication pair
-           | PV.Abstraction {binder,body,...} => AliasBinder (binder,body)
-           | _ => AliasAtom,
-         apply=PV.application context,
-         abstract=fn parent => fn old => fn body =>
-           let val child = PV.new_construction_scope context
-                 {lexical=lexical environment,construction=parent}
-               fun build () =
-                 let val variable = case descriptor old of
-                         SOME variable => variable
-                       | NONE => Term.mk_var ("cpc_alias_binder",
-                           PV.type_of context old)
-                     val binder = retain variable
-                       (PV.fresh_bound context child variable)
-                 in PV.abstraction context parent
-                   {binder=binder,body=body child binder,body_frame=child} end
-           in build () handle primary =>
-             ((PV.close_scope context child handle _ => ());raise primary)
-           end}
-        (construction environment) root blocks) blocks
-      val backend = Backend
-        {graph=SOME graph,index_callbacks=index_callbacks,
-         constructor_state=new_constructor_state (),
-         syntax_spend=PV.spend context,
-         source_syntax=fn _ => value_source_syntax context
-           (fn key => (step ();Redblackmap.peek (!proof_descriptors,key))),
-         initial=SOME {lexical=scope,construction=scope},
-         failure_requires_propagation=fn () =>
-           PV.failure_requires_propagation context,
-         type_of=PV.type_of context,
-         view=fn environment => fn value =>
-           (case PV.constructor_view context value of
-              PV.Variable (_,term) => Atom term
-            | PV.Constant term => Atom term
-            | PV.Application pair => Apply pair
-            | _ => Opaque),
-         same_value=fn (left,right) =>
-           PV.proof_key context (PV.proof_term context left) =
-           PV.proof_key context (PV.proof_term context right),
-         variable_descriptor=descriptor,
-         private_variable=fn value =>
-           (case PV.view context value of
-              PV.Variable (G.SolverFlexible,_) =>
-                not (Option.isSome (regular value))
-            | _ => false),
-         solver_variables=fn () =>
-           (PV.spend context 1;List.rev (!variables)),
-         mk_bound_var=fn pair => (step ();Term.mk_var pair),
-         source=fn _ => PV.import context scope import_limit,
-         literal=fn environment =>
-           PV.literal context (construction environment) literal_limit,
-         variable=fn environment => fn kind => fn term =>
-           (case kind of G.RigidSource =>
-              (step ();PV.resolve_variable context
-                (lexical environment) term)
-            | G.SolverFlexible => flexible environment term
-            | _ => retain term
-                (PV.variable context (construction environment) kind term)),
-         fresh_solver_variable=fresh,
-         reference=fn environment => PV.reference context
-           (lexical environment),
-         capture_alias=capture,
-         bound_variable=fn environment => fn term => retain term
-           (PV.fresh_bound context (construction environment) term),
-         application=fn environment => fn operands =>
-           if !(#depth index_callbacks)=0 then
-             PV.application context (construction environment) operands
-           else (PV.index_application context (construction environment)
-             operands handle PV.IndexApplicationTypeError error => raise error),
-         new_scope=fn environment => fn bindings =>
-           let val child = PV.new_scope context (lexical environment) bindings
-           in SOME {lexical=child,construction=child} end,
-         new_let_scope=fn environment => fn bindings =>
-           SOME {lexical=PV.new_scope context (lexical environment) bindings,
-             construction=construction environment},
-         close_scope=fn environment =>
-           PV.close_scope context (lexical environment),
-         abstraction=fn environment => fn body_environment =>
-           fn (binder,body) =>
-             PV.abstraction context (construction environment)
-               {binder=binder,body=body,
-                body_frame=construction body_environment},
-         new_abstraction_scope=fn environment =>
-           let val retained = PV.new_construction_scope context
-                 {lexical=lexical environment,
-                  construction=construction environment}
-               val child = PV.new_scope context retained []
-           in SOME {lexical=child,construction=retained} end,
-         abort_abstraction_scope=fn environment =>
-           PV.close_scope context (construction environment),
-         let_binding= #2,finish_let= #2}
-    in {backend=backend,context=context,close=fn () => PV.close context} end
 end

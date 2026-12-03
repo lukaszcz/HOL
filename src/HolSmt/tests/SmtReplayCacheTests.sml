@@ -52,11 +52,11 @@ struct
   fun optional_miss () =
     let
       val calls = ref 0
-      val S.Context {procedures,fallback,atom_cache,cache_generation,
+      val S.Context {procedures,atom_cache,cache_generation,
                      refresh_caches,...} =
         S.new_context [{name="miss",expand=fn _ =>
           (calls := !calls+1; expansion)}]
-      val context = S.Context {procedures=procedures,fallback=fallback,
+      val context = S.Context {procedures=procedures,
         atom_cache=atom_cache,cache_generation=cache_generation,
         refresh_caches=refresh_caches,atom_index=fn _ => NONE}
       val first = prove context (owners "miss")

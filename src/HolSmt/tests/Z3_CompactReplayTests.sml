@@ -27,21 +27,17 @@ struct
      clean theorem)
   fun options graph scope sources : F.options =
     {graph=graph,scope=scope,logic="ALL",sources=sources,
-     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,
      import_limit=maximum,literal_limit=maximum,binder_limit=maximum,
      recipe_limits={template_limit=maximum,index_limit=maximum,
-       operand_limit=maximum,token_limit=maximum},
-     special=fn _ => fn _ => NONE,
-     ascribed=fn _ => fn _ => fn _ => NONE}
+       operand_limit=maximum,token_limit=maximum}}
   fun policy_options graph scope sources : F.policy_options =
     {graph=graph,scope=scope,logic="ALL",sources=sources,
-     sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+     sorts=Redblackmap.mkDict String.compare,
      import_limit=RP.from_int maximum,literal_limit=RP.from_int maximum,
      binder_limit=RP.from_int maximum,
      recipe_limits=RP.recipe_from_ints {template_limit=maximum,
-       index_limit=maximum,operand_limit=maximum,token_limit=maximum},
-     special=fn _ => fn _ => NONE,
-     ascribed=fn _ => fn _ => fn _ => NONE}
+       index_limit=maximum,operand_limit=maximum,token_limit=maximum}}
   fun with_proof sources text action =
     let
       val graph = G.new () val scope = G.root_scope graph
@@ -210,15 +206,6 @@ struct
           [equation,clause,z] (fixed graph proof)
          else replay graph scope proof maximum (fixed graph proof)))
     end
-  fun unused_closed_image checked () = with_proof []
-    "((declare-fun z () Bool) (proof (nnf-pos (asserted (= z true)) \
-    \(rewrite (= (and z true) (and true z))) (= true true))))"
-    (fn graph => fn scope => fn proof =>
-      exact ``T = T`` []
-        ((if checked then R.replay_with_checked_variable_definitions_using
-          else R.replay_with_closed_definition_sources_using) [] graph scope
-          {proof=proof,template_limit=maximum,local_law=fixed graph proof,
-           nnf=Z3_ProofReplay.graph_bounded_nnf graph}))
   fun compact_cap () =
     let
       (* The compact Source/template bound is NOT the fixed ordinary
@@ -330,10 +317,6 @@ struct
         (duplicate_ports false);
       test "owned duplicate endpoint keeps its first port"
         (duplicate_ports true);
-      test "unused changed closed-source image"
-        (unused_closed_image false);
-      test "unused checked-variable closed-source image"
-        (unused_closed_image true);
       test "propositional FP precedes theory dispatch" propositional_fp;
       test "wrong endpoint/open local laws reject" rejected_laws;
       test "compact cap preserves bounded shared theory law" compact_cap;

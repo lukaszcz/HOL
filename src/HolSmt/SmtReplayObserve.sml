@@ -48,14 +48,4 @@ struct
             (case result of Exn.Exn original => raise original
              | Exn.Res _ => raise error)
         in Exn.release result end
-
-  (* Retain actual kernel theorem objects and typed terms for a diagnostic
-     heap checkpoint.  Serializing them through DiskThms would traverse
-     unfolded syntax during atom collection, defeating shared DAG inputs.
-     A Poly/ML harness can save one self-contained state containing these
-     observations; retention is opt-in and caller-controlled. *)
-  val retained = ThreadCell.new (fn () => ([] : observation list))
-  fun retain observation = retained () := observation :: !(retained ())
-  fun observations () = List.rev (!(retained ()))
-  fun clear () = retained () := []
 end

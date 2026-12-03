@@ -12,10 +12,6 @@ sig
      canonical_sources : SmtReplayGraph.node list,
      admission : SmtReplayBinder.admission,
      close : unit -> unit}
-  (* Introduce precisely the annotated forall/exists/lambda prefix from a
-     checked pointwise equality. Admit all realized inputs, hypotheses,
-     closures and output before consuming the compact block. *)
-  val close_equality : SmtReplayGraph.graph -> arguments -> Thm.thm
   (* Preserve owned parent-frame hypothesis nodes. A raw re-import must not
      change ancestor Bound IDs to source variables. *)
   val close_equality_with_sources : SmtReplayGraph.graph -> arguments ->

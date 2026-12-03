@@ -127,12 +127,10 @@ struct
       val primary = ref ()
       val options : F.options =
         {graph=g,scope=root,logic="ALL",sources=[],
-         sorts=Redblackmap.mkDict String.compare,binder_lists=[],
+         sorts=Redblackmap.mkDict String.compare,
          import_limit=8192,literal_limit=8192,binder_limit=8192,
          recipe_limits={template_limit=8192,index_limit=8192,
-                        operand_limit=8192,token_limit=8192},
-         special=fn _ => fn _ => NONE,
-         ascribed=fn _ => fn _ => fn _ => NONE}
+                        operand_limit=8192,token_limit=8192}}
       val text = "((proof (let ((a (asserted true))) " ^
         "(let ((b (asserted true))) (let ((c (asserted true))) a)))))"
       val index = ref 0

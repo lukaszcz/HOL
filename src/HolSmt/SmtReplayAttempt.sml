@@ -165,46 +165,6 @@ struct
   (* A cache of compact implication edges of one frozen proof block, keyed
      by node IDs. *)
   local
-    structure G = SmtReplayGraph
   in
-  fun new_graph {enabled, capacity} =
-    let
-      val _ = capacity >= 0 orelse
-        raise ERR "new_graph" "negative cache capacity"
-      val saved = ref (Redblackmap.mkDict Int.compare)
-      val size = ref 0
-      val hits = ref 0
-      val misses = ref 0
-      fun run {procedure, source, target, prove} =
-        let
-          val key = G.node_id source
-          val target_key = G.node_id target
-          val bucket = Option.getOpt (Redblackmap.peek (!saved, key), [])
-          val found = if not enabled orelse capacity = 0 then NONE else
-            List.find (fn (label, right_key, _) =>
-              label = procedure andalso right_key = target_key) bucket
-        in case found of
-            SOME (_, _, edge) => (hits := !hits + 1; edge)
-          | NONE =>
-              let
-                val _ = misses := !misses + 1
-                val edge = prove ()
-                val _ = if not enabled orelse capacity = 0 then () else
-                  let
-                    val _ = if !size < capacity then () else
-                      (saved := Redblackmap.mkDict Int.compare; size := 0)
-                    val bucket = Option.getOpt
-                      (Redblackmap.peek (!saved, key), [])
-                  in
-                    saved := Redblackmap.insert (!saved, key,
-                      (procedure, target_key, edge) :: bucket);
-                    size := !size + 1
-                  end
-              in edge end
-        end
-    in
-      {run = run, statistics = fn () =>
-        {hits = !hits, misses = !misses, retained = !size}}
-    end
   end
 end

@@ -460,7 +460,7 @@ struct
     in raise ERR "constructor"
       (theory ^ "." ^ name ^ ": " ^ reason) end
 
-  fun select_with backend limits special {logic, solver} =
+  fun select backend limits {logic, solver} =
     let
       val _ = checked_limits limits
       fun dictionaries logic = case solver of
@@ -476,8 +476,7 @@ struct
           describe name overload parse) callbacks) [] dictionary
       fun adapt name overload parse =
         let val description = describe name overload parse in
-          case special description of SOME parse => parse
-          | NONE => case #support description of
+          case #support description of
               Unregistered => deferred description
             | _ => if #theory description = "Fixed_Size_BitVectors"
                   andalso name = "@bbterm" then
@@ -502,14 +501,6 @@ struct
          frame token (prepare_indices backend frame
            (#index_limit (finite_policy limits))
            (#2 (L.parsedicts_of_logic "ALL")) token indices))
-  fun select backend limits options =
-    select_with backend limits (fn _ => NONE) options
-
-  fun bind_sources backend frame sources dictionary =
-    List.foldl (fn ((key, original), dictionary) =>
-      Library.extend_dict
-        ((key, P.construction_value_parsefn backend
-           (B.source backend frame original)), dictionary)) dictionary sources
 
   val integer_hole = Term.mk_var ("__smt_recipe_integer", intSyntax.int_ty)
   val integer_to_real = B.compile_recipe
@@ -586,7 +577,7 @@ struct
          argument_offset = offset}
     in B.construct_with_policy backend frame recipe operands end
 
-  fun select_with_policy backend limits special {logic, solver} =
+  fun select_with_policy backend limits {logic, solver} =
     let
       val _ = checked_policy_limits limits
       fun dictionaries logic = case solver of
@@ -602,8 +593,7 @@ struct
           describe name overload parse) callbacks) [] dictionary
       fun adapt name overload parse =
         let val description = describe name overload parse in
-          case special description of SOME parse => parse
-          | NONE => case #support description of
+          case #support description of
               Unregistered => deferred description
             | _ => if #theory description = "Fixed_Size_BitVectors"
                   andalso name = "@bbterm" then
@@ -630,8 +620,6 @@ struct
          frame token
          (prepare_indices backend frame (#index_limit limits)
            (#2 (L.parsedicts_of_logic "ALL")) token indices))
-  fun select_with_policy_no_override backend limits options =
-    select_with_policy backend limits (fn _ => NONE) options
 
   (* Qualified polymorphic literals retain the SMT sort constructor, not
      merely its HOL encoding (Set/Array and Bag/Array can coincide). *)

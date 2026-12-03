@@ -6,8 +6,6 @@ struct
   structure B = SmtLib_GraphBackend
   structure R = SmtLib_GraphTheories
   structure P = SmtLib_Parser
-  structure PV = SmtLib_GraphParserValue
-  structure M = SmtLib_GraphParserMapping
   val ERR = Feedback.mk_HOL_ERR "SmtLib_GraphFrontend"
 
   fun binder_list backend descriptors values =
@@ -97,10 +95,6 @@ struct
   datatype source_arity = Exact of int | AtMost of int
   type source_declaration =
     {token : string, original : Term.term, arity : source_arity}
-  (* Lexical declaration data supplied by the outbound serializer. These
-     existing graph IDs grant neither new Sources nor proof assumptions. *)
-  type graph_source_declaration =
-    {token : string, node : G.node, arity : source_arity}
   type 'a constructed_solver_variable =
     {node : 'a, lexical : Term.term, scope : G.scope}
   type solver_variable = G.node constructed_solver_variable
@@ -142,18 +136,12 @@ struct
   type 'a constructed_ascription =
     {name : string, constructor : string option, sort : Type.hol_type,
      arguments : 'a list}
-  type ascription = G.node constructed_ascription
   type options =
     {graph : G.graph, scope : G.scope, logic : string,
      sources : (string * Term.term) list,
      sorts : Type.hol_type P.dict,
-     binder_lists : (string * (string * string * Type.hol_type) list) list,
      import_limit : int, literal_limit : int, binder_limit : int,
-     recipe_limits : R.limits,
-     special : G.node B.backend -> R.entry ->
-       G.node P.construction_parse_fn option,
-     ascribed : G.node B.backend -> G.node B.frame -> ascription ->
-       G.node option}
+     recipe_limits : R.limits}
   type 'a constructed_private_binding =
     {scope : G.scope, marker : 'a, kind : string,source : 'a option}
   type private_binding = G.node constructed_private_binding
@@ -218,26 +206,15 @@ struct
      open_mixed_bindings : (string * 'a constructed_term) list ->
        string list -> 'a constructed_scoped_session}
   in
-  type 'a constructed_origin = 'a constructed_origin_private
   type 'a constructed_session = 'a constructed_session
   datatype constructed_scoped_session = datatype constructed_scoped_session
-  type scoped_origin = G.node constructed_origin
   type session = G.node constructed_session
-  type scoped_session = G.node constructed_scoped_session
-
-  (* The origin's graph and scopes. *)
-  fun scoped_origin_owner (ScopedOrigin {graph,parent_scope,scope,...}) =
-    {graph = graph,parent_scope = parent_scope,scope = scope}
   (* NONE remains available to generic clients on the old call path. *)
   fun scoped_session_origin (ScopedSession {origin,...}) =
     case origin of NONE => raise ERR "scoped_origin" "no genuine scoped origin"
       | SOME held => held
   fun scoped_session_binding_origin scoped =
     case scoped_session_origin scoped of ScopedOrigin {binding,...} => binding
-  fun scoped_origin_data
-      (ScopedOrigin {scope,variables,descriptors,binders,...}) =
-    {scope = scope,variables = variables,descriptors = descriptors,
-     binders = binders}
 
   (* Follow recorded transparent syntax only. A lexical alias remains a
      single occurrence even when its graph value happens to be an OR. *)
@@ -274,21 +251,13 @@ struct
     {graph : G.graph, scope : G.scope, logic : string,
      sources : (string * Term.term) list,
      sorts : Type.hol_type P.dict,
-     binder_lists : (string * (string * string * Type.hol_type) list) list,
      import_limit : SmtReplayResourcePolicy.limit,
      literal_limit : SmtReplayResourcePolicy.limit,
      binder_limit : SmtReplayResourcePolicy.limit,
-     recipe_limits : R.policy_limits,
-     special : 'a B.backend -> R.entry ->
-       'a P.construction_parse_fn option,
-     ascribed : 'a B.backend -> 'a B.frame -> 'a constructed_ascription ->
-       'a option}
+     recipe_limits : R.policy_limits}
   type policy_options = G.node constructed_policy_options
   type policy_configured_options =
     {base:policy_options,source_declarations:source_declaration list}
-  type graph_policy_configured_options =
-    {base:policy_options,
-     graph_source_declarations:graph_source_declaration list}
   fun policy_frontend_length pending =
     let fun count [] (n:IntInf.int) = n
           | count (_::rest) n = count rest (n+1)
@@ -322,7 +291,6 @@ struct
      passes the operations it uses. *)
   type ('a,'limits,'index_limit) session_ops =
     {select : 'a B.backend -> 'limits ->
-       (R.entry -> 'a P.construction_parse_fn option) ->
        {logic : string, solver : string option} ->
        {dictionaries : 'a R.dictionaries, entries : R.entry list,
         metadata : SmtLib_Theories.symbol_metadata list},
@@ -339,36 +307,18 @@ struct
        (string -> string -> string option) -> (unit -> string) ->
        Type.hol_type P.dict * 'a P.construction_dict ->
        'a P.construction_occurrence * C.syntax}
-  type ('a,'limits) session_core =
+  type 'limits session_core =
     {graph : G.graph, scope : G.scope, logic : string,
-     sorts : Type.hol_type P.dict,
-     binder_lists : (string * (string * string * Type.hol_type) list) list,
-     recipe_limits : 'limits,
-     special : 'a B.backend -> R.entry -> 'a P.construction_parse_fn option,
-     ascribed : 'a B.backend -> 'a B.frame -> 'a constructed_ascription ->
-       'a option}
-  (* The callbacks the entries supply. The int and the policy builders
-     differed in two places that are preserved on purpose, since each
-     is observable: the identity that decides a binder alias (the int path
-     compared node ids, the policy path compared with same_identity) and
-     the scope recorded for a private symbol (the int path reused the scope
-     it had already computed; the policy path asked private_label, which
-     re-reads the owner's scope and so is metered again). *)
-  type 'a session_callbacks =
-    {identity : 'a -> int, same_identity : 'a * 'a -> bool,
-     same_alias : 'a * 'a -> bool,
-     private_scope : 'a B.frame -> G.scope, source_scope : 'a -> G.scope,
-     private_label : 'a B.frame -> 'a B.frame -> G.scope -> G.scope}
+     sorts : Type.hol_type P.dict, recipe_limits : 'limits}
 
   (* One grammar for the int sessions, the policy graph sessions and the
      typed parser values. *)
   fun create_session_for_backend
       (ops : ('a,'limits,'index_limit) session_ops)
-      (options : ('a,'limits) session_core) backend
+      (options : 'limits session_core) backend
       {identity,same_identity,same_alias,private_scope,source_scope,
        private_label}
-      source_declarations
-      initialise_extra {solver,version,policy,reserved_names} get_token
+      source_declarations {solver,version,policy,reserved_names} get_token
       : 'a constructed_session =
     let
       val graph = #graph options
@@ -444,7 +394,6 @@ struct
               | NONE => allocate ())
           else allocate () end
       val selected = #select ops backend limits
-        ((#special options) backend)
         {logic = #logic options, solver = SOME solver}
       val (sorts, dictionary) = #dictionaries selected
       (* CPC prints a function declaration's sort as (-> domains range).
@@ -510,29 +459,12 @@ struct
         (Redblackmap.mkDict String.compare) source_declarations)
       val (dictionary, variables) = List.foldl declared
         (dictionary, Redblackmap.mkDict String.compare) source_declarations
-      val (dictionary,variables) = initialise_extra
-        {root=root,dictionary=dictionary,variables=variables,
-         source_types=source_types,
-         retain_descriptor=retain_descriptor,declaration_key=declaration_key}
       val sorts = Redblackmap.foldl (fn (token, callbacks, sorts) =>
         let val key = declaration_key "sort" token
             val _ = unique "sort" sorts key
         in Redblackmap.insert (sorts, key, callbacks) end)
         sorts (#sorts options)
-      val binder_lists = List.foldl (fn ((token, entries), lists) =>
-        let val key = declaration_key "binder list" token
-            val _ = unique "binder list" lists key
-            fun variable (token, name, ty) =
-              case Redblackmap.peek (variables, symbol_key token) of
-                SOME (key, actual_name, actual_ty) =>
-                  if actual_name = name andalso
-                     Type.compare (actual_ty, ty) = EQUAL then
-                    (key, name, ty)
-                  else raise ERR "binder_list" "variable descriptor mismatch"
-              | NONE => raise ERR "binder_list"
-                  "binder-list entry is not a retained source variable"
-        in Redblackmap.insert (lists, key, List.map variable entries) end)
-        (Redblackmap.mkDict String.compare) (#binder_lists options)
+      val binder_lists = Redblackmap.mkDict String.compare
       fun keys dictionary = Redblackmap.foldl
         (fn (key, _, set) => HOLset.add (set, key))
         (HOLset.empty String.compare) dictionary
@@ -740,27 +672,19 @@ struct
          coerce_arguments = R.coerce_arguments backend}
       and ascribed frame
           (description as {name, constructor, sort, arguments}) =
-        let val builtin = ref false
-            val value = case (#ascribed options) backend frame description of
-          SOME node => node
-        | NONE =>
-          (case #recipe_ascribed ops backend frame limits
-              description of SOME value => (builtin := true;value)
-           | NONE => if null arguments then
-              let
-                val value = case B.lookup backend frame (symbol_key name) of
-                    SOME value => value
-                  | NONE => P.apply_construction_symbol
-                      (configuration frame) (!dictionary_ref) frame name [] []
-              in if Type.compare (B.type_of backend value, sort) = EQUAL
-                then value else raise ERR "ascribed" "qualified sort mismatch"
-              end
-            else raise ERR "ascribed"
-              "qualified constructor requires a scoped graph adapter")
-        in if !builtin orelse
-              Type.compare (B.type_of backend value, sort) = EQUAL then value
-          else raise ERR "ascribed" "graph adapter qualified sort mismatch"
-        end
+        case #recipe_ascribed ops backend frame limits description of
+          SOME value => value
+        | NONE => if null arguments then
+            let
+              val value = case B.lookup backend frame (symbol_key name) of
+                  SOME value => value
+                | NONE => P.apply_construction_symbol
+                    (configuration frame) (!dictionary_ref) frame name [] []
+            in if Type.compare (B.type_of backend value, sort) = EQUAL
+              then value else raise ERR "ascribed" "qualified sort mismatch"
+            end
+          else raise ERR "ascribed"
+            "qualified constructor requires a scoped graph adapter"
       fun define_list (token, values) =
         let val key = fresh_term token
             fun descriptor (value : 'a constructed_term) =
@@ -929,7 +853,7 @@ struct
       binder_lists_ref lists_ref proof_terms proof_sorts aliases_ref end
 
   val int_session_ops =
-    {select = R.select_with,
+    {select = R.select,
      recipe_parsefn = R.recipe_parsefn,
      recipe_ascribed = R.ascribed,
      index_limit = fn (limits : R.limits) => #index_limit limits,
@@ -975,9 +899,7 @@ struct
       val graph_callbacks = graph_session_callbacks graph backend
     in create_session_for_backend int_session_ops
       {graph = graph, scope = #scope options, logic = #logic options,
-       sorts = #sorts options, binder_lists = #binder_lists options,
-       recipe_limits = #recipe_limits options, special = #special options,
-       ascribed = #ascribed options}
+       sorts = #sorts options, recipe_limits = #recipe_limits options}
       backend
       {identity = #identity graph_callbacks,
        same_identity = #same_identity graph_callbacks,
@@ -985,9 +907,7 @@ struct
        private_scope = #private_scope graph_callbacks,
        source_scope = #source_scope graph_callbacks,
        private_label = fn _ => fn _ => fn scope => scope}
-      source_declarations
-      (fn {dictionary,variables,...} => (dictionary,variables))
-      description get_token end
+      source_declarations description get_token end
 
   fun create_session (options : options) description tokens =
     create_session_aux options
@@ -1000,33 +920,27 @@ struct
       (List.map (fn {token, original, arity} =>
         (token, original, SOME arity)) source_declarations) description tokens
 
-  fun create options description tokens =
-    #reader (create_session options description tokens)
-
   (* One policy grammar for genuine graph nodes and typed parser values.
      Native admission remains in its original initializer below; the value
      initializer consumes every durable Mapping declaration. *)
   fun create_policy_session_for_backend
       (options : 'a constructed_policy_options) backend
       {identity,same_identity,private_scope,source_scope,private_label}
-      source_declarations initialise_extra description get_token
+      source_declarations description get_token
       : 'a constructed_session =
     create_session_for_backend policy_session_ops
       {graph = #graph options, scope = #scope options,
        logic = #logic options, sorts = #sorts options,
-       binder_lists = #binder_lists options,
-       recipe_limits = #recipe_limits options, special = #special options,
-       ascribed = #ascribed options}
+       recipe_limits = #recipe_limits options}
       backend
       {identity = identity, same_identity = same_identity,
        same_alias = same_identity,
        private_scope = private_scope, source_scope = source_scope,
        private_label = fn frame => fn owner => fn _ =>
          private_label frame owner}
-      source_declarations initialise_extra description get_token
+      source_declarations description get_token
 
-  fun create_policy_session_aux_with_graph_declarations
-      (options:policy_options) source_declarations graph_declarations
+  fun create_policy_session_aux (options:policy_options) source_declarations
       description get_token : session =
     let
       val graph = #graph options val scope = #scope options
@@ -1034,59 +948,11 @@ struct
         {graph=graph,scope=scope,import_limit= #import_limit options,
          literal_limit= #literal_limit options,
          binder_limit= #binder_limit options}
-      fun initialise_extra
-          {root,dictionary,variables,source_types,retain_descriptor,
-           declaration_key} =
-        let
-          fun unique kind dictionary key =
-            if Redblackmap.inDomain (dictionary,key) then
-              raise ERR "create"
-                ("duplicate " ^ kind ^ " declaration " ^ key)
-            else ()
-      (* A graph declaration is lexical data. Its expanded representative
-         is not imported. *)
-      fun declared_graph
-          (({token,node,arity}:graph_source_declaration),
-           (dictionary,variables)) =
-        let
-          val key = declaration_key "term" token
-          val _ = unique "term" dictionary key
-          val ty = G.type_of graph node
-          val count = case arity of Exact n => n | AtMost n => n
-          fun typed_arity remaining current =
-            if remaining = 0 then () else
-              case Lib.total Type.dom_rng current of
-                SOME (_,range) => typed_arity (remaining - 1) range
-              | NONE => raise ERR "graph_source"
-                  "graph declaration arity exceeds its function type"
-          val _ = if count >= 0 then typed_arity count ty else
-            raise ERR "graph_source" "negative source arity"
-          val descriptor = case G.view graph node of
-              G.Variable (_,lexical) => SOME (Term.dest_var lexical)
-            | _ => NONE
-          val parse = constructed_declaration_parser backend (op =)
-            node descriptor (SOME arity)
-          val variables = case descriptor of
-              SOME (name,ty) =>
-                (retain_descriptor node (key,name,ty);
-                 Redblackmap.insert (variables,key,(key,name,ty)))
-            | NONE => variables
-          val _ = source_types := Redblackmap.insert
-            (!source_types,key,[ty])
-        in (Library.extend_dict ((key,parse),dictionary),variables) end
-      val (dictionary,variables) = List.foldl declared_graph
-        (dictionary,variables) graph_declarations
-        in (dictionary,variables) end
     in create_policy_session_for_backend options backend
       (graph_session_callbacks graph backend)
-      source_declarations initialise_extra description get_token end
+      source_declarations description get_token end
 
   end (* hidden session builder *)
-
-  (* Preserve the existing raw declaration route and evaluation order. *)
-  fun create_policy_session_aux options declarations =
-    create_policy_session_aux_with_graph_declarations
-      options declarations []
 
   fun create_session_with_policy (options:policy_options) description tokens =
     create_policy_session_aux options
@@ -1099,118 +965,6 @@ struct
     create_policy_session_aux base
       (List.map (fn {token, original, arity} =>
         (token, original, SOME arity)) source_declarations) description tokens
-
-  (* The caller supplies the exact serializer's lexical mapping, just as
-     for source_declarations. This stage creates no source bridge, query,
-     assertion or proof assumption, and does not attest emitted syntax. *)
-  fun create_graph_configured_session_with_policy
-      ({base,graph_source_declarations}:graph_policy_configured_options)
-      description tokens =
-    if List.null (#sources base) then
-      create_policy_session_aux_with_graph_declarations
-        base [] graph_source_declarations description tokens
-    else raise ERR "graph_source"
-      "graph declarations require an empty raw source list"
-
-  type value_term = SmtLib_GraphParserValue.value constructed_term
-  type value_reader = SmtLib_GraphParserValue.value constructed_reader
-  type value_ascription =
-    SmtLib_GraphParserValue.value constructed_ascription
-  type value_solver_variable =
-    SmtLib_GraphParserValue.value constructed_solver_variable
-  type value_private_binding =
-    SmtLib_GraphParserValue.value constructed_private_binding
-  type value_session = SmtLib_GraphParserValue.value constructed_session
-  type value_scoped_session =
-    SmtLib_GraphParserValue.value constructed_scoped_session
-  type value_scoped_origin = SmtLib_GraphParserValue.value constructed_origin
-  type value_options =
-    SmtLib_GraphParserValue.value constructed_policy_options
-
-  fun value_clause_occurrences ({occurrence,...}:value_term) =
-    case disjunction_children occurrence of
-        SOME children => children | NONE => [occurrence]
-
-  (* Same occurrence grammar with actual new-client accounting. A
-     callback only observes syntax DATA; it grants no origin or Scope. *)
-  fun value_clause_occurrences_with_observer observer
-      ({occurrence,...}:value_term)=
-    case disjunction_children_using observer occurrence of
-        SOME children=>children|NONE=>[occurrence]
-
-  (* The supplied actual Mapping factory owns its construction children.
-     Session construction and every parse/mutation use the caller's SAME
-     active Work action; no with_step is entered here. The caller closes
-     the factory on all final outcomes. No Mapping declaration is filtered,
-     and no metadata closure is reified as a native term or G.node. *)
-  fun create_mapping_session_with_policy
-      (factory:SmtLib_GraphParserMappingBackend.value_backend)
-      (options:value_options) description tokens : value_session =
-    let
-      val backend = #backend factory val context = #context factory
-      fun initialise_extra
-          {root,dictionary,variables,source_types,retain_descriptor,
-           declaration_key} =
-        let
-          fun declared ((entry:M.declaration,node),(dictionary,variables)) =
-            let
-              val key = declaration_key "term" (#token entry)
-              val _ = if Redblackmap.inDomain (dictionary,key) then
-                raise ERR "create" ("duplicate term declaration " ^ key)
-                else ()
-              val ty = B.type_of backend node
-              val arity = case #arity entry of M.Exact count => Exact count
-                | M.AtMost count => AtMost count
-              val descriptor = Option.map Term.dest_var
-                (B.variable_descriptor backend node)
-              val ordinary_parse = constructed_declaration_parser backend
-                (op =) node descriptor (SOME arity)
-              val parse = case #selector_body entry of NONE => ordinary_parse
-                | SOME _ => fn frame => fn token => fn indices =>
-                    fn arguments =>
-                      let
-                        val _ = constructed_declaration_value backend (op =)
-                          node descriptor (SOME arity) frame token arguments
-                        val _ = if null indices then () else
-                          SmtLib_Theories.decline token
-                            "source value does not take indices"
-                      in (#apply_declaration factory) frame entry arguments end
-              val variables = case descriptor of SOME (name,ty) =>
-                    (retain_descriptor node (key,name,ty);
-                     Redblackmap.insert (variables,key,(key,name,ty)))
-                | NONE => variables
-              val _ = source_types := Redblackmap.insert
-                (!source_types,key,[ty])
-            in (Library.extend_dict ((key,parse),dictionary),variables) end
-        in List.foldl declared (dictionary,variables)
-          ((#declarations factory) root) end
-    in PV.protect context (fn () =>
-      create_policy_session_for_backend options backend
-        {identity=PV.key context,same_identity=op =,
-         private_scope=fn frame => valOf
-           (B.frame_lexical_scope backend frame),
-         source_scope=PV.scope_of context,
-         private_label=fn frame => fn _ => valOf
-           (B.frame_lexical_scope backend frame)}
-        (List.map (fn (token,original) => (token,original,NONE))
-          (#sources options)) initialise_extra description tokens) end
-
-  fun create_with_policy options description tokens =
-    #reader (create_session_with_policy options description tokens)
   end (* private origin constructor *)
-  (* Construction-layer policy only. These entry points accept the
-     SAME backend/frame and already parsed literal/symbol/value indices.
-     They do not claim to replace the finite full token-session grammar. *)
-  type constructor_policy_options =
-    {recipe_limits : R.policy_limits,
-     special : G.node B.backend -> R.entry ->
-       G.node P.construction_parse_fn option}
-  fun recipe_parser_with_policy backend
-      ({recipe_limits,...}:constructor_policy_options) parse =
-    R.recipe_parsefn_with_policy backend recipe_limits parse
-  fun parse_recipe_constructor_with_policy backend frame options parse
-      token indices arguments =
-    recipe_parser_with_policy backend options parse frame token
-      indices arguments
 
 end

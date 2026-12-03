@@ -106,15 +106,6 @@ in
       {theory = theory, kind = kind, name = name, source = source,
        attributes = attributes, declarations = declarations}) entries
 
-  fun symbol_source_name Official = "SMT-LIB 2.7"
-    | symbol_source_name (Extension solver) = solver ^ " extension"
-
-  fun is_official_metadata ({source = Official, ...}: symbol_metadata) = true
-    | is_official_metadata _ = false
-
-  fun is_extension_metadata ({source = Extension _, ...}: symbol_metadata) = true
-    | is_extension_metadata _ = false
-
   val left_assoc_attributes = mk_attributes {
     overloaded = false,
     indexed = false,

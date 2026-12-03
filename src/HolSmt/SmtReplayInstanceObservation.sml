@@ -1,28 +1,10 @@
 structure SmtReplayInstanceObservation :> SmtReplayInstanceObservation =
 struct
-  type statistics =
-    {inst_calls:IntInf.int,inst_type_calls:IntInf.int,
-     schema_raw_nodes:IntInf.int,schema_inc_nodes:IntInf.int,
-     schema_annotation_nodes:IntInf.int}
   type meter =
     {inst_calls:IntInf.int ref,inst_type_calls:IntInf.int ref,
      schema_raw_nodes:IntInf.int ref,schema_inc_nodes:IntInf.int ref,
      schema_annotation_nodes:IntInf.int ref}
   val meter : unit -> meter option ref = ThreadCell.new (fn () => NONE)
-  fun with_statistics action =
-    let val fields : meter =
-          {inst_calls=ref 0,inst_type_calls=ref 0,schema_raw_nodes=ref 0,
-           schema_inc_nodes=ref 0,schema_annotation_nodes=ref 0}
-        val _ = meter () := SOME fields
-        val outcome = Exn.capture action ()
-        val _ = meter () := NONE
-        val counts : statistics =
-          {inst_calls= !(#inst_calls fields),
-           inst_type_calls= !(#inst_type_calls fields),
-           schema_raw_nodes= !(#schema_raw_nodes fields),
-           schema_inc_nodes= !(#schema_inc_nodes fields),
-           schema_annotation_nodes= !(#schema_annotation_nodes fields)}
-    in (Exn.release outcome,counts) end
   (* Repeated public syntax and annotation incidences, including every Hyp.
      No unfolded output residue, scalar estimate or topology coefficient. *)
   fun input (fields:meter) theorem =
@@ -83,5 +65,4 @@ struct
     | SOME fields =>
         (#inst_type_calls fields := !(#inst_type_calls fields)+1;
          input fields theorem;Thm.INST_TYPE substitutions theorem)
-  fun inst_ty_term (terms,types) theorem = inst terms (inst_type types theorem)
 end

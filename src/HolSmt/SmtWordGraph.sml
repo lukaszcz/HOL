@@ -1742,8 +1742,7 @@ struct
                 G.record_opened_view graph scope limit target_node
               val converted = P.record_typed_conversion graph scope
                 {source=node,source_view=source_view,target=target_node,
-                 target_view=target_view,theorem=theorem,template_limit=limit,
-                 check_type=fn _ => ()}
+                 target_view=target_view,theorem=theorem,template_limit=limit}
               val _ = save (false,node,target_node,fn () => theorem)
             in SOME converted end
             handle Conv.UNCHANGED => NONE

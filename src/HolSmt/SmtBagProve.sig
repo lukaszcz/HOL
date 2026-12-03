@@ -15,8 +15,5 @@ sig
     (Term.term -> Thm.thm) -> Term.term -> Thm.thm
   val bag_contextual_prove_with_admission : (Term.term -> unit) ->
     Term.term list -> Term.term -> Thm.thm
-  val bag_prove_with_arith :
-    (Term.term -> Thm.thm) -> Term.term -> Thm.thm
-  val bag_prove : Term.term -> Thm.thm
 
 end

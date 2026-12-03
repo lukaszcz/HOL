@@ -224,13 +224,11 @@ struct
     in case selection of Empty => run () | Leaf _ => run ()
       | _ => RequiresWitness selection end
   fun resolve env {preserved} = resolve_internal env preserved NONE false
-  fun resolve_with_closed_sources env {preserved,laws} =
-    resolve_internal env preserved (SOME laws) false
   fun resolve_needed_with_closed_sources env {preserved,laws} =
     resolve_internal env preserved (SOME laws) true
   (* Bounded, explicit opt-in. Pure variable cycles use actual U orientation;
      an unassigned reflexivity remains an ordinary closed Source witness. *)
-  fun resolve_checked_variables_internal only_needed
+  fun resolve_needed_checked_variables
       (Environment
       {graph,scope,allocated,sources,needed,roots,definitions,selection})
       {preserved,laws,admission = {metric,limit,check_type}} =
@@ -302,10 +300,9 @@ struct
             original_permitted reflexive_sources
           val selected = Redblackset.addList
             (set (),List.map (G.node_id o #stored) ordinary)
-          val relevant = if only_needed then needed else sources
           val stable = List.filter (fn node =>
             not (member selected node) andalso not (member permitted node))
-            relevant
+            needed
           val outcome = if not supported then RequiresWitness selection
             else case U.unify_with_binders graph
               (fn (left,right) => Option.map
@@ -339,8 +336,4 @@ struct
                        (List.map #stored ordinary)))
         in {outcome = outcome,reflexive_sources = reflexive_sources} end
     in run () end
-  fun resolve_checked_variables env request =
-    resolve_checked_variables_internal false env request
-  fun resolve_needed_checked_variables env request =
-    resolve_checked_variables_internal true env request
 end

@@ -11,8 +11,6 @@ sig
   val prepare : plan ->
     {target : SmtReplayGraph.node, step : CPC_Proof.step,
      premises : CPC_Proof.located_term list} -> prepared
-  (* Optional closed-constructor computation budget; no theorem authority. *)
-  val step : prepared -> CPC_Proof.step
   val premises : prepared -> CPC_Proof.located_term list
   (* This transports the caller's actual proof and explicit Hyp; it never
      marks a deferred target independently proved. *)

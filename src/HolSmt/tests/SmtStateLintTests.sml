@@ -39,8 +39,6 @@ struct
      "setting: dialect dictionaries, registered when files load"),
     ("HolSmt/SmtLib_Parser.sml", "datatype_elaborator",
      "setting: installed when SmtLib_Datatypes loads"),
-    ("HolSmt/SmtReplayConj.sml", "producer",
-     "never assigned"),
     ("HolSmt/SolverSpec.sml", "timeout_milliseconds",
      "setting: the solver timeout, set by a user between calls"),
     ("HolSmt/SolverSpec.sml", "wall_timeout_command",

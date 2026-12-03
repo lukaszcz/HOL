@@ -60,33 +60,6 @@ struct
        #template_limit semantic_limits,work_limit,#input_limit native,
        #output_limit native,#template_limit native,
        #import_limit native_limits,#type_work_limit native_limits] end
-
-  fun new_metadata request original =
-    let val _ = if positive request then () else
-          raise ERR "new_metadata" "nonpositive original policy request"
-        (* This preserved positive16/List.all prefix is pre-payer
-           authentication, not retrospectively paid by the debit below.
-           Admission control/IntInf CPU remain qualified. *)
-        val initial : IntInf.int = case #work_limit request of
-            RP.Uncapped => 41
-          | RP.AtMost _ => 44
-        val _ = if RP.allows (#work_limit request) initial then () else
-          raise ERR "new_metadata" "original bootstrap Work exhausted"
-        (* All named post-auth A constructor events are admitted before
-           this ONE counter/meter/graph/Seed programme. No ref0 reset. *)
-        val charged = ref initial
-        val meter = R.new_scope_meter_with_policy
-          {limit= #work_limit request,charged=charged}
-        (* Additional defined capture/storage administration. Original
-           41/44 remains; no fee discount or whole tariff is asserted. *)
-        val _ = R.scope_meter_charge meter 4
-        val _ = R.scope_meter_charge meter 4
-        val {graph,root,storage} =
-          G.new_original_with_fixed_storage_bootstrap_meter meter
-        val _ = R.scope_meter_charge meter 4
-    in Seed {graph=graph,root=root,original=original,
-      request=request,charged=charged,publication=ref Pending,
-      payload=ref NONE,meter=meter,fixed_storage=storage} end
   fun header_metadata (Seed {graph,root,...}) = {graph=graph,root=root}
   fun original_metadata (Seed {original,...}) = original
   fun request_metadata (Seed {request,...}) = request
@@ -118,9 +91,6 @@ struct
         else fail seed "charge" "original cumulative allowance exhausted")
        handle primary => (retire_seed seed;raise primary))
     end
-  fun remaining (Work seed) =
-    let val Seed {request,charged,...} = seed
-    in active seed;RP.remaining (#work_limit request) (!charged) end
   (* Private fixed-program runner, never a public meter/callback port.
      R/G bill the SAME meter, including future finish work. *)
   fun paid_plan (Work seed) program =
@@ -146,12 +116,6 @@ struct
       G.plan_placeholders_with_meter graph meter args)
 
   fun request_for_work (Work seed) = (active seed;request_metadata seed)
-  fun close_seed (seed as Seed {graph,root,...}) =
-    (retire_seed seed;G.close_scope graph root)
-  fun audit (Work (Seed {charged,publication,...})) =
-    {charged= !charged,retired=(!publication=Dead),busy=false,
-     publication=case !publication of Pending => "Pending"
-       | Acquiring => "Acquiring" | Ready => "Ready" | Dead => "Dead"}
   (* Isolated SAME-payer coupling partial, still NONSELECTABLE.
      Defined productive administration: action entry32 + successful
      tail24 prepaid at entry.
@@ -167,31 +131,6 @@ struct
           SOME held => held
         | NONE => fail seed "ready" "original acquisition is not Ready")
      handle primary => (retire_seed seed;raise primary))
-  fun require_ready (Work seed) = ignore (ready seed)
-
-  (* This NEW partial route requires actual Uncapped fields, never changes
-     them to Uncapped. The original construction/import request stays exact.
-     Local inspection events below debit the SAME counter before effect;
-     G initialization/execution and fresh guards are NOT fully invoiced. *)
-  (* Additive Pending-only native component. All old functions stay literal.
-     These are conservative prospective Source-operation reservations, NOT
-     observed instruction counts, exact refusal equivalence or full tariff.
-     No caller Term/profile/theorem/callback enters this interface. *)
-  datatype boolean_original_view = BooleanOriginalView of
-    {owner:seed,original:Abbrev.goal,
-     rows:(Term.term * Thm.thm) list,count:IntInf.int,
-     native_work:IntInf.int}
-  type boolean_original_summary =
-    {original_count:IntInf.int,original_annotations:IntInf.int,
-     reflexive_raw_nodes:IntInf.int,reflexive_annotations:IntInf.int,
-     prospective_native_work:IntInf.int,full_tariff:bool}
-
-  fun uncapped RP.Uncapped=true | uncapped _=false
-  fun take_ready_sources (Work expected) =
-    let val Seed {graph,root,...}=expected
-        val ReadyPayload {goal,assumptions,denied,...}=ready expected
-    in {graph=graph,root=root,goal=goal,assumptions=assumptions,
-      denied=denied} end
 
   (* Ordinary Work guard bookkeeping debits the SAME counter. *)
   val charge_guard = charge
@@ -204,61 +143,6 @@ struct
     {original:Abbrev.goal,originals:Term.term list,count:IntInf.int,
      graph_context:G.original_import_context,
      prepared:ready_payload option ref}
-
-  fun prepare_ordered_original_context (work as Work seed) =
-    let
-      val Seed {original,request,meter,fixed_storage,root,
-        publication,...} = seed
-      val _ = active seed
-      val _ = R.scope_meter_charge meter 128
-    in with_action work (fn () =>
-      let
-        val _ = publication := Acquiring
-        val (assumptions,goal) = original
-        fun collect terms acc count =
-          (R.scope_meter_charge meter 16;
-           case terms of [] => (acc,count)
-           | item::rest =>
-               (R.scope_meter_charge meter 16;
-                collect rest (item::acc) (count+1)))
-        fun restore terms acc =
-          (R.scope_meter_charge meter 16;
-           case terms of [] => acc
-           | item::rest =>
-               (R.scope_meter_charge meter 16;
-                restore rest (item::acc)))
-        val _ = R.scope_meter_charge meter 16
-        val (reverse,count) = collect assumptions [goal] (1:IntInf.int)
-        val originals = restore reverse []
-        (* restore above yields goal followed by assumptions in their
-           original order, with duplicates and exact pointers retained. *)
-        val graph_context = G.begin_original_import_context
-          fixed_storage root
-          {limits={construction_limits= #construction_limits request,
-                   semantic_limits= #semantic_limits request,
-                   native_limits= #native_limits request},
-           originals=originals}
-        val _ = R.scope_meter_charge meter 32
-        val _ = R.scope_meter_charge meter 4
-        val _ = R.scope_meter_charge meter 4
-      in OrderedOriginalContext {original=original,
-        originals=originals,count=count,
-        graph_context=graph_context,prepared=ref NONE} end)
-    end handle primary => (retire_seed seed;raise primary)
-
-  fun ordered_original_progress_for (work as Work expected)
-      (OrderedOriginalContext saved) =
-    let
-      val Seed {fixed_storage,root,meter,...} = expected
-    in with_action work (fn () =>
-      let
-        val _ = R.scope_meter_charge meter 64
-        val progress = G.original_import_progress fixed_storage root
-          (#graph_context saved)
-      in {originals= #count saved,completed= #completed progress,
-        usage= #usage progress,revision= #revision progress,
-        denial_complete= #denial_complete progress} end)
-    end handle primary => (retire_seed expected;raise primary)
 
   (* The binding stores the original Work, not a successor wrapper or
      replacement allowance. *)
@@ -327,9 +211,6 @@ struct
      let val Seed {meter,...} = seed
      in R.scope_meter_charge meter 16;original_metadata seed end)
      handle R.Limit => (retire_seed seed;raise R.Limit))
-
-  fun source_binding_require_ready (SourceBinding {seed,...}) =
-    ignore (ready seed)
 
   (* No arbitrary Term hash/traversal is needed for a raw theorem Hyp.
      Canonical representatives are fetched by genuine paid graph lookup;
@@ -448,29 +329,6 @@ struct
     in active seed end)
     handle R.Limit => (retire_seed seed;raise R.Limit))
 
-  (* Own captured ordered occurrence only; never a caller term or proof.
-     Native/semantic failure retires SAME A and preserves its actual prefix.
-     Even InputsComplete leaves Acquiring: denial and Ready remain absent. *)
-  fun advance_ordered_boolean_original (work as Work expected)
-      (OrderedOriginalContext saved) =
-    let
-      val Seed {fixed_storage,root,meter,...} = expected
-    in with_action work (fn () =>
-      (R.scope_meter_charge meter 64;
-       G.advance_original_boolean_leaf fixed_storage root
-         (#graph_context saved)))
-    end handle primary => (retire_seed expected;raise primary)
-
-  fun complete_ordered_boolean_denial (work as Work expected)
-      (OrderedOriginalContext saved) =
-    let
-      val Seed {fixed_storage,root,meter,...} = expected
-    in with_action work (fn () =>
-      (R.scope_meter_charge meter 64;
-       G.complete_original_boolean_denial fixed_storage root
-         (#graph_context saved)))
-    end handle primary => (retire_seed expected;raise primary)
-
   (* Paid private preparation PREFIX. This never publishes Ready. The
      cached Sources originate only in the closed SAME-context G port. *)
   fun prepare_ordered_original_sources (work as Work expected)
@@ -578,20 +436,6 @@ struct
       in () end)
     end handle primary => (retire_seed expected;raise primary)
 
-  fun ordered_source_preparation_for (work as Work expected)
-      (OrderedOriginalContext saved) =
-    let
-      val Seed {fixed_storage,root,meter,...} = expected
-    in with_action work (fn () =>
-      let
-        val _ = R.scope_meter_charge meter 64
-        val progress = G.original_import_progress fixed_storage root
-          (#graph_context saved)
-      in {originals= #count saved,ordinary_occurrences= #count saved-1,
-        allowed_occurrences= #count saved,revision= #revision progress,
-        prepared=true,full_tariff=false} end)
-    end handle primary => (retire_seed expected;raise primary)
-
   (* Private prospective publication gate. The only exported wrapper
      returns unit. No Ready store or public payload/Source setter exists. *)
   fun ordered_prepared_publication_candidate (work as Work expected)
@@ -626,21 +470,6 @@ struct
       in G.finalise_owned_application_goal fixed_storage root
           (#graph_context saved) (#completion saved) raw_false end
       handle primary => (retire_seed expected;raise primary)
-
-  fun finalise_ordered_boolean_goal (work as Work expected) context
-      raw_false =
-    let
-      val Seed {meter,...} = expected
-      val candidate = ordered_prepared_publication_candidate work context
-    in with_action work (fn () =>
-      let
-        val _ = R.scope_meter_charge meter 32
-        val ReadyPayload {ordered_owner,...} = candidate
-        val owner = case ordered_owner of SOME owner => owner
-          | NONE => fail expected "ordered_boolean_finalise"
-              "missing ordered completion owner"
-      in finalise_ordered_owner_inside work owner raw_false end)
-    end handle primary => (retire_seed expected;raise primary)
 
   (* Authentic G Profile2 keeps these four geometry fields as monotone
      occurrence telemetry. Its closed producer checked every native call's
@@ -725,19 +554,6 @@ struct
           val _=source_binding_check_goal binding result
         in result end
     end handle R.Limit => (retire_seed seed;raise R.Limit)
-
-
-  (* This prepares a typed child, not a non-Bool hypothesis. It retains
-     exact SAME Work/context and exposes no native Source or graph ID. *)
-  fun prepare_ordered_function_child (work as Work expected)
-      (OrderedOriginalContext saved) =
-    let
-      val Seed {fixed_storage,root,meter,...} = expected
-    in with_action work (fn () =>
-      (R.scope_meter_charge meter 64;
-       G.prepare_original_function_child fixed_storage root
-         (#graph_context saved)))
-    end handle primary => (retire_seed expected;raise primary)
   datatype owned_application_metadata = OwnedApplicationMetadata of
     {seed:seed,birth:G.owned_application_birth}
 
@@ -793,16 +609,6 @@ struct
       in context end)
     end handle primary => (retire_seed expected;raise primary)
 
-  fun prepare_owned_application_children (work as Work expected)
-      (OwnedApplicationMetadata retained) (OrderedOriginalContext saved) =
-    let
-      val Seed {fixed_storage,root,meter,...} = expected
-    in with_action work (fn () =>
-      (R.scope_meter_charge meter 96;
-       G.prepare_owned_application_children fixed_storage root
-         (#graph_context saved) (#birth retained)))
-    end handle primary => (retire_seed expected;raise primary)
-
   (* Actual private App Source issuance. The atomic-only denial consumer
      is deliberately not fed a larger goal under its old native bound. *)
   fun complete_owned_application_source (work as Work expected)
@@ -825,120 +631,6 @@ struct
       (R.scope_meter_charge meter 128;
        G.complete_owned_application_denial fixed_storage root
          (#graph_context saved) (#birth retained)))
-    end handle primary => (retire_seed expected;raise primary)
-
-
-  (* Private workspace receipts expose no Work, Source, native proof,
-     array, meter or G context. *)
-  datatype ordered_proof_scope = OrderedProofScope of G.original_proof_scope
-
-  fun ordered_proof_scope_payload (Work expected) =
-    let val Seed {meter,...}=expected
-    in R.scope_meter_charge meter 512;ready expected end
-
-  (* Literal retained fields, no array/list walk/copy or new result latch.
-     The productive local512 above prepays this fixed record/SOME and the
-     two private stores below. *)
-  fun ordered_proof_scope_payload_at
-      (ReadyPayload {goal,assumptions,denied,portfolio,allowed,
-        ordinary,assumption_nodes,reconciliation,canonical_goal,
-        ordered_owner}) plan =
-    let
-      (* Only the closed actual scope plan can advance the opaque App
-         token. Its one-use suffix was funded in G's stage1024; all A
-         wrapper/variant/record allocation remains inside this stage512.
-         No Source, quota or counter is replaced. *)
-      val owner=case ordered_owner of
-          SOME (OwnedApplicationReadyOwner held) =>
-            SOME (OwnedApplicationReadyOwner
-              {graph_context= #graph_context held,
-               completion=G.stage_owned_application_completion_for_scope
-                 (#completion held) plan})
-        | _ => ordered_owner
-    in SOME (ReadyPayload
-      {goal=goal,assumptions=assumptions,denied=denied,
-       portfolio=portfolio,allowed=allowed,
-       ordinary=ordinary,assumption_nodes=assumption_nodes,
-       reconciliation=reconciliation,canonical_goal=canonical_goal,
-       ordered_owner=owner}) end
-
-  fun commit_ordered_proof_scope (Work expected)
-      (OrderedOriginalContext saved) plan replacement =
-    let val Seed {fixed_storage,root,payload,...}=expected
-    in
-      G.commit_original_proof_scope fixed_storage root
-        (#graph_context saved) plan;
-      #prepared saved := replacement;
-      payload := replacement
-    end
-
-  fun open_ordered_proof_scope (work as Work expected)
-      (context as OrderedOriginalContext saved) =
-    let
-      val Seed {fixed_storage,root,...}=expected
-      val (replacement,plan,result)=with_action work (fn () =>
-        let
-          val prior=ordered_proof_scope_payload work
-          val staged=G.stage_original_proof_scope fixed_storage root
-            (#graph_context saved)
-        in (ordered_proof_scope_payload_at prior (#plan staged),
-            #plan staged,OrderedProofScope (#workspace staged)) end)
-      (* The billed action tail has completed before any graph effect. *)
-      val _=commit_ordered_proof_scope work context plan replacement
-    in result end
-    handle primary => (retire_seed expected;raise primary)
-
-  fun ordered_proof_scope_for (work as Work expected)
-      (OrderedOriginalContext saved) (OrderedProofScope workspace) =
-    let val Seed {fixed_storage,root,...}=expected
-    in with_action work (fn () =>
-      G.original_proof_scope_for fixed_storage root
-        (#graph_context saved) workspace)
-    end handle primary => (retire_seed expected;raise primary)
-
-  fun close_ordered_proof_scope (work as Work expected)
-      (context as OrderedOriginalContext saved)
-      (OrderedProofScope workspace) =
-    let
-      val Seed {fixed_storage,root,...}=expected
-      val (replacement,plan)=with_action work (fn () =>
-        let
-          val prior=ordered_proof_scope_payload work
-          val staged=G.stage_original_proof_scope_close fixed_storage root
-            (#graph_context saved) workspace
-        in (ordered_proof_scope_payload_at prior (#plan staged),
-            #plan staged) end)
-    in commit_ordered_proof_scope work context plan replacement end
-    handle primary => (retire_seed expected;raise primary)
-
-  (* Captured public-view visitor output only. A never exposes G context,
-     row IDs, native terms/Types, Source/proof handles or mutable tables. *)
-  datatype external_original_stage = ExternalOriginalStage of
-    G.external_original_stage
-  type external_original_stage_summary = G.external_original_stage_summary
-
-  fun prepare_ordered_external_original (work as Work expected)
-      (OrderedOriginalContext saved) =
-    let
-      val Seed {fixed_storage,root,meter,...}=expected
-    in with_action work (fn () =>
-      let
-        val _=R.scope_meter_charge meter 128
-        val stage=G.prepare_external_original_stage fixed_storage root
-          (#graph_context saved)
-        val _=R.scope_meter_charge meter 32
-      in ExternalOriginalStage stage end)
-    end handle primary => (retire_seed expected;raise primary)
-
-  fun ordered_external_original_summary_for (work as Work expected)
-      (OrderedOriginalContext saved) (ExternalOriginalStage stage)
-      : external_original_stage_summary =
-    let
-      val Seed {fixed_storage,root,meter,...}=expected
-    in with_action work (fn () =>
-      (R.scope_meter_charge meter 64;
-       G.external_original_stage_summary fixed_storage root
-         (#graph_context saved) stage))
     end handle primary => (retire_seed expected;raise primary)
 
   (* Both formats capture the exact suffix of the caller's one

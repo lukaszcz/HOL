@@ -6,7 +6,7 @@ struct
   open CPC_GraphClosedPrivateComponent
   open CPC_GraphProofReplay CPC_GraphLexicalTransport
   open SmtReplayDependencies
-  local open SmtReplaySupport SmtReplayRules in end
+  local open SmtReplayRules in end
 
   (* HOL4_CPC_REPLAY_TRACE: "1" traces replay, "full" also each detail. *)
   datatype trace_level = TraceOff | TraceOn | TraceFull
@@ -25,13 +25,6 @@ local
 
   val reglan_ty =
     Type.mk_thy_type {Thy = "smtstring", Tyop = "reglan", Args = []}
-
-  (* Actual CPC operation events only; never graph-node or P-edge proxies.
-     Default NONE. Observation neither changes proof routes nor grants Work. *)
-  type operation_statistics =
-    {inst_calls : IntInf.int,inst_type_calls : IntInf.int,
-     replay_step_calls : IntInf.int,premise_edges : IntInf.int,
-     cache_hits : IntInf.int,cache_misses : IntInf.int}
   type operation_fields =
     {inst : IntInf.int ref,inst_type : IntInf.int ref,
      steps : IntInf.int ref,premises : IntInf.int ref,
@@ -45,21 +38,6 @@ local
     (observe_operation #inst;Thm.INST substitution theorem)
   fun observed_inst_type substitution theorem =
     (observe_operation #inst_type;Thm.INST_TYPE substitution theorem)
-  fun with_operation_statistics_internal action =
-    let
-      val fields : operation_fields =
-        {inst = ref 0,inst_type = ref 0,steps = ref 0,premises = ref 0,
-         hits = ref 0,misses = ref 0}
-      val _ = operation_observation () := SOME fields
-      val outcome = Exn.capture action ()
-      val _ = operation_observation () := NONE
-    in case outcome of Exn.Exn primary => raise primary
-       | Exn.Res result =>
-         (result,{inst_calls = !(#inst fields),
-           inst_type_calls = !(#inst_type fields),
-           replay_step_calls = !(#steps fields),
-           premise_edges = !(#premises fields),cache_hits = !(#hits fields),
-           cache_misses = !(#misses fields)} : operation_statistics) end
 
   val rare_seq_contains_refl = HolSmtTheory.IS_SUBLIST_refl
 
@@ -22172,9 +22150,6 @@ local
 
 
 in
-  val resolution_profile_flag = resolution_profile_flag
-  type replay_operation_statistics = operation_statistics
-  val with_operation_statistics = with_operation_statistics_internal
 
   val remove_hyps_for_test = remove_extra_hyps
   val next_fp_for_test = next_fp
@@ -22200,7 +22175,6 @@ in
       (fn theorem => {rule_name = "test",
         result = raw_unavailable_result "test premise" theorem})
       theorems))
-  val replay_rare_rewrite_for_test = replay_rare_rewrite
   val disjunction_alignment_plan_for_test = disjunction_alignment_plan
   val boolean_dag_using_for_test =
     prove_boolean_dag_tautology_with_leaf_conversion_using
@@ -22209,34 +22183,6 @@ in
 
   val eq_resolve_preflight_with_worker_for_test =
     enabled_eq_resolve_preflight_route_with_worker
-
-  fun cache_refusal_accounting_for_test theorem =
-    let
-      fun refuse _ _ _ =
-        Library.fastpath_refusal "CPC theorem cache test"
-          "injected refusal"
-      val initial = initial_state [] []
-      val before_stats = cache_stats initial
-      val after_insert_state =
-        cache_thm_with_fastpath refuse initial theorem
-      val after_insert = cache_stats after_insert_state
-      val () =
-        (ignore (cached_thm_with_fastpath refuse after_insert_state
-           (Thm.concl theorem));
-         raise ERR "cache_refusal_accounting_for_test"
-           "injected probe refusal was admitted")
-        handle Feedback.HOL_ERR holerr =>
-          if Feedback.top_structure_of holerr = "CPC_ProofReplay" andalso
-             Feedback.top_function_of holerr = "cached_thm" andalso
-             Feedback.message_of holerr =
-               "CPC theorem cache budget refused" then ()
-          else raise Feedback.HOL_ERR holerr
-      val after_probe = cache_stats after_insert_state
-    in
-      {before_stats = before_stats,
-       after_insert = after_insert,
-       after_probe = after_probe}
-    end
 
   val strong_cpc_canon_conv_for_test = strong_cpc_canon_conv
   val canonical_term_conv_for_test = canonical_term_conv
@@ -22247,17 +22193,6 @@ in
   fun replay_process_scope_with_boundary_for_test located_args steps =
     replay_process_scope_with_boundary (strong_cpc_canon_conv [])
       located_args steps
-
-  fun replay_eq_resolve_routes_for_test prems =
-    let
-      val route = Option.map eq_resolve_preflight_name
-        (enabled_eq_resolve_preflight_route prems)
-    in
-      {route = route,
-       arithmetic = replay_arithmetic_eq_resolve prems,
-       canonical = replay_canonical_eq_resolve
-         (strong_cpc_canon_conv []) prems}
-    end
 
   fun replay_rare_rewrite_for_test name args =
     replay_rare_rewrite name args
@@ -22586,151 +22521,6 @@ in
   fun derive_arith_mult_sign_for_test args =
     derive_arith_mult_sign args
 
-  fun instantiate_cpc_fp_private_markers theorem =
-    let
-      fun marker_info variable =
-        let
-          val (name, _) = Term.dest_var variable
-          val fields = String.tokens (fn character => character = #"#") name
-        in
-          case fields of
-            [kind, serial] =>
-              if String.isPrefix "@fp." kind then
-                SOME (kind, valOf (Int.fromString serial))
-              else NONE
-          | _ => NONE
-        end
-        handle Feedback.HOL_ERR _ => NONE
-             | Option => NONE
-      val hypotheses = HOLset.listItems (Thm.hypset theorem)
-      val variables = HOLset.listItems
-        (HOLset.addList (Term.empty_tmset,
-          List.concat (List.map Term.free_vars hypotheses)))
-      val markers = List.mapPartial
-        (fn variable => Option.map
-          (fn (kind, serial) => (kind, serial, variable))
-          (marker_info variable)) variables
-      fun markers_of kind =
-        Listsort.sort
-          (fn ((_, first, _), (_, second, _)) => Int.compare (first, second))
-          (List.filter (fn (saved, _, _) => saved = kind) markers)
-      fun head_named theory name term =
-        let
-          val (head, _) = boolSyntax.strip_comb term
-          val {Thy, Name, ...} = Term.dest_thy_const head
-        in Thy = theory andalso Name = name end
-        handle Feedback.HOL_ERR _ => false
-      fun source_for marker =
-        let
-          fun contains hypothesis =
-            List.exists (fn variable => Term.aconv variable marker)
-              (Term.free_vars hypothesis)
-          val hypothesis = Lib.tryfind
-            (fn candidate =>
-              if contains candidate then candidate
-              else raise ERR "instantiate_cpc_fp_private_markers"
-                "marker absent") hypotheses
-        in
-          case #2 (boolSyntax.strip_comb
-              (HolKernel.find_term
-                (head_named "smtfloat" "smtfp_is_infinite") hypothesis)) of
-            [source] => source
-          | _ => raise ERR "instantiate_cpc_fp_private_markers"
-              "malformed infinite predicate"
-        end
-      val sources = List.map (source_for o #3) (markers_of "@fp.INF")
-      fun unary theory name argument =
-        let
-          val constant = Term.prim_mk_const {Thy = theory, Name = name}
-          val (domain, _) = Type.dom_rng (Term.type_of constant)
-          val instantiation = Type.match_type domain (Term.type_of argument)
-        in Term.mk_comb (Term.inst instantiation constant, argument) end
-      fun application theory name arguments =
-        let
-          fun apply (argument, function) =
-            let
-              val (domain, _) = Type.dom_rng (Term.type_of function)
-              val instantiation =
-                Type.match_type domain (Term.type_of argument)
-            in Term.mk_comb (Term.inst instantiation function, argument) end
-        in
-          List.foldl apply
-            (Term.prim_mk_const {Thy = theory, Name = name}) arguments
-        end
-      fun representation source = unary "smtfloat" "smtfp_rep" source
-      fun selector name source =
-        unary "binary_ieee" ("recordtype.float.seldef." ^ name)
-          (representation source)
-      fun exact_predicate name source =
-        let
-          fun matching term =
-            head_named "smtfloat" name term andalso
-            case #2 (boolSyntax.strip_comb term) of
-              [argument] => Term.aconv argument source
-            | _ => false
-          fun search hypothesis = HolKernel.find_term matching hypothesis
-        in Lib.tryfind search hypotheses end
-      fun classification name source =
-        SmtLib_Theories.mk_bbterm
-          [exact_predicate name source
-           handle Feedback.HOL_ERR _ => unary "smtfloat" name source]
-      fun unpacked (source, (_, _, significand_marker)) =
-        let
-          val zero = exact_predicate "smtfp_is_zero" source
-            handle Feedback.HOL_ERR _ =>
-              unary "smtfloat" "smtfp_is_zero" source
-          val nan = exact_predicate "smtfp_is_nan" source
-          val inf = exact_predicate "smtfp_is_infinite" source
-          val special = boolSyntax.mk_disj
-            (zero, boolSyntax.mk_disj (nan, inf))
-          val exponent = selector "Exponent" source
-          val fraction = selector "Significand" source
-        in
-          {sign = selector "Sign" source,
-           exponent = application "smtfloatReplayWord"
-             "smtfp_cvc_unpacked_exponent"
-             [special, exponent, fraction],
-           significand = application "smtfloatReplayWord"
-             "smtfp_cvc_unpacked_significand"
-             [special, exponent, fraction,
-              wordsSyntax.mk_word_L
-                (wordsSyntax.dim_of significand_marker)],
-           zero = SmtLib_Theories.mk_bbterm [zero],
-           nan = SmtLib_Theories.mk_bbterm [nan],
-           inf = SmtLib_Theories.mk_bbterm [inf]}
-        end
-      val unpacked_sources = ListPair.map unpacked
-        (sources, markers_of "@fp.SIGNIFICAND")
-      fun witnesses kind =
-        if kind = "@fp.SIGN" then List.map #sign unpacked_sources
-        else if kind = "@fp.EXPONENT" then List.map #exponent unpacked_sources
-        else if kind = "@fp.SIGNIFICAND" then
-          List.map #significand unpacked_sources
-        else if kind = "@fp.ZERO" then List.map #zero unpacked_sources
-        else if kind = "@fp.NAN" then List.map #nan unpacked_sources
-        else if kind = "@fp.INF" then List.map #inf unpacked_sources
-        else []
-      (* Put compact flag witnesses first. *)
-      val kinds = ["@fp.ZERO", "@fp.NAN", "@fp.INF", "@fp.SIGN",
-        "@fp.EXPONENT", "@fp.SIGNIFICAND"]
-      fun substitutions kind =
-        let
-          val kind_markers = markers_of kind
-          val kind_witnesses = witnesses kind
-          val _ = List.length kind_markers = List.length kind_witnesses orelse
-            raise ERR "instantiate_cpc_fp_private_markers"
-              ("incomplete private-marker group for " ^ kind)
-        in
-          ListPair.map
-            (fn ((_, _, marker), witness) =>
-              {redex = marker, residue = witness})
-            (kind_markers, kind_witnesses)
-        end
-      val substitution = List.concat (List.map substitutions kinds)
-    in
-      if List.null substitution then theorem else observed_inst substitution theorem
-    end
-
   (* The repaired CPC producer supplies the FP operand at every
      private-component occurrence.  Parsing keeps a small variable as an
      internal abbreviation so ordinary CPC congruence and transitivity do
@@ -23035,14 +22825,6 @@ in
               in result end
         end
     in walk original end
-
-  fun with_private_fp_bridge_observer_for_test observer action =
-    let
-      val previous = !(private_fp_bridge_observer ())
-      val _ = private_fp_bridge_observer () := SOME observer
-      val result = Exn.capture action ()
-      val _ = private_fp_bridge_observer () := previous
-    in Exn.release result end
 
   (* A successful witness search already owns proofs of the instantiated
      bridges. Cut their ORIGINAL hypotheses before native INST: otherwise
@@ -23610,41 +23392,8 @@ in
       (run () before restore ())
       handle error => (restore (); raise error)
     end
-
-  val with_replay_memos_for_test = with_replay_memos_for
   val reset_replay_memos_for_test = reset_replay_memos
   val word_graph_tautology_using_for_test = prove_word_graph_tautology_using
-  val max_word_graph_tautology_entries_for_test =
-    max_word_graph_tautology_entries
-  fun word_graph_tautology_entries_for_test () =
-    case live_word_graph_tautology_cache () of NONE => 0
-    | SOME {count,...} => count
-
-  (* A closed fixture for checking all five legacy cells without exposing
-     mutable memo references to tests. The enclosing boundary removes seeds. *)
-  fun with_seeded_replay_memos_for_test action =
-    with_replay_memos_for 0 (fn () =>
-      let
-        val term = boolSyntax.T
-        val law = Thm.REFL term
-        val terms = Redblackmap.insert
-          (Redblackmap.mkDict Term.compare,term,law)
-        val facts = Redblackmap.insert
-          (Redblackmap.mkDict Type.compare,Type.bool,(term,law))
-        val bridges = [law]
-        val _ = resolution_literal_normalizations () := terms
-        val _ = fp_canonical_fact_laws () := facts
-        val _ = fp_atom_lowerings () := terms
-        val _ = fp_boolean_atom_normalizations () := terms
-        val _ = fp_atom_bridge_laws () := bridges
-        fun retained () =
-          Portable.pointer_eq (!(resolution_literal_normalizations ()),terms)
-          andalso Portable.pointer_eq (!(fp_canonical_fact_laws ()),facts)
-          andalso Portable.pointer_eq (!(fp_atom_lowerings ()),terms)
-          andalso
-            Portable.pointer_eq (!(fp_boolean_atom_normalizations ()),terms)
-          andalso Portable.pointer_eq (!(fp_atom_bridge_laws ()),bridges)
-      in action retained end) ()
 
   local
     fun trace_proof_closure enabled message =
@@ -23740,8 +23489,6 @@ in
     CPC_ProofParser.with_cpc_fp_private_proof proof
       (profile "CPC(check_proof:total)" (check_proof_impl definitions)) args
 
-  fun check_proof args = check_proof_with_definitions [] args
-
   (* Ordinary reconstruction is restricted to independently admitted local
      operands. The graph caller closes the resulting conditional law before
      freezing its enclosing compact proof block. *)
@@ -23758,13 +23505,8 @@ in
     in (theorem,step_located (find_step "graph_bounded_worker" state (#id step)))
     end
 
-  fun graph_bounded_worker definitions args =
-    graph_bounded_worker_with_admission
-      (SmtDatatypeProve.default_admission ()) definitions args
-
   (* Additive fixed producer receipt. The actual replayed result owns the
      clause; no theorem/node or reconstructed literal table is supplied. *)
-  val _ = SmtClause.retain_with_work
   fun graph_bounded_worker_with_clause_admitted admit work definitions
       (step : CPC_Proof.step,premises : CPC_Proof.located_term list) =
     (let
@@ -23793,10 +23535,6 @@ in
      handle primary =>
        (SmtReplayInvocationWork.close work;raise primary))
 
-  fun graph_bounded_worker_with_clause work definitions args =
-    graph_bounded_worker_with_clause_admitted
-      (SmtDatatypeProve.default_admission ()) work definitions args
-
   fun graph_bounded_force_worker definitions
       (step : CPC_Proof.step,premises : CPC_Proof.located_term list) =
     let
@@ -23807,24 +23545,6 @@ in
         (List.map (Thm.ASSUME o #term) premises) (List.map #term (#args step))
     in (theorem,{term = Thm.concl theorem,
       provenance = AtomicProvenance}) end
-
-  (* Opt-in owner of the actual ordinary cache. The graph command engine
-     owns source authority and scope discharge. Native node notifications
-     never become ordinary assumptions or semantic private-marker laws. *)
-  local open CPC_GraphNativeComponent in end
-
-  fun check_graph_proof_with_definitions definitions
-      {graph,scope,sources,proof} =
-    with_replay_memos_for max_word_graph_tautology_entries
-      CPC_GraphProofReplay.check_contradiction_admitted_using
-      {graph = graph,scope = scope,sources = sources,proof = proof,
-       preprocessing=NONE,work=NONE,clause_worker=NONE,
-       ordinary_limit = SmtResource.max_bv_replay_term_nodes,
-       template_limit = SmtResource.max_bv_replay_term_nodes,
-       worker = fn admit => graph_bounded_worker_with_admission
-         admit definitions,
-       force_worker = SOME (graph_bounded_force_worker definitions)}
-  fun check_graph_proof input = check_graph_proof_with_definitions [] input
 
   fun prove_graph_proof_with_definitions definitions
       {graph,scope,sources,proof} =
@@ -23837,7 +23557,6 @@ in
        worker = fn admit => graph_bounded_worker_with_admission
          admit definitions,
        force_worker = SOME (graph_bounded_force_worker definitions)}
-  fun prove_graph_proof input = prove_graph_proof_with_definitions [] input
 
   fun replay_trust_for_test target =
     replay_trust true (initial_state [] []) [] [target]
@@ -23847,19 +23566,6 @@ in
       (SmtDatatypeProve.default_admission ())
       false true (initial_state [] []) [] [target])
     handle FpBindingCounterexample => NONE
-
-  fun discharge_private_fp_with_context_for_test hypotheses theorem =
-    let
-      val state = initial_state [] hypotheses
-      val allowed = HOLset.addList (Term.empty_tmset,hypotheses)
-      val _ = validate_cpc_fp_private_sources allowed
-      val instantiated = instantiate_cpc_fp_private_markers theorem
-      val instantiated = instantiate_cpc_fp_unbound_markers
-        state allowed instantiated
-    in discharge_later_checked_steps state allowed instantiated end
-
-  val discharge_private_fp_for_test =
-    discharge_private_fp_with_context_for_test []
 
   val instantiate_cpc_fp_bridge_instances_for_test =
     instantiate_cpc_fp_bridge_instances
@@ -23885,168 +23591,6 @@ in
 
   fun replay_root_for_test proof =
     replay_root_with_definitions_for_test [] proof
-
-  (* Diagnostic prefix replay must keep the ORIGINAL parsed proof owner:
-     constructing a truncated proof value loses its private-marker registry.
-     This does not check or certify a complete source goal. *)
-  fun replay_prefix_theorem_for_test definitions proof id =
-    with_replay_memos_for max_word_graph_tautology_entries
-      (CPC_ProofParser.with_cpc_fp_private_proof proof (fn () =>
-        let
-          fun through [] = raise ERR "replay_prefix_theorem_for_test"
-                ("CPC step '" ^ id ^ "' was not found")
-            | through (command::rest) =
-                let val name = case command of
-                    ASSUME (name,_) => name
-                  | ASSUME_PUSH (name,_) => name
-                  | STEP step => #id step
-                in command :: (if name = id then [] else through rest) end
-        in #2 (replay_commands (initial_state definitions [])
-          (through (proof_commands proof))) end)) ()
-
-  fun replay_step_provenance_with_definitions_for_test definitions proof id =
-    let
-      (* Replay only through the requested occurrence.  Normal replay drops
-         steps after their final premise use to bound live certificate state. *)
-      fun through accumulated commands =
-        case commands of
-          [] => raise ERR "replay_step_provenance_for_test"
-            ("CPC step '" ^ id ^ "' was not found")
-        | command :: rest =>
-            let
-              val prefix = command :: accumulated
-              val name =
-                case command of
-                  ASSUME (name, _) => name
-                | ASSUME_PUSH (name, _) => name
-                | STEP step => #id step
-            in
-              if name = id then List.rev prefix else through prefix rest
-            end
-      val (state, _) = replay_commands
-        (initial_state definitions [])
-        (through [] (proof_commands proof))
-    in
-      step_provenance (find_step "test provenance" state id)
-    end
-
-  fun replay_step_provenance_for_test proof id =
-    replay_step_provenance_with_definitions_for_test [] proof id
-
-  fun replay_root_with_cache_stats_and_definitions_for_test definitions proof =
-    let
-      val (state, thm) = replay_commands
-        (initial_state definitions [])
-        (proof_commands proof)
-      val _ = profile_cardinalities state
-    in (thm, cache_stats state) end
-
-  fun replay_root_with_cache_stats_for_test proof =
-    replay_root_with_cache_stats_and_definitions_for_test [] proof
-  (* The legacy receiver/factories above are unchanged. This opaque owner
-     exposes fixed prospective programmes, never an arbitrary native worker.
-     The higher policy receiver remains a separate compilation unit. *)
-  structure PolicyNative :>
-  sig
-    type owner
-    type specialize_plan
-    val begin_with_policy : SmtReplayInvocationWork.portfolio ->
-      {packet:CPC_ProofParser.graph_proof SmtLib_GraphProof.packet,
-       profiles:SmtReplayGraph.policy_opaque_profile list,
-       check_type:Type.hol_type -> unit} -> owner
-    val prepare_specialize_with_policy :
-      SmtReplayInvocationWork.portfolio -> owner ->
-      {command:int,block:SmtReplayProof.block,
-       premises:(string * SmtReplayGraph.node * SmtReplayProof.edge) list}
-      -> specialize_plan
-    val execute_specialize_with_policy :
-      SmtReplayInvocationWork.portfolio -> specialize_plan ->
-      SmtReplayProof.closed_fact
-  end =
-  struct
-    structure W=SmtReplayInvocationWork
-    structure G=SmtReplayGraph
-    structure P=SmtReplayProof
-    structure Q=CPC_ProofParser
-    structure Packet=SmtLib_GraphProof
-    val _=SmtReplayProof.prepare_local_specialize_with_policy
-    val _=SmtReplayProof.execute_local_specialize_with_policy
-    datatype owner=Owner of
-      {work:W.portfolio,packet:Q.graph_proof Packet.packet,
-       profiles:G.policy_opaque_profile list,
-       check_type:Type.hol_type -> unit}
-    datatype specialize_plan=
-      SpecializePlan of P.policy_local_specialize_plan
-    fun begin_with_policy work{packet,profiles,check_type}=
-      Owner{work=work,packet=packet,profiles=profiles,check_type=check_type}
-    fun prepare_specialize_with_policy expected owner
-        {command,block,premises}=
-      ((let
-          val Owner{work,packet,profiles,check_type}=owner
-        in W.with_step work(fn()=>
-          let
-            fun tick()=W.spend_policy work 1
-            fun fail text=raise ERR "policy_native" text
-            fun lookup wanted []=fail("unknown visible premise "^wanted)
-              | lookup wanted((id,node)::rest)=
-                  (tick();W.spend_policy work
-                    (IntInf.fromInt(String.size wanted+String.size id));
-                   if id=wanted then node else lookup wanted rest)
-            fun add id node known=
-              (tick();(id,node)::known)
-            fun located(value:SmtLib_GraphFrontend.term)=
-              (tick();#node value)
-            fun prior step=case #conclusion(step:Q.graph_rule_step)of
-                SOME value=>located value
-              | NONE=>fail "prior inferred result requires receiver registry"
-            (* Premises are looked up before a scope-pop restores its old
-               dictionary. Only the subsequent visible map is restored. *)
-            fun seek index known stack []=fail "command index absent"
-              | seek index known stack(cmd::rest)=
-                  (tick();if index=command then
-                    (case cmd of Q.GraphStep{step,pop=false}=>(step,known)
-                     | _=>fail "command is not a local inference")
-                   else case cmd of
-                     Q.GraphAssume(id,value)=>seek(index+1)
-                       (add id(located value)known)stack rest
-                   | Q.GraphAssumePush(id,value)=>seek(index+1)
-                       (add id(located value)known)(known::stack)rest
-                   | Q.GraphStep{step,pop}=>
-                       let val node=prior step
-                           val(visible,tail)=if pop then
-                               case stack of []=>fail "unmatched scope pop"
-                               | saved::tail=>
-                                   if #replay_handler (#rule step)=HScope
-                                     then(saved,tail)else
-                                     fail "scope pop handler differs"
-                             else(known,stack)
-                       in seek(index+1)(add(#id step)node visible)tail rest
-                       end)
-            val _=if command>=0 then ()else fail "negative command index"
-            val(step,known)=seek 0[][](#commands(Packet.proof packet))
-            val _=if #replay_handler (#rule step)=HInstantiate then ()else
-              fail "fixed specialization handler required"
-            val premise=case(#premises step,premises)of
-                ([wanted],[(id,node,edge)])=>
-                  if id=wanted andalso lookup wanted known=node then
-                    {node=node,edge=edge}else
-                    fail "actual packet premise differs"
-              | _=>fail "specialization needs one actual premise"
-            fun argument(Q.GraphTerm term)=located term
-              | argument _=fail "specialization argument is not term syntax"
-            val arguments=List.map argument(#args step)
-            val target=case #conclusion step of SOME value=>located value
-              | NONE=>fail "specialization needs declared target"
-            val programme=P.prepare_local_specialize_with_policy work block
-              {premise=premise,arguments=arguments,target=target,
-               profiles=profiles,check_type=check_type}
-          in SpecializePlan programme end)
-        end)handle primary=>(W.close expected;raise primary))
-    fun execute_specialize_with_policy expected(SpecializePlan programme)=
-      W.with_step expected(fn()=>
-        P.execute_local_specialize_with_policy expected programme)
-      handle primary=>(W.close expected;raise primary)
-  end
 
 end
 

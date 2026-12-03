@@ -5,11 +5,6 @@ struct
 
   val start = W.start
   val discover = W.discover
-  fun prepare sources original preprocessing =
-    let
-      val session = start sources original
-      val _ = discover session (fn _ => preprocessing)
-    in session end
 
   fun run session replay =
     let
@@ -64,7 +59,6 @@ struct
       ((W.close session handle _ => ());
        SmtReplayInvocationWork.close expected;raise primary) end
 
-  val _ = CPC_GraphProofReplay.prove_preprocessed_with_clauses_and_work_using
   fun prove_cpc_with_clauses_and_work_impl prove expected session
       {proof,ordinary_limit,template_limit,worker,clause_worker,
        force_worker} =
@@ -86,11 +80,6 @@ struct
     in finish () handle primary =>
       ((W.close session handle _ => ());
        SmtReplayInvocationWork.close expected;raise primary) end
-
-  fun prove_cpc_with_clauses_and_work_using expected session input =
-    prove_cpc_with_clauses_and_work_impl
-      CPC_GraphProofReplay.prove_preprocessed_with_clauses_and_work_using
-      expected session input
 
   fun prove_cpc_admitted_with_clauses_and_work_using expected session input =
     prove_cpc_with_clauses_and_work_impl

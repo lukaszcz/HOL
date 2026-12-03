@@ -349,24 +349,4 @@ structure SolverSpec = struct
       (make_solver_with_capture_command_and_validation_internal true
         validate capture retain command_stem post) goal end
 
-  (* The graph serializer supplies a sharing-preserving document writer.
-     Keep its artifact owned through writing, capture, solver execution,
-     replay and validation, including failures before the solver starts. *)
-  fun make_solver_with_capture_command_and_completion_writer_internal
-      strict_capture validate complete capture pre command_stem post goal =
-    let
-      val pending = ref NONE
-      fun retain goal =
-        let val result as (artifact,_) = pre goal
-            val _ = pending := SOME artifact
-        in result end
-    in complete_owned (fn () => Option.app complete (!pending))
-      (make_solver_with_capture_command_and_validation_writer_internal
-        strict_capture validate capture retain command_stem post) goal end
-
-  fun make_solver_with_capture_command_and_completion_writer_strict
-      validate complete capture pre command_stem post =
-    make_solver_with_capture_command_and_completion_writer_internal true
-      validate complete capture pre command_stem post
-
 end

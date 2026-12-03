@@ -23,12 +23,6 @@ struct
      charged:IntInf.int ref}
   fun new_scope_meter {limit,charged} =
     ScopeMeter {identity=ref (),limit=limit,charged=charged}
-  fun same_scope_meter (ScopeMeter {identity=left,...},
-                        ScopeMeter {identity=right,...}) = left = right
-    | same_scope_meter (PolicyScopeMeter {identity=left,...},
-                        PolicyScopeMeter {identity=right,...}) =
-        left = right
-    | same_scope_meter _ = false
   fun scope_meter_charge (ScopeMeter {limit,charged,...}) amount =
     if amount >= 0 andalso amount <= IntInf.fromInt (limit - !charged) then
       charged := !charged + IntInf.toInt amount
@@ -37,8 +31,6 @@ struct
         if amount >= 0 andalso
             SmtReplayResourcePolicy.allows limit (!charged+amount) then
           charged := !charged+amount else raise Limit
-  fun scope_meter_charged (ScopeMeter {charged,...}) = !charged
-    | scope_meter_charged (PolicyScopeMeter _) = raise Domain
   (* Exact private fixed-tree traversal, charged BEFORE its instructions.
      It neither allocates a second ledger nor runs an arbitrary comparator.
      All existing ordinary and planned table methods stay literal. *)
@@ -71,7 +63,6 @@ struct
        Ledger {ceiling=cap,meter=meter,work=ref 16,views=ref 0,
          comparisons=ref 0,string_bytes=ref 0,plan_nodes=ref 0,
          finish_nodes=ref 0})
-  fun ledger cap = ledger_with_meter cap NONE
   fun spend (Ledger {ceiling,meter,work,...}) n =
     let val next = !work + n in
       if n < 0 orelse (case ceiling of SOME c => next > c | NONE => false)
@@ -300,7 +291,6 @@ struct
     in (answer,!fresh) end
 
   fun same_int pair = Portable.pointer_eq pair
-  fun same_string pair = Portable.pointer_eq pair
   fun empty_int () = IntMap(0,E)
   fun empty_string () = StringSet(0,E)
   datatype 'a int_lookup = IntLookup of
@@ -321,8 +311,6 @@ struct
         val answer=search l (int_compare l) tree key
         val _=spend l 8
     in IntLookup {answer=answer,cost=cost l} end
-  fun lookup_int (base,key,ceiling) =
-    plan_lookup_int (SOME ceiling) NONE (base,key)
   fun scope_plan_lookup_int meter args =
     plan_lookup_int NONE (SOME meter) args
   fun plan_lookup_string cap meter (StringSet(_,tree),key) =
@@ -330,12 +318,8 @@ struct
         val answer=Option.isSome(search l (string_compare l) tree key)
         val _=spend l 8
     in StringLookup {answer=answer,cost=cost l} end
-  fun lookup_string (base,key,ceiling) =
-    plan_lookup_string (SOME ceiling) NONE (base,key)
   fun scope_plan_lookup_string meter args =
     plan_lookup_string NONE (SOME meter) args
-  fun int_lookup_cost (IntLookup {cost,...}) = cost
-  fun string_lookup_cost (StringLookup {cost,...}) = cost
   fun int_lookup_value (_,IntLookup {answer,...}) = answer
   fun string_lookup_value (_,StringLookup {answer,...}) = answer
 
@@ -370,17 +354,10 @@ struct
       val _=spend l (IntInf.fromInt n*3+16)
     in IntBatch {root=root,instructions= !instructions,count=count,
       payloads=n,cost=cost l} end
-  fun plan_batch cap args = plan_batch_with_meter cap NONE args
-  fun insert_int_batch (base,keys,ceiling) =
-    plan_batch (SOME ceiling) (base,keys)
-  fun insert_int (base,key,ceiling) =
-    plan_batch (SOME ceiling) (base,[key])
   fun scope_plan_insert_int_batch meter args =
     plan_batch_with_meter NONE (SOME meter) args
   fun scope_plan_insert_int meter (base,key) =
     scope_plan_insert_int_batch meter (base,[key])
-  fun int_batch_cost (IntBatch {cost,...}) = cost
-  val int_insertion_cost = int_batch_cost
   fun read_link (Held tree) = tree
     | read_link (Future {result,...}) =
         case !result of SOME tree => tree | NONE => raise StalePlan
@@ -413,12 +390,8 @@ struct
       val _=spend l 16
     in StringInsertion {root=root,instructions= !instructions,
       count=if fresh then count+1 else count,cost=cost l} end
-  fun plan_string cap args = plan_string_with_meter cap NONE args
-  fun insert_string (base,key,ceiling) =
-    plan_string (SOME ceiling) (base,key)
   fun scope_plan_insert_string meter args =
     plan_string_with_meter NONE (SOME meter) args
-  fun string_insertion_cost (StringInsertion {cost,...}) = cost
   fun finish_string
       (_,StringInsertion {root,instructions,count,...}) =
     (replay instructions (Array.fromList []);
@@ -619,8 +592,6 @@ struct
   (* Ordered list plans retain actual paths/slots; no payload inspection. *)
   datatype 'a list_value = HeldValue of 'a
     | ProducedValue of (int,'a) tree option ref
-  datatype 'a int_listing = IntListing of
-    {rows : (int * 'a list_value) list,cost : cost}
   datatype 'a int_batch_listing = IntBatchListing of
     {batch : 'a int_batch,rows : (int * 'a list_value) list,cost : cost}
 
@@ -649,19 +620,6 @@ struct
                  val row=(key,ProducedValue result)::tail
              in visit left row end)
     in visit link [] end
-
-  fun plan_list_int cap meter (IntMap(_,tree)) =
-    let val l=ledger_with_meter cap meter
-        (* Held root link, final record/wrapper; future empty-list case
-           and result field accesses. *)
-        val _=spend l 10
-        val rows=listing_rows l (Held tree)
-    in IntListing {rows=rows,cost=cost l} end
-  fun list_int_plan (base,ceiling) =
-    plan_list_int (SOME ceiling) NONE base
-  fun scope_plan_list_int meter base =
-    plan_list_int NONE (SOME meter) base
-  fun int_listing_cost (IntListing {cost,...}) = cost
   fun copy_listing [] = []
     | copy_listing ((key,HeldValue value)::rest) =
         (key,value)::copy_listing rest
@@ -671,7 +629,6 @@ struct
              if held=key then (key,value)::copy_listing rest
              else raise StalePlan
          | _ => raise StalePlan)
-  fun finish_list_int (_,IntListing {rows,...}) = copy_listing rows
 
   fun plan_list_int_batch cap meter (batch as IntBatch {root,...}) =
     let val l=ledger_with_meter cap meter
@@ -685,7 +642,6 @@ struct
     plan_list_int_batch (SOME ceiling) NONE batch
   fun scope_plan_list_int_batch meter batch =
     plan_list_int_batch NONE (SOME meter) batch
-  fun int_batch_listing_cost (IntBatchListing {cost,...}) = cost
   fun finish_int_batch_with_listing
       (current,IntBatchListing {batch,...},values) =
     finish_int_batch(current,batch,values)
@@ -699,21 +655,6 @@ struct
   fun scope_meter_charged_policy (PolicyScopeMeter {charged,...}) = !charged
     | scope_meter_charged_policy (ScopeMeter {charged,...}) =
         IntInf.fromInt (!charged)
-  fun table_policy_ceiling SmtReplayResourcePolicy.Uncapped=NONE
-    | table_policy_ceiling (SmtReplayResourcePolicy.AtMost maximum)=
-        SOME maximum
-  fun lookup_int_with_policy (base,key,maximum) =
-    plan_lookup_int (table_policy_ceiling maximum) NONE (base,key)
-  fun insert_int_batch_with_policy (base,keys,maximum)=
-    plan_batch (table_policy_ceiling maximum) (base,keys)
-  fun insert_int_with_policy (base,key,maximum)=
-    plan_batch (table_policy_ceiling maximum) (base,[key])
-  fun insert_string_with_policy (base,key,maximum)=
-    plan_string (table_policy_ceiling maximum) (base,key)
-  fun lookup_string_with_policy (base,key,maximum) =
-    plan_lookup_string (table_policy_ceiling maximum) NONE (base,key)
-  fun list_int_batch_plan_with_policy (batch,maximum) =
-    plan_list_int_batch (table_policy_ceiling maximum) NONE batch
 
   (* Authentic post-debit remaining query on a genuine policy meter.
      The original counter/limit stay opaque here. The bounded pre-charge
@@ -859,9 +800,6 @@ struct
 
   fun scope_empty_graph_key meter =
     (scope_meter_charge meter 4;GraphKeyMap(0,E))
-
-  fun scope_same_graph_key meter pair =
-    (scope_meter_charge meter 4;Portable.pointer_eq pair)
 
   fun scope_graph_key_count meter (GraphKeyMap(count,_)) =
     (scope_meter_charge meter 4;count)

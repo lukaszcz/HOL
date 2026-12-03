@@ -502,9 +502,4 @@ struct
      before one INST of VARIABLES only; no compound operand is substituted.
      All original input/Hyp/result/annotation admission remains mandatory. *)
   val prove_bounded_variables_admitted = prove_admitted_using true
-
-  fun prove graph scope {inputs,template_limit,observe,procedure} =
-    prove_admitted graph scope
-      {inputs=inputs,template_limit=template_limit,observe=observe,
-       procedure=fn _ => procedure}
 end

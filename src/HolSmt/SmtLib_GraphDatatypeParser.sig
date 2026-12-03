@@ -1,9 +1,6 @@
 (* Shared constructor/tester/selector syntax; no Source or proof authority. *)
 signature SmtLib_GraphDatatypeParser =
 sig
-  val sort_dictionary_from_types :
-    (Type.hol_type,string) Redblackmap.dict ->
-    Type.hol_type SmtLib_Parser.dict
   (* The caller owns the active backend action and lifetime. Only fixed
      small templates are compiled. Actual operands stay carrier DATA.
      error preserves the caller's existing diagnostic origin. *)

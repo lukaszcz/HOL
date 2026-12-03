@@ -39,39 +39,31 @@ struct
         R.new_scope_meter_with_policy
           {limit=P.AtMost cap,charged=ref initial}
   val meter_charge = R.scope_meter_charged_policy
+  (* The work of a metered plan: what it charges a fresh Uncapped meter. *)
+  fun plan_work metered =
+    let val m = R.new_scope_meter_with_policy {limit=P.Uncapped,charged=ref 0}
+    in ignore (metered m); meter_charge m end
 
   (* Each callback creates a fresh genuine plan, then uses its ordinary
-     finisher. Comparing the WHOLE cost also checks byte/node reservations,
-     not just the work scalar. Three boundaries, not a combinatorial sweep. *)
-  fun boundaries ordinary metered =
+     finisher. Three boundaries, not a combinatorial sweep. *)
+  fun boundaries metered =
     let
-      val expected = ordinary 100000
-      val amount = #work (expected:R.cost)
+      val amount = plan_work metered
       fun one allowance =
         let val succeeds = allowance >= amount
-            val ordinary_result = Exn.capture ordinary allowance
-            val _ = require "standalone cost boundary"
-              (case ordinary_result of
-                 Exn.Res cost => succeeds andalso cost=expected
-               | Exn.Exn R.Limit => not succeeds
-               | Exn.Exn primary => raise primary)
             fun coupled kind =
               let val m = meter kind (7+allowance) 7
                   val result = Exn.capture metered m
                   val paid = meter_charge m
-              in require "meter boundary/delta differs from standalone"
+              in require "meter boundary/delta differs from plan work"
                 (case result of
-                   Exn.Res cost => succeeds andalso cost=expected andalso
-                     paid=7+amount
+                   Exn.Res () => succeeds andalso paid=7+amount
                  | Exn.Exn R.Limit => not succeeds andalso
                      paid>=23 andalso paid<=7+allowance
                  | Exn.Exn primary => raise primary)
               end
         in List.app coupled meter_kinds end
     in List.app one [amount-1,amount,amount+1] end
-
-  fun cost_then cost finish plan =
-    let val answer = cost plan val _ = finish plan in answer end
 
   fun table_boundaries () =
     let
@@ -89,7 +81,7 @@ struct
         (R.list_int (R.finish_int_batch
           (base,p,["three","new-one","last"]))=
           [(1,"new-one"),(2,"two"),(3,"last")])
-      fun listing_batch () = R.insert_int_batch (base,[3,1,3],100000)
+      fun listing_batch m = R.scope_plan_insert_int_batch m (base,[3,1,3])
       fun batch_list_finish p =
         let val table = R.finish_int_batch_with_listing
               (base,p,["three","new-one","last"])
@@ -97,31 +89,18 @@ struct
           (R.finish_batch_list_int (table,p)=
             [(1,"new-one"),(2,"two"),(3,"last")]) end
     in
-      boundaries
-        (fn cap => cost_then R.int_lookup_cost int_answer
-          (R.lookup_int (base,1,cap)))
-        (fn m => cost_then R.int_lookup_cost int_answer
-          (R.scope_plan_lookup_int m (base,1)));
-      boundaries
-        (fn cap => cost_then R.string_lookup_cost string_answer
-          (R.lookup_string (strings,"aaaaZ",cap)))
-        (fn m => cost_then R.string_lookup_cost string_answer
-          (R.scope_plan_lookup_string m (strings,"aaaaZ")));
-      boundaries
-        (fn cap => cost_then R.string_insertion_cost string_finish
-          (R.insert_string (strings,"aaaaZ",cap)))
-        (fn m => cost_then R.string_insertion_cost string_finish
-          (R.scope_plan_insert_string m (strings,"aaaaZ")));
-      boundaries
-        (fn cap => cost_then R.int_batch_cost batch_finish
-          (R.insert_int_batch (base,[3,1,3],cap)))
-        (fn m => cost_then R.int_batch_cost batch_finish
-          (R.scope_plan_insert_int_batch m (base,[3,1,3])));
+      boundaries (fn m => int_answer (R.scope_plan_lookup_int m (base,1)));
+      boundaries (fn m =>
+        string_answer (R.scope_plan_lookup_string m (strings,"aaaaZ")));
+      boundaries (fn m =>
+        string_finish (R.scope_plan_insert_string m (strings,"aaaaZ")));
+      boundaries (fn m =>
+        batch_finish (R.scope_plan_insert_int_batch m (base,[3,1,3])));
       List.app (fn kind =>
         let val m = meter kind 100000 0
         in int_finish (R.scope_plan_insert_int m (base,3));
            batch_list_finish
-             (R.scope_plan_list_int_batch m (listing_batch ())) end)
+             (R.scope_plan_list_int_batch m (listing_batch m)) end)
         meter_kinds
     end
 
@@ -253,7 +232,7 @@ struct
   fun lookup_boundary mode =
     let
       val empty = R.empty_int () : int R.int_map
-      val cost = #work (R.int_lookup_cost (R.lookup_int (empty,0,generous)))
+      val cost = plan_work (fn m => R.scope_plan_lookup_int m (empty,0))
       fun check cap = fixture mode cap (fn {work=w,...}:env =>
         let
           val first = ref false
@@ -470,13 +449,8 @@ struct
          let
            val base = R.empty_int () : int R.int_map
            val plan = original_lookup owner (base,0)
-           val amount = #work (R.int_lookup_cost plan)
-           val _ = require "original lookup payload"
+         in require "original lookup payload"
              (R.int_lookup_value (base,plan)=NONE)
-           val old = R.lookup_int (base,0,generous)
-           val old_amount = #work (R.int_lookup_cost old)
-         in require "original planner differs from the standalone plan cost"
-           (amount=old_amount andalso R.int_lookup_value (base,old)=NONE)
          end);
        require "original lookup retired its Work"
          (not (original_retired owner))))
@@ -487,7 +461,7 @@ struct
   fun original_failure invocation =
     let
       val empty = R.empty_int () : int R.int_map
-      val cost = #work (R.int_lookup_cost (R.lookup_int (empty,0,generous)))
+      val cost = plan_work (fn m => R.scope_plan_lookup_int m (empty,0))
       fun lookup owner = ignore (original_lookup owner (empty,0))
       fun funds cap =
         (original_fixture invocation cap (fn owner =>
@@ -523,14 +497,14 @@ struct
              (original_retired owner)))
 
   fun run () =
-    (test "Task50 R standalone/meter exact under/over" table_boundaries;
+    (test "Task50 R meter exact under/over" table_boundaries;
      test "Task50 R retains lookup and byte prefixes" rejected_prefixes;
      test "Task50 R finish reservations" reservations;
      test "Task50 W cumulative operations in all modes"
        (fn () => List.app cumulative modes);
      test "Task50 W cumulative lookups exact under/over and retire"
        (fn () => List.app lookup_boundary bounded_modes);
-     test "Task50 original A/W planners match the standalone plan"
+     test "Task50 original A/W lookup planners keep their Work"
        (fn () => List.app original_success [false,true]);
      test "Task50 original A/W first Limit retires the original"
        (fn () => List.app original_failure [false,true]);

@@ -114,9 +114,6 @@ struct
   fun fresh_name_avoiding used avoid base =
     first_existing (fn name => avoid name orelse used name) base 0
 
-  fun fresh_name used avoid base =
-    fresh_name_avoiding used (fn name => member name avoid) base
-
   fun fresh_indexed_name used avoid base =
     fresh_name_avoiding used (fn name => Redblackset.member (avoid, name)) base
 
@@ -127,17 +124,8 @@ struct
   fun type_name_base smt = "smtlib_dt_" ^ sanitize smt
   fun const_name_base prefix smt = prefix ^ sanitize smt
 
-  fun fresh_type_name avoid smt =
-    fresh_name type_name_used avoid (type_name_base smt)
-
-  fun fresh_const_name avoid prefix smt =
-    fresh_name const_name_used avoid (const_name_base prefix smt)
-
   fun assoc_smt smt pairs =
     Option.map #hol (List.find (fn {smt = n, ...} => n = smt) pairs)
-
-  fun assoc_hol hol (pairs : name_pair list) =
-    Option.map #smt (List.find (fn {hol = n, ...} => n = hol) pairs)
 
   fun name_lookup key value (pairs : name_pair list) =
     case pairs of
@@ -277,10 +265,6 @@ struct
           else sort_name (node head) (List.map self args)
     end
 
-  fun sort_to_pretype type_names params =
-    sort_to_pretype_with (fn name => assoc_smt name type_names)
-      (fn name => assoc_smt name params)
-
   fun constructor_args ty =
     case Lib.total Type.dom_rng ty of
       NONE => []
@@ -393,10 +377,6 @@ struct
         in
           (param_names, PD.Constructors (List.map constructor constructors))
         end
-
-  fun elaborate_decl type_names ctor_names =
-    elaborate_decl_with (name_lookup #smt #hol type_names)
-      (name_lookup #smt #hol ctor_names)
 
   fun cached_type_names () =
     List.concat (List.map (fn {result, ...} => #types (#names result))

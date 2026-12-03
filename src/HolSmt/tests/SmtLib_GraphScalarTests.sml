@@ -55,7 +55,7 @@ struct
   fun parsed backend exact logic text =
     if exact then parse_with_policy
       (policy_options backend (B.root backend)) (tokens text)
-      (#dictionaries (R.select_with_policy backend policy (fn _ => NONE)
+      (#dictionaries (R.select_with_policy backend policy
         {logic=logic,solver=SOME "cvc5"}))
     else parse_with_backend
       (options backend (B.root backend)) (tokens text)
@@ -248,7 +248,7 @@ struct
         let
           val selected = if exact then
               #2 (#dictionaries (R.select_with_policy backend
-                policy (fn _ => NONE) {logic="QF_BV",solver=SOME "cvc5"}))
+                policy {logic="QF_BV",solver=SOME "cvc5"}))
             else #2 (#dictionaries (R.select backend limits
                 {logic="QF_BV",solver=SOME "cvc5"}))
           val dict = List.foldl (fn ((name,parse),dict) =>
@@ -471,7 +471,7 @@ struct
                      operand_limit=cap,token_limit=cap}
       fun check backend interpret text =
         let val selected=R.select_with_policy backend contracts
-              (fn _ => NONE) {logic="ALL",solver=SOME "cvc5"}
+              {logic="ALL",solver=SOME "cvc5"}
             val value=parse_with_policy
               (policy_options backend (B.root backend)) (tokens text)
               (#dictionaries selected)

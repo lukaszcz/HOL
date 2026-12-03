@@ -20,11 +20,6 @@ sig
   val recipe_from_ints :
     {template_limit : int, index_limit : int,
      operand_limit : int, token_limit : int} -> recipe_policy
-  val graph_from_ints :
-    {import_limit : int, literal_limit : int, binder_limit : int,
-     recipe_limits :
-       {template_limit : int, index_limit : int,
-        operand_limit : int, token_limit : int}} -> graph_policy
   (* The finite int form of a limit; NONE when Uncapped or beyond int. *)
   val to_int_limit : limit -> int option
 
@@ -34,9 +29,4 @@ sig
   val positive : limit -> bool
   val allows : limit -> IntInf.int -> bool
   val remaining : limit -> IntInf.int -> limit
-
-  (* Exact arithmetic for Uncapped; finite paths may stop at cap+1.
-     This is a model arithmetic bound, not an implicit debit or scan fuel. *)
-  val add_up_to : limit -> IntInf.int * IntInf.int -> IntInf.int
-  val multiply_up_to : limit -> IntInf.int * IntInf.int -> IntInf.int
 end

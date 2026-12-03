@@ -125,10 +125,6 @@ sig
   (* Proof binders stay live until the caller closes the resulting proof
      block. Variables/descriptors are outermost first; closing is explicit. *)
   val frame_scope : 'a backend -> 'a frame -> SmtReplayGraph.scope option
-  (* Historical lexical label only. Construction ownership continues to
-     use frame_scope and the genuine value's own scope. *)
-  val frame_lexical_scope : 'a backend -> 'a frame ->
-    SmtReplayGraph.scope option
   val open_bindings : 'a backend -> 'a frame ->
     (string * string * 'a) list ->
     {frame : 'a frame, scope : SmtReplayGraph.scope option,
@@ -145,12 +141,6 @@ sig
     {frame : 'a frame, variables : 'a list,
      scope : SmtReplayGraph.scope option, close : unit -> unit,
      origin : 'a binding_origin option}
-
-
-  (* Only actual backend opening mints this private frame relationship. *)
-  val binding_origin_owner : 'a binding_origin ->
-    {graph : SmtReplayGraph.graph,parent_scope : SmtReplayGraph.scope,
-     scope : SmtReplayGraph.scope}
   val binding_origin_data : 'a binding_origin ->
     {scope : SmtReplayGraph.scope,variables : 'a list,
      descriptors : (string * string * Type.hol_type) list,binders : bool}
@@ -163,8 +153,6 @@ sig
   val compile_recipe :
     {template : Term.term, holes : Term.term list, template_limit : int}
     -> recipe
-  val recipe_type : recipe -> Type.hol_type
-  val recipe_size : recipe -> int
   (* Returns only branches constructed from the fixed recipe syntax.
      Actual operand nodes are never entered into this manifest. *)
   val construct_with_branches : 'a backend -> 'a frame -> recipe ->
@@ -177,8 +165,6 @@ sig
   val compile_recipe_with_policy :
     {template:Term.term,holes:Term.term list,
      template_limit:SmtReplayResourcePolicy.limit} -> policy_recipe
-  val recipe_type_with_policy : policy_recipe -> Type.hol_type
-  val recipe_size_with_policy : policy_recipe -> IntInf.int
   val construct_with_branches_with_policy : 'a backend -> 'a frame ->
     policy_recipe -> 'a list -> {value:'a,branches:'a list}
   val construct_with_policy : 'a backend -> 'a frame ->
@@ -191,17 +177,4 @@ sig
      import_limit:SmtReplayResourcePolicy.limit,
      literal_limit:SmtReplayResourcePolicy.limit,
      binder_limit:SmtReplayResourcePolicy.limit} -> SmtReplayGraph.node backend
-
-  (* Typed owned parser syntax, using the SAME existing frame, LET and
-     binder machinery. Accounting belongs to the supplied value context;
-     no native abstraction is built over a metadata closure body. *)
-  type value_backend =
-    {backend:SmtLib_GraphParserValue.value backend,
-     context:SmtLib_GraphParserValue.context,close:unit -> unit}
-  val values_with_policy :
-    {context:SmtLib_GraphParserValue.context,
-     graph:SmtReplayGraph.graph,scope:SmtReplayGraph.scope,
-     import_limit:SmtReplayResourcePolicy.limit,
-     literal_limit:SmtReplayResourcePolicy.limit,
-     binder_limit:SmtReplayResourcePolicy.limit} -> value_backend
 end

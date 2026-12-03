@@ -149,7 +149,6 @@ struct
 
   datatype proof_version_support = AllZ3Versions
                                  | Z3VersionPrefixes of string list
-                                 | Z3Versions of string list
 
   type proof_rule = {
     name : string,
@@ -304,8 +303,6 @@ struct
     List.exists (fn wanted=>
       (#visit observer ();#string_comparison observer (name,wanted);
        Lib.equal name wanted)) (rule_names_observed observer rule)
-  fun rule_matches name rule=
-    rule_matches_observed silent_registry_observer name rule
 
   (* Resolves a discovered Z3 version to the tested anchor whose proof dialect
      the registry replays under; see `Library`.  Callers resolve once, at the
@@ -320,9 +317,6 @@ struct
       version (rule:proof_rule) =
     case #version_support rule of
       AllZ3Versions => true
-    | Z3Versions versions => List.exists (fn wanted=>
-        (#visit observer ();#string_comparison observer (version,wanted);
-         Lib.equal version wanted)) versions
     | Z3VersionPrefixes prefixes => List.exists (fn prefix=>
         (#visit observer ();#prefix_comparison observer (prefix,version);
          String.isPrefix prefix version)) prefixes

@@ -187,9 +187,6 @@ struct
   fun simple_equality_of handler =
     case simple_class handler of SimpleEquality family => SOME family
       | _ => NONE
-  fun truth_family_of handler =
-    case simple_class handler of SimpleTruth family => SOME family
-      | _ => NONE
   (* The handlers whose name starts with "arith" or "int_tight_". *)
   fun arithmetic_handler handler =
     case handler of
@@ -308,22 +305,14 @@ struct
       [(left,right),(operand,replacement)] => relation
         (application(left,operand))(application(right,replacement))
     | _ => raise error "expected operator and operand equalities"
-  exception AliasCorrespondence of string
   structure StrictEqualityResolve=CPC_EqualityResolveMetadataFn(struct
     val retry_aliases=false
     exception Correspondence of string
-  end)
-  structure AliasEqualityResolve=CPC_EqualityResolveMetadataFn(struct
-    val retry_aliases=true
-    exception Correspondence=AliasCorrespondence
   end)
   fun no_relation _=NONE
   fun equality_resolve operations premises=
     StrictEqualityResolve.equality_resolve_using equality_provenance
       no_relation operations premises
-  fun equality_resolve_with_aliases relation operations premises=
-    AliasEqualityResolve.equality_resolve_using equality_provenance
-      relation operations premises
   fun relation_path_using schedule {visit,relation,map_partial,same_kind,
       same,key,empty,member,add,push,fold,error} target premises =
     let
@@ -350,11 +339,6 @@ struct
                let val seen = add (seen,key current)
                in search (expand (current,pending)) seen end)
     in search (push (left,[])) (empty ()) end
-
-  (* The fallback uses keys only for visited nodes. Endpoint equality stays
-     caller-supplied, including comparisons that can demand alias proofs. *)
-  fun relation_path operations = relation_path_using (fn _ => fn scan => scan)
-    operations
 
   (* The caller supplies exact node keys in one authenticated graph. *)
   fun exact_relation_path {visit,relation,key,error} =

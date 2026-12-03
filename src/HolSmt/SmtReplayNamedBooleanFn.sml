@@ -3,28 +3,20 @@
    theorem, scoped closure, Source or native admission authority. *)
 signature SmtReplayNamedBooleanNative =
 sig
-  type context
   type proof
-  val default_context : context
   val concl : proof -> Term.term
   val hyp : proof -> Term.term list
   val tag : proof -> Tag.tag
-  val truth : context -> proof
-  val definition_cnf : context -> Term.term -> proof
-  val balanced_equivalences : context -> proof list -> proof
-  val refl : context -> Term.term -> proof
-  val prove_cnf : context -> Term.term * Term.term -> proof
+  val truth : proof
+  val definition_cnf : Term.term -> proof
+  val balanced_equivalences : proof list -> proof
+  val refl : Term.term -> proof
+  val prove_cnf : Term.term * Term.term -> proof
 end
 
 functor SmtReplayNamedBooleanFn (Native:SmtReplayNamedBooleanNative) =
 struct
   datatype 'node view = Atom | Constant | Application of 'node * 'node
-  (* Only authentic private edges enter the ordinary Upper adapter.
-     Equation inputs need checked CNF conversion; clause inputs already
-     carry the fixed producer's checked, properly clausified conclusion. *)
-  datatype 'edge additional = Equation of 'edge | Clause of 'edge
-  fun additional_edge(Equation edge)=edge
-    | additional_edge(Clause edge)=edge
   type ('node,'edge) operations =
     {native:SmtReplayNativeContract.limits,
      spend:int -> unit,pay:IntInf.int -> unit,
@@ -36,28 +28,8 @@ struct
      constructor:'node -> 'edge,closed:Native.proof -> 'edge,
      equality_mp:'edge list -> 'edge,conjunction:'edge list -> 'edge,
      implication_mp:'edge list -> 'edge,error:string -> exn}
-  (* Fully applied helpers create no per-call adapter/context box.
-     Every new list visit and retained cons is observed by the SAME pay. *)
-  fun equations_append pay [] tail=tail
-    | equations_append pay(value::rest)tail=
-        (pay 2;value::equations_append pay rest tail)
-  fun equations_map pay action []=[]
-    | equations_map pay action(value::rest)=
-        (pay 2;action value::equations_map pay action rest)
-  fun equations_quote pay amount []=pay 1
-    | equations_quote pay amount(_::rest)=
-        (pay(amount+1);equations_quote pay amount rest)
 
-  (* The helper payer is int-valued. Each new wrapper helper invocation
-     converts its amount through the existing same-Work spend adapter.
-     Quote actual list visits and those future conversions with IntInf pay;
-     no adapter closure or temporary list is constructed by this walk. *)
-  fun wrapper_conversion_quote (pay:IntInf.int -> unit) amount []=pay 1
-    | wrapper_conversion_quote pay amount(_::rest)=
-        (pay amount;wrapper_conversion_quote pay amount rest)
-
-  fun assemble_with_context_and_equations equations context
-      (operations:('node,'edge) operations) {root,premises} =
+  fun assemble (operations:('node,'edge) operations) {root,premises} =
     let val native= #native operations
     fun clean proof=null(Tag.axioms_of(Native.tag proof)) andalso
       List.all(fn oracle=>oracle="DISK_THM")
@@ -170,41 +142,8 @@ struct
     val gates=discover(root::List.map #1 premises) [] []
     val definitions=List.map ((#constructor operations)) gates
     val definition_proofs=List.map((#theorem operations)) definitions
-    val facts=case equations of []=>
+    val facts=
       List.map(fn(_,edge)=>(#theorem operations) edge) premises
-    | _=>
-      let
-        (* Fresh observed reader and original-premise mapping lambda. *)
-        val _=pay 2
-        fun read edge=
-          let
-            val _=pay 2
-            val proof=(#theorem operations)(additional_edge edge)
-            val _=pay 2 val term=Native.concl proof
-            val _=admit(#profile inspect term)
-            val _=case edge of Equation _=>
-              let
-                (* Actual equation destructor and Boolean endpoint Types. *)
-                val _=pay 5 val(a,b)=boolSyntax.dest_eq term
-                val _=pay 6
-                val ty_a=Term.type_of a val ty_b=Term.type_of b
-                val own_a=pp_type_weight ceiling ty_a
-                val own_b=pp_type_weight ceiling ty_b
-                val _=pp_future(2+own_a+own_b)
-              in if Type.compare(ty_a,Type.bool)=EQUAL andalso
-                  Type.compare(ty_b,Type.bool)=EQUAL then ()else
-                raise (#error operations) "non-Boolean atom equation"end
-            | Clause _=>
-              let val _=pay 3 val ty=Term.type_of term
-                  val own=pp_type_weight ceiling ty
-                  val _=pp_future(1+own)
-              in if Type.compare(ty,Type.bool)=EQUAL then ()else
-                raise (#error operations) "non-Boolean checked clause"end
-          in proof end
-        val original=equations_map pay(fn(_,edge)=>
-          (pay 1;(#theorem operations)edge))premises
-        val additional=equations_map pay read equations
-      in equations_append pay original additional end
     fun law_for definition=
       let val body=boolSyntax.rhs definition
       in if boolSyntax.is_neg body then satTheory.dc_neg
@@ -234,22 +173,9 @@ struct
     val cnf_profiles=List.map forecast definition_proofs
     val def_profiles=List.map(#profile inspect o Native.concl)
       definition_proofs
-    val named_profiles=case equations of []=>
+    val named_profiles=
       List.map(fn(node,_)=>
         #profile inspect((#name operations) node)) premises
-    | _=>
-      let
-        (* Two new mapping closures; all actual visits/copies below. *)
-        val _=pay 2
-        val original=equations_map pay(fn(node,_)=>
-          (pay 2;#profile inspect((#name operations)node)))premises
-        val additional=equations_map pay
-          (fn extra=>
-            (pay 4;case extra of
-                Equation edge=>forecast((#theorem operations)edge)
-              | Clause edge=> #profile inspect
-                  (Native.concl((#theorem operations)edge))))equations
-      in equations_append pay original additional end
     val operands=definition_proofs@facts
     val hypotheses=List.concat(List.map Native.hyp operands)
     val incoming=List.map (#profile inspect) hypotheses
@@ -274,26 +200,7 @@ struct
               val _=admit(binary left right)
           in (left,right) end
     val _=equivalences(ListPair.zip(def_profiles,cnf_profiles))
-    val _=case equations of []=>
-      equivalences(List.map(fn p=>(p,p))named_profiles)
-    | _=>
-      let
-        (* Two actual mapping closures; field/tuple visits below. *)
-        val _=pay 2
-        val original=equations_map pay
-          (fn(node,_)=>
-            let val _=pay 3
-                val p= #profile inspect((#name operations)node)
-            in (p,p)end)premises
-        val additional=equations_map pay
-          (fn extra=>
-            let val _=pay 6
-                val proof=(#theorem operations)(additional_edge extra)
-                val left= #profile inspect(Native.concl proof)
-                val right=case extra of Equation _=>forecast proof
-                  | Clause _=>left
-            in pay 1;(left,right)end)equations
-      in equivalences(equations_append pay original additional)end
+    val _=equivalences(List.map(fn p=>(p,p))named_profiles)
     val annotation_portfolio=List.foldl
       (fn(p,total)=> #ann p+total)
       (#ann(balanced cnf_profiles)+ #ann(#profile inspect target))
@@ -302,44 +209,16 @@ struct
       raise (#error operations) "native input/Hyp Type portfolio exceeded"
     val count=IntInf.fromInt(length hypotheses)
     val _=pp_future (count*(count+2)+20)
-    (* Prepare the extra input-edge list before the circuit/native
-       assembly. Empty specialization retains no list or new closure. *)
-    val equation_antecedent=case equations of []=>[]
-      | _=>
-        let val _=pay 1
-            val original=equations_map pay #2 premises
-            val _=pay 1
-            val extra=equations_map pay additional_edge equations
-        in equations_append pay original extra end
-    val equivalence=Native.balanced_equivalences context
-      (List.map((Native.definition_cnf context) o Native.concl)
+    val equivalence=Native.balanced_equivalences
+      (List.map(Native.definition_cnf o Native.concl)
         definition_proofs)
     val definition_cnf=boolSyntax.rhs(Native.concl equivalence)
-    val fact_equivalence=case equations of []=>
-      Native.balanced_equivalences context(List.map
-        (fn(node,_)=>(Native.refl context)((#name operations) node))
+    val fact_equivalence=
+      Native.balanced_equivalences(List.map
+        (fn(node,_)=>Native.refl((#name operations) node))
         premises)
-    | _=>
-      let
-        (* Native future was admitted above by the SAME equivalences
-           forecast, including each additional real equation profile. *)
-        val _=pay 3
-        (* Actual quotation visits plus prospective map/append cons and
-           the extra edge/conclusion reads. No new pay follows a REFL. *)
-        val _=equations_quote pay 4 premises
-        val _=equations_quote pay 5 equations
-        val original=List.map
-          (fn(node,_)=>Native.refl context((#name operations)node))premises
-        val additional=List.map
-          (fn extra=>case extra of
-              Equation edge=>Native.definition_cnf context
-                (Native.concl((#theorem operations)edge))
-            | Clause edge=>Native.refl context
-                (Native.concl((#theorem operations)edge)))equations
-      in Native.balanced_equivalences context(original @ additional)end
-    val fact_conjunction=case equations of []=>
+    val fact_conjunction=
       boolSyntax.lhs(Native.concl fact_equivalence)
-    | _=>boolSyntax.rhs(Native.concl fact_equivalence)
     val future=if null facts then balanced cnf_profiles else
       binary(balanced cnf_profiles)(balanced named_profiles)
     val _=admit future
@@ -369,13 +248,13 @@ struct
     val _=admit(negative refutation)
     val _=admit(binary refutation truth)
     val _=admit(binary actual (#profile inspect target))
-    val implication=Native.prove_cnf context (cnf,target)
+    val implication=Native.prove_cnf (cnf,target)
     val _=held_hyp_weight:=base_hyp_weight
     val _=admit(#profile inspect target)
     val _=if null(Native.hyp implication) andalso clean implication then ()
       else raise (#error operations) "SAT implication is not closed"
     fun closed proof=(#closed operations) proof
-    fun conjunction []=closed (Native.truth context)
+    fun conjunction []=closed Native.truth
       | conjunction [edge]=edge
       | conjunction edges=
           let val half=length edges div 2
@@ -388,46 +267,6 @@ struct
     val def_proof=(#equality_mp operations) [equivalence_edge,defined]
     val antecedent=if null facts then def_proof else
       (#conjunction operations)
-        [def_proof,case equations of []=>conjunction(List.map #2 premises)
-          | _=> (#equality_mp operations)
-              [closed fact_equivalence,conjunction equation_antecedent]]
+        [def_proof,conjunction(List.map #2 premises)]
     in (#implication_mp operations) [implication_edge,antecedent] end
-  fun assemble_with_context context operations inputs =
-    assemble_with_context_and_equations [] context operations inputs
-  fun assemble operations inputs =
-    assemble_with_context Native.default_context operations inputs
-  fun assemble_with_equations [] operations inputs =
-        assemble_with_context_and_equations [] Native.default_context
-          operations inputs
-    | assemble_with_equations equations
-      (operations:('node,'edge) operations) inputs =
-    let
-      (* Map callback, each variant/cons and actual traversal. *)
-      val _=(#pay operations)1
-      (* New payer selector1; each visit+one future conversion2. *)
-      val _=(#pay operations)1
-      val _=wrapper_conversion_quote (#pay operations)2 equations
-      val additional=equations_map (#spend operations)
-        (fn edge=>((#pay operations)1;Equation edge))equations
-    in assemble_with_context_and_equations additional Native.default_context
-      operations inputs end
-  fun assemble_with_equations_and_clauses [] [] operations inputs =
-        assemble_with_context_and_equations [] Native.default_context
-          operations inputs
-    | assemble_with_equations_and_clauses equations clauses
-      (operations:('node,'edge) operations) inputs =
-    let
-      val _=(#pay operations)2
-      (* Payer selectors2. Each equality participates in map+append;
-         each checked clause only in its map. Visits are additional work. *)
-      val _=(#pay operations)2
-      val _=wrapper_conversion_quote (#pay operations)3 equations
-      val _=wrapper_conversion_quote (#pay operations)2 clauses
-      val equalities=equations_map (#spend operations)
-        (fn edge=>((#pay operations)1;Equation edge))equations
-      val checked=equations_map (#spend operations)
-        (fn edge=>((#pay operations)1;Clause edge))clauses
-      val additional=equations_append (#spend operations)equalities checked
-    in assemble_with_context_and_equations additional Native.default_context
-      operations inputs end
 end

@@ -42,12 +42,10 @@ $(HOLHEAP): $(DEPS) $(dprot $(HOLDIR)/src/real/analysis/realheap)
 # the calling process, not when this reusable heap is built.
 REPLAY_DEPS = SmtCheckedGraph Z3_ProofReplay CPC_ProofReplay \
               SmtReplayDefinitionEnvironment SmtReplayClosedSourceImages \
-              SmtReplayGroundDefinitions Z3_GraphSourceReconcile \
               SmtLib_GraphSourcePortfolio SmtLib_GraphPreprocess \
               SmtReplayWrapperSession SmtReplaySourceConsumerSession \
               SmtReplayOriginalAcquisition SmtReplayInvocationWork \
-              SmtLib SmtReplayPackedSCC SmtLib_Parser \
-              SmtReplayOwnedZ3GroundDefinition
+              SmtLib SmtReplayPackedSCC SmtLib_Parser
 REPLAY_OBJECTS = $(patsubst %,%.uo,$(REPLAY_DEPS))
 EXTRA_CLEANS += smtreplayheap
 smtreplayheap: $(HOLHEAP) $(REPLAY_OBJECTS)
@@ -76,62 +74,23 @@ SmtLib_GraphBackend.ui: SmtReplayGraph.ui ReplayRedblackPrivateWork.ui \
   SmtReplayImport.ui SmtReplayResourcePolicy.ui
 SmtLib_GraphBackend.uo: SmtReplayGraph.uo ReplayRedblackPrivateWork.uo \
   SmtReplayImport.uo SmtReplayResourcePolicy.uo
-SmtReplayInvocationWork.ui: SmtLib_GraphBackend.ui \
-  SmtReplayOriginalAcquisition.ui SmtReplaySource.ui SmtReplayGraph.ui \
-  SmtReplayResourcePolicy.ui ReplayRedblackPrivateWork.ui
-SmtReplayInvocationWork.uo: SmtLib_GraphBackend.uo \
-  SmtReplayOriginalAcquisition.uo SmtReplaySource.uo SmtReplayGraph.uo \
-  SmtReplayResourcePolicy.uo ReplayRedblackPrivateWork.uo
+SmtReplayInvocationWork.ui: SmtReplayOriginalAcquisition.ui \
+  SmtReplaySource.ui SmtReplayGraph.ui SmtReplayResourcePolicy.ui \
+  ReplayRedblackPrivateWork.ui
+SmtReplayInvocationWork.uo: SmtReplayOriginalAcquisition.uo \
+  SmtReplaySource.uo SmtReplayGraph.uo SmtReplayResourcePolicy.uo \
+  ReplayRedblackPrivateWork.uo
 
 # Local structure aliases can hide these implementation dependencies from
 # Holdep. These prerequisites ensure build order.
-SmtLib_GraphBackend.ui: SmtLib_GraphParserValue.ui
-SmtLib_GraphBackend.uo: SmtLib_GraphParserValue.uo
-SmtLib_GraphParserValue.ui: SmtReplayGraph.ui SmtReplayResourcePolicy.ui
-SmtLib_GraphParserValue.uo: SmtReplayGraph.uo SmtReplayImport.uo \
-  SmtReplayResourcePolicy.uo
-SmtReplayOwnedParserValue.ui: SmtReplayInvocationWork.ui \
-  SmtLib_GraphBackend.ui SmtLib_GraphParserValue.ui SmtReplayGraph.ui
-SmtReplayOwnedParserValue.uo: SmtReplayInvocationWork.uo \
-  SmtLib_GraphBackend.uo SmtLib_GraphParserValue.uo SmtReplaySource.uo \
-  SmtReplayGraph.uo
 CPC_GraphProofReplay.uo: SmtReplayProof.uo \
   SmtReplayOwnedSourceGeneralizationConsumer.uo
-SmtLib_GraphParserMappingBackend.ui: SmtLib_GraphBackend.ui \
-  SmtLib_GraphParserValue.ui SmtLib_GraphParserMapping.ui \
-  SmtReplayInvocationWork.ui SmtReplayOwnedParserValue.ui
-SmtLib_GraphParserMappingBackend.uo: SmtLib_GraphBackend.uo \
-  SmtLib_GraphParserValue.uo SmtLib_GraphParserMapping.uo \
-  SmtReplayInvocationWork.uo SmtReplayOwnedParserValue.uo
-SmtLib_GraphFrontend.uo: SmtLib_GraphParserMappingBackend.uo \
-  SmtLib_GraphParserValue.uo
 SmtLib_GraphDatatypeParser.ui: SmtLib_GraphFrontend.uo \
   SmtLib_Parser.uo SmtReplayResourcePolicy.ui SmtLib.uo
 SmtLib_GraphDatatypeParser.uo: SmtLib_GraphFrontend.uo \
   SmtLib_GraphBackend.uo SmtWordGraph.uo SmtLib.uo
-SmtLib_GraphTranslation.uo: SmtLib_GraphQueryAnalysis.uo \
-  SmtLib_GraphDeclarationMetadata.uo SmtLib_GraphParserMapping.uo \
-  SmtLib_GraphDatatypeParser.uo
-SmtLib_GraphCarrierDatatype.uo: SmtLib_GraphQueryAnalysis.uo SmtLib.uo
-SmtLib_GraphCarrierStore.uo: SmtLib_GraphQueryAnalysis.uo SmtLib.uo \
-  SmtLib_OutputSchedule.uo SmtLib_OutputFragments.uo
-SmtLib_GraphDispatcher.uo: SmtLib_GraphQueryAnalysis.uo SmtLib.uo \
-  SmtLib_GraphCarrierStore.uo SmtLib_OutputFragments.uo
-SmtLib_GraphParserMapping.ui: SmtReplayGraph.ui \
-  SmtLib_GraphQueryAnalysis.ui SmtLib_GraphCarrierStore.ui SmtLib.uo
-SmtLib_GraphParserMapping.uo: SmtReplayGraph.uo \
-  SmtLib_GraphQueryAnalysis.uo SmtLib_GraphCarrierStore.uo SmtLib.uo \
-  SmtLib_GraphCarrierDatatype.uo
-SmtLib_GraphDeclarationMetadata.ui: SmtLib_GraphParserMapping.ui \
-  SmtLib_GraphQueryAnalysis.ui SmtLib_GraphDispatcher.ui SmtLib.uo
-SmtLib_GraphDeclarationMetadata.uo: SmtLib_GraphParserMapping.uo \
-  SmtLib_GraphQueryAnalysis.uo SmtLib_GraphCarrierStore.uo \
-  SmtLib_GraphDispatcher.uo SmtLib.uo
-SmtLib_OutputSchedule.uo: SmtLib_OutputFragments.uo
-SmtLib_GraphQueryAnalysis.uo: SmtReplayGraph.uo \
-  SmtReplayInvocationWork.uo SmtLib_GraphPreprocess.uo \
-  SmtLib_CollectionApplicationAnalysis.uo SmtLib_CollectionMarkers.uo \
-  SmtLib_CarrierLetBindings.uo SmtLib_RawNumAnalysis.uo
+SmtLib_GraphTranslation.uo: SmtLib_GraphDatatypeParser.uo
+Z3_ProofReplay.uo: SmtReplayPackedSCC.uo
 
 # One compact programme for genuine graph and owned Value consumers.
 # The low syntax layer depends only on Work's existing native contract;
@@ -171,7 +130,7 @@ SmtReplayNamedClause.uo: SmtReplayNamedClause.ui SmtReplayRuleObservation.uo \
 SmtReplayNamedContext.ui: SmtReplayNamedClause.ui
 SmtReplayNamedContext.uo: SmtReplayNamedClause.uo
 SmtReplayProof.uo: SmtReplayNamedClause.uo
-SmtReplayClause.uo: SmtReplayNamedClause.uo
+SmtReplayClause.uo: SmtReplayNamedClause.uo SmtReplayInvocationWork.uo
 
 # Shared admitted native programmes and sealed Value Goal transport.
 SmtReplayGoalClose.ui: SmtReplayInvocationWork.ui SmtReplayNativeContract.ui \
@@ -190,11 +149,6 @@ CPC_SharedReplayPlan.ui: CPC_ProofParser.uo CPC_Proof.uo SmtLib_Parser.uo
 CPC_SharedReplayPlan.uo: CPC_SharedReplayPlan.ui CPC_ProofParser.uo \
   CPC_Proof.uo SmtLib_Parser.uo
 CPC_GraphProofReplay.uo: CPC_SharedReplayPlan.uo SmtLib_GraphPreprocess.uo
-
-# Shared genuine raw compatibility grammar and explicit Value consumers.
-SmtReplayRawClause.ui: SmtReplayNamedClause.uo
-SmtReplayRawClause.uo: SmtReplayNamedClause.uo
-SmtReplayClause.uo: SmtReplayRawClause.uo SmtReplayInvocationWork.uo
 
 SmtReplayNamedContext.uo: SmtReplayImport.uo
 

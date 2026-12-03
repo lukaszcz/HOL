@@ -1,34 +1,6 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 structure SmtLib_CarrierLetBindings :> SmtLib_CarrierLetBindings =
 struct
-  type 'term pabs_operations =
-    {dest_abs : 'term -> 'term * 'term,
-     dest_uncurry : 'term -> 'term,
-     mk_pair : 'term * 'term -> 'term,
-     is_syntax_error : exn -> bool}
-
-  fun dest_pabs (operations : 'term pabs_operations) term =
-    (#dest_abs operations) term handle failure =>
-      if (#is_syntax_error operations) failure then
-        let
-          val argument = (#dest_uncurry operations) term
-          val (left,body) = dest_pabs operations argument
-          val (right,body) = dest_pabs operations body
-        in ((#mk_pair operations) (left,right),body) end
-      else raise failure
-
-  fun strip_pabs (operations : 'term pabs_operations) term =
-    let
-      val first = SOME (dest_pabs operations term) handle failure =>
-        if (#is_syntax_error operations) failure then NONE
-        else raise failure
-    in case first of
-        NONE => ([],term)
-      | SOME (variable,body) =>
-          let val (variables,body) = strip_pabs operations body
-          in (variable :: variables,body) end
-    end
-
   type 'term operations =
     {dest_abs : 'term -> 'term * 'term,
      dest_let : 'term -> 'term * 'term,

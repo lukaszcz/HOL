@@ -24,7 +24,6 @@ datatype logic_features = LogicFeatures of {
 datatype encoding_mode =
     NativeSMTLIB
   | ConservativeEmbedding
-  | Preprocessing
 
 datatype ho_dialect = Standard27 | Z3LambdaArray
 
@@ -43,8 +42,6 @@ datatype translation_record =
   | TermDeclaration of {hol_term : Term.term, arity : int,
                         smt_name : string, domain_sorts : string list,
                         range_sort : string, declaration : string}
-  | DefinitionRecord of {hol_term : Term.term, smt_name : string,
-                         sort : string, definition : string}
   | EncodedSymbol of {hol_term : Term.term, smt_symbol : string,
                       arity : int}
   | HOLTheoryEncoding of {feature : string, smt_theory : string,
@@ -98,20 +95,6 @@ val operator_availabilities = ref ([] : operator_availability list)
 fun register_operator_availability availability =
   operator_availabilities := availability :: !operator_availabilities
 
-fun term_heads tm =
-  let
-    fun walk tm acc =
-      if Term.is_abs tm then
-        walk (Lib.snd (Term.dest_abs tm)) acc
-      else if Term.is_comb tm then
-        let val (rator, rand) = Term.dest_comb tm in
-          walk rand (walk rator acc)
-        end
-      else tm :: acc
-  in
-    walk tm []
-  end
-
 fun check_operator_availability_unless ignore occurs {solver, version} =
   let
     val target_series = Susp.delay (fn () =>
@@ -139,18 +122,6 @@ fun check_operator_availability_unless ignore occurs {solver, version} =
   in
     List.app check (!operator_availabilities)
   end
-
-fun check_goal_operator_availability_unless ignore counts target
-    (assumptions, conclusion) =
-  let
-    val heads = List.filter counts
-      (List.concat (List.map term_heads (conclusion :: assumptions)))
-    fun occurs head = List.exists (fn tm =>
-      Term.same_const tm head handle Feedback.HOL_ERR _ => false) heads
-  in check_operator_availability_unless ignore occurs target end
-
-fun check_goal_operator_availability target =
-  check_goal_operator_availability_unless (Lib.K false) (Lib.K true) target
 
 local
 
@@ -751,8 +722,6 @@ local
   val injected_string_operator = #injected_string_operator
     term_literal_recognizers
   val dest_injected_string_operation = #dest_injected_string_operation
-    term_literal_recognizers
-  val is_injected_string_expression = #is_injected_string_expression
     term_literal_recognizers
   val is_injected_string_operation = #is_injected_string_operation
     term_literal_recognizers
@@ -1675,7 +1644,7 @@ local
   type 'term backend_selection_operations =
     {view:'term -> 'term backend_view,type_of:'term -> Type.hol_type,
      strip_comb:'term -> 'term * 'term list,
-     same:'term * 'term -> bool,shadow_same:'term * 'term -> bool,
+     shadow_same:'term * 'term -> bool,
      free_variables:'term -> 'term list,
      same_const:'term -> Term.term -> bool,
      is_empty_set:'term -> bool,is_univ_set:'term -> bool,
@@ -1684,25 +1653,6 @@ local
      bag_element_type:'term -> Type.hol_type,
      memoize:string -> 'term list list -> 'term ->
        (unit -> bool) -> bool}
-
-  datatype finite_family = FiniteSet | FiniteBag
-  datatype 'term finite_branch =
-      Domain of Type.hol_type
-    | Evidence of {saved:'term,index:IntInf.int}
-    | Empty
-    | UniverseDomain of Type.hol_type
-    | Insert of 'term * 'term
-    | Delete of 'term * 'term
-    | Union of 'term * 'term
-    | InterLeft of 'term * 'term
-    | InterRight of 'term * 'term
-    | Difference of 'term * 'term
-    | Merge of 'term * 'term
-    | ComplementDomain of {operand:'term,element_type:Type.hol_type}
-    | ParsedLiteral
-  type 'term finite_report =
-    {family:finite_family,evidence:'term list,subject:'term,
-     branch:'term finite_branch}
 
   fun check_mixed_collection_arguments
       (target:{solver:string,version:string option} option)
@@ -1723,26 +1673,19 @@ local
               else seek (index+1) rest
     in seek (index:IntInf.int) evidence end
 
-  fun first_finite_evidence same current =
-    finite_evidence_from same current 0
-
   (* One registry and one decision programme serve native and graph syntax.
      shadow_same is restricted to the old lexical evidence-shadow check;
-     all actual finite-evidence membership uses the carrier's own equality.
+     all actual finite-evidence membership uses first_evidence.
      Memo contexts include every evidence list and lexical bound stack. *)
   fun backend_selection_parts
-      (operations:'term backend_selection_operations)
-      (report:'term finite_report -> unit) first_evidence =
+      (operations:'term backend_selection_operations) first_evidence =
     let
       val {view,type_of,strip_comb,shadow_same,free_variables,
            same_const,is_empty_set,is_univ_set,is_empty_bag,
            is_parsed_bag_literal,set_element_type,bag_element_type,
-           memoize,...} = operations
+           memoize} = operations
       fun member equal current =
         List.exists (fn saved => equal (current,saved))
-      fun accepted family evidence subject branch =
-        (report {family=family,evidence=evidence,subject=subject,
-          branch=branch};true)
       fun dest head count current =
         let fun peel 0 current arguments =
                   if same_const current head then SOME arguments else NONE
@@ -1778,41 +1721,22 @@ local
                      SOME set => native_set set | NONE => false))))))))
       fun finite_set evidence current =
         memoize "finite-set" [evidence] current (fn () =>
-          let
-            val accept = accepted FiniteSet evidence current
-            fun domain reason =
-              let val ty = set_element_type current
-              in finite_element_type ty andalso accept (reason ty) end
-          in
-            domain Domain orelse
-            (case first_evidence current evidence of
-               SOME found => accept (Evidence found) | NONE => false) orelse
-            (is_empty_set current andalso accept Empty) orelse
-            (is_univ_set current andalso domain UniverseDomain) orelse
-            (case binary pred_setSyntax.insert_tm current of
-               SOME (element,set) => finite_set evidence set andalso
-                 accept (Insert (element,set))
-             | NONE => (case binary pred_setSyntax.delete_tm current of
-                 SOME (set,element) => finite_set evidence set andalso
-                   accept (Delete (set,element))
-               | NONE => (case binary pred_setSyntax.union_tm current of
-                   SOME (left,right) => finite_set evidence left andalso
-                     finite_set evidence right andalso
-                     accept (Union (left,right))
-                 | NONE => (case binary pred_setSyntax.inter_tm current of
-                     SOME (left,right) =>
-                       if finite_set evidence left then
-                         accept (InterLeft (left,right))
-                       else finite_set evidence right andalso
-                         accept (InterRight (left,right))
-                   | NONE => (case binary pred_setSyntax.diff_tm current of
-                       SOME (left,right) => finite_set evidence left andalso
-                         accept (Difference (left,right))
-                     | NONE => (case unary pred_setSyntax.compl_tm current of
-                         SOME operand => domain (fn ty => ComplementDomain
-                           {operand=operand,element_type=ty})
-                       | NONE => false))))))
-          end)
+          finite_element_type (set_element_type current) orelse
+          Option.isSome (first_evidence current evidence) orelse
+          is_empty_set current orelse
+          (case binary pred_setSyntax.insert_tm current of
+             SOME (_,set) => finite_set evidence set
+           | NONE => (case binary pred_setSyntax.delete_tm current of
+               SOME (set,_) => finite_set evidence set
+             | NONE => (case binary pred_setSyntax.union_tm current of
+                 SOME (left,right) => finite_set evidence left andalso
+                   finite_set evidence right
+               | NONE => (case binary pred_setSyntax.inter_tm current of
+                   SOME (left,right) => finite_set evidence left orelse
+                     finite_set evidence right
+                 | NONE => (case binary pred_setSyntax.diff_tm current of
+                     SOME (left,_) => finite_set evidence left
+                   | NONE => false))))))
       fun native_bag current = memoize "native-bag" [] current (fn () =>
         is_variable current orelse is_empty_bag current orelse
         is_parsed_bag_literal current orelse
@@ -1830,42 +1754,28 @@ local
                  | NONE => false))))))
       fun finite_bag evidence current =
         memoize "finite-bag" [evidence] current (fn () =>
-          let
-            val accept = accepted FiniteBag evidence current
-            fun domain () =
-              let val ty = bag_element_type current
-              in finite_element_type ty andalso accept (Domain ty) end
-          in
-            (case first_evidence current evidence of
-               SOME found => accept (Evidence found) | NONE => false) orelse
-            (is_empty_bag current andalso accept Empty) orelse
-            (is_parsed_bag_literal current andalso accept ParsedLiteral) orelse
-            domain () orelse
-            (case binary bagSyntax.BAG_INSERT_tm current of
-               SOME (element,bag) => finite_bag evidence bag andalso
-                 accept (Insert (element,bag))
-             | NONE => (case binary bagSyntax.BAG_UNION_tm current of
-                 SOME (left,right) => finite_bag evidence left andalso
-                   finite_bag evidence right andalso
-                   accept (Union (left,right))
-               | NONE => (case binary bagSyntax.BAG_DIFF_tm current of
-                   SOME (left,right) => finite_bag evidence left andalso
-                     accept (Difference (left,right))
-                 | NONE =>
-                     let val (head,arguments) = strip_comb current in
-                       if same_const head bag_merge_tm then
-                         (case arguments of [left,right] =>
-                            finite_bag evidence left andalso
-                            finite_bag evidence right andalso
-                            accept (Merge (left,right)) | _ => false)
-                       else if same_const head bag_inter_tm then
-                         (case arguments of [left,right] =>
-                            if finite_bag evidence left then
-                              accept (InterLeft (left,right))
-                            else finite_bag evidence right andalso
-                              accept (InterRight (left,right)) | _ => false)
-                       else false end)))
-          end)
+          Option.isSome (first_evidence current evidence) orelse
+          is_empty_bag current orelse
+          is_parsed_bag_literal current orelse
+          finite_element_type (bag_element_type current) orelse
+          (case binary bagSyntax.BAG_INSERT_tm current of
+             SOME (_,bag) => finite_bag evidence bag
+           | NONE => (case binary bagSyntax.BAG_UNION_tm current of
+               SOME (left,right) => finite_bag evidence left andalso
+                 finite_bag evidence right
+             | NONE => (case binary bagSyntax.BAG_DIFF_tm current of
+                 SOME (left,_) => finite_bag evidence left
+               | NONE =>
+                   let val (head,arguments) = strip_comb current in
+                     if same_const head bag_merge_tm then
+                       (case arguments of [left,right] =>
+                          finite_bag evidence left andalso
+                          finite_bag evidence right | _ => false)
+                     else if same_const head bag_inter_tm then
+                       (case arguments of [left,right] =>
+                          finite_bag evidence left orelse
+                          finite_bag evidence right | _ => false)
+                     else false end))))
       fun shadowed tag is_collection native evidence roots =
         let
           fun uses_bound bound item = List.exists (fn free =>
@@ -2004,18 +1914,6 @@ local
        finite_set_term=finite_set,finite_bag_term=finite_bag})
     end
 
-  fun backend_selection_with_finite_trace operations report =
-    #2 (backend_selection_parts operations report
-      (first_finite_evidence (#same operations)))
-
-  (* Reports describe successful finite branches only, inside the existing
-     memo thunk, after all selected child decisions. They are syntax DATA,
-     not checked finiteness facts or permission to erase a hypothesis. A
-     traced caller must keep its report cache and bool memo in the SAME
-     fresh lifetime: a prior bool hit does not repeat its report callback. *)
-  fun backend_selection_with operations =
-    backend_selection_with_finite_trace operations (fn _ => ())
-
   fun term_backend_selection_operations_with memoize :
       Term.term backend_selection_operations =
     {view=fn current => case Term.dest_term current of
@@ -2023,7 +1921,6 @@ local
        | Term.COMB pair => BackendApplication pair
        | Term.LAMB pair => BackendAbstraction pair,
      type_of=Term.type_of,strip_comb=boolSyntax.strip_comb,
-     same=fn (left,right) => Term.aconv left right,
      shadow_same=fn (left,right) => Term.aconv left right,
      free_variables=Term.free_vars,same_const=same_const,
      is_empty_set=pred_setSyntax.is_empty,is_univ_set=pred_setSyntax.is_univ,
@@ -2034,9 +1931,12 @@ local
   val term_backend_selection_operations =
     term_backend_selection_operations_with
       (fn _ => fn _ => fn _ => fn compute => compute ())
+  (* Only cvc5 consults finite evidence, through
+     new_term_backend_selection; this selection serves the other targets
+     and the finite hypothesis matchers. *)
   val uncached_term_backend_selection as (_,term_backend_selection) =
-    backend_selection_parts term_backend_selection_operations (fn _ => ())
-      (first_finite_evidence (#same term_backend_selection_operations))
+    backend_selection_parts term_backend_selection_operations
+      (fn _ => fn _ => NONE)
 
   (* Within one native selection, recursive checks reuse the evidence list.
      Keep its first entry for each alpha-equivalence class. *)
@@ -2122,7 +2022,7 @@ local
                   end
           end
     in backend_selection_parts
-         (term_backend_selection_operations_with memoize) (fn _ => ())
+         (term_backend_selection_operations_with memoize)
          (new_term_finite_evidence ())
     end
 
@@ -2207,11 +2107,6 @@ local
       val sets = close set_marker_operations collect_native_set_terms
       val bags = close bag_marker_operations collect_native_bag_terms
     in (sets,bags) end
-
-  fun collect_query_collection_markers roots =
-    let val inventory = Susp.delay (fn () => query_subterms roots)
-        val ((sets,_),(bags,_)) = query_collection_closure roots inventory
-    in {sets=sets,bags=bags} end
 
   (* One grammar serves the ordinary emitter and authenticated graph
      carriers. Primitive syntax callbacks retain the Term adapter's exact
@@ -2422,7 +2317,6 @@ local
     term_collection_recognition_operations
     {sequence_emission=fn () => !(current_native_sequence_emission ()),
      is_raw_number=is_marked_raw_number}
-  val dest_string_nth_shape = #string_nth_shape term_collection_recognizers
   val dest_seq_extract_shape = #seq_extract_shape term_collection_recognizers
   val dest_seq_at_shape = #seq_at_shape term_collection_recognizers
 
@@ -2912,11 +2806,6 @@ local
   fun record_emitted_term_sorts key sorts =
     emitted_term_sorts () := (key, sorts) :: !(emitted_term_sorts ())
 
-  fun emitted_term_sorts_for (tm, arity) =
-    Option.map Lib.snd (List.find (fn ((other_tm, other_arity), _) =>
-      arity = other_arity andalso Term.aconv tm other_tm)
-      (!(emitted_term_sorts ())))
-
   fun emitted_sort_lookup entries =
     let
       fun add ((key, sorts), index) = Redblackmap.insert (index, key, sorts)
@@ -2977,9 +2866,6 @@ local
      is_injected_float=is_injected_float,
      recorded_sorts=recorded_sorts,
      sort_of_type=smt_sort_of_type regime tydict}
-
-  val term_declaration_operations =
-    term_declaration_operations_with emitted_term_sorts_for
 
   fun term_decl_for_tmdict operations regime ((tm, arity), name) =
     let
@@ -3445,16 +3331,14 @@ local
                    in walk (body, acc) end)
                  (fn () => acc)))
         in walk (tm, []) end
-      (* The graph inventory uses this single-step form and a scoped visited
-         set. ALL_DISTINCT over a list literal visits current plus reversed
-         explicit elements; list constructors and abstraction binder leaves
-         are excluded. *)
+      (* The graph inventory uses this single-step form, on ALL_DISTINCT
+         applications only, and a scoped visited set. ALL_DISTINCT over a
+         list literal visits current plus reversed explicit elements; list
+         constructors are excluded. *)
       fun encoding_children tm =
         case distinct_literal_elements tm of
           SOME elements => List.rev elements
-        | NONE => shape (fn () => let val (left,right) = dest_comb tm
-            in [left,right] end)
-          (fn () => shape (fn () => [#2 (dest_abs tm)]) (fn () => []))
+        | NONE => let val (left,right) = dest_comb tm in [left,right] end
       fun has_quantifier tm = memo_quantifier tm (fn () =>
         is_forall tm orelse is_exists tm orelse shape
           (fn () => let val (rator,rand) = dest_comb tm
@@ -3692,14 +3576,6 @@ local
        infer=infer}
     end
 
-  fun feature_analysis_with (operations : 'term feature_operations) =
-    let
-      val strip_comb = #strip_comb operations
-      fun head_and_arguments tm =
-        let val (head,args) = strip_comb tm in (head,fn () => args) end
-    in feature_analysis_with_heads
-      (#1 o strip_comb, head_and_arguments, fn _ => true) operations end
-
   (* Inventory passes visit the left spine consecutively. Reuse the head
      for the same term and the next operator without retaining every prefix. *)
   fun ordered_application_head () =
@@ -3816,30 +3692,6 @@ local
 
   fun infer_features regime terms tydict tmdict =
     infer_features_with_state current_feature_state regime terms tydict tmdict
-
-  type 'term string_presence_operations = {
-    type_of : 'term -> Type.hol_type,
-    head_of : 'term -> 'term,
-    test_constant : (Term.term -> bool) -> 'term -> bool
-  }
-
-  (* The ordered type pass precedes every head observation. Unlike the
-     feature inventory, this consumes all raw subterms, including the list
-     syntax hidden by an ALL_DISTINCT encoding. No callback error is caught. *)
-  fun string_presence_with
-      ({type_of,head_of,test_constant} : 'term string_presence_operations)
-      all_subterms =
-    List.exists (fn tm => type_contains_string (type_of tm)) all_subterms
-    orelse List.exists
-      (fn tm => test_constant is_string_const (head_of tm)) all_subterms
-
-  val term_string_presence_operations :
-      Term.term string_presence_operations =
-    {type_of=Term.type_of,head_of=Lib.fst o boolSyntax.strip_comb,
-     test_constant=fn predicate => predicate}
-
-  fun native_string_presence terms = string_presence_with
-    term_string_presence_operations (List.concat (List.map subterms terms))
 
   (* This presence flag retains the legacy string type/operator scan,
      including str_inj and native string operators. LogicFeatures.strings
@@ -6906,9 +6758,6 @@ local
      is_optional_error=fn Portable.Interrupt => false | _ => true,
      memoize=memoize}
 
-  val term_regime_operations =
-    term_regime_operations_with (fn _ => fn _ => fn compute => compute ())
-
   fun native_regime_operations () =
     let
       val recent = Array.array (4,NONE)
@@ -6970,20 +6819,16 @@ local
 
   datatype regime_request =
       AutomaticRegime of ho_dialect
-    | RegimeOverride of regime
 
   fun select_regime_with algebra request goal =
     case request of
-      RegimeOverride regime => (regime, "explicit override")
-    | AutomaticRegime dialect =>
+      AutomaticRegime dialect =>
         (case goal_ho_reason_with algebra goal of
            NONE => (FirstOrder, "automatic:no-ho-trigger")
          | SOME reason => (HigherOrder dialect, reason))
   fun select_regime request goal =
     case request of
-      RegimeOverride _ =>
-        select_regime_with term_regime_operations request goal
-    | AutomaticRegime _ =>
+      AutomaticRegime _ =>
         select_regime_with (native_regime_operations ()) request goal
 
   (* Returns the selected translation and SMT-LIB text for the input goal;
@@ -7014,10 +6859,6 @@ local
           NONE => (inferred_logic, reason)
         | SOME {logic, reason} => (logic, reason)
     in {logic=selected_logic,reason=reason} end
-
-  fun outbound_select_logic regime policy
-      (features as LogicFeatures {uninterpreted,...}) =
-    outbound_select_logic_with_uf regime uninterpreted policy features
 
   (* Only command assembly is parameterized. Semantic translation remains
      the existing shared dispatcher; declarations stay interleaved with
@@ -7367,66 +7208,6 @@ local
          work ())) ()
   end
 
-  type backend_context_options =
-    {sequence_emission:bool,set_backend:set_backend,bag_backend:bag_backend,
-     has_set_terms:bool,has_bag_terms:bool}
-  type backend_snapshot =
-    {sequence_emission:bool,set_backend:set_backend,bag_backend:bag_backend,
-     generated_forall:bool,has_set_terms:bool,has_bag_terms:bool}
-  type backend_context =
-    {state:feature_state,snapshot:unit -> backend_snapshot,
-     translate_type:regime ->
-       (Type.hol_type,string) Redblackmap.dict * Type.hol_type ->
-       (Type.hol_type,string) Redblackmap.dict * (string list * string),
-     sort_of_type:regime -> (Type.hol_type,string) Redblackmap.dict ->
-       Type.hol_type -> string,
-     type_declaration_records:(Type.hol_type,string) Redblackmap.dict ->
-       string list -> translation_record list}
-
-  (* The store, dispatcher and metadata producer run inside one fixed
-     installation. No raw marker Terms are fabricated for graph syntax.
-     Returned scalar snapshots are DATA. *)
-  fun with_backend_context (options:backend_context_options)
-      (action:backend_context -> 'a) =
-    with_saved_translation_context (fn () =>
-      let
-        val {sequence_emission,set_backend,bag_backend,has_set_terms,
-             has_bag_terms} = options
-        val _ = current_native_sequence_emission () := sequence_emission
-        val _ = current_generated_forall_emissions () := 0
-        val _ = emitted_term_sorts () := []
-        val _ = emitted_datatypes () := []
-        val _ = current_set_backend () := set_backend
-        val _ = current_set_terms () := empty_marked_terms
-        val _ = current_raw_num_terms () := empty_marked_terms
-        val _ = current_bag_backend () := bag_backend
-        val _ = current_bag_terms () := empty_marked_terms
-        val _ = current_bag_helpers () := []
-        val _ = current_collection_function_arguments () :=
-          empty_collection_function_arguments
-        val state : feature_state =
-          {generated_forall=fn () =>
-             !(current_generated_forall_emissions ()) > 0,
-           sequence_emission=fn () => sequence_emission,
-           has_set_terms=fn () => has_set_terms,
-           native_set_backend=fn () => set_backend=CVC5NativeSet,
-           has_bag_terms=fn () => has_bag_terms,
-           native_bag_backend=fn () => bag_backend=CVC5NativeBag}
-        fun snapshot () =
-          {sequence_emission=sequence_emission,set_backend=set_backend,
-           bag_backend=bag_backend,
-           generated_forall= !(current_generated_forall_emissions ()) > 0,
-           has_set_terms=has_set_terms,has_bag_terms=has_bag_terms}
-      in
-        action
-          {state=state,snapshot=snapshot,
-           translate_type=translate_type,
-           sort_of_type=smt_sort_of_type,
-           type_declaration_records=fn dictionary => fn declarations =>
-             type_declaration_records dictionary
-               (emitted_datatype_records dictionary (fn () => declarations))}
-      end)
-
   fun num_binder_to_int_once_conv tm =
   let
     fun is_num_var v = Type.compare (Term.type_of v, numSyntax.num) = EQUAL
@@ -7558,12 +7339,6 @@ local
       (Conv.TOP_DEPTH_CONV num_args_to_int_once_conv,
        Conv.TOP_DEPTH_CONV Thm.BETA_CONV) tm
     handle Conv.UNCHANGED => Thm.REFL tm
-
-  val exp_one_rewrites = SmtLib_GraphNumericStock.exp_one_rewrites
-  val INT_EXP_1 = SmtLib_GraphNumericStock.INT_EXP_1
-  val INT_EXP_BASE_1 = SmtLib_GraphNumericStock.INT_EXP_BASE_1
-  val INT_EXP_2 = SmtLib_GraphNumericStock.INT_EXP_2
-  val INT_EXP_3 = SmtLib_GraphNumericStock.INT_EXP_3
 
   val REAL_POW_3 = HolSmtTheory.REAL_POW_3
 
@@ -8845,9 +8620,6 @@ in
      so a proof it returns uses only those.  The conclusion is never
      dropped. *)
   val drop_untranslatable_assumptions = drop_untranslatable_assumptions
-
-  fun translation_logic ({logic, ...} : translation) = logic
-  fun translation_regime ({regime, ...} : translation) = regime
   fun translation_records ({records, ...} : translation) = records ()
 
   (* [goal] without the assumptions [translation] left out: replay may use
@@ -8861,125 +8633,30 @@ in
 
   (* The immutable Task06 view, also used by bounded checked adapters. *)
   val replay_datatype_destructor_theorems = datatype_destructor_theorems
-
-  val outbound_type_declaration_records = type_declaration_records
   val outbound_term_declaration_text = term_declaration_text
-  type 'term outbound_term_declaration_operations =
-    'term term_declaration_operations
   val outbound_term_declaration_metadata = term_declaration_metadata_with
-  val outbound_term_declaration_operations = term_declaration_operations
-  val outbound_advanced_encoding_records =
-    advanced_encoding_records_with_presence
-  type 'term outbound_string_presence_operations =
-    'term string_presence_operations
-  val outbound_string_presence = string_presence_with
-  val outbound_native_string_presence = native_string_presence
 
   (* Graph query analysis supplies an actual constant leaf here. Use the
      same generic declaration rank as emission: an instantiated result type
      can itself be a function without increasing that constant's rank. *)
   val outbound_constant_arity = declared_const_arity
-
-  datatype outbound_regime_request = datatype regime_request
-  type 'term outbound_regime_operations = 'term regime_operations
-  val outbound_select_regime = select_regime_with
-  val outbound_term_regime_operations = term_regime_operations
-
-  datatype outbound_set_backend = datatype set_backend
-  datatype outbound_bag_backend = datatype bag_backend
-  datatype outbound_backend_view = datatype backend_view
-  type 'term outbound_backend_selection_operations =
-    'term backend_selection_operations
-  datatype outbound_finite_family = datatype finite_family
-  datatype outbound_finite_branch = datatype finite_branch
-  type 'term outbound_finite_report = 'term finite_report
-  val outbound_backend_selection_with_finite_trace =
-    backend_selection_with_finite_trace
-  val outbound_backend_selection = backend_selection_with
-  val outbound_term_backend_selection_operations =
-    term_backend_selection_operations
-  type outbound_backend_context_options = backend_context_options
-  type outbound_backend_snapshot = backend_snapshot
-  type outbound_backend_context = backend_context
-  val outbound_with_backend_context = with_backend_context
-
-  exception NestedTranslation = NestedTranslation
-
-  datatype outbound_carrier_parser_case = datatype carrier_parser_case
-  type 'term outbound_term_translation_operations =
-    'term term_translation_operations
-  type ('term, 'bounds, 'terms, 'key) outbound_term_store_operations =
-    ('term, 'bounds, 'terms, 'key) carrier_term_store_operations
-  val outbound_term_translation_operations = term_translation_operations
-  val outbound_term_store_operations = legacy_term_store_operations
-  type 'doc outbound_output_operations = 'doc output_operations
-  val outbound_select_logic = outbound_select_logic
-  val outbound_select_logic_with_uf = outbound_select_logic_with_uf
-  val outbound_query_script = outbound_query_script
   val outbound_query_tail = outbound_query_tail
-  val outbound_translate_term_step_with_output =
-    translate_term_step_with_output
-  val outbound_translate_term_step_with_lexical_output =
-    translate_term_step_with_lexical_output
-
-  type 'term outbound_carrier_literal_operations =
-    'term literal_recognition_operations
-  type 'term outbound_carrier_literal_recognizers = 'term literal_recognizers
-  val outbound_carrier_literal_recognizers = carrier_literal_recognizers_with
 
   type 'term outbound_builtin_operations = 'term builtin_operations
   val outbound_term_builtin_operations = term_builtin_operations
   val outbound_builtin_symbol_encodings = builtin_symbol_encodings_with
-
-  type 'term outbound_collection_recognition_operations =
-    'term collection_recognition_operations
   type 'term outbound_collection_recognizers = 'term collection_recognizers
   val outbound_collection_recognizers = collection_recognizers_with
   type outbound_feature_state = feature_state
-  type 'term outbound_feature_operations = 'term feature_operations
-  val outbound_feature_analysis = feature_analysis_with
   val outbound_infer_features_with_state = infer_features_with_state
-
-  type 'term outbound_sequence_eligibility_operations =
-    'term sequence_eligibility_operations
-  val outbound_sequence_eligibility = sequence_eligibility_with
   val outbound_term_collection_recognition_operations =
     term_collection_recognition_operations
-  val outbound_is_native_set_head = is_native_set_head
-  val outbound_is_native_sequence_type = is_native_sequence_type
-
   datatype outbound_native_candidate = datatype native_candidate
-  type 'term outbound_native_dispatch_operations =
-    'term native_dispatch_operations
   val outbound_native_dispatch = native_dispatch_with
 
   (* Carrier callbacks preserve the existing ordered native head registry.
      Only the caller's syntax and type observations vary with the carrier. *)
   val outbound_collection_symbol = collection_symbol
-  val outbound_set_marker_role = classify_set_marker_with
-  val outbound_bag_marker_role = classify_bag_marker_with
-  val outbound_is_set_type = is_set_result_type
-  val outbound_is_bag_type = bagSyntax.is_bag_ty
-
-  fun outbound_collection_markers (assumptions, goal) =
-    collect_query_collection_markers (goal :: assumptions)
-
-  val outbound_is_integer_coercion = #is_integer_coercion raw_num_operations
-  val outbound_is_num_head = #is_num_head raw_num_operations
-  val outbound_is_bag_card_head = #is_bag_card_head raw_num_operations
-  val outbound_number_type = #number_type raw_num_operations
-
-  fun outbound_raw_number_markers (assumptions, goal) =
-    let
-      val roots = goal :: assumptions
-      val {bags, ...} = collect_query_collection_markers roots
-    in
-      SmtLib_RawNumAnalysis.collect_terms raw_num_operations bags roots
-    end
-
-  fun outbound_pair_constant (left, right) =
-    Term.inst [{redex = Type.alpha, residue = left},
-               {redex = Type.beta, residue = right}] pairSyntax.comma_tm
 
   (* Solver command policies consume the feature scan recorded for this exact
      HOL translation, rather than trying to recognize syntax in printed
@@ -9061,9 +8738,6 @@ in
 
   fun translation_definitions translation =
     emitted_definitions_for_records (translation_records translation)
-
-  fun emitted_definition_key (EmittedDefinition {emitted_symbol, ...}) =
-    emitted_symbol
   fun emitted_definition_head (EmittedDefinition {replay_head, ...}) =
     replay_head
   fun emitted_definition_theorem (EmittedDefinition {unfolding, ...}) =
@@ -9076,8 +8750,6 @@ in
 
   fun translation_dicts ({tydict, tmdict, ...} : translation) = (tydict, tmdict)
   val parser_dicts_for_translation = parser_dicts_for_translation_aux NONE
-  val parser_datatype_term_dictionary_from_types =
-    parser_datatype_term_dictionary_from_types
 
   (* Graph parsers retain these exact TypeBase declarations and emitted
      spellings. Testers/selectors may only be called with admitted schematic
@@ -9108,8 +8780,6 @@ in
   fun infer_logic_from_features_with_regime regime
       (features as LogicFeatures {uninterpreted,...}) =
     infer_logic_from_features_for_regime regime uninterpreted features
-  fun infer_logic_from_features features =
-    infer_logic_from_features_with_regime FirstOrder features
   val goal_requires_ho = goal_requires_ho_aux
   fun regime_for_goal dialect goal =
     select_regime (AutomaticRegime dialect) goal
@@ -9131,10 +8801,6 @@ in
         occurs =
       check_operator_availability_unless (ignore sequence_emission)
         occurs target
-    fun check_goal_operator_availability_for_sequence sequence_emission
-        target goal =
-      check_goal_operator_availability_unless (ignore sequence_emission)
-        counts_for_operator_availability target goal
   end
 
   fun option_logic_policy logic
@@ -9163,13 +8829,6 @@ in
         ("HOL equality on smtstring$reglan is intensional; " ^
          "SMT-LIB RegLan equality is language equivalence")
     else ()
-
-  fun outbound_check_reglan_equality {strip_comb,known_const_matches,type_of}
-      current =
-    case strip_comb current of
-      (head,left::_) => outbound_check_reglan_application
-        {known_const_matches=known_const_matches,type_of=type_of} (head,left)
-    | (_,[]) => ()
 
   fun check_reglan_application application =
     outbound_check_reglan_application
@@ -9327,31 +8986,9 @@ in
                          with_target target]) goal
       end
 
-    fun goal_to_SmtLib_translation_with_regime_and_apply_operator
-        regime apply_operator logic =
-      goal_to_SmtLib_translation_gen
-        (emit_options [with_request (RegimeOverride regime),
-                       with_apply_operator apply_operator,
-                       with_policy (option_logic_policy logic)])
-
-    fun goal_to_SmtLib_translation_with_regime regime logic =
-      goal_to_SmtLib_translation_gen
-        (emit_options [with_request (RegimeOverride regime),
-                       with_policy (option_logic_policy logic)])
-
-    fun goal_to_SmtLib_translation_with_dialect dialect logic =
-      goal_to_SmtLib_translation_gen
-        (emit_options [with_request (AutomaticRegime dialect),
-                       with_policy (option_logic_policy logic)])
-
     fun goal_to_SmtLib_translation logic =
       goal_to_SmtLib_translation_gen
         (emit_options [with_policy (option_logic_policy logic)])
-
-    fun goal_to_SmtLib_with_get_proof_translation logic =
-      goal_to_SmtLib_translation_gen
-        (emit_options [with_policy (option_logic_policy logic),
-                       with_get_proof true])
 
     fun goal_to_SmtLib logic =
       goal_to_SmtLib_gen
@@ -9496,64 +9133,8 @@ in
     (Term.is_var atom andalso type_mentions_num (Term.type_of atom)) orelse
     is_num_transfer_const atom
 
-  fun term_is_num tm =
-    Type.compare (Term.type_of tm, numSyntax.num) = EQUAL
-
-  (* True when a natural in `tm` meets the word theory, in either of the two
-     ways the transfer cannot follow: as an argument of a word symbol, because
-     `word_extract` and friends require indices that stay literal numerals
-     (see `builtin_symbols`) whereas the transfer rewrites them into `Num`
-     applications; or as a natural computed from a word, such as `w2n w`, for
-     which there is no transferred counterpart.  Naturals and words that never
-     meet -- a goal reasoning about both independently -- are unaffected, and
-     their naturals still transfer. *)
-  fun num_meets_word tm =
-    let
-      (* LENGTH is transferred as an integer coercion around the whole list;
-         word elements beneath it are not word-theory operands or indices. *)
-      fun word_below_num tm =
-        let val (rator, rands) = boolSyntax.strip_comb tm in
-          if same_const rator seq_length_tm then false
-          else type_contains_word (Term.type_of tm) orelse
-            List.exists word_below_num rands
-        end
-        handle Feedback.HOL_ERR _ => type_contains_word (Term.type_of tm)
-    in
-    (term_is_num tm andalso word_below_num tm)
-    orelse
-    let
-      val (rator, rands) = boolSyntax.strip_comb tm
-    in
-      type_contains_word (Term.type_of rator) andalso
-      List.exists term_is_num rands
-    end
-    end
-
   fun goal_entangles_num_and_word (asms, concl) =
     List.exists Library.term_entangles_num_and_word (concl :: asms)
-
-  (* A closed integer literal such as `2 : int` is `int_of_num` applied to a
-     numeral, which the solvers read as an integer constant: it needs no
-     transfer, so goal_mentions_num skips it.  It counts every other atom
-     whose type mentions num, also one the transfer has no rule for, such as
-     ORD.  goal_mentions_num_or_int_literal counts integer literals, as the
-     transfer's normalization of the goal still helps the solvers' proofs
-     replay, and only the atoms the transfer rewrites. *)
-  fun mentions_num skip_literals counts (asms, concl) =
-  let
-    fun mentions [] = false
-      | mentions (tm :: tms) =
-          if skip_literals andalso intSyntax.is_int_literal tm then
-            mentions tms
-          else
-            case Term.dest_term tm of
-                Term.COMB (rator, rand) => mentions (rator :: rand :: tms)
-              | Term.LAMB (bvar, body) =>
-                  counts bvar orelse mentions (body :: tms)
-              | _ => counts tm orelse mentions tms
-  in
-    mentions (concl :: asms)
-  end
 
   local
     fun mentions_shared skip counts (asms, concl) =
@@ -9641,15 +9222,6 @@ in
 
   val NUM_TO_INT_TAC = NUM_TO_INT_TAC_EXCEPT (fn _ => false)
 
-  (* Relativizes num-typed binders to guarded int-typed binders. *)
-  val NUM_BINDERS_TO_INT_TAC =
-  let
-    open Tactic Tactical
-  in
-    RULE_ASSUM_TAC (Conv.CONV_RULE NUM_BINDERS_TO_INT_CONV) THEN
-    CONV_TAC NUM_BINDERS_TO_INT_CONV
-  end
-
   val HOL_STRING_TO_SMT_TAC =
     Tactical.THEN
       (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE HOL_STRING_TO_SMT_CONV),
@@ -9664,13 +9236,6 @@ in
     Tactical.THEN
       (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE DATATYPE_TO_SMT_CONV),
        Tactic.CONV_TAC DATATYPE_TO_SMT_CONV)
-
-  (* Exact stock theorem selector for checked graph preprocessing. Unlike
-     get_thms this does not run a recursive expanded CONV_RULE pipeline.
-     The caller must admit original constructor/type and each returned law;
-     selector-internal fixed theorem operations remain explicit prerequisites. *)
-  val graph_preprocessing_theorems_for_head =
-    SmtLib_GraphNumericStock.for_head
 
   (* This tactic calls ASSUME_TAC on theorems that are deemed necessary for SMT
      solvers to solve the goal (but only if `include_theorems` is true) *)
@@ -9782,11 +9347,6 @@ local
           raise Conv.UNCHANGED
     in convert end
 in
-  fun set_atom_needs_predicate_expansion expand_native finite_terms tm =
-    new_set_expansion_test () expand_native finite_terms tm
-
-  fun native_set_preprocess_conv expand_native finite_terms tm =
-    new_set_preprocess_conv expand_native finite_terms tm
 
   (* Set simplification rewrites the assumptions too.  An assumption left
      with IN or a bare EMPTY would mark a set as an SMT Array while the
@@ -10152,13 +9712,6 @@ end
   val z3_assertion_roundtrip_total_conv =
     z3_assertion_roundtrip_conv_with prove_z3_roundtrip_expansion
 
-  fun z3_assertion_roundtrip_conv tm =
-    let val theorem = z3_assertion_roundtrip_total_conv tm in
-      if let val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
-         in Term.aconv lhs rhs end then raise Conv.UNCHANGED
-      else theorem
-    end
-
   val Z3_ASSERTION_TO_SMT_TAC =
     Tactical.THEN
       (Tactic.RULE_ASSUM_TAC
@@ -10167,9 +9720,6 @@ end
 
   fun Z3_SIMP_TAC simp_let =
     Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
-
-  val z3_assertion_roundtrip_conv_for_test =
-    z3_assertion_roundtrip_conv
   val z3_assertion_roundtrip_conv_with_for_test =
     z3_assertion_roundtrip_conv_with
 

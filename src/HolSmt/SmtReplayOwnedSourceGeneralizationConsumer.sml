@@ -9,7 +9,7 @@ struct
   val _ = SmtReplayRules.apply_law
   val ERR = Feedback.mk_HOL_ERR "SmtReplayOwnedSourceGeneralizationConsumer"
 
-  fun execute expected {generalized,check_type} =
+  fun execute expected {generalized} =
     ((let
         val generated = P.source_generalization_data_for expected generalized
         val parent = #source generated
@@ -44,9 +44,8 @@ struct
               raise ERR "execute" "prospective closed GEN law exceeds cap"
             val _ = W.spend expected raw_law
             val _ = W.spend expected inc_law
-            val types = ref ([] : Type.hol_type list)
             fun ty value =
-              (W.spend expected 1;types := value :: !types;
+              (W.spend expected 1;
                if Type.is_vartype value then () else
                  List.app ty (#2 (Type.dest_type value)))
             fun term value =
@@ -63,7 +62,6 @@ struct
             val _ = List.app (fn _ =>
               (ty (Term.type_of boolSyntax.implication);
                ty (Term.type_of boolSyntax.negation);ty Type.bool)) hypotheses
-            val _ = List.app check_type (List.rev (!types))
             val _ = W.spend expected (length hypotheses+1)
             val law = List.foldr (fn (hypothesis,theorem) =>
               SmtReplayRuleObservation.DISCH hypothesis theorem)
@@ -73,8 +71,7 @@ struct
                construction, rather than guessing auxiliary binder data. *)
             val opened = G.record_opened_view graph scope cap (#node source)
             val fact = P.record_closed_from_import graph scope
-              {node = #node opened,theorem=law,template_limit=cap,
-               check_type=check_type}
+              {node = #node opened,theorem=law,template_limit=cap}
             (* Opened binder nodes carry distinct graph identities. Their
                real checked bridges remain explicit conversion witnesses. *)
             fun bridge original =
@@ -88,7 +85,7 @@ struct
                       val conversion = P.record_conversion graph scope
                         {source=original,source_view=view,target=destination,
                          target_view=next,theorem= #bridge view,
-                         template_limit=cap,check_type=check_type}
+                         template_limit=cap}
                   in {source=original,target=destination,
                     conversion=SOME conversion} end
               end

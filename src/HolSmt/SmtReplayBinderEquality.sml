@@ -269,7 +269,4 @@ struct
       val _ = close ()
     in {theorem = exact,
         hypotheses = List.map (fn (_,_,node,_) => node) closures} end
-
-  fun close_equality graph args =
-    #theorem (close_equality_with_sources graph args)
 end

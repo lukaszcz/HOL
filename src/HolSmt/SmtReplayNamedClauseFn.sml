@@ -26,18 +26,7 @@ struct
      tree_view:'tree -> ('node,'tree) tree_view,
      node_view:'node -> 'node node_view,same_node:'node * 'node -> bool,
      named:'node -> Term.term,constant:Term.term -> 'node -> bool,
-     constant_term:'node -> Term.term,
      operator:Term.term -> int -> 'node -> 'node list,
-     theorem:'edge -> 'input,definition:'node -> 'edge,
-     dependency:'edge -> 'dependency}
-  type ('node,'edge,'dependency,'input) congruence_operations =
-    {tick:unit -> unit,
-     pay:IntInf.int -> unit,future:IntInf.int -> unit,
-     profile:Term.term -> profile,type_weight:Type.hol_type -> IntInf.int,
-     template:IntInf.int,metadata_template:SmtReplayResourcePolicy.limit,
-     ceiling:IntInf.int,hypothesis:Term.term -> bool,error:string -> exn,
-     node_view:'node -> 'node node_view,same_node:'node * 'node -> bool,
-     named:'node -> Term.term,constant_term:'node -> Term.term,
      theorem:'edge -> 'input,definition:'node -> 'edge,
      dependency:'edge -> 'dependency}
 end
@@ -49,8 +38,6 @@ sig
   type input
   type ('node,'tree,'edge,'dependency) operations
   type ('node,'tree,'edge) request
-  val clause_mode : bool
-  val constructor_mode : bool
   val tick :
     ('node,'tree,'edge,'dependency) operations ->
     unit -> unit
@@ -96,9 +83,6 @@ sig
   val constant :
     ('node,'tree,'edge,'dependency) operations ->
     Term.term -> 'node -> bool
-  val constant_term :
-    ('node,'tree,'edge,'dependency) operations ->
-    'node -> Term.term
   val operator :
     ('node,'tree,'edge,'dependency) operations ->
     Term.term -> int -> 'node -> 'node list
@@ -113,9 +97,7 @@ sig
     'edge -> 'dependency
   val clause_input : ('node,'tree,'edge) request ->
     {premises:{tree:'tree,edge:'edge} list,target:'tree,
-     target_expanded:'tree option,fallbacks:'tree list}
-  val pair_input : ('node,'tree,'edge) request -> 'node * 'node
-  val node_input : ('node,'tree,'edge) request -> 'node
+     target_expanded:'tree option}
 end
 
 (* The actual model, admission and native executor are one physical body.
@@ -190,7 +172,7 @@ struct
           compose direct(apply_argument(recurse f)(named x))
       | _=>raise error "nonconstructor definition requested"
     end
-  fun prepare_using aliases
+  fun prepare
       (operations:('node,'tree,'edge,'dependency) Request.operations)
       (request:('node,'tree,'edge) Request.request) =
     let
@@ -209,7 +191,6 @@ struct
         val same_node=Request.same_node operations
         val named=Request.named operations
         val constant=Request.constant operations
-        val constant_term=Request.constant_term operations
         val operator=Request.operator operations
         val theorem=Request.theorem operations
         val definition=Request.definition operations
@@ -418,70 +399,16 @@ struct
              (tick();same_node(saved,node)))(!constructor_memo)of
              SOME(_,value)=>value
            | NONE=>
-             let val value=if Request.constructor_mode andalso
-                     (case node_view node of NodeAtom=>true|_=>false)then
-                       reflexive(named node)
-                   else constructor_value node borrowed definition
+             let val value=constructor_value node borrowed definition
                      named node_view compose apply_argument constructor
                      error
                  val _=constructor_memo:=(node,value):: !constructor_memo
              in value end)
-        (* Only the opt-in raw path has aliases. The actual compact
-           constructor equations prove the bridge; the alias table is DATA.
-           Opaque leaves must retain their exact authentic identity. *)
-        fun canonical node=
-          let fun find []=(tick();node)
-                | find((source,target)::rest)=
-                    (tick();if same_node(source,node)then target
-                     else find rest)
-          in find aliases end
-        val congruences=case aliases of []=>NONE | _=>
-          (tick();tick();SOME(ref([]:
-            ('node * 'node * (int*model))list)))
-        fun congruent source target=
-          let
-            val _=tick()
-            fun find []=NONE
-              | find((left,right,value)::rest)=
-                  (tick();if same_node(left,source) andalso
-                       same_node(right,target) then SOME value
-                   else find rest)
-            val cache=case congruences of SOME cache=>cache | NONE=>
-              fail "missing raw congruence cache"
-          in case find(!cache)of SOME value=>value | NONE=>
-            let
-              val value=if same_node(source,target)then
-                  reflexive(named source)
-                else case(node_view source,node_view target)of
-                    (NodeApplication(f,x),NodeApplication(g,y))=>
-                      let val direct=borrowed(definition source)
-                          val other=borrowed(definition target)
-                          val middle=combine(congruent f g)(congruent x y)
-                      in compose direct(compose middle(reverse other))end
-                  | (NodeConstant,NodeConstant)=>
-                      let val a=constant_term source
-                          val b=constant_term target
-                          val _=if same a b then ()else
-                            fail "raw aliases have different constants"
-                      in compose(borrowed(definition source))
-                          (reverse(borrowed(definition target)))end
-                  | _=>fail "raw aliases have different actual leaves"
-              val(left,right)=boolSyntax.dest_eq(expr value)
-              val _=if same left(named source) andalso
-                  same right(named target)then ()else
-                fail "raw congruence changed actual endpoints"
-              val _=tick()val _=tick()val _=tick()
-              val _=cache:=(source,target,value):: !cache
-            in value end
-          end
-    in if Request.clause_mode then
-          let val {premises,target,target_expanded,fallbacks}=
-                Request.clause_input request
+        val {premises,target,target_expanded}=
+          Request.clause_input request
         fun atom node=
           if constant boolSyntax.T node orelse constant boolSyntax.F node
-            then constructor node else case aliases of []=>
-              reflexive(boolean node)
-            | _=>congruent node(canonical node)
+            then constructor node else reflexive(boolean node)
         fun bridge tree=
           (ignore(boolean(root tree));case tree_view tree of ClauseFalse node=>
               if constant boolSyntax.F node then constructor node else
@@ -520,8 +447,7 @@ struct
             not(same term saved))(!dictionary)
         fun lookup term=case List.find(fn(saved,_)=>same term saved)
             (!dictionary)of NONE=>NONE|SOME(_,value)=>SOME value
-        (* Target expansion never reclassifies a Source atom. The alias
-           entry has an actual constructor proof at that exact target node. *)
+        (* Target expansion never reclassifies a Source atom. *)
         fun target_entries tree value=
           let val equality=bridge tree
               val(a,b)=boolSyntax.dest_eq(expr equality)
@@ -529,15 +455,6 @@ struct
               val _=if same a b then ()else
                 put a(modus(discharge b value)
                   (equality_mp equality(assume a)))
-              val _=case aliases of []=>() | _=>
-                let val node=root tree val canonical=canonical node
-                in if same_node(node,canonical)then ()else
-                  let val equality_to_actual=reverse(congruent node canonical)
-                      val held=boolean canonical
-                      val actual=equality_mp equality_to_actual(assume held)
-                  in put held(modus(discharge b value)
-                      (equality_mp equality actual))end
-                end
           in case tree_view tree of ClauseOr{left=a,right=b,...}=>
                let val(_,l)=boolSyntax.dest_eq(expr(bridge a))
                    val(_,r)=boolSyntax.dest_eq(expr(bridge b))
@@ -560,58 +477,16 @@ struct
           in put complement(contradiction wanted impossible)end
         val _=List.app unit(List.tl inputs)
         val _=put boolSyntax.F(contradiction wanted(assume boolSyntax.F))
-        fun selected_fallback node []=(tick();NONE)
-          | selected_fallback node(tree::rest)=
-              (tick();if same_node(root tree,node) then SOME tree
-               else selected_fallback node rest)
-        fun alias_lookup tree alias=
-          case lookup alias of SOME value=>SOME value | NONE=>
-            (case aliases of []=>NONE | _=>
-              let val node=root tree val canonical=canonical node
-              in if same_node(node,canonical)then NONE else
-                case lookup(boolean canonical)of NONE=>NONE
-                | SOME value=>
-                    let val equality=congruent node canonical
-                        val from_actual=equality_mp equality(assume alias)
-                    in SOME(modus(discharge(boolean canonical)value)
-                        from_actual)end
-              end)
         fun solve tree=
           let val equality=bridge tree
               val(alias,expression)=boolSyntax.dest_eq(expr equality)
           in case lookup expression of SOME value=>value|NONE=>
-            let val result=case alias_lookup tree alias of SOME value=>
+            let val result=case lookup alias of SOME value=>
               modus(discharge alias value)
                 (equality_mp(reverse equality)(assume expression))
             | NONE=>case tree_view tree of ClauseOr{left=a,right=b,...}=>
                 cases(assume expression)(solve a)(solve b)
-              | ClauseLiteral{node,negative=false,...}=>
-                if null fallbacks then
-                  fail "ordered resolution leaves an unmatched literal"
-                else(case selected_fallback node fallbacks of NONE=>
-                    fail "ordered resolution leaves an unmatched literal"
-                  | SOME expanded=>
-                    (case tree_view expanded of ClauseOr _=>
-                      let
-                        (* Actual constructor association/Scope/Type is
-                           checked by bridge, not inferred from key equality.
-                           A shallow expansion is transported only on miss. *)
-                        val constructor=bridge expanded
-                        val(source,opened)=boolSyntax.dest_eq(expr constructor)
-                        val _=if same source alias then ()else
-                          fail "fallback names another actual source"
-                        val actual=solve expanded
-                      in modus(discharge opened actual)
-                        (equality_mp constructor(assume expression))end
-                    | _=>fail "fallback is not an actual OR tree"))
               | _=>fail "ordered resolution leaves an unmatched literal"
-                (* A solved raw expression proves wanted from that exact
-                   compact expression. Reuse the checked programme slot,
-                   not an expanded source theorem. In particular two equal
-                   children of a shallow fallback must not solve the same
-                   suffix twice. Keep the original target/unit precedence. *)
-                val _=if null fallbacks then ()else
-                  (pay 3;put expression result)
             in result end
           end
         val(head,head_value)=List.hd inputs
@@ -627,29 +502,10 @@ struct
         val final=List.foldl retain result inputs
         val _=if List.all(hypothesis)(hyps final)
           then ()else fail "final compact hypotheses changed"
-          in finish_preparation
-                tick pay profile port fail
-                observed_terms operations
-                dependencies type_ports index final end
-        else if Request.constructor_mode then
-          let
-              val node=Request.node_input request
-              val final=constructor node
-              val _=if List.all(hypothesis)(hyps final)then ()else
-                fail "final constructor hypotheses changed"
-          in finish_preparation
-                tick pay profile port fail
-                observed_terms operations
-                dependencies type_ports index final end
-        else
-          let val(source,target)=Request.pair_input request
-              val final=congruent source target
-              val _=if List.all(hypothesis)(hyps final)then ()else
-                fail "final compact equality hypotheses changed"
-          in finish_preparation
-                tick pay profile port fail
-                observed_terms operations
-                dependencies type_ports index final end
+    in finish_preparation
+          tick pay profile port fail
+          observed_terms operations
+          dependencies type_ports index final
     end
   fun execute {check_type,error}
       (Plan {programme,final,dependencies,types}) =
@@ -702,9 +558,7 @@ struct
       SmtReplayNamedClauseSyntax.operations
   type ('node,'tree,'edge) request =
     {premises:{tree:'tree,edge:'edge} list,target:'tree,
-     target_expanded:'tree option,fallbacks:'tree list}
-  val clause_mode=true
-  val constructor_mode=false
+     target_expanded:'tree option}
   fun tick (ports:('node,'tree,'edge,'dependency) operations)=
     #tick ports
   fun pay (ports:('node,'tree,'edge,'dependency) operations)=
@@ -735,8 +589,6 @@ struct
     #named ports
   fun constant (ports:('node,'tree,'edge,'dependency) operations)=
     #constant ports
-  fun constant_term (ports:('node,'tree,'edge,'dependency) operations)=
-    #constant_term ports
   fun operator (ports:('node,'tree,'edge,'dependency) operations)=
     #operator ports
   fun theorem (ports:('node,'tree,'edge,'dependency) operations)=
@@ -746,110 +598,6 @@ struct
   fun dependency (ports:('node,'tree,'edge,'dependency) operations)=
     #dependency ports
   fun clause_input value=value
-  fun pair_input _=raise Fail "non-congruence request"
-  fun node_input _=raise Fail "non-constructor request"
-end
-
-functor SmtReplayAtomCongruenceRequestFn(Native:SmtReplayNamedClauseInput) =
-struct
-  type input=Native.input
-  type ('node,'tree,'edge,'dependency) operations =
-    ('node,'edge,'dependency,input)
-      SmtReplayNamedClauseSyntax.congruence_operations
-  type ('node,'tree,'edge) request = 'node * 'node
-  val clause_mode=false
-  val constructor_mode=false
-  fun tick (ports:('node,'tree,'edge,'dependency) operations)=
-    #tick ports
-  fun pay (ports:('node,'tree,'edge,'dependency) operations)=
-    #pay ports
-  fun future (ports:('node,'tree,'edge,'dependency) operations)=
-    #future ports
-  fun profile (ports:('node,'tree,'edge,'dependency) operations)=
-    #profile ports
-  fun type_weight (ports:('node,'tree,'edge,'dependency) operations)=
-    #type_weight ports
-  fun template (ports:('node,'tree,'edge,'dependency) operations)=
-    #template ports
-  fun metadata_template (ports:('node,'tree,'edge,'dependency) operations)=
-    #metadata_template ports
-  fun ceiling (ports:('node,'tree,'edge,'dependency) operations)=
-    #ceiling ports
-  fun hypothesis (ports:('node,'tree,'edge,'dependency) operations)=
-    #hypothesis ports
-  fun error (ports:('node,'tree,'edge,'dependency) operations)=
-    #error ports
-  fun tree_view _ _=raise Fail "non-clause request"
-  fun node_view (ports:('node,'tree,'edge,'dependency) operations)=
-    #node_view ports
-  fun same_node (ports:('node,'tree,'edge,'dependency) operations)=
-    #same_node ports
-  fun named (ports:('node,'tree,'edge,'dependency) operations)=
-    #named ports
-  fun constant _ _ _=raise Fail "non-clause request"
-  fun constant_term (ports:('node,'tree,'edge,'dependency) operations)=
-    #constant_term ports
-  fun operator _ _ _ _=raise Fail "non-clause request"
-  fun theorem (ports:('node,'tree,'edge,'dependency) operations)=
-    #theorem ports
-  fun definition (ports:('node,'tree,'edge,'dependency) operations)=
-    #definition ports
-  fun dependency (ports:('node,'tree,'edge,'dependency) operations)=
-    #dependency ports
-  fun clause_input _=raise Fail "non-clause request"
-  fun pair_input value=value
-  fun node_input _=raise Fail "non-constructor request"
-end
-
-functor SmtReplayConstructorRequestFn(Native:SmtReplayNamedClauseInput) =
-struct
-  type input=Native.input
-  type ('node,'tree,'edge,'dependency) operations =
-    ('node,'edge,'dependency,input)
-      SmtReplayNamedClauseSyntax.congruence_operations
-  type ('node,'tree,'edge) request = 'node
-  val clause_mode=false
-  val constructor_mode=true
-  fun tick (ports:('node,'tree,'edge,'dependency) operations)=
-    #tick ports
-  fun pay (ports:('node,'tree,'edge,'dependency) operations)=
-    #pay ports
-  fun future (ports:('node,'tree,'edge,'dependency) operations)=
-    #future ports
-  fun profile (ports:('node,'tree,'edge,'dependency) operations)=
-    #profile ports
-  fun type_weight (ports:('node,'tree,'edge,'dependency) operations)=
-    #type_weight ports
-  fun template (ports:('node,'tree,'edge,'dependency) operations)=
-    #template ports
-  fun metadata_template (ports:('node,'tree,'edge,'dependency) operations)=
-    #metadata_template ports
-  fun ceiling (ports:('node,'tree,'edge,'dependency) operations)=
-    #ceiling ports
-  fun hypothesis (ports:('node,'tree,'edge,'dependency) operations)=
-    #hypothesis ports
-  fun error (ports:('node,'tree,'edge,'dependency) operations)=
-    #error ports
-  fun tree_view _ _=raise Fail "non-clause request"
-  fun node_view (ports:('node,'tree,'edge,'dependency) operations)=
-    #node_view ports
-  fun same_node (ports:('node,'tree,'edge,'dependency) operations)=
-    #same_node ports
-  fun named (ports:('node,'tree,'edge,'dependency) operations)=
-    #named ports
-  fun constant _ _ _=raise Fail "non-clause request"
-  fun constant_term (ports:('node,'tree,'edge,'dependency) operations)=
-    #constant_term ports
-  fun operator _ _ _ _=raise Fail "non-clause request"
-  fun theorem (ports:('node,'tree,'edge,'dependency) operations)=
-    #theorem ports
-  fun definition (ports:('node,'tree,'edge,'dependency) operations)=
-    #definition ports
-  fun dependency (ports:('node,'tree,'edge,'dependency) operations)=
-    #dependency ports
-  fun clause_input _=raise Fail "non-clause request"
-  fun pair_input _=raise Fail "non-congruence request"
-  fun node_input value=value
 end
 
 functor SmtReplayNamedClauseFn(Native:SmtReplayNamedClauseInput) =
@@ -858,39 +606,12 @@ struct
   type ('node,'tree,'edge,'dependency) operations =
     ('node,'tree,'edge,'dependency,Native.input)
       SmtReplayNamedClauseSyntax.operations
-  type ('node,'edge,'dependency) congruence_operations =
-    ('node,'edge,'dependency,Native.input)
-      SmtReplayNamedClauseSyntax.congruence_operations
   structure ClauseRequest=SmtReplayClauseRequestFn(Native)
-  structure AtomRequest=SmtReplayAtomCongruenceRequestFn(Native)
-  structure ConstructorRequest=SmtReplayConstructorRequestFn(Native)
   structure Clause=SmtReplayNamedClausePlanFn
     (structure Native=Native structure Request=ClauseRequest)
-  structure Congruence=SmtReplayNamedClausePlanFn
-    (structure Native=Native structure Request=AtomRequest)
-  structure Constructor=SmtReplayNamedClausePlanFn
-    (structure Native=Native structure Request=ConstructorRequest)
   datatype plan = datatype Clause.plan
-  type 'dependency congruence_plan = 'dependency Congruence.plan
-  type 'dependency constructor_plan = 'dependency Constructor.plan
-  fun prepare operations options=Clause.prepare_using [] operations options
-  fun prepare_with_atom_aliases aliases operations options=
-    Clause.prepare_using aliases operations options
+  val prepare=Clause.prepare
   val execute=Clause.execute
-  (* The request is an authentic node pair, never a synthetic clause tree.
-     Its nonempty alias list enables the SAME genuine congruence memo. *)
-  fun prepare_atom_congruence operations pair=
-    Congruence.prepare_using [pair] operations pair
-  val execute_atom_congruence=Congruence.execute
-  fun atom_congruence_dependencies
-      (Congruence.Plan{dependencies,...})=dependencies
-  fun prepare_constructor operations node=
-    Constructor.prepare_using [] operations node
-  val execute_constructor=Constructor.execute
-  fun constructor_dependencies
-      (Constructor.Plan{dependencies,...})=dependencies
-  fun constructor_model(Constructor.Plan{programme,final,...})=
-    #2(Vector.sub(programme,final))
   type 'node literal = {atom:'node,negative:bool}
   type ('node,'tree,'occurrence) discovery_operations =
     {node:'node -> unit,is_constant:Term.term -> 'node -> bool,
@@ -959,5 +680,5 @@ struct
               | _=>if is_constant boolSyntax.F current then
                   (need_constructor current;clause_false current)
                 else #1(literal_node current)))
-    in {literal_node=literal_node,recorded=recorded,semantic=semantic} end
+    in {recorded=recorded,semantic=semantic} end
 end

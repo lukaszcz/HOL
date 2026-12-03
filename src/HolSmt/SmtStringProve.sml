@@ -1135,10 +1135,6 @@ struct
     entries = ref [], hits = ref 0, misses = ref 0
   }
 
-  fun contextual_index_cache_metrics
-      ({entries, hits, misses} : contextual_index_cache) =
-    {entries = List.length (!entries), hits = !hits, misses = !misses}
-
   (* Build every exact specialization selected by the asserted context.  The
      indexed schema alone is not a cache key: two assertions can use the
      same rule and index while differing in their string, range, power or
@@ -1211,12 +1207,6 @@ struct
       List.mapPartial fetch
         (contextual_index_candidates context numeral rule)
     end
-
-  fun cached_contextual_index_fact cache context numeral rule =
-    case cached_contextual_index_facts cache context numeral rule of
-      theorem :: _ => theorem
-    | [] => raise ERR "cached_contextual_index_fact"
-        "specialization failed"
 
   fun indexed_char_clause fact target =
     let

@@ -37,11 +37,6 @@ sig
      No ordinary theorem INST, expanded SUBST_CONV or term proof search. *)
   val resolve : environment ->
     {preserved : SmtReplayGraph.node list} -> outcome
-  (* Exact closed original law witnesses authorize only their own Source
-     preservation exception. They confer no assignment/cycle permission. *)
-  val resolve_with_closed_sources : environment ->
-    {preserved : SmtReplayGraph.node list,
-     laws : (SmtReplayGraph.node * Thm.thm) list} -> outcome
   (* New sparse consumer only: preserve actual needed open Sources rather
      than unused history. The caller's needed DATA must come from checked
      actual compact Hyp; P still verifies every used ordinary Source image.
@@ -51,15 +46,8 @@ sig
      laws : (SmtReplayGraph.node * Thm.thm) list} -> outcome
   (* Explicit checked variable-only cycle/reflexivity route. The returned
      original closed REFL witnesses do NOT become assignment sources. All
-     non-leaf non-variable/packed/ground cycles still require a witness. *)
-  val resolve_checked_variables : environment ->
-    {preserved : SmtReplayGraph.node list,
-     laws : (SmtReplayGraph.node * Thm.thm) list,
-     admission : {metric : SmtReplayGraph.metric,limit : int,
-                  check_type : Type.hol_type -> unit}} ->
-    {outcome : outcome,
-     reflexive_sources : (SmtReplayGraph.node * Thm.thm) list}
-  (* Sparse opt-in only: caller needed DATA comes from P actual compact Hyp.
+     non-leaf non-variable/packed/ground cycles still require a witness.
+     Sparse opt-in only: caller needed DATA comes from P actual compact Hyp.
      Every used ordinary Source and the preserved target stay unchanged. *)
   val resolve_needed_checked_variables : environment ->
     {preserved : SmtReplayGraph.node list,

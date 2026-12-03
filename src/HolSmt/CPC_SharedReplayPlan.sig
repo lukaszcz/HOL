@@ -164,10 +164,6 @@ sig
   datatype simple_equality = SimpleRefl | SimpleSymm | SimpleTrans
     | SimpleCong | SimpleHoCong | SimpleEqResolve | SimpleContra
   val simple_equality_of : CPC_Proof.replay_handler -> simple_equality option
-  (* The simple handlers that are neither Boolean nor equality rules. *)
-  datatype truth_family = DeclaredBoolean | FalseIntro | FalseElim
-    | TrueIntro | TrueElim | ProcessScope
-  val truth_family_of : CPC_Proof.replay_handler -> truth_family option
   val equality_provenance : CPC_Proof.term_provenance ->
     CPC_Proof.term_provenance * CPC_Proof.term_provenance
   val reflexive : {require_one:string -> 'node list -> 'node,
@@ -191,26 +187,6 @@ sig
      current:'node -> CPC_Proof.term_provenance -> 'fact,
      retry:Feedback.hol_error -> bool,error:string -> exn} ->
     'premise list -> 'fact
-  exception AliasCorrespondence of string
-  val equality_resolve_with_aliases :
-    ('node -> ('kind * ('node * 'node)) option) ->
-    {node:'premise -> 'node,pair:'node -> 'node * 'node,
-     provenance:'premise -> CPC_Proof.term_provenance,
-     same:'node * 'node -> bool,
-     current:'node -> CPC_Proof.term_provenance -> 'fact,
-     retry:Feedback.hol_error -> bool,error:string -> exn} ->
-    'premise list -> 'fact
-  val relation_path :
-    {visit:unit -> unit,relation:'node -> ('kind * ('node * 'node)) option,
-     map_partial:('node -> ('node * 'node) option) -> 'node list ->
-       ('node * 'node) list,
-     same_kind:'kind * 'kind -> bool,same:'node * 'node -> bool,
-     key:'node -> 'key,empty:unit -> 'seen,
-     member:'seen * 'key -> bool,add:'seen * 'key -> 'seen,
-     push:'node * 'node list -> 'node list,
-     fold:(('node * 'node) * 'node list -> 'node list) -> 'node list ->
-       ('node * 'node) list -> 'node list,error:string -> exn} ->
-    'node -> 'node list -> bool
   (* Endpoint keys must identify nodes exactly within the relation data. *)
   val exact_relation_path :
     {visit:unit -> unit,relation:''node -> (''kind * (''node * ''node)) option,
