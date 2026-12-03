@@ -152,13 +152,13 @@ struct
     {solver=solver,version=if solver="Z3" then "4.12.2" else "1.3.4",
      policy=if solver="Z3" then F.Z3 else F.CPC,reserved_names=[]}
   fun frontend_options graph solver : F.options =
-    {graph=graph,scope=G.root_scope graph,logic=logic solver,sources=[],
+    {graph=graph,scope=G.root_scope graph,logic=logic solver,
      sorts=Redblackmap.mkDict String.compare,
      import_limit=maximum,literal_limit=maximum,binder_limit=maximum,
      recipe_limits=limits}
   fun frontend_policy_options_at recipe_limits graph solver
       : 'a F.constructed_policy_options =
-    {graph=graph,scope=G.root_scope graph,logic=logic solver,sources=[],
+    {graph=graph,scope=G.root_scope graph,logic=logic solver,
      sorts=Redblackmap.mkDict String.compare,
      import_limit=policy_maximum,literal_limit=policy_maximum,
      binder_limit=policy_maximum,recipe_limits=recipe_limits}

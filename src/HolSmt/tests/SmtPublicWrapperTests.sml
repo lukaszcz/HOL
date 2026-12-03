@@ -388,10 +388,13 @@ struct
               val p = #1 (boolSyntax.dest_conj (S.canonical_goal sources))
               val rigid = #node (G.import graph scope cap p)
               val truth = G.constant graph scope boolSyntax.T
-              val outcome = U.unify graph
-                {scope=scope,flexible=[],equations=[(rigid,truth)]}
-              val denied = refusal (fn () => ignore (U.unify graph
-                {scope=scope,flexible=[rigid],equations=[(rigid,truth)]}))
+              val outcome = U.unify_with_binders graph (fn _ => NONE)
+                {scope=scope,flexible=[],equations=[(rigid,truth)],
+                 binders=[]}
+              val denied = refusal (fn () => ignore
+                (U.unify_with_binders graph (fn _ => NONE)
+                  {scope=scope,flexible=[rigid],equations=[(rigid,truth)],
+                   binders=[]}))
             in require "rigid original acquired assignment authority"
               ((case outcome of U.NoMatch U.RigidMismatch => true
                   | _ => false) andalso

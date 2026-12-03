@@ -67,12 +67,11 @@ sig
   val graph_sequence : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
     {first : graph_conversion,second : graph_conversion,
      observe : unit -> unit} -> graph_conversion
-  datatype recipe_kind = LegacyStep | ApplicationRecipe | SequenceRecipe
   type recipe_step =
-    {id : int,kind : recipe_kind,source : SmtReplayGraph.node,
+    {id : int,source : SmtReplayGraph.node,
      current : SmtReplayGraph.node,
      result : SmtReplayGraph.node,children : (int * int) option,
-     prefix : int option,equality : SmtReplayGraph.node option,
+     equality : SmtReplayGraph.node option,
      closed : SmtReplayProof.closed_fact option,
      conversion : SmtReplayProof.closed_conversion option,
      continuation : int option}

@@ -25,14 +25,14 @@ struct
      require "wrong canonical Hyp" (HOLset.equal
        (Thm.hypset theorem,HOLset.addList (Term.empty_tmset,hypotheses)));
      clean theorem)
-  fun options graph scope sources : F.options =
-    {graph=graph,scope=scope,logic="ALL",sources=sources,
+  fun options graph scope : F.options =
+    {graph=graph,scope=scope,logic="ALL",
      sorts=Redblackmap.mkDict String.compare,
      import_limit=maximum,literal_limit=maximum,binder_limit=maximum,
      recipe_limits={template_limit=maximum,index_limit=maximum,
        operand_limit=maximum,token_limit=maximum}}
-  fun policy_options graph scope sources : F.policy_options =
-    {graph=graph,scope=scope,logic="ALL",sources=sources,
+  fun policy_options graph scope : F.policy_options =
+    {graph=graph,scope=scope,logic="ALL",
      sorts=Redblackmap.mkDict String.compare,
      import_limit=RP.from_int maximum,literal_limit=RP.from_int maximum,
      binder_limit=RP.from_int maximum,
@@ -42,8 +42,9 @@ struct
     let
       val graph = G.new () val scope = G.root_scope graph
       val stream = TextIO.openString text
-      val packet = Z.create_using_with_policy F.create_session_with_policy
-        (policy_options graph scope sources) "4.15.3" stream
+      val packet = Z.create_translation_packet_with_policy
+        (policy_options graph scope) (SmtTestTranslation.declaring sources)
+        "4.15.3" stream
       fun close () = (Q.close packet;TextIO.closeIn stream;
         G.close_scope graph scope)
       val outcome = Exn.capture (fn () => action graph scope

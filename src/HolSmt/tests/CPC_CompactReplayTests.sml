@@ -254,7 +254,7 @@ struct
             valOf (Redblackmap.peek (#tmdict translation,(variable,0))))
             variables
           val aggregate = "(and " ^ String.concatWith " " names ^ ")"
-          val options = Z3_CompactReplayTests.options graph scope []
+          val options = Z3_CompactReplayTests.options graph scope
           fun selector index =
             let val serial = Int.toString (count-repeats+index)
             in "(step @c" ^ serial ^ " :rule cnf_and_pos :args (@wide " ^

@@ -42,25 +42,27 @@ struct
     in finally (fn () => action ({graph=graph,scope=scope}:env))
       (fn () => G.close_scope graph scope) end
   fun finite_options (e:env) : F.options =
-    {graph= #graph e,scope= #scope e,logic="ALL",sources=source_terms,
+    {graph= #graph e,scope= #scope e,logic="ALL",
      sorts=Redblackmap.mkDict String.compare,
      import_limit=10000,literal_limit=10000,binder_limit=10000,
      recipe_limits={template_limit=10000,index_limit=10000,
        operand_limit=10000,token_limit=10000}}
   fun policy_options (e:env) : 'a F.constructed_policy_options =
-    {graph= #graph e,scope= #scope e,logic="ALL",sources=source_terms,
+    {graph= #graph e,scope= #scope e,logic="ALL",
      sorts=Redblackmap.mkDict String.compare,
      import_limit=cap,literal_limit=cap,binder_limit=cap,
      recipe_limits={template_limit=cap,index_limit=cap,
        operand_limit=cap,token_limit=cap}}
-  fun native_packet route (e:env) text = case route of
-      Finite =>
-        let val stream = TextIO.openString text
-        in finally (fn () => Z.create_using F.create_session
-          (finite_options e) version stream)
-          (fn () => TextIO.closeIn stream) end
-    | Policy => Z.create_using_with_policy_from_input
-        F.create_session_with_policy (policy_options e) version (input text)
+  fun native_packet route (e:env) text =
+    let val translation = SmtTestTranslation.declaring source_terms
+    in case route of
+        Finite =>
+          let val stream = TextIO.openString text
+          in finally (fn () => Z.create_translation_packet
+            (finite_options e) translation version stream)
+            (fn () => TextIO.closeIn stream) end
+      | Policy => Z.create_translation_packet_with_policy_from_input
+          (policy_options e) translation version (input text) end
   fun bounded term = require "Task34 raw projection exceeds bound512"
     (Option.isSome (SmtReplayImport.bounded_raw_size maximum term))
   fun native_raw (e:env) node =

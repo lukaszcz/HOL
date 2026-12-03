@@ -630,18 +630,14 @@ struct
              else raise StalePlan
          | _ => raise StalePlan)
 
-  fun plan_list_int_batch cap meter (batch as IntBatch {root,...}) =
-    let val l=ledger_with_meter cap meter
+  fun scope_plan_list_int_batch meter (batch as IntBatch {root,...}) =
+    let val l=ledger_with_meter NONE (SOME meter)
         (* Final captured batch plan reference, future binding wrapper and
            final empty-list case. Underlying batch finish has its OWN
            retained authentic cost. *)
         val _=spend l 24
         val rows=listing_rows l root
     in IntBatchListing {batch=batch,rows=rows,cost=cost l} end
-  fun list_int_batch_plan (batch,ceiling) =
-    plan_list_int_batch (SOME ceiling) NONE batch
-  fun scope_plan_list_int_batch meter batch =
-    plan_list_int_batch NONE (SOME meter) batch
   fun finish_int_batch_with_listing
       (current,IntBatchListing {batch,...},values) =
     finish_int_batch(current,batch,values)

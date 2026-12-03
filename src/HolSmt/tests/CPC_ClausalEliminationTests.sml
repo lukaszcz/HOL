@@ -246,8 +246,8 @@ struct
       handle exn => Declined (message exn)
     end
 
-  fun graph_options graph scope bindings : F.options =
-    {graph=graph,scope=scope,logic="ALL",sources=bindings,
+  fun graph_options graph scope : F.options =
+    {graph=graph,scope=scope,logic="ALL",
      sorts=Redblackmap.mkDict String.compare,
      import_limit=4096,literal_limit=4096,binder_limit=4096,
      recipe_limits={template_limit=4096,index_limit=4096,
@@ -314,22 +314,21 @@ struct
         Option.map (fn token => (name,token))
           (Redblackmap.peek (#tmdict translation,(variable,0))))
         [("p",p),("q",q),("r",r)]
-      (* A premise bound to one name exists only as parser bindings, never
-         in a query translation: those rows bind the variables and the
-         premises by name. *)
+      (* A premise bound to one name is never a symbol of a query
+         translation: those rows declare the variables and the premises
+         by name. *)
       val bound = #kind row = AtomicLeafPremise
       val input = TextIO.openString
         (if bound then proof_text row lits
          else rename names (proof_text row lits))
       fun run () =
         let
-          val packet = if bound then
-              Q.parse_graph_packet_with_version
-                (graph_options graph scope
-                   ([("p",p),("q",q),("r",r)] @ bindings (p,q,r)))
-                (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" input
-            else Q.parse_graph_translation_packet_with_version
-              (graph_options graph scope []) translation "1.3.4" input
+          val declared = if bound then
+              SmtTestTranslation.declaring
+                ([("p",p),("q",q),("r",r)] @ bindings (p,q,r))
+            else translation
+          val packet = Q.parse_graph_translation_packet_with_version
+            (graph_options graph scope) declared "1.3.4" input
           fun worker args =
             CPC_ProofReplay.graph_bounded_worker_with_admission
               (SmtDatatypeProve.default_admission ()) [] args

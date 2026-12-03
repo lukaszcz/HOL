@@ -638,12 +638,9 @@ struct
     in SequenceGraphConversion {source = source,result = target,
       equality = equality,first = first,second = second} end
 
-  datatype recipe_kind = LegacyStep | ApplicationRecipe | SequenceRecipe
   type recipe_step =
-    {id : int,kind : recipe_kind,source : G.node,current : G.node,result :
-      G.node,
-     children : (int * int) option,prefix : int option,equality : G.node
-       option,
+    {id : int,source : G.node,current : G.node,result : G.node,
+     children : (int * int) option,equality : G.node option,
      closed : P.closed_fact option,conversion : P.closed_conversion option,
      continuation : int option}
   (* Endpoints narrow the search. Distinct recipes with the same endpoints
@@ -680,10 +677,10 @@ struct
         fun save (row : recipe_step) =
           (observe ();rows := row :: !rows;#id row)
         val objects = recipe_memo observe
-        fun collect current = objects current collect_fresh
-        and collect_fresh (GraphConversion {source =
-          root_source,equality,steps,...}) =
-              let val memo = ref (Redblackmap.mkDict Int.compare)
+        fun collect_fresh current =
+              let val {source = root_source,equality,steps,...} =
+                    legacy_fields "graph_recipe_steps" current
+                  val memo = ref (Redblackmap.mkDict Int.compare)
                   val pending = ref (Redblackset.empty Int.compare)
                   fun visit node =
                     (observe ();case Redblackmap.peek (!memo,G.node_id node) of
@@ -702,10 +699,9 @@ struct
                             (fn (a,b) => (visit a,visit b)) children
                           val continuation = Option.map visit continuation
                           val id = fresh ()
-                          val _ = save {id = id,kind = LegacyStep,source =
-                            source,
+                          val _ = save {id = id,source = source,
                             current = current,result = result,
-                            children = children,prefix = NONE,equality = if
+                            children = children,equality = if
                               source = root_source then
                               SOME equality else NONE,closed = closed,
                             conversion = conversion,continuation =
@@ -716,23 +712,7 @@ struct
                             (!pending,G.node_id node)
                       in id end)
               in visit root_source end
-          | collect_fresh (SequenceGraphConversion
-              {source,result,equality,first,second,...}) =
-              let val a = collect first val b = collect second
-              in save {id = fresh (),kind = SequenceRecipe,source = source,
-                current = graph_result first,result = result,children = NONE,
-                prefix = SOME a,equality = SOME equality,closed =
-                  NONE,conversion = NONE,
-                continuation = SOME b} end
-          | collect_fresh (ApplicationGraphConversion
-              {source,result,equality,left,right,...}) =
-              let val a = collect left val b = collect right
-              in save {id = fresh (),kind = ApplicationRecipe,source =
-                source,current = result,
-                result = result,children = SOME (a,b),prefix = NONE,
-                equality = SOME equality,
-                closed = NONE,conversion = NONE,continuation = NONE} end
-        val root = collect conversion
+        val root = objects conversion collect_fresh
         (* Each fresh ID is saved immediately. Consumers index by position. *)
     in {root = root,steps = List.rev (!rows)} end
 
@@ -848,27 +828,19 @@ struct
             val outer = trans (P.definition block equality)
               (primitive (P.ApplyNamedArgument right) [inner])
         in equality_mp (symmetry outer) proof end
-      fun opened id =
-        let val edge = assemble id val row = step id
-        in case #equality row of NONE => edge
-          | SOME equality => equality_mp (constructor equality) edge end
-      and assemble id = case (spend 1;Array.sub (memo,id)) of SOME edge => edge
+      fun assemble id = case (spend 1;Array.sub (memo,id)) of SOME edge => edge
         | NONE =>
           let val row = step id
               val source = #source row val current = #current row
-              val initial = case #prefix row of SOME prefix => opened prefix
-                | NONE => (case #children row of NONE => reflexive source
+              val initial = case #children row of NONE => reflexive source
                   | SOME (left,right) =>
-                    if #kind row = LegacyStep andalso current = source then
-                      reflexive source else
-                    let val a = if #kind row = ApplicationRecipe then
-                                opened left else assemble left
-                        val b = if #kind row = ApplicationRecipe then
-                                opened right else assemble right
+                    if current = source then reflexive source else
+                    let val a = assemble left
+                        val b = assemble right
                         val combined = primitive P.Congruence [a,b]
                     in trans (P.definition block source)
                       (trans combined (symmetry (P.definition block current)))
-                    end)
+                    end
               val oriented = case (#closed row,#conversion row) of
                   (NONE,NONE) => initial
                 | (SOME fact,NONE) =>
@@ -878,9 +850,7 @@ struct
                     trans initial (P.conversion block leaf)
                 | _ => raise ERR "graph_assemble_for" "two witness slots"
               val equation = case #continuation row of NONE => oriented
-                | SOME next => trans oriented
-                    (if #kind row = SequenceRecipe then opened next
-                     else assemble next)
+                | SOME next => trans oriented (assemble next)
               val result = case #equality row of NONE => equation
                 | SOME equality => named equality equation
               val _ = spend 2

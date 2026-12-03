@@ -181,51 +181,8 @@ struct
       selection = choice} end
 
   fun definitions (Environment {definitions,...}) = definitions
-  fun sources (Environment {sources,...}) = sources
   fun selection (Environment {selection,...}) = selection
 
-  fun resolve_internal (Environment
-      {graph,scope,allocated,sources,needed,roots,definitions,selection})
-      preserved closed only_needed =
-    let
-      val permitted = case closed of NONE => set () | SOME laws =>
-        let val original_ids = Redblackset.addList
-              (set (),List.map G.node_id sources)
-        in List.foldl (fn ((node,proof),ids) =>
-          let
-            val (tags,_) = Tag.dest_tag (Thm.tag proof)
-            val _ = if member original_ids node andalso
-                List.null (Thm.hyp proof) andalso
-                List.all (fn tag => tag = "DISK_THM") tags andalso
-                List.null (Tag.axioms_of (Thm.tag proof)) then () else
-              raise ERR "resolve" "closed original Source witness differs"
-          in Redblackset.add (ids,G.node_id node) end) (set ()) laws end
-      fun run () = case U.unify graph
-          {scope = scope,flexible = allocated,equations = List.map
-            (fn ({variable,residue,...} : definition) => (variable,residue))
-            definitions} of
-          U.NoMatch failure => UnificationRefused failure
-        | U.Unified result => let
-            val stored = List.map #stored definitions
-            val selected = Redblackset.addList
-              (set (),List.map G.node_id stored)
-            val relevant = if not only_needed then sources else needed
-            val stable = List.filter (fn node =>
-              not (member selected node) andalso
-              not (member permitted node)) relevant
-          in case R.prepare graph scope
-              {flexible = allocated,assignments = U.assignments result,
-               roots = roots @ sources @ U.roots result,
-               preserved = preserved @ stable} of
-              R.Refused failure => ResolutionRefused failure
-            | R.Resolved resolution =>
-                Resolved (R.record_assignment_sources resolution stored)
-          end
-    in case selection of Empty => run () | Leaf _ => run ()
-      | _ => RequiresWitness selection end
-  fun resolve env {preserved} = resolve_internal env preserved NONE false
-  fun resolve_needed_with_closed_sources env {preserved,laws} =
-    resolve_internal env preserved (SOME laws) true
   (* Bounded, explicit opt-in. Pure variable cycles use actual U orientation;
      an unassigned reflexivity remains an ordinary closed Source witness. *)
   fun resolve_needed_checked_variables

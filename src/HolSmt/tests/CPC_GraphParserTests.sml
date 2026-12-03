@@ -74,7 +74,7 @@ struct
 
   (* The production CPC packet parser of SmtCheckedGraph, configured by an
      actual translation of the goal: its emitted datatype declarations and
-     sorts, with the fixed Source fixtures as additional source symbols. *)
+     sorts. *)
   fun owned action =
     let
       val graph = G.new () val scope = G.root_scope graph
@@ -94,7 +94,7 @@ struct
             ((name,SmtLib_Theories.K_zero_zero term),dict)) terms sources
     in (sorts,terms) end
   fun finite_options (e:env) : F.options =
-    {graph= #graph e,scope= #scope e,logic="ALL",sources=sources,
+    {graph= #graph e,scope= #scope e,logic="ALL",
      sorts=Redblackmap.mkDict String.compare,
      import_limit=10000,literal_limit=10000,binder_limit=10000,
      recipe_limits={template_limit=
@@ -102,7 +102,7 @@ struct
        index_limit=case !index_override of NONE => 10000 | SOME n => n,
        operand_limit=10000,token_limit=10000}}
   fun policy_options (e:env) : F.policy_options =
-    {graph= #graph e,scope= #scope e,logic="ALL",sources=sources,
+    {graph= #graph e,scope= #scope e,logic="ALL",
      sorts=Redblackmap.mkDict String.compare,
      import_limit=cap,literal_limit=cap,binder_limit=cap,
      recipe_limits={template_limit=

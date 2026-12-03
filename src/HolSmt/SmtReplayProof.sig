@@ -115,20 +115,6 @@ sig
   (* Original ordered occurrence indices whose node names occur in actual
      compact Hyp. All duplicates of such a Source ID are retained. *)
   val needed_source_occurrences : block -> edge -> int list
-  (* Classify actual used Source occurrences. NONE is an open premise;
-     only clean CLOSED exact original witnesses become laws. An open
-     cross-block witness declines until exact Hyp expansion is implemented. *)
-  val needed_sources_using : block -> edge ->
-    (int * SmtReplayGraph.node -> Thm.thm option) ->
-    {needed : SmtReplayGraph.node list,
-     laws : (SmtReplayGraph.node * Thm.thm) list}
-  (* Discover actual R/current roots before this FINAL freeze. Graph-owned
-     memoized names must be identical. Transfer the compact theorem without
-     INST, retire the preparation block, and keep its original template cap.
-     The entire original Source occurrence portfolio remains available. *)
-  val refreeze_needed_sources : block ->
-    {roots : SmtReplayGraph.node list,target : SmtReplayGraph.node,
-     edge : edge} -> {block : block,edge : edge}
   (* Additive SAME-original-W sparse stage. Owns its actions; derives the
      original ordered prefix internally. No caller needed-array authority. *)
   val prepare_needed_sources_with_work :
@@ -138,8 +124,6 @@ sig
      additional_sources : SmtReplayGraph.node list,
      closed_facts : closed_fact list,conversions : closed_conversion list} ->
     block
-  val needed_source_occurrences_with_work :
-    SmtReplayInvocationWork.portfolio -> block -> edge -> int list
   val name : block -> SmtReplayGraph.node -> Term.term
   val context : block -> Term.term
   (* Original retained block ceiling; active accessor, no budget renewal. *)
@@ -192,17 +176,6 @@ sig
      assignment sources may close by reflexivity after resolution. *)
   val realize_resolved : block -> SmtReplayResolve.resolution ->
     SmtReplayGraph.node -> edge -> Thm.thm
-  val realize_resolved_with_sources : block -> SmtReplayResolve.resolution ->
-    SmtReplayGraph.node -> edge ->
-    (int * SmtReplayGraph.node -> Thm.thm option) -> Thm.thm
-  (* Only exact indexed CLOSED checked current images may discharge changed
-     nonassignment Sources. Every other Source and target stays unchanged.
-     Ordinary supplied witnesses retain the original endpoint/Hyp contract.
-     The original ordered Source occurrence inventory is never replaced. *)
-  val realize_resolved_with_closed_sources : block ->
-    SmtReplayResolve.resolution -> SmtReplayGraph.node -> edge ->
-    (int * Thm.thm) list ->
-    (int * SmtReplayGraph.node -> Thm.thm option) -> Thm.thm
   (* Fixed public-kernel recipes for a separately owned finite planner.
      These are ordinary block edges, NOT a Work debit/admission receipt. *)
   datatype compact_primitive = ReflexiveName of SmtReplayGraph.node

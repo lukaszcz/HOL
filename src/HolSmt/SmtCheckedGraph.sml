@@ -23,7 +23,7 @@ struct
     in () end
   fun options (limits : limits) graph scope
       (translation : SmtLib.translation) : SmtLib_GraphFrontend.options =
-    {graph = graph,scope = scope,logic = #logic translation,sources = [],
+    {graph = graph,scope = scope,logic = #logic translation,
      sorts = Redblackmap.mkDict String.compare,
      import_limit = #import_limit limits,literal_limit = #literal_limit limits,
      binder_limit = #binder_limit limits,recipe_limits = #recipe_limits limits}
@@ -555,7 +555,7 @@ struct
   fun replay_options_with_policy
       ({construction_limits,...}:policy_request) graph scope
       (translation:SmtLib.translation):SmtLib_GraphFrontend.policy_options=
-    {graph=graph,scope=scope,logic= #logic translation,sources=[],
+    {graph=graph,scope=scope,logic= #logic translation,
      sorts=Redblackmap.mkDict String.compare,
      import_limit= #import_limit construction_limits,
      literal_limit= #literal_limit construction_limits,

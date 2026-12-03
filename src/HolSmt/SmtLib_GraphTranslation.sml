@@ -40,7 +40,7 @@ struct
       (translation : SmtLib.translation) : F.configured_options =
     {base =
       {graph = #graph base, scope = #scope base, logic = #logic translation,
-       sources = #sources base, sorts = sort_dictionary translation,
+       sorts = sort_dictionary translation,
        import_limit = #import_limit base,
        literal_limit = #literal_limit base, binder_limit = #binder_limit base,
        recipe_limits = #recipe_limits base},
@@ -74,7 +74,7 @@ struct
       (translation : SmtLib.translation) : F.policy_configured_options =
     {base =
       {graph = #graph base, scope = #scope base, logic = #logic translation,
-       sources = #sources base, sorts = sort_dictionary translation,
+       sorts = sort_dictionary translation,
        import_limit = #import_limit base,
        literal_limit = #literal_limit base, binder_limit = #binder_limit base,
        recipe_limits = #recipe_limits base},

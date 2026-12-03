@@ -892,7 +892,7 @@ struct
         in syntax [term];syntax [term] end
     in Vector.app quote terms end
 
-  fun freeze_tables_with_frontier frontier metered owned_frame prepared sparse
+  fun freeze_tables_with_frontier frontier owned sparse
       closed_facts
       conversions graph
       {scope, roots, sources, template_limit} =
@@ -913,12 +913,11 @@ struct
               conversion_roots @ roots),[])
         | SOME (RealizationFrontier {reachable,atoms,...}) =>
           (reachable,atoms)
-      (* Metered callers always pass their prepared table plan. *)
-      val nodes = case (metered,prepared) of
-          (SOME work,SOME (OwnedTablesPlan {node_plan,naming,...})) =>
+      val nodes = case owned of
+          SOME (work,_,OwnedTablesPlan {node_plan,naming,...}) =>
             finish_fixed_table work node_plan
               (G.mint_placeholder_terms graph naming) (fn pair => pair)
-        | _ => LegacyTable
+        | NONE => LegacyTable
           (List.foldl (fn (node, map) =>
             Redblackmap.insert (map, G.node_id node,
               (node, G.placeholder graph node)))
@@ -947,14 +946,14 @@ struct
       val _ = case SmtReplayImport.bounded_raw_size template_limit context of
           SOME _ => ()
         | NONE => raise ERR "freeze" "compact context exceeds template bound"
-      val owned_names = case prepared of
-          SOME (OwnedTablesPlan {names,...}) => SOME names
+      val owned_names = case owned of
+          SOME (_,_,OwnedTablesPlan {names,...}) => SOME names
         | NONE => NONE
       val name_set = case owned_names of NONE => table_foldl
           (fn (_, (_, variable), set) => HOLset.add (set, variable))
           (HOLset.empty Term.compare) nodes
         | SOME _ => HOLset.empty Term.compare
-      val _ = case (sparse,metered) of (true,SOME work) =>
+      val _ = case (sparse,owned) of (true,SOME (work,_,_)) =>
           owned_sparse_projection_quote work template_limit leaf_terms
         | _ => ()
       val leaf_index = if not sparse then NONE else SOME (Vector.foldli
@@ -962,16 +961,16 @@ struct
           index :: Option.getOpt (Redblackmap.peek (table,term),[])))
         (Redblackmap.mkDict Term.compare) leaf_terms)
       (* Prepay retire_block's two cache writes and table dispatch. *)
-      val _ = case metered of NONE => () | SOME work => W.spend work 3
+      val _ = case owned of NONE => () | SOME (work,_,_) => W.spend work 3
       val projections =
         if sparse then Vector.map SmtReplayRuleObservation.ASSUME leaf_terms
         else Vector.fromList
           (project tree (SmtReplayRuleObservation.ASSUME context))
-      val definition_index = case (metered,prepared) of
-          (SOME work,SOME (OwnedTablesPlan
-              {definition_plan,definition_rows,...})) =>
+      val definition_index = case owned of
+          SOME (work,_,OwnedTablesPlan
+              {definition_plan,definition_rows,...}) =>
             finish_fixed_table work definition_plan definition_rows #2
-        | _ => LegacyTable
+        | NONE => LegacyTable
           (Vector.foldli
             (fn (index, Definition (node, _), map) =>
                   Redblackmap.insert (map, G.node_id node, index)
@@ -986,16 +985,12 @@ struct
         template_limit = template_limit,
         next_dependency = ref 0,primitive_metadata = ref NONE,
         assembly = ref NONE,
-        owned_frame = owned_frame}
+        owned_frame = Option.map (fn (work,frame,_) => (work,frame)) owned}
     end
 
-  fun freeze_tables metered owned_frame prepared sparse closed_facts
-      conversions graph args =
-    freeze_tables_with_frontier NONE metered owned_frame prepared sparse
-      closed_facts conversions graph args
-
   fun freeze_internal sparse closed_facts conversions graph args =
-    freeze_tables NONE NONE NONE sparse closed_facts conversions graph args
+    freeze_tables_with_frontier NONE NONE sparse closed_facts conversions
+      graph args
   fun prepare_owned_realization_tables work
       (frontier as RealizationFrontier {frame,roots,sources,closed_facts,
          conversions,reachable,atoms,...}) =
@@ -1058,7 +1053,7 @@ struct
     ((W.spend expected 0;
       let val data = realization_frontier_data_for expected frontier
           val block = freeze_tables_with_frontier (SOME frontier)
-            (SOME expected) (SOME (expected,frame)) (SOME plan)
+            (SOME (expected,frame,plan))
             false closed_facts conversions graph
             {scope = scope,roots = roots,sources = #sources data,
              template_limit = template}
@@ -1073,7 +1068,7 @@ struct
     ((W.spend expected 0;
       let val data = realization_frontier_data_for expected frontier
       in freeze_tables_with_frontier (SOME frontier)
-           (SOME expected) (SOME (expected,frame)) (SOME plan)
+           (SOME (expected,frame,plan))
            true closed_facts conversions graph
            {scope = scope,roots = roots,sources = #sources data,
             template_limit = template} end)
@@ -1132,25 +1127,6 @@ struct
                    select (index+1) tail rest ((index,node)::result)
                | [] => raise Subscript)
     in select 0 slots indices [] end
-
-  fun needed_sources_using (block as Block {graph,leaves,...}) edge witness =
-    let
-      fun classify (index,(needed,laws)) =
-        let val node = case Vector.sub (leaves,index) of Source node => node
-                  | _ => raise ERR "sources" "invalid recorded source leaf"
-        in case witness (index,node) of NONE => (node :: needed,laws)
-          | SOME proof =>
-              if Portable.pointer_eq (Thm.concl proof,
-                    G.representative graph node) andalso clean proof then
-                if List.null (Thm.hyp proof) then
-                  (needed,(node,proof) :: laws)
-                else raise ERR "needed_sources"
-                  "needed Source witness requires exact Hyp expansion"
-              else raise ERR "needed_sources" "original witness differs"
-        end
-      val (needed,laws) = List.foldl classify ([],[])
-        (needed_source_occurrences block edge)
-    in {needed = List.rev needed,laws = List.rev laws} end
 
   fun projection (block as Block {projections, ...}) index =
     (Edge {theorem = Vector.sub (projections, index),
@@ -2341,79 +2317,6 @@ struct
   fun assemble block edge =
     (policy_legacy_block_only "assemble" block;
      #law (assemble_internal block edge))
-
-  (* Insertion guards exclude graph names below binders. Inspect only
-     compact syntax, never expanded representatives. *)
-  fun retained_proof_nodes (Block {nodes,...}) proof =
-    let
-      fun spend n = case nodes of FixedTable {work,...} => W.spend work n
-        | _ => ()
-      fun compare (a,b) =
-        (spend (1+String.size a+String.size b);String.compare (a,b))
-      fun visit term set =
-        (spend 1;
-         if Term.is_var term then
-           Redblackset.add (set,#1 (Term.dest_var term))
-         else if Term.is_comb term then
-           let val (a,b) = Term.dest_comb term
-           in visit b (visit a set) end
-         else set)
-      val used = List.foldl (fn (term,set) => visit term set)
-        (Redblackset.empty compare) (Thm.concl proof :: Thm.hyp proof)
-    in table_foldl (fn (_, (node,variable),rest) =>
-      (spend 1;if Redblackset.member (used,#1 (Term.dest_var variable))
-        then node::rest else rest)) [] nodes end
-
-  fun refreeze_needed_sources (old as Block
-      {graph,scope,nodes,leaves,template_limit,leaf_index,...})
-      {roots,target,edge} =
-    let
-      val proof = theorem old edge
-      val _ = if table_owned nodes then
-        raise ERR "refreeze_needed_sources" "owned table route is final only"
-        else ()
-      val _ = if Option.isSome leaf_index then () else
-        raise ERR "refreeze_needed_sources" "not a sparse preparation block"
-      val _ = if Term.aconv (Thm.concl proof) (name old target) then () else
-        raise ERR "refreeze_needed_sources" "wrong compact target"
-      val original_nodes = retained_proof_nodes old proof
-      val used = Redblackset.addList (Redblackset.empty Int.compare,
-        needed_leaves old edge)
-      val original_sources = sources old
-      val _ = retire_block old
-      val closed_facts = Vector.foldri
-        (fn (i,ClosedWitness fact,rest) =>
-              if Redblackset.member (used,i) then fact::rest else rest
-          | (_,_,rest) => rest) [] leaves
-      val conversions = Vector.foldri
-        (fn (i,ConversionWitness plan,rest) =>
-              if Redblackset.member (used,i) then plan::rest else rest
-          | (_,_,rest) => rest) [] leaves
-      val next = freeze_internal true closed_facts conversions graph
-        {scope = scope,roots = roots @ original_nodes,
-         sources = original_sources,template_limit = template_limit}
-      val transferred = checked next proof
-      val _ = assemble next transferred
-    in {block = next,edge = transferred} end
-
-  (* The checked sparse edge, not a caller's needed array, is the only
-     dependency authority. Expected Work precedes block/edge activation. *)
-  fun needed_source_occurrences_with_work expected block edge =
-    ((W.with_step expected (fn () =>
-        let val proof = theorem block edge
-            val Block {owned_names,template_limit,...} = block
-            val names = case owned_names of SOME names => names
-              | NONE => raise ERR "needed_sources_with_work"
-                  "missing authentic owned names"
-            val terms = Thm.concl proof :: Thm.hyp proof
-            val _ = List.app
-              (fixed_guard_operand expected names template_limit) terms
-            val _ = owned_sparse_projection_quote expected template_limit
-              (Vector.fromList terms)
-            val indices = needed_source_occurrences block edge
-            val _ = List.app (fn _ => W.spend expected 1) indices
-        in indices end))
-     handle primary => (W.close expected;raise primary))
 
   fun compose (block as Block {context, leaf_index, ...})
       operation premises =
@@ -4266,7 +4169,7 @@ struct
   fun realize_internal (block as Block
       {graph,scope,nodes,leaves,leaf_index,...})
       resolution target
-      edge supplied closed_images =
+      edge supplied =
     let
       val _ = policy_legacy_block_only "realize" block
       val operation = case resolution of NONE => "realize"
@@ -4285,30 +4188,9 @@ struct
       val target_name = name block target
       val _ = if resolved_node target = target then () else
         raise ERR operation "assignment changes original target"
-      (* Image admission is separate from cross-block ordinary witnesses.
-         No image table or extra graph traversal is made on old paths. *)
-      val images = Option.map (fn proofs =>
-        List.foldl (fn ((index,proof),table) =>
-          let
-            val _ = if index >= 0 andalso index < Vector.length leaves
-              then () else raise ERR operation "invalid closed Source index"
-            val node = case Vector.sub (leaves,index) of Source node => node
-              | _ => raise ERR operation "closed image is not a Source"
-            val current = resolved_node node
-            val _ = if used index andalso not (assignment node) andalso
-                current <> node andalso
-                List.null (Thm.hyp proof) andalso clean proof then () else
-              raise ERR operation "closed Source image is not clean"
-            val _ = if Redblackmap.inDomain (table,index) then
-                raise ERR operation "duplicate closed Source image" else ()
-          in Redblackmap.insert (table,index,proof) end)
-          (Redblackmap.mkDict Int.compare) proofs) closed_images
-      fun image index = case images of NONE => NONE
-        | SOME table => Redblackmap.peek (table,index)
       fun validate_source (index,Source node) =
             if not (used index) orelse assignment node orelse
-                resolved_node node = node orelse
-                Option.isSome (image index) then () else
+                resolved_node node = node then () else
               raise ERR operation "assignment changes source fact"
         | validate_source (_,ClosedWitness fact) =
             if resolved_node (closed_node fact) = closed_node fact then ()
@@ -4319,9 +4201,9 @@ struct
                   conversion_target plan then () else
               raise ERR operation "assignment changes closed conversion"
         | validate_source _ = ()
-      val _ = case (images,selected) of (NONE,NONE) => Vector.app
+      val _ = case selected of NONE => Vector.app
             (fn leaf => validate_source (~1,leaf)) leaves
-        | _ => Vector.appi validate_source leaves
+        | SOME _ => Vector.appi validate_source leaves
 
       (* This optional lookup compares only canonical pointer identities.
          The ordinary realization allocates no witness table or vector. *)
@@ -4334,7 +4216,7 @@ struct
             val table = Array.array (bucket_count,[])
             fun insert (Source node) =
                   if assignment node orelse
-                      ((Option.isSome images orelse Option.isSome selected)
+                      (Option.isSome selected
                        andalso resolved_node node <> node) then ()
                   else
                   let val term = G.representative graph node
@@ -4357,8 +4239,7 @@ struct
           "cross-block witness has invalid endpoint, hypotheses or tags"
       val witnesses = Option.map (fn supply => Vector.mapi
         (fn (index,Source node) =>
-              if not (used index) orelse assignment node orelse
-                  Option.isSome (image index) then NONE
+              if not (used index) orelse assignment node then NONE
               else Option.map (check_witness node) (supply (index,node))
           | (_,_) => NONE) leaves) supplied
 
@@ -4387,12 +4268,11 @@ struct
                 val equality = Thm.concl (Vector.sub (actual_leaves,position))
               in SmtReplayRuleObservation.REFL (boolSyntax.lhs equality) end
             else
-              (case image index of SOME proof => proof
-               | NONE => case Option.map
+              (case Option.map
                    (fn proofs => Vector.sub (proofs,index)) witnesses of
-                   SOME (SOME proof) => proof
-                 | _ => SmtReplayRuleObservation.ASSUME
-                     (G.representative graph node))
+                 SOME (SOME proof) => proof
+               | _ => SmtReplayRuleObservation.ASSUME
+                   (G.representative graph node))
         | discharge (_,(_,ClosedWitness fact)) = closed_proof fact
         | discharge (_,(_,ConversionWitness plan)) = conversion_proof plan
         | discharge (position,(_,Definition _)) =
@@ -4424,7 +4304,7 @@ struct
     in result end
 
   fun realize block target edge =
-    realize_internal block NONE target edge NONE NONE
+    realize_internal block NONE target edge NONE
 
   fun source_realization_data_for _ (SourceRealization
         {graph,root,scope,frame,original_sources,target,occurrences,
@@ -4435,30 +4315,17 @@ struct
   fun source_realization_theorem_for _ (SourceRealization {theorem,...}) =
     theorem
   fun realize_with_sources block target edge witnesses =
-    realize_internal block NONE target edge (SOME witnesses) NONE
+    realize_internal block NONE target edge (SOME witnesses)
   fun realize_resolved block resolution target edge =
-    realize_internal block (SOME resolution) target edge NONE NONE
-  fun realize_resolved_with_sources block resolution target edge witnesses =
-    realize_internal block (SOME resolution) target edge (SOME witnesses) NONE
-  fun realize_resolved_with_closed_sources block resolution target edge
-      images witnesses =
-    realize_internal block (SOME resolution) target edge
-      (SOME witnesses) (SOME images)
+    realize_internal block (SOME resolution) target edge NONE
   (* Private specialization: ONLY source_cut_block retains the proof supply.
      Open Hyp must be exact promoted Source slots. Old realization is literal
      and retains its existing sparse closed-witness restriction. *)
   fun prepare_source_cut_internal (block as Block
       {graph,scope,nodes,leaves,leaf_index,owned_frame,...})
-      resolution target
-      edge supplied closed_images =
+      target edge supplied =
     let
-      val operation = case resolution of NONE => "realize"
-        | SOME _ => "realize_resolved"
-      fun resolved_node node = case resolution of NONE => node
-        | SOME result => SmtReplayResolve.node result node
-      fun assignment node = case resolution of NONE => false
-        | SOME result => SmtReplayResolve.is_assignment_source result node
-      fun resolved node = G.representative graph (resolved_node node)
+      val operation = "realize"
       val selected = case leaf_index of NONE => NONE
         | SOME _ => SOME (needed_leaves block edge)
       val selected_set = Option.map (fn indices => Redblackset.addList
@@ -4466,45 +4333,6 @@ struct
       fun used index = case selected_set of NONE => true
         | SOME indices => Redblackset.member (indices,index)
       val target_name = name block target
-      val _ = if resolved_node target = target then () else
-        raise ERR operation "assignment changes original target"
-      (* Image admission is separate from cross-block ordinary witnesses.
-         No image table or extra graph traversal is made on old paths. *)
-      val images = Option.map (fn proofs =>
-        List.foldl (fn ((index,proof),table) =>
-          let
-            val _ = if index >= 0 andalso index < Vector.length leaves
-              then () else raise ERR operation "invalid closed Source index"
-            val node = case Vector.sub (leaves,index) of Source node => node
-              | _ => raise ERR operation "closed image is not a Source"
-            val current = resolved_node node
-            val _ = if used index andalso not (assignment node) andalso
-                current <> node andalso
-                List.null (Thm.hyp proof) andalso clean proof then () else
-              raise ERR operation "closed Source image is not clean"
-            val _ = if Redblackmap.inDomain (table,index) then
-                raise ERR operation "duplicate closed Source image" else ()
-          in Redblackmap.insert (table,index,proof) end)
-          (Redblackmap.mkDict Int.compare) proofs) closed_images
-      fun image index = case images of NONE => NONE
-        | SOME table => Redblackmap.peek (table,index)
-      fun validate_source (index,Source node) =
-            if not (used index) orelse assignment node orelse
-                resolved_node node = node orelse
-                Option.isSome (image index) then () else
-              raise ERR operation "assignment changes source fact"
-        | validate_source (_,ClosedWitness fact) =
-            if resolved_node (closed_node fact) = closed_node fact then ()
-            else raise ERR operation "assignment changes closed auxiliary"
-        | validate_source (_,ConversionWitness plan) =
-            if resolved_node (conversion_source plan) = conversion_source plan
-                andalso resolved_node (conversion_target plan) =
-                  conversion_target plan then () else
-              raise ERR operation "assignment changes closed conversion"
-        | validate_source _ = ()
-      val _ = case (images,selected) of (NONE,NONE) => Vector.app
-            (fn leaf => validate_source (~1,leaf)) leaves
-        | _ => Vector.appi validate_source leaves
 
       (* This optional lookup compares only canonical pointer identities.
          The ordinary realization allocates no witness table or vector. *)
@@ -4516,10 +4344,6 @@ struct
           let
             val table = Array.array (bucket_count,[])
             fun insert (Source node) =
-                  if assignment node orelse
-                      ((Option.isSome images orelse Option.isSome selected)
-                       andalso resolved_node node <> node) then ()
-                  else
                   let val term = G.representative graph node
                       val bucket = hint term
                   in Array.update (table,bucket,
@@ -4539,8 +4363,7 @@ struct
           "cross-block witness has invalid endpoint, hypotheses or tags"
       val witnesses = Option.map (fn supply => Vector.mapi
         (fn (index,Source node) =>
-              if not (used index) orelse assignment node orelse
-                  Option.isSome (image index) then NONE
+              if not (used index) then NONE
               else Option.map (check_witness node) (supply (index,node))
           | (_,_) => NONE) leaves) supplied
 
@@ -4556,17 +4379,14 @@ struct
       val law = #law compact
       val substitution = table_foldl
         (fn (_, (node,variable), list) =>
-          {redex = variable,residue = resolved node} :: list) [] nodes
+          {redex = variable,residue = G.representative graph node} :: list)
+        [] nodes
       fun pay amount=case owned_frame of NONE=>()
         | SOME(work,_)=>W.spend work amount
       fun captured proof=(fn _=>proof,Thm.hyp proof)
       fun capture (index,leaf)=
         (pay 4;case leaf of Source node=>
-          if assignment node then
-            (fn actual=>SmtReplayRuleObservation.REFL
-              (boolSyntax.lhs(Thm.concl actual)),[])
-          else (case image index of SOME proof=>captured proof
-            | NONE=>case Option.map
+          (case Option.map
                 (fn proofs=>Vector.sub(proofs,index)) witnesses of
                 SOME(SOME proof)=>captured proof
               | _=>let val term=G.representative graph node
@@ -5203,8 +5023,8 @@ struct
         val compact_cuts = List.map (fn (receipt,index,_) =>
           (index,leaf_term (name block) (Vector.sub (leaves,index)),
            receipt)) rows
-        val prepared = prepare_source_cut_internal block NONE target edge
-          (SOME supply) NONE
+        val prepared = prepare_source_cut_internal block target edge
+          (SOME supply)
         fun make result = SourceRealization
           {work = expected,source_frame = source_frame,graph = graph,
            root = #root data,scope = scope,frame = frame,

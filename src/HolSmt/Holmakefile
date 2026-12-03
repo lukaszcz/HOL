@@ -41,7 +41,7 @@ $(HOLHEAP): $(DEPS) $(dprot $(HOLDIR)/src/real/analysis/realheap)
 # Keep solver entry points out: executable/version detection must happen in
 # the calling process, not when this reusable heap is built.
 REPLAY_DEPS = SmtCheckedGraph Z3_ProofReplay CPC_ProofReplay \
-              SmtReplayDefinitionEnvironment SmtReplayClosedSourceImages \
+              SmtReplayDefinitionEnvironment \
               SmtLib_GraphSourcePortfolio SmtLib_GraphPreprocess \
               SmtReplayWrapperSession SmtReplaySourceConsumerSession \
               SmtReplayOriginalAcquisition SmtReplayInvocationWork \

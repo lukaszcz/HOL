@@ -17,17 +17,10 @@ sig
      Other variables remain rigid. Failure produces no theorem. Caller
      admission owns bounded binder/type work; an unknown opaque dependency
      requests admission rather than claiming absence. Invalid flexibility
-     permissions are programming errors (HOL_ERR). *)
-  val unify : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope, flexible : SmtReplayGraph.node list,
-     equations : (SmtReplayGraph.node * SmtReplayGraph.node) list} -> outcome
-  (* Deferred local binder equalities are explicit obligations. Supplying
-     them does not certify them; the caller must provide bounded witnesses. *)
-  val unify_using : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope, flexible : SmtReplayGraph.node list,
-     equations : (SmtReplayGraph.node * SmtReplayGraph.node) list,
-     binders : (SmtReplayGraph.node * SmtReplayGraph.node) list} -> outcome
-  (* Demand local binder discovery after assignment dereferencing. Returned
+     permissions are programming errors (HOL_ERR).
+     Deferred local binder equalities are explicit obligations. Supplying
+     them does not certify them; the caller must provide bounded witnesses.
+     Demand local binder discovery after assignment dereferencing. Returned
      assignments undergo the same permission/type/occurs/scope checks as input
      equations. The relation is only an obligation: assembly still requires
      an independent checked witness, never this callback's metadata. *)

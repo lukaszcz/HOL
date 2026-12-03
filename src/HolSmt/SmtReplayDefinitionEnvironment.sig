@@ -26,24 +26,8 @@ sig
      sources : SmtReplayGraph.node list, needed : SmtReplayGraph.node list,
      roots : SmtReplayGraph.node list} -> environment
   val definitions : environment -> definition list
-  val sources : environment -> SmtReplayGraph.node list
   val selection : environment -> selection
 
-  (* Acyclic path only. Unification makes checked compact proof objects;
-     actual R registers each original stored orientation. Every other Source
-     and every preserved root must stay exactly unchanged. SCC/reflexive
-     selections need separate checked witnesses and are never assumed here.
-     Discover returned R roots before P.freeze; realize exactly once via P.
-     No ordinary theorem INST, expanded SUBST_CONV or term proof search. *)
-  val resolve : environment ->
-    {preserved : SmtReplayGraph.node list} -> outcome
-  (* New sparse consumer only: preserve actual needed open Sources rather
-     than unused history. The caller's needed DATA must come from checked
-     actual compact Hyp; P still verifies every used ordinary Source image.
-     Closed witnesses authorize only the same checked original exceptions. *)
-  val resolve_needed_with_closed_sources : environment ->
-    {preserved : SmtReplayGraph.node list,
-     laws : (SmtReplayGraph.node * Thm.thm) list} -> outcome
   (* Explicit checked variable-only cycle/reflexivity route. The returned
      original closed REFL witnesses do NOT become assignment sources. All
      non-leaf non-variable/packed/ground cycles still require a witness.

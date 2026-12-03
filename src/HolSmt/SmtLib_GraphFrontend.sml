@@ -138,7 +138,6 @@ struct
      arguments : 'a list}
   type options =
     {graph : G.graph, scope : G.scope, logic : string,
-     sources : (string * Term.term) list,
      sorts : Type.hol_type P.dict,
      import_limit : int, literal_limit : int, binder_limit : int,
      recipe_limits : R.limits}
@@ -249,7 +248,6 @@ struct
 
   type 'a constructed_policy_options =
     {graph : G.graph, scope : G.scope, logic : string,
-     sources : (string * Term.term) list,
      sorts : Type.hol_type P.dict,
      import_limit : SmtReplayResourcePolicy.limit,
      literal_limit : SmtReplayResourcePolicy.limit,
@@ -270,9 +268,9 @@ struct
             (Term.mk_var variable,node)
         | NONE => node
       val count = List.length arguments
-      val accepted = case arity of NONE => true
-        | SOME (Exact expected) => count=expected
-        | SOME (AtMost maximum) => count<=maximum
+      val accepted = case arity of
+          Exact expected => count=expected
+        | AtMost maximum => count<=maximum
       val _ = if accepted orelse not (same_identity (value,node)) then () else
         SmtLib_Theories.decline ("<" ^ name ^ ">") "wrong number of arguments"
     in value end
@@ -432,7 +430,8 @@ struct
       fun retain_descriptor node descriptor =
         variable_descriptors := Redblackmap.insert
           (!variable_descriptors, identity node, descriptor)
-      fun declared ((token, original, arity), (dictionary, variables)) =
+      fun declared ({token, original, arity} : source_declaration,
+                    (dictionary, variables)) =
         let
           val key = declaration_key "term" token
           val _ = unique "term" dictionary key
@@ -448,10 +447,10 @@ struct
             | NONE => variables
         in (Library.extend_dict ((key, parse), dictionary), variables) end
       val source_types = ref (List.foldl
-        (fn ((token, original, arity), types) =>
-          let val count = case arity of NONE => 0
-                | SOME (Exact count) => count
-                | SOME (AtMost count) => count
+        (fn ({token, original, arity} : source_declaration, types) =>
+          let val count = case arity of
+                  Exact count => count
+                | AtMost count => count
               val _ = if count >= 0 then () else
                 raise ERR "source" "negative source arity"
           in Redblackmap.insert (types, declaration_key "term" token,
@@ -910,15 +909,11 @@ struct
       source_declarations description get_token end
 
   fun create_session (options : options) description tokens =
-    create_session_aux options
-      (List.map (fn (token, original) => (token, original, NONE))
-        (#sources options)) description tokens
+    create_session_aux options [] description tokens
 
   fun create_configured_session
       ({base, source_declarations} : configured_options) description tokens =
-    create_session_aux base
-      (List.map (fn {token, original, arity} =>
-        (token, original, SOME arity)) source_declarations) description tokens
+    create_session_aux base source_declarations description tokens
 
   (* One policy grammar for genuine graph nodes and typed parser values.
      Native admission remains in its original initializer below; the value
@@ -955,16 +950,12 @@ struct
   end (* hidden session builder *)
 
   fun create_session_with_policy (options:policy_options) description tokens =
-    create_policy_session_aux options
-      (List.map (fn (token, original) => (token, original, NONE))
-        (#sources options)) description tokens
+    create_policy_session_aux options [] description tokens
 
   fun create_configured_session_with_policy
       ({base,source_declarations}:policy_configured_options)
       description tokens =
-    create_policy_session_aux base
-      (List.map (fn {token, original, arity} =>
-        (token, original, SOME arity)) source_declarations) description tokens
+    create_policy_session_aux base source_declarations description tokens
   end (* private origin constructor *)
 
 end

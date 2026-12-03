@@ -31,15 +31,17 @@ struct
     val truth = G.constant graph scope boolSyntax.T
     val zero = G.constant graph scope numSyntax.zero_tm
     val generated = variable graph scope G.Generated "same" Type.bool
-    val mixed = success (U.unify graph
-      {scope=scope,flexible=[x,n],equations=[(x,truth),(n,zero),(truth,x)]})
+    val mixed = success (U.unify_with_binders graph (fn _ => NONE)
+      {scope=scope,flexible=[x,n],equations=[(x,truth),(n,zero),(truth,x)],
+       binders=[]})
     val _ = ensure "mixed typed assignments merged or lost a checked endpoint"
       (length (U.assignments mixed) = 2 andalso length (U.proofs mixed) = 3)
     val _ = ensure "generated node gained solver authority"
-      (rejected (fn () => ignore (U.unify graph
-         {scope=scope,flexible=[generated],equations=[]})) andalso
-       (case U.unify graph
-         {scope=scope,flexible=[x],equations=[(x,truth),(generated,truth)]} of
+      (rejected (fn () => ignore (U.unify_with_binders graph (fn _ => NONE)
+         {scope=scope,flexible=[generated],equations=[],binders=[]})) andalso
+       (case U.unify_with_binders graph (fn _ => NONE)
+         {scope=scope,flexible=[x],equations=[(x,truth),(generated,truth)],
+          binders=[]} of
             U.NoMatch U.RigidMismatch => true | _ => false))
     val _ = OK ()
 
@@ -166,7 +168,8 @@ struct
     val (_,relation) = B.normalize graph scope
       {node=simple,limit=64,resolve=fn node => if node=x then truth else node}
     val definition = hd (N.obligations (N.discover graph scope (success
-      (U.unify graph {scope=scope,flexible=[x],equations=[(x,truth)]}))))
+      (U.unify_with_binders graph (fn _ => NONE)
+        {scope=scope,flexible=[x],equations=[(x,truth)],binders=[]}))))
     val equation = #equation definition
     val theorem = B.prove graph relation
       [{variable=x,residue=truth,equation=equation}]

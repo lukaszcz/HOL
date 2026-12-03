@@ -306,7 +306,4 @@ struct
            assumptions = assumptions,roots = roots,
            context = context,proofs = proofs,projections = projections}) end
     end
-  fun unify_using graph input = unify_with_binders graph (fn _ => NONE) input
-  fun unify graph {scope,flexible,equations} = unify_using graph
-    {scope = scope,flexible = flexible,equations = equations,binders = []}
 end

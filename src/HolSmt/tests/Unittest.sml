@@ -35250,8 +35250,9 @@ let
   val operator = G.constant graph scope operator_term
   val left = shared graph scope operator 80 source
   val right = shared graph scope operator 80 flexible
-  val result = success (U.unify graph
-    {scope = scope,flexible = [flexible],equations = [(left,right)]})
+  val result = success (U.unify_with_binders graph (fn _ => NONE)
+    {scope = scope,flexible = [flexible],equations = [(left,right)],
+     binders = []})
   val _ = verify graph result
   val _ = ensure "large shared graph search duplicated assignments"
     (case U.assignments result of [{variable,residue}] =>
@@ -35270,9 +35271,9 @@ let
   (* Allocate z2 first so stable orientation cannot accidentally follow IDs. *)
   val z2 = variable orient_graph orient_scope G.SolverFlexible "z2" Type.bool
   val z1 = variable orient_graph orient_scope G.SolverFlexible "z1" Type.bool
-  val oriented = success (U.unify orient_graph
+  val oriented = success (U.unify_with_binders orient_graph (fn _ => NONE)
     {scope = orient_scope,flexible = [z1,z2],
-     equations = [(z2,z1),(z1,z2),(z2,z1)]})
+     equations = [(z2,z1),(z1,z2),(z2,z1)],binders = []})
   val _ = verify orient_graph oriented
   val _ = ensure "reverse duplicate definitions formed a cycle"
     (case U.assignments oriented of [{variable,residue}] =>
@@ -35284,9 +35285,9 @@ let
   val _ = tprint "Assignment dependency chains remain explicit and acyclic"
   val dependency = variable orient_graph orient_scope G.RigidSource
     "anchor" Type.bool
-  val chain = success (U.unify orient_graph
+  val chain = success (U.unify_with_binders orient_graph (fn _ => NONE)
     {scope = orient_scope,flexible = [z1,z2],
-     equations = [(z1,z2),(z2,dependency)]})
+     equations = [(z1,z2),(z2,dependency)],binders = []})
   val _ = verify orient_graph chain
   val _ = ensure "dependency ordering discarded raw checked assignment edges"
     (case U.assignments chain of
@@ -35299,16 +35300,19 @@ let
 
   val _ = tprint "Rigid sources and types cannot be solved away"
   val _ = ensure "rigid mismatch accepted"
-    (failure U.RigidMismatch (U.unify orient_graph
-      {scope = orient_scope,flexible = [],equations = [(z1,dependency)]}))
+    (failure U.RigidMismatch (U.unify_with_binders orient_graph (fn _ => NONE)
+      {scope = orient_scope,flexible = [],equations = [(z1,dependency)],
+       binders = []}))
   val _ = ensure "source variable granted flexibility"
-    (reject (fn () => ignore (U.unify orient_graph
-      {scope = orient_scope,flexible = [dependency],equations = []})))
+    (reject (fn () => ignore (U.unify_with_binders orient_graph (fn _ => NONE)
+      {scope = orient_scope,flexible = [dependency],equations = [],
+       binders = []})))
   val other_type = variable orient_graph orient_scope G.RigidSource
     "different_type" (Type.mk_vartype "'a")
   val _ = ensure "typed unification erased a type mismatch"
-    (failure U.TypeMismatch (U.unify orient_graph
-      {scope = orient_scope,flexible = [z1],equations = [(z1,other_type)]}))
+    (failure U.TypeMismatch (U.unify_with_binders orient_graph (fn _ => NONE)
+      {scope = orient_scope,flexible = [z1],equations = [(z1,other_type)],
+       binders = []}))
   val _ = OK ()
 
   val _ = tprint "Direct and transitive occurs failures produce no compact proof"
@@ -35321,11 +35325,13 @@ let
   val fx = G.application cycle_graph cycle_scope (function,x)
   val fy = G.application cycle_graph cycle_scope (function,y)
   val _ = ensure "direct cyclic definition accepted"
-    (failure U.OccursCheck (U.unify cycle_graph
-      {scope = cycle_scope,flexible = [x,y],equations = [(x,fx)]}))
+    (failure U.OccursCheck (U.unify_with_binders cycle_graph (fn _ => NONE)
+      {scope = cycle_scope,flexible = [x,y],equations = [(x,fx)],
+       binders = []}))
   val _ = ensure "transitive cyclic definition accepted"
-    (failure U.OccursCheck (U.unify cycle_graph
-      {scope = cycle_scope,flexible = [x,y],equations = [(x,fy),(y,fx)]}))
+    (failure U.OccursCheck (U.unify_with_binders cycle_graph (fn _ => NONE)
+      {scope = cycle_scope,flexible = [x,y],equations = [(x,fy),(y,fx)],
+       binders = []}))
   val _ = ensure "failed search allocated reusable successful proof data"
     (#1 (Term.dest_var (G.placeholder cycle_graph x)) = "__smt_replay_0")
   val _ = OK ()
@@ -35343,10 +35349,11 @@ let
     (G.application nonlinear_graph nonlinear_scope
       (nonlinear_operator,first),second)
   val _ = ensure "conflicting assignments were hidden by a visited pair"
-    (failure U.RigidMismatch (U.unify nonlinear_graph
+    (failure U.RigidMismatch (U.unify_with_binders nonlinear_graph
+      (fn _ => NONE)
       {scope = nonlinear_scope,flexible = [nonlinear_x],
        equations = [(conjunction nonlinear_x nonlinear_x,
-                     conjunction truth falsity)]}))
+                     conjunction truth falsity)],binders = []}))
   val _ = OK ()
 
   val _ = tprint "Unknown binder metadata requests admission and cannot escape"
@@ -35358,37 +35365,43 @@ let
   val flexible_function = variable binder_graph binder_scope G.SolverFlexible
     "function" (Term.type_of binder_term)
   val _ = ensure "opaque binder certified an occurs-check absence"
-    (failure U.NeedsBinderAdmission (U.unify binder_graph
+    (failure U.NeedsBinderAdmission (U.unify_with_binders binder_graph
+      (fn _ => NONE)
       {scope = binder_scope,flexible = [flexible_function],
-       equations = [(flexible_function,opaque)]}))
+       equations = [(flexible_function,opaque)],binders = []}))
   val admitted = #node (G.admit_binder binder_graph binder_scope 20 binder_term)
-  val admitted_result = success (U.unify binder_graph
+  val admitted_result = success (U.unify_with_binders binder_graph
+    (fn _ => NONE)
     {scope = binder_scope,flexible = [flexible_function],
-     equations = [(flexible_function,admitted)]})
+     equations = [(flexible_function,admitted)],binders = []})
   val _ = verify binder_graph admitted_result
   val local_scope = G.new_scope binder_graph binder_scope []
   val local_node = variable binder_graph local_scope G.Bound "local" Type.bool
   val flexible_bool = variable binder_graph binder_scope G.SolverFlexible
     "bool" Type.bool
   val _ = ensure "local binder variable escaped into an outer assignment"
-    (failure U.EscapingScope (U.unify binder_graph
+    (failure U.EscapingScope (U.unify_with_binders binder_graph
+      (fn _ => NONE)
       {scope = binder_scope,flexible = [flexible_bool],
-       equations = [(flexible_bool,local_node)]}))
+       equations = [(flexible_bool,local_node)],binders = []}))
   val _ = ensure "ancestor flexible assignment captured a local bound node"
-    (failure U.EscapingScope (U.unify binder_graph
+    (failure U.EscapingScope (U.unify_with_binders binder_graph
+      (fn _ => NONE)
       {scope = local_scope,flexible = [flexible_bool],
-       equations = [(flexible_bool,local_node)]}))
+       equations = [(flexible_bool,local_node)],binders = []}))
   val local_flexible = variable binder_graph local_scope G.SolverFlexible
     "a_inner" Type.bool
   val local_truth = G.constant binder_graph local_scope boolSyntax.T
-  val local_result = success (U.unify binder_graph
+  val local_result = success (U.unify_with_binders binder_graph
+    (fn _ => NONE)
     {scope = local_scope,flexible = [flexible_bool,local_flexible],
      equations = [(local_flexible,flexible_bool),
-                  (local_flexible,local_truth)]})
+                  (local_flexible,local_truth)],binders = []})
   val _ = verify binder_graph local_result
   val _ = ensure "ancestor flexible permission rejected in an active child"
-    (case U.unify binder_graph
-      {scope = local_scope,flexible = [flexible_bool],equations = []} of
+    (case U.unify_with_binders binder_graph (fn _ => NONE)
+      {scope = local_scope,flexible = [flexible_bool],equations = [],
+       binders = []} of
        U.Unified _ => true | _ => false)
   val _ = G.close_scope binder_graph local_scope
   val _ = ensure "scope closure removed historical assignment metadata"
@@ -35841,9 +35854,10 @@ let
     (boolSyntax.mk_conj (boolSyntax.T,boolSyntax.F))))
   val original = shared graph scope operator 80 rigid
   val private = shared graph scope operator 80 first
-  val match = success (U.unify graph
+  val match = success (U.unify_with_binders graph (fn _ => NONE)
     {scope = scope,flexible = [first,second],
-     equations = [(first,second),(second,rigid),(private,original)]})
+     equations = [(first,second),(second,rigid),(private,original)],
+     binders = []})
   val plan = N.discover graph scope match
   val resolution = resolved (R.prepare graph scope
     {flexible = [first,second],assignments = U.assignments match,

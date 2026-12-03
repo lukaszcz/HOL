@@ -126,7 +126,7 @@ struct
       val reenter = ref (fn () => ())
       val primary = ref ()
       val options : F.options =
-        {graph=g,scope=root,logic="ALL",sources=[],
+        {graph=g,scope=root,logic="ALL",
          sorts=Redblackmap.mkDict String.compare,
          import_limit=8192,literal_limit=8192,binder_limit=8192,
          recipe_limits={template_limit=8192,index_limit=8192,

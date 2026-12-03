@@ -125,7 +125,7 @@ struct
       val stream = TextIO.openString (scan (0,0,[]))
       fun replay () =
         let val packet = Q.parse_graph_translation_packet_with_version
-              (Z3_CompactReplayTests.options graph scope []) translation
+              (Z3_CompactReplayTests.options graph scope) translation
               "1.3.4" stream
         in Portable.finally (fn () => SmtLib_GraphProof.close packet)
              (fn () => use (SmtLib_GraphProof.proof packet)) () end

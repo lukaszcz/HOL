@@ -34,7 +34,6 @@ sig
   (* Traversal of the SAME retained symbolic batch root before payload mint.
      ONLY this finish binds the listing to the exact returned table object.
      An independently finished batch leaves the listing unbound. *)
-  val list_int_batch_plan : 'a int_batch * IntInf.int -> 'a int_batch_listing
   val finish_int_batch_with_listing :
     'a int_map * 'a int_batch_listing * 'a list -> 'a int_map
   val finish_batch_list_int :

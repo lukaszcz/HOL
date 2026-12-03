@@ -421,6 +421,21 @@ struct
           {graph=graph,scope=scope,sources=sources,proof=proof})
     in exact goal hypotheses theorem;same_tags native theorem end)
 
+  (* The names and Z3 text of monotonicity from the asserted premises to
+     goal. A translation names each distinct term once, so a term equal to
+     an earlier one reuses its name. *)
+  fun monotonicity premises goal =
+    let
+      val bindings = List.foldl (fn (term,named) =>
+        if List.exists (fn (_,t) => Term.aconv t term) named then named
+        else named @ [("p" ^ Int.toString (length named),term)])
+        [] (premises @ [goal])
+      fun name term =
+        #1 (valOf (List.find (fn (_,t) => Term.aconv t term) bindings))
+    in (bindings,"((proof (monotonicity " ^
+         String.concatWith " " (map (fn p => "(asserted " ^ name p ^ ")")
+           premises) ^ " " ^ name goal ^ ")))") end
+
   (* Compound relation endpoints have both a name and a constructor spine.
      Chains use the former; schema goals use the latter. Check their bridge
      directly and through the parsed monotonicity route, before realization. *)
@@ -483,12 +498,7 @@ struct
             in verify (P.realize block target edge) end)
           val _ = testutils.OK ()
           val _ = testutils.tprint (label ^ " parsed Z3")
-          val tokens = List.tabulate (length hypotheses,
-            fn i => "p" ^ Int.toString i)
-          val bindings = ListPair.zip (tokens,hypotheses) @ [("g",goal)]
-          val certificate = "((proof (monotonicity " ^
-            String.concatWith " " (map (fn p => "(asserted " ^ p ^ ")")
-              tokens) ^ " g)))"
+          val (bindings,certificate) = monotonicity hypotheses goal
           val _ = Z3_CompactReplayTests.with_proof bindings certificate
             (fn graph => fn scope => fn proof => verify
               (Z3_CompactReplayTests.replay graph scope proof limit
@@ -599,12 +609,7 @@ struct
             (map Thm.ASSUME premises) goal
           fun verify theorem =
             (exact goal (Thm.hyp native) theorem;same_tags native theorem)
-          val tokens = List.tabulate (length premises,
-            fn i => "p" ^ Int.toString i)
-          val bindings = ListPair.zip (tokens,premises) @ [("g",goal)]
-          val certificate = "((proof (monotonicity " ^
-            String.concatWith " " (map (fn p => "(asserted " ^ p ^ ")")
-              tokens) ^ " g)))"
+          val (bindings,certificate) = monotonicity premises goal
           val label = "Task41 premise priority " ^ Int.toString i
           val _ = testutils.tprint (label ^ " native Z3")
           val (types,terms) = SmtLib_Logics.parsedicts_of_logic "ALL"
@@ -706,15 +711,16 @@ struct
             let
               val sources = SmtReplaySource.new graph scope limit
                 {goal=goal,assumptions=[premise]}
-              val options = Z3_CompactReplayTests.options graph scope bindings
+              val options = Z3_CompactReplayTests.options graph scope
               val stream = TextIO.openString
                 "((assume @p p) (assume @denied (not g)) \
                 \(step @law g :rule cong :premises (@p) :args (r)) \
                 \(step @done false :rule resolution \
                 \:premises (@law @denied)))"
               val result = Exn.capture (fn () =>
-                let val proof = Q.parse_graph_stream_with_version options
-                      (SmtLib_Logics.parsedicts_of_logic "ALL") "1.3.4" stream
+                let val proof = SmtLib_GraphProof.proof
+                      (Q.parse_graph_translation_packet_with_version options
+                        (SmtTestTranslation.declaring bindings) "1.3.4" stream)
                 in CPC_ProofReplay.prove_graph_proof_with_definitions []
                   {graph=graph,scope=scope,sources=sources,proof=proof} end) ()
               val _ = TextIO.closeIn stream

@@ -9,7 +9,6 @@ struct
   structure Z = Z3_GraphProofParser
   structure R = SmtReplayRules
   structure C = SmtReplayClause
-  structure E = SmtReplayDefinitionEnvironment
   structure F = SmtLib_GraphFrontend
   structure S = SmtLib_Parser
   structure GP = SmtLib_GraphPreprocess
@@ -64,8 +63,7 @@ struct
     in inspect terms end
 
   local
-  fun replay_with_sources_using_environment use_environment use_needed
-      use_variable_witnesses preprocessing canonical_sources
+  fun replay_with_sources_using_environment preprocessing canonical_sources
       (owned : {work:SmtReplayInvocationWork.portfolio,
         frame:SmtReplayOwnedScopeReceipt.receipt} option) graph scope
       {proof : Z.proof,template_limit,local_law : local_request ->
@@ -681,84 +679,16 @@ struct
             then SOME (R.implication graph scope local_assumptions target)
             else NONE
           val source_nodes = List.rev (!sources)
-          (* Old environment routes remain conservative. The opt-in sparse
-             route assembles actual compact Hyp before selecting definitions.
-             Original Source order/duplicates survive the final handoff. *)
-          val outer_environment = use_environment andalso
-            root = #root proof andalso List.null local_assumptions andalso
-            (case completion of Ordinary NONE => true | _ => false)
-          val needed_route = use_needed andalso outer_environment
-          fun definition_plan needed =
-              let
-                val (_,private) = List.foldl (fn (node,(seen,nodes)) =>
-                  case G.view graph node of G.Variable (G.SolverFlexible,_) =>
-                    if Redblackset.member (seen,G.node_id node) then
-                      (seen,nodes)
-                    else (Redblackset.add (seen,G.node_id node),node :: nodes)
-                  | _ => (seen,nodes))
-                  (Redblackset.empty Int.compare,[]) (#vars proof)
-                val plan = SmtReplayDefinitionEnvironment.prepare graph
-                  {scope = scope,allocated = List.rev private,
-                   sources = source_nodes,needed = needed,
-                   roots = desired :: !roots}
-              in plan end
-          fun resolved outcome = case outcome of
-              SmtReplayDefinitionEnvironment.Resolved resolution => resolution
-            | SmtReplayDefinitionEnvironment.RequiresWitness _ =>
-                raise ERR "remove_definitions"
-                  "compact environment requires a checked cycle witness"
-            | SmtReplayDefinitionEnvironment.UnificationRefused _ =>
-                raise ERR "remove_definitions"
-                  "compact definition unification declined"
-            | SmtReplayDefinitionEnvironment.ResolutionRefused _ =>
-                raise ERR "remove_definitions"
-                  "compact definition resolution declined"
-          fun checked_variables plan laws =
-            let
-              val types = SmtWordGraph.new_type_admission ()
-            in E.resolve_needed_checked_variables plan
-              {preserved = [desired],laws = laws,
-               admission = {metric = G.RawNodes,
-                 limit = SmtResource.max_bv_replay_term_nodes,
-                 check_type = SmtWordGraph.admit_primitive_type types}} end
-          fun retain_reflexive pairs = List.app (fn (node,proof) =>
-            witnesses := Redblackmap.insert (!witnesses,G.node_id node,proof))
-            pairs
-          val environment =
-            if not outer_environment orelse needed_route then NONE
-            else SOME (resolved (SmtReplayDefinitionEnvironment.resolve
-              (definition_plan source_nodes) {preserved = [desired]}))
-          fun prepare_images resolution laws =
-              let
-                val table = List.foldl (fn ((node,proof),table) =>
-                  Redblackmap.insert (table,G.node_id node,proof))
-                  (Redblackmap.mkDict Int.compare) laws
-                val indexed = List.mapPartial (fn (index,node) =>
-                  Option.map (fn proof => (index,proof))
-                    (Redblackmap.peek (table,G.node_id node)))
-                  (ListPair.zip (List.tabulate
-                    (List.length source_nodes,Lib.I),source_nodes))
-                val types = SmtWordGraph.new_type_admission ()
-              in SmtReplayClosedSourceImages.prepare graph
-                {resolution = resolution,
-                 sources = source_nodes,laws = indexed,
-                 admission = {metric = G.RawNodes,
-                   limit = SmtResource.max_bv_replay_term_nodes,
-                   check_type = SmtWordGraph.admit_primitive_type types}}
-              end
           val closure_roots = case local_closure of NONE => []
             | SOME node => [node]
-          val freeze_roots = closure_roots @ (case environment of
-              NONE => desired :: !roots
-            | SOME resolution => desired :: !roots @
-                SmtReplayResolve.roots resolution)
+          val freeze_roots = closure_roots @ desired :: !roots
           val block = case owned of NONE => (case preprocessing of NONE =>
-              (if needed_route orelse sparse_frame then
+              (if sparse_frame then
                  P.prepare_needed_sources else P.freeze) graph
                 {scope = scope,roots = freeze_roots,sources = source_nodes,
                  template_limit = template_limit}
             | SOME {validation,...} =>
-              (if needed_route orelse sparse_frame then
+              (if sparse_frame then
                  P.prepare_needed_sources_with_conversions
                else P.freeze_with_conversions) graph
                 {scope = scope,roots = freeze_roots,sources = source_nodes,
@@ -922,55 +852,9 @@ struct
               R.boolean_rule graph block desired [(closed,edge)])
           fun supply (_,node) =
             Redblackmap.peek (!witnesses,G.node_id node)
-          val (block,edge,environment,closed_images) =
-            if not needed_route then
-              (block,edge,environment,[])
-            else
-              let
-                val actual = P.needed_sources_using block edge supply
-                val actual_laws = #laws actual
-                val plan = definition_plan (#needed actual)
-                val checked = if use_variable_witnesses then
-                    SOME (checked_variables plan actual_laws)
-                  else NONE
-                val resolution = resolved (case checked of
-                    SOME result => #outcome result
-                  | NONE => E.resolve_needed_with_closed_sources plan
-                      {preserved = [desired],laws = actual_laws})
-                val reflexive_sources = case checked of NONE => []
-                  | SOME result => #reflexive_sources result
-                val _ = retain_reflexive reflexive_sources
-                val images = prepare_images resolution
-                  (actual_laws @ reflexive_sources)
-                val final = P.refreeze_needed_sources block
-                  {roots = SmtReplayResolve.roots resolution,
-                   target = desired,edge = edge}
-              in (#block final,#edge final,SOME resolution,images) end
-          (* Sparse proofs select Source occurrences from actual compact Hyp.
-             A changed closed law from a discarded alternative has no image
-             obligation in that proof. Keep the original occurrence
-             numbering. *)
-          val closed_images = if null closed_images then closed_images else
-            let
-              val indices = case owned of NONE =>
-                  P.needed_source_occurrences block edge
-                | SOME {work,...} =>
-                    P.needed_source_occurrences_with_work work block edge
-              fun compare (a,b) = (law_tick ();Int.compare (a,b))
-              val used = List.foldl (fn (index,set) =>
-                  (law_tick ();Redblackset.add (set,index)))
-                (Redblackset.empty compare) indices
-            in List.filter (fn (index,_) =>
-              (law_tick ();Redblackset.member (used,index))) closed_images end
         in owned_action (fn () =>
           case completion of Ordinary _ =>
-            {theorem = (case environment of NONE =>
-                P.realize_with_sources block desired edge supply
-              | SOME resolution => if use_needed then
-                  P.realize_resolved_with_closed_sources block resolution
-                    desired edge closed_images supply
-                else P.realize_resolved_with_sources
-                  block resolution desired edge supply),
+            {theorem = P.realize_with_sources block desired edge supply,
              hypotheses = []}
           | Pointwise =>
               let
@@ -1013,29 +897,15 @@ struct
 
   in
   fun replay_with_sources_using canonical_sources graph scope args =
-    replay_with_sources_using_environment false false false NONE
+    replay_with_sources_using_environment NONE
       canonical_sources NONE
       graph scope args
 
-  fun replay_with_definition_environment_using
-      canonical_sources graph scope args =
-    replay_with_sources_using_environment true false false NONE
-      canonical_sources NONE
-      graph scope args
-  fun replay_with_needed_definition_sources_using
-      canonical_sources graph scope args =
-    replay_with_sources_using_environment true true false NONE
-      canonical_sources NONE
-      graph scope args
-  fun replay_with_needed_checked_variable_definitions_using
-      canonical_sources graph scope args =
-    replay_with_sources_using_environment true true true NONE
-      canonical_sources NONE graph scope args
   (* Exact opaque GP derivations, not a caller-provided assertion proof.
      The original occurrence prefix is used in every visible replay block. *)
   fun replay_with_preprocessed_sources_using graph scope
       {sources,preprocessing,proof,template_limit,local_law,nnf} =
-    replay_with_sources_using_environment false false false (SOME
+    replay_with_sources_using_environment (SOME
         {sources = sources,validation = preprocessing})
       (SmtLib_GraphPreprocess.source_nodes preprocessing) NONE graph scope
       {proof = proof,template_limit = template_limit,local_law = local_law,
@@ -1048,7 +918,7 @@ struct
     let
       val frame = SmtReplayOwnedScopeReceipt.root work
       val canonical = GP.source_nodes preprocessing
-    in replay_with_sources_using_environment false false false
+    in replay_with_sources_using_environment
       (SOME {sources = sources,validation = preprocessing}) canonical
       (SOME {work = work,frame = frame}) graph scope
       {proof = proof,template_limit = template_limit,local_law = local_law,
@@ -1060,38 +930,6 @@ struct
       {sources,proof,template_limit,local_law,nnf} =
     let
       val theorem = replay_with_sources_using
-        (SmtReplaySource.denied_goal_node sources ::
-         SmtReplaySource.assumption_nodes sources) graph scope
-        {proof = proof,template_limit = template_limit,local_law = local_law,
-         nnf = nnf}
-      val _ = SmtReplaySource.check_contradiction sources theorem
-    in SmtReplaySource.close_contradiction sources theorem end
-  (* Explicit opt-in; legacy check_proof_using remains the false branch. *)
-  fun check_proof_with_definition_environment_using graph scope
-      {sources,proof,template_limit,local_law,nnf} =
-    let
-      val theorem = replay_with_definition_environment_using
-        (SmtReplaySource.denied_goal_node sources ::
-         SmtReplaySource.assumption_nodes sources) graph scope
-        {proof = proof,template_limit = template_limit,local_law = local_law,
-         nnf = nnf}
-      val _ = SmtReplaySource.check_contradiction sources theorem
-    in SmtReplaySource.close_contradiction sources theorem end
-  fun check_proof_with_needed_definition_sources_using graph scope
-      {sources,proof,template_limit,local_law,nnf} =
-    let
-      val theorem = replay_with_needed_definition_sources_using
-        (SmtReplaySource.denied_goal_node sources ::
-         SmtReplaySource.assumption_nodes sources) graph scope
-        {proof = proof,template_limit = template_limit,local_law = local_law,
-         nnf = nnf}
-      val _ = SmtReplaySource.check_contradiction sources theorem
-    in SmtReplaySource.close_contradiction sources theorem end
-
-  fun check_proof_with_needed_checked_variable_definitions_using graph scope
-      {sources,proof,template_limit,local_law,nnf} =
-    let
-      val theorem = replay_with_needed_checked_variable_definitions_using
         (SmtReplaySource.denied_goal_node sources ::
          SmtReplaySource.assumption_nodes sources) graph scope
         {proof = proof,template_limit = template_limit,local_law = local_law,
