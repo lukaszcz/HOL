@@ -572,9 +572,8 @@ struct
                             Shared.equality_resolve_with_aliases relation
                               {node= #node,pair=pair,provenance= #provenance,
                                same=same,current=current,
-                               retry=fn detail=>
-                                 not(#retired(W.audit_policy work))andalso
-                                 not(SmtResource.is_resource_gate detail),
+                               retry=fn _=>
+                                 not(#retired(W.audit_policy work)),
                                error=ERR "eq_resolve"} premises
                           | SOME state=>
                             let val _=pay 1
@@ -583,9 +582,8 @@ struct
                             in Shared.equality_resolve
                               {node= #node,pair=pair,provenance= #provenance,
                                same=same_actual,current=current,
-                               retry=fn detail=>
-                                 not(#retired(W.audit_policy work))andalso
-                                 not(SmtResource.is_resource_gate detail),
+                               retry=fn _=>
+                                 not(#retired(W.audit_policy work)),
                                error=ERR "eq_resolve"}premises end)
                       | SOME Shared.SimpleContra=>
                           shaped Falsity R.AtomicProvenance

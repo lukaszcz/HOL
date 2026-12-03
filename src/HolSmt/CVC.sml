@@ -62,31 +62,26 @@ structure CVC = struct
      not abort the scan the way it does for Z3.  Remember the first one and
      use it as the reason when the stream ends with no verdict at all, rather
      than returning a bare UNKNOWN that discards what cvc5 said. *)
-  fun is_sat_stream_with_error_and_consumed first_error consumed instream =
+  fun is_sat_stream_with_error first_error instream =
     case TextIO.inputLine instream of
-      NONE => (SolverSpec.UNKNOWN first_error, consumed)
+      NONE => SolverSpec.UNKNOWN first_error
     | SOME line =>
         let
-          val consumed = consumed + String.size line
           val trimmed = Substring.string
             (Substring.dropl Char.isSpace (Substring.full line))
         in
           if String.isPrefix "(error" trimmed then
-            is_sat_stream_with_error_and_consumed
+            is_sat_stream_with_error
               (case first_error of NONE => SOME line | _ => first_error)
-              consumed instream
+              instream
           else
             case String.tokens Char.isSpace line of
-              ["sat"] => (SolverSpec.SAT NONE, consumed)
-            | ["unsat"] => (SolverSpec.UNSAT NONE, consumed)
-            | _ => is_sat_stream_with_error_and_consumed first_error
-                consumed instream
+              ["sat"] => SolverSpec.SAT NONE
+            | ["unsat"] => SolverSpec.UNSAT NONE
+            | _ => is_sat_stream_with_error first_error instream
         end
 
-  fun is_sat_stream_with_consumed instream =
-    is_sat_stream_with_error_and_consumed NONE 0 instream
-
-  fun is_sat_stream instream = Lib.fst (is_sat_stream_with_consumed instream)
+  fun is_sat_stream instream = is_sat_stream_with_error NONE instream
 
   fun is_sat_file path =
     SolverSpec.with_input_file path is_sat_stream
@@ -345,7 +340,7 @@ structure CVC = struct
       (* Scan, dictionary setup and every parser outcome share one owner.
          Release the descriptor before replay, as on the established path. *)
       fun read_proof instream =
-        let val (result, proof_start) = is_sat_stream_with_consumed instream
+        let val result = is_sat_stream instream
         in case result of
             SolverSpec.UNSAT NONE =>
               let
@@ -355,18 +350,13 @@ structure CVC = struct
                     Feedback.HOL_MESG "HolSmtLib: parsing CVC proof"
                   else ()
                 val proof = quiet (fn () =>
-                  SmtResource.with_proof_size_gate "cvc5-cpc-proof-text"
-                    outfile proof_start instream
-                    (SmtResource.profile_phase "cvc/cpc-parse"
-                      (CPC_ProofParser.with_cpc_fp_private_source_terms
-                        (Lib.snd goal :: finite_hyps @ Lib.fst goal)
-                        (parse dicts))))
+                  SmtResource.profile_phase "cvc/cpc-parse"
+                    (CPC_ProofParser.with_cpc_fp_private_source_terms
+                      (Lib.snd goal :: finite_hyps @ Lib.fst goal)
+                      (parse dicts)) instream)
                   handle Feedback.HOL_ERR holerr =>
-                    if SmtResource.is_resource_gate holerr then
-                      raise Feedback.HOL_ERR holerr
-                    else
-                      raise_with_context proof_name "proof parse"
-                        (command_stem data) holerr
+                    raise_with_context proof_name "proof parse"
+                      (command_stem data) holerr
               in (result, SOME proof) end
           | _ => (result, NONE)
         end
@@ -389,11 +379,8 @@ structure CVC = struct
             if trace_replay then replay_checked ()
             else quiet replay_checked
             handle Feedback.HOL_ERR holerr =>
-              if SmtResource.is_resource_gate holerr then
-                raise Feedback.HOL_ERR holerr
-              else
-                raise_with_context proof_name "proof replay"
-                  (command_stem data) holerr
+              raise_with_context proof_name "proof replay"
+                (command_stem data) holerr
           val thm = quiet (fn () => Thm.CCONTR g thm)
           val thm = quiet (fn () => validation [thm])
           val thm = quiet (fn () =>
@@ -431,20 +418,17 @@ structure CVC = struct
       fun classify phase error =
         if SmtResource.terminal_diagnostic_exception error then raise error
         else case error of Feedback.HOL_ERR holerr =>
-          if SmtResource.is_resource_gate holerr then raise error else
-            raise_with_context "CVC_SMT_Graph_Prover" phase
-              (cpc_proof_cmd ^ (if arrays_exp then "--arrays-exp " else ""))
-              holerr
+          raise_with_context "CVC_SMT_Graph_Prover" phase
+            (cpc_proof_cmd ^ (if arrays_exp then "--arrays-exp " else ""))
+            holerr
         | _ => raise error
       fun work () =
-        let val (status,start) = is_sat_stream_with_consumed input
+        let val status = is_sat_stream input
         in case status of SolverSpec.UNSAT NONE =>
           let
             fun replay () =
-              SmtResource.with_proof_size_gate "cvc5-cpc-proof-text"
-                outfile start input (fn stream =>
-                  quiet_replay (fn () => SmtCheckedGraph.cvc limits translation
-                    (version_string ()) (finite_hyps @ As,g) stream) ())
+              quiet_replay (fn () => SmtCheckedGraph.cvc limits translation
+                (version_string ()) (finite_hyps @ As,g) input) ()
             val theorem =
               (if CPC_ProofReplay.cpc_trace_on ()
                then replay () else quiet replay)
@@ -516,18 +500,16 @@ structure CVC = struct
           let
             val input = TextIO.openIn outfile
             fun work () =
-              let val (status,start) = is_sat_stream_with_consumed input
+              let val status = is_sat_stream input
               in case status of SolverSpec.UNSAT NONE =>
                 let
                   val theorem = checked_source_result
                     "CVC_SMT_Original_Source_Prover" arrays_exp
                     (fn () => quiet (fn () =>
-                      SmtResource.with_proof_size_gate "cvc5-cpc-proof-text"
-                        outfile start input
-                        (fn stream => SmtCheckedGraph.cvc_original invocation
-                          translation version {ordinary_limit = ordinary_limit,
-                            worker = worker,force_worker = force_worker}
-                          stream)))
+                      SmtCheckedGraph.cvc_original invocation
+                        translation version {ordinary_limit = ordinary_limit,
+                          worker = worker,force_worker = force_worker}
+                        input))
                 in SolverSpec.UNSAT (SOME theorem) end
               | _ => status end
             val outcome = Exn.capture work ()
@@ -579,19 +561,17 @@ structure CVC = struct
           let
             val input = TextIO.openIn outfile
             fun work () =
-              let val (status,start) = is_sat_stream_with_consumed input
+              let val status = is_sat_stream input
               in case status of SolverSpec.UNSAT NONE =>
                 let
                   val theorem = checked_source_result
                     "CVC_SMT_Owned_Original_Source_Prover" arrays_exp
                     (fn () => quiet (fn () =>
-                      SmtResource.with_proof_size_gate "cvc5-cpc-proof-text"
-                        outfile start input
-                        (fn stream => SmtCheckedGraph.cvc_original_with_work
-                          invocation translation version
-                          {ordinary_limit = ordinary_limit,
-                           worker = worker,force_worker = force_worker}
-                          stream)))
+                      SmtCheckedGraph.cvc_original_with_work
+                        invocation translation version
+                        {ordinary_limit = ordinary_limit,
+                         worker = worker,force_worker = force_worker}
+                        input))
                 in SolverSpec.UNSAT (SOME theorem) end
               | _ => status end
             val outcome = Exn.capture work ()
@@ -645,17 +625,14 @@ structure CVC = struct
           let
             val input = TextIO.openIn outfile
             fun work () =
-              let val (status,start) = is_sat_stream_with_consumed input
+              let val status = is_sat_stream input
               in case status of SolverSpec.UNSAT NONE =>
                 let
                   val theorem = checked_source_result
                     "CVC_SMT_Owned_Original_Source_Prover_With_Emissions"
                     arrays_exp (fn () => quiet (fn () =>
-                      SmtResource.with_proof_size_gate "cvc5-cpc-proof-text"
-                        outfile start input
-                        (fn stream =>
-                          SmtCheckedGraph.cvc_original_emitted_with_work
-                            invocation receipt version ordinary_limit stream)))
+                      SmtCheckedGraph.cvc_original_emitted_with_work
+                        invocation receipt version ordinary_limit input))
                 in SolverSpec.UNSAT (SOME theorem) end
               | _ => status end
             val outcome = Exn.capture work ()
@@ -680,10 +657,10 @@ structure CVC = struct
   fun bounded_cpc_status input =
     let
       val consumed = ref 0
-      fun refuse limit observed =
-        SmtResource.raise_gate "cvc_status"
-          ("resource-gated: cvc5-status; limit=" ^ limit ^
-           "; observed=" ^ Int.toString observed ^ " bytes")
+      fun refuse kind limit =
+        SmtResource.raise_limit "bounded_cpc_status"
+          ("cvc5 status " ^ kind ^ " longer than " ^ Int.toString limit ^
+           " bytes")
       fun next_line () =
         let
           fun collect length chars =
@@ -694,9 +671,11 @@ structure CVC = struct
                 let
                   (* The one extra SOME is never retained or classified. *)
                   val _ = if length < bounded_cpc_status_line_limit
-                    then () else refuse "line-bytes" (length + 1)
+                    then () else
+                      refuse "line" bounded_cpc_status_line_limit
                   val _ = if !consumed < bounded_cpc_status_prefix_limit
-                    then () else refuse "prefix-bytes" (!consumed + 1)
+                    then () else
+                      refuse "prefix" bounded_cpc_status_prefix_limit
                   val _ = consumed := !consumed + 1
                   val next = ch :: chars
                 in if ch = #"\n" then SOME (String.implode
@@ -726,34 +705,21 @@ structure CVC = struct
     in case result of Exn.Exn primary => raise primary
       | Exn.Res status => (Exn.release cleanup;status) end
 
-  (* Subtract in Position.int. The older Int overflow sentinel could become
-     under-cap after subtracting a nonzero status prefix. *)
-  fun bounded_cpc_proof_gate path proof_start =
+  (* The output size, after checking that the status prefix fits in it.
+     Compare in Position.int, which holds any file size. *)
+  fun bounded_cpc_output_size path proof_start =
     let
       val size = OS.FileSys.fileSize path
-      val start = Position.fromInt proof_start
-      val maximum = Position.fromInt SmtResource.max_proof_bytes
-      val _ = if Position.compare (size,start) = LESS then
-          raise Feedback.mk_HOL_ERR "CVC" "bounded_cpc_proof_gate"
-            "proof start exceeds output size" else ()
-      val remaining = Position.- (size,start)
-      val _ = if Position.compare (remaining,maximum) = GREATER then
-          SmtResource.raise_gate "check_proof_size"
-            (SmtResource.resource_diagnostic_prefix "FloatingPoint" ^
-             "limit=proof-size; observed=" ^
-             Position.toString remaining ^ " bytes; maximum=" ^
-             Int.toString SmtResource.max_proof_bytes ^
-             " bytes; feature=" ^ SmtResource.resource_feature
-               "FloatingPoint" "cvc5-cpc-proof-text")
-        else SmtResource.check_proof_size "cvc5-cpc-proof-text"
-          (Position.toInt remaining)
+      val _ = if Position.compare (size,Position.fromInt proof_start) = LESS
+        then raise Feedback.mk_HOL_ERR "CVC" "bounded_cpc_output_size"
+          "proof start exceeds output size" else ()
     in size end
 
   fun bounded_cpc_preflight path =
     let
       val (status,start) = bounded_cpc_status_file path
       val size = case status of SolverSpec.UNSAT NONE =>
-          bounded_cpc_proof_gate path start
+          bounded_cpc_output_size path start
         | _ => OS.FileSys.fileSize path
     in (status,start,size) end
 
@@ -779,10 +745,12 @@ structure CVC = struct
   (* The optional output diagnostic is independently bounded, even if
      the solver file grows after a successful status preflight. Input
      diagnostics retain their existing copy behavior. *)
+  val bounded_cpc_output_capture_bytes =
+    32 * 1024 * 1024 + bounded_cpc_status_prefix_limit
+
   fun bounded_cpc_copy_output source target =
     let
-      val ceiling = IntInf.fromInt SmtResource.max_proof_bytes +
-        IntInf.fromInt bounded_cpc_status_prefix_limit
+      val ceiling = IntInf.fromInt bounded_cpc_output_capture_bytes
       val output = TextIO.openOut target
       fun work () =
         let
@@ -796,8 +764,8 @@ structure CVC = struct
               val next = copied + IntInf.fromInt (String.size chunk)
             in if chunk = "" then () else
                  if next > ceiling then
-                   SmtResource.raise_gate "cvc_capture"
-                     ("resource-gated: cvc5-output-diagnostic; limit=" ^
+                   SmtResource.raise_limit "bounded_cpc_copy_output"
+                     ("cvc5 output diagnostic longer than " ^
                       IntInf.toString ceiling ^ " bytes")
                  else (TextIO.output (output,chunk);loop next) end
           val outcome = Exn.capture loop (0 : IntInf.int)
@@ -895,7 +863,7 @@ structure CVC = struct
                   then () else raise Feedback.mk_HOL_ERR "CVC" "post"
                     "output changed after preflight"
                 val _ = case status of SolverSpec.UNSAT NONE =>
-                    ignore (bounded_cpc_proof_gate outfile start)
+                    ignore (bounded_cpc_output_size outfile start)
                   | _ => ()
               in status end
             val outcome = Exn.capture work ()
@@ -1030,10 +998,10 @@ structure CVC = struct
                     (IntInf.fromInt start))
                 val result = case status of SolverSpec.UNSAT NONE =>
                     let
-                      val _ = ignore (bounded_cpc_proof_gate outfile start)
+                      val _ = ignore (bounded_cpc_output_size outfile start)
                       (* Capture from the status-positioned descriptor. The
                          opaque receipt owns the paid immutable proof bytes;
-                         this file-size gate grants no parser authority. *)
+                         this file-size check grants no parser authority. *)
                       val certificate =
                         SmtReplayInvocationWork.capture_cpc_certificate
                           work input

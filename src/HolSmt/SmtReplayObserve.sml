@@ -18,7 +18,7 @@ struct
   fun outcome result = case result of
       Exn.Res _ => "success"
     | Exn.Exn (Feedback.HOL_ERR error) =>
-        if SmtResource.is_resource_gate error then "resource" else "HOL_ERR"
+        if SmtResource.is_limit error then "resource" else "HOL_ERR"
     | Exn.Exn Conv.UNCHANGED => "unsupported"
     | Exn.Exn (HolSatLib.SAT_cex _) => "SAT-cex"
     | Exn.Exn (HolSatLib.SAT_satisfiable _) => "SAT"

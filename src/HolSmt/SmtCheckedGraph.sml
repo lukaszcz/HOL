@@ -18,7 +18,7 @@ struct
       val terms = [import_limit,literal_limit,binder_limit,template_limit,
                    index_limit,operand_limit]
       val _ = if List.all (fn n => n > 0 andalso n <= maximum) terms andalso
-          token_limit > 0 andalso token_limit <= SmtResource.max_proof_bytes
+          token_limit > 0
         then () else raise ERR "validate" "invalid opt-in graph limits"
     in () end
   fun options (limits : limits) graph scope

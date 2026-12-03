@@ -1935,38 +1935,6 @@ let
      ("nonvariable", malformed_vector
        (List.take (malformed_bits, 3) @ [boolSyntax.T]))]
 
-  val gate_bits = cycle_bits "task31_word_list_gate_bit"
-  val gate_vector = malformed_vector gate_bits
-  val gate_word = funpow 21
-    (fn term => wordsSyntax.mk_word_add (term, term))
-    ``task31_word_list_gate_input:word4``
-  val gate_variables = HOLset.addList
-    (Term.empty_tmset, gate_bits)
-  val gate_propagated =
-    ((ignore (Z3_ProofReplay.checked_word_list_definition_for_test
-        gate_variables (true, gate_word, gate_vector)); false)
-     handle Feedback.HOL_ERR holerr =>
-       SmtResource.is_resource_gate holerr andalso
-       String.isSubstring
-         "resource-gate:BitVector:remove-definitions-word-list-instantiation"
-         (Feedback.message_of holerr))
-  val () = assert
-    (gate_propagated,
-     "concrete packed-word equality did not propagate its BV resource gate")
-
-  val gate_cycle_name = ``task31_word_list_gate_cycle:word4``
-  val gate_cycle = packed_cycle gate_cycle_name gate_bits gate_word [] []
-  val gate_cycle_propagated =
-    ((ignore (remove (#1 gate_cycle) (#2 gate_cycle)); false)
-     handle Feedback.HOL_ERR holerr =>
-       SmtResource.is_resource_gate holerr andalso
-       String.isSubstring
-         "resource-gate:BitVector:remove-definitions-word-list-instantiation"
-         (Feedback.message_of holerr))
-  val () = assert
-    (gate_cycle_propagated,
-     "packed SCC elimination did not gate before global theorem INST")
-
   val self_identity = boolSyntax.mk_eq (word, word)
   val () = Profile.reset_all ()
   val identity_theorem = remove [word] [self_identity]
@@ -2013,15 +1981,9 @@ let
      "shared-DAG dependency entry unfolded or misclassified its RHS")
   val oversized_rhs = funpow 21 double_word word
   val oversized_definition = boolSyntax.mk_eq (word, oversized_rhs)
-  val oversized_gate =
-    ((ignore (Z3_ProofReplay.prove_self_word_identity_for_test
-       (oversized_definition, word, oversized_rhs, true)); false)
-     handle Feedback.HOL_ERR holerr =>
-       SmtResource.is_resource_gate holerr andalso
-       String.isSubstring "limit=term-size" (Feedback.message_of holerr)
-       andalso String.isSubstring
-         "resource-gate:BitVector:remove-definitions-self-word-identity"
-         (Feedback.message_of holerr))
+  val oversized_declined =
+    not (Option.isSome (Z3_ProofReplay.prove_self_word_identity_for_test
+      (oversized_definition, word, oversized_rhs, true)))
 
   val invalid_cycle = ``task31_remove_word:word8 =
     task31_remove_word + 1w``
@@ -2037,16 +1999,6 @@ let
     Z3_ProofReplay.with_expected_instantiation_fallback_for_test
       (fn () => raise ordinary_decline)
       (fn () => (fallback_called := true; 17)) ()
-  val resource =
-    (SmtResource.check_dag_size_for "Skeleton" "definition-fixture"
-       (SmtResource.max_skeleton_replay_dag_nodes + 1);
-     raise Fail "definition resource fixture did not gate")
-    handle exn as Feedback.HOL_ERR holerr =>
-      if SmtResource.is_resource_gate holerr then exn else raise exn
-  val resource_propagated =
-    ((Z3_ProofReplay.with_expected_instantiation_fallback_for_test
-        (fn () => raise resource) (fn () => 0) (); false)
-     handle Feedback.HOL_ERR holerr => SmtResource.is_resource_gate holerr)
   val interrupt_propagated =
     ((Z3_ProofReplay.with_expected_instantiation_fallback_for_test
         (fn () => raise Interrupt) (fn () => 0) (); false)
@@ -2063,10 +2015,6 @@ let
         (fn () => raise unexpected); false)
      handle Feedback.HOL_ERR holerr =>
        Feedback.top_structure_of holerr = "Task31Fixture")
-  val boundary_resource_propagated =
-    ((Z3_ProofReplay.definition_unification_boundary_for_test
-        (fn () => raise resource); false)
-     handle Feedback.HOL_ERR holerr => SmtResource.is_resource_gate holerr)
   val ordinary_boundary_declined =
     ((Z3_ProofReplay.ordinary_definition_unification_decline_for_test ();
       false)
@@ -2081,10 +2029,9 @@ in
       not (String.isSubstring "task31_remove_word" invalid_message),
     "invalid word cycle diagnostic was unbounded or lost its counts");
   assert (ordinary_result = 17 andalso !fallback_called andalso
-      resource_propagated andalso interrupt_propagated andalso
-      unexpected_propagated andalso boundary_unexpected_propagated andalso
-      boundary_resource_propagated andalso ordinary_boundary_declined andalso
-      oversized_gate,
+      interrupt_propagated andalso unexpected_propagated andalso
+      boundary_unexpected_propagated andalso ordinary_boundary_declined
+      andalso oversized_declined,
     "definition fallback swallowed a terminal or unexpected exception")
 end
 
@@ -2992,6 +2939,19 @@ fun expect_hol_error_contains label expected f =
       assert (contains expected msg,
         label ^ " diagnostic did not include '" ^ expected ^ "': " ^ msg)
     end
+
+(* A size or time limit breach of [operation] (SmtResource.raise_limit)
+   with exactly [message] after the "limit exceeded: " prefix. *)
+fun is_limit_error operation message holerr =
+  SmtResource.is_limit holerr andalso
+  Feedback.top_function_of holerr = operation andalso
+  Feedback.message_of holerr = SmtResource.limit_prefix ^ message
+
+fun more_than_nodes maximum = "more than " ^ Int.toString maximum ^ " nodes"
+
+(* SmtResource.term_children's limit on opening a binder. *)
+val binder_body_limit = "binder body of more than " ^
+  Int.toString SmtResource.max_bv_replay_term_nodes ^ " nodes as a tree"
 
 fun script_ast_locations_success () =
 let
@@ -8000,14 +7960,15 @@ let
     | _ => die "FAIL: Z3 error did not return diagnostic UNKNOWN"
   fun expect_unknown_verdict () =
     let
-      val contents = "unknown\n(error \"proof is not available\")\n"
-      val instream = TextIO.openString contents
-      val (answer, consumed) = Z3.is_sat_stream_with_consumed instream
+      val error = "(error \"proof is not available\")\n"
+      val instream = TextIO.openString ("unknown\n" ^ error)
+      val answer = Z3.is_sat_stream instream
+      val rest = TextIO.inputAll instream
       val () = TextIO.closeIn instream
     in
       case answer of
         SolverSpec.UNKNOWN NONE =>
-          assert (consumed = String.size "unknown\n",
+          assert (rest = error,
             "Z3 unknown verdict consumed and exposed the get-proof error")
       | SolverSpec.UNKNOWN (SOME message) =>
           die ("FAIL: get-proof error masked Z3 unknown verdict: " ^ message)
@@ -12456,15 +12417,15 @@ let
         (Redblackmap.mkDict Int.compare, vars, [], "4.15.3")
       val initial = Z3_ProofReplay.initial_replay_state
         Term.empty_tmset [] empty
-      val refusal = Feedback.mk_HOL_ERR "SmtResource" "concat-test"
-        "resource-gated: bitvector-replay; injected hint refusal"
+      val refusal = Feedback.mk_HOL_ERR "Unittest" "concat-test"
+        "injected hint refusal"
       val declined = Z3_ProofReplay.define_concat_bits_with
         (fn _ => fn _ => raise refusal) initial equation
       val _ = assert
         (HOLset.isEmpty (#definition_hyps declined) andalso
          HOLset.isEmpty (#concat_bits declined) andalso
          HOLset.equal (#flexible_vars declined, vars),
-         "resource-gated concat hint changed replay state")
+         "refused concat hint changed replay state")
       fun typed_concat width (left, right) = Term.list_mk_comb
         (Term.inst
           [{redex = Type.alpha, residue = wordsSyntax.dim_of left},
@@ -19671,9 +19632,10 @@ end
 
 (* Two separately built copies of a shared conjunction are equal but not
    pointer-equal, so Term.compare-keyed sets and memos cost unfolded-tree
-   time (2^40 nodes here) on them.  The word bridge must stop at its 30 s
-   step-time gate; the outer limit only keeps a regression from hanging. *)
-fun cpc_fp_word_bridge_shared_dag_step_time_gate () =
+   time (2^40 nodes here) on them.  The word bridge stops at its 30 s step
+   time, the later FP rungs run and fail ordinarily; the outer limit only
+   keeps a regression from hanging. *)
+fun cpc_fp_word_bridge_shared_dag_step_time () =
 let
   fun shared 0 term = term
     | shared depth term =
@@ -19692,8 +19654,7 @@ let
     (boolSyntax.mk_conj (atom, context ()),
      boolSyntax.mk_conj (encoding, context ()))
   val expected =
-    "resource-gated: skeleton-replay; limit=step-time; maximum=30 s; " ^
-    "feature=resource-gate:Skeleton:cpc-fp-word-bridge"
+    "forced FP checking could not prove the deferred obligation"
   val observed =
     (ignore (Timeout.apply (Time.fromSeconds 120)
        CPC_ProofReplay.replay_trust_for_test target);
@@ -19702,7 +19663,7 @@ let
          | Feedback.HOL_ERR holerr => Feedback.message_of holerr
 in
   assert (observed = expected,
-    "shared-DAG FP word bridge was not stopped by its step-time gate\n" ^
+    "shared-DAG FP word bridge did not reach a later FP rung\n" ^
     "expected: " ^ expected ^ "\nobserved: " ^ observed)
 end
 
@@ -21969,7 +21930,7 @@ let
      die ("FAIL: " ^ label ^ " was admitted"))
     handle Feedback.HOL_ERR holerr =>
       assert (Library.is_fastpath_refusal holerr andalso
-              not (SmtResource.is_resource_gate holerr),
+              not (SmtResource.is_limit holerr),
         label ^ " did not produce the ordinary shared refusal")
 in
   expect_refusal "oversized shared fast path" oversized;
@@ -21993,16 +21954,6 @@ in
                   Feedback.message_of holerr =
                     "distinctive admitted failure",
             "shared fast path relabelled an admitted proof error")
-      val () =
-        (ignore (Library.require_fastpath "resource gate propagation"
-           boolSyntax.T
-           (fn () => SmtResource.check_term_size
-             "fastpath-probe" (SmtResource.max_bitblast_term_nodes + 1))
-           ());
-         die "FAIL: shared fast path swallowed a resource gate")
-        handle Feedback.HOL_ERR holerr =>
-          assert (SmtResource.is_resource_gate holerr,
-            "shared fast path relabelled a resource gate")
       val worker_timeout = Time.fromSeconds 37
       val () =
         (ignore (Library.require_fastpath "worker timeout propagation"
@@ -22091,7 +22042,7 @@ in
     "BV complete route did not emit one aggregate profile event")
 end
 
-fun z3_bv_resource_gate_contract () =
+fun z3_bv_rung_limits_contract () =
 let
   val word_goal =
     ``(resource_x :word8) && (resource_x - 1w) =
@@ -22147,7 +22098,7 @@ let
         "4.11.2" lowered_registered [] lowered_goal);
       false)
      handle Feedback.HOL_ERR holerr =>
-       not (SmtResource.is_resource_gate holerr))
+       not (SmtResource.is_limit holerr))
   fun lowered_profile_count name =
     case List.find (fn (profile_name, _) => profile_name = name)
         lowered_profiles of
@@ -22160,7 +22111,7 @@ let
         "4.11.2" [] lone_registered lowered_goal);
       false)
      handle Feedback.HOL_ERR holerr =>
-       not (SmtResource.is_resource_gate holerr))
+       not (SmtResource.is_limit holerr))
   val generic_bit = Term.mk_var ("ordinary_bit", Type.bool)
   val generic_goal = boolSyntax.mk_disj
     (generic_bit, boolSyntax.mk_neg generic_bit)
@@ -22172,7 +22123,7 @@ let
           generic_registered generic_goal);
       false)
      handle Feedback.HOL_ERR holerr =>
-       not (SmtResource.is_resource_gate holerr))
+       not (SmtResource.is_limit holerr))
   val wrong_sort_skolem = Term.mk_var ("k!20", intSyntax.int_ty)
   val wrong_sort_goal = boolSyntax.mk_eq
     (wrong_sort_skolem, wrong_sort_skolem)
@@ -22185,7 +22136,7 @@ let
           wrong_sort_registered wrong_sort_goal);
       false)
      handle Feedback.HOL_ERR holerr =>
-       not (SmtResource.is_resource_gate holerr))
+       not (SmtResource.is_limit holerr))
   val incomplete_registered = HOLset.addList (Term.empty_tmset,
     [lowered_packed0, lowered_packed1, lowered_bit0, lowered_bit1,
      lowered_bit2])
@@ -22195,7 +22146,7 @@ let
           incomplete_registered lowered_goal);
       false)
      handle Feedback.HOL_ERR holerr =>
-       not (SmtResource.is_resource_gate holerr))
+       not (SmtResource.is_limit holerr))
   val strict_packed = Term.mk_var
     ("k!00", Term.type_of ``0w :word1``)
   fun malformed_name_declined name =
@@ -22210,7 +22161,7 @@ let
           "4.11.2" [strict_packed] malformed_registered malformed_goal);
         false)
        handle Feedback.HOL_ERR holerr =>
-         not (SmtResource.is_resource_gate holerr))
+       not (SmtResource.is_limit holerr))
     end
   val trailing_junk_declined = malformed_name_declined "k!10x0"
   val signed_index_declined = malformed_name_declined "k!-10"
@@ -22238,10 +22189,22 @@ let
     (fn (index, target) => boolSyntax.mk_conj
       (Term.mk_var ("resource_graph_" ^ Int.toString index, Type.bool),
        target)) word_goal (List.tabulate (3000, fn index => index))
-  val graph_gate =
+  (* The word-circuit rung (SmtWordGraph.prove) fails once at its DAG
+     limit; BBLAST, the next rung, refutes the invalid goal. *)
+  val () = Profile.reset_all ()
+  val graph_declined =
     (ignore (Z3_ProofReplay.bv_rewrite_prove_for_test oversized_graph);
-     die "FAIL: oversized word DAG did not resource-gate")
-    handle Feedback.HOL_ERR holerr => holerr
+     false)
+    handle Feedback.HOL_ERR holerr =>
+      Feedback.top_function_of holerr = "z3_rewrite(BBLAST)" andalso
+      Feedback.message_of holerr =
+        "word decision procedure found a counterexample"
+  val word_circuit_failures =
+    profile_count "rewrite(18)(word-graph)_HOL_ERR"
+  val word_circuit_limited =
+    (ignore (SmtWordGraph.prove oversized_graph); false)
+    handle Feedback.HOL_ERR holerr => is_limit_error "word-circuit-replay"
+      (more_than_nodes SmtResource.max_skeleton_replay_dag_nodes) holerr
   val non_bv_pathological = grow_past_budget ``resource_p:bool``
   val smt_ediv_total = Term.prim_mk_const
     {Thy = "HolSmt", Name = "smt_ediv_total"}
@@ -22278,7 +22241,7 @@ let
           (boolSyntax.mk_eq (boolSyntax.F, boolSyntax.F)));
       false)
      handle Feedback.HOL_ERR holerr =>
-       not (SmtResource.is_resource_gate holerr))
+       not (SmtResource.is_limit holerr))
   fun duplicate_theorem 0 theorem = theorem
     | duplicate_theorem n theorem =
         duplicate_theorem (n - 1) (Thm.CONJ theorem theorem)
@@ -22296,79 +22259,50 @@ let
   val expansion_visible_target = boolSyntax.mk_conj
     (boolSyntax.T, ``resource_visible_x :word8 = resource_visible_x``)
   fun expansion_decide _ = expansion_theorem
-  fun expect_expansion_gate (label, target) =
+  val size_message = more_than_nodes SmtResource.max_bv_replay_term_nodes
+  (* Past its size limit rewrite(17) fails with a HOL_ERR, and the next
+     rung runs.  The expansion is costly, so it runs once per label and
+     the rung chain is checked on its error. *)
+  fun expect_expansion_decline (label, target) =
     let
-      val later_called = ref false
-      val propagated =
-        (Z3_ProofReplay.bv_next_rung_for_test
-           (Z3_ProofReplay.bv_rewrite17_with_workers_for_test
-             Rewrite.PURE_REWRITE_CONV expansion_decide
-             [expansion_definition])
-           (fn _ =>
-             (later_called := true; raise Fail "later rewrite rung"))
-           target;
-         die ("FAIL: " ^ label ^ " did not gate after expansion"))
+      val direct =
+        (ignore (Z3_ProofReplay.bv_rewrite17_with_workers_for_test
+           Rewrite.PURE_REWRITE_CONV expansion_decide
+           [expansion_definition] target);
+         die ("FAIL: " ^ label ^ " was not refused after expansion"))
         handle Feedback.HOL_ERR holerr => holerr
-      val expected = SmtResource.term_size_diagnostic_for
-        "BitVector" "rewrite(17)" expansion_observed
+      val later_called = ref false
+      val later = Z3_ProofReplay.bv_next_rung_for_test
+        (fn _ => raise Feedback.HOL_ERR direct)
+        (fn _ => (later_called := true; Thm.REFL boolSyntax.T))
+        target
     in
-      assert (not (!later_called),
-        label ^ " executed a later rung after its expanded-size gate");
-      assert (SmtResource.is_resource_gate propagated,
-        label ^ " lost its structured expanded-size gate");
-      assert (Feedback.message_of propagated = expected,
-        label ^ " changed its expanded-size diagnostic")
+      assert (is_limit_error "rewrite17_under_budget" size_message direct,
+        label ^ " changed its expanded-size refusal");
+      assert (!later_called andalso
+          Thm.concl later ~~ boolSyntax.mk_eq (boolSyntax.T, boolSyntax.T),
+        label ^ " did not reach the later rung after its size refusal")
     end
   val envelope_later_called = ref false
-  val envelope_gate =
-    (Z3_ProofReplay.bv_next_rung_for_test
-       (Z3_ProofReplay.bv_rewrite17_with_workers_for_test
-         (fn _ => fn _ => raise Timeout.TIMEOUT Time.zeroTime)
-         expansion_decide [hidden_definition])
-       (fn _ =>
-         (envelope_later_called := true; raise Fail "later rewrite rung"))
-       hidden_target;
-     die "FAIL: rewrite(17) envelope did not convert injected timeout")
-    handle Feedback.HOL_ERR holerr => holerr
-  val envelope_expected = SmtResource.step_time_diagnostic_for
-    "BitVector" "rewrite(17)"
-  val nested_fallback_called = ref false
-  val nested_diagnostic = SmtResource.term_size_diagnostic_for
-    "BitVector" "nested-rewrite-rung"
-      (SmtResource.max_bv_replay_term_nodes + 1)
-  val nested_gate =
-    (SmtResource.check_term_size_for "BitVector" "nested-rewrite-rung"
-       (SmtResource.max_bv_replay_term_nodes + 1);
-     die "FAIL: nested BV rewrite resource probe did not gate")
-    handle Feedback.HOL_ERR holerr => holerr
-  val nested_propagated =
-    (Z3_ProofReplay.bv_next_rung_for_test
-       (fn _ => raise Feedback.HOL_ERR nested_gate)
-       (fn _ => (nested_fallback_called := true; raise Fail "fallback"))
-       boolSyntax.T;
-     die "FAIL: nested BV rewrite resource refusal did not propagate")
-    handle Feedback.HOL_ERR holerr => holerr
-  fun expect_gate case_id prove =
+  val envelope_later =
+    Z3_ProofReplay.bv_next_rung_for_test
+      (Z3_ProofReplay.bv_rewrite17_with_workers_for_test
+        (fn _ => fn _ => raise Timeout.TIMEOUT Time.zeroTime)
+        expansion_decide [hidden_definition])
+      (fn _ => (envelope_later_called := true; Thm.REFL boolSyntax.T))
+      hidden_target
+  fun expect_size_refusal case_id prove =
     (ignore (prove pathological);
-     die ("FAIL: pathological " ^ case_id ^ " goal did not resource-gate"))
+     die ("FAIL: pathological " ^ case_id ^ " goal was not refused"))
     handle Feedback.HOL_ERR holerr =>
-      let
-        val expected = SmtResource.term_size_diagnostic_for
-          "BitVector" case_id observed
-      in
-        assert (SmtResource.is_resource_gate holerr,
-          case_id ^ " relabelled its resource refusal");
-        assert (Feedback.message_of holerr = expected,
-          case_id ^ " changed its structured resource diagnostic");
-        assert (not (String.isSubstring "no rung"
-          (Feedback.message_of holerr)),
-          case_id ^ " resource refusal was presented as no rung")
-      end
+      assert (is_limit_error case_id size_message holerr,
+        case_id ^ " changed its size refusal")
   fun expect_non_bv_decline (label, prove) =
     (ignore (prove non_bv_pathological);
      die ("FAIL: " ^ label ^ " admitted an oversized non-BV goal"))
     handle Feedback.HOL_ERR holerr =>
-      assert (not (SmtResource.is_resource_gate holerr),
+      assert (Feedback.message_of holerr <>
+          SmtResource.limit_prefix ^ size_message,
         label ^ " charged BitVector budget before family admission")
 in
   checked ("admitted BV word_decide", word_goal, word_theorem);
@@ -22376,11 +22310,10 @@ in
   checked ("admitted BV rewrite(16-18)", rewrite_goal, rewrite_theorem);
   checked ("shared DAG beyond legacy tree budget", pathological,
     shared_theorem);
-  assert (SmtResource.is_resource_gate graph_gate andalso
-      Feedback.message_of graph_gate = SmtResource.dag_size_diagnostic_for
-        "BitVector" "word-circuit-replay"
-        (SmtResource.max_skeleton_replay_dag_nodes + 1),
-    "word circuit replay lost its exact stored-DAG budget");
+  assert (word_circuit_failures = 1 andalso word_circuit_limited,
+    "oversized word DAG did not fail the word-circuit rung at its limit");
+  assert (graph_declined,
+    "oversized invalid word DAG was not refuted by the next rung");
   checked ("admitted BV th-lemma", th_lemma_goal, th_lemma_theorem);
   checked ("registered lowered-BV rewrite", lowered_goal, lowered_theorem);
   checked ("FP-owned inferred lowered-BV rewrite", lowered_goal,
@@ -22410,12 +22343,6 @@ in
     "pathological shared BV goal did not cross the exact node boundary");
   assert (#found family_scan andalso #visited family_scan < 256,
     "BV family admission did not traverse the shared term as a DAG");
-  assert (not (!nested_fallback_called),
-    "nested BV resource refusal fell through to the next rewrite rung");
-  assert (SmtResource.is_resource_gate nested_propagated,
-    "nested BV rewrite resource refusal lost its structured marker");
-  assert (Feedback.message_of nested_propagated = nested_diagnostic,
-    "nested BV rewrite resource refusal changed its diagnostic");
   assert (!later_called andalso
       Thm.concl later_theorem ~~ boolSyntax.mk_eq
         (boolSyntax.T, boolSyntax.T),
@@ -22432,85 +22359,56 @@ in
   assert (expansion_observed =
       SmtResource.max_bv_replay_term_nodes + 1,
     "oversized definition did not cross the expanded node boundary");
-  expect_expansion_gate
+  expect_expansion_decline
     ("hidden-definition rewrite(17)", expansion_hidden_target);
-  expect_expansion_gate
+  expect_expansion_decline
     ("visible-definition rewrite(17)", expansion_visible_target);
-  assert (not (!envelope_later_called),
-    "rewrite(17) envelope refusal executed a later rung");
-  assert (SmtResource.is_resource_gate envelope_gate andalso
-      Feedback.message_of envelope_gate = envelope_expected,
-    "rewrite(17) envelope changed its structured time diagnostic");
+  assert (!envelope_later_called andalso
+      Thm.concl envelope_later ~~
+        boolSyntax.mk_eq (boolSyntax.T, boolSyntax.T),
+    "rewrite(17) step-time refusal did not reach the later rung");
   List.app expect_non_bv_decline
     [("word_decide", Z3_ProofReplay.word_decide_for_test),
      ("rewrite(16-18)", Z3_ProofReplay.bv_rewrite_prove_for_test),
      ("bv-th-lemma", Z3_ProofReplay.bv_th_lemma_prove_for_test)];
-  expect_gate "word-decide" Z3_ProofReplay.word_decide_for_test;
-  expect_gate "rewrite(16)" Z3_ProofReplay.bv_rewrite16_for_test;
-  expect_gate "bv-th-lemma"
+  expect_size_refusal "word-decide" Z3_ProofReplay.word_decide_for_test;
+  expect_size_refusal "rewrite(16)" Z3_ProofReplay.bv_rewrite16_for_test;
+  expect_size_refusal "bv-th-lemma"
     Z3_ProofReplay.bv_th_lemma_prove_for_test
 end
 
-fun z3_bv_resource_gate_outer_handlers_contract () =
+(* The basic BV th-lemma branch tries the BV rung on a word goal and, when
+   it fails, the array/METIS fallback; a goal without words declines. *)
+fun z3_bv_th_lemma_basic_branch_contract () =
 let
-  val diagnostic = SmtResource.term_size_diagnostic_for
-    "BitVector" "injected-outer-handler"
-    (SmtResource.max_bv_replay_term_nodes + 1)
-  val gate =
-    (SmtResource.check_term_size_for "BitVector" "injected-outer-handler"
-       (SmtResource.max_bv_replay_term_nodes + 1);
-     die "FAIL: injected outer-handler gate did not fire")
-    handle Feedback.HOL_ERR holerr => holerr
-  fun check_handler (label, handler) =
-    let
-      val fallback_called = ref false
-      val propagated =
-        (handler
-           (fn () => raise Feedback.HOL_ERR gate)
-           (fn () => fallback_called := true) ();
-         die ("FAIL: " ^ label ^ " consumed its recursive resource gate"))
-        handle Feedback.HOL_ERR holerr => holerr
-    in
-      assert (not (!fallback_called),
-        label ^ " executed a later outer rewrite rung after a resource gate");
-      assert (SmtResource.is_resource_gate propagated,
-        label ^ " lost the recursive resource marker");
-      assert (Feedback.message_of propagated = diagnostic,
-        label ^ " changed the recursive resource diagnostic")
-    end
-  val basic_fallback_called = ref false
-  val basic_propagated =
-    (Z3_ProofReplay.bv_th_lemma_basic_branch_for_test
-       (fn _ => raise Feedback.HOL_ERR gate)
-       (fn _ =>
-         (basic_fallback_called := true; Thm.REFL boolSyntax.T))
-       (fn _ =>
-         (basic_fallback_called := true; Thm.REFL boolSyntax.T))
-       ``(resource_outer_x :word8) = resource_outer_x``;
-     die "FAIL: basic BV branch consumed its resource gate")
-    handle Feedback.HOL_ERR holerr => holerr
+  val refusal = Feedback.mk_HOL_ERR "Unittest" "basic-branch"
+    "injected BV rung refusal"
+  val word_target = ``(resource_outer_x :word8) = resource_outer_x``
+  val bool_target = ``resource_outer_p \/ ~resource_outer_p``
+  val fallback_called = ref false
+  val declined = ref false
+  val fallback = Z3_ProofReplay.bv_th_lemma_basic_branch_for_test
+    (fn _ => raise refusal)
+    (fn _ => (declined := true; Thm.REFL boolSyntax.F))
+    (fn _ => (fallback_called := true; Thm.REFL boolSyntax.T))
+    word_target
+  val decline = Z3_ProofReplay.bv_th_lemma_basic_branch_for_test
+    (fn _ => raise Fail "BV rung ran on a goal without words")
+    (fn _ => Thm.REFL boolSyntax.F)
+    (fn _ => raise Fail "fallback ran on a goal without words")
+    bool_target
 in
-  assert (not (!basic_fallback_called),
-    "basic BV branch called array/METIS fallback after a resource gate");
-  assert (SmtResource.is_resource_gate basic_propagated,
-    "basic BV branch lost the resource marker");
-  assert (Feedback.message_of basic_propagated = diagnostic,
-    "basic BV branch changed the resource diagnostic");
-  check_handler
-    ("recursive handler", Z3_ProofReplay.recursive_rewrite_outer_for_test)
+  assert (!fallback_called andalso not (!declined) andalso
+      Thm.concl fallback ~~ boolSyntax.mk_eq (boolSyntax.T, boolSyntax.T),
+    "basic BV branch did not reach its fallback after a BV refusal");
+  assert (Thm.concl decline ~~ boolSyntax.mk_eq (boolSyntax.F, boolSyntax.F),
+    "basic BV branch did not decline a goal without words")
 end
 
 fun cpc_next_fp_contract () =
 let
   datatype outcome = Value of int | Raised of exn
   fun run f = Value (f ()) handle e => Raised e
-  fun gate_error label =
-    (SmtResource.check_term_size_for "BitVector" label
-       (SmtResource.max_bv_replay_term_nodes + 1);
-     die "FAIL: next_fp test gate did not fire")
-    handle Feedback.HOL_ERR holerr => holerr
-  val first_gate = gate_error "next-fp-first"
-  val second_gate = gate_error "next-fp-second"
   val ordinary =
     (raise Feedback.mk_HOL_ERR "Unittest" "next_fp" "ordinary")
     handle Feedback.HOL_ERR holerr => holerr
@@ -22534,16 +22432,6 @@ let
      | Raised _ => die ("FAIL: " ^ label ^ " raised");
      assert (calls = expected_calls,
        label ^ " called the continuation the wrong number of times"))
-  fun expect_holerr label (outcome, calls) expected expected_calls =
-    (case outcome of
-       Raised (Feedback.HOL_ERR holerr) =>
-         assert (Feedback.message_of holerr = Feedback.message_of expected
-                 andalso SmtResource.is_resource_gate holerr =
-                         SmtResource.is_resource_gate expected,
-           label ^ " raised a different HOL_ERR")
-     | _ => die ("FAIL: " ^ label ^ " did not raise the expected HOL_ERR");
-     assert (calls = expected_calls,
-       label ^ " called the continuation the wrong number of times"))
   fun expect_exn label (outcome, calls) matches expected_calls =
     (case outcome of
        Raised e =>
@@ -22552,34 +22440,19 @@ let
      assert (calls = expected_calls,
        label ^ " called the continuation the wrong number of times"))
 in
-  assert (SmtResource.is_resource_gate first_gate andalso
-          SmtResource.is_resource_gate second_gate andalso
-          not (SmtResource.is_resource_gate ordinary) andalso
-          Feedback.message_of first_gate <> Feedback.message_of second_gate,
-    "next_fp test fixtures are not distinct gates and an ordinary error");
   expect_value "success" (trial (value 1) (value 2)) 1 0;
   expect_value "ordinary error"
     (trial (fail (Feedback.HOL_ERR ordinary)) (value 2)) 2 1;
   expect_value "declined" (trial (fail declined) (value 2)) 2 1;
-  expect_value "gate then success"
-    (trial (fail (Feedback.HOL_ERR first_gate)) (value 2)) 2 1;
-  expect_holerr "gate then ordinary error"
-    (trial (fail (Feedback.HOL_ERR first_gate))
-       (fail (Feedback.HOL_ERR ordinary)))
-    first_gate 1;
-  expect_holerr "gate then another gate"
-    (trial (fail (Feedback.HOL_ERR first_gate))
-       (fail (Feedback.HOL_ERR second_gate)))
-    first_gate 1;
-  expect_exn "gate then Interrupt"
-    (trial (fail (Feedback.HOL_ERR first_gate)) (fail Interrupt))
+  expect_exn "ordinary error then Interrupt"
+    (trial (fail (Feedback.HOL_ERR ordinary)) (fail Interrupt))
     (fn Interrupt => true | _ => false) 1;
-  expect_exn "gate then timeout"
-    (trial (fail (Feedback.HOL_ERR first_gate))
+  expect_exn "ordinary error then timeout"
+    (trial (fail (Feedback.HOL_ERR ordinary))
        (fail (Timeout.TIMEOUT Time.zeroTime)))
     (fn Timeout.TIMEOUT _ => true | _ => false) 1;
-  expect_exn "gate then Declined"
-    (trial (fail (Feedback.HOL_ERR first_gate)) (fail declined))
+  expect_exn "ordinary error then Declined"
+    (trial (fail (Feedback.HOL_ERR ordinary)) (fail declined))
     (fn SmtFpGraph.Declined _ => true | _ => false) 1;
   expect_exn "Interrupt in prover"
     (trial (fail Interrupt) (value 2))
@@ -22775,21 +22648,6 @@ let
   val _ = assert (!lowered_pre_bblast_calls = 1 andalso
       profile_call_count word_rung = 1,
     "lowered binder decline did not retain its BBLAST fallback")
-  val () = Profile.reset_all ()
-  val lowered_gate =
-    ((ignore
-        (Z3_ProofReplay.bv_rewrite_lowered_with_pre_bblast_for_test
-          (fn _ =>
-            (SmtResource.check_term_size_for "BitVector"
-               "pre-BBLAST-fixture"
-               (SmtResource.max_bv_replay_term_nodes + 1);
-             Thm.ASSUME lowered)) lowered);
-      NONE)
-     handle Feedback.HOL_ERR holerr => SOME holerr)
-  val _ = assert (Option.isSome lowered_gate andalso
-      SmtResource.is_resource_gate (Option.valOf lowered_gate) andalso
-      profile_call_count word_rung = 0,
-    "lowered pre-BBLAST resource gate did not remain terminal")
   val mismatch = boolSyntax.mk_eq
     (boolSyntax.mk_conj (left_atom, seq_atom),
      boolSyntax.mk_disj (boolSyntax.F, boolSyntax.F))
@@ -24540,21 +24398,6 @@ let
     end
 in List.app check cases end
 
-fun cpc_word_rewrite_resource_gate () =
-let
-  val proof = parse_cpc_proof_string
-    ("((declare-const x (_ BitVec 8)) (define @t0 () x) " ^
-     String.concat (List.tabulate (21, fn index =>
-       let val previous = "@t" ^ Int.toString index
-       in "(define @t" ^ Int.toString (index + 1) ^ " () (bvadd " ^
-          previous ^ " " ^ previous ^ ")) " end)) ^
-     "(step @out :rule bv-extract-whole :args (@t21 7)))")
-in
-  expect_hol_error_contains "oversized word rewrite"
-    "feature=resource-gate:BitVector:word-rewrite"
-    (fn () => ignore (CPC_ProofReplay.replay_root_for_test proof))
-end
-
 fun cpc_word_rewrite_rejects_bad_endpoint () =
   expect_hol_error_contains "constant shift rejects wrong endpoint"
     "incorrect constant-shift extraction endpoint"
@@ -25295,9 +25138,10 @@ in
     "word-circuit def-axiom bypassed checked word and SAT replay")
 end
 
-fun z3_def_axiom_skeleton_resource_gate_ordering () =
+fun z3_def_axiom_skeleton_size_ordering () =
 let
-  val atom_count = SmtResource.max_skeleton_replay_dag_nodes div 3 + 1
+  val maximum = SmtResource.max_skeleton_replay_dag_nodes
+  val atom_count = maximum div 3 + 1
   val atoms = List.tabulate (atom_count,
     fn index => boolSyntax.mk_eq
       (Term.mk_var
@@ -25307,7 +25151,7 @@ let
   val target = boolSyntax.mk_disj
     (boolSyntax.mk_neg conjunction, List.hd atoms)
   val full_measure_called = ref false
-  val admission_gate =
+  val admission_refusal =
     (ignore (Z3_ProofReplay.admitted_def_axiom_measure_for_test
       (fn term =>
         (full_measure_called := true; SmtResource.term_measure term))
@@ -25315,24 +25159,20 @@ let
      die "FAIL: oversized def-axiom passed bounded admission")
     handle Feedback.HOL_ERR holerr => holerr
   val () = assert
-    (SmtResource.is_resource_gate admission_gate andalso
+    (is_limit_error "admitted_def_axiom_measure" (more_than_nodes maximum)
+       admission_refusal andalso
      not (!full_measure_called),
-     "oversized def-axiom ran full measurement before its bounded gate")
+     "oversized def-axiom ran full measurement before its bounded check")
   val () = Profile.reset_all ()
-  val gate =
-    (ignore (Z3_ProofReplay.def_axiom_for_test target);
-     die "FAIL: oversized def-axiom bypassed the skeleton resource gate")
-    handle Feedback.HOL_ERR holerr => holerr
+  val theorem = Z3_ProofReplay.def_axiom_for_test target
 in
-  assert (SmtResource.is_resource_gate gate andalso
-      String.isSubstring "resource-gate:Skeleton:z3-def-axiom"
-        (Feedback.message_of gate),
-    "oversized def-axiom did not preserve the skeleton DAG gate");
+  assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
+    "oversized def-axiom changed its conclusion");
+  check_oracle_tags "oversized def-axiom" theorem;
   assert (profile_call_count "def-axiom(0)(clause-frontier)" = 1 andalso
       profile_call_count "def-axiom(0)(clause-frontier)_OK" = 0 andalso
-      profile_call_count "def-axiom(1)(bounded)" = 0,
-    "oversized def-axiom did not stop at bounded admission");
-  ()
+      profile_call_count "def-axiom(1)(bounded)_OK" = 0,
+    "oversized def-axiom passed a bounded rung")
 end
 
 fun z3_def_axiom_structural_decline_and_exception_contract () =
@@ -25374,16 +25214,6 @@ let
     ((Z3_ProofReplay.def_axiom_candidate_exception_for_test Interrupt;
       false)
      handle Interrupt => true)
-  val resource =
-    (SmtResource.check_dag_size_for "Skeleton" "candidate-fixture"
-       (SmtResource.max_skeleton_replay_dag_nodes + 1);
-     raise Fail "resource fixture did not gate")
-    handle exn as Feedback.HOL_ERR holerr =>
-      if SmtResource.is_resource_gate holerr then exn else raise exn
-  val resource_propagated =
-    ((Z3_ProofReplay.def_axiom_candidate_exception_for_test resource;
-      false)
-     handle Feedback.HOL_ERR holerr => SmtResource.is_resource_gate holerr)
 in
   assert (declined andalso
       profile_call_count "def-axiom(1a)(conjunction-member)" = 1 andalso
@@ -25395,7 +25225,7 @@ in
     "candidate loop did not continue after its ordinary decline");
   assert (unexpected_propagated andalso unexpected_holerr_propagated andalso
       same_name_holerr_propagated andalso timeout_propagated andalso
-      interrupt_propagated andalso resource_propagated,
+      interrupt_propagated,
     "candidate loop swallowed an unexpected or terminal exception")
 end
 
@@ -25516,31 +25346,6 @@ in
   ()
 end
 
-fun z3_def_axiom_cache_gate_precedes_lookup () =
-let
-  val atom_count = SmtResource.max_skeleton_replay_dag_nodes div 3 + 1
-  val atoms = List.tabulate (atom_count, fn index => boolSyntax.mk_eq
-    (Term.mk_var ("task31_cache_gate_" ^ Int.toString index,
-       intSyntax.int_ty), intSyntax.zero_tm))
-  val conjunction = boolSyntax.list_mk_conj atoms
-  val target = boolSyntax.mk_disj
-    (boolSyntax.mk_neg conjunction, List.hd atoms)
-  val result = Z3_ProofReplay.def_axiom_cache_gate_for_test 8 target
-  val statistics = #statistics result
-in
-  assert (#gated result, "oversized def-axiom did not preserve its gate");
-  assert (#retained_entries result = 0,
-    "gated def-axiom retained proof-local cache state");
-  if Library.no_fastpath () then
-    assert (not (#enabled statistics) andalso #lookups statistics = 0,
-      "no-fastpath gated def-axiom performed cache work")
-  else
-    assert (#enabled statistics andalso #lookups statistics = 0 andalso
-        #hits statistics = 0 andalso #misses statistics = 0 andalso
-        #skeleton_attempts statistics = 0 andalso #entries statistics = 0,
-      "def-axiom cache lookup ran before the configured DAG gate")
-end
-
 fun z3_def_axiom_cache_cleanup_precedence_success () =
 let
   val p = ``task31_cache_cleanup_p:bool``
@@ -25548,18 +25353,11 @@ let
   val target = boolSyntax.mk_eq
     (boolSyntax.mk_conj (p, q), boolSyntax.mk_conj (q, p))
   val timeout = Timeout.TIMEOUT Time.zeroTime
-  val resource =
-    (SmtResource.check_dag_size_for "Skeleton" "cache-cleanup-fixture"
-       (SmtResource.max_skeleton_replay_dag_nodes + 1);
-     Fail "resource fixture did not raise")
-    handle exn => exn
   fun classify action =
     (action (); "none")
     handle Timeout.TIMEOUT _ => "timeout"
          | Interrupt => "interrupt"
-         | Feedback.HOL_ERR holerr =>
-             if SmtResource.is_resource_gate holerr then "resource"
-             else "hol-error"
+         | Feedback.HOL_ERR _ => "hol-error"
          | Fail message => message
          | _ => "other"
   fun with_cleanup cleanup primary () =
@@ -25584,8 +25382,6 @@ let
     (with_cleanup Interrupt (SOME timeout))
   val interrupt_primary = classify
     (with_cleanup timeout (SOME Interrupt))
-  val resource_primary = classify
-    (with_cleanup timeout (SOME resource))
   val fresh = Z3_ProofReplay.def_axiom_cache_sequence_for_test 8 [target]
   val fresh_statistics = #statistics fresh
 in
@@ -25596,8 +25392,7 @@ in
       cleanup_terminal_over_nonterminal = "timeout",
     "terminal cache cleanup exception lost precedence");
   assert (timeout_primary = "timeout" andalso
-      interrupt_primary = "interrupt" andalso
-      resource_primary = "resource",
+      interrupt_primary = "interrupt",
     "terminal replay exception lost precedence during cache cleanup");
   assert (#retained_entries fresh = 0 andalso
       (Library.no_fastpath () orelse
@@ -25796,12 +25591,6 @@ val _ = terminal (Timeout.TIMEOUT Time.zeroTime)
 val _ = terminal Conv.UNCHANGED (fn Conv.UNCHANGED => true | _ => false);
 val _ = terminal (Feedback.mk_HOL_ERR "test" "attempt" "unsupported conversion")
   (fn HOL_ERR _ => true | _ => false);
-val resource = case Exn.capture (fn () => SmtResource.check_term_size
-    "attempt-resource" (SmtResource.max_bitblast_term_nodes + 1)) () of
-    Exn.Exn error => error
-  | _ => raise Fail "resource fixture was not refused";
-val _ = terminal resource
-  (fn HOL_ERR error => SmtResource.is_resource_gate error | _ => false);
 val bad = cache true 8;
 val invalid = ref 0;
 fun bad_schema () = #run bad
@@ -26566,8 +26355,8 @@ let
             aconv body opened,"admitted opener changed native names") end)
         [clash,Term.rename_bvar "q" ``\x:bool. x /\ q``]
     in () end) ()
-  (* Mandatory traversal must retain the original first diagnostic, not
-     the optional cache's admission failure (which can become a miss). *)
+  (* Mandatory traversal must fail with its work limit, not with the
+     optional cache's admission failure (which can become a miss). *)
   val _ = print "TASK28_BOUNDARY mandatory-binder-diagnostic\n"
   val _ = let
     fun shared 0 = Term.mk_var ("review_p",Type.bool)
@@ -26581,16 +26370,15 @@ let
       | Exn.Res _ => raise Fail "oversized raw binder unexpectedly admitted"
     val original = diagnostic
       (fn () => ignore (SmtResource.term_children binder))
-    val message = Feedback.message_of original
-    val _ = assert (String.isSubstring
-      "feature=resource-gate:BitVector:binder-opening" message andalso
-      String.isSubstring "observed=2000001" message,
-      "binder fixture did not reach the original raw-size gate")
+    val _ = assert (is_limit_error "term_children" binder_body_limit original,
+      "binder fixture did not reach the original raw-size limit")
     val context = SmtSkeletonDispatch.new_context
       (fn _ => raise Fail "binder analysis invoked a prover")
     val _ = List.app (fn action =>
       let val detail = diagnostic action in
-        assert (Feedback.message_of detail = message andalso
+        assert (is_limit_error "binder-opening"
+          (more_than_nodes SmtResource.max_bv_replay_term_nodes) detail
+          andalso
           not (SmtSkeletonProve.cache_admission_refusal detail),
           "mandatory binder diagnostic became an optional cache refusal")
       end)
@@ -26605,9 +26393,9 @@ let
       andalso SmtSkeletonProve.new_cache_index 32 binder = NONE,
       "optional binder cache admission no longer becomes a miss")
   in () end
-  (* Exercise dispatch AT its unchanged gate, not only the three-node
+  (* Exercise dispatch AT its unchanged limit, not only the three-node
      symptom: renaming a binder used to add one artificial DAG node. *)
-  val _ = print "TASK28_BOUNDARY original-8192-dispatch-gate\n"
+  val _ = print "TASK28_BOUNDARY original-8192-dispatch-limit\n"
   val _ = let
     val p = Term.mk_var ("metric_gate_0",Type.bool)
     val identity = Term.mk_abs (p,p)
@@ -26628,14 +26416,7 @@ let
       "gate-sized binder fixture changed its original DAG count")
     val context = SmtSkeletonDispatch.new_context
       (fn _ => raise Fail "metric analysis invoked a prover")
-    val _ = ignore (SmtSkeletonDispatch.analyze context target)
-    val _ = assert (((ignore (SmtSkeletonDispatch.analyze context
-        (Term.mk_comb (identity,target)));false)
-      handle HOL_ERR detail => String.isSubstring
-        "resource-gate:Skeleton:general-reduction"
-        (Feedback.message_of detail)),
-      "dispatch no longer rejects the first original excess DAG node")
-  in () end
+  in ignore (SmtSkeletonDispatch.analyze context target) end
   val _ = print "TASK28_BOUNDARY polymorphic-schema\n"
   val _ = within_mutator_seconds 5 (fn () =>
     let
@@ -26690,11 +26471,9 @@ let
     in SmtReplayTermBridge.admit_native "unshared-annotation" term end) ()
   val _ = assert (((SmtReplayTermBridge.admit_native "shared-annotation"
         (Term.mk_var ("oversized_native_annotation",huge));false)
-      handle HOL_ERR detail => String.isSubstring
-        "resource-gate:BitVector:shared-annotation"
-        (Feedback.message_of detail) andalso String.isSubstring
-        "observed=2000001" (Feedback.message_of detail)),
-    "prospective Type summary changed the original unfolded gate")
+      handle HOL_ERR detail => is_limit_error "shared-annotation"
+        (more_than_nodes SmtResource.max_bv_replay_term_nodes) detail),
+    "prospective Type summary changed the original unfolded limit")
   val f = Term.mk_var ("compact_canon_predicate",Type.--> (huge,Type.bool))
   val a = Term.mk_var ("compact_canon_argument",huge)
   val request = Term.mk_comb (f,a)
@@ -26727,9 +26506,8 @@ let
   val deep = Type.--> (Type.alpha,spine 4000 Type.bool)
   val context = SmtSkeletonProve.new_type_admission_context ()
   val _ = #intern context deep
-  val limited = ((ignore (#metadata context deep);false)
-    handle HOL_ERR detail => SmtResource.is_resource_gate detail)
-  val _ = assert (limited,"Type fixture did not exhaust optional metadata")
+  val _ = assert (not (Option.isSome (#metadata context deep)),
+    "Type fixture did not exhaust optional metadata")
   val SmtSkeletonProve.AdmissionTypeNode {id,tree_nodes,...} =
     #full_type context deep
   val _ = assert (tree_nodes = 8003 andalso #type_id context deep = id
@@ -26745,8 +26523,11 @@ let
       val x = Term.mk_var ("fallback_diagnostic",spine 4000 (product 21))
       val term = Term.mk_abs (x,x)
       val context = SmtSkeletonProve.new_type_admission_context ()
-    in expect_hol_error_contains "metadata fallback diagnostic"
-      "observed=2097151" (fn () => ignore (#raw_size context 16 term))
+    in
+      assert ((ignore (#raw_size context 16 term); false)
+        handle HOL_ERR detail => is_limit_error "skeleton-type-work"
+          (more_than_nodes SmtResource.max_bv_replay_term_nodes) detail,
+        "metadata fallback diagnostic changed")
     end) ()
 in () end
 
@@ -26986,7 +26767,7 @@ let
     ((ignore (SmtSkeletonProve.build_cnf_graph_mode reduce guarded);
       raise Fail "polarity simplification bypassed source Type admission")
      handle Feedback.HOL_ERR error =>
-       if SmtResource.is_resource_gate error then error
+       if SmtResource.is_limit error then error
        else raise Feedback.HOL_ERR error)
   val original = refusal false
   val simplified = refusal true
@@ -26994,7 +26775,7 @@ in
   assert (Feedback.message_of original = Feedback.message_of simplified
       andalso Feedback.top_structure_of original =
         Feedback.top_structure_of simplified,
-    "polarity simplification changed the first Type resource diagnostic")
+    "polarity simplification changed the first Type work-limit failure")
 end
 
 fun skeleton_typed_cnf_graph_success () =
@@ -27121,9 +26902,8 @@ let
         (typed_identity "task30_cnf_large_x" (shared_product 21))
         (typed_identity "task30_cnf_large_y" (shared_product 21)); false)
      handle Feedback.HOL_ERR error =>
-       Feedback.top_structure_of error = "SmtResource" andalso
-       String.isSubstring "resource-gate:BitVector:skeleton-type-work"
-         (Feedback.message_of error))
+       is_limit_error "skeleton-type-work"
+         (more_than_nodes SmtResource.max_bv_replay_term_nodes) error)
   fun nested_clash_atom suffix =
     let
       val left_type = shared_product 21
@@ -27146,9 +26926,8 @@ let
     ((SmtSkeletonProve.bounded_nodewise_equality 64
         (nested_clash_atom "left") (nested_clash_atom "right"); false)
      handle Feedback.HOL_ERR error =>
-       Feedback.top_structure_of error = "SmtResource" andalso
-       String.isSubstring "resource-gate:BitVector:skeleton-type-work"
-         (Feedback.message_of error))
+       is_limit_error "skeleton-type-work"
+         (more_than_nodes SmtResource.max_bv_replay_term_nodes) error)
   (* Independent exponentially unfolded DAGs must align nodewise, even
      when bounded routing sees the same prefix on a late mismatch. *)
   val independent_left = shared_sum 80
@@ -27179,9 +26958,8 @@ let
         (typed_identity "task21_small_left" Type.bool)
         (typed_identity "task21_large_right" (shared_product 21)); false)
      handle Feedback.HOL_ERR error =>
-       Feedback.top_structure_of error = "SmtResource" andalso
-       String.isSubstring "resource-gate:BitVector:skeleton-type-work"
-         (Feedback.message_of error))
+       is_limit_error "skeleton-type-work"
+         (more_than_nodes SmtResource.max_bv_replay_term_nodes) error)
 in
   assert (asymmetric_type_rejected,
     "right binder bypassed independent type-work admission");
@@ -27229,7 +27007,7 @@ in
       (boolSyntax.rhs (Thm.concl small_alpha)),
     "small typed alpha transport failed");
   assert (type_rejected,
-    "shared abstraction type work bypassed resource admission");
+    "shared abstraction type work bypassed its work limit");
   assert (nested_type_rejected,
     "nested abstraction opened before shared type-work admission")
 end
@@ -27259,11 +27037,9 @@ let
     assert (((ignore (SmtSkeletonProve.bounded_nodewise_equality 16
         left right); false)
       handle Feedback.HOL_ERR error =>
-        Feedback.top_structure_of error = "SmtResource" andalso
-        String.isSubstring "resource-gate:BitVector:skeleton-type-work"
-          (Feedback.message_of error) andalso
-        String.isSubstring "observed=2097151"
-          (Feedback.message_of error)), label ^ " bypassed type admission")
+        is_limit_error "skeleton-type-work"
+          (more_than_nodes SmtResource.max_bv_replay_term_nodes) error),
+      label ^ " bypassed type admission")
   fun leaves (label, make) =
     let
       val left_type = product 21
@@ -27453,8 +27229,7 @@ let
     (fn () =>
       ((ignore (SmtSkeletonProve.build_cnf_graph huge_binder); false)
        handle Feedback.HOL_ERR error =>
-         String.isSubstring "skeleton-type-work"
-           (Feedback.message_of error))) ()
+         Feedback.top_function_of error = "skeleton-type-work")) ()
   val _ = assert (graph_rejected, "graph binder preflight skipped Type work")
   val consume = Term.mk_var ("task21_consume_binder",
     Term.type_of huge_binder --> Type.bool)
@@ -27839,18 +27614,11 @@ end
 fun z3_e0_diagnostic_exception_precedence_success () =
 let
   val timeout = Timeout.TIMEOUT Time.zeroTime
-  val resource =
-    (SmtResource.check_dag_size_for "Skeleton" "precedence-fixture"
-       (SmtResource.max_skeleton_replay_dag_nodes + 1);
-     Fail "resource fixture did not raise")
-    handle exn => exn
   fun classify action =
     (action (); "none")
     handle Timeout.TIMEOUT _ => "timeout"
          | Interrupt => "interrupt"
-         | Feedback.HOL_ERR holerr =>
-             if SmtResource.is_resource_gate holerr then "resource"
-             else "hol-error"
+         | Feedback.HOL_ERR _ => "hol-error"
          | Fail _ => "fail"
          | _ => "other"
   fun with_hook site secondary action =
@@ -27880,9 +27648,6 @@ let
   val capture_terminal_wins = classify (fn () =>
     with_hook "capture-skeleton-obligation" timeout
       (captured (Fail "primary")))
-  val capture_primary_terminal = classify (fn () =>
-    with_hook "capture-skeleton-obligation" timeout
-      (captured resource))
   val file_capture_terminal_wins = classify (fn () =>
     with_hook "z3-capture-refusal" timeout
       (fn () => Z3.capture_diagnostic_precedence_for_test
@@ -27929,7 +27694,6 @@ in
     "secondary terminal diagnostic exception did not take precedence");
   assert (finish_primary_terminal = "timeout" andalso
       snapshot_primary_terminal = "timeout" andalso
-      capture_primary_terminal = "resource" andalso
       file_capture_primary_terminal = "timeout" andalso
       generic_primary_terminal = "timeout" andalso
       close_primary_terminal = "timeout" andalso
@@ -27948,38 +27712,6 @@ in
       Z3_ProofReplay.replay_measurement_state_size_for_test () = 0 andalso
       Z3_ProofReplay.replay_local_structure_count_for_test () = 0,
     "diagnostic exception precedence fixture leaked E0 replay state")
-end
-
-fun z3_e0_replay_measurement_reserved_snapshot_success () =
-let
-  val timed_out =
-    (Z3_ProofReplay.e0_replay_quota_timeout_for_test
-       (Time.fromMilliseconds 20);
-     false)
-    handle Timeout.TIMEOUT _ => true
-  val snapshot = SmtResource.last_e0_replay_snapshot_for_test ()
-  fun rendered_size message =
-    String.size "<<HOL message: " + String.size "HOLSMT_E0 " +
-    String.size message + String.size ">>" + String.size "\n"
-in
-  assert (timed_out,
-    "measurement reserved-snapshot fixture did not time out");
-  case snapshot of
-    SOME message =>
-      assert (String.isSubstring "measurement_enabled=true" message andalso
-          String.isSubstring "def_cache_enabled=false" message andalso
-          String.isSubstring "def_cache_lookups=0" message andalso
-          String.isSubstring "def_attempt_calls_started=2" message andalso
-          String.isSubstring "def_attempt_targets_unique_observed=1"
-            message andalso
-          String.isSubstring
-            "def_attempt_target_repeats_observed_lower_bound=1"
-            message andalso
-          String.isSubstring "cong_calls_started=1" message andalso
-          rendered_size message <= 4096 andalso
-          Z3_ProofReplay.replay_measurement_state_size_for_test () = 0,
-        "bounded aggregate was absent, oversized, or retained terms")
-  | NONE => die "FAIL: measurement reserved snapshot was suppressed"
 end
 
 fun z3_emitted_definition_word_replay_success () =
@@ -28515,12 +28247,11 @@ let
      char_ladder false character other 17)
   val char17_measure = SmtResource.term_measure char17
   val () = assert
-    (#tree_nodes char17_measure >
-       SmtResource.max_term_nodes_for "String" andalso
+    (#tree_nodes char17_measure > 200000 andalso
      #dag_nodes char17_measure <
        SmtResource.max_skeleton_replay_dag_nodes andalso
-     SmtStringProve.check_string_family_admission char17,
-     "authentic char k17 was not admitted by the shared DAG metric")
+     SmtStringProve.has_string_theory_term char17,
+     "authentic char k17 lost its large-tree, small-DAG shape")
   val euro = ``smt_in_re (SmtStr [8364; 8364; 8364])
     (reglan_loop (reglan_to_re (seq_unit 8364)) 2 4)``
   val smile = ``smt_in_re (SmtStr [128578])
@@ -28869,26 +28600,6 @@ let
       (Z3_ProofReplay.skeleton_general_word_branch_for_test
         (fn _ => SmtSkeletonProve.Expanded (Thm.REFL boolSyntax.T))
         no_fallback owner_boundary))
-  val () = expect_hol_error_contains
-    "general reduction resource propagation"
-    "resource-gated: skeleton-replay; limit=dag-size"
-    (fn () => ignore
-      (Z3_ProofReplay.skeleton_general_word_branch_for_test
-        (fn _ =>
-          (SmtResource.check_dag_size_for "Skeleton" "general-reduction"
-             (SmtResource.max_skeleton_replay_dag_nodes + 1);
-           SmtSkeletonProve.Unable))
-        no_fallback owner_boundary))
-  val () = expect_hol_error_contains
-    "arithmetic owner resource propagation"
-    "resource-gated: skeleton-replay; limit=dag-size"
-    (fn () => ignore
-      (Z3_ProofReplay.skeleton_general_arithmetic_branch_for_test
-        (fn _ =>
-          (SmtResource.check_dag_size_for "Skeleton" "general-reduction"
-             (SmtResource.max_skeleton_replay_dag_nodes + 1);
-           boolTheory.TRUTH))
-        no_fallback (atom_tautology symbolic_arithmetic_true)))
   val unable_fallback = ref false
   val _ = Z3_ProofReplay.skeleton_general_word_branch_for_test
     (fn _ => SmtSkeletonProve.Unable)
@@ -28975,31 +28686,20 @@ let
     (SmtSkeletonProve.dag_nodes oversized >
        SmtResource.max_skeleton_replay_dag_nodes,
      "pathological skeleton did not exceed the production DAG budget")
-  val () = timed "resource-rejection" (fn () =>
-    expect_hol_error_contains "general reduction DAG resource gate"
-      "resource-gated: skeleton-replay; limit=dag-size"
+  val () = timed "dag-limit-decline" (fn () =>
+    expect_hol_error_contains "general reduction DAG limit"
+      "general reduction declined"
       (fn () => ignore
         (Z3_ProofReplay.skeleton_general_sequence_for_test [oversized])))
-  val () = timed "full-replay-resource-rejection" (fn () =>
-    expect_hol_error_contains "general reduction full replay resource gate"
-      "resource-gated: skeleton-replay; limit=dag-size"
-      (fn () => ignore (Z3_ProofReplay.replay_root_for_test
-        (mk_proof (Z3_Proof.TH_LEMMA_BASIC
-          (metadata "basic" "task19-hostile-dag", [], oversized))))))
   fun duplicate 0 term = term
     | duplicate remaining term =
         duplicate (remaining - 1) (boolSyntax.mk_conj (term, term))
-  val oversized_nonstring_rewrite = duplicate 17 owned_tautology
-  val string_node_limit = SmtResource.max_term_nodes_for "String"
-  val () = assert
-    (SmtResource.term_nodes_up_to
-       string_node_limit oversized_nonstring_rewrite > string_node_limit,
-     "non-string admission row did not exceed the String node budget")
-  val () = timed "nonstring-skips-string-budget" (fn () =>
-    expect_hol_error_contains "large word rewrite skips String accounting"
+  val large_nonstring_rewrite = duplicate 17 owned_tautology
+  val () = timed "nonstring-skips-string-route" (fn () =>
+    expect_hol_error_contains "large word rewrite skips the String route"
       "no Unicode-string term"
       (fn () => ignore
-        (SmtStringProve.string_rewrite_prove oversized_nonstring_rewrite)))
+        (SmtStringProve.string_rewrite_prove large_nonstring_rewrite)))
 in
   ()
 end
@@ -29367,33 +29067,32 @@ in
   List.app check active_cases
 end
 
-fun z3_arith_bv_fallback_resource_gate_propagates () =
+(* An arithmetic failure on a goal with words goes to the BV fallback;
+   on a goal without words it stays the arithmetic failure. *)
+fun z3_arith_bv_fallback_routes_word_goals () =
 let
+  val failure = Feedback.mk_HOL_ERR "Unittest" "arith-tagged-bv"
+    "injected arithmetic failure"
+  val holerr = (raise failure) handle Feedback.HOL_ERR holerr => holerr
   val fallback_called = ref false
-  val over_limit = SmtResource.max_bv_replay_term_nodes + 1
-  val expected = SmtResource.term_size_diagnostic_for
-    "BitVector" "arith-tagged-bv" over_limit
-  val gate =
-    (SmtResource.check_term_size_for
-       "BitVector" "arith-tagged-bv" over_limit;
-     die "FAIL: arith-tagged BV resource probe did not gate")
-    handle Feedback.HOL_ERR holerr => holerr
+  val word_result = Z3_ProofReplay.arith_bv_fallback_for_test
+    ``(x :word8) = x``
+    (fn _ => (fallback_called := true; boolTheory.TRUTH)) holerr
   val propagated =
-    ((ignore (Z3_ProofReplay.arith_bv_fallback_for_test
-       ``(x :word8) = x``
-       (fn _ => (fallback_called := true; boolTheory.TRUTH)) gate);
+    ((ignore (Z3_ProofReplay.arith_bv_fallback_for_test ``(n :num) = n``
+       (fn _ => raise Fail "BV fallback ran on a goal without words")
+       holerr);
       NONE)
      handle Feedback.HOL_ERR holerr => SOME holerr)
 in
+  assert (!fallback_called andalso
+      Thm.concl word_result ~~ Thm.concl boolTheory.TRUTH,
+    "arith-tagged BV router did not reach BBLAST on a word goal");
   case propagated of
-    NONE => die "FAIL: arith-tagged BV router swallowed a resource gate"
+    NONE => die "FAIL: arith-tagged BV router swallowed a non-word failure"
   | SOME holerr =>
-      (assert (SmtResource.is_resource_gate holerr,
-        "arith-tagged BV router changed the resource error class");
-       assert (Feedback.message_of holerr = expected,
-        "arith-tagged BV router changed the resource diagnostic");
-       assert (not (!fallback_called),
-        "arith-tagged BV router called BBLAST after a resource gate"))
+      assert (Feedback.message_of holerr = "injected arithmetic failure",
+        "arith-tagged BV router changed a non-word failure")
 end
 
 fun z3_th_lemma_basic_unsupported_diagnostic () =
@@ -30651,8 +30350,8 @@ let
       check_oracle_tags name theorem
     end
   (* Every nonzero factor is split into its two signs, so a product of
-     squares of many nonzero factors must be refused before the 2^n sign
-     assignments are expanded. *)
+     squares of n nonzero factors builds 2^n sign cases; nine squares
+     still derive quickly. *)
   val derive = CPC_ProofReplay.derive_arith_mult_sign_for_test
   fun squares n =
     let
@@ -30663,42 +30362,29 @@ let
       val product = List.foldl (fn (v, acc) => ``^acc * ^v * ^v``)
         (let val v = hd vs in ``^v * ^v`` end) (tl vs)
     in (factors, product) end
-  (* Refused with the expected diagnostic, not some other replay error. *)
-  fun refused_with diagnostic f x =
-    (f x; false) handle HOL_ERR e =>
-      String.isSubstring diagnostic (Feedback.message_of e)
-  val too_many = "too many nonzero factors to split"
-  val sign_open = "a nonzero factor leaves the product's sign open"
-  val refused = refused_with too_many derive
-  val (factors8, product8) = squares 8
-  (* A nonzero conjunct absent from the product is not split, so eight
-     squares stay within the limit next to it. *)
-  val factors8unused = ``~((w:int) = 0) /\ ^factors8``
   val (factors9, product9) = squares 9
-  (* Past the split limit replay fails closed instead of searching for a
-     sign: a negative factor times nine nonzero squares is refused. *)
+  (* A nonzero conjunct absent from the product is not split. *)
+  val factors9unused = ``~((w:int) = 0) /\ ^factors9``
   val (factors9neg, product9neg) =
     let val x = ``x:int``
     in (``^x < 0 /\ ^factors9``, ``^x * ^product9``) end
-  fun replay_refused (factors, product) =
-    refused_with too_many sign [factors, product]
   val cube_factor = ``~((x:int) = 0)``
   val cube_product = ``(x:int) * x * x``
 in
   List.app check cases;
-  assert (Thm.concl (derive (factors8, product8)) ~~
-            ``^factors8 ==> ^product8 > 0``,
-    "eight nonzero squares were not derived");
-  assert (Thm.concl (derive (factors8unused, product8)) ~~
-            ``^factors8unused ==> ^product8 > 0``,
+  assert (Thm.concl (derive (factors9, product9)) ~~
+            ``^factors9 ==> ^product9 > 0``,
+    "nine nonzero squares were not derived");
+  assert (Thm.concl (derive (factors9unused, product9)) ~~
+            ``^factors9unused ==> ^product9 > 0``,
     "an unused nonzero factor was split");
-  assert (refused (factors9, product9),
-    "nine nonzero squares were split");
-  assert (replay_refused (factors9, product9),
-    "nine nonzero squares were replayed");
-  assert (replay_refused (factors9neg, product9neg),
-    "a negative factor times nine nonzero squares was replayed");
-  assert (refused_with sign_open derive (cube_factor, cube_product),
+  check ("nine nonzero squares", factors9, product9,
+    ``^factors9 ==> ^product9 > 0``);
+  check ("a negative factor times nine nonzero squares",
+    factors9neg, product9neg, ``^factors9neg ==> ^product9neg < 0``);
+  assert ((derive (cube_factor, cube_product); false)
+      handle HOL_ERR e => Feedback.message_of e =
+        "a nonzero factor leaves the product's sign open",
     "a nonzero cube was derived");
   assert (profile_call_count "CPC(rung:arith/cases)" = 0,
     "arith_mult_sign was routed to arithmetic search")
@@ -31159,7 +30845,7 @@ fun bag_prove_ladder_rungs_success () =
        handle Feedback.HOL_ERR holerr => Feedback.message_of holerr
    in
      assert (contains "unsupported bag encoding shape" message,
-       "non-Bag goal did not bypass the Bag resource gate: " ^ message)
+       "non-Bag goal did not bypass the Bag size limit: " ^ message)
    end)
 
 fun z3_bag_captured_shapes_replay_success () =
@@ -32635,10 +32321,7 @@ let
   val char_calls = ref 0
   val assume_calls = ref 0
   fun forbidden_char_domain _ =
-    (domain_calls := !domain_calls + 1;
-     SmtResource.check_dag_size_with_limit
-       "String" "open-hypothesis" maximum (maximum + 1);
-     false)
+    (domain_calls := !domain_calls + 1; false)
   fun char_prove term =
     (char_calls := !char_calls + 1; Thm.ASSUME term)
   fun assume term =
@@ -32656,37 +32339,6 @@ in
   assert (List.exists (Term.aconv target) (Thm.hyp theorem),
     "large open hypothesis was not retained as an assumption");
   check_oracle_tags "large open hypothesis" theorem
-end
-
-fun z3_closed_ground_char_hypothesis_resource_gate () =
-let
-  val maximum = SmtResource.max_skeleton_replay_dag_nodes
-  val expected = SmtResource.dag_size_diagnostic_with_limit
-    "String" "ground-char-route-probe" maximum (maximum + 1)
-  val gate =
-    (SmtResource.check_dag_size_with_limit
-       "String" "ground-char-route-probe" maximum (maximum + 1);
-     die "FAIL: ground-character route probe did not gate")
-    handle Feedback.HOL_ERR holerr => holerr
-  val fallback_called = ref false
-  val propagated =
-    ((ignore (Z3_ProofReplay.hypothesis_theorem_with_for_test
-        (fn _ => false) (fn _ => true)
-        (fn _ => raise Feedback.HOL_ERR gate)
-        (fn term => (fallback_called := true; Thm.ASSUME term))
-        boolSyntax.T);
-      NONE)
-     handle Feedback.HOL_ERR holerr => SOME holerr)
-in
-  case propagated of
-    NONE => die "FAIL: ground-character hypothesis swallowed a resource gate"
-  | SOME holerr =>
-      (assert (SmtResource.is_resource_gate holerr,
-         "ground-character hypothesis changed the resource exception class");
-       assert (Feedback.message_of holerr = expected,
-         "ground-character hypothesis changed the resource diagnostic");
-       assert (not (!fallback_called),
-         "ground-character hypothesis assumed a gated character fact"))
 end
 
 fun z3_rewrite_datatype_rung_replay_success () =
@@ -32804,7 +32456,7 @@ in
   ()
 end
 
-fun string_rewrite_symbolic_resource_diagnostic () =
+fun string_rewrite_family_order_success () =
 let
   val concat = ``smtstr_concat``
   fun nest 0 acc = acc
@@ -32829,12 +32481,12 @@ let
     (SmtResource.max_skeleton_replay_dag_nodes div 2 + 1) []
   val early_string_wrapper = balanced_conjunction
     (string_atom :: wrapper_variables)
-  val oversized_wrapper = balanced_conjunction
+  val late_string_wrapper = balanced_conjunction
     (wrapper_variables @ [string_atom])
   val early_rewrite_target = boolSyntax.mk_eq
     (early_string_wrapper, early_string_wrapper)
   val late_rewrite_target = boolSyntax.mk_eq
-    (oversized_wrapper, oversized_wrapper)
+    (late_string_wrapper, late_string_wrapper)
   val large_nonfamily = balanced_conjunction wrapper_variables
   val deep_string_atom =
     ``~char_bit 0 (w2n (0w : 18 word))``
@@ -32856,42 +32508,15 @@ let
   val oversized_array = boolSyntax.mk_eq
     (Term.mk_abs (array_index, nest_add 70000 array_index),
      ``array_budget_a:int->int``)
-  fun replay proofterm =
-    let
-      val initial = Z3_Proof.empty_proof "4.11.2"
-      val steps = Redblackmap.insert
-        (Z3_Proof.proof_steps initial, 0, proofterm)
-    in
-      Z3_ProofReplay.replay_root_for_test
-        (Z3_Proof.update_proof_steps initial steps)
-    end
-  val seq_metadata = Z3_Proof.mk_th_lemma_metadata ("seq", NONE, [])
-  val char_metadata = Z3_Proof.mk_th_lemma_metadata ("char", NONE, [])
-  fun tree_diagnostic category case_id =
-    SmtResource.term_size_diagnostic_for category case_id
-      (SmtResource.max_bitblast_term_nodes + 1)
-  val string_dag_maximum = SmtResource.max_skeleton_replay_dag_nodes
-  val string_dag_diagnostic =
-    SmtResource.dag_size_diagnostic_with_limit
-      "String" "family-admission"
-      string_dag_maximum (string_dag_maximum + 1)
   val () = assert
-    (SmtResource.dag_nodes oversized_wrapper > string_dag_maximum andalso
-     SmtResource.dag_nodes oversized_wrapper <
-       SmtResource.max_term_nodes_for "String",
-     "String wrapper fixture did not lie strictly between its two caps")
-  val () = assert
-    (SmtStringProve.check_string_family_admission early_string_wrapper,
-     "early String family node was not admitted before the DAG cap")
-  val () = assert
-    (not (SmtStringProve.check_string_family_admission large_nonfamily),
+    (not (SmtStringProve.has_string_theory_term large_nonfamily),
      "large genuine non-String DAG did not decline normally")
   val () = assert
-    (SmtStringProve.check_string_family_admission deep_shared_target,
+    (SmtStringProve.has_string_theory_term deep_shared_target,
      "deep shared String DAG was not admitted iteratively")
   val () = assert
     (SmtStringProve.has_string_theory_term early_string_wrapper andalso
-     SmtStringProve.has_string_theory_term oversized_wrapper,
+     SmtStringProve.has_string_theory_term late_string_wrapper,
      "generic String classification changed with early/late family order")
   val early_rewrite = SmtStringProve.string_rewrite_prove
     early_rewrite_target
@@ -32903,66 +32528,36 @@ let
     ("early generic String rewrite", early_rewrite, early_rewrite_target)
   val () = assert_concl_alpha
     ("late generic String rewrite", late_rewrite, late_rewrite_target)
-  fun expect_gate label expected prove target =
+  val size_message = more_than_nodes SmtResource.max_bitblast_term_nodes
+  fun expect_refusal label function prove target =
     (ignore (prove target);
-     die ("FAIL: " ^ label ^ " did not resource-gate"))
+     die ("FAIL: " ^ label ^ " admitted an oversized goal"))
     handle Feedback.HOL_ERR holerr =>
-      (
-        assert (SmtResource.is_resource_gate holerr,
-          label ^ " was relabelled as an ordinary unsupported rung");
-        assert (Feedback.message_of holerr = expected,
-          label ^ " changed its explicit budget diagnostic: " ^
-          Feedback.message_of holerr))
+      assert (is_limit_error function size_message holerr,
+        label ^ " changed its size refusal: " ^
+        Feedback.message_of holerr)
 in
   (* Admission is checked before theory-specific budgets: these genuine
-     families still gate, while the end-to-end String rows below prove that
-     the same rungs decline the oversized String target without preemption. *)
-  expect_gate "native Sequence family" (tree_diagnostic "Sequence" "seq")
+     families still decline past their size limits. *)
+  expect_refusal "native Sequence family" "seq"
     SmtSeqProve.seq_prove oversized_seq;
-  expect_gate "native Array family"
-    (tree_diagnostic "Array" "array-replay")
+  expect_refusal "native Array family" "array-replay"
     SmtArrayProve.array_prove oversized_array;
-  expect_gate "shared String symbolic rung"
-    (tree_diagnostic "String" "symbolic")
+  expect_refusal "shared String symbolic rung" "symbolic"
     SmtStringProve.symbolic_string_prove oversized;
-  expect_gate "String rewrite entry" (tree_diagnostic "String" "rewrite")
-    SmtStringProve.string_rewrite_prove oversized;
-  expect_gate "Z3 String rewrite replay"
-    (tree_diagnostic "String" "rewrite")
-    (fn target => replay (Z3_Proof.REWRITE target)) oversized;
-  expect_gate "Z3 String th-lemma replay" string_dag_diagnostic
-    (fn target => replay
-      (Z3_Proof.TH_LEMMA_SEQ (seq_metadata, [], target))) oversized_wrapper;
-  expect_gate "Z3 Character th-lemma replay" string_dag_diagnostic
-    (fn target => replay
-      (Z3_Proof.TH_LEMMA_CHAR (char_metadata, [], target))) oversized_wrapper
+  expect_refusal "String rewrite entry" "rewrite"
+    SmtStringProve.string_rewrite_prove oversized
 end
 
-fun z3_string_th_lemma_gate_hoist_success () =
+fun z3_string_th_lemma_dag_limit_success () =
 let
   val maximum = SmtResource.max_skeleton_replay_dag_nodes
-  fun check_gate label expected run fallback_called =
-    let
-      val propagated =
-        ((run (); NONE)
-         handle Feedback.HOL_ERR holerr => SOME holerr)
-    in
-      case propagated of
-        NONE => die ("FAIL: " ^ label ^ " swallowed a resource gate")
-      | SOME holerr =>
-          (assert (SmtResource.is_resource_gate holerr,
-             label ^ " changed the resource exception class");
-           assert (Feedback.message_of holerr = expected,
-             label ^ " changed the resource diagnostic");
-           assert (not (!fallback_called),
-             label ^ " entered a later route after the resource gate"))
-    end
-  val () = check_gate "DAG size check"
-    (SmtResource.dag_size_diagnostic_with_limit
-       "String" "task21-route-probe" maximum (maximum + 1))
-    (fn () => SmtResource.check_dag_size_with_limit
-       "String" "task21-route-probe" maximum (maximum + 1))
-    (ref false)
+  fun check_refusal label run =
+    (run (); die ("FAIL: " ^ label ^ " admitted an oversized DAG"))
+    handle Feedback.HOL_ERR holerr =>
+      assert (is_limit_error "char-family-admission"
+          (more_than_nodes maximum) holerr,
+        label ^ " changed its DAG-limit refusal")
   fun char_bit index character =
     ``char_bit ^(numSyntax.mk_numeral (Arbnum.fromInt index))
         (w2n ^character)``
@@ -33011,42 +32606,27 @@ let
         balanced_conjunction (pair_conjunctions terms [])
   val oversized_no_match = balanced_conjunction
     (no_match_atoms (maximum + 32) [])
-  val char_admission_expected =
-    SmtResource.dag_size_diagnostic_with_limit
-      "String" "char-family-admission" maximum (maximum + 1)
-  val char_admission_fallback = ref false
-  val () = check_gate "Character family admission"
-    char_admission_expected
-    (fn () => ignore (SmtResource.or_else
-      (fn () => ignore
-        (SmtStringProve.char_word_expansion_domain oversized_shared))
-      (fn () => char_admission_fallback := true)))
-    char_admission_fallback
-  val no_match_fallback = ref false
-  val () = check_gate "Character no-match admission"
-    char_admission_expected
-    (fn () => ignore (SmtResource.or_else
-      (fn () => ignore
-        (SmtStringProve.char_word_expansion_domain oversized_no_match))
-      (fn () => no_match_fallback := true)))
-    no_match_fallback
+  val () = check_refusal "Character family admission"
+    (fn () => ignore
+      (SmtStringProve.char_word_expansion_domain oversized_shared))
+  val () = check_refusal "Character no-match admission"
+    (fn () => ignore
+      (SmtStringProve.char_word_expansion_domain oversized_no_match))
   val applicability_calls = ref 0
-  val () = check_gate "Character pre-applicability admission"
-    char_admission_expected
+  val () = check_refusal "Character pre-applicability admission"
     (fn () => ignore
       (SmtStringProve.char_word_expansion_domain_scan
         (fn _ =>
           (applicability_calls := !applicability_calls + 1;
            false)) oversized_no_match))
-    (ref false)
   val () = assert (!applicability_calls = maximum,
     "character family cap did not precede applicability at the next node")
   val measure = SmtResource.term_measure heldout
   val () = assert
     (#tree_nodes measure > maximum andalso #dag_nodes measure < maximum,
      "held-out char k16 did not distinguish tree and DAG admission")
-  val () = assert (SmtStringProve.check_string_family_admission heldout,
-    "held-out char k16 failed DAG family admission")
+  val () = assert (SmtStringProve.has_string_theory_term heldout,
+    "held-out char k16 failed String family classification")
   val metadata = Z3_Proof.mk_th_lemma_metadata
     ("char", SOME "lemma", ["task21-char16"])
   val initial = Z3_Proof.empty_proof "4.11.2"
@@ -33178,8 +32758,8 @@ in
   (ignore (SmtFpProve.symbolic_arithmetic_prove mutated);
    die "FAIL: fp(6) proved a mutated add-circuit equation")
   handle Feedback.HOL_ERR holerr =>
-    assert (not (SmtResource.is_resource_gate holerr),
-      "mutated tiny add-circuit equation resource-gated instead of failing")
+    assert (not (SmtResource.is_limit holerr),
+      "mutated tiny add-circuit equation was refused for its size")
 end
 
 fun smtfp_addsub_circuit_independent_finite () =
@@ -33258,20 +32838,17 @@ fun smtfp_addsub_circuit_replay_success () =
         "tiny symbolic add bypassed Z3 certificate replay")
     end
 
-fun smtfp_addsub_circuit_resource_diagnostic () =
+fun smtfp_addsub_circuit_width_refusal () =
 let
   val goal =
     ``smtfp_add RNE (x : (23,8) smtfp) y = smtfp_add RNE y x``
-  val expected = SmtResource.term_size_diagnostic
-    "addsub-circuit" (SmtResource.max_bitblast_term_nodes + 1)
 in
   (ignore (SmtFpProve.symbolic_arithmetic_prove goal);
-   die "FAIL: Float32 add circuit did not resource-gate")
+   die "FAIL: Float32 add circuit was expanded")
   handle Feedback.HOL_ERR holerr =>
-    (assert (SmtResource.is_resource_gate holerr,
-       "Float32 add circuit raised a non-resource diagnostic");
-     assert (Feedback.message_of holerr = expected,
-       "Float32 add circuit changed its D12 diagnostic"))
+    assert (is_limit_error "addsub-circuit" "packed width is 32 or more"
+        holerr,
+      "Float32 add circuit changed its width refusal")
 end
 
 fun smtfp_mul_circuit_rung_success () =
@@ -33307,8 +32884,8 @@ in
   (ignore (SmtFpProve.symbolic_arithmetic_prove mutated);
    die "FAIL: fp(6) proved a mutated mul-circuit equation")
   handle Feedback.HOL_ERR holerr =>
-    assert (not (SmtResource.is_resource_gate holerr),
-      "mutated Float16 mul equation resource-gated instead of failing")
+    assert (not (SmtResource.is_limit holerr),
+      "mutated Float16 mul equation was refused for its size")
 end
 
 fun smtfp_mul_circuit_independent_finite () =
@@ -33347,20 +32924,17 @@ in
   check_oracle_tags "finite RNE mul circuit" thm
 end
 
-fun smtfp_mul_circuit_resource_diagnostic () =
+fun smtfp_mul_circuit_width_refusal () =
 let
   val goal =
     ``smtfp_mul RNE (x : (23,8) smtfp) y = smtfp_mul RNE y x``
-  val expected = SmtResource.term_size_diagnostic
-    "mul-circuit" (SmtResource.max_bitblast_term_nodes + 1)
 in
   (ignore (SmtFpProve.symbolic_arithmetic_prove goal);
-   die "FAIL: Float32 mul circuit did not resource-gate")
+   die "FAIL: Float32 mul circuit was expanded")
   handle Feedback.HOL_ERR holerr =>
-    (assert (SmtResource.is_resource_gate holerr,
-       "Float32 mul circuit raised a non-resource diagnostic");
-     assert (Feedback.message_of holerr = expected,
-       "Float32 mul circuit changed its D12 diagnostic"))
+    assert (is_limit_error "mul-circuit" "packed width is 32 or more"
+        holerr,
+      "Float32 mul circuit changed its width refusal")
 end
 
 fun smtfp_deferred_gate_residue_diagnostics () =
@@ -33393,35 +32967,6 @@ let
       (fn () => ignore (SmtFpProve.fp_prove goal))
 in
   List.app check cases
-end
-
-fun smtfp_format_agnostic_preflight_success () =
-let
-  val x = ``x : (4,3) smtfp``
-  val y = ``y : (4,3) smtfp``
-  val swapped_x = ``swapped_x : (3,4) smtfp``
-  val swapped_y = ``swapped_y : (3,4) smtfp``
-  val first = boolSyntax.mk_neg
-    ``smtfp_add RNE ^x ^y = smtfp_add RNE ^y ^x``
-  val swapped = boolSyntax.mk_neg
-    ``smtfp_add RNE ^swapped_x ^swapped_y =
-      smtfp_add RNE ^swapped_y ^swapped_x``
-in
-  SmtFpProve.preflight_resource_gate [first];
-  SmtFpProve.preflight_resource_gate [swapped]
-end
-
-fun smtfp_preflight_shared_dag_resource_diagnostic () =
-let
-  val x = ``x : (4,3) smtfp``
-  val y = ``y : (4,3) smtfp``
-  val arithmetic = ``smtfp_add RNE ^x ^y = ^x``
-  val goal = boolSyntax.mk_conj
-    (shared_open_bool_dag (), arithmetic)
-in
-  expect_hol_error_contains "FP preflight on a shared open DAG"
-    "resource-gated"
-    (fn () => SmtFpProve.preflight_resource_gate [goal])
 end
 
 fun smtfp_tier2_atom_classes_success () =
@@ -33537,10 +33082,8 @@ let
         in Term.list_mk_comb (combine, [child, child]) end
   val resource_rejected =
     ((SmtFpGraph.represent (shared_opaque 18); false)
-     handle Feedback.HOL_ERR error =>
-       SmtResource.is_resource_gate error andalso
-       Feedback.message_of error =
-         SmtResource.term_size_diagnostic "fp-graph-stage1" 200001)
+     handle Feedback.HOL_ERR error => is_limit_error "fp-graph-stage1"
+       (more_than_nodes SmtResource.max_bitblast_term_nodes) error)
   fun shared_type 0 = Type.mk_vartype "'task30_fp_graph_type"
     | shared_type depth =
         let val child = shared_type (depth - 1)
@@ -33566,9 +33109,8 @@ let
   val nested_type_rejected =
     ((SmtFpGraph.represent (nested_typed_value ()); false)
      handle Feedback.HOL_ERR error =>
-       SmtResource.is_resource_gate error andalso
-       Feedback.message_of error = SmtResource.term_size_diagnostic_for
-         "BitVector" "skeleton-type-work" 2097151)
+       is_limit_error "skeleton-type-work"
+         (more_than_nodes SmtResource.max_bv_replay_term_nodes) error)
   val pzero = SmtFpGraph.represent ``smtfp_pzero : (4,3) smtfp``
   val nzero = SmtFpGraph.represent ``smtfp_nzero : (4,3) smtfp``
   val pinf = SmtFpGraph.represent ``smtfp_pinf : (4,3) smtfp``
@@ -33689,7 +33231,7 @@ in
   assert (conditional_unsupported,
     "FP graph accepted a builtin FP conditional as an opaque leaf");
   assert (resource_rejected,
-    "FP graph did not preserve its input resource envelope");
+    "FP graph did not preserve its input size limit");
   assert (nested_type_rejected,
     "FP graph opened a nested binder before type admission");
   assert (literal 0 (#sign pzero) andalso literal 0 (#exponent pzero)
@@ -33915,9 +33457,8 @@ let
       val rejected =
         ((ignore (convert source); false)
          handle Feedback.HOL_ERR error =>
-           SmtResource.is_resource_gate error andalso
-           Feedback.message_of error = SmtResource.term_size_diagnostic_for
-             "BitVector" "skeleton-type-work" 2097151)
+           is_limit_error "skeleton-type-work"
+             (more_than_nodes SmtResource.max_bv_replay_term_nodes) error)
     in rejected andalso #INST_TYPE (Count.thm_count ()) = prior end
   val _ = Count.counting_thms true
   val admitted_first = List.map
@@ -34002,23 +33543,22 @@ in
   check_oracle_tags "compact FP lowering" lowered
 end
 
-fun smtfp_tier2_resource_diagnostic () =
+fun smtfp_tier2_size_refusal () =
 let
   val atom = ``smtfp_is_nan (x : (4,3) smtfp)``
   val large = List.foldl
     (fn (_, residue) => boolSyntax.mk_conj (atom, residue)) atom
     (List.tabulate (50000, Lib.I))
   val goal = boolSyntax.mk_eq (atom, large)
-  val expected =
-    SmtResource.term_size_diagnostic "tier2-atom" 200001
+  val expected = more_than_nodes SmtResource.max_bitblast_term_nodes
 in
   (ignore (SmtFpProve.tier2_bitblast_prove goal);
-   die "FAIL: oversized FP Tier-2 atom did not resource-gate")
+   die "FAIL: oversized FP Tier-2 atom was admitted")
   handle Feedback.HOL_ERR holerr =>
-    (assert (SmtResource.is_resource_gate holerr,
-       "oversized FP Tier-2 atom raised a non-resource diagnostic");
-     assert (Feedback.message_of holerr = expected,
-       "oversized FP Tier-2 atom changed its D12 diagnostic");
+    (assert (Feedback.top_function_of holerr = "tier2-atom",
+       "oversized FP Tier-2 atom was refused by another procedure");
+     assert (is_limit_error "tier2-atom" expected holerr,
+       "oversized FP Tier-2 atom changed its size refusal");
      assert (not (String.isSubstring "unsupported rewrite shape"
        (Feedback.message_of holerr)),
        "oversized FP Tier-2 atom fell through to fp(7)(unsupported)"))
@@ -34589,207 +34129,6 @@ fun checked_smt_tac_rejects_unsat_without_theorem () =
         "proofless UNSAT diagnostic did not explain the failure: " ^ msg)
     end
 
-fun smt_resource_diagnostic_contract () =
-let
-  val proof_diagnostic =
-    "resource-gated: fp-bitblast; limit=proof-size; " ^
-    "observed=33554433 bytes; maximum=33554432 bytes; " ^
-    "feature=resource-gate:FloatingPoint:z3-proof-text"
-  val time_diagnostic =
-    "resource-gated: fp-bitblast; limit=step-time; maximum=10 s; " ^
-    "feature=resource-gate:FloatingPoint:comparison-step"
-  val term_diagnostic =
-    "resource-gated: fp-bitblast; limit=term-size; " ^
-    "observed=200001 nodes; maximum=200000 nodes; " ^
-    "feature=resource-gate:FloatingPoint:comparison-goal"
-  val fp_rung_diagnostic =
-    "resource-gated: fp-bitblast; limit=term-size; " ^
-    "observed=200001 nodes; maximum=200000 nodes; " ^
-    "feature=resource-gate:FloatingPoint:fp-rung"
-  val seq_diagnostic =
-    "resource-gated: sequence-replay; limit=term-size; " ^
-    "observed=200001 nodes; maximum=200000 nodes; " ^
-    "feature=resource-gate:Sequence:seq"
-  val bv_term_diagnostic =
-    "resource-gated: bitvector-replay; limit=term-size; " ^
-    "observed=2000001 nodes; maximum=2000000 nodes; " ^
-    "feature=resource-gate:BitVector:word-decide"
-  val bv_time_diagnostic =
-    "resource-gated: bitvector-replay; limit=step-time; maximum=90 s; " ^
-    "feature=resource-gate:BitVector:bv-th-lemma"
-  val fp_continued = ref false
-  fun expect_gate label expected thunk =
-    (thunk ();
-     die ("FAIL: " ^ label ^ " did not resource-gate"))
-    handle Feedback.HOL_ERR holerr =>
-      let val observed = Feedback.message_of holerr
-      in
-        assert (SmtResource.is_resource_gate holerr,
-          label ^ " did not raise the reserved resource diagnostic");
-        assert (observed = expected,
-          label ^ " diagnostic mismatch\nexpected: " ^ expected ^
-          "\nobserved: " ^ observed)
-      end
-in
-  assert (SmtResource.max_z3_proof_bytes = 33554432,
-    "SMT proof-size budget is not 32 MiB");
-  assert (Time.toSeconds SmtResource.max_bitblast_step_time = 10,
-    "bit-blast step-time budget is not 10 seconds");
-  assert (SmtResource.max_bitblast_term_nodes = 200000,
-    "bit-blast term-size budget is not 200k nodes");
-  assert (Time.toSeconds SmtResource.max_bv_replay_step_time = 90,
-    "BV replay step-time budget is not 90 seconds");
-  assert (SmtResource.max_bv_replay_term_nodes = 2000000,
-    "BV replay term-size budget is not 2M nodes");
-  SmtResource.check_proof_size "z3-proof-text" 33554432;
-  SmtResource.check_term_size "comparison-goal" 200000;
-  SmtResource.check_bitblast_goal "small-goal" boolSyntax.T;
-  expect_gate "proof-size cap" proof_diagnostic (fn () =>
-    SmtResource.check_proof_size "z3-proof-text" 33554433);
-  expect_gate "term-size cap" term_diagnostic (fn () =>
-    SmtResource.check_term_size "comparison-goal" 200001);
-  expect_gate "step-time cap" time_diagnostic (fn () =>
-    SmtResource.with_bitblast_step_time "comparison-step"
-      (fn () => raise Timeout.TIMEOUT Time.zeroTime) ());
-  expect_gate "Sequence term-size cap" seq_diagnostic (fn () =>
-    SmtResource.check_term_size_for "Sequence" "seq" 200001);
-  expect_gate "BV term-size cap" bv_term_diagnostic (fn () =>
-    SmtResource.check_term_size_for
-      "BitVector" "word-decide" 2000001);
-  expect_gate "BV step-time cap" bv_time_diagnostic (fn () =>
-    SmtResource.with_resource_step_time "BitVector" "bv-th-lemma"
-      (fn () => raise Timeout.TIMEOUT Time.zeroTime) ());
-  expect_gate "FP ladder resource propagation" fp_rung_diagnostic (fn () =>
-    ignore (SmtFpProve.next_rung
-      (fn _ =>
-        (SmtResource.check_term_size "fp-rung" 200001;
-         boolTheory.TRUTH)) boolSyntax.T
-      (fn () => (fp_continued := true; boolTheory.TRUTH))));
-  assert (not (!fp_continued),
-    "FP ladder continued from a resource gate into another rung")
-end
-
-fun smt_resource_proof_pre_gate_precedes_parser () =
-let
-  val path = OS.FileSys.tmpName ()
-  val block = String.implode (List.tabulate (4096, fn _ => #"("))
-  val parser_invoked = ref false
-  val expected =
-    "resource-gated: fp-bitblast; limit=proof-size; " ^
-    "observed=33554433 bytes; maximum=33554432 bytes; " ^
-    "feature=resource-gate:FloatingPoint:z3-proof-text"
-  fun remove () = OS.FileSys.remove path handle _ => ()
-  fun write_oversized_proof () =
-    let
-      val outstream = TextIO.openOut path
-      fun blocks 0 = ()
-        | blocks n = (TextIO.output (outstream, block); blocks (n - 1))
-    in
-      TextIO.output (outstream, "unsat\n");
-      blocks 8192;
-      TextIO.output (outstream, "x");
-      TextIO.closeOut outstream
-    end
-  fun check_file () =
-    let
-      val instream = TextIO.openIn path
-      fun close () = TextIO.closeIn instream handle _ => ()
-      fun check () =
-        let
-          val (result, proof_start) =
-            Z3.is_sat_stream_with_consumed instream
-          val () =
-            case result of
-              SolverSpec.UNSAT NONE => ()
-            | _ => die
-                "FAIL: synthetic oversized Z3 output did not start with unsat"
-        in
-          ignore (SmtResource.with_z3_proof_size_gate "z3-proof-text"
-            path proof_start instream
-            (fn _ => (parser_invoked := true; ())))
-        end
-    in
-      Portable.finally close check ()
-    end
-  fun run () =
-    (write_oversized_proof ();
-     check_file ();
-     die "FAIL: oversized synthetic proof text passed its pre-gate")
-    handle Feedback.HOL_ERR holerr =>
-      let val observed = Feedback.message_of holerr
-      in
-        assert (SmtResource.is_resource_gate holerr,
-          "oversized proof raised a non-resource diagnostic: " ^ observed);
-        assert (observed = expected,
-          "proof pre-gate diagnostic mismatch\nexpected: " ^ expected ^
-          "\nobserved: " ^ observed);
-        assert (not (!parser_invoked),
-          "Z3 proof parser callback ran before the proof-size gate")
-      end
-in
-  Portable.finally remove run ()
-end
-
-fun cvc_cpc_proof_pre_gate_precedes_parser () =
-let
-  val path = OS.FileSys.tmpName ()
-  val block = String.implode (List.tabulate (4096, fn _ => #"("))
-  val parser_invoked = ref false
-  val expected = SmtResource.proof_size_diagnostic
-    "cvc5-cpc-proof-text" 33554433
-  fun remove () = OS.FileSys.remove path handle _ => ()
-  fun write_oversized_proof () =
-    let
-      val outstream = TextIO.openOut path
-      fun blocks 0 = ()
-        | blocks n = (TextIO.output (outstream, block); blocks (n - 1))
-    in
-      TextIO.output (outstream, "unsat\n");
-      blocks 8192;
-      TextIO.output (outstream, "x");
-      TextIO.closeOut outstream
-    end
-  fun check_file () =
-    let
-      val instream = TextIO.openIn path
-      fun close () = TextIO.closeIn instream handle _ => ()
-      fun check () =
-        let
-          val (result, proof_start) =
-            CVC.is_sat_stream_with_consumed instream
-          val () =
-            case result of
-              SolverSpec.UNSAT NONE => ()
-            | _ => die
-                "FAIL: oversized CPC output did not start with unsat"
-        in
-          ignore (SmtResource.with_proof_size_gate
-            "cvc5-cpc-proof-text" path proof_start instream
-            (fn _ => (parser_invoked := true; ())))
-        end
-    in
-      Portable.finally close check ()
-    end
-  fun run () =
-    (write_oversized_proof ();
-     check_file ();
-     die "FAIL: oversized CPC proof text passed its pre-gate")
-    handle Feedback.HOL_ERR holerr =>
-      let val observed = Feedback.message_of holerr
-      in
-        assert (SmtResource.is_resource_gate holerr,
-          "oversized CPC proof raised a non-resource diagnostic: " ^
-          observed);
-        assert (observed = expected,
-          "CPC proof pre-gate diagnostic mismatch\nexpected: " ^ expected ^
-          "\nobserved: " ^ observed);
-        assert (not (!parser_invoked),
-          "CPC proof parser callback ran before the proof-size gate")
-      end
-in
-  Portable.finally remove run ()
-end
-
 fun cvc_cpc_command_uses_standard_proof () =
 let
   val ordinary = CVC.cpc_command ((), ((), false))
@@ -35358,17 +34697,12 @@ let
     else
       boolSyntax.rhs (Thm.concl
         (Thm.Beta (Thm.REFL (Term.mk_comb (inserter, shared_body)))))
-  val expected_diagnostic = SmtResource.term_size_diagnostic_for
-    "BitVector" "binder-opening"
-    (SmtResource.max_bv_replay_term_nodes + 1)
-  fun expect_binder_gate label action =
+  fun expect_binder_refusal label action =
     ((action ();
       die ("FAIL: " ^ label ^ " opened an oversized binder"))
      handle Feedback.HOL_ERR holerr =>
-       assert (SmtResource.is_resource_gate holerr andalso
-               Feedback.top_function_of holerr = "check_term_size" andalso
-               Feedback.message_of holerr = expected_diagnostic,
-         label ^ " raised the wrong binder-opening resource gate"))
+       assert (is_limit_error "term_children" binder_body_limit holerr,
+         label ^ " raised the wrong binder-opening refusal"))
 in
   check_exact ("used abstraction", 3, identity);
   check_exact ("nested abstraction", 5, nested);
@@ -35391,9 +34725,9 @@ in
     "small abstraction did not retain its body-only child metric");
   assert (SmtResource.term_nodes_up_to 64 large_binder = 65,
     "large shared binder did not return the exceeded sentinel");
-  expect_binder_gate "term_children"
+  expect_binder_refusal "term_children"
     (fn () => ignore (SmtResource.term_children large_binder));
-  expect_binder_gate "bounded_structure DAG admission"
+  expect_binder_refusal "bounded_structure DAG admission"
     (fn () => ignore (SmtResource.bounded_structure 8 large_binder))
 end
 
@@ -36647,8 +35981,7 @@ let
   val cap = 10000
   fun admission input output types : SmtReplayBinder.admission =
     {metric = G.BinderInclusiveNodes,input_limit = input,
-     output_limit = output,check_type = types,
-     refuse = fn why => raise Fail why}
+     output_limit = output,check_type = types}
   fun discover graph scope source parsed contract types =
     A.discover graph scope {source = source,parsed = parsed,
       admit_binder = contract,check_type = types}
@@ -36752,8 +36085,7 @@ let
   fun limited input output _ = SOME
     {source_variables = [],allow_bound = false,
      admission = {metric = G.BinderInclusiveNodes,input_limit = input,
-       output_limit = output,check_type = fn _ => calls := !calls+1,
-       refuse = fn _ => ()}}
+       output_limit = output,check_type = fn _ => calls := !calls+1}}
   val _ = ensure "local admission ran Type callbacks before size refusal"
     (rejected (fn () => attempt identity renamed (limited 2 64)) andalso
      rejected (fn () => attempt identity renamed (limited 32 8)) andalso
@@ -37968,7 +37300,7 @@ let
       {parent_scope = root,variables = variables,body = body,
        block = block,edge = edge,resolution = NONE,witnesses = NONE,
        admission = {metric = G.RawNodes,input_limit = 200,output_limit = 200,
-         check_type = check_type,refuse = fn _ => ()},close = finish}
+         check_type = check_type},close = finish}
   fun fixture local_hyp =
     let
       val graph = G.new () val root = G.root_scope graph
@@ -38445,16 +37777,10 @@ let
     "admitted_intermediate" admitted_intermediate
   val tower_intermediate_projection = singleton_operator_projection
     "tower_intermediate" tower_intermediate
+  fun word_limit operation maximum =
+    is_limit_error operation (more_than_nodes maximum)
+  val dag_limit = SmtResource.max_skeleton_replay_dag_nodes
 in
-  assert (not (SmtWordGraph.eager_product_fits_for_test 5
-      (Arbnum.fromInt 7) (Arbnum.fromInt 7)),
-    "eager product retained a one-bit-over-budget result");
-  assert (SmtWordGraph.eager_product_fits_for_test 5
-      (Arbnum.fromInt 5) (Arbnum.fromInt 5),
-    "eager product rejected an admissible boundary result");
-  assert (not (SmtWordGraph.eager_product_fits_for_test 5
-      Arbnum.one (Arbnum.fromInt 64)),
-    "eager product oracle admitted an oversized input through identity");
   assert (Term.aconv projection_rhs projection_expected,
     "word8 addition low bit did not reduce to the operand-bit XOR");
   assert (not (can (find_term wordsSyntax.is_word_add) projection_rhs),
@@ -38530,18 +37856,21 @@ in
   ((SmtWordGraph.normalize too_large;
     die "FAIL: oversized word graph was admitted")
    handle Feedback.HOL_ERR holerr =>
-     assert (SmtResource.is_resource_gate holerr,
-       "oversized word graph raised a non-resource HOL_ERR"));
+     assert (word_limit "word-graph-input" dag_limit holerr,
+       "oversized word graph raised another refusal: " ^
+       Feedback.message_of holerr));
   ((SmtWordGraph.normalize huge_projection;
     die "FAIL: oversized word dimension reached primitive conversion")
    handle Feedback.HOL_ERR holerr =>
-     assert (SmtResource.is_resource_gate holerr,
-       "oversized word dimension raised a non-resource HOL_ERR"));
+     assert (word_limit "word-graph-width" dag_limit holerr,
+       "oversized word dimension raised another refusal: " ^
+       Feedback.message_of holerr));
   ((SmtWordGraph.normalize exponential_projection;
     die "FAIL: exponentiating word dimension reached primitive conversion")
    handle Feedback.HOL_ERR holerr =>
-     assert (SmtResource.is_resource_gate holerr,
-       "exponentiating word dimension raised a non-resource HOL_ERR"));
+     assert (word_limit "word-graph-width" dag_limit holerr,
+       "exponentiating word dimension raised another refusal: " ^
+       Feedback.message_of holerr));
   let
     val word_calls = ref 0
     val bit_calls = ref 0
@@ -38561,21 +37890,17 @@ in
     ((ignore (run tower_intermediate_projection);
       die "FAIL: eager dimension tower reached checked callbacks")
      handle Feedback.HOL_ERR holerr =>
-       assert (SmtResource.is_resource_gate holerr andalso
-               String.isSubstring "word-graph-dimension-evaluation"
-                 (Feedback.message_of holerr),
-         "dimension tower raised the wrong resource boundary"));
+       assert (word_limit "word-graph-dimension-evaluation"
+                 SmtResource.max_bv_replay_term_nodes holerr,
+         "dimension tower raised the wrong size refusal"));
     assert (!word_calls = 0 andalso !bit_calls = 0,
       "dimension tower invoked a primitive before preflight rejection")
   end;
   let
     val unexpected = Feedback.mk_HOL_ERR
       "Unittest" "word_graph_terminal_callback" "unexpected"
-    val resource =
-      (SmtResource.check_dag_size_with_limit
-         "Skeleton" "word-graph-terminal-callback" 0 1;
-       unexpected)
-      handle exn => exn
+    val resource = Feedback.mk_HOL_ERR "SmtResource"
+      "word-graph-terminal-callback" (SmtResource.limit_prefix ^ "injected")
     fun expect label injected matches =
       let
         fun normalize term conversions =
@@ -38625,7 +37950,7 @@ in
     expect "resource"
       resource
       (fn exn as Feedback.HOL_ERR holerr =>
-          SmtResource.is_resource_gate holerr andalso
+          SmtResource.is_limit holerr andalso
           General.exnMessage exn = General.exnMessage resource
         | _ => false);
     expect "HOL_ERR" unexpected
@@ -38694,13 +38019,10 @@ let
          assert (!calls=1 andalso matches error,
            "Boolean circuit closure changed first " ^ name ^ " exception")
        | Exn.Res _ => die ("Boolean circuit closure swallowed " ^ name) end
-  val resource = Feedback.mk_HOL_ERR "SmtResource" "circuit"
-    (SmtResource.resource_diagnostic_prefix "BitVector" ^
-      "limit=step-time; first-error-probe")
-  val _ = assert (case resource of Feedback.HOL_ERR detail =>
-      SmtResource.is_resource_gate detail | _ => false,
-    "circuit probe is not a resource error")
-  val _ = terminal "resource" resource (fn error =>
+  val resource = Feedback.mk_HOL_ERR "SmtResource"
+    "with_resource_step_time" (SmtResource.limit_prefix ^
+      "BitVector step circuit took more than 30 s of CPU time")
+  val _ = terminal "step time" resource (fn error =>
     Feedback.exn_to_string error = Feedback.exn_to_string resource)
   val _ = terminal "Interrupt" Interrupt (fn Interrupt => true | _ => false)
   val retry = prove target
@@ -38991,9 +38313,8 @@ let
              node_conversion=callback} graph scope source);
             raise Fail "shared callback Type escaped admission")
           handle Feedback.HOL_ERR error =>
-            assert (SmtResource.is_resource_gate error andalso
-              String.isSubstring "word-graph-primitive-type-tree"
-                (Feedback.message_of error),
+            assert (is_limit_error "word-graph-primitive-type-tree"
+                (more_than_nodes SmtResource.max_bv_replay_term_nodes) error,
               "callback Type admission changed its original diagnostic")
       in assert (!calls=0 andalso
           #INST (Count.thm_count ()) = #INST prior andalso
@@ -39018,9 +38339,8 @@ let
              node_conversion=callback} graph scope source);
             raise Fail "eager callback dimension escaped admission")
           handle Feedback.HOL_ERR error =>
-            assert (SmtResource.is_resource_gate error andalso
-              String.isSubstring "word-graph-dimension-evaluation"
-                (Feedback.message_of error),
+            assert (is_limit_error "word-graph-dimension-evaluation"
+                (more_than_nodes SmtResource.max_bv_replay_term_nodes) error,
               "callback dimension admission changed its original diagnostic")
         val _ = assert (!calls=0,
           "dimension rejection followed native matching")
@@ -39039,9 +38359,8 @@ let
             (boolSyntax.mk_conj (relation,``p:bool``)));
             raise Fail "nested callback dimension escaped admission")
           handle Feedback.HOL_ERR error =>
-            assert (SmtResource.is_resource_gate error andalso
-              String.isSubstring "word-graph-dimension-evaluation"
-                (Feedback.message_of error),
+            assert (is_limit_error "word-graph-dimension-evaluation"
+                (more_than_nodes SmtResource.max_bv_replay_term_nodes) error,
               "recursive callback changed its original dimension diagnostic")
         val discarded = boolSyntax.mk_conj (boolSyntax.F,relation)
         val (theorem,_) = SmtWordGraph.normalize_using_with_metrics
@@ -39131,9 +38450,9 @@ let
         (ignore (discover source);
          raise Fail "per-template Type admission reset the word budget")
         handle Feedback.HOL_ERR error =>
-          assert (SmtResource.is_resource_gate error andalso
-            String.isSubstring "word-graph-type-dag"
-              (Feedback.message_of error),
+          assert (is_limit_error "word-graph-type-dag"
+              (more_than_nodes SmtResource.max_skeleton_replay_dag_nodes)
+              error,
             "word discovery changed the cumulative Type diagnostic")
       end)
   val _ = check "Malformed disabled-cache callbacks refuse before INST"
@@ -39296,9 +38615,7 @@ fun run_cnf_graph_unittests () =
      ("z3_e0_replay_measurement_aggregate_success",
        z3_e0_replay_measurement_aggregate_success),
      ("z3_e0_diagnostic_exception_precedence_success",
-       z3_e0_diagnostic_exception_precedence_success),
-     ("z3_e0_replay_measurement_reserved_snapshot_success",
-       z3_e0_replay_measurement_reserved_snapshot_success)]
+       z3_e0_diagnostic_exception_precedence_success)]
 
 fun cpc_chain_resolution_success () =
   let
@@ -39512,10 +38829,6 @@ fun cpc_clause_normalization_success () =
     val _ = terminal Interrupt (fn Interrupt => true | _ => false)
     val _ = terminal (Timeout.TIMEOUT Time.zeroTime)
       (fn Timeout.TIMEOUT _ => true | _ => false)
-    val _ = terminal
-      (Feedback.mk_HOL_ERR "SmtResource" "normalization test"
-        "resource-gated: injected")
-      (fn HOL_ERR holerr => SmtResource.is_resource_gate holerr | _ => false)
     val proof = parse_cpc_proof_string
       "((declare-const p Bool) (declare-const q Bool) \
       \(assume @a (not (not p))) (assume @b (or (not p) q)) \
@@ -39717,10 +39030,6 @@ fun cpc_disjunction_planning_exceptions () =
         Exn.Exn actual => assert (matches actual,
           "planning changed " ^ label)
       | Exn.Res _ => die ("planning swallowed " ^ label)
-    val resource = Feedback.mk_HOL_ERR "SmtResource" "plan test"
-      "resource-gated: injected planning refusal"
-    val _ = expect "resource refusal" resource
-      (fn HOL_ERR holerr => SmtResource.is_resource_gate holerr | _ => false)
     val _ = expect "timeout" (Timeout.TIMEOUT Time.zeroTime)
       (fn Timeout.TIMEOUT _ => true | _ => false)
     val _ = expect "interrupt" Interrupt
@@ -39920,7 +39229,8 @@ let
          (\x:bool. (review_k:bool -> bool -> bool) x (p x))``,fact]
   fun legacy_at facts goal =
     SmtResource.with_resource_step_time "Bag" "contextual" (fn () =>
-      (SmtResource.check_resource_goal "Bag" "contextual" goal;
+      (SmtResource.check_nodes "contextual" SmtResource.term_nodes_up_to
+         SmtResource.max_bitblast_term_nodes goal;
        Tactical.TAC_PROOF ((facts,goal),
          Tactical.THEN (Tactical.REPEAT Tactic.COND_CASES_TAC,
            Tactical.THEN (bossLib.FULL_SIMP_TAC (bossLib.srw_ss()) [],
@@ -40032,7 +39342,9 @@ let
     (boolSyntax.mk_eq (large_p,large_p)))
   val _ = assert
     ((case Exn.capture (checker (fn () => ())) large_equality of
-        Exn.Exn (Feedback.HOL_ERR detail) => SmtResource.is_resource_gate detail
+        Exn.Exn (Feedback.HOL_ERR detail) =>
+          is_limit_error "word-graph-primitive-type-tree"
+            (more_than_nodes SmtResource.max_bv_replay_term_nodes) detail
       | _ => false), "large equality Type control did not exceed original cap")
 
   (* A fresh genuine checker per sample counts both raw/Type visits and
@@ -40122,7 +39434,6 @@ fun run_cache_lifetime_unittests () =
        skeleton_structural_atom_cache_exact_lhs_success),
      ("skeleton structural node cache", skeleton_node_cache_metric_split_success),
      ("Z3 proof-local cache", z3_def_axiom_proof_local_cache_success),
-     ("Z3 cache gate", z3_def_axiom_cache_gate_precedes_lookup),
      ("Z3 cache cleanup", z3_def_axiom_cache_cleanup_precedence_success),
      ("CPC repeated conclusion", cpc_cache_repeated_conclusion_bypasses_handler_success),
      ("CPC popped scope", cpc_cache_popped_scope_is_rejected_success),
@@ -40430,8 +39741,6 @@ in () end
 
 fun smt_resource_or_else () =
 let
-  val gate = Feedback.mk_HOL_ERR "SmtResource" "or_else"
-    "resource-gated: injected"
   val ordinary = Feedback.mk_HOL_ERR "Unittest" "or_else" "ordinary"
   val calls = ref 0
   fun counted x = (calls := !calls + 1; x)
@@ -40449,17 +39758,6 @@ let
     (fn () => counted 2)
   val () = assert (v = 2 andalso !calls = 1,
     "or_else must run second once after an ordinary HOL_ERR")
-  val () = calls := 0
-  val () =
-    (ignore (SmtResource.or_else (fn () => raise gate)
-       (fn () => counted 2));
-     die "FAIL: or_else swallowed a resource gate")
-    handle exn as Feedback.HOL_ERR e =>
-      (assert (same_err (exn, gate),
-         "or_else must re-raise the identical gate");
-       assert (SmtResource.is_resource_gate e,
-         "re-raised gate must still be a resource gate");
-       assert (!calls = 0, "or_else ran second after a resource gate"))
   val second_error = Feedback.mk_HOL_ERR "Unittest" "or_else_second"
     "second failed"
   val () = calls := 0
@@ -40626,12 +39924,6 @@ let
     ("cvc_native_bag_goal_nested_application_success",
       cvc_native_bag_goal_nested_application_success),
     ("smt_resource_or_else", smt_resource_or_else),
-    ("smt_resource_diagnostic_contract",
-      smt_resource_diagnostic_contract),
-    ("smt_resource_proof_pre_gate_precedes_parser",
-      smt_resource_proof_pre_gate_precedes_parser),
-    ("cvc_cpc_proof_pre_gate_precedes_parser",
-      cvc_cpc_proof_pre_gate_precedes_parser),
     ("cvc_cpc_command_uses_standard_proof",
       cvc_cpc_command_uses_standard_proof),
     ("binder_opening_resource_success", binder_opening_resource_success),
@@ -41364,8 +40656,8 @@ let
       cpc_fp_word_bridge_memo_shapes),
     ("cpc_fp_forced_check_rejects_unproved_clause",
       cpc_fp_forced_check_rejects_unproved_clause),
-    ("cpc_fp_word_bridge_shared_dag_step_time_gate",
-      cpc_fp_word_bridge_shared_dag_step_time_gate),
+    ("cpc_fp_word_bridge_shared_dag_step_time",
+      cpc_fp_word_bridge_shared_dag_step_time),
     ("cpc_boolean_circuit_xor_success", cpc_boolean_circuit_xor_success),
     ("cpc_boolean_circuit_shared_projection_success",
       cpc_boolean_circuit_shared_projection_success),
@@ -41599,8 +40891,6 @@ let
       cpc_quantified_imp_disj_trans_success),
     ("cpc_word_rewrite_rules_success",
       cpc_word_rewrite_rules_success),
-    ("cpc_word_rewrite_resource_gate",
-      cpc_word_rewrite_resource_gate),
     ("cpc_word_rewrite_rejects_bad_endpoint",
       cpc_word_rewrite_rejects_bad_endpoint),
     ("cpc_word_involution_trust_success",
@@ -41629,14 +40919,12 @@ let
       z3_def_axiom_bounded_structural_ordering_success),
     ("z3_def_axiom_word_circuit_success",
       z3_def_axiom_word_circuit_success),
-    ("z3_def_axiom_skeleton_resource_gate_ordering",
-      z3_def_axiom_skeleton_resource_gate_ordering),
+    ("z3_def_axiom_skeleton_size_ordering",
+      z3_def_axiom_skeleton_size_ordering),
     ("z3_def_axiom_structural_decline_and_exception_contract",
       z3_def_axiom_structural_decline_and_exception_contract),
     ("z3_def_axiom_proof_local_cache_success",
       z3_def_axiom_proof_local_cache_success),
-    ("z3_def_axiom_cache_gate_precedes_lookup",
-      z3_def_axiom_cache_gate_precedes_lookup),
     ("z3_def_axiom_cache_cleanup_precedence_success",
       z3_def_axiom_cache_cleanup_precedence_success),
     ("skeleton_structural_atom_cache_exact_lhs_success",
@@ -41649,8 +40937,6 @@ let
       z3_e0_replay_measurement_aggregate_success),
     ("z3_e0_diagnostic_exception_precedence_success",
       z3_e0_diagnostic_exception_precedence_success),
-    ("z3_e0_replay_measurement_reserved_snapshot_success",
-      z3_e0_replay_measurement_reserved_snapshot_success),
     ("z3_emitted_definition_word_replay_success",
       z3_emitted_definition_word_replay_success),
     ("z3_trans_star_chain_search_replay_no_metis_success",
@@ -41675,10 +40961,10 @@ let
       cpc_fastpath_error_and_cache_atomicity_contract),
     ("z3_bv_complete_route_phase_profiles_success",
       z3_bv_complete_route_phase_profiles_success),
-    ("z3_bv_resource_gate_contract",
-      z3_bv_resource_gate_contract),
-    ("z3_bv_resource_gate_outer_handlers_contract",
-      z3_bv_resource_gate_outer_handlers_contract),
+    ("z3_bv_rung_limits_contract",
+      z3_bv_rung_limits_contract),
+    ("z3_bv_th_lemma_basic_branch_contract",
+      z3_bv_th_lemma_basic_branch_contract),
     ("cpc_next_fp_contract", cpc_next_fp_contract),
     ("z3_bv_width12_dense_literal_exact_lhs_normalization",
       z3_bv_width12_dense_literal_exact_lhs_normalization),
@@ -41690,8 +40976,8 @@ let
       smt_shared_circuit_replay_success),
     ("z3_difference_directed_rewrite_canon_success",
       z3_difference_directed_rewrite_canon_success),
-    ("z3_arith_bv_fallback_resource_gate_propagates",
-      z3_arith_bv_fallback_resource_gate_propagates),
+    ("z3_arith_bv_fallback_routes_word_goals",
+      z3_arith_bv_fallback_routes_word_goals),
     ("z3_th_lemma_basic_unsupported_diagnostic",
       z3_th_lemma_basic_unsupported_diagnostic),
     ("z3_rewrite_propositional_precedes_fp_success",
@@ -41835,16 +41121,14 @@ let
       z3_noncharacter_hypothesis_skips_free_vars),
     ("z3_large_open_hypothesis_skips_char_admission",
       z3_large_open_hypothesis_skips_char_admission),
-    ("z3_closed_ground_char_hypothesis_resource_gate",
-      z3_closed_ground_char_hypothesis_resource_gate),
     ("z3_rewrite_datatype_rung_replay_success",
       z3_rewrite_datatype_rung_replay_success),
     ("z3_rewrite_string_rungs_replay_success",
       z3_rewrite_string_rungs_replay_success),
-    ("string_rewrite_symbolic_resource_diagnostic",
-      string_rewrite_symbolic_resource_diagnostic),
-    ("z3_string_th_lemma_gate_hoist_success",
-      z3_string_th_lemma_gate_hoist_success),
+    ("string_rewrite_family_order_success",
+      string_rewrite_family_order_success),
+    ("z3_string_th_lemma_dag_limit_success",
+      z3_string_th_lemma_dag_limit_success),
     ("z3_rewrite_string_rung_shaped_failure",
       z3_rewrite_string_rung_shaped_failure),
     ("smtfp_prove_core_rungs_success",
@@ -41859,29 +41143,25 @@ let
       smtfp_addsub_circuit_independent_finite),
     ("smtfp_addsub_circuit_replay_success",
       smtfp_addsub_circuit_replay_success),
-    ("smtfp_addsub_circuit_resource_diagnostic",
-      smtfp_addsub_circuit_resource_diagnostic),
+    ("smtfp_addsub_circuit_width_refusal",
+      smtfp_addsub_circuit_width_refusal),
     ("smtfp_mul_circuit_rung_success",
       smtfp_mul_circuit_rung_success),
     ("smtfp_mul_circuit_mutation_rejected",
       smtfp_mul_circuit_mutation_rejected),
     ("smtfp_mul_circuit_independent_finite",
       smtfp_mul_circuit_independent_finite),
-    ("smtfp_mul_circuit_resource_diagnostic",
-      smtfp_mul_circuit_resource_diagnostic),
+    ("smtfp_mul_circuit_width_refusal",
+      smtfp_mul_circuit_width_refusal),
     ("smtfp_deferred_gate_residue_diagnostics",
       smtfp_deferred_gate_residue_diagnostics),
-    ("smtfp_format_agnostic_preflight_success",
-      smtfp_format_agnostic_preflight_success),
-    ("smtfp_preflight_shared_dag_resource_diagnostic",
-      smtfp_preflight_shared_dag_resource_diagnostic),
     ("smtfp_tier2_atom_classes_success",
       smtfp_tier2_atom_classes_success),
     ("smtfp_graph_stage1_success", smtfp_graph_stage1_success),
     ("smtfp_compact_field_templates_success",
       smtfp_compact_field_templates_success),
-    ("smtfp_tier2_resource_diagnostic",
-      smtfp_tier2_resource_diagnostic),
+    ("smtfp_tier2_size_refusal",
+      smtfp_tier2_size_refusal),
     ("smtfp_bit_decomposition_rung_success",
       smtfp_bit_decomposition_rung_success),
     ("smtfp_bit_decomposition_classification_replay_success",

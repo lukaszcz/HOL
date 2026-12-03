@@ -72,11 +72,6 @@ let
     ((ignore (injected (fn _=>raise Interrupt) ()); false)
      handle Interrupt => true)
   val _=assert (interrupted,"alignment shortcut swallowed Interrupt")
-  val _=expect_hol_error_contains "alignment first resource error"
-    "task57-alignment-first-error" (fn () => ignore
-      (injected (fn _=>SmtResource.check_term_size_for "FloatingPoint"
-        "task57-alignment-first-error"
-        (SmtResource.max_bitblast_term_nodes+1)) ()))
   val _=check producer template value
   fun shared_type 0 = Type.bool
     | shared_type depth =
@@ -223,10 +218,6 @@ let
   val interrupted=((ignore (injected (fn _=>raise Interrupt)); false)
     handle Interrupt=>true)
   val _=assert (interrupted,"narrow alignment swallowed Interrupt")
-  val _=expect_hol_error_contains "narrow alignment first resource error"
-    "task57-narrow-first-error" (fn () => ignore (injected
-      (fn _=>SmtResource.check_term_size_for "FloatingPoint"
-        "task57-narrow-first-error" (SmtResource.max_bitblast_term_nodes+1))))
   val _=check producer (source,result)
   (* One count bit is false: a gap of two would wrap to zero. *)
   val wrong=``smtfp_word_bounded_align
@@ -304,11 +295,6 @@ let
   val interrupted=((ignore (injected (fn _=>raise Interrupt)); false)
     handle Interrupt=>true)
   val _=assert (interrupted,"self-add swallowed Interrupt")
-  val _=expect_hol_error_contains "self-add first resource error"
-    "task57-self-add-first-error" (fn () => ignore (injected
-      (fn _=>SmtResource.check_term_size_for "FloatingPoint"
-        "task57-self-add-first-error"
-        (SmtResource.max_bitblast_term_nodes+1))))
   val _=check source expected
 in () end;
 
@@ -415,10 +401,6 @@ let
   val interrupted=((ignore (injected (fn _=>raise Interrupt)); false)
     handle Interrupt=>true)
   val _=assert (interrupted,"GRS conversion swallowed Interrupt")
-  val _=expect_hol_error_contains "GRS first resource error"
-    "task57-grs-first-error" (fn () => ignore (injected
-      (fn _=>SmtResource.check_term_size_for "FloatingPoint"
-        "task57-grs-first-error" (SmtResource.max_bitblast_term_nodes+1))))
   val _=ignore (check template)
 in () end;
 fun run () =
@@ -483,11 +465,13 @@ let
   val _ = assert (!calls=List.length shapes+3,
     "a rejected field theorem poisoned its cache key")
   val first_error = Z3_ProofReplay.new_fp_field_cache_for_test ()
-  val _ = expect_hol_error_contains "FP field cache first resource error"
-    "task57-field-cache-first-error" (fn () => ignore (first_error source
-      (fn () => (SmtResource.check_term_size_for "FloatingPoint"
-        "task57-field-cache-first-error"
-        (SmtResource.max_bitblast_term_nodes+1); Thm.REFL source))))
+  val field_error = Feedback.mk_HOL_ERR "Z3_ReplaySchemaTests"
+    "field_cache" "exact first field error"
+  val _ = case Exn.capture (fn () =>
+      first_error source (fn () => raise field_error)) () of
+      Exn.Exn error => assert (Feedback.exn_to_string error =
+        Feedback.exn_to_string field_error,"field cache changed first error")
+    | Exn.Res _ => raise Fail "field cache swallowed its first error"
   val interrupted = ((ignore (first_error source (fn () => raise Interrupt));
       false) handle Interrupt => true)
   val _ = assert (interrupted,"field cache swallowed Interrupt")
@@ -514,7 +498,7 @@ let
   val wrong_source =
     ((ignore (first_error boolSyntax.F (fn () => Thm.REFL boolSyntax.T));
       false) handle Feedback.HOL_ERR detail =>
-        not (SmtResource.is_resource_gate detail))
+        not (SmtResource.is_limit detail))
   val _ = assert (wrong_source,"field cache accepted a different source")
   val _ = ignore (first_error boolSyntax.F (fn () => Thm.REFL boolSyntax.F))
   val bounded = Z3_ProofReplay.new_fp_field_cache_for_test ()

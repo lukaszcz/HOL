@@ -7,6 +7,11 @@ struct
 
   val ERR = Feedback.mk_HOL_ERR "SmtBagProve"
 
+  fun binder_too_large () =
+    SmtResource.raise_limit "binder-opening"
+      ("binder exceeds " ^
+       Int.toString SmtResource.max_bv_replay_term_nodes ^ " raw term nodes")
+
   fun named thy names tm =
     Term.is_const tm andalso
     let val {Thy, Name, ...} = Term.dest_thy_const tm
@@ -29,9 +34,7 @@ struct
         else
           (case SmtReplayImport.bounded_raw_size_with_type_check
               check_type maximum tm of
-             NONE =>
-               (SmtResource.check_term_size_for "BitVector" "binder-opening"
-                  (maximum+1);[])
+             NONE => binder_too_large ()
            | SOME _ =>
                [#2 (SmtReplayImport.dest_abs_preserving_names tm)])
       fun inspect tm =
@@ -41,8 +44,9 @@ struct
         (let val summary = SmtResource.bounded_structure_with_children_at
                children inspect maximum root
              val _ = if #complete summary then () else
-               SmtResource.check_dag_size_with_limit "Skeleton"
-                 "theory-classification" maximum (#dag_nodes summary)
+               SmtResource.raise_limit "theory-classification"
+                 ("classification DAG exceeds " ^
+                  Int.toString maximum ^ " nodes")
          in false end) handle Found => true
     in search () end
 
@@ -66,8 +70,7 @@ struct
       val _ = case SmtReplayImport.bounded_raw_size_with_type_check
           check_type SmtResource.max_bv_replay_term_nodes tm of
           SOME _ => ()
-        | NONE => SmtResource.check_term_size_for "BitVector" "binder-opening"
-            (SmtResource.max_bv_replay_term_nodes+1)
+        | NONE => binder_too_large ()
       val (x, body) = SmtReplayImport.dest_abs_preserving_names tm
       val (head, args) = boolSyntax.strip_comb body
       fun selected_at_x array =
@@ -546,10 +549,7 @@ struct
             {solver=solver,conv=fn _ => Conv.NO_CONV,
              context= #initial original,stack=stack,
              relation=(boolSyntax.equality,Thm.REFL)} tm
-           handle Feedback.HOL_ERR error =>
-             if SmtResource.is_resource_gate error then
-               raise Feedback.HOL_ERR error
-             else integer_comparison tm
+           handle Feedback.HOL_ERR _ => integer_comparison tm
                 | Conv.UNCHANGED => integer_comparison tm)
         val initial = Ho_Net.enter
           ([],Term.genvar Type.alpha,(NONE,fallback)) Ho_Net.empty
@@ -1309,7 +1309,8 @@ struct
     fun contextual (context,t) =
       SmtResource.with_resource_step_time "Bag" "contextual" (fn () =>
         (List.app admit (t::context);
-         SmtResource.check_resource_goal "Bag" "contextual" t;
+         SmtResource.check_nodes "contextual" SmtResource.term_nodes_up_to
+           SmtResource.max_bitblast_term_nodes t;
          (* Retain the already admitted original source's raw allowance
             witness across simplifier descent. This is a lower bound on
             the caller's cap, never a larger admission policy. *)
@@ -1355,7 +1356,8 @@ struct
       else
         SmtResource.with_resource_step_time "Bag" "bag-replay"
           (fn t =>
-            (SmtResource.check_resource_goal "Bag" "bag-replay" t;
+            (SmtResource.check_nodes "bag-replay" SmtResource.term_nodes_up_to
+               SmtResource.max_bitblast_term_nodes t;
              bag_prove_with_arith_unbounded arith_prove t)) t
 
   in

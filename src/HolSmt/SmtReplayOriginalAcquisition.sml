@@ -942,11 +942,9 @@ struct
     end handle primary => (retire_seed expected;raise primary)
 
   (* Both formats capture the exact suffix of the caller's one
-     status-positioned stream. The stream remains owned by that caller.
-     This fixed cap matches the pinned current SmtResource.max_proof_bytes;
-     A does not import SmtResource or reopen a path.  All requested bytes
-     and the EOF probe are prepaid on the original finite Work meter. *)
-  val certificate_max_bytes = 32 * 1024 * 1024
+     status-positioned stream. The stream remains owned by that caller;
+     A does not reopen a path.  All requested bytes and the EOF probe are
+     prepaid on the original finite Work meter. *)
   val certificate_chunk_bytes = 64 * 1024
   type certificate_contents = {chunks:string vector,bytes:int}
   datatype paid_cpc_certificate = PaidCpcCertificate of certificate_contents
@@ -996,9 +994,7 @@ struct
           in fill 0 end
         fun capture () =
           let
-            val room = certificate_max_bytes - !count
-            val requested = if room = 0 then 1
-              else Int.min (certificate_chunk_bytes,room)
+            val requested = certificate_chunk_bytes
             val _ = R.scope_meter_charge meter 128
             val missing = Int.max (0,requested - !prepaid_credit)
             val _ = if missing = 0 then () else
@@ -1012,9 +1008,6 @@ struct
             val _ = prepaid_credit := !prepaid_credit - observed
           in
             if observed = 0 then ()
-            else if observed > room then
-              fail expected operation
-                ("32 MiB " ^ format ^ " certificate cap exceeded")
             else (retain text;count := !count + observed;capture ())
           end
         val _ = capture ()

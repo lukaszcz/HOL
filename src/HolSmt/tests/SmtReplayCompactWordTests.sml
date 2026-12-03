@@ -89,13 +89,14 @@ fun run () = let
    Drule.ADD_ASSUM boolSyntax.T (producer key)));
  val _=fails (fn ()=>rejected (fn key=>
    Thm.mk_oracle_thm "compact_negative" ([],key)));
- val resource=(SmtResource.check_term_size_for "BitVector"
-     "compact-first-error" (SmtResource.max_bv_replay_term_nodes+1);
+ val resource=(SmtResource.check_limit "compact-first-error"
+     SmtResource.max_bv_replay_term_nodes
+     (SmtResource.max_bv_replay_term_nodes+1);
      Fail "unreachable") handle error=>error;
  val _=case Exn.capture (fn ()=>rejected (fn _=>raise resource)) () of
    Exn.Exn error=>require (Feedback.exn_to_string error=
      Feedback.exn_to_string resource) "compact program changed first error"
- | _=>raise Fail "compact program swallowed resource failure";
+ | _=>raise Fail "compact program swallowed limit failure";
  val _=case Exn.capture (fn ()=>rejected (fn _=>raise Interrupt)) () of
    Exn.Exn Interrupt=>() | _=>raise Fail "compact program swallowed Interrupt";
  val _=checked goal (rejected producer);
@@ -112,17 +113,35 @@ fun run () = let
  val _=require (!conversions=3 andalso
    Term.aconv (Thm.concl original) (Thm.concl again))
    "conversion recipes shared a cache namespace";
- val source_producer=Z3_ProofReplay.new_compact_source_prover_for_test ();
- val _=checked ``(x:word8)=x`` (source_producer ``(x:word8)=x``);
+ val later=ref ([]:Term.term list);
+ val later_error=Feedback.mk_HOL_ERR "SmtReplayCompactWordTests" "later_rung"
+   "later rung";
+ val source_producer=Z3_ProofReplay.new_compact_source_prover_for_test
+   (fn t=>(later:=t :: !later;raise later_error));
+ fun shared_word_calls ()=List.foldl (fn ((name,data),total)=>
+     if name="th_lemma[bv](shared-word)" then total + #n data else total) 0
+   (Profile.results ());
+ val small_goal=``(x:word8)=x``;
+ val _=Profile.reset_all ();
+ val _=checked small_goal (source_producer small_goal);
+ val _=require (shared_word_calls ()=1 andalso null (!later))
+   "small source left the shared-word route";
  val huge=List.foldl (fn (i,prior)=>wordsSyntax.mk_word_add (prior,
      Term.mk_var ("source_gate_" ^ Int.toString i,word_ty))) x
    (List.tabulate (3000,Lib.I));
- val _=case Exn.capture source_producer (boolSyntax.mk_eq (huge,huge)) of
-   Exn.Exn (Feedback.HOL_ERR detail)=>require
-     (SmtResource.is_resource_gate detail andalso String.isSubstring
-       "general-reduction" (Feedback.exn_to_string (Feedback.HOL_ERR detail)))
-     "compact cache bypassed original source gate"
- | _=>raise Fail "oversized actual source was admitted";
+ val huge_goal=boolSyntax.mk_eq (huge,huge);
+ val _=Profile.reset_all ();
+ val outcome=Exn.capture source_producer huge_goal;
+ val _=require (shared_word_calls ()=0)
+   "compact cache bypassed the shared-word source limit";
+ val _=require (case !later of [t]=>Term.term_eq t huge_goal | _=>false)
+   "oversized source did not reach the later rung exactly once";
+ val _=case outcome of
+     Exn.Exn (error as Feedback.HOL_ERR _)=>require
+       (Feedback.exn_to_string error=Feedback.exn_to_string later_error)
+       "oversized source failed before the later rung"
+   | Exn.Exn error=>raise error
+   | Exn.Res _=>raise Fail "oversized source was proved before the later rung";
  val _=OK ();
  val _=tprint "compact normalized measurements preserve binder metrics";
  fun closure_shared 0 seed=seed
@@ -150,10 +169,10 @@ fun run () = let
  val binder=Term.mk_abs (Term.mk_var ("bound",Type.bool),boolean_shared 22);
  fun diagnostic worker=case Exn.capture worker binder of
    Exn.Exn (Feedback.HOL_ERR detail)=>
-     if SmtResource.is_resource_gate detail then
+     if SmtResource.is_limit detail then
        Feedback.exn_to_string (Feedback.HOL_ERR detail)
      else raise Fail "unexpected metric failure"
- | _=>raise Fail "binder metric source gate disappeared";
+ | _=>raise Fail "binder metric source limit disappeared";
  val _=require (diagnostic SmtReplayCompactWord.measure_normalized_for_test=
    diagnostic SmtSkeletonProve.term_measure) "binder first exception changed";
  val _=OK ();

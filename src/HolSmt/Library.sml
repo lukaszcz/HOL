@@ -760,7 +760,7 @@ struct
                   ReplayB.right relation = #right needed) relations of
                     SOME relation => relation
                   | NONE => raise Fail "missing bounded binder relation"
-              val proof = ReplayB.prove graph scope relation definitions
+              val proof = ReplayB.prove graph relation definitions
               val target = ReplayG.representative graph (#equation needed)
             in Thm.EQ_MP (Thm.ALPHA (Thm.concl proof) target) proof end
           fun general () =
@@ -799,14 +799,6 @@ struct
             else general ()
         in Thm.TRANS left (Thm.TRANS theorem (Thm.SYM right)) end
       val binder_limit = SmtResource.max_bv_replay_term_nodes
-      fun binder_admission action = action ()
-        handle Feedback.HOL_ERR error =>
-          if Feedback.top_structure_of error = "SmtReplayUnifyBinder" andalso
-             Feedback.top_function_of error = "admission" then
-            (SmtResource.check_term_size_for
-              "BitVector" "binder-opening" (binder_limit+1);
-             raise Feedback.HOL_ERR error)
-          else raise Feedback.HOL_ERR error
       fun graph_attempt (left : ReplayG.source) (right : ReplayG.source) =
         let
           val relations = ref []
@@ -836,33 +828,13 @@ struct
                 val _ = visit (#node left) (#node right)
                 val _ = aligned := SOME (!visited)
               in !visited end
-          (* Preserve the old fallback's call-site Type policy. Aligned
-             binders retain their existing stricter internal-Type admission;
-             newly demanded pairs had only whole-input result-Type admission.
-             Both paths bound every native binder operand/residue/output. *)
-          fun result_types () =
-            let
-              fun visit [] _ = ()
-                | visit (ty::rest) count =
-                    if count >= binder_limit then
-                      SmtResource.check_term_size_for "BitVector"
-                        "binder-opening" (binder_limit+1)
-                    else visit ((if Type.is_vartype ty then [] else
-                      #2 (Type.dest_type ty)) @ rest) (count+1)
-            in List.app (fn term => visit [Term.type_of term] 0) [lhs,rhs] end
-          fun legacy_decline () =
-            (List.app (fn term =>
-               case SmtReplayImport.bounded_raw_size binder_limit term of
-                   SOME _ => ()
-                 | NONE => SmtResource.check_term_size_for "BitVector"
-                     "binder-opening" (binder_limit+1)) [lhs,rhs];
-             result_types ();
-             instantiation_declined "bounded binder mismatch")
-          fun discover (left,right) = binder_admission (fn () =>
+          (* Aligned binders retain their stricter internal-Type
+             admission; a newly demanded pair makes the plan raw. Both
+             paths bound every native binder operand/residue/output. *)
+          fun discover (left,right) =
             let
               val strict = Redblackset.member (aligned_pairs (),pair left right)
-              val _ = if strict then ()
-                else (result_types ();raw_needed := true)
+              val _ = if strict then () else raw_needed := true
               val discover = if strict then ReplayB.discover
                 else ReplayB.discover_raw
             in case discover graph scope
@@ -871,17 +843,15 @@ struct
                 SOME relation =>
                   (relations := relation :: !relations;
                    SOME (ReplayB.assignments relation))
-              | NONE => if strict then
-                  instantiation_declined "bounded binder mismatch"
-                else legacy_decline ()
-            end)
-          fun normalize {node,resolve} = binder_admission (fn () =>
+              | NONE => instantiation_declined "bounded binder mismatch"
+            end
+          fun normalize {node,resolve} =
             let val normalize = if !raw_needed then ReplayB.normalize_raw
                   else ReplayB.normalize
                 val (result,relation) = normalize graph scope
                   {node = node,resolve = resolve,limit = binder_limit}
                 val _ = normalized := relation :: !normalized
-            in SOME result end)
+            in SOME result end
           fun extra_binders () = List.map (fn relation =>
             (ReplayB.left relation,ReplayB.right relation))
             (!relations @ !normalized)
@@ -893,14 +863,13 @@ struct
                (assemble plan (!relations @ !normalized) (!raw_needed)
                  (#bridge left) (#bridge right))
            | InstantiationDeclined (reason,false) =>
-               if !raw_needed then legacy_decline ()
-               else instantiation_declined reason
+               instantiation_declined
+                 (if !raw_needed then "bounded binder mismatch" else reason)
            | InstantiationDeclined (_,true) => NONE
         end
       fun admit_nodes (left : ReplayG.source) (right : ReplayG.source) =
-        binder_admission (fn () =>
-          (ReplayB.admit graph binder_limit left,
-           ReplayB.admit graph binder_limit right))
+        (ReplayB.admit graph binder_limit left,
+         ReplayB.admit graph binder_limit right)
     in case graph_attempt left right of SOME theorem => theorem
       | NONE => let val (left,right) = admit_nodes left right in
           case graph_attempt left right of SOME theorem => theorem
@@ -908,9 +877,7 @@ struct
                 (* Only an opaque binder beyond local admission can remain.
                    Never retry native discovery/substitution over the input
                    application DAG, even when the DAG itself is small. *)
-                (SmtResource.check_term_size_for "BitVector" "binder-opening"
-                   (binder_limit+1);
-                 instantiation_declined "binder admission")
+                instantiation_declined "binder admission"
           end end
   end
 
@@ -960,8 +927,8 @@ struct
                   SmtReplayImport.bounded_raw_size limit rhs of
                     SOME size => size | NONE => limit + 1
             in cached := SOME size;size end
-      fun binder_refusal () = SmtResource.check_term_size_for
-        "BitVector" "binder-opening" (limit + 1)
+      fun binder_refusal () = SmtResource.raise_limit "binder-opening"
+        ("binder exceeds " ^ Int.toString limit ^ " raw term nodes")
       fun prospective_refusal remaining =
         (* An excessive output necessarily changes this admitted input.
            At exhausted depth, the old worker reports the cycle BEFORE its
@@ -1060,8 +1027,7 @@ struct
         let
           val _ = case SmtReplayImport.bounded_raw_size limit term of
               SOME _ => ()
-            | NONE => SmtResource.check_term_size_for
-                "BitVector" "binder-opening" (limit + 1)
+            | NONE => binder_refusal ()
           val _ = if prospective_size term > limit then
                     prospective_refusal remaining else ()
           val step = Drule.SUBST_CONV theta term term
@@ -1491,7 +1457,7 @@ struct
   fun same_const c tm = Term.is_const tm andalso Term.same_const tm c
 
   (* the constant 'c' occurs somewhere in 'tm' *)
-  fun contains_const c tm = SmtResource.contains (same_const c) tm
+  fun contains_const c tm = SmtResource.exists_dag (same_const c) tm
 
   (* every subterm of 'tm' (including 'tm' itself), in pre-order; threading an
      accumulator keeps the walk linear rather than quadratic in the size of
@@ -2044,10 +2010,8 @@ struct
       graph_proof ()
       handle BinderObligation => native ()
            | Feedback.HOL_ERR error =>
-               if SmtResource.is_resource_gate error andalso
-                  String.isSuffix
-                    "feature=resource-gate:BitVector:canon-type-work"
-                    (Feedback.message_of error)
+               if SmtResource.is_limit error andalso
+                  Feedback.top_function_of error = "canon-type-work"
                then native ()
                else raise Feedback.HOL_ERR error
     end

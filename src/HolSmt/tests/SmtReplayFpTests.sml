@@ -49,13 +49,10 @@ struct
       fun shared 0 = Type.bool
         | shared n = let val child = shared (n-1)
                      in pairSyntax.mk_prod (child,child) end
-      fun gate_message action =
+      fun refusal refused action =
         (action ();raise Fail "oversized generic FP Type was admitted")
         handle Feedback.HOL_ERR error =>
-          if SmtResource.is_resource_gate error andalso
-             String.isSubstring "word-graph-primitive-type-tree"
-               (Feedback.message_of error) then Feedback.message_of error
-          else raise Feedback.HOL_ERR error
+          if refused error then () else raise Feedback.HOL_ERR error
       fun check depth = H.with_graph (fn graph => fn scope =>
         let
           val dimension = pairSyntax.mk_prod
@@ -71,16 +68,15 @@ struct
           val request:Z3_GraphProofReplay.local_request =
             {rule=valOf (Z3_Proof.lookup_rule "4.15.3" "rewrite"),
              metadata=NONE,target=target,premises=[],arguments=[],law=target}
-          fun previous_gate () =
+          fun previous_admission () =
             let val admission = SmtWordGraph.new_type_admission ()
             in List.app (fn node => SmtWordGraph.admit_primitive_type
                  admission (G.type_of graph node))
                  (G.block_reachable graph [target]) end
-          val previous = gate_message previous_gate
-          val current = gate_message (fn () => ignore
-            (Z3_ProofReplay.graph_bounded_local_law graph [] proof request))
-        in require "named FP route changed the exact primitive Type gate"
-             (previous = current)
+          (* Both routes refuse the Type by its primitive Type tree size. *)
+        in refusal H.type_tree_refusal previous_admission;
+           refusal H.type_tree_refusal (fn () => ignore
+             (Z3_ProofReplay.graph_bounded_local_law graph [] proof request))
         end)
     in List.app check [21,80] end
 

@@ -340,19 +340,6 @@ struct
               not (#retired (W.audit work))))) end))
   fun interrupt () = terminal Interrupt
     (fn Interrupt => true | _ => false) ()
-  fun resource () =
-    let
-      val primary = case Exn.capture (fn () =>
-          SmtResource.check_dag_size_with_limit "Task46" "force" 1 2) () of
-          Exn.Exn error => error
-        | _ => raise Fail "resource injection did not construct a gate"
-      fun same (Feedback.HOL_ERR actual) = (case primary of
-            Feedback.HOL_ERR expected =>
-              SmtResource.is_resource_gate actual andalso
-              Portable.pointer_eq (actual,expected)
-          | _ => false)
-        | same _ = false
-    in terminal primary same () end
   fun stale_cache () = world (fn e => attempt e (Single true) force_closed
     (fn {work,calls,forced,outcome,replay} =>
       let val _ = successful e [] (Exn.release outcome)
@@ -381,8 +368,6 @@ struct
        (bad_force false);
      test "CPC forced TIMEOUT identity and fresh invocation retry" timeout;
      test "CPC forced Interrupt and fresh invocation retry" interrupt;
-     test "CPC forced SmtResource identity and fresh invocation retry"
-       resource;
      test "CPC warmed deferred result cannot revive retired Work" stale_cache;
      test "CPC reused scope-pop control"
        (CPC_CompactReplayTests.positive_with 1 false false

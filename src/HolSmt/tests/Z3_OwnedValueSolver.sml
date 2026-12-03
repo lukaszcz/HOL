@@ -347,12 +347,9 @@ struct
         fun post _ path=
           let val input=TextIO.openIn path
               fun consume()=
-                let val(status,start)=Z3.is_sat_stream_with_consumed input
+                let val status=Z3.is_sat_stream input
                 in case status of SolverSpec.UNSAT NONE=>
-                    let val bytes=SmtResource.remaining_file_bytes path start
-                        val _=SmtResource.check_proof_size
-                          "z3-proof-text" bytes
-                        val theorem=SolverSpec.quiet parse input
+                    let val theorem=SolverSpec.quiet parse input
                     in SolverSpec.UNSAT(SOME theorem)end
                   | _=>status end
               val outcome=Exn.capture consume()

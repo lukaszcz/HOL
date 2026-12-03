@@ -22,6 +22,12 @@ struct
   fun refuses action =
     (action ();false) handle Feedback.HOL_ERR _ => true
       | HolSatLib.SAT_cex _ => true
+  (* The limit of SmtReplayArithmetic.new_type_check. *)
+  fun type_tree_refusal actual =
+    SmtResource.is_limit actual andalso
+    Feedback.top_function_of actual = "word-graph-primitive-type-tree" andalso
+    Feedback.message_of actual = "limit exceeded: more than " ^
+      Int.toString SmtResource.max_bv_replay_term_nodes ^ " nodes"
   fun with_graph action =
     let val graph = G.new () val scope = G.root_scope graph
         val outcome = Exn.capture (fn () => action graph scope) ()
@@ -218,24 +224,12 @@ struct
         numSyntax.mk_plus (length (),length ()))
       val node = #node (G.retain_source graph scope term)
       val called = ref false
-      val expected =
-        ((SmtResource.check_dag_size_with_limit "BitVector"
-            "word-graph-primitive-type-tree"
-            SmtResource.max_bv_replay_term_nodes
-            (SmtResource.max_bv_replay_term_nodes+1);
-          raise Fail "original Type gate unexpectedly admitted overflow")
-         handle Feedback.HOL_ERR detail => detail)
       val refused =
         ((ignore (A.prove graph scope
            {inputs=[node],template_limit=limit,observe=fn _ => (),
             procedure=fn _ => (called := true;boolTheory.TRUTH)});false)
-         handle Feedback.HOL_ERR actual =>
-           Feedback.top_structure_of actual =
-             Feedback.top_structure_of expected andalso
-           Feedback.top_function_of actual =
-             Feedback.top_function_of expected andalso
-           Feedback.message_of actual = Feedback.message_of expected)
-      val _ = require "binder Type gate changed diagnostic or ran worker"
+         handle Feedback.HOL_ERR actual => type_tree_refusal actual)
+      val _ = require "binder Type limit changed its refusal or ran worker"
         (refused andalso not (!called))
     in () end)
 
@@ -563,24 +557,12 @@ struct
         in boolSyntax.mk_eq (term,term) end
       (* Its raw term fits 4096, but an annotation has over 8192 nodes. *)
       val _ = cpc (goal 12) [] "arith" [] true
-      val expected =
-        ((SmtResource.check_dag_size_with_limit "BitVector"
-            "word-graph-primitive-type-tree"
-            SmtResource.max_bv_replay_term_nodes
-            (SmtResource.max_bv_replay_term_nodes+1);
-          raise Fail "original CPC Type gate admitted overflow")
-         handle Feedback.HOL_ERR detail => detail)
       val refused =
         ((cpc_arguments_using limit
             (fn _ => raise Fail "over-limit CPC Type reached worker")
             (goal 20) [] "arith" [] true;false)
-         handle Feedback.HOL_ERR actual =>
-           Feedback.top_structure_of actual =
-             Feedback.top_structure_of expected andalso
-           Feedback.top_function_of actual =
-             Feedback.top_function_of expected andalso
-           Feedback.message_of actual = Feedback.message_of expected)
-    in require "CPC Type quota changed its original primitive diagnostic"
+         handle Feedback.HOL_ERR actual => type_tree_refusal actual)
+    in require "CPC Type quota changed its primitive Type refusal"
          refused end
 
   (* Native mod_context folds ts @ [emod r c] @ ss LEFT, with + or *.
@@ -858,7 +840,7 @@ struct
         handle Conv.UNCHANGED => true
           | HolSatLib.SAT_cex _ => true
           | Feedback.HOL_ERR detail =>
-              if SmtResource.is_resource_gate detail then
+              if SmtResource.is_limit detail then
                 raise Feedback.HOL_ERR detail
               else true
       fun positive label produce (request:ZR.local_request) =

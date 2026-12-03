@@ -9,21 +9,22 @@ struct
 
   fun profile name f x = Profile.profile_with_exn_name name f x
 
+  (* A String rung declines a goal beyond its node or step budget. *)
+  val maximum_nodes = SmtResource.max_bitblast_term_nodes
+
   fun with_string_budget case_id prove t =
     SmtResource.with_resource_step_time "String" case_id
       (fn target =>
-        (SmtResource.check_resource_goal "String" case_id target;
+        (SmtResource.check_nodes case_id SmtResource.term_nodes_up_to
+           maximum_nodes target;
          prove target)) t
 
   fun with_string_dag_budget case_id prove t =
     SmtResource.with_resource_step_time "String" case_id
       (fn target =>
-        let val maximum = SmtResource.max_term_nodes_for "String" in
-          SmtResource.check_dag_size_with_limit
-            "String" case_id maximum
-            (SmtResource.dag_nodes_up_to maximum target);
-          prove target
-        end) t
+        (SmtResource.check_nodes case_id SmtResource.dag_nodes_up_to
+           maximum_nodes target;
+         prove target)) t
 
   (* Keep future first-order string rungs under the shared replay bound. *)
   fun with_metis_limit f =
@@ -998,10 +999,6 @@ struct
           "seq_digit", "char_is_digit", "char_bit", "aut_state",
           "aut_accept"])
 
-  datatype family_scan_policy =
-      GateLateFamily
-    | GateTraversal
-
   datatype family_scan_result =
       FamilyAbsent
     | FamilyFound of int
@@ -1018,12 +1015,8 @@ struct
       fn term => not (SmtPointerTable.mark table term)
     end
 
-  fun scan_string_family policy maximum t =
+  fun scan_string_family maximum t =
     let
-      (* Admission and its cost measurement are deliberately one traversal.
-         In particular, a large completed non-String DAG is an ordinary
-         decline under [GateLateFamily], while [GateTraversal] retains the
-         generic String classifier's established whole-traversal cap. *)
       fun scan target =
       let
           val seen = new_pointer_seen ()
@@ -1047,7 +1040,7 @@ struct
                       in is_named_const string_theory_names head end
                       handle Feedback.HOL_ERR _ => false
                   in
-                    if policy = GateTraversal andalso observed > maximum then
+                    if observed > maximum then
                       TraversalLimit observed
                     else if named_head orelse
                             is_named_const string_theory_names term then
@@ -1058,36 +1051,22 @@ struct
         in
           loop 0 [target]
         end
-      val found = SmtResource.with_resource_step_time
-        "String" "family-admission" scan t
     in
-      case found of
+      case SmtResource.with_resource_step_time
+          "String" "family-admission" scan t of
         FamilyAbsent => false
-      | FamilyFound observed =>
-          (SmtResource.check_dag_size_with_limit
-             "String" "family-admission" maximum observed;
-           true)
-      | TraversalLimit observed =>
-          (SmtResource.check_dag_size_with_limit
-             "String" "family-admission" maximum observed;
-           false)
+      | _ => true
     end
 
-  fun check_string_family_admission t =
-    scan_string_family GateLateFamily
-      SmtResource.max_skeleton_replay_dag_nodes t
-
+  (* Classification is deliberately non-declining: a traversal cap or a
+     scan timeout means that the target is too large for this family, not
+     that it ceased to be a String target.  The caller's named rung budget
+     then declines it. *)
   fun has_string_theory_term t =
-    scan_string_family GateTraversal
-      (SmtResource.max_term_nodes_for "String") t
-    handle Feedback.HOL_ERR holerr =>
-      (* Classification is deliberately non-gating: a traversal cap means
-         that the target is too large for this family, not that it ceased to
-         be a String target.  Let the caller's named rung budget report the
-         resource diagnostic (e.g. String/rewrite) instead of leaking the
-         internal family-admission probe. *)
-      if SmtResource.is_resource_gate holerr then true
-      else raise Feedback.HOL_ERR holerr
+    scan_string_family maximum_nodes t
+    handle Feedback.HOL_ERR error =>
+      if SmtResource.is_limit error then true
+      else raise Feedback.HOL_ERR error
 
   (* These are semantic rewrite facts, rather than a general-purpose simp
      set.  In particular, do not include METIS here: each rewrite rung must
@@ -1312,11 +1291,8 @@ struct
     with_string_dag_budget "contextual"
       (fn current_target =>
         let
-          val maximum = SmtResource.max_term_nodes_for "String"
-          fun check_context context_term =
-            SmtResource.check_dag_size_with_limit
-              "String" "contextual" maximum
-              (SmtResource.dag_nodes_up_to maximum context_term)
+          val check_context = SmtResource.check_nodes "contextual"
+            SmtResource.dag_nodes_up_to maximum_nodes
           val _ = profile "string-contextual(check-context)"
             (fn () => List.app check_context context) ()
           val positions = profile "string-contextual(positions)"
@@ -1419,9 +1395,6 @@ struct
          profile "string-rewrite(2)(normalization)"
            rewrite_simp_prove t)
         handle Feedback.HOL_ERR holerr =>
-        if SmtResource.is_resource_gate holerr then
-          raise Feedback.HOL_ERR holerr
-        else
          SmtResource.or_else (fn () =>
          (* The same bounded symbolic rung used by String th-lemmas closes
             solver rewrite nodes involving concat/prefix/suffix/contains. *)
@@ -1548,8 +1521,7 @@ struct
                 else
                   let
                     val observed = Int.min (maximum + 1, observed + 1)
-                    val () = SmtResource.check_dag_size_with_limit
-                      "String" "char-family-admission"
+                    val () = SmtResource.check_limit "char-family-admission"
                       maximum observed
                   in
                     if applies term then true
@@ -1654,8 +1626,8 @@ struct
              obligation before the checked normalizer gets to see it. *)
           val normalized = char_word_normalization_core target
           val normalized_target = boolSyntax.rhs (Thm.concl normalized)
-          val _ = SmtResource.check_resource_goal
-            "String" "char-bitblast" normalized_target
+          val _ = SmtResource.check_nodes "char-bitblast"
+            SmtResource.term_nodes_up_to maximum_nodes normalized_target
           val proved =
             SmtResource.or_else (fn () =>
             profile "char(1)(bitblast)"

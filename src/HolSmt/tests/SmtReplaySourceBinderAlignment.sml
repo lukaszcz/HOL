@@ -54,11 +54,11 @@ struct
         let
           val {source_variables,allow_bound,
                admission = {metric,input_limit,output_limit,
-                            check_type = local_type,refuse}} =
+                            check_type = local_type}} =
             case admit_binder pair of SOME contract => contract
               | NONE => raise ERR "discover" "unadmitted independent binder"
           fun refusal label =
-            (refuse label;raise ERR "discover" ("Source admission: " ^ label))
+            raise ERR "discover" ("Source admission: " ^ label)
           val _ = if input_limit >= 1 andalso output_limit >= 1 then () else
             refusal "nonpositive local admission"
           val source_scope = G.node_scope graph left

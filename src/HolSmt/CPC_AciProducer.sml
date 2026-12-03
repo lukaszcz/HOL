@@ -210,7 +210,9 @@ struct
 
   fun produce_with instantiate target : product option =
     let
-      fun prepare () = SmtResource.or_else (fn () =>
+      (* The schema search is the first of several aci_norm methods: past
+         its step time it fails, and the caller's later methods run. *)
+      fun search () =
         let
           val (left,right) = boolSyntax.dest_eq target
           fun attempt conjunction depth =
@@ -236,7 +238,11 @@ struct
               depths conjunction [SOME 1,SOME 2,SOME 4,SOME 8,NONE]
             else NONE
         in case operator true of NONE => operator false | result => result
-        end) (fn () => NONE)
+        end
+      fun prepare () = SmtResource.or_else
+        (SmtResource.with_resource_step_time "Skeleton" "CPC Boolean ACI"
+           search)
+        (fn () => NONE)
       fun work () =
         case prepare () of
           NONE => NONE
@@ -246,14 +252,13 @@ struct
                 (fn (variable,operand) => {redex=variable,residue=operand})
                 operands
               (* Callback failures are terminal, not schema declines. Keep
-                 this outside both preparation handlers, but inside the
-                 resource timer. No theorem operation on its result here;
-                 the caller retains endpoints with its checked bridge. *)
+                 this outside both preparation handlers.  No theorem
+                 operation on its result here; the caller retains endpoints
+                 with its checked bridge. *)
               val theorem = instantiate substitutions generic
             in SOME {template=template,operands=operands,theorem=theorem}
             end
-    in SmtResource.with_resource_step_time "Skeleton" "CPC Boolean ACI"
-      work () end
+    in work () end
 
   val produce = produce_with Thm.INST
 end

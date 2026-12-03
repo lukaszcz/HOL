@@ -3,10 +3,6 @@ structure SmtBitBlastProve :> SmtBitBlastProve =
 struct
 open HolKernel;
 exception Terminal of exn;
-fun protect worker input = worker input
-  handle error as Feedback.HOL_ERR detail =>
-    if SmtResource.is_resource_gate detail then raise Terminal error
-    else raise error;
 type context = {convert:Conv.conv,atomic:Conv.conv,boolean:Conv.conv,
   prove:Conv.conv,
   stats:unit -> {hits:int,misses:int,evictions:int,retained_dag_nodes:int}};
@@ -168,12 +164,12 @@ fun exact_rewrite laws source =
         then raise Terminal error
         else (complete:=false;NONE)) inputs
    fun rewrite laws input =
-    if !complete then protect (exact_rewrite laws) input
-    else protect (Conv.QCONV (Rewrite.ONCE_REWRITE_CONV laws)) input
+    if !complete then exact_rewrite laws input
+    else Conv.QCONV (Rewrite.ONCE_REWRITE_CONV laws) input
   in blastLib.BBLAST_CONV_WITH_STAGES
     {word_simp=WordCancelLiteral.WORD_SIMP_CONV,bit_blast=bit,rewrite=rewrite,
      prover=fn worker=>if boolean then
-       protect (prover_override (with_fallback worker))
+       prover_override (with_fallback worker)
        else fn _=>raise Conv.UNCHANGED}
     source
   end handle Terminal error=>raise error

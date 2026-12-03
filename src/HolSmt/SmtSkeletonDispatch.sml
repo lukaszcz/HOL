@@ -1,6 +1,8 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* Bounded, mutually-exclusive ownership for skeleton atom reduction. *)
+(* Bounded, mutually-exclusive ownership for skeleton atom reduction. Past
+   its DAG, term-work or CPU-time budget a reduction declines to the
+   caller's next method. *)
 
 structure SmtSkeletonDispatch =
 struct
@@ -105,6 +107,10 @@ struct
       loop (HOLset.empty String.compare) strings
     end
 
+  local
+    (* The target's DAG exceeds max_skeleton_replay_dag_nodes. *)
+    exception TooLarge
+  in
   fun analyze context target =
     let
       val names = procedure_names context
@@ -120,8 +126,9 @@ struct
         | NONE =>
             let
               val _ = observed := !observed + 1
-              val _ = SmtResource.check_dag_size_for
-                "Skeleton" "general-reduction" (!observed)
+              val _ = if !observed <=
+                  SmtResource.max_skeleton_replay_dag_nodes then ()
+                else raise TooLarge
               val children = List.map summary
                 (SmtSkeletonProve.term_children term)
               val result_features = List.foldl
@@ -200,6 +207,8 @@ struct
            target_measure =
              {tree_nodes = target_tree_nodes, dag_nodes = !observed}}
     end
+    handle TooLarge => NONE
+  end
 
   fun attempt context target =
     let
@@ -210,7 +219,7 @@ struct
             | SOME _ => false) then
           Declined
         else
-          case SmtResource.with_resource_step_time
+          (case SmtResource.with_resource_step_time
               "Skeleton" "general-reduction-ownership"
               (SmtResource.profile_phase
                 "skeleton/ownership-analysis" (analyze context))
@@ -222,7 +231,10 @@ struct
                   (SmtSkeletonProve.attempt_with_owners
                     context owners target_measure) target of
                  SmtSkeletonProve.Proved result => Proved result
-               | SmtSkeletonProve.Declined => Declined)
+               | SmtSkeletonProve.Declined => Declined))
+          handle HOL_ERR detail =>
+            if SmtResource.is_limit detail then Declined
+            else raise HOL_ERR detail
     in
       Profile.profile_with_exn_name
         "th_lemma[general](candidate/attempt)" run target

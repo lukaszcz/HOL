@@ -168,13 +168,13 @@ struct
     val definition = hd (N.obligations (N.discover graph scope (success
       (U.unify graph {scope=scope,flexible=[x],equations=[(x,truth)]}))))
     val equation = #equation definition
-    val theorem = B.prove graph scope relation
+    val theorem = B.prove graph relation
       [{variable=x,residue=truth,equation=equation}]
     val _ = ensure "checked binder proof lost its exact definition assumption"
       (clean theorem andalso length (Thm.hyp theorem)=1 andalso
        Term.aconv (hd (Thm.hyp theorem)) (G.representative graph equation))
     val _ = ensure "normalizer metadata proved a false binder relation"
-      (rejected (fn () => ignore (B.prove graph scope relation [])))
+      (rejected (fn () => ignore (B.prove graph relation [])))
     val repeated = binder (conj x x)
     val residue = #node (G.import graph scope 64 (shared 3 boolSyntax.T))
     val _ = ensure "local binder output was not prospectively admitted"
@@ -232,7 +232,7 @@ struct
           (N.obligations plan)
         fun checked_binder ({equation,...} : N.binder_relation) =
           let
-            val theorem = B.prove graph scope (valOf (!saved)) definitions
+            val theorem = B.prove graph (valOf (!saved)) definitions
             val target = G.representative graph equation
           in Thm.EQ_MP (Thm.ALPHA (Thm.concl theorem) target) theorem end
         fun realize binder = N.realize_local plan
@@ -295,23 +295,25 @@ struct
         (Term.mk_abs (bound,z),Term.mk_abs (bound,bound),variables))))
     val _ = OK ()
 
-    val _ = tprint "Opaque binder refusal retains the original metric/diagnostic"
-    fun message action = (action ();raise Fail "expected binder admission gate")
+    val _ = tprint "Opaque binder refusal declines with its diagnostic"
+    fun message action = (action ();raise Fail "expected binder refusal")
       handle Feedback.HOL_ERR error =>
         (Feedback.top_structure_of error,Feedback.top_function_of error,
          Feedback.message_of error)
-    val expected = message (fn () => SmtResource.check_term_size_for
-      "BitVector" "binder-opening" (SmtResource.max_bv_replay_term_nodes+1))
+    fun declined reason = ("Library","gen_instantiation",
+      "simp_unify_terms rejected protected goal variables: " ^
+      "graph match declined: " ^ reason)
     val actual = message (fn () => ignore (Library.gen_instantiation
       (f,Term.mk_abs (bound,shared 21 bound),variables)))
-    val _ = ensure "opaque binder changed the standing first diagnostic"
-      (actual=expected)
+    val _ = ensure "opaque binder changed its admission decline"
+      (actual=declined "binder admission")
     val inconsistent = shared 80 (pair (Term.mk_abs (bound,boolSyntax.T))
       (Term.mk_abs (bound,boolSyntax.F)))
-    val _ = ensure "failed shared binder changed the old fallback diagnostic"
+    val expected = declined "bounded binder mismatch"
+    val _ = ensure "failed shared binder changed its mismatch decline"
       (message (fn () => ignore (Library.gen_instantiation
          (shared 80 lhs,inconsistent,variables))) = expected)
-    val _ = ensure "post-discovery mismatch lost the old fallback diagnostic"
+    val _ = ensure "post-discovery mismatch changed its decline"
       (message (fn () => ignore (Library.gen_instantiation
          (shared 80 (boolSyntax.mk_conj (lhs,boolSyntax.T)),
           shared 80 (boolSyntax.mk_conj (rhs,boolSyntax.F)),variables))) =
@@ -339,7 +341,8 @@ struct
        HOLset.equal (Thm.hypset theorem,expected_hyp) andalso clean theorem)
     val _ = ensure "aligned binder lost its stricter standing Type admission"
       (message (fn () => ignore (Library.gen_instantiation
-         (hidden_left,hidden_right,variables))) = expected)
+         (hidden_left,hidden_right,variables))) =
+       ("SmtReplayUnifyBinder","admission","bounded binder type exhausted"))
     val function_type = hidden_type --> hidden_type
     val large_z = Term.mk_var ("hidden_function",function_type)
     val large_bound = Term.mk_var ("hidden_bound",hidden_type)

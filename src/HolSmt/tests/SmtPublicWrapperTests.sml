@@ -217,17 +217,11 @@ struct
         | SOME work => #retired (SmtReplayInvocationWork.audit work))) end
 
   fun failure_cases () =
-    let val resource = case Exn.capture (fn () =>
-              SmtResource.check_dag_size_with_limit
-                "SmtPublicWrapperTests" "public-replay" 1 2) () of
-            Exn.Exn error => error
-          | _ => raise Fail "resource fixture did not gate"
-    in [("resource HOL_ERR",resource,true),
-        ("Interrupt",Interrupt,true),
-        ("Timeout",Timeout.TIMEOUT (Time.fromSeconds 7),true),
-        ("ordinary HOL_ERR",Feedback.mk_HOL_ERR "SmtPublicWrapperTests"
-           "replay" "ordinary callback failure",false),
-        ("non-HOL exception",Fail "public callback failure",false)] end
+    [("Interrupt",Interrupt,true),
+     ("Timeout",Timeout.TIMEOUT (Time.fromSeconds 7),true),
+     ("ordinary HOL_ERR",Feedback.mk_HOL_ERR "SmtPublicWrapperTests"
+        "replay" "ordinary callback failure",false),
+     ("non-HOL exception",Fail "public callback failure",false)]
 
   (* Adapter-only parser controls, NOT claimed as external solver failures.
      The checked graph API owns these envelopes; public adapters remove them. *)

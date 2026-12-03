@@ -148,11 +148,12 @@ struct
       val required = SmtSkeletonProve.new_type_admission_context ()
       val expected = List.map (#type_id required) types
       val _ = require "metered lookup changed required Type IDs"
-        (List.map (node_id o #metadata required) types = expected)
+        (List.map (Option.map node_id o #metadata required) types =
+         List.map SOME expected)
       val metered = SmtSkeletonProve.new_type_admission_context ()
-      val expected = List.map (node_id o #metadata metered) types
+      val expected = List.map (Option.map node_id o #metadata metered) types
       val _ = require "required lookup changed metered Type IDs"
-        (List.map (#type_id metered) types = expected)
+        (List.map (SOME o #type_id metered) types = expected)
     in () end
 
   fun diagnostic action =
@@ -208,19 +209,28 @@ struct
             (Thm.Beta (Thm.REFL (Term.mk_comb (template,body))))) end
       val expected = diagnostic (fn () => ignore
         (SmtResource.term_children binder))
-      val standing = diagnostic (fn () =>
-        SmtResource.check_term_size_for "BitVector" "binder-opening"
-          (SmtResource.max_bv_replay_term_nodes + 1))
+      val standing = ("SmtResource","term_children",
+        "limit exceeded: binder body of more than " ^
+        Int.toString SmtResource.max_bv_replay_term_nodes ^
+        " nodes as a tree")
       val _ = require "binder fixture lost the standing first diagnostic"
         (expected = standing)
+      (* The Skeleton metric declines the same binder with its own
+         binder-opening limit. *)
+      val measure_refusal = ("SmtResource","binder-opening",
+        "limit exceeded: more than " ^
+        Int.toString SmtResource.max_bv_replay_term_nodes ^ " nodes")
       val application = Term.mk_comb (binder,boolSyntax.T)
       val ty = boundary_type 65
       val prefix = boolSyntax.mk_eq
         (Term.mk_var ("measure_before_binder",ty),boolSyntax.mk_arb ty)
-    in List.app (fn term => require
-      "fast-path fallback changed the original mandatory binder diagnostic"
-      (diagnostic (fn () => ignore (SmtSkeletonProve.term_measure term)) =
-       expected))
+    in List.app (fn term =>
+      let val (structure_name,function,message) = diagnostic (fn () =>
+            ignore (SmtSkeletonProve.term_measure term))
+      in require ("fast-path fallback changed the original mandatory " ^
+           "binder diagnostic: " ^ structure_name ^ "." ^ function ^ ": " ^
+           message)
+           ((structure_name,function,message) = measure_refusal) end)
       [binder,application,boolSyntax.mk_conj (prefix,application),
        boolSyntax.mk_conj (application,prefix)] end
 

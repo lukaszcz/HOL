@@ -25,7 +25,7 @@ struct
     handle Conv.UNCHANGED => true
       | HolSatLib.SAT_cex _ => true
       | Feedback.HOL_ERR detail =>
-          if SmtResource.is_resource_gate detail then
+          if SmtResource.is_limit detail then
             raise Feedback.HOL_ERR detail
           else true
   fun prove admit =

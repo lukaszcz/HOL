@@ -130,12 +130,6 @@ fun z3_tac_goal queries assertions transfer_hypotheses =
   else
     (transfer_hypotheses, boolSyntax.mk_neg (z3_tac_conjunction assertions))
 
-(* The smallest symbolic-add commutativity proof in the Phase-5 corpus is
-   already over 25 MB.  Keep this pre-solver check on the shared, unit-tested
-   D12 contract rather than allocating Z3's proof text. *)
-fun z3_tac_preflight_resource_gate terms =
-  SmtFpProve.preflight_resource_gate terms
-
 fun z3_tac_parenthesized_list items =
   "(" ^ String.concatWith " " items ^ ")"
 
@@ -487,19 +481,11 @@ in
           z3_tac_query_transfer_hypotheses queries
         val goal = z3_tac_goal queries assertions transfer_hypotheses
         val (raw_observation, result) =
-          (z3_tac_preflight_resource_gate assertions;
-           (z3_tac_raw_result (text, script), z3_tac_checked_result goal))
+          (z3_tac_raw_result (text, script), z3_tac_checked_result goal)
           handle Z3_Tac_Raw_Timeout =>
-            z3_tac_die "Z3_TAC_RESOURCE_GATED"
+            z3_tac_die "Z3_TAC_TIMEOUT"
               ["logic=" ^ observed_logic,
                "diagnostic=raw Z3 invocation exceeded wall timeout"]
-               | Feedback.HOL_ERR holerr =>
-            if SmtResource.is_resource_gate holerr then
-              z3_tac_die "Z3_TAC_RESOURCE_GATED"
-                ["logic=" ^ observed_logic,
-                 "diagnostic=" ^ Feedback.message_of holerr]
-            else
-              raise Feedback.HOL_ERR holerr
         val common_fields =
           ["logic=" ^ observed_logic,
            "assertions=" ^ Int.toString (List.length (#assertions state)),

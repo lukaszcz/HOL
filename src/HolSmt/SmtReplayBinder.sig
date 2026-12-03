@@ -3,12 +3,12 @@ signature SmtReplayBinder =
 sig
   type admission =
     {metric : SmtReplayGraph.metric, input_limit : int, output_limit : int,
-     check_type : Type.hol_type -> unit, refuse : string -> unit}
+     check_type : Type.hol_type -> unit}
   (* Variables are outermost first. Local source assumptions must have been
      discharged in a compact block, or supplied by checked source witnesses.
      Admission covers realized operands, surviving hypotheses and output
      before any kernel GEN or abstraction construction. The caller supplies
-     its existing resource diagnostic and type-work admission. *)
+     its type-work admission. *)
   val close_forall : SmtReplayGraph.graph ->
     {parent_scope : SmtReplayGraph.scope,
      variables : SmtReplayGraph.node list, body : SmtReplayGraph.node,

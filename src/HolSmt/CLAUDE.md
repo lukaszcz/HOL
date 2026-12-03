@@ -135,8 +135,10 @@ distinctness/injectivity/exhaustiveness facts from `TypeBase` at replay
 time); bit-vectors through `blastLib` bit-blasting; strings/regex through
 the string prover over the code-point theory; FP th-lemmas rewrite through
 proved `binary_ieee`↔word-circuit correspondence lemmas and discharge with
-the bit-vector machinery — FP steps exceeding the fixed time/term-size
-budget fail with a structured resource-gated diagnostic.  `Library.sml`
+the bit-vector machinery.  Size bounds and time budgets only steer replay
+among the procedures tried in order for a step: an attempt past its bound
+fails like any other, and the next one runs (see the limits paragraph of
+`README`).  `Library.sml`
 holds tracing and `check_oracle_tags`; `HolSmtScript.sml` the supporting
 theorems.
 

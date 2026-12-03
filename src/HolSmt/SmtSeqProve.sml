@@ -868,7 +868,8 @@ struct
   fun simp_prove_with rewrites t =
     SmtResource.with_resource_step_time "Sequence" "seq-simp" (fn () =>
       let
-        val _ = SmtResource.check_resource_goal "Sequence" "seq-simp" t
+        val _ = SmtResource.check_nodes "seq-simp"
+          SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes t
         val _ = admit t
         (* Discover a complete constructor/segment cancellation before
            building a general simplifier. This is the same checked list
@@ -1110,10 +1111,7 @@ struct
         | after_match (x :: xs) (y :: ys) =
             if Term.aconv x y then after_match xs ys else NONE
       fun try_split candidate = SOME (prove_split candidate)
-        handle Feedback.HOL_ERR detail =>
-          if SmtResource.is_resource_gate detail then
-            raise Feedback.HOL_ERR detail else NONE
-        | Conv.UNCHANGED => NONE
+        handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
       val last_match = count - width
       fun scan_starts last visit =
         let
@@ -1212,10 +1210,8 @@ struct
                rediscovering a full list match at every changing suffix.
                Retain the original matcher for actual proof misses. *)
             val normalized = normalise false
-              handle Feedback.HOL_ERR detail =>
-                if SmtResource.is_resource_gate detail then
-                  raise Feedback.HOL_ERR detail else normalise true
-                | Conv.UNCHANGED => normalise true
+              handle Feedback.HOL_ERR _ => normalise true
+                   | Conv.UNCHANGED => normalise true
             val normalized = case scalars of NONE => normalized
               | SOME th => Thm.TRANS th normalized
           in Drule.EQT_ELIM normalized end) t
@@ -1313,7 +1309,8 @@ struct
     else
       SmtResource.with_resource_step_time "Sequence" "seq" (fn () =>
       let
-        val _ = SmtResource.check_resource_goal "Sequence" "seq" t
+        val _ = SmtResource.check_nodes "seq"
+          SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes t
         val _ = admit t
       in
         (* Recursive replacement has its own checked driver. Do not first

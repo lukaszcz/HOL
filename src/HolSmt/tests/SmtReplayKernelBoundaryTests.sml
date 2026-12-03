@@ -33,9 +33,10 @@ struct
     handle Feedback.HOL_ERR error =>
       (Feedback.top_structure_of error,Feedback.top_function_of error,
        Feedback.message_of error)
-  fun binder_diagnostic () = diagnostic (fn () =>
-    SmtResource.check_term_size_for "BitVector" "binder-opening"
-      (SmtResource.max_bv_replay_term_nodes+1))
+  fun binder_diagnostic () =
+    ("SmtResource","binder-opening",
+     "limit exceeded: binder exceeds " ^
+     Int.toString SmtResource.max_bv_replay_term_nodes ^ " raw term nodes")
   fun guarded definitions target =
     require "prospective binder refusal changed the standing diagnostic"
       (diagnostic (fn () => ignore (rewrite definitions target)) =

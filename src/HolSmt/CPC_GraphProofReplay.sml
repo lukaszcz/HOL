@@ -338,14 +338,8 @@ struct
             if #node target = #node inferred then
               located_fact graph scope target
             else raise ERR "discover" "declared rule endpoint differs"
-      fun admission_failure message =
-        let
-          val metric = if ordinary_limit <
-              SmtResource.max_bv_replay_term_nodes then ordinary_limit+1
-            else SmtResource.max_bv_replay_term_nodes+1
-          val _ = SmtResource.check_term_size_for
-            "BitVector" "cpc-local-rule" metric
-        in raise ERR "bounded_rule" message end
+      fun admission_failure message = SmtResource.raise_limit "bounded_rule"
+        (message ^ " of " ^ Int.toString ordinary_limit ^ " nodes")
       fun admit term = case SmtReplayImport.bounded_raw_size
           ordinary_limit term of SOME _ => ()
         | NONE => admission_failure "ordinary input exceeds caller limit"
@@ -4439,16 +4433,10 @@ struct
                                    handle Feedback.HOL_ERR error =>
                                      (case owned_work of
                                         SOME work =>
-                                          if #retired (W.audit work) orelse
-                                              SmtResource.is_resource_gate
-                                                error then
+                                          if #retired (W.audit work) then
                                             raise Feedback.HOL_ERR error
                                           else try rest
-                                      | NONE =>
-                                          if SmtResource.is_resource_gate
-                                              error then
-                                            raise Feedback.HOL_ERR error
-                                          else try rest))
+                                      | NONE => try rest))
                         in try bodies end
                 fun forced () =
                   if extended_mode orelse Option.isSome owned_work then
@@ -4499,12 +4487,9 @@ struct
                       (generalized () handle Feedback.HOL_ERR error =>
                         case owned_work of
                           SOME work =>
-                            if #retired (W.audit work) orelse
-                                SmtResource.is_resource_gate error then
+                            if #retired (W.audit work) then
                               raise Feedback.HOL_ERR error else forced ()
-                        | NONE =>
-                            if SmtResource.is_resource_gate error then
-                              raise Feedback.HOL_ERR error else forced ())
+                        | NONE => forced ())
                   | attempt (candidate::rest) =
                       if not (independent candidate) then attempt rest else
                         (let val theorem = complete candidate []
@@ -4514,8 +4499,7 @@ struct
                          handle Feedback.HOL_ERR error =>
                            case owned_work of
                              SOME work =>
-                               if #retired (W.audit work) orelse
-                                   SmtResource.is_resource_gate error then
+                               if #retired (W.audit work) then
                                  raise Feedback.HOL_ERR error
                                else
                                  let
@@ -4552,18 +4536,13 @@ struct
                                                  val _ = permitted theorem
                                              in SOME theorem end)
                                           handle Feedback.HOL_ERR decline =>
-                                            if #retired (W.audit work) orelse
-                                                SmtResource.is_resource_gate
-                                                  decline then
+                                            if #retired (W.audit work) then
                                               raise Feedback.HOL_ERR decline
                                             else NONE)
                                      in case result of SOME theorem => theorem
                                        | NONE => attempt rest end
                                  end
-                           | NONE =>
-                               if SmtResource.is_resource_gate error then
-                                 raise Feedback.HOL_ERR error
-                               else attempt rest)
+                           | NONE => attempt rest)
                 val theorem = attempt candidates
                 val _ = obligation_proofs := Redblackmap.insert
                   (!obligation_proofs,G.node_id obligation,theorem)

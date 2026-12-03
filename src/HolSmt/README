@@ -29,7 +29,7 @@ SmtDatatypeProve.sml    Checked proofs for SMT-LIB datatype operations.
 SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStringProve.sml      Checked proofs for SMT-LIB String and RegLan operations.
-SmtResource.sml         Fixed checked-replay resource budget and diagnostics.
+SmtResource.sml         Budgets of ordered replay alternatives; term measures.
 SolverSpec.sml          Definition of SMT solvers.
 TRUSTED_CODE_BASE.md    Higher-order trusted-translation note.
 tests/                  The test suite: selftest.sml, Unittest.{sig,sml},
@@ -313,7 +313,7 @@ SMT-LIB support matrix:
   Unicode strings              yes    yes        native         Z3/cvc5 paths
   Regular expressions          yes    yes        native         Z3/cvc5 paths
   FloatingPoint                yes    yes        native smtfp;  Z3/cvc5 checked;
-                                                proved kit      D2/D12 gates
+                                                proved kit      D2 gates
   Datatypes                    yes    yes        native         yes
   Recursive/mutual/parametric
     datatypes                  yes    yes        native         yes
@@ -339,8 +339,9 @@ boundary and arithmetic rewrites use polynomial normal forms.  Before linear
 arithmetic decision, a proof-producing one-pass conversion covers closed
 compounds for which resource-bounded EVAL produces a changed theorem.  The
 hard guards refuse inputs above 4096 syntax nodes or a traversal requiring a
-ninth closed-compound attempt; neither refusal returns a rewrite.  Each EVAL
-call instead has a soft 100000-step stopper.  At that boundary EVAL may return
+ninth closed-compound attempt; neither refusal returns a rewrite, and the
+step runs without the conversion.  Each EVAL call instead has a soft
+100000-step stopper.  At that boundary EVAL may return
 a partially changed, kernel-proved theorem, and replay accepts that partial
 rewrite.  A changed compound is not traversed again; an unchanged compound is
 traversed once to find nested EVAL-reducible compounds.  Wholly unsupported or
@@ -364,8 +365,6 @@ literal logical shifts (`bv-shl-by-const-1`, `bv-lshr-by-const-1`) and
 `bv-bitwise-slicing`. It also eliminates quantified word variables in
 conditions of the form `!x. word_1comp x <> a \/ P x`, when `a` does not
 contain `x`.
-Extraction and constant-shift replay use the existing BitVector size and
-step-time limits.
 
 Unicode-string and regular-expression replay covers goals stated over the
 native `smtstr` carrier.  A goal stated over HOL's `:string` reaches the
@@ -387,8 +386,7 @@ zero signs rather than choosing an arbitrary structural zero.
 It does not claim that raw `float` record equality is SMT FloatingPoint
 equality: any residual raw-float term is emitted with an uninterpreted sort,
 never an FP sort.  Checked Z3 and cvc5 replay covers the corpus-demonstrated
-part of this surface; unsupported symbolic shapes are named D2 gates and
-over-budget bit-blasts are named D12 gates.
+part of this surface; unsupported symbolic shapes are named D2 gates.
 
 Phase 4 FloatingPoint support and diagnostic matrix:
 
@@ -418,9 +416,6 @@ Phase 4 FloatingPoint support and diagnostic matrix:
                                `Z3_PROOF_SYMBOL_UNSUPPORTED` and retains the
                                parser token, indices and argument count.  It
                                never inherits a numeral catch-all error.
-  FP replay over budget        The checked boundary starts with
-                               `resource-gated: fp-bitblast;`; the tactic
-                               driver reports `Z3_TAC_RESOURCE_GATED`.
 
 Logic coverage summary:
 
@@ -469,7 +464,7 @@ Logic coverage summary:
   QF_UFFP, QF_UFBVFP          fpa2bv replay.  Ground evaluation and Tier-2
                               shapes replay; staged symbolic arithmetic is
                               either checked by the add/sub/mul circuit rung
-                              or reported as an enumerated D2/D12 gate.
+                              or reported as an enumerated D2 gate.
   HO_ALL, HO_UF, HO_QF_UF,    cvc5-convention extension logics for the SMT-LIB
   HO_UFLIA, HO_QF_UFLIA,      2.7 HO-Core surface.  Parser/typechecker and
   HO_UFLRA, HO_QF_UFLRA,      Standard27 cvc5-oracle modes are covered; checked
@@ -549,22 +544,23 @@ and the experimental kernel.  Outside HolSmt and HolSat, the libraries it
 uses carry only independent additions; existing definitions, interfaces and
 initialization are unchanged.
 
-Checked replay keeps the original call-site resource limits defined in
-`SmtResource.sml`: 32 MiB of proof text before parsing; 200,000 term nodes
-and 10 seconds per FloatingPoint bit-blast step; 2,000,000 term nodes and
-90 seconds per bit-vector replay step; 8,192 DAG nodes and 30 seconds per
-skeleton replay attempt; 10 seconds per deferred hypothesis entailment;
-and 1 second per Metis rung of the string, array, datatype,
-regular-language and sequence provers.  All of these times count the
-replaying thread's CPU time, read from `/proc/thread-self/stat` (where that
-can't be read, as on macOS, the lesser of wall-clock and process CPU time),
-and a call that computes nothing is stopped after 20 times its limit of
-wall-clock time.  A breach fails with an explicit resource diagnostic, never
-an accepted theorem, except in a fast path or a Metis rung: a fast path
-past its limit refuses the step and a Metis rung past its second fails,
-and replay goes on to its next procedure.  A checked tactic either returns
-a theorem for the original goal or fails: with an enumerated unsupported
-or resource-gated diagnostic, or because the solver reports `sat`,
+Checked replay has no limit on the size of the proof text and no budget for
+a replay as a whole.  Size bounds and CPU-time budgets steer replay among
+the procedures tried in order for a step: a size threshold selects a
+procedure, an attempt past its bound or budget fails like any other and
+replay goes on to the next procedure, and iterative normalizations stop
+after a fixed number of passes.  The shared constants are in
+`SmtResource.sml`: 200,000 term nodes and 10 seconds per bit-blast attempt;
+2,000,000 term nodes and 90 seconds per bit-vector attempt; 8,192 DAG nodes
+and 30 seconds per skeleton attempt; 10 seconds per deferred hypothesis
+entailment; and 1 second per Metis rung.  The last procedure for a step
+generally has no budget: replay of a hard step runs until it ends or the
+caller interrupts it.  Budget times count the replaying thread's CPU time,
+read from `/proc/thread-self/stat` (where that can't be read, as on macOS,
+the lesser of wall-clock and process CPU time), and a call that computes
+nothing is stopped after 20 times its limit of wall-clock time.  A checked
+tactic either returns a theorem for the original goal or fails: with an
+enumerated unsupported diagnostic, or because the solver reports `sat`,
 `unknown` or an error.  No checked path falls back to an oracle.
 
 The `smtreplayheap` built by `Holmake` preloads these replay libraries (not
@@ -748,22 +744,10 @@ boundary classifies that exact parser origin as
 context.  Registered symbols that reject malformed indices or arguments keep
 their own dictionary diagnostic.
 
-SmtResource.sml is the single source of truth for the checked-replay
-resource budget; the FloatingPoint bit-blast limits below are its D12 case,
-and the same term-size and step-time caps also gate the Seq, Set, Bag,
-String, and Array replay provers (with per-category `resource-gated:`
-diagnostics).  Z3 proof text is size-gated before Z3_ProofParser runs; the
-checked add/sub circuit and format-parametric multiplication-identity rungs
-use the same module's term-size and per-step time caps.  Direct
-`fp.mul x 1.0 = x` atoms close through a single theorem over arbitrary
-formats (with the SMT exponent-width side condition); unrelated symbolic
-multiplication still uses the format-independent syntax-size times packed-
-width estimate.  Float32 symbolic multiplication term-size gates before
-circuit expansion.
-These incremental cases do not change the manifest-level FloatingPoint
-support row above.  A breach starts with `resource-gated: fp-bitblast;`,
-carries a `resource-gate:FloatingPoint:<case>` feature, and the command-line
-driver reports `Z3_TAC_RESOURCE_GATED` rather than a replay failure.
+Direct `fp.mul x 1.0 = x` atoms close through a single theorem over
+arbitrary formats (with the SMT exponent-width side condition).  These
+incremental cases do not change the manifest-level FloatingPoint support
+row above.
 
 Setting `HOL4_HOLSMT_NO_FASTPATH=1` disables every fast path classified
 E1(c).  This D-mode is a checked-replay CI configuration: the general replay
@@ -889,13 +873,16 @@ unsupported environment condition.  Unconfigured hooks are counted as
 `unsupported`, not hidden.  Unsupported counts are grouped by logic, mode,
 SMT-LIB target version and discovered Z3 version in the generated reports.
 
-Reproducing proof-replay failures:
+Reproducing proof-parse and proof-rule-coverage failures.  The
+proof-rule-coverage mode checks only that every rule name in Z3's raw proof
+is known to HolSmt's rule registry (replayed or parse-only); it does not
+replay the proof:
 
   python3 $HOLSMT_VALIDATION_DIR/tools/run_conformance_suite.py \
     --out /tmp/holsmt-replay-repro \
     --logic QF_UF \
     --mode proof-parse \
-    --mode proof-replay \
+    --mode proof-rule-coverage \
     --z3 "${HOL4_Z3_EXECUTABLE:-z3}"
 
 Failing modes preserve `input.smt2`, `result.json`, command output and raw Z3
@@ -967,7 +954,8 @@ Local CI contract commands:
     --corpus-dir $HOLSMT_VALIDATION_DIR/tools/conformance-corpus/v1 \
     --mode parser-only
 
-  # Z3 oracle, proof-parse and proof-replay conformance slice
+  # Z3 oracle, proof-parse and proof-rule-coverage conformance slice
+  # (rule names checked against the registry; no proof is replayed)
   python3 $HOLSMT_VALIDATION_DIR/tools/run_conformance_suite.py \
     --out .holsmt-ci/conformance/z3 \
     --no-default-suite \
@@ -976,7 +964,7 @@ Local CI contract commands:
     --logic QF_LIA \
     --mode z3-oracle \
     --mode proof-parse \
-    --mode proof-replay \
+    --mode proof-rule-coverage \
     --timeout 20
 
   # Checked-in proof matrix and live unseen-rule gate

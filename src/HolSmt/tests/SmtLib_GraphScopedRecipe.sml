@@ -81,11 +81,11 @@ struct
   fun construct graph scope
       (Recipe {template,holes,template_limit})
       {operands,expected_result_type,
-       admission = {metric,input_limit,output_limit,check_type,refuse},
+       admission = {metric,input_limit,output_limit,check_type},
        scope_opened} =
     let
       fun refusal label =
-        (refuse label;raise ERR "construct" ("recipe admission: " ^ label))
+        raise ERR "construct" ("recipe admission: " ^ label)
       val _ = if input_limit > 0 andalso output_limit > 0 andalso
           input_limit < maximum andalso output_limit < maximum then () else
         refusal "invalid operand/output admission"

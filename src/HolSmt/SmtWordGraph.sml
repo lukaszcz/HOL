@@ -10,6 +10,8 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtWordGraph"
   val maximum = SmtResource.max_skeleton_replay_dag_nodes
 
+  val term_maximum = SmtResource.max_bv_replay_term_nodes
+
   type metrics =
     {input_nodes : int,
      visited_nodes : int,
@@ -179,9 +181,6 @@ struct
          it as an admitted eager intermediate. *)
       let val product = Arbnum.* (left, right)
       in if eager_bits product <= digit_limit then SOME product else NONE end
-
-  fun eager_product_fits_for_test digit_limit left right =
-    Option.isSome (bounded_eager_product digit_limit left right)
 
   datatype dimension = UnknownDimension | Within of Arbnum.num | TooLarge
 
@@ -374,9 +373,8 @@ struct
                 | NONE =>
                     let
                       val _ = type_nodes := !type_nodes + 1
-                      val _ = SmtResource.check_dag_size_with_limit
-                        "BitVector" "word-graph-type-dag" maximum
-                        (!type_nodes)
+                      val _ = SmtResource.check_limit
+                        "word-graph-type-dag" maximum (!type_nodes)
                       val tree_work = List.foldl
                         (fn ({tree_work, ...}, total) =>
                           bounded_count_add total tree_work) 1 children
@@ -472,20 +470,20 @@ struct
                         EagerWithin _ => ()
                       | EagerUnknown => raise Conv.UNCHANGED
                       | EagerTooLarge =>
-                          SmtResource.check_dag_size_with_limit "BitVector"
+                          SmtResource.check_limit
                             "word-graph-dimension-evaluation"
                             type_work_limit (type_work_limit + 1));
                      case #cardinality dimension of
                        Within _ => ()
                      | UnknownDimension => raise Conv.UNCHANGED
-                     | TooLarge => SmtResource.check_dag_size_with_limit
-                         "BitVector" "word-graph-width" maximum (maximum + 1)
+                     | TooLarge => SmtResource.check_limit
+                         "word-graph-width" maximum (maximum + 1)
                    end
                  else if Type.is_vartype nested then ()
                  else List.app check_width (Lib.snd (Type.dest_type nested)))
         in
-          SmtResource.check_dag_size_with_limit "BitVector"
-            "word-graph-primitive-type-tree" type_work_limit tree_work;
+          SmtResource.check_limit "word-graph-primitive-type-tree"
+            type_work_limit tree_work;
           check_width ty
         end
     in
@@ -520,8 +518,8 @@ struct
   fun admit_callback_template (admission : type_admission) root =
     let
       val limit = SmtResource.max_bv_replay_term_nodes
-      val _ = SmtResource.check_resource_goal
-        "BitVector" "word-graph-schema" root
+      val _ = SmtResource.check_nodes "word-graph-schema"
+        SmtResource.term_nodes_up_to term_maximum root
       val seen = ref ([] : term list)
       fun visit term =
         if List.exists (fn old => Portable.pointer_eq (old,term)) (!seen)
@@ -529,8 +527,8 @@ struct
           let
             val _ = seen := term :: !seen
             val {tree_work,...} = #type_info admission (Term.type_of term)
-            val _ = SmtResource.check_dag_size_with_limit "BitVector"
-              "word-graph-primitive-type-tree" limit tree_work
+            val _ = SmtResource.check_limit "word-graph-primitive-type-tree"
+              limit tree_work
           in List.app visit (SmtResource.term_children term) end
     in visit root end
 
@@ -570,16 +568,16 @@ struct
 
   fun guarded_conversions {word_conversion,bit_conversion,node_conversion} =
     let
-      (* Optional schema admission may fall back, but a primitive's first
-         resource exception is terminal. Keep the exception itself intact
-         for profiling/cleanup, and share this flag through binder discovery.
+      (* Optional schema admission may fall back, but not after a primitive
+         failed on a resource limit. Keep the exception itself intact for
+         profiling/cleanup, and share this flag through binder discovery.
          Admission stays OUTSIDE the tracked raw callback. *)
       val callback_failed = ref false
       fun track conversion =
         if Portable.pointer_eq (conversion,unchanged_node) then conversion
         else fn term => conversion term
           handle exn as Feedback.HOL_ERR error =>
-            (if SmtResource.is_resource_gate error then
+            (if SmtResource.is_limit error then
                callback_failed := true else ();
              raise exn)
       val node_conversion = track node_conversion
@@ -636,8 +634,7 @@ struct
         else ()
       val input_nodes = SmtResource.dag_nodes_up_to_with_inspector
         remember_input maximum root
-      val _ = SmtResource.check_dag_size_for
-        "Skeleton" "word-graph-input" input_nodes
+      val _ = SmtResource.check_limit "word-graph-input" maximum input_nodes
       val generated = ref 0
       val generated_edges = ref 0
       val operator_calls = ref 0
@@ -877,8 +874,8 @@ struct
                   end
           val schematic = rebuild
             (Term.list_mk_comb (head, List.map abstract arguments))
-          val _ = SmtResource.check_resource_goal
-            "BitVector" "word-graph-schema" schematic
+          val _ = SmtResource.check_nodes "word-graph-schema"
+            SmtResource.term_nodes_up_to term_maximum schematic
         in
           (schematic, !substitutions)
         end
@@ -916,8 +913,8 @@ struct
       fun instantiate_changed term schematic substitutions reduced =
         let
           val right = boolSyntax.rhs (Thm.concl reduced)
-          val _ = SmtResource.check_resource_goal
-            "BitVector" "word-graph-schema-output" right
+          val _ = SmtResource.check_nodes "word-graph-schema-output"
+            SmtResource.term_nodes_up_to term_maximum right
         in
           if Term.aconv schematic right then (Thm.REFL term, false)
           else
@@ -1083,10 +1080,12 @@ struct
                           case body_result of NONE => NONE
                           | SOME theorem =>
                             let
-                              val _ = SmtResource.check_resource_goal
-                                "BitVector" "word-graph-binder-body" body
-                              val _ = SmtResource.check_resource_goal
-                                "BitVector" "word-graph-binder-result"
+                              val _ = SmtResource.check_nodes
+                                "word-graph-binder-body"
+                                SmtResource.term_nodes_up_to term_maximum body
+                              val _ = SmtResource.check_nodes
+                                "word-graph-binder-result"
+                                SmtResource.term_nodes_up_to term_maximum
                                 (right body body_result)
                             in SOME (SmtSkeletonProve.anchor_left term
                                  (Thm.ABS binder theorem)) end
@@ -1110,8 +1109,8 @@ struct
 
       fun projection_closed schematic theorem =
         let
-          val _ = SmtResource.check_resource_goal "BitVector"
-            "word-graph-schema-output"
+          val _ = SmtResource.check_nodes "word-graph-schema-output"
+            SmtResource.term_nodes_up_to term_maximum
             (boolSyntax.rhs (Thm.concl theorem))
           val allowed = Term.free_vars schematic
           (* A scan may cover one bit even when the input circuit is large. *)
@@ -1166,8 +1165,8 @@ struct
           case bounded_word_width (Term.type_of word) of
             UnknownDimension => (Thm.REFL term, false)
           | TooLarge =>
-              (SmtResource.check_dag_size_with_limit
-                 "Skeleton" "word-graph-width" maximum (maximum + 1);
+              (SmtResource.check_limit "word-graph-width" maximum
+                 (maximum + 1);
                (Thm.REFL term, false))
           | Within width =>
               if not (Arbnum.< (numeric_index, width)) then
@@ -1257,10 +1256,12 @@ struct
                         case body_result of NONE => (NONE, node_id term)
                         | SOME theorem =>
                           let
-                            val _ = SmtResource.check_resource_goal "BitVector"
-                              "word-graph-binder-body" body
-                            val _ = SmtResource.check_resource_goal "BitVector"
+                            val _ = SmtResource.check_nodes
+                              "word-graph-binder-body"
+                              SmtResource.term_nodes_up_to term_maximum body
+                            val _ = SmtResource.check_nodes
                               "word-graph-binder-result"
+                              SmtResource.term_nodes_up_to term_maximum
                               (right body body_result)
                             val rebuilt = SmtSkeletonProve.anchor_left term
                               (Thm.ABS binder theorem)
@@ -1725,10 +1726,11 @@ struct
               val (binder,body) = Term.dest_abs term
               val (proof,_) = normalize_using_in context reuse admission
                 conversions body
-              val _ = SmtResource.check_resource_goal
-                "BitVector" "word-graph-binder-body" body
-              val _ = SmtResource.check_resource_goal "BitVector"
-                "word-graph-binder-result" (boolSyntax.rhs (Thm.concl proof))
+              val _ = SmtResource.check_nodes "word-graph-binder-body"
+                SmtResource.term_nodes_up_to term_maximum body
+              val _ = SmtResource.check_nodes "word-graph-binder-result"
+                SmtResource.term_nodes_up_to term_maximum
+                (boolSyntax.rhs (Thm.concl proof))
               val theorem = SmtSkeletonProve.nodewise_exact_left term
                 (Thm.ABS binder proof)
               val target = boolSyntax.rhs (Thm.concl theorem)
@@ -1772,8 +1774,7 @@ struct
   and normalize_using_in context reuse admission conversions root =
     let
       val input_nodes = SmtResource.dag_nodes_up_to maximum root
-      val _ = SmtResource.check_dag_size_for
-        "Skeleton" "word-graph-input" input_nodes
+      val _ = SmtResource.check_limit "word-graph-input" maximum input_nodes
       val graph = G.new ()
       val scope = G.root_scope graph
       val source = G.import graph scope maximum root
@@ -1809,7 +1810,7 @@ struct
         end
       val ready = completed_frontier ()
         handle Feedback.HOL_ERR error =>
-          if SmtResource.is_resource_gate error andalso
+          if SmtResource.is_limit error andalso
              not (!(#callback_failed conversions)) then NONE
           else raise Feedback.HOL_ERR error
       val (plan,metrics) = case ready of SOME ready => ready
@@ -2277,7 +2278,7 @@ struct
           val admission = new_type_admission ()
           val _ = admit_callback_template admission template
             handle Feedback.HOL_ERR error =>
-              if SmtResource.is_resource_gate error then raise WidePrefix
+              if SmtResource.is_limit error then raise WidePrefix
               else raise Feedback.HOL_ERR error
           val callback = checked_node_callback admission node_conversion
           fun reflexive term =
@@ -2345,15 +2346,13 @@ struct
     let
       val _ = #refresh_caches context ()
       val source_maximum = SmtResource.max_bv_replay_term_nodes
-      val _ = SmtResource.check_dag_size_with_limit
-        "BitVector" "word-circuit-source" source_maximum
+      val _ = SmtResource.check_limit "word-circuit-source" source_maximum
         (SmtResource.dag_nodes_up_to source_maximum target)
       val share_thm = SmtReplayCanon.share_conv target
       val shared = boolSyntax.rhs (Thm.concl share_thm)
       val maximum = SmtResource.max_skeleton_replay_dag_nodes
       val observed = SmtResource.dag_nodes_up_to maximum shared
-      val _ = SmtResource.check_dag_size_for
-        "BitVector" "word-circuit-replay" observed
+      val _ = SmtResource.check_limit "word-circuit-replay" maximum observed
       (* Reflexivity belongs to this decision procedure, not to the word
          conversion's representation contract.  Check it both before word
          expansion and on reflexive equalities introduced by that expansion. *)
@@ -2361,10 +2360,7 @@ struct
       val result =
         SmtResource.profile_phase "word-graph-Boolean-congruence"
           (SmtSkeletonProve.congruence_prove_in (#sat_context context)) shared
-        handle Feedback.HOL_ERR holerr =>
-          if SmtResource.is_resource_gate holerr then
-            raise Feedback.HOL_ERR holerr
-          else full_circuit ()
+        handle Feedback.HOL_ERR _ => full_circuit ()
              | HolSatLib.SAT_cex _ => full_circuit ()
              | HolSatLib.SAT_satisfiable _ => full_circuit ()
     in
@@ -2374,8 +2370,7 @@ struct
   fun prove_with_node_conversion node_conversion target =
     let
       val input = SmtResource.dag_nodes_up_to maximum target
-      val _ = SmtResource.check_dag_size_for
-        "Skeleton" "word-graph-input" input
+      val _ = SmtResource.check_limit "word-graph-input" maximum input
     in
       prove_using_in (schema_sharing_context (new_context ()))
         node_conversion target

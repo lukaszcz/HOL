@@ -35,19 +35,23 @@ struct
   fun close_equality_with_sources graph
       {parent_scope,variables,body,target,block,edge,witnesses,
        canonical_sources,
-       admission = {metric,input_limit,output_limit,check_type,refuse},close} =
+       admission = {metric,input_limit,output_limit,check_type},close} =
     let
       val _ = if not (List.null variables) then () else
         raise ERR "close_equality" "empty binder frame"
       val _ = if input_limit >= 0 andalso output_limit >= 0 then () else
         raise ERR "close_equality" "invalid binder admission limits"
-      fun refusal reason = (refuse reason;
-        raise ERR "close_equality" ("binder admission refused: " ^ reason))
+      fun refusal reason = SmtResource.raise_limit "close_equality"
+        ("binder admission refused: " ^ reason)
       fun admitted label limit node =
-        case G.unfolded_nodes graph metric limit node of
-          SOME size => if size <= limit then size else
-            (refusal label;raise Fail "unreachable binder refusal")
-        | NONE => (refusal label;raise Fail "unreachable binder refusal")
+        let
+          fun over () =
+            refusal (label ^ " over " ^ Int.toString limit ^ " nodes")
+        in
+          case G.unfolded_nodes graph metric limit node of
+            SOME size => if size <= limit then size else over ()
+          | NONE => over ()
+        end
       val _ = ignore (admitted "binder input" input_limit body)
       val _ = ignore (admitted "binder output" output_limit target)
       val variable_ids = Redblackset.addList (Redblackset.empty Int.compare,
@@ -123,8 +127,7 @@ struct
         let
           fun unknown () =
               (ignore (admitted "binder hypothesis" input_limit node);
-               refusal "unknown binder hypothesis dependency";
-               raise Fail "unreachable binder refusal")
+               refusal "unknown binder hypothesis dependency")
         in case G.unfolded_nodes graph metric input_limit node of
             NONE => unknown ()
           | SOME _ =>

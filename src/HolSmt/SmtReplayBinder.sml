@@ -10,23 +10,22 @@ struct
     ListPair.map action (List.tabulate (List.length items,fn i => i),items)
   type admission =
     {metric : G.metric,input_limit : int,output_limit : int,
-     check_type : Type.hol_type -> unit,refuse : string -> unit}
+     check_type : Type.hol_type -> unit}
 
   fun close_forall graph
       {parent_scope,variables,body,block,edge,resolution,witnesses,
-       admission = {metric,input_limit,output_limit,check_type,refuse},close} =
+       admission = {metric,input_limit,output_limit,check_type},close} =
     let
       val _ = if not (List.null variables) then () else
         raise ERR "close_forall" "empty binder frame"
       val _ = if input_limit >= 0 andalso output_limit >= 0 then () else
         raise ERR "close_forall" "invalid binder admission limits"
-      fun refusal reason = (refuse reason;
-        raise ERR "close_forall" ("binder admission refused: " ^ reason))
+      fun refusal reason =
+        raise ERR "close_forall" ("binder admission refused: " ^ reason)
       fun admitted operation limit node =
         case G.unfolded_nodes graph metric limit node of
-          SOME size => if size <= limit then size else
-            (refusal operation;raise Fail "unreachable binder refusal")
-        | NONE => (refusal operation;raise Fail "unreachable binder refusal")
+          SOME size => if size <= limit then size else refusal operation
+        | NONE => refusal operation
       val _ = if Type.compare (G.type_of graph body,Type.bool) = EQUAL then ()
         else raise ERR "close_forall" "non-Boolean binder body"
       val _ = List.app (fn node =>

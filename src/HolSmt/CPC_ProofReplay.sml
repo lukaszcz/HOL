@@ -3480,10 +3480,9 @@ local
          kernel inferences and leaves must be reflexive equalities. *)
       fun prove_true_normal_form term =
         let
-          val _ = SmtResource.check_dag_size_for "Skeleton"
-            "cpc-true-elim-normalization"
-            (SmtResource.dag_nodes_up_to
-              (SmtResource.max_skeleton_replay_dag_nodes + 1) term)
+          val _ = SmtResource.check_nodes "true_elim"
+            SmtResource.dag_nodes_up_to
+            SmtResource.max_skeleton_replay_dag_nodes term
           val memo = SmtPointerTable.new
             {hint = SmtReplayImport.pointer_bucket 4, initial = 7,
              ceiling = 4093}
@@ -3889,13 +3888,10 @@ local
           val target = boolSyntax.mk_neg (boolSyntax.mk_eq
             (Term.mk_comb (left, witness), Term.mk_comb (right, witness)))
         in
-          SmtResource.with_resource_step_time "Set" "extensionality"
-            (fn () =>
-              (SmtResource.check_resource_goal "Set" "extensionality" target;
-               Drule.PROVE_HYP premise
-                 (Tactical.TAC_PROOF (([Thm.concl premise], target),
-                   bossLib.METIS_TAC
-                     [boolTheory.FUN_EQ_THM, boolTheory.SELECT_THM])))) ()
+          Drule.PROVE_HYP premise
+            (Tactical.TAC_PROOF (([Thm.concl premise], target),
+              bossLib.METIS_TAC
+                [boolTheory.FUN_EQ_THM, boolTheory.SELECT_THM]))
         end
     | _ => raise ERR name "expected one disequality premise"
 
@@ -3918,11 +3914,7 @@ local
               HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
               List.map Thm.concl prems
             fun prove_tac context target tactic =
-              SmtResource.with_resource_step_time "Set" "cardinality"
-                (fn () =>
-                  (SmtResource.check_resource_goal "Set" "cardinality"
-                     target;
-                   Tactical.TAC_PROOF ((context, target), tactic))) ()
+              Tactical.TAC_PROOF ((context, target), tactic)
             val (left, right) =
               case args of
                 [left, right] => (left, right)
@@ -4089,7 +4081,7 @@ local
       fun admit term =
         SmtWordGraph.admit_primitive_type admission (Term.type_of term)
         handle Feedback.HOL_ERR error =>
-          if SmtResource.is_resource_gate error then
+          if SmtResource.is_limit error then
             raise ProducerRetentionDeclined
           else raise Feedback.HOL_ERR error
       fun prepare pattern actual expected =
@@ -4191,7 +4183,7 @@ local
     handle ProducerRetentionDeclined => theorem
          | Conv.UNCHANGED => theorem
          | error as Feedback.HOL_ERR detail =>
-             if SmtResource.is_resource_gate detail then theorem
+             if SmtResource.is_limit detail then theorem
              else raise error
 
   val replay_cong = replay_cong_with_retention retain_application_endpoints
@@ -5073,15 +5065,12 @@ local
             in boolSyntax.mk_eq (shifted, sliced) end
         | _ => raise ERR name "unsupported word rewrite argument shape"
     in
-      SmtResource.with_resource_step_time "BitVector" "word-rewrite"
-        (fn () =>
-          (SmtResource.check_resource_goal "BitVector" "word-rewrite" target;
-           Tactical.TAC_PROOF (([], target),
-             Tactical.THEN
-               (bossLib.SIMP_TAC (bossLib.srw_ss())
-                  [wordsTheory.word_lsl_bv_def,
-                   wordsTheory.word_lsr_bv_def],
-                wordsLib.WORD_DECIDE_TAC)))) ()
+      Tactical.TAC_PROOF (([], target),
+        Tactical.THEN
+          (bossLib.SIMP_TAC (bossLib.srw_ss())
+             [wordsTheory.word_lsl_bv_def,
+              wordsTheory.word_lsr_bv_def],
+           wordsLib.WORD_DECIDE_TAC))
     end
 
   fun replay_bv_xor_duplicate args =
@@ -5545,8 +5534,7 @@ local
                 ("CPCBVWORD1 nodes=" ^ Int.toString template_nodes ^
                  " shape=" ^ shape 8 template)
             | _ => ()
-          val _ = SmtResource.check_dag_size_with_limit
-            "BitVector" "word-constructor-schema" 256 template_nodes
+          val _ = SmtResource.check_limit "bv_poly_norm" 256 template_nodes
           fun prove_template () =
             SmtWordGraph.prove_with_node_conversion
               (simpLib.SIMP_CONV
@@ -5595,10 +5583,7 @@ local
                  else raise Conv.UNCHANGED
                end
              handle Empty => raise Conv.UNCHANGED
-                  | Feedback.HOL_ERR holerr =>
-                      if SmtResource.is_resource_gate holerr then
-                        raise Feedback.HOL_ERR holerr
-                      else raise Conv.UNCHANGED)
+                  | Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
           fun legacy () = let
           fun node_conversion term =
             adder_equation_conversion term
@@ -5907,14 +5892,13 @@ local
             orelse raise ERR "bv_poly_norm" "not a fixed-width ring identity"
           val atoms = ref ([] : (Term.term * Term.term) list)
           val memo = ref ([] : (Term.term * Term.term) list)
-          (* Each distinct ring node visited adds a template node, so the
-             skeleton limit also bounds this traversal and its list
+          (* Each distinct ring node visited adds a template node, so this
+             cap bounds the template, the traversal and its list
              lookups. *)
           val visited = ref 0
           fun visit () =
             (visited := !visited + 1;
-             SmtResource.check_dag_size_with_limit
-               "BitVector" "word-ring-schema"
+             SmtResource.check_limit "bv_poly_norm"
                SmtResource.max_skeleton_replay_dag_nodes (!visited))
           (* [abstract] memoises by pointer, so a shared leaf gets one
              variable.  Comparing leaves structurally would walk opaque
@@ -5942,11 +5926,9 @@ local
                   val _ = memo := (term, result) :: !memo
                 in result end
           val template = boolSyntax.mk_eq (abstract left, abstract right)
-          val _ = SmtResource.check_dag_size_with_limit
-            "BitVector" "word-ring-schema"
-            SmtResource.max_skeleton_replay_dag_nodes
-            (SmtResource.dag_nodes_up_to
-               SmtResource.max_skeleton_replay_dag_nodes template)
+          val _ = SmtResource.check_nodes "bv_poly_norm"
+            SmtResource.dag_nodes_up_to
+            SmtResource.max_skeleton_replay_dag_nodes template
           val normalized = SmtResource.with_resource_step_time
               "BitVector" "word-ring-schema" wordsLib.WORD_ARITH_CONV template
             handle Conv.UNCHANGED =>
@@ -6634,10 +6616,7 @@ local
              (Conv.REWR_CONV HolSmtTheory.xor_def term
               handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED))
              | Empty => raise Conv.UNCHANGED
-             | Feedback.HOL_ERR holerr =>
-          if SmtResource.is_resource_gate holerr then
-            raise Feedback.HOL_ERR holerr
-          else raise Conv.UNCHANGED
+             | Feedback.HOL_ERR _ => raise Conv.UNCHANGED
       fun legacy () = let
       fun normalize_all term =
         let
@@ -6868,7 +6847,7 @@ local
     in List.foldl lift (Thm.REFL head) plan end
     handle Conv.UNCHANGED => raise OwnedApplicationDeclined
          | error as Feedback.HOL_ERR detail =>
-             if SmtResource.is_resource_gate detail then
+             if SmtResource.is_limit detail then
                raise OwnedApplicationDeclined
              else raise error
 
@@ -6967,12 +6946,8 @@ local
                         val bridge = prove_word_graph_tautology
                           "cpc-cong-word" (boolSyntax.mk_eq (term, endpoint))
                       in SOME (Thm.TRANS bridge theorem) end
-                      handle Feedback.HOL_ERR holerr =>
-                        if SmtResource.is_resource_gate holerr then
-                          raise Feedback.HOL_ERR holerr
-                        else NONE
-                           | HolSatLib.SAT_cex _ =>
-                          NONE
+                      handle Feedback.HOL_ERR _ => NONE
+                           | HolSatLib.SAT_cex _ => NONE
                     else NONE
                 in
                   if Portable.pointer_eq (term, left) then found premise
@@ -7179,8 +7154,7 @@ local
           fun canonical_pair allow_bridge left right =
             if same left right then
               (shared_phase "nodewise" (fn () =>
-                 SmtSkeletonProve.bounded_nodewise_equality
-                   SmtResource.max_skeleton_replay_dag_nodes left right),
+                 SmtSkeletonProve.nodewise_equality left right),
                Thm.REFL right)
             else
             let
@@ -7226,10 +7200,7 @@ local
                               prove_word_graph_tautology
                                 "cpc-trans-word" bridge_target)
                             handle Conv.UNCHANGED => after_word ()
-                             | Feedback.HOL_ERR holerr =>
-                              if SmtResource.is_resource_gate holerr then
-                                raise Feedback.HOL_ERR holerr
-                              else after_word ()))
+                                 | Feedback.HOL_ERR _ => after_word ()))
                          (fn () =>
                            profile "CPC(rung:trans/TAUT)"
                              tautLib.TAUT_PROVE bridge_target))
@@ -8570,9 +8541,7 @@ local
            (fn () =>
              (Conv.FIRST_CONV rewrites term
               handle Conv.UNCHANGED => ground term
-                   | Feedback.HOL_ERR error =>
-                 if SmtResource.is_resource_gate error then
-                   raise Feedback.HOL_ERR error else ground term))
+                   | Feedback.HOL_ERR _ => ground term))
            (fn () => raise Conv.UNCHANGED))
     in convert end
 
@@ -9270,9 +9239,7 @@ local
                    (Conv.FIRST_CONV circuit_leaf_rewrites) term
                  else SOME (Conv.FIRST_CONV circuit_leaf_rewrites term)
                    handle Conv.UNCHANGED => NONE
-                        | Feedback.HOL_ERR data =>
-                            if SmtResource.is_resource_gate data then
-                              raise Feedback.HOL_ERR data else NONE) of
+                        | Feedback.HOL_ERR _ => NONE) of
                SOME theorem => SOME theorem
              | NONE =>
                let
@@ -9280,10 +9247,7 @@ local
                    SOME (Conv.CHANGED_CONV conversion term)
                    handle Conv.UNCHANGED => NONE
                         | SmtFpGraph.Declined _ => NONE
-                        | Feedback.HOL_ERR holerr =>
-                            if SmtResource.is_resource_gate holerr then
-                              raise Feedback.HOL_ERR holerr
-                            else NONE
+                        | Feedback.HOL_ERR _ => NONE
                in
                  case attempt projection_index_conversion of
                    SOME theorem => SOME theorem
@@ -9430,10 +9394,7 @@ local
                       SOME (Conv.CHANGED_CONV conversion term)
                       handle Conv.UNCHANGED => NONE
                            | SmtFpGraph.Declined _ => NONE
-                           | Feedback.HOL_ERR holerr =>
-                               if SmtResource.is_resource_gate holerr then
-                                 raise Feedback.HOL_ERR holerr
-                               else NONE
+                           | Feedback.HOL_ERR _ => NONE
                     fun first_conversion [] = NONE
                       | first_conversion (conversion :: rest) =
                           (case attempt conversion of
@@ -9919,8 +9880,8 @@ local
         | NONE =>
             let
               val _ = alignment_nodes := !alignment_nodes + 1
-              val _ = SmtResource.check_term_size
-                "cpc-fp-definition-alignment" (!alignment_nodes)
+              val _ = SmtResource.check_limit "trust"
+                SmtResource.max_bitblast_term_nodes (!alignment_nodes)
               val _ = ignore (#full_type circuit_admission (Term.type_of left))
               val _ = ignore (#full_type circuit_admission (Term.type_of right))
               val proof =
@@ -9939,8 +9900,7 @@ local
                       (Thm.REFL right)
                   end
                 else if Term.is_abs left orelse Term.is_abs right then
-                  SmtSkeletonProve.bounded_nodewise_equality
-                    SmtResource.max_skeleton_replay_dag_nodes left right
+                  SmtSkeletonProve.nodewise_equality left right
                 else if shared_aconv left right then Thm.ALPHA left right
                 else raise ERR "trust"
                   "FP atom circuit definition endpoints differ"
@@ -10014,19 +9974,11 @@ local
   val prove_boolean_circuit_tautology =
     prove_boolean_circuit_tautology_stopping []
 
-  (* Try PROVER; if it declines or fails, run CONTINUATION.  After a
-     resource gate in PROVER, a different checked bridge may admit the
-     same source without the failed circuit expansion.  It supplies its
-     own proof, not a reusable result from this gate.  Preserve the
-     FIRST gate if no alternative succeeds.  Interrupt and timeouts
-     propagate. *)
+  (* Try PROVER; if it declines or fails, run CONTINUATION.  Interrupt and
+     timeouts propagate. *)
   fun next_fp prover continuation =
     prover () handle SmtFpGraph.Declined _ => continuation ()
-      | Feedback.HOL_ERR holerr =>
-      if SmtResource.is_resource_gate holerr then
-        (continuation ()
-         handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR holerr)
-      else continuation ()
+                   | Feedback.HOL_ERR _ => continuation ()
 
   exception FpBindingCounterexample
   fun replay_trust_admitted_mode candidate_validation
@@ -10157,8 +10109,9 @@ local
               card_lower_bound
           val thm = SmtResource.with_resource_step_time "Set" "contextual"
             (fn () =>
-              (List.app (SmtResource.check_resource_goal "Set" "contextual")
-                 (target :: context);
+              (List.app (SmtResource.check_nodes "trust"
+                 SmtResource.term_nodes_up_to
+                 SmtResource.max_bitblast_term_nodes) (target :: context);
                contextual ())) ()
         in
           List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
@@ -10356,10 +10309,7 @@ local
                 in
                   attempt ()
                   handle Conv.UNCHANGED => NONE
-                       | Feedback.HOL_ERR holerr =>
-                           if SmtResource.is_resource_gate holerr then
-                             raise Feedback.HOL_ERR holerr
-                           else NONE
+                       | Feedback.HOL_ERR _ => NONE
                 end
               val leaf_proofs = ref (Redblackmap.mkDict Term.compare)
               val owners = ref (Redblackmap.mkDict Term.compare)
@@ -10462,8 +10412,9 @@ local
                      flags with that value opaque, not its add/sub circuit. *)
                   val schema = abstract term
                   val law = SmtFpGraph.convert_atom schema
-                  val _ = SmtResource.check_resource_goal "BitVector"
-                    "cpc-fp-word-local-atom" (Thm.concl law)
+                  val _ = SmtResource.check_nodes "trust"
+                    SmtResource.term_nodes_up_to
+                    SmtResource.max_bv_replay_term_nodes (Thm.concl law)
                 in SmtSkeletonProve.anchor_left term
                   (if Portable.pointer_eq (schema,term) then law
                    else observed_inst substitutions law) end
@@ -10684,11 +10635,11 @@ local
                   let
                     val maximum =
                       SmtResource.max_skeleton_replay_dag_nodes
-                    val _ = if Option.isSome
+                    val _ = Option.isSome
                         (#raw_size source_admission maximum
-                          (Thm.concl theorem)) then ()
-                      else SmtResource.check_dag_size_with_limit "Skeleton"
-                        "cpc-fp-local-source-law" maximum (maximum+1)
+                          (Thm.concl theorem)) orelse
+                      SmtResource.raise_limit "trust"
+                        ("more than " ^ Int.toString maximum ^ " nodes")
                   in observed_inst source_substitutions theorem end
               val schematic_target = target
               val _ = trace_bridge "sources retained"
@@ -11652,12 +11603,8 @@ local
                      end) handle Feedback.HOL_ERR _ => false)
                | NONE => false) then
         profile "CPC(rung:trust/word-involution)"
-          (SmtResource.with_resource_step_time "BitVector" "word-involution"
-            (fn () =>
-              (SmtResource.check_resource_goal
-                 "BitVector" "word-involution" target;
-               Tactical.TAC_PROOF (([], target),
-                 metisLib.METIS_TAC [wordsTheory.WORD_NOT_NOT])))) ()
+          (fn () => Tactical.TAC_PROOF (([], target),
+             metisLib.METIS_TAC [wordsTheory.WORD_NOT_NOT])) ()
       else if SmtSeqProve.has_seq_type target then
         profile "CPC(rung:trust/seq)" replay_seq ()
       else if string_context () then
@@ -12246,8 +12193,6 @@ local
      their two signs, which must agree. *)
   datatype mult_sign = MultPositive of Thm.thm | MultNegative of Thm.thm
 
-  val max_nonzero_splits = 8
-
   fun derive_arith_mult_sign (positive_factors, product) =
     let
       val is_int = Term.type_of product = intSyntax.int_ty
@@ -12390,8 +12335,7 @@ local
       (* The splits below build a proof for every assignment of signs, so
          split only the factors that occur in the product and have no sign
          literal, and give up before expanding when one occurs an odd number
-         of times (its two signs would give opposite signs to the product) or
-         when there are more than [max_nonzero_splits] of them. *)
+         of times (its two signs would give opposite signs to the product). *)
       val nonzero = List.filter
         (fn (factor, _) =>
           occurrences factor product > 0 andalso
@@ -12403,8 +12347,6 @@ local
         (fn (factor, _) => occurrences factor product mod 2 = 0) nonzero
         orelse raise ERR "arith_mult_sign"
           "a nonzero factor leaves the product's sign open"
-      val _ = length nonzero <= max_nonzero_splits orelse
-        raise ERR "arith_mult_sign" "too many nonzero factors to split"
       val result =
         case split signs nonzero of
           MultPositive theorem =>
@@ -12415,9 +12357,7 @@ local
     end
 
   (* No arithmetic-search fallback: when the sign cases cannot establish the
-     sign, the product's sign is either open or needs more than
-     [max_nonzero_splits] splits, and arithmetic search does not finish on
-     such products either. *)
+     sign, the product's sign is open. *)
   fun replay_arith_mult_sign args =
     case args of
       [positive_factors, product] =>
@@ -13182,9 +13122,8 @@ local
               if word_atom term then
                 let
                   val maximum = SmtResource.max_skeleton_replay_dag_nodes
-                  val _ = SmtResource.check_dag_size_for
-                    "Skeleton" "word-graph-input"
-                    (SmtResource.dag_nodes_up_to maximum term)
+                  val _ = SmtResource.check_nodes "trust"
+                    SmtResource.dag_nodes_up_to maximum term
                 in #1 (SmtWordGraph.graph_normalize_using_with_metrics
                   {word_conversion=WordCancelLiteral.WORD_SIMP_CONV,
                    bit_conversion=blastLib.BIT_BLAST_CONV,
@@ -13302,10 +13241,7 @@ local
              smtfloatReplayRoundingTheory.word_compare_index term
            handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
              | Empty => raise Conv.UNCHANGED
-             | Feedback.HOL_ERR holerr =>
-          if SmtResource.is_resource_gate holerr then
-            raise Feedback.HOL_ERR holerr
-          else raise Conv.UNCHANGED
+             | Feedback.HOL_ERR _ => raise Conv.UNCHANGED
       val compact_resolution_cache = ref (NONE : bool option)
       fun compact_resolution () =
         case !compact_resolution_cache of SOME answer => answer
@@ -14216,10 +14152,8 @@ local
                           Conv.REWR_CONV HolSmtTheory.xor_def residue
                         else
                           (one_bit_conversion residue
-                           handle Feedback.HOL_ERR holerr =>
-                             if SmtResource.is_resource_gate holerr then
-                               raise Feedback.HOL_ERR holerr
-                             else if word_bridge_literal residue then
+                           handle Feedback.HOL_ERR _ =>
+                             if word_bridge_literal residue then
                                normalize_literal residue
                              else Thm.REFL residue
                                 | Conv.UNCHANGED =>
@@ -14575,11 +14509,7 @@ local
                              (reorder_to_target
                                (semantic_circuit_atom destination theorem)
                               handle HolSatLib.SAT_cex _ => try rest
-                                   | Feedback.HOL_ERR holerr =>
-                                     if SmtResource.is_resource_gate
-                                          holerr then
-                                       raise Feedback.HOL_ERR holerr
-                                     else try rest)
+                                   | Feedback.HOL_ERR _ => try rest)
                      in try destinations end))
               fun prove theorem =
                 case clause_pair (Thm.concl theorem) of
@@ -14593,10 +14523,7 @@ local
             in
               semantic_circuit_atom target theorem
               handle HolSatLib.SAT_cex _ => prove theorem
-                   | Feedback.HOL_ERR holerr =>
-                       if SmtResource.is_resource_gate holerr then
-                         raise Feedback.HOL_ERR holerr
-                       else prove theorem
+                   | Feedback.HOL_ERR _ => prove theorem
             end
           fun strip_chain_clause term =
             let
@@ -15207,10 +15134,7 @@ local
             in
               normalized_schema_consequence ()
               handle HolSatLib.SAT_cex _ => pivot_schema_consequence ()
-                   | Feedback.HOL_ERR holerr =>
-                  if SmtResource.is_resource_gate holerr then
-                    raise Feedback.HOL_ERR holerr
-                  else pivot_schema_consequence ()
+                   | Feedback.HOL_ERR _ => pivot_schema_consequence ()
             end
           fun trace_chain name =
             if cpc_trace_full ()
@@ -15444,12 +15368,9 @@ local
                  in trace_chain "refutation schema complete";
                     theorem end)
                 handle Feedback.HOL_ERR holerr =>
-                  if SmtResource.is_resource_gate holerr then
-                    raise Feedback.HOL_ERR holerr
-                  else
-                    (trace_chain ("refutation schema error " ^
-                      Feedback.message_of holerr);
-                     explicit_resolved ())
+                  (trace_chain ("refutation schema error " ^
+                     Feedback.message_of holerr);
+                   explicit_resolved ())
               val law = List.foldr
                 (fn (premise, theorem) => Thm.DISCH premise theorem)
                 resolved abstract_prems
@@ -15473,12 +15394,8 @@ local
                 (trace_chain "dynamic counterexample";
                  annotated_then_schematic ())
                    | Feedback.HOL_ERR holerr =>
-                  if SmtResource.is_resource_gate holerr then
-                    raise Feedback.HOL_ERR holerr
-                  else (trace_chain
-                          ("dynamic error " ^
-                           Feedback.message_of holerr);
-                        annotated_then_schematic ())
+                  (trace_chain ("dynamic error " ^ Feedback.message_of holerr);
+                   annotated_then_schematic ())
             end
           fun annotated_then_dynamic () =
             (trace_chain "annotated";
@@ -15501,10 +15418,7 @@ local
              profile "CPC(chain:schematic)"
                schematic_chain_consequence ()
              handle HolSatLib.SAT_cex _ => dynamic_then_annotated ()
-                  | Feedback.HOL_ERR holerr =>
-               if SmtResource.is_resource_gate holerr then
-                 raise Feedback.HOL_ERR holerr
-               else dynamic_then_annotated ())
+                  | Feedback.HOL_ERR _ => dynamic_then_annotated ())
           val result = profile "CPC(chain:initial)" (fn () =>
             (* Large explicit pivot chains replay directly; medium chains
                use the pivot schema before the all-premise SAT abstraction.
@@ -15667,10 +15581,7 @@ local
                (semantic_tseitin_atom target) complete_source
              handle HolSatLib.SAT_cex _ => fallback ()
                   | Conv.UNCHANGED => fallback ()
-                  | Feedback.HOL_ERR holerr =>
-                      if SmtResource.is_resource_gate holerr then
-                        raise Feedback.HOL_ERR holerr
-                      else fallback ())
+                  | Feedback.HOL_ERR _ => fallback ())
           fun deep_disjunction_alignment () =
             let
               val _ = trace_chain "deep disjunction alignment"
@@ -15892,10 +15803,7 @@ local
                   | NONE => SmtFpGraph.convert_atom term
               in SOME conversion end
               handle Conv.UNCHANGED => NONE
-                   | Feedback.HOL_ERR holerr =>
-                if SmtResource.is_resource_gate holerr then
-                  raise Feedback.HOL_ERR holerr
-                else NONE
+                   | Feedback.HOL_ERR _ => NONE
           fun boolean_dag_prove_from theorem =
             let
               val implication = boolSyntax.mk_imp
@@ -15918,10 +15826,8 @@ local
               align (abstract_structural_annotated_chain ())
               handle HolSatLib.SAT_cex _ =>
                        align (structural_annotated_chain ())
-                   | Feedback.HOL_ERR holerr =>
-                       if SmtResource.is_resource_gate holerr then
-                         raise Feedback.HOL_ERR holerr
-                       else align (structural_annotated_chain ())
+                   | Feedback.HOL_ERR _ =>
+                       align (structural_annotated_chain ())
             end
           fun direct_chain_alignment () =
             let
@@ -15935,10 +15841,7 @@ local
                      smtfloatReplayRoundingTheory.word_compare_index term
                    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
                      | Empty => raise Conv.UNCHANGED
-                     | Feedback.HOL_ERR holerr =>
-                  if SmtResource.is_resource_gate holerr then
-                    raise Feedback.HOL_ERR holerr
-                  else raise Conv.UNCHANGED
+                     | Feedback.HOL_ERR _ => raise Conv.UNCHANGED
               fun convert_leaf term =
                 if word_bridge_literal term then
                   let
@@ -15969,10 +15872,7 @@ local
                  resolution_profile ("candidate/" ^ label)
                    (semantic_tseitin_atom target) source
                  handle HolSatLib.SAT_cex _ => circuit_alignment rest
-                      | Feedback.HOL_ERR holerr =>
-                          if SmtResource.is_resource_gate holerr then
-                            raise Feedback.HOL_ERR holerr
-                          else circuit_alignment rest)
+                      | Feedback.HOL_ERR _ => circuit_alignment rest)
           fun original_alignment () =
             (trace_chain "original alignment";
              SmtResource.or_else
@@ -16005,19 +15905,13 @@ local
                          boolean_dag_combined_alignment ()
                      | Conv.UNCHANGED =>
                          boolean_dag_combined_alignment ()
-                     | Feedback.HOL_ERR holerr =>
-                         if SmtResource.is_resource_gate holerr then
-                           raise Feedback.HOL_ERR holerr
-                         else boolean_dag_combined_alignment ()
+                     | Feedback.HOL_ERR _ => boolean_dag_combined_alignment ()
             in
               resolution_profile "deep-disjunction"
                 deep_disjunction_alignment ()
               handle HolSatLib.SAT_cex _ => original_then_combined ()
                    | Conv.UNCHANGED => original_then_combined ()
-                   | Feedback.HOL_ERR holerr =>
-                       if SmtResource.is_resource_gate holerr then
-                         raise Feedback.HOL_ERR holerr
-                       else original_then_combined ()
+                   | Feedback.HOL_ERR _ => original_then_combined ()
             end
           val use_supported_schema =
             List.length prems > 150 andalso
@@ -16064,19 +15958,13 @@ local
                literals. *)
             (resolution_profile "direct" direct_chain_alignment ()
              handle HolSatLib.SAT_cex _ => original_alignment ()
-                  | Feedback.HOL_ERR holerr =>
-                      if SmtResource.is_resource_gate holerr then
-                        raise Feedback.HOL_ERR holerr
-                      else original_alignment ())
+                  | Feedback.HOL_ERR _ => original_alignment ())
           else if boolean_dag_eligible then
             (resolution_profile "boolean-dag/cleaned"
                boolean_dag_cleaned_alignment ()
              handle HolSatLib.SAT_cex _ =>
                       boolean_dag_later_alignment ()
-                  | Feedback.HOL_ERR holerr =>
-               if SmtResource.is_resource_gate holerr then
-                 raise Feedback.HOL_ERR holerr
-               else boolean_dag_later_alignment ())
+                  | Feedback.HOL_ERR _ => boolean_dag_later_alignment ())
           else if semantic_extras_empty () then
             resolution_profile "reorder" reorder_to_target cleaned_result
           else if use_supported_schema then
@@ -16189,10 +16077,7 @@ local
                    (List.drop (annotation, pivot_count))
                  handle HolSatLib.SAT_cex _ =>
                    tautological_checked target
-                      | Feedback.HOL_ERR replay_error =>
-                   if SmtResource.is_resource_gate replay_error then
-                     raise Feedback.HOL_ERR replay_error
-                   else tautological_checked target)
+                      | Feedback.HOL_ERR _ => tautological_checked target)
               else tautological_checked target
           | [] => tautological_checked target
         end
@@ -19612,9 +19497,7 @@ local
         | _ => missing_recipe ()
       val theorem = family_prove ()
         handle Feedback.HOL_ERR holerr =>
-          if SmtResource.is_resource_gate holerr then
-            raise Feedback.HOL_ERR holerr
-          else raise ERR name
+          raise ERR name
             ("cvc5-1.3.4 RARE rule " ^ name ^
              " did not prove its exact declarative source recipe: " ^
              Feedback.message_of holerr)
@@ -20488,10 +20371,7 @@ local
             handle HolSatLib.SAT_cex _ => NONE
                  | HolSatLib.SAT_satisfiable _ => NONE
                  | Conv.UNCHANGED => NONE
-                 | Feedback.HOL_ERR holerr =>
-                     if SmtResource.is_resource_gate holerr then
-                       raise Feedback.HOL_ERR holerr
-                     else NONE
+                 | Feedback.HOL_ERR _ => NONE
         in
           case run () of
             SOME result => SOME result
@@ -20854,18 +20734,14 @@ local
          [smt_in_re]) is replaced by a conjunction: it consumes each premise
          once, in CPC order, without treating RegLan language equivalence as
          HOL equality. *)
-      fun bounded_ordinary_cong_result () =
+      fun ordinary_cong_result () =
         let
           val source = expect_one_arg "cong" args
           val _ = List.all (boolSyntax.is_eq o Thm.concl) prems orelse
             raise ERR "cong"
               "ordinary congruence fallback requires equality premises"
-          val maximum = SmtResource.max_term_nodes_for "String"
           fun replay source =
             let
-              val _ = SmtResource.check_dag_size_with_limit
-                "String" "cpc-ordinary-cong" maximum
-                (SmtResource.dag_nodes_up_to maximum source)
               val theorem = replay_cong NONE [source] prems
               fun endpoint_provenance () =
                 case (located_args, premise_steps) of
@@ -20969,8 +20845,7 @@ local
                  Feedback.message_of holerr) theorem
             end
         in
-          SmtResource.with_resource_step_time
-            "String" "cpc-ordinary-cong" replay source
+          replay source
         end
       (* This rule-specific result validates every SKOLEMIZE premise,
          source boundary, and declared conclusion before a generic theorem
@@ -20984,12 +20859,9 @@ local
               (skolemize_preflight conclusion located_args premise_steps)
           | _ => NONE)
          handle Feedback.HOL_ERR holerr =>
-           if SmtResource.is_resource_gate holerr then
-             raise Feedback.HOL_ERR holerr
-           else
-             raise ERR "replay_step"
-               ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-                ") failed preflight: " ^ Feedback.message_of holerr))
+           raise ERR "replay_step"
+             ("CPC step " ^ id ^ " (rule " ^ #name rule ^
+              ") failed preflight: " ^ Feedback.message_of holerr))
       (* Cache/proforma probe follows every rule-specific preflight.  We can
          only probe a declared conclusion; omitted CPC conclusions are
          rule-derived. *)
@@ -21112,27 +20984,24 @@ local
                                   result_provenance shared)
                                end)
                               handle Feedback.HOL_ERR shared_error =>
-                                if SmtResource.is_resource_gate shared_error then
-                                  raise Feedback.HOL_ERR shared_error
-                                else
-                                  (canonical_trans (),
-                                   UnavailableProvenance
-                                     ("trans exact endpoint unavailable; " ^
-                                      "direct: " ^
-                                      Feedback.message_of direct_error ^
-                                      "; canonical: " ^
-                                      Feedback.message_of canonical_error ^
-                                      "; shared: " ^
-                                      Feedback.message_of shared_error ^
-                                      "; premises: " ^
-                                      String.concatWith "; "
-                                        (List.map (fn premise =>
-                                          Library.term_to_string
-                                            (Thm.concl
-                                              (step_theorem premise)) ^
-                                          " [" ^ provenance_shape
-                                            (step_provenance premise) ^ "]")
-                                          premise_steps)))))
+                                (canonical_trans (),
+                                 UnavailableProvenance
+                                   ("trans exact endpoint unavailable; " ^
+                                    "direct: " ^
+                                    Feedback.message_of direct_error ^
+                                    "; canonical: " ^
+                                    Feedback.message_of canonical_error ^
+                                    "; shared: " ^
+                                    Feedback.message_of shared_error ^
+                                    "; premises: " ^
+                                    String.concatWith "; "
+                                      (List.map (fn premise =>
+                                        Library.term_to_string
+                                          (Thm.concl
+                                            (step_theorem premise)) ^
+                                        " [" ^ provenance_shape
+                                          (step_provenance premise) ^ "]")
+                                        premise_steps)))))
                     in trans_phase "result" (fn () =>
                       exact_result provenance theorem) end)
                     )
@@ -21213,10 +21082,7 @@ local
                                 (fn () => raw)
                           in if keep then retained () else raw end)
                            handle OwnedApplicationDeclined => NONE
-                                | Feedback.HOL_ERR error =>
-                             if SmtResource.is_resource_gate error then
-                               raise Feedback.HOL_ERR error
-                             else NONE)
+                                | Feedback.HOL_ERR _ => NONE)
                     in
                        case owned_application of SOME result => result
                        | NONE =>
@@ -21269,36 +21135,27 @@ local
                               NONE =>
                                 (reducing_cong_result ()
                                  handle Feedback.HOL_ERR reducing_error =>
-                                   if SmtResource.is_resource_gate
-                                        reducing_error
-                                   then raise Feedback.HOL_ERR reducing_error
-                                   else
-                                     (bounded_ordinary_cong_result ()
-                                      handle Feedback.HOL_ERR ordinary_error =>
-                                        if SmtResource.is_resource_gate
-                                             ordinary_error
-                                        then
-                                          raise Feedback.HOL_ERR ordinary_error
-                                        else
-                                          raise ERR "cong_provenance"
-                                            ("direct: " ^
-                                             Feedback.message_of
-                                               direct_error ^
-                                             "; canonical: " ^
-                                             Feedback.message_of
-                                               canonical_error ^
-                                             "; integer spelling: " ^
-                                             Feedback.message_of
-                                               spelling_error ^
-                                             "; strong: " ^
-                                             Feedback.message_of
-                                               strong_error ^
-                                             "; reducing: " ^
-                                             Feedback.message_of
-                                               reducing_error ^
-                                             "; ordinary: " ^
-                                             Feedback.message_of
-                                               ordinary_error)))
+                                   (ordinary_cong_result ()
+                                    handle Feedback.HOL_ERR ordinary_error =>
+                                      raise ERR "cong_provenance"
+                                        ("direct: " ^
+                                         Feedback.message_of
+                                           direct_error ^
+                                         "; canonical: " ^
+                                         Feedback.message_of
+                                           canonical_error ^
+                                         "; integer spelling: " ^
+                                         Feedback.message_of
+                                           spelling_error ^
+                                         "; strong: " ^
+                                         Feedback.message_of
+                                           strong_error ^
+                                         "; reducing: " ^
+                                         Feedback.message_of
+                                           reducing_error ^
+                                         "; ordinary: " ^
+                                         Feedback.message_of
+                                           ordinary_error)))
                             | SOME _ => unavailable_result
                                 ("congruence exact occurrence unavailable; " ^
                                  "direct: " ^
@@ -21712,12 +21569,9 @@ local
                ("CPC step " ^ id ^ " (rule " ^ #name rule ^
                 ") failed: proof-producing conversion reported unchanged")
                 | Feedback.HOL_ERR holerr =>
-             if SmtResource.is_resource_gate holerr then
-               raise Feedback.HOL_ERR holerr
-             else
-               raise ERR "replay_step"
-                 ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-                  ") failed: " ^ Feedback.message_of holerr))
+             raise ERR "replay_step"
+               ("CPC step " ^ id ^ " (rule " ^ #name rule ^
+                ") failed: " ^ Feedback.message_of holerr))
           in (state, result) end
       val theorem = result_theorem result
       fun exact_cnf_or_neg_target target =
@@ -22264,13 +22118,9 @@ local
               ("extra hypothesis is not a conditional " ^
                "arithmetic consequence"))))))
       fun remove_hyp (hyp, result) =
-        SmtResource.within_cpu_time
-          SmtResource.max_hypothesis_entailment_time
-          (fn () => Drule.PROVE_HYP (prove_hyp hyp) result) ()
+        Drule.PROVE_HYP (prove_hyp hyp) result
         handle Feedback.HOL_ERR holerr =>
-          if SmtResource.is_resource_gate holerr then
-            raise Feedback.HOL_ERR holerr
-          else raise ERR "remove_extra_hyps"
+          raise ERR "remove_extra_hyps"
             ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
              "bridges; hypothesis=" ^ Library.term_to_string hyp ^
              "; attempted=[canonical assumption, array-set echo, " ^
@@ -22281,6 +22131,13 @@ local
     in
       HOLset.foldl remove_hyp thm bad_hyps
     end
+
+  (* A hypothesis entailment past its CPU-time budget fails that attempt. *)
+  fun entailment_limit function =
+    SmtResource.raise_limit function
+      ("more than " ^ LargeInt.toString
+         (Time.toSeconds SmtResource.max_hypothesis_entailment_time) ^
+       " s of CPU time")
 
   fun reset_fp_memos () =
     (fp_canonical_fact_laws () := Redblackmap.mkDict Type.compare;
@@ -22967,13 +22824,8 @@ in
                 let
                   val result = case G.view graph node of
                       G.OpaqueRetained =>
-                        let
-                          val term = G.representative graph node
-                          val _ = case SmtReplayImport.bounded_raw_size limit
-                              term of SOME _ => ()
-                            | NONE => SmtResource.check_term_size_for
-                                "BitVector" "binder-opening" (limit+1)
-                        in #node (G.admit_binder graph scope limit term) end
+                        #node (G.admit_binder graph scope limit
+                          (G.representative graph node))
                     | G.Application (operator,operand) =>
                         let val left = admit operator
                             val right = admit operand
@@ -22996,16 +22848,6 @@ in
           fun binder {node,resolve} =
             SOME (#1 (SmtReplayUnifyBinder.normalize_raw graph scope
               {node=node,resolve=resolve,limit=limit}))
-            handle Feedback.HOL_ERR detail =>
-              if Feedback.top_structure_of detail = "SmtReplayUnifyBinder"
-                 andalso Feedback.top_function_of detail = "admission"
-                 andalso List.exists (fn message =>
-                   message = Feedback.message_of detail)
-                   ["bounded binder operand/output exhausted",
-                    "bounded binder output exhausted"] then
-                (SmtResource.check_term_size_for
-                   "BitVector" "binder-opening" (limit+1); NONE)
-              else raise Feedback.HOL_ERR detail
           val resolution = case R.prepare_using graph scope binder
               {flexible=List.map #2 declarations,assignments=assignments,
                roots=operands,preserved=[]} of
@@ -23033,8 +22875,8 @@ in
     let
       (* Definitions may be unused in the actual proof. Select the required
          witness closure before opening any operand, especially an unused
-         opaque binder. Retain the exact DAG/binder admission scan and first
-         diagnostic of final private-Hyp exclusion. A bound alias must not
+         opaque binder. Retain the exact DAG scan and first diagnostic of
+         final private-Hyp exclusion. A bound alias must not
          select its explicit operand. Dependency metadata grants no proof. *)
       val required = ref Term.empty_varset
       val declarations = HOLset.addList
@@ -23062,28 +22904,21 @@ in
             if Term.is_var variable andalso
                HOLset.member (declarations,variable) then
               found := HOLset.add (!found,variable) else ()
-          val limit = SmtResource.max_bitblast_term_nodes
-          val scan = SmtResource.bounded_structure_with_inspector
+          val _ = SmtResource.app_dag
             (fn node => (add candidates node;
-              if Term.is_abs node then has_binder := true else ())) limit term
-          val _ = if #complete scan then () else
-            raise ERR "instantiate_cpc_fp_unbound_markers"
-              "private FP marker scan exceeded the DAG resource limit"
-          (* Keep admission on the ORIGINAL syntax. Alpha-renaming bound
-             aliases can rebuild shared bodies and change that DAG metric.
-             Only on binder paths with candidates, prune abstractions from
-             a second DAG walk and use projected stock FVL on those already
-             raw-bounded operands. No new binder is opened or admitted here;
-             the pruned walk cannot exceed the original node allowance. *)
-          fun children node =
-            if Term.is_abs node then
-              (HOLset.foldl (fn (variable,()) => add required variable) ()
-                 (Term.FVL [node] (HOLset.empty dependency_compare)); [])
-            else SmtResource.term_children node
+              if Term.is_abs node then has_binder := true else ())) term
+          (* Keep the scan on the ORIGINAL syntax. Alpha-renaming bound
+             aliases can rebuild shared bodies.  Only on binder paths with
+             candidates, prune abstractions from a second DAG walk and use
+             projected stock FVL on them. No binder is opened here. *)
+          fun prune node =
+            Term.is_abs node andalso
+            (HOLset.app (add required)
+               (Term.FVL [node] (HOLset.empty dependency_compare));
+             true)
         in
           if !has_binder andalso not (HOLset.isEmpty (!candidates)) then
-            ignore (SmtResource.bounded_structure_with_children children
-              (add required) limit term)
+            SmtResource.app_dag_with_pruning prune (add required) term
           else required := HOLset.union (!required,!candidates)
         end
       val _ = List.app collect (Thm.concl theorem :: Thm.hyp theorem)
@@ -23118,17 +22953,8 @@ in
      has an independent kernel proof.  No TRUST proposition is assumed. *)
   fun validate_cpc_fp_private_sources allowed =
     let
-      fun source_has_marker term =
-        let
-          val found = ref false
-          val scan = SmtResource.bounded_structure_with_inspector
-            (fn node => if CPC_ProofParser.is_cpc_fp_private_marker node
-              then found := true else ())
-            SmtResource.max_bitblast_term_nodes term
-          val _ = #complete scan orelse
-            raise ERR "instantiate_cpc_fp_unbound_markers"
-              "private FP marker scan exceeded the DAG resource limit"
-        in !found end
+      val source_has_marker =
+        SmtResource.exists_dag CPC_ProofParser.is_cpc_fp_private_marker
     in
       if List.exists source_has_marker (HOLset.listItems allowed) then
         raise ERR "instantiate_cpc_fp_unbound_markers"
@@ -23177,8 +23003,8 @@ in
           | NONE =>
               let
                 val _ = visited := !visited + 1
-                val _ = SmtResource.check_term_size_for "FloatingPoint"
-                  "cpc-fp-substitution-dag" (!visited)
+                val _ = SmtResource.check_limit "cpc_fp_term_substitution"
+                  maximum (!visited)
                 val result =
                   if Term.is_var current then variable current
                   else if Term.is_comb current then
@@ -23196,10 +23022,10 @@ in
                     let
                       (* Admit both the range-Type/count-only programme and
                          all annotation Types before native binder work. *)
-                      val _ = case #raw_size admission maximum current of
-                          SOME _ => ()
-                        | NONE => SmtResource.check_term_size_for "FloatingPoint"
-                            "cpc-fp-substitution-binder" (maximum + 1)
+                      val _ = Option.isSome
+                          (#raw_size admission maximum current) orelse
+                        SmtResource.raise_limit "cpc_fp_term_substitution"
+                          ("more than " ^ Int.toString maximum ^ " nodes")
                       val _ = #admit_abstraction admission
                         "cpc-fp-substitution-binder" current
                     in Term.subst substitutions current end
@@ -23226,12 +23052,9 @@ in
      final small INST makes those equalities reflexive and discharges them. *)
   fun instantiate_cpc_fp_bridge_instances substitutions instances theorem =
     let
-      val maximum = SmtResource.max_bitblast_term_nodes
-      val admission = SmtSkeletonProve.new_type_admission_context ()
       val memo = Array.array (boolean_dag_bucket_count,
         [] : (Term.term * Thm.thm option) list)
       val bucket = SmtReplayImport.pointer_bucket 4 boolean_dag_bucket_count
-      val visited = ref 0
       val equations = List.map (fn {redex,residue} =>
         boolSyntax.mk_eq (redex,residue)) substitutions
       fun or_refl term NONE = Thm.REFL term
@@ -23243,9 +23066,6 @@ in
             SOME (_,result) => result
           | NONE =>
               let
-                val _ = visited := !visited+1
-                val _ = SmtResource.check_term_size_for "FloatingPoint"
-                  "cpc-fp-bridge-cut-dag" (!visited)
                 val result =
                   if Term.is_var term then
                     Option.map (Thm.ASSUME o boolSyntax.mk_eq)
@@ -23264,13 +23084,6 @@ in
                     end
                   else if Term.is_abs term then
                     let
-                      val _ = case #raw_size admission maximum term of
-                          SOME _ => ()
-                        | NONE => SmtResource.check_term_size_for
-                            "FloatingPoint" "cpc-fp-bridge-cut-binder"
-                            (maximum+1)
-                      val _ = #admit_abstraction admission
-                        "cpc-fp-bridge-cut-binder" term
                       val (binder,body) = Term.dest_abs term
                     in Option.map (fn proof =>
                       SmtSkeletonProve.anchor_left term (Thm.ABS binder proof))
@@ -23315,15 +23128,11 @@ in
       fun markers term =
         let
           val found = ref ([] : (Term.term * string) list)
-          val graph = SmtResource.bounded_structure_with_inspector
+          val _ = SmtResource.app_dag
             (fn node =>
               case marker_kind node of
                 SOME kind => found := (node, kind) :: !found
-              | NONE => ())
-            SmtResource.max_bitblast_term_nodes term
-          val _ = #complete graph orelse
-            raise ERR "instantiate_cpc_fp_unbound_markers"
-              "private FP marker scan exceeded the DAG resource limit"
+              | NONE => ()) term
         in !found end
       val extra = HOLset.listItems
         (HOLset.difference (Thm.hypset theorem, allowed))
@@ -23371,16 +23180,9 @@ in
               SOME (#source first)
             else raise ERR "instantiate_cpc_fp_unbound_markers"
               "inconsistent private FP classification anchors"
-      fun assignment_budget () =
-        raise ERR "instantiate_cpc_fp_unbound_markers"
-          "private FP witness search exceeds fixed assignment budget"
-      fun assignments limit kind group =
+      fun assignments kind group =
         let
-          val count = ref 0
-          fun choose [] _ chosen =
-                (count := !count + 1;
-                 if !count > limit then assignment_budget ()
-                 else [List.rev chosen])
+          fun choose [] _ chosen = [List.rev chosen]
             | choose (marker :: remaining) used chosen =
                 let
                   val available =
@@ -23404,7 +23206,7 @@ in
               if null tails then [] else
                 List.concat (List.map (fn bindings =>
                   List.map (fn tail => bindings @ tail) tails)
-                  (assignments (4096 div length tails) kind group))
+                  (assignments kind group))
             end
       val candidates = combine groups
       fun fp_bridge hypothesis =
@@ -23464,7 +23266,6 @@ in
           (Feedback.HOL_MESG ("CPC private FP " ^ message ());
            TextIO.flushOut TextIO.stdOut)
         else ()
-      val primary_gate = ref NONE
       val checked_bridges = ref ([] : (Term.term * Thm.thm) list)
       fun valid bindings = with_fp_assignment_memos (fn bindings =>
         let
@@ -23483,6 +23284,8 @@ in
                   (replay_trust_admitted_mode true
                     (SmtDatatypeProve.default_admission ())
                     false true state [] [instance])) ()
+                handle Timeout.TIMEOUT _ => entailment_limit
+                  "instantiate_cpc_fp_unbound_markers"
               val _ = trace_private (fn () =>
                 "bridge proved at exact source endpoint")
             in
@@ -23494,26 +23297,21 @@ in
             end
         in List.all check bridges end
         (* An inconclusive assignment publishes no proof. Another finite
-           assignment still needs every bridge independently checked. Keep
-           the first resource diagnostic if the whole search is unsuccessful;
-           never catch an interrupt or timeout as an ordinary search miss. *)
+           assignment still needs every bridge independently checked.  A
+           bridge past its time budget rejects only this assignment; an
+           interrupt, including an outer budget's, propagates. *)
         handle FpBindingCounterexample =>
           (trace_private (fn () => "bridge abstraction counterexample"); false)
              | Feedback.HOL_ERR holerr =>
-          (if SmtResource.is_resource_gate holerr andalso
-              not (Option.isSome (!primary_gate)) then
-             primary_gate := SOME holerr else ();
-           trace_private (fn () => "bridge failed: " ^
+          (trace_private (fn () => "bridge failed: " ^
              Feedback.message_of holerr); false)
              | HolSatLib.SAT_cex _ =>
           (trace_private (fn () => "bridge counterexample"); false)
              | HolSatLib.SAT_satisfiable _ =>
           (trace_private (fn () => "bridge counterexample"); false)) bindings
       val candidate_index = ref 0
-      fun find [] = (case !primary_gate of
-            SOME error => raise Feedback.HOL_ERR error
-          | NONE => raise ERR "instantiate_cpc_fp_unbound_markers"
-              "no checked assignment discharges private FP bridges")
+      fun find [] = raise ERR "instantiate_cpc_fp_unbound_markers"
+            "no checked assignment discharges private FP bridges"
         | find (candidate :: remaining) =
             (candidate_index := !candidate_index + 1;
              trace_private (fn () => "candidate " ^
@@ -23674,8 +23472,7 @@ in
             if Portable.pointer_eq (Thm.concl proof, hypothesis) then proof
             else
               Thm.EQ_MP
-                (SmtSkeletonProve.bounded_nodewise_equality
-                  SmtResource.max_bitblast_term_nodes
+                (SmtSkeletonProve.nodewise_equality
                   (Thm.concl proof) hypothesis)
                 proof
         in Thm.MP (Thm.DISCH hypothesis result) proof end
@@ -23717,7 +23514,7 @@ in
               val _ = dependency_memo :=
                 Redblackmap.insert (!dependency_memo, target, proof)
             in proof end
-      fun discharge (hypothesis, result) = SmtResource.within_cpu_time
+      fun discharge (hypothesis, result) = (SmtResource.within_cpu_time
         SmtResource.max_hypothesis_entailment_time (fn () =>
         let
           val _ = trace_checked (fn () =>
@@ -23776,13 +23573,14 @@ in
           val _ = trace_checked (fn () =>
             "done=" ^ Int.toString (!checked_count))
         in discharged end) ()
+        handle Timeout.TIMEOUT _ =>
+          entailment_limit "discharge_later_checked_steps")
+        (* A hypothesis this pass cannot prove within its budget stays
+           deferred for remove_extra_hyps. *)
         handle Feedback.HOL_ERR holerr =>
-          if SmtResource.is_resource_gate holerr then
-            raise Feedback.HOL_ERR holerr
-          else
-            (trace_checked (fn () =>
-               "deferred: " ^ Feedback.message_of holerr);
-             result)
+                 (trace_checked (fn () =>
+                    "deferred: " ^ Feedback.message_of holerr);
+                  result)
     in
       HOLset.foldl discharge theorem extra
     end

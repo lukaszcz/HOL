@@ -211,7 +211,7 @@ sig
     external_original_stage_summary
 
   (* Full proof suffix from the caller-owned, status-positioned stream.
-     Exact EOF, a fixed 32 MiB cap, and the original finite Work pay before
+     Exact EOF and the original finite Work pay before
      an opaque one-use immutable input can be opened. No Source authority. *)
   type paid_cpc_certificate
   val capture_cpc_certificate : work -> TextIO.instream ->

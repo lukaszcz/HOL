@@ -14,8 +14,8 @@ struct
       ({graph,scope,admission,template_limit,original,view,law,
         scope_opened} : options) =
     let
-      val {metric,input_limit,output_limit,check_type,refuse} = admission
-      fun reject text = (refuse text;raise ERR "convert" text)
+      val {metric,input_limit,output_limit,check_type} = admission
+      fun reject text = raise ERR "convert" text
       val _ = if input_limit > 0 andalso input_limit < maximum andalso
           output_limit > 0 andalso output_limit < maximum andalso
           template_limit > 0 andalso template_limit < maximum then () else
@@ -136,8 +136,8 @@ struct
           val construction = R.construct graph temporary recipe
             {operands = [predicate],expected_result_type = SOME Type.bool,
              admission = {metric = metric,input_limit = input_limit,
-               output_limit = output_limit,check_type = checked_type,
-               refuse = refuse},scope_opened = scope_opened}
+               output_limit = output_limit,check_type = checked_type},
+             scope_opened = scope_opened}
           val constructed = G.representative graph (#node construction)
           val specialized = Thm.SPEC actual_predicate typed
           val (left,right) = boolSyntax.dest_eq (Thm.concl specialized)

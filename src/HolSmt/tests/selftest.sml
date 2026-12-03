@@ -7449,7 +7449,7 @@ local
     SmtLib_GraphIntBagPortfolio.prepare graph scope sources
     {template_limit = cap,admission =
        {metric = G.RawNodes,input_limit = cap,output_limit = cap,
-        check_type = fn _ => (),refuse = fn _ => ()},
+        check_type = fn _ => ()},
      assumptions = [(0,choice),(1,choice)],goal = SOME choice,
      scope_opened = fn _ => ()}
   fun block graph scope sources v false_node =
@@ -7523,7 +7523,7 @@ in
         (refused (fn () => ignore (B.prepare g s sources
           {template_limit = cap,admission =
             {metric = G.RawNodes,input_limit = cap,output_limit = cap,
-             check_type = fn _ => calls := !calls+1,refuse = fn _ => ()},
+             check_type = fn _ => calls := !calls+1},
            assumptions = [(0,choice),(0,choice)],goal = NONE,
            scope_opened = fn _ => ()})) andalso !calls = 0)
     in () end
@@ -7579,7 +7579,7 @@ local
   fun options choices goal check =
     {template_limit = cap,admission =
       {metric = G.RawNodes,input_limit = cap,output_limit = cap,
-       check_type = check,refuse = fn _ => ()},
+       check_type = check},
      assumptions = choices,goal = goal,scope_opened = fn _ => ()}
 in
   val _ = run_postlude 30 "postlude-0073-line-7491" (fn () =>
@@ -7641,7 +7641,7 @@ local
   fun run g s sources choice policy observer = B.prepare g s sources
     {template_limit = cap,admission =
       {metric = G.RawNodes,input_limit = cap,output_limit = cap,
-       check_type = policy,refuse = fn _ => ()},
+       check_type = policy},
      assumptions = [(0,choice)],goal = SOME choice,scope_opened = observer}
   (* This genuine declaration change is ONLY an unexecuted selftest recipe.
      Unique test namespace entries are deleted; no original type is replaced. *)
@@ -49811,32 +49811,6 @@ in
               (no = SOME "full CPC capture requires finite original Work"
                andalso TextIO.inputAll input = "unread" andalso dead work)
             end)) end)
-
-      (* Capture the actual cap without traversing 33 million supplier
-         chars. The separate short roundtrip above proves genuine EOF.
-         Shared 64 KiB source pieces bound transient allocation. *)
-      val _ = test "Paid CPC cap matches release proof cap at exact boundary"
-        (fn () =>
-          let
-            val size = SmtResource.max_proof_bytes
-            val _ = require "release CPC cap changed from reviewed 32 MiB"
-              (size = 32 * 1024 * 1024)
-            val block = String.implode (List.tabulate (65536,fn _ => #"x"))
-            val text = String.concat
-              (List.tabulate (size div String.size block,fn _ => block))
-            val heavy = RP.AtMost (1000000000 : IntInf.int)
-            val _ = owned heavy (fn work =>
-              let val receipt = capture work text
-                  val no = hol_error (fn () =>
-                    I.with_cpc_certificate_input work receipt (fn _ => ()))
-              in require "exact-cap capture or deliberate reader refusal"
-                (no = SOME "full CPC input did not reach EOF"
-                 andalso dead work) end)
-          in owned heavy (fn work =>
-            let val no = hol_error (fn () => capture work (text ^ "y"))
-            in require "proof-cap extra-byte probe accepted or stayed live"
-              (no = SOME "32 MiB CPC certificate cap exceeded"
-               andalso dead work) end) end)
     in () end)
 
   val _ = run_postlude 332 "paid-z3-certificate-parser-4" (fn () =>

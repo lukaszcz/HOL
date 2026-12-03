@@ -43,12 +43,14 @@ struct
       let val {Thy, ...} = Term.dest_thy_const tm
       in Thy = "smtfloat" end)
 
+  fun new_is_fp_theory_term () =
+    is_fp_theory_term_using (new_type_mentions_fp ())
+
   (* Dispatch examines both the types and the constants below an equation.
      The type check is essential for a rewrite between proof-local FP
      variables, where no smtfloat constant need occur. *)
   fun has_fp_theory_term t =
-    SmtResource.contains
-      (is_fp_theory_term_using (new_type_mentions_fp ())) t
+    SmtResource.exists_dag (new_is_fp_theory_term ()) t
 
   (* Close the generic beta redexes BEFORE specializing Types or inserting
      an FP source. A source may be a SELECT with an opaque/shared body; its
@@ -138,10 +140,8 @@ struct
            inspect SmtResource.max_bitblast_term_nodes t
        in
           if #complete summary then NONE
-          else
-            (SmtResource.check_dag_size_with_limit "FloatingPoint" case_id
-               SmtResource.max_bitblast_term_nodes (#dag_nodes summary);
-             NONE)
+          else SmtResource.raise_limit case_id ("DAG exceeds " ^
+            Int.toString SmtResource.max_bitblast_term_nodes ^ " nodes")
        end)
       handle Found node => SOME node
     end
@@ -238,9 +238,9 @@ struct
     thm
   end
 
-  (* fp(5)(tier2-bitblast) is intentionally guarded before either resource
+  (* fp(5)(tier2-bitblast) is intentionally guarded before either size
      check.  An unrelated, even very large, FP rewrite belongs to the
-     fp(7)(unsupported) boundary rather than to the D12 resource family. *)
+     fp(7)(unsupported) boundary rather than to a bit-blast budget. *)
   val tier2_atom_names =
     Redblackset.addList
       (Redblackset.empty (Lib.pair_compare
@@ -383,7 +383,8 @@ struct
       Term.is_var lhs andalso
       (Term.type_of lhs = Type.bool orelse
        wordsSyntax.is_word_type (Term.type_of lhs)) andalso
-      not (has_fp_theory_term rhs)
+      (* Capped: an oversized right side is left out of the definitions. *)
+      not (SmtResource.contains (new_is_fp_theory_term ()) rhs)
     end
     handle Feedback.HOL_ERR _ => false
 
@@ -397,7 +398,7 @@ struct
     val limit = SmtResource.max_bv_replay_term_nodes
     val source_limit = case Int.maxInt of SOME n => n
       | NONE => SmtResource.max_metric
-    val _ = SmtResource.contains
+    val _ = SmtResource.exists_dag
       (wordsSyntax.is_word_type o Term.type_of) t orelse
       raise ERR "definition_bitblast_prove" "no packed word in conclusion"
     (* The timed caller owns its existing source DAG admission. Uncapped
@@ -436,9 +437,8 @@ struct
         (* Definition conversion traverses the stored DAG under the existing
            BV source-size bound.  The subsequent Boolean or word procedure
            checks its own graph before constructing a SAT certificate. *)
-        (SmtResource.check_dag_size_with_limit "BitVector" packed_bits_case_id
-           SmtResource.max_bv_replay_term_nodes
-           (SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes t);
+        (SmtResource.check_nodes packed_bits_case_id
+           SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes t;
          definition_bitblast_uncapped_with word_prover definitions t)) t
 
   val definition_bitblast_prove =
@@ -455,7 +455,8 @@ struct
         (decomposition_thms @ tier2_rewrites) t
       handle Conv.UNCHANGED => Thm.REFL t
     val residue = boolSyntax.rhs (Thm.concl normalized)
-    val () = SmtResource.check_bitblast_goal tier2_case_id residue
+    val () = SmtResource.check_nodes tier2_case_id
+      SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes residue
     val residue_thm =
       if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
       else tier2_bv_prove residue
@@ -469,7 +470,8 @@ struct
     else
       SmtResource.with_bitblast_step_time tier2_case_id
         (fn t =>
-          (SmtResource.check_bitblast_goal tier2_case_id t;
+          (SmtResource.check_nodes tier2_case_id SmtResource.term_nodes_up_to
+             SmtResource.max_bitblast_term_nodes t;
            tier2_bitblast_uncapped decompositions t)) t
 
   fun tier2_bitblast_prove t =
@@ -664,8 +666,7 @@ struct
     (* The two-operand circuit scales exponentially in the packed width.
        Refuse standard Float32 and larger formats before expanding it. *)
     val () = if width < 32 then () else
-      SmtResource.check_term_size case_id
-        (SmtResource.max_bitblast_term_nodes + 1)
+      SmtResource.raise_limit case_id "packed width is 32 or more"
     val direct_mul =
       if allow_direct_mul andalso has_mul andalso is_mul_one_shape t then
         SOME (mul_one_prove t)
@@ -689,7 +690,8 @@ struct
         (trace_stage (fn () => "word graph begin");
          word_prover residue)
       else
-        (SmtResource.check_bitblast_goal case_id residue;
+        (SmtResource.check_nodes case_id SmtResource.term_nodes_up_to
+           SmtResource.max_bitblast_term_nodes residue;
          trace_stage (fn () => "bitblast begin"); tier2_bv_prove residue)
   in
     Thm.EQ_MP (Thm.SYM normalized) residue_thm
@@ -711,44 +713,6 @@ struct
 
   val symbolic_arithmetic_prove = symbolic_arithmetic_prove_mode true
 
-  val symbolic_arithmetic_preflight_case_id =
-    "symbolic-arithmetic-cost"
-
-  (* A format-independent preflight: charge every symbolic add/sub/mul term
-     by its syntax size times packed width.  This is deliberately oblivious
-     to operand names and dimensions; equal-width formats receive identical
-     treatment.  The standing width>=32 refusal remains in the replay rung. *)
-  fun preflight_resource_gate terms =
-    let
-      val limit = SmtResource.max_bitblast_term_nodes
-      fun check term =
-        let
-          val has_addsub =
-            dag_contains "fp-symbolic-preflight-domain"
-              is_addsub_app term
-          val has_mul =
-            dag_contains "fp-symbolic-preflight-domain"
-              is_mul_app term
-        in
-          if not (has_addsub orelse has_mul) orelse
-             ground_eval_closed term then ()
-          else
-            let
-              val width = if has_mul then mul_format_width term
-                else addsub_format_width term
-              val nodes = SmtResource.term_nodes_up_to limit term
-              val cost = if width <= 0 orelse nodes > limit div width then
-                  limit + 1
-                else nodes * width
-            in
-              SmtResource.check_term_size
-                symbolic_arithmetic_preflight_case_id cost
-            end
-        end
-    in
-      List.app check terms
-    end
-
   fun trace_rung message =
     if OS.Process.getEnv "HOL4_FP_TRACE" = SOME "1" then
       (Feedback.HOL_MESG ("FP prover: " ^ message);
@@ -766,14 +730,9 @@ struct
         (fn () => prover t)
       val _ = trace_rung ("done=" ^ name)
     in result end
-    handle Feedback.HOL_ERR holerr =>
-      if SmtResource.is_resource_gate holerr then
-        (trace_rung ("gated=" ^ name ^ ": " ^
-          SmtResource.bounded_text 200 (Feedback.message_of holerr));
-         raise Feedback.HOL_ERR holerr)
-      else
-        (trace_rung ("declined=" ^ name);
-         continuation ())
+    handle Feedback.HOL_ERR _ =>
+      (trace_rung ("declined=" ^ name);
+       continuation ())
 
   fun next_rung prover t continuation =
     next_named_rung "external" prover t continuation

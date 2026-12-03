@@ -59,9 +59,8 @@ struct
       val limit = SmtResource.max_bv_replay_term_nodes
       val types = SmtWordGraph.new_type_admission ()
       fun admit term =
-        (case SmtReplayImport.bounded_raw_size limit term of SOME _ => ()
-         | NONE => SmtResource.check_term_size_for
-             "BitVector" "binder-opening" (limit+1))
+        case SmtReplayImport.bounded_raw_size limit term of SOME _ => ()
+        | NONE => SmtResource.check_limit "admit_nnf_terms" limit (limit+1)
       fun inspect [] = ()
         | inspect (term :: rest) =
             (SmtWordGraph.admit_primitive_type types (Term.type_of term);
@@ -1274,7 +1273,8 @@ struct
                        definition_needed,
                      roots = desired :: !roots,preserved = [desired],
                      laws = actual_laws @ (case checked of NONE => []
-                       | SOME result => #reflexive_sources result),admission = {metric = G.RawNodes,
+                       | SOME result => #reflexive_sources result),
+                     admission = {metric = G.RawNodes,
                        limit = SmtResource.max_bv_replay_term_nodes,
                        check_type = SmtWordGraph.admit_primitive_type types}})
                   end
@@ -1345,9 +1345,8 @@ struct
                 val admission : SmtReplayBinder.admission =
                   {metric = G.RawNodes,input_limit = limit,
                    output_limit = limit,
-                   check_type = SmtWordGraph.admit_primitive_type type_admission,
-                   refuse = fn _ => SmtResource.check_term_size_for
-                     "BitVector" "binder-opening" (limit+1)}
+                   check_type =
+                     SmtWordGraph.admit_primitive_type type_admission}
               in SmtReplayBinderEquality.close_equality_with_sources graph
                 {parent_scope = parent_scope,
                  variables = variables,body = desired,target = target,

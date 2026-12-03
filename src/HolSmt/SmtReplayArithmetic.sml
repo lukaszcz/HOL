@@ -74,8 +74,8 @@ struct
       fun walk [] _ = ()
         | walk (ty::rest) count =
             (observe ();
-             SmtResource.check_dag_size_with_limit "BitVector"
-               "word-graph-primitive-type-tree" limit (count+1);
+             SmtResource.check_limit "word-graph-primitive-type-tree"
+               limit (count+1);
              walk ((if Type.is_vartype ty then [] else
                #2 (Type.dest_type ty)) @ rest) (count+1))
     in fn ty =>
@@ -463,7 +463,7 @@ struct
              its only input was a scrutinee variable (omitted dt_split).
              Reuse that SAME successful proof, never retry the procedure. *)
           if bounded_variables orelse
-              SmtResource.contains Term.is_abs (Thm.concl proof) then
+              SmtResource.exists_dag Term.is_abs (Thm.concl proof) then
             binder_result pairs
               (if bounded_variables then
                  (* Preserve the operator route's checked Boolean closure

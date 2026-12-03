@@ -53,7 +53,7 @@ sig
   val normalize_with_node_conversion_and_metrics :
     Conv.conv -> Term.term -> Thm.thm * metrics
   (* Opt-in term adapter: exact source pointers are uninterpreted data.
-     The original input DAG is still admitted and measured before any stop.
+     The original input DAG is still walked and measured before any stop.
      Neither callbacks nor normalization/binder descent visit these leaves.
      Existing adapters have no stops. *)
   val normalize_with_node_conversion_stopping :
@@ -68,13 +68,9 @@ sig
   val normalize_using_with_metrics :
     {word_conversion : Conv.conv, bit_conversion : Conv.conv,
      node_conversion : Conv.conv} -> Term.term -> Thm.thm * metrics
-  (* Total small arithmetic boundary oracle used by admission regressions. *)
-  val eager_product_fits_for_test :
-    int -> Arbnum.num -> Arbnum.num -> bool
-
   (* Operation-local numeric admission shared by word-bearing converters.
-     Unknown dimensions decline before an eager evaluator is called; excessive
-     concrete dimensions retain the existing BitVector resource diagnostics. *)
+     Unknown dimensions decline (Conv.UNCHANGED) before an eager evaluator
+     is called. *)
   type type_admission
   val new_type_admission : unit -> type_admission
   val admit_primitive_type : type_admission -> Type.hol_type -> unit

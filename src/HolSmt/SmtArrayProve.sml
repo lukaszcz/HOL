@@ -87,7 +87,8 @@ struct
   fun with_replay_budget label prove t =
     SmtResource.with_resource_step_time "Array" label
       (fn t =>
-        (SmtResource.check_resource_goal "Array" label t;
+        (SmtResource.check_nodes label SmtResource.term_nodes_up_to
+           SmtResource.max_bitblast_term_nodes t;
          prove t)) t
 
   (* Set extensionality reduces pointwise through keyed Set rewrites and then

@@ -4,34 +4,25 @@
 
 structure Z3 = struct
 
-  (* Returns Z3's result and the number of bytes consumed before proof text.
-     Z3's status lines are ASCII, so String.size is also their byte count. *)
-  fun is_sat_stream_with_consumed instream =
-    let
-      fun scan consumed =
-        case TextIO.inputLine instream of
-          NONE => (SolverSpec.UNKNOWN NONE, consumed)
-        | SOME line =>
-            let
-              val consumed = consumed + String.size line
-              val trimmed = Substring.string
-                (Substring.dropl Char.isSpace (Substring.full line))
-            in
-              if String.isPrefix "(error" trimmed then
-                (SolverSpec.UNKNOWN (SOME line), consumed)
-              else
-                case String.tokens Char.isSpace line of
-                  ["sat"] => (SolverSpec.SAT NONE, consumed)
-                | ["unsat"] => (SolverSpec.UNSAT NONE, consumed)
-                | ["unknown"] => (SolverSpec.UNKNOWN NONE, consumed)
-                | _ => scan consumed
-            end
-    in
-      scan 0
-    end
-
-  (* returns SAT if Z3 reported "sat", UNSAT if Z3 reported "unsat" *)
-  fun is_sat_stream instream = Lib.fst (is_sat_stream_with_consumed instream)
+  (* returns SAT if Z3 reported "sat", UNSAT if Z3 reported "unsat"; the
+     stream is left positioned after the status line *)
+  fun is_sat_stream instream =
+    case TextIO.inputLine instream of
+      NONE => SolverSpec.UNKNOWN NONE
+    | SOME line =>
+        let
+          val trimmed = Substring.string
+            (Substring.dropl Char.isSpace (Substring.full line))
+        in
+          if String.isPrefix "(error" trimmed then
+            SolverSpec.UNKNOWN (SOME line)
+          else
+            case String.tokens Char.isSpace line of
+              ["sat"] => SolverSpec.SAT NONE
+            | ["unsat"] => SolverSpec.UNSAT NONE
+            | ["unknown"] => SolverSpec.UNKNOWN NONE
+            | _ => is_sat_stream instream
+        end
 
   fun is_sat_file path =
     SolverSpec.with_input_file path is_sat_stream
@@ -366,8 +357,8 @@ structure Z3 = struct
     handle Feedback.HOL_ERR _ => false
 
   (* Classify only the parser's exact no-dictionary-entry boundary.  Builder
-     errors for registered proof symbols, resource gates, and every other
-     parser failure retain their original classification and context. *)
+     errors for registered proof symbols and every other parser failure
+     retain their original classification and context. *)
   fun classify_proof_parse_error holerr =
     if is_unknown_proof_symbol_error holerr then
       raise Feedback.mk_HOL_ERR "Z3" "classify_proof_parse_error"
@@ -459,17 +450,8 @@ structure Z3 = struct
                        "Z3 command: " ^
                        command_string (current_proof_cmd_stem ()) ^ "\n" ^
                        "underlying exception: " ^ General.exnMessage exn)
-            fun parse_proof proof_start =
+            fun parse_proof () =
               (let
-                 (* Reject oversized proof text before the untrusted proof
-                    parser reads even its first token. *)
-                 val proof_bytes = SmtResource.remaining_file_bytes
-                   outfile proof_start
-                 val _ = SmtResource.profile_phase "z3/byte-admission"
-                   (SmtResource.check_proof_size "z3-proof-text")
-                   proof_bytes
-                 val _ = SmtResource.emit_e0
-                   ("proof bytes=" ^ Int.toString proof_bytes)
                  val proof =
                    SmtResource.profile_phase "z3/parse+graph-construction"
                      (Z3_ProofParser.parse_stream_with_version
@@ -498,8 +480,7 @@ structure Z3 = struct
                end handle exn => contextualize_parse exn)
             fun work () =
               let
-                val (result, proof_start) =
-                  is_sat_stream_with_consumed instream
+                val result = is_sat_stream instream
               in
                 case result of
                   SolverSpec.UNSAT NONE =>
@@ -508,7 +489,7 @@ structure Z3 = struct
                     val _ = if Library.trace () > 1 then
                         Feedback.HOL_MESG "HolSmtLib: parsing Z3 proof"
                       else ()
-                    val proof = quiet (fn () => parse_proof proof_start)
+                    val proof = quiet parse_proof
                     val _ = if Library.trace () > 1 then
                         Feedback.HOL_MESG "HolSmtLib: checking Z3 proof"
                       else ()
@@ -518,11 +499,8 @@ structure Z3 = struct
                           (SmtLib.translation_definitions translation))
                         (As, g, proof))
                       handle Feedback.HOL_ERR holerr =>
-                        if SmtResource.is_resource_gate holerr then
-                          raise Feedback.HOL_ERR holerr
-                        else
-                          raise_with_context "Z3_SMT_Prover" "proof replay"
-                            (current_proof_cmd_stem ()) holerr
+                        raise_with_context "Z3_SMT_Prover" "proof replay"
+                          (current_proof_cmd_stem ()) holerr
                     val thm = quiet (fn () =>
                       SmtResource.profile_phase "z3/final-ccontr"
                         (fn thm => Thm.CCONTR g thm) thm)
@@ -573,17 +551,13 @@ structure Z3 = struct
             | _ => raise Feedback.mk_HOL_ERR "Z3" "Z3_SMT_Graph_Prover"
                 ("Z3 graph parse failed: " ^ General.exnMessage error)
           fun replay_error error = case error of Feedback.HOL_ERR holerr =>
-              if SmtResource.is_resource_gate holerr then raise error else
-                raise_with_context "Z3_SMT_Graph_Prover" "proof replay"
-                  (current_proof_cmd_stem ()) holerr
+              raise_with_context "Z3_SMT_Graph_Prover" "proof replay"
+                (current_proof_cmd_stem ()) holerr
             | _ => raise error
           fun work () =
-            let val (status,start) = is_sat_stream_with_consumed input
+            let val status = is_sat_stream input
             in case status of SolverSpec.UNSAT NONE =>
               let
-                val bytes = SmtResource.remaining_file_bytes outfile start
-                val _ = SmtResource.profile_phase "z3/byte-admission"
-                  (SmtResource.check_proof_size "z3-proof-text") bytes
                 val theorem = quiet (fn () =>
                   SmtCheckedGraph.z3 limits translation (version_string ())
                     goal input)
@@ -603,7 +577,7 @@ structure Z3 = struct
 
 
   (* Phase envelopes belong to the checked graph API, not the public solver
-     result. In particular, cancellation/resource primaries must survive
+     result. In particular, cancellation primaries must survive
      unchanged, before any diagnostic classification or context gathering. *)
   fun checked_source_result name action =
     let
@@ -656,11 +630,9 @@ structure Z3 = struct
           let
             val input = TextIO.openIn outfile
             fun work () =
-              let val (status,start) = is_sat_stream_with_consumed input
+              let val status = is_sat_stream input
               in case status of SolverSpec.UNSAT NONE =>
                 let
-                  val bytes = SmtResource.remaining_file_bytes outfile start
-                  val _ = SmtResource.check_proof_size "z3-proof-text" bytes
                   val theorem = checked_source_result
                     "Z3_SMT_Original_Source_Prover" (fn () => quiet (fn () =>
                       SmtCheckedGraph.z3_original invocation translation version
@@ -710,11 +682,9 @@ structure Z3 = struct
           let
             val input = TextIO.openIn outfile
             fun work () =
-              let val (status,start) = is_sat_stream_with_consumed input
+              let val status = is_sat_stream input
               in case status of SolverSpec.UNSAT NONE =>
                 let
-                  val bytes = SmtResource.remaining_file_bytes outfile start
-                  val _ = SmtResource.check_proof_size "z3-proof-text" bytes
                   val theorem = checked_source_result
                     "Z3_SMT_Original_Source_Prover_With_Work"
                     (fn () => quiet (fn () =>
@@ -772,11 +742,9 @@ structure Z3 = struct
         fun post (invocation,receipt,version) outfile =
           let val input = TextIO.openIn outfile
               fun work () =
-                let val (status,start) = is_sat_stream_with_consumed input
+                let val status = is_sat_stream input
                 in case status of SolverSpec.UNSAT NONE =>
-                  let val bytes = SmtResource.remaining_file_bytes outfile start
-                      val _ = SmtResource.check_proof_size "z3-proof-text" bytes
-                      val theorem = checked_source_result
+                  let val theorem = checked_source_result
                         "Z3_SMT_Original_Source_Prover_With_Work_And_Emissions"
                         (fn () => quiet (fn () =>
                           SmtCheckedGraph.z3_original_emitted_with_work
@@ -863,27 +831,21 @@ structure Z3 = struct
                    General.exnMessage error)
             fun replay_error error = case error of
                 Feedback.HOL_ERR holerr =>
-                  if SmtResource.is_resource_gate holerr then raise error
-                  else raise_with_context
+                  raise_with_context
                     name
                     "proof replay" (current_proof_cmd_stem ()) holerr
               | _ => raise error
             fun check () =
               let
-                val (status,start) = is_sat_stream_with_consumed input
+                val status = is_sat_stream input
               in case status of
                   SolverSpec.UNSAT NONE =>
                     let
-                      val bytes = SmtResource.remaining_file_bytes
-                        outfile start
-                      val _ = SmtResource.profile_phase "z3/byte-admission"
-                        (SmtResource.check_proof_size "z3-proof-text") bytes
                       val theorem = quiet (fn () =>
                         if paid then
                           let
-                            (* The path-size check above is advisory. The
-                               immutable receipt enforces the byte cap on
-                               this status-positioned descriptor itself. *)
+                            (* The immutable receipt holds the proof text
+                               after this status-positioned descriptor. *)
                             val receipt =
                               SmtReplayInvocationWork.capture_z3_certificate
                                 portfolio input

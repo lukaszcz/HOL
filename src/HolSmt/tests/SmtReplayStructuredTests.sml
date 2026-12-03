@@ -17,14 +17,14 @@ struct
   val with_graph = H.with_graph
   val import = H.import
 
-  (* A rejection must not be an accidental quota failure or missing dispatch.
+  (* A rejection must not be an accidental limit or missing dispatch.
      Every negative below has a positive through the same producer. *)
   fun declines action =
     (case action () of NONE => true | SOME _ => false)
     handle Conv.UNCHANGED => true
       | HolSatLib.SAT_cex _ => true
       | Feedback.HOL_ERR detail =>
-          if SmtResource.is_resource_gate detail then
+          if SmtResource.is_limit detail then
             raise Feedback.HOL_ERR detail
           else true
 
@@ -958,15 +958,19 @@ struct
       val small = operand 10
       val _ = H.cpc (goal small) [] "eq-refl" [small] false
       val intermediate = operand 12
-      (* The old caller gate bounds root Types, not every annotation. Keep
-         both that refusal AND the formerly admitted buried-Type case. *)
+      (* The caller limit bounds root Types, not every annotation. Keep
+         both that refusal AND the admitted buried-Type case. *)
       val root_refused =
         ((H.cpc_arguments_using limit
            (fn _ => raise Fail "oversized root Type reached callback")
            (goal intermediate) [] "eq-refl" [H.Object intermediate] false;
           false)
          handle Feedback.HOL_ERR detail =>
-           Feedback.message_of detail = "ordinary type exceeds caller limit")
+           SmtResource.is_limit detail andalso
+           Feedback.top_function_of detail = "bounded_rule" andalso
+           Feedback.message_of detail =
+             "limit exceeded: ordinary type exceeds caller limit of " ^
+             Int.toString limit ^ " nodes")
       val _ = require "structured naming increased the old root Type cap"
         root_refused
       val _ = H.cpc (goal intermediate) [] "evaluate"
@@ -977,8 +981,7 @@ struct
            (fn _ => raise Fail "unadmitted structured Type reached callback")
            (goal large) [] "evaluate"
            [H.Object (boolSyntax.mk_eq (large,large))] false;false)
-         handle Feedback.HOL_ERR detail =>
-           SmtResource.is_resource_gate detail)
+         handle Feedback.HOL_ERR detail => H.type_tree_refusal detail)
       val _ = require "structured CPC Type admission did not precede callback"
         refused
       fun datatype_operand depth = Term.mk_var ("structured_typed_option",
@@ -992,8 +995,7 @@ struct
            (goal large_option) [] "evaluate"
            [H.Object (boolSyntax.mk_eq (large_option,large_option))] false;
           false)
-         handle Feedback.HOL_ERR detail =>
-           SmtResource.is_resource_gate detail)
+         handle Feedback.HOL_ERR detail => H.type_tree_refusal detail)
     in require "datatype classification expanded an unadmitted annotation"
          datatype_refused end
 

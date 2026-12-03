@@ -169,8 +169,7 @@ struct
               instance end
           val theorem = Lib.tryfind instantiate congruence_schemas
             handle Feedback.HOL_ERR primary =>
-              if not fallback orelse SmtResource.is_resource_gate primary
-              then raise Feedback.HOL_ERR primary
+              if not fallback then raise Feedback.HOL_ERR primary
               else
                 let
                   (* Connect names in premises (including compound
@@ -225,11 +224,8 @@ struct
                           (relations @ equalities))
                       val bridges = List.concat (List.map frontier roots)
                     in prove (facts @ bridges) end
-                    handle Feedback.HOL_ERR primary =>
-                      (dependencies := saved_dependencies;
-                       if SmtResource.is_resource_gate primary then
-                         raise Feedback.HOL_ERR primary
-                       else prove facts)
+                    handle Feedback.HOL_ERR _ =>
+                      (dependencies := saved_dependencies;prove facts)
                 end
           val bridge = if semantic then
               Thm.MK_COMB (Thm.AP_TERM SmtRegLanProve.equiv_tm lhs,rhs)

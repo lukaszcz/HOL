@@ -106,7 +106,9 @@ struct
       val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
         SmtResource.max_bv_replay_term_nodes conclusion
     in
-      SmtResource.check_bitblast_goal "fp-graph-stage1-schema" conclusion
+      SmtResource.check_nodes "fp-graph-stage1-schema"
+        SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes
+        conclusion
     end
 
   fun instantiate_law admission theorem placeholder_term actual_term
@@ -201,7 +203,10 @@ struct
             not (supported_producer node) then unsupported := true else ())
       val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
         SmtResource.max_bv_replay_term_nodes term
-      val _ = SmtResource.check_bitblast_goal "fp-graph-stage1" term
+      (* A scan truncated at the DAG cap means more tree nodes than the
+         goal budget, so this check fails it: never read as "absent". *)
+      val _ = SmtResource.check_nodes "fp-graph-stage1"
+        SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes term
       val _ = if !unsupported then
           raise Declined "unsupported floating-point producer"
         else ()
@@ -450,8 +455,9 @@ struct
                           else term
                       in SmtSkeletonProve.exact_conclusion
                         (share (Thm.concl typed)) typed end) ()
-                  val _ = SmtResource.check_resource_goal "BitVector"
-                    "fp-field-schema" (Thm.concl law)
+                  val _ = SmtResource.check_nodes "fp-field-schema"
+                    SmtResource.term_nodes_up_to
+                    SmtResource.max_bv_replay_term_nodes (Thm.concl law)
                   val _ = if Redblackmap.numItems (!schemas) <
                       SmtResource.max_skeleton_replay_dag_nodes then
                       schemas := Redblackmap.insert

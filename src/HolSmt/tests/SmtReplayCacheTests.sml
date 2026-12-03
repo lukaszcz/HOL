@@ -466,8 +466,9 @@ struct
           goal) ()
     in () end
 
-  (* The optional index must not add a Type gate to a tiny Boolean law whose
-     source atom contains an otherwise unadmittable ground annotation. *)
+  (* The optional index must not add a Type limit to a tiny Boolean law
+     whose source atom contains an otherwise unadmittable ground
+     annotation. *)
   fun indexed_frontier_fallback () =
     let
       val x = Term.mk_var ("frontier_fallback_x",Type.bool)

@@ -55,9 +55,7 @@ let
  fun small_word ty = if not (wordsSyntax.is_word_type ty) then () else
    let val width=bounded_width (wordsSyntax.dest_word_type ty)
    in if width>0 andalso width<=32 then () else raise Declined end
-   handle Feedback.HOL_ERR detail=>
-     if SmtResource.is_resource_gate detail then raise Feedback.HOL_ERR detail
-     else raise Declined
+   handle Feedback.HOL_ERR _=>raise Declined
         | Overflow=>raise Declined
  val counts=ref (Redblackmap.mkDict Int.compare)
  val visited=ref (HOLset.empty Int.compare)

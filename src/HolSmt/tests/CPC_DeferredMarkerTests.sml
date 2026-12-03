@@ -30,6 +30,22 @@ struct
          Feedback.top_function_of detail = function andalso
          Feedback.message_of detail = message)
 
+  (* The ordinary refusals of a binder too large to open or to admit. *)
+  val opening_refusal = ("SmtResource","term_children",
+    "limit exceeded: binder body of more than " ^
+    Int.toString SmtResource.max_bv_replay_term_nodes ^ " nodes as a tree")
+  val admission_refusal = ("SmtReplayUnifyBinder","admission",
+    "bounded binder operand/output exhausted")
+  fun refused_binder binder_refusal message outcome =
+    case outcome of
+      Exn.Exn (Feedback.HOL_ERR detail) =>
+        require (message ^ ": " ^ Feedback.exn_to_string
+            (Feedback.HOL_ERR detail))
+          ((Feedback.top_structure_of detail,Feedback.top_function_of detail,
+            Feedback.message_of detail) = binder_refusal)
+    | Exn.Exn error => raise error
+    | Exn.Res _ => raise Fail (message ^ ": no refusal")
+
   fun parse_cpc_proof_string contents =
     let
       val dicts = SmtLib_Logics.parsedicts_of_logic "ALL"
@@ -342,18 +358,6 @@ struct
         (fn Timeout.TIMEOUT actual => Portable.pointer_eq (duration, actual)
           | _ => false)
       val _ = healthy "task46_registry_after_timeout"
-      val resource = case Exn.capture (fn () =>
-          SmtResource.check_dag_size_with_limit "Task46" "registry" 1 2)
-          () of
-          Exn.Exn error => error
-        | _ => raise Fail "registry resource fixture did not gate"
-      val _ = terminal resource (fn Feedback.HOL_ERR actual =>
-          (case resource of Feedback.HOL_ERR expected =>
-             SmtResource.is_resource_gate actual andalso
-             Portable.pointer_eq (actual, expected)
-           | _ => false)
-        | _ => false)
-      val _ = healthy "task46_registry_after_resource"
       (* An unregistered proof must not inherit the ambient B authority. *)
       val unknown = {commands = [],
         cvc_version = CPC_Proof.proof_version proof_a}
@@ -634,19 +638,11 @@ struct
           end
         val _ = P.with_cpc_fp_private_source_terms [large_binder]
           ordinary ()
-        val expected = SmtResource.term_size_diagnostic_for
-          "BitVector" "binder-opening"
-          (SmtResource.max_bv_replay_term_nodes + 1)
         val outcome = Exn.capture
           (P.with_cpc_fp_private_source_terms [large_binder]
             (fn () => ignore (parse_cpc_proof_string private_text))) ()
-        val _ = require "freshness bypassed the legacy binder-opening gate"
-          (case outcome of
-             Exn.Exn (Feedback.HOL_ERR detail) =>
-               SmtResource.is_resource_gate detail andalso
-               Feedback.top_function_of detail = "check_term_size" andalso
-               Feedback.message_of detail = expected
-           | _ => false)
+        val _ = refused_binder opening_refusal
+          "freshness bypassed the legacy binder-opening limit" outcome
         val _ = exact_registry ([], [])
         (* A successful allocation, not just an ordinary lazy parse, proves
            that the failed scope's source thunk was actually restored. *)
@@ -840,15 +836,8 @@ struct
         Exn.capture R.cpc_fp_private_substitutions
           [{marker=outer,kind="@fp.INF",source=operand},
            {marker=inner,kind="@fp.SIGN",source=shared 20}]) ()
-      val expected_diagnostic = SmtResource.term_size_diagnostic_for
-        "BitVector" "binder-opening"
-        (SmtResource.max_bv_replay_term_nodes + 1)
-      val _ = require "binder output lost the legacy first diagnostic"
-        (case exhausted of Exn.Exn (Feedback.HOL_ERR detail) =>
-           SmtResource.is_resource_gate detail andalso
-           Feedback.top_function_of detail = "check_term_size" andalso
-           Feedback.message_of detail = expected_diagnostic
-         | _ => false)
+      val _ = refused_binder admission_refusal
+        "binder output lost the legacy first diagnostic" exhausted
     in require "binder closing expanded an inserted shared witness"
          (#complete scan andalso !retained andalso
           #complete outer_scan andalso !has_binder) end
@@ -883,7 +872,7 @@ struct
 
   (* Discovery, not just normalization, must respect a parsed private
      alias used as a binder. Its unused operand is correctly typed but
-     cannot pass the raw binder-opening gate. This combines the previously
+     cannot pass the raw binder-opening limit. This combines the previously
      separate shadowing and unused-opaque controls. *)
   fun bound_opaque_dependency () =
     Timeout.apply (Time.fromSeconds 30) (fn () =>
@@ -928,18 +917,11 @@ struct
            marker really is free, rather than bound in the outer source. *)
         val refused = Exn.capture
           (R.instantiate_cpc_fp_private_bindings bindings) (Thm.REFL inner)
-        val diagnostic = SmtResource.term_size_diagnostic_for
-          "BitVector" "binder-opening"
-          (SmtResource.max_bv_replay_term_nodes + 1)
       in exact closed [closed] unchanged;
          require "bound-only input caused a witness INST"
            (#inst_calls statistics = 0);
-         require "required opaque dependency lost its original diagnostic"
-           (case refused of Exn.Exn (Feedback.HOL_ERR detail) =>
-              SmtResource.is_resource_gate detail andalso
-              Feedback.top_function_of detail = "check_term_size" andalso
-              Feedback.message_of detail = diagnostic
-            | _ => false)
+         refused_binder opening_refusal
+           "required opaque dependency lost its original diagnostic" refused
       end) ()
 
   (* An identical body can be reached both freely and under a shadowing
@@ -1430,7 +1412,7 @@ struct
        parsed_source_freshness;
      test "CPC later ordinary declarations and binders remain disjoint"
        later_source_freshness;
-     test "CPC source freshness retains lazy legacy binder-opening gate"
+     test "CPC source freshness retains lazy legacy binder-opening limit"
        binder_source_freshness;
      test "CPC nested explicit replacements normalize before one input INST"
        nested_explicit;

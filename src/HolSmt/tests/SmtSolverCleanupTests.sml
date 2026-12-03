@@ -56,17 +56,10 @@ struct
     | same_primary Interrupt Interrupt = true
     | same_primary (Timeout.TIMEOUT expected) (Timeout.TIMEOUT actual) =
         Time.compare (expected,actual)=EQUAL
-    | same_primary (Feedback.HOL_ERR expected) (Feedback.HOL_ERR actual) =
-        Feedback.top_structure_of expected=Feedback.top_structure_of actual
-        andalso
-        Feedback.top_function_of expected=Feedback.top_function_of actual
-        andalso Feedback.message_of expected=Feedback.message_of actual
     | same_primary _ _ = false
   fun primaries () =
     [Primary (ref ()), Fail "injected parser failure", Interrupt,
-     Timeout.TIMEOUT (Time.fromSeconds 7),
-     Feedback.mk_HOL_ERR "SmtResource" "cleanup_test"
-       "resource-gated: injected parser failure"]
+     Timeout.TIMEOUT (Time.fromSeconds 7)]
   fun expect_primary expected action =
     case Exn.capture action () of
       Exn.Exn actual => require "primary exception replaced"

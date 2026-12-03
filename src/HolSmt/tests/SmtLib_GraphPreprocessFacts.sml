@@ -25,7 +25,8 @@ struct
       val _ = if List.null (Thm.hyp theorem) andalso clean theorem then ()
         else raise ERR "checked_fact" "auxiliary fact is not a closed law"
     in Fact (C.checked_graph_schema graph scope
-      {theorem = Drule.EQT_INTRO theorem,holes = holes,operands = operands,
+      {theorem = Drule.EQT_INTRO theorem,holes = holes,
+       operands = operands,
        template_limit = template_limit}) end
   fun original_sources (Validation {base,...}) = V.original_sources base
   fun source_nodes (Validation {base,...}) = V.source_nodes base

@@ -28,27 +28,15 @@ val _=List.app (fn source=>
  in valid source law; assert (fn t=>not (Term.aconv boolSyntax.T t))
       (boolSyntax.rhs (Thm.concl law)); () end)
  [``(0w:word3) = 1w``,``(x:word3) = 1w``];
-val terminal=Feedback.mk_HOL_ERR "SmtResource" "test"
-  "resource-gated: exact first terminal";
 val ordinary=Feedback.mk_HOL_ERR "SmtBitBlastProveTests" "test" "ordinary decline";
 val source=``((x:word3) + 1w) = y``;
-fun is_terminal error=case error of Feedback.HOL_ERR detail=>
- SmtResource.is_resource_gate detail andalso
- Feedback.message_of detail = "resource-gated: exact first terminal"
- | _=>false;
 fun failure expected thunk = case
  ((ignore (thunk ());NONE) handle error=>SOME error) of
  SOME error=>assert expected error
  | NONE=>raise Fail "expected failure";
-val _=failure is_terminal (fn () =>
- SmtBitBlastProve.convert (SmtBitBlastProve.new_context_with_for_test
-   {bit=fn _=>fn _=>raise terminal,boolean=Lib.I}) source);
 val _=failure (fn Interrupt=>true | _=>false) (fn () =>
  SmtBitBlastProve.convert (SmtBitBlastProve.new_context_with_for_test
    {bit=fn _=>fn _=>raise Interrupt,boolean=Lib.I}) source);
-val _=failure is_terminal (fn () =>
- SmtBitBlastProve.convert (SmtBitBlastProve.new_context_with_for_test
-   {bit=Lib.I,boolean=fn _=>fn _=>raise terminal}) source);
 val _=failure (fn Interrupt=>true | _=>false) (fn () =>
  SmtBitBlastProve.convert (SmtBitBlastProve.new_context_with_for_test
    {bit=Lib.I,boolean=fn _=>fn _=>raise Interrupt}) source);

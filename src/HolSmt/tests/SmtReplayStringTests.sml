@@ -33,7 +33,7 @@ struct
     handle Conv.UNCHANGED => true
       | HolSatLib.SAT_cex _ => true
       | Feedback.HOL_ERR detail =>
-          if SmtResource.is_resource_gate detail then
+          if SmtResource.is_limit detail then
             raise Feedback.HOL_ERR detail
           else true
 
@@ -806,17 +806,14 @@ struct
              law=law}
           fun invoke observe = Z3_ProofReplay.graph_bounded_local_law_using
             observe graph [] proof request
+          (* The Type check walks the hidden binder Type to its limit and
+             refuses it; the monotonicity law declines for the next
+             method. *)
+          val observed = ref 0
           val _ = require "hidden binder Type escaped original admission"
-            ((ignore (invoke (fn _ => ()));false)
-             handle Feedback.HOL_ERR detail =>
-               Feedback.message_of detail =
-                 Feedback.message_of
-                   ((SmtResource.check_dag_size_with_limit "BitVector"
-                      "word-graph-primitive-type-tree"
-                      SmtResource.max_bv_replay_term_nodes
-                      (SmtResource.max_bv_replay_term_nodes+1);
-                     raise Fail "Type overflow admitted")
-                    handle Feedback.HOL_ERR expected => expected))
+            (not (Option.isSome
+               (invoke (fn _ => observed := !observed + 1))) andalso
+             !observed > SmtResource.max_bv_replay_term_nodes)
           fun callback_failure error =
             let val calls = ref 0
                 fun observe _ =

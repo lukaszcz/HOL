@@ -440,9 +440,7 @@ struct
           val _ = List.app step steps
         in SOME (root,Drule.EQT_ELIM (proof root)) end
         handle Declined => NONE
-             | Feedback.HOL_ERR error =>
-                 if SmtResource.is_resource_gate error then
-                   raise Feedback.HOL_ERR error else NONE
+             | Feedback.HOL_ERR _ => NONE
     in List.mapPartial run obligations end
 
   fun execute_complete (Plan {graph,limit,...}) roots {check_type} =
@@ -479,9 +477,7 @@ struct
       val _ = if null roots then () else annotations boolSyntax.T
       fun evaluate source = SOME (bossLib.EVAL source)
         handle Conv.UNCHANGED => NONE
-             | Feedback.HOL_ERR error =>
-                 if SmtResource.is_resource_gate error then
-                   raise Feedback.HOL_ERR error else NONE
+             | Feedback.HOL_ERR _ => NONE
       fun align source theorem =
         (* Both actual endpoints and the expected source/T endpoints have
            already been admitted. The equality adds only a fixed wrapper.

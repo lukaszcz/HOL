@@ -92,7 +92,7 @@ struct
   fun definition graph scope {variable,residue} : definition =
     {variable = variable,residue = residue,
      equation = equality graph scope variable residue}
-  fun checked internal_types graph scope (left,right) limit definitions =
+  fun checked internal_types graph (left,right) limit definitions =
     let
       val admitted = admitted internal_types
       val _ = admitted graph limit [left,right]
@@ -218,7 +218,7 @@ struct
             (G.representative graph left) (G.representative graph right)
           val assignments = List.map assignment substs
           (* Reject capture/false matches before exposing candidates. *)
-          val _ = checked internal_types graph scope (left,right) limit
+          val _ = checked internal_types graph (left,right) limit
             (List.map (definition graph scope) assignments)
         in Relation {left = left,right = right,
           assignments = assignments,limit = limit,
@@ -321,7 +321,7 @@ struct
   fun normalize graph = normalize_using true graph
   fun normalize_raw graph = normalize_using false graph
 
-  fun prove graph scope
-      (Relation {left,right,limit,internal_types,...}) definitions =
-    checked internal_types graph scope (left,right) limit definitions
+  fun prove graph (Relation {left,right,limit,internal_types,...})
+      definitions =
+    checked internal_types graph (left,right) limit definitions
 end

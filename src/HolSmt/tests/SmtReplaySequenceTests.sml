@@ -24,7 +24,7 @@ struct
     handle Conv.UNCHANGED => true
       | HolSatLib.SAT_cex _ => true
       | Feedback.HOL_ERR detail =>
-          if SmtResource.is_resource_gate detail then
+          if SmtResource.is_limit detail then
             raise Feedback.HOL_ERR detail
           else true
 
@@ -788,7 +788,6 @@ struct
 
   fun primary_preserved result =
     case result of Exn.Exn (Feedback.HOL_ERR detail) =>
-        not (SmtResource.is_resource_gate detail) andalso
         Feedback.top_structure_of detail = "Task40Sequence" andalso
         Feedback.top_function_of detail = "generated" andalso
         Feedback.message_of detail = "primary admission error"
@@ -1032,11 +1031,6 @@ struct
       val callback_primary = CallbackPrimary token
       val ordinary = Feedback.mk_HOL_ERR
         "Task40Cleanup" "callback" "ordinary primary"
-      val resource = case Exn.capture (fn () =>
-          SmtResource.check_dag_size_with_limit
-            "Sequence" "cleanup-precedence" 1 2) () of
-          Exn.Exn error => error
-        | _ => raise Fail "missing cleanup resource fixture"
       (* Private-marker authority comes from parser allocation, not spelling. *)
       val stream = TextIO.openString
         "((define @m () (@fp.INF (_ BitVec 1))) \
@@ -1061,15 +1055,10 @@ struct
             andalso Feedback.top_function_of left =
               Feedback.top_function_of right
             andalso Feedback.message_of left = Feedback.message_of right
-            andalso SmtResource.is_resource_gate left =
-              SmtResource.is_resource_gate right
         | _ => false
       fun same_callback (CallbackPrimary actual) =
             Portable.pointer_eq (token,actual)
         | same_callback _ = false
-      val _ = require "cleanup resource fixture lost its classifier"
-        (case resource of Feedback.HOL_ERR detail =>
-           SmtResource.is_resource_gate detail | _ => false)
       fun check legacy (primary,classify) carried cleanup_fails =
         with_graph (fn graph => fn scope =>
         let
@@ -1210,8 +1199,7 @@ struct
           val recovered = replay healthy (fn _ => ())
         in exact boolSyntax.F [boolSyntax.mk_neg goal] recovered end)
       val primaries =
-        [(resource,same_hol resource),(ordinary,same_hol ordinary),
-         (callback_primary,same_callback)]
+        [(ordinary,same_hol ordinary),(callback_primary,same_callback)]
     in List.app (fn legacy => List.app (fn primary =>
       List.app (fn carried => List.app (check legacy primary carried)
         [false,true]) [false,true]) primaries) [false,true] end

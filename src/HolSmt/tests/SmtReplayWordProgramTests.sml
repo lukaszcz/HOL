@@ -73,8 +73,8 @@ let
    in require "source variable captured by a program parameter"
         (!calls=2 andalso #1 (stats fresh)=0) end)
    ["word_program_test_4000","word_program_test_10000"]
- val failure=Feedback.mk_HOL_ERR "SmtResource" "program-first"
-   "resource-gated: word-program sentinel"
+ val failure=Feedback.mk_HOL_ERR "SmtReplayWordProgramTests" "program-first"
+   "word-program sentinel"
  val timeout=Timeout.TIMEOUT (Time.fromMilliseconds 7)
  val _=List.app (fn error=>
    (expect error (fn () => SmtReplayWordProgram.prove_in owner hole

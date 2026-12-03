@@ -249,9 +249,11 @@ struct
             [oversized] forbidden) oversized of
         Exn.Exn (Feedback.HOL_ERR error) =>
           require "opaque stop bypassed original input guard"
-            (not (!called) andalso SmtResource.is_resource_gate error andalso
-             String.isSubstring "word-graph-input"
-               (Feedback.message_of error))
+            (not (!called) andalso SmtResource.is_limit error andalso
+             Feedback.top_function_of error = "word-graph-input" andalso
+             Feedback.message_of error = "limit exceeded: more than " ^
+               Int.toString SmtResource.max_skeleton_replay_dag_nodes ^
+               " nodes")
       | _ => raise Fail "oversized stopped source admitted"
       (* A separate graph boundary retains actual data before importing its
          operator program. This does NOT relax the term adapter's guard. *)
@@ -364,35 +366,6 @@ struct
             [(bridge,Thm.REFL actual)] original) () of
         Exn.Exn (Feedback.HOL_ERR _) => ()
       | _ => raise Fail "unrelated private bridge instance was accepted"
-    end
-  fun fp_first_resource_gate () =
-    let
-      val fp_type = Parse.Type [QUOTE ":(4,3) smtfp"]
-      val source = Term.genvar fp_type
-      val predicate = Term.prim_mk_const
-        {Thy="smtfloat",Name="smtfp_is_nan"}
-      val (domain,_) = Type.dom_rng (Term.type_of predicate)
-      val atom = Term.mk_comb
-        (Term.inst (Type.match_type domain fp_type) predicate,source)
-      fun grow 0 term = term
-        | grow n term = grow (n-1) (boolSyntax.mk_conj (term,term))
-      val target = boolSyntax.mk_eq (grow 135 atom,grow 135 atom)
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      fun refuse _ = SmtResource.check_dag_size_with_limit "Skeleton"
-        "task57-fp-first-gate" maximum (maximum+1)
-      val _ = require "FP bridge timeout cap changed"
-        (Time.compare (SmtResource.max_hypothesis_entailment_time,
-           Time.fromSeconds 10) = EQUAL)
-    in
-      case Exn.capture (fn () =>
-          R.with_private_fp_bridge_observer_for_test refuse (fn () =>
-            R.try_private_fp_bridge_for_test target)) () of
-        Exn.Exn (Feedback.HOL_ERR error) =>
-          require "FP fallback replaced the first resource diagnostic"
-            (SmtResource.is_resource_gate error andalso
-             String.isSubstring "task57-fp-first-gate"
-               (Feedback.message_of error))
-      | _ => raise Fail "FP resource gate published or deferred a proof"
     end
   fun fp_encoding_source_cut () =
     let
@@ -881,8 +854,6 @@ struct
         fp_word_choice_source;
       test "FP witness sequent cuts shared bridges before native INST"
         fp_bridge_sequent_substitution;
-      test "FP bridge preserves original caps and first resource error"
-        fp_first_resource_gate;
       test "FP bridge cuts encoding-only opaque sources"
         fp_encoding_source_cut;
       test "CPC false one-bit producer still rejects" (fn () =>

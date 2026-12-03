@@ -1,5 +1,5 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
-(* Optional, bounded definition projection.  This is not a resource gate:
+(* Optional, bounded definition projection.  prepare never fails a replay:
    NONE means that the caller must use its existing single-INST path.
 
    The caller supplies original Sources and their exact, closed, fully

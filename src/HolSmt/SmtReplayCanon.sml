@@ -103,7 +103,7 @@ struct
     Option.isSome (SmtReplayImport.bounded_raw_size_with_type_check
         admit_count_type limit term)
     handle Feedback.HOL_ERR holerr =>
-      if SmtResource.is_resource_gate holerr then false
+      if SmtResource.is_limit holerr then false
       else raise Feedback.HOL_ERR holerr
 
   (* Whether [trigger] holds at some subterm of [root], binder bodies
@@ -277,10 +277,9 @@ struct
     (admit_native operation term;
      G.admit_binder graph scope maximum term)
     handle Feedback.HOL_ERR detail =>
-      if SmtResource.is_resource_gate detail andalso
-          (String.isSubstring operation (Feedback.message_of detail) orelse
-           String.isSubstring "canon-type-work"
-             (Feedback.message_of detail)) then
+      if SmtResource.is_limit detail andalso
+          (Feedback.top_function_of detail = operation orelse
+           Feedback.top_function_of detail = "canon-type-work") then
         (admit_type (Term.type_of term);G.import graph scope 1 term)
       else raise Feedback.HOL_ERR detail
 

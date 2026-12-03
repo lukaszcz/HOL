@@ -394,8 +394,7 @@ struct
   fun new_type_admission_context () =
     let
       val maximum = SmtResource.max_bv_replay_term_nodes
-      fun check work = SmtResource.check_term_size_for "BitVector"
-        "skeleton-type-work" work
+      val check = SmtResource.check_limit "skeleton-type-work" maximum
       exception MetadataLimit
       val remaining = ref (NONE : int option)
       fun reserve amount =
@@ -566,8 +565,8 @@ struct
                 (ty, node) :: !optional_physical
             in remember ty node end)
         in visit root end
-      fun metadata ty = metered metadata_walk ty
-        handle MetadataLimit => (check (maximum + 1); raise MetadataLimit)
+      fun metadata ty = SOME (metered metadata_walk ty)
+        handle MetadataLimit => NONE
       (* Required IDs and original stats have no bookkeeping allowance.
          Preserve the original small-Type cache policy: bounded probes for
          synthesized small Types, complete pointer memoization for shared
@@ -733,8 +732,7 @@ struct
         let
           val _ = case raw_size maximum term of
               SOME _ => ()
-            | NONE => SmtResource.check_term_size_for "BitVector" operation
-                (maximum + 1)
+            | NONE => SmtResource.check_limit operation maximum (maximum + 1)
           fun atom_rank atom = if Term.is_var atom then 0 else 1
           fun compare_atoms (left, right) =
             case Int.compare (atom_rank left, atom_rank right) of
@@ -783,20 +781,15 @@ struct
          In particular a cheap polymorphic prefix may hide a suffix too
          large even for a metered full DAG walk. Do not refuse its checked
          shared-variable/redex proof just because metadata is unavailable. *)
-      fun summaries () =
-        let
-          val node as AdmissionTypeNode {id = left_id, ...} =
-            metadata left_type
-          val AdmissionTypeNode {id = right_id, ...} = metadata right_type
-          val _ = if left_id = right_id then () else
-            raise Feedback.mk_HOL_ERR "Thm" "TRANS" ""
-        in SOME node end
-        handle Feedback.HOL_ERR detail =>
-          if SmtResource.is_resource_gate detail andalso
-              String.isSubstring "skeleton-type-work"
-                (Feedback.message_of detail) then NONE
-          else raise Feedback.HOL_ERR detail
-      val summary = summaries ()
+      val summary =
+        case metadata left_type of
+          NONE => NONE
+        | SOME (node as AdmissionTypeNode {id = left_id, ...}) =>
+            case metadata right_type of
+              NONE => NONE
+            | SOME (AdmissionTypeNode {id = right_id, ...}) =>
+                if left_id = right_id then SOME node
+                else raise Feedback.mk_HOL_ERR "Thm" "TRANS" ""
       val large_shared = case summary of NONE => true
         | SOME (AdmissionTypeNode {tree_nodes, ...}) =>
             tree_nodes > SmtResource.max_bv_replay_term_nodes
@@ -831,10 +824,9 @@ struct
      these local transport gates become misses; actual proving exceptions
      and timeouts still escape unchanged. *)
   fun cache_admission_refusal detail =
-    SmtResource.is_resource_gate detail andalso
-    (String.isSubstring "skeleton-type-work" (Feedback.message_of detail)
-     orelse String.isSubstring "skeleton-cache-abstraction"
-       (Feedback.message_of detail))
+    SmtResource.is_limit detail andalso
+    (Feedback.top_function_of detail = "skeleton-type-work" orelse
+     Feedback.top_function_of detail = "skeleton-cache-abstraction")
 
   (* Preserve native destructor names: these children also define the
      original skeleton DAG metric, including sharing outside binders.
@@ -851,8 +843,8 @@ struct
       val maximum = SmtResource.max_bv_replay_term_nodes
       val _ = case SmtReplayImport.bounded_raw_size_with_type_check
           before_open maximum term of SOME _ => ()
-        | NONE => SmtResource.check_term_size_for "BitVector"
-            "binder-opening" (maximum + 1)
+        | NONE => SmtResource.check_limit "binder-opening" maximum
+            (maximum + 1)
     in SmtReplayImport.dest_abs_preserving_names term end
 
   (* Semantic comparison is independent of optional cache reservations.
@@ -1534,8 +1526,8 @@ struct
             case #raw_size type_admission maximum occurrence of
               SOME size => size
             | NONE =>
-                (SmtResource.check_term_size_for "BitVector"
-                   "skeleton-graph-abstraction" (maximum + 1); 0)
+                (SmtResource.check_limit "skeleton-graph-abstraction" maximum
+                   (maximum + 1); 0)
           val ty = Term.type_of occurrence
           val _ = admit_abstraction "skeleton-graph-abstraction" occurrence
           fun find [] = NONE

@@ -37,6 +37,6 @@ sig
   (* Independently recheck under canonical normalized assignment sources.
      Returns a bounded equality with exact retained endpoint children and
      only the canonical definition hypotheses actually needed. *)
-  val prove : SmtReplayGraph.graph -> SmtReplayGraph.scope -> relation ->
-    definition list -> Thm.thm
+  val prove :
+    SmtReplayGraph.graph -> relation -> definition list -> Thm.thm
 end

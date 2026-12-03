@@ -72,13 +72,13 @@ val _=check "epoch entry cleared" (fn () =>
   #entries (SmtReplaySchemaBuilder.stats_for_test epoch_cache)=0) ();
 val calls=ref 0;
 val x=Term.mk_var ("local_id_x",Type.bool);
-val resource=Feedback.mk_HOL_ERR "SmtResource" "local_id_test"
- "resource-gated: exact first resolver error";
+val resolver_error=Feedback.mk_HOL_ERR "SmtReplaySchemaBuilderTests"
+ "local_id_test" "exact first resolver error";
 val bad=Term.mk_var ("local_id_bad",Type.bool);
 val interrupt=Term.mk_var ("local_id_interrupt",Type.bool);
 fun resolve term =
  (calls:= !calls+1;
-  if Portable.pointer_eq (term,bad) then raise resource
+  if Portable.pointer_eq (term,bad) then raise resolver_error
   else if Portable.pointer_eq (term,interrupt) then raise Interrupt
   else String.size (#1 (Term.dest_var term)));
 val cached=SmtReplaySchemaBuilder.node_ids_for_call resolve;
@@ -98,12 +98,10 @@ fun failure predicate source =
  case ((ignore (cached source);NONE) handle error=>SOME error) of
    SOME error=>check "local terminal error" predicate error
  | NONE=>raise Fail "local ID helper swallowed a terminal error";
-fun same_resource (Feedback.HOL_ERR detail)=
-  SmtResource.is_resource_gate detail andalso
-  Feedback.message_of detail="resource-gated: exact first resolver error"
- | same_resource _=false;
-val _=failure same_resource bad;
-val _=failure same_resource bad;
+fun same_first error=
+  Feedback.exn_to_string error=Feedback.exn_to_string resolver_error;
+val _=failure same_first bad;
+val _=failure same_first bad;
 val _=failure (fn Interrupt=>true | _=>false) interrupt;
 val _=List.app (fn n=>
  let val term=Term.mk_var ("local_id_pressure_" ^ Int.toString n,Type.bool)
@@ -117,7 +115,7 @@ val fresh=Term.mk_var ("local_id_after_full",Type.bool);
 val _=ignore (cached fresh);
 val _=ignore (cached fresh);
 val _=check "local full table forwards" (fn () => !calls=before_calls+2) ();
-val _=failure same_resource bad;
+val _=failure same_first bad;
 val _=failure (fn Interrupt=>true | _=>false) interrupt;
 
 val _=OK ();
@@ -126,7 +124,7 @@ val visits=ref 0;
 val absent=Term.mk_var ("replay_id_absent",Type.bool);
 fun replay_resolve term =
  (visits:= !visits+1;
-  if Portable.pointer_eq (term,bad) then raise resource
+  if Portable.pointer_eq (term,bad) then raise resolver_error
   else if Portable.pointer_eq (term,interrupt) then raise Interrupt
   else if Portable.pointer_eq (term,absent) then NONE
   else SOME (String.size (#1 (Term.dest_var term))));
@@ -144,8 +142,8 @@ val prior_visits= !visits;
 val _=check "replay absence values"
  (fn () => replay absent=NONE andalso replay absent=NONE) ();
 val _=check "replay absence forwards" (fn () => !visits=prior_visits+2) ();
-val _=replay_failure same_resource bad;
-val _=replay_failure same_resource bad;
+val _=replay_failure same_first bad;
+val _=replay_failure same_first bad;
 val _=replay_failure (fn Interrupt=>true | _=>false) interrupt;
 val _=replay_failure (fn Interrupt=>true | _=>false) interrupt;
 val _=List.app (fn n=>
@@ -159,7 +157,7 @@ val _=check "replay retained hit after pressure"
 val _=ignore (replay fresh);
 val _=ignore (replay fresh);
 val _=check "replay full table forwards" (fn () => !visits=prior_visits+2) ();
-val _=replay_failure same_resource bad;
+val _=replay_failure same_first bad;
 val _=replay_failure (fn Interrupt=>true | _=>false) interrupt;
 
 val native=SmtSkeletonProve.new_cache_index 8192;

@@ -280,31 +280,6 @@ struct
     in exact target [] theorem;
        require "ordinary NNF decline lost checked METIS fallback"
          (calls "nnf[metis-fallback]">0) end
-  fun nnf_gate () =
-    let
-      val leaves = List.tabulate
-        (SmtResource.max_term_nodes_for "Skeleton" div 2+10,fn i =>
-        Term.mk_var ("task36_nnf_" ^ Int.toString i,Type.bool))
-      fun balanced [term] = term
-        | balanced terms =
-            let val half = List.length terms div 2
-                val (left,right) = (List.take (terms,half),
-                  List.drop (terms,half))
-            in boolSyntax.mk_conj (balanced left,balanced right) end
-      val target = boolSyntax.mk_imp (balanced leaves,boolSyntax.T)
-      val _ = Profile.reset_all ()
-      val initial = Z3_Proof.empty_proof "4.15.3"
-      val proof = Z3_Proof.update_proof_steps initial
-        (Redblackmap.insert (Z3_Proof.proof_steps initial,0,
-          Z3_Proof.NNF_POS ([],target)))
-      val outcome = Exn.capture Z3_ProofReplay.replay_root_for_test proof
-      val _ = require "NNF gate fell through to METIS"
-        (calls "nnf[metis-fallback]"=0)
-    in case outcome of Exn.Exn (Feedback.HOL_ERR holerr) =>
-         require "NNF changed its Skeleton resource diagnostic"
-           (SmtResource.is_resource_gate holerr andalso
-            String.isSubstring "z3-nnf-taut" (Feedback.message_of holerr))
-       | _ => raise Fail "NNF swallowed its resource gate" end
   fun run () =
     let
       fun test label action =
@@ -354,7 +329,6 @@ struct
       test "compact cap preserves bounded shared theory law" compact_cap;
       test "terminal discovery exceptions" terminal;
       test "NNF ordinary checked fallback" nnf_fallback;
-      test "NNF first resource error" nnf_gate;
       test "false BV certificate" (fn () => negative
         "((declare-fun x () (_ BitVec 8)) \
         \(proof (rewrite (= (bvadd x #x01) x))))");
