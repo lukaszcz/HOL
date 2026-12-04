@@ -4389,8 +4389,6 @@ fun eta_rule_fixture body =
                contracted (bound_apply false [specific_rule] target),
                contracted (apply [proper_rule] target),
                null (bound_apply true [specific_rule] target)]
-            val _ = print ("ETA_SCOPE_RESULTS " ^ String.concatWith " "
-              (map Bool.toString scope_results) ^ "\n")
             val scope_checks = List.all I scope_results
             val public_checks =
               List.all

@@ -3474,6 +3474,32 @@ val _ =
        null (linarithData.arith_split_thms ()) andalso
        Option.isSome (linarithData.instance_for numSyntax.num))
 
+(* The process-wide result cache records failures, so it answers for
+   one [arith_split] state only: a goal refused without a split rule is
+   proved once the rule is added, and refused again once it is gone. *)
+fun cached_closes tm =
+  Term.aconv (Thm.concl (linarithLib.CACHED_LINARITH [] tm))
+    (boolSyntax.mk_eq (tm, boolSyntax.T))
+  handle Feedback.HOL_ERR _ => false
+
+fun cached_refuses tm =
+  (ignore (linarithLib.CACHED_LINARITH [] tm); false)
+  handle Feedback.HOL_ERR _ => true
+
+val _ =
+  check
+    ("an [arith_split] change decides the next CACHED_LINARITH call",
+     fn () =>
+       with_num_instances
+         [(nnf_only_num_instance,
+           fn () =>
+             (linarithLib.clear_linarith_caches ();
+              cached_refuses min_le_left) andalso
+             with_split_export linarithSeedTheory.NUM_MIN_SPLIT
+               (fn () => cached_closes min_le_left) andalso
+             cached_refuses min_le_left)] andalso
+       null (linarithData.arith_split_thms ()))
+
 (* Both tables key an entry on the theory its declaration was made in,
    and a retraction written without one is resolved against the theory
    it is written in.  This binary starts with no theory segment at all,

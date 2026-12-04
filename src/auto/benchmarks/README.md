@@ -3,8 +3,8 @@
 This directory measures `src/auto`'s tactics on goals translated from
 Isabelle/HOL proofs, each run under the HOL4 counterpart of the
 Isabelle method that proved it.  What is measured, the definitions of
-the reported categories, and the results are in
-[`../PARITY.md`](../PARITY.md); this file describes the harness.
+the reported categories, and the results are in the report
+`genparity.exe` writes (see Running); this file describes the harness.
 
 ## The corpus
 
@@ -56,17 +56,16 @@ From this directory:
 Holmake
 ./selftest.exe                       # routine subset
 HOLSELFTESTLEVEL=2 ./selftest.exe    # every goal, plus the battery
-./genparity.exe                      # regenerates ../PARITY.md
+HOLPARITYREPORT=report.md ./genparity.exe   # writes the report
 ```
 
 `HOLSELFTESTLEVEL=1` (the default) runs the goals marked
 representative, a fixed subset.  Level 2 runs every executable goal and
 also runs the battery: general-purpose tactics tried on each goal whose
 recipe does not use them.  Battery results never decide whether the
-selftest passes.  At level 2, a run that measures the whole corpus also
-checks `../PARITY.md` against a fresh report, outside its measured
-times and date.  `./genparity.exe` runs the whole measurement and
-writes `../PARITY.md` only when it is complete.
+selftest passes.  `./genparity.exe` runs the whole measurement and
+writes the report to the file `HOLPARITYREPORT` names only when it is
+complete.
 
 Each goal runs under a wall-clock budget, 30 seconds unless
 `HOLBENCHBUDGET` gives another number of seconds.  `Timeout.apply`
@@ -141,7 +140,7 @@ make a run green is the defect they exist to catch.
 `./guards.exe` sweeps the corpus and writes the findings to
 `guards-findings.md`, or to the file `HOLGUARDSOUT` names.
 `HOLGUARDSSKIP` (comma-separated detectors), `HOLGUARDSFAMILY` (a
-family name as `PARITY.md` spells it), `HOLGUARDSGOAL` (comma-separated
+family name as the parity report spells it), `HOLGUARDSGOAL` (comma-separated
 goal ids) and `HOLGUARDSLIMIT` (goals per family) restrict the sweep,
 and the report header records each restriction.  `HOLGUARDSPROGRESS=1`
 names each goal as it is swept.

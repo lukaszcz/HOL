@@ -52,10 +52,14 @@ fun entry number line representative : benchLib.source_goal =
       commit = commit},
    representative = representative}
 
+(* Goals whose translation is aconv-identical to an earlier goal's, each
+   with that goal: goal 32 is goal 30 once Isabelle's meta equality is
+   translated, and goal 34 is goal 33 once Isabelle's premise brackets
+   become a conjunction.  They carry no goal of their own. *)
+val collapsed_goals = [(32, 30), (34, 33)]
+
 (* Goals 22, 23, 25, and 26 use an additional split fact; goals 47 and
-   48 are oops examples.  Goal 32 is aconv-identical to goal 30 after
-   translating Isabelle's meta equality, while goal 34 duplicates goal
-   33 after translating Isabelle premise brackets to conjunction. *)
+   48 are oops examples; collapsed_goals lists the rest. *)
 val source_index =
   [(1, 35), (2, 38), (3, 41), (4, 44), (5, 47), (6, 50),
    (7, 53), (8, 56), (9, 59), (10, 62), (11, 65), (12, 68),

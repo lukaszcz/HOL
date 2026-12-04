@@ -13,16 +13,19 @@ reload-check: reloadCheck.exe
 state-replay-check: stateReplayCheck.exe
 	./stateReplayCheck.exe
 
+# The rules modules both checks link: clasetLib, the seed theory and
+# their closure in the parent directory.
+CLASET_UOS = ../NTactical.uo ../clasetFacts.uo ../clasetLib.uo \
+             ../clasetMarkerTheory.uo ../clasetNet.uo ../clasetRules.uo \
+             ../clasetSeedTheory.uo ../listUtil.uo ../memoUtil.uo \
+             ../searchBudget.uo
+
 reloadCheck.uo: reloadBaseTheory.uo
-reloadCheck.exe: reloadCheck.uo reloadBaseTheory.uo ../NTactical.uo \
-                 ../clasetNet.uo ../clasetRules.uo ../clasetLib.uo \
-                 ../clasetMarkerTheory.uo ../clasetSeedTheory.uo
+reloadCheck.exe: reloadCheck.uo reloadBaseTheory.uo $(CLASET_UOS)
 	$(HOLMOSMLC) -o $@ $<
 
 stateReplayCheck.uo: reloadBaseTheory.uo
-stateReplayCheck.exe: stateReplayCheck.uo reloadBaseTheory.uo ../NTactical.uo \
-                      ../clasetNet.uo ../clasetRules.uo ../clasetLib.uo \
-                      ../clasetMarkerTheory.uo ../clasetSeedTheory.uo
+stateReplayCheck.exe: stateReplayCheck.uo reloadBaseTheory.uo $(CLASET_UOS)
 	$(HOLMOSMLC) -o $@ $<
 
 declBTheory.uo: declATheory.uo

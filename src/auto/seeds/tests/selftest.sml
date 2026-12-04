@@ -182,7 +182,8 @@ val expected_seeds =
   ["clasetSeed", "pairAutoSeed", "sumAutoSeed", "optionAutoSeed",
    "listAutoSeed", "pred_setAutoSeed", "arithmeticAutoSeed",
    "finite_mapAutoSeed", "integerAutoSeed", "realAutoSeed",
-   "stringAutoSeed", "rich_listAutoSeed", "sortingAutoSeed"]
+   "stringAutoSeed", "rich_listAutoSeed", "sortingAutoSeed",
+   "relationAutoSeed", "set_relationAutoSeed"]
 
 val _ =
   check

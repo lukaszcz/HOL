@@ -2676,7 +2676,7 @@ val _ =
 
 
 (* clasetLib: TypeBase hook and contribution registry. *)
-fun legacy_fresh_outer_vars th vars =
+fun direct_fresh_outer_vars th vars =
   let
     fun freshen avoids [] = []
       | freshen avoids (v :: vs) =
@@ -2686,11 +2686,11 @@ fun legacy_fresh_outer_vars th vars =
     freshen (free_varsl (hyp th)) vars
   end
 
-fun legacy_iff_dest_rule th =
+fun direct_iff_dest_rule th =
   let
     val th' = canonical_rule th
     val (vars, _) = strip_forall (concl th')
-    val vars' = legacy_fresh_outer_vars th' vars
+    val vars' = direct_fresh_outer_vars th' vars
   in
     GENL vars' (#1 (EQ_IMP_RULE (Drule.SPECL vars' th')))
   end
@@ -2725,7 +2725,7 @@ val typebase_sintro_spec =
 
 val _ =
   test
-    ("moved iff derivation agrees with legacy TypeBase injectivity dests",
+    ("iff-derived dests agree with EQ_IMP_RULE of TypeBase injectivity",
      fn () =>
        let
          fun agrees tyi =
@@ -2734,18 +2734,18 @@ val _ =
                  List.all
                    (fn conjunct =>
                      let
-                       val legacy =
-                         canonical_rule (legacy_iff_dest_rule conjunct)
-                       val moved =
+                       val direct =
+                         canonical_rule (direct_iff_dest_rule conjunct)
+                       val derived =
                          canonical_rule (derived_iff_dest conjunct)
                      in
-                       if same_thm legacy moved then true
+                       if same_thm direct derived then true
                        else
                          (print
-                            ("legacy iff dest: " ^
-                             Parse.thm_to_string legacy ^
-                             "\nmoved iff dest: " ^
-                             Parse.thm_to_string moved ^ "\n");
+                            ("direct iff dest: " ^
+                             Parse.thm_to_string direct ^
+                             "\nderived iff dest: " ^
+                             Parse.thm_to_string derived ^ "\n");
                           false)
                      end)
                    (Drule.CONJUNCTS theorem)
@@ -3497,6 +3497,20 @@ val _ =
        in
          destDel marked = SOME name andalso List.null rest andalso
          has_named_rule name base andalso not (has_named_rule name cs)
+       end)
+
+val _ =
+  test
+    ("Del accepts a \"Thy.Name\" rule name, as delrule does",
+     fn () =>
+       let
+         val key = "bool$AND_INTRO_THM"
+         val base = add_sintros [(key, boolTheory.AND_INTRO_THM)] empty_cs
+         val (cs, rest) =
+           process_claset_tags [Del "bool.AND_INTRO_THM"] base
+       in
+         List.null rest andalso has_named_rule key base andalso
+         not (has_named_rule key cs)
        end)
 
 val _ =

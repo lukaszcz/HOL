@@ -294,54 +294,14 @@ fun withheld_section () =
      else map (fn text => "- `" ^ text ^ "`\n") dropped @ ["\n"])
   end
 
-(* The report carries measured elapsed times, and two runs of the same
-   corpus do not agree on them to the digit.  A committed report is
-   still checked against a fresh one, but with that one section cut
-   out of both: what the check is for is drift between the corpus and
-   the report, and a solve that took 0.31 s rather than 0.28 s is not
-   drift.  Every claim about the corpus -- counts, accounting, scope,
-   the withheld citations -- is made outside the cut and stays checked;
-   the cut section's own solved column repeats the table above it. *)
-val cost_heading = "## Cost of the solutions"
-
-(* The date the run was made is measurement as much as the times are.
-   It is written by the clock, so the comparison replaces it on both
-   sides rather than reading it.  The written form is fixed, so its
-   length is. *)
-val date_prefix = "The report was generated on "
-val date_size = size "2026-08-28"
-
 fun generation_date () =
   Date.fmt "%Y-%m-%d" (Date.fromTimeLocal (Time.now ()))
 
-fun without_date text =
-  let
-    val (kept, rest) = Substring.position date_prefix (Substring.full text)
-  in
-    if Substring.isEmpty rest then text
-    else
-      Substring.concat
-        [kept, Substring.full date_prefix, Substring.full "<measured>",
-         Substring.triml (size date_prefix + date_size) rest]
-  end
-
-fun without_costs text =
-  let
-    val (kept, rest) =
-      Substring.position cost_heading (Substring.full text)
-  in
-    if Substring.isEmpty rest then text
-    else
-      let
-        val after = Substring.triml (size cost_heading) rest
-        val (_, tail) = Substring.position "\n## " after
-      in
-        Substring.concat [kept, tail]
-      end
-  end
-
-(* What two reports of the same corpus have to agree on. *)
-fun without_measurement text = without_date (without_costs text)
+(* Source results whose translation HOL4 aconv collapses onto another
+   corpus goal's, so each such pair is tested once. *)
+val collapsed_pairs =
+  length benchClassical.collapsed_lines +
+  length benchLinarith.collapsed_goals
 
 fun render () =
   let
@@ -361,6 +321,9 @@ fun render () =
       number (total_cause benchLib.TranslationGap rows)
     val unaccounted =
       number (total_cause benchLib.UnderIteration rows)
+    val distinct =
+      total_size rows + total_cause benchLib.TranslationGap rows +
+      total_cause benchLib.UnderIteration rows
   in
     String.concat
     (["# Automation benchmark results\n\n",
@@ -426,10 +389,12 @@ fun render () =
      withheld_section () @
      unrepresented_section () @
      ["## Source accounting\n\n",
-      "Source mining identified 1,036 relevant Isabelle results. Seven ",
-      "pairs translated to the same HOL4 statement except for bound ",
-      "variable names, so they are tested once. This leaves 1,029 ",
-      "distinct source-derived results:\n\n",
+      "Source mining identified ", number (distinct + collapsed_pairs),
+      " relevant Isabelle results. In ", number collapsed_pairs,
+      " pairs of them, both results translated to the same HOL4 ",
+      "statement except for bound variable names, so each pair is ",
+      "tested once. This leaves ", number distinct,
+      " distinct source-derived results:\n\n",
       "- ", executable, " are executable HOL4 benchmark goals.\n",
       "- ", unavailable, " could not be translated faithfully and are ",
       "listed by identifier and reason in the benchmark files.\n",
@@ -536,16 +501,17 @@ fun render () =
       "Holmake\n",
       "./selftest.exe\n",
       "HOLSELFTESTLEVEL=2 ./selftest.exe\n",
-      "./genparity.exe\n",
+      "HOLPARITYREPORT=report.md ./genparity.exe\n",
       "```\n\n",
       "The first selftest command runs the fixed routine subset. The ",
       "second runs every executable goal and the other-tactic ",
-      "observations. The final command regenerates `../PARITY.md`.\n"])
+      "observations. The final command writes this report to the file ",
+      "`HOLPARITYREPORT` names.\n"])
   end
 
 (* [render] measures the whole corpus and takes hours, so it runs to
-   completion before the file is opened.  Opening first truncates the
-   committed report, and a run that dies then leaves an empty one. *)
+   completion before the file is opened.  Opening first truncates an
+   existing report, and a run that dies then leaves an empty one. *)
 fun write path =
   let
     val text = render ()

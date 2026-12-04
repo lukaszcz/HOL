@@ -812,11 +812,17 @@ fun persistent_name name = KernelSig.name_toString name
    because theory names cannot contain "$", and a name ThmSetData.toKName
    rejects can spell no key at all; both come back unchanged, leaving
    each table to decide whether a name denoting nothing is a silent
-   no-op (temp_delrule, which tries the source spelling too) or an
+   no-op (remove_named_rule, which tries the source spelling too) or an
    error worth telling the user about (thmTable.remove). *)
 fun normalise_rule_name s =
     if String.isSubstring "$" s then s
     else (persistent_name (ThmSetData.toKName s) handle HOL_ERR _ => s)
+
+(* Remove a user-named rule under both its key and its source spelling:
+   claset-local names (markers, TypeBase handles, with_claset rules) are
+   stored as written. *)
+fun remove_named_rule name =
+    remove_rule name o remove_rule (normalise_rule_name name)
 
 (* Reconstruction replays deltas recorded by ancestor theories.  A rule that
    is ill-formed for its declared kind makes add_rule/make_rule_decl raise, so
@@ -1148,7 +1154,7 @@ fun refuse_tyinfo_removal fname name =
 fun temp_delrule name =
   if is_tyinfo_rule_name name then refuse_tyinfo_removal "temp_delrule" name
   else
-    update_claset (remove_rule name o remove_rule (normalise_rule_name name))
+    update_claset (remove_named_rule name)
 
 val augment_claset = update_claset
 
@@ -1598,7 +1604,7 @@ fun process_claset_tags thms cs =
                   val next =
                     if String.isPrefix marker_prefix name then 0 else from
                 in
-                  process (remove_rule name cs, rest, next) ths
+                  process (remove_named_rule name cs, rest, next) ths
                 end
             | _ => process (cs, th :: rest, from) ths
   in

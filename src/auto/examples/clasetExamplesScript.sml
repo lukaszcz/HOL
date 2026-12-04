@@ -286,8 +286,8 @@ QED
      pp_claset                     pretty-printer for clasets
 
    Rule names: an attribute declaration is recorded under
-   "<theory>$<theorem-name>", the name Del takes; delrule and
-   temp_delrule also accept "<theory>.<theorem-name>".
+   "<theory>$<theorem-name>"; Del, delrule and temp_delrule also accept
+   "<theory>.<theorem-name>".
 
    A retracted declaration disappears for descendant theories too.  The
    theorem below is declared and immediately retracted, so importing

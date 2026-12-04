@@ -1361,20 +1361,19 @@ val (unguarded_cached_linarith, linarith_cache) =
 fun clear_linarith_caches () = Cache.clear_cache linarith_cache
 
 (* The result cache is derived from the instance and injection
-   registries exactly as the carrier rewrites and the split tactic
-   above are, and it is the one derivation that records failures: a
-   goal no proof was found for under one registry can be provable under
-   the next, and RCACHE answers a repeat of it from the recorded
+   registries and the ambient [arith_split] table exactly as the split
+   tactic above is, and it is the one derivation that records failures:
+   a goal no proof was found for under one state of them can be provable
+   under the next, and RCACHE answers a repeat of it from the recorded
    failure without consulting the procedure again.  So it is dropped
-   when the registries move, by the same generation compare the other
-   two pay.
+   when they move, by the same key compare the split tactic pays.
 
    The [arith] table needs no entry here.  The entry point that reads
    it assumes its facts into the context it hands the cache, so a
    change to the table is a change of context, which is what RCACHE
    already decides staleness by. *)
 val discard_stale_results =
-  linarithData.memo (fn () => clear_linarith_caches ())
+  linarithData.memo_with_splits (fn _ => clear_linarith_caches ())
 
 fun cached_prove context tm =
   let
@@ -1386,7 +1385,7 @@ fun cached_prove context tm =
            SOME error =>
              (clear_linarith_caches (); raise error)
          | NONE => decline "")
-    val _ = discard_stale_results ()
+    val _ = discard_stale_results (Context.snapshot ())
     val _ = cached_error_slots := slot :: outer_slots
     val result =
       unguarded_cached_linarith context tm

@@ -5,9 +5,14 @@ open HolKernel autoSeedTheory
 
 val commit = "f7e02b7e"
 
-(* Pelletier goals are owned by its separate corpus.  HOL4 aconv also
-   collapses Isabelle lines 506/509/512/515/518/522/525 onto
-   111/114/117/120/137/141/144, and line 780 onto line 375. *)
+(* Pelletier goals are owned by its separate corpus. *)
+
+(* Isabelle source lines whose statement HOL4 aconv collapses onto an
+   earlier corpus goal, each with that goal's line; they carry no goal
+   of their own. *)
+val collapsed_lines =
+  [(506, 111), (509, 114), (512, 117), (515, 120), (518, 137),
+   (522, 141), (525, 144), (780, 375)]
 
 fun entry id line representative method goal : benchLib.source_goal =
   {id = id, goal = goal, source_method = method,
