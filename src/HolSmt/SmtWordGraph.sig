@@ -1,18 +1,9 @@
 signature SmtWordGraph =
 sig
   type metrics =
-    (* generated_nodes/edges count newly reachable schema-result nodes in
-       discovery. They are observations of the staged result graph, not
-       a count of allocations performed inside the kernel. *)
-    {input_nodes : int,
-     visited_nodes : int,
-     generated_nodes : int,
-     generated_edges : int,
+    {visited_nodes : int,
      normalized_nodes : int,
-     normalized_dag_nodes : int,
      projection_states : int,
-     boolean_nodes : int,
-     final_dag_nodes : int,
      type_nodes : int,
      type_tree_work : int,
      operator_calls : int,

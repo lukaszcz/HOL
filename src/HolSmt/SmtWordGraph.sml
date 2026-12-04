@@ -13,15 +13,9 @@ struct
   val term_maximum = SmtResource.max_bv_replay_term_nodes
 
   type metrics =
-    {input_nodes : int,
-     visited_nodes : int,
-     generated_nodes : int,
-     generated_edges : int,
+    {visited_nodes : int,
      normalized_nodes : int,
-     normalized_dag_nodes : int,
      projection_states : int,
-     boolean_nodes : int,
-     final_dag_nodes : int,
      type_nodes : int,
      type_tree_work : int,
      operator_calls : int,
@@ -635,8 +629,6 @@ struct
       val input_nodes = SmtResource.dag_nodes_up_to_with_inspector
         remember_input maximum root
       val _ = SmtResource.check_limit "word-graph-input" maximum input_nodes
-      val generated = ref 0
-      val generated_edges = ref 0
       val operator_calls = ref 0
       val memo_hits = ref 0
       val normalized_nodes = ref 0
@@ -652,35 +644,16 @@ struct
         SmtPointerTable.new
           {hint = SmtResource.pointer_bucket, initial = initial_buckets,
            ceiling = bucket_count}
-      fun new_pointer_set () : unit SmtPointerTable.table =
-        new_pointer_table ()
-      val generated_seen = new_pointer_set ()
       val reserved = ref (HOLset.empty String.compare)
-      fun mark_generated term = SmtPointerTable.mark generated_seen term
       fun seed_source term =
-        if mark_generated term then
-          (if Term.is_var term then
-             reserved := HOLset.add
-               (!reserved, Lib.fst (Term.dest_var term))
-           else ())
+        if Term.is_var term then
+          reserved := HOLset.add (!reserved, Lib.fst (Term.dest_var term))
         else ()
-      fun count_nodes root =
-        let
-          val seen = new_pointer_set ()
-          val count = ref 0
-          fun visit term =
-            if SmtPointerTable.mark seen term then
-              (count := !count + 1;
-               List.app visit (SmtResource.term_children term))
-            else ()
-        in visit root; !count end
-      (* Instantiating a small schema reconnects original operands.  Seed the
-         generated-node set with the admitted source graph so those retained
-         nodes are not charged again as allocations.  Reserve names from that
-         same construction view.  This deliberately includes opened binder
-         variables: schema freshness needs a conservative occupied-name set,
-         not an independent free-variable oracle. Binder opening already has
-         SmtResource's standing bounded-body contract. *)
+      (* Instantiating a small schema reconnects original operands.  Reserve
+         names from the admitted source graph.  This deliberately includes
+         opened binder variables: schema freshness needs a conservative
+         occupied-name set, not an independent free-variable oracle. Binder
+         opening already has SmtResource's standing bounded-body contract. *)
       val _ = List.app seed_source (!input_terms)
       val _ = input_terms := []
       val serial = ref 0
@@ -799,18 +772,6 @@ struct
                       identity))
         end
 
-      fun charge_generated term =
-        if mark_generated term then
-            let
-              val children = SmtResource.term_children term
-              val _ = generated := !generated + 1
-              val _ = generated_edges := SmtResource.saturated_add
-                (!generated_edges) (List.length children)
-            in
-              List.app charge_generated children
-            end
-        else ()
-
       fun full_words_operator term =
         if not (Term.is_comb term) then false
         else
@@ -924,7 +885,6 @@ struct
                   {redex = variable, residue = actual}) substitutions) reduced
               val result = SmtSkeletonProve.anchor_left term instantiated
               val _ = operator_calls := !operator_calls + 1
-              val _ = charge_generated (boolSyntax.rhs (Thm.concl result))
             in (result, true) end
         end
 
@@ -1332,9 +1292,6 @@ struct
       val normalized = SmtResource.profile_phase "word-graph-normalize"
         normalize_source root
       val normalized_right = right root normalized
-      val normalized_dag_nodes = SmtResource.profile_phase
-        "word-graph-normalized-dag-count"
-        count_nodes normalized_right
       val (expanded, _) = SmtResource.profile_phase "word-graph-expand"
         expand normalized_right
       val changed = isSome normalized orelse isSome expanded
@@ -1343,9 +1300,6 @@ struct
         | NONE => raise Conv.UNCHANGED
       val theorem = SmtSkeletonProve.anchor_left root
         combined
-      val final_dag_nodes = SmtResource.profile_phase
-        "word-graph-final-dag-count" count_nodes
-        (boolSyntax.rhs (Thm.concl theorem))
       val _ = if changed then () else raise Conv.UNCHANGED
       val _ =
         if List.null (Thm.hyp theorem) then ()
@@ -1354,15 +1308,9 @@ struct
         "SmtWordGraph" "normalize" theorem
     in
       (theorem,
-       {input_nodes = input_nodes,
-        visited_nodes = !normalized_nodes + !boolean_nodes,
-        generated_nodes = !generated,
-        generated_edges = !generated_edges,
+       {visited_nodes = !normalized_nodes + !boolean_nodes,
         normalized_nodes = !normalized_nodes,
-        normalized_dag_nodes = normalized_dag_nodes,
         projection_states = !projection_states,
-        boolean_nodes = !boolean_nodes,
-        final_dag_nodes = final_dag_nodes,
         type_nodes = !type_nodes,
         type_tree_work = !type_tree_work,
         operator_calls = !operator_calls,
@@ -1494,10 +1442,7 @@ struct
           ("word_graph_frontier_" ^
              Int.toString (Redblackmap.numItems (!holes)),
            G.type_of graph node)
-      val source_nodes = G.reachable graph [source]
       val node_callback = #node_conversion conversions admission
-      val original = Redblackset.addList (Redblackset.empty Int.compare,
-        List.map G.node_id source_nodes)
       fun observe () = visits := !visits + 1
       fun spine node args = case G.view graph node of
           G.Application (operator,argument) => spine operator (argument::args)
@@ -1752,21 +1697,10 @@ struct
         {revisit=true,template_limit=limit,propose=propose,
          pre_propose=pre_propose,
          local_conversion=local_conversion,observe=observe} source
-      val roots = C.graph_roots plan
-      val generated = List.filter (fn node => not
-        (Redblackset.member (original,G.node_id node)))
-        (G.reachable graph roots)
-      val edges = List.foldl (fn (node,total) =>
-        case G.view graph node of G.Application _ => total+2 | _ => total)
-        0 generated
-      val final_nodes = G.dag_nodes graph [C.graph_result plan]
       val _ = #refresh_caches context ()
     in (plan,
-      {input_nodes=length source_nodes,visited_nodes= !visits,
-       generated_nodes=length generated,generated_edges=edges,
-       normalized_nodes= !visits,normalized_dag_nodes=final_nodes,
-       projection_states= !projections,boolean_nodes=final_nodes,
-       final_dag_nodes=final_nodes,type_nodes= !(#type_nodes admission),
+      {visited_nodes= !visits,normalized_nodes= !visits,
+       projection_states= !projections,type_nodes= !(#type_nodes admission),
        type_tree_work= !(#type_tree_work admission),
        operator_calls= !calls,memo_hits= !hits} : metrics) end
 

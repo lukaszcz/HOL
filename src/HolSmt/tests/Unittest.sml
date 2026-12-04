@@ -23541,6 +23541,234 @@ in
   check_oracle_tags "wide adder bitblast" theorem
 end
 
+(* cvc5 1.3.4's bit-blasting of products, copied from its proofs of
+   extract[1:1](x * x) = 1 for a 10-bit x and of
+   x * 3 = y + 1 /\ x * 3 = y + 2 for 4-bit words (a literal operand).
+   Blasting a product through the word graph stopped at blastLib's
+   multiply limit beyond width 8, and the replay did not finish. *)
+fun cpc_word_circuit_bitblast_success () =
+let
+  val square =
+    "(declare-const x (_ BitVec 10)) (define @t4 () (@bit 1 x)) (define \
+    \@t5 () (@bit 0 x)) (define @t6 () (and @t5 @t4)) (define @t8 () (and \
+    \@t4 @t5)) (define @t10 () (xor @t6 @t8)) (define @t11 () (xor @t10 \
+    \false)) (define @t14 () (@bit 9 x)) (define @t15 () (@bit 8 x)) \
+    \(define @t16 () (and @t15 @t5)) (define @t17 () (@bit 7 x)) (define \
+    \@t18 () (and @t17 @t5)) (define @t19 () (@bit 6 x)) (define @t20 () \
+    \(and @t19 @t5)) (define @t21 () (@bit 5 x)) (define @t22 () (and @t21 \
+    \@t5)) (define @t23 () (@bit 4 x)) (define @t24 () (and @t23 @t5)) \
+    \(define @t25 () (@bit 3 x)) (define @t26 () (and @t25 @t5)) (define \
+    \@t27 () (@bit 2 x)) (define @t28 () (and @t27 @t5)) (define @t29 () \
+    \(or (and @t6 @t8) (and @t10 false))) (define @t30 () (and @t4 @t4)) \
+    \(define @t31 () (and @t5 @t27)) (define @t32 () (xor @t31 @t30)) \
+    \(define @t33 () (xor @t32 @t29)) (define @t34 () (xor @t33 @t28)) \
+    \(define @t35 () (or (and @t33 @t28) (and @t34 false))) (define @t36 \
+    \() (and @t27 @t4)) (define @t37 () (or (and @t31 @t30) (and @t32 \
+    \@t29))) (define @t38 () (and @t4 @t27)) (define @t39 () (and @t5 \
+    \@t25)) (define @t40 () (xor @t39 @t38)) (define @t41 () (xor @t40 \
+    \@t37)) (define @t42 () (xor @t41 @t36)) (define @t43 () (xor @t42 \
+    \@t35)) (define @t44 () (xor @t43 @t26)) (define @t45 () (or (and @t43 \
+    \@t26) (and @t44 false))) (define @t46 () (and @t25 @t4)) (define @t47 \
+    \() (or (and @t41 @t36) (and @t42 @t35))) (define @t48 () (and @t27 \
+    \@t27)) (define @t49 () (or (and @t39 @t38) (and @t40 @t37))) (define \
+    \@t50 () (and @t4 @t25)) (define @t51 () (and @t5 @t23)) (define @t52 \
+    \() (xor @t51 @t50)) (define @t53 () (xor @t52 @t49)) (define @t54 () \
+    \(xor @t53 @t48)) (define @t55 () (xor @t54 @t47)) (define @t56 () \
+    \(xor @t55 @t46)) (define @t57 () (xor @t56 @t45)) (define @t58 () \
+    \(xor @t57 @t24)) (define @t59 () (or (and @t57 @t24) (and @t58 \
+    \false))) (define @t60 () (and @t23 @t4)) (define @t61 () (or (and \
+    \@t55 @t46) (and @t56 @t45))) (define @t62 () (and @t25 @t27)) (define \
+    \@t63 () (or (and @t53 @t48) (and @t54 @t47))) (define @t64 () (and \
+    \@t27 @t25)) (define @t65 () (or (and @t51 @t50) (and @t52 @t49))) \
+    \(define @t66 () (and @t4 @t23)) (define @t67 () (and @t5 @t21)) \
+    \(define @t68 () (xor @t67 @t66)) (define @t69 () (xor @t68 @t65)) \
+    \(define @t70 () (xor @t69 @t64)) (define @t71 () (xor @t70 @t63)) \
+    \(define @t72 () (xor @t71 @t62)) (define @t73 () (xor @t72 @t61)) \
+    \(define @t74 () (xor @t73 @t60)) (define @t75 () (xor @t74 @t59)) \
+    \(define @t76 () (xor @t75 @t22)) (define @t77 () (or (and @t75 @t22) \
+    \(and @t76 false))) (define @t78 () (and @t21 @t4)) (define @t79 () \
+    \(or (and @t73 @t60) (and @t74 @t59))) (define @t80 () (and @t23 \
+    \@t27)) (define @t81 () (or (and @t71 @t62) (and @t72 @t61))) (define \
+    \@t82 () (and @t25 @t25)) (define @t83 () (or (and @t69 @t64) (and \
+    \@t70 @t63))) (define @t84 () (and @t27 @t23)) (define @t85 () (or \
+    \(and @t67 @t66) (and @t68 @t65))) (define @t86 () (and @t4 @t21)) \
+    \(define @t87 () (and @t5 @t19)) (define @t88 () (xor @t87 @t86)) \
+    \(define @t89 () (xor @t88 @t85)) (define @t90 () (xor @t89 @t84)) \
+    \(define @t91 () (xor @t90 @t83)) (define @t92 () (xor @t91 @t82)) \
+    \(define @t93 () (xor @t92 @t81)) (define @t94 () (xor @t93 @t80)) \
+    \(define @t95 () (xor @t94 @t79)) (define @t96 () (xor @t95 @t78)) \
+    \(define @t97 () (xor @t96 @t77)) (define @t98 () (xor @t97 @t20)) \
+    \(define @t99 () (or (and @t97 @t20) (and @t98 false))) (define @t100 \
+    \() (and @t19 @t4)) (define @t101 () (or (and @t95 @t78) (and @t96 \
+    \@t77))) (define @t102 () (and @t21 @t27)) (define @t103 () (or (and \
+    \@t93 @t80) (and @t94 @t79))) (define @t104 () (and @t23 @t25)) \
+    \(define @t105 () (or (and @t91 @t82) (and @t92 @t81))) (define @t106 \
+    \() (and @t25 @t23)) (define @t107 () (or (and @t89 @t84) (and @t90 \
+    \@t83))) (define @t108 () (and @t27 @t21)) (define @t109 () (or (and \
+    \@t87 @t86) (and @t88 @t85))) (define @t110 () (and @t4 @t19)) (define \
+    \@t111 () (and @t5 @t17)) (define @t112 () (xor @t111 @t110)) (define \
+    \@t113 () (xor @t112 @t109)) (define @t114 () (xor @t113 @t108)) \
+    \(define @t115 () (xor @t114 @t107)) (define @t116 () (xor @t115 \
+    \@t106)) (define @t117 () (xor @t116 @t105)) (define @t118 () (xor \
+    \@t117 @t104)) (define @t119 () (xor @t118 @t103)) (define @t120 () \
+    \(xor @t119 @t102)) (define @t121 () (xor @t120 @t101)) (define @t122 \
+    \() (xor @t121 @t100)) (define @t123 () (xor @t122 @t99)) (define \
+    \@t124 () (xor @t123 @t18)) (define @t125 () (or (and @t123 @t18) (and \
+    \@t124 false))) (define @t126 () (and @t17 @t4)) (define @t127 () (or \
+    \(and @t121 @t100) (and @t122 @t99))) (define @t128 () (and @t19 \
+    \@t27)) (define @t129 () (or (and @t119 @t102) (and @t120 @t101))) \
+    \(define @t130 () (and @t21 @t25)) (define @t131 () (or (and @t117 \
+    \@t104) (and @t118 @t103))) (define @t132 () (and @t23 @t23)) (define \
+    \@t133 () (or (and @t115 @t106) (and @t116 @t105))) (define @t134 () \
+    \(and @t25 @t21)) (define @t135 () (or (and @t113 @t108) (and @t114 \
+    \@t107))) (define @t136 () (and @t27 @t19)) (define @t137 () (or (and \
+    \@t111 @t110) (and @t112 @t109))) (define @t138 () (and @t4 @t17)) \
+    \(define @t139 () (and @t5 @t15)) (define @t140 () (xor @t139 @t138)) \
+    \(define @t141 () (xor @t140 @t137)) (define @t142 () (xor @t141 \
+    \@t136)) (define @t143 () (xor @t142 @t135)) (define @t144 () (xor \
+    \@t143 @t134)) (define @t145 () (xor @t144 @t133)) (define @t146 () \
+    \(xor @t145 @t132)) (define @t147 () (xor @t146 @t131)) (define @t148 \
+    \() (xor @t147 @t130)) (define @t149 () (xor @t148 @t129)) (define \
+    \@t150 () (xor @t149 @t128)) (define @t151 () (xor @t150 @t127)) \
+    \(define @t152 () (xor @t151 @t126)) (define @t153 () (xor @t152 \
+    \@t125)) (define @t154 () (xor @t153 @t16)) (define @t155 () \
+    \(@from_bools (and @t5 @t5) @t11 (xor @t34 false) (xor @t44 false) \
+    \(xor @t58 false) (xor @t76 false) (xor @t98 false) (xor @t124 false) \
+    \(xor @t154 false) (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor \
+    \(xor (xor (xor (xor (xor (xor (xor (xor (and @t5 @t14) (and @t4 \
+    \@t15)) (or (and @t139 @t138) (and @t140 @t137))) (and @t27 @t17)) (or \
+    \(and @t141 @t136) (and @t142 @t135))) (and @t25 @t19)) (or (and @t143 \
+    \@t134) (and @t144 @t133))) (and @t23 @t21)) (or (and @t145 @t132) \
+    \(and @t146 @t131))) (and @t21 @t23)) (or (and @t147 @t130) (and @t148 \
+    \@t129))) (and @t19 @t25)) (or (and @t149 @t128) (and @t150 @t127))) \
+    \(and @t17 @t27)) (or (and @t151 @t126) (and @t152 @t125))) (and @t15 \
+    \@t4)) (or (and @t153 @t16) (and @t154 false))) (and @t14 @t5)) \
+    \false))) (define @t156 () (@from_bools @t5 @t4 @t27 @t25 @t23 @t21 \
+    \@t19 @t17 @t15 @t14)) (step @p12 :rule bv_bitblast_step :args ((= \
+    \(bvmul @t156 @t156) @t155)))"
+  val constant =
+    "(declare-const x (_ BitVec 4)) (define @t26 () (@bit 0 x)) (define \
+    \@t27 () (@bit 1 x)) (define @t28 () (@bit 2 x)) (define @t31 () (@bit \
+    \3 x)) (define @t33 () (and false @t26)) (define @t34 () (and true \
+    \@t26)) (define @t35 () (and true @t27)) (define @t36 () (xor @t35 \
+    \@t34)) (define @t37 () (and @t36 false)) (define @t38 () (and @t35 \
+    \@t34)) (define @t39 () (or @t38 @t37)) (define @t40 () (and true \
+    \@t28)) (define @t41 () (xor @t40 @t35)) (define @t42 () (xor @t41 \
+    \@t39)) (define @t43 () (xor @t42 @t33)) (define @t44 () (and @t43 \
+    \false)) (define @t45 () (and @t42 @t33)) (define @t46 () (or @t45 \
+    \@t44)) (define @t47 () (and false @t27)) (define @t51 () (and @t41 \
+    \@t39)) (define @t52 () (and @t40 @t35)) (define @t53 () (or @t52 \
+    \@t51)) (define @t54 () (and true @t31)) (define @t55 () (xor @t54 \
+    \@t40)) (define @t56 () (xor @t55 @t53)) (define @t57 () (xor @t56 \
+    \@t47)) (define @t58 () (xor @t57 @t46)) (define @t59 () (xor @t58 \
+    \@t33)) (define @t60 () (xor @t59 false)) (define @t64 () (xor @t43 \
+    \false)) (define @t67 () (xor @t36 false)) (define @t73 () \
+    \(@from_bools @t34 @t67 @t64 @t60)) (define @t76 () (@from_bools true \
+    \true false false)) (define @t77 () (@from_bools @t26 @t27 @t28 @t31)) \
+    \(step @p87 :rule bv_bitblast_step :args ((= (bvmul @t77 @t76) @t73)))"
+  fun replay (name, text) =
+    let
+      val proof = parse_cpc_proof_string ("(" ^ text ^ ")")
+      val target = case CPC_Proof.proof_commands proof of
+          [CPC_Proof.STEP {args = [{term, ...}], ...}] => term
+        | _ => die (name ^ " text is not one step")
+      val _ = Profile.reset_all ()
+      val theorem = within_mutator_seconds 10
+        CPC_ProofReplay.replay_root_for_test proof
+    in
+      assert (Thm.concl theorem ~~ target andalso
+          null (Thm.hyp theorem),
+        name ^ " bitblast replay changed the step's equation");
+      check_oracle_tags name theorem;
+      assert (profile_count "CPC(rung:word/poly_norm_word_circuit)_OK" = 1,
+        name ^ " bitblast step did not take the word circuit rung")
+    end
+in
+  List.app replay
+    [("10-bit square", square), ("constant product", constant)]
+end
+
+(* The word circuit rung declines a product or an extraction whose right
+   side is not a bit-blasted word, or of an operand it cannot project
+   (among them conditionals other than mk_bbterm's 1-bit singletons), and
+   the rungs after it replay the step as before. *)
+fun cpc_word_circuit_declined_shapes () =
+let
+  fun declined (target, rung) =
+    let
+      val _ = Profile.reset_all ()
+      val theorem = CPC_ProofReplay.replay_bv_poly_norm_for_test [target]
+    in
+      assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
+        "declined word circuit replay changed the equation");
+      check_oracle_tags "declined word circuit" theorem;
+      assert (
+        profile_count "CPC(rung:word/poly_norm_word_circuit)_OK" = 0
+        andalso profile_count ("CPC(rung:word/" ^ rung ^ ")_OK") = 1,
+        "a declined word circuit target did not reach " ^ rung)
+    end
+in
+  List.app declined
+    [(``x * (y + z) = x * (y + z) : word4``,
+      "poly_norm_schematic_bvite_words"),
+     (``x * y = y * x : word4``, "poly_norm_schematic_bvite_words"),
+     (``(x:word4) * 3w = 3w * x``, "poly_norm_schematic_bvite_words"),
+     (``x * y = (if c then x * y else x * y) : word4``,
+      "poly_norm_schematic_bvite_words"),
+     (``x * y = (if c then y * x else x * y) : word4``,
+      "poly_norm_schematic_bvite_words"),
+     (``(x:word4) * 3w = (if c then x * 3w else 3w * x)``,
+      "poly_norm_schematic_bvite_words"),
+     (``x * (if c then y else z) = (if c then x * y else x * z) : word4``,
+      "poly_norm_schematic_bvite_words"),
+     (``((x:word2) @@ (if c then (y:word2) else z)) * (w:word4) =
+        w * (x @@ (if c then y else z))``,
+      "poly_norm_schematic_bvite_words"),
+     (``(3 >< 1) (x + y) = (3 >< 1) (y + x) : word3``,
+      "poly_norm_boolean_word")]
+end
+
+(* An extraction from a bit-blasted word whose DAG exceeds the word
+   graph's input bound, as cvc5's 48-bit extractions of products do:
+   schematic_bvite_words declines it, and the word circuit rung replays
+   it.  The word's bits are gates of one long chain over a and b, the
+   chain's end the lowest; its first gates come first in the word, so
+   schematic_word_constructors meets its seventeenth input before it
+   walks the chain. *)
+fun cpc_word_circuit_extraction_success () =
+let
+  val (a, b) = (Term.mk_var ("a", Type.bool), Term.mk_var ("b", Type.bool))
+  val maximum = SmtResource.max_skeleton_replay_dag_nodes
+  (* [g_n, g_18, ..., g_0] for g_0 = a and g_(k+1) = g_k /\ b or g_k \/ a,
+     two nodes a gate *)
+  fun chain k gate gates =
+    if k = maximum div 2 then gate :: gates
+    else chain (k + 1)
+      (if k mod 2 = 0 then boolSyntax.mk_conj (gate, b)
+       else boolSyntax.mk_disj (gate, a))
+      (if k < 19 then gate :: gates else gates)
+  val bits = chain 0 a []
+  val (high, low) = (12, 4)
+  val target = boolSyntax.mk_eq (wordsSyntax.mk_word_extract
+      (numSyntax.term_of_int high, numSyntax.term_of_int low,
+       SmtLib_Theories.mk_bbterm bits,
+       fcpSyntax.mk_int_numeric_type (high - low + 1)),
+    SmtLib_Theories.mk_bbterm
+      (List.take (List.drop (bits, low), high - low + 1)))
+  val _ = assert (SmtResource.dag_nodes_up_to (maximum + 1) target > maximum,
+    "the extraction no longer exceeds the word graph's input bound")
+  val _ = Profile.reset_all ()
+  val theorem = CPC_ProofReplay.replay_bv_poly_norm_for_test [target]
+in
+  assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
+    "extraction bitblast replay changed the equation");
+  check_oracle_tags "extraction bitblast" theorem;
+  assert (profile_count "CPC(rung:word/poly_norm_word_circuit)_OK" = 1
+      andalso profile_count
+        "CPC(rung:word/poly_norm_schematic_bvite_words)_OK" = 0,
+    "the extraction did not take the word circuit rung")
+end
+
 (* A masked wide word reaches schematic_bvite_words; the circuit path goes
    first there, and the compact path takes only what it rejects. *)
 fun cpc_bvite_words_circuit_first_success () =
@@ -36613,8 +36841,6 @@ in
   assert (#memo_hits repeated_metrics > 0 andalso
           #visited_nodes repeated_metrics <=
             SmtResource.max_skeleton_replay_dag_nodes andalso
-          #generated_nodes repeated_metrics <=
-            SmtResource.max_skeleton_replay_dag_nodes andalso
           #operator_calls projection_metrics > 0,
     "word projection did not retain bounded operation-local sharing");
   assert (List.null (Thm.hyp projection_thm) andalso
@@ -36902,7 +37128,6 @@ let
            node_conversion=record unchanged} graph scope source
         val snapshot = (!calls,!bits)
         val _ = assert (!bits>0 andalso #projection_states metrics>0 andalso
-            #generated_nodes metrics>0 andalso
             List.exists (fn node => not (List.exists (fn old => old=node)
               original) andalso wordsSyntax.is_index
                 (G.representative graph node))
@@ -39557,6 +39782,12 @@ let
       cpc_shared_bitblast_equality_success),
     ("cpc_wide_adder_bitblast_success",
       cpc_wide_adder_bitblast_success),
+    ("cpc_word_circuit_bitblast_success",
+      cpc_word_circuit_bitblast_success),
+    ("cpc_word_circuit_declined_shapes",
+      cpc_word_circuit_declined_shapes),
+    ("cpc_word_circuit_extraction_success",
+      cpc_word_circuit_extraction_success),
     ("cpc_bvite_words_circuit_first_success",
       cpc_bvite_words_circuit_first_success),
     ("cpc_word_schemas_shared_per_replay_success",

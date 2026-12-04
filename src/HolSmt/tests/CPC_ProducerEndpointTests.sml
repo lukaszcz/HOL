@@ -207,7 +207,7 @@ struct
          Conv.FIRST_CONV (List.map Conv.REWR_CONV
            (Drule.CONJUNCTS boolTheory.NOT_CLAUSES)) term
            handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
-      val (theorem,metrics) =
+      val (theorem,_) =
         SmtWordGraph.normalize_with_node_conversion_stopping_and_metrics
           [source] conversion root
       val (left,right) = boolSyntax.dest_conj
@@ -217,9 +217,6 @@ struct
         (Term.aconv right (boolSyntax.mk_select (binder,atom)))
       val _ = require "opaque word source reached the callback"
         (!stopped_callbacks = 0)
-      val _ = require "opaque stop hid original input metric"
-        (#input_nodes metrics = SmtResource.dag_nodes_up_to
-          SmtResource.max_skeleton_replay_dag_nodes root)
       val _ = same "opaque normalization lost original endpoint"
         (boolSyntax.lhs (Thm.concl theorem)) root
       val _ = actual_hyp [] theorem

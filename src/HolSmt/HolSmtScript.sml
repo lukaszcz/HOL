@@ -4,6 +4,7 @@
 Theory HolSmt
 Ancestors[qualified]
   bool realax real intreal integer combin words integer_word rich_list
+  blast
 
   val op >> = Tactical.>>
 
@@ -3694,6 +3695,61 @@ Theorem WORD_SHIFT_BV =
 Theorem bit_field_insert_rwt =
   simpLib.SIMP_RULE (bossLib.bool_ss ++ boolSimps.LET_ss) []
     wordsTheory.bit_field_insert
+
+(* Multiplier and extraction bit-blasting (CPC_ProofReplay) *)
+Theorem FOLDL_COUNT_LIST:
+  (FOLDL f e (COUNT_LIST 0) = e) /\
+  (FOLDL f e (COUNT_LIST (SUC n)) = f (FOLDL f e (COUNT_LIST n)) n)
+Proof
+  REWRITE_TAC [rich_listTheory.COUNT_LIST_SNOC, listTheory.FOLDL,
+    listTheory.FOLDL_SNOC]
+QED
+
+Theorem BSUM_BCARRY_XOR:
+  (blast$bsum r a c <=> xor (xor r a) c) /\
+  (blast$bcarry r a c <=> r /\ a \/ xor r a /\ c) /\
+  (blast$bsum r F F <=> r) /\ (blast$bcarry r F F <=> F)
+Proof
+  Cases_on `r` >> Cases_on `a` >> Cases_on `c` >>
+  REWRITE_TAC [blastTheory.bsum_def, blastTheory.bcarry_def, xor_def]
+QED
+
+Theorem WORD_CONCAT_INDEX:
+  FINITE univ(:'a) /\ FINITE univ(:'b) /\
+  (dimindex(:'c) = dimindex(:'a) + dimindex(:'b)) ==>
+  !i. i < dimindex(:'c) ==>
+      ((((v:'a word) @@ (w:'b word)):'c word) ' i <=>
+       if i < dimindex(:'b) then w ' i else v ' (i - dimindex(:'b)))
+Proof
+  rpt strip_tac >>
+  `i < dimindex(:'a + 'b)` by metis_tac [fcpTheory.index_sum] >>
+  Cases_on `i < dimindex(:'b)` >>
+  `i < dimindex(:'b) \/ i - dimindex(:'b) < dimindex(:'a)`
+    by DECIDE_TAC >>
+  asm_simp_tac (std_ss ++ boolSimps.LET_ss ++ ARITH_ss)
+    [wordsTheory.word_concat_def, wordsTheory.w2w, wordsTheory.word_join_def,
+     wordsTheory.word_or_def, wordsTheory.word_lsl_def, fcpTheory.FCP_BETA,
+     fcpTheory.index_sum]
+QED
+
+Theorem WORD_EXTRACT_INDEX:
+  !h l (w:'a word) i.
+    i < dimindex(:'b) /\ i + l <= h /\ h < dimindex(:'a) ==>
+    ((((h >< l) w):'b word) ' i <=> w ' (i + l))
+Proof
+  rpt strip_tac >> `i < dimindex(:'a)` by DECIDE_TAC >>
+  asm_simp_tac (srw_ss() ++ ARITH_ss) [wordsTheory.word_extract_def,
+    wordsTheory.w2w, wordsTheory.word_bits_def, fcpTheory.FCP_BETA,
+    arithmeticTheory.MIN_DEF]
+QED
+
+Theorem WORD_SINGLETON_INDEX:
+  ((((if b then 1w else 0w):'a word) ' 0) <=> b) /\
+  (((1w:'a word) ' 0) <=> T) /\ (((0w:'a word) ' 0) <=> F)
+Proof
+  Cases_on `b` >>
+  srw_tac [] [wordsTheory.word_index, wordsTheory.DIMINDEX_GT_0]
+QED
 
 (* Numeral exponent unfoldings (SmtLib, SmtLib_GraphNumericStock) *)
 Theorem INT_EXP_1 =

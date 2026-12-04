@@ -5238,31 +5238,27 @@ local
         end
     in visit term end
 
-  (* |- (x + y) ' k = bsum (x ' k) (y ' k) carry_k for each k < width.
-     Each carry_k is built on carry_(k - 1), so the bit theorems share one
-     linear carry chain instead of each unfolding its own. *)
-  fun adder_bits x y width =
+  (* The ripple-carry unfolding of x + y by blastTheory.BITWISE_ADD, with
+     X = $' x and Y = $' y:
+       bit finish k  |- (x + y) ' k = bsum (x ' k) (y ' k) (BCARRY k X Y F),
+                     its right side rewritten by finish;
+       carry n       |- BCARRY (n + 1) X Y F =
+                          bcarry (X n) (Y n) (BCARRY n X Y F);
+       base          |- BCARRY 0 X Y F = F. *)
+  fun adder_unfolding x y width =
     let
       val X = Term.rator (fcpSyntax.mk_fcp_index (x, numSyntax.zero_tm))
       val Y = Term.rator (fcpSyntax.mk_fcp_index (y, numSyntax.zero_tm))
       val dimension = fcpLib.DIMINDEX (Arbnum.fromInt width)
-      fun next_carry (n, previous) =
-        let
-          val unfolded = Conv.CONV_RULE (Conv.LAND_CONV
-            (Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RATOR_CONV
-              (Conv.RAND_CONV numLib.REDUCE_CONV)))))
-            (Drule.SPECL [numSyntax.term_of_int n, X, Y, boolSyntax.F]
-              (Thm.CONJUNCT2 blastTheory.BCARRY_def))
-          val chained = Thm.TRANS unfolded (Thm.AP_TERM
-            (Term.rator (boolSyntax.rhs (Thm.concl unfolded))) previous)
-        in Conv.CONV_RULE (Conv.RAND_CONV
-            (Conv.REWR_CONV blastTheory.bcarry_def)) chained end
-      fun carries n previous acc =
-        if n = width then List.rev acc
-        else carries (n + 1) (next_carry (n, previous)) (previous :: acc)
+      fun carry n =
+        Conv.CONV_RULE (Conv.LAND_CONV
+          (Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RATOR_CONV
+            (Conv.RAND_CONV numLib.REDUCE_CONV)))))
+          (Drule.SPECL [numSyntax.term_of_int n, X, Y, boolSyntax.F]
+            (Thm.CONJUNCT2 blastTheory.BCARRY_def))
       val sum = wordsSyntax.mk_word_add (x, y)
       val adder = Drule.ISPECL [x, y] blastTheory.BITWISE_ADD
-      fun bit (k, carry) =
+      fun bit finish k =
         let
           val projected = Conv.RATOR_CONV (Conv.RAND_CONV
             (Conv.REWR_CONV adder))
@@ -5274,15 +5270,35 @@ local
             (Conv.RAND_CONV (Conv.REWR_CONV dimension), numLib.REDUCE_CONV)
             (Lib.fst (boolSyntax.dest_imp (Thm.concl beta))))
           val bsum = Conv.CONV_RULE (Conv.RAND_CONV (Conv.THENC
-            (Thm.BETA_CONV, Conv.THENC (Conv.REWR_CONV blastTheory.BSUM_def,
-              Conv.THENC (Conv.RAND_CONV (Conv.REWR_CONV carry),
-                Conv.REWR_CONV blastTheory.bsum_def)))))
+            (Thm.BETA_CONV, Conv.THENC
+              (Conv.REWR_CONV blastTheory.BSUM_def, finish))))
             (Thm.MP beta bound)
         in Thm.TRANS projected bsum end
       val base = Drule.SPECL [X, Y, boolSyntax.F]
         (Thm.CONJUNCT1 blastTheory.BCARRY_def)
+    in {bit = bit, carry = carry, base = base} end
+
+  (* |- (x + y) ' k = bsum (x ' k) (y ' k) carry_k for each k < width.
+     Each carry_k is built on carry_(k - 1), so the bit theorems share one
+     linear carry chain instead of each unfolding its own. *)
+  fun adder_bits x y width =
+    let
+      val {bit, carry, base} = adder_unfolding x y width
+      fun next_carry (n, previous) =
+        let
+          val unfolded = carry n
+          val chained = Thm.TRANS unfolded (Thm.AP_TERM
+            (Term.rator (boolSyntax.rhs (Thm.concl unfolded))) previous)
+        in Conv.CONV_RULE (Conv.RAND_CONV
+            (Conv.REWR_CONV blastTheory.bcarry_def)) chained end
+      fun carries n previous acc =
+        if n = width then List.rev acc
+        else carries (n + 1) (next_carry (n, previous)) (previous :: acc)
+      fun sum_bit (k, carry) = bit (Conv.THENC
+        (Conv.RAND_CONV (Conv.REWR_CONV carry),
+         Conv.REWR_CONV blastTheory.bsum_def)) k
     in
-      Vector.fromList (List.map bit
+      Vector.fromList (List.map sum_bit
         (Lib.zip (List.tabulate (width, Lib.I)) (carries 0 base [])))
     end
 
@@ -5308,6 +5324,38 @@ local
               (Conv.RAND_CONV numLib.REDUCE_CONV)), bounded_forall_conv))))
           term
     end
+
+  val bool_equality = Term.inst [{redex = Type.alpha, residue = Type.bool}]
+    boolSyntax.equality
+
+  (* mk_bbterm's singleton literals, and |- (if b then 1w else 0w) ' 0 = b
+     for its 1-bit singletons. *)
+  val bit_one = wordsSyntax.mk_word (Arbnum.one, Arbnum.one)
+  val bit_zero = wordsSyntax.mk_word (Arbnum.zero, Arbnum.one)
+  val singleton_variable = Term.mk_var ("b", Type.bool)
+  val singleton_index = Thm.INST_TYPE
+    [{redex = Type.alpha, residue = wordsSyntax.dim_of bit_one}]
+    (Thm.CONJUNCT1 HolSmtTheory.WORD_SINGLETON_INDEX)
+
+  (* |- (left = right) <=> e_(n-1) /\ ... /\ e_0 /\ T for n-bit words, from
+     equation k : |- (left ' k = right ' k) <=> e_k. *)
+  fun bitwise_equation left right width equation =
+    let
+      (* Variables for both sides keep the forall expansion from copying
+         them; INST then walks only the small expanded equation. *)
+      val l = Term.genvar (Term.type_of left)
+      val r = Term.genvar (Term.type_of right)
+      val extensional = Conv.CONV_RULE (Conv.RAND_CONV (Conv.QUANT_CONV
+        (Conv.LAND_CONV (Conv.RAND_CONV (Conv.REWR_CONV
+          (fcpLib.DIMINDEX (Arbnum.fromInt width)))))))
+        (Drule.ISPECL [l, r] fcpTheory.CART_EQ)
+      val expanded = Thm.INST [{redex = l, residue = left},
+          {redex = r, residue = right}]
+        (Conv.CONV_RULE (Conv.RAND_CONV bounded_forall_conv) extensional)
+      fun conjunction k tail = if k = width then tail
+        else conjunction (k + 1) (Thm.MK_COMB (Thm.AP_TERM
+          boolSyntax.conjunction (equation k), tail))
+    in Thm.TRANS expanded (conjunction 0 (Thm.REFL boolSyntax.T)) end
 
   (* |- (x + y = w) <=> (bsum_(n-1) <=> w ' (n - 1)) /\ ... /\
         (bsum_0 <=> w ' 0) /\ T for an n-bit addition, with the sums'
@@ -5338,26 +5386,402 @@ local
           fcpSyntax.mk_int_numeric_type width) = EQUAL
         orelse raise Conv.UNCHANGED
       val bits = adder_bits x y width
-      (* A variable for w keeps the forall expansion from copying it. *)
-      val w = Term.genvar (Term.type_of right)
-      val extensional = Conv.CONV_RULE (Conv.RAND_CONV (Conv.QUANT_CONV
-        (Conv.LAND_CONV (Conv.RAND_CONV (Conv.REWR_CONV
-          (fcpLib.DIMINDEX (Arbnum.fromInt width)))))))
-        (Drule.ISPECL [left, w] fcpTheory.CART_EQ)
-      (* Only the small extensional side is instantiated: INST rebuilds
-         every subterm, which would unshare the carry chain below. *)
-      val expanded = Thm.INST [{redex = w, residue = right}]
-        (Conv.CONV_RULE (Conv.RAND_CONV bounded_forall_conv) extensional)
-      val equality = Term.inst [{redex = Type.alpha, residue = Type.bool}]
-        boolSyntax.equality
-      fun bit_equation k = Thm.AP_THM (Thm.AP_TERM equality
-        (Vector.sub (bits, k)))
-        (fcpSyntax.mk_fcp_index (right, numSyntax.term_of_int k))
-      fun conjunction k tail = if k = width then tail
-        else conjunction (k + 1) (Thm.MK_COMB (Thm.AP_TERM
-          boolSyntax.conjunction (bit_equation k), tail))
-      val blasted = conjunction 0 (Thm.REFL boolSyntax.T)
-    in Thm.TRANS expanded blasted end
+    in
+      bitwise_equation left right width (fn k =>
+        Thm.AP_THM (Thm.AP_TERM bool_equality (Vector.sub (bits, k)))
+          (fcpSyntax.mk_fcp_index (right, numSyntax.term_of_int k)))
+    end
+
+  (* |- x * y = w and |- (h >< l) x = w for cvc5's bit-blasted
+     multiplication and extraction: w (and each operand) is built from
+     bits by mk_bbterm, and w's bits are the operands' bits, through the
+     shift-add circuit of cvc5's shiftAddMultiplier for a product (an n-ary
+     one folded to the left).  The circuit is rebuilt by unfolding
+     blastTheory.BITWISE_MUL into its ripple-carry stages and checked
+     against w's bits node by node, so the cost follows the circuit's
+     distinct nodes.  Other operand shapes fail with HOL_ERR.
+     The kernel's SPEC, INST and BETA_CONV walk the whole term they
+     substitute into, so operands and circuits enter only through INST of
+     small schemas over variables and through MK_COMB. *)
+  fun word_circuit_equation target =
+    let
+      val (left, right) = boolSyntax.dest_eq target
+      val width = Arbnum.toInt (wordsSyntax.size_of left)
+      val word_type = Term.type_of left
+      val dimension_type = wordsSyntax.dim_of left
+      (* Shared numerals; an extraction's operand may be wider. *)
+      val numerals = Vector.tabulate (width + 1, numSyntax.term_of_int)
+      fun numeral i =
+        if i <= width then Vector.sub (numerals, i)
+        else numSyntax.term_of_int i
+      val dimensions = ref ([] : (int * Thm.thm) list)
+      fun dimension n =
+        case Lib.assoc1 n (!dimensions) of
+          SOME (_, theorem) => theorem
+        | NONE =>
+            let val theorem = fcpLib.DIMINDEX (Arbnum.fromInt n)
+            in dimensions := (n, theorem) :: !dimensions; theorem end
+      fun less i n = Drule.EQT_ELIM
+        (reduceLib.LT_CONV (numSyntax.mk_less (numeral i, numeral n)))
+      (* |- i < dimindex(:n), and |- $FCP g ' i = g i at the target's
+         width n. *)
+      fun index_bound dimension_type n i = Drule.EQT_ELIM (Conv.THENC
+        (Conv.RAND_CONV (Conv.REWR_CONV (dimension n)), reduceLib.LT_CONV)
+        (numSyntax.mk_less (numeral i,
+           fcpSyntax.mk_dimindex dimension_type)))
+      val bounds = Array.array (width, NONE)
+      fun bound i =
+        case Array.sub (bounds, i) of
+          SOME theorem => theorem
+        | NONE =>
+            let val theorem = index_bound dimension_type width i
+            in Array.update (bounds, i, SOME theorem); theorem end
+      (* The width of a word and its index bounds. *)
+      fun word_bounds word =
+        let
+          val word_dimension = wordsSyntax.dim_of word
+          val n = Arbnum.toInt (fcpLib.index_to_num word_dimension)
+        in
+          (n, if Type.compare (word_dimension, dimension_type) = EQUAL
+              then bound else index_bound word_dimension n)
+        end
+      val fcp_beta = Thm.INST_TYPE
+        [{redex = Type.alpha, residue = Type.bool},
+         {redex = Type.beta, residue = dimension_type}]
+        fcpTheory.FCP_BETA
+      fun beta i = Thm.MP (Thm.SPEC (numeral i) fcp_beta) (bound i)
+      fun conjunct 0 theorem = Thm.CONJUNCT1 theorem
+        | conjunct n theorem = conjunct (n - 1) (Thm.CONJUNCT2 theorem)
+      fun last_conjunct 0 theorem = theorem
+        | last_conjunct n theorem = last_conjunct (n - 1)
+            (Thm.CONJUNCT2 theorem)
+      val and_clauses = Drule.SPEC_ALL boolTheory.AND_CLAUSES
+      val cond_clauses = Drule.SPEC_ALL boolTheory.COND_CLAUSES
+      val xor_gates = HolSmtTheory.BSUM_BCARRY_XOR
+      val singletons = HolSmtTheory.WORD_SINGLETON_INDEX
+      (* Schemas over variables x, y (operands) and a, p (an adder stage's
+         sum so far and partial product):
+           product   |- x * y = ((0w + P_0) + P_1) + ... + P_(n-1),
+                     P_k = FCP i. y ' k /\ k <= i /\ x ' (i - k);
+           partial   |- P_k ' i = y ' k /\ x ' (i - k), or F for i < k;
+           adder     a + p as in adder_unfolding. *)
+      val x_var = Term.genvar word_type
+      val y_var = Term.genvar word_type
+      val a_var = Term.genvar word_type
+      val p_var = Term.genvar word_type
+      fun unroll term =
+        if Term.aconv (Term.rand (Term.rand term)) numSyntax.zero_tm then
+          Conv.REWR_CONV
+            (conjunct 0 HolSmtTheory.FOLDL_COUNT_LIST) term
+        else
+          Conv.EVERY_CONV
+            [Conv.RAND_CONV (Conv.RAND_CONV numLib.num_CONV),
+             Conv.REWR_CONV
+               (last_conjunct 1 HolSmtTheory.FOLDL_COUNT_LIST),
+             Conv.RATOR_CONV Thm.BETA_CONV, Thm.BETA_CONV,
+             Conv.LAND_CONV unroll] term
+      fun build_schemas () =
+        let
+          val product = Thm.TRANS
+            (Drule.ISPECL [x_var, y_var] wordsTheory.WORD_MULT_COMM)
+            (Conv.CONV_RULE (Conv.RAND_CONV (Conv.THENC
+               (Conv.RAND_CONV (Conv.RAND_CONV
+                  (Conv.REWR_CONV (dimension width))), unroll)))
+              (Drule.ISPECL [y_var, x_var] blastTheory.BITWISE_MUL))
+          fun partial_products term k acc =
+            if k = 0 then Term.rand term :: acc
+            else
+              let val (sum, partial) = wordsSyntax.dest_word_add term
+              in partial_products sum (k - 1) (partial :: acc) end
+          val partials = Vector.fromList (partial_products
+            (boolSyntax.rhs (Thm.concl product)) (width - 1) [])
+          fun partial k i = Conv.EVERY_CONV
+            [Conv.REWR_CONV (beta i), Thm.BETA_CONV,
+             Conv.RAND_CONV (Conv.LAND_CONV reduceLib.LE_CONV),
+             if i < k then
+               Conv.THENC
+                 (Conv.RAND_CONV (Conv.REWR_CONV (conjunct 2 and_clauses)),
+                  Conv.REWR_CONV (conjunct 3 and_clauses))
+             else
+               Conv.THENC
+                 (Conv.RAND_CONV (Conv.REWR_CONV (conjunct 0 and_clauses)),
+                  Conv.RAND_CONV (Conv.RAND_CONV reduceLib.SBC_CONV))]
+            (fcpSyntax.mk_fcp_index (Vector.sub (partials, k), numeral i))
+          val {bit, carry, base} = adder_unfolding a_var p_var width
+        in
+          {product = product,
+           partials = Vector.tabulate (width, fn k =>
+             Vector.tabulate (width, partial k)),
+           sums = Vector.tabulate (width, bit Conv.ALL_CONV),
+           carries = Vector.tabulate (width - 1, carry), base = base}
+        end
+      val schemas = ref NONE
+      fun get_schemas () =
+        case !schemas of
+          SOME built => built
+        | NONE => let val built = build_schemas ()
+                  in schemas := SOME built; built end
+      val index = Term.rator (Term.rator
+        (fcpSyntax.mk_fcp_index (x_var, numeral 0)))
+      val bsum = Term.prim_mk_const {Thy = "blast", Name = "bsum"}
+      val bcarry = Term.prim_mk_const {Thy = "blast", Name = "bcarry"}
+      (* |- (a @@ b) ' i = b ' i or a ' (i - m) for b of width m, over
+         variables a and b, per operand and result types. *)
+      val concatenations = ref ([] : ((Type.hol_type * Type.hol_type *
+        Type.hol_type) * (Term.term * Term.term * Thm.thm vector)) list)
+      fun concatenation (high_type, low_type, word) =
+        case List.find (fn ((high, low, result), _) =>
+            Type.compare (high, high_type) = EQUAL andalso
+            Type.compare (low, low_type) = EQUAL andalso
+            Type.compare (result, wordsSyntax.dim_of word) = EQUAL)
+            (!concatenations) of
+          SOME (_, rules) => rules
+        | NONE =>
+            let
+              val high_width = Arbnum.toInt (fcpLib.index_to_num high_type)
+              val low_width = Arbnum.toInt (fcpLib.index_to_num low_type)
+              val word_width = high_width + low_width
+              val rule = Thm.INST_TYPE
+                [{redex = Type.alpha, residue = high_type},
+                 {redex = Type.beta, residue = low_type},
+                 {redex = Type.gamma, residue = wordsSyntax.dim_of word}]
+                HolSmtTheory.WORD_CONCAT_INDEX
+              val widths = Drule.EQT_ELIM (Conv.THENC
+                (Rewrite.PURE_REWRITE_CONV [dimension high_width,
+                   dimension low_width, dimension word_width],
+                 reduceLib.REDUCE_CONV)
+                (Lib.snd (boolSyntax.dest_conj (Lib.snd (boolSyntax.dest_conj
+                  (Lib.fst (boolSyntax.dest_imp (Thm.concl rule))))))))
+              val rule = Rewrite.PURE_REWRITE_RULE
+                [dimension low_width, dimension word_width]
+                (Thm.MP rule (Drule.LIST_CONJ
+                  [fcpLib.FINITE (Arbnum.fromInt high_width),
+                   fcpLib.FINITE (Arbnum.fromInt low_width), widths]))
+              val select = Conv.RATOR_CONV (Conv.RATOR_CONV
+                (Conv.RAND_CONV reduceLib.LT_CONV))
+              fun selected i =
+                Conv.CONV_RULE (Conv.RAND_CONV (Conv.THENC (select,
+                  if i < low_width then
+                    Conv.REWR_CONV (conjunct 0 cond_clauses)
+                  else Conv.THENC (Conv.REWR_CONV
+                    (last_conjunct 1 cond_clauses),
+                    Conv.RAND_CONV reduceLib.SBC_CONV))))
+                (Thm.MP (Thm.SPEC (numeral i) rule) (less i word_width))
+              val rules =
+                (Term.mk_var ("v", wordsSyntax.mk_word_type high_type),
+                 Term.mk_var ("w", wordsSyntax.mk_word_type low_type),
+                 Vector.tabulate (word_width, selected))
+            in
+              concatenations :=
+                ((high_type, low_type, wordsSyntax.dim_of word), rules) ::
+                  !concatenations;
+              rules
+            end
+      (* project word: |- word ' i = b_i for each bit b_i of word as cvc5
+         names it, one theorem per bit of word: word_bit i v for a
+         variable v (mk_bbterm's name for the concatenation of all of v's
+         bits), the bits of a concatenation of singletons
+         if b then 1w else 0w and of a literal (all bits constant), an
+         extraction's bits of its operand, and the circuit of a product at
+         the target's width.  Other shapes fail with HOL_ERR. *)
+      val projections = ref ([] : (Term.term * Thm.thm vector) list)
+      fun project word =
+        case List.find (fn (projected, _) =>
+            Portable.pointer_eq (projected, word)) (!projections) of
+          SOME (_, bits) => bits
+        | NONE =>
+            let val bits = project_uncached word
+            in projections := (word, bits) :: !projections; bits end
+      and project_uncached word =
+        if Term.is_var word then
+          let val (word_width, bound) = word_bounds word
+          in
+            Vector.tabulate (word_width, fn i =>
+              Thm.MP (Drule.ISPECL [word, numeral i] wordsTheory.word_bit)
+                (bound i))
+          end
+        else if wordsSyntax.is_word_concat word then
+          let
+            val (high, low) = wordsSyntax.dest_word_concat word
+            val high_bits = project high
+            val low_bits = project low
+            val low_width = Vector.length low_bits
+            val (high_var, low_var, rules) = concatenation
+              (wordsSyntax.dim_of high, wordsSyntax.dim_of low, word)
+            val theta = [{redex = high_var, residue = high},
+              {redex = low_var, residue = low}]
+          in
+            Vector.mapi (fn (i, rule) => Thm.TRANS (Thm.INST theta rule)
+              (if i < low_width then Vector.sub (low_bits, i)
+               else Vector.sub (high_bits, i - low_width))) rules
+          end
+        else if boolSyntax.is_cond word then
+          let val (bit, one, zero) = boolSyntax.dest_cond word
+          in
+            if Term.aconv one bit_one andalso Term.aconv zero bit_zero then
+              Vector.fromList [Thm.INST
+                [{redex = singleton_variable, residue = bit}]
+                singleton_index]
+            else raise ERR "word_circuit_equation" "unsupported operand shape"
+          end
+        else if wordsSyntax.is_word_mul word then product_bits word
+        else if wordsSyntax.is_word_extract word then extract_bits word
+        else if wordsSyntax.is_word_literal word then literal_bits word
+        else raise ERR "word_circuit_equation" "unsupported operand shape"
+      (* |- n2w k ' i = T or F: a 1-bit 1w's or 0w's bit by a lemma, any
+         other literal's by evaluating BIT i k. *)
+      and literal_bits word =
+        let
+          val (word_width, bound) = word_bounds word
+          val value = wordsSyntax.dest_word_literal word
+          fun singleton lemma = Vector.fromList [Thm.INST_TYPE
+            [{redex = Type.alpha, residue = wordsSyntax.dim_of word}] lemma]
+        in
+          if word_width = 1 andalso value = Arbnum.one then
+            singleton (conjunct 1 singletons)
+          else if word_width = 1 andalso value = Arbnum.zero then
+            singleton (last_conjunct 2 singletons)
+          else
+            Vector.tabulate (word_width, fn i =>
+              Conv.CONV_RULE (Conv.RAND_CONV bossLib.EVAL)
+                (Thm.MP (Drule.PART_MATCH
+                   (boolSyntax.lhs o Lib.snd o boolSyntax.dest_imp)
+                   wordsTheory.word_index
+                   (fcpSyntax.mk_fcp_index (word, numeral i)))
+                 (bound i)))
+        end
+      (* |- (x * y) ' i = m_i for cvc5's circuit m_i over the operand bits:
+         stage k adds partial product P_k to the stage sum before it. *)
+      and product_bits product =
+        let
+          (* The schemas are at the target's type. *)
+          val _ = Type.compare (Term.type_of product, word_type) = EQUAL
+            orelse raise ERR "word_circuit_equation"
+              "product of another type than the target"
+          val (x, y) = wordsSyntax.dest_word_mul product
+          val x_bits = project x
+          val y_bits = project y
+          val {product = product_schema, partials, sums, carries, base} =
+            get_schemas ()
+          val operands = [{redex = x_var, residue = x},
+            {redex = y_var, residue = y}]
+          val expanded = Thm.INST operands product_schema
+          fun stage_sums term k acc =
+            if k = 0 then term :: acc
+            else stage_sums (Lib.fst (wordsSyntax.dest_word_add term))
+              (k - 1) (term :: acc)
+          val stages = Vector.fromList (stage_sums
+            (boolSyntax.rhs (Thm.concl expanded)) (width - 1) [])
+          fun partial k i =
+            let
+              val theorem = Thm.INST operands
+                (Vector.sub (Vector.sub (partials, k), i))
+            in
+              if i < k then theorem
+              else Thm.TRANS theorem (Thm.MK_COMB (Thm.AP_TERM
+                boolSyntax.conjunction (Vector.sub (y_bits, k)),
+                Vector.sub (x_bits, i - k)))
+            end
+          val first =
+            let
+              val zero_sum = Drule.ISPEC (Term.rand (Vector.sub (stages, 0)))
+                (Thm.CONJUNCT2 wordsTheory.WORD_ADD_0)
+            in
+              Vector.tabulate (width, fn i => Thm.TRANS
+                (Thm.AP_THM (Thm.AP_TERM index zero_sum) (numeral i))
+                (partial 0 i))
+            end
+          fun is_false theorem =
+            Term.aconv (boolSyntax.rhs (Thm.concl theorem)) boolSyntax.F
+          fun stage k sum_bits =
+            let
+              val (sum, partial_product) =
+                wordsSyntax.dest_word_add (Vector.sub (stages, k))
+              val theta = [{redex = a_var, residue = sum},
+                {redex = p_var, residue = partial_product}]
+              val partial_bits = Vector.tabulate (width, partial k)
+              (* Below stage k, the partial product and carry are F and
+                 cvc5 leaves the sum bit as it is. *)
+              fun gate operator general unchanged schema i carry =
+                let
+                  val theorem = Thm.TRANS (Thm.INST theta schema)
+                    (Thm.MK_COMB (Thm.MK_COMB (Thm.AP_TERM operator
+                      (Vector.sub (sum_bits, i)),
+                      Vector.sub (partial_bits, i)), carry))
+                  val rule = if is_false (Vector.sub (partial_bits, i))
+                      andalso is_false carry then unchanged else general
+                in
+                  Thm.TRANS theorem
+                    (Conv.REWR_CONV rule (boolSyntax.rhs (Thm.concl theorem)))
+                end
+              fun bits i carry acc =
+                let
+                  val bit = gate bsum (conjunct 0 xor_gates)
+                    (conjunct 2 xor_gates) (Vector.sub (sums, i)) i carry
+                in
+                  if i + 1 = width then Vector.fromList (List.rev (bit :: acc))
+                  else bits (i + 1)
+                    (gate bcarry (conjunct 1 xor_gates)
+                      (last_conjunct 3 xor_gates) (Vector.sub (carries, i))
+                      i carry)
+                    (bit :: acc)
+                end
+            in bits 0 (Thm.INST theta base) [] end
+          fun stages_from k sum_bits =
+            if k = width then sum_bits
+            else stages_from (k + 1) (stage k sum_bits)
+          val circuit = stages_from 1 first
+        in
+          Vector.mapi (fn (i, bit) => Thm.TRANS
+            (Thm.AP_THM (Thm.AP_TERM index expanded) (numeral i)) bit)
+            circuit
+        end
+      (* |- ((h >< l) x) ' i = x ' (i + l), through a schema over a
+         variable for x, for each bit of the extraction. *)
+      and extract_bits extraction =
+        let
+          val (high, low, word, _) = wordsSyntax.dest_word_extract extraction
+          val word_bits = project word
+          val extraction_dimension = wordsSyntax.dim_of extraction
+          val extraction_width =
+            Arbnum.toInt (fcpLib.index_to_num extraction_dimension)
+          val variable = Term.genvar (Term.type_of word)
+          val rule = Drule.ISPECL [high, low, variable]
+            (Thm.INST_TYPE
+              [{redex = Type.beta, residue = extraction_dimension}]
+              HolSmtTheory.WORD_EXTRACT_INDEX)
+          fun bit i =
+            let
+              val instance = Thm.SPEC (numeral i) rule
+              val side = Drule.EQT_ELIM (Conv.THENC
+                (Rewrite.PURE_REWRITE_CONV [dimension extraction_width,
+                   dimension (Vector.length word_bits)],
+                 reduceLib.REDUCE_CONV)
+                (Lib.fst (boolSyntax.dest_imp (Thm.concl instance))))
+              val schema = Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV
+                reduceLib.REDUCE_CONV)) (Thm.MP instance side)
+              (* i + l, below the operand's width by the side condition *)
+              val operand_index = numSyntax.int_of_term
+                (Term.rand (boolSyntax.rhs (Thm.concl schema)))
+            in
+              Thm.TRANS (Thm.INST [{redex = variable, residue = word}] schema)
+                (Vector.sub (word_bits, operand_index))
+            end
+        in Vector.tabulate (extraction_width, bit) end
+      val right_bits = project right
+      val left_bits = project left
+      val blasted = bitwise_equation left right width (fn k =>
+        Thm.MK_COMB (Thm.AP_TERM bool_equality (Vector.sub (left_bits, k)),
+          Vector.sub (right_bits, k)))
+      fun reflexive k tail = if k = width then tail
+        else reflexive (k + 1) (Thm.CONJ (Thm.REFL
+          (boolSyntax.rhs (Thm.concl (Vector.sub (right_bits, k))))) tail)
+      val circuits = reflexive 0 boolTheory.TRUTH
+    in
+      Thm.EQ_MP (Thm.SYM blasted) (Thm.EQ_MP
+        (SmtSkeletonProve.nodewise_equality (Thm.concl circuits)
+          (boolSyntax.rhs (Thm.concl blasted))) circuits)
+    end
 
   fun replay_bv_poly_norm args =
     let
@@ -6054,6 +6478,23 @@ local
              bossLib.EVAL_TAC))
         end
       fun diagnosed_graph () = graph_normalization ()
+      (* Products take the circuit before schematic_bvite_words, which
+         blasts each product bit separately; extractions only after it
+         declines.  A bit-blast step's right side is mk_bbterm's word: a
+         variable, a concatenation, a singleton or a literal.  Other shapes
+         skip the rung before its profile timers. *)
+      fun word_circuit is_shape () =
+        let val (left, right) = boolSyntax.dest_eq target
+        in
+          if is_shape left andalso (Term.is_var right orelse
+              wordsSyntax.is_word_concat right orelse
+              boolSyntax.is_cond right orelse
+              wordsSyntax.is_word_literal right)
+          then
+            profile "CPC(rung:word/poly_norm_word_circuit)"
+              word_circuit_equation target
+          else raise ERR "bv_poly_norm" "not a word circuit of this shape"
+        end
     in
       traced "bitblast_equality_circuit" bitblast_equality_circuit ()
       handle Feedback.HOL_ERR _ =>
@@ -6073,9 +6514,13 @@ local
         (profile "CPC(rung:word/poly_norm_schematic_word_ring)"
           schematic_word_ring) ()
       handle Feedback.HOL_ERR _ =>
+      traced "word_circuit" (word_circuit wordsSyntax.is_word_mul) ()
+      handle Feedback.HOL_ERR _ =>
       traced "schematic_bvite_words"
         (profile "CPC(rung:word/poly_norm_schematic_bvite_words)"
           schematic_bvite_words) ()
+      handle Feedback.HOL_ERR _ =>
+      traced "word_circuit" (word_circuit wordsSyntax.is_word_extract) ()
       handle Feedback.HOL_ERR _ =>
       traced "schematic_bvcomp"
         (profile "CPC(rung:word/poly_norm_schematic_bvcomp)"
