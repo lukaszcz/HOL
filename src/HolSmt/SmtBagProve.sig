@@ -13,6 +13,9 @@ sig
      The supplied arithmetic worker retains its existing fallback position. *)
   val bag_prove_with_admission : (Term.term -> unit) ->
     (Term.term -> Thm.thm) -> Term.term -> Thm.thm
+  (* bag_prove_with_admission on a term that has_bag_encoding holds of *)
+  val encoded_bag_prove_with_admission : (Term.term -> unit) ->
+    (Term.term -> Thm.thm) -> Term.term -> Thm.thm
   val bag_contextual_prove_with_admission : (Term.term -> unit) ->
     Term.term list -> Term.term -> Thm.thm
 

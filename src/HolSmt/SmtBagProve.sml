@@ -1351,21 +1351,26 @@ struct
           (fn () => (admit t;arith_prove t)))
           (fn () => unsupported t)
 
+    fun encoded_bag_prove arith_prove t =
+      SmtResource.with_resource_step_time "Bag" "bag-replay"
+        (fn t =>
+          (SmtResource.check_nodes "bag-replay" SmtResource.term_nodes_up_to
+             SmtResource.max_bitblast_term_nodes t;
+           bag_prove_with_arith_unbounded arith_prove t)) t
+
     fun bag_prove_with_arith arith_prove t =
       if not (has_bag_encoding t) then unsupported t
-      else
-        SmtResource.with_resource_step_time "Bag" "bag-replay"
-          (fn t =>
-            (SmtResource.check_nodes "bag-replay" SmtResource.term_nodes_up_to
-               SmtResource.max_bitblast_term_nodes t;
-             bag_prove_with_arith_unbounded arith_prove t)) t
+      else encoded_bag_prove arith_prove t
 
   in
     {prove=fn arith => protect (bag_prove_with_arith arith),
+     encoded=fn arith => protect (encoded_bag_prove arith),
      contextual=protect contextual}
   end
   fun bag_prove_with_admission admit arith =
     #prove (checked_procedures admit) arith
+  fun encoded_bag_prove_with_admission admit arith =
+    #encoded (checked_procedures admit) arith
   fun bag_contextual_prove_with_admission admit context t =
     #contextual (checked_procedures admit) (context,t)
 

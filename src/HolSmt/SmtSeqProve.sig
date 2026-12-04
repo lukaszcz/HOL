@@ -17,6 +17,9 @@ sig
   val update_reverse_prove : Term.term -> Thm.thm
   val seq_prove : Term.term -> Thm.thm
   val seq_prove_with_admission : (Term.term -> unit) -> Term.term -> Thm.thm
+  (* seq_prove_with_admission on a term that has_seq_type holds of *)
+  val typed_seq_prove_with_admission : (Term.term -> unit) ->
+    Term.term -> Thm.thm
   val seq_contextual_prove_with_admission : (Term.term -> unit) ->
     Term.term list -> Term.term -> Thm.thm
 

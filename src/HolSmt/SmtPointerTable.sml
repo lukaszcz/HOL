@@ -49,6 +49,28 @@ struct
       place table (hint (Array.length current) term) term value
     end
 
+  fun remember (table as {hint, buckets, ...} : 'a table) compute term =
+    let
+      val current = !buckets
+      val index = hint (Array.length current) term
+    in
+      case peek (Array.sub (current, index)) term of
+        SOME value => value
+      | NONE =>
+          let
+            val value = compute term
+            val grown = !buckets
+            val index =
+              if grown = current then index
+              else hint (Array.length grown) term
+          in
+            if List.length (Array.sub (grown, index)) < 8 then
+              place table index term value
+            else Array.update (grown, index, [(term, value)]);
+            value
+          end
+    end
+
   fun clear ({buckets, entries, ...} : 'a table) =
     (Array.modify (fn _ => []) (!buckets); entries := 0)
 
@@ -63,4 +85,30 @@ struct
     end
 
   fun size ({entries, ...} : 'a table) = !entries
+
+  (* For B = start, 2 * start, ...: a tree of at most B * B nodes says no,
+     else at most B distinct nodes say yes.  Both counts stop at their
+     bound. *)
+  fun shared_enough start children same roots =
+    let
+      fun tree_within limit =
+        let
+          fun walk ([], _) = true
+            | walk (node :: rest, count) =
+                count < limit andalso walk (children node @ rest, count + 1)
+        in walk (roots, 0) end
+      fun distinct_within limit =
+        let
+          fun walk ([], _, _) = true
+            | walk (node :: rest, seen, count) =
+                if List.exists (fn prior => same (prior, node)) seen then
+                  walk (rest, seen, count)
+                else
+                  count < limit andalso
+                  walk (children node @ rest, node :: seen, count + 1)
+        in walk (roots, [], 0) end
+      fun test bound =
+        not (tree_within (bound * bound)) andalso
+        (distinct_within bound orelse test (2 * bound))
+    in test start end
 end

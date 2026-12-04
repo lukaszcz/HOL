@@ -38803,6 +38803,452 @@ let
 in Timeout.apply (Time.fromSeconds 30) (List.app check)
   [(diamond,[1,2]),(asymmetric,[1,2,3])] end
 
+(* One Z3 proof step through the production parser and replay dispatch,
+   on operands of sharing depth 60: ?xi+1 = (f ?xi ?xi), so an operand
+   unfolds to about 2^60 nodes and a procedure that walks it as a tree
+   does not finish.  [step] may use ?x60, ?y60, the source symbols f, P,
+   x, y, c (supplied as translated free symbols are in production) and
+   the proof-local name k!0. *)
+fun z3_shared_operand_step label step =
+let
+  val depth = 60
+  val int = intSyntax.int_ty
+  val f = mk_var ("f", int --> int --> int)
+  val P = mk_var ("P", int --> bool)
+  fun apply_f (a, b) = list_mk_comb (f, [a, b])
+  fun apply_P a = mk_comb (P, a)
+  val (sorts, terms) = SmtLib_Logics.parsedicts_of_logic "ALL"
+  val terms = List.foldl Library.extend_dict terms
+    [("f", SmtLib_Theories.K_zero_two apply_f),
+     ("P", SmtLib_Theories.K_zero_one apply_P),
+     ("x", SmtLib_Theories.K_zero_zero (mk_var ("x", int))),
+     ("y", SmtLib_Theories.K_zero_zero (mk_var ("y", int))),
+     ("c", SmtLib_Theories.K_zero_zero (mk_var ("c", bool)))]
+  fun chain name leaf =
+    List.tabulate (depth, fn i =>
+      "(let ((?" ^ name ^ Int.toString (i + 1) ^ " (f " ^
+      (if i = 0 then leaf else "?" ^ name ^ Int.toString i) ^ " " ^
+      (if i = 0 then leaf else "?" ^ name ^ Int.toString i) ^ ")))\n")
+  val lets = chain "x" "x" @ chain "y" "y"
+  val text =
+    "((set-logic ALL)\n\
+    \(declare-fun k!0 () Int)\n\
+    \(proof\n" ^ String.concat lets ^ step ^
+    String.implode (List.tabulate (List.length lets, fn _ => #")")) ^
+    "))"
+  val proof = parse_z3_proof_string_with_dicts (sorts, terms) "4.15.3" text
+  val conclusion =
+    case Redblackmap.peek (Z3_Proof.proof_steps proof, 0) of
+      SOME (Z3_Proof.REWRITE conclusion) => conclusion
+    | SOME (Z3_Proof.INTRO_DEF conclusion) => conclusion
+    | SOME (Z3_Proof.MONOTONICITY (_, conclusion)) => conclusion
+    | _ => die ("FAIL: " ^ label ^ ": unexpected root proof step")
+  val {thm, asserted_hyps, definition_hyps} = within_mutator_seconds 1
+    Z3_ProofReplay.replay_root_with_state_for_test proof
+in
+  assert_concl_alpha (label, thm, conclusion);
+  check_oracle_tags label thm;
+  (thm, asserted_hyps, definition_hyps)
+end
+
+fun z3_shared_operand_steps () =
+let
+  fun hyps_are label thm expected =
+    assert (List.length (Thm.hyp thm) = List.length expected andalso
+      List.all (fn hyp => List.exists (fn e => e ~~ hyp) expected)
+        (Thm.hyp thm), label ^ " changed its hypotheses")
+  (* rewrite(2): Drule.IMP_ANTISYM_RULE rebuilt the left side as a tree *)
+  val (thm, _, _) = z3_shared_operand_step "shared-operand nnf rewrite"
+    "(rewrite (= (not (not (P ?x60))) (P ?x60)))"
+  val _ = hyps_are "shared-operand nnf rewrite" thm []
+  (* monotonicity: the congruence decides each pair of sides once *)
+  val (thm, asserted, _) = z3_shared_operand_step
+    "shared-operand monotonicity"
+    "(monotonicity (asserted (= x y)) (= ?x60 ?y60))"
+  val _ = hyps_are "shared-operand monotonicity" thm asserted
+  (* intro-def: the definition itself, and the clause pair of a
+     conditional definition *)
+  val (thm, _, defined) = z3_shared_operand_step
+    "shared-operand intro-def"
+    "(intro-def (= k!0 ?x60))"
+  val _ = hyps_are "shared-operand intro-def" thm defined
+  val (thm, _, defined) = z3_shared_operand_step
+    "shared-operand conditional intro-def"
+    "(intro-def (and (or (not c) (= k!0 ?x60)) (or c (= k!0 ?y60))))"
+  val _ = hyps_are "shared-operand conditional intro-def" thm defined
+in
+  ()
+end
+
+(* checked_definition_rewrite_conv's substitution branch keeps the input's
+   sharing: kernel substitution returns its template as a tree, which every
+   later pass over the normalized term then pays.  A tower of depth 18
+   (786430 tree nodes, within the branch's tree bound) over a defined
+   name normalizes to a term with as few distinct nodes as the input. *)
+fun library_definition_rewrite_keeps_sharing () =
+let
+  val ity = intSyntax.int_ty
+  val f = mk_var ("f", ity --> ity --> ity)
+  val k = mk_var ("k!0", ity)
+  val x = mk_var ("x", ity)
+  fun tower base 0 = base
+    | tower base n =
+        let val s = tower base (n - 1) in list_mk_comb (f, [s, s]) end
+  val value = intSyntax.mk_plus (x, intSyntax.one_tm)
+  val definition = Thm.ASSUME (mk_eq (k, value))
+  val target = mk_eq (tower k 18, x)
+  val theorem = within_mutator_seconds 1
+    (Library.checked_definition_rewrite_conv [definition]) target
+    handle Timeout.TIMEOUT _ =>
+      die "FAIL: definition rewrite walked its input as a tree"
+  val (left, right) = dest_eq (Thm.concl theorem)
+  (* Distinct nodes of [term], counted up to one past [limit]: an unshared
+     result has many equal copies, which one pointer table bucket holds. *)
+  fun distinct_nodes limit term =
+    let
+      val seen = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_bucket 4, initial = 31,
+         ceiling = 4093}
+      val count = ref 0
+      fun visit term =
+        if !count > limit orelse not (SmtPointerTable.mark seen term) then ()
+        else
+          (count := !count + 1;
+           if is_comb term then (visit (rator term); visit (rand term))
+           else ())
+    in visit term; !count end
+  val limit = 2 * distinct_nodes (valOf Int.maxInt) target
+in
+  assert (Portable.pointer_eq (left, target),
+    "definition rewrite moved its left endpoint");
+  assert_concl_alpha ("definition rewrite", theorem,
+    mk_eq (target, mk_eq (tower value 18, x)));
+  assert (HOLset.equal (Thm.hypset theorem, Thm.hypset definition),
+    "definition rewrite changed its hypotheses");
+  check_oracle_tags "definition rewrite" theorem;
+  assert (distinct_nodes limit right <= limit,
+    "definition rewrite unshared its result")
+end
+
+(* An unused binder over a deeply shared right side.  The binder body is
+   a tree (the kernel's mk_abs rebuilds it), but the right side is one
+   shared object: the step is an instance of FORALL_SIMP or EXISTS_SIMP
+   that compares the body with it once, not a simplification of the tree.
+   Shapes the law does not cover keep the simplifier route. *)
+fun z3_elim_unused_shared_operand () =
+let
+  val depth = 18
+  val lets = String.concat (List.tabulate (depth, fn i =>
+    "(let ((a" ^ Int.toString (i + 1) ^ " (eu_f a" ^ Int.toString i ^
+    " a" ^ Int.toString i ^ "))) "))
+  val closing = String.implode (List.tabulate (depth, fn _ => #")"))
+  val declarations =
+    "(declare-fun eu_f (Int Int) Int) (declare-fun eu_p (Int) Bool) " ^
+    "(declare-fun eu_x () Int) "
+  fun parse step =
+    parse_z3_proof_string "4.15.3"
+      ("(" ^ declarations ^ "(proof (let ((a0 eu_x)) " ^ lets ^ step ^
+       closing ^ ")))")
+  val top = "a" ^ Int.toString depth
+  fun check (label, quantifier) =
+    let
+      val proof = parse ("(elim-unused (= (" ^ quantifier ^
+        " ((v Int)) (eu_p " ^ top ^ ")) (eu_p " ^ top ^ ")))")
+      val expected =
+        case Redblackmap.peek (Z3_Proof.proof_steps proof, 0) of
+          SOME (Z3_Proof.ELIM_UNUSED conclusion) => conclusion
+        | _ => die ("FAIL: " ^ label ^ " did not parse to elim-unused")
+      val theorem =
+        within_mutator_seconds 1 Z3_ProofReplay.replay_root_for_test proof
+        handle Timeout.TIMEOUT _ =>
+          die ("FAIL: " ^ label ^ " simplified the binder body as a tree")
+    in
+      assert_concl_alpha (label, theorem, expected);
+      assert (List.null (Thm.hyp theorem),
+        label ^ " retained unexpected hypotheses");
+      check_oracle_tags label theorem
+    end
+  val _ = check ("shared unused forall", "forall")
+  val _ = check ("shared unused exists", "exists")
+  val two = parse_z3_proof_string "4.15.3"
+    ("(" ^ declarations ^ "(proof (elim-unused (= (forall ((v Int) " ^
+     "(w Int)) (eu_p eu_x)) (eu_p eu_x)))))")
+  val theorem = Z3_ProofReplay.replay_root_for_test two
+in
+  assert_concl_alpha ("two unused binders", theorem,
+    ``(!v:int w:int. eu_p (eu_x:int)) <=> eu_p eu_x``);
+  check_oracle_tags "two unused binders" theorem
+end
+
+(* Monotonicity over a DAG in rows that a small cache of recent pairs
+   does not cover: 40 rows of 16 nodes, node i of a row applying gm_f to
+   nodes 2i and 2i+1 (mod 16) of the row below, so that every node has two
+   parents and a depth-first walk does not soon meet its recent pairs
+   again.  The sides differ in one leaf; each unfolds to about 2^40
+   nodes. *)
+fun z3_monotonicity_shared_grid () =
+let
+  val rows = 40
+  val width = 16
+  fun leaf side i =
+    if i = 0 then "gm_" ^ side else "gm_g" ^ Int.toString i
+  fun node side row i =
+    if row = 0 then leaf side i
+    else side ^ Int.toString row ^ "_" ^ Int.toString i
+  fun node_let side row i =
+    "(let ((" ^ node side row i ^ " (gm_f " ^
+    node side (row - 1) (2 * i mod width) ^ " " ^
+    node side (row - 1) ((2 * i + 1) mod width) ^ "))) "
+  fun lets side = List.concat (List.tabulate (rows, fn k =>
+    List.tabulate (width, node_let side (k + 1))))
+  fun top side = "(gm_f " ^ node side rows 0 ^ " " ^ node side rows 1 ^ ")"
+  val declarations =
+    "(declare-fun gm_f (Int Int) Int) (declare-fun gm_x () Int) " ^
+    "(declare-fun gm_y () Int) " ^
+    String.concat (List.tabulate (width - 1, fn i =>
+      "(declare-fun gm_g" ^ Int.toString (i + 1) ^ " () Int) "))
+  val closing =
+    String.implode (List.tabulate (2 * rows * width, fn _ => #")"))
+  val proof = parse_z3_proof_string "4.15.3"
+    ("(" ^ declarations ^ "(proof " ^ String.concat (lets "x" @ lets "y") ^
+     "(monotonicity (asserted (= gm_x gm_y)) (= " ^ top "x" ^ " " ^
+     top "y" ^ "))" ^ closing ^ "))")
+  val expected =
+    case Redblackmap.peek (Z3_Proof.proof_steps proof, 0) of
+      SOME (Z3_Proof.MONOTONICITY (_, conclusion)) => conclusion
+    | _ => die "FAIL: shared grid did not parse to monotonicity"
+  val {thm, asserted_hyps, ...} =
+    within_mutator_seconds 1
+      Z3_ProofReplay.replay_root_with_state_for_test proof
+    handle Timeout.TIMEOUT _ =>
+      die "FAIL: monotonicity decided the grid's pairs as a tree"
+in
+  assert_concl_alpha ("shared grid monotonicity", thm, expected);
+  assert (List.length (Thm.hyp thm) = List.length asserted_hyps andalso
+    List.all (fn hyp => List.exists (fn a => a ~~ hyp) asserted_hyps)
+      (Thm.hyp thm), "shared grid monotonicity changed its hypotheses");
+  check_oracle_tags "shared grid monotonicity" thm
+end
+
+(* Clauses and rewrites over operands of sharing depth 60 that hold by a
+   law over variables: the conditional's guarded branches, the identity of
+   equal branches, set membership in the universe and in the empty set,
+   reflexive orders and idempotent connectives.  The procedures that
+   prove them in general walk the operands as trees and do not finish. *)
+fun z3_operand_law_step label step conclusion =
+let
+  val proof = Z3_Proof.mk_proof
+    (Redblackmap.insert (Redblackmap.mkDict Int.compare, 0,
+       step conclusion), Term.empty_tmset, [], "4.15.3")
+  val {thm, ...} = within_mutator_seconds 1
+    Z3_ProofReplay.replay_root_with_state_for_test proof
+    handle Timeout.TIMEOUT _ =>
+      die ("FAIL: " ^ label ^ " walked its operands as trees")
+in
+  assert_concl_alpha (label, thm, conclusion);
+  assert (List.null (Thm.hyp thm), label ^ " retained hypotheses");
+  check_oracle_tags label thm
+end
+
+fun shared_operand_tower name =
+let
+  val int = intSyntax.int_ty
+  val f = mk_var ("f", int --> int --> int)
+  fun tower 0 = mk_var (name, int)
+    | tower n = let val s = tower (n - 1) in list_mk_comb (f, [s, s]) end
+in
+  tower 60
+end
+
+fun z3_def_axiom_operand_laws () =
+let
+  val x = shared_operand_tower "x"
+  val y = shared_operand_tower "y"
+  val c = mk_var ("c", bool)
+  val d = mk_var ("d", bool)
+  val P = mk_var ("P", intSyntax.int_ty --> bool)
+  val conditional = mk_cond (c, x, y)
+  fun member set = mk_comb (set intSyntax.int_ty, x)
+  val step = z3_operand_law_step
+in
+  step "conditional both branches" Z3_Proof.DEF_AXIOM
+    (mk_disj (mk_eq (conditional, x), mk_eq (conditional, y)));
+  step "conditional both branches, flipped" Z3_Proof.DEF_AXIOM
+    (mk_disj (mk_eq (y, conditional), mk_eq (x, conditional)));
+  step "nested conditional, then path" Z3_Proof.DEF_AXIOM
+    (list_mk_disj [mk_neg c, mk_neg d,
+       mk_eq (mk_cond (c, mk_cond (d, x, y), y), x)]);
+  step "nested conditional, else path" Z3_Proof.DEF_AXIOM
+    (list_mk_disj [c, d, mk_eq (mk_cond (c, x, mk_cond (d, x, y)), y)]);
+  step "conditional equal branches" Z3_Proof.DEF_AXIOM
+    (mk_eq (mk_cond (c, x, x), x));
+  step "universe member" Z3_Proof.DEF_AXIOM
+    (mk_disj (mk_comb (P, y), member pred_setSyntax.mk_univ));
+  step "empty set member" Z3_Proof.DEF_AXIOM
+    (mk_disj (mk_neg (member pred_setSyntax.mk_empty), mk_comb (P, y)))
+end
+
+(* A guard literal discharges the case it was assumed in: ~g the then
+   branch, g the else branch, also when the guard g is itself a negation.
+   At a small and at a shared depth. *)
+fun z3_def_axiom_negated_guards () =
+let
+  val c = mk_var ("c", bool)
+  val d = mk_var ("d", bool)
+  fun shapes (x, y) =
+    let
+      fun both_ways label clause_of conditional value =
+        (label, clause_of (mk_eq (conditional, value))) ::
+        [(label ^ ", flipped", clause_of (mk_eq (value, conditional)))]
+      val negated = mk_cond (mk_neg c, x, y)
+      val double = mk_cond (mk_neg (mk_neg c), x, y)
+    in
+      both_ways "negated guard, else branch"
+        (fn e => mk_disj (mk_neg c, e)) negated y @
+      both_ways "negated guard, then branch"
+        (fn e => mk_disj (mk_neg (mk_neg c), e)) negated x @
+      both_ways "double negation, else branch"
+        (fn e => mk_disj (mk_neg (mk_neg c), e)) double y @
+      both_ways "double negation, then branch"
+        (fn e => mk_disj (mk_neg (mk_neg (mk_neg c)), e)) double x @
+      both_ways "nested mixed guards"
+        (fn e => list_mk_disj [mk_neg c, mk_neg d, e])
+        (mk_cond (c, mk_cond (mk_neg d, x, y), x)) y
+    end
+  val small = shapes (mk_var ("x", intSyntax.int_ty),
+    mk_var ("y", intSyntax.int_ty))
+  fun run (label, clause) =
+    z3_operand_law_step label Z3_Proof.DEF_AXIOM clause
+in
+  List.app run small;
+  List.app run (shapes (shared_operand_tower "x", shared_operand_tower "y"))
+end
+
+fun z3_rewrite_operand_laws () =
+let
+  val x = shared_operand_tower "x"
+  val y = shared_operand_tower "y"
+  val c = mk_var ("c", bool)
+  val p = mk_comb (mk_var ("P", intSyntax.int_ty --> bool), x)
+  val q = mk_comb (mk_var ("Q", intSyntax.int_ty --> bool), y)
+  fun step label conclusion =
+    z3_operand_law_step label Z3_Proof.REWRITE conclusion
+in
+  step "conditional equal branches"
+    (mk_eq (mk_cond (c, x, x), x));
+  step "conditional on truth" (mk_eq (mk_cond (T, x, y), x));
+  step "conditional on falsity" (mk_eq (y, mk_cond (F, x, y)));
+  step "Boolean conditional" (mk_eq (mk_cond (p, T, F), p));
+  step "reflexive order" (mk_eq (T, intSyntax.mk_leq (x, x)));
+  step "idempotent disjunction" (mk_eq (p, mk_disj (p, p)));
+  step "conjunction with truth" (mk_eq (mk_conj (p, T), p));
+  step "disjunction with falsity" (mk_eq (p, mk_disj (F, p)));
+  step "negated implication"
+    (mk_eq (mk_neg (mk_imp (p, q)), mk_neg (mk_disj (mk_neg p, q))));
+  step "implication" (mk_eq (mk_disj (mk_neg p, q), mk_imp (p, q)))
+end
+
+(* rewrite(7) over a sum of sharing depth 60: each distinct polynomial
+   node is normalized once, so the step does not walk the sum's tree. *)
+fun z3_rewrite_shared_polynomial () =
+let
+  val int = intSyntax.int_ty
+  fun tower 0 = mk_var ("x", int)
+    | tower n = let val s = tower (n - 1) in intSyntax.mk_plus (s, s) end
+  val t = tower 60
+  val below = intSyntax.mk_leq (t, intSyntax.zero_tm)
+  val above = intSyntax.mk_geq (t, intSyntax.one_tm)
+in
+  z3_operand_law_step "shared polynomial implication" Z3_Proof.REWRITE
+    (mk_eq (mk_imp (below, above), mk_disj (mk_neg below, above)))
+end
+
+(* arith_poly_norm_prove over an atom of sharing depth 60, the integer
+   chain n0 = a, n(i+1) = if p then ni else ni + 1: the two sides of
+   n60 + 0 = n60 keep sharing it, so the step does not compare them as
+   trees.  Over a sum of sharing depth 60 it concludes its goal itself,
+   not a copy that a later comparison would walk as a tree. *)
+fun canon_shared_polynomial_atom () =
+let
+  val p = mk_var ("p", bool)
+  fun chain 0 = mk_var ("a", intSyntax.int_ty)
+    | chain n = let val t = chain (n - 1) in
+        mk_cond (p, t, intSyntax.mk_plus (t, intSyntax.one_tm)) end
+  val n = chain 60
+  val goal = mk_eq (intSyntax.mk_plus (n, intSyntax.zero_tm), n)
+  val thm = within_mutator_seconds 1
+    SmtReplayCanon.arith_poly_norm_prove goal
+    handle Timeout.TIMEOUT _ =>
+      die "FAIL: polynomial normalization compared its atom as a tree"
+  val x = mk_var ("x", intSyntax.int_ty)
+  fun sum 0 = x
+    | sum n = let val s = sum (n - 1) in intSyntax.mk_plus (s, s) end
+  val coefficient =
+    intSyntax.term_of_int (Arbint.fromLargeInt (IntInf.pow (2, 60)))
+  val sum_goal = mk_eq (sum 60, intSyntax.mk_mult (coefficient, x))
+  val sum_thm = within_mutator_seconds 1
+    SmtReplayCanon.arith_poly_norm_prove sum_goal
+    handle Timeout.TIMEOUT _ =>
+      die "FAIL: polynomial normalization walked its sum as a tree"
+in
+  assert_concl_alpha ("shared polynomial atom", thm, goal);
+  assert (null (Thm.hyp thm), "shared polynomial atom kept a hypothesis");
+  check_oracle_tags "shared polynomial atom" thm;
+  assert (Portable.pointer_eq (Thm.concl sum_thm, sum_goal),
+    "shared polynomial sum concluded a copy of its goal");
+  assert (null (Thm.hyp sum_thm), "shared polynomial sum kept a hypothesis");
+  check_oracle_tags "shared polynomial sum" sum_thm
+end
+
+(* The cvc5 rule arith_poly_norm through the production parser on the
+   same shape, defined as a chain of 60 CPC defines. *)
+fun cpc_arith_poly_norm_shared_operand () =
+let
+  val chain = String.concat (List.tabulate (60, fn i =>
+    "(define @n" ^ Int.toString (i + 1) ^ " () (ite p @n" ^ Int.toString i ^
+    " (+ @n" ^ Int.toString i ^ " 1)))"))
+  val proof = parse_cpc_proof_string
+    ("((declare-const p Bool)(declare-const a Int)(define @n0 () a)" ^
+     chain ^ "(step @r :rule arith_poly_norm :args ((= (+ @n60 0) @n60))))")
+  val thm = within_mutator_seconds 1 CPC_ProofReplay.replay_root_for_test
+    proof
+    handle Timeout.TIMEOUT _ =>
+      die "FAIL: arith_poly_norm compared its operand as a tree"
+in
+  assert (null (Thm.hyp thm) andalso boolSyntax.is_eq (Thm.concl thm),
+    "shared arith_poly_norm did not prove its equation");
+  check_oracle_tags "shared arith_poly_norm" thm
+end
+
+(* A skolem step over an operand of sharing depth 14.  Its binder body is
+   a tree (mk_abs rebuilds it), so the step itself costs the tree once;
+   its conclusion is the step's own term, not a tree copy that every later
+   step would compare again. *)
+fun z3_skolem_keeps_step_term () =
+let
+  val int = intSyntax.int_ty
+  val f = mk_var ("sk_f", int --> int --> int)
+  fun tower 0 = mk_var ("sk_x", int)
+    | tower n =
+        let val s = tower (n - 1) in list_mk_comb (f, [s, s]) end
+  val t = tower 14
+  val v = mk_var ("v", int)
+  val sk = mk_var ("sk", int)
+  val p = mk_var ("sk_p", int --> bool)
+  fun body x = mk_comb (p, list_mk_comb (f, [t, x]))
+  val target = mk_eq (mk_exists (v, body v), body sk)
+  val proof = Z3_Proof.mk_proof
+    (Redblackmap.insert (Redblackmap.mkDict Int.compare, 0,
+       Z3_Proof.SKOLEM target),
+     HOLset.add (Term.empty_tmset, sk), [], "4.15.3")
+  val theorem = #thm (within_mutator_seconds 1
+    Z3_ProofReplay.replay_root_with_state_for_test proof)
+in
+  assert (Portable.pointer_eq (Thm.concl theorem, target),
+    "skolem step concluded a copy of its term");
+  check_oracle_tags "shared skolem" theorem
+end
+
 fun smt_pointer_table () =
 let
   fun check name b = if b then () else die ("FAIL: pointer table " ^ name)
@@ -39023,6 +39469,19 @@ let
     ("bag_named_obligations", bag_named_obligations),
     ("library_shared_term_walks", library_shared_term_walks),
     ("smt_pointer_table", smt_pointer_table),
+    ("z3_shared_operand_steps", z3_shared_operand_steps),
+    ("library_definition_rewrite_keeps_sharing",
+      library_definition_rewrite_keeps_sharing),
+    ("z3_elim_unused_shared_operand", z3_elim_unused_shared_operand),
+    ("z3_monotonicity_shared_grid", z3_monotonicity_shared_grid),
+    ("z3_def_axiom_operand_laws", z3_def_axiom_operand_laws),
+    ("z3_def_axiom_negated_guards", z3_def_axiom_negated_guards),
+    ("z3_rewrite_operand_laws", z3_rewrite_operand_laws),
+    ("z3_rewrite_shared_polynomial", z3_rewrite_shared_polynomial),
+    ("canon_shared_polynomial_atom", canon_shared_polynomial_atom),
+    ("cpc_arith_poly_norm_shared_operand",
+      cpc_arith_poly_norm_shared_operand),
+    ("z3_skolem_keeps_step_term", z3_skolem_keeps_step_term),
     ("module_state_lint", SmtStateLintTests.run),
     ("shared_flag_counting", shared_flag_counting),
     ("public_wrapper_finalization", SmtPublicWrapperTests.run),

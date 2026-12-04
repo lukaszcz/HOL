@@ -227,12 +227,17 @@ struct
      there can align two application trees with a whole-term ALPHA. Retain
      physical occurrences and prove each constructor/leaf bridge locally.
      Only opaque or admitted bounded binder islands use the import adapter.
-     Required conversion has no new application-DAG admission allowance. *)
+     Required conversion has no new application-DAG admission allowance.
+     Also answers whether every physically distinct subterm got a node of
+     its own: nodes are numbered in creation order, so a visit that finds
+     an older node has met a copy of a subterm already seen. *)
   fun import_nodewise graph scope allowance binder root =
     let
       val types = new_type_order ()
       val memo = new_pointer_table ()
       val observed = ref 0
+      val newest = ref ~1
+      val distinct = ref true
       fun visit term =
           case SmtPointerTable.lookup memo term of
             SOME source => source
@@ -265,9 +270,12 @@ struct
                           then checked_refl term
                         else leaf_equality types term target
                     in {node = node,original = term,bridge = theorem} end
+                val id = G.node_id (#node source)
+                val _ = if id > !newest then newest := id
+                  else distinct := false
                 val _ = SmtPointerTable.insert memo term source
               in source end
-    in visit root end
+    in (visit root,!distinct) end
 
   (* Binder interning is optional here. Keep the opaque fallback when its
      native island cannot be admitted, without opening an unadmitted body.
@@ -294,7 +302,8 @@ struct
       val _ = G.plan_import graph scope maximum root
       val binder = import_binder_island graph scope maximum
         "canon-binder-sharing"
-    in #bridge (import_nodewise graph scope (SOME maximum) binder root) end
+    in #bridge (#1 (import_nodewise graph scope (SOME maximum) binder root))
+    end
     handle SHARE_LIMIT => checked_refl root
       | Feedback.HOL_ERR error =>
           if Feedback.top_structure_of error = "SmtReplayGraph" andalso
@@ -465,7 +474,7 @@ struct
               in {node = #node imported,original = term,
                   bridge = Thm.TRANS theorem (#bridge imported)} end
           end
-      val source = import_nodewise graph scope NONE binder root
+      val (source,distinct) = import_nodewise graph scope NONE binder root
       fun schema node =
         if not descend andalso node <> #node source then NONE
         else case propose (G.representative graph node) of NONE => NONE
@@ -475,8 +484,12 @@ struct
         (#node source)
       val changed = !binder_changed orelse
         graph_source converted <> graph_result converted
+      (* An unchanged term that the copy would not share more of is
+         returned as it came: a copy compares with other copies of the
+         same input only as a tree. *)
       val theorem =
-      if graph_source converted = graph_result converted then
+      if not changed andalso distinct then checked_refl root
+      else if graph_source converted = graph_result converted then
         #bridge source
       else
         let
@@ -932,13 +945,13 @@ struct
     then SOME (Thm.EQ_MP (Thm.SYM hyp_conv) assumption_thm)
     else NONE
 
+  val negation_conv =
+    dag_rewrite_conv (Conv.FIRST_CONV (List.map Conv.REWR_CONV
+      [integerTheory.INT_NEG_0, integerTheory.INT_NEGNEG,
+       realTheory.REAL_NEG_0, realTheory.REAL_NEGNEG]))
+
   fun normalize_polynomial conv tm =
-    compose
-      [cpc_term_canon_conv,
-       dag_rewrite_conv (Conv.FIRST_CONV (List.map Conv.REWR_CONV
-         [integerTheory.INT_NEG_0, integerTheory.INT_NEGNEG,
-          realTheory.REAL_NEG_0, realTheory.REAL_NEGNEG])),
-       conv] tm
+    compose [cpc_term_canon_conv, negation_conv, conv] tm
 
   fun normalize_polynomial_function tm =
     let
@@ -991,25 +1004,8 @@ struct
       Thm.TRANS left_norm (Thm.SYM right_norm)
     end
 
-  (* CPC and Z3 use "polynomial normalization" for both expression
-     equalities and equivalent arithmetic atoms (including negated order
-     relations).  Canonicalize aliases once, use the direct polynomial
-     conversion when the target has that shape, and otherwise invoke the
-     common proof-producing arithmetic normalizer.  This is intentionally
-     one general path: its cost and coverage depend on the input polynomial,
-     not on a catalogue of recorded proof shapes. *)
-  fun arith_poly_norm_prove target =
-    let val ty = Term.type_of target in
-    if is_arith_type ty then
-      polynomial_conv ty target
-    else case Lib.total Type.dom_rng ty of
-      SOME (_, range) =>
-        if is_arith_type range then
-          normalize_polynomial_function target
-        else
-          raise ERR "arith_poly_norm_prove"
-            "polynomial function has a non-arithmetic result type"
-    | NONE => let
+  fun prove_polynomial_proposition target =
+    let
       (* CPC's polynomial normalizer treats total real division by a
          demonstrably nonzero denominator as ordinary field division.  The
          simplifier discharges only proved nonzero side conditions (notably
@@ -1029,6 +1025,144 @@ struct
     in
       Thm.EQ_MP (Thm.SYM target_norm) proof
     end
+
+  (* The polynomial skeleton of a proposition: its integer and real sums,
+     products, differences and negations below its connectives, equations
+     and orders.  Other terms are atoms, which polynomial normalization
+     does not open.  The tests read a fixed number of nodes and raise
+     nothing. *)
+  local
+    fun headed operators term =
+      Term.is_const term andalso
+      List.exists (fn operator => Term.same_const operator term) operators
+    fun unary operators term =
+      Term.is_comb term andalso headed operators (Term.rator term)
+    fun binary operators term =
+      Term.is_comb term andalso unary operators (Term.rator term)
+  in
+    fun polynomial term =
+      binary [intSyntax.plus_tm, intSyntax.mult_tm, intSyntax.minus_tm,
+              realSyntax.plus_tm, realSyntax.mult_tm, realSyntax.minus_tm]
+        term orelse
+      unary [intSyntax.negate_tm, realSyntax.negate_tm] term
+    fun proposition term =
+      binary [boolSyntax.equality, boolSyntax.conjunction,
+              boolSyntax.disjunction, boolSyntax.implication,
+              intSyntax.leq_tm, intSyntax.less_tm, intSyntax.geq_tm,
+              intSyntax.greater_tm, realSyntax.leq_tm, realSyntax.less_tm,
+              realSyntax.geq_tm, realSyntax.greater_tm] term orelse
+      unary [boolSyntax.negation] term
+  end
+
+  (* A proposition [target] with each distinct node of its polynomial
+     skeleton normalized by polynomial_conv from its normalized operands,
+     so that s + s over a node already known to be c * x costs one small
+     normalization; atoms stay whole.  Each node's theorem is restated on
+     the node itself, so that its users compare only their own outer
+     nodes.  The result is the normalized proposition and the map back
+     from a theorem about it to one about [target] itself. *)
+  fun shared_polynomial_form target =
+    let
+      val memo = new_pointer_table ()
+      (* [theorem] with [term] as its left side, which congruence rebuilt
+         over operands already restated: ALPHA compares outer nodes only *)
+      fun restated term theorem =
+        let val left = boolSyntax.lhs (Thm.concl theorem) in
+          if Portable.pointer_eq (left, term) then theorem
+          else Thm.TRANS (Thm.ALPHA term left) theorem
+        end
+      fun combine operator operand (NONE, NONE) = NONE
+        | combine _ operand (SOME theorem, NONE) =
+            SOME (Thm.AP_THM theorem operand)
+        | combine operator _ (NONE, SOME theorem) =
+            SOME (Thm.AP_TERM operator theorem)
+        | combine _ _ (SOME left, SOME right) =
+            SOME (Thm.MK_COMB (left, right))
+      fun congruence term =
+        let val (operator, operand) = Term.dest_comb term in
+          combine operator operand (spine operator, normal operand)
+        end
+      and spine term = if Term.is_comb term then congruence term else NONE
+      and normal term =
+        if not (Term.is_comb term) then NONE
+        else
+          case SmtPointerTable.lookup memo term of
+            SOME result => result
+          | NONE =>
+              let
+                val result =
+                  if polynomial term then
+                    let
+                      val operands = congruence term
+                      val current = case operands of
+                          NONE => term
+                        | SOME theorem => boolSyntax.rhs (Thm.concl theorem)
+                      val normalized = Conv.QCONV
+                        (polynomial_conv (Term.type_of term)) current
+                    in
+                      SOME (case operands of
+                          NONE => normalized
+                        | SOME theorem => Thm.TRANS theorem normalized)
+                    end
+                  else if proposition term then congruence term
+                  else NONE
+                val result = Option.map (restated term) result
+              in SmtPointerTable.insert memo term result; result end
+    in
+      case normal target of
+        NONE => raise ERR "shared_polynomial_form" "no polynomial to normalize"
+      | SOME theorem =>
+          (boolSyntax.rhs (Thm.concl theorem), Thm.EQ_MP (Thm.SYM theorem))
+    end
+
+  (* Whether the tree of the polynomial skeleton of [term] is far larger
+     than its DAG: a tree of more than B * B nodes over at most B distinct
+     ones, for B = 128, 256, ... *)
+  fun shared term =
+    let
+      fun operands term =
+        if polynomial term orelse proposition term then
+          #2 (boolSyntax.strip_comb term)
+        else []
+    in
+      SmtPointerTable.shared_enough 128 operands Portable.pointer_eq [term]
+    end
+
+  (* CPC and Z3 use "polynomial normalization" for both expression
+     equalities and equivalent arithmetic atoms (including negated order
+     relations).  Canonicalize aliases once, use the direct polynomial
+     conversion when the target has that shape, and otherwise invoke the
+     common proof-producing arithmetic normalizer.  This is intentionally
+     one general path: its cost and coverage depend on the input polynomial,
+     not on a catalogue of recorded proof shapes. *)
+  fun arith_poly_norm_prove target =
+    let val ty = Term.type_of target in
+    if is_arith_type ty then
+      polynomial_conv ty target
+    else case Lib.total Type.dom_rng ty of
+      SOME (_, range) =>
+        if is_arith_type range then
+          normalize_polynomial_function target
+        else
+          raise ERR "arith_poly_norm_prove"
+            "polynomial function has a non-arithmetic result type"
+    | NONE =>
+      (* prove_polynomial_proposition normalizes the polynomial skeleton
+         of the proposition as a tree.  On a shared skeleton, the small
+         proposition of shared_polynomial_form, which handles each shared
+         node once, is proved instead; if that form or proof fails, or the
+         small proposition is as shared, the target itself is proved, as
+         any other. *)
+      if not (shared target) then prove_polynomial_proposition target
+      else
+        case SOME (shared_polynomial_form target)
+             handle Feedback.HOL_ERR _ => NONE of
+          NONE => prove_polynomial_proposition target
+        | SOME (small, back) =>
+            if shared small then prove_polynomial_proposition target
+            else
+              back (prove_polynomial_proposition small)
+              handle Feedback.HOL_ERR _ => prove_polynomial_proposition target
     end
 
 end

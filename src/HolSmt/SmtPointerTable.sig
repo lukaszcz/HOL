@@ -17,10 +17,24 @@ sig
   (* The most recent binding of a physically identical key. *)
   val lookup : 'a table -> Term.term -> 'a option
   val insert : 'a table -> Term.term -> 'a -> unit
+  (* [remember table compute term] is the value bound to [term], or else
+     [compute term], bound to it in a memo that may forget: a full bucket
+     of eight entries restarts with the newest, so keys the hint cannot
+     tell apart cost a bounded scan. *)
+  val remember : 'a table -> (Term.term -> 'a) -> Term.term -> 'a
   (* Drop every entry.  The bucket array keeps its grown size. *)
   val clear : 'a table -> unit
   (* True exactly on the first visit of a pointer. *)
   val mark : unit table -> Term.term -> bool
   (* Number of insertions since creation or the last [clear]. *)
   val size : 'a table -> int
+  (* [shared_enough start children same roots]: whether the graph below
+     [roots], with nodes identified by [same], is shared enough for an
+     exact memo to pay over a walk of its tree: for B = start, 2 * start,
+     ..., a tree of at most B * B nodes says no, else at most B distinct
+     nodes say yes.  It takes O(min (tree, dag * dag)) steps; on yes the
+     DAG has at most the square root of the tree's nodes, on no the tree
+     has at most start * start or four times the square of the DAG's. *)
+  val shared_enough : int -> ('a -> 'a list) -> ('a * 'a -> bool) ->
+    'a list -> bool
 end

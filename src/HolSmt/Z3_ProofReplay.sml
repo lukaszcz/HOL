@@ -120,6 +120,7 @@ local
   val F_OR = HolSmtTheory.F_OR
   val CONJ_CONG = HolSmtTheory.CONJ_CONG
   val NOT_NOT_ELIM = HolSmtTheory.NOT_NOT_ELIM
+  val imp_antisym_law = Library.specialised_law boolTheory.IMP_ANTISYM_AX
   val NOT_NOT_INTRO = HolSmtTheory.NOT_NOT_INTRO
   val NOT_REVERSE = HolSmtTheory.NOT_REVERSE
   val NOT_FALSE = HolSmtTheory.NOT_FALSE
@@ -1444,7 +1445,11 @@ local
     val r_imp_l = Thm.DISCH r (prove_conj dict l)
     val l_imp_r = Thm.DISCH l (Thm.NOT_INTRO (Thm.DISCH disj F_th))
   in
-    Drule.IMP_ANTISYM_RULE l_imp_r r_imp_l
+    (* Drule.IMP_ANTISYM_RULE specializes its axiom twice, and the second
+       SPEC rebuilds l as a tree.  law_specl inserts both sides by
+       pointer. *)
+    Thm.MP (Thm.MP (Library.law_specl imp_antisym_law [l, r]) l_imp_r)
+      r_imp_l
   end
 
   (* returns |- ~MEM x [a; b; c] = x <> a /\ x <> b /\ x <> c; fails
@@ -5355,6 +5360,323 @@ local
           in theorem end) target
     end
 
+  (* Laws over operand objects for clause and rewrite shapes that the set
+     simplifier, the case split and rewrite(19)'s simplifier prove by
+     walking their operands as trees.  One classification reads the
+     disjunction spine and a fixed number of nodes per literal and picks
+     the one law that can apply; a miss raises once and the rung's own
+     procedure runs as before.  Every instance is a step that procedure
+     proves, with the same conclusion and no hypothesis. *)
+  fun no_operand_law () = raise ERR "operand_law" "shape has no law"
+
+  (* Shape tests that read a fixed number of nodes and raise nothing *)
+  fun applied_const constant term =
+    Term.is_comb term andalso Term.same_const constant (Term.rator term)
+  fun binary_const constant term =
+    Term.is_comb term andalso applied_const constant (Term.rator term)
+  fun is_conditional term =
+    Term.is_comb term andalso binary_const boolSyntax.conditional
+      (Term.rator term)
+
+  val cond_clauses_law = Library.specialised_law boolTheory.COND_CLAUSES
+  val cond_id_law = Library.specialised_law boolTheory.COND_ID
+  val imp_disj_law = Library.specialised_law boolTheory.IMP_DISJ_THM
+  val disj_eq_imp_law = Library.specialised_law boolTheory.DISJ_EQ_IMP
+  val disj_comm_law = Library.specialised_law boolTheory.DISJ_COMM
+  val int_ge_law = Library.specialised_law integerTheory.int_ge
+  val real_ge_law = Library.specialised_law realTheory.real_ge
+
+  (* g |- (if g then x else y) = x, or ~g |- (if g then x else y) = y *)
+  fun guarded_branch positive conditional =
+    let
+      val (guard, x, y) = boolSyntax.dest_cond conditional
+      val operator = Term.rator (Term.rator (Term.rator conditional))
+      val (truth, clause) =
+        if positive then
+          (Drule.EQT_INTRO (Thm.ASSUME guard), Thm.CONJUNCT1)
+        else
+          (Drule.EQF_INTRO (Thm.ASSUME (boolSyntax.mk_neg guard)),
+           Thm.CONJUNCT2)
+    in
+      Thm.TRANS
+        (Thm.AP_THM (Thm.AP_THM (Thm.AP_TERM operator truth) x) y)
+        (clause (Library.law_specl cond_clauses_law [x, y]))
+    end
+
+  (* For an equation I = v or v = I where I is a conditional: whether I is
+     the left side, I, and v.  The left side wins when both are. *)
+  fun conditional_sides equation =
+    let val (left, right) = boolSyntax.dest_eq equation in
+      if is_conditional left then (true, left, right)
+      else if is_conditional right then (false, right, left)
+      else no_operand_law ()
+    end
+
+  (* The equation from |- I = v, on the side [conditional_sides] found *)
+  fun oriented left theorem = if left then theorem else Thm.SYM theorem
+
+  (* l1 \/ ... \/ ln as [l1, ..., ln] *)
+  fun clause_literals clause =
+    if binary_const boolSyntax.disjunction clause then
+      Term.rand (Term.rator clause) :: clause_literals (Term.rand clause)
+    else [clause]
+
+  (* |- l1 \/ ... \/ ln from |- li, i = [index] + 1 *)
+  fun disjoin clause index theorem =
+    if index > 0 then
+      Thm.DISJ2 (Term.rand (Term.rator clause))
+        (disjoin (Term.rand clause) (index - 1) theorem)
+    else if binary_const boolSyntax.disjunction clause then
+      Thm.DISJ1 theorem (Term.rand clause)
+    else theorem
+
+  val empty_applied = Drule.GEN_ALL pred_setTheory.EMPTY_applied
+
+  (* A literal that holds by a set law: UNIV a or ~EMPTY a, the forms of
+     Z3's select on the parsed universe and empty set. *)
+  fun set_literal literal =
+    if applied_const pred_setSyntax.univ_tm literal then
+      SOME (fn () =>
+        Drule.ISPEC (Term.rand literal) pred_setTheory.UNIV_applied)
+    else if applied_const boolSyntax.negation literal andalso
+      applied_const pred_setSyntax.empty_tm (Term.rand literal)
+    then
+      SOME (fn () =>
+        Drule.EQF_ELIM (Drule.ISPEC (Term.rand (Term.rand literal))
+          empty_applied))
+    else NONE
+
+  (* ~g1 \/ g2 \/ ... \/ (I = v): the guard literals select a branch of
+     the nested conditional I that is v.  A literal ~g selects the then
+     branch of a guard g, assumed as g; a literal g selects the else
+     branch, assumed as ~g. *)
+  fun guarded_path_clause clause literals =
+    let
+      val guards = List.take (literals, List.length literals - 1)
+      val (left, conditional, value) =
+        conditional_sides (List.last literals)
+      fun selector guard =
+        let
+          fun find [] = no_operand_law ()
+            | find (literal :: rest) =
+                if Term.aconv literal guard then (literal, false)
+                else if applied_const boolSyntax.negation literal andalso
+                  Term.aconv (Term.rand literal) guard
+                then (literal, true)
+                else find rest
+        in
+          find guards
+        end
+      (* |- I = branch and the literals assumed in their then role *)
+      fun path current then_literals =
+        let
+          val (literal, positive) =
+            selector (Term.rand (Term.rator (Term.rator current)))
+          val step = guarded_branch positive current
+          val then_literals =
+            if positive then literal :: then_literals else then_literals
+          val branch = boolSyntax.rhs (Thm.concl step)
+        in
+          if Term.aconv branch value then (step, then_literals)
+          else if is_conditional branch then
+            let val (rest, then_literals) = path branch then_literals in
+              (Thm.TRANS step rest, then_literals)
+            end
+          else no_operand_law ()
+        end
+      val (theorem, then_literals) = path conditional []
+      fun discharge (literal, theorem) =
+        if List.exists (fn used => Portable.pointer_eq (used, literal))
+             then_literals
+        then
+          let val guard = Term.rand literal in
+            Thm.EQ_MP
+              (Library.law_specl imp_disj_law
+                 [guard, Thm.concl theorem])
+              (Thm.DISCH guard theorem)
+          end
+        else
+          Thm.EQ_MP
+            (Thm.SYM (Library.law_specl disj_eq_imp_law
+               [literal, Thm.concl theorem]))
+            (Thm.DISCH (boolSyntax.mk_neg literal) theorem)
+    in
+      List.foldr discharge (oriented left theorem) guards
+    end
+
+  (* (I = x) \/ (I = y) for I = (if c then x else y), in either order and
+     orientation *)
+  fun conditional_both_clause clause first second =
+    let
+      val (first_left, conditional, first_value) =
+        conditional_sides first
+      val (second_left, other, second_value) = conditional_sides second
+      val _ = Term.aconv conditional other orelse no_operand_law ()
+      val (guard, x, y) = boolSyntax.dest_cond conditional
+      val then_first =
+        if Term.aconv first_value x andalso Term.aconv second_value y
+        then true
+        else if Term.aconv first_value y andalso Term.aconv second_value x
+        then false
+        else no_operand_law ()
+      fun case_theorem positive =
+        if positive = then_first then
+          Thm.DISJ1
+            (oriented first_left (guarded_branch positive conditional))
+            second
+        else
+          Thm.DISJ2 first
+            (oriented second_left (guarded_branch positive conditional))
+    in
+      Thm.DISJ_CASES (Drule.ISPEC guard boolTheory.EXCLUDED_MIDDLE)
+        (case_theorem true) (case_theorem false)
+    end
+
+  (* (if T then x else y) = x, (if F then x else y) = y,
+     (if c then x else x) = x and (if c then T else F) = c, either
+     orientation *)
+  fun conditional_law equation =
+    let
+      val (left, conditional, value) = conditional_sides equation
+      val (guard, x, y) = boolSyntax.dest_cond conditional
+      val theorem =
+        if Term.same_const guard boolSyntax.T andalso Term.aconv x value then
+          Thm.CONJUNCT1 (Library.law_specl cond_clauses_law [x, y])
+        else if Term.same_const guard boolSyntax.F andalso
+          Term.aconv y value
+        then Thm.CONJUNCT2 (Library.law_specl cond_clauses_law [x, y])
+        else if Term.aconv x y andalso Term.aconv x value then
+          Library.law_specl cond_id_law [guard, x]
+        else if Term.same_const x boolSyntax.T andalso
+          Term.same_const y boolSyntax.F andalso Term.aconv guard value
+        then Drule.ISPEC guard boolTheory.bool_case_ID
+        else no_operand_law ()
+    in
+      oriented left theorem
+    end
+
+  fun def_axiom_operand_law clause =
+    let
+      val literals = clause_literals clause
+      fun set_law _ [] = NONE
+        | set_law index (literal :: rest) =
+            case set_literal literal of
+              SOME law => SOME (index, law)
+            | NONE => set_law (index + 1) rest
+      fun equation_with_conditional literal =
+        binary_const boolSyntax.equality literal andalso
+        (is_conditional (Term.rand literal) orelse
+         is_conditional (Term.rand (Term.rator literal)))
+    in
+      case set_law 0 literals of
+        SOME (index, law) => disjoin clause index (law ())
+      | NONE =>
+          case literals of
+            [equation] => conditional_law equation
+          | [first, second] =>
+              if equation_with_conditional first andalso
+                equation_with_conditional second
+              then
+                conditional_both_clause clause first second
+              else guarded_path_clause clause literals
+          | _ => guarded_path_clause clause literals
+    end
+
+  (* rewrite(19): the conditional laws above; T = (x <= x) and x >= x
+     over integers and reals; p /\ q and p \/ q = v by a unit or
+     idempotence clause; (p ==> q) = (~p \/ q) or (q \/ ~p) under
+     negations of both sides; either orientation *)
+  fun rewrite_operand_law equation =
+    let
+      val (left, right) = boolSyntax.dest_eq equation
+      fun reflexive_order term =
+        let
+          val (le, refl, ge) =
+            if binary_const intSyntax.leq_tm term then
+              (true, integerTheory.INT_LE_REFL, int_ge_law)
+            else if binary_const intSyntax.geq_tm term then
+              (false, integerTheory.INT_LE_REFL, int_ge_law)
+            else if binary_const realSyntax.leq_tm term then
+              (true, realTheory.REAL_LE_REFL, real_ge_law)
+            else if binary_const realSyntax.geq_tm term then
+              (false, realTheory.REAL_LE_REFL, real_ge_law)
+            else no_operand_law ()
+          val x = Term.rand (Term.rator term)
+          val _ = Term.aconv x (Term.rand term) orelse no_operand_law ()
+          val reflexive = Drule.ISPEC x refl
+        in
+          if le then reflexive
+          else Thm.EQ_MP (Thm.SYM (Library.law_specl ge [x, x])) reflexive
+        end
+      (* T op p, p op T, F op p, p op F and p op p: the conjuncts of
+         AND_CLAUSES and OR_CLAUSES in that order *)
+      fun connective term value =
+        let
+          val law =
+            if binary_const boolSyntax.conjunction term then
+              boolTheory.AND_CLAUSES
+            else boolTheory.OR_CLAUSES
+          val a = Term.rand (Term.rator term)
+          val b = Term.rand term
+          val (index, p) =
+            if Term.same_const a boolSyntax.T then (0, b)
+            else if Term.same_const b boolSyntax.T then (1, a)
+            else if Term.same_const a boolSyntax.F then (2, b)
+            else if Term.same_const b boolSyntax.F then (3, a)
+            else if Term.aconv a b then (4, a)
+            else no_operand_law ()
+          val theorem =
+            List.nth (Drule.CONJUNCTS (Drule.ISPEC p law), index)
+        in
+          if Term.aconv (boolSyntax.rhs (Thm.concl theorem)) value then
+            theorem
+          else no_operand_law ()
+        end
+      fun is_connective term =
+        binary_const boolSyntax.conjunction term orelse
+        binary_const boolSyntax.disjunction term
+      (* |- term = value *)
+      fun side term value =
+        if is_connective term then connective term value
+        else if Term.same_const value boolSyntax.T then
+          Drule.EQT_INTRO (reflexive_order term)
+        else no_operand_law ()
+      fun is_negation term = applied_const boolSyntax.negation term
+      fun is_implication term =
+        binary_const boolSyntax.implication term orelse
+        is_negation term andalso is_implication (Term.rand term)
+      (* |- term = value for an implication [term] and a disjunction
+         [value] in either order, as canonical orientation leaves it *)
+      fun implication term value =
+        let
+          val theorem = Library.law_specl imp_disj_law
+            [Term.rand (Term.rator term), Term.rand term]
+          val disjunction = boolSyntax.rhs (Thm.concl theorem)
+          val commuted = Library.law_specl disj_comm_law
+            [Term.rand (Term.rator disjunction), Term.rand disjunction]
+        in
+          if Term.aconv disjunction value then theorem
+          else if Term.aconv (boolSyntax.rhs (Thm.concl commuted)) value
+          then Thm.TRANS theorem commuted
+          else no_operand_law ()
+        end
+      fun disjunctive left right =
+        if is_negation left andalso is_negation right then
+          Thm.AP_TERM (Term.rator left)
+            (disjunctive (Term.rand left) (Term.rand right))
+        else if binary_const boolSyntax.implication left then
+          implication left right
+        else Thm.SYM (implication right left)
+    in
+      if is_conditional left orelse is_conditional right then
+        conditional_law equation
+      else if is_implication left orelse is_implication right then
+        disjunctive left right
+      else if is_connective left orelse Term.same_const right boolSyntax.T
+      then side left right
+      else Thm.SYM (side right left)
+    end
+
   fun def_axiom_case_split target =
     Tactical.TAC_PROOF (([], target),
       Tactical.THEN
@@ -5415,7 +5737,8 @@ local
        select of the parsed EMPTY/UNIV predicate.  Normalize those recorded
        const-array forms before the propositional def-axiom cases below. *)
     SmtResource.or_else
-      (fn () => (state, SmtArrayProve.set_simp_prove t))
+      (fn () => (state, def_axiom_operand_law t
+         handle Feedback.HOL_ERR _ => SmtArrayProve.set_simp_prove t))
       (fn () =>
     (* ~ALL_DISTINCT [x; y; z] \/ x <> y /\ x <> z /\ y <> z *)
     (* ~(ALL_DISTINCT [x; y; z] /\ T) \/ x <> y /\ x <> z /\ y <> z *)
@@ -5440,9 +5763,32 @@ local
     end)
       (fn () => (state, def_axiom_case_split t)))))))
 
+  (* [(Q x. p) = p] for one unused binder Q is FORALL_SIMP or EXISTS_SIMP
+     at its right side.  SPEC inserts that side by pointer, so the step
+     compares the binder body with it once instead of simplifying the tree
+     that the binder made of it. *)
+  fun unused_binder_instance t =
+    let
+      val (left, right) = boolSyntax.dest_eq t
+      val (binder, abstraction) = Term.dest_comb left
+      val law =
+        if Term.same_const binder boolSyntax.universal then
+          boolTheory.FORALL_SIMP
+        else if Term.same_const binder boolSyntax.existential then
+          boolTheory.EXISTS_SIMP
+        else raise ERR "unused_binder_instance" "not a quantifier"
+      val bound = Lib.fst (Type.dom_rng (Term.type_of abstraction))
+      val instance =
+        Thm.SPEC right (Thm.INST_TYPE [Type.alpha |-> bound] law)
+    in
+      Thm.EQ_MP (Thm.ALPHA (Thm.concl instance) t) instance
+    end
+
   (* Unused binders can occur beneath retained, used binders. *)
   fun z3_elim_unused (state, t) =
-    (state, simpLib.SIMP_PROVE boolSimps.bool_ss [] t)
+    (state, unused_binder_instance t
+      handle Feedback.HOL_ERR _ =>
+        simpLib.SIMP_PROVE boolSimps.bool_ss [] t)
     handle Conv.UNCHANGED =>
       raise ERR "z3_elim_unused" "unused-binder equality did not simplify"
 
@@ -5599,11 +5945,44 @@ local
     (state_define state [def], inst_thm)
   end
 
+  val intro_def_cond_law =
+    Library.specialised_law HolSmtTheory.z3_intro_def_cond
+  (* |- (p ==> p) <=> T *)
+  val implies_itself_law =
+    Library.specialised_law (Drule.GEN_ALL HolSmtTheory.r042)
+
   fun z3_intro_def_general (state, target) =
   let
+    fun new_table () = SmtPointerTable.new
+      {hint = SmtReplayImport.pointer_bucket 4, initial = 31, ceiling = 4093}
+    (* Library.subterms and Term.free_vars, visiting each physically
+       distinct node once: a repeated object adds nothing to either list,
+       and the first occurrences keep their order. *)
+    val subterms = Portable.HOLSusp.delay (fn () =>
+      let
+        val seen = new_table ()
+        fun walk (term, subterms) =
+          if not (SmtPointerTable.mark seen term) then subterms
+          else if Term.is_comb term then
+            walk (Term.rand term, walk (Term.rator term, term :: subterms))
+          else if Term.is_abs term then
+            walk (#2 (Term.dest_abs term), term :: subterms)
+          else term :: subterms
+      in List.rev (walk (target, [])) end)
+    val variables =
+      let
+        val seen = new_table ()
+        fun insert (variable, variables) =
+          Lib.op_insert Term.aconv variable variables
+        fun walk (term, variables) =
+          if not (SmtPointerTable.mark seen term) then variables
+          else if Term.is_comb term then
+            walk (Term.rand term, walk (Term.rator term, variables))
+          else if Term.is_var term then insert (term, variables)
+          else List.foldr insert variables (Term.free_vars term)
+      in walk (target, []) end
     val names = List.filter (fn variable =>
-      HOLset.member (#var_set state, variable)) (Term.free_vars target)
-    val subterms = Portable.HOLSusp.delay (fn () => Library.subterms target)
+      HOLset.member (#var_set state, variable)) variables
     fun orient (name, residue) =
       if Library.is_def_oriented (#var_set state) (name, residue) then
         boolSyntax.mk_eq (name, residue)
@@ -5635,28 +6014,67 @@ local
                 (Tactical.REPEAT Tactic.COND_CASES_TAC,
                  bossLib.ASM_SIMP_TAC boolSimps.bool_ss
                    [boolTheory.EQ_SYM_EQ])
-        val theorem = Tactical.TAC_PROOF (([definition], target),
-          tactic)
+        (* The two shapes Z3 emits, where the tactic always succeeds, without
+           its tree walks: the definition itself, and the clause pair of a
+           conditional definition, an instance of z3_intro_def_cond. *)
+        fun conditional_clauses () =
+          let
+            val (name, value) = boolSyntax.dest_eq definition
+            val (test, yes, no) = boolSyntax.dest_cond value
+            val law = Thm.MP
+              (Library.law_specl intro_def_cond_law [name, test, yes, no])
+              (Thm.ASSUME definition)
+            val clauses = Drule.CONJUNCTS law
+            val (first, second) = boolSyntax.dest_conj target
+            fun clause wanted =
+              List.find (fn clause => Term.aconv (Thm.concl clause) wanted)
+                clauses
+          in
+            case (clause first, clause second) of
+              (SOME first, SOME second) => SOME (Thm.CONJ first second)
+            | _ => NONE
+          end
+          handle Feedback.HOL_ERR _ => NONE
+        val theorem =
+          if Term.aconv definition target then
+            Thm.MP (Drule.EQT_ELIM
+              (Library.law_specl implies_itself_law [definition]))
+              (Thm.ASSUME definition)
+          else case conditional_clauses () of
+            SOME theorem => theorem
+          | NONE => Tactical.TAC_PROOF (([definition], target), tactic)
       in
         (state_define state [definition], theorem)
       end
-    fun ordinary_candidates name =
-      let val occurs = Term.var_occurs name in
+    (* Term.var_occurs name, decided once per physically distinct node *)
+    fun occurrence name =
+      let
+        val known = new_table ()
+        fun occurs term =
+          if not (Term.is_comb term) then Term.var_occurs name term
+          else case SmtPointerTable.lookup known term of
+            SOME result => result
+          | NONE =>
+              let
+                val result =
+                  occurs (Term.rand term) orelse occurs (Term.rator term)
+              in SmtPointerTable.insert known term result; result end
+      in occurs end
+    fun ordinary_candidates (name, occurs) =
         List.map (fn residue => (name, residue))
           (List.filter (fn residue =>
             Type.compare (Term.type_of residue, Term.type_of name) = EQUAL
             andalso not (Term.aconv residue name) andalso not (occurs residue))
             (Portable.HOLSusp.force subterms))
-      end
-    fun equality_with_name name equation =
+    fun equality_with_name (name, occurs) equation =
       let val (left, right) = boolSyntax.dest_eq equation in
-        if Term.aconv left name andalso not (Term.var_occurs name right)
+        if Term.aconv left name andalso not (occurs right)
         then right
-        else if Term.aconv right name andalso not (Term.var_occurs name left)
+        else if Term.aconv right name andalso not (occurs left)
         then left
         else raise ERR "z3_intro_def_general" "equality has another name"
       end
-    fun conditional_candidate name =
+    fun conditional_candidate (name, occurs) =
       let
         val (first, second) = boolSyntax.dest_conj target
         val (first_guard, first_equality) = boolSyntax.dest_disj first
@@ -5664,14 +6082,16 @@ local
         val condition = boolSyntax.dest_neg first_guard
         val _ = Term.aconv condition second_guard orelse
           raise ERR "z3_intro_def_general" "conditional guards differ"
-        val then_value = equality_with_name name first_equality
-        val else_value = equality_with_name name second_equality
+        val then_value = equality_with_name (name, occurs) first_equality
+        val else_value = equality_with_name (name, occurs) second_equality
       in
         (name, boolSyntax.mk_cond (condition, then_value, else_value))
       end
     val candidates = List.concat (List.map (fn name =>
-      (conditional_candidate name :: ordinary_candidates name)
-      handle Feedback.HOL_ERR _ => ordinary_candidates name) names)
+      let val named = (name, occurrence name) in
+        (conditional_candidate named :: ordinary_candidates named)
+        handle Feedback.HOL_ERR _ => ordinary_candidates named
+      end) names)
   in
     Lib.tryfind prove_definition candidates
   end
@@ -5785,30 +6205,114 @@ local
   let
     val l_r_thms = List.map
       (fn thm => (boolSyntax.dest_eq (Thm.concl thm), thm)) thms
+    (* thm, an equation between left and right, as l = r; the ALPHA step
+       between an object and itself is left out *)
+    fun between (l, r) (left, right) thm =
+      let
+        val from_left = if Portable.pointer_eq (l, left) then NONE
+          else SOME (Thm.ALPHA l left)
+        val thm = if Portable.pointer_eq (right, r) then thm
+          else Thm.TRANS thm (Thm.ALPHA right r)
+      in
+        case from_left of
+          NONE => thm
+        | SOME alpha => Thm.TRANS alpha thm
+      end
     fun from_premise (l, r) =
       Lib.tryfind (fn ((l', r'), thm) =>
-        Thm.TRANS (Thm.ALPHA l l') (Thm.TRANS thm (Thm.ALPHA r' r))
-          handle Feedback.HOL_ERR _ =>
-            Thm.TRANS (Thm.ALPHA l r')
-              (Thm.TRANS (Thm.SYM thm) (Thm.ALPHA l' r))) l_r_thms
+        between (l, r) (l', r') thm
+          handle Feedback.HOL_ERR _ => Thm.SYM (between (r, l) (l', r') thm))
+        l_r_thms
+    (* A shared operand reaches the same pair of sides along many paths.
+       Once a step has decided more operand pairs than a small step does,
+       it asks whether its sides are shared enough for an exact memo to
+       pay; if so, each later operand pair is remembered by the physical
+       identity of its sides, with its theorem or error, else the walk
+       goes on as a tree walk.  Either costs O(min (tree, dag * dag)).
+       Operators are partial applications, shared only through the
+       applications that contain them, so they are decided where they are
+       met.  MK_COMB concludes about new applications of its sides; a
+       theorem used again is first restated about the given pair, which
+       compares only pointers. *)
+    val (l, r) = boolSyntax.dest_eq t
+    fun operand_pairs (l, r) =
+      if Portable.pointer_eq (l, r) orelse
+         not (Term.is_comb l andalso Term.is_comb r)
+      then []
+      else [(Term.rator l, Term.rator r), (Term.rand l, Term.rand r)]
+    val undecided = ref 64
+    val decided = ref NONE
     fun abs_equal (l, r) = abs_congruence make_equal (l, r)
     and comb_equal (l, r) =
       let
         val (l_op, l_arg) = Term.dest_comb l
         val (r_op, r_arg) = Term.dest_comb r
       in
-        Thm.MK_COMB (make_equal (l_op, r_op), make_equal (l_arg, r_arg))
+        (* The same operator or operand object is equal by ALPHA, which
+           is what equal would give it. *)
+        if Portable.pointer_eq (l_op, r_op) then
+          Thm.AP_TERM l_op (make_equal (l_arg, r_arg))
+        else if Portable.pointer_eq (l_arg, r_arg) then
+          Thm.AP_THM (equal congruence (l_op, r_op)) l_arg
+        else Thm.MK_COMB (equal congruence (l_op, r_op),
+          make_equal (l_arg, r_arg))
       end
-    and make_equal (l, r) =
-      Thm.ALPHA l r
-      handle Feedback.HOL_ERR _ => from_premise (l, r)
-      handle Feedback.HOL_ERR _ => abs_equal (l, r)
-      handle Feedback.HOL_ERR _ => comb_equal (l, r)
+    and congruence (l, r) =
+      (if Term.is_abs l andalso Term.is_abs r then
+         abs_equal (l, r) handle Feedback.HOL_ERR _ => comb_equal (l, r)
+       else comb_equal (l, r))
       handle Feedback.HOL_ERR _ => beta_equal (l, r)
       handle Feedback.HOL_ERR _ => eta_equal (l, r)
-    val (l, r) = boolSyntax.dest_eq t
+    and decided_congruence pair =
+      case !decided of
+        SOME table => remembered_congruence table pair
+      | NONE =>
+          if !undecided > 0 then
+            (undecided := !undecided - 1; congruence pair)
+          else if !undecided < 0 then congruence pair
+          else
+            (undecided := ~1;
+             if SmtPointerTable.shared_enough 8 operand_pairs
+                  (fn ((l, r), (l', r')) => Portable.pointer_eq (l, l')
+                     andalso Portable.pointer_eq (r, r')) [(l, r)]
+             then
+               decided := SOME (SmtPointerTable.new
+                 {hint = SmtReplayImport.pointer_bucket 4, initial = 31,
+                  ceiling = 4093})
+             else ();
+             decided_congruence pair)
+    and remembered_congruence table (l, r) =
+      let
+        val known = Option.getOpt (SmtPointerTable.lookup table l, [])
+        fun remember verdict =
+          SmtPointerTable.insert table l ((r, verdict) :: known)
+      in
+        case SmtPointerTable.peek known r of
+          SOME (Portable.PASS theorem) =>
+            let val (l', r') = boolSyntax.dest_eq (Thm.concl theorem) in
+              if Portable.pointer_eq (l, l') andalso
+                 Portable.pointer_eq (r, r') then theorem
+              else
+                let
+                  val theorem = Thm.EQ_MP
+                    (Thm.ALPHA (Thm.concl theorem) (boolSyntax.mk_eq (l, r)))
+                    theorem
+                in remember (Portable.PASS theorem); theorem end
+            end
+        | SOME (Portable.FAIL error) => raise error
+        | NONE =>
+            let val theorem = congruence (l, r)
+              handle error as Feedback.HOL_ERR _ =>
+                (remember (Portable.FAIL error); raise error)
+            in remember (Portable.PASS theorem); theorem end
+      end
+    and equal decide (l, r) =
+      Thm.ALPHA l r
+      handle Feedback.HOL_ERR _ => from_premise (l, r)
+      handle Feedback.HOL_ERR _ => decide (l, r)
+    and make_equal pair = equal decided_congruence pair
   in
-    make_equal (l, r)
+    equal congruence (l, r)
     handle Feedback.HOL_ERR _ =>
       (* Z3 also labels the injectivity of seq.unit followed by Char
          repacking as monotonicity.  The sequence characters in this schema
@@ -7732,11 +8236,16 @@ local
       SmtResource.or_else
         (fn () =>
           (let
-             (* E1(b): the general Bag prover fails loudly outside its
-                family. *)
+             (* E1(b): the general Bag prover, on its family.  The
+                ladder drops the error of a decline, so the family test
+                comes first and the prover's diagnostic, which prints the
+                whole term, is not built. *)
              val thm = rewrite_profile "bags" "rewrite(5)(bag)"
-               (SmtBagProve.bag_prove_with_admission
-                 (#datatype_admit state) arith_prove) t
+               (fn t =>
+                  if SmtBagProve.has_bag_encoding t then
+                    SmtBagProve.encoded_bag_prove_with_admission
+                      (#datatype_admit state) arith_prove t
+                  else raise ERR "z3_rewrite" "no bag encoding") t
            in
              (state_cache_thm state thm, thm)
            end
@@ -7744,11 +8253,15 @@ local
              (SmtResource.or_else
                 (fn () =>
                   let
-                    (* E1(b): the general Seq prover has an explicit family
-                       gate. *)
+                    (* E1(b): the general Seq prover, on its family,
+                       tested first as for bags. *)
                     val thm = rewrite_profile "sequences" "rewrite(6)(seq)"
-                      (SmtSeqProve.seq_prove_with_admission
-                        (#datatype_admit state)) t
+                      (fn t =>
+                         if SmtSeqProve.has_seq_type t then
+                           SmtSeqProve.typed_seq_prove_with_admission
+                             (#datatype_admit state) t
+                         else raise ERR "z3_rewrite" "no sequence operation")
+                      t
                   in
                     (state_cache_thm state thm, thm)
                   end)
@@ -7934,8 +8447,10 @@ local
       fun smt_rdiv_prove () =
         (* E1(a): proved normalization decides side-condition-closed rdiv. *)
         rewrite_profile "linear-real-division" "rewrite(19)(smt-rdiv)"
-          (simpLib.SIMP_PROVE (bossLib.srw_ss())
-            [HolSmtTheory.smt_rdiv_eq_div]) t
+          (fn t => rewrite_operand_law t
+             handle Feedback.HOL_ERR _ =>
+               simpLib.SIMP_PROVE (bossLib.srw_ss())
+                 [HolSmtTheory.smt_rdiv_eq_div] t) t
       val thm =
         (bv_rewrite_prove (rewrite_profile "bit-vectors")
            pre_bblast_skeleton state t
@@ -8305,15 +8820,10 @@ local
       else
         raise ERR "z3_skolem"
           "match produced a definition for a non-Z3 variable"
+    (* |- t = t[residue/redex], both sides copies of [t] made by SUBST. *)
+    fun substituted substs = Drule.SUBST_CONV (List.map definition substs) t t
     fun instantiate accumulated substs =
-      let
-        fun reverse {redex, residue} = redex |-> Thm.SYM residue
-        val conversion = Drule.SUBST_CONV
-          (List.map (reverse o definition) substs) t
-          (Thm.concl accumulated)
-      in
-        Thm.EQ_MP conversion accumulated
-      end
+      Thm.EQ_MP (Thm.SYM (substituted substs)) accumulated
     fun higher_order accumulated =
       let
         val rigid = HOLset.difference
@@ -8324,10 +8834,9 @@ local
           raise ERR "z3_skolem" "match instantiated a fixed type variable"
         (* Applied witnesses need lambda definitions.  Check their beta
            instance against the SELECT theorem before recording them. *)
-        val conversion = Drule.SUBST_CONV
-          (List.map definition substs) t t
         val conversion = Conv.CONV_RULE
-          (Conv.RAND_CONV (Conv.TOP_DEPTH_CONV Thm.BETA_CONV)) conversion
+          (Conv.RAND_CONV (Conv.TOP_DEPTH_CONV Thm.BETA_CONV))
+          (substituted substs)
         val accumulated = Conv.CONV_RULE
           (Conv.TOP_DEPTH_CONV Thm.BETA_CONV) accumulated
       in
@@ -8364,6 +8873,8 @@ local
             end
       end
     val thm = peel lhs (Thm.REFL lhs)
+    (* Restated on [t]: later steps compare [t]'s objects, not a copy. *)
+    val thm = Thm.EQ_MP (Thm.ALPHA (Thm.concl thm) t) thm
     val asl = Thm.hyp thm
   in
     (state_define state asl, thm)

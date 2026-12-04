@@ -1303,40 +1303,41 @@ struct
     else
       unsupported t
 
+  fun typed_seq_prove t =
+    SmtResource.with_resource_step_time "Sequence" "seq" (fn () =>
+    let
+      val _ = SmtResource.check_nodes "seq"
+        SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes t
+      val _ = admit t
+    in
+      (* Recursive replacement has its own checked driver. Do not first
+         spend the same Work on generic unit/append rungs that lack its
+         defining laws, only to rediscover the same suffixes there. *)
+      SmtResource.or_else (fn () =>
+        if mentions (named "HolSmt" ["smt_seq_replace_all"]) t then
+          ground_replace_all_prove t
+        else raise ERR "seq_prove" "not a replacement") (fn () =>
+      SmtResource.or_else (fn () => nth_unit_prove t) (fn () =>
+      SmtResource.or_else
+        (fn () => Profile.profile_with_exn_name
+          "seq(0)(nth-boundary)" nth_boundary_prove t)
+        (fn () =>
+      SmtResource.or_else (fn () => nth_decomposition_prove t) (fn () =>
+      SmtResource.or_else (fn () => concat_length_prove t) (fn () =>
+      SmtResource.or_else (fn () => unit_empty_prove t) (fn () =>
+      SmtResource.or_else (fn () => access_prove t) (fn () =>
+      SmtResource.or_else
+        (fn () => prefix_suffix_contains_prove t) (fn () =>
+      SmtResource.or_else (fn () => indexof_replace_prove t) (fn () =>
+      SmtResource.or_else (fn () => update_reverse_prove t)
+        (fn () => unsupported t))))))))))
+    end) ()
+
   fun seq_prove t =
-    if not (has_seq_type t) then
-      unsupported t
-    else
-      SmtResource.with_resource_step_time "Sequence" "seq" (fn () =>
-      let
-        val _ = SmtResource.check_nodes "seq"
-          SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes t
-        val _ = admit t
-      in
-        (* Recursive replacement has its own checked driver. Do not first
-           spend the same Work on generic unit/append rungs that lack its
-           defining laws, only to rediscover the same suffixes there. *)
-        SmtResource.or_else (fn () =>
-          if mentions (named "HolSmt" ["smt_seq_replace_all"]) t then
-            ground_replace_all_prove t
-          else raise ERR "seq_prove" "not a replacement") (fn () =>
-        SmtResource.or_else (fn () => nth_unit_prove t) (fn () =>
-        SmtResource.or_else
-          (fn () => Profile.profile_with_exn_name
-            "seq(0)(nth-boundary)" nth_boundary_prove t)
-          (fn () =>
-        SmtResource.or_else (fn () => nth_decomposition_prove t) (fn () =>
-        SmtResource.or_else (fn () => concat_length_prove t) (fn () =>
-        SmtResource.or_else (fn () => unit_empty_prove t) (fn () =>
-        SmtResource.or_else (fn () => access_prove t) (fn () =>
-        SmtResource.or_else
-          (fn () => prefix_suffix_contains_prove t) (fn () =>
-        SmtResource.or_else (fn () => indexof_replace_prove t) (fn () =>
-        SmtResource.or_else (fn () => update_reverse_prove t)
-          (fn () => unsupported t))))))))))
-      end) ()
+    if not (has_seq_type t) then unsupported t else typed_seq_prove t
   in
-    {prove=protect seq_prove,contextual=fn context =>
+    {prove=protect seq_prove,typed=protect typed_seq_prove,
+     contextual=fn context =>
        protect (seq_contextual_prove context),
      concat_length=protect concat_length_prove,
      unit_empty=protect unit_empty_prove,access=protect access_prove,
@@ -1349,6 +1350,8 @@ struct
     (SmtReplayArithmetic.new_term_check
       {limit=SmtResource.max_bv_replay_term_nodes,observe=fn () => ()})
   fun seq_prove_with_admission admit = #prove (checked_procedures admit)
+  fun typed_seq_prove_with_admission admit =
+    #typed (checked_procedures admit)
   fun seq_contextual_prove_with_admission admit =
     #contextual (checked_procedures admit)
   fun seq_prove t = #prove (default ()) t

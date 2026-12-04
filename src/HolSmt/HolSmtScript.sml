@@ -3680,6 +3680,16 @@ Proof
   rw [] >> metis_tac [pred_setTheory.SPECIFICATION, pred_setTheory.IN_DELETE]
 QED
 
+(* Z3 intro-def of a conditional: the definition's four clauses
+   (Z3_ProofReplay) *)
+Theorem z3_intro_def_cond:
+  !k c a b. (k = if c then a else b) ==>
+            (~c \/ (k = a)) /\ (~c \/ (a = k)) /\ (c \/ (k = b)) /\
+            (c \/ (b = k))
+Proof
+  rpt gen_tac >> Cases_on `c` >> SIMP_TAC bool_ss [EQ_SYM_EQ]
+QED
+
 (* Word rewrites (Library) *)
 Theorem WORD_BIT_EXTRACT =
   simpLib.SIMP_PROVE (bossLib.std_ss ++ wordsLib.WORD_BIT_EQ_ss)

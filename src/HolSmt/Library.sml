@@ -1253,7 +1253,79 @@ struct
             in Thm.TRANS (#bridge original) restored end
         end
 
-      fun normalize remaining term =
+      (* SUBST_CONV's binder-free substitution, proved by congruence over
+         the input's sharing: the result keeps that sharing, where kernel
+         substitution returns a tree.  Applications are remembered where
+         they are operands, except a leaf applied to one or two leaves,
+         which costs less to prove again than to look up; an operator is
+         reached only through its application.  A forgotten entry costs a
+         walk that the bounded tree size of the input already admits.  The
+         last definition of a variable wins, as in SUBST_CONV.  Unchanged
+         input gives its reflexivity, as SUBST_CONV followed by the
+         identity check below does.  Most inputs need few entries, which a
+         table of one bucket holds without hashing.  Each definition
+         records whether its residue was inserted and, once asked, whether
+         that residue mentions a defined variable. *)
+      val defined = Susp.delay (fn () =>
+        HOLset.addList (Term.empty_tmset, List.map #redex theta))
+      val residues = Susp.delay (fn () => List.foldl
+        (fn ({redex, residue}, map) =>
+          Redblackmap.insert (map, redex, (residue, ref false,
+            Susp.delay (fn () => HOLset.isEmpty (HOLset.intersection
+              (Susp.force defined, SmtReplayImport.FVL_dag
+                [boolSyntax.rhs (Thm.concl residue)] Term.empty_tmset))))))
+        (Redblackmap.mkDict Term.compare) theta)
+      (* The output of a binder-free substitution has no defined variable
+         left when no residue it inserted mentions one. *)
+      fun settled () =
+        Redblackmap.all (fn (_, inserted, closed) =>
+          not (!inserted) orelse Susp.force closed) (Susp.force residues)
+      fun substitution root =
+        let
+          val memo = SmtPointerTable.new
+            {hint = fn 1 => (fn _ => 0)
+                     | size => SmtReplayImport.pointer_bucket 2 size,
+             initial = 1, ceiling = 4093}
+          fun leaf term =
+            if Term.is_var term then
+              case Redblackmap.peek (Susp.force residues, term) of
+                SOME (residue, inserted, _) =>
+                  (inserted := true; SOME residue)
+              | NONE => NONE
+            else NONE
+          fun leaves term =
+            not (Term.is_comb (Term.rand term)) andalso
+            let val function = Term.rator term in
+              not (Term.is_comb function) orelse
+              not (Term.is_comb (Term.rand function) orelse
+                   Term.is_comb (Term.rator function))
+            end
+          fun operand term =
+            if Term.is_comb term then
+              if leaves term then application term
+              else SmtPointerTable.remember memo application term
+            else leaf term
+          and operator term =
+            if Term.is_comb term then application term else leaf term
+          and application term =
+            let val (function, argument) = Term.dest_comb term in
+              case (operator function, operand argument) of
+                (NONE, NONE) => NONE
+              | (SOME function, NONE) => SOME (Thm.AP_THM function argument)
+              | (NONE, SOME argument) => SOME (Thm.AP_TERM function argument)
+              | (SOME function, SOME argument) =>
+                  SOME (Thm.MK_COMB (function, argument))
+            end
+        in
+          case operand root of
+            NONE => Thm.REFL root
+          | SOME theorem => Thm.TRANS
+              (Thm.ALPHA root (boolSyntax.lhs (Thm.concl theorem))) theorem
+        end
+
+      (* [closed]: [term] is such an output, so its substitution is
+         reflexive. *)
+      fun normalize remaining closed term =
         let
           val has_binder = ref false
           (* Observe the existing raw-size pass, without a second scan of
@@ -1273,18 +1345,22 @@ struct
                   raise error "cyclic definition expansion"
                 else graph_conversion true term
               else let
-                val step = Drule.SUBST_CONV theta term term
+                val step = if !has_binder then
+                    Drule.SUBST_CONV theta term term
+                  else if closed then Thm.REFL term
+                  else substitution term
                 val right = boolSyntax.rhs (Thm.concl step)
               in
                 if Term.aconv term right then Thm.REFL term
                 else if remaining = 0 then
                   raise error "cyclic definition expansion"
-                else Thm.TRANS step (normalize (remaining - 1) right)
+                else Thm.TRANS step (normalize (remaining - 1)
+                  (not (!has_binder) andalso settled ()) right)
               end
         end
     in
       if List.null definitions then Thm.REFL target
-      else normalize definition_count target
+      else normalize definition_count false target
     end
   end
 
