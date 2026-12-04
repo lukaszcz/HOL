@@ -184,17 +184,6 @@ fun run_depths base_cs initial_depth next_depth goal ctxt =
 fun CS_BLAST_DEPTH_TAC cs depth goal ctxt =
   run_depths cs (SOME depth) (fn _ => NONE) goal ctxt
 
-fun CS_BLAST_DEPTH_BUDGETED budget base_cs depth goal ctxt =
-  let
-    val cs = add_blast_selims base_cs
-    fun accept proof =
-      case blastReconstruct.reconstructWith ctxt cs goal proof of
-          SOME tactic_result => tactic_result
-        | NONE => raise blastSearch.PROOF_FAILED
-  in
-    blastSearch.searchGoalBudgetedForReplay ctxt budget cs depth goal accept
-  end
-
 fun CS_BLAST_DEPTH_RESUMABLE budget base_cs depth goal ctxt =
   let
     val cs = add_blast_selims base_cs

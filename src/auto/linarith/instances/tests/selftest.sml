@@ -204,47 +204,31 @@ val abs_iy_eq_iy =
 val pruned_abs_goal =
   boolSyntax.mk_disj (abs_ix_eq_ix, abs_iy_eq_iy)
 
-fun same_search_stats
-      ({nodes = nodes1, refutations = refutations1,
-        disjunction_splits = disjunction_splits1,
-        operator_splits = operator_splits1,
-        augmentations = augmentations1} : linarithLib.search_stats)
-      ({nodes = nodes2, refutations = refutations2,
-        disjunction_splits = disjunction_splits2,
-        operator_splits = operator_splits2,
-        augmentations = augmentations2} : linarithLib.search_stats) =
-  nodes1 = nodes2 andalso refutations1 = refutations2 andalso
-  disjunction_splits1 = disjunction_splits2 andalso
-  operator_splits1 = operator_splits2 andalso
-  augmentations1 = augmentations2
-
-fun run_pruned_abs () =
+(* Search nodes are charged as applications, so the usage of a proof
+   measures the split tree its search explored. *)
+fun proof_applications statement =
   let
-    val closed =
-      valid_closes (linarithLib.LINARITH_TAC [])
-        ([ileq i0 ix], pruned_abs_goal)
+    val funded = searchBudget.unbounded ()
   in
-    (closed, linarithLib.last_search_stats ())
+    case linarithLib.LINARITH_PROVE_BUDGETED_IN (Context.snapshot ())
+           funded statement of
+        linarithLib.LinarithProved _ =>
+          SOME (#applications (searchBudget.usage funded))
+      | _ => NONE
   end
-
-fun expected_pruned_stats
-      ({nodes, refutations, disjunction_splits,
-        operator_splits, augmentations} : linarithLib.search_stats) =
-  nodes = 4 andalso refutations = 1 andalso
-  disjunction_splits = 1 andalso operator_splits = 1 andalso
-  augmentations = 0
 
 val _ =
   check
     ("an inconsistent ABS branch is pruned before a later split",
      fn () =>
        let
-         val (closed1, stats1) = run_pruned_abs ()
-         val (closed2, stats2) = run_pruned_abs ()
+         val statement = boolSyntax.mk_imp (ileq i0 ix, pruned_abs_goal)
+         val first = proof_applications statement
        in
-         closed1 andalso closed2 andalso
-         same_search_stats stats1 stats2 andalso
-         expected_pruned_stats stats1
+         valid_closes (linarithLib.LINARITH_TAC [])
+           ([ileq i0 ix], pruned_abs_goal) andalso
+         first = proof_applications statement andalso
+         first = SOME 11
        end)
 
 val _ =
@@ -261,13 +245,6 @@ val nine_abs_recurrence =
     x9 = ABS x8 - x7 ==> x10 = ABS x9 - x8 ==>
     x11 = ABS x10 - x9 ==> x1 = x10 /\ x2 = (x11 : int)``
 
-fun expected_recurrence_stats
-      ({nodes, refutations, disjunction_splits,
-        operator_splits, augmentations} : linarithLib.search_stats) =
-  nodes = 363 andalso refutations = 243 andalso
-  disjunction_splits = 121 andalso operator_splits = 120 andalso
-  augmentations = 0
-
 val _ =
   check
     ("nine-step ABS recurrence has a stable pruned search size",
@@ -278,7 +255,7 @@ val _ =
              ([], nine_abs_recurrence)
        in
          closed andalso
-         expected_recurrence_stats (linarithLib.last_search_stats ())
+         proof_applications nine_abs_recurrence = SOME 11513
        end)
 
 val imod3 = intSyntax.mk_mod (ix, i3)
@@ -751,8 +728,9 @@ val _ =
          val instance_count =
            List.length (linarithData.all_instances ())
          val injection_count =
-           List.length (linarithData.injections ())
-         val old_injections = linarithData.injections ()
+           List.length (linarithData.derived_injections ())
+         val old_injections =
+           map #injection (linarithData.derived_injections ())
          val warnings = ref ([] : string list)
          val saved = !Feedback.WARNING_outstream
          val _ =
@@ -772,7 +750,7 @@ val _ =
            (String.isSubstring "replacing the linarith instance")
            (!warnings) andalso
          instance_count = List.length (linarithData.all_instances ()) andalso
-         injection_count = List.length (linarithData.injections ())
+         injection_count = List.length (linarithData.derived_injections ())
        end)
 
 fun neq tm = boolSyntax.mk_neg tm

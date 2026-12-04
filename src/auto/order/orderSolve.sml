@@ -755,22 +755,7 @@ fun prove_with theorems term =
   prove_using (orderData.contexts_unmetered theorems)
     theorems term
 
-datatype budget_outcome =
-    OrderProved of thm
-  | OrderExhausted
-  | OrderLimitReached of
-      {kind : searchBudget.kind, usage : searchBudget.usage}
-
 fun prove_using_budgeted budget =
   prove_using_with (budget_work budget)
-
-fun prove_with_budget budget theorems term =
-  (case prove_using_budgeted budget
-          (orderData.contexts (searchBudget.charger budget) theorems)
-          theorems term of
-       SOME theorem => OrderProved theorem
-     | NONE => OrderExhausted)
-  handle searchBudget.LimitReached (kind, usage) =>
-    OrderLimitReached {kind = kind, usage = usage}
 
 end

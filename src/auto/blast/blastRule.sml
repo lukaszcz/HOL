@@ -319,8 +319,6 @@ fun translatorMeasured checkpoint
       from 0 (Redblackmap.mkDict Term.compare) hol_term
   end
 
-fun translator fields = translatorMeasured (fn () => ()) fields
-
 (* [IN] is a boolTheory constant, [IN = \x f. f x], so [x IN P] and [P x] are
    one proposition.  A tableau cannot re-derive the crossing the way the
    classical engine does -- it compares pterms it has already built -- so the
@@ -347,7 +345,7 @@ fun crossed_with is_hole tm =
 fun crossed tm = crossed_with (fn _ => false) tm
 
 fun fromGoalTerm tm =
-  translator
+  translatorMeasured (fn () => ())
     {rigid_types = true, goal_frees = true, rule_vars = []} tm
 
 fun initialBranchMeasured checkpoint (assumptions, conclusion) =
@@ -1357,12 +1355,5 @@ fun rotatePremises index
                hidden_assumptions = rotate index hidden_assumptions}
           end
       | _ => NONE
-
-fun replayTheorem
-      ({origin = Stored {is_elim, theorem}, ...} : tableau_rule) dup =
-      if dup andalso is_elim then
-        SOME (clasetRules.REV_DUP_ELIM_RULE theorem)
-      else SOME theorem
-  | replayTheorem _ _ = NONE
 
 end

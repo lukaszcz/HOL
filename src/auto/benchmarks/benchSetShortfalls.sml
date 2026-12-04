@@ -8,10 +8,7 @@ struct
    searching when the budget expires, so its classification is the
    family it belongs to rather than an observed residual. *)
 
-val over_budget =
-  ["set_L1607_Pow_insert",
-   "set_L1847_is_singleton_the_elem",
-   "set_L1610_Pow_Compl"]
+val over_budget = ["set_L1847_is_singleton_the_elem"]
 
 fun record note id : benchLib.shortfall =
   {id = id, cause = benchLib.EngineLimitation, date = "2026-08-28",

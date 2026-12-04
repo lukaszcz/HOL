@@ -25,7 +25,9 @@ them by `f` is undone when the claset is next brought up to date with
 
 ### Failure
 
-Raises any exception `f` raises, where `f` is applied.
+Raises any exception `f` raises when it is applied at the call. When `f`
+is applied at the first use of the claset and raises, a warning reports
+the exception and the update is dropped.
 
 ### Example
 

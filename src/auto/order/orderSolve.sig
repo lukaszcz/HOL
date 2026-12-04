@@ -19,20 +19,11 @@ sig
      reads node_limit afresh. *)
   val prepare_using : orderData.context list -> thm list -> term -> thm
 
-  datatype budget_outcome =
-      OrderProved of thm
-    | OrderExhausted
-    | OrderLimitReached of
-        {kind : searchBudget.kind, usage : searchBudget.usage}
-
-  (* A per-invocation budget bounds fact and graph scans, derived order
-     steps and normalization, in place of node_limit, which caps only the
-     unbudgeted entries above. *)
-  val prove_with_budget :
-    searchBudget.budget -> thm list -> term -> budget_outcome
   (* Reuse a reducer's already derived order contexts while charging its
-     invocation for the search and reconstruction work.  NONE when no
-     context decides the term; a work cutoff raises
+     invocation for the search and reconstruction work.  The budget
+     bounds graph scans, derived order steps and normalization, in place
+     of node_limit, which caps only the unbudgeted entries above.  NONE
+     when no context decides the term; a work cutoff raises
      searchBudget.LimitReached. *)
   val prove_using_budgeted :
     searchBudget.budget -> orderData.context list -> thm list -> term ->

@@ -125,54 +125,6 @@ fun generalise_parameters checkpoint th =
     if List.null rigid then th else GENL rigid th
   end
 
-(* Conclusion atomisation (see [atomise_conclusion] in the signature).
-   Example: HOL4's [option_induction] is
-   [P NONE /\ (!a. P (SOME a)) ==> !x. P x], where Isabelle's
-   [option.induct] concludes [?P ?option]; read as a rule, the binder makes
-   the index a universal formula that no atomic goal meets. *)
-
-fun undisch_spine checkpoint th =
-  (checkpoint ();
-   case total dest_imp_only (concl th) of
-       NONE => ([], th)
-     | SOME (prem, _) =>
-         let val (rest, core) = undisch_spine checkpoint (undisch th)
-         in (prem :: rest, core) end)
-
-(* [th] carries no outer binder; the result is the same rule with every
-   conclusion binder specialized, and the variables it took. *)
-fun atomise_body checkpoint th =
-  let
-    fun step th taken =
-      let
-        val _ = checkpoint ()
-        val (prems, core) = undisch_spine checkpoint th
-      in
-        if not (is_forall (concl core)) then (th, List.rev taken)
-        else
-          let
-            val (bound, _) = strip_forall (concl core)
-            val avoids = free_varsl (concl th :: hyp th) @ taken
-            fun freshen _ [] = []
-              | freshen avoid (variable :: rest) =
-                  let
-                    val _ = checkpoint ()
-                    val variable' = variant avoid variable
-                  in
-                    variable' :: freshen (variable' :: avoid) rest
-                  end
-            val fresh = freshen avoids bound
-            val atom = Drule.SPECL fresh core
-            val restored =
-              List.foldr (fn (prem, th') => DISCH prem th') atom prems
-          in
-            step restored (List.rev fresh @ taken)
-          end
-      end
-  in
-    step th []
-  end
-
 fun canonical_rule_with checkpoint exemption th0 =
   let
     val th = generalise_parameters checkpoint th0
@@ -190,23 +142,6 @@ fun canonical_rule_with checkpoint exemption th0 =
       in
         GENL vars' body'
       end
-  end
-
-(* The binder belongs to the conclusion alone, so no premise mentions it,
-   and taking it as one of the rule's own binders is the same rule with the
-   subject a pattern variable.  A conclusion the move exposes as an
-   implication becomes one more premise, as it is in the source. *)
-fun atomise_conclusion_with checkpoint th =
-  let
-    val _ = checkpoint ()
-    val (vars, _) = strip_forall (concl th)
-    val vars' = fresh_forall_vars_with checkpoint th vars
-    val _ = checkpoint ()
-    val body = Drule.SPECL vars' th
-    val (atomised, subjects) = atomise_body checkpoint body
-    val _ = checkpoint ()
-  in
-    GENL (vars' @ subjects) atomised
   end
 
 fun canonical_rule_of_with checkpoint kind =
@@ -232,18 +167,12 @@ val no_checkpoint = listUtil.no_checkpoint
 fun fresh_forall_vars th vars =
   fresh_forall_vars_with no_checkpoint th vars
 
-val atomise_conclusion = atomise_conclusion_with no_checkpoint
-
 val canonical_rule = canonical_rule_of_with no_checkpoint Intro
 
 fun canonical_rule_of kind = canonical_rule_of_with no_checkpoint kind
 
-fun canonical_form th = form_of no_checkpoint (canonical_rule th)
-
 fun canonical_form_of kind th =
   canonical_form_of_measured no_checkpoint kind th
-
-fun rule_premises_of kind th = #prems (canonical_form_of kind th)
 
 fun kind_name Intro = "introduction"
   | kind_name Elim = "elimination"
@@ -264,8 +193,6 @@ fun rule_index_of (Intro | Norm) (form : canonical) = #concl form
       (case #prems form of
           [] => illformed_rule "rule_index" kind
         | prems => List.last prems)
-
-fun rule_index kind th = rule_index_of kind (canonical_form_of kind th)
 
 (* The derived rules below operate on this outer spine only.  In
    particular, a premise such as !x. P x ==> q is always one premise. *)
@@ -643,9 +570,6 @@ fun candidate_order_measured checkpoint candidates =
     (fn ((tag1, _), (tag2, _)) =>
        (checkpoint (); compare_tag (tag1, tag2)))
     candidates
-
-fun candidate_order candidates =
-  candidate_order_measured no_checkpoint candidates
 
 fun same_kind ({kind = kind1, safe = safe1, ...} : rulespec)
               ({kind = kind2, safe = safe2, ...} : rulespec) =

@@ -148,7 +148,6 @@ sig
      asked about the head of every application decomposition meets, and
      injection_for about every factor whose type it has to restore. *)
   val register_injection : linarith_injection -> unit
-  val injections : unit -> linarith_injection list
   val injection_for : hol_type -> hol_type -> linarith_injection option
   val injection_by_const : term -> linarith_injection option
 
@@ -179,7 +178,6 @@ sig
   val arith_facts_of : Context.t -> thm list
   val arith_split_thms_of : Context.t -> thm list
   val arith_facts : unit -> thm list
-  val arith_split_thms : unit -> thm list
   (* The name may be a bare theorem name, a "Thy.Name" qualification or
      the stored "Thy$Name" key.  A bare name is resolved against the
      current theory here, where the retraction is written, so that the

@@ -3,6 +3,10 @@ open HolKernel testutils autoSeedTheory simpLib
 val _ = intLinarith.instance
 val _ = Theory.new_theory "seedCollectionSelftest"
 
+(* The theorems each collection's fragment rewrites with. *)
+fun algebra_rewrites () = frag_rewrites (seedCollections.algebra_ss ())
+fun field_rewrites () = frag_rewrites (seedCollections.field_ss ())
+
 fun check (name, predicate) =
   (tprint name;
    if predicate () then OK () else die "failed")
@@ -48,7 +52,7 @@ val _ =
   check
     ("seed collections expose usable stateful fragments",
      fn () =>
-       not (null (seedCollections.algebra_rewrites ())) andalso
+       not (null (algebra_rewrites ())) andalso
        (ignore (seedCollections.algebra_ss ()); true) andalso
        (ignore (seedCollections.field_ss ()); true))
 
@@ -204,9 +208,8 @@ fun is_seed name =
 
 fun is_typebase name = starts_with "__claset_tyinfo_" name
 
-fun same_decl
-      ({spec = left_spec, thm = left_thm, ...} : clasetLib.aesop_rule)
-      ({spec = right_spec, thm = right_thm, ...} : clasetLib.aesop_rule) =
+fun same_decl (left_spec : clasetRules.rulespec, (_, left_thm))
+      (right_spec : clasetRules.rulespec, (_, right_thm)) =
   #kind left_spec = #kind right_spec andalso
   #safe left_spec = #safe right_spec andalso
   aconv (concl left_thm) (concl right_thm)
@@ -216,9 +219,9 @@ val _ =
     ("seed declarations do not duplicate TypeBase contributions",
      fn () =>
        let
-         val rules = clasetLib.all_rules (clasetLib.the_claset ())
-         val seeds = List.filter (is_seed o #name) rules
-         val typebase = List.filter (is_typebase o #name) rules
+         val rules = clasetLib.rules_of (clasetLib.the_claset ())
+         val seeds = List.filter (is_seed o #1 o #2) rules
+         val typebase = List.filter (is_typebase o #1 o #2) rules
        in
          not
            (List.exists
@@ -227,7 +230,7 @@ val _ =
        end)
 
 fun rule_names () =
-  map #name (clasetLib.all_rules (clasetLib.the_claset ()))
+  map (#1 o #2) (clasetLib.rules_of (clasetLib.the_claset ()))
 
 val _ =
   check
@@ -235,15 +238,15 @@ val _ =
      fn () =>
        let
          val rules_before = rule_names ()
-         val algebra_before = length (seedCollections.algebra_rewrites ())
-         val field_before = length (seedCollections.field_rewrites ())
+         val algebra_before = length (algebra_rewrites ())
+         val field_before = length (field_rewrites ())
          val split_before = length (splitLib.split_thms ())
          val _ = Theory.load_complete "autoSeed"
          val _ = Theory.load_complete "autoSeed"
        in
          rules_before = rule_names () andalso
-         algebra_before = length (seedCollections.algebra_rewrites ()) andalso
-         field_before = length (seedCollections.field_rewrites ()) andalso
+         algebra_before = length (algebra_rewrites ()) andalso
+         field_before = length (field_rewrites ()) andalso
          split_before = length (splitLib.split_thms ())
        end)
 
@@ -453,10 +456,10 @@ val _ =
              added andalso length (rewrites ()) = prior_count
            end
        in
-         roundtrip "algebra_simps" seedCollections.algebra_rewrites
+         roundtrip "algebra_simps" algebra_rewrites
            seedCollections.remove_algebra_simps
            "ALGEBRA_COLLECTION_ROUNDTRIP" boolTheory.AND_CLAUSES andalso
-         roundtrip "field_simps" seedCollections.field_rewrites
+         roundtrip "field_simps" field_rewrites
            seedCollections.remove_field_simps
            "FIELD_COLLECTION_ROUNDTRIP" boolTheory.OR_CLAUSES
        end)
@@ -492,14 +495,14 @@ val _ =
     ("collection removal updates both stateful fragments",
      fn () =>
        let
-         val algebra_before = length (seedCollections.algebra_rewrites ())
-         val field_before = length (seedCollections.field_rewrites ())
+         val algebra_before = length (algebra_rewrites ())
+         val field_before = length (field_rewrites ())
          val _ = seedCollections.remove_algebra_simps
            "arithmeticAutoSeed.ADD_ASSOC_ALGEBRA"
          val _ = seedCollections.remove_field_simps
            "realAutoSeed.REAL_INV_1OVER_FIELD"
-         val algebra_after = length (seedCollections.algebra_rewrites ())
-         val field_after = length (seedCollections.field_rewrites ())
+         val algebra_after = length (algebra_rewrites ())
+         val field_after = length (field_rewrites ())
        in
          algebra_after + 1 = algebra_before andalso
          field_after + 1 = field_before andalso

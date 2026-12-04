@@ -16,6 +16,23 @@ fun proves tm = (ORDER_PROVE tm; true) handle Feedback.HOL_ERR _ => false
 
 fun refuses tm = not (proves tm)
 
+(* One budgeted proof attempt from the given facts, its work charged to
+   the budget throughout. *)
+datatype budget_outcome =
+    OrderProved of thm
+  | OrderExhausted
+  | OrderLimitReached of
+      {kind : searchBudget.kind, usage : searchBudget.usage}
+
+fun prove_with_budget budget theorems term =
+  (case orderSolve.prove_using_budgeted budget
+          (orderData.contexts (searchBudget.charger budget) theorems)
+          theorems term of
+       SOME theorem => OrderProved theorem
+     | NONE => OrderExhausted)
+  handle searchBudget.LimitReached (kind, usage) =>
+    OrderLimitReached {kind = kind, usage = usage}
+
 val _ =
   check
     ("a chain of weak steps closes on transitivity alone",
@@ -268,8 +285,11 @@ val _ =
            searchBudget.create
              {applications = SOME 4, candidates = NONE, normalization = NONE}
          val cut_on_cached_rule =
-           (ignore (orderData.facts_of_all (searchBudget.charger limited)
-              context facts); false)
+           (ignore
+              (List.map
+                 (orderData.facts_of (searchBudget.charger limited) context)
+                 facts);
+            false)
            handle searchBudget.LimitReached (searchBudget.Application, usage) =>
              #applications usage = 4 andalso #candidates usage = 3
        in
@@ -351,9 +371,9 @@ val _ =
            (fn fact =>
              List.exists (Term.aconv (Thm.concl fact)) (Thm.hyp ordinary))
            later andalso
-         (case orderSolve.prove_with_budget
+         (case prove_with_budget
                  (searchBudget.unbounded ()) facts target of
-              orderSolve.OrderProved metered => same_hypotheses metered
+              OrderProved metered => same_hypotheses metered
             | _ => false)
        end)
 
@@ -382,9 +402,9 @@ val _ =
          andalso List.all
            (fn tm => List.exists (Term.aconv tm) (Thm.hyp ordinary)) support
          andalso
-         (case orderSolve.prove_with_budget
+         (case prove_with_budget
                  (searchBudget.unbounded ()) theorems target of
-              orderSolve.OrderProved metered => same_hypotheses metered
+              OrderProved metered => same_hypotheses metered
             | _ => false)
        end)
 
@@ -448,9 +468,9 @@ val _ =
          Term.aconv (Thm.concl ordinary) target andalso
          List.exists (Term.aconv (Thm.concl (List.last distinctions)))
            (Thm.hyp ordinary) andalso
-         (case orderSolve.prove_with_budget
+         (case prove_with_budget
                  (searchBudget.unbounded ()) facts target of
-              orderSolve.OrderProved metered => same_hypotheses metered
+              OrderProved metered => same_hypotheses metered
             | _ => false)
        end)
 
@@ -531,12 +551,12 @@ val _ =
   check
     ("a budgeted invocation proves beyond the unbudgeted graph cap",
      fn () =>
-       case orderSolve.prove_with_budget
+       case prove_with_budget
               (long_budget
                 {candidates = NONE, applications = NONE,
                  normalization = NONE})
               long_order_facts long_order_target of
-           orderSolve.OrderProved theorem =>
+           OrderProved theorem =>
              Term.aconv (Thm.concl theorem) long_order_target andalso
              List.length (Thm.hyp theorem) =
                List.length long_order_facts andalso
@@ -551,12 +571,12 @@ val _ =
   check
     ("candidate exhaustion is reported with its usage",
      fn () =>
-       case orderSolve.prove_with_budget
+       case prove_with_budget
               (long_budget
                 {candidates = SOME 0, applications = NONE,
                  normalization = NONE})
               long_order_facts long_order_target of
-           orderSolve.OrderLimitReached
+           OrderLimitReached
              {kind = searchBudget.Candidate, usage} =>
                #candidates usage = 0
          | _ => false)
@@ -565,12 +585,12 @@ val _ =
   check
     ("application exhaustion is distinct from candidate exhaustion",
      fn () =>
-       case orderSolve.prove_with_budget
+       case prove_with_budget
               (long_budget
                 {candidates = NONE, applications = SOME 0,
                  normalization = NONE})
               long_order_facts long_order_target of
-           orderSolve.OrderLimitReached
+           OrderLimitReached
              {kind = searchBudget.Application, usage} =>
                #applications usage = 0 andalso #candidates usage > 0
          | _ => false)
@@ -579,12 +599,12 @@ val _ =
   check
     ("normalization exhaustion is reported before work starts",
      fn () =>
-       case orderSolve.prove_with_budget
+       case prove_with_budget
               (long_budget
                 {candidates = NONE, applications = NONE,
                  normalization = SOME 0})
               long_order_facts long_order_target of
-           orderSolve.OrderLimitReached
+           OrderLimitReached
              {kind = searchBudget.Normalization, usage} =>
                #normalization usage = 0
          | _ => false)
@@ -593,9 +613,9 @@ val _ =
   check
     ("a budgeted search distinguishes exhaustion from its limits",
      fn () =>
-       case orderSolve.prove_with_budget
+       case prove_with_budget
               (searchBudget.unbounded ()) [] long_order_target of
-           orderSolve.OrderExhausted => true
+           OrderExhausted => true
          | _ => false)
 
 val _ =
@@ -615,9 +635,9 @@ val _ =
              {candidates = NONE, applications = NONE,
               normalization = SOME 3}
        in
-         case orderSolve.prove_with_budget budget
+         case prove_with_budget budget
                 (irrelevant @ long_order_facts) long_order_target of
-             orderSolve.OrderLimitReached
+             OrderLimitReached
                {kind = searchBudget.Normalization, usage} =>
                  #normalization usage = 3 andalso
                  #candidates usage < 80
@@ -633,14 +653,14 @@ val _ =
          val facts = List.take (long_order_facts, 4)
          val target = long_order_edge 0 3
          val _ = searchBudget.charge budget searchBudget.Candidate
-         val first = orderSolve.prove_with_budget budget facts target
+         val first = prove_with_budget budget facts target
          val first_usage = searchBudget.usage budget
-         val second = orderSolve.prove_with_budget budget facts target
+         val second = prove_with_budget budget facts target
          val second_usage = searchBudget.usage budget
        in
          (case (first, second) of
-              (orderSolve.OrderProved left,
-               orderSolve.OrderProved right) =>
+              (OrderProved left,
+               OrderProved right) =>
                 Term.aconv (Thm.concl left) target andalso
                 Term.aconv (Thm.concl right) target
             | _ => false) andalso

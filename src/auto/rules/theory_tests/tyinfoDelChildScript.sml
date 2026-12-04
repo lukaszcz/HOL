@@ -27,7 +27,10 @@ val _ =
   if not (List.exists (fn (_, (name, _)) => name = stem ^ "inject_0_intro")
             (rules_of cs))
   then fail "the injectivity rule is missing"
-  else if not (List.exists (fn name => name = stem ^ "distinct")
-                 (distinct_rule_names cs))
+  else if not (List.exists
+                 (fn {name, ...} => String.isPrefix (stem ^ "distinct_") name)
+                 (aesop_hyp_rules_measured listUtil.no_checkpoint cs
+                    {q = ``TyinfoDelA = TyinfoDelB b``,
+                     qvars = Term.empty_tmset, flexible_type = K true}))
   then fail "the distinctness handle is missing"
   else ()

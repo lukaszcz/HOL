@@ -19,8 +19,8 @@ struct
    level merge maps lines 1065--1072.  Clause 4's children, gamma
    requeue, recursive-level sharing, penalty, mayUndo, and kill-all map
    lines 1082--1160; its literal fallback maps lines 1167--1173.
-   Replay-failure re-entry maps lines 1254--1277.  deepenGoal maps the
-   DEEPEN call at lines 1284--1292.
+   Replay-failure re-entry maps lines 1254--1277.  tableauLib.BLAST_TAC
+   maps the DEEPEN call at lines 1284--1292.
 *)
 
 open blastTerm listUtil
@@ -601,13 +601,10 @@ fun pruneChoicesWith checkpoint clashes project
       scan ((choices, 0), 0, trail_mark, trail, choices)
     end
 
-fun prunePlanWith checkpoint clashes arguments =
-  #1 (pruneChoicesWith checkpoint clashes Lib.I arguments)
-
 (* Pure projection of prune, exported so its clash/no-clash boundary can be
    regression-tested without manufacturing exception values. *)
 fun prunePlan arguments =
-  prunePlanWith (fn () => ()) clashVar arguments
+  #1 (pruneChoicesWith (fn () => ()) clashVar Lib.I arguments)
 
 fun choiceMark (Choice (mark, branches, _)) = (mark, branches)
 
@@ -1024,8 +1021,6 @@ datatype 'a budget_outcome =
       {kind : searchBudget.kind, usage : searchBudget.usage,
        trail_assignments : int,
        resume : unit -> 'a budget_outcome}
-  | BudgetLimitReached of
-      {kind : searchBudget.kind, usage : searchBudget.usage}
 
 datatype 'a run_outcome =
     RunDone of 'a measured_result
@@ -2072,30 +2067,7 @@ fun searchGoalMeasured ctxt {debug, stop} claset depth goal cont =
       RunDone report => report
     | RunYielded _ => raise Fail "unbudgeted tableau yielded"
 
-fun search_goal_budgeted keep_history ctxt budget claset depth goal cont =
-  let
-    val report =
-      runGoal (traceUtil.level_of blastRule.tracer ctxt)
-        {keep_history = keep_history, resumable = false} Restore
-        (On {debug = false, stop = fn () => false,
-             budget = SOME budget}) claset depth goal cont
-  in
-    case report of
-        RunDone finished =>
-          BudgetFinished
-            {result = #result finished,
-             statistics = #statistics finished}
-      | RunYielded _ =>
-          raise Fail "one-shot tableau yielded"
-  end
-  handle searchBudget.LimitReached (kind, usage) =>
-    BudgetLimitReached {kind = kind, usage = usage}
-
-fun searchGoalBudgeted ctxt = search_goal_budgeted true ctxt
-
-fun searchGoalBudgetedForReplay ctxt = search_goal_budgeted false ctxt
-
-fun search_goal_resumable keep_history ctxt budget claset depth goal cont =
+fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
   let
     val trace_level = traceUtil.level_of blastRule.tracer ctxt
     fun once resume =
@@ -2104,7 +2076,8 @@ fun search_goal_resumable keep_history ctxt budget claset depth goal cont =
         fn () =>
           if !used then
             raise Fail
-              "blastSearch.searchGoalResumable: continuation already used"
+              "blastSearch.searchGoalResumableForReplay: \
+              \continuation already used"
           else (used := true; resume ())
       end
     fun convert (RunDone report) =
@@ -2120,7 +2093,7 @@ fun search_goal_resumable keep_history ctxt budget claset depth goal cont =
     fun start () =
       convert
         (runGoal trace_level
-           {keep_history = keep_history, resumable = true} Restore
+           {keep_history = false, resumable = true} Restore
            (On {debug = false, stop = fn () => false,
                 budget = SOME budget}) claset depth goal cont)
       handle searchBudget.LimitReached (kind, usage) =>
@@ -2131,15 +2104,11 @@ fun search_goal_resumable keep_history ctxt budget claset depth goal cont =
     start ()
   end
 
-fun searchGoalResumable ctxt = search_goal_resumable true ctxt
-
-fun searchGoalResumableForReplay ctxt = search_goal_resumable false ctxt
-
-fun search_with_stats keep_history ctxt claset depth goal cont =
+fun searchGoalForReplay ctxt claset depth goal cont =
   let
     val report =
       runGoal (traceUtil.level_of blastRule.tracer ctxt)
-        {keep_history = keep_history, resumable = false} Restore Stats
+        {keep_history = false, resumable = false} Restore Stats
         claset depth goal cont
   in
     case report of
@@ -2149,17 +2118,6 @@ fun search_with_stats keep_history ctxt claset depth goal cont =
       | RunYielded _ => raise Fail "statistics tableau yielded"
   end
 
-fun searchGoalWithStats ctxt = search_with_stats true ctxt
-
-fun searchGoalForReplay ctxt = search_with_stats false ctxt
-
-(* The Stats run counts the inferences that report passes to searchWork. *)
-fun searchGoal ctxt claset depth goal cont =
-  #result (searchGoalWithStats ctxt claset depth goal cont)
-
-fun tryGoal ctxt claset depth goal =
-  searchGoal ctxt claset depth goal (fn proof => proof)
-
 fun debugGoal ctxt claset depth goal =
   let
     val report =
@@ -2167,23 +2125,6 @@ fun debugGoal ctxt claset depth goal =
         claset depth goal (fn proof => proof)
   in
     {fullTrace = #fullTrace report, result = #result report}
-  end
-
-(* Iterative deepening without cooperative timeout: each fixed-depth run
-   is bounded only by its resource limit, while the sequence of runs is
-   capped by depth_limit.  Callers that need cooperative interruption use
-   the measured fixed-depth APIs. *)
-fun deepenGoal ctxt claset goal cont =
-  let
-    val limit = !depth_limit
-    fun deepen depth =
-      if depth > limit then NONE
-      else
-        case searchGoal ctxt claset depth goal cont of
-            NONE => deepen (depth + 1)
-          | result => result
-  in
-    deepen 0
   end
 
 end

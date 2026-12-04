@@ -164,20 +164,6 @@ fun recipe_uses predicate (Invoke (tactic_id, _)) = predicate tactic_id
 
 fun recipe_has_tactic wanted = recipe_uses (equal wanted)
 
-fun linarith_stats_text () =
-  let
-    val {nodes, refutations, disjunction_splits,
-         operator_splits, augmentations} =
-      linarithLib.last_search_stats ()
-  in
-    String.concat
-      ["linarith stats: nodes=", Int.toString nodes,
-       ", refutations=", Int.toString refutations,
-       ", disjunction-splits=", Int.toString disjunction_splits,
-       ", operator-splits=", Int.toString operator_splits,
-       ", augmentations=", Int.toString augmentations]
-  end
-
 fun cause_name AcceptedGap = "accepted-gap"
   | cause_name EngineLimitation = "engine-limitation"
   | cause_name TranslationGap = "translation-gap"
@@ -1644,21 +1630,16 @@ fun tactic_for simpset goal Simp args exclusions =
             Tactical.THEN
               (Tactical.TRY set_equality_step,
                simplify)
-        (* A rule the method supplied is stated in the vocabulary the
-           method's own goal had.  The pass above rewrites the goal out
-           of that vocabulary, and a rule left behind in it matches
-           nothing: a goal handed [subset_imageE], whose major premise
-           is [source SUBSET IMAGE function target], is left by the
-           pass with no [SUBSET] in it at all, and the search has to
-           guess the set the rule would have named.  The selftest's
-           [stranded_rule_goal] is that shape.  The rules go
-           through the same pass as the goal, and only where that pass
-           runs -- which is what the test below decides, on the goal,
-           exactly as the tactic does.  Both forms reach the search:
-           the pass is [ONCE_DEPTH_CONV], so it rewrites the outermost
-           set equality on a path and leaves what is under it, and a
-           rule the method stated still has the equalities under that
-           one to meet. *)
+        (* A fact the method supplied is stated in the vocabulary the
+           method's own goal had, and the pass above rewrites the goal
+           out of it: [finite_dom_map_of] states the finiteness of a
+           domain the pass turns into an existential, leaving the
+           search two spellings of one set and no way to see they are
+           the same.  Isabelle's [unfolding] rewrites the chained facts
+           with the goal; here the facts go through the pass wherever
+           it runs on the goal -- which is what the test below decides,
+           exactly as the tactic does -- and both forms reach the
+           search. *)
         val preprocess_fires =
           not (null simps) orelse
           Lib.can
@@ -1674,56 +1655,6 @@ fun tactic_for simpset goal Simp args exclusions =
           case Lib.total (Conv.CONV_RULE conversion) theorem of
               SOME normalised => normalised
             | NONE => theorem
-        val normalised_theorem = normalised_by (normalise_with simps)
-        fun rule_kind (IntroAdd (strength, _)) =
-              SOME (clasetRules.Intro, strength)
-          | rule_kind (ElimAdd (strength, _)) =
-              SOME (clasetRules.Elim, strength)
-          | rule_kind (DestAdd (strength, _)) =
-              SOME (clasetRules.Dest, strength)
-          | rule_kind _ = NONE
-        fun rebuilt (IntroAdd (strength, {name, ...})) theorem =
-              IntroAdd (strength, {name = name, theorem = theorem})
-          | rebuilt (ElimAdd (strength, {name, ...})) theorem =
-              ElimAdd (strength, {name = name, theorem = theorem})
-          | rebuilt (DestAdd (strength, {name, ...})) theorem =
-              DestAdd (strength, {name = name, theorem = theorem})
-          | rebuilt argument _ = argument
-        (* The pass can simplify a rule out of rule shape: [equalityE]
-           is [left = right ==> (left SUBSET right ==> right SUBSET
-           left ==> conclusion) ==> conclusion], whose minor premise
-           follows from its major, so simplifying the two together
-           leaves [T] and the claset refuses the result as an
-           ill-formed elimination rule.  A carried rule is offered only
-           where it is still a rule of the kind the method declared,
-           which is the claset's own test. *)
-        fun carried argument =
-          case (rule_kind argument, named_theorem argument) of
-              (SOME (kind, strength), SOME {theorem = stated, ...}) =>
-                let
-                  val rewritten = normalised_theorem stated
-                  val spec =
-                    {kind = kind, safe = strength = SafeRule, prio = NONE}
-                in
-                  if aconv (Thm.concl stated) (Thm.concl rewritten) orelse
-                     not (Lib.can (clasetRules.ext_info spec) rewritten)
-                  then []
-                  else [rebuilt argument rewritten]
-                end
-            | _ => []
-        val search_args =
-          all_blast_args
-            (args @
-             (if preprocess_fires then List.concat (map carried args)
-              else []))
-        (* A supplied fact is stated in the same vocabulary as a
-           supplied rule, and the pass rewrites the goal out of it just
-           as surely: [finite_dom_map_of] states the finiteness of a
-           domain the pass turns into an existential, leaving the
-           search two spellings of one set and no way to see they are
-           the same.  Isabelle's [unfolding] rewrites the chained facts
-           with the goal; the facts go through the pass here for the
-           same reason the rules do, and both forms reach the search. *)
         fun carried_fact (FactAdd {name, theorem}) =
               let
                 (* The pass a fact goes through is the goal's, and the
@@ -1771,7 +1702,7 @@ fun tactic_for simpset goal Simp args exclusions =
                               Tactical.ORELSE
                                 (accept_supplied,
                                  tableauLib.BLAST_TAC
-                                   (search_args @
+                                   (all_blast_args args @
                                     blast_translation_args goal @
                                     controls exclusions))))))))))
       end
@@ -1818,7 +1749,7 @@ fun tactic_for simpset goal Simp args exclusions =
      goals in; the ambient simpset here imposes normal forms the library
      does not state its lemmas in, so the facts enter in both. *)
   | tactic_for _ _ Metis args _ =
-      clasimpLib.AMBIENT_METIS_TAC (List.mapPartial fact_arg args)
+      benchMetis.AMBIENT_METIS_TAC (List.mapPartial fact_arg args)
   | tactic_for _ _ Linarith args _ =
       with_facts args
         (linarithLib.LINARITH_TAC
@@ -2004,13 +1935,7 @@ fun run_goal_with_timing {now, prepare} budget recipe
     val solved =
       (case within_budget budget run of
            SOME outcome => outcome
-         | NONE =>
-             (if recipe_has_tactic Linarith recipe andalso
-                 OS.Process.getEnv "HOLBENCHPROGRESS" = SOME "1"
-              then TextIO.print (linarith_stats_text () ^ "\n")
-              else ();
-              timed_out := true;
-              false))
+         | NONE => (timed_out := true; false))
       handle Portable.Interrupt => raise Portable.Interrupt
            | exn =>
                raise ERR "run_goal"
@@ -2259,12 +2184,12 @@ fun run_family {family, goals, shortfalls, budget, battery, level} =
                 fun is_excluded name =
                   List.exists (equal name) exclusion_names
                 val excluded_claset =
-                  map #name
+                  map (#1 o #2)
                     (List.filter
-                      (fn ({name, thm, ...} : clasetLib.aesop_rule) =>
+                      (fn (_, (name, thm)) =>
                         is_excluded name andalso
                         theorem_is_goal (#goal goal) thm)
-                      (clasetLib.all_rules (clasetLib.the_claset ())))
+                      (clasetLib.rules_of (clasetLib.the_claset ())))
                 val excluded_simpset =
                   map #name
                     (List.filter (is_excluded o #name)
@@ -2279,11 +2204,7 @@ fun run_family {family, goals, shortfalls, budget, battery, level} =
                         (case String.tokens (equal #":") note of
                              [] => "Unclassified"
                            | first :: _ => first)
-                val search_statistics =
-                  if recipe_has_tactic Linarith (#recipe goal) then
-                    linarith_stats_text ()
-                  else
-                    searchWork.render work
+                val search_statistics = searchWork.render work
               in
                 diagnostic_output
                   (String.concat
@@ -2303,12 +2224,7 @@ fun run_family {family, goals, shortfalls, budget, battery, level} =
               end
         val _ =
           if OS.Process.getEnv "HOLBENCHPROGRESS" = SOME "1" then
-            TextIO.print
-              (outcome_text result ^
-               (if recipe_has_tactic Linarith (#recipe goal) then
-                  " " ^ linarith_stats_text ()
-                else
-                  "") ^ "\n")
+            TextIO.print (outcome_text result ^ "\n")
           else
             ()
       in

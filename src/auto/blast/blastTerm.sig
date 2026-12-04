@@ -60,7 +60,6 @@ sig
   val vars_in_vars_measured : (unit -> unit) -> var list -> var list
 
   val incr_boundvars : int -> term -> term
-  val loose_bnos : term -> int list
   val subst_bound : term * term -> term
   val incr_boundvars_measured : (unit -> unit) -> int -> term -> term
   val loose_bnos_measured : (unit -> unit) -> term -> int list

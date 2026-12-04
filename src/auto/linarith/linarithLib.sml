@@ -902,45 +902,6 @@ fun complementary_implications_tac_with work config cache ctxt
 type search_branch =
   {splits : int, augmentations : int, processed : Termtab.set}
 
-type search_stats =
-  {nodes : int,
-   refutations : int,
-   disjunction_splits : int,
-   operator_splits : int,
-   augmentations : int}
-
-val empty_search_stats : search_stats =
-  {nodes = 0, refutations = 0,
-   disjunction_splits = 0, operator_splits = 0,
-   augmentations = 0}
-
-val last_search_stats_ref = ref empty_search_stats
-
-fun last_search_stats () = !last_search_stats_ref
-
-datatype search_event =
-    Node
-  | Refutation
-  | DisjunctionSplit
-  | OperatorSplit
-  | Augmentation
-
-fun note_search event =
-  let
-    val {nodes, refutations, disjunction_splits,
-         operator_splits, augmentations} = !last_search_stats_ref
-    fun increment selected value =
-      if event = selected then value + 1 else value
-  in
-    last_search_stats_ref :=
-      {nodes = increment Node nodes,
-       refutations = increment Refutation refutations,
-       disjunction_splits =
-         increment DisjunctionSplit disjunction_splits,
-       operator_splits = increment OperatorSplit operator_splits,
-       augmentations = increment Augmentation augmentations}
-  end
-
 fun split_on_demand_with work function config split_tac =
   let
     val limit = #split_limit config
@@ -966,35 +927,28 @@ fun split_on_demand_with work function config split_tac =
 
     fun node hint spent goal ctxt =
       (application work;
-       note_search Node;
        normalization work;
        Tactical.THEN (flatten, decide hint spent) goal ctxt)
     and open_node hint spent goal ctxt =
       (application work;
-       note_search Node;
        candidate work;
        case Lib.total
               (complementary_implications_tac_with work config
                 complement_cache ctxt) goal of
-           SOME split =>
-             (note_search DisjunctionSplit;
-              expand node hint spent split ctxt)
+           SOME split => expand node hint spent split ctxt
          | NONE =>
              (normalization work;
               Tactical.THEN (flatten, branch hint spent) goal ctxt))
     and decide hint spent goal ctxt =
-      (note_search Refutation;
-       case refutation_with work config goal of
+      case refutation_with work config goal of
           SOME tactic => tactic goal ctxt
-        | NONE => branch hint spent goal ctxt)
+        | NONE => branch hint spent goal ctxt
     and branch hint (spent as {splits, augmentations, processed}) goal ctxt =
       let
         val ordered_goal = connected_split_goal goal
       in
         case Lib.total (disj_elim_tac_with work config) ordered_goal of
-            SOME split =>
-              (note_search DisjunctionSplit;
-               expand node hint spent split ctxt)
+            SOME split => expand node hint spent split ctxt
           | NONE =>
               (case (candidate work;
                      Lib.total
@@ -1008,7 +962,6 @@ fun split_on_demand_with work function config split_tac =
                            if has_successor_split ctxt split then open_node
                            else node
                        in
-                         note_search OperatorSplit;
                          expand continue hint
                            {splits = splits + 1,
                             augmentations = augmentations,
@@ -1028,15 +981,14 @@ fun split_on_demand_with work function config split_tac =
         if null facts then exhausted work function hint goal
         else if augmentations >= limit then limit_exceeded work function limit
         else
-          (note_search Augmentation;
-           Tactical.THEN
-             (Tactical.MAP_EVERY Tactic.ASSUME_TAC facts,
-              Tactical.THEN
-                (flatten,
-                 decide hint
-                   {splits = splits,
-                    augmentations = augmentations + 1,
-                    processed = processed'})) goal ctxt)
+          Tactical.THEN
+            (Tactical.MAP_EVERY Tactic.ASSUME_TAC facts,
+             Tactical.THEN
+               (flatten,
+                decide hint
+                  {splits = splits,
+                   augmentations = augmentations + 1,
+                   processed = processed'})) goal ctxt
       end
     and expand continue hint spent (goals, validation) ctxt =
       let
@@ -1046,9 +998,7 @@ fun split_on_demand_with work function config split_tac =
         (result, validation o revalidation)
       end
   in
-    fn hint => fn goal => fn ctxt =>
-      (last_search_stats_ref := empty_search_stats;
-       node hint start goal ctxt)
+    fn hint => fn goal => fn ctxt => node hint start goal ctxt
   end
 
 type linarith_config = linarithData.linarith_config

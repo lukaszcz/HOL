@@ -158,9 +158,6 @@ fun safe_saturate_node_in_with charge ctxt cs initial =
   clasetStep.fold_safe_saturation charge ctxt cs initial
     (fn ((_, _, next), _) => next) initial
 
-fun safe_saturate_node_in ctxt cs initial =
-  safe_saturate_node_in_with (fn _ => ()) ctxt cs initial
-
 fun solved node = List.null (clasetGoal.goals node)
 
 fun solve search goal ctxt =
@@ -199,20 +196,6 @@ fun first_best search cs goal ctxt =
     goal ctxt
 
 fun CS_FIRST_BEST_TAC cs = first_best clasetSearch.BEST_FIRST cs
-
-(* A bounded turn for the frontier search, keeping its first solution.  A
-   search that reaches the bound reports no solution, which is failure, so
-   a caller can offer the goal to another engine. *)
-fun CS_BOUNDED_FIRST_BEST_TAC cs expansions goal ctxt =
-  if expansions >= 1 then
-    NTactical.DETERM
-      (first_best (clasetSearch.BOUNDED_BEST_FIRST expansions) cs)
-      goal ctxt
-  else
-    (* The search reads a limit of zero as no limit, so a turn of none
-       would be the unbounded search rather than the empty one. *)
-    raise mk_HOL_ERR "classicalLib" "CS_BOUNDED_FIRST_BEST_TAC"
-      "a turn is at least one expansion"
 
 type budget_session =
   {frontier : clasetSearch.frontier_session,
@@ -291,11 +274,7 @@ fun RESUME_FIRST_BEST_SESSION
                | clasetSearch.FrontierExhausted => BudgetExhausted
                | clasetSearch.FrontierYielded {kind, usage, ...} =>
                    BudgetYielded
-                     {kind = kind, usage = usage, session = session}
-               | clasetSearch.FrontierLimitReached {kind, usage} =>
-                   (terminal := SOME (kind, usage);
-                    BudgetLimitReached
-                      {kind = kind, usage = usage}))
+                     {kind = kind, usage = usage, session = session})
   in
     if !aborted then
       raise mk_HOL_ERR "classicalLib" "RESUME_FIRST_BEST_SESSION"

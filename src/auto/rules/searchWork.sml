@@ -27,8 +27,6 @@ fun render ({expansions, tableau_depth, tableau_branches, inferences,
   ", inferences=" ^ Int.toString inferences ^
   ", rule_applications=" ^ Int.toString rule_applications
 
-fun reset () = current := zero
-
 fun read () = !current
 
 fun combine (left : work, right : work) : work =

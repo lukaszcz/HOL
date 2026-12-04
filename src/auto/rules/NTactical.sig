@@ -9,9 +9,7 @@ sig
   val LIFT : tactic -> ntactic
   val DETERM : ntactic -> tactic
 
-  val NNO_TAC : ntactic
   val NALL_TAC : ntactic
-  val NTHEN : ntactic * ntactic -> ntactic
   val NORELSE : ntactic * ntactic -> ntactic
   val NAPPEND : ntactic * ntactic -> ntactic
   val NTRY : ntactic -> ntactic

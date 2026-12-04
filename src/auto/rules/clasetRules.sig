@@ -26,26 +26,12 @@ sig
      results cannot make GEN reject a free hypothesis. *)
   val fresh_forall_vars : thm -> term list -> term list
 
-  (* Take the binders of a rule's conclusion as binders of the rule, so
-     that its index is an atom.  An Isabelle rule is stored in hhf normal
-     form and never quantifies its conclusion's subject; a HOL4 theorem
-     standing for one -- a datatype's induction rule, say -- does, and its
-     index then meets no atomic goal.  Not a normalisation the claset
-     applies on its own: the atomised index of a conclusion that is a bare
-     pattern application matches every goal, so an ambient rule must keep
-     its binder.  Callers ask for it where they know the source rule's
-     shape. *)
-  val atomise_conclusion : thm -> thm
-
   val canonical_rule : thm -> thm
   val canonical_rule_of : rulekind -> thm -> thm
-  val canonical_form : thm -> canonical
   val canonical_form_of : rulekind -> thm -> canonical
   val canonical_form_of_measured :
     (unit -> unit) -> rulekind -> thm -> canonical
-  val rule_index : rulekind -> thm -> term
   val rule_index_of : rulekind -> canonical -> term
-  val rule_premises_of : rulekind -> thm -> term list
   val is_elim : rulekind -> bool
 
   val MAKE_ELIM_RULE : thm -> thm
@@ -95,7 +81,6 @@ sig
   val merge_decls : decls * decls -> decl list * decls
   (* Fewer subgoals first, then more recent declarations. *)
   val compare_tag : tag * tag -> order
-  val candidate_order : (tag * brl) list -> (tag * brl) list
   val candidate_order_measured :
     (unit -> unit) -> (tag * brl) list -> (tag * brl) list
 

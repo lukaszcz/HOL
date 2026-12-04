@@ -111,8 +111,6 @@ fun literal_view ({id, original, hypotheses, ...} : fact) =
   {source_id = id, source = original, theorem = original,
    support = hypotheses} : view
 
-fun literal_views environment = map literal_view environment
-
 fun schematic_view
       ({id, original, hypotheses, loose_terms, loose_types,
         charge, schematic, ...} : fact) =

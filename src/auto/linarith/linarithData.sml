@@ -287,8 +287,6 @@ fun register_injection injection =
 
 val derived_injections = injection_entries
 
-val injections = memo (fn () => map #injection (injection_entries ()))
-
 (* Indexed like the instances, and for the same reason: decomposition
    asks about the head of every application it meets and about the type
    of every factor whose injection it has to restore.  Registration
@@ -358,7 +356,6 @@ val arith_split_data =
 val arith_facts_of = thmTable.thms_of arith_data
 val arith_split_thms_of = thmTable.thms_of arith_split_data
 fun arith_facts () = thmTable.thms arith_data
-fun arith_split_thms () = thmTable.thms arith_split_data
 
 fun remove_arith name =
   thmTable.remove

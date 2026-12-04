@@ -20,9 +20,7 @@ type step_record = clasetReplay.step_record
 type step = node * goalpos -> (step_record * node) seq.seq
 
 val kind_of = clasetReplay.kind_of
-val consumed_of = clasetReplay.consumed_of
 val created_of = clasetReplay.created_of
-val eigenvariables_of = clasetReplay.eigenvariables_of
 val validation_of = clasetReplay.validation_of
 
 fun normalize_term store tm = clasetMeta.norm store tm
@@ -107,9 +105,7 @@ fun map_numbered_results try values =
 datatype direct =
   Direct of
     {kind : step_kind,
-     consumed : int option,
      created : created,
-     eigenvariables : string list list,
      result : goal list * validation,
      children : clasetGoal.cgoal list option,
      action : clasetReplay.replay_action,
@@ -118,23 +114,16 @@ datatype direct =
 
 fun upd_direct z =
   let
-    fun from kind consumed created eigenvariables result children action
-             closed store =
-      {kind = kind, consumed = consumed, created = created,
-       eigenvariables = eigenvariables, result = result,
+    fun from kind created result children action closed store =
+      {kind = kind, created = created, result = result,
        children = children, action = action, closed = closed,
        store = store}
-    fun from' store closed action children result eigenvariables created
-              consumed kind =
-      from kind consumed created eigenvariables result children action
-        closed store
-    fun to f
-          {kind, consumed, created, eigenvariables, result, children,
-           action, closed, store} =
-      f kind consumed created eigenvariables result children action closed
-        store
+    fun from' store closed action children result created kind =
+      from kind created result children action closed store
+    fun to f {kind, created, result, children, action, closed, store} =
+      f kind created result children action closed store
   in
-    FunctionalRecordUpdate.makeUpdate9 (from, from', to)
+    FunctionalRecordUpdate.makeUpdate7 (from, from', to)
   end z
 
 fun direct_with_action action (Direct fields) =
@@ -143,9 +132,7 @@ fun direct_with_action action (Direct fields) =
 fun direct_result (Direct {result, ...}) = result
 fun direct_store (Direct {store, ...}) = store
 fun direct_kind (Direct {kind, ...}) = kind
-fun direct_consumed (Direct {consumed, ...}) = consumed
 fun direct_created (Direct {created, ...}) = created
-fun direct_eigens (Direct {eigenvariables, ...}) = eigenvariables
 fun direct_children (Direct {children, ...}) = children
 fun direct_action (Direct {action, ...}) = action
 fun direct_closed (Direct {closed, ...}) = closed
@@ -169,17 +156,15 @@ fun aligned_result (goals, validation) =
     (goals, aligned)
   end
 
-fun tactic_direct_in ctxt kind consumed node pos tactic =
+fun tactic_direct_in ctxt kind node pos tactic =
   let
     val rendered = clasetGoal.render node pos
     val result as (goals, _) =
       aligned_result (tactic rendered ctxt)
-    val eigens = clasetReplay.new_free_names rendered goals
   in
     SOME
       (Direct
-        {kind = kind, consumed = consumed, created = no_created,
-         eigenvariables = eigens, result = result, children = NONE,
+        {kind = kind, created = no_created, result = result, children = NONE,
          action = clasetReplay.fixed_action_on rendered result,
          closed = map (fn _ => NONE) goals,
          store = clasetGoal.store node})
@@ -215,9 +200,8 @@ fun assumption_results store normalized_w asl fallback =
                 "assumption validation received child theorems"
       in
         Direct
-          {kind = Assumption asm_pos,
-           consumed = SOME asm_pos, created = no_created,
-           eigenvariables = [], result = ([], validation),
+          {kind = Assumption asm_pos, created = no_created,
+           result = ([], validation),
            children = SOME [],
            action = clasetReplay.assumption_action asm_pos,
            closed = [], store = store}
@@ -283,8 +267,7 @@ fun contradiction_results
               in
                 Direct
                   {kind = Contradiction (neg_pos, pos_pos),
-                   consumed = SOME neg_pos, created = no_created,
-                   eigenvariables = [], result = ([], validation),
+                   created = no_created, result = ([], validation),
                    children = SOME [],
                    action =
                      clasetReplay.contradiction_action
@@ -350,9 +333,7 @@ fun mp_results
                              ModusPonens
                                {implication = imp_pos,
                                 antecedent = ante_pos},
-                           consumed = SOME imp_pos,
                            created = no_created,
-                           eigenvariables = [[]],
                            result = ([child], validation),
                            children = SOME [child_cgoal],
                            action =
@@ -816,8 +797,7 @@ fun try_rule note_skip policy mode origin node pos
          RuleApplication
            {original = original, theorem = theorem,
             variant = variant, elim = is_elim},
-       consumed = consumed, created = created,
-       eigenvariables = new_eigens,
+       created = created,
        result = (child_goals, validation), children = SOME children,
        action = action,
        closed = map (fn _ => NONE) children, store = child_store}
@@ -896,8 +876,7 @@ fun try_forward charge mode {source, prepared} immediate positioned node pos
               RuleApplication
                 {original = source, theorem = source,
                  variant = MakeElim, elim = true},
-            consumed = NONE, created = #metas fresh,
-            eigenvariables = [[]],
+            created = #metas fresh,
             result = ([child_goal], validation),
             children = SOME [child],
             action = clasetReplay.forward_rule_action replay_instance,
@@ -1133,7 +1112,7 @@ fun forward_rule_results charge mode rule immediate (node, pos) =
   end
 
 (* [derive] runs before each lazy constructor pair a Unify lookup derives
-   afresh; see [clasetLib.classical_candidates]. *)
+   afresh; see [clasetLib.prepared_classical_candidates]. *)
 fun rule_candidates derive mode part (node, pos) =
   candidates derive (clasetGoal.store node) mode part
     (clasetGoal.lookup_spellings node pos)
@@ -1248,9 +1227,6 @@ fun exact_rule_results_with selector cs specification =
     selector ExactBlastPrefixes
     clasetUnify.Unify cs specification
 
-fun exact_rule_results cs specification =
-  exact_rule_results_with AllMajors cs specification
-
 fun all_weights _ = true
 fun weight_is expected ({weight, ...} : clasetLib.tag) = weight = expected
 
@@ -1307,10 +1283,8 @@ fun builtin_results_in ctxt (node, pos) =
             in
               seq.result
                 (Direct
-                  {kind = kind, consumed = NONE, created = no_created,
-                   eigenvariables =
-                     map (map (fst o dest_var)) child_params,
-                   result = result, children = SOME children,
+                  {kind = kind, created = no_created, result = result,
+                   children = SOME children,
                    action = action,
                    closed = map (fn _ => NONE) children,
                    store = store})
@@ -1371,8 +1345,7 @@ fun swapped_builtin_results_in ctxt (node, pos) =
                 | NONE => false
           in
             if supported then
-              case tactic_direct_in ctxt (SwappedBuiltin asm_pos)
-                (SOME asm_pos) node pos
+              case tactic_direct_in ctxt (SwappedBuiltin asm_pos) node pos
                 (clasetReplay.SWAPPED_BUILTIN_TAC store asm_pos)
               of
                   NONE => NONE
@@ -1414,8 +1387,7 @@ fun internal_hyp_subst_results_in ctxt (node, pos) =
                  in
                    seq.result
                      (Direct
-                       {kind = HypSubst, consumed = NONE,
-                        created = no_created, eigenvariables = [[]],
+                       {kind = HypSubst, created = no_created,
                         result = result, children = SOME [child],
                         action =
                           clasetReplay.claset_hyp_subst_action_at
@@ -1432,7 +1404,7 @@ fun materialized_hyp_subst_results_in ctxt (node, pos) =
       Tactical.THEN
         (hyp_subst_tac, Tactical.REPEAT hyp_subst_tac)
   in
-    case tactic_direct_in ctxt HypSubst NONE node pos repeated of
+    case tactic_direct_in ctxt HypSubst node pos repeated of
         SOME result => seq.result result
       | NONE => seq.empty
   end
@@ -1459,10 +1431,8 @@ fun plain_tactic_results_in ctxt kind action tactic (node, pos) =
               in
                 seq.result
                   (Direct
-                    {kind = kind, consumed = NONE,
-                     created = no_created,
-                     eigenvariables = map (fn _ => []) goals,
-                     result = result, children = SOME (map child goals),
+                    {kind = kind, created = no_created, result = result,
+                     children = SOME (map child goals),
                      action = action,
                      closed = map (fn _ => NONE) goals,
                      store = clasetGoal.store node})
@@ -1518,10 +1488,8 @@ fun blast_hyp_subst_in ctxt
           in
             SOME
               (Direct
-                {kind = HypSubst, consumed = NONE,
-                 created = no_created,
-                 eigenvariables = map (fn _ => []) goals,
-                 result = result, children = SOME (map child goals),
+                {kind = HypSubst, created = no_created, result = result,
+                 children = SOME (map child goals),
                  action =
                    clasetReplay.blast_hyp_subst_action_at
                      {position = position, changed = changed,
@@ -1603,9 +1571,8 @@ fun gen_results_in ctxt (input as (node, pos)) =
                 in
                   seq.result
                     (Direct
-                      {kind = Gen, consumed = NONE, created = no_created,
-                       eigenvariables = map (fn _ => [name]) goals,
-                       result = result, children = SOME children,
+                      {kind = Gen, created = no_created, result = result,
+                       children = SOME children,
                        action = action,
                        closed = map (fn _ => NONE) children,
                        store = store})
@@ -1751,9 +1718,8 @@ fun unifying_assumption_candidate_with action_of
             in
               SOME
                 (Direct
-                  {kind = Assumption asm_pos,
-                   consumed = SOME asm_pos, created = no_created,
-                   eigenvariables = [], result = ([], validation),
+                  {kind = Assumption asm_pos, created = no_created,
+                   result = ([], validation),
                    children = SOME [],
                    action = action_of asm_pos,
                    closed = [], store = store})
@@ -1831,8 +1797,7 @@ fun contradiction_direct caller {w, major, positive, candidate, created}
   in
     Direct
       {kind = Contradiction (negative_pos, positive_pos),
-       consumed = SOME negative_pos, created = created,
-       eigenvariables = [], result = ([], validation),
+       created = created, result = ([], validation),
        children = SOME [],
        action =
          clasetReplay.contradiction_action (negative_pos, positive_pos),
@@ -2014,9 +1979,7 @@ fun make_record target validation direct =
     clasetReplay.make_record
       {kind = direct_kind direct,
        target = target,
-       consumed = direct_consumed direct,
        created = direct_created direct,
-       eigenvariables = direct_eigens direct,
        validation = validation,
        action = direct_action direct,
        children = nested 1 (direct_closed direct)}
@@ -2072,28 +2035,10 @@ fun forward_rule_step {theorem, immediate, mode} =
         (forward_rule_results (#candidate meter) mode
           {source = theorem, prepared = prepared} count)
   end
-type forward_cursor = (step_record * node) seq.seq
-datatype forward_scan =
-    ForwardYield of
-      {result : step_record * node, rest : forward_cursor}
-  | ForwardExhausted
-  | ForwardScanLimit of
-      {kind : searchBudget.kind, usage : searchBudget.usage,
-       cursor : forward_cursor}
-fun next_forward cursor =
-  (case seq.cases cursor of
-       NONE => ForwardExhausted
-     | SOME (result, rest) =>
-         ForwardYield {result = result, rest = rest})
-  handle searchBudget.LimitReached (kind, usage) =>
-    ForwardScanLimit
-      {kind = kind, usage = usage, cursor = cursor}
 fun blast_assumption_step_at position =
   direct_step (unifying_assumption_results_at position)
 fun blast_contradiction_step_at positions =
   direct_step (unifying_contradiction_results_at positions)
-fun blast_rule_step cs specification =
-  direct_step (exact_rule_results cs specification)
 fun blast_rule_step_at cs {theorem, elim, major} =
   direct_step
     (exact_rule_results_with (ExactMajor major) cs
@@ -2113,9 +2058,7 @@ fun wrapper_direct rendered goals validation store =
   let val result = aligned_result (goals, validation)
   in
     Direct
-      {kind = Wrapper, consumed = NONE, created = no_created,
-       eigenvariables = clasetReplay.new_free_names rendered goals,
-       result = result, children = NONE,
+      {kind = Wrapper, created = no_created, result = result, children = NONE,
        action = clasetReplay.fixed_action_on rendered result,
        closed = map (fn _ => NONE) goals, store = store}
   end
@@ -2216,12 +2159,8 @@ fun no_wrappers _ tactic = tactic
 fun inst0_step_with derive cs =
   wrapped_step no_wrappers (inst0_cascade derive) cs
 
-fun inst0_step cs = inst0_step_with listUtil.no_checkpoint cs
-
 fun inst_step_in ctxt cs =
   wrapped_step_in ctxt no_wrappers (inst_cascade listUtil.no_checkpoint) cs
-
-fun unsafe_step cs = wrapped_step no_wrappers unsafe_cascade cs
 
 fun first_result sequence =
   case seq.cases sequence of
@@ -2284,13 +2223,6 @@ fun fold_safe_saturation charge ctxt cs node collect initial =
   safe_saturation_with
     (safe_steps_at_with charge (safe_step_in ctxt) collect)
     cs node initial
-
-fun safe_saturation_in_with charge ctxt cs node =
-  List.rev (fold_safe_saturation charge ctxt cs node
-    op:: [])
-
-fun safe_saturation_in ctxt cs node =
-  safe_saturation_in_with (fn _ => ()) ctxt cs node
 
 fun safe_steps_at_in ctxt cs node pos =
   Option.mapPartial #1
@@ -2512,8 +2444,5 @@ fun depth_step_in_with derive ctxt cs part bound (node, pos) =
   in
     if bound < 0 then seq.empty else solve_one bound (node, pos)
   end
-
-fun depth_step_in ctxt =
-  depth_step_in_with listUtil.no_checkpoint ctxt
 
 end

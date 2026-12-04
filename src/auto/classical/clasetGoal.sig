@@ -50,13 +50,10 @@ sig
   val fresh_eigen : node -> term -> term * store
 
   val goal_at : node -> int -> cgoal
-  (* Whether what the goal at the position claims still carries a
-     metavariable the store has not bound.  Nothing in such a
-     conclusion constrains the unknown, so only a step that guesses it
-     closes the goal. *)
-  val stands_on_unknown : node -> int -> bool
   (* The first position in the range whose goal does not stand on an
-     unknown, or [start] if all do. *)
+     unknown -- a metavariable the store has not bound -- or [start] if
+     all do.  Nothing in such a conclusion constrains the unknown, so
+     only a step that guesses it closes the goal. *)
   val first_settled_position : node -> {start : int, count : int} -> int
   val replace_goal : node ->
                      {pos : int, children : cgoal list, store : store} ->
@@ -66,11 +63,9 @@ sig
      therefore produces q2 :: q1 :: asl, as successive DISCH steps do. *)
   val cons_assumption : term -> cgoal -> cgoal
   val cons_assumptions : term list -> cgoal -> cgoal
-  val delete_assumption : int -> cgoal -> cgoal
 
   (* [children] strips only each premise's outer !-then-==> prefix.
-     Assumption positions are one-based.  [elim_children] returns
-     alternatives in the parent's assumption-list order. *)
+     Assumption positions are one-based. *)
   val children : node ->
       {pos : int, premises : term list, consumed : int option} ->
       cgoal list * store
@@ -79,9 +74,6 @@ sig
        prefixes : exact_prefix_descriptor list,
        consumed : int option} ->
       cgoal list * store * exact_prefix_rebuild list
-  val elim_children : node -> {pos : int, premises : term list} ->
-      {assumption : int, major : term, children : cgoal list,
-       store : store} list
 
   (* Isabelle's size_of_term: atoms and abstractions count one;
      applications themselves count nothing. *)

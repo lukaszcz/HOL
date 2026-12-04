@@ -278,7 +278,8 @@ fun split_results waivers =
       end
     val splits = map inspect_split (splitLib.named_split_thms ())
     val arith = Lib.mapi (fn i => fn theorem =>
-      inspect_arith (i + 1,theorem)) (linarithData.arith_split_thms ())
+      inspect_arith (i + 1,theorem))
+      (linarithData.arith_split_thms_of (Context.snapshot ()))
   in
     splits @ arith
   end
@@ -300,7 +301,11 @@ fun is_bad (Failed _) = true
 fun inspect {claset, budget, waivers} =
   let
     val _ = validate_waivers waivers
-    val rules = clasetLib.all_rules claset
+    val rules =
+      map (fn (spec, (name, thm)) =>
+             {name = name, spec = spec, thm = thm,
+              info = clasetRules.ext_info spec thm})
+        (clasetLib.rules_of claset)
     fun inspect_one (rule as {name, ...} : clasetLib.aesop_rule) =
       (map (inspect_rule budget waivers rule) (obligations rule)
        handle Portable.Interrupt => raise Portable.Interrupt

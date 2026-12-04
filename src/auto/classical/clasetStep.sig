@@ -14,9 +14,7 @@ sig
   type step = node * goalpos -> (step_record * node) seq.seq
 
   val kind_of : step_record -> step_kind
-  val consumed_of : step_record -> int option
   val created_of : step_record -> created
-  val eigenvariables_of : step_record -> string list
   val validation_of : step_record -> validation
 
   (* The declaration an applied theorem came from, and which of that
@@ -33,9 +31,7 @@ sig
      its invocation boundary. *)
   val safe_step_in : Context.t -> clasetLib.claset -> step
   val clarify_step_in : Context.t -> clasetLib.claset -> step
-  val inst0_step : clasetLib.claset -> step
   val inst_step_in : Context.t -> clasetLib.claset -> step
-  val unsafe_step : clasetLib.claset -> step
   val step_in : Context.t -> clasetLib.claset -> step
   (* [step_in_with derive] runs [derive] before each lazy constructor pair
      its safe0 lookup derives afresh, so a budget can meter it. *)
@@ -43,20 +39,12 @@ sig
     (unit -> unit) -> Context.t -> clasetLib.claset -> step
   val slow_step_in : Context.t -> clasetLib.claset -> step
 
-  (* Fold each transition of a complete safe fixed point in replay order. *)
+  (* Fold each transition of a complete safe fixed point in replay order,
+     charging each candidate safe step and each accepted transition.  A
+     one-shot caller restarts this fixed point after a work cutoff. *)
   val fold_safe_saturation :
     (searchBudget.kind -> unit) -> Context.t -> clasetLib.claset -> node ->
     ((goalpos * step_record * node) * 'a -> 'a) -> 'a -> 'a
-
-  (* Every transition in a complete safe fixed point, in replay order. *)
-  val safe_saturation_in :
-    Context.t -> clasetLib.claset -> node ->
-    (goalpos * step_record * node) list
-  (* Charges each candidate safe step and each accepted transition.
-     A one-shot caller restarts this fixed point after a work cutoff. *)
-  val safe_saturation_in_with :
-    (searchBudget.kind -> unit) -> Context.t -> clasetLib.claset ->
-    node -> (goalpos * step_record * node) list
 
   (* Wrapper-free application of one supplied rule through the ordinary
      child policy.  Each sequence result is one application alternative.
@@ -85,24 +73,11 @@ sig
     {theorem : thm, immediate : int option,
      mode : clasetUnify.mode} -> searchBudget.charger -> step
 
-  type forward_cursor = (step_record * node) seq.seq
-  datatype forward_scan =
-      ForwardYield of
-        {result : step_record * node, rest : forward_cursor}
-    | ForwardExhausted
-    | ForwardScanLimit of
-        {kind : searchBudget.kind, usage : searchBudget.usage,
-         cursor : forward_cursor}
-  (* Keep the same cursor on cutoff; extending its budget can resume it. *)
-  val next_forward : forward_cursor -> forward_scan
-
   (* Exact, wrapper-free engine transitions used by blast reconstruction.
      Rule application uses the supplied canonical source rather than doing
      another claset lookup. *)
   val blast_assumption_step : step
   val blast_contradiction_step : step
-  val blast_rule_step :
-    clasetLib.claset -> {theorem : thm, elim : bool} -> step
   (* The [_at] forms take the assumption occurrences to use instead of
      enumerating them.  [major] is NONE for an introduction and a positive,
      in-range position for an elimination; a shape, range, polarity or
@@ -124,13 +99,10 @@ sig
      side : hyp_subst_side} -> step
   val blast_move_back_step_in : Context.t -> int -> step
 
-  (* [depth_step_in ctxt cs part m] selects the duplicating or
-     non-duplicating unsafe net through [part].  Safe and inst0 inferences
-     cost nothing; an instp/part inference costs one unit. *)
-  val depth_step_in :
-    Context.t -> clasetLib.claset -> clasetLib.claset_part ->
-    int -> step
-  (* As [depth_step_in], running [derive] as [step_in_with] does. *)
+  (* [depth_step_in_with derive ctxt cs part m] selects the duplicating or
+     non-duplicating unsafe net through [part], and runs [derive] as
+     [step_in_with] does.  Safe and inst0 inferences cost nothing; an
+     instp/part inference costs one unit. *)
   val depth_step_in_with :
     (unit -> unit) -> Context.t -> clasetLib.claset ->
     clasetLib.claset_part -> int -> step

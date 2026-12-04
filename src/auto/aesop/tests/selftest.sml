@@ -125,8 +125,7 @@ val _ =
        let
          fun stopped limit =
            let
-             val claset = Option.valOf
-               (clasetLib.claset_of_theory {thyname = "min"})
+             val claset = clasetLib.the_claset ()
              val budget = searchBudget.create
                {candidates = SOME limit, applications = NONE,
                 normalization = NONE}
@@ -163,8 +162,7 @@ val _ =
     ("aesop hypothesis retrieval preserves rule order and metered visits",
      fn () =>
        let
-         val claset = Option.valOf
-           (clasetLib.claset_of_theory {thyname = "min"})
+         val claset = clasetLib.the_claset ()
          val x = ``x:aesop_clash_enum``
          val y = ``y:aesop_clash_enum``
          val narrow = boolSyntax.mk_eq (``AesopClashE0``, x)
@@ -498,8 +496,6 @@ val _ =
                    first_engine_record dest_rule ([elim_p], elim_q))
                 of
                     (SOME elim_record, SOME dest_record) =>
-                      clasetStep.consumed_of elim_record = SOME 1 andalso
-                      clasetStep.consumed_of dest_record = SOME 1 andalso
                       (case clasetStep.kind_of elim_record of
                            clasetStep.RuleApplication
                              {variant = clasetStep.Plain, ...} => true
@@ -627,7 +623,6 @@ val _ =
          of
              SOME (record, node) =>
                #once rule andalso
-               clasetStep.consumed_of record = NONE andalso
                (case clasetGoal.render node 1 of
                     ([added, retained_p, retained_q], target) =>
                       aconv added forward_conclusion andalso
@@ -679,7 +674,6 @@ val _ =
            ([forward_p, forward_q], forward_target)
          of
              SOME (record, node) =>
-               clasetStep.consumed_of record = NONE andalso
                (case clasetGoal.render node 1 of
                     (added :: retained, target) =>
                       aconv added expected andalso
@@ -789,8 +783,7 @@ val _ =
               mode = clasetUnify.Match}
        in
          (case first_engine_record allowed ([boolSyntax.T], forward_q) of
-              SOME record =>
-                clasetStep.consumed_of record = SOME 1
+              SOME _ => true
             | NONE => false) andalso
          not (engine_step_succeeds blocked
            ([boolSyntax.T], forward_q))
@@ -1396,6 +1389,22 @@ val fifo_goal =
   tree_cgoal [] [] boolSyntax.T
 val fifo_tree0 =
   new_tree clasetMeta.empty fifo_goal []
+(* One field of a goal's search state, the others kept. *)
+fun set_safe_done id value tree =
+  let val {unsafe_cursor, postponed, ...} = aesopTree.goal tree id
+  in
+    aesopTree.set_search_state id
+      {safe_done = value, unsafe_cursor = unsafe_cursor,
+       postponed = postponed} tree
+  end
+fun set_unsafe_cursor id value tree =
+  let val {safe_done, postponed, ...} = aesopTree.goal tree id
+  in
+    aesopTree.set_search_state id
+      {safe_done = safe_done, unsafe_cursor = value,
+       postponed = postponed} tree
+  end
+
 val (fifo_root, fifo_tree1) =
   pop_expected fifo_tree0
 val fifo_install =
@@ -1514,7 +1523,7 @@ val _ =
     ("aesop tree propagates a reopened goal through stuck ancestors",
      fn () =>
        let
-         val reopened = aesopTree.set_safe_done stuck_left false stuck_tree3
+         val reopened = set_safe_done stuck_left false stuck_tree3
        in
          #state (aesopTree.goal reopened stuck_left) = aesopTree.Unknown
          andalso #state (aesopTree.rapp reopened stuck_rapp) =
@@ -1550,7 +1559,7 @@ val completion_tree1 =
   completion_tree0
   |> aesopTree.set_normalised completion_root
        {records = [], cgoal = fifo_goal, store = clasetMeta.empty}
-  |> aesopTree.set_safe_done completion_root true
+  |> set_safe_done completion_root true
 
 val _ =
   check
@@ -1560,7 +1569,7 @@ val _ =
          aesopTree.Unknown andalso
        #state
          (aesopTree.goal
-           (aesopTree.set_unsafe_cursor completion_root []
+           (set_unsafe_cursor completion_root []
              completion_tree1)
            completion_root) =
          aesopTree.Stuck)
@@ -1630,10 +1639,6 @@ val irrelevant_deep_install =
   install_tree_rapp (#tree irrelevant_open_install) irrelevant_open
     aesopRule.RSafe "open_continuation" clasetMeta.empty [fifo_goal] []
 val [irrelevant_deep] = #goals irrelevant_deep_install
-val irrelevant_deep_rapp = #rapp irrelevant_deep_install
-val irrelevant_deep_cluster =
-  #cluster
-    (aesopTree.goal (#tree irrelevant_deep_install) irrelevant_deep)
 val irrelevant_closed_install =
   install_tree_rapp (#tree irrelevant_deep_install) irrelevant_root
     aesopRule.RSafe "closing_alternative" clasetMeta.empty [fifo_goal] []
@@ -1652,10 +1657,6 @@ val _ =
        #state (aesopTree.goal irrelevant_tree2 irrelevant_deep) =
          aesopTree.Unknown andalso
        aesopTree.goal_irrelevant irrelevant_tree2 irrelevant_deep andalso
-       aesopTree.rapp_irrelevant irrelevant_tree2
-         irrelevant_deep_rapp andalso
-       aesopTree.cluster_irrelevant irrelevant_tree2
-         irrelevant_deep_cluster andalso
        #1 irrelevant_pop = NONE)
 
 (* The goals of one cluster are conjunctive, and a member proved without
@@ -1738,7 +1739,7 @@ val _ =
          val exhausted =
            aesopTree.exhaust_goal bound_coupled_copy waiting
          val reopened =
-           aesopTree.set_safe_done bound_coupled_copy false exhausted
+           set_safe_done bound_coupled_copy false exhausted
          fun state tree id = #state (aesopTree.goal tree id)
        in
          state waiting bound_coupled_root = aesopTree.Unknown andalso
@@ -1866,8 +1867,10 @@ val support_tree2 =
 val support_tree3 = close_tree_goal support_tree2 support_second_copy1
 val support_tree4 = close_tree_goal support_tree3 support_second_copy2
 val support_selection =
-  aesopTree.select_copy_supports support_tree4
-    [support_original1,support_original2] []
+  Option.map Redblackmap.listItems
+    (aesopTree.select_copy_supports_map support_tree4
+       [support_original1, support_original2]
+       (Redblackmap.mkDict Int.compare))
 
 val _ =
   check
@@ -2018,9 +2021,9 @@ val bookkeeping_result =
   Tactical.ALL_TAC bookkeeping_goal (Context.snapshot())
 val bookkeeping_record =
   clasetReplay.make_record
-    {kind = clasetReplay.Wrapper, target = 1, consumed = NONE,
+    {kind = clasetReplay.Wrapper, target = 1,
      created = {terms = [created_meta], types = [created_type]},
-     eigenvariables = [], validation = #2 bookkeeping_result,
+     validation = #2 bookkeeping_result,
      action =
        clasetReplay.fixed_action_on bookkeeping_goal bookkeeping_result,
      children = []}
@@ -2062,9 +2065,9 @@ fun tree_creation_record terms types =
     val result = Tactical.ALL_TAC goal (Context.snapshot())
   in
     clasetReplay.make_record
-      {kind = clasetReplay.Wrapper, target = 1, consumed = NONE,
+      {kind = clasetReplay.Wrapper, target = 1,
        created = {terms = terms, types = types},
-       eigenvariables = [], validation = #2 result,
+       validation = #2 result,
        action = clasetReplay.fixed_action_on goal result, children = []}
   end
 
@@ -2753,7 +2756,7 @@ val _ =
          val proved_left = close_tree_goal right_open left
          val finished =
            List.foldl
-             (fn (id, tree) => aesopTree.set_safe_done id true tree)
+             (fn (id, tree) => set_safe_done id true tree)
              proved_left [hidden_left, hidden_right, left_leaf, first, second]
        in
          map #1 (aesopSearch.safe_frontier finished) = [first, second]
@@ -3047,30 +3050,19 @@ val _ =
                        #rule (aesopTree.rapp tree id) =
                          "dropped-exists-intro")
                      (aesopTree.child_rapps tree root))
-               val witness =
-                 valOf
-                   (List.find
-                     (fn meta =>
-                       Type.compare (type_of meta, Type.bool) = EQUAL)
-                     (HOLset.listItems
-                       (#terms (#created
-                         (aesopTree.rapp tree rid)))))
-               val grounded =
-                 clasetReplay.grounded_store
-                   (aesopSearch.extract tree)
              in
-               aconv
-                 (clasetMeta.norm grounded witness)
-                 (boolSyntax.mk_arb Type.bool) andalso
+               List.exists
+                 (fn meta => Type.compare (type_of meta, Type.bool) = EQUAL)
+                 (HOLset.listItems
+                   (#terms (#created (aesopTree.rapp tree rid)))) andalso
                kernel_replays tree replay_dropped_goal
              end
          | _ => false)
 
 fun replay_wrapper_record goal (goals, validation) =
   clasetReplay.make_record
-    {kind = clasetReplay.Wrapper, target = 1, consumed = NONE,
+    {kind = clasetReplay.Wrapper, target = 1,
      created = {terms = [], types = []},
-     eigenvariables = map (fn _ => []) goals,
      validation = validation,
      action = clasetReplay.fixed_action_on goal (goals, validation),
      children = map (fn _ => NONE) goals}

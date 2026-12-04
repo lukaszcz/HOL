@@ -23,9 +23,6 @@ fun named_entries data =
   map (fn (name, theorem) => (persistent_to_name name, theorem))
     (table_entries data)
 
-fun algebra_rewrites () = thmTable.thms algebra_data
-fun field_rewrites () = thmTable.thms field_data
-
 fun algebra_ss () = simpLib.rewrites_with_names (named_entries algebra_data)
 fun field_ss () = simpLib.rewrites_with_names (named_entries field_data)
 

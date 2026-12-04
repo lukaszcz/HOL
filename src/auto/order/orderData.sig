@@ -67,5 +67,4 @@ sig
 
   (* A reader shares derived rules across the theorems it reads. *)
   val facts_of : meter -> context -> thm -> fact list
-  val facts_of_all : meter -> context -> thm list -> fact list
 end

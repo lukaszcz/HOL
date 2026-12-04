@@ -336,9 +336,6 @@ fun reconcile_distinct tyi (cs as CS {decls, wrappers, index, distinct}) =
 fun catch_up_distinct elts cs =
   List.foldl (fn (tyi, acc) => reconcile_distinct tyi acc) cs elts
 
-fun distinct_rule_names (CS {distinct, ...}) =
-  map (#name o #source o #2) (Redblackmap.listItems distinct)
-
 (* A Boolean case discriminator proves a clash from the two case clauses.
    Unlike distinct_of, case_def_of is linear and exists for wide enums.
    [derive] runs once before each pair not yet in the cache. *)
@@ -484,11 +481,7 @@ fun add_rules spec rules =
   let val additions = map (add_rule spec) rules
   in fn cs => List.foldl (fn (add, acc) => add acc) cs additions end
 
-val add_sintros = add_rules sintro_spec
-val add_intros = add_rules intro_spec
 val add_selims = add_rules selim_spec
-val add_elims = add_rules elim_spec
-val add_sdests = add_rules sdest_spec
 
 fun remove_rule name (CS {decls, wrappers, index, distinct}) =
   let
@@ -548,9 +541,6 @@ fun update_alist (entry as (key, _)) entries =
       | NONE => entry :: entries
   end
 
-fun delete_wrapper name wrappers =
-  List.filter (fn (name', _) => name <> name') wrappers
-
 fun map_wrappers f (CS {decls, wrappers, index, distinct}) =
   CS {decls = decls, wrappers = f wrappers, index = index,
       distinct = distinct}
@@ -565,8 +555,6 @@ fun map_unsafe_wrappers f =
 
 fun add_safe_wrapper wrapper = map_safe_wrappers (update_alist wrapper)
 fun add_unsafe_wrapper wrapper = map_unsafe_wrappers (update_alist wrapper)
-fun del_safe_wrapper name = map_safe_wrappers (delete_wrapper name)
-fun del_unsafe_wrapper name = map_unsafe_wrappers (delete_wrapper name)
 
 fun apply_wrappers wrappers tac =
   List.foldl (fn ((_, wrapper), acc) => wrapper acc) tac wrappers
@@ -579,8 +567,6 @@ fun app_unsafe_wrappers (CS {wrappers = (_, unsafe_wrappers), ...}) =
 
 fun rule_of_decl ({spec, name, orig, info, ...} : decl) : aesop_rule =
   {spec = spec, name = name, thm = orig, info = info}
-
-fun all_rules (CS {decls, ...}) = map rule_of_decl (dest_decls decls)
 
 fun rules_for_derived_concl (CS {decls, ...}) conclusion =
   map rule_of_decl (decls_for_derived_concl decls conclusion)
@@ -652,18 +638,6 @@ fun dup_part (CS {index = {dup, ...}, ...}) = (dup, empty_distinct)
 fun has_distinct_rules ((_, distinct) : claset_part) =
   not (Redblackmap.isEmpty distinct)
 
-fun match_candidates net tm =
-  candidate_order (map #1 (clasetNet.match tm net))
-
-fun match_intro_candidates (((inet, _), _) : claset_part) =
-  match_candidates inet
-fun match_elim_candidates (((_, enet), distinct) : claset_part) tm =
-  candidate_order (map #1 (clasetNet.match tm enet) @
-    map distinct_brl (distinct_candidates
-      {checkpoint = listUtil.no_checkpoint,
-       derive = listUtil.no_checkpoint} distinct
-      {q = tm, qvars = Term.empty_tmset, flexible_type = K true}))
-
 fun unify_candidates checkpoint net tm =
   clasetNet.unifyFreesMeasured checkpoint tm net
 
@@ -693,18 +667,6 @@ fun unify_elim_candidates_lazy (meter as {checkpoint, ...})
 fun unify_elim_candidates_with meter part tm {q, qvars, flexible_type} =
   unify_elim_candidates_lazy meter part tm
     {q = q, qvars = K qvars, flexible_type = flexible_type}
-
-fun unify_elim_candidates_measured checkpoint part tm =
-  unify_elim_candidates_lazy
-    {checkpoint = checkpoint, derive = listUtil.no_checkpoint} part tm
-    {q = tm, qvars = fn () => Term.FVL [tm] Term.empty_tmset,
-     flexible_type = K true}
-
-fun unify_intro_candidates part =
-  unify_intro_candidates_measured listUtil.no_checkpoint part
-
-fun unify_elim_candidates part =
-  unify_elim_candidates_measured listUtil.no_checkpoint part
 
 fun prepared_classical_candidates {unify, derive, query_metas, flexible_type}
       (part as ((inet, enet), distinct) : claset_part)
@@ -737,9 +699,6 @@ fun prepared_classical_candidates {unify, derive, query_metas, flexible_type}
       (fn (((left, _), _), ((right, _), _)) => compare_tag (left, right))
       (intros @ elims)
   end
-
-fun classical_candidates config part forms =
-  map #1 (prepared_classical_candidates config part forms)
 
 fun unsafe_percent ({prio, ...} : rulespec) =
   Option.getOpt (prio, 50)
@@ -778,10 +737,6 @@ fun aesop_hyp_rules_measured checkpoint
        distinct_candidates
          {checkpoint = checkpoint, derive = listUtil.no_checkpoint}
          distinct query))
-
-fun aesop_hyp_rules cs {q, qvars} =
-  aesop_hyp_rules_measured listUtil.no_checkpoint cs
-    {q = q, qvars = qvars, flexible_type = K true}
 
 type tyinfo_contribution =
   string * (TypeBasePure.tyinfo -> (rulespec * (string * thm)) list)
@@ -1018,11 +973,6 @@ fun collect_typebase_rules elts contributions =
     List.rev (List.foldl collect [] elts)
   end
 
-fun catch_up_typebase elts cs =
-  catch_up_distinct elts (#1
-    (apply_tyinfo_rules
-      (collect_typebase_rules elts (!tyinfo_contributions)) (cs, [])))
-
 fun reconcile_typebase elts contributions state =
   let
     val (state', remaining) =
@@ -1045,6 +995,17 @@ fun reconcile_tyinfo contributions tyi state =
     in (reconcile_distinct tyi cs, owned) end
   end
 
+(* A deferred update that raises when the queue is replayed is reported
+   and dropped, so one failing update cannot keep the claset pending. *)
+fun deferred_update f cs =
+  SOME (f cs)
+  handle Portable.Interrupt => raise Portable.Interrupt
+       | error =>
+           (HOL_WARNING "clasetLib" "the_claset"
+              ("dropping a deferred claset update that raised: " ^
+               Feedback.exn_to_string error);
+            NONE)
+
 fun replay_pending elts typebase_rules [] (cs, owned, caught_up) =
       if caught_up then (cs, owned)
       else
@@ -1062,11 +1023,13 @@ fun replay_pending elts typebase_rules [] (cs, owned, caught_up) =
                  (cs', owned', true)
              end
          | Modify f =>
-             let val cs' = f cs
-             in
-               replay_pending elts typebase_rules updates
-                 (cs', live_owned cs' owned, false)
-             end
+             (case deferred_update f cs of
+                  SOME cs' =>
+                    replay_pending elts typebase_rules updates
+                      (cs', live_owned cs' owned, false)
+                | NONE =>
+                    replay_pending elts typebase_rules updates
+                      (cs, owned, caught_up))
          | UpdateTypeInfo {contributions, tyi} =>
              let
                val (cs', owned') =
@@ -1330,18 +1293,6 @@ fun delrule name =
       #update_global_value adresult (apply_to_global delta)
     end
 
-(* The DB reconstruction is the raw ancestry-persistent view.  TypeBase facts
-   are derived from the caller's ambient state and are never deltas. *)
-fun persistent_claset_of_theory thy = Option.map #1 (#DB adresult thy)
-
-(* The persistent state caught up with the caller's current TypeBase, as
-   [the_claset] sees it. *)
-fun claset_of_theory thy =
-  Option.map (catch_up_typebase (TypeBase.elts_of (Context.snapshot ())))
-    (persistent_claset_of_theory thy)
-fun merge_clasets thys =
-  Option.map (catch_up_typebase (TypeBase.elts_of (Context.snapshot ())) o #1)
-    (#merge adresult thys)
 fun with_claset cs =
   AncestryData.with_temp_value adresult (cs, [], Ready)
 
@@ -1546,13 +1497,6 @@ local
 in
 
 fun marker_decl (decl : decl) = String.isPrefix marker_prefix (#name decl)
-
-fun invocation_marker_rules (CS {decls, ...}) =
-  List.mapPartial
-    (fn decl =>
-      if marker_decl decl then SOME (#spec decl, (#name decl, #orig decl))
-      else NONE)
-    (dest_decls decls)
 
 type transport_rule = decl
 
@@ -2409,12 +2353,5 @@ fun with_context_claset consumer body theorems goal ctxt =
     (fn cs => fn _ => fn _ => fn _ => body cs)
     (the_claset_of ctxt)
     (NONE : unit invocation_simpset option) theorems goal ctxt
-
-fun with_invocation_args {iff_prefix,extra_markers} body =
-  with_invocation_fact_env
-    {iff_prefix=iff_prefix, extra_markers=extra_markers,
-     consumer=SearchFacts}
-    (fn cs => fn ss => fn controls => fn _ =>
-      body cs ss controls)
 
 end

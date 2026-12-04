@@ -12,7 +12,7 @@ val _ =
     ("linarith ships the [arith] and [arith_split] tables empty",
      fn () =>
        null (linarithData.arith_facts ()) andalso
-       null (linarithData.arith_split_thms ()))
+       null (linarithData.arith_split_thms_of (Context.snapshot ())))
 
 (* The num split seeds do not carry [arith_split]: they reach the split
    channel through the instance's pre_split, which is the other half of
@@ -2403,15 +2403,30 @@ val _ =
     ("arithmetic scoring avoids unrelated disjunction enumeration",
      fn () =>
        let
-         val closes =
-           valid_closes (linarithLib.LINARITH_TAC [])
-             (num_leq num_one public_x ::
-                unrelated_choices @ [decisive_choice],
-              num_eq public_x num_one)
-         val {disjunction_splits, ...} =
-           linarithLib.last_search_stats ()
+         (* Each search node is charged as an application, and splitting
+            the eight unrelated choices would explore 2^8 of them. *)
+         fun applications choices =
+           let
+             val funded = searchBudget.unbounded ()
+             val statement =
+               boolSyntax.list_mk_imp
+                 (num_leq num_one public_x :: choices,
+                  num_eq public_x num_one)
+           in
+             case linarithLib.LINARITH_PROVE_BUDGETED_IN
+                    (Context.snapshot ()) funded statement of
+                 linarithLib.LinarithProved _ =>
+                   SOME (#applications (searchBudget.usage funded))
+               | _ => NONE
+           end
        in
-         closes andalso disjunction_splits = 1
+         valid_closes (linarithLib.LINARITH_TAC [])
+           (num_leq num_one public_x ::
+              unrelated_choices @ [decisive_choice],
+            num_eq public_x num_one) andalso
+         (case applications (unrelated_choices @ [decisive_choice]) of
+              SOME used => used < 256
+            | NONE => false)
        end)
 
 val _ =
@@ -2429,8 +2444,6 @@ val _ =
            linarithLib.LINARITH_PROVE_BUDGETED_IN (Context.snapshot ())
              funded statement
          val used = searchBudget.usage funded
-         val {disjunction_splits, ...} =
-           linarithLib.last_search_stats ()
          val allowance = #candidates used div 2
          val limited =
            searchBudget.create
@@ -2445,7 +2458,7 @@ val _ =
                 null (Thm.hyp theorem) andalso
                 Term.aconv (Thm.concl theorem) statement
             | _ => false) andalso
-         disjunction_splits = 1 andalso allowance > 0 andalso
+         allowance > 0 andalso
          (case cutoff of
               linarithLib.LinarithLimitReached
                 {kind = searchBudget.Candidate, usage} =>
@@ -2819,10 +2832,12 @@ val _ =
      fn () =>
        let
          val facts_before = List.length (linarithData.arith_facts ())
-         val splits_before =
-           List.length (linarithData.arith_split_thms ())
+         fun split_count () =
+           List.length
+             (linarithData.arith_split_thms_of (Context.snapshot ()))
+         val splits_before = split_count ()
          val injections_before =
-           List.length (linarithData.injections ())
+           List.length (linarithData.derived_injections ())
          val failed =
            ((ignore
                (linarithLib.SIMPLE_LINARITH_TAC [] ([], nonlinear_goal)
@@ -2832,9 +2847,9 @@ val _ =
        in
          failed andalso
          facts_before = List.length (linarithData.arith_facts ()) andalso
-         splits_before =
-           List.length (linarithData.arith_split_thms ()) andalso
-         injections_before = List.length (linarithData.injections ()) andalso
+         splits_before = split_count () andalso
+         injections_before =
+           List.length (linarithData.derived_injections ()) andalso
          Option.isSome (linarithData.instance_for numSyntax.num)
        end)
 
@@ -3471,7 +3486,7 @@ val _ =
              with_split_export linarithSeedTheory.NUM_MIN_SPLIT
                (fn () => linarith_closes min_le_left) andalso
              linarith_fails min_le_left)] andalso
-       null (linarithData.arith_split_thms ()) andalso
+       null (linarithData.arith_split_thms_of (Context.snapshot ())) andalso
        Option.isSome (linarithData.instance_for numSyntax.num))
 
 (* The process-wide result cache records failures, so it answers for
@@ -3498,7 +3513,7 @@ val _ =
              with_split_export linarithSeedTheory.NUM_MIN_SPLIT
                (fn () => cached_closes min_le_left) andalso
              cached_refuses min_le_left)] andalso
-       null (linarithData.arith_split_thms ()))
+       null (linarithData.arith_split_thms_of (Context.snapshot ())))
 
 (* Both tables key an entry on the theory its declaration was made in,
    and a retraction written without one is resolved against the theory
@@ -3554,7 +3569,7 @@ val _ =
      fn () =>
        with_num_instances
          [(nnf_only_num_instance, replaced_split_decides)] andalso
-       null (linarithData.arith_split_thms ()))
+       null (linarithData.arith_split_thms_of (Context.snapshot ())))
 
 (* A REMOVE delta is replayed by every theory below the one that wrote
    it, so what it names has to designate the same entry there as here.

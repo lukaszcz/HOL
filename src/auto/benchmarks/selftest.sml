@@ -1213,35 +1213,28 @@ val _ =
        blast_gate_solves
          (benchLib.Invoke (benchLib.Blast, [blast_gate_rewrite])))
 
-(* A rule the method supplies is stated in the vocabulary the method's
-   own goal had, so the pass above has to carry it along: the goal
-   below is handed [subset_imageE], whose major premise is
-   [source SUBSET IMAGE function target], and the pass leaves the goal
-   with no [SUBSET] in it at all.  Left behind, the rule matches
-   nothing and the search guesses the set it would have named.
 
-   The row does not isolate that: the goal below also closes with no
-   rule carried, the ambient claset closing the membership reading by
-   itself, so it only guards that the goal closes within its budget.
-   No restatement found isolates it either: an intersection keeps the
-   pass on but puts the goal out of reach, and an empty union or a
-   singleton closes without the rule. *)
-val stranded_rule_goal =
-  ``v_B0 SUBSET IMAGE v_f0 v_A0 <=>
-    ?b_AA. b_AA SUBSET v_A0 /\ v_B0 = IMAGE v_f0 b_AA``
+fun goal_named id goals =
+  case List.filter
+         (fn ({id = candidate, ...} : benchLib.corpus_goal) =>
+           candidate = id) goals of
+      [goal] => goal
+    | _ => raise mk_HOL_ERR "selftest" "goal_named" id
 
+(* The pass above rewrites the goal out of the vocabulary the method's
+   facts are stated in, so it rewrites the facts with the goal.  The
+   goal below closes only with its [finite_dom_map_of] fact rewritten
+   beside the stated one. *)
 val _ =
   check
-    ("a supplied rule goes through the blast pre-pass with the goal",
+    ("a supplied fact goes through the blast pre-pass with the goal",
      fn () =>
        let
-         val recipe =
-           benchDerive.recipe_of "src/HOL/Set.thy:9999"
-             stranded_rule_goal "by (blast elim: subset_imageE)"
+         val goal =
+           goal_named "map_L828_finite_graph_map_of" benchListMap.goals
        in
          benchLib.outcome_solved
-           (benchLib.run_goal (Time.fromSeconds 10) recipe
-             (recipe_goal "unit-stranded-rule" recipe stranded_rule_goal))
+           (benchLib.run_goal (Time.fromSeconds 10) (#recipe goal) goal)
        end)
 
 (* The pass takes an equation to its membership form; an equation with
@@ -1756,7 +1749,7 @@ val ambient_rule =
     (* A rule in the translation's own constants would be filtered out
        of the candidates by the goal's unfolded reading, so the witness
        is one written in HOL4's. *)
-    fun substantial ({thm, ...} : clasetLib.aesop_rule) =
+    fun substantial (_, (_, thm)) =
       let val constants = find_terms Term.is_const (Thm.concl thm)
       in
         List.exists ordinary constants andalso
@@ -1764,9 +1757,9 @@ val ambient_rule =
       end
   in
     case List.filter substantial
-           (clasetLib.all_rules (clasetLib.the_claset ())) of
+           (clasetLib.rules_of (clasetLib.the_claset ())) of
         [] => raise Fail "the benchmark claset declares no ordinary rule"
-      | rule :: _ => #thm rule
+      | (_, (_, thm)) :: _ => thm
   end
 
 val _ =
@@ -2463,6 +2456,29 @@ val _ =
          List.all answered benchNames.normalised_subjects
        end)
 
+(* An hhf entry restates its rule with the conclusion's binder taken as
+   the rule's own: [option.induct] concludes a pattern application and
+   keeps its premise as written. *)
+val _ =
+  check
+    ("an hhf citation concludes an atom and keeps its premises",
+     fn () =>
+       case benchNames.theorems "option.induct" of
+           [{theorem, ...}] =>
+             let
+               val (premise, conclusion) =
+                 boolSyntax.dest_imp (concl (Drule.SPEC_ALL theorem))
+               val (source_premise, _) =
+                 boolSyntax.dest_imp
+                   (concl (Drule.SPEC_ALL optionTheory.option_induction))
+             in
+               Term.aconv premise source_premise andalso
+               (case Lib.total Term.dest_comb conclusion of
+                    SOME (P, x) => Term.is_var P andalso Term.is_var x
+                  | NONE => false)
+             end
+         | _ => false)
+
 val _ =
   check
     ("a deferred citation reaches its goal deferred",
@@ -2925,13 +2941,6 @@ val _ =
              String.concatWith ", " goals_with_uninstallable_rules ^ "\n");
           false))
 
-fun goal_named id goals =
-  case List.filter
-         (fn ({id = candidate, ...} : benchLib.corpus_goal) =>
-           candidate = id) goals of
-      [goal] => goal
-    | _ => raise mk_HOL_ERR "selftest" "goal_named" id
-
 (* The engine tests below name their own recipe.  A corpus entry's
    recipe is derived from its Isabelle method string, so reading one
    here would make an engine test change meaning whenever the
@@ -2940,28 +2949,6 @@ fun goal_named id goals =
 val linarith_recipe = benchLib.Invoke (benchLib.Linarith, [])
 val blast_recipe = benchLib.Invoke (benchLib.Blast, [])
 val auto_recipe = benchLib.Invoke (benchLib.Auto, [])
-
-val absolute_recurrence_goal =
-  recipe_goal "unit-absolute-recurrence" linarith_recipe
-    (#goal (goal_named "presburger_L102" benchLinarith.goals))
-
-val _ =
-  check
-    ("absolute recurrence uses the deterministic pruned split tree",
-     fn () =>
-       let
-         val outcome =
-           benchLib.run_goal (Time.fromSeconds 5)
-             linarith_recipe absolute_recurrence_goal
-         val {nodes, refutations, disjunction_splits,
-              operator_splits, augmentations} =
-           linarithLib.last_search_stats ()
-       in
-         benchLib.outcome_solved outcome andalso
-         nodes = 363 andalso refutations = 243 andalso
-         disjunction_splits = 121 andalso operator_splits = 120 andalso
-         operator_splits < 511 andalso augmentations = 0
-       end)
 
 val satisfiable_absolute_value_goal : benchLib.corpus_goal =
   {id = "unit-satisfiable-absolute-value",
@@ -3643,3 +3630,117 @@ val _ =
                NONE => false
              | SOME (_, pin) => benchGuards.family_hash goals = pin)
          parityLib.families)
+
+val valid_closes = linarithCorpus.valid_closes
+val tactic_fails = linarithCorpus.tactic_fails
+val residual = linarithCorpus.residual
+
+(* A selftest binary starts with no theory segment open, so the
+   constants below have nowhere to be defined until one is. *)
+val _ = Theory.new_theory "benchMetisSelftest"
+
+(* A first-order step meets a goal the simplification before it left in
+   the ambient normal form, and a fact stated some other way misses it.
+   The two constants below are the same function, and the rewrite
+   between them is the normal form; the fact is stated in the spelling
+   the normal form leaves behind, and the goal in the one it produces. *)
+val ambient_form_left =
+  Definition.new_definition
+    ("bench_ambient_left_def", ``bench_ambient_left (x:'a) = x``)
+
+val ambient_form_right =
+  Definition.new_definition
+    ("bench_ambient_right_def", ``bench_ambient_right (x:'a) = x``)
+
+val ambient_variable = mk_var ("x", alpha)
+
+val ambient_normal_form =
+  GEN ambient_variable
+    (TRANS (SPEC ambient_variable ambient_form_left)
+       (SYM (SPEC ambient_variable ambient_form_right)))
+
+val ambient_normalized_goal : Abbrev.goal =
+  ([] : term list, ``bench_ambient_right (a:'a) = a``)
+
+val _ =
+  BasicProvers.augment_srw_ss
+    [simpLib.named_rewrites "benchAmbientProbe" [ambient_normal_form]]
+
+val _ =
+  check
+    ("a fact reaches the goal its own spelling misses",
+     fn () =>
+       tactic_fails (metisLib.METIS_TAC [ambient_form_left])
+         ambient_normalized_goal andalso
+       valid_closes (benchMetis.AMBIENT_METIS_TAC [ambient_form_left])
+         ambient_normalized_goal)
+
+val _ = BasicProvers.diminish_srw_ss ["benchAmbientProbe"]
+
+(* A first-order search instantiates a function variable with an
+   abstraction and then has no rule to reduce the redex that leaves, so
+   the fact below is unusable in its own goal until the abstraction is
+   named.  The constant is local and the goal is not a benchmark entry:
+   what is asserted is that naming the abstraction is what closes it. *)
+val lifted_application_def =
+  Definition.new_definition
+    ("bench_lifted_application_def",
+     ``bench_lifted_application (predicate:'a -> bool) (element:'a) =
+         predicate element``)
+
+val lifted_application_goal : Abbrev.goal =
+  ([], ``bench_lifted_application (\y. p y /\ q y) (a:'a) ==> p a``)
+
+val _ =
+  check
+    ("naming an abstraction lets a fact instantiate a function variable",
+     fn () =>
+       tactic_fails (metisLib.METIS_TAC [lifted_application_def])
+         lifted_application_goal andalso
+       valid_closes
+         (Tactical.THEN
+            (benchMetis.LAMBDA_LIFT_TAC,
+             metisLib.METIS_TAC [lifted_application_def]))
+         lifted_application_goal andalso
+       valid_closes
+         (benchMetis.AMBIENT_METIS_TAC [lifted_application_def])
+         lifted_application_goal)
+
+val _ =
+  check
+    ("lambda lifting preserves definition order and skips alpha duplicates",
+     fn () =>
+       let
+         val goal =
+           ([], ``(!q. f (\x. x /\ q)) /\ f (\x. p x) /\
+                  f (\x. x /\ q) /\ f (\y. y /\ q) /\ f (\x. x \/ q)``)
+         fun lifted_head definition =
+           rator (boolSyntax.lhs (#2 (boolSyntax.dest_forall definition)))
+       in
+         case residual benchMetis.LAMBDA_LIFT_TAC goal of
+             [([], conclusion)] =>
+               (case boolSyntax.strip_imp conclusion of
+                    ([first, second], _) =>
+                      let
+                        val conj_name = lifted_head first
+                        val disj_name = lifted_head second
+                      in
+                        not (aconv conj_name disj_name) andalso
+                        aconv conclusion
+                          ``(!x. ^conj_name x = (x /\ q)) ==>
+                            (!x. ^disj_name x = (x \/ q)) ==>
+                            (!q. f (\x. x /\ q)) /\ f (\x. p x) /\
+                            f ^conj_name /\ f ^conj_name /\ f ^disj_name``
+                      end
+                  | _ => false)
+           | _ => false
+       end)
+
+(* Nothing stands in an argument position, so there is nothing to name
+   and the step refuses rather than reproducing the goal. *)
+val _ =
+  check
+    ("the lifting step refuses a goal with no argument abstraction",
+     fn () =>
+       tactic_fails benchMetis.LAMBDA_LIFT_TAC
+         ([], ``!x:'a. p x ==> q x ==> p x``))

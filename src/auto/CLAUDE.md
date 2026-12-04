@@ -115,8 +115,8 @@ Subtree layout:
   named `__claset_tyinfo_<thy>_<ty>_distinct`.  Retrieval derives and
   caches ordinary safe elimination theorems from the case definition for
   the requested constructor pairs.  These entries and cached theorems are
-  absent from `rules_of`; `distinct_rule_names` lists their `Del`
-  handles.  Engine queries must supply genuine metavariables so rigid
+  absent from `rules_of`; their `Del` handle is the entry name.
+  Engine queries must supply genuine metavariables so rigid
   datatype variables do not trigger pair enumeration.  Injectivity
   remains ordinary declarations.
 - The global claset always carries the TypeBase-derived rules

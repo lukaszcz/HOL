@@ -31,11 +31,9 @@ sig
      still refused, silently. *)
   val add_derived_rule : rulespec -> string * thm -> claset -> claset
 
-  val add_sintros : (string * thm) list -> claset -> claset
-  val add_intros : (string * thm) list -> claset -> claset
+  (* add_rule of each rule in turn, all under the one spec. *)
+  val add_rules : rulespec -> (string * thm) list -> claset -> claset
   val add_selims : (string * thm) list -> claset -> claset
-  val add_elims : (string * thm) list -> claset -> claset
-  val add_sdests : (string * thm) list -> claset -> claset
   val remove_rule : string -> claset -> claset
   val merge_cs : claset * claset -> claset
 
@@ -58,37 +56,19 @@ sig
   val temp_delrule : string -> unit
   val augment_claset : (claset -> claset) -> unit
 
-  (* Reconstruct only the ancestry-persistent declarations recorded for the
-     named theory.  Unlike [claset_of_theory], this excludes rules derived
-     from the caller's current TypeBase. *)
-  val persistent_claset_of_theory :
-      {thyname : string} -> claset option
-
-  (* Reconstruct the named theory's persistent declarations and then catch
-     them up with rules derived from the caller's current TypeBase. *)
-  val claset_of_theory : {thyname : string} -> claset option
-  val merge_clasets : string list -> claset option
   val with_claset : claset -> ('a -> 'b) -> ('a -> 'b)
 
   val add_safe_wrapper : string * NTactical.wrapper -> claset -> claset
   val add_unsafe_wrapper : string * NTactical.wrapper -> claset -> claset
-  val del_safe_wrapper : string -> claset -> claset
-  val del_unsafe_wrapper : string -> claset -> claset
   val app_safe_wrappers : claset -> NTactical.ntactic -> NTactical.ntactic
   val app_unsafe_wrappers : claset -> NTactical.ntactic -> NTactical.ntactic
 
-  (* Every declaration of the claset, with its stored derived forms, in
-     canonical declaration order. *)
-  val all_rules : claset -> aesop_rule list
-  (* Declarations with a matching derived conclusion, in [all_rules] order.
+  (* Declarations with a matching derived conclusion, in [rules_of] order.
      Classical replay checks the hypotheses and chooses the matching variant
      among the plain, swapped, and duplicated forms. *)
   val rules_for_derived_concl : claset -> term -> aesop_rule list
-  (* The name/theorem view of [all_rules], in the same order. *)
+  (* Every declaration of the claset, in canonical declaration order. *)
   val rules_of : claset -> (rulespec * (string * thm)) list
-  (* Runtime TypeBase clash entries are lazy, not theorem declarations.
-     These names are the handles remove_rule/Del use to suppress them. *)
-  val distinct_rule_names : claset -> string list
   (* The claset's Norm declarations: [rules_of] filtered by kind,
      precomputed for the aesop normalisation phase, which applies all of
      them to every goal instead of retrieving by goal shape. *)
@@ -101,17 +81,13 @@ sig
   val dup_part : claset -> claset_part
   (* Whether this partition can generate lazy constructor clashes. *)
   val has_distinct_rules : claset_part -> bool
-  val match_intro_candidates : claset_part -> term -> (tag * brl) list
-  val match_elim_candidates : claset_part -> term -> (tag * brl) list
-  val unify_intro_candidates : claset_part -> term -> (tag * brl) list
-  val unify_elim_candidates : claset_part -> term -> (tag * brl) list
   (* The term queries the static net, with every free variable
      schematic; the record is the query for lazy constructor pairs: the
      term, its genuine metas, and which type variables are schematic.
      [checkpoint] runs before each unit of retrieval work; [derive] runs
      once before each constructor pair not yet derived and cached in the
-     claset.  The term-only APIs treat every free variable and type
-     variable as schematic. *)
+     claset.  [unify_intro_candidates_measured] treats every free
+     variable and type variable as schematic. *)
   val unify_elim_candidates_with :
     {checkpoint : unit -> unit, derive : unit -> unit} ->
     claset_part -> term ->
@@ -119,22 +95,14 @@ sig
     (tag * brl) list
   val unify_intro_candidates_measured :
     (unit -> unit) -> claset_part -> term -> (tag * brl) list
-  val unify_elim_candidates_measured :
-    (unit -> unit) -> claset_part -> term -> (tag * brl) list
-  (* Intro candidates for every conclusion term and elim candidates for
-     every assumption term, sorted together by tag.  [query_metas],
-     [flexible_type] and [derive] (on constructor-pair cache misses) are
-     used only when [unify] is set. *)
-  val classical_candidates :
-    {unify : bool, derive : unit -> unit,
-     query_metas : term -> term HOLset.set, flexible_type : hol_type -> bool} ->
-    claset_part ->
-    {conclusion : term list, assumptions : term list list} -> (tag * brl) list
-
   (* A prepared rule (the theorem and its type variables) is present only
      for an indexed theorem that canonicalisation left unchanged. *)
   type prepared_rule = (thm * hol_type list) Portable.HOLSusp.susp
   type classical_entry = (tag * brl) * prepared_rule option
+  (* Intro candidates for every conclusion term and elim candidates for
+     every assumption term, sorted together by tag.  [query_metas],
+     [flexible_type] and [derive] (on constructor-pair cache misses) are
+     used only when [unify] is set. *)
   val prepared_classical_candidates :
     {unify : bool, derive : unit -> unit,
      query_metas : term -> term HOLset.set, flexible_type : hol_type -> bool} ->
@@ -150,8 +118,6 @@ sig
      counting as 50) followed by classical candidate order, respectively.
      Hypothesis candidates include the lazy constructor-clash rules. *)
   val aesop_target_rules :
-    claset -> {q : term, qvars : term HOLset.set} -> aesop_rule list
-  val aesop_hyp_rules :
     claset -> {q : term, qvars : term HOLset.set} -> aesop_rule list
   (* The checkpoint runs before each step of constructor-pair enumeration
      and derivation; the net query itself is not measured. *)
@@ -192,10 +158,6 @@ sig
   val marker_of : thm -> marker_info option
 
   val process_claset_tags : thm list -> claset -> claset * thm list
-  (* The declarations [process_claset_tags] added for marker arguments,
-     with spec, name and stored theorem as [rules_of] gives them. *)
-  val invocation_marker_rules :
-    claset -> (rulespec * (string * thm)) list
 
   (* [transport_rules {safe_only} base effective] lists base's
      declarations, then effective's marker declarations; with safe_only,
@@ -242,17 +204,6 @@ sig
        {iff_prefix : string, simp_rules : thm list, iff_rules : thm list,
         claset : claset, simpset : 'a, context : Context.t} ->
        claset * 'a}
-
-  (* Classify and install every theorem-list argument for one invocation,
-     then route the remaining facts as for [SearchFacts] before running
-     [body].  The optional simpset half is supplied only by front ends
-     which understand Simp/Iff markers; [extra_markers] handles an
-     engine-specific vocabulary. *)
-  val with_invocation_args :
-    {iff_prefix : string,
-     extra_markers : thm list -> claset -> claset * thm list} ->
-    (claset -> 'a option -> thm list -> tactic) ->
-    claset -> 'a invocation_simpset option -> thm list -> tactic
 
   (* Safe consumers insert each literal fact.  Search consumers declare
      each implication's schematic view as an unsafe Dest rule and insert

@@ -6,18 +6,12 @@ sig
   (* Zero or a negative value disables the frontier-search bound. *)
   val node_limit : int ref
   val node_count : unit -> int
-  val pruning_count : unit -> int
 
   (* Each driver's first argument is the classical.trace level it reports
      at; a tactic reads it from its context with traceUtil.level_of
      clasetReplay.tracer. *)
-  val DEPTH_FIRST : traceUtil.level -> (node -> bool) -> expansion -> expansion
   val DEPTH_SOLVE : traceUtil.level -> expansion -> expansion
   val BEST_FIRST : traceUtil.level -> (node -> bool) -> expansion -> expansion
-  (* [BEST_FIRST] with its own bound, given first, in place of
-     [node_limit]. *)
-  val BOUNDED_BEST_FIRST :
-    int -> traceUtil.level -> (node -> bool) -> expansion -> expansion
   val ASTAR : traceUtil.level -> (node -> bool) -> expansion -> expansion
 
   type frontier_session
@@ -27,8 +21,6 @@ sig
     | FrontierYielded of
         {kind : searchBudget.kind, usage : searchBudget.usage,
          session : frontier_session}
-    | FrontierLimitReached of
-        {kind : searchBudget.kind, usage : searchBudget.usage}
 
   (* The budgeted frontier keeps the heap, visited set, and a partially
      consumed child sequence across yields; it does not read [node_limit].
@@ -36,9 +28,6 @@ sig
      resuming retries the cut-off pull.  Extend the same budget before
      resuming a yield. *)
   val new_best_session :
-    traceUtil.level -> searchBudget.budget -> (node -> bool) -> expansion ->
-    node -> frontier_session
-  val new_astar_session :
     traceUtil.level -> searchBudget.budget -> (node -> bool) -> expansion ->
     node -> frontier_session
   val resume_frontier : frontier_session -> frontier_outcome

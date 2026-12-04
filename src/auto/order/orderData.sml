@@ -380,7 +380,4 @@ fun facts_of meter context =
          (conjuncts_with meter (normalise context theorem)))
   end
 
-fun facts_of_all meter context theorems =
-  List.concat (List.map (facts_of meter context) theorems)
-
 end

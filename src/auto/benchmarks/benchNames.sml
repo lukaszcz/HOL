@@ -71,10 +71,59 @@ fun symmetric build () =
    atomic goal.  The two are the same theorem; this is the shape the
    Isabelle name denotes, so an entry whose source rule is hhf-normal
    says so here rather than leaving the method a rule it cannot use. *)
+local
+  open boolSyntax
+  (* Keeps explicit negations opaque, as dest_imp would not. *)
+  fun undisch_spine th =
+    case total dest_imp_only (concl th) of
+        NONE => ([], th)
+      | SOME (prem, _) =>
+          let val (rest, core) = undisch_spine (MP th (ASSUME prem))
+          in (prem :: rest, core) end
+
+  (* [th] carries no outer binder; the result is the same rule with every
+     conclusion binder specialized, and the variables it took. *)
+  fun atomise_body th taken =
+    let
+      val (prems, core) = undisch_spine th
+    in
+      if not (is_forall (concl core)) then (th, List.rev taken)
+      else
+        let
+          val (bound, _) = strip_forall (concl core)
+          fun freshen _ [] = []
+            | freshen avoid (variable :: rest) =
+                let val variable' = variant avoid variable
+                in variable' :: freshen (variable' :: avoid) rest end
+          val fresh = freshen (free_varsl (concl th :: hyp th) @ taken) bound
+          val atom = Drule.SPECL fresh core
+          val restored =
+            List.foldr (fn (prem, th') => DISCH prem th') atom prems
+        in
+          atomise_body restored (List.rev fresh @ taken)
+        end
+    end
+in
+  (* The binder belongs to the conclusion alone, so no premise mentions
+     it, and taking it as one of the rule's own binders is the same rule
+     with the subject a pattern variable.  A conclusion the move exposes
+     as an implication becomes one more premise, as it is in the
+     source. *)
+  fun atomise_conclusion th =
+    let
+      val (vars, _) = strip_forall (concl th)
+      val vars' = clasetRules.fresh_forall_vars th vars
+      val (atomised, subjects) =
+        atomise_body (Drule.SPECL vars' th) []
+    in
+      GENL (vars' @ subjects) atomised
+    end
+end
+
 fun hhf build () =
   Theorems
     (map (fn {name, theorem} =>
-           {name = name, theorem = clasetRules.atomise_conclusion theorem})
+           {name = name, theorem = atomise_conclusion theorem})
        (resolved build))
 
 (* An attribute that only instantiates -- [of ...], [where ...] --

@@ -3,8 +3,6 @@ struct
 
 open Abbrev HolKernel
 
-structure OrdinaryTraverse = Traverse
-
 val ERR = mk_HOL_ERR "clasimpLib"
 
 (* Load-time congruence proofs run before a theory is selected, so they
@@ -957,12 +955,6 @@ fun derive_lhs_view_entries_with_positions caller_charge ss positions =
         (HOLset.addList (no_positions,positions)))
       (simpLib.rewrite_source_handles ss)
 
-fun derive_lhs_views charge ss =
-  List.mapPartial
-    (fn ({source=(name, theorem), view,...} : lhs_view_entry) =>
-      Option.map (fn derived => (name, theorem, derived)) view)
-    (derive_lhs_view_entries charge ss)
-
 (* Decision-fragment replay must retain consumed native rewrite controls. *)
 fun strip_decisions ss =
   let
@@ -1318,8 +1310,6 @@ datatype supplied_view_binding = SuppliedViewBinding of
    normalization : int,derived : int,memoized : int}
 
 fun supplied_view_entries (SuppliedViewBinding data) = #entries data
-fun supplied_view_controls (SuppliedViewBinding data) =
-  supplied_rule_controls (#rules data)
 fun supplied_view_table (SuppliedViewBinding data) = #table data
 fun supplied_view_suspended (SuppliedViewBinding data) = #suspended data
 fun supplied_view_stats (SuppliedViewBinding data) =
@@ -1985,8 +1975,6 @@ fun clasimp_value_of ctxt =
         clasimp_derived_of ctxt (linarithData.arith_facts_of ctxt)
   in selected_default := SOME (#working value); value end
 
-fun clasimp_value () = clasimp_value_of (Context.snapshot ())
-
 fun clasimp_ss_of ctxt = #full (clasimp_value_of ctxt)
 fun clasimp_ss () = clasimp_ss_of (Context.snapshot ())
 
@@ -2000,9 +1988,6 @@ fun working_simpset_of ss =
         if Portable.pointer_eq (ss,working_original state) then state
         else cached_working_simpset (stripped_view_base ss) ss
     | NONE => cached_working_simpset (stripped_view_base ss) ss
-
-fun clasimp_decision_base () =
-  working_plain_decision_base (clasimp_working_simpset ())
 
 (* Isabelle's asm_full_simp_tac simplifies premises mutually and turns the
    mksimps_pairs decomposition of premises into usable rewrites.
@@ -2144,10 +2129,6 @@ fun with_callback_binding binding action =
     callback_bindings := binding::saved;
     Portable.finally (fn () => callback_bindings := saved) action ()
   end
-
-fun ambient_simp policy safe ss =
-  simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST
-    policy {safe = safe} asm_full_simp_config ss
 
 (* Where the two sides are sets -- functions into bool -- the pointwise
    reading is membership and not application.  Every set and list fact
@@ -2532,14 +2513,6 @@ fun with_permutation_instances_controlled controls step simp_args =
            step (simp_args @ instances) goal ctxt
          end)
 
-fun asm_full_simp_with policy ss simp_args =
-  with_permutation_instances_controlled []
-    (fn args => ambient_simp policy false ss args)
-    simp_args
-
-fun safe_asm_full_simp_with policy ss simp_args =
-  ambient_simp policy true ss simp_args
-
 fun bound_global_simp config safe viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,
                                     policy,...}) extras =
@@ -2627,12 +2600,6 @@ fun add_safe_simp_wrapper_tactic simplify =
     clasetLib.add_safe_wrapper
       ("safe_asm_full_simp_tac", wrapper)
   end
-
-fun add_simp_wrapper_with policy ss simp_args =
-  add_simp_wrapper_tactic (asm_full_simp_with policy ss simp_args)
-
-fun add_safe_simp_wrapper_with policy ss simp_args =
-  add_safe_simp_wrapper_tactic (cascade_safe_simp policy ss simp_args)
 
 fun add_simp_wrapper_bound viewed state extras =
   add_simp_wrapper_tactic (asm_full_simp_bound viewed state extras)
@@ -2970,7 +2937,7 @@ fun ho_rewrite_reducer name rewrites =
     val conversion = Susp.delay (fn () =>
       Conv.FIRST_CONV (map (Conv.HO_REWR_CONV o Drule.SPEC_ALL) rewrites))
   in
-    OrdinaryTraverse.REDUCER
+    Traverse.REDUCER
       {name = SOME name,
        initial = bottom_up_context,
        addcontext = fn (context, _) => context,
@@ -2987,11 +2954,6 @@ val normalised_subject_fragment_name = "clasimp-normalised-subject"
 
 fun normalised_subject_fragment rewrites =
   ho_rewrite_fragment normalised_subject_fragment_name rewrites
-
-fun normalised_subject_fragment_ordinary rewrites =
-  simpLib.name_ss normalised_subject_fragment_name
-    (simpLib.dproc_ss
-      (ho_rewrite_reducer normalised_subject_fragment_name rewrites))
 
 (* The declarations, as the bottom-up tables below list them.  One
    fragment carries both: [simp_bottom_up] is [iff_bottom_up] without the
@@ -3024,9 +2986,7 @@ val simp_bottom_up_rewrites : thm list Context.Data.slot = Context.Data.new
    the bottom-up tables record the declarations, and their replay
    installs the fragment again. *)
 fun bottom_up_fragment rewrites =
-  simpLib.name_ss bottom_up_fragment_name
-    (simpLib.dproc_ss
-       (ho_rewrite_reducer bottom_up_fragment_name rewrites))
+  ho_rewrite_fragment bottom_up_fragment_name rewrites
 
 fun bottom_up_fragment_present () =
   let
@@ -3330,9 +3290,6 @@ fun finish_rule_normal_form (policy : Traverse.child_first_policy) conversion =
        (#charge policy ();
         Conv.QCONV curry_premises term))
 
-fun rule_normal_form_conv policy ss = finish_rule_normal_form policy
-  (simpLib.SIMP_CONV_CHILD_FIRST policy ss [])
-
 fun bound_rule_normal_form_conv policy ss =
   let val prepared = simpLib.prepare_child_first policy ss
   in finish_rule_normal_form policy (#normalize prepared []) end
@@ -3347,7 +3304,7 @@ fun support_preserved original derived =
 (* Keep the original declaration and add a certified view for the
    simpset's representation. Exclude a rule's own rewrite statement or
    an equivalence of which the rule is one direction. *)
-fun transport_claset_rules_with filter normal_form budget policy ss rules cs =
+fun transport_claset_rules budget policy ss rules cs =
   let
     fun rule_body theorem =
       boolSyntax.strip_imp_only (concl (Drule.SPEC_ALL theorem))
@@ -3382,7 +3339,7 @@ fun transport_claset_rules_with filter normal_form budget policy ss rules cs =
                 HOLset.member (directions, (result, premise))) premises
             end
         | _ => true
-    val ambient = Susp.delay (fn () => normal_form policy ss)
+    val ambient = Susp.delay (fn () => bound_rule_normal_form_conv policy ss)
     fun conversion theorem =
       let
         val statement = concl theorem
@@ -3398,8 +3355,8 @@ fun transport_claset_rules_with filter normal_form budget policy ss rules cs =
           handle HOL_ERR _ => false
       in
         if may_exclude statement result premises then
-          normal_form policy
-            (filter
+          bound_rule_normal_form_conv policy
+            (simpLib.filter_rewrites_preserving_controls
               (fn (_, rewrite) =>
                 not (aconv (concl rewrite) statement) andalso
                 (null premises orelse not (own_direction rewrite))) ss)
@@ -3433,11 +3390,6 @@ fun transport_claset_rules_with filter normal_form budget policy ss rules cs =
   in
     #1 (List.foldl add (NONE, 0) rules)
   end
-
-val transport_claset_rules = transport_claset_rules_with
-  simpLib.filter_rewrites rule_normal_form_conv
-val transport_bound_claset_rules = transport_claset_rules_with
-  simpLib.filter_rewrites_preserving_controls bound_rule_normal_form_conv
 
 (* Transport the claset only if the fact views leave a residue. *)
 fun transport_rule_inventory consumer base_cs cs () =
@@ -3578,8 +3530,8 @@ fun transport_candidates budget ss goals candidates =
     List.filter related candidates
   end
 
-fun with_claset_transport_from transport budget policy ss get_candidates cs
-      build initial goal ctxt =
+fun with_claset_transport budget policy ss get_candidates cs build initial
+      goal ctxt =
   let
     fun initial_result () =
       case initial of
@@ -3596,7 +3548,7 @@ fun with_claset_transport_from transport budget policy ss get_candidates cs
         val relevant =
           transport_candidates budget ss sites candidates
       in
-        case transport budget policy ss relevant cs of
+        case transport_claset_rules budget policy ss relevant cs of
           NONE => initial_result ()
         | SOME extended =>
           let
@@ -3618,13 +3570,6 @@ fun with_claset_transport_from transport budget policy ss get_candidates cs
         (SOME ([], validation), _) => ([], validation)
       | _ => improve (get_candidates ())
   end
-
-fun with_claset_transport budget policy ss candidates cs build goal ctxt =
-  let
-    val initial = (SOME (build cs goal ctxt),NONE)
-      handle exn as HOL_ERR _ => (NONE,SOME exn)
-  in with_claset_transport_from transport_claset_rules budget policy ss
-       candidates cs build initial goal ctxt end
 
 fun process_clasimp_args body base_cs base_ss =
   clasetLib.with_invocation_fact_env
@@ -3652,12 +3597,6 @@ fun process_clasimp_args body base_cs base_ss =
     base_cs (SOME
       {base=InvocationRewrites {ambient=base_ss,supplied=[]},
        extend=extend_bound_invocation})
-
-fun process_clasimp_args_with_policy budget body =
-  process_clasimp_args
-    (fn cs => fn ss => fn arguments =>
-      body (abstraction_policy (charge_normalization budget) ss arguments)
-        cs ss arguments)
 
 fun process_clasimp_bound_args consumer budget runtime body base_cs base_ss =
   clasetLib.with_invocation_fact_env_budgeted budget
@@ -3842,7 +3781,7 @@ fun bound_fact_views viewed consumer budget body base_cs
               Portable.pointer_eq (cs,fact_cs)
             val start = if same then initial else attempt next fact_cs
             val completed =
-              SOME (with_claset_transport_from transport_bound_claset_rules
+              SOME (with_claset_transport
                 budget policy ss (transport_rule_inventory consumer base_cs cs)
                 fact_cs
                 (fn current => body next current environment)
@@ -3864,69 +3803,6 @@ fun process_clasimp_bound_fact_views viewed consumer budget runtime body
   process_clasimp_bound_args consumer budget runtime
     (bound_fact_views viewed consumer budget body base_cs)
     base_cs base_ss
-
-fun process_clasimp_args_fact_views consumer budget
-    body base_cs base_ss =
-  clasetLib.with_invocation_fact_env_budgeted budget
-    {iff_prefix="__clasimp_iff_arg_", extra_markers=clasetLib.no_extra_markers,
-     consumer=consumer}
-    (fn cs => fn simpset => fn controls => fn environment =>
-      case simpset of
-          SOME ss =>
-            let
-              val views =
-                clasetFacts.schematic_views environment
-              val policy =
-                abstraction_policy (charge_normalization budget) ss
-                  (controls @ map #theorem views)
-              val conversion = rule_normal_form_conv policy ss
-              fun transport (view : clasetFacts.view) =
-                let
-                  val derived =
-                    clasetFacts.transport_view conversion view
-                  val theorem = #theorem derived
-                in
-                  if aconv (concl theorem) (concl (#theorem view)) orelse
-                     aconv (concl theorem) boolSyntax.T then NONE
-                  else SOME derived
-                end
-                handle HOL_ERR _ => NONE
-                     | Conv.UNCHANGED => NONE
-              val transported = List.mapPartial transport views
-              fun implication theorem =
-                boolSyntax.is_imp_only
-                  (concl (Drule.SPEC_ALL theorem))
-              val fact_cs =
-                if consumer <> clasetLib.SearchFacts then cs
-                else
-                  #1 (List.foldl
-                    (fn (view, state as (current, from)) =>
-                      if implication (#source view) andalso
-                         implication (#theorem view) then
-                        let
-                          val (name, index) = transport_name current from
-                        in
-                          searchBudget.charge budget
-                            searchBudget.Application;
-                          (clasetLib.add_derived_rule
-                             {kind = clasetRules.Dest,
-                              safe = false, prio = NONE}
-                             (name, #theorem view) current, index)
-                          handle HOL_ERR _ => state
-                        end
-                      else state)
-                    (cs, 0) transported)
-              val arguments =
-                controls @ map #theorem (views @ transported)
-            in
-              with_claset_transport budget policy ss
-                (transport_rule_inventory consumer base_cs cs) fact_cs
-                (fn current => body policy current ss arguments)
-            end
-        | NONE =>
-            raise ERR "process_clasimp_args_fact_views"
-              "simpset was not installed")
-    base_cs (SOME {base=base_ss, extend=extend_invocation})
 
 fun must_close name =
   Tactical.check_delta
@@ -4084,14 +3960,6 @@ type simplification_driver =
    add_simp : clasetLib.claset -> clasetLib.claset,
    add_safe_simp : clasetLib.claset -> clasetLib.claset}
 
-fun ordinary_simplification_driver policy ss arguments :
-      simplification_driver =
-  {policy=policy,ss=ss,
-   simplify=asm_full_simp_with policy ss arguments,
-   safe_simplify=safe_asm_full_simp_with policy ss arguments,
-   add_simp=add_simp_wrapper_with policy ss arguments,
-   add_safe_simp=add_safe_simp_wrapper_with policy ss arguments}
-
 fun bound_simplification_driver viewed state : simplification_driver =
   {policy=bound_simplification_policy state,
    ss=bound_simplification_simpset viewed state,
@@ -4129,9 +3997,6 @@ fun auto_driver {blast, depth}
   in
     Tactical.CHANGED_TAC script
   end
-
-fun auto_with bounds policy cs ss arguments =
-  auto_driver bounds (ordinary_simplification_driver policy ss arguments) cs
 
 fun callback_bound_rules ambient rules [] goal ctxt = (ambient,rules)
   | callback_bound_rules ambient (SuppliedRuleBinding supplied)
@@ -4329,9 +4194,6 @@ fun force_search schedule budget cs search_cs goal ctxt =
                  refill turn tableau_slice;
                  tableau_current := SOME (turn, resume);
                  forceScheduler.Yielded)
-            | blastSearch.BudgetLimitReached {kind, ...} =>
-                raise searchBudget.LimitReached
-                  (kind, searchBudget.usage budget)
         end
 
     fun depth_turn () =
@@ -4393,7 +4255,7 @@ fun force_driver name budget
       if valid_slice best andalso valid_slice tableau andalso
          valid_slice depth andalso blast_depth >= 0 andalso
          classical_depth >= 0 then ()
-      else raise ERR "force_with" "invalid FORCE schedule"
+      else raise ERR name "invalid FORCE schedule"
     val search_cs = add_simp cs
     val clarify =
       NTactical.DETERM (classicalLib.CS_CLARIFY_TAC cs)
@@ -4417,10 +4279,6 @@ fun force_driver name budget
     must_close name script
   end
 
-fun force_with name budget policy cs ss arguments =
-  force_driver name budget
-    (ordinary_simplification_driver policy ss arguments) cs
-
 val CS_FORCE_TAC = CS_of_with force_budget false
   (force_driver "CS_FORCE_TAC")
 
@@ -4437,10 +4295,6 @@ fun search_driver name engine
        Tactical.TRY (extensional_normalize_with (#charge policy) inventory),
        NTactical.DETERM (engine (add_simp cs))]
   end
-
-fun search_with_simp name engine policy cs ss arguments =
-  search_driver name engine
-    (ordinary_simplification_driver policy ss arguments) cs
 
 val simp_search =
   (classicalLib.CS_FAST_TAC, classicalLib.CS_SLOW_TAC,
@@ -4471,9 +4325,6 @@ fun clarsimp_driver
   in
     Tactical.CHANGED_TAC script
   end
-
-fun clarsimp_with policy cs ss arguments =
-  clarsimp_driver (ordinary_simplification_driver policy ss arguments) cs
 
 val CS_CLARSIMP_TAC = CS_of true clarsimp_driver
 
@@ -4567,168 +4418,5 @@ val CLARSIMP_TAC =
 fun CLARSIMP_TAC_BUDGETED budget =
   public_bound_using_budgeted budget clasetLib.SafeFacts
     (deferred_bound_driver clarsimp_bound)
-
-(* A first-order step meets a goal the simplification before it left in
-   the ambient normal form, and HOL4's normal forms are not the ones its
-   library states lemmas in: a list equation normalises [x::l] to
-   [[x] ++ l], and the ambient EVERY_MEM iff reads EVERY as membership.
-   A fact stated the library's way then never meets such a goal, where
-   Isabelle's metis reads its facts in the one normal form its simp
-   leaves goals in.  Each fact enters in its own form and in its ambient
-   normal forms, whole and consequent-only -- the same closing of a
-   normal-form gap from HOL4's side that SUC_FILTER performs for the
-   simpset -- so no fact METIS_TAC would have been given is lost. *)
-local
-  (* A rule the ambient set already carries normalizes to nothing when
-     the whole of it is rewritten -- it rewrites itself away -- so the
-     consequent is normalized on its own as well: an equivalence keeps
-     the left-hand side it is triggered by and gains the right-hand
-     side in the form the goal is in. *)
-  fun consequent_conv conv term =
-    if boolSyntax.is_forall term then
-      Conv.QUANT_CONV (consequent_conv conv) term
-    else if boolSyntax.is_imp_only term then
-      Conv.RAND_CONV (consequent_conv conv) term
-    else if boolSyntax.is_eq term then Conv.RAND_CONV conv term
-    else conv term
-
-  fun attempt rule theorem =
-    SOME (rule theorem)
-    handle Portable.Interrupt => raise Portable.Interrupt
-         | HOL_ERR _ => NONE
-         | Conv.UNCHANGED => NONE
-in
-  fun ambient_forms ctxt theorem =
-    let
-      val ss = clasimp_ss_of ctxt
-      val forms =
-        [attempt (simpLib.SIMP_RULE ss []) theorem,
-         attempt (Conv.CONV_RULE (consequent_conv (simpLib.SIMP_CONV ss [])))
-           theorem]
-      fun add (NONE, kept) = kept
-        | add (SOME form, kept) =
-            if aconv (concl form) boolSyntax.T orelse
-               List.exists (fn k => aconv (concl k) (concl form)) kept
-            then kept
-            else kept @ [form]
-    in
-      List.foldl add [theorem] forms
-    end
-end
-
-(* Isabelle's first-order step lambda-lifts before it searches: an
-   abstraction standing in an argument position becomes a constant with
-   a defining equation, so a fact whose function variable has to take
-   that abstraction as its value is instantiated first-order and the
-   result is used without a beta step.  HOL4's clausifier carries the
-   same transformation (normalForms.extract_lambdas) but does not run
-   it, so the instantiation leaves a redex the search cannot reduce and
-   the step is not taken.
-
-   An abstraction argument of a constant of theory bool or min is the
-   body of a binder rather than data, and is descended into instead;
-   an eta-contractible one already names a function; and one mentioning
-   a variable an enclosing binder binds cannot be named by a goal-level
-   variable.  Naming happens whenever there is anything to name, as it
-   does in Isabelle: the defining equation goes into the goal with the
-   name, so the search is given back everything the abstraction said. *)
-local
-  fun binder_head head =
-    is_const head andalso
-    let val {Thy, ...} = dest_thy_const head
-    in Thy = "bool" orelse Thy = "min" end
-
-  fun scan bound term found =
-    if is_abs term then
-      let val (variable, body) = dest_abs term
-      in scan (variable :: bound) body found end
-    else if is_comb term then
-      let
-        val (head, arguments) = strip_comb term
-        val opaque = binder_head head
-        fun argument (argument_term, found) =
-          let val found as (seen, abstractions) = scan bound argument_term found
-          in
-            if is_abs argument_term andalso not opaque andalso
-               not (HOLset.member (seen, argument_term)) andalso
-               not (Lib.can Term.eta_conv argument_term) andalso
-               (null bound orelse
-                not (List.exists (fn v => boolSyntax.tmem v bound)
-                       (free_vars argument_term)))
-            then (HOLset.add (seen, argument_term),
-                  argument_term :: abstractions)
-            else found
-          end
-      in
-        List.foldl argument (scan bound head found) arguments
-      end
-    else found
-
-  fun abstractions terms =
-    (* Each eligible abstraction once, at its first occurrence; the list
-       is in reverse order of discovery. *)
-    #2 (List.foldl (fn (term, found) => scan [] term found)
-          (Term.empty_tmset, []) terms)
-
-  fun definition (name, abstraction) =
-    let
-      val (variables, body) = strip_abs abstraction
-    in
-      boolSyntax.list_mk_forall
-        (variables,
-         boolSyntax.mk_eq (list_mk_comb (name, variables), body))
-    end
-
-  fun beta_theorem (name, abstraction) =
-    let
-      val (variables, _) = strip_abs abstraction
-    in
-      Thm.GENL variables
-        (Drule.LIST_BETA_CONV (list_mk_comb (abstraction, variables)))
-    end
-in
-  fun LAMBDA_LIFT_TAC (assumptions, conclusion) _ =
-    let
-      val lifted = abstractions (conclusion :: assumptions)
-      val _ =
-        if null lifted then
-          raise ERR "LAMBDA_LIFT_TAC" "no abstraction stands in an argument"
-        else ()
-      val avoid = free_varsl (conclusion :: assumptions)
-      val names =
-        snd (List.foldl
-               (fn (abstraction, (avoid, names)) =>
-                  let
-                    val name =
-                      variant avoid
-                        (mk_var ("lifted", type_of abstraction))
-                  in (name :: avoid, (name, abstraction) :: names) end)
-               (avoid, []) lifted)
-      val forwards = map (fn (name, a) => a |-> name) names
-      val backwards = map (fn (name, a) => name |-> a) names
-      val goal =
-        (map (subst forwards) assumptions,
-         boolSyntax.list_mk_imp
-           (map definition names, subst forwards conclusion))
-    in
-      ([goal],
-       fn theorems =>
-         List.foldl
-           (fn (entry, theorem) => Thm.MP theorem (beta_theorem entry))
-           (Thm.INST backwards (hd theorems)) names)
-    end
-end
-
-(* The forms are memoised for the most recent context the tactic ran in. *)
-fun AMBIENT_METIS_TAC theorems =
-  let
-    val forms = memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
-      (fn ctxt => List.concat (map (ambient_forms ctxt) theorems))
-  in
-    fn goal => fn ctxt =>
-      Tactical.THEN
-        (Tactical.TRY LAMBDA_LIFT_TAC, metisLib.METIS_TAC (forms ctxt))
-        goal ctxt
-  end
 
 end

@@ -5,6 +5,43 @@ fun test (name, check) =
   (tprint name;
    if check () then OK () else die "failed")
 
+(* Rule additions, rule forms and candidate queries at fixed arguments,
+   in the shapes the tests below read. *)
+val add_sintros =
+  add_rules {kind = clasetRules.Intro, safe = true, prio = NONE}
+val add_intros =
+  add_rules {kind = clasetRules.Intro, safe = false, prio = NONE}
+val add_elims = add_rules {kind = clasetRules.Elim, safe = false, prio = NONE}
+val add_sdests = add_rules {kind = clasetRules.Dest, safe = true, prio = NONE}
+
+fun canonical_form th = canonical_form_of clasetRules.Intro th
+fun rule_index kind th = rule_index_of kind (canonical_form_of kind th)
+fun rule_premises_of kind th = #prems (canonical_form_of kind th)
+val candidate_order = candidate_order_measured listUtil.no_checkpoint
+
+fun match_candidates part forms =
+  map #1
+    (prepared_classical_candidates
+       {unify = false, derive = listUtil.no_checkpoint,
+        query_metas = K Term.empty_tmset, flexible_type = K true}
+       part forms)
+fun match_intro_candidates part tm =
+  match_candidates part {conclusion = [tm], assumptions = []}
+fun match_elim_candidates part tm =
+  match_candidates part {conclusion = [], assumptions = [[tm]]}
+val unify_intro_candidates =
+  unify_intro_candidates_measured listUtil.no_checkpoint
+fun unify_elim_candidates part tm =
+  unify_elim_candidates_with
+    {checkpoint = listUtil.no_checkpoint, derive = listUtil.no_checkpoint}
+    part tm
+    {q = tm, qvars = Term.FVL [tm] Term.empty_tmset, flexible_type = K true}
+fun classical_candidates config part forms =
+  map #1 (prepared_classical_candidates config part forms)
+fun aesop_hyp_rules cs {q, qvars} =
+  aesop_hyp_rules_measured listUtil.no_checkpoint cs
+    {q = q, qvars = qvars, flexible_type = K true}
+
 (* A selftest binary starts with no theory segment open, so a datatype
    has nowhere to be declared until one is. *)
 val _ = Theory.new_theory "clasetHookSelftest"
@@ -84,12 +121,24 @@ val unforced_illformed_refusals =
    raises (fn () =>
      augment_claset (add_selims [("illformed-selims", boolTheory.TRUTH)]))]
 
+(* A deferred update that raises when the queue is replayed: the first
+   demand reports it once and drops it, and the updates queued after it
+   still apply. *)
+val deferred_failure_message = "a deferred claset update raises"
+val deferred_survivor_ran = ref false
+val _ =
+  augment_claset
+    (fn _ => raise mk_HOL_ERR "selftest" "augment_claset"
+                     deferred_failure_message)
+val _ = augment_claset (fn cs => (deferred_survivor_ran := true; cs))
+
 fun same_seed_spec
   ({kind = kind1, safe = safe1, prio = prio1} : rulespec)
   ({kind = kind2, safe = safe2, prio = prio2} : rulespec) =
   kind1 = kind2 andalso safe1 = safe2 andalso prio1 = prio2
 
 val seed_initialisation_start = Time.now ()
+val first_demand_warnings = capture_warnings (fn () => ignore (the_claset ()))
 val seed_claset = the_claset ()
 val seed_initialisation_time =
   Time.- (Time.now (), seed_initialisation_start)
@@ -154,16 +203,11 @@ val _ =
           permitted = seed_programmatic_schemas} =
        [seed_export_identity "UNTAGGED"])
 
-val persisted_seed_claset =
-  case persistent_claset_of_theory {thyname = seed_theory_name} of
-      SOME cs => cs
-    | NONE => raise Fail "clasetSeed has no persisted claset data"
-
 val untagged_seed_theorems =
   untagged_theorems
     {theorem_names =
        map (seed_export_identity o #1) (DB.theorems seed_theory_name),
-     persistent_rule_names = map (#1 o #2) (rules_of persisted_seed_claset),
+     persistent_rule_names = map (#1 o #2) (rules_of seed_claset),
      permitted = seed_programmatic_schemas}
 
 val _ =
@@ -238,22 +282,21 @@ val _ =
 val choice_goal = ([p], p)
 val close = LIFT (Tactical.FIRST_ASSUM ACCEPT_TAC)
 
+(* NORELSE commits to the first branch with a result; NAPPEND keeps the
+   second branch's results after it. *)
 val _ =
   test
-    ("NORELSE does not backtrack after later failure",
+    ("NORELSE does not keep the second branch's results",
      fn () =>
-       seq.null
-         (NTHEN (NORELSE (NALL_TAC, close), NNO_TAC)
-            choice_goal (Context.snapshot())))
+       seq.length
+         (NORELSE (NALL_TAC, close) choice_goal (Context.snapshot())) = 1)
 
 val _ =
   test
-    ("NAPPEND backtracks after later failure",
+    ("NAPPEND keeps the second branch's results",
      fn () =>
-       not
-         (seq.null
-            (NTHEN (NAPPEND (NALL_TAC, close), NNO_TAC)
-               choice_goal (Context.snapshot()))))
+       seq.length
+         (NAPPEND (NALL_TAC, close) choice_goal (Context.snapshot())) = 2)
 
 val _ =
   let
@@ -265,22 +308,6 @@ val _ =
   in
     test ("NORELSE leaves a diverging second branch unforced", fn () => true)
   end
-
-val validation_goal = ([p, q], ``p /\ q``)
-val validation_tac =
-  DETERM
-    (NTHEN (LIFT CONJ_TAC, LIFT (Tactical.FIRST_ASSUM ACCEPT_TAC)))
-
-val _ =
-  test
-    ("NTHEN composed validations satisfy Tactical.VALID",
-     fn () =>
-       let
-         val (gs, _) =
-           Tactical.VALID validation_tac validation_goal (Context.snapshot())
-       in
-         List.null gs
-       end)
 
 val repeat_goal : Abbrev.goal = ([], ``p ==> p``)
 
@@ -409,18 +436,15 @@ val _ =
          val no_checkpoint = listUtil.no_checkpoint
          fun check (q, hit, miss) =
            let
-             val old_query = {q = q, qvars = Term.FVL [q] Term.empty_tmset}
-             val old_polls = ref 0
-             val new_polls = ref 0
-             fun poll count () = count := !count + 1
-             val ordinary = unify old_query net
-             val old_measured = unifyMeasured (poll old_polls) old_query net
-             val new_measured = unifyFreesMeasured (poll new_polls) q net
+             val query = {q = q, qvars = Term.FVL [q] Term.empty_tmset}
+             val polls = ref 0
+             fun poll () = polls := !polls + 1
+             val ordinary = unify query net
+             val measured = unifyFreesMeasured poll q net
            in
              mem hit ordinary andalso not (mem miss ordinary) andalso
              unifyFreesMeasured no_checkpoint q net = ordinary andalso
-             old_measured = ordinary andalso new_measured = ordinary andalso
-             !old_polls > 0 andalso !old_polls = !new_polls
+             measured = ordinary andalso !polls > 0
            end
        in
          List.all check
@@ -478,8 +502,7 @@ val _ =
          val query = {q = pair x q, qvars = tmset [x]}
          val expected = [4, 1, 2, 3]
        in
-         unify query net = expected andalso
-         unifyMeasured (fn () => ()) query net = expected
+         unify query net = expected
        end)
 
 val _ =
@@ -498,8 +521,7 @@ val _ =
          val expected = [3, 4, 2, 1]
        in
          match query net = expected andalso
-         unify unification net = expected andalso
-         unifyMeasured (fn () => ()) unification net = expected
+         unify unification net = expected
        end)
 
 (* Isabelle keys an abstraction as a wildcard in [Pure/net.ML] "to cover
@@ -628,46 +650,6 @@ val _ =
        Term.aconv
          (concl (Drule.SPEC_ALL (canonical_rule (thm_universal_conclusion ()))))
          ``(!z : bool. P z) ==> !z. P z``)
-
-val _ =
-  test
-    ("atomise_conclusion takes a conclusion's binders as the rule's own",
-     fn () =>
-       Term.aconv
-         (concl
-            (Drule.SPEC_ALL
-               (atomise_conclusion (thm_universal_conclusion ()))))
-         ``(!z : bool. P z) ==> P y``)
-
-val _ =
-  test
-    ("an atomised conclusion matches an atomic goal",
-     fn () =>
-       let
-         val {concl = pattern, patvars, ...} =
-           canonical_form (atomise_conclusion (thm_universal_conclusion ()))
-         val net = insert ({pat = pattern, patvars = patvars}, 1) empty
-       in
-         match ``(Q : bool -> bool) a`` net = [1]
-       end)
-
-(* The binder the atomisation removes is one the rule's premises never
-   mention, so specializing it leaves them where they were: a conclusion
-   the move uncovers as an implication is one more premise, and premises
-   already there keep their own binders. *)
-val _ =
-  test
-    ("atomise_conclusion leaves the premises alone",
-     fn () =>
-       let
-         val prem = ``!z : bool. P z ==> q``
-         val cncl = ``!w : bool. R w``
-         val th = DISCH cncl (DISCH prem (ASSUME cncl))
-       in
-         Term.aconv
-           (concl (Drule.SPEC_ALL (atomise_conclusion th)))
-           ``(!w : bool. R w) ==> (!z : bool. P z ==> q) ==> R w``
-       end)
 
 fun shadowed_outer_rule () =
   let
@@ -2332,10 +2314,8 @@ val _ =
          val unsafe_cs =
            add_unsafe_wrapper ("one", unsafe_first)
              (add_unsafe_wrapper ("two", unsafe_second) empty_cs)
-         val safe_cs' = del_safe_wrapper "two"
-           (add_safe_wrapper ("one", safe_second) safe_cs)
-         val unsafe_cs' = del_unsafe_wrapper "two"
-           (add_unsafe_wrapper ("one", unsafe_second) unsafe_cs)
+         val safe_cs' = add_safe_wrapper ("one", safe_second) safe_cs
+         val unsafe_cs' = add_unsafe_wrapper ("one", unsafe_second) unsafe_cs
        in
          same_terms
            (labels (app_safe_wrappers safe_cs (labelled r)) label_goal) [q]
@@ -2349,7 +2329,7 @@ val _ =
          andalso
          same_terms
            (labels (app_unsafe_wrappers unsafe_cs' (labelled r)) label_goal)
-           [q, r]
+           [q, q, r]
        end)
 
 val _ =
@@ -2400,6 +2380,12 @@ val state_spec = {kind = clasetRules.Intro, safe = true, prio = NONE}
 
 fun persistent_rule_name name =
   KernelSig.name_toString (ThmSetData.toKName name)
+
+(* The claset deltas the current theory records for its descendants. *)
+fun recorded_deltas () =
+  Option.getOpt
+    (Theory.LoadableThyData.segment_data_string
+       {thy = Theory.current_theory (), thydataty = "claset.deltas"}, "")
 
 (* [normalise_rule_name] is the one normalisation of a user-written name
    to a theorem-set table's key, shared with linarithData's tables.  A
@@ -2487,14 +2473,14 @@ val _ =
            (state_intro_name ^ "[intro,local]", state_intro_rule)
          val _ = temp_add_rule state_spec (state_temp_name, state_temp_rule)
          val cs_before = the_claset ()
-         val persisted = Option.valOf (merge_clasets ["min"])
+         val recorded = recorded_deltas ()
          val _ = temp_delrule state_temp_name
          val cs_after = the_claset ()
        in
          has_named_rule state_intro_name cs_before andalso
          has_named_rule state_temp_name cs_before andalso
-         not (has_named_rule state_intro_name persisted) andalso
-         not (has_named_rule state_temp_name persisted) andalso
+         not (String.isSubstring state_intro_name recorded) andalso
+         not (String.isSubstring state_temp_name recorded) andalso
          has_named_rule state_intro_name cs_after andalso
          not (has_named_rule state_temp_name cs_after)
        end)
@@ -2539,15 +2525,14 @@ val _ =
          val _ = boolLib.save_thm (state_export_name, state_export_rule)
          val _ = export_rule state_spec state_export_name
          val exported = the_claset ()
-         val merged = merge_clasets ["min"]
-         val by_theory = claset_of_theory {thyname = "min"}
+         val recorded = recorded_deltas ()
          val only_local = add_sintros [("local-only", state_rule)] empty_cs
          val scoped = with_claset only_local
            (fn () => has_named_rule "local-only" (the_claset ())) ()
          val _ = delrule (persistent_rule_name state_export_name)
        in
          has_named_rule (persistent_rule_name state_export_name) exported andalso
-         Option.isSome merged andalso Option.isSome by_theory andalso
+         String.isSubstring state_export_name recorded andalso
          scoped andalso
          not (has_named_rule (persistent_rule_name state_export_name)
                 (the_claset ()))
@@ -2840,6 +2825,11 @@ fun clash_candidates cs tyop query =
 fun clash_query q vars =
   {q = q, qvars = HOLset.fromList Term.compare vars}
 
+(* Whether the lazy distinctness handle of [tyop] retrieves a clash rule
+   for an assumption [equality] between two of its constructors. *)
+fun has_clash cs tyop equality =
+  not (null (clash_candidates cs tyop (clash_query equality [])))
+
 fun schematic_query q vars =
   {q = q, qvars = HOLset.fromList Term.compare vars, flexible_type = K true}
 
@@ -2865,7 +2855,7 @@ val _ =
     ("TypeBase keeps injectivity and one lazy distinctness handle",
      fn () =>
        let
-         fun check tyop =
+         fun check (tyop, equality) =
            let
              val tyi = typebase_tyinfo tyop
              val injective = Option.valOf (TypeBasePure.one_one_of tyi)
@@ -2873,15 +2863,15 @@ val _ =
                (map (iff_rules "claset-selftest-injectivity")
                  (Drule.CONJUNCTS injective))
            in
-             List.exists (fn name => name = distinct_handle tyop)
-               (distinct_rule_names seed_claset) andalso
+             has_clash seed_claset tyop equality andalso
              not (List.exists
                (String.isPrefix (distinct_handle tyop) o #1 o #2)
                (rules_of seed_claset)) andalso
              List.all (fn (spec, (_, th)) => has_typebase_rule spec th) rules
            end
        in
-         check "claset_hook_before_demand" andalso check "claset_hook_wide"
+         check ("claset_hook_before_demand", ``ClasetHookA = ClasetHookB n``)
+         andalso check ("claset_hook_wide", ``ClasetWide0 = ClasetWide15 n``)
        end)
 
 val _ =
@@ -2963,7 +2953,7 @@ val _ =
               query_metas = fn q => (inspected := q :: !inspected; qvars q),
               flexible_type = K true} part forms
          fun expected intros elims part =
-           clasetRules.candidate_order
+           candidate_order
              (List.concat (map (intros part) conclusion) @
               List.concat (map (List.concat o map (elims part)) assumptions))
          val matched = actual false globals
@@ -2997,8 +2987,7 @@ val _ =
          val removed = remove_rule (distinct_handle tyop) seed_claset
        in
          null (clash_candidates removed tyop query) andalso
-         length (clash_candidates seed_claset tyop query) = 1 andalso
-         null (distinct_rule_names persisted_seed_claset)
+         length (clash_candidates seed_claset tyop query) = 1
        end)
 
 val _ =
@@ -3083,76 +3072,6 @@ val _ =
            (tyinfo_idempotence_key, tyinfo_idempotence_contribution)
        in
          count_typebase_rules tyinfo_idempotence_rule = 1
-       end)
-
-val ambient_seed_spoof_name = seed_export_identity "AMBIENT_ONLY"
-val ambient_seed_spoof_rule = REFL ``ClasetHookA``
-
-fun ambient_seed_spoof_contribution _ =
-  [(tyinfo_idempotence_spec,
-    (ambient_seed_spoof_name, ambient_seed_spoof_rule))]
-
-val _ =
-  test
-    ("persistent theory clasets exclude ambient same-name rules",
-     fn () =>
-       let
-         val body_exception = ref (NONE : exn option)
-
-         fun restore_original_provider () =
-           (register_tyinfo_contribution
-              (tyinfo_idempotence_key, tyinfo_idempotence_contribution);
-            if has_named_rule ambient_seed_spoof_name (the_claset ()) then
-              raise Fail "ambient seed spoof survived provider restoration"
-            else
-              ())
-
-         fun cleanup () =
-           restore_original_provider ()
-           handle cleanup_exception =>
-             case !body_exception of
-                 SOME _ =>
-                   (* The body exception takes precedence when both fail.
-                      Reporting the cleanup failure is therefore best-effort:
-                      even WARNINGs_as_ERRs must not replace the body error. *)
-                   (HOL_WARNING "rules selftest" "cleanup"
-                      ("Failed to restore the temporary ambient spoof " ^
-                       "contributor after the test body raised; preserving " ^
-                       "the original body exception. Cleanup exception: " ^
-                       General.exnMessage cleanup_exception)
-                    handle _ => ())
-               | NONE => raise cleanup_exception
-
-         fun check () =
-           let
-             val _ = register_tyinfo_contribution
-               (tyinfo_idempotence_key, ambient_seed_spoof_contribution)
-             val persistent =
-               Option.valOf
-                 (persistent_claset_of_theory {thyname = seed_theory_name})
-             val effective =
-               Option.valOf (claset_of_theory {thyname = seed_theory_name})
-             val persistent_names = map (#1 o #2) (rules_of persistent)
-             val effective_names = map (#1 o #2) (rules_of effective)
-             val untagged =
-               untagged_theorems
-                 {theorem_names = [ambient_seed_spoof_name],
-                  persistent_rule_names = persistent_names,
-                  permitted = []}
-             fun named name = List.exists (fn name' => name = name')
-           in
-             not (named ambient_seed_spoof_name persistent_names) andalso
-             named ambient_seed_spoof_name effective_names andalso
-             untagged = [ambient_seed_spoof_name]
-           end
-
-         fun record_body_exception () =
-           check ()
-           handle body_exn =>
-             (body_exception := SOME body_exn;
-              raise body_exn)
-       in
-         Portable.finally cleanup record_body_exception ()
        end)
 
 val tyinfo_multispec_p = ``claset_tyinfo_multispec_p : bool``
@@ -3274,7 +3193,9 @@ val _ =
          fun contributed_names () =
            List.filter (String.isPrefix stem)
              (map (#1 o #2) (rules_of (the_claset ())) @
-              distinct_rule_names (the_claset ()))
+              map #name
+                (clash_candidates (the_claset ()) tyop
+                   (clash_query ``ClasetHookA = ClasetHookB n`` [])))
          fun restore () = TypeBase.write [original]
          fun check () =
            let
@@ -3293,15 +3214,16 @@ val _ =
 
 (* Global removal of TypeBase-derived rules: refused with a warning in both
    states, never recorded, and per-call or local removal still works. *)
+fun has_reserved_clash cs =
+  has_clash cs "claset_hook_before_demand" ``ClasetHookA = ClasetHookB n``
+
 fun has_reserved_rules cs =
   has_named_rule (tyinfo_reserved_stem ^ "inject_0_intro") cs andalso
-  List.exists (fn name => name = tyinfo_reserved_stem ^ "distinct")
-    (distinct_rule_names cs)
+  has_reserved_clash cs
 
 fun lacks_reserved_rules cs =
   not (has_named_rule (tyinfo_reserved_stem ^ "inject_0_intro") cs) andalso
-  not (List.exists (fn name => name = tyinfo_reserved_stem ^ "distinct")
-         (distinct_rule_names cs))
+  not (has_reserved_clash cs)
 
 val _ =
   test
@@ -3319,6 +3241,16 @@ val _ =
        not (List.exists
               (fn name => has_named_rule name (the_claset ()))
               ["illformed-temp", "illformed-augment", "illformed-selims"]))
+
+val _ =
+  test
+    ("a deferred update that raises is reported once and dropped",
+     fn () =>
+       length
+         (List.filter (String.isSubstring deferred_failure_message)
+            first_demand_warnings) = 1 andalso
+       !deferred_survivor_ran andalso
+       not (raises (fn () => ignore (the_claset ()))))
 
 val _ =
   test
@@ -4304,7 +4236,8 @@ val _ =
          val environment =
            clasetFacts.create ([], boolSyntax.T)
              [equation, conditional, proposition, implication]
-         val literals = clasetFacts.literal_views environment
+         val literals =
+           map clasetFacts.literal_view (clasetFacts.facts environment)
          val equations = clasetFacts.equational_views environment
          fun ids views =
            map (fn ({source_id, ...} : clasetFacts.view) => source_id)
@@ -4522,12 +4455,13 @@ val _ =
 fun invocation_run facts =
   let
     val seen = ref ([] : (rulespec * (string * thm)) list)
-    fun body cs _ _ =
+    fun body cs _ _ _ =
       (seen := rules_of cs; Tactical.ALL_TAC)
     val tactic =
-      with_invocation_args
+      with_invocation_fact_env
         {iff_prefix = "__selftest_invocation_iff_",
-         extra_markers = fn theorems => fn cs => (cs, theorems)}
+         extra_markers = fn theorems => fn cs => (cs, theorems),
+         consumer = SearchFacts}
         body empty_cs NONE facts
     val (residual, _) =
       tactic ([] : term list, boolSyntax.T) (Context.snapshot())
@@ -4576,10 +4510,10 @@ val _ =
            (add_derived_rule spec (prefix ^ "2", boolTheory.TRUTH) empty_cs)
          val installed = ref ([] : string list)
          val tactic =
-           with_invocation_args
+           with_invocation_fact_env
              {iff_prefix = "__selftest_invocation_iff_",
-              extra_markers = no_extra_markers}
-             (fn cs => fn _ => fn _ =>
+              extra_markers = no_extra_markers, consumer = SearchFacts}
+             (fn cs => fn _ => fn _ => fn _ =>
                (installed := List.mapPartial
                   (fn ({kind = clasetRules.Dest, ...}, (name, _)) => SOME name
                     | _ => NONE) (rules_of cs);

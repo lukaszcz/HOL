@@ -20,7 +20,6 @@ sig
   val total : work -> int
   val render : work -> string
 
-  val reset : unit -> unit
   val read : unit -> work
   (* Returns the body's result and the work it alone did, and adds that
      work to the enclosing count, also when the body raises. *)

@@ -44,7 +44,7 @@ QED
 val _ =
   if contains arith_round_trip_fact (linarithData.arith_facts ()) andalso
      contains arith_split_round_trip_rule
-       (linarithData.arith_split_thms ())
+       (linarithData.arith_split_thms_of (Context.snapshot ()))
   then ()
   else fail "attributes did not immediately update their theorem sets"
 
@@ -87,7 +87,7 @@ val has_split_remove_delta =
 val _ =
   if has_split_remove_delta andalso
      not (contains arith_split_round_trip_removed
-       (linarithData.arith_split_thms ()))
+       (linarithData.arith_split_thms_of (Context.snapshot ())))
   then ()
   else fail "remove_arith_split did not write and apply its REMOVE delta"
 
@@ -128,6 +128,6 @@ val _ =
      not (contains arith_round_trip_bare_removed
        (linarithData.arith_facts ())) andalso
      not (contains arith_split_round_trip_bare_removed
-       (linarithData.arith_split_thms ()))
+       (linarithData.arith_split_thms_of (Context.snapshot ())))
   then ()
   else fail "an unqualified retraction did not record the entry's key"

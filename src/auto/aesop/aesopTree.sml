@@ -385,9 +385,8 @@ fun rendered_record node rendered (result as (goals, validation)) =
   Option.map
     (fn next =>
       (clasetReplay.make_record
-         {kind = clasetReplay.Wrapper, target = 1, consumed = NONE,
+         {kind = clasetReplay.Wrapper, target = 1,
           created = {terms = [], types = []},
-          eigenvariables = clasetReplay.new_free_names rendered goals,
           validation = validation,
           action = clasetReplay.fixed_action_on rendered result,
           children = map (fn _ => NONE) goals},
@@ -549,15 +548,6 @@ fun select_copy_supports_with add_path tree goals initial_required =
           end
   in
     prepare goals initial_required
-  end
-
-fun select_copy_supports tree =
-  let
-    fun lookup required id =
-      Option.map #2 (List.find (fn (key, _) => key = id) required)
-    fun insert required entry = entry :: required
-  in
-    select_copy_supports_with (add_support_path lookup insert) tree
   end
 
 fun select_copy_supports_map tree =
@@ -1232,22 +1222,6 @@ fun set_search_state id fields tree =
     else refresh_goal id false next
   end
 
-fun set_safe_done id value tree =
-  let val {unsafe_cursor, postponed, ...} = goal tree id
-  in
-    set_search_state id
-      {safe_done = value, unsafe_cursor = unsafe_cursor,
-       postponed = postponed} tree
-  end
-
-fun set_unsafe_cursor id value tree =
-  let val {safe_done, postponed, ...} = goal tree id
-  in
-    set_search_state id
-      {safe_done = safe_done, unsafe_cursor = value,
-       postponed = postponed} tree
-  end
-
 fun exhaust_goal id tree =
   let
     val current = goal tree id
@@ -1281,20 +1255,6 @@ fun goal_irrelevant tree id =
       end
   in
     goal_path id
-  end
-
-fun rapp_irrelevant tree id =
-  let val current = rapp tree id
-  in
-    not (nonterminal (#state current)) orelse
-    goal_irrelevant tree (#parent current)
-  end
-
-fun cluster_irrelevant tree id =
-  let val current = cluster tree id
-  in
-    not (nonterminal (#state current)) orelse
-    rapp_irrelevant tree (#parent current)
   end
 
 fun pop_goal_with skip tree =

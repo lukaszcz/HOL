@@ -11,13 +11,10 @@ sig
                   ('a -> bool) -> 'a net -> 'a net
   val match : term -> 'a net -> 'a list
   val unify : {q : term, qvars : term HOLset.set} -> 'a net -> 'a list
-  (* The callback may raise to interrupt a measured traversal; the net is
-     persistent, so every checkpoint is safe.  The result has the same
-     order as an ordinary query. *)
-  val unifyMeasured :
-    (unit -> unit) ->
-    {q : term, qvars : term HOLset.set} -> 'a net -> 'a list
-  (* Treat every free variable of the query as schematic. *)
+  (* Treat every free variable of the query as schematic.  The callback
+     may raise to interrupt a measured traversal; the net is persistent,
+     so every checkpoint is safe.  The result has the same order as an
+     ordinary query. *)
   val unifyFreesMeasured : (unit -> unit) -> term -> 'a net -> 'a list
   val vfilter : ('a -> bool) -> 'a net -> 'a net
   val listItems : 'a net -> 'a list

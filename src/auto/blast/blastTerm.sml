@@ -246,18 +246,6 @@ struct
   fun incr_boundvars 0 term = term
     | incr_boundvars increment term = incr_bv increment 0 term
 
-  fun add_loose_bnos (Bound i, level, js) =
-        if i < level then js
-        else if List.exists (fn j => j = i - level) js then js
-        else i - level :: js
-    | add_loose_bnos (Abs (_, body), level, js) =
-        add_loose_bnos (body, level + 1, js)
-    | add_loose_bnos (f $ x, level, js) =
-        add_loose_bnos (f, level, add_loose_bnos (x, level, js))
-    | add_loose_bnos (_, _, js) = js
-
-  fun loose_bnos term = add_loose_bnos (term, 0, [])
-
   fun subst_bound (arg, term) =
     let
       (* Adjacent uses at the same depth can share the raised argument.

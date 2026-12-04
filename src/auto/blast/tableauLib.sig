@@ -20,12 +20,8 @@ sig
      rules. *)
   val CS_BLAST_DEPTH_TAC : clasetLib.claset -> int -> tactic
   (* Fixed-depth search with an invocation-owned budget.  The successful
-     result has completed kernel replay in the supplied context. *)
-  val CS_BLAST_DEPTH_BUDGETED :
-    searchBudget.budget -> clasetLib.claset -> int ->
-    goal -> Context.t ->
-    (goal list * validation) blastSearch.budget_outcome
-  (* A yielded turn retains the fixed-depth tableau frontier and its
+     result has completed kernel replay in the supplied context.  A
+     yielded turn retains the fixed-depth tableau frontier and its
      reconstruction continuation.  The caller extends the same budget
      before resuming. *)
   val CS_BLAST_DEPTH_RESUMABLE :

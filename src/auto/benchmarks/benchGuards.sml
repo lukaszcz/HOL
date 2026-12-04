@@ -233,11 +233,11 @@ fun ambient_candidates entry =
       not (Option.isSome (gen_find_term unavailable (concl theorem)))
     val rules =
       List.mapPartial
-        (fn ({name, thm, ...} : clasetLib.aesop_rule) =>
+        (fn (_, (name, thm)) =>
           if included name andalso within thm then
             SOME {name = name, theorem = thm}
           else NONE)
-        (clasetLib.all_rules (clasetLib.the_claset ()))
+        (clasetLib.rules_of (clasetLib.the_claset ()))
     fun named_rewrites theorem =
       if within theorem then
         List.mapPartial

@@ -48,7 +48,6 @@ sig
 
   val dependencies_of : store -> cgoal -> dependencies
   val dependencies_empty : dependencies -> bool
-  val assigned_between : store -> store -> dependencies
 
   (* Priorities are log probabilities.  Norm and safe rules have cost zero. *)
   val extend_priority : real -> aesopRule.rphase -> real
@@ -80,8 +79,6 @@ sig
 
   (* Select one mutually compatible proved-copy path per obligation.
      Candidate choice backtracks when a later obligation conflicts. *)
-  val select_copy_supports :
-    tree -> gid list -> (gid * rid) list -> (gid * rid) list option
   val select_copy_supports_map :
     tree -> gid list -> (gid, rid) Redblackmap.dict ->
     (gid, rid) Redblackmap.dict option
@@ -125,8 +122,6 @@ sig
     tree -> tree
   val set_norm_proved :
     gid -> {records : step_record list, store : store} -> tree -> tree
-  val set_safe_done : gid -> bool -> tree -> tree
-  val set_unsafe_cursor : gid -> rule list -> tree -> tree
   (* The safe phase's whole outcome for a goal, applied as one update. *)
   val set_search_state :
     gid ->
@@ -144,6 +139,4 @@ sig
   val pop_goal_including_irrelevant : tree -> gid option * tree
 
   val goal_irrelevant : tree -> gid -> bool
-  val rapp_irrelevant : tree -> rid -> bool
-  val cluster_irrelevant : tree -> cid -> bool
 end

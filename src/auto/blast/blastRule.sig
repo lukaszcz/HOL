@@ -81,11 +81,4 @@ sig
      premises, which keeps a recorded application replayable subgoal by
      subgoal.  NONE when [k > 0] and the rule has no stored theorem. *)
   val rotatePremises : int -> tableau_rule -> tableau_rule option
-
-  (* The theorem a recorded application replays: the stored theorem, or
-     for a duplicating elimination its REV_DUP_ELIM_RULE form.  NONE for
-     pseudo-rules.  Introduction-rule duplication is deliberately absent:
-     with delayed unsafe rules that arm is dead (Isabelle
-     blast.ML:537-539). *)
-  val replayTheorem : tableau_rule -> bool -> thm option
 end

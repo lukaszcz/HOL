@@ -22,7 +22,7 @@ val root_split =
   DB.fetch "linarithDiamondRoot" "arith_split_diamond_root_rule"
 
 val facts = linarithData.arith_facts ()
-val splits = linarithData.arith_split_thms ()
+val splits = linarithData.arith_split_thms_of (Context.snapshot ())
 
 val _ =
   if count add_fact facts = 1 andalso count add_split splits = 1

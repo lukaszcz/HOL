@@ -15,6 +15,12 @@ open listTheory optionTheory pred_setTheory
    there too. *)
 open linarithCorpus
 
+(* Rule additions under one spec, as the tests below build clasets. *)
+val add_sintros =
+  clasetLib.add_rules {kind = clasetRules.Intro, safe = true, prio = NONE}
+val add_sdests =
+  clasetLib.add_rules {kind = clasetRules.Dest, safe = true, prio = NONE}
+
 (* Native pattern indexing preserves the parallel converse predicate. *)
 local
   open boolLib boolSyntax
@@ -1784,7 +1790,7 @@ val component_equality =
   CONJUNCT2 (CONJUNCT2 boolTheory.NOT_CLAUSES)
 
 val component_equality_cs =
-  clasetLib.add_sintros
+  add_sintros
     [("clasimp-component-equality", component_equality),
      ("clasimp-component-reflexivity", boolTheory.EQ_REFL)]
     clasetLib.empty_cs
@@ -1865,7 +1871,7 @@ val _ =
      fn () =>
        let
          val base =
-           clasetLib.add_sintros
+           add_sintros
              [("clasimp-delete", boolTheory.AND_INTRO_THM)]
              clasetLib.empty_cs
          fun inspect cs _ simp_args =
@@ -2589,7 +2595,7 @@ val _ =
          val goal =
            ([``transport_q (n:num)``], ``transport_r n``)
          val cs =
-           clasetLib.add_sdests
+           add_sdests
              [("persistent_transport", transport_fact)]
              clasetLib.empty_cs
          val ss =
@@ -2620,7 +2626,7 @@ val _ =
          val goal =
            ([``transport_r (n:num)``], ``transport_q n``)
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("persistent_safe_transport", transport_safe_intro)]
              clasetLib.empty_cs
          val ss =
@@ -2657,7 +2663,7 @@ val _ =
          val bridges =
            ListPair.map (proof o boolSyntax.mk_eq)
              (terms, tl terms)
-         val cs = clasetLib.add_sintros
+         val cs = add_sintros
            [("chain_intro", proof (hd terms))] clasetLib.empty_cs
          val base = clasimpLib.clasimp_ss ()
          val ss = simpLib.++ (base, simpLib.rewrites bridges)
@@ -2675,7 +2681,7 @@ val _ =
          val goal =
            ([``transport_q (n:num)``], ``transport_r n``)
          val cs =
-           clasetLib.add_sdests
+           add_sdests
              [("force_persistent_transport", transport_fact)]
              clasetLib.empty_cs
          val ss =
@@ -2702,7 +2708,7 @@ val _ =
      fn () =>
        let
          val cs =
-           clasetLib.add_sdests
+           add_sdests
              [("polymorphic_persistent_transport",
                transport_poly_fact)]
              clasetLib.empty_cs
@@ -3694,112 +3700,6 @@ val _ =
     ("a conditional rewrite's order premise is discharged",
      fn () => valid_closes (clasimpLib.AUTO_TAC []) order_condition_goal)
 
-(* A first-order step meets a goal the simplification before it left in
-   the ambient normal form, and a fact stated some other way misses it.
-   The two constants below are the same function, and the rewrite
-   between them is the normal form; the fact is stated in the spelling
-   the normal form leaves behind, and the goal in the one it produces. *)
-val ambient_form_left =
-  Definition.new_definition
-    ("clasimp_ambient_left_def", ``clasimp_ambient_left (x:'a) = x``)
-
-val ambient_form_right =
-  Definition.new_definition
-    ("clasimp_ambient_right_def", ``clasimp_ambient_right (x:'a) = x``)
-
-val ambient_variable = mk_var ("x", alpha)
-
-val ambient_normal_form =
-  GEN ambient_variable
-    (TRANS (SPEC ambient_variable ambient_form_left)
-       (SYM (SPEC ambient_variable ambient_form_right)))
-
-val ambient_normalized_goal : goal =
-  ([] : term list, ``clasimp_ambient_right (a:'a) = a``)
-
-val _ =
-  BasicProvers.augment_srw_ss
-    [simpLib.named_rewrites "clasimpAmbientProbe" [ambient_normal_form]]
-
-val _ =
-  check
-    ("a fact reaches the goal its own spelling misses",
-     fn () =>
-       tactic_fails (metisLib.METIS_TAC [ambient_form_left])
-         ambient_normalized_goal andalso
-       valid_closes (clasimpLib.AMBIENT_METIS_TAC [ambient_form_left])
-         ambient_normalized_goal)
-
-val _ = BasicProvers.diminish_srw_ss ["clasimpAmbientProbe"]
-
-(* A first-order search instantiates a function variable with an
-   abstraction and then has no rule to reduce the redex that leaves, so
-   the fact below is unusable in its own goal until the abstraction is
-   named.  The constant is local and the goal is not a benchmark entry:
-   what is asserted is that naming the abstraction is what closes it. *)
-val lifted_application_def =
-  Definition.new_definition
-    ("clasimp_lifted_application_def",
-     ``clasimp_lifted_application (predicate:'a -> bool) (element:'a) =
-         predicate element``)
-
-val lifted_application_goal : goal =
-  ([], ``clasimp_lifted_application (\y. p y /\ q y) (a:'a) ==> p a``)
-
-val _ =
-  check
-    ("naming an abstraction lets a fact instantiate a function variable",
-     fn () =>
-       tactic_fails (metisLib.METIS_TAC [lifted_application_def])
-         lifted_application_goal andalso
-       valid_closes
-         (Tactical.THEN
-            (clasimpLib.LAMBDA_LIFT_TAC,
-             metisLib.METIS_TAC [lifted_application_def]))
-         lifted_application_goal andalso
-       valid_closes
-         (clasimpLib.AMBIENT_METIS_TAC [lifted_application_def])
-         lifted_application_goal)
-
-val _ =
-  check
-    ("lambda lifting preserves definition order and skips alpha duplicates",
-     fn () =>
-       let
-         val goal =
-           ([], ``(!q. f (\x. x /\ q)) /\ f (\x. p x) /\
-                  f (\x. x /\ q) /\ f (\y. y /\ q) /\ f (\x. x \/ q)``)
-         fun lifted_head definition =
-           rator (boolSyntax.lhs (#2 (boolSyntax.dest_forall definition)))
-       in
-         case residual clasimpLib.LAMBDA_LIFT_TAC goal of
-             [([], conclusion)] =>
-               (case boolSyntax.strip_imp conclusion of
-                    ([first, second], _) =>
-                      let
-                        val conj_name = lifted_head first
-                        val disj_name = lifted_head second
-                      in
-                        not (aconv conj_name disj_name) andalso
-                        aconv conclusion
-                          ``(!x. ^conj_name x = (x /\ q)) ==>
-                            (!x. ^disj_name x = (x \/ q)) ==>
-                            (!q. f (\x. x /\ q)) /\ f (\x. p x) /\
-                            f ^conj_name /\ f ^conj_name /\ f ^disj_name``
-                      end
-                  | _ => false)
-           | _ => false
-       end)
-
-(* Nothing stands in an argument position, so there is nothing to name
-   and the step refuses rather than reproducing the goal. *)
-val _ =
-  check
-    ("the lifting step refuses a goal with no argument abstraction",
-     fn () =>
-       tactic_fails clasimpLib.LAMBDA_LIFT_TAC
-         ([], ``!x:'a. p x ==> q x ==> p x``))
-
 (* What the exclusion drops is a cancellation step the source's simpset
    also takes, so the layer runs HOL4's procedure and respells what it
    returns.  None of the terms below is a benchmark entry. *)
@@ -4390,6 +4290,7 @@ fun eta_rule_fixture body =
                contracted (apply [proper_rule] target),
                null (bound_apply true [specific_rule] target)]
             val scope_checks = List.all I scope_results
+            val no_result : NTactical.ntactic = fn _ => fn _ => seq.empty
             val public_checks =
               List.all
                 (fn tactic =>
@@ -4408,11 +4309,11 @@ fun eta_rule_fixture body =
                 [NTactical.DETERM
                    (clasetLib.app_unsafe_wrappers
                       (clasimpLib.add_simp_wrapper base [rule]
-                         clasetLib.empty_cs) NTactical.NNO_TAC),
+                         clasetLib.empty_cs) no_result),
                  NTactical.DETERM
                    (clasetLib.app_safe_wrappers
                       (clasimpLib.add_safe_simp_wrapper base [rule]
-                         clasetLib.empty_cs) NTactical.NNO_TAC)]
+                         clasetLib.empty_cs) no_result)]
             fun budget_run () =
               let
                 val budget = searchBudget.unbounded ()

@@ -58,15 +58,6 @@ sig
      is it at the ambient context. *)
   val clasimp_ss_of : Context.t -> simpLib.simpset
 
-  (* The LHS views of a simpset's rewrites, derived from scratch: for
-     each source that has one, its name, the source theorem and the
-     view, which restates the source with its left-hand side's arguments
-     in the simpset's normal form.  Installs nothing.  Each source has a
-     fixed normalization allowance; the callback is charged for every
-     step, including those of the renaming-stability check. *)
-  val derive_lhs_views : (unit -> unit) -> simpLib.simpset ->
-    (simpLib.thname option * thm * thm) list
-
   datatype lhs_view_rejection =
       NoReducibleArguments | UnchangedLHS | JoinableLHS
     | RenamingUnstable | DerivationLimited | UnsupportedLHS
@@ -76,11 +67,15 @@ sig
      rejection : lhs_view_rejection option, footprint : term list,
      abstraction_positions : (KernelSig.kernelid * int) list,
      normalization : int}
-  (* The same derivation with an entry for every source: its handle, the
-     view or the reason there is none, the terms the derivation inspected
-     (footprint), the abstraction positions it read and the
-     normalization steps it charged.  Installed views are not sources
-     for another derivation. *)
+  (* The LHS views of a simpset's rewrites, derived from scratch and
+     installing nothing.  A view restates its source with the left-hand
+     side's arguments in the simpset's normal form.  Every source has an
+     entry: its handle, the view or the reason there is none, the terms
+     the derivation inspected (footprint), the abstraction positions it
+     read and the normalization steps it charged.  Each source has a
+     fixed normalization allowance; the callback is charged for every
+     step, including those of the renaming-stability check.  Installed
+     views are not sources for another derivation. *)
   val derive_lhs_view_entries : (unit -> unit) -> simpLib.simpset ->
     lhs_view_entry list
   (* Fresh derivation with a complete explicit abstraction-position policy,
@@ -161,7 +156,6 @@ sig
     (unit -> unit) -> lhs_view_table -> supplied_rule_binding ->
     supplied_view_binding
   val supplied_view_entries : supplied_view_binding -> lhs_view_entry list
-  val supplied_view_controls : supplied_view_binding -> thm list
   (* Ambient table after suspension and abstraction-policy adjustment, and
      the exact original ambient occurrences suspended for this binding. *)
   val supplied_view_table : supplied_view_binding -> lhs_view_table
@@ -273,14 +267,6 @@ sig
      pass. *)
   val reads_as_membership : simpLib.simpset -> term -> bool
 
-  (* True of a rewrite that states how an equation between functions is
-     to be read -- its own left-hand side is such an equation, which is
-     what [fun_eq_iff] and a membership reading are and what no other
-     rewrite is.  The extensional steps above impose a reading of their
-     own, and they stand down where one of these takes the equation
-     first. *)
-  val states_a_reading : thm -> bool
-
   (* True if the term is an equation between functions and a conjunct of
      one of the rewrites (quantified or not) states a reading and
      rewrites it at the root. *)
@@ -344,8 +330,6 @@ sig
      the only subject Isabelle's order ever offers it.  The rewrites are
      unconditional equations, as the declaration's are. *)
   val normalised_subject_fragment : thm list -> simpLib.ssfrag
-  (* Identical to normalised_subject_fragment. *)
-  val normalised_subject_fragment_ordinary : thm list -> simpLib.ssfrag
 
   (* Whether the simplifier can make a rewrite of this argument that is
      able to fire.  A conditional rule whose conclusion is an equation
@@ -450,19 +434,4 @@ sig
   val CLARSIMP_TAC : thm list -> tactic
   val CLARSIMP_TAC_BUDGETED :
     searchBudget.budget -> thm list -> tactic
-
-  (* METIS_TAC, after LAMBDA_LIFT_TAC where it applies, with each fact
-     offered in the ambient normal form as well as its own.  A
-     first-order step runs on a goal the simplification before it
-     normalised, and a library lemma is not stated in that normal form;
-     offering both spellings is what lets the fact meet the goal. *)
-  val AMBIENT_METIS_TAC : thm list -> tactic
-
-  (* Name each abstraction that stands in an argument position with a
-     goal-level variable and carry its defining equation into the goal.
-     A first-order search can then instantiate a function variable with
-     the name, where instantiating it with the abstraction itself leaves
-     a redex the search has no rule to reduce.  Fails if there is no
-     such abstraction. *)
-  val LAMBDA_LIFT_TAC : tactic
 end

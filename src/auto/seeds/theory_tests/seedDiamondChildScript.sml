@@ -8,16 +8,16 @@ fun fail message = raise Fail ("seed diamond merge: " ^ message)
 
 val matching =
   List.filter
-    (fn ({name, ...} : clasetLib.aesop_rule) =>
+    (fn (_, (name, _)) =>
       String.isSubstring "pairAutoSeed$CURRY_AUTO_IFF" name)
-    (clasetLib.all_rules (clasetLib.the_claset ()))
+    (clasetLib.rules_of (clasetLib.the_claset ()))
 
 fun duplicate [] = false
-  | duplicate ((rule : clasetLib.aesop_rule) :: rest) =
+  | duplicate ((spec : clasetRules.rulespec, (_, thm)) :: rest) =
       List.exists
-        (fn (other : clasetLib.aesop_rule) =>
-          #kind (#spec rule) = #kind (#spec other) andalso
-          aconv (concl (#thm rule)) (concl (#thm other)))
+        (fn (other_spec : clasetRules.rulespec, (_, other_thm)) =>
+          #kind spec = #kind other_spec andalso
+          aconv (concl thm) (concl other_thm))
         rest orelse duplicate rest
 
 val _ =

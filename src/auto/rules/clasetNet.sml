@@ -300,10 +300,6 @@ fun unify_with checkpoint measured schematic q net =
 fun unify {q, qvars} net =
   unify_with no_checkpoint false (fn v => HOLset.member (qvars, v)) q net
 
-fun unifyMeasured checkpoint (query as {q, qvars}) net =
-  if Portable.pointer_eq (checkpoint, no_checkpoint) then unify query net
-  else unify_with checkpoint true (fn v => HOLset.member (qvars, v)) q net
-
 (* Eta contraction adds no free variables and the walk already excludes
    opened binders before testing whether a variable is schematic. *)
 fun unifyFreesMeasured checkpoint q net =

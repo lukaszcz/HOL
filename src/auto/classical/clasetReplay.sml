@@ -43,9 +43,7 @@ datatype step_record =
   StepRecord of
     {kind : step_kind,
      target : int,
-     consumed : int option,
      created : created,
-     eigenvariables : string list list,
      validation : validation,
      action : replay_action,
      children : step_record option list}
@@ -68,28 +66,12 @@ datatype replay_outcome =
 
 fun make_record fields = StepRecord fields
 
-fun new_free_names _ [] = []
-  | new_free_names (asl, w) goals =
-      let
-        val old_frees = FVLset (w :: asl)
-        fun names (child_asl, child_w) =
-          map (fst o dest_var)
-            (List.filter
-              (fn variable => not (HOLset.member (old_frees, variable)))
-              (free_varsl (child_w :: child_asl)))
-      in
-        map names goals
-      end
 fun kind_of (StepRecord {kind, ...}) = kind
 fun target_of (StepRecord {target, ...}) = target
-fun consumed_of (StepRecord {consumed, ...}) = consumed
 fun created_of (StepRecord {created, ...}) = created
 fun validation_of (StepRecord {validation, ...}) = validation
 fun children_of (StepRecord {children, ...}) = children
 fun action_of (StepRecord {action, ...}) = action
-
-fun eigenvariables_of (StepRecord {eigenvariables, ...}) =
-  List.concat eigenvariables
 
 fun nth1 function_name =
   clasetNorm.nth1 ("clasetReplay", function_name)
@@ -430,21 +412,14 @@ fun ordinary_rule_children parent_asl premises eigenvariables =
 fun RULE_TAC fields goal _ =
   rule_tac_with "RULE_TAC" ordinary_rule_children fields goal
 
+(* Apply the first [immediate] premises using the recorded assumptions,
+   retain those assumptions, and add the residual theorem as a new head
+   assumption. *)
 fun FORWARD_RULE_TAC {theorem, immediate, assumptions} (asl, w) _ =
   let
     val function_name = "FORWARD_RULE_TAC"
     val rule0 = normalize_rule_thm theorem
     val (premises, _) = strip_imp_only (concl rule0)
-    val _ =
-      if immediate > 0 andalso immediate <= length premises then ()
-      else
-        raise mk_HOL_ERR "clasetReplay" function_name
-          "the immediate-premise count is out of range"
-    val _ =
-      if length assumptions = immediate then ()
-      else
-        raise mk_HOL_ERR "clasetReplay" function_name
-          "the recorded assumption arity is corrupt"
     val normalized_asl = map normalize_assumption asl
     val rule =
       List.foldl
@@ -697,12 +672,6 @@ fun blast_hyp_orientation_for recorded equality =
           end
   end
 
-fun blast_hyp_orientation equality =
-  case blast_hyp_orientation_for NONE equality of
-      NONE => NONE
-    | SOME (_, old, replacement, equality_thm) =>
-        SOME (old, replacement, equality_thm)
-
 fun blast_hyp_subst_tac_at position recorded (asl, w) ctxt =
   let
     val equality = nth1 "BLAST_HYP_SUBST_TAC_AT" asl position
@@ -769,20 +738,6 @@ fun BLAST_HYP_SUBST_TAC_AT {position, changed, side} goal ctxt =
 
 fun COMPUTE_BLAST_HYP_SUBST_TAC_AT_IN ctxt position goal =
   blast_hyp_subst_tac_at position NONE goal ctxt
-
-fun BLAST_HYP_SUBST_TAC (goal as (asl, _)) ctxt =
-  let
-    fun first _ [] =
-          raise mk_HOL_ERR "clasetReplay" "BLAST_HYP_SUBST_TAC"
-            "no suitable equality assumption"
-      | first position (assumption :: rest) =
-          if is_eq assumption then
-            (#2 (blast_hyp_subst_tac_at position NONE goal ctxt)
-             handle HOL_ERR _ => first (position + 1) rest)
-          else first (position + 1) rest
-  in
-    first 1 asl
-  end
 
 fun eta_forall_predicate tm =
   case strip_comb tm of
@@ -1065,14 +1020,13 @@ fun materialize (Script {records, open_goals, ...}) =
     fun graft (record as StepRecord {children = [], ...}) frontier =
           (record, frontier)
       | graft (StepRecord
-                 {kind, target, consumed, created, eigenvariables,
-                  validation, action, children}) frontier =
+                 {kind, target, created, validation, action, children})
+            frontier =
           let
             val (children', rest) = fill children frontier []
           in
             (StepRecord
-               {kind = kind, target = target, consumed = consumed,
-                created = created, eigenvariables = eigenvariables,
+               {kind = kind, target = target, created = created,
                 validation = validation, action = action, children = children'},
              rest)
           end
@@ -1147,9 +1101,6 @@ fun to_string script =
 
 fun ground store script =
   Grounded {store = clasetMeta.ground store, script = script}
-
-fun grounded_store (Grounded {store, ...}) = store
-fun grounded_to_string (Grounded {script, ...}) = to_string script
 
 exception ReplayError of step_record * goal * string
 

@@ -13,6 +13,14 @@ struct
       | _ => raise Fail "test proof left goals"
 end
 
+(* Rule additions under one spec, as the tests below build clasets. *)
+val add_sintros =
+  clasetLib.add_rules {kind = clasetRules.Intro, safe = true, prio = NONE}
+val add_intros =
+  clasetLib.add_rules {kind = clasetRules.Intro, safe = false, prio = NONE}
+val add_elims =
+  clasetLib.add_rules {kind = clasetRules.Elim, safe = false, prio = NONE}
+
 fun prove (proposition, tactic) =
   Tactical.TAC_PROOF (([], proposition), tactic)
   handle error =>
@@ -34,6 +42,30 @@ val level_one =
        (Context.snapshot ()))
 
 fun test_name Name = {Thy = "blast_selftest", Name = Name}
+
+fun blast_solves tactic goal =
+  case total (Tactical.VALID tactic) goal of
+      SOME ([], validation) => (ignore (validation []); true)
+    | _ => false
+
+fun blast_fails tactic goal =
+  not (Option.isSome (total (Tactical.VALID tactic) goal))
+
+(* Fixed-depth search and reconstruction as the tactics run them. *)
+fun search_goal ctxt cs depth goal cont =
+  #result (blastSearch.searchGoalForReplay ctxt cs depth goal cont)
+fun try_goal ctxt cs depth goal =
+  search_goal ctxt cs depth goal (fn proof => proof)
+fun reconstruct ctxt goal proof =
+  blastReconstruct.reconstructWith ctxt clasetLib.empty_cs goal proof
+(* Failed reconstruction raises blastSearch.PROOF_FAILED, so the tableau
+   resumes at its choice stack. *)
+fun reconstructed_search ctxt cs depth goal =
+  search_goal ctxt cs depth goal
+    (fn proof =>
+       case blastReconstruct.reconstructWith ctxt cs goal proof of
+           SOME result => (proof, result)
+         | NONE => raise blastSearch.PROOF_FAILED)
 
 fun test (name, check) =
   (tprint name;
@@ -298,7 +330,8 @@ val _ =
          aconv (subst_bound (Bound 0, body), Abs ("y", Bound 1))
          andalso
          aconv (subst_bound (Bound (~1), body), Abs ("y", Bound (~1)))
-         andalso loose_bnos (Abs ("x", Bound 1)) = [0]
+         andalso
+         loose_bnos_measured (fn () => ()) (Abs ("x", Bound 1)) = [0]
        end)
 
 val _ =
@@ -357,7 +390,6 @@ val _ =
          aconv
            (incr_boundvars 1 body,
             incr_boundvars_measured checkpoint 1 body) andalso
-         loose_bnos body = loose_bnos_measured checkpoint body andalso
          aconv
            (subst_bound (argument, body),
             subst_bound_measured checkpoint (argument, body)) andalso
@@ -933,7 +965,7 @@ val _ =
                     mk_imp (mk_mem (x, chosen), mk_mem (x, union (s, t)))),
                   PROVE_TAC [IN_UNION])
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("selftest_union_left", side s),
               ("selftest_union_right", side t)] (clasetLib.the_claset ())
          val a = mk_var ("a", item)
@@ -942,7 +974,7 @@ val _ =
          fun branches depth =
            #branches_created
              (#statistics
-                (blastSearch.searchGoalWithStats (Context.snapshot ())
+                (blastSearch.searchGoalForReplay (Context.snapshot ())
                   cs depth goal (fn p => p)))
        in
          branches 5 = 12 andalso branches 8 = 87
@@ -956,7 +988,7 @@ val _ =
          val p = mk_var ("p", bool)
          val reflexive = GEN p (DISCH p (ASSUME p))
          val claset =
-           clasetLib.add_sintros [("imp_reflexive", reflexive)]
+           add_sintros [("imp_reflexive", reflexive)]
              clasetLib.empty_cs
          val formula =
            mkGoal (blastRule.fromGoalTerm (mk_imp (p, p)))
@@ -1062,7 +1094,7 @@ val _ =
          val formula =
            mkGoal (blastRule.fromGoalTerm (mk_comb (pred, x)))
          val claset =
-           clasetLib.add_sintros [("cache_specializing", specializing)]
+           add_sintros [("cache_specializing", specializing)]
              clasetLib.empty_cs
          val first =
            case blastRule.safeRules cache claset [branch] formula of
@@ -1112,7 +1144,7 @@ val _ =
                 (List.foldl (fn (w, th) => SPEC w th)
                    (ASSUME universal) witnesses))
          val cs =
-           clasetLib.add_sintros [("cache_large_specializing", specializing)]
+           add_sintros [("cache_large_specializing", specializing)]
              clasetLib.empty_cs
          val formula = mkGoal (blastRule.fromGoalTerm (apply witnesses))
          val cache = blastRule.newCache traceUtil.silent
@@ -1293,11 +1325,11 @@ val _ =
            GENL [p, q]
              (DISCH q (DISCH p (CONJ (ASSUME p) (ASSUME q))))
          val first_cs =
-           clasetLib.add_sintros
+           add_sintros
              [("cache_order_first", boolTheory.AND_INTRO_THM)]
              clasetLib.empty_cs
          val second_cs =
-           clasetLib.add_sintros
+           add_sintros
              [("cache_order_second", reversed)] clasetLib.empty_cs
          val head = Const ({Thy = "bool", Name = "/\\"}, [])
          val truth = Const ({Thy = "bool", Name = "T"}, [])
@@ -1330,7 +1362,7 @@ val _ =
          val truth = Const ({Thy = "bool", Name = "T"}, [])
          val concrete = mkGoal ((head $ truth) $ truth)
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("cache_var_head", boolTheory.AND_INTRO_THM)]
              clasetLib.empty_cs
 
@@ -1391,7 +1423,7 @@ val _ =
          val claset = clasetLib.the_claset ()
          fun run () =
            #statistics
-             (blastSearch.searchGoalWithStats
+             (blastSearch.searchGoalForReplay
                (Context.snapshot ()) claset 0 goal
                 (fn proof => proof))
          val first = run ()
@@ -1417,7 +1449,7 @@ val _ =
          val px = mk_comb (p, x)
          val py = mk_comb (p, y)
          val report =
-           blastSearch.searchGoalWithStats
+           blastSearch.searchGoalForReplay
              (Context.snapshot ()) clasetLib.empty_cs 0
              ([mk_eq (x, y), px], py) (fn proof => proof)
          val statistics = #statistics report
@@ -1443,7 +1475,7 @@ val _ =
        let
          val p = mk_var ("instrument_safe_p", bool)
          val report =
-           blastSearch.searchGoalWithStats
+           blastSearch.searchGoalForReplay
              (Context.snapshot ()) clasetLib.empty_cs 0
              ([], mk_imp (p, p)) (fn proof => proof)
          val statistics = #statistics report
@@ -1477,20 +1509,20 @@ val _ =
              {candidates = SOME 10000, applications = SOME 100,
               normalization = SOME 10000}
          val cutoff =
-           blastSearch.searchGoalBudgeted
+           blastSearch.searchGoalResumableForReplay
              (Context.snapshot ()) limited clasetLib.empty_cs
              0 ([], mk_imp (p, p)) (fn proof => proof)
          val proved =
-           blastSearch.searchGoalBudgeted
+           blastSearch.searchGoalResumableForReplay
              (Context.snapshot ()) ample clasetLib.empty_cs
              0 ([], mk_imp (p, p)) (fn proof => proof)
          val exhausted =
-           blastSearch.searchGoalBudgeted (Context.snapshot ())
+           blastSearch.searchGoalResumableForReplay (Context.snapshot ())
              (searchBudget.unbounded ()) clasetLib.empty_cs
              0 ([], p) (fn proof => proof)
        in
          (case cutoff of
-              blastSearch.BudgetLimitReached {kind, usage} =>
+              blastSearch.BudgetYielded {kind, usage, ...} =>
                 kind = searchBudget.Candidate andalso
                 #candidates usage = 0
             | _ => false) andalso
@@ -1516,7 +1548,7 @@ val _ =
          val p = mk_var ("budgeted_blast_limit_p", bool)
          val goal = ([], mk_imp (p, p))
          fun run limits =
-           blastSearch.searchGoalBudgeted (Context.snapshot ())
+           blastSearch.searchGoalResumableForReplay (Context.snapshot ())
              (searchBudget.create limits) clasetLib.empty_cs
              0 goal (fn proof => proof)
          val application =
@@ -1529,12 +1561,12 @@ val _ =
               normalization = SOME 0}
        in
          (case application of
-              blastSearch.BudgetLimitReached {kind, usage} =>
+              blastSearch.BudgetYielded {kind, usage, ...} =>
                 kind = searchBudget.Application andalso
                 #applications usage = 0
             | _ => false) andalso
          (case normalization of
-              blastSearch.BudgetLimitReached {kind, usage} =>
+              blastSearch.BudgetYielded {kind, usage, ...} =>
                 kind = searchBudget.Normalization andalso
                 #normalization usage = 0
             | _ => false)
@@ -1554,12 +1586,12 @@ val _ =
               normalization = SOME 10000}
          val large = searchBudget.unbounded ()
          val first =
-           blastSearch.searchGoalResumable
+           blastSearch.searchGoalResumableForReplay
              (Context.snapshot ()) small clasetLib.empty_cs
              0 goal (fn proof => proof)
          val before_other = searchBudget.usage small
          val one_shot =
-           blastSearch.searchGoalBudgeted
+           blastSearch.searchGoalResumableForReplay
              (Context.snapshot ()) large clasetLib.empty_cs
              0 ([], mk_imp (q, q)) (fn proof => proof)
          val after_other = searchBudget.usage small
@@ -1570,7 +1602,6 @@ val _ =
                  | blastSearch.BudgetYielded {kind, resume, ...} =>
                      (searchBudget.extend small kind 1;
                       finish (turns - 1) (resume ()))
-                 | blastSearch.BudgetLimitReached _ => NONE
          val completed = finish 10 first
        in
          (case (first, completed, one_shot) of
@@ -1597,7 +1628,7 @@ val _ =
        let
          val ctxt = Context.snapshot ()
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("andI", boolTheory.AND_INTRO_THM)] clasetLib.empty_cs
          fun identity i =
            let val p = mk_var ("replay_branch_" ^ Int.toString i, bool)
@@ -1606,18 +1637,9 @@ val _ =
            List.foldl (fn (i, right) => mk_conj (identity i, right))
              (identity 0) (List.tabulate (12, fn i => i + 1))
          val goal = ([], target)
-         fun accept proof = proof
 
-         fun one_shot run =
-           let val budget = searchBudget.unbounded ()
-           in (run ctxt budget cs 0 goal accept, searchBudget.usage budget)
-           end
-
-         fun resumable run =
+         fun run budget =
            let
-             val budget = searchBudget.create
-               {candidates = NONE, applications = SOME 1,
-                normalization = NONE}
              fun finish 0 count outcome = (count, outcome)
                | finish turns count outcome =
                    case outcome of
@@ -1625,39 +1647,40 @@ val _ =
                          (searchBudget.extend budget kind 8;
                           finish (turns - 1) (count + 1) (resume ()))
                      | _ => (count, outcome)
-             val result = finish 20 0 (run ctxt budget cs 0 goal accept)
+             val result =
+               finish 20 0
+                 (blastSearch.searchGoalResumableForReplay ctxt budget cs 0
+                    goal (fn proof => proof))
            in
              (result, searchBudget.usage budget)
            end
 
-         fun agrees
-               ((blastSearch.BudgetFinished
-                   {result = SOME traced, statistics = traced_stats},
-                 traced_usage),
-                (blastSearch.BudgetFinished
-                   {result = SOME replay, statistics = replay_stats},
-                 replay_usage)) =
-               List.foldl (fn (frontier, n) => n + length frontier)
-                 0 (#trace traced) > 12 andalso
-               null (#trace replay) andalso
-               length (#script traced) = length (#script replay) andalso
-               traced_stats = replay_stats andalso
-               traced_usage = replay_usage andalso
+         val ((unbounded_yields, unbounded), unbounded_usage) =
+           run (searchBudget.unbounded ())
+         val ((yields, resumed), resumed_usage) =
+           run (searchBudget.create
+                  {candidates = NONE, applications = SOME 1,
+                   normalization = NONE})
+       in
+         case (unbounded, resumed) of
+             (blastSearch.BudgetFinished
+                {result = SOME whole, statistics = whole_stats},
+              blastSearch.BudgetFinished
+                {result = SOME replay, statistics = replay_stats}) =>
+               unbounded_yields = 0 andalso yields > 0 andalso
+               null (#trace whole) andalso null (#trace replay) andalso
+               length (#script whole) = length (#script replay) andalso
+               #inferences_performed whole_stats =
+                 #inferences_performed replay_stats andalso
+               #branches_created whole_stats =
+                 #branches_created replay_stats andalso
+               #applications unbounded_usage =
+                 #applications resumed_usage andalso
                (case blastReconstruct.reconstructWith ctxt cs goal replay of
                     SOME ([], validate) =>
                       Term.aconv (concl (validate [])) target
                   | _ => false)
-           | agrees _ = false
-
-         val ((traced_yields, traced), traced_usage) =
-           resumable blastSearch.searchGoalResumable
-         val ((replay_yields, replay), replay_usage) =
-           resumable blastSearch.searchGoalResumableForReplay
-       in
-         agrees (one_shot blastSearch.searchGoalBudgeted,
-                 one_shot blastSearch.searchGoalBudgetedForReplay) andalso
-         traced_yields > 0 andalso traced_yields = replay_yields andalso
-         agrees ((traced, traced_usage), (replay, replay_usage))
+           | _ => false
        end)
 
 val _ =
@@ -1668,7 +1691,7 @@ val _ =
          val p = mk_var ("instrument_fanout_p", bool)
          val q = mk_var ("instrument_fanout_q", bool)
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("andI", boolTheory.AND_INTRO_THM)] clasetLib.empty_cs
          val report =
            blastSearch.searchGoalMeasured (Context.snapshot ())
@@ -1695,10 +1718,10 @@ val _ =
          val x = mk_var ("instrument_unsafe_bound_x", bool)
          val p = mk_var ("instrument_unsafe_bound_p", bool --> bool)
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("exists", EXISTS_INTRO_THM)] clasetLib.empty_cs
          val report =
-           blastSearch.searchGoalWithStats (Context.snapshot ()) cs 0
+           blastSearch.searchGoalForReplay (Context.snapshot ()) cs 0
              ([], mk_exists (x, mk_comb (p, x)))
              (fn proof => proof)
          val statistics = #statistics report
@@ -1776,7 +1799,7 @@ val _ =
        let
          val goal = ([], boolSyntax.T)
          val cs =
-           clasetLib.add_sintros [("truth", boolTheory.TRUTH)]
+           add_sintros [("truth", boolTheory.TRUTH)]
              clasetLib.empty_cs
 
          fun check debug
@@ -1836,7 +1859,7 @@ val _ =
          val q = mk_var ("instrument_interrupt_q", bool)
          val polls = ref 0
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("andI", boolTheory.AND_INTRO_THM)] clasetLib.empty_cs
          fun stop () = (polls := !polls + 1; true)
          val interrupted =
@@ -1906,7 +1929,7 @@ val _ =
      fn () =>
        let
          val report =
-           blastSearch.searchGoalWithStats
+           blastSearch.searchGoalForReplay
              (Context.snapshot ()) clasetLib.empty_cs 0
              ([boolSyntax.T], boolSyntax.T) (fn proof => proof)
        in
@@ -2202,7 +2225,7 @@ val _ =
          val p = mk_var ("phase_equiv_p", bool)
          val q = mk_var ("phase_equiv_q", bool)
          val disj_cs =
-           clasetLib.add_intros
+           add_intros
              [("left", boolTheory.OR_INTRO_THM1),
               ("right", boolTheory.OR_INTRO_THM2)]
              clasetLib.empty_cs
@@ -2218,10 +2241,10 @@ val _ =
              val stats_attempts = ref 0
              val measured_attempts = ref 0
              val ordinary =
-               blastSearch.searchGoal (Context.snapshot ()) cs depth goal
+               search_goal (Context.snapshot ()) cs depth goal
                  (continuation ordinary_attempts)
              val stats =
-               blastSearch.searchGoalWithStats
+               blastSearch.searchGoalForReplay
                  (Context.snapshot ()) cs depth goal
                  (continuation stats_attempts)
              val measured =
@@ -2285,7 +2308,7 @@ val _ =
                     the fresh consequent can independently be false. *)
                  val goal = ([mk_disj (query, witness)], consequent)
                  val stats =
-                   blastSearch.searchGoalWithStats
+                   blastSearch.searchGoalForReplay
                      (Context.snapshot ()) cs 2 goal
                      (fn proof => proof)
                  val measured =
@@ -2337,7 +2360,7 @@ val _ =
          val formula =
            mkGoal (blastRule.fromGoalTerm (mk_conj (p, q)))
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("andI", boolTheory.AND_INTRO_THM)] clasetLib.empty_cs
          val ordinary_cache = blastRule.newCache traceUtil.silent
          val measured_cache = blastRule.newCache traceUtil.silent
@@ -2553,7 +2576,7 @@ val _ =
                 (SPEC x
                    (ASSUME (mk_forall (x, mk_comb (pred, x))))))
          val safe_intro_cs =
-           clasetLib.add_sintros
+           add_sintros
              [("matrix_canonical_intro", boolTheory.AND_INTRO_THM),
               ("matrix_conjunctive_intro", conjunctive_intro)]
              clasetLib.empty_cs
@@ -2563,15 +2586,15 @@ val _ =
               ("matrix_conjunctive_elim", conjunctive_elim)]
              clasetLib.empty_cs
          val unsafe_intro_cs =
-           clasetLib.add_intros
+           add_intros
              [("matrix_left", boolTheory.OR_INTRO_THM1),
               ("matrix_right", boolTheory.OR_INTRO_THM2)]
              clasetLib.empty_cs
          val quantified_cs =
-           clasetLib.add_sintros
+           add_sintros
              [("matrix_specialize", specializing)] clasetLib.empty_cs
          val polymorphic_cs =
-           clasetLib.add_sintros
+           add_sintros
              [("matrix_refl", boolTheory.EQ_REFL)] clasetLib.empty_cs
          val conjunction =
            mkGoal (blastRule.fromGoalTerm (mk_conj (p, q)))
@@ -2691,7 +2714,7 @@ val _ =
        let
          val p = mk_var ("mixed_cache_p", bool)
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("mixed_ground", DISCH F boolTheory.TRUTH),
               ("mixed_mutable", GEN p (DISCH p boolTheory.TRUTH))]
              clasetLib.empty_cs
@@ -2750,7 +2773,7 @@ val _ =
          val unsafe =
            #statistics
              (measured
-                (clasetLib.add_intros
+                (add_intros
                    [("exists", EXISTS_INTRO_THM)] clasetLib.empty_cs)
                 1 ([], mk_exists
                          (existential,
@@ -2791,12 +2814,12 @@ val _ =
      fn () =>
        let
          val truth_cs =
-           clasetLib.add_sintros
+           add_sintros
              [("truth", boolTheory.TRUTH)] clasetLib.empty_cs
          val existential = mk_var ("phase_boundary_ex", bool)
          val predicate = mk_var ("phase_boundary_pred", bool --> bool)
          val exists_cs =
-           clasetLib.add_intros
+           add_intros
              [("exists", EXISTS_INTRO_THM)] clasetLib.empty_cs
 
          fun run cutoff cs depth goal =
@@ -2875,10 +2898,10 @@ val _ =
              body variables
          val goal = ([], proposition)
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("owned-and", boolTheory.AND_INTRO_THM),
               ("owned-truth", boolTheory.TRUTH)]
-             (clasetLib.add_intros
+             (add_intros
                 [("owned-exists", EXISTS_INTRO_THM)]
                 clasetLib.empty_cs)
          val completed_polls = ref 0
@@ -2960,9 +2983,9 @@ val _ =
          val witness = mk_var ("owned_debug_witness", bool)
          val goal = ([], mk_exists (witness, witness))
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("owned-debug-truth", boolTheory.TRUTH)]
-             (clasetLib.add_intros
+             (add_intros
                 [("owned-debug-exists", EXISTS_INTRO_THM)]
                 clasetLib.empty_cs)
          val completed_polls = ref 0
@@ -3014,9 +3037,9 @@ val _ =
          val witness = mk_var ("owned_continuation_witness", bool)
          val goal = ([], mk_exists (witness, witness))
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("owned-continuation-truth", boolTheory.TRUTH)]
-             (clasetLib.add_intros
+             (add_intros
                 [("owned-continuation-exists", EXISTS_INTRO_THM)]
                 clasetLib.empty_cs)
          val saved = ref NONE
@@ -3052,9 +3075,9 @@ val _ =
          val witness = mk_var ("owned_stop_witness", bool)
          val goal = ([], mk_exists (witness, witness))
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("owned-stop-truth", boolTheory.TRUTH)]
-             (clasetLib.add_intros
+             (add_intros
                 [("owned-stop-exists", EXISTS_INTRO_THM)]
                 clasetLib.empty_cs)
          val calibration_polls = ref 0
@@ -3133,7 +3156,7 @@ val _ =
          val q = mk_var ("instrument_backtrack_q", bool)
          val attempts = ref 0
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("left", boolTheory.OR_INTRO_THM1),
               ("right", boolTheory.OR_INTRO_THM2)]
              clasetLib.empty_cs
@@ -3142,7 +3165,7 @@ val _ =
             if !attempts = 1 then raise blastSearch.PROOF_FAILED
             else proof)
          val report =
-           blastSearch.searchGoalWithStats (Context.snapshot ()) cs 1
+           blastSearch.searchGoalForReplay (Context.snapshot ()) cs 1
              ([p, q], mk_disj (p, q)) accept
          val statistics = #statistics report
        in
@@ -3153,24 +3176,6 @@ val _ =
          #branches_created statistics = 1 andalso
          #branches_closed statistics = 2 andalso
          #choices_pruned statistics = 0
-       end)
-
-val _ =
-  test
-    ("duplicating elim replay uses REV_DUP_ELIM_RULE only",
-     fn () =>
-       let
-         val cache = blastRule.newCache traceUtil.silent
-         val elim = blastRule.convertElim cache [] CONJ_ELIM_THM
-         val intro =
-           blastRule.convertIntro cache [] boolTheory.AND_INTRO_THM
-       in
-         case elim of
-             SOME converted =>
-               Option.isSome (blastRule.replayTheorem converted true) andalso
-               Option.isSome (blastRule.replayTheorem intro false) andalso
-               Option.isSome (blastRule.replayTheorem intro true)
-           | NONE => false
        end)
 
 val _ =
@@ -3204,11 +3209,11 @@ val _ =
          val commutation =
            ([], mk_imp (mk_disj (p, q), mk_disj (q, p)))
        in
-         Option.isSome (blastSearch.tryGoal
+         Option.isSome (try_goal
                          (Context.snapshot ()) cs 0 reflexive) andalso
-         Option.isSome (blastSearch.tryGoal
+         Option.isSome (try_goal
                          (Context.snapshot ()) cs 0 projection) andalso
-         Option.isSome (blastSearch.tryGoal
+         Option.isSome (try_goal
                          (Context.snapshot ()) cs 0 commutation)
        end)
 
@@ -3226,15 +3231,15 @@ val _ =
          val px = mk_comb (pred, x)
          val py = mk_comb (pred, y)
          val cs = clasetLib.the_claset ()
-         val safe = blastSearch.tryGoal
+         val safe = try_goal
                       (Context.snapshot ()) cs 0 ([], mk_imp (p, p))
          val subst =
-           blastSearch.tryGoal
+           try_goal
              (Context.snapshot ()) cs 0 ([mk_eq (x, y), px], py)
          val contr =
-           blastSearch.tryGoal (Context.snapshot ()) cs 0 ([p, mk_neg p], q)
+           try_goal (Context.snapshot ()) cs 0 ([p, mk_neg p], q)
          val exists =
-           blastSearch.tryGoal (Context.snapshot ()) cs 1
+           try_goal (Context.snapshot ()) cs 1
              ([], mk_exists (x, mk_eq (x, x)))
          fun scripts (SOME proof) = #script proof
            | scripts NONE = []
@@ -3262,7 +3267,7 @@ val _ =
          val goal = ([p, p], p)
          val views = ref ([] : string list list)
          fun accept proof =
-           case blastReconstruct.reconstruct
+           case reconstruct
                   (Context.snapshot ()) goal proof of
                SOME ([], validation) =>
                  (ignore (validation []);
@@ -3272,7 +3277,7 @@ val _ =
                   else proof)
              | _ => raise blastSearch.PROOF_FAILED
          val result =
-           blastSearch.searchGoal
+           search_goal
              (Context.snapshot ()) clasetLib.empty_cs 0 goal accept
        in
          Option.isSome result andalso
@@ -3290,7 +3295,7 @@ val _ =
          val pa = mk_comb (pred, a)
          val goal = ([pa], mk_exists (x, mk_comb (pred, x)))
        in
-         case blastReconstruct.searchGoal (Context.snapshot ())
+         case reconstructed_search (Context.snapshot ())
            (clasetLib.the_claset ()) 1 goal of
              SOME (proof, ([], validation)) =>
                selector_view proof =
@@ -3327,7 +3332,7 @@ val _ =
              (clasetLib.the_claset ())
        in
          (ignore
-            (blastReconstruct.searchGoal (Context.snapshot ())
+            (reconstructed_search (Context.snapshot ())
               cs 20 ([], goal));
           true)
        end)
@@ -3359,12 +3364,12 @@ val _ =
            clasetLib.add_selims
              [("parked-goal-conjunction", CONJ_ELIM_THM),
               ("parked-goal-disjunction", boolTheory.OR_ELIM_THM)]
-             (clasetLib.add_sintros
+             (add_sintros
                 [("parked-goal-and", boolTheory.AND_INTRO_THM),
                  ("parked-goal-or", DISJ_CINTRO_THM)]
                 clasetLib.empty_cs)
        in
-         case blastReconstruct.searchGoal (Context.snapshot ()) cs 5 goal of
+         case reconstructed_search (Context.snapshot ()) cs 5 goal of
              SOME (_, ([], validation)) => (ignore (validation []); true)
            | _ => false
        end)
@@ -3390,7 +3395,7 @@ val _ =
              (clasetLib.the_claset ())
          val goal = ([p, mk_conj (mk_neg p, q)], r)
        in
-         case blastReconstruct.searchGoal (Context.snapshot ()) cs 0 goal of
+         case reconstructed_search (Context.snapshot ()) cs 0 goal of
              SOME (proof, ([], validation)) =>
                (* One hidden antecedent, not two: the rule assumes the
                   negated conclusion itself, so the classical form adds
@@ -3414,7 +3419,7 @@ val _ =
            clasetLib.add_selims [("provenance-and", CONJ_ELIM_THM)]
              clasetLib.empty_cs
        in
-         case blastReconstruct.searchGoal (Context.snapshot ()) cs 0 goal of
+         case reconstructed_search (Context.snapshot ()) cs 0 goal of
              SOME (proof, ([], validation)) =>
                selector_view proof = ["safe:2", "assume:2"] andalso
                (ignore (validation []); true)
@@ -3432,7 +3437,7 @@ val _ =
          val goal =
            ([mk_disj (p, q), mk_imp (p, r), mk_imp (q, r)], r)
        in
-         case blastReconstruct.searchGoal (Context.snapshot ())
+         case reconstructed_search (Context.snapshot ())
            (clasetLib.the_claset ()) 0 goal of
              SOME (proof, ([], validation)) =>
                selector_view proof =
@@ -3455,11 +3460,11 @@ val _ =
          val universal = mk_forall (x, mk_comb (pred, x))
          val goal = ([universal], mk_comb (pred, a))
          val cs =
-           clasetLib.add_elims
+           add_elims
              [("provenance-all", FORALL_ELIM_THM)]
              clasetLib.empty_cs
        in
-         case blastReconstruct.searchGoal (Context.snapshot ()) cs 1 goal of
+         case reconstructed_search (Context.snapshot ()) cs 1 goal of
              SOME (proof, ([], validation)) =>
                selector_view proof =
                  ["unsafe:1:true", "assume:1"] andalso
@@ -3481,7 +3486,7 @@ val _ =
              boolTheory.OR_ELIM_THM
          val reversed = clasetRules.REV_DUP_ELIM_RULE theorem
          val reversed_premises =
-           clasetRules.rule_premises_of clasetRules.Elim reversed
+           #prems (clasetRules.canonical_form_of clasetRules.Elim reversed)
          val goal = ([major_x, major_y, target], target)
          val node = clasetGoal.from_goal goal
          fun drain sequence =
@@ -3493,10 +3498,6 @@ val _ =
              (clasetStep.blast_rule_step_at clasetLib.empty_cs
                {theorem = reversed, elim = true, major = SOME 2}
                (node, 1))
-         val enumerated =
-           drain
-             (clasetStep.blast_rule_step clasetLib.empty_cs
-               {theorem = reversed, elim = true} (node, 1))
          val invalid_direct =
            seq.null
              (clasetStep.blast_rule_step_at clasetLib.empty_cs
@@ -3584,7 +3585,6 @@ val _ =
                [([major_atom, major_x, target, major_x], target),
                 ([major_atom, major_x, target, major_x], target)]
            in
-             clasetStep.consumed_of record = SOME 2 andalso
              clasetGoal.replay_length next = 1 andalso
              same_goal_list (before_goals, expected_before) andalso
              same_goal_list (moved_goals, expected_moved) andalso
@@ -3619,9 +3619,8 @@ val _ =
           then ()
           else raise Fail
             ("duplicate direct " ^ Int.toString (length direct))) ;
-         (if map (clasetStep.consumed_of o #1) enumerated =
-               [SOME 1, SOME 2] andalso invalid_direct
-          then () else raise Fail "duplicate occurrence enumeration") ;
+         (if invalid_direct
+          then () else raise Fail "duplicate occurrence selection") ;
          (if selector_view proof =
            ["unsafe:2:true", "assume:3", "assume:3"]
           then () else raise Fail "duplicate selector") ;
@@ -3642,7 +3641,7 @@ val _ =
          val q = mk_var ("provenance_polarity_q", bool)
          val goal = ([p, mk_neg p], q)
        in
-         case blastReconstruct.searchGoal (Context.snapshot ())
+         case reconstructed_search (Context.snapshot ())
            clasetLib.empty_cs 0 goal of
              SOME (proof, ([], validation)) =>
                selector_view proof = ["contr:2:1"] andalso
@@ -3661,23 +3660,18 @@ val _ =
          val goal = ([], mk_exists (x, mk_exists (y, body)))
          val cs = clasetLib.the_claset ()
          fun deepen limit =
-           Lib.with_flag (blastSearch.depth_limit, limit)
-             (fn () =>
-                blastSearch.deepenGoal (Context.snapshot ())
-                  cs goal (fn proof => proof)) ()
+           Lib.with_flag (tableauLib.depth_limit, limit)
+             (fn () => blast_solves (tableauLib.BLAST_TAC []) goal) ()
        in
          !blastSearch.depth_limit = 20 andalso
-         not (Option.isSome (blastSearch.tryGoal
+         not (Option.isSome (try_goal
                               (Context.snapshot ()) cs 0 goal)) andalso
-         not (Option.isSome (blastSearch.tryGoal
+         not (Option.isSome (try_goal
                               (Context.snapshot ()) cs 1 goal)) andalso
-         (case blastSearch.tryGoal (Context.snapshot ()) cs 2 goal of
+         (case try_goal (Context.snapshot ()) cs 2 goal of
               SOME proof => #depth proof = 2
             | NONE => false) andalso
-         not (Option.isSome (deepen 1)) andalso
-         (case deepen 2 of
-              SOME proof => #depth proof = 2
-            | NONE => false)
+         not (deepen 1) andalso deepen 2
        end)
 
 val _ =
@@ -3708,15 +3702,15 @@ val _ =
          val allq = mk_forall (x, mk_comb (q, x))
          val qb = mk_comb (q, b)
          val cs =
-           clasetLib.add_elims
+           add_elims
              [("allE", FORALL_ELIM_THM)] clasetLib.empty_cs
          fun isUnsafe (blastSearch.UnsafeRule _) = true
            | isUnsafe _ = false
        in
          not (Option.isSome
-           (blastSearch.tryGoal
+           (try_goal
              (Context.snapshot ()) cs 1 ([allp, allq], qb))) andalso
-         (case blastSearch.tryGoal
+         (case try_goal
                  (Context.snapshot ()) cs 2 ([allp, allq], qb) of
               SOME proof =>
                 #depth proof = 2 andalso
@@ -3796,7 +3790,7 @@ val _ =
          val q = mk_var ("q", bool)
          val attempts = ref 0
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("left", boolTheory.OR_INTRO_THM1),
               ("right", boolTheory.OR_INTRO_THM2)]
              clasetLib.empty_cs
@@ -3805,7 +3799,7 @@ val _ =
             if !attempts = 1 then raise blastSearch.PROOF_FAILED
             else proof)
          val result =
-           blastSearch.searchGoal (Context.snapshot ()) cs 1
+           search_goal (Context.snapshot ()) cs 1
              ([p, q], mk_disj (p, q)) accept
        in
          !attempts = 2 andalso Option.isSome result
@@ -3820,7 +3814,7 @@ val _ =
          val q = mk_var ("resumed_choice_q", bool)
          val goal = ([p, q], mk_disj (p, q))
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("left", boolTheory.OR_INTRO_THM1),
               ("right", boolTheory.OR_INTRO_THM2)]
              clasetLib.empty_cs
@@ -3834,7 +3828,7 @@ val _ =
             if !attempts = 1 then raise blastSearch.PROOF_FAILED
             else proof)
          val first =
-           blastSearch.searchGoalResumable
+           blastSearch.searchGoalResumableForReplay
              (Context.snapshot ()) small cs 1 goal accept
          fun finish 0 _ = NONE
            | finish turns outcome =
@@ -3843,7 +3837,6 @@ val _ =
                  | blastSearch.BudgetYielded {kind, resume, ...} =>
                      (searchBudget.extend small kind 1;
                       finish (turns - 1) (resume ()))
-                 | blastSearch.BudgetLimitReached _ => NONE
          val resumed = finish 100 first
          val ordinary_attempts = ref 0
          fun ordinary_accept proof =
@@ -3851,7 +3844,7 @@ val _ =
             if !ordinary_attempts = 1 then
               raise blastSearch.PROOF_FAILED
             else proof)
-         val ordinary = blastSearch.searchGoal (Context.snapshot ())
+         val ordinary = search_goal (Context.snapshot ())
            cs 1 goal ordinary_accept
        in
          (case first of
@@ -3869,9 +3862,9 @@ val _ =
          val witness = mk_var ("resumed_owned_witness", bool)
          val goal = ([], mk_exists (witness, witness))
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("resumed-owned-truth", boolTheory.TRUTH)]
-             (clasetLib.add_intros
+             (add_intros
                 [("resumed-owned-exists", EXISTS_INTRO_THM)]
                 clasetLib.empty_cs)
          val budget =
@@ -3879,11 +3872,11 @@ val _ =
              {candidates = SOME 10000, applications = SOME 1,
               normalization = SOME 10000}
          val first =
-           blastSearch.searchGoalResumable
+           blastSearch.searchGoalResumableForReplay
              (Context.snapshot ()) budget cs 1 goal
              (fn proof => proof)
          val other =
-           blastSearch.searchGoal (Context.snapshot ()) clasetLib.empty_cs 0
+           search_goal (Context.snapshot ()) clasetLib.empty_cs 0
              ([], ``resumed_other_p ==> resumed_other_p``)
              (fn proof => proof)
          fun finish 0 _ = NONE
@@ -3893,10 +3886,9 @@ val _ =
                  | blastSearch.BudgetYielded {kind, resume, ...} =>
                      (searchBudget.extend budget kind 1;
                       finish (turns - 1) (resume ()))
-                 | blastSearch.BudgetLimitReached _ => NONE
          val resumed = finish 20 first
          val ordinary =
-           blastSearch.searchGoal
+           search_goal
              (Context.snapshot ()) cs 1 goal (fn proof => proof)
        in
          (case first of
@@ -3918,14 +3910,14 @@ val _ =
          val pb = mk_comb (pred, b)
          val attempts = ref 0
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("exists", EXISTS_INTRO_THM)]
              clasetLib.empty_cs
          fun reject _ =
            (attempts := !attempts + 1;
             raise blastSearch.PROOF_FAILED)
          val result =
-           blastSearch.searchGoal (Context.snapshot ()) cs 1
+           search_goal (Context.snapshot ()) cs 1
              ([pb], mk_exists (x, mk_comb (pred, x))) reject
        in
          !attempts = 1 andalso not (Option.isSome result)
@@ -3943,7 +3935,7 @@ val _ =
             if !attempts = 1 then raise blastSearch.PROOF_FAILED
             else proof)
          val result =
-           blastSearch.searchGoal
+           search_goal
              (Context.snapshot ()) (clasetLib.the_claset ()) 0
              ([p, p], p) accept
        in
@@ -3951,7 +3943,7 @@ val _ =
        end)
 
 fun reconstructed cs depth goal =
-  case blastReconstruct.searchGoal (Context.snapshot ()) cs depth goal of
+  case reconstructed_search (Context.snapshot ()) cs depth goal of
       SOME (_, ([], validation)) =>
         SOME (validation [])
     | _ => NONE
@@ -3977,7 +3969,7 @@ val _ =
             branches_closed = #branches_closed proof,
             choices_pruned = #choices_pruned proof}
        in
-         case blastSearch.tryGoal
+         case try_goal
                 (Context.snapshot ()) clasetLib.empty_cs 0 goal of
              SOME (proof : blastSearch.proof) =>
                let
@@ -3986,11 +3978,11 @@ val _ =
                    case #script proof of
                        [blastSearch.CloseAssume {assumption = 2}] => true
                      | _ => false
-                 val original = blastReconstruct.reconstruct
+                 val original = reconstruct
                                   (Context.snapshot ())
                    goal proof
                  val rejected =
-                   blastReconstruct.reconstruct
+                   reconstruct
                      (Context.snapshot ()) goal corrupted
                  val reentry_attempts = ref 0
                  val reentry_views = ref ([] : string list list)
@@ -3998,7 +3990,7 @@ val _ =
                    let
                      val bad = corrupt candidate
                      val ordinary =
-                       blastReconstruct.reconstruct
+                       reconstruct
                          (Context.snapshot ()) goal bad
                      val _ = reentry_attempts := !reentry_attempts + 1
                      val _ =
@@ -4012,7 +4004,7 @@ val _ =
                      raise blastSearch.PROOF_FAILED
                    end
                  val reentered =
-                   blastSearch.searchGoal (Context.snapshot ())
+                   search_goal (Context.snapshot ())
                      clasetLib.empty_cs 0 goal reject
                in
                  exact_script andalso
@@ -4049,7 +4041,7 @@ val _ =
              (x, mk_imp (mk_comb (c, x), mk_comb (g, x)))
          val goal = ([p, structured], mk_conj (p, structured))
          val proof =
-           case blastSearch.tryGoal (Context.snapshot ())
+           case try_goal (Context.snapshot ())
              (clasetLib.the_claset ()) 1 goal of
                SOME value => value
              | NONE => raise Fail "static-prefix tableau"
@@ -4059,7 +4051,7 @@ val _ =
            (blastReconstruct.reconstructWith (Context.snapshot ())
               clasetLib.empty_cs goal proof) andalso
          reconstruction_succeeds
-           (blastReconstruct.reconstruct (Context.snapshot ()) goal proof)
+           (reconstruct (Context.snapshot ()) goal proof)
        end)
 
 val _ =
@@ -4087,7 +4079,7 @@ val _ =
          val goal = ([source], target)
          val cs = clasetLib.the_claset ()
          val proof =
-           case blastSearch.tryGoal (Context.snapshot ()) cs 3 goal of
+           case try_goal (Context.snapshot ()) cs 3 goal of
                SOME result => result
              | NONE => raise Fail "quantified reconstruction tableau"
        in
@@ -4148,11 +4140,11 @@ val _ =
              (Thm.hypset theorem,
               HOLset.fromList Term.compare (#1 goal))
        in
-         case blastSearch.tryGoal
+         case try_goal
                 (Context.snapshot ()) clasetLib.empty_cs 0 goal of
              NONE => false
            | SOME proof =>
-               (case blastReconstruct.reconstruct
+               (case reconstruct
                        (Context.snapshot ()) goal proof of
                     SOME ([], validation) =>
                       has_step
@@ -4222,7 +4214,7 @@ val _ =
            clasetLib.add_selims
              [("andE", CONJ_ELIM_THM)] clasetLib.empty_cs
        in
-         case blastSearch.tryGoal (Context.snapshot ()) cs 0 goal of
+         case try_goal (Context.snapshot ()) cs 0 goal of
              NONE => false
            | SOME proof =>
                has_step
@@ -4247,7 +4239,7 @@ val _ =
              [("timed-v2-reconstruct-andE", CONJ_ELIM_THM)]
              clasetLib.empty_cs
        in
-         case blastSearch.tryGoal (Context.snapshot ()) cs 0 goal of
+         case try_goal (Context.snapshot ()) cs 0 goal of
              NONE => false
            | SOME proof =>
                reconstruction_succeeds
@@ -4267,10 +4259,10 @@ val _ =
          val pa = mk_comb (p, a)
          val goal = ([pa], mk_exists (x, mk_comb (p, x)))
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("existsI", EXISTS_INTRO_THM)] clasetLib.empty_cs
        in
-         case blastReconstruct.searchGoal (Context.snapshot ()) cs 1 goal of
+         case reconstructed_search (Context.snapshot ()) cs 1 goal of
              SOME (proof, ([], validation)) =>
                has_step
                  (fn blastSearch.DeferGoal => true | _ => false)
@@ -4295,10 +4287,10 @@ val _ =
          val allq = mk_forall (x, mk_comb (q, x))
          val goal = ([allp, allq], mk_comb (q, a))
          val cs =
-           clasetLib.add_elims
+           add_elims
              [("allE", FORALL_ELIM_THM)] clasetLib.empty_cs
        in
-         case blastReconstruct.searchGoal (Context.snapshot ()) cs 2 goal of
+         case reconstructed_search (Context.snapshot ()) cs 2 goal of
              SOME (proof, ([], validation)) =>
                has_step
                  (fn blastSearch.UnsafeRule {duplicate = true, ...} =>
@@ -4331,7 +4323,7 @@ val _ =
                   (y, mk_conj (mk_eq (x, y), mk_comb (p, y))))],
             mk_comb (p, c))
        in
-         case blastReconstruct.searchGoal (Context.snapshot ())
+         case reconstructed_search (Context.snapshot ())
            (clasetLib.the_claset ()) 1 goal of
              SOME (proof, ([], validation)) =>
                has_step
@@ -4364,7 +4356,7 @@ val _ =
            clasetLib.add_selims
              [("andE", CONJ_ELIM_THM)] clasetLib.empty_cs
        in
-         case blastReconstruct.searchGoal (Context.snapshot ()) cs 0 goal of
+         case reconstructed_search (Context.snapshot ()) cs 0 goal of
              SOME (proof, ([], validation)) =>
                has_step
                  (fn blastSearch.HypSubst
@@ -4402,10 +4394,10 @@ val _ =
          val goal =
            ([mk_eq (x, y), beta_assumption, affected_all], pu c a)
          val cs =
-           clasetLib.add_elims
+           add_elims
              [("allE", FORALL_ELIM_THM)] clasetLib.empty_cs
        in
-         Option.isSome (blastSearch.tryGoal
+         Option.isSome (try_goal
                          (Context.snapshot ()) cs 2 goal) andalso
          Option.isSome (reconstructed cs 2 goal)
        end)
@@ -4430,11 +4422,11 @@ val _ =
              (Thm.hypset theorem,
               HOLset.fromList Term.compare (#1 goal))
        in
-         case blastSearch.tryGoal
+         case try_goal
                 (Context.snapshot ()) clasetLib.empty_cs 0 goal of
              NONE => false
            | SOME proof =>
-               (case blastReconstruct.reconstruct
+               (case reconstruct
                        (Context.snapshot ()) goal proof of
                     SOME ([], validation) =>
                       has_step
@@ -4463,7 +4455,7 @@ val _ =
          val bad = Drule.ADD_ASSUM r boolTheory.OR_INTRO_THM1
          val goal = ([mk_eq (x, y), p, q], mk_disj (py, q))
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("good-right", boolTheory.OR_INTRO_THM2),
               ("bad-left", bad)] clasetLib.empty_cs
          val attempts = ref 0
@@ -4473,7 +4465,7 @@ val _ =
            let
              val _ = attempts := !attempts + 1
            in
-             case blastReconstruct.reconstruct
+             case reconstruct
                     (Context.snapshot ()) goal proof of
                  SOME result => (proof, result)
                | NONE => raise blastSearch.PROOF_FAILED
@@ -4482,7 +4474,7 @@ val _ =
          val result =
            Lib.with_flag (Feedback.MESG_outstream,
              fn message => messages := message :: !messages)
-             (fn () => blastSearch.searchGoal
+             (fn () => search_goal
                          (Context.snapshot ()) cs 1 goal accept) ()
          val _ = HOLFlags.set_trace "blast.trace" old_trace
          val traced =
@@ -4511,26 +4503,18 @@ val _ =
          val bad = Drule.ADD_ASSUM r boolTheory.OR_INTRO_THM1
          val goal = ([p], mk_disj (p, q))
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("bad-left", bad)] clasetLib.empty_cs
        in
-         case blastSearch.tryGoal (Context.snapshot ()) cs 1 goal of
+         case try_goal (Context.snapshot ()) cs 1 goal of
              NONE => false
            | SOME proof =>
                not (Option.isSome
                  (blastReconstruct.reconstructWith (Context.snapshot ())
                     cs goal proof)) andalso
                not (Option.isSome
-                 (blastReconstruct.searchGoal (Context.snapshot ()) cs 1 goal))
+                 (reconstructed_search (Context.snapshot ()) cs 1 goal))
        end)
-
-fun blast_solves tactic goal =
-  case total (Tactical.VALID tactic) goal of
-      SOME ([], validation) => (ignore (validation []); true)
-    | _ => false
-
-fun blast_fails tactic goal =
-  not (Option.isSome (total (Tactical.VALID tactic) goal))
 
 fun blast_error_message action =
   (action (); NONE)
@@ -4571,7 +4555,7 @@ val _ =
              clasetLib.empty_cs
              (clasetLib.iff_rules "dup_order" one_one)
        in
-         (case blastSearch.tryGoal (Context.snapshot ()) cs 1 goal of
+         (case try_goal (Context.snapshot ()) cs 1 goal of
               NONE => false
             | SOME proof =>
                 Option.isSome
@@ -4662,7 +4646,7 @@ val _ =
 
 val _ =
   test
-    ("budgeted blast entry returns a validated proof or a typed limit",
+    ("budgeted blast entry returns a validated proof or a typed yield",
      fn () =>
        let
          val p = mk_var ("budgeted_public_blast_p", bool)
@@ -4670,14 +4654,14 @@ val _ =
          val goal = ([], target)
          val ctxt = Context.snapshot ()
          fun run candidates =
-           tableauLib.CS_BLAST_DEPTH_BUDGETED
+           tableauLib.CS_BLAST_DEPTH_RESUMABLE
              (searchBudget.create
                {candidates = SOME candidates,
                 applications = NONE, normalization = NONE})
              clasetLib.empty_cs 0 goal ctxt
        in
          (case run 0 of
-              blastSearch.BudgetLimitReached {kind, ...} =>
+              blastSearch.BudgetYielded {kind, ...} =>
                 kind = searchBudget.Candidate
             | _ => false) andalso
          (case run 10000 of
@@ -4710,7 +4694,6 @@ val _ =
                  | blastSearch.BudgetYielded {kind, resume, ...} =>
                      (searchBudget.extend budget kind 1;
                       finish (turns - 1) (resume ()))
-                 | blastSearch.BudgetLimitReached _ => NONE
        in
          (case (first, finish 10 first) of
               (blastSearch.BudgetYielded _,
@@ -4731,7 +4714,7 @@ val _ =
          val ctxt = Context.snapshot ()
          val cs = clasetLib.empty_cs
        in
-         case blastSearch.tryGoal ctxt cs 0 goal of
+         case try_goal ctxt cs 0 goal of
              NONE => false
            | SOME proof =>
                (case blastReconstruct.reconstructWith
@@ -4900,7 +4883,7 @@ val _ =
          val delayed_deepen = tableauLib.BLAST_TAC []
          val delayed_fixed = tableauLib.BLAST_DEPTH_TAC 0 []
          val scoped =
-           clasetLib.add_sintros
+           add_sintros
              [("late-blast-rule", theorem)]
              (clasetLib.the_claset ())
          val depth_is_late =
@@ -5651,7 +5634,7 @@ val _ =
            let
              val goal = ([], pelletier_problem number)
              val ordinary =
-               blastSearch.searchGoal (Context.snapshot ())
+               search_goal (Context.snapshot ())
                  cs depth goal (fn proof => proof)
              val measured =
                blastSearch.searchGoalMeasured (Context.snapshot ())
@@ -5692,7 +5675,7 @@ val _ =
      fn () =>
        let
          val p = mk_var ("blast_selim_conflict", Type.bool)
-         val cs = clasetLib.add_sintros
+         val cs = add_sintros
            [("blast_not_imp", boolTheory.TRUTH),
             ("already_intro", clasetSeedTheory.NOT_FORALL_CELIM_THM)]
            clasetLib.empty_cs

@@ -8,8 +8,8 @@ fun fail message = raise Fail ("seed child visibility: " ^ message)
 
 val _ =
   if List.exists
-       (fn ({name, ...} : clasetLib.aesop_rule) =>
+       (fn (_, (name, _)) =>
          String.isSubstring "pairAutoSeed$CURRY_AUTO_IFF" name)
-       (clasetLib.all_rules (clasetLib.the_claset ()))
+       (clasetLib.rules_of (clasetLib.the_claset ()))
   then ()
   else fail "pair iff declaration is not visible"

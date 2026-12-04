@@ -14,6 +14,16 @@ fun test (name, check) =
   (tprint name;
    if check () then OK () else die "failed")
 
+(* Rule additions under one spec, as the tests below build clasets. *)
+val add_sintros =
+  clasetLib.add_rules {kind = clasetRules.Intro, safe = true, prio = NONE}
+val add_intros =
+  clasetLib.add_rules {kind = clasetRules.Intro, safe = false, prio = NONE}
+val add_elims =
+  clasetLib.add_rules {kind = clasetRules.Elim, safe = false, prio = NONE}
+val add_sdests =
+  clasetLib.add_rules {kind = clasetRules.Dest, safe = true, prio = NONE}
+
 fun the_store (SOME store) = store
   | the_store NONE = raise Fail "unexpected metavariable binding failure"
 
@@ -34,19 +44,13 @@ val duplicate_heap =
 
 val _ =
   test
-    ("delete_all_min pops every entry with the minimal key",
+    ("delete_min_class removes every entry with the minimal key",
      fn () =>
        let
-         val (entries, rest) = delete_all_min duplicate_heap
-         val payloads = map #2 entries
-         val (second, final) = delete_all_min rest
-      in
-         length entries = 2 andalso
-         List.all (fn (key, _) => key = 1) entries andalso
-         List.exists (fn value => value = "a") payloads andalso
-         List.exists (fn value => value = "b") payloads andalso
-         map #1 second = [2] andalso
-         not (is_empty final)
+         val ((key, _), rest) = delete_min_class duplicate_heap
+         val (second, final) = delete_min_class rest
+       in
+         key = 1 andalso second = (2, "c") andalso not (is_empty final)
        end)
 
 fun raises_empty f =
@@ -54,12 +58,12 @@ fun raises_empty f =
 
 val _ =
   test
-    ("delete_all_min fails on an empty heap",
+    ("delete_min_class fails on an empty heap",
      fn () =>
        let
          val heap : int heap = empty int_compare
        in
-         raises_empty (fn () => ignore (delete_all_min heap))
+         raises_empty (fn () => ignore (delete_min_class heap))
        end)
 
 val bool_ty = Type.bool
@@ -1758,33 +1762,24 @@ val _ =
 
 val _ =
   test
-    ("elim alternatives delete one positional assumption from every child",
+    ("a consumed assumption is deleted from every child",
      fn () =>
        let
          val parent =
            {params = [], asl = [goal_p, goal_q, goal_p], w = goal_r}
          val node = clasetGoal.create
            {goals = [parent], store = clasetMeta.empty, level = 0}
-         val alternatives =
-           clasetGoal.elim_children node
-             {pos = 1, premises = [goal_q, goal_r]}
-         fun child_asls alternative = map #asl (#children alternative)
+         fun child_asls assumption =
+           map #asl
+             (#1 (clasetGoal.children node
+                    {pos = 1, premises = [goal_q, goal_r],
+                     consumed = SOME assumption}))
+         fun each assumption expected =
+           List.all (fn asl => aconv_list asl expected)
+             (child_asls assumption)
        in
-         map #assumption alternatives = [1, 2, 3]
-         andalso aconv_list (map #major alternatives)
-           [goal_p, goal_q, goal_p]
-         andalso
-         List.all
-           (fn asl => aconv_list asl [goal_q, goal_p])
-           (child_asls (List.nth (alternatives, 0)))
-         andalso
-         List.all
-           (fn asl => aconv_list asl [goal_p, goal_p])
-           (child_asls (List.nth (alternatives, 1)))
-         andalso
-         List.all
-           (fn asl => aconv_list asl [goal_p, goal_q])
-           (child_asls (List.nth (alternatives, 2)))
+         each 1 [goal_q, goal_p] andalso each 2 [goal_p, goal_p] andalso
+         each 3 [goal_p, goal_q]
        end)
 
 val _ =
@@ -2043,6 +2038,22 @@ fun first_step step cs goal =
 
 fun safe_step cs = clasetStep.safe_step_in (Context.snapshot ()) cs
 
+(* Every exact transition of a rule: one per major premise occurrence for
+   an elimination, as blast reconstruction selects them. *)
+fun blast_rule_steps cs {theorem, elim} (input as (node, pos)) =
+  let
+    fun at major =
+      clasetStep.blast_rule_step_at cs
+        {theorem = theorem, elim = elim, major = major} input
+    val assumptions = length (#asl (clasetGoal.goal_at node pos))
+  in
+    if elim then
+      seq.flatten
+        (seq.fromList
+          (List.tabulate (assumptions, fn index => at (SOME (index + 1)))))
+    else at NONE
+  end
+
 val rendered_goals = clasetGoal.render_goals
 
 fun valid_step goal (record, node) =
@@ -2144,10 +2155,10 @@ val _ =
          val implication = boolSyntax.mk_imp (goal_p, goal_q)
          val mp_goal = ([goal_p, implication], goal_r)
          val safe0_cs =
-           clasetLib.add_sintros [("truth", boolTheory.TRUTH)]
+           add_sintros [("truth", boolTheory.TRUTH)]
              clasetLib.empty_cs
          val safep_cs =
-           clasetLib.add_sintros
+           add_sintros
              [("and", boolTheory.AND_INTRO_THM)] clasetLib.empty_cs
          val subst_x = Term.mk_var ("subst_x", bool_ty)
          val subst_goal =
@@ -2297,7 +2308,7 @@ val _ =
      fn () =>
        let
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("and", boolTheory.AND_INTRO_THM)] clasetLib.empty_cs
          val closing_child = boolSyntax.mk_conj (goal_p, goal_q)
          val target = boolSyntax.mk_conj (closing_child, goal_r)
@@ -2330,7 +2341,7 @@ val _ =
          val premise = Term.mk_comb (predicate, x)
          val rule = GEN x (DISCH premise boolTheory.TRUTH)
          val cs =
-           clasetLib.add_sintros [("unfixed", rule)] clasetLib.empty_cs
+           add_sintros [("unfixed", rule)] clasetLib.empty_cs
          val old_trace = HOLFlags.current_trace "classical.trace"
          val notices = ref ([] : string list)
          fun record_notice message =
@@ -2383,7 +2394,6 @@ val _ =
            | SOME (record, node) =>
                (case clasetStep.kind_of record of
                     clasetStep.Contradiction (1, 2) =>
-                      clasetStep.consumed_of record = SOME 1 andalso
                       valid_step goal (record, node)
                   | _ => false)
        end)
@@ -2396,7 +2406,7 @@ val _ =
          val negative = boolSyntax.mk_neg goal_p
          val rule = DISCH negative (ASSUME negative)
          val cs =
-           clasetLib.add_sintros [("negative", rule)]
+           add_sintros [("negative", rule)]
              clasetLib.empty_cs
          val goal = ([], negative)
        in
@@ -2429,9 +2439,8 @@ val _ =
                NONE => List.rev results
              | SOME (result, rest) => drain (result :: results) rest
          val results = drain [] sequence
-         val consumed = map (clasetStep.consumed_of o #1) results
        in
-         consumed = [SOME 1, SOME 2] andalso
+         length results = 2 andalso
          List.all (valid_step goal) results
        end)
 
@@ -2449,7 +2458,7 @@ val _ =
          val assumption = Term.mk_comb (abstraction, eta)
          val rule = Drule.ADD_ASSUM assumption boolTheory.TRUTH
          val cs =
-           clasetLib.add_sintros [("local", rule)] clasetLib.empty_cs
+           add_sintros [("local", rule)] clasetLib.empty_cs
          val goal = ([assumption], boolSyntax.T)
        in
          case first_step safe_step cs goal of
@@ -2473,9 +2482,7 @@ val _ =
              NONE => false
            | SOME (record, node) =>
                (case clasetStep.kind_of record of
-                    clasetStep.Gen =>
-                      length (clasetStep.eigenvariables_of record) = 1
-                      andalso valid_step goal (record, node)
+                    clasetStep.Gen => valid_step goal (record, node)
                   | _ => false)
        end)
 
@@ -2719,7 +2726,7 @@ val phase1_c = boolSyntax.mk_arb Type.ind
 val phase1_eq = boolSyntax.mk_eq (phase1_x, phase1_c)
 
 val cascade_cs =
-  clasetLib.add_sintros
+  add_sintros
     [("cascade-truth", boolTheory.TRUTH),
      ("cascade-and", boolTheory.AND_INTRO_THM)]
     clasetLib.empty_cs
@@ -3024,7 +3031,7 @@ val _ =
        let
          val implication = boolSyntax.mk_imp (phase1_qa, phase1_pa)
          val cs =
-           clasetLib.add_sintros [("clarify-one", ASSUME implication)]
+           add_sintros [("clarify-one", ASSUME implication)]
              clasetLib.empty_cs
          val goal = ([implication], phase1_pa)
        in
@@ -3043,7 +3050,7 @@ val _ =
      fn () =>
        let
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("clarify-three", three_premise_intro ())]
              clasetLib.empty_cs
          val target =
@@ -3061,7 +3068,7 @@ val _ =
      fn () =>
        let
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("clarify-and", boolTheory.AND_INTRO_THM)]
              clasetLib.empty_cs
          val goal =
@@ -3082,7 +3089,7 @@ val _ =
      fn () =>
        let
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("clarify-and", boolTheory.AND_INTRO_THM)]
              clasetLib.empty_cs
          val goal =
@@ -3476,12 +3483,12 @@ val _ =
          val target =
            boolSyntax.mk_exists (witness, mk_comb (predicate, witness))
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("unify-exists", clasetSeedTheory.EXISTS_INTRO_THM)]
              clasetLib.empty_cs
          val input = ([], target)
        in
-         case first_step clasetStep.unsafe_step cs input of
+         case first_step (clasetStep.step_in (Context.snapshot ())) cs input of
              NONE => false
            | SOME (record, node) =>
                let
@@ -3514,7 +3521,8 @@ val _ =
               store = store, level = 0}
        in
          case seq.cases
-           (clasetStep.inst0_step clasetLib.empty_cs (node, 1))
+           (clasetStep.inst_step_in (Context.snapshot ()) clasetLib.empty_cs
+              (node, 1))
          of
              NONE => false
            | SOME ((record, next), _) =>
@@ -3544,7 +3552,8 @@ val _ =
               store = store, level = 0}
          val results =
            drain_steps
-             (clasetStep.inst0_step clasetLib.empty_cs (node, 1))
+             (clasetStep.inst_step_in (Context.snapshot ()) clasetLib.empty_cs
+              (node, 1))
          val kinds = map (clasetStep.kind_of o #1) results
        in
          case kinds of
@@ -3570,8 +3579,8 @@ val _ =
          val unsafe_rule =
            GEN proposition (DISCH proposition boolTheory.TRUTH)
          val cs =
-           clasetLib.add_intros [("slow-unsafe", unsafe_rule)]
-             (clasetLib.add_sintros [("slow-inst", safe_rule)]
+           add_intros [("slow-unsafe", unsafe_rule)]
+             (add_sintros [("slow-inst", safe_rule)]
                clasetLib.empty_cs)
          val node = clasetGoal.from_goal ([], boolSyntax.T)
          val fast =
@@ -3606,8 +3615,8 @@ val guess_order_dest =
       (Drule.SPEC_ALL (Thm.CONJUNCT1 boolTheory.NOT_CLAUSES))))
 
 val guess_order_cs =
-  clasetLib.add_intros [("guess-order-free", boolTheory.OR_INTRO_THM1)]
-    (clasetLib.add_sdests [("guess-order-guess", guess_order_dest)]
+  add_intros [("guess-order-free", boolTheory.OR_INTRO_THM1)]
+    (add_sdests [("guess-order-guess", guess_order_dest)]
       clasetLib.empty_cs)
 
 fun guess_order_node assumption store =
@@ -3670,9 +3679,9 @@ val guess_created_g =
   Term.mk_var ("guess_created_g", Type.ind --> Type.bool)
 
 val guess_created_cs =
-  clasetLib.add_elims
+  add_elims
     [("guess-created-forall", clasetSeedTheory.FORALL_ELIM_THM)]
-    (clasetLib.add_intros
+    (add_intros
       [("guess-created-free", boolTheory.OR_INTRO_THM1)]
       clasetLib.empty_cs)
 
@@ -3807,9 +3816,9 @@ val _ =
          val proof = Thm.SPEC witness (ASSUME expanded)
          val record =
            clasetReplay.make_record
-             {kind = clasetReplay.Wrapper, target = 1, consumed = NONE,
+             {kind = clasetReplay.Wrapper, target = 1,
               created = {terms = [], types = []},
-              eigenvariables = [], validation = (fn _ => proof),
+              validation = (fn _ => proof),
               action =
                 clasetReplay.fixed_action_on ([expanded], target)
                   ([], fn _ => proof),
@@ -3920,7 +3929,7 @@ val _ =
 
          val cs =
            clasetLib.add_unsafe_wrapper ("observe-depth", observe)
-             (clasetLib.add_elims
+             (add_elims
                [("depth-forall", clasetSeedTheory.FORALL_ELIM_THM)]
                clasetLib.empty_cs)
          val node = clasetGoal.from_goal ([universal], target)
@@ -3937,14 +3946,16 @@ val _ =
 
          val _ =
            seq.length
-             (clasetStep.depth_step_in (Context.snapshot ()) cs
-               (clasetLib.unsafe_part cs) 1 (node, 1))
+             (clasetStep.depth_step_in_with listUtil.no_checkpoint
+                (Context.snapshot ()) cs (clasetLib.unsafe_part cs) 1
+                (node, 1))
          val unsafe_runs = !observations
          val _ = observations := []
          val _ =
            seq.length
-             (clasetStep.depth_step_in (Context.snapshot ()) cs
-               (clasetLib.dup_part cs) 1 (node, 1))
+             (clasetStep.depth_step_in_with listUtil.no_checkpoint
+                (Context.snapshot ()) cs (clasetLib.dup_part cs) 1
+                (node, 1))
          val dup_runs = !observations
        in
          not (List.null unsafe_runs) andalso
@@ -3974,10 +3985,8 @@ fun drain_exact sequence =
       NONE => []
     | SOME (value, rest) => value :: drain_exact rest
 
-fun exact_rule_api_variants cs plain selected input =
+fun exact_rule_api_variants cs selected input =
   [drain_exact
-     (clasetStep.blast_rule_step cs plain (input ())),
-   drain_exact
      (clasetStep.blast_rule_step_at cs selected (input ()))]
 
 
@@ -4001,7 +4010,7 @@ fun normalize_exact_term tm =
 
 fun exact_transition_variants cs specification goal =
   [drain_exact
-     (clasetStep.blast_rule_step cs specification
+     (blast_rule_steps cs specification
        (clasetGoal.from_goal goal, 1))]
 
 fun valid_open_replay goal (record, node) =
@@ -4028,8 +4037,6 @@ fun same_rule_alternatives goal left right =
   length left = length right andalso
   ListPair.allEq
     (fn ((left_record, left_node), (right_record, right_node)) =>
-      clasetStep.consumed_of left_record =
-        clasetStep.consumed_of right_record andalso
       same_goals (rendered_goals left_node) (rendered_goals right_node)
       andalso valid_open_replay goal (left_record, left_node)
       andalso valid_open_replay goal (right_record, right_node))
@@ -4074,12 +4081,10 @@ val _ =
          val theorem = GEN schema (DISCH schema (ASSUME schema))
          val goal = ([], target)
          val cs = clasetLib.empty_cs
-         val specification = {theorem = theorem, elim = false}
          val selected =
            {theorem = theorem, elim = false, major = NONE}
          fun input () = (clasetGoal.from_goal goal, 1)
-         val variants =
-           exact_rule_api_variants cs specification selected input
+         val variants = exact_rule_api_variants cs selected input
          val standard =
            drain_exact
              (clasetStep.rule_step traceUtil.silent
@@ -4131,7 +4136,7 @@ val _ =
                (clasetGoal.from_goal goal, 1))
          fun blast theorem elim goal =
            drain_exact
-             (clasetStep.blast_rule_step clasetLib.empty_cs
+             (blast_rule_steps clasetLib.empty_cs
                {theorem = theorem, elim = elim}
                (clasetGoal.from_goal goal, 1))
 
@@ -4145,9 +4150,7 @@ val _ =
          same_rule_alternatives intro_goal standard_intro blast_intro
          andalso
          same_rule_alternatives elim_goal standard_elim blast_elim
-         andalso
-         map (clasetStep.consumed_of o #1) standard_elim =
-           [SOME 1, SOME 2]
+         andalso length standard_elim = 2
        end)
 
 val _ =
@@ -4202,9 +4205,7 @@ val _ =
                             List.exists predicate_assumption assumptions
                             andalso Term.aconv conclusion target
                         in
-                          shape andalso
-                          clasetStep.consumed_of record = SOME 1 andalso
-                          valid_open_replay goal (record, node)
+                          shape andalso valid_open_replay goal (record, node)
                         end
                     | _ => false)
              | _ => false
@@ -4291,8 +4292,7 @@ fun forward_alternatives assumptions =
     fun added (record, node) =
       case rendered_goals node of
           [(conclusion :: retained, target)] =>
-            if clasetStep.consumed_of record = NONE andalso
-               same_goals [(retained, target)] [goal] andalso
+            if same_goals [(retained, target)] [goal] andalso
                valid_open_replay goal (record, node)
             then SOME conclusion
             else NONE
@@ -4345,6 +4345,23 @@ val _ =
             | _ => false) andalso
          List.null stated
        end)
+
+(* A forward cursor's next result, or the budget cutoff that stopped it
+   with the same cursor kept for a resumption. *)
+datatype forward_scan =
+    ForwardYield of
+      {result : clasetStep.step_record * clasetGoal.node,
+       rest : (clasetStep.step_record * clasetGoal.node) seq.seq}
+  | ForwardExhausted
+  | ForwardScanLimit of
+      {kind : searchBudget.kind, usage : searchBudget.usage,
+       cursor : (clasetStep.step_record * clasetGoal.node) seq.seq}
+fun next_forward cursor =
+  (case seq.cases cursor of
+       NONE => ForwardExhausted
+     | SOME (result, rest) => ForwardYield {result = result, rest = rest})
+  handle searchBudget.LimitReached (kind, usage) =>
+    ForwardScanLimit {kind = kind, usage = usage, cursor = cursor}
 
 val _ =
   test
@@ -4410,19 +4427,19 @@ val _ =
                 mode = clasetUnify.Match}
                (searchBudget.charger reference_budget) (node, 1))
          val initial_cutoff =
-           case clasetStep.next_forward cursor of
-               clasetStep.ForwardScanLimit
+           case next_forward cursor of
+               ForwardScanLimit
                  {kind = searchBudget.Candidate, cursor = _, usage} =>
                    #candidates usage = 1
              | _ => false
          fun resume 0 _ _ = NONE
            | resume turns current reversed =
-               (case clasetStep.next_forward current of
-                    clasetStep.ForwardYield {result, rest} =>
+               (case next_forward current of
+                    ForwardYield {result, rest} =>
                       resume turns rest (result :: reversed)
-                  | clasetStep.ForwardExhausted =>
+                  | ForwardExhausted =>
                       SOME (List.rev reversed)
-                  | clasetStep.ForwardScanLimit {cursor, ...} =>
+                  | ForwardScanLimit {cursor, ...} =>
                       (searchBudget.extend budget
                          searchBudget.Candidate 1;
                        resume (turns - 1) cursor reversed))
@@ -4497,12 +4514,12 @@ val _ =
          val reference = drain_exact (scan large)
          fun resume 0 _ _ = NONE
            | resume turns cursor reversed =
-               (case clasetStep.next_forward cursor of
-                    clasetStep.ForwardYield {result, rest} =>
+               (case next_forward cursor of
+                    ForwardYield {result, rest} =>
                       resume turns rest (result :: reversed)
-                  | clasetStep.ForwardExhausted =>
+                  | ForwardExhausted =>
                       SOME (List.rev reversed)
-                  | clasetStep.ForwardScanLimit {cursor, ...} =>
+                  | ForwardScanLimit {cursor, ...} =>
                       (searchBudget.extend small
                          searchBudget.Candidate 3;
                        resume (turns - 1) cursor reversed))
@@ -4675,7 +4692,6 @@ val _ =
                           Term.aconv head predicate andalso
                           length arguments = 1 andalso
                           Term.aconv conclusion target andalso
-                          clasetStep.consumed_of record = SOME 1 andalso
                           valid_open_replay goal (record, node)
                         end
                     | _ => false)
@@ -4702,7 +4718,7 @@ val _ =
             elim = true}
          val ordinary =
            drain_exact
-             (clasetStep.blast_rule_step clasetLib.empty_cs
+             (blast_rule_steps clasetLib.empty_cs
                specification (node, 1))
          val selected =
            drain_exact
@@ -4793,7 +4809,7 @@ val _ =
             elim = true}
          val all_variants =
            [drain_exact
-              (clasetStep.blast_rule_step clasetLib.empty_cs
+              (blast_rule_steps clasetLib.empty_cs
                 plain (input ()))]
          val selected_variants =
            [drain_exact
@@ -4805,29 +4821,27 @@ val _ =
                {theorem = clasetSeedTheory.CONJ_ELIM_THM,
                 elim = true, major = SOME 3} (input ()))
 
-         fun exact position result =
+         fun exact result =
            case result of
                [(record, next)] =>
                  let
                    val proof =
                      clasetStep.validation_of record [ASSUME target]
                  in
-                   clasetStep.consumed_of record = SOME position andalso
                    Term.aconv (concl proof) target andalso
                    aconv_list (hyp proof) [source_major]
                  end
              | _ => false
          fun all_exact results =
-           ListPair.allEq
-             (fn (result, position) => exact position [result])
-             (results, [1, 2])
+           length results = 2 andalso
+           List.all (fn result => exact [result]) results
        in
          Term.aconv
            (clasetMeta.norm (clasetGoal.store (#1 (input ()))) major)
            normalized_major andalso
          Term.aconv (List.nth ([major, major], 1)) major andalso
          List.all all_exact all_variants andalso
-         List.all (exact 2) selected_variants andalso null invalid
+         List.all exact selected_variants andalso null invalid
        end)
 
 val _ =
@@ -4867,12 +4881,9 @@ val _ =
          val specification =
            {theorem = clasetSeedTheory.CONJ_ELIM_THM,
             elim = true, major = SOME 1}
-         val plain =
-           {theorem = clasetSeedTheory.CONJ_ELIM_THM,
-            elim = true}
          val variants =
-           exact_rule_api_variants clasetLib.empty_cs plain
-             specification (fn () => (input (), 1))
+           exact_rule_api_variants clasetLib.empty_cs specification
+             (fn () => (input (), 1))
          val source_major =
            Term.subst
              [{redex = meta, residue = parameter}] engine_major
@@ -4956,8 +4967,6 @@ val _ =
            boolSyntax.dest_conj source_target
          val expected_left = normalize_exact_term source_left
          val expected_right = normalize_exact_term source_right
-         val plain =
-           {theorem = boolTheory.AND_INTRO_THM, elim = false}
          val selected =
            {theorem = boolTheory.AND_INTRO_THM, elim = false,
             major = NONE}
@@ -4968,8 +4977,7 @@ val _ =
                store = store, level = 0},
             1)
          val variants =
-           exact_rule_api_variants clasetLib.empty_cs plain selected
-             input
+           exact_rule_api_variants clasetLib.empty_cs selected input
 
          fun exact result =
            case result of
@@ -5044,9 +5052,6 @@ val _ =
          val source_target = exact_source_term store raw_target
          val expected_child_target =
            normalize_exact_term source_target
-         val plain =
-           {theorem = clasetSeedTheory.CONJ_ELIM_THM,
-            elim = true}
          val selected =
            {theorem = clasetSeedTheory.CONJ_ELIM_THM,
             elim = true, major = SOME 1}
@@ -5058,8 +5063,7 @@ val _ =
                store = store, level = 0},
             1)
          val variants =
-           exact_rule_api_variants clasetLib.empty_cs plain selected
-             input
+           exact_rule_api_variants clasetLib.empty_cs selected input
 
          fun exact result =
            case result of
@@ -5114,7 +5118,6 @@ val _ =
            Term.mk_var ("minor_collision_x", Type.ind)
          val theorem =
            GEN schema (DISCH schema boolTheory.TRUTH)
-         val plain = {theorem = theorem, elim = false}
          val selected =
            {theorem = theorem, elim = false, major = NONE}
          val relation =
@@ -5144,8 +5147,7 @@ val _ =
                store = initial_store, level = 0},
             1)
          val variants =
-           exact_rule_api_variants clasetLib.empty_cs plain selected
-             input
+           exact_rule_api_variants clasetLib.empty_cs selected input
 
          fun exact result =
            case result of
@@ -5220,7 +5222,7 @@ val _ =
          val {rl = (generated, _), ...} =
            clasetRules.ext_info specification original
          val cs =
-           clasetLib.add_sdests
+           add_sdests
              [("bounded-dest-generated", original)]
              clasetLib.empty_cs
          val goal = ([conjunction], target)
@@ -5263,21 +5265,19 @@ val _ =
 
          val intro_results =
            drain_exact
-             (clasetStep.blast_rule_step cs
+             (blast_rule_steps cs
                {theorem = boolTheory.AND_INTRO_THM, elim = false}
                (clasetGoal.from_goal intro_goal, 1))
          val elim_specification =
            {theorem = clasetSeedTheory.CONJ_ELIM_THM, elim = true}
          val ordinary_elims =
            drain_exact
-             (clasetStep.blast_rule_step cs elim_specification
+             (blast_rule_steps cs elim_specification
                (clasetGoal.from_goal elim_goal, 1))
        in
          length intro_results = 1 andalso
          List.all (valid_open_replay intro_goal) intro_results andalso
          length ordinary_elims = 2 andalso
-         map (clasetStep.consumed_of o #1) ordinary_elims =
-           [SOME 2, SOME 3] andalso
          List.all (valid_open_replay elim_goal) ordinary_elims
        end)
 
@@ -5311,7 +5311,7 @@ val _ =
               store = store, level = 0}
          val transition =
            seq.cases
-             (clasetStep.blast_rule_step clasetLib.empty_cs
+             (blast_rule_steps clasetLib.empty_cs
                {theorem = clasetSeedTheory.EXISTS_ELIM_THM,
                 elim = true} (node, 1))
        in
@@ -5328,7 +5328,6 @@ val _ =
                  not (Term.aconv outer fresh) andalso
                  List.exists (fn assumption =>
                    Term.aconv assumption expected) (#asl child) andalso
-                 clasetStep.consumed_of record = SOME 1 andalso
                  valid_step ([major], boolSyntax.F) (record, next)
                end
        end)
@@ -5399,7 +5398,6 @@ val _ =
                                       (Term.rator second))
                            | _ => false) andalso
                         Term.aconv w boolSyntax.T andalso
-                        clasetStep.eigenvariables_of record = names andalso
                         valid_open_replay ([], boolSyntax.T) (record, next)
                       end
                   | _ => false)
@@ -5417,19 +5415,16 @@ val _ =
          fun run () =
            map
              (fn (record, node) =>
-               (clasetStep.consumed_of record,
-                rendered_goals node,
+               (rendered_goals node,
                 clasetReplay.to_string (clasetGoal.replay node)))
              (drain_exact
-               (clasetStep.blast_rule_step
+               (blast_rule_steps
                  clasetLib.empty_cs
                  {theorem = boolTheory.AND_INTRO_THM, elim = false}
                  (clasetGoal.from_goal goal, 1)))
          val views1 = run ()
          val views2 = run ()
-         fun same_view ((consumed1, goals1, replay1),
-                        (consumed2, goals2, replay2)) =
-           consumed1 = consumed2 andalso
+         fun same_view ((goals1, replay1), (goals2, replay2)) =
            same_goals goals1 goals2 andalso replay1 = replay2
        in
          length views1 = length views2 andalso
@@ -5444,7 +5439,7 @@ val _ =
          val conjunction = boolSyntax.mk_conj (phase1_pa, phase1_qa)
          val original = ([phase1_pa, phase1_qa], conjunction)
          val cs =
-           clasetLib.add_sintros
+           add_sintros
              [("replay-and", boolTheory.AND_INTRO_THM)]
              clasetLib.empty_cs
          val (rule_record, after_rule) =
@@ -5480,51 +5475,18 @@ val _ =
            boolSyntax.mk_exists (witness, mk_comb (predicate, witness))
          val original = ([fact], target)
          val cs =
-           clasetLib.add_intros
+           add_intros
              [("replay-exists", clasetSeedTheory.EXISTS_INTRO_THM)]
              clasetLib.empty_cs
          val (_, after_rule) =
-           first_node_step clasetStep.unsafe_step cs
+           first_node_step (clasetStep.step_in (Context.snapshot ())) cs
              (clasetGoal.from_goal original) 1
          val (_, solved) =
-           first_node_step clasetStep.inst0_step cs after_rule 1
+           first_node_step (clasetStep.inst_step_in (Context.snapshot ())) cs
+             after_rule 1
        in
          clasetGoal.replay_length solved = 2 andalso
          valid_grounded_replay original solved
-       end)
-
-val _ =
-  test
-    ("grounded scripts and substitutions are deterministic",
-     fn () =>
-       let
-         val (tymeta, store0) =
-           clasetMeta.new_tymeta clasetMeta.empty
-         val (meta, store1) =
-           clasetMeta.new_meta {allow = [], ty = tymeta} store0
-         val validation = fn [] => boolTheory.TRUTH
-           | _ => raise Fail "bad deterministic validation"
-         val record =
-           clasetReplay.make_record
-             {kind = clasetReplay.Assumption 1, target = 1,
-              consumed = SOME 1,
-              created = {terms = [meta], types = [tymeta]},
-              eigenvariables = [], validation = validation,
-              action = clasetReplay.assumption_action 1,
-              children = []}
-         val script =
-           clasetReplay.append (clasetReplay.empty 1) record
-         val first = clasetReplay.ground store1 script
-         val second = clasetReplay.ground store1 script
-         val first_subst =
-           clasetMeta.collapse (clasetReplay.grounded_store first)
-         val second_subst =
-           clasetMeta.collapse (clasetReplay.grounded_store second)
-       in
-         clasetReplay.grounded_to_string first =
-           clasetReplay.grounded_to_string second andalso
-         type_subst_eq (#1 first_subst) (#1 second_subst) andalso
-         term_subst_eq (#2 first_subst) (#2 second_subst)
        end)
 
 val _ =
@@ -5583,8 +5545,8 @@ val _ =
          val record =
            clasetReplay.make_record
              {kind = clasetReplay.Assumption 99, target = 1,
-              consumed = SOME 99, created = {terms = [], types = []},
-              eigenvariables = [], validation = validation,
+              created = {terms = [], types = []},
+              validation = validation,
               action = clasetReplay.assumption_action 99,
               children = []}
          val script =
@@ -5790,75 +5752,6 @@ val _ =
          List.rev (!expanded) = List.tabulate (10, I) @ [10, 12, 11, 12, 10]
        end)
 
-val dfs_root_tm = Term.mk_var ("dfs_root", bool_ty)
-val dfs_left_tm = Term.mk_var ("dfs_left", bool_ty)
-val dfs_right_tm = Term.mk_var ("dfs_right", bool_ty)
-val dfs_solution1_tm = Term.mk_var ("dfs_solution1", bool_ty)
-val dfs_solution2_tm = Term.mk_var ("dfs_solution2", bool_ty)
-val dfs_solution3_tm = Term.mk_var ("dfs_solution3", bool_ty)
-
-val _ =
-  test
-    ("DEPTH_FIRST is lazy, depth-first, and suppresses duplicate solutions",
-     fn () =>
-       let
-         val forced_right = ref false
-         fun satisfied node =
-           let val target = search_target node
-           in
-             Term.aconv target dfs_solution1_tm orelse
-             Term.aconv target dfs_solution2_tm orelse
-             Term.aconv target dfs_solution3_tm
-           end
-         fun expand node =
-           let val target = search_target node
-           in
-             if Term.aconv target dfs_root_tm then
-               seq.fromList
-                 [search_singleton dfs_left_tm,
-                  search_singleton dfs_right_tm]
-             else if Term.aconv target dfs_left_tm then
-               seq.fromList
-                 [search_singleton dfs_solution1_tm,
-                  search_singleton dfs_solution1_tm]
-             else if Term.aconv target dfs_right_tm then
-               (forced_right := true;
-                seq.result (search_singleton dfs_solution2_tm))
-             else if Term.aconv target dfs_solution1_tm then
-               seq.result (search_singleton dfs_solution3_tm)
-             else seq.empty
-           end
-         val results =
-           clasetSearch.DEPTH_FIRST traceUtil.silent satisfied expand
-             (search_singleton dfs_root_tm)
-         val first = seq.hd results
-       in
-         Term.aconv (search_target first) dfs_solution1_tm andalso
-         not (!forced_right) andalso
-         aconv_list (map search_target (search_results results))
-           [dfs_solution1_tm, dfs_solution3_tm, dfs_solution2_tm]
-       end)
-
-val _ =
-  test
-    ("DEPTH_FIRST preserves solution order after indexing duplicates",
-     fn () =>
-       let
-         val root = search_singleton dfs_root_tm
-         val targets = List.tabulate (12, fn i =>
-           mk_var ("dfs_solution_" ^ Int.toString i, bool_ty))
-         val leaves = map search_singleton targets
-         fun satisfied node = not (aconv (search_target node) dfs_root_tm)
-         fun expand node =
-           if satisfied node then seq.empty
-           else seq.fromList (leaves @ map search_singleton targets)
-         val results =
-           search_results
-             (clasetSearch.DEPTH_FIRST traceUtil.silent satisfied expand root)
-       in
-         aconv_list (map search_target results) targets
-       end)
-
 fun bool_function_chain 0 tm = tm
   | bool_function_chain count tm =
       let
@@ -5920,7 +5813,7 @@ val _ =
 
 val _ =
   test
-    ("BEST_FIRST delete_all_min expands an equal node only once",
+    ("BEST_FIRST expands an equal-key node only once",
      fn () =>
        let
          val small_expansions = ref 0
@@ -6135,53 +6028,6 @@ val _ =
 
 val _ =
   test
-    ("a budgeted A* frontier retains ordering after a yield",
-     fn () =>
-       let
-         fun satisfied node =
-           Term.aconv (search_target node) astar_new_solution_tm orelse
-           Term.aconv (search_target node) astar_old_solution_tm
-         fun expand node =
-           let val target = search_target node
-           in
-             if Term.aconv target astar_root_tm then
-               seq.fromList
-                 [search_singleton astar_parent_tm,
-                  search_singleton astar_old_tm]
-             else if Term.aconv target astar_parent_tm then
-               seq.result (search_singleton astar_new_tm)
-             else if Term.aconv target astar_new_tm then
-               seq.result (search_singleton astar_new_solution_tm)
-             else if Term.aconv target astar_old_tm then
-               seq.result (search_singleton astar_old_solution_tm)
-             else seq.empty
-           end
-         val budget =
-           searchBudget.create
-             {candidates = SOME 0, applications = NONE,
-              normalization = NONE}
-         val session =
-           clasetSearch.new_astar_session traceUtil.silent budget
-             satisfied expand
-             (search_singleton astar_root_tm)
-         val first = clasetSearch.resume_frontier session
-         val _ = searchBudget.extend budget searchBudget.Candidate 100
-         val second = clasetSearch.resume_frontier session
-       in
-         (case first of
-              clasetSearch.FrontierYielded
-                {kind = searchBudget.Candidate, usage, ...} =>
-                  #candidates usage = 0
-            | _ => false) andalso
-         (case second of
-              clasetSearch.FrontierResult {node, ...} =>
-                Term.aconv (search_target node)
-                  astar_new_solution_tm
-            | _ => false)
-       end)
-
-val _ =
-  test
     ("frontier yields keep every solution from one expansion",
      fn () =>
        let
@@ -6319,6 +6165,9 @@ val _ =
             | _ => false)
        end)
 
+val deepen_root_tm = Term.mk_var ("deepen_root", bool_ty)
+val deepen_solution_tm = Term.mk_var ("deepen_solution", bool_ty)
+
 val _ =
   test
     ("DEEPEN restarts and commits to its first successful bound",
@@ -6331,13 +6180,13 @@ val _ =
            (attempted := !attempted @ [bound];
             if bound < 3 then seq.empty
             else if bound = 3 then
-              seq.fromList [node, search_singleton dfs_solution1_tm]
+              seq.fromList [node, search_singleton deepen_solution_tm]
             else
               (later_forced := true; seq.result node))
          val results =
            search_results
              (clasetSearch.DEEPEN traceUtil.silent (2, 7) bounded 1
-               (search_singleton dfs_root_tm))
+               (search_singleton deepen_root_tm))
          val solved_results =
            search_results
              (clasetSearch.DEEPEN traceUtil.silent (2, 7)
@@ -6522,8 +6371,7 @@ val _ =
            search_results (clasetSearch.DEPTH_SOLVE traceUtil.silent
              expand root)
        in
-         length results = 1 andalso !expansions = 2 andalso
-         clasetSearch.pruning_count () > 0
+         length results = 1 andalso !expansions = 2
        end)
 
 val _ =
@@ -6875,7 +6723,7 @@ fun depth_duplication_fixture () =
         (SYM (Drule.EQT_INTRO (ASSUME pright)))
     val bridge = DISCH pleft (DISCH pright equality)
     val cs =
-      clasetLib.add_elims
+      add_elims
         [("depth-duplication-forall",
           clasetSeedTheory.FORALL_ELIM_THM),
          ("depth-duplication-bridge", bridge)]
@@ -7173,8 +7021,8 @@ val _ =
          val unsafe_rule =
            GEN unsafe_p (DISCH unsafe_p boolTheory.TRUTH)
          val cs =
-           clasetLib.add_intros [("driver-unsafe", unsafe_rule)]
-             (clasetLib.add_sintros [("driver-inst", inst_rule)]
+           add_intros [("driver-unsafe", unsafe_rule)]
+             (add_sintros [("driver-inst", inst_rule)]
                clasetLib.empty_cs)
          val goal = ([available], boolSyntax.T)
          val fast = NTactical.DETERM (classicalLib.CS_FAST_TAC cs)
@@ -7207,7 +7055,7 @@ val _ =
            (visited := target :: !visited; base goal ctxt)
 
          val plain_cs =
-           clasetLib.add_intros
+           add_intros
              [("best-driver-small", small_rule),
               ("best-driver-large", large_rule)]
              clasetLib.empty_cs
@@ -7216,7 +7064,8 @@ val _ =
              plain_cs
          val goal = ([large, small], boolSyntax.T)
          val first_target =
-           case first_step clasetStep.unsafe_step plain_cs goal of
+           case first_step (clasetStep.step_in (Context.snapshot ()))
+                  plain_cs goal of
                NONE => raise Fail "expected a large first alternative"
              | SOME (_, node) => #2 (the_singleton (rendered_goals node))
          val tactic = NTactical.DETERM (classicalLib.CS_BEST_TAC cs)
@@ -7228,60 +7077,12 @@ val _ =
          andalso Term.aconv (List.nth (order, 1)) small
        end)
 
-(* The turn is a bound on admitted expansions, so the unbounded search
-   names the expansion at which a goal closes: a turn that long closes it,
-   and a turn one expansion shorter reports no proof.  Reporting no proof
-   is failure, which is what lets a caller offer the goal to a different
-   engine, and the bound is back to what it was either way.  Five nested
-   witnesses give a search deep enough to tell the two turns apart. *)
-val _ =
-  test
-    ("CS_BOUNDED_FIRST_BEST_TAC closes inside its turn, fails one \
-     \expansion short, and leaves the bound as it found it",
-     fn () =>
-       let
-         val saved = !clasetSearch.node_limit
-         val cs = clasetLib.the_claset ()
-         val goal = ([], nested_exists 5 boolSyntax.T)
-         val unbounded =
-           tactic_solves
-             (NTactical.DETERM (classicalLib.CS_FIRST_BEST_TAC cs)) goal
-         val needed = clasetSearch.node_count ()
-         fun closes turn =
-           tactic_solves
-             (classicalLib.CS_BOUNDED_FIRST_BEST_TAC cs turn) goal
-             handle HOL_ERR _ => false
-       in
-         unbounded andalso needed >= 2 andalso
-         closes needed andalso not (closes (needed - 1)) andalso
-         !clasetSearch.node_limit = saved
-       end)
-
-val _ =
-  test
-    ("CS_BOUNDED_FIRST_BEST_TAC refuses a turn of no expansions",
-     fn () =>
-       let
-         val saved = !clasetSearch.node_limit
-         val cs = clasetLib.the_claset ()
-         val goal = ([], nested_exists 5 boolSyntax.T)
-         fun refuses turn =
-           (ignore
-              (Tactical.VALID
-                (classicalLib.CS_BOUNDED_FIRST_BEST_TAC cs turn) goal);
-            false)
-           handle HOL_ERR _ => true
-       in
-         refuses 0 andalso refuses ~1 andalso
-         !clasetSearch.node_limit = saved
-       end)
-
 fun depth_solves cs bound node =
   List.exists
     (List.null o clasetGoal.goals o #2)
     (drain_steps
-      (clasetStep.depth_step_in (Context.snapshot ()) cs
-        (clasetLib.dup_part cs) bound (node, 1)))
+      (clasetStep.depth_step_in_with listUtil.no_checkpoint
+         (Context.snapshot ()) cs (clasetLib.dup_part cs) bound (node, 1)))
 
 val _ =
   test
@@ -7574,8 +7375,9 @@ val _ =
          val px = app p x
          val qy = app q y
          val goal = ([equality, px, qy], qy)
-         val (children, validation) =
-           clasetReplay.BLAST_HYP_SUBST_TAC goal (Context.snapshot())
+         val (_, (children, validation)) =
+           clasetReplay.COMPUTE_BLAST_HYP_SUBST_TAC_AT_IN
+             (Context.snapshot ()) 1 goal
          val expected = ([app q redex, px], app q redex)
          val child_ok =
            case children of
@@ -7684,15 +7486,10 @@ val _ =
          val p = Term.mk_var ("exact_lazy_p", Type.bool)
          val theorem = Thm.ASSUME p
          val input = (clasetGoal.from_goal ([], p), 2)
-         val specification = {theorem = theorem, elim = false}
-         val ordinary =
-           clasetStep.blast_rule_step clasetLib.empty_cs
-             specification input
-         val selected =
-           clasetStep.blast_rule_step_at clasetLib.empty_cs
-             {theorem = theorem, elim = false, major = NONE} input
        in
-         seq.null ordinary andalso seq.null selected
+         seq.null
+           (clasetStep.blast_rule_step_at clasetLib.empty_cs
+             {theorem = theorem, elim = false, major = NONE} input)
        end)
 
 val _ =
@@ -7742,7 +7539,6 @@ val _ =
          case (assumption, contradiction) of
              ([(assumption_record, assumption_node)],
               [(contradiction_record, contradiction_node)]) =>
-               clasetStep.consumed_of assumption_record = SOME 2 andalso
                (case clasetStep.kind_of assumption_record of
                     clasetStep.Assumption 2 => true
                   | _ => false) andalso
@@ -7851,9 +7647,7 @@ val _ =
                (clasetGoal.from_goal goal, 1))
        in
          case result of
-             [(record, node)] =>
-               clasetStep.consumed_of record = SOME 2 andalso
-               valid_open_replay goal (record, node)
+             [(record, node)] => valid_open_replay goal (record, node)
            | _ => false
        end)
 
@@ -7957,8 +7751,12 @@ val _ =
                same_nodes (lefts, rights)
            | same_nodes _ = false
        in
-         map (clasetStep.consumed_of o fst) assumptions =
-           [SOME 1, SOME 3] andalso
+         map
+           (fn (record, _) =>
+             case clasetStep.kind_of record of
+                 clasetStep.Assumption position => position
+               | _ => 0)
+           assumptions = [1, 3] andalso
          same_nodes (assumptions, selected_assumptions) andalso
          (case contradictions of
               [(record, _)] =>
@@ -8106,7 +7904,7 @@ val member_fp = mk_comb (member_f, member_p)
 fun member_step implication goal expected =
   let
     val cs =
-      clasetLib.add_sintros [("member-crossing", ASSUME implication)]
+      add_sintros [("member-crossing", ASSUME implication)]
         clasetLib.empty_cs
   in
     case first_step safe_step cs goal of
@@ -8698,9 +8496,12 @@ fun underived_pairs ty =
         val count = ref 0
       in
         ignore
-          (clasetLib.unify_elim_candidates_measured
-             (fn () => count := !count + 1)
-             (clasetLib.safe0_part (clasetLib.the_claset ())) equality);
+          (clasetLib.unify_elim_candidates_with
+             {checkpoint = fn () => count := !count + 1,
+              derive = listUtil.no_checkpoint}
+             (clasetLib.safe0_part (clasetLib.the_claset ())) equality
+             {q = equality, qvars = Term.FVL [equality] Term.empty_tmset,
+              flexible_type = K true});
         !count
       end
     val cold = polls ()
@@ -8925,7 +8726,9 @@ val _ =
        let
          val ty = pair_meta_ty
          val {Thy, Tyop, ...} = dest_thy_type ty
-         val own = "__claset_tyinfo_" ^ Thy ^ "_" ^ Tyop ^ "_distinct"
+         fun handle_of (thy, tyop) =
+           "__claset_tyinfo_" ^ thy ^ "_" ^ tyop ^ "_distinct"
+         val own = handle_of (Thy, Tyop)
          val all = clasetLib.the_claset ()
          val only_own =
            List.foldl
@@ -8934,7 +8737,7 @@ val _ =
              (List.foldl
                 (fn ((_, (name, _)), cs) => clasetLib.remove_rule name cs)
                 all (clasetLib.rules_of all))
-             (clasetLib.distinct_rule_names all)
+             (map (handle_of o TypeBasePure.ty_name_of) (TypeBase.elts ()))
          val (tymeta, _) = clasetMeta.new_tymeta clasetMeta.empty
          fun lookup alpha =
            let
@@ -8951,8 +8754,6 @@ val _ =
                    flexible_type = clasetMeta.is_tymeta})
            end
        in
-         List.exists (fn name => name = own)
-           (clasetLib.distinct_rule_names all) andalso
          lookup tymeta = clash_pairs andalso
          lookup (mk_vartype "'a") = 0
        end)
@@ -9007,8 +8808,9 @@ val _ =
              clasetLib.empty_cs
          val safe_only =
            null
-             (clasetStep.safe_saturation_in (Context.snapshot ())
-               clasetLib.empty_cs (clasetGoal.from_goal goal))
+             (clasetStep.fold_safe_saturation (fn _ => ())
+                (Context.snapshot ()) clasetLib.empty_cs
+                (clasetGoal.from_goal goal) op:: [])
        in
          safe_only andalso
          (case seq.cases (classicalLib.CS_FAST_TAC cs goal ctxt) of
@@ -9116,8 +8918,7 @@ val _ =
          val record =
            clasetReplay.make_record
              {kind = clasetReplay.Wrapper, target = 1,
-              consumed = NONE, created = {terms = [], types = []},
-              eigenvariables = [],
+              created = {terms = [], types = []},
               validation = (fn _ => boolTheory.TRUTH),
               action = action, children = []}
          val script =
@@ -9147,15 +8948,13 @@ val _ =
          val leaf =
            clasetReplay.make_record
              {kind = clasetReplay.Wrapper, target = 1,
-              consumed = NONE, created = {terms = [], types = []},
-              eigenvariables = [],
+              created = {terms = [], types = []},
               validation = (fn _ => boolTheory.TRUTH),
               action = close, children = []}
          val parent =
            clasetReplay.make_record
              {kind = clasetReplay.Wrapper, target = 1,
-              consumed = NONE, created = {terms = [], types = []},
-              eigenvariables = [[], []],
+              created = {terms = [], types = []},
               validation = (fn _ => boolTheory.TRUTH),
               action = fn _ => Tactic.CONJ_TAC,
               children = [SOME leaf, SOME leaf]}
@@ -9186,8 +8985,8 @@ val _ =
          val goal = ([p, q, r], target)
          fun record kind target action children =
            make_record
-             {kind = kind, target = target, consumed = NONE,
-              created = {terms = [], types = []}, eigenvariables = [],
+             {kind = kind, target = target,
+              created = {terms = [], types = []},
               validation = (fn _ => raise Fail "use the replay action"),
               action = fn _ => action, children = children}
          fun split position children =
@@ -9231,8 +9030,7 @@ val _ =
          val record =
            clasetReplay.make_record
              {kind = clasetReplay.Wrapper, target = 1,
-              consumed = NONE, created = {terms = [], types = []},
-              eigenvariables = [],
+              created = {terms = [], types = []},
               validation = (fn _ => boolTheory.TRUTH),
               action = fn _ => fn _ => fn _ =>
                 raise Portable.Interrupt,
@@ -9264,8 +9062,7 @@ val _ =
          val record =
            clasetReplay.make_record
              {kind = clasetReplay.Wrapper, target = 1,
-              consumed = NONE, created = {terms = [], types = []},
-              eigenvariables = [],
+              created = {terms = [], types = []},
               validation = (fn _ => boolTheory.TRUTH),
               action = action, children = []}
          val script =
@@ -9309,8 +9106,6 @@ val _ =
        in
          case clasetGoal.lift_children node 1 [child] of
              [(_, names)] =>
-               ListPair.allEq (uncurry Term.aconv) (names, expected) andalso
-               clasetReplay.new_free_names parent [child] =
-                 [map (fst o dest_var) expected]
+               ListPair.allEq (uncurry Term.aconv) (names, expected)
            | _ => false
        end)

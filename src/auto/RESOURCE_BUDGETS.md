@@ -51,15 +51,14 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   from the `aesopRule` builders are charged as claset rules are; an
   unbudgeted search applies them with `free_charger`.  The rule source
   receives the budget for candidate retrieval.
-- BLAST (`tableauLib.CS_BLAST_DEPTH_BUDGETED`,
-  `CS_BLAST_DEPTH_RESUMABLE`).  C: scan and unification checkpoints.
-  A: committed tableau transitions.  N: term normalisation, equality
-  substitution.
-- Order (`orderSolve.prove_with_budget`, `orderLib.ORDER_ss_budgeted`).
-  C: theorem and conjunct classification, relation grouping, axiom
-  lookup, graph scans, reachability.  A: derived rules, chained edges,
-  closures.  N: context and fact reduction, conjunct splitting, goal
-  reduction.
+- BLAST (`tableauLib.CS_BLAST_DEPTH_RESUMABLE`).  C: scan and
+  unification checkpoints.  A: committed tableau transitions.  N: term
+  normalisation, equality substitution.
+- Order (`orderLib.ORDER_ss_budgeted`, `orderSolve.prove_using_budgeted`
+  with contexts from `orderData.contexts`).  C: theorem and conjunct
+  classification, relation grouping, axiom lookup, graph scans,
+  reachability.  A: derived rules, chained edges, closures.  N: context
+  and fact reduction, conjunct splitting, goal reduction.
 - Linarith (`LINARITH_TAC_BUDGETED`, `CFG_LINARITH_TAC_BUDGETED`,
   `SIMPLE_LINARITH_TAC_BUDGETED`, `LINARITH_PROVE_BUDGETED_IN`,
   `LINARITH_ss_budgeted`).  C: coefficient, atom, row, disjunction and
@@ -86,8 +85,7 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   other cutoffs are terminal.  A change of the tactic-rule registry
   generation restarts the search from the original goal under the same
   budget, so repeated work is charged again.
-- BLAST: `CS_BLAST_DEPTH_BUDGETED` is one-shot and restores its trail
-  on a limit; `CS_BLAST_DEPTH_RESUMABLE` keeps trail, branches, script,
+- BLAST: `CS_BLAST_DEPTH_RESUMABLE` keeps trail, branches, script,
   rule cache and backtracking handlers across turns.
 - Order and linarith are one-shot: extending the budget permits a retry,
   not a resumption.

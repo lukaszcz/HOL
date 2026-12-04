@@ -132,15 +132,4 @@ fun perform_with ctxt cs goal ({script, ...} : proof) =
 fun reconstructWith ctxt cs goal proof =
   total (perform_with ctxt cs goal) proof
 
-fun reconstruct ctxt goal proof =
-  reconstructWith ctxt clasetLib.empty_cs goal proof
-
-fun accept ctxt cs goal proof =
-  case reconstructWith ctxt cs goal proof of
-      SOME result => (proof, result)
-    | NONE => raise blastSearch.PROOF_FAILED
-
-fun searchGoal ctxt cs depth goal =
-  blastSearch.searchGoal ctxt cs depth goal (accept ctxt cs goal)
-
 end

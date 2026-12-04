@@ -2,11 +2,11 @@
   Search drivers for the classical reasoner.
 
   Line numbers refer to src/Pure/search.ML @ Isabelle2025-2.
-  DEPTH_FIRST and DEPTH_SOLVE follow lines 38--75:
-  an explicit stack of lazy child sequences and duplicate-solution
-  suppression.  BEST_FIRST follows lines 180--199, including eager child
-  enumeration and deletion of all equal minima.  ASTAR follows lines
-  226--249, using the same heap frontier but removing one minimum at a time.
+  DEPTH_SOLVE follows lines 38--75: an explicit stack of lazy child
+  sequences and duplicate-solution suppression.  BEST_FIRST follows
+  lines 180--199, including eager child enumeration and deletion of all
+  equal minima.  ASTAR follows lines 226--249, using the same heap
+  frontier but removing one minimum at a time.
   DEEPEN follows lines 147--154 and restarts the bounded search until its
   first successful bound.
 
@@ -40,10 +40,8 @@ type expansion = node -> node seq.seq
 
 val node_limit = ref 100000
 val last_node_count = ref 0
-val last_pruning_count = ref 0
 
 fun node_count () = !last_node_count
-fun pruning_count () = !last_pruning_count
 
 fun show_node node =
   Parse.term_to_string (clasetGoal.canonical_rendering node)
@@ -73,9 +71,6 @@ fun compare_node (left, right) =
       EQUAL => clasetGoal.compare (left, right)
     | order => order
 
-fun node_set_size (NodeList (count, _)) = count
-  | node_set_size (NodeSet nodes) = Binaryset.numItems nodes
-
 fun node_set_member current (NodeList (_, nodes)) = member_node current nodes
   | node_set_member current (NodeSet nodes) =
       Binaryset.member (nodes, current)
@@ -89,30 +84,6 @@ fun node_set_add node (NodeList (count, nodes)) =
              (Binaryset.empty compare_node) (node :: nodes))
   | node_set_add node (NodeSet nodes) =
       NodeSet (Binaryset.add (nodes, node))
-
-fun DEPTH_FIRST level satisfied expand initial =
-  let
-    fun depth _ [] = seq.empty
-      | depth used (states :: rest) =
-          seq.delay
-            (fn () =>
-              case seq.cases states of
-                  NONE => depth used rest
-                | SOME (current, siblings) =>
-                    if satisfied current andalso
-                       not (node_set_member current used)
-                    then
-                      seq.cons current
-                        (depth (node_set_add current used)
-                           (siblings :: rest))
-                    else
-                      (expansion_trace level "depth-first"
-                         (node_set_size used + 1) current;
-                       depth used
-                         (expand current :: siblings :: rest)))
-  in
-    depth empty_node_set [seq.result initial]
-  end
 
 val same_meta = clasetMeta.same_meta
 val same_tymeta = clasetMeta.same_tymeta
@@ -298,9 +269,6 @@ fun DEPTH_SOLVE level expand initial =
                             val (discarded, kept) =
                               discard_subtree current source next_frame rest
                             val _ =
-                              last_pruning_count :=
-                                !last_pruning_count + discarded
-                            val _ =
                               if discarded = 0 then ()
                               else
                                 traceUtil.trace level 2
@@ -336,10 +304,9 @@ fun DEPTH_SOLVE level expand initial =
   in
     seq.delay
       (fn () =>
-        (last_pruning_count := 0;
-         depth []
-           [{source = NONE, states = seq.result initial,
-             ancestors = no_ancestors}]))
+        depth []
+          [{source = NONE, states = seq.result initial,
+            ancestors = no_ancestors}])
   end
 
 val split_satisfied = Lib.partition
@@ -403,8 +370,7 @@ fun frontier_search {driver, compare, remove_minimum, limit}
           val (current, remaining) = remove_minimum heap
         in
           if Binaryset.member (seen, current) then
-            (last_pruning_count := !last_pruning_count + 1;
-             traceUtil.trace level 2
+            (traceUtil.trace level 2
                (fn () =>
                  driver ^ " dropped a state it has already expanded");
              next (remaining, count, seen))
@@ -420,7 +386,6 @@ fun frontier_search {driver, compare, remove_minimum, limit}
 
     fun start () =
       (last_node_count := 0;
-       last_pruning_count := 0;
        classify
          ([clasetGoal.set_level 0 initial],
           searchHeap.empty compare, 0,
@@ -439,8 +404,6 @@ fun best_first limit =
      remove_minimum = best_minimum, limit = limit}
 
 fun BEST_FIRST level = best_first (fn () => !node_limit) level
-
-fun BOUNDED_BEST_FIRST bound = best_first (fn () => bound)
 
 fun astar_cost node =
   clasetGoal.size node + 5 * clasetGoal.level node
@@ -476,7 +439,6 @@ and frontier_step =
     StepResult of node
   | StepExhausted
   | StepYielded of searchBudget.kind * searchBudget.usage
-  | StepLimitReached of searchBudget.kind * searchBudget.usage
 
 datatype frontier_outcome =
     FrontierResult of {node : node, session : frontier_session}
@@ -484,8 +446,6 @@ datatype frontier_outcome =
   | FrontierYielded of
       {kind : searchBudget.kind, usage : searchBudget.usage,
        session : frontier_session}
-  | FrontierLimitReached of
-      {kind : searchBudget.kind, usage : searchBudget.usage}
 
 fun new_frontier_session
       {driver, compare, remove_minimum}
@@ -531,8 +491,7 @@ fun new_frontier_session
                     val (current, remaining) = remove_minimum heap
                   in
                     if Binaryset.member (seen, current) then
-                      (last_pruning_count := !last_pruning_count + 1;
-                       traceUtil.trace level 2
+                      (traceUtil.trace level 2
                          (fn () =>
                            driver ^
                            " dropped a state it has already expanded");
@@ -618,11 +577,6 @@ val new_best_session =
     {driver = "best-first", compare = clasetGoal.compare,
      remove_minimum = best_minimum}
 
-val new_astar_session =
-  new_frontier_session
-    {driver = "A*", compare = astar_compare,
-     remove_minimum = searchHeap.delete_min}
-
 fun resume_frontier
       (session as FrontierSession advance) =
   case advance () of
@@ -631,8 +585,6 @@ fun resume_frontier
     | StepYielded (kind, usage) =>
         FrontierYielded
           {kind = kind, usage = usage, session = session}
-    | StepLimitReached (kind, usage) =>
-        FrontierLimitReached {kind = kind, usage = usage}
 
 fun DEEPEN level (increment, limit) bounded start initial =
   let

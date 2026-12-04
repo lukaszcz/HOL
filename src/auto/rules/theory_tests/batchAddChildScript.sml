@@ -29,6 +29,15 @@ val unsafe_expected = [batch_unsafe_two, batch_unsafe_one]
 val duplicate_expected = map DUP_INTRO_RULE unsafe_expected
 val disjunction = ``batch_add_p \/ batch_add_q``
 
+fun match_intro_candidates part tm =
+  map #1
+    (prepared_classical_candidates
+       {unify = false, derive = listUtil.no_checkpoint,
+        query_metas = K Term.empty_tmset, flexible_type = K true}
+       part {conclusion = [tm], assumptions = []})
+val unify_intro_candidates =
+  unify_intro_candidates_measured listUtil.no_checkpoint
+
 val match_unsafe =
   select unsafe_expected
     (match_intro_candidates (unsafe_part cs) disjunction)

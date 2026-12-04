@@ -298,18 +298,6 @@ fun nth1 function_name =
 
 fun goal_at node pos = nth1 "goal_at" (goals node) pos
 
-(* Whether what the goal at [pos] claims still carries an unknown.
-   Nothing in such a conclusion constrains that unknown, so the only
-   step that closes the goal is one that guesses it; an unknown in the
-   assumptions is the opposite case, since a step reading the
-   assumption against the conclusion settles it. *)
-fun stands_on_unknown node pos =
-  let
-    val {w, ...} = goal_at node pos : cgoal
-  in
-    clasetMeta.occurs_unbound (store node) w
-  end
-
 fun first_settled_position node {start, count} =
   let
     val unknown = clasetMeta.occurs_unbound (store node)
@@ -494,25 +482,6 @@ fun exact_blast_children node {pos, premises, prefixes, consumed} =
     (List.rev rev_children, final_store, List.rev rev_rebuilds)
   end
 
-fun elim_children node {pos, premises} =
-  let
-    val parent = goal_at node pos
-    fun alternatives _ [] = []
-      | alternatives assumption (major :: rest) =
-          let
-            val (new_goals, store') =
-              children node
-                {pos = pos, premises = premises,
-                 consumed = SOME assumption}
-          in
-            {assumption = assumption, major = major,
-             children = new_goals, store = store'} ::
-            alternatives (assumption + 1) rest
-          end
-  in
-    alternatives 1 (#asl parent)
-  end
-
 fun encode_list values =
   List.foldr
     (fn (value, rest) => mk_disj (mk_conj (T, value), rest))
@@ -646,8 +615,6 @@ fun wrapper_input (Node {renders, ...}) pos (rendered as (asl, w), cached) =
           input
         end
 
-fun variable_name variable = fst (dest_var variable)
-
 fun goal_frees (asl, w) = free_varsl (w :: asl)
 
 fun lift_child known params (asl, w) frees =
@@ -730,14 +697,10 @@ fun unrender node pos (result as (new_goals, validation)) =
               then SOME next
               else
                 let
-                  val eigenvariables =
-                    map (map variable_name o #2) lifted
                   val record =
                     clasetReplay.make_record
                       {kind = clasetReplay.Wrapper, target = pos,
-                       consumed = NONE,
                        created = {terms = [], types = []},
-                       eigenvariables = eigenvariables,
                        validation = validation,
                        action =
                          clasetReplay.fixed_action_on (asl, w) result,

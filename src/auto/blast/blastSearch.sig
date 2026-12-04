@@ -81,8 +81,6 @@ sig
         {kind : searchBudget.kind, usage : searchBudget.usage,
          trail_assignments : int,
          resume : unit -> 'a budget_outcome}
-    | BudgetLimitReached of
-        {kind : searchBudget.kind, usage : searchBudget.usage}
 
   type debug_result =
     {fullTrace : branch list list,
@@ -98,13 +96,13 @@ sig
   val initBranch : pterm list * int -> branch
 
   (* Each search runs at the blast.trace level of the context it is
-     given. *)
-  val searchGoal :
-    Context.t -> claset -> int -> goal -> (proof -> 'a) -> 'a option
-  (* Fixed-depth search returning its statistics.  searchGoal, tryGoal and
-     deepenGoal run the same search and drop them.  None of these polls a
-     stop predicate.  Every fixed-depth run, from any entry point, reports
-     its depth, branch and inference counts to searchWork.
+     given.
+
+     Fixed-depth search for reconstruction, returning its statistics.  The
+     continuation receives the script, depth and branch counts of the
+     proof, with an empty trace field.  It polls no stop predicate.  Every
+     fixed-depth run, from any entry point, reports its depth, branch and
+     inference counts to searchWork.
 
      Statistics cover the complete fixed-depth run, including work before
      failed reconstruction or final search failure.  configured_depth is
@@ -129,8 +127,8 @@ sig
      means a complete substituted branch was produced.  Literal-close
      success means unification found a closer, whether or not later
      backtracking retains it.  cooperative_checkpoints is exactly the number
-     of stop-predicate calls.  Unmeasured search (searchGoalWithStats,
-     searchGoalForReplay) reports zero for these fields.  An attempt is
+     of stop-predicate calls.  Unmeasured search (searchGoalForReplay)
+     reports zero for these fields.  An attempt is
      recorded only after its immediately preceding cooperative poll
      succeeds, just before the candidate conversion, rule unification,
      equality substitution, or literal-close operation starts.
@@ -139,12 +137,6 @@ sig
      completed fixed-depth run correspond to columns (depth, ntried) of
      Table 1 in Paulson's blast report; the other counters and sums over
      iterative-deepening runs have no published counterpart. *)
-  val searchGoalWithStats :
-    Context.t -> claset -> int -> goal -> (proof -> 'a) ->
-    {result : 'a option, statistics : statistics}
-
-  (* For reconstruction: the continuation receives the script, depth and
-     branch counts of the proof, with an empty trace field. *)
   val searchGoalForReplay :
     Context.t -> claset -> int -> goal -> (proof -> 'a) ->
     {result : 'a option, statistics : statistics}
@@ -184,32 +176,16 @@ sig
   (* General scan checkpoints charge candidate work, while term
      normalization and equality substitution checkpoints charge
      normalization work.  Successful transitions charge applications.
-     A limit restores mutable search state and is distinct from exhaustive
-     failure.  The search cannot be resumed after a limit. *)
-  val searchGoalBudgeted :
-    Context.t -> searchBudget.budget -> claset -> int -> goal ->
-    (proof -> 'a) -> 'a budget_outcome
-  (* Retains the tableau's owned trail, rule cache, script, branches and
-     backtracking handlers across bounded turns.  A yielded outcome reports
-     the live owned-trail length for diagnostics; no caller-owned cells
-     are reachable through it. The caller extends the same budget before
-     invoking its one-shot continuation. *)
-  val searchGoalResumable :
-    Context.t -> searchBudget.budget -> claset -> int -> goal ->
-    (proof -> 'a) -> 'a budget_outcome
-  (* The corresponding replay entry points return an empty proof trace. *)
-  val searchGoalBudgetedForReplay :
-    Context.t -> searchBudget.budget -> claset -> int -> goal ->
-    (proof -> 'a) -> 'a budget_outcome
+     The search retains the tableau's owned trail, rule cache, script,
+     branches and backtracking handlers across bounded turns.  A yielded
+     outcome reports the live owned-trail length for diagnostics; no
+     caller-owned cells are reachable through it.  The caller extends the
+     same budget before invoking its one-shot continuation.  The proof
+     trace is empty, as for searchGoalForReplay. *)
   val searchGoalResumableForReplay :
     Context.t -> searchBudget.budget -> claset -> int -> goal ->
     (proof -> 'a) -> 'a budget_outcome
-  val tryGoal : Context.t -> claset -> int -> goal -> proof option
   val debugGoal : Context.t -> claset -> int -> goal -> debug_result
-
-  (* Bounds 0, 1, ... through !depth_limit, as DEEPEN (1, limit). *)
-  val deepenGoal :
-    Context.t -> claset -> goal -> (proof -> 'a) -> 'a option
 
   (* The port's search heuristics, exported for focused tests. *)
   val instantiationPenalty : int -> int
@@ -226,7 +202,6 @@ sig
   val mayUndo :
     {other_rules : bool, updated : bool,
      old_vars : var list, new_vars : var list} -> bool
-  val clashVar : var list -> int * var list -> bool
   val prunePlan :
     {branches : int,
      next_vars : var list,

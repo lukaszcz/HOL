@@ -34,13 +34,6 @@ sig
   val CS_FIRST_BEST_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_ASTAR_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_SLOW_ASTAR_TAC : clasetLib.claset -> NTactical.ntactic
-  (* [CS_FIRST_BEST_TAC] given a bounded turn: the search runs under a
-     bound of [expansions] admitted expansions and reports failure if it
-     reaches it, so a caller can hand the goal to another engine rather
-     than let one search spend a whole invocation.  A tactic: it keeps the
-     first solution.  [expansions] must be at least one (HOL_ERR
-     otherwise): the search reads a limit of zero as no limit. *)
-  val CS_BOUNDED_FIRST_BEST_TAC : clasetLib.claset -> int -> tactic
 
   type budget_session
   datatype budget_outcome =

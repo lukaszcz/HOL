@@ -38,7 +38,6 @@ sig
      renames the fact's loose variables and type variables to fresh ones;
      it is built once per fact and cached. *)
   val literal_view : fact -> view
-  val literal_views : environment -> view list
   val schematic_view : fact -> view
   val schematic_views : environment -> view list
   (* Rewrites the view's theorem with the conversion, keeping its source

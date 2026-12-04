@@ -19,34 +19,19 @@ struct
     let val (value, remaining) = mlibHeap.remove heap
     in (value, Heap (compare, remaining)) end
 
-  (* Raises Empty on an empty heap. *)
-  fun fold_minima collect initial (Heap (compare, heap)) =
+  (* Raises Empty on an empty heap.  The first minimum, with every entry
+     equal to it removed; the children of the first different minimum are
+     not merged. *)
+  fun delete_min_class (Heap (compare, heap)) =
     let
       val (first, rest) = mlibHeap.remove heap
-
-      (* Stop at the first different minimum without merging its children. *)
-      fun take values heap =
+      fun drop heap =
         if mlibHeap.is_empty heap orelse
            compare (mlibHeap.top heap, first) <> EQUAL then
-          (values, Heap (compare, heap))
-        else
-          let
-            val (next, remaining) = mlibHeap.remove heap
-          in
-            take (collect (next, values)) remaining
-          end
-
-      val (values, remaining) = take initial rest
+          Heap (compare, heap)
+        else drop (#2 (mlibHeap.remove heap))
     in
-      (first, values, remaining)
+      (first, drop rest)
     end
-
-  fun delete_all_min heap =
-    let val (first, reversed, remaining) = fold_minima op:: [] heap
-    in (first :: List.rev reversed, remaining) end
-
-  fun delete_min_class heap =
-    let val (first, (), remaining) = fold_minima (fn _ => ()) () heap
-    in (first, remaining) end
 
 end
