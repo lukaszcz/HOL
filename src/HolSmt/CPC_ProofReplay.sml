@@ -4466,15 +4466,9 @@ local
         (smt_ediv_total_tm, [a, b])
       fun smt_emod_total (a, b) = Term.list_mk_comb
         (smt_emod_total_tm, [a, b])
-      fun smtstring_app constant arguments =
-        Term.list_mk_comb
-          (Term.prim_mk_const {Thy = "smtstring", Name = constant},
-           arguments)
       fun bool_xor (left, right) = Term.list_mk_comb
         (Term.prim_mk_const {Thy = "HolSmt", Name = "xor"},
          [left, right])
-      fun int_literal n =
-        intSyntax.term_of_int (Arbint.fromInt n)
       fun arith_leq (left, right) =
         intSyntax.mk_leq (left, right)
         handle Feedback.HOL_ERR _ => realSyntax.mk_leq (left, right)
@@ -4795,29 +4789,6 @@ local
         schematic (tautology name) [left, right] (boolSyntax.mk_eq
           (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)),
            boolSyntax.mk_eq (boolSyntax.mk_neg left, right)))
-    | ("str-lt-elim", [left, right]) =>
-        let
-          val lt = smtstring_app "smtstr_lt" [left, right]
-          val le = smtstring_app "smtstr_le" [left, right]
-          val target =
-            boolSyntax.mk_eq
-              (lt, boolSyntax.mk_conj
-                (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)), le))
-        in
-          SmtStringProve.string_rewrite_prove target
-        end
-    | ("str-is-digit-elim", [string]) =>
-        let
-          val is_digit = smtstring_app "smtstr_is_digit" [string]
-          val code = smtstring_app "smtstr_to_code" [string]
-          val target =
-            boolSyntax.mk_eq
-              (is_digit, boolSyntax.mk_conj
-                (intSyntax.mk_leq (int_literal 48, code),
-                 intSyntax.mk_leq (code, int_literal 57)))
-        in
-          SmtStringProve.string_rewrite_prove target
-        end
     | ("distinct-elim", [target]) => distinct_lemma target
     | ("distinct-false", [target]) => distinct_lemma target
     | ("eq-ite-lift", operands as [_, _, _, _]) =>

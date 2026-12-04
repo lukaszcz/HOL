@@ -14840,8 +14840,6 @@ let
     check CPC_Proof.RareRewrite
       (if Option.isSome (CPC_Proof.rare_inventory_lookup name) then
          "rare_inventory"
-       else if name = "str-is-digit-elim" orelse name = "str-lt-elim" then
-         "rewrite"
        else
          "string")
       name
