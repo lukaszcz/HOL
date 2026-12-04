@@ -7,10 +7,15 @@ seedCollections.field_ss : unit -> simpLib.ssfrag
 
 ------------------------------------------------------------------------
 
-Returns an ssfrag containing the ancestry-backed `field_simps` collection.
-It includes the algebra collection's concrete rearrangement rules plus real
-and rational division-elimination rules.  It is never added to a default
-simpset.
+Returns the `field_simps` rewrites as a simpset fragment.
+
+`field_ss ()` is as [`algebra_ss`](#seedCollections.algebra_ss) for the
+theorems declared with the attribute `[field_simps]`: the `algebra_simps`
+rules together with division-eliminating rules for `real` and `rat`.
+
+### Failure
+
+Never fails.
 
 ### See also
 

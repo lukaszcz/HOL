@@ -7,20 +7,16 @@ classicalLib.CS_STEP_TAC : clasetLib.claset -> NTactical.ntactic
 
 ------------------------------------------------------------------------
 
-Constructs the claset-explicit form of `STEP_TAC`.
+Claset-explicit form of `STEP_TAC`.
 
-`CS_STEP_TAC cs` safely saturates the state. If no safe step applies, it tries
-the instantiating cascade on the first goal and considers unsafe rules only
-when that cascade is empty. Safe and unsafe wrappers participate. Results
-are replayed and may contain residual goals.
-
-Unlike `STEP_TAC`, this interface uses a prepared rule set, exposes the
-ntactic result sequence, and does not process theorem-list markers.
+`CS_STEP_TAC cs` runs the steps of
+[`classicalLib.STEP_TAC`](#classicalLib.STEP_TAC) with the claset `cs`.
+It takes no theorem list, and returns every result as an
+`NTactical.ntactic`, where `STEP_TAC` keeps only the first.
 
 ### Failure
 
-Produces no result if no safe, instantiating or unsafe transition applies.
-Replay failure is reported as an error.
+Returns no result where `STEP_TAC` would fail.
 
 ### Example
 

@@ -9,21 +9,18 @@ aesopLib.augment_aesop_rule : aesopLib.rule -> unit
 
 Registers a session-local Aesop rule that a rule builder returned.
 
-`augment_aesop_rule rule` installs an already built rule, keeping its name,
-its phase, and the retrieval index it carries. It is the form to use for
-the output of a builder such as `aesopLib.cases_rule_for`, which
-`augment_aesop` cannot take because that entry point builds its rule from a
-tactic itself.
-
-The registration affects subsequent Aesop calls in the current session. It
-is not stored in a theory and is not exported.
+`augment_aesop_rule rule` registers an already built rule, keeping its
+name, phase and retrieval test, for the Aesop calls that follow in the
+current session; it is not stored in a theory. It takes the output of a
+builder such as `aesopLib.cases_rule_for`, which
+[`aesopLib.augment_aesop`](#aesopLib.augment_aesop) cannot, since that
+builds its rule from a tactic.
 
 ### Failure
 
-Fails if the rule's action is not a tactic: rules derived from a theorem
-act on the search engine's own goal representation, which the tactic
-registry does not hold. Errors or unsuitable results from the rule's tactic
-are encountered when Aesop tries the rule.
+Fails if the rule's action is not a tactic (as for rules derived from a
+theorem) or if the rule is marked to apply only once. Errors and
+unsuitable results of the rule's tactic arise when Aesop tries the rule.
 
 ### Example
 

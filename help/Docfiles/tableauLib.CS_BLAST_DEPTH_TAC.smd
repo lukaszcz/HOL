@@ -8,31 +8,18 @@ tableauLib.CS_BLAST_DEPTH_TAC :
 
 ------------------------------------------------------------------------
 
-Runs raw classical tableau search at one fixed resource bound.
+Claset-explicit form of `BLAST_DEPTH_TAC`.
 
-`CS_BLAST_DEPTH_TAC cs n` translates the goal directly into tableau
-formulas, searches with the rule nets of `cs` at bound `n`, and replays a
-found tableau through HOL's inference kernel. Unlike `BLAST_DEPTH_TAC`, it
-does no built-in preprocessing, no theorem-list processing, and no
-iterative deepening.
-
-The claset is extended for the search with the safe elimination rules the
-engine needs to decompose a negated implication or a negated universal, so
-a caller supplies only its own rules.
-
-The limit is not a literal formula depth. Safe non-instantiating inferences
-are free; unsafe and instantiating inferences consume the resource
-according to the tableau's branching penalty. A negative limit disables
-search.
-
-The raw engine has the same limitations as the packaged prover: wrappers
-are ignored, weak elimination rules cannot be represented, search
-unification is first-order, and equality reasoning is incomplete.
+`CS_BLAST_DEPTH_TAC cs n` runs the search of
+[`tableauLib.BLAST_DEPTH_TAC`](#tableauLib.BLAST_DEPTH_TAC) at bound `n`
+with the rules of `cs`, and takes no theorem list. The safe elimination
+rules the tableau needs to take apart a negated implication or a negated
+universal are added to `cs` for the search, so a caller supplies only its
+own rules.
 
 ### Failure
 
-Fails unless a reconstructible tableau proof closes the goal at the
-specified bound.
+Fails unless a tableau proof found within bound `n` replays.
 
 ### Example
 

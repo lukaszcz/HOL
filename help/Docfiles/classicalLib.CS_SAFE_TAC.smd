@@ -7,16 +7,16 @@ classicalLib.CS_SAFE_TAC : clasetLib.claset -> NTactical.ntactic
 
 ------------------------------------------------------------------------
 
-Constructs the claset-explicit form of `SAFE_TAC`.
+Claset-explicit form of `SAFE_TAC`.
 
-`CS_SAFE_TAC cs` repeatedly applies matching safe steps to every open goal
-until saturation. It returns the resulting state through
-`NTactical.ntactic`, without committing to one result or processing
-theorem-list markers.
+`CS_SAFE_TAC cs` runs the steps of
+[`classicalLib.SAFE_TAC`](#classicalLib.SAFE_TAC) with the claset `cs`.
+It takes no theorem list and returns its result as an
+`NTactical.ntactic`.
 
 ### Failure
 
-Produces no result when safe saturation leaves the state unchanged.
+Returns no result where `SAFE_TAC` would fail.
 
 ### See also
 

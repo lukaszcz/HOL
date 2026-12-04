@@ -7,24 +7,20 @@ linarithLib.LINARITH_ss : simpLib.ssfrag
 
 ------------------------------------------------------------------------
 
-Provides a context-sensitive linear-arithmetic simplifier fragment.
+Simpset fragment deciding linear-arithmetic atoms.
 
-The fragment is named `"LINARITH"` and contains the reducer
-`"LINARITH_DP"`. It proves or disproves applicable atomic arithmetic
-relations using admissible simplifier context theorems and the
-[global `[arith]` facts](#linarithData.arith). Results are held in a
-context-sensitive cache, which can be reset with
-`linarithLib.clear_linarith_caches ()`.
-
-`LINARITH_ss` is an `ssfrag`, not a complete `simpset`, and is not
-installed in `srw_ss()`. It uses direct forward arithmetic rather than the
-full tactic's operator-splitting and Boolean preprocessing.
+`LINARITH_ss` is the fragment `"LINARITH"`, holding the reducer
+`"LINARITH_DP"`. The reducer rewrites an arithmetic relation to `T` or `F`
+when the search of [`linarithLib.LINARITH_PROVE`](#linarithLib.LINARITH_PROVE)
+proves it, or its negation, from the simplifier's context theorems and the
+[`[arith]`](#linarithData.arith) facts. Answers are cached against the
+context; `linarithLib.clear_linarith_caches ()` empties the cache. The
+fragment is not part of `srw_ss ()`.
 
 ### Failure
 
-The fragment construction itself does not fail. Its reducer declines terms
-which are not applicable or which cannot be proved or disproved from the
-available arithmetic context.
+Never fails. The reducer leaves a term unchanged when it is not an
+arithmetic relation or neither it nor its negation is proved.
 
 ### Example
 

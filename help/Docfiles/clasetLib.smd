@@ -7,7 +7,8 @@ structure clasetLib
 
 ------------------------------------------------------------------------
 
-Maintains the shared rule set used by classical and Aesop proof tactics.
+Maintains the classical rule set (claset) shared by the classical, tableau,
+clasimp and Aesop tactics.
 
 A stored rule is classified by its use and, where applicable, by whether
 applying it is safe for proof search:
@@ -24,6 +25,7 @@ applying it is safe for proof search:
 | `[forward]` or `[forward=NN]` | `Forward th` | unsafe forward reasoning |
 | `[norm]` or `[norm=k]` | `Norm th` | Aesop normalisation |
 | `[aesop_simp]` | `Simp th` | Aesop simplification |
+| `[iff]` | `Iff th` | rewrite plus derived rules (`clasimpLib.iff`) |
 | none | `Del "name"` | remove a rule for one invocation |
 
 Introduction rules match their conclusion against a goal and turn their
@@ -32,8 +34,9 @@ against an assumption. Destruction rules are converted internally to
 elimination form. Forward rules derive and add a new assumption from an
 existing one.
 
-Normalisation and Aesop simplification rules run in the normalisation phase
-of [`aesopLib.AESOP_TAC`](#aesopLib.AESOP_TAC). Here *safe* describes
+Forward, normalisation and Aesop simplification rules are used only by the
+Aesop tactics; the last two run in the normalisation phase of
+[`aesopLib.AESOP_TAC`](#aesopLib.AESOP_TAC). Here *safe* describes
 proof-search behaviour, not logical soundness: every rule is a kernel
 theorem.
 
@@ -74,38 +77,43 @@ Constructor distinctness contributes elimination rules in both
 orientations. Constructor injectivity contributes both directions of each
 equivalence: a safe introduction rule for rebuilding constructor equality
 from component equalities and a safe destruction rule for extracting
-component equalities. These derived facts follow datatypes added after
-library load as well as entries found during the initial catch-up.
+component equalities. These rules track datatypes defined after the
+library is loaded. `delrule` and `temp_delrule` leave them in place (with a
+warning); `Del` removes one for a single call.
 
 ### Per-invocation markers
 
 The marker constructors modify only the temporary rule set assembled for
-a tactic call. `SIntro`, `Intro`, `SElim`, `Elim`, `SDest`, and `Dest`
-add the enclosed theorem with the corresponding classical classification.
-`Norm`, `Forward`, and `SForward` provide the Aesop-only classifications.
-The marker forms do not carry numeric arguments: `Norm` uses penalty 0 and
-`Forward` uses the default 50 percent. `Del` removes a named rule. The
-original theorem and global rule set are unchanged.
+a tactic call; the global rule set is unchanged. `SIntro`, `Intro`,
+`SElim`, `Elim`, `SDest`, and `Dest` add the enclosed theorem with the
+corresponding classification. `Norm`, `Forward`, and `SForward` are
+recognised only by the Aesop tactics; other tactics reject them. The
+markers carry no numeric argument: `Norm` uses penalty 0 and `Forward`
+the default 50 percent. `Del` removes a named rule.
 
-An unmarked theorem supplied to a classical, tableau, or Aesop tactic is
-inserted into the goal as an assumption. Content-bearing generic
-simplifier wrappers such as `Once th` are unwrapped and inserted, while
-inert generic controls such as `Cong`, `Excl` and `SF` are ignored.
-Explicit rule roles therefore require a corresponding rule marker.
+Unmarked theorems are facts. The safe tactics (`SAFE_TAC`, `CLARIFY_TAC`,
+their step forms, `CLARSIMP_TAC` and `AESOP_SAFE_TAC`) insert every fact
+into the goal as an assumption. The searching tactics instead declare a
+fact whose conclusion is an implication as an unsafe destruction rule for
+the call, inserting it only if it does not convert to one; other facts are
+inserted. The tableau tactics also offer a fact with type variables the
+goal does not fix as a safe introduction rule. Explicit rule roles
+therefore require a rule marker.
 
-Insertion is `ASSUME_TAC`, so a theorem carrying hypotheses contributes them
-to the proved theorem whether or not the search uses it, exactly as
-`ASSUME_TAC` and `MP_TAC` do elsewhere. That is what makes
-`FIRST_ASSUM (fn th => AUTO_TAC [th])` valid, its hypothesis already being
-an assumption of the goal; a theorem whose hypotheses are not assumptions of
-the goal makes the invocation fail under `VALID`. Supply such a theorem
-under a rule marker instead, and its hypotheses reach the result only if the
-rule fires.
+Insertion uses `ASSUME_TAC`, at the type instances the goal determines for
+a fact's type variables. A fact's hypotheses therefore reach the proved
+theorem whether or not the search uses it: `FIRST_ASSUM (fn th =>
+AUTO_TAC [th])` is valid because its hypothesis is already an assumption,
+while a fact whose hypotheses are not assumptions of the goal makes the
+tactic invalid. Supply such a theorem under a rule marker instead; its
+hypotheses then reach the result only if the rule fires.
 
-Clasimp and Aesop theorem lists additionally recognize `Simp th`, which
-adds only a temporary rewrite, and `Iff th`, which adds temporary rewrite
-and classical views. Classical-only and tableau tactics reject those two
-markers because they have no simpset.
+Classical and tableau tactics have no simpset: they reject the `Simp` and
+`Iff` markers, unwrap content-bearing simplifier wrappers such as
+`Once th` into facts, and ignore controls such as `Cong`, `Excl` and
+`SF`. Clasimp and Aesop tactics pass simplifier wrappers and controls to
+the invocation simpset and recognise `Simp th`, which adds a temporary
+rewrite, and `Iff th`, which adds temporary rewrite and classical views.
 
 ### Failure
 
@@ -139,5 +147,8 @@ The deletion does not affect later tactic calls.
 [`clasetLib.Simp`](#clasetLib.Simp),
 [`clasetLib.Iff`](#clasetLib.Iff),
 [`clasetLib.Del`](#clasetLib.Del),
+[`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC),
+[`clasimpLib.AUTO_TAC`](#clasimpLib.AUTO_TAC),
+[`clasimpLib.iff`](#clasimpLib.iff),
 [`aesopLib.AESOP_TAC`](#aesopLib.AESOP_TAC),
 [`aesopLib.AESOP_SAFE_TAC`](#aesopLib.AESOP_SAFE_TAC)

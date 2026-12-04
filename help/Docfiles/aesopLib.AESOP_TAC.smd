@@ -7,43 +7,42 @@ aesopLib.AESOP_TAC : thm list -> tactic
 
 ------------------------------------------------------------------------
 
-Solves a goal by normalisation, safe reasoning, and best-first search.
+Solves a goal by normalisation, safe reasoning and best-first search.
 
-`AESOP_TAC thms` uses the claset and Aesop simpset current where the
-tactic is applied, so a tactic value bound before a declaration still sees
-that declaration. The Aesop simpset is derived from `srw_ss ()`,
-independently of clasimp's split-enabled simpset; it follows updates to
-`srw_ss ()` and context restoration. It repeatedly normalises each goal,
-commits deterministic safe rules, and explores unsafe rules in probability
-order.
-The search keeps metavariable-dependent goals together, copies affected
-sibling goals when a metavariable is assigned, and replays a successful
-proof through kernel-checked tactics.
+`AESOP_TAC thms` searches with the claset and the Aesop simpset
+([`aesopData.aesop_ss`](#aesopData.aesop_ss)) of the context the tactic is
+applied in, so a tactic value bound before a declaration still sees it.
+Each goal is normalised (by the built-in introduction of implications and
+universals, hypothesis substitution and simplification, together with the
+claset's normalisation rules), then the safe rules are applied without
+backtracking, and the unsafe rules are explored best-first in order of
+their success percentages. Goals that share a metavariable are kept
+together, and a successful proof is replayed through the kernel. The
+default limits are 200 rule applications and depth 30
+(`aesopLib.default_config`).
 
-The search design is based on Jannis Limperg and Asta Halkjær From,
-*Aesop: White-Box Best-First Proof Search for Lean*, CPP 2023. The HOL4
-implementation deliberately differs in four ways:
-
-- tactic rules cannot bind search metavariables;
-- the tactic performs no induction;
-- there are no named rule sets; Aesop uses the shared claset; and
-- dropped metavariables are grounded deterministically to `ARB`.
-
-The default configuration allows 200 rule applications and depth 30.
-Unlike residue-leaving automatic tactics, `AESOP_TAC` has close-or-fail
-semantics: success always closes the supplied goal.
-
-Unmarked theorems in `thms` are inserted as assumptions. Classical rule
-markers modify the invocation claset. `Norm`, `Forward`, and `SForward`
-add temporary Aesop rules; `Simp` adds a temporary rewrite; and `Iff` adds
-temporary rewrite and classical views. Generic simplifier controls and
-the `simpLib.Split`/`ExclX` controls are forwarded to normalisation.
+Rule markers in `thms`, including the Aesop-only `Norm`, `Forward` and
+`SForward`, change the claset for this call; `Simp th` and `Iff th` add a
+rewrite, or an `[iff]` declaration, for this call; simplifier controls are
+passed to the normalisation simplifier. See [`clasetLib`](#clasetLib). The
+other theorems are facts: an implication is used as an unsafe destruction
+rule, any other fact is inserted as an assumption, and the equational facts
+are also given to the normalisation simplifier.
 
 ### Failure
 
-Fails unless search closes the goal. It also fails if a search limit is
-reached or a malformed marked rule is processed. With the `aesop` trace
-enabled at level 1, failure reports the safely saturated residual goals.
+Fails unless the search closes the goal, in particular when a limit is
+reached. Also fails if a marked rule is ill-formed. With the `"aesop.trace"`
+trace at level 1 or more, a failure reports the goals left by safe
+saturation.
+
+### Comments
+
+The search follows Limperg and From, *Aesop: White-Box Best-First Proof
+Search for Lean* (CPP 2023), except that tactic rules cannot bind
+metavariables, there is no induction, there are no named rule sets (the
+claset is the only one), and metavariables that are dropped are
+instantiated to `ARB`.
 
 ### Example
 

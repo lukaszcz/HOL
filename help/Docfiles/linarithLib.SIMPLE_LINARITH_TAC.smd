@@ -7,24 +7,20 @@ linarithLib.SIMPLE_LINARITH_TAC : thm list -> tactic
 
 ------------------------------------------------------------------------
 
-Proves a directly presented system of linear constraints.
+Proves a goal from linear constraints without preprocessing.
 
-The tactic inserts persistent `[arith]` facts and the unmarked theorems in
-its argument, then runs arithmetic search and kernel replay with the
-default disequality configuration. It uses carrier discreteness where
-applicable, but does not perform relevance filtering, Boolean
-preprocessing, operator splitting, or atom-fact augmentation.
-A `Split` argument and all foreign theorem markers are therefore rejected.
-The tactic has close-or-fail semantics.
-
-Use `LINARITH_TAC` instead when a goal contains `MIN`, `MAX`, natural
-subtraction, absolute value, division, modulus, or Boolean structure which
-must be preprocessed.
+`SIMPLE_LINARITH_TAC thms` adds the [`[arith]`](#linarithData.arith) facts
+and `thms` to the assumptions and runs one refutation, with the default
+disequality limit, using the carrier's discreteness where it has one.
+Unlike [`linarithLib.LINARITH_TAC`](#linarithLib.LINARITH_TAC) it does
+no relevance filtering, normal-form conversion, case splitting or atom
+facts, so it suits a goal whose assumptions are already arithmetic
+literals.
 
 ### Failure
 
-Fails if the supplied constraints do not directly yield a proof, a needed
-carrier has no registered instance, or an argument is marked.
+Fails if the refutation fails or a needed carrier has no registered
+instance. Also fails if `thms` contains any marker, `Split` included.
 
 ### Example
 

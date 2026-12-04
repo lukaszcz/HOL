@@ -8,27 +8,22 @@ Theorem theorem_name[arith_split]:
 
 ------------------------------------------------------------------------
 
-Registers a persistent operator-splitting rule for full linarith tactics.
+Declares a case-splitting rule for linear arithmetic.
 
-The argument-free `[arith_split]` theorem attribute accepts a split in
-P-form, usually
-`!P ... . P (operator arguments) <=> branch_formula`. Both conclusion and
-assumption forms are accepted. Declarations are shape-validated, inherited
-through theory ancestry, and used by
-`LINARITH_TAC` and `CFG_LINARITH_TAC`. They are not used by
-`SIMPLE_LINARITH_TAC`, the forward prover, reducer, or simplifier solver.
-
-This set is distinct from the simplifier's `[split]` attribute. The
-per-invocation counterpart is `simpLib.Split th`. Arithmetic argument
-classification needs no simpset. The attribute is `[arith_split]`,
-not `[linarith_split]`. Use `linarithData.remove_arith_split` for
-persistent removal.
+A theorem declared with the attribute `[arith_split]` must be a splitting
+rule in P-form, `!P ... . P (f x1 ... xn) <=> cases`. The rule is used by
+[`LINARITH_TAC`](#linarithLib.LINARITH_TAC) and
+[`CFG_LINARITH_TAC`](#linarithLib.CFG_LINARITH_TAC) to split goals
+containing `f`; the other linarith procedures do not split. The
+declaration is persistent and inherited by descendant theories. The set
+is initially empty and independent of the simplifier's `[split]` set; a
+rule for a single call is given as `simpLib.Split th`.
+[`remove_arith_split`](#linarithData.remove_arith) removes a declaration.
 
 ### Failure
 
-The attribute takes no arguments and rejects theorems that do not have the
-required P-form. A full tactic call can also fail if repeated splitting
-exceeds its configured limit.
+Fails if the theorem is not in P-form. The attribute takes no
+arguments.
 
 ### Example
 

@@ -8,19 +8,16 @@ clasimpLib.CS_CLARSIMP_TAC :
 
 ------------------------------------------------------------------------
 
-Constructs the context-explicit form of `CLARSIMP_TAC`.
+Claset- and simpset-explicit form of `CLARSIMP_TAC`.
 
-`CS_CLARSIMP_TAC cs ss` performs safe assumption-aware full simplification
-with `ss`, then clarifies with safe simplification installed as a wrapper
-on `cs`. A premise splitter in `ss` can create multiple subgoals even
-though clarification itself avoids genuine branching.
-
-The tactic reads no global clasimp state and processes no theorem list. It
-can leave residual goals, but succeeds only when the goal state changes.
+`CS_CLARSIMP_TAC cs ss` runs the pipeline of
+[`clasimpLib.CLARSIMP_TAC`](#clasimpLib.CLARSIMP_TAC) with the claset `cs`
+and the simpset `ss` in place of the context's claset and clasimpset. It
+takes no theorem list.
 
 ### Failure
 
-Fails if simplification and clarification leave the goal unchanged.
+Fails if the call leaves the goal unchanged.
 
 ### Example
 

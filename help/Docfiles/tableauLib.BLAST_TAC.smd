@@ -7,54 +7,40 @@ tableauLib.BLAST_TAC : thm list -> tactic
 
 ------------------------------------------------------------------------
 
-Solves a goal by classical tableau search and kernel-checked replay.
+Solves a goal by classical tableau search with kernel-checked replay.
 
-After built-in preprocessing, `BLAST_TAC thms` tries increasing tableau
-resource bounds from 0 through `!tableauLib.depth_limit`, whose initial
-value is 20. The reference is read when the tactic is applied. Safe
-non-instantiating inferences are free; unsafe and instantiating inferences
-consume the bound according to the tableau's branching penalty. There is
-no timeout.
+`BLAST_TAC thms` runs fixed-bound tableau searches, as
+[`tableauLib.BLAST_DEPTH_TAC`](#tableauLib.BLAST_DEPTH_TAC) does, at the
+bounds 0, 1, ... up to `!tableauLib.depth_limit` (initially 20), read when
+the tactic is applied, and stops at the first bound that yields a proof.
+There is no timeout.
 
-The theorem list locally modifies the current classical rule set. The
-markers `SIntro`, `Intro`, `SElim`, `Elim`, `SDest`, `Dest` and `Del` add
-or remove rules. Every unmarked theorem is inserted as an assumption before
-tableau translation, so it becomes an ordinary branch formula.
-Content-bearing generic simplifier wrappers are unwrapped and inserted;
-inert generic controls are ignored.
+Rule markers in `thms` change the claset for this call only. The other
+theorems are facts: an implication is used as an unsafe destruction rule,
+any other fact is inserted as an assumption, and a fact with type variables
+the goal does not fix is also offered as a safe introduction rule (see
+[`clasetLib`](#clasetLib)).
 
-The rule nets include both safe directions of datatype constructor
-injectivity supplied by `TypeBase`, allowing the tableau to decompose and
-rebuild constructor equalities.
+Set the `"blast.trace"` trace with `HOLFlags.set_trace` to follow the
+search: level 1 reports replay failures and ignored elimination rules,
+level 2 also reports search statistics, and level 3 or more prints the
+tableau at each step.
 
-The raw `CS_BLAST_DEPTH_TAC` export does not change `BLAST_TAC`'s public
-packaging: preprocessing, iterative deepening through `depth_limit`, typed
-reconstruction, and tracing retain their existing behaviour.
+The search uses only the claset's rules, never its wrappers. Weak
+elimination rules, whose premises lose the arbitrary conclusion, cannot be
+represented and are ignored. Unification is first-order, so rules that
+need higher-order unification may be missed. Equality support is limited
+to restricted substitution with suitable equality assumptions.
 
-A candidate tableau is replayed through HOL's typed inference kernel. If
-replay fails, search backtracks and tries another candidate. Set the
-`"blast.trace"` trace with `HOLFlags.set_trace`: level 1 reports replay failures
-and rejected elimination rules, level 2 also reports search statistics,
-and level 3 or more includes full tableau traces.
-
-This tactic has deliberate limitations. Classical safe and unsafe wrappers
-are ignored because the tableau consults only rule nets. Weak elimination
-rules, whose premises lose the arbitrary conclusion, cannot be represented
-and are skipped. Search uses first-order rather than higher-order
-unification, so rules requiring higher-order unification may be missed.
-Equality handling is simple and incomplete: restricted substitution from
-suitable equality assumptions is provided, but not a complete equational
-calculus.
-
-This is a general classical prover. It is unrelated to
-`blastLib.BBLAST_TAC`, which expands finite-word operations into Boolean
-bit formulas.
+`BLAST_TAC` is unrelated to `blastLib.BBLAST_TAC`, which bit-blasts
+finite-word goals.
 
 ### Failure
 
-Fails unless preprocessing or a reconstructible tableau proof closes the
-goal within the configured bounds. Malformed extra rules can also fail
-during marker processing.
+Fails if no bound up to `!tableauLib.depth_limit` yields a proof that
+replays, or at once if that value is negative. Also fails if a marked rule
+is ill-formed or `thms` contains a marker the tableau tactics do not
+accept.
 
 ### Example
 

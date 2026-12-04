@@ -8,27 +8,23 @@ classicalLib.CS_DEPTH_SOLVE_TAC :
 
 ------------------------------------------------------------------------
 
-Constructs fixed-bound depth-first, solve-completely classical search.
+Depth-bounded depth-first classical search with a given claset.
 
-`CS_DEPTH_SOLVE_TAC {dup} n cs` safely saturates a state, then searches the
-first open goal using `cs`. Matching safe steps and unifying assumption,
-contradiction, and zero-premise safe steps do not consume the bound.
-Positive-premise instantiating and unsafe steps consume one unit on each
-branch.
-
-When `dup` is `false`, a unifying elimination or destruction rule is not
-allowed to duplicate its major premise. When `dup` is `true`, duplicating
-alternatives are available. A negative bound has no positive-resource
-steps, although free steps can still solve a goal.
-
-This raw interface takes a prepared claset, returns an `ntactic`, performs
-no theorem-list processing, and does not make the result deterministic.
+`CS_DEPTH_SOLVE_TAC {dup} n cs` saturates the goal with the safe steps of
+`cs` and then searches depth-first for a complete proof, with bound `n`.
+Matching safe steps, unifying assumption and contradiction, and safe rules
+without premises consume no bound; other safe rules applied by unification
+and unsafe rules cost one unit on each branch. With `dup = true` the unsafe
+rules are used in their duplicating forms, which keep the major premise of
+an elimination; with `dup = false` in their plain forms. With a negative
+bound only the initial safe saturation can solve the goal. Pruning is as
+for [`classicalLib.FAST_TAC`](#classicalLib.FAST_TAC). All results are
+returned.
 
 ### Failure
 
-Produces no result if no complete proof is found within the bound. If
-kernel replay of an engine solution fails, search backtracks to another
-solution; the tactic has no result if none can be replayed.
+Returns no result if no proof is found within the bound. A proof whose
+kernel replay fails is discarded and the search continues.
 
 ### Example
 

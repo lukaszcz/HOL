@@ -9,27 +9,20 @@ classicalLib.CLARIFY_STEP_TAC : thm list -> tactic
 
 Performs one non-branching safe classical-reasoning step.
 
-`CLARIFY_STEP_TAC thms` tries the clarification cascade once. Its base
-cascade accepts built-in safe steps, safe rules with at most one premise, and
-two-premise safe rules when one child closes immediately by assumption or
-contradiction. It rejects rules with three or more premises and genuinely
-branching two-premise rules, and it does not perform assumption modus ponens.
-Registered safe wrappers also participate. The tactic may solve the goal or
-return one residual goal.
+`CLARIFY_STEP_TAC thms` applies the first applicable step of the cascade of
+[`classicalLib.CLARIFY_TAC`](#classicalLib.CLARIFY_TAC) once, without
+repeating it. The step either solves the goal or leaves one goal.
 
-The theorem list accepts `SIntro`, `Intro`, `SElim`, `Elim`, `SDest`, `Dest`
-and `Del` markers, locally for this invocation. Every unmarked theorem is
-inserted as an assumption before the step is attempted. Content-bearing
-generic simplifier wrappers are unwrapped and inserted; inert generic
-controls are ignored.
-
-Unlike `CLARIFY_TAC`, this tactic does not repeat the cascade.
+Rule markers in `thms` change the claset for this call only, and every
+other theorem is first inserted into the goal as an assumption; see
+[`clasetLib`](#clasetLib).
 
 ### Failure
 
-Fails if no clarification step applies. In particular, it fails when the
-only available safe step would leave two genuinely open branches. Malformed
-extra rules can also cause failure while the theorem list is processed.
+Fails if no clarification step applies, in particular when the only
+applicable safe step would leave two open goals. Also fails if a marked
+rule is ill-formed or `thms` contains a marker the classical tactics do not
+accept.
 
 ### Example
 

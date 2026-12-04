@@ -7,15 +7,16 @@ classicalLib.CS_CLARIFY_TAC : clasetLib.claset -> NTactical.ntactic
 
 ------------------------------------------------------------------------
 
-Constructs the claset-explicit form of `CLARIFY_TAC`.
+Claset-explicit form of `CLARIFY_TAC`.
 
-`CS_CLARIFY_TAC cs` repeatedly applies non-branching safe or clarifying
-steps. It takes `cs` directly, exposes the result sequence, and does not
-process theorem-list markers.
+`CS_CLARIFY_TAC cs` runs the steps of
+[`classicalLib.CLARIFY_TAC`](#classicalLib.CLARIFY_TAC) with the claset `cs`.
+It takes no theorem list and returns its result as an
+`NTactical.ntactic`.
 
 ### Failure
 
-Produces no result when no clarifying step changes the state.
+Returns no result where `CLARIFY_TAC` would fail.
 
 ### See also
 

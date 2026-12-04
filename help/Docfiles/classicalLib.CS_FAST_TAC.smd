@@ -7,22 +7,16 @@ classicalLib.CS_FAST_TAC : clasetLib.claset -> NTactical.ntactic
 
 ------------------------------------------------------------------------
 
-Constructs the claset-explicit form of `FAST_TAC`.
+Claset-explicit form of `FAST_TAC`.
 
-`CS_FAST_TAC cs` performs depth-first solve-completely search using `cs`. It
-safely saturates states, expands the first goal, and commits to the
-instantiating cascade whenever it has a candidate. Dynamic pruning removes
-choices that cannot affect remaining goals. There is no depth or node
-bound.
-
-Unlike `FAST_TAC`, this interface takes a prepared classical rule set and
-returns an ntactic without applying theorem-list markers or making the
-result deterministic.
+`CS_FAST_TAC cs` runs the search of
+[`classicalLib.FAST_TAC`](#classicalLib.FAST_TAC) with the claset `cs`.
+It takes no theorem list, and returns every result as an
+`NTactical.ntactic`, where `FAST_TAC` keeps only the first.
 
 ### Failure
 
-Produces no result if search is exhausted without a complete proof. Search
-can diverge, and replay failure is reported as an error.
+Returns no result where `FAST_TAC` would fail.
 
 ### Example
 

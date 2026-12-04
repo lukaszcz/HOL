@@ -8,17 +8,16 @@ clasimpLib.CS_BESTSIMP_TAC :
 
 ------------------------------------------------------------------------
 
-Constructs the context-explicit form of `BESTSIMP_TAC`.
+Claset- and simpset-explicit form of `BESTSIMP_TAC`.
 
-`CS_BESTSIMP_TAC cs ss` runs best-first classical search with
-assumption-aware full simplification from `ss` installed as an unsafe
-wrapper on `cs`. It reads no global clasimp state and processes no theorem
-list.
+`CS_BESTSIMP_TAC cs ss` runs the pipeline of
+[`clasimpLib.BESTSIMP_TAC`](#clasimpLib.BESTSIMP_TAC) with the claset `cs`
+and the simpset `ss` in place of the context's claset and clasimpset. It
+takes no theorem list.
 
 ### Failure
 
-Fails unless search closes the goal before frontier exhaustion or
-`clasetSearch.node_limit`.
+As for `BESTSIMP_TAC`.
 
 ### Example
 

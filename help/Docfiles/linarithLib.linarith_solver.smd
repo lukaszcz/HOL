@@ -7,31 +7,26 @@ linarithLib.linarith_solver : Traverse.ssolver
 
 ------------------------------------------------------------------------
 
-Provides the named unsafe simplifier solver `"lin_arith"`.
+The unsafe simplifier solver `"lin_arith"`.
 
-The solver proves arithmetic side conditions from the simplifier's
-`context_thms` and the [global `[arith]` facts](#linarithData.arith), by
-the same direct forward arithmetic, and the same cache (reset by
-`linarithLib.clear_linarith_caches ()`), as
-[`LINARITH_ss`](#linarithLib.LINARITH_ss). A proposition outside linear
-arithmetic is proved only when the context, together with the `[arith]`
-facts, is arithmetically contradictory; a context with no arithmetic in
-it is declined, whatever facts are declared.
+The solver proves a side condition by the search of
+[`linarithLib.LINARITH_PROVE`](#linarithLib.LINARITH_PROVE) from the
+simplifier's context theorems and the [`[arith]`](#linarithData.arith)
+facts, sharing the cache of [`LINARITH_ss`](#linarithLib.LINARITH_ss). A
+condition that is not an arithmetic relation is proved only when the
+context is arithmetically contradictory; a context with no arithmetic in
+it is not tried.
 
-Solvers of this name, built with
+The clasimp and Aesop simpsets carry solvers of this name, built by
 [`linarith_solver_with_facts`](#linarithLib.linarith_solver_with_facts)
-over the context's `[arith]` facts, are installed in the clasimp and
-Aesop simpsets. One can be suppressed for one invocation with
-[`simpLib.ExclX "solver:lin_arith"`](#simpLib.ExclX) or removed
-with [`simpLib.remove_solver "lin_arith"`](#simpLib.remove_solver).
-This solver can be added to another simpset with
-[`simpLib.add_unsafe_solver`](#simpLib.add_unsafe_solver).
+from the context's `[arith]` facts. `simpLib.ExclX "solver:lin_arith"`
+suppresses such a solver for one call, and
+`simpLib.remove_solver "lin_arith"` removes it from a simpset.
 
 ### Failure
 
-The solver raises a `HOL_ERR` when its requested proposition does not
-follow by supported direct linear arithmetic. The simplifier treats this
-as the solver being inapplicable and may try another solver.
+Fails, with `HOL_ERR`, on a condition it cannot prove; the simplifier then
+treats it as not applicable.
 
 ### Example
 

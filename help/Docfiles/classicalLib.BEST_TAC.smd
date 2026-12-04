@@ -9,28 +9,24 @@ classicalLib.BEST_TAC : thm list -> tactic
 
 Solves a goal by best-first classical search.
 
-`BEST_TAC thms` safely saturates the whole state, then expands the first
-open goal with the fast instantiating or unsafe cascade. Its frontier
-orders states by the total normalized syntactic size of their
-open goals. It eagerly enumerates children and does not use the dynamic
-per-goal pruning of depth-first search. Expanded states are limited by
-`clasetSearch.node_limit`, whose default is 100000; a non-positive value
-disables that limit.
+`BEST_TAC thms` searches best-first with the step of
+[`classicalLib.STEP_TAC`](#classicalLib.STEP_TAC), always expanding the
+first goal of a state. States are ordered by the total size of their open
+goals; all children of a state are enumerated when it is expanded, and a
+state already expanded is not expanded again. Expanded states are limited
+by `clasetSearch.node_limit` (default 100000; zero or a negative value
+disables the limit). The tactic succeeds only with a complete proof.
 
-The theorem list locally modifies the current classical rule set. The
-markers `SIntro`, `Intro`, `SElim`, `Elim`, `SDest`, `Dest` and `Del` add
-or remove rules. Every unmarked theorem is inserted as an assumption before
-search starts. Content-bearing generic simplifier wrappers are unwrapped
-and inserted; inert generic controls are ignored.
-
-This tactic succeeds only after all goals have been solved and the proof
-has been replayed.
+Rule markers in `thms` change the claset for this call only; the other
+theorems are facts, inserted as assumptions or, if implications, used as
+unsafe destruction rules (see [`clasetLib`](#clasetLib)).
 
 ### Failure
 
-Fails when the frontier is exhausted or the node limit is reached without
-a complete proof. Malformed extra rules can also fail during marker
-processing.
+Fails if the frontier is exhausted or the node limit is reached without a
+proof. A proof whose kernel replay fails is discarded and the search
+continues. Also fails if a marked rule is ill-formed or `thms` contains a
+marker the classical tactics do not accept.
 
 ### Example
 

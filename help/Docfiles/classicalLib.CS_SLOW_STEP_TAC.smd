@@ -7,20 +7,16 @@ classicalLib.CS_SLOW_STEP_TAC : clasetLib.claset -> NTactical.ntactic
 
 ------------------------------------------------------------------------
 
-Constructs the claset-explicit form of `SLOW_STEP_TAC`.
+Claset-explicit form of `SLOW_STEP_TAC`.
 
-`CS_SLOW_STEP_TAC cs` safely saturates the state. If no safe step applies, it
-appends unsafe-rule alternatives after the instantiating alternatives on
-the first goal. Safe and unsafe wrappers participate. Results are replayed
-and may contain residual goals.
-
-Unlike `SLOW_STEP_TAC`, this interface uses a prepared rule set, preserves
-its alternative result sequence, and does not process theorem-list markers.
+`CS_SLOW_STEP_TAC cs` runs the steps of
+[`classicalLib.SLOW_STEP_TAC`](#classicalLib.SLOW_STEP_TAC) with the claset
+`cs`. It takes no theorem list, and returns every result as an
+`NTactical.ntactic`, where `SLOW_STEP_TAC` keeps only the first.
 
 ### Failure
 
-Produces no result if no safe, instantiating or unsafe transition applies.
-Replay failure is reported as an error.
+Returns no result where `SLOW_STEP_TAC` would fail.
 
 ### Example
 

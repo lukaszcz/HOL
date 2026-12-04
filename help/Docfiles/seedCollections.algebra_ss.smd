@@ -7,8 +7,16 @@ seedCollections.algebra_ss : unit -> simpLib.ssfrag
 
 ------------------------------------------------------------------------
 
-Returns an ssfrag containing the ancestry-backed `algebra_simps` collection.
-The collection is opt-in and is not installed in `srw_ss()`.
+Returns the `algebra_simps` rewrites as a simpset fragment.
+
+`algebra_ss ()` builds a fragment from the theorems currently declared
+with the attribute `[algebra_simps]`: associativity, commutativity and
+subtraction-rearranging rules for `num`, `int`, `real` and `rat`. Nothing
+installs it in `srw_ss ()`.
+
+### Failure
+
+Never fails.
 
 ### Example
 

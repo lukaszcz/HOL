@@ -7,32 +7,24 @@ classicalLib.ASTAR_TAC : thm list -> tactic
 
 ------------------------------------------------------------------------
 
-Solves a goal by A-star classical search.
+Solves a goal by A* classical search.
 
-`ASTAR_TAC thms` safely saturates the whole state, then expands the first
-open goal using the fast instantiating or unsafe cascade. A frontier state
-has cost
+`ASTAR_TAC thms` is [`classicalLib.BEST_TAC`](#classicalLib.BEST_TAC) with
+states ordered by the cost
 
 ``` text
-normalized goal size + 5 * search level
+total goal size + 5 * search depth
 ```
 
-so the fixed level weight is 5. Children are enumerated eagerly and the
-search does not perform dynamic per-goal pruning. Expanded states are
-limited by `clasetSearch.node_limit`, which defaults to 100000; a
-non-positive setting disables the limit.
+where the search depth counts expansions from the initial goal.
 
-The theorem list locally accepts `SIntro`, `Intro`, `SElim`, `Elim`,
-`SDest`, `Dest` and `Del` markers. Every unmarked theorem is inserted as an
-assumption before search starts. Content-bearing generic simplifier
-wrappers are unwrapped and inserted; inert generic controls are ignored.
-
-The tactic succeeds only with a replayed proof that closes the goal.
+Rule markers in `thms` change the claset for this call only; the other
+theorems are facts, inserted as assumptions or, if implications, used as
+unsafe destruction rules (see [`clasetLib`](#clasetLib)).
 
 ### Failure
 
-Fails when the frontier is exhausted or the node limit is reached without
-a complete proof. Malformed marked rules can also cause failure.
+As for `BEST_TAC`.
 
 ### Example
 

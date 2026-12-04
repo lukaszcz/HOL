@@ -9,25 +9,18 @@ aesopLib.CS_AESOP_TAC :
 
 ------------------------------------------------------------------------
 
-Constructs the context-explicit, configurable form of `AESOP_TAC`.
+Claset- and simpset-explicit, configurable form of `AESOP_TAC`.
 
-`CS_AESOP_TAC config cs ss` performs full Aesop search with the supplied
-claset and simpset, for example `aesopData.aesop_ss ()`.
-`config.max_rapps` bounds
-applications, and `config.max_depth` bounds branch depth and
-normalisation. Both bounds must be non-negative.
-
-The tactic processes no theorem list. The caller is responsible for
-inserting facts and adding any temporary claset rules or rewrites to `cs`
-and `ss`. Persistent split rules and session tactic rules registered by
-`augment_aesop` remain part of the Aesop rule sources.
-
-Like `AESOP_TAC`, this tactic succeeds only by closing the goal.
+`CS_AESOP_TAC config cs ss` runs the search of
+[`aesopLib.AESOP_TAC`](#aesopLib.AESOP_TAC) with the claset `cs`, the
+simpset `ss` (normally a variant of `aesopData.aesop_ss ()`) and the
+limits `config`: `max_rapps` bounds rule applications and `max_depth`
+the depth and normalisation iterations. It takes no theorem list. Rules
+registered with `augment_aesop` still take part.
 
 ### Failure
 
-Fails if search cannot close the goal, if a limit is reached, or if either
-configuration bound is negative.
+As for `AESOP_TAC`; also fails if a limit in `config` is negative.
 
 ### Example
 

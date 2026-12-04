@@ -7,25 +7,21 @@ clasetLib.Simp : thm -> thm
 
 ------------------------------------------------------------------------
 
-Marks a theorem as a temporary simplification rule for a clasimp tactic.
+Marks a theorem as a rewrite for one clasimp or Aesop tactic invocation.
 
-`Simp th` is logically equivalent to `th`, but carries a marker recognized
-in the theorem-list argument of `AUTO_TAC`, `FORCE_TAC`, `FASTFORCE_TAC`,
-`SLOWSIMP_TAC`, `BESTSIMP_TAC`, and `CLARSIMP_TAC`. The enclosed theorem is
-added to the invocation simpset and is not inserted as an assumption or
-added to the temporary claset.
-
-The marker is temporary. Use the standard `[simp]` declaration mechanism
-for a persistent rewrite.
-
-Classical-only and tableau tactics have no simpset and reject `Simp`
-instead of silently changing its meaning.
+In the theorem list of a clasimp tactic (`AUTO_TAC`, `FORCE_TAC`,
+`FASTFORCE_TAC`, `SLOWSIMP_TAC`, `BESTSIMP_TAC`, `CLARSIMP_TAC`) or an
+Aesop tactic, `Simp th` adds `th` to that call's simpset; it is not
+inserted as an assumption. A conditional rule whose conclusion is an
+equation between variables cannot fire as a rewrite and is declared to the
+call's claset as an unsafe destruction rule instead. The persistent
+counterparts are `[simp]` and, for Aesop only, `[aesop_simp]`.
 
 ### Failure
 
-Constructing `Simp th` does not validate the rewrite. A consuming clasimp
-tactic can fail if the theorem cannot be made into a simplification rule.
-Classical-only and tableau tactics reject the marker.
+Constructing `Simp th` does not validate the rewrite. A consuming tactic
+fails if `th` cannot be made into a rewrite. Classical and tableau tactics,
+which have no simpset, reject the marker.
 
 ### Example
 
@@ -35,7 +31,8 @@ clasimpLib.AUTO_TAC [clasetLib.Simp my_rewrite]
 
 ### See also
 
+[`clasetLib`](#clasetLib),
 [`clasetLib.Iff`](#clasetLib.Iff),
 [`clasimpLib.AUTO_TAC`](#clasimpLib.AUTO_TAC),
-[`clasimpLib.iff`](#clasimpLib.iff),
-[`simpLib.SIMP_TAC`](#simpLib.SIMP_TAC)
+[`aesopLib.AESOP_TAC`](#aesopLib.AESOP_TAC),
+[`clasimpLib.iff`](#clasimpLib.iff)

@@ -7,20 +7,16 @@ classicalLib.CS_SLOW_TAC : clasetLib.claset -> NTactical.ntactic
 
 ------------------------------------------------------------------------
 
-Constructs the claset-explicit form of `SLOW_TAC`.
+Claset-explicit form of `SLOW_TAC`.
 
-`CS_SLOW_TAC cs` performs depth-first solve-completely search using `cs`. It
-retains unsafe-rule alternatives after instantiating alternatives, and
-uses dynamic per-goal pruning. There is no depth or node bound.
-
-Unlike `SLOW_TAC`, this interface takes a prepared classical rule set and
-returns an ntactic. It does not process theorem-list markers or restrict
-the result sequence to its first element.
+`CS_SLOW_TAC cs` runs the search of
+[`classicalLib.SLOW_TAC`](#classicalLib.SLOW_TAC) with the claset `cs`.
+It takes no theorem list, and returns every result as an
+`NTactical.ntactic`, where `SLOW_TAC` keeps only the first.
 
 ### Failure
 
-Produces no result when the search is exhausted without a complete proof.
-It may diverge; replay failure is reported as an error.
+Returns no result where `SLOW_TAC` would fail.
 
 ### Example
 

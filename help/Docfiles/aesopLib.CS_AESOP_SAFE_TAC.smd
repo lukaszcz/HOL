@@ -9,27 +9,17 @@ aesopLib.CS_AESOP_SAFE_TAC :
 
 ------------------------------------------------------------------------
 
-Constructs the context-explicit, configurable form of `AESOP_SAFE_TAC`.
+Claset- and simpset-explicit, configurable form of `AESOP_SAFE_TAC`.
 
-`CS_AESOP_SAFE_TAC config cs ss` normalises and safely saturates with the
-supplied claset and simpset, such as `aesopData.aesop_ss ()`. It leaves the safe
-frontier and tries no
-unsafe rules. `config.max_depth` bounds branch depth and normalisation.
-Both configuration fields must be non-negative; `max_rapps` is relevant
-only to the unsafe search performed by `CS_AESOP_TAC`.
-
-The tactic processes no theorem list. The caller is responsible for
-inserting facts and adding temporary rules or rewrites to `cs` and `ss`.
-Persistent split rules and session tactic rules registered by
-`augment_aesop` remain part of the Aesop rule sources.
-
-The tactic succeeds only when the goal state changes.
+`CS_AESOP_SAFE_TAC config cs ss` runs
+[`aesopLib.AESOP_SAFE_TAC`](#aesopLib.AESOP_SAFE_TAC) with the claset
+`cs`, the simpset `ss` and the depth limit `#max_depth config`;
+`#max_rapps config` is not used. It takes no theorem list. Rules
+registered with `augment_aesop` still take part.
 
 ### Failure
 
-Fails if safe saturation leaves the goal unchanged, if a depth or
-normalisation limit is reached, or if either configuration field is
-negative.
+As for `AESOP_SAFE_TAC`; also fails if a limit in `config` is negative.
 
 ### Example
 

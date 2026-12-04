@@ -8,24 +8,21 @@ Theorem theorem_name[arith]:
 
 ------------------------------------------------------------------------
 
-Registers a persistent extra fact for linear arithmetic.
+Declares a fact for linear arithmetic.
 
-The argument-free `[arith]` theorem attribute adds its theorem verbatim to
-the arithmetic fact set. Declarations are inherited through theory
-ancestry. The linarith tactics, the clasimp tactics and Aesop read the
-`[arith]` set of the context they run in, while `LINARITH_ss`
-and `linarith_solver` read the global set. The shipped set is initially empty.
-Because facts are not automatically specialised, a universally quantified
-declaration may be less useful than a fact about a named constant.
-
-Use `linarithData.remove_arith` to remove a declaration persistently.
-The `[arith]` set is independent of the operator rules in
-`[arith_split]`.
+A theorem declared with the attribute `[arith]` is added unchanged to the
+facts that the linarith procedures add to their hypotheses. The
+declaration is persistent and inherited by descendant theories. The
+linarith tactics and the clasimp and Aesop solvers read the `[arith]` set
+of the context they run in;
+[`LINARITH_ss`](#linarithLib.LINARITH_ss) and
+[`linarith_solver`](#linarithLib.linarith_solver) read the global set.
+The set is initially empty.
+[`remove_arith`](#linarithData.remove_arith) removes a declaration.
 
 ### Failure
 
-The attribute takes no arguments. A declared theorem may simply be
-irrelevant to a particular arithmetic call.
+The attribute takes no arguments.
 
 ### Example
 

@@ -7,28 +7,19 @@ classicalLib.SLOW_BEST_TAC : thm list -> tactic
 
 ------------------------------------------------------------------------
 
-Solves a goal by less committing best-first classical search.
+Solves a goal by best-first classical search that also tries unsafe rules.
 
-`SLOW_BEST_TAC thms` safely saturates the whole state, then expands the
-first goal. Its frontier uses the total normalized size of all open goals.
-The tactic uses the slow cascade:
-unsafe-rule alternatives remain available after instantiating alternatives
-have been found. Children are enumerated eagerly, and no dynamic per-goal
-pruning is performed. `clasetSearch.node_limit` defaults to 100000
-expanded states; setting it to a non-positive value disables the limit.
+`SLOW_BEST_TAC thms` is [`classicalLib.BEST_TAC`](#classicalLib.BEST_TAC)
+with the step of
+[`classicalLib.SLOW_STEP_TAC`](#classicalLib.SLOW_STEP_TAC).
 
-The theorem list locally accepts `SIntro`, `Intro`, `SElim`, `Elim`,
-`SDest`, `Dest` and `Del` markers. Every unmarked theorem is inserted as an
-assumption before search starts. Content-bearing generic simplifier
-wrappers are unwrapped and inserted; inert generic controls are ignored.
-
-The tactic succeeds only with a replayed proof that closes every goal.
+Rule markers in `thms` change the claset for this call only; the other
+theorems are facts, inserted as assumptions or, if implications, used as
+unsafe destruction rules (see [`clasetLib`](#clasetLib)).
 
 ### Failure
 
-Fails if the frontier is exhausted or the node limit is reached before a
-complete proof is found. Marker processing can also reject malformed extra
-rules.
+As for `BEST_TAC`.
 
 ### Example
 

@@ -7,26 +7,18 @@ linarithLib.LINARITH_PROVE : term -> thm
 
 ------------------------------------------------------------------------
 
-Proves a linear-arithmetic proposition by forward certificate replay.
+Proves a linear-arithmetic proposition.
 
-`LINARITH_PROVE tm` returns a theorem with conclusion exactly `tm`. It
-strips leading universal quantifiers and implication premises, atomises
-conjunctive premises, proves the resulting arithmetic consequence, and
-reconstructs the original proposition.
-
-Only premises in `tm` are used: ambient assumptions and persistent
-`[arith]` facts are not consulted. This forward interface handles the
-engine's default disequality splitting but does not run the full tactic's
-operator splitting, negation-normal-form preprocessing, relevance
-filtering, or atom-fact augmentation.
+`LINARITH_PROVE tm` proves `tm`, of the form
+`!x1 ... xn. p1 ==> ... ==> pk ==> c`, by the search of
+[`linarithLib.LINARITH_TAC`](#linarithLib.LINARITH_TAC) with the default
+limits, using as hypotheses only the premises `p1`, ..., `pk` (split at
+conjunctions); neither the `[arith]` facts nor any assumptions are used.
 
 ### Failure
 
-Fails if `tm` is not a supported linear-arithmetic consequence, a carrier
-has no registered instance, or required goal-level preprocessing is
-absent. A failure of the replay machinery itself — a registered instance
-whose rules cannot be applied, say — is reported as it stands rather than
-as a failure to find a proof.
+Fails if the search finds no proof or a needed carrier has no registered
+instance. A failure of replay itself is reported as it is.
 
 ### Example
 

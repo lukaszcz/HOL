@@ -7,8 +7,16 @@ seedCollections.remove_algebra_simps : string -> unit
 
 ------------------------------------------------------------------------
 
-Removes a persistent theorem name from the current `algebra_simps`
-collection.  Names may use dotted or kernel-qualified theory notation.
+Removes a theorem from the `algebra_simps` collection.
+
+`remove_algebra_simps name` removes the declaration `name` from the
+current theory onwards, persistently. The name may be bare (resolved in
+the current theory), `Thy.name` or `Thy$name`; removing a name that is not
+declared does nothing.
+
+### Failure
+
+Fails if `name` contains more than one `.` and no `$`.
 
 ### See also
 

@@ -7,30 +7,23 @@ classicalLib.SLOW_TAC : thm list -> tactic
 
 ------------------------------------------------------------------------
 
-Solves a goal by a less committing depth-first classical search.
+Solves a goal by depth-first classical search that also tries unsafe rules.
 
-`SLOW_TAC thms` safely saturates the state and then searches the first open
-goal. Unlike `FAST_TAC`, it retains unsafe-rule alternatives even when an
-instantiating rule is applicable. This can find proofs hidden by the fast
-cascade, at the cost of a larger search. Dynamic pruning discards choices
-that cannot affect remaining goals. There is no numeric depth or node
-bound, so search can diverge.
+`SLOW_TAC thms` is [`classicalLib.FAST_TAC`](#classicalLib.FAST_TAC) with
+the step of [`classicalLib.SLOW_STEP_TAC`](#classicalLib.SLOW_STEP_TAC):
+unsafe-rule alternatives stay available after instantiating ones. This can
+find proofs that `FAST_TAC` misses, at the cost of a larger search.
 
-The theorem list modifies the current classical rule set for this call.
-The markers `SIntro`, `Intro`, `SElim`, `Elim`, `SDest`, `Dest` and `Del`
-add or remove rules. Every unmarked theorem is inserted as an assumption
-before search starts. Content-bearing generic simplifier wrappers are
-unwrapped and inserted; inert generic controls are ignored. Changes are
-local to the call.
-
-This tactic succeeds only with a complete proof; it never returns residual
-goals.
+Rule markers in `thms` change the claset for this call only; the other
+theorems are facts, inserted as assumptions or, if implications, used as
+unsafe destruction rules (see [`clasetLib`](#clasetLib)).
 
 ### Failure
 
-Fails if the search is exhausted without a proof, or if a found proof
-cannot be replayed. It can diverge rather than fail. Malformed extra rules
-can also cause failure during marker processing.
+Fails if the search finds no proof; it may diverge instead. A proof whose
+kernel replay fails is discarded and the search continues. Also fails if a
+marked rule is ill-formed or `thms` contains a marker the classical tactics
+do not accept.
 
 ### Example
 

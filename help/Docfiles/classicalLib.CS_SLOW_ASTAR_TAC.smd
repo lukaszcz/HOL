@@ -7,21 +7,16 @@ classicalLib.CS_SLOW_ASTAR_TAC : clasetLib.claset -> NTactical.ntactic
 
 ------------------------------------------------------------------------
 
-Constructs the claset-explicit form of `SLOW_ASTAR_TAC`.
+Claset-explicit form of `SLOW_ASTAR_TAC`.
 
-`CS_SLOW_ASTAR_TAC cs` safely saturates the whole state, then expands the
-first goal in A-star solve-completely search. It retains unsafe-rule
-alternatives after instantiating alternatives. State cost is
-`goal size + 5 * search level`; the weight 5 is fixed.
-`clasetSearch.node_limit`, initially 100000, limits expanded states.
-
-This interface takes `cs` directly, exposes its result sequence, and does
-not process theorem-list markers.
+`CS_SLOW_ASTAR_TAC cs` runs the search of
+[`classicalLib.SLOW_ASTAR_TAC`](#classicalLib.SLOW_ASTAR_TAC) with the
+claset `cs`. It takes no theorem list, and returns every result as an
+`NTactical.ntactic`, where `SLOW_ASTAR_TAC` keeps only the first.
 
 ### Failure
 
-Produces no result on frontier exhaustion or when the expansion limit is
-reached without a complete proof. Replay failure is an error.
+Returns no result where `SLOW_ASTAR_TAC` would fail.
 
 ### Example
 

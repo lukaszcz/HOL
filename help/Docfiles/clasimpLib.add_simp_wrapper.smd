@@ -9,27 +9,19 @@ clasimpLib.add_simp_wrapper :
 
 ------------------------------------------------------------------------
 
-Adds assumption-aware full simplification as an unsafe classical wrapper.
+Adds simplification as an unsafe classical wrapper.
 
-`add_simp_wrapper ss controls cs` returns `cs` with a wrapper named
-`"asm_full_simp_tac"`. Around an unsafe classical step, the wrapper offers
-a changed full-simplification transition using `ss` and `controls`, followed
-by the original step's transitions. Controls include `markerLib.Excl`
-and `Cong`, and `simpLib.SF`, `Split` and `ExclX`. Search can therefore
-simplify at unsafe choice points without losing the unsimplified
-alternatives.
-
-The operation does not change `cs`, `ss`, or the global claset. Adding a
-wrapper with the same name replaces the existing wrapper in the returned
-claset.
-
-Safe-only tactics do not consult unsafe wrappers. In particular, this
-wrapper is inert under `CS_CLARIFY_TAC`.
+`add_simp_wrapper ss thms cs` returns `cs` with the unsafe wrapper
+`"asm_full_simp_tac"`, replacing any wrapper of that name. Around each
+unsafe step of a classical search, the wrapper offers the goal simplified
+with its assumptions by `ss` and `thms` (rewrites and simplifier controls,
+as in a `SIMP_TAC` theorem list) as a first alternative, if that changes
+the goal, followed by the step's own alternatives. Safe steps, and so
+`SAFE_TAC` and `CLARIFY_TAC`, do not use unsafe wrappers.
 
 ### Failure
 
-Construction does not fail. The installed simplification alternative is
-absent when simplification leaves the goal unchanged.
+Never fails.
 
 ### Example
 

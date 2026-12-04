@@ -9,24 +9,25 @@ clasimpLib.CLARSIMP_TAC : thm list -> tactic
 
 Combines safe simplification with non-branching classical reasoning.
 
-`CLARSIMP_TAC thms` first performs safe, assumption-aware full
-simplification with the current clasimpset. It then repeatedly clarifies
-each residual goal, with safe simplification available as a safe wrapper.
-The tactic can succeed with residual goals, but only when the goal state
-changes.
+`CLARSIMP_TAC thms` simplifies the goal with its assumptions using the
+clasimpset of [`clasimpLib.AUTO_TAC`](#clasimpLib.AUTO_TAC), finishing
+with its safe solvers, and then clarifies the result as
+`classicalLib.CLARIFY_TAC` does, with the same simplification as a safe
+wrapper. It may leave goals. Clarification never splits a goal, but the
+case splitter in the clasimpset can.
 
-Clarification normally avoids branching. Nevertheless, a premise splitter
-in the simpset can split a subgoal during simplification. The standard
-clasimpset contains `simpLib.split_ss`, so `CLARSIMP_TAC` does not promise
-to preserve a single subgoal.
-
-Unmarked theorems are inserted as assumptions. Explicit classical markers,
-`Simp`, `Iff`, and generic simplifier controls configure only this call.
+Rule markers in `thms` change the claset for this call; `Simp th` and
+`Iff th` add a rewrite, or an `[iff]` declaration, for this call;
+simplifier controls such as `Once`, `Excl`, `Cong` and `simpLib.Split`
+are passed to the simplifier; every other theorem is inserted as an
+assumption. See
+[`clasetLib`](#clasetLib).
 
 ### Failure
 
-Fails if simplification and clarification together leave the goal
-unchanged. Malformed marked rules can also fail during argument processing.
+Fails if the call leaves the goal unchanged, up to alpha conversion.
+Also fails if a marked rule is ill-formed or `thms` contains a marker the
+clasimp tactics do not accept.
 
 ### Example
 

@@ -9,27 +9,19 @@ clasimpLib.add_safe_simp_wrapper :
 
 ------------------------------------------------------------------------
 
-Adds safe assumption-aware full simplification as a safe wrapper.
+Adds simplification as a safe classical wrapper.
 
-`add_safe_simp_wrapper ss controls cs` returns `cs` with a wrapper named
-`"safe_asm_full_simp_tac"`. The wrapper first runs the wrapped safe
-classical step. Only when that step has no result does it offer a changed
-safe-simplification transition using `ss` and `controls`. Controls
-include `markerLib.Excl` and `Cong`, and `simpLib.SF`, `Split` and
-`ExclX`.
-
-Safe mode selects the safe final-solver list for the residual goal. It
-does not change rewriting: conditional-rewrite side conditions still use
-the unsafe solver list, and loopers still run.
-
-The operation does not change `cs`, `ss`, or the global claset. Adding a
-wrapper with the same name replaces the existing wrapper in the returned
-claset.
+`add_safe_simp_wrapper ss thms cs` returns `cs` with the safe wrapper
+`"safe_asm_full_simp_tac"`, replacing any wrapper of that name. When a
+safe step has no result, the wrapper simplifies the goal with its
+assumptions by `ss` and `thms` (rewrites and simplifier controls, as in a
+`SIMP_TAC` theorem list), if that changes the goal. The simplification
+finishes with the simpset's safe solvers instead of its unsafe ones;
+side conditions of conditional rewrites still use the unsafe solvers.
 
 ### Failure
 
-Construction does not fail. The wrapper has no result when neither the
-wrapped step nor safe simplification changes the goal.
+Never fails.
 
 ### Example
 

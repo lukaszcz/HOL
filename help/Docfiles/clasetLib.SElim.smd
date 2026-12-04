@@ -9,30 +9,23 @@ clasetLib.SElim : thm -> thm
 
 Marks a theorem as a safe elimination rule for one tactic invocation.
 
-`SElim th` is logically equivalent to `th`, but carries a classical-rule
-marker. A tactic consuming it adds `th` to a temporary rule set as a safe
-elimination rule. An elimination rule uses its major premise to match an
-assumption and its conclusion to match the goal; its remaining premises
-become subgoals.
-
-The modification is discarded after the tactic call. The argument-free
-`[selim]` theorem attribute registers the same classification persistently.
-The plain `[elim]` attribute and `Elim` marker instead classify a rule as
-unsafe.
+In the theorem list of a classical, tableau, clasimp or Aesop tactic,
+`SElim th` adds `th` to that call's claset as a safe elimination rule: its
+major (first) premise is matched against an assumption, its conclusion
+against the goal, and its remaining premises become subgoals. The
+persistent counterpart is the `[selim]` attribute. Attributes, and the
+treatment of unmarked theorems, are described in [`clasetLib`](#clasetLib).
 
 ### Failure
 
 Constructing `SElim th` does not validate the rule. A tactic that consumes
-the marker may fail if `th` has no suitable major premise or cannot be
-converted to elimination-rule form.
+the marker fails if `th` cannot be converted to elimination-rule form.
 
 ### Example
 
 ``` hol4
-classicalLib.SAFE_TAC [clasetLib.SElim my_elim_rule]
+classicalLib.SAFE_TAC [clasetLib.SElim my_rule]
 ```
-
-The marked `my_elim_rule` is available only during this call.
 
 ### See also
 
@@ -42,6 +35,4 @@ The marked `my_elim_rule` is available only during this call.
 [`clasetLib.SDest`](#clasetLib.SDest),
 [`clasetLib.Del`](#clasetLib.Del),
 [`classicalLib.SAFE_TAC`](#classicalLib.SAFE_TAC),
-[`classicalLib.CLARIFY_TAC`](#classicalLib.CLARIFY_TAC),
-[`classicalLib.SAFE_STEP_TAC`](#classicalLib.SAFE_STEP_TAC),
-[`classicalLib.CLARIFY_STEP_TAC`](#classicalLib.CLARIFY_STEP_TAC)
+[`classicalLib.CLARIFY_TAC`](#classicalLib.CLARIFY_TAC)

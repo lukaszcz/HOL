@@ -7,22 +7,16 @@ tableauLib.depth_limit : int ref
 
 ------------------------------------------------------------------------
 
-Controls the largest tableau resource bound tried by `BLAST_TAC`.
+The largest tableau resource bound `BLAST_TAC` tries.
 
-The initial value is 20. `BLAST_TAC` reads the reference when the tactic is
-applied and, after preprocessing, searches bounds from 0 through the
-current value. A negative value makes `BLAST_TAC` fail outright without
-invoking the tableau engine. Use 0 for the minimal single-depth run.
-`BLAST_DEPTH_TAC` and `tryIt` use their explicit arguments and do not
-consult this reference.
-
-The bound is not a timeout or literal formula depth. There is no automatic
-time limit.
+The initial value is 20. `BLAST_TAC` reads the reference when it is
+applied and searches the bounds from 0 up to its value; with a negative
+value it fails without searching. `BLAST_DEPTH_TAC`, `CS_BLAST_DEPTH_TAC`
+and `tryIt` take an explicit bound instead.
 
 ### Failure
 
-Assigning the reference cannot fail. A value too small for a goal can make
-`BLAST_TAC` fail to find a tableau proof.
+Never fails.
 
 ### Example
 

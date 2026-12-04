@@ -9,30 +9,25 @@ clasetLib.Elim : thm -> thm
 
 Marks a theorem as an unsafe elimination rule for one tactic invocation.
 
-`Elim th` is logically equivalent to `th`, but a classical tactic recognizes
-its marker and adds `th` to the call's temporary rule set. An elimination
-rule matches its major premise against an assumption and its conclusion
-against the goal. It is classified as unsafe for proof search.
-
-The safe classical tactics do not apply unsafe rules. Use `SElim th` to make a
-rule available to `SAFE_TAC`, `CLARIFY_TAC`, and their safe step variants.
-The `[elim]` theorem attribute persistently registers an unsafe elimination
-rule and optionally accepts an Aesop success percentage, as in
-`[elim=75]`; `[selim]` registers a safe one.
+In the theorem list of a classical, tableau, clasimp or Aesop tactic,
+`Elim th` adds `th` to that call's claset as an unsafe elimination rule:
+its major (first) premise is matched against an assumption, its conclusion
+against the goal, and its remaining premises become subgoals. The safe
+tactics (`SAFE_TAC`, `CLARIFY_TAC`, their step forms, `CLARSIMP_TAC`,
+`AESOP_SAFE_TAC`) do not apply unsafe rules; use `SElim th` for them. The
+persistent counterpart is the `[elim]` attribute, optionally with an Aesop
+success percentage as in `[elim=75]`. Attributes, and the treatment of
+unmarked theorems, are described in [`clasetLib`](#clasetLib).
 
 ### Failure
 
 Constructing `Elim th` does not validate the rule. A tactic that consumes
-the marker may fail if `th` has no suitable major premise or cannot be
-converted to elimination-rule form.
+the marker fails if `th` cannot be converted to elimination-rule form.
 
 ### Example
 
-This accepts `my_elim` into the temporary rule set but does not make it a
-safe rule:
-
 ``` hol4
-classicalLib.SAFE_TAC [clasetLib.Elim my_elim]
+classicalLib.FAST_TAC [clasetLib.Elim my_rule]
 ```
 
 ### See also
@@ -42,7 +37,5 @@ classicalLib.SAFE_TAC [clasetLib.Elim my_elim]
 [`clasetLib.Intro`](#clasetLib.Intro),
 [`clasetLib.Dest`](#clasetLib.Dest),
 [`clasetLib.Del`](#clasetLib.Del),
-[`classicalLib.SAFE_TAC`](#classicalLib.SAFE_TAC),
-[`classicalLib.CLARIFY_TAC`](#classicalLib.CLARIFY_TAC),
-[`classicalLib.SAFE_STEP_TAC`](#classicalLib.SAFE_STEP_TAC),
-[`classicalLib.CLARIFY_STEP_TAC`](#classicalLib.CLARIFY_STEP_TAC)
+[`classicalLib.FAST_TAC`](#classicalLib.FAST_TAC),
+[`classicalLib.BEST_TAC`](#classicalLib.BEST_TAC)

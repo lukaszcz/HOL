@@ -7,20 +7,16 @@ classicalLib.CS_BEST_TAC : clasetLib.claset -> NTactical.ntactic
 
 ------------------------------------------------------------------------
 
-Constructs the claset-explicit form of `BEST_TAC`.
+Claset-explicit form of `BEST_TAC`.
 
-`CS_BEST_TAC cs` performs solve-completely best-first search. It safely
-saturates the whole state, then expands the first goal with the fast
-instantiating or unsafe cascade. States use total normalized goal size.
-`clasetSearch.node_limit`, initially 100000, limits expanded states.
-
-This programmatic interface uses `cs` directly, exposes the result
-sequence, and does not process theorem-list markers.
+`CS_BEST_TAC cs` runs the search of
+[`classicalLib.BEST_TAC`](#classicalLib.BEST_TAC) with the claset `cs`.
+It takes no theorem list, and returns every result as an
+`NTactical.ntactic`, where `BEST_TAC` keeps only the first.
 
 ### Failure
 
-Produces no result on frontier exhaustion or when the expansion limit is
-reached without a complete proof. Replay failure is reported as an error.
+Returns no result where `BEST_TAC` would fail.
 
 ### Example
 

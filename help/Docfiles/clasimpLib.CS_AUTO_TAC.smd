@@ -9,21 +9,16 @@ clasimpLib.CS_AUTO_TAC :
 
 ------------------------------------------------------------------------
 
-Constructs the claset- and simpset-explicit form of `AUTO_DEPTH_TAC`.
+Claset- and simpset-explicit form of `AUTO_DEPTH_TAC`.
 
-`CS_AUTO_TAC bounds cs ss` runs the auto pipeline using exactly `cs` and
-`ss`. It does not read the current claset or clasimpset and has no theorem
-list to process. The supplied simpset is still used for assumption-aware
-full simplification and as the search wrappers' simplifier.
-
-The tactic may leave residual goals, but succeeds only if the goal state
-changes. The caller is responsible for adding any splitter, conditional
-depth, safe solvers, temporary rules, or inserted facts wanted in the
-explicit context.
+`CS_AUTO_TAC bounds cs ss` runs the pipeline of
+[`clasimpLib.AUTO_DEPTH_TAC`](#clasimpLib.AUTO_DEPTH_TAC) with the claset
+`cs` and the simpset `ss` in place of the context's claset and clasimpset.
+It takes no theorem list.
 
 ### Failure
 
-Fails when its complete pass leaves the goal unchanged.
+Fails if the call leaves the goal unchanged.
 
 ### Example
 

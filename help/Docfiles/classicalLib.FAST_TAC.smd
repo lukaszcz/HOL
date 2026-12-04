@@ -9,28 +9,24 @@ classicalLib.FAST_TAC : thm list -> tactic
 
 Solves a goal by depth-first classical search.
 
-`FAST_TAC thms` repeatedly saturates the state with safe reasoning, then
-searches the first open goal. It tries instantiating rules before unsafe
-rules and commits to the instantiating family whenever that family has a
-candidate. Search uses dynamic pruning when choices made while solving one
-goal cannot affect the remaining goals. It has no numeric depth or node
-bound and can therefore diverge.
+`FAST_TAC thms` searches depth-first with the step of
+[`classicalLib.STEP_TAC`](#classicalLib.STEP_TAC), expanding the first goal
+that does not depend on an unresolved unknown (or the first goal, if all
+do). Once a goal is solved, its remaining alternatives are discarded if
+they cannot affect the other goals, and a state that repeats one of its
+ancestors is dropped. There is no depth or node bound,
+so the search can diverge. The tactic succeeds only with a complete proof.
 
-The theorem list modifies the current classical rule set for this call.
-The markers `SIntro`, `Intro`, `SElim`, `Elim`, `SDest`, `Dest` and `Del`
-add or remove rules. Every unmarked theorem is inserted as an assumption
-before search starts. Content-bearing generic simplifier wrappers such as
-`Once th` are unwrapped and inserted; inert controls such as `Cong`, `Excl`
-and `SF` are ignored. No change survives the call.
-
-Unlike `SAFE_TAC`, this is a solve-completely tactic: a successful result
-has no residual goals.
+Rule markers in `thms` change the claset for this call only; the other
+theorems are facts, inserted as assumptions or, if implications, used as
+unsafe destruction rules (see [`clasetLib`](#clasetLib)).
 
 ### Failure
 
-Fails if depth-first search does not find and replay a complete proof.
-Search may diverge instead of failing. Malformed extra rules can also fail
-while the theorem list is processed.
+Fails if the search finds no proof; it may diverge instead. A proof whose
+kernel replay fails is discarded and the search continues. Also fails if a
+marked rule is ill-formed or `thms` contains a marker the classical tactics
+do not accept.
 
 ### Example
 

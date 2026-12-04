@@ -8,28 +8,19 @@ linarithData.remove_arith_split : string -> unit
 
 ------------------------------------------------------------------------
 
-Remove persistent linarith facts or operator-splitting rules.
+Removes a declaration from the `[arith]` or `[arith_split]` set.
 
-Each function records and immediately applies a persistent `REMOVE` delta
-for its corresponding theorem set. The removal is inherited by child
-theories and remains effective when declarations are reloaded. Names may
-use database form `Theory.name`; kernel form `Theory$name` is also
-recognised, and an unqualified `name` is resolved against the theory the
-call is made in. That resolution happens where the call is written, so
-the recorded delta designates the same declaration in every descendant
-theory that replays it. Removing an absent, valid name is harmless. The
-`[arith]` and `[arith_split]` sets are independent.
-
-Both sets hold user declarations only. The operator-splitting rules a
-linarith instance supplies through its `pre_split` field are built in,
-do not belong to the `[arith_split]` set, and cannot be removed.
+`remove_arith name` removes the `[arith]` declaration `name` from the
+current theory onwards, persistently: descendant theories inherit the
+removal. `remove_arith_split` does the same for `[arith_split]`. The name
+may be bare (resolved in the current theory), `Thy.name` or `Thy$name`.
+Removing a name that is not declared does nothing. The splitting rules
+supplied by registered instances are not in the `[arith_split]` set and
+cannot be removed.
 
 ### Failure
 
-Fails if a supplied `Theory.name` database name cannot be parsed, in
-particular if it carries more than one dot. A string in `Theory$name`
-kernel form is used directly as a table key. Removing an absent name does
-not fail.
+Fails if `name` contains more than one `.` and no `$`.
 
 ### Example
 
