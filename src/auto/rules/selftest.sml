@@ -71,6 +71,19 @@ fun replay_reserved_removals () =
 
 val _ = replay_reserved_removals ()
 
+(* Ill-formed rules given before the first demand: each call refuses its
+   rule itself rather than leaving it in the deferred update queue. *)
+val illformed_elim_spec = {kind = clasetRules.Elim, safe = true, prio = NONE}
+fun raises f = (f (); false) handle HOL_ERR _ => true
+val unforced_illformed_refusals =
+  [raises (fn () =>
+     temp_add_rule illformed_elim_spec ("illformed-temp", boolTheory.TRUTH)),
+   raises (fn () =>
+     augment_claset
+       (add_rule illformed_elim_spec ("illformed-augment", boolTheory.TRUTH))),
+   raises (fn () =>
+     augment_claset (add_selims [("illformed-selims", boolTheory.TRUTH)]))]
+
 fun same_seed_spec
   ({kind = kind1, safe = safe1, prio = prio1} : rulespec)
   ({kind = kind2, safe = safe2, prio = prio2} : rulespec) =
@@ -2540,6 +2553,67 @@ val _ =
                 (the_claset ()))
        end)
 
+(* Whether [parts] occur in [text] in this order. *)
+fun occur_in_order text parts =
+  let
+    fun from _ [] = true
+      | from rest (part :: parts) =
+          let val (_, found) = Substring.position part rest
+          in
+            not (Substring.isEmpty found) andalso
+            from (Substring.triml (size part) found) parts
+          end
+  in
+    from (Substring.full text) parts
+  end
+
+val _ =
+  test
+    ("pp_claset prints forward and normalisation rules in their sections",
+     fn () =>
+       let
+         fun spec kind safe = {kind = kind, safe = safe, prio = NONE}
+         val cs =
+           List.foldl
+             (fn ((kind, safe, rule), cs) => add_rule (spec kind safe) rule cs)
+             empty_cs
+             [(clasetRules.Intro, true, ("pp-sintro", state_rule)),
+              (clasetRules.Forward, true,
+               ("pp-safe-forward", state_export_rule)),
+              (clasetRules.Forward, false,
+               ("pp-unsafe-forward", state_intro_rule)),
+              (clasetRules.Norm, false, ("pp-norm", state_norm_rule))]
+       in
+         occur_in_order (PP.pp_to_string 78 pp_claset cs)
+           ["Safe introduction rules:", "[pp-sintro]",
+            "Safe forward rules:", "[pp-safe-forward]",
+            "Unsafe forward rules:", "[pp-unsafe-forward]",
+            "Normalisation rules:", "[pp-norm]", "Safe wrappers:"]
+       end)
+
+val _ =
+  test
+    ("export_rule accepts the Thy$Name spelling of a rule name",
+     fn () =>
+       let
+         val name = "claset_state_export_key"
+         val (a, b, c) =
+           (mk_var ("export_key_a", bool), mk_var ("export_key_b", bool),
+            mk_var ("export_key_c", bool))
+         val rule =
+           DISCH a (DISCH b (DISCH c
+             (CONJ (ASSUME c) (CONJ (ASSUME b) (ASSUME a)))))
+         val _ = boolLib.save_thm (name, rule)
+         val key = persistent_rule_name name
+         val warnings =
+           capture_warnings (fn () => export_rule state_spec key)
+         val exported = has_named_rule key (the_claset ())
+         val _ = delrule key
+       in
+         null warnings andalso exported andalso
+         not (has_named_rule key (the_claset ()))
+       end)
+
 val _ =
   test
     ("claset unsafe attributes reject invalid priorities cleanly",
@@ -3235,6 +3309,16 @@ val _ =
      fn () =>
        warned_per_call unforced_reserved_deletions andalso
        has_reserved_rules (the_claset ()))
+
+val _ =
+  test
+    ("an ill-formed rule given before the first demand fails at its call",
+     fn () =>
+       List.all Lib.I unforced_illformed_refusals andalso
+       not (raises (fn () => ignore (the_claset ()))) andalso
+       not (List.exists
+              (fn name => has_named_rule name (the_claset ()))
+              ["illformed-temp", "illformed-augment", "illformed-selims"]))
 
 val _ =
   test

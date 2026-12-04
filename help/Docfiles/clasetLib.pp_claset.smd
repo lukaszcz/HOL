@@ -9,12 +9,12 @@ clasetLib.pp_claset : clasetLib.claset Parse.pprinter
 
 Pretty-prints a claset.
 
-`pp_claset cs` prints the introduction, elimination and destruction rules
-of `cs`, in sections by classification (safe before unsafe), each rule as
-its name in brackets followed by its theorem, and then the names of the
-safe and unsafe wrappers. The rules are in
-[`clasetLib.rules_of`](#clasetLib.rules_of) order. Forward and
-normalisation rules are not printed.
+`pp_claset cs` prints the rules of `cs` in sections by classification:
+the safe introduction, elimination, destruction and forward rules, the
+unsafe ones in the same order, and then the normalisation rules. Each
+rule is printed as its name in brackets followed by its theorem, and the
+names of the safe and unsafe wrappers follow the rules. Within a section
+the rules are in [`clasetLib.rules_of`](#clasetLib.rules_of) order.
 
 ### Failure
 

@@ -185,7 +185,8 @@ sig
      current theory here, where the retraction is written, so that the
      REMOVE delta recorded designates the same entry in every
      descendant theory that replays it.  Removing an absent key is a
-     no-op; a string that spells no key at all is an error. *)
+     no-op; a name with no "$" and more than one "." spells no key and
+     is an error. *)
   val remove_arith : string -> unit
   val remove_arith_split : string -> unit
 

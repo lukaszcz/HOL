@@ -245,8 +245,11 @@ fun add_decl_by extend decl
         CS {decls = decls', wrappers = wrappers, distinct = distinct,
             index = add_decl new_decl index}
 
-fun add_rule_by extend spec named_th cs =
-  add_decl_by extend (make_rule_decl spec named_th) cs
+(* The declaration is made when the rule is given, before any claset, so
+   an ill-formed rule is refused by the call that names it even when the
+   global claset defers the update to its first demand. *)
+fun add_rule_by extend spec named_th =
+  add_decl_by extend (make_rule_decl spec named_th)
 
 val add_rule = add_rule_by extend_decl
 
@@ -477,8 +480,9 @@ fun distinct_brl ({tag = {weight, index}, rule, ...} : aentry) =
   ({weight = weight, index = 2 * index + 1},
    (true, #1 (#rl (#info rule))))
 
-fun add_rules spec rules cs =
-  List.foldl (fn (rule, acc) => add_rule spec rule acc) cs rules
+fun add_rules spec rules =
+  let val additions = map (add_rule spec) rules
+  in fn cs => List.foldl (fn (add, acc) => add acc) cs additions end
 
 val add_sintros = add_rules sintro_spec
 val add_intros = add_rules intro_spec
@@ -594,8 +598,9 @@ fun pp_claset0
   let
     open Portable smpp
 
+    fun has_kind kind (decl : decl) = #kind (#spec decl) = kind
     fun has_spec safe kind (decl : decl) =
-      #safe (#spec decl) = safe andalso #kind (#spec decl) = kind
+      #safe (#spec decl) = safe andalso has_kind kind decl
 
     val ordered = dest_decls decls
     fun decls_of safe kind = List.filter (has_spec safe kind) ordered
@@ -620,9 +625,13 @@ fun pp_claset0
         [("Safe introduction rules", decls_of true Intro),
          ("Safe elimination rules", decls_of true Elim),
          ("Safe destruction rules", decls_of true Dest),
+         ("Safe forward rules", decls_of true Forward),
          ("Unsafe introduction rules", decls_of false Intro),
          ("Unsafe elimination rules", decls_of false Elim),
-         ("Unsafe destruction rules", decls_of false Dest)]
+         ("Unsafe destruction rules", decls_of false Dest),
+         ("Unsafe forward rules", decls_of false Forward),
+         (* A normalisation rule is neither safe nor unsafe. *)
+         ("Normalisation rules", List.filter (has_kind Norm) ordered)]
     val wrapper_sections =
       [("Safe wrappers", safe_wrappers),
        ("Unsafe wrappers", unsafe_wrappers)]
@@ -806,17 +815,27 @@ fun live_owned cs owned =
 
 fun persistent_name name = KernelSig.name_toString name
 
+(* The theorem a user-written rule name denotes.  A name containing "$"
+   is a "Thy$Name" key, split at its first "$" because theory names
+   cannot contain "$"; a bare or "Thy.Name" source name is read by
+   ThmSetData.toKName, which raises on any other spelling. *)
+fun rule_kname s =
+  let val (thy, rest) = Substring.position "$" (Substring.full s)
+  in
+    if Substring.isEmpty rest then ThmSetData.toKName s
+    else
+      {Thy = Substring.string thy,
+       Name = Substring.string (Substring.triml 1 rest)}
+  end
+
 (* Every theorem-set table spells its keys the same way, so normalise a
-   user-written name to that spelling: a bare or "Thy.Name" source name
-   becomes the "Thy$Name" key.  A name containing "$" is already a key,
-   because theory names cannot contain "$", and a name ThmSetData.toKName
-   rejects can spell no key at all; both come back unchanged, leaving
-   each table to decide whether a name denoting nothing is a silent
-   no-op (remove_named_rule, which tries the source spelling too) or an
-   error worth telling the user about (thmTable.remove). *)
+   user-written name to that spelling, the "Thy$Name" key.  A name that
+   can spell no key comes back unchanged, leaving each table to decide
+   whether a name denoting nothing is a silent no-op (remove_named_rule,
+   which tries the source spelling too) or an error worth telling the
+   user about (thmTable.remove). *)
 fun normalise_rule_name s =
-    if String.isSubstring "$" s then s
-    else (persistent_name (ThmSetData.toKName s) handle HOL_ERR _ => s)
+    persistent_name (rule_kname s) handle HOL_ERR _ => s
 
 (* Remove a user-named rule under both its key and its source spelling:
    claset-local names (markers, TypeBase handles, with_claset rules) are
@@ -1296,8 +1315,7 @@ val _ = register_tyinfo_contribution
 
 fun export_rule spec name =
   let
-    val thname = ThmSetData.toKName name
-    val delta = ADD (look_up {name = thname, spec = spec})
+    val delta = ADD (look_up {name = rule_kname name, spec = spec})
   in
     #record_delta adresult delta;
     #update_global_value adresult (apply_to_global delta)

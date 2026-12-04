@@ -31,7 +31,10 @@ rule is added.
 ### Failure
 
 Fails if `th` cannot be put in the form its kind requires, for example an
-elimination, destruction or forward rule without a premise. `prio` is not
+elimination, destruction or forward rule without a premise. The check is
+made when `add_rule` is applied to `spec` and `(name, th)`, before it is
+given a claset, so `augment_claset (add_rule spec (name, th))` fails at
+that call. `prio` is not
 checked here: Aesop rejects an unsafe percentage outside 1 to 100 when it
 uses the rule.
 

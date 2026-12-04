@@ -10,7 +10,8 @@ clasetLib.export_rule : clasetLib.rulespec -> string -> unit
 Declares a stored theorem as a classical rule, persistently.
 
 `export_rule spec name` looks up the theorem `name`, given as
-`"Thy.Name"` or as a bare name in the current theory, adds it to the
+`"Thy.Name"`, `"Thy$Name"` or as a bare name in the current theory,
+adds it to the
 global claset under the classification `spec` (see
 [`clasetLib.add_rule`](#clasetLib.add_rule)), and records the declaration
 in the current theory, so that descendant theories inherit it. The rule is
@@ -20,10 +21,10 @@ see [`clasetLib`](#clasetLib).
 
 ### Failure
 
-Fails if `name` contains more than one `.`. A name that denotes no stored
-theorem, or a theorem that is ill-formed for its classification, is
-dropped with a warning; a duplicate is ignored with a warning, as by
-[`clasetLib.add_rule`](#clasetLib.add_rule).
+Fails if `name` contains no `$` and more than one `.`. A name that
+denotes no stored theorem, or a theorem that is ill-formed for its
+classification, is dropped with a warning; a duplicate is ignored with a
+warning, as by [`clasetLib.add_rule`](#clasetLib.add_rule).
 
 ### Example
 
