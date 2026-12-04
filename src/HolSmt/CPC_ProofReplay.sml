@@ -4107,6 +4107,70 @@ local
         (Thm.concl instantiated)
     in retain_producer_conclusion template operands target instantiated end
 
+  (* The instance of [law] whose conclusion is [target].  Matching binds
+     each variable of the law to an operand object of the target: a
+     repeated variable compares one object with itself, and INST shares
+     the objects, so no operand is traversed.  The redexes match returns
+     are already at the target's types. *)
+  fun law_instance law target =
+    let val (terms, types) = Term.match_term (Thm.concl law) target
+    in Thm.INST terms (Thm.INST_TYPE types law) end
+
+  (* Implication laws of the Boolean rewrites, specialised once *)
+  val imp_clauses = Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.IMP_CLAUSES)
+  val true_implies_law = List.nth (imp_clauses, 0)  (* (T ==> t) = t *)
+  val implies_true_law = List.nth (imp_clauses, 1)  (* (t ==> T) = T *)
+  val implies_false_law = List.nth (imp_clauses, 4)  (* (t ==> F) = ~t *)
+
+  (* [target], with each distinct operand object that is not an atom
+     abstracted to a fresh variable, proved by [prove] and instantiated
+     back.  The walk stops at the operands, so [prove] sees only the
+     rule's own shell around them, whatever their unfolded size.  The
+     shell can have as many operands as a premise has conjuncts: plain
+     INST keeps the instance linear in it, where observed_inst proves
+     each shell node again.  With only atoms, [prove] gets [target]. *)
+  fun schematic prove operands target =
+    case List.filter
+        (fn operand => not (Term.is_var operand orelse Term.is_const operand))
+        operands of
+      [] => prove target
+    | compound =>
+        let
+          val variables = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_bucket 4, initial = 7,
+             ceiling = 4093}
+          fun add (operand, instances) =
+            if Option.isSome (SmtPointerTable.lookup variables operand)
+            then instances
+            else
+              let val variable = Term.genvar (Term.type_of operand) in
+                SmtPointerTable.insert variables operand variable;
+                {redex = variable, residue = operand} :: instances
+              end
+          val instances = List.foldl add [] compound
+          fun abstract term =
+            case SmtPointerTable.lookup variables term of
+              SOME variable => variable
+            | NONE =>
+                if Term.is_comb term then
+                  let
+                    val (operator, operand) = Term.dest_comb term
+                    val operator' = abstract operator
+                    val operand' = abstract operand
+                  in
+                    if Portable.pointer_eq (operator, operator') andalso
+                       Portable.pointer_eq (operand, operand')
+                    then term
+                    else Term.mk_comb (operator', operand')
+                  end
+                else term
+        in Thm.INST instances (prove (abstract target)) end
+
+  (* [target] from [premise], by a tautology over the premise's operands *)
+  fun schematic_consequence operands premise target =
+    Thm.MP (schematic tautLib.TAUT_PROVE operands
+      (boolSyntax.mk_imp (Thm.concl premise, target))) premise
+
   (* Congruence owns an application spine, not the bodies of its operands.
      Canonical parser constructors are only candidates: the same checked
      template bridge verifies their exact opaque child occurrences. *)
@@ -4309,18 +4373,16 @@ local
              boolSyntax.mk_neg variable))
         in observed_inst [{redex = variable, residue = p}] law end
     | ("bool-impl-false1", [p]) =>
-        Tactical.TAC_PROOF
-          (([], boolSyntax.mk_eq
-            (boolSyntax.mk_imp (p, boolSyntax.F), boolSyntax.mk_neg p)),
-           bossLib.SIMP_TAC boolSimps.bool_ss [])
+        law_instance implies_false_law (boolSyntax.mk_eq
+          (boolSyntax.mk_imp (p, boolSyntax.F), boolSyntax.mk_neg p))
     | ("bool-impl-true1", [p]) =>
-        tautology name (boolSyntax.mk_eq
+        law_instance implies_true_law (boolSyntax.mk_eq
           (boolSyntax.mk_imp (p, boolSyntax.T), boolSyntax.T))
     | ("bool-impl-true2", [p]) =>
-        tautology name (boolSyntax.mk_eq
+        law_instance true_implies_law (boolSyntax.mk_eq
           (boolSyntax.mk_imp (boolSyntax.T, p), p))
     | ("bool-eq-nrefl", [p]) =>
-        tautology name (boolSyntax.mk_eq
+        law_instance HolSmtTheory.polarity_eq_neg (boolSyntax.mk_eq
           (boolSyntax.mk_eq (p, boolSyntax.mk_neg p), boolSyntax.F))
     | ("eq-symm", [left, right]) =>
         let
@@ -4344,11 +4406,11 @@ local
             (boolSyntax.mk_eq (left_right,right_left))
         in retain_producer_conclusion template operands target theorem end
     | ("bool-not-eq-elim2", [left, right]) =>
-        tautology name (boolSyntax.mk_eq
+        schematic (tautology name) [left, right] (boolSyntax.mk_eq
           (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)),
            boolSyntax.mk_eq (left, boolSyntax.mk_neg right)))
     | ("bool-not-eq-elim1", [left, right]) =>
-        tautology name (boolSyntax.mk_eq
+        schematic (tautology name) [left, right] (boolSyntax.mk_eq
           (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)),
            boolSyntax.mk_eq (boolSyntax.mk_neg left, right)))
     | ("str-lt-elim", [left, right]) =>
@@ -4387,18 +4449,21 @@ local
           fun disjuncts term =
             if Term.aconv term boolSyntax.F then []
             else boolSyntax.strip_disj term
-          val operands = disjuncts prefix @ [boolSyntax.mk_neg atom] @
-            disjuncts middle @ [atom] @ disjuncts suffix
+          val prefix = disjuncts prefix
+          val middle = disjuncts middle
+          val suffix = disjuncts suffix
         in
-          tautology name (boolSyntax.mk_eq
-            (boolSyntax.list_mk_disj operands, boolSyntax.T))
+          schematic (tautology name) (atom :: prefix @ middle @ suffix)
+            (boolSyntax.mk_eq (boolSyntax.list_mk_disj (prefix @
+               [boolSyntax.mk_neg atom] @ middle @ [atom] @ suffix),
+             boolSyntax.T))
         end
     | ("bool-or-de-morgan", [left, right, rest]) =>
         let
           val tail = if Term.aconv rest boolSyntax.F then right
             else boolSyntax.mk_disj (right, rest)
         in
-          tautology name (boolSyntax.mk_eq
+          schematic (tautology name) [left, right, rest] (boolSyntax.mk_eq
             (boolSyntax.mk_neg (boolSyntax.mk_disj (left, tail)),
              boolSyntax.mk_conj (boolSyntax.mk_neg left, boolSyntax.mk_neg tail)))
         end
@@ -4407,12 +4472,12 @@ local
           val tail = if Term.aconv rest boolSyntax.T then right
             else boolSyntax.mk_conj (right, rest)
         in
-          tautology name (boolSyntax.mk_eq
+          schematic (tautology name) [left, right, rest] (boolSyntax.mk_eq
             (boolSyntax.mk_neg (boolSyntax.mk_conj (left, tail)),
              boolSyntax.mk_disj (boolSyntax.mk_neg left, boolSyntax.mk_neg tail)))
         end
     | ("bool-implies-de-morgan", [left, right]) =>
-        tautology name (boolSyntax.mk_eq
+        schematic (tautology name) [left, right] (boolSyntax.mk_eq
           (boolSyntax.mk_neg (boolSyntax.mk_imp (left, right)),
            boolSyntax.mk_conj (left, boolSyntax.mk_neg right)))
     | ("distinct-binary-elim", [left, right]) =>
@@ -6307,8 +6372,17 @@ local
       in
         if keeps_true andalso Term.aconv premise_term boolSyntax.T
         then premise
-        else tautological_consequence premise
-          (clausal_clause rule premise_term)
+        else
+          let
+            val clause = clausal_clause rule premise_term
+            (* The clause was read from the arguments of the premise's
+               connective, below its negation if it has one. *)
+            val body = Option.getOpt
+              (Lib.total boolSyntax.dest_neg premise_term, premise_term)
+          in
+            schematic_consequence (#2 (boolSyntax.strip_comb body)) premise
+              clause
+          end
       end
 
     fun replay_equiv_elim rule contradiction conclusion prems =
@@ -6342,13 +6416,21 @@ local
   fun replay_not_implies_elim2 prems = replay_clausal_elimination
     CPC_SharedReplayPlan.NotImpliesElim2 prems
 
-  fun replay_implies_elim prems =
-    let
-      val premise = expect_one_premise "implies_elim" prems
-      val (antecedent, consequent) = boolSyntax.dest_imp (Thm.concl premise)
-      val law = Drule.ISPECL [antecedent, consequent]
-        boolTheory.IMP_DISJ_THM
-    in Thm.EQ_MP law premise end
+  (* |- (t1 ==> t2) = ~t1 \/ t2, instantiated at the premise's operands *)
+  local
+    val law = Drule.SPEC_ALL boolTheory.IMP_DISJ_THM
+    val (antecedent, consequent) =
+      boolSyntax.dest_imp (boolSyntax.lhs (Thm.concl law))
+  in
+    fun replay_implies_elim prems =
+      let
+        val premise = expect_one_premise "implies_elim" prems
+        val (left, right) = boolSyntax.dest_imp (Thm.concl premise)
+      in
+        Thm.EQ_MP (Thm.INST [{redex = antecedent, residue = left},
+          {redex = consequent, residue = right}] law) premise
+      end
+  end
 
   fun replay_factoring prems =
     let
@@ -7534,12 +7616,17 @@ local
         schematic_equivalence_clause ()
       else if String.isPrefix "cnf_xor_" name then
         schematic_xor_clause ()
-      else if String.isPrefix "cnf_ite_" name then
-        Tactical.TAC_PROOF (([], mk_disj_terms literals),
-          Tactical.THEN
-            (Tactic.COND_CASES_TAC,
-             tautLib.TAUT_TAC))
-      else tautology name (mk_disj_terms literals)
+      else
+        let
+          (* cnf_ite_* and cnf_implies_*: the clause is built from the
+             arguments of the operator of the rule's one argument. *)
+          val operands = #2 (boolSyntax.strip_comb (List.hd args))
+          fun prove_ite clause = Tactical.TAC_PROOF (([], clause),
+            Tactical.THEN (Tactic.COND_CASES_TAC, tautLib.TAUT_TAC))
+        in
+          schematic (if String.isPrefix "cnf_ite_" name then prove_ite
+            else tautology name) operands (mk_disj_terms literals)
+        end
     in (theorem, literals) end
 
   fun replay_cnf name args = #1 (replay_cnf_with_literals name args)
@@ -8369,17 +8456,23 @@ local
       prove_from_prems SmtArrayProve.array_prove prems target
     end
 
+  (* Conditional laws of the ite rewrites, specialised once *)
+  val cond_clauses = Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.COND_CLAUSES)
+  val cond_true_law = List.nth (cond_clauses, 0)
+  val cond_false_law = List.nth (cond_clauses, 1)
+  val cond_bool_clauses = Drule.CONJUNCTS boolTheory.COND_BOOL_CLAUSES
+  (* (if b then T else e) = b \/ e *)
+  val cond_then_true_law = Drule.SPEC_ALL (List.nth (cond_bool_clauses, 0))
+  (* (if b then F else e) = ~b /\ e *)
+  val cond_then_false_law = Drule.SPEC_ALL (List.nth (cond_bool_clauses, 2))
+
   fun replay_ite_not_cond args =
     case args of
       [condition, then_tm, else_tm] =>
         let val target = boolSyntax.mk_eq
           (boolSyntax.mk_cond (boolSyntax.mk_neg condition, then_tm, else_tm),
            boolSyntax.mk_cond (condition, else_tm, then_tm))
-        in
-          Tactical.TAC_PROOF (([], target),
-            Tactical.THEN (Tactic.BOOL_CASES_TAC condition,
-              bossLib.ASM_SIMP_TAC boolSimps.bool_ss []))
-        end
+        in law_instance HolSmtTheory.COND_NEG target end
     | _ => raise ERR "ite-not-cond" "expected condition and two branches"
 
   fun replay_ite_true_cond args =
@@ -8388,10 +8481,7 @@ local
         let
           val target = boolSyntax.mk_eq
             (boolSyntax.mk_cond (boolSyntax.T, then_tm, else_tm), then_tm)
-        in
-          Tactical.TAC_PROOF (([], target),
-            bossLib.SIMP_TAC boolSimps.bool_ss [])
-        end
+        in law_instance cond_true_law target end
     | _ => raise ERR "ite-true-cond" "expected two branches"
 
   fun replay_ite_then_true args =
@@ -8401,11 +8491,7 @@ local
           val target = boolSyntax.mk_eq
             (boolSyntax.mk_cond (condition, boolSyntax.T, else_tm),
              boolSyntax.mk_disj (condition, else_tm))
-        in
-          Tactical.TAC_PROOF (([], target),
-            Tactical.THEN (Tactic.BOOL_CASES_TAC condition,
-              bossLib.ASM_SIMP_TAC boolSimps.bool_ss []))
-        end
+        in law_instance cond_then_true_law target end
     | _ => raise ERR "ite-then-true" "expected condition and else branch"
 
   fun replay_ite_then_false args =
@@ -8415,11 +8501,7 @@ local
           val target = boolSyntax.mk_eq
             (boolSyntax.mk_cond (condition, boolSyntax.F, else_tm),
              boolSyntax.mk_conj (boolSyntax.mk_neg condition, else_tm))
-        in
-          Tactical.TAC_PROOF (([], target),
-            Tactical.THEN (Tactic.BOOL_CASES_TAC condition,
-              bossLib.ASM_SIMP_TAC boolSimps.bool_ss []))
-        end
+        in law_instance cond_then_false_law target end
     | _ => raise ERR "ite-then-false" "expected condition and else branch"
 
   fun replay_ite_false_cond args =
@@ -8428,10 +8510,7 @@ local
         let
           val target = boolSyntax.mk_eq
             (boolSyntax.mk_cond (boolSyntax.F, then_tm, else_tm), else_tm)
-        in
-          Tactical.TAC_PROOF (([], target),
-            bossLib.SIMP_TAC boolSimps.bool_ss [])
-        end
+        in law_instance cond_false_law target end
     | _ => raise ERR "ite-false-cond" "expected two branches"
 
   (* cvc5 can emit a TRUST_THEORY_REWRITE equating its unconstrained
@@ -11594,11 +11673,10 @@ local
       val target = boolSyntax.mk_cond
         (condition, boolSyntax.mk_eq (ite_tm, then_tm),
          boolSyntax.mk_eq (ite_tm, else_tm))
-    in
-      Tactical.TAC_PROOF (([], target),
+      fun prove schema = Tactical.TAC_PROOF (([], schema),
         Tactical.THEN (Tactic.COND_CASES_TAC,
           bossLib.ASM_SIMP_TAC boolSimps.bool_ss []))
-    end
+    in schematic prove [condition, then_tm, else_tm] target end
 
   fun replay_ite_elim1 prems = replay_clausal_elimination
     CPC_SharedReplayPlan.IteElim1 prems
@@ -11822,9 +11900,9 @@ local
         handle Feedback.HOL_ERR _ => raise ERR "not_and"
           ("premise is neither a negation nor an implication to false: " ^
            Library.term_to_string (Thm.concl premise))
-      val target = mk_disj_terms
-        (List.map boolSyntax.mk_neg (boolSyntax.strip_conj conjunction))
-    in tautological_consequence premise target end
+      val conjuncts = boolSyntax.strip_conj conjunction
+      val target = mk_disj_terms (List.map boolSyntax.mk_neg conjuncts)
+    in schematic_consequence conjuncts premise target end
 
   local
     val negate_disjunction = Conv.REWR_CONV

@@ -18908,6 +18908,168 @@ in
         \(step @out :rule not_and :premises (@prem)))")))
 end
 
+(* A CPC proof of false through the production parser and replay entry:
+   [body] runs after declarations of p, p2, p3 and q, and the assumptions
+   it makes are the hypotheses the result may keep. *)
+fun check_cpc_refutation body =
+let
+  val proof = parse_cpc_proof_string
+    ("((declare-const p Bool) (declare-const p2 Bool) \
+     \(declare-const p3 Bool) (declare-const q Bool) " ^ body ^ ")")
+  val assumptions = List.mapPartial
+    (fn CPC_Proof.ASSUME (_, {term, ...}) => SOME term | _ => NONE)
+    (CPC_Proof.proof_commands proof)
+in
+  (assumptions, CPC_ProofReplay.check_proof_with_definitions []
+    (assumptions, boolSyntax.F, proof))
+end
+
+(* One step of each Boolean rule that instantiates its schema, on
+   operands of sharing depth 300: @x(i+1) = (ite @xi q (not @xi)), so an
+   operand unfolds to about 2^300 nodes and a procedure that walks it as
+   a tree does not finish.  Each step declares its conclusion, which
+   replay checks exactly, and contra closes it against the assumed
+   negation (of the X that contra exposes from a result X = true). *)
+fun cpc_shared_operand_boolean_schemas () =
+let
+  val depth = 300
+  fun chain name leaf = String.concat
+    (("(define @" ^ name ^ "0 () " ^ leaf ^ ")") ::
+     List.tabulate (depth, fn i =>
+       "(define @" ^ name ^ Int.toString (i + 1) ^ " () (ite @" ^ name ^
+       Int.toString i ^ " q (not @" ^ name ^ Int.toString i ^ ")))"))
+  val chains = chain "e" "p" ^ chain "f" "p2" ^ chain "g" "p3"
+  fun operand name = "@" ^ name ^ Int.toString depth
+  val e = operand "e"
+  val f = operand "f"
+  val g = operand "g"
+  fun app operator operands =
+    "(" ^ String.concatWith " " (operator :: operands) ^ ")"
+  fun neg t = app "not" [t]
+  fun eq (left, right) = app "=" [left, right]
+  val ite = app "ite" [e, f, g]
+  val imp = app "=>" [e, f]
+  fun check (rule, premise, args, conclusion, closing) =
+    let
+      val label = "shared-operand " ^ rule
+      val premise_text = case premise of
+          NONE => ""
+        | SOME term => "(assume @a " ^ term ^ ")"
+      val step = "(step @r " ^ conclusion ^ " :rule " ^ rule ^
+        (case premise of NONE => "" | SOME _ => " :premises (@a)") ^
+        (if null args then ""
+         else " :args (" ^ String.concatWith " " args ^ ")") ^ ")"
+      val body = chains ^ premise_text ^
+        "(assume @neg " ^ neg closing ^ ")" ^ step ^
+        "(step @z false :rule contra :premises (@r @neg))"
+      val (assumptions, theorem) =
+        Timeout.apply (Time.fromSeconds 10) check_cpc_refutation body
+        handle Timeout.TIMEOUT _ => die ("FAIL: " ^ label ^
+          " did not terminate")
+      fun member hyps term = List.exists (fn hyp => hyp ~~ term) hyps
+    in
+      assert_concl_alpha (label, theorem, boolSyntax.F);
+      assert (List.length (Thm.hyp theorem) = List.length assumptions
+          andalso List.all (member assumptions) (Thm.hyp theorem),
+        label ^ " changed its hypotheses");
+      check_oracle_tags label theorem
+    end
+  fun rewrite rule args conclusion = (rule, NONE, args, conclusion, conclusion)
+  fun consequence rule premise conclusion =
+    (rule, SOME premise, [], conclusion, conclusion)
+in
+  List.app check [
+    rewrite "ite-not-cond" [e, f, g]
+      (eq (app "ite" [neg e, f, g], app "ite" [e, g, f])),
+    rewrite "ite-true-cond" [f, g] (eq (app "ite" ["true", f, g], f)),
+    rewrite "ite-false-cond" [f, g] (eq (app "ite" ["false", f, g], g)),
+    rewrite "ite-then-true" [e, f]
+      (eq (app "ite" [e, "true", f], app "or" [e, f])),
+    rewrite "ite-then-false" [e, f]
+      (eq (app "ite" [e, "false", f], app "and" [neg e, f])),
+    rewrite "ite_eq" [ite] (app "ite" [e, eq (ite, f), eq (ite, g)]),
+    rewrite "cnf_ite_pos1" [ite] (app "or" [neg ite, neg e, f]),
+    rewrite "cnf_ite_pos2" [ite] (app "or" [neg ite, e, g]),
+    rewrite "cnf_ite_pos3" [ite] (app "or" [neg ite, f, g]),
+    rewrite "cnf_ite_neg1" [ite] (app "or" [ite, neg e, neg f]),
+    rewrite "cnf_ite_neg2" [ite] (app "or" [ite, e, neg g]),
+    rewrite "cnf_ite_neg3" [ite] (app "or" [ite, neg f, neg g]),
+    rewrite "cnf_implies_pos" [imp] (app "or" [neg e, f, neg imp]),
+    rewrite "cnf_implies_neg1" [imp] (app "or" [e, imp]),
+    rewrite "cnf_implies_neg2" [imp] (app "or" [neg f, imp]),
+    rewrite "bool-impl-false1" [e] (eq (app "=>" [e, "false"], neg e)),
+    ("bool-impl-true1", NONE, [e], eq (app "=>" [e, "true"], "true"),
+     app "=>" [e, "true"]),
+    rewrite "bool-impl-true2" [e] (eq (app "=>" ["true", e], e)),
+    rewrite "bool-eq-nrefl" [e] (eq (eq (e, neg e), "false")),
+    rewrite "bool-not-eq-elim1" [e, f] (eq (neg (eq (e, f)), eq (neg e, f))),
+    rewrite "bool-not-eq-elim2" [e, f] (eq (neg (eq (e, f)), eq (e, neg f))),
+    rewrite "bool-or-de-morgan" [e, f, app "or" [g]]
+      (eq (neg (app "or" [e, f, g]),
+           app "and" [neg e, neg (app "or" [f, g])])),
+    rewrite "bool-and-de-morgan" [e, f, app "and" [g]]
+      (eq (neg (app "and" [e, f, g]),
+           app "or" [neg e, neg (app "and" [f, g])])),
+    rewrite "bool-implies-de-morgan" [e, f]
+      (eq (neg imp, app "and" [e, neg f])),
+    ("bool-or-taut2", NONE, [f, e, g, "false"],
+     eq (app "or" [f, neg e, g, e], "true"), app "or" [f, neg e, g, e]),
+    consequence "not_and" (neg (app "and" [e, f, g]))
+      (app "or" [neg e, neg f, neg g]),
+    consequence "not_and" (app "=>" [app "and" [e, f], "false"])
+      (app "or" [neg e, neg f]),
+    consequence "not_implies_elim1" (neg imp) e,
+    consequence "not_implies_elim2" (neg imp) (neg f),
+    consequence "not_equiv_elim1" (neg (eq (e, f))) (app "or" [e, f]),
+    consequence "not_equiv_elim2" (neg (eq (e, f)))
+      (app "or" [neg e, neg f]),
+    consequence "ite_elim1" ite (app "or" [neg e, f]),
+    consequence "ite_elim2" ite (app "or" [e, g]),
+    consequence "not_ite_elim1" (neg ite) (app "or" [neg e, neg f]),
+    consequence "not_ite_elim2" (neg ite) (app "or" [e, neg g]),
+    consequence "implies_elim" imp (app "or" [neg e, f])]
+end
+
+(* The argument and premise refusals of the rules that instantiate a
+   schema, through the production parser and replay entry. *)
+fun cpc_boolean_schema_refusals () =
+let
+  fun refuse (label, expected, body) =
+    expect_hol_error_contains ("CPC " ^ label) expected
+      (fn () => ignore (check_cpc_refutation (body ^
+        "(step @z false :rule contra :premises (@r @r))")))
+  fun rewrite rule args =
+    "(step @r :rule " ^ rule ^ " :args (" ^ args ^ "))"
+  fun consequence rule premise =
+    "(assume @a " ^ premise ^ ")(step @r :rule " ^ rule ^
+    " :premises (@a))"
+in
+  List.app refuse [
+    ("ite-not-cond arity", "expected condition and two branches",
+     rewrite "ite-not-cond" "p q"),
+    ("ite-true-cond arity", "expected two branches",
+     rewrite "ite-true-cond" "p"),
+    ("ite-false-cond arity", "expected two branches",
+     rewrite "ite-false-cond" "p"),
+    ("ite-then-true arity", "expected condition and else branch",
+     rewrite "ite-then-true" "p"),
+    ("ite-then-false arity", "expected condition and else branch",
+     rewrite "ite-then-false" "p q p2"),
+    ("ite_eq arity", "expected exactly one CPC :args term",
+     rewrite "ite_eq" "p q"),
+    ("ite_eq non-conditional", "not a conditional", rewrite "ite_eq" "p"),
+    ("cnf_ite non-conditional", "not a conditional",
+     rewrite "cnf_ite_pos1" "p"),
+    ("cnf_ite arity", "unsupported CPC CNF rule argument shape",
+     rewrite "cnf_ite_neg1" "(ite p q p2) p"),
+    ("cnf_implies non-implication", "not an \"==>\"",
+     rewrite "cnf_implies_pos" "(and p q)"),
+    ("Boolean RARE arity", "unsupported CPC RARE rewrite argument shape",
+     rewrite "bool-not-eq-elim1" "p"),
+    ("implies_elim non-implication", "not an \"==>\"",
+     consequence "implies_elim" "p")]
+end
+
 fun cpc_proof_replay_seq_rules_success () =
 let
   fun replay name goal text =
@@ -39178,6 +39340,9 @@ let
       cpc_proof_replay_large_conjunction_provenance_success),
     ("cpc_proof_replay_boolean_rewrites_success",
       cpc_proof_replay_boolean_rewrites_success),
+    ("cpc_shared_operand_boolean_schemas",
+      cpc_shared_operand_boolean_schemas),
+    ("cpc_boolean_schema_refusals", cpc_boolean_schema_refusals),
     ("cpc_proof_replay_seq_rules_success",
       cpc_proof_replay_seq_rules_success),
     ("cpc_finite_literal_card_success", cpc_finite_literal_card_success),
