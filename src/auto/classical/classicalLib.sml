@@ -121,14 +121,11 @@ fun project_steps steps =
 fun expand_at step cs pos node =
   project_steps (step cs (node, pos))
 
-(* The first goal that does not stand on an unknown, and the first goal
-   when they all do.  A goal whose conclusion still carries an unknown
-   is closed only by a step that guesses it, because nothing in the
-   conclusion constrains the guess, while a sibling's proof may settle
-   it outright; taking such a goal first is what makes a rule whose
-   conclusion carries an unknown its premises do not fix unusable at any
-   bound.  Exactly one goal is expanded either way, so a state whose
-   goals all stand settled is expanded as it was before. *)
+(* Expand the first goal that does not stand on an unknown, or the first
+   goal when they all do.  A goal whose conclusion still carries an
+   unknown is closed only by a step that guesses it, while a sibling's
+   proof may settle it outright; see [clasetStep.depth_step_in_with].
+   Exactly one goal is expanded either way. *)
 fun expand_settled_first step cs node =
   let
     val count = clasetGoal.goal_count node
@@ -155,7 +152,8 @@ fun expand_first step cs node =
 
 (* Isabelle's safe_depth_tac saturates the complete selected state before
    depth search.  Keeping the resulting goals visible to DEPTH_SOLVE also
-   lets its D25 commitment test run between safely generated siblings. *)
+   lets its dynamic commitment test run between safely generated
+   siblings. *)
 fun safe_saturate_node_in_with charge ctxt cs initial =
   clasetStep.fold_safe_saturation charge ctxt cs initial
     (fn ((_, _, next), _) => next) initial

@@ -7,7 +7,8 @@ Ancestors
 Libs
   clasimpLib splitPersistLib
 
-(* Declarations stay in their per-theory promotion units. *)
+(* The per-theory declarations live in the seeds above; this theory adds
+   the bool-level ones. *)
 
 (* src/HOL/HOL.thy:1161,1448 @ f7e02b7e. *)
 Theorem BOOL_AUTO_COND_P_SPLIT[split]:

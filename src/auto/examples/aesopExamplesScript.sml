@@ -4,26 +4,26 @@
    AESOP_TAC is a best-first search engine in the style of Lean's
    Aesop: it treats claset rules, normalisation and the simplifier as
    moves in a single prioritised search tree.  Each expansion
-   normalises the goal, applies safe rules to saturation, and then
-   branches on unsafe rules ordered by their declared success
-   probability.
+   normalises the goal, commits to a safe rule if one applies, and
+   otherwise branches on the unsafe rules in decreasing order of their
+   declared success percentage.
 
      AESOP_TAC ths        close the goal or fail
-     AESOP_SAFE_TAC ths   normalisation and safe rules only; keeps
-                          progress and leaves the residue
+     AESOP_SAFE_TAC ths   normalisation and safe rules only; leaves
+                          the residue, and fails if nothing changes
 
-   Both use the ambient claset and simpset and accept the same
-   [thm list] as the clasimp tactics: facts, claset markers (Intro,
-   Dest, Forward, ...), Simp/Iff markers and simplifier controls.
+   Both use the ambient claset and aesop's simpset (srw_ss() plus the
+   [aesop_simp] rewrites), and accept the same [thm list] as the
+   clasimp tactics: facts, claset markers (Intro, Dest, Forward, ...),
+   Simp/Iff markers and simplifier controls.
 
    The CS_ variants take an explicit aesop_config, claset and simpset;
-   augment_aesop and augment_aesop_rule add session-local rules with
-   custom tactics -- see aesopLib.sig.
+   augment_aesop and augment_aesop_rule register tactic rules for the
+   rest of the session (they are not persisted) -- see aesopLib.sig.
 
    This theory imports clasetExamplesTheory, so the [sintro]/[dest]/
    [forward] declarations made there for [subp] and [inhab] are in
-   force here -- persistence of declarations across the theory
-   hierarchy is itself part of the design.
+   force here.
    ========================================================================== *)
 
 Theory aesopExamples
@@ -116,8 +116,8 @@ QED
 
 (* --------------------------------------------------------------------------
    Markers.  A Forward marker turns a theorem into an invocation-only
-   forward rule.  [covers] has no declared rules, so the marker is
-   what lets the search saturate the assumptions with [inhab s].
+   forward rule.  [covers] has no declared rules; the marker lets the
+   search add [inhab s] to the assumptions.
    -------------------------------------------------------------------------- *)
 
 Definition covers_def:

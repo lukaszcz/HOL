@@ -7,7 +7,8 @@
 
      AUTO_TAC        simplify + classical search on all subgoals,
                      keeping whatever progress it makes  (auto)
-     FORCE_TAC       everything AUTO_TAC has plus depth-search;
+     FORCE_TAC       simplification + interleaved best-first,
+                     tableau and depth-bounded search;
                      closes the goal or fails            (force)
      FASTFORCE_TAC   depth-first search with full
                      simplification at every node        (fastforce)
@@ -16,13 +17,13 @@
      CLARSIMP_TAC    safe steps + simplification only;
                      no unsafe search                    (clarsimp)
 
-   The simplifier side uses the ambient srw_ss() simpset, so
-   everything a bare simp[] knows is available, and the claset side
-   uses the ambient claset (clasetExamplesScript).  Beyond facts and
-   the claset markers, the [thm list] accepts:
+   The simplifier side uses a simpset derived from the ambient
+   srw_ss(), so everything a bare simp[] knows is available, and the
+   claset side uses the ambient claset (clasetExamplesScript).  Beyond
+   facts and the claset markers, the [thm list] accepts:
 
      Simp th      use th as a rewrite for this invocation
-     Iff th       install th as claset rules AND rewrite, both ways
+     Iff th       use th as claset rules and as a rewrite
      markerLib controls (NoAsms, literal Excl "name", ...)
      simpLib.Split and ExclX for extension controls
 
@@ -54,8 +55,7 @@ Proof
   AUTO_TAC []
 QED
 
-(* AUTO_TAC splits conditionals and datatype case expressions where
-   plain simplification stalls. *)
+(* AUTO_TAC splits conditionals and datatype case expressions. *)
 
 Theorem auto_cond_split:
   (if b then x = (1:num) else x = 2) ==> x <> 0
@@ -75,9 +75,8 @@ Proof
 QED
 
 (* --------------------------------------------------------------------------
-   FORCE_TAC and FASTFORCE_TAC: all-or-nothing versions.  Use them
-   when a partial simplification would be useless: they either close
-   the goal or fail cleanly, never leaving a half-simplified state.
+   FORCE_TAC and FASTFORCE_TAC: all-or-nothing versions.  They either
+   close the goal or fail, never leaving a half-simplified state.
    -------------------------------------------------------------------------- *)
 
 Theorem force_mem_bound:
@@ -111,8 +110,7 @@ QED
 
 (* --------------------------------------------------------------------------
    CLARSIMP_TAC: clarify + simplify, no unsafe steps.  It leaves a
-   deterministic residue for the user to finish -- the workhorse
-   opening move of interactive proofs.
+   deterministic residue for the user to finish.
    -------------------------------------------------------------------------- *)
 
 Theorem clarsimp_then_finish:

@@ -1,11 +1,7 @@
 (*
-  Cumulative search-work meter shared by the automation engines.
-
-  Each engine already keeps counters for its own last search, but those
-  cannot answer "how much work did this proof do?".  An iteratively
-  deepened or staged run overwrites them, and a run whose first stage
-  succeeds leaves the previous run's value in place.  This meter
-  accumulates instead, so a caller can bracket a whole tactic invocation.
+  Cumulative search-work meter shared by the automation engines.  It
+  accumulates across the stages of an iteratively deepened or staged run,
+  so a caller can bracket a whole tactic invocation.
 *)
 signature searchWork =
 sig
@@ -26,8 +22,8 @@ sig
 
   val reset : unit -> unit
   val read : unit -> work
-  (* Reports the work of this run alone; work accumulated by an enclosing
-     [measure] is preserved. *)
+  (* Returns the body's result and the work it alone did, and adds that
+     work to the enclosing count, also when the body raises. *)
   val measure : (unit -> 'a) -> 'a * work
 
   val note_expansion : unit -> unit

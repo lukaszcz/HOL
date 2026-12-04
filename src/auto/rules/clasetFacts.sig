@@ -34,27 +34,31 @@ sig
   (* A consumer that fixes assumption types needs another theorem view
      to use this fact at a carrier exposed after the initial goal. *)
   val has_schematic_types : fact -> bool
-  (* Literal compatibility keeps the source theorem and its support.
-     Schematic views are fresh within this invocation. *)
+  (* A literal view is the source theorem itself.  A schematic view
+     renames the fact's loose variables and type variables to fresh ones;
+     it is built once per fact and cached. *)
   val literal_view : fact -> view
   val literal_views : environment -> view list
   val schematic_view : fact -> view
   val schematic_views : environment -> view list
-  (* A conversion transports only the derived theorem. Its source ID and
-     original theorem remain attached; support follows all hypotheses of
-     the certified result, including new rewrite obligations. *)
+  (* Rewrites the view's theorem with the conversion, keeping its source
+     ID and source; support becomes all hypotheses of the result,
+     including new rewrite obligations. *)
   val transport_view : Abbrev.conv -> view -> view
-  (* Match a consumer-selected subterm against a current application
-     site.  Fixed parameters and support types cannot be instantiated. *)
+  (* match_view fact pattern site matches pattern, a subterm of the
+     fact's schematic view, against site and instantiates that view; the
+     fixed variables and fixed type variables cannot be instantiated.
+     NONE if they do not match. *)
   val match_view : fact -> term -> term -> view option
-  (* Search compiles conditional facts as rules only when their original
-     conclusion has a top-level implication after specialization.  The
-     schematic view is constructed only for eligible facts. *)
+  (* The schematic view of a fact whose source conclusion, below its
+     outer universal quantifiers, is an implication; NONE, without
+     building the view, for any other fact. *)
   val implication_rule_view : fact -> view option
-  (* Aesop's assumption normalizer may use equations, including
-     conditional equations and equational conjuncts, without erasing
-     propositional facts needed by forward inference.  Filter before
-     constructing schematic views; derived conjuncts keep source ID and
-     hypothesis support. *)
+  (* One view per equational top-level conjunct of each fact's
+     conclusion -- an equation, possibly under universal quantifiers and
+     implications -- projected from the fact's schematic view, with its
+     source ID and support.  A fact with no such conjunct builds no view.
+     Aesop's normaliser rewrites with these views; the facts themselves
+     stay assumptions for safe and forward rules. *)
   val equational_views : environment -> view list
 end

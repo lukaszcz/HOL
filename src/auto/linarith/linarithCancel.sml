@@ -96,8 +96,8 @@ fun ac_equality (ops : ac_ops) rearrange left right =
   else
     let
       val equality = boolSyntax.mk_eq (left, right)
-      (* A rewrite by EQ_REFL merely matches the reflexive equality;
-         certify that it is true before EQT_ELIM consumes the result. *)
+      (* Decides the equation between the two canonical forms: T when
+         they are aconv, a failure otherwise. *)
       fun refl_conv tm =
         let
           val (lhs, rhs) = boolSyntax.dest_eq tm
@@ -131,9 +131,9 @@ fun cancel_common (ops : ac_ops) rearrange cancel tm =
         | terms => terms
     (* Sides that are equal as multisets would cancel away entirely,
        leaving the cancellation theorem nothing to relate; hold their last
-       summand back instead, so the result is the reflexive relation the
-       one-at-a-time version stopped at and finish decides.  A lone common
-       summand is that relation already, hence UNCHANGED. *)
+       summand back instead, so the result is a reflexive relation on it,
+       which finish decides.  A lone common summand is that relation
+       already, hence UNCHANGED. *)
     fun hold_back_last common =
       case List.rev common of
           last :: (front as _ :: _) =>

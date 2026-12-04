@@ -320,19 +320,12 @@ fun mult_by_add level n theorem =
       multiple n
     end
 
-(* Linear, and deliberately not doubled the way the multiplication above
-   it is.  What is built here is a term, not a chain of inferences, and
-   apply_to_product abstracts the variable out of it and beta-reduces on
-   the spot.  The variable occurs at every node a doubled construction
-   would share, so substitution copies each shared path back out: the
-   term that reaches cancellation has n summands and n nodes whichever
-   shape it was assembled in, and the instance's norm_conv walks it in
-   O(n) either way.  Doubling would bound the recursion depth here and
-   buy nothing else.
-
-   This is the path an instance takes whose mult_mono mentions no
-   multiplication, which is a registration the layer supports rather
-   than a malformed one. *)
+(* The n-fold sum v + ... + v, for an instance whose mult_mono mentions
+   no multiplication (a supported registration, not a malformed one).
+   Linear rather than doubled like mult_by_add: this builds a term, not
+   a chain of inferences, and beta-reducing apply_to_product's
+   abstraction copies every shared path back out, so the term that
+   reaches norm_conv has n summands whichever shape it was built in. *)
 fun additive_scale instance n variable =
   let
     val dest = #dest instance
@@ -449,11 +442,11 @@ fun normalize_sides instance theorem =
   (if boolSyntax.is_neg (Thm.concl theorem) then normalize_under_negation
    else normalize_at) Sides instance theorem
 
-(* Scaling has to renormalize whatever it built, and for both kinds of
-   relation.  Scaling an inequality did not, so a row scaled again on
-   the way to a refutation kept the shape t * 2 * 3, which cancellation
-   cannot match against the t * 6 on the other side, and replay ended at
-   a true relation instead of at falsity. *)
+(* Scaling renormalizes whatever it built, for both kinds of relation:
+   a row scaled again on the way to a refutation would otherwise keep
+   the shape t * 2 * 3, which cancellation cannot match against the
+   t * 6 on the other side, and replay would end at a true relation
+   instead of at falsity. *)
 fun mult_thm level n theorem =
   let
     val instance = instance_of_thm theorem

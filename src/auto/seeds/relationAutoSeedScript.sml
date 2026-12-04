@@ -24,19 +24,14 @@ Libs
    conditional rewrite's side condition and nothing else.  A rule the
    search applies asks for the component as a premise of its own, and
    a premise is not a subterm of the goal: where the rule is a cited
-   fact quantifying its own order variable -- the sorted-unique chain
-   of list_L6138 is the shape this was found on -- the component the
-   goal owes it stands under that binder, which no rewrite of the
-   goal's assumptions can reach.  Measured on that chain, with the
-   citations declared: the goal fails at 0.110s with these simp-only
-   and closes at 1.155s with them declared.
+   fact quantifying its own order variable, the component the goal owes
+   it stands under that binder, which no rewrite of the goal's
+   assumptions can reach.
 
-   Unsafe, and destruction rules: a [forward] declaration, which would
-   leave the order premise standing where a destruction takes it
-   apart, delivers nothing -- measured, the same goal fails at 0.110s
-   with it -- and a safe declaration would take every order premise
-   apart on every goal carrying one, wanted or not, for a difference
-   this chain does not show (1.100s against 1.155s). *)
+   Unsafe destruction rules: a [forward] declaration would leave the
+   order premise standing where a destruction takes it apart, and a safe
+   declaration would take every order premise apart on every goal
+   carrying one, wanted or not. *)
 
 Theorem PreOrder_components_AUTO[simp, dest]:
   !R : 'a -> 'a -> bool.

@@ -1,7 +1,11 @@
 structure blastSearch :> blastSearch =
 struct
 
-(* Faithful search port from Isabelle src/Provers/blast.ML.
+(* Search port of Isabelle's src/Provers/blast.ML.  Beyond it: assumption
+   tokens for exact replay, contraposition of tokenless goals, an extra
+   level charged for a guessed shape, and retrying a split with another
+   premise leading.  Line numbers refer to the Isabelle2025-2 file.
+
    Branches and initialization map lines 93--99 and 1179--1184.
    Equality maps lines 692--790; closers map lines 797--815.
    Child md flags map lines 817--826.  Backtracking and pruning map
@@ -107,7 +111,7 @@ exception DEST_EQ
 exception NEWBRANCHES
 exception CLOSEF
 
-(* Assumption tokens are local to one [runTerms] invocation.  Search queues
+(* Assumption tokens are local to one [runGoal] invocation.  Search queues
    may rotate, partition, normalize and deduplicate formulae, so neither a
    queue position nor term equality identifies a typed assumption occurrence.
    Every queued formula therefore carries its occurrence token, while each
@@ -612,7 +616,7 @@ fun pruneWith checkpoint clashes state pruned
   if branches = 1 then choices
   else
     let
-      (* Keep the preliminary checkpoints without copying the choices. *)
+      (* Poll once per choice before the scan. *)
       val _ = appMeasured checkpoint (fn _ => ()) choices
       val (remaining, _) =
         pruneChoicesWith checkpoint clashes choiceMark
@@ -826,9 +830,9 @@ fun equalTrackedSubstWith checkpoint equal function
             provenanceError function
               "an assumption formula has no provenance token"
     val subst = substAtomicWith checkpoint (old, replacement)
-    (* The model mirrors work already polled while traversing the search
-       queues.  Keep this bounded positional bookkeeping pure so provenance
-       does not perturb the established measured checkpoint counters. *)
+    (* The assumption model mirrors terms already polled in the search
+       queues, so it is substituted without polling: provenance bookkeeping
+       does not change the measured checkpoint count. *)
     val model_subst = substAtomic (old, replacement)
     fun substitute tracked =
       withTrackedTerm (subst (trackedTerm tracked)) tracked
@@ -1365,14 +1369,15 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
         lengthMeasured (fn () => checkpointAt mark) values
       else List.length values
 
-    (* Measured search still polls while visiting each pending branch. *)
+    (* Measured search polls at each pending branch while counting them. *)
     val branchCountAt =
       case instrumentation of
           Stats => (fn _ => fn count => fn _ => count)
         | On _ => (fn mark => fn _ => fn branches => lengthAt mark branches)
 
-    (* Siblings inherit the same branch lists. Keep the measured traversals
-       in premise order so they still poll at their original checkpoints. *)
+    (* Siblings inherit the same branch lists.  Unmeasured search computes
+       them once for all premises; measured search recomputes them for each
+       premise, polling every time. *)
     fun shareForPremises prems compute =
       case (instrumentation, prems) of
           (Stats, _ :: _ :: _) =>
@@ -1452,8 +1457,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                 val _ = checkpointAt mark
                 val pattern = #pattern rule
                 val compatible = ruleHasCompatibleMajor rule formula
-                (* Measured attempts retain the pattern's checkpoints
-                   even when the major cannot match. *)
+                (* Measured attempts collect the pattern's variables,
+                   polling, even when the major cannot match. *)
                 val rule_vars =
                   if compatible orelse measured then
                     addVarsAt mark (pattern, [])
@@ -2148,7 +2153,7 @@ fun searchGoalWithStats ctxt = search_with_stats true ctxt
 
 fun searchGoalForReplay ctxt = search_with_stats false ctxt
 
-(* Keep the inference and resource-cost counters for the shared work meter. *)
+(* The Stats run counts the inferences that report passes to searchWork. *)
 fun searchGoal ctxt claset depth goal cont =
   #result (searchGoalWithStats ctxt claset depth goal cont)
 
@@ -2164,10 +2169,10 @@ fun debugGoal ctxt claset depth goal =
     {fullTrace = #fullTrace report, result = #result report}
   end
 
-(* This legacy iterative-deepening API has no cooperative timeout: each
-   fixed-depth run is bounded only by its resource limit, while the
-   sequence of runs is capped by depth_limit.  Callers that need
-   cooperative interruption use the measured fixed-depth APIs. *)
+(* Iterative deepening without cooperative timeout: each fixed-depth run
+   is bounded only by its resource limit, while the sequence of runs is
+   capped by depth_limit.  Callers that need cooperative interruption use
+   the measured fixed-depth APIs. *)
 fun deepenGoal ctxt claset goal cont =
   let
     val limit = !depth_limit

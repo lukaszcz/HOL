@@ -104,7 +104,7 @@ QED
    other association -- [FUNPOW f (SUC n) x = FUNPOW f n (f x)], which
    is Isabelle's [funpow_Suc_right] and is deliberately not simp there
    -- and states the source's form as arithmetic's FUNPOW_SUC,
-   declared to no simpset.  Measured, the ambient layer leaves
+   declared to no simpset.  The ambient layer therefore leaves
    [FUNPOW f (SUC n) x] untouched in either association, so an
    iteration at a successor is inert and no fact about the iterated
    function reaches the application the successor adds.  Declared here

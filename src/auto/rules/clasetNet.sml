@@ -8,8 +8,7 @@
  * subterm.  That reverse direction needs [skip_one_m] to step over a whole
  * stored subterm, which relies on the uniform one-node-per-application
  * labelling below (Cmb/Lam/Cnst/Fvar/V).  Ho_Net folds the argument count
- * into
- * its labels (Cnet of ... * int), so it cannot skip a subterm without
+ * into its labels (Cnet of ... * int), so it cannot skip a subterm without
  * knowing that arity, and extending it lives on a path shared with every
  * simpset.  Keep [match] here consistent with Ho_Net's semantics.
  *
@@ -18,9 +17,9 @@
  * it is forced by the engines themselves: [blastTerm.wkNorm] contracts
  * under a binder, so an assumption [!xs. C a xs] reaches the search as
  * [$! (C a)], while the elimination that takes a universal apart is stored
- * under [!y. P y].  Labelling the stored abstraction structurally hid that
- * rule from the one formula it exists to decompose, and the unifier that
- * follows contracts both sides and would have succeeded.  Contracting at
+ * under [!y. P y].  Labelling the stored abstraction structurally would hide
+ * that rule from the one formula it exists to decompose, although the
+ * unifier that follows contracts both sides and succeeds.  Contracting at
  * each labelled node is what keeps the index's notion of a term the same
  * as theirs; Isabelle goes further and keys every abstraction as a
  * wildcard, which also covers near-eta redexes such as [%x. ?P (?f x)],
@@ -199,9 +198,9 @@ fun follow_plain walk (tm, bvars) rest (NODE (_, edges)) suffix =
           | seek_exact suffix ((key, node) :: more) =
               if key = label then walk tasks node suffix
               else seek_exact suffix more
-        (* Scan each edge at most once. Visit the wildcard subtree first
-           so schematic queries run in their original order, then pass
-           its answers down as the exact subtree's suffix. *)
+        (* Scan each edge at most once.  The wildcard subtree's answers
+           become the exact subtree's suffix, so exact answers come
+           first, as in [follow_measured]. *)
         fun seek_both [] = suffix
           | seek_both ((V, node) :: more) =
               seek_exact (walk rest node suffix) more

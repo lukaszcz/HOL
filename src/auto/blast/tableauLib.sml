@@ -12,8 +12,9 @@ type try_result =
 val depth_limit = blastSearch.depth_limit
 
 (* The safe elimination rules the tableau engine needs to decompose a
-   negated implication or a negated universal. Both have one minor
-   premise, so merging replays them in declaration order. *)
+   negated implication or a negated universal.  Both have one minor
+   premise, so they have equal weight and merging replays them in
+   declaration order. *)
 val blast_selims =
   clasetLib.add_selims
     [("blast_not_imp", clasetSeedTheory.NOT_IMP_CELIM_THM),
@@ -27,10 +28,10 @@ val invoke = clasetLib.with_context_claset clasetLib.TableauFacts
 fun add_time elapsed accumulated =
   accumulated := Time.+ (!accumulated, elapsed)
 
-(* Iterative deepening performs independent fixed-depth searches.  Preserve
-   the last run for honest per-run reporting and name sums explicitly as
-   cumulative.  In particular, cumulative branch and inference counts are
-   not comparable with Isabelle's Table-1 ntried column. *)
+(* Iterative deepening performs independent fixed-depth searches.  The
+   last run is kept for per-run reporting; sums over runs are named
+   cumulative.  Cumulative branch and inference counts are not comparable
+   with the ntried column of Table 1 in Paulson's blast report. *)
 type run_statistics =
   {fixed_depth_runs : int ref,
    final_fixed_depth : blastSearch.statistics option ref,
@@ -113,8 +114,8 @@ fun failed_stats summary search_time reconstruction_time =
 fun run_depths base_cs initial_depth next_depth goal ctxt =
   let
     val cs = add_blast_selims base_cs
-    (* Ordinary public tactics retain the uninstrumented search path.  The
-       documented level-2 statistics trace opts into counters and timing. *)
+    (* Counters and timing are collected and reported only at blast.trace
+       level 2 or above. *)
     val summary =
       if traceUtil.enabled (traceUtil.level_of blastRule.tracer ctxt) 2 then
         SOME {statistics = new_run_statistics (), started = Time.now (),

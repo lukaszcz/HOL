@@ -44,8 +44,8 @@ sig
   val ground : store -> store
 
   (* Persistent bindings support search-subtree diffs.  Each residue is
-     semantically normalized when accepted; as-yet unbound dependencies
-     remain visible to dynamic pruning. *)
+     normalized by [norm] when bound; metavariables in it that are bound
+     later remain visible to dynamic pruning. *)
   val bindings : store ->
                  {terms : (meta * term) list,
                   types : (tymeta * hol_type) list}

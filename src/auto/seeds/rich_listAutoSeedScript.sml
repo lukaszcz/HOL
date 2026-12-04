@@ -11,7 +11,8 @@ val dest_spec =
 val forward_spec =
   {kind = clasetRules.Forward, safe = false, prio = SOME 10}
 
-(* List.thy analogues and documented HOL4-local structural judgments. *)
+(* src/HOL/List.thy analogues, among them [length_filter_le] and
+   [distinct_filter]. *)
 Theorem EVERY_REVERSE_AUTO[iff] = rich_listTheory.EVERY_REVERSE
 Theorem MEM_REPLICATE_AUTO[iff] = rich_listTheory.MEM_REPLICATE
 Theorem REPLICATE_NIL_AUTO[iff] = rich_listTheory.REPLICATE_NIL
@@ -26,9 +27,8 @@ Theorem FILTER_ALL_DISTINCT_AUTO[iff] = listTheory.FILTER_ALL_DISTINCT
 Theorem DROP_DROP_T_AUTO[simp] = rich_listTheory.DROP_DROP_T
 
 (* src/HOL/List.thy:3231 @ f7e02b7e.  [fold_append] is simp there and
-   declared to no simpset here.  HOL4 reverses [rev (xs @ ys)]
-   ambiently but leaves the fold over the result alone, so a goal that
-   folds across an append stops one rewrite short. *)
+   declared to no simpset here, so a fold across an append stays
+   whole. *)
 Theorem FOLDL_APPEND_AUTO[simp] = rich_listTheory.FOLDL_APPEND
 
 (* src/HOL/List.thy:1824 @ f7e02b7e.  [nth_append_length] is simp there:

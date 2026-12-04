@@ -19,18 +19,9 @@ Libs
    [Pure.intro] there, it is not in its claset, and without a solver of
    ours a chained closure is out of reach entirely.  Both are unsafe --
    the join has to guess its midpoint, which is what an unsafe rule is
-   for.
-
-   What they close is measured on
-   [list_L7054_set_trans_list_step_subset_trancl] of the list/map
-   corpus, and only beside the safe mapped-membership elimination
-   listAutoSeed declares: with that elimination and without these rules
-   the family run leaves [MEM (x',item_2) pairs, MEM (item_1,x') pairs
-   |- (item_1,item_2) IN transitive_closure (set pairs)] -- the two
-   edges found and the closure they have to be built into standing --
-   and with both the goal closes.  Either alone leaves the goal open,
-   at the decomposition without the elimination and at the join without
-   these. *)
+   for.  With listAutoSeed's safe mapped-membership elimination they
+   build a closure such as [(x,y) IN transitive_closure (set pairs)]
+   from the two edges [MEM (z,y) pairs] and [MEM (x,z) pairs]. *)
 
 Theorem TC_STEP_AUTO[intro]:
   !r x y. (x,y) IN r ==> (x,y) IN transitive_closure r

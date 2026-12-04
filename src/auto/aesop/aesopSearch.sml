@@ -91,9 +91,9 @@ fun next_application alternatives =
   handle HOL_ERR _ => NONE
        | Match => NONE
 
-(* Engine steps keep their existing metering; rendered tactics and
-   multi-step rules charge before forcing each alternative.  A yield
-   then leaves the sequence at the same position. *)
+(* Engine and contextual steps do their own metering, if any; rendered
+   tactics and multi-step rules are charged here before each alternative
+   is forced, so a yield leaves the sequence at the same position. *)
 fun charge_external_pull budget ({apply, ...} : aesopRule.rule) =
   case apply of
       aesopRule.EngineStep _ => ()
@@ -436,9 +436,10 @@ fun next_safe_with ctxt level include_irrelevant pop_goal
             DepthLimit {goal = id, tree = remaining}
           else
             let
-              (* A requeued goal already has its unsafe cursor and no
-                 normalisation work.  Keep candidate charging unchanged
-                 in budgeted searches, where source may charge for lookup. *)
+              (* A normalised goal has no normalisation work left, so an
+                 unbudgeted search builds no rules for it here.  A
+                 budgeted search builds them anyway, as [source] charges
+                 for the candidate lookup. *)
               val initial_rules =
                 if not (Option.isSome budget) andalso
                    aesopTree.is_normalised initial_goal then NONE
@@ -892,9 +893,9 @@ fun search_core_with ctxt budget
               (safe_completion ctxt level budget
                  {max_depth = max_depth, rules = rules}
                  initial)
-          (* A bounded invocation must account for the failure report's
-             second search before returning.  The ordinary entry point
-             keeps its established lazy frontier behavior. *)
+          (* A budgeted search runs the failure report's second search
+             before returning, so the budget accounts for it; an
+             unbudgeted one leaves it lazy. *)
           val safe_goals =
             case budget of
                 NONE => frontier

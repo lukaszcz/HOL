@@ -54,8 +54,8 @@ fun create_with_charge _ _ [] = []
           List.partition
             (fn variable => HOLset.member (goal_variables, variable))
             genuine
-        (* Matching uses the set. Only the list accessor needs the
-           historical variable order. *)
+        (* Matching uses the set; only the [fixed_terms] accessor needs
+           the variables in order. *)
         val fixed_terms = Portable.HOLSusp.delay
           (fn () => ordered_fixed_terms hypotheses shared)
         val fixed_term_set = Portable.HOLSusp.delay

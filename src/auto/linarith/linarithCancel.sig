@@ -44,8 +44,8 @@ sig
      whose expressions are normalized by convs, applied left to right:
      it runs them on a term of type ty and declines a term of any other
      type by raising UNCHANGED, which is the norm_spec contract above.
-     Carriers differ in how far a step may fail — an instance wraps the
-     steps that only sometimes apply in safe_conv or TRY_CONV itself —
+     Carriers differ in how far a step may fail -- an instance wraps the
+     steps that only sometimes apply in safe_conv or TRY_CONV itself --
      so the guard is what mk_expression_conv exists to share. *)
   val mk_expression_conv : hol_type -> conv list -> conv
 

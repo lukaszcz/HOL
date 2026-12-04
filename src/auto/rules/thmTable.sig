@@ -29,8 +29,9 @@ sig
   val thms : table data -> Thm.thm list
 
   (* Retracts the entry [clasetLib.normalise_rule_name] names, first from
-     the global value and then in the theory's record.  A name without a
-     theory part is reported through [error]. *)
+     the global value and then in the theory's record.  A name it leaves
+     without a "$" (one with more than one ".") is reported through
+     [error]. *)
   val remove :
     {data : table data, apply_to_global : delta -> table -> table,
      error : string -> exn} -> string -> unit

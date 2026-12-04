@@ -72,8 +72,8 @@ sig
   val location : string -> string
 
   (* Isabelle's theory order, which is what decides whether a
-     declaration was in scope where a goal was proved.  [declaring_
-     theories] is the theories the ambient set declares from;
+     declaration was in scope where a goal was proved.
+     [declaring_theories] is the theories the ambient set declares from;
      [ancestry] pairs each theory the corpus draws a goal from with
      those of them that precede it in the import graph. *)
   val declaring_theories : string list

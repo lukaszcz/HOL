@@ -11,14 +11,10 @@ sig
   type claset
   type claset_part
 
-  (* A declaration as the aesop retrieval paths return it.  [info] is the
-     canonicalisation the claset derived when the rule was declared -- the
-     classical forms clasetRules.ext_info builds with real kernel
-     inferences (CLASSICAL_RULE, MAKE_ELIM_RULE, DUP_ELIM_RULE,
-     SWAP_INTRO_RULE).  An engine needing those forms -- the aesop engine
-     needs them both to classify a rule as Safe0 or SafeP and to build its
-     step -- reads them here rather than re-deriving them from [thm] on
-     every goal expansion. *)
+  (* A declaration as the retrieval paths return it.  [info] holds the
+     rule forms clasetRules.ext_info derived when the rule was declared,
+     so an engine reads them here instead of re-deriving them from [thm]
+     on every goal expansion. *)
   type aesop_rule =
     {name : string, spec : rulespec, thm : thm, info : info}
 
@@ -27,12 +23,12 @@ sig
   val add_rule : rulespec -> string * thm -> claset -> claset
 
   (* Adds a rule a library derived from a user declaration.  Behaves as
-     add_rule, but a cross-kind clash is not reported -- the caller never
-     named the rule, and invocation-scoped tactics would warn on every goal
-     -- and a rule whose conclusion duplicates an installed one is added
-     rather than dropped, so each declaration owns the rules derived from
-     it and retracting one leaves another's in place.  A name already in
-     use is still refused. *)
+     add_rule, but warns about nothing -- the caller never named the rule,
+     and invocation-scoped tactics would warn on every goal -- and a rule
+     duplicating an installed rule of the same kind is added rather than
+     dropped, so each declaration owns the rules derived from it and
+     retracting one leaves another's in place.  A name already in use is
+     still refused, silently. *)
   val add_derived_rule : rulespec -> string * thm -> claset -> claset
 
   val add_sintros : (string * thm) list -> claset -> claset
@@ -44,7 +40,7 @@ sig
   val merge_cs : claset * claset -> claset
 
   (* The claset of the context a tactic is run in; the_claset is that of
-     the ambient context *)
+     the ambient context. *)
   val the_claset_of : Context.t -> claset
   val the_claset : unit -> claset
   val export_rule : rulespec -> string -> unit
@@ -93,10 +89,9 @@ sig
   (* Runtime TypeBase clash entries are lazy, not theorem declarations.
      These names are the handles remove_rule/Del use to suppress them. *)
   val distinct_rule_names : claset -> string list
-  (* The claset's Norm declarations, in [rules_of] order.  The aesop
-     normalisation phase applies all of them to every goal rather than
-     retrieving by goal shape, so they are kept as a list; this is the
-     precomputed equivalent of filtering [rules_of] by kind. *)
+  (* The claset's Norm declarations: [rules_of] filtered by kind,
+     precomputed for the aesop normalisation phase, which applies all of
+     them to every goal instead of retrieving by goal shape. *)
   val norm_rules : claset -> aesop_rule list
   val pp_claset : claset Parse.pprinter
 
@@ -110,12 +105,13 @@ sig
   val match_elim_candidates : claset_part -> term -> (tag * brl) list
   val unify_intro_candidates : claset_part -> term -> (tag * brl) list
   val unify_elim_candidates : claset_part -> term -> (tag * brl) list
-  (* The first term retains the static net's query approximation; the record
-     supplies the actual query, its genuine metas, and which type variables
-     are schematic, for lazy constructor pairs.  [checkpoint] runs before
-     each unit of retrieval work; [derive] runs once before each constructor
-     pair not yet derived and cached in the claset.  The term-only APIs
-     treat every free variable and type variable as schematic. *)
+  (* The term queries the static net, with every free variable
+     schematic; the record is the query for lazy constructor pairs: the
+     term, its genuine metas, and which type variables are schematic.
+     [checkpoint] runs before each unit of retrieval work; [derive] runs
+     once before each constructor pair not yet derived and cached in the
+     claset.  The term-only APIs treat every free variable and type
+     variable as schematic. *)
   val unify_elim_candidates_with :
     {checkpoint : unit -> unit, derive : unit -> unit} ->
     claset_part -> term ->
@@ -125,17 +121,18 @@ sig
     (unit -> unit) -> claset_part -> term -> (tag * brl) list
   val unify_elim_candidates_measured :
     (unit -> unit) -> claset_part -> term -> (tag * brl) list
-  (* Order the candidates jointly across the conclusion and assumption
-     spellings. Constructor pairs still charge [derive] on cache misses
-     in unification mode. *)
+  (* Intro candidates for every conclusion term and elim candidates for
+     every assumption term, sorted together by tag.  [query_metas],
+     [flexible_type] and [derive] (on constructor-pair cache misses) are
+     used only when [unify] is set. *)
   val classical_candidates :
     {unify : bool, derive : unit -> unit,
      query_metas : term -> term HOLset.set, flexible_type : hol_type -> bool} ->
     claset_part ->
     {conclusion : term list, assumptions : term list list} -> (tag * brl) list
 
-  (* The shared application form is present for indexed variants that
-     canonicalization already left unchanged. *)
+  (* A prepared rule (the theorem and its type variables) is present only
+     for an indexed theorem that canonicalisation left unchanged. *)
   type prepared_rule = (thm * hol_type list) Portable.HOLSusp.susp
   type classical_entry = (tag * brl) * prepared_rule option
   val prepared_classical_candidates :
@@ -149,13 +146,15 @@ sig
      complete rulespec.  Target candidates comprise Intro rules;
      hypothesis candidates comprise Elim, Dest, and Forward rules.  Safe
      rules precede unsafe rules.  Within those groups the order is
-     classical candidate order, and decreasing success percentage followed
-     by classical candidate order, respectively. *)
+     classical candidate order, and decreasing success percentage (NONE
+     counting as 50) followed by classical candidate order, respectively.
+     Hypothesis candidates include the lazy constructor-clash rules. *)
   val aesop_target_rules :
     claset -> {q : term, qvars : term HOLset.set} -> aesop_rule list
   val aesop_hyp_rules :
     claset -> {q : term, qvars : term HOLset.set} -> aesop_rule list
-  (* Charge lazy constructor-pair enumeration and derivation before work. *)
+  (* The checkpoint runs before each step of constructor-pair enumeration
+     and derivation; the net query itself is not measured. *)
   val aesop_hyp_rules_measured :
     (unit -> unit) -> claset ->
     {q : term, qvars : term HOLset.set, flexible_type : hol_type -> bool} ->
@@ -193,14 +192,17 @@ sig
   val marker_of : thm -> marker_info option
 
   val process_claset_tags : thm list -> claset -> claset * thm list
-  (* The classical declarations introduced by marker arguments in the
-     current invocation, retaining their original roles and theorems. *)
+  (* The declarations [process_claset_tags] added for marker arguments,
+     with spec, name and stored theorem as [rules_of] gives them. *)
   val invocation_marker_rules :
     claset -> (rulespec * (string * thm)) list
 
-  (* Transport considers base declarations followed by effective marker
-     declarations. A prepared addition retains the source's role and
-     reuses the derived theorem's rule forms at admission. *)
+  (* [transport_rules {safe_only} base effective] lists base's
+     declarations, then effective's marker declarations; with safe_only,
+     only the safe ones.  [prepare_transported_rule rule th] derives th's
+     rule forms under rule's spec and returns a function adding th, as a
+     derived rule, under a given name -- or NONE if th falls in another
+     safe class (Safe0/SafeP) than rule. *)
   type transport_rule
   val transport_rules :
     {safe_only : bool} -> claset -> claset -> transport_rule list
@@ -208,10 +210,10 @@ sig
   val prepare_transported_rule :
     transport_rule -> thm -> (string -> claset -> claset) option
 
-  (* A name of the form "<prefix><n>", with n at least [from], that no
-     declaration in the claset uses.  Engines name invocation-scoped rules
-     -- those coming from marker arguments -- this way, so that such a rule
-     can never collide with a user declaration. *)
+  (* The first name of the form "<prefix><n>", with n at least [from],
+     that no declaration in the claset uses.  Invocation-scoped rules --
+     from marker arguments and supplied facts -- are named this way, so
+     that such a rule can never collide with a user declaration. *)
   val fresh_rule_name : {prefix : string, from : int} -> claset -> string
   (* In an insertion-only batch, reuse the returned suffix as [from]. *)
   val fresh_rule_name_indexed :
@@ -222,9 +224,9 @@ sig
      iff_rules : thm list,
      simp_controls : thm list,
      rest : thm list}
-  (* Recognition uses markerLib.is_directive.  Controls (including
-     Split/ExclX) retain identity and input order; this does not require
-     or construct a simpset. *)
+  (* Splits the arguments into Simp- and Iff-marked theorems (unwrapped),
+     other markerLib directives such as Split/ExclX (unchanged), and the
+     rest, each in input order.  Builds no simpset. *)
   val classify_simp_args : thm list -> simp_arg_split
 
   (* Assemble the classical rules and inserted facts for one tactic
@@ -242,20 +244,22 @@ sig
        claset * 'a}
 
   (* Classify and install every theorem-list argument for one invocation,
-     then insert the remaining facts before running [body].  The optional
-     simpset half is supplied only by front ends which understand Simp/Iff
-     markers; [extra_markers] handles an engine-specific vocabulary. *)
+     then route the remaining facts as for [SearchFacts] before running
+     [body].  The optional simpset half is supplied only by front ends
+     which understand Simp/Iff markers; [extra_markers] handles an
+     engine-specific vocabulary. *)
   val with_invocation_args :
     {iff_prefix : string,
      extra_markers : thm list -> claset -> claset * thm list} ->
     (claset -> 'a option -> thm list -> tactic) ->
     claset -> 'a invocation_simpset option -> thm list -> tactic
 
-  (* Safe consumers insert each literal fact.  Search consumers compile
-     implications as schematic rules, inserting only facts that have no
-     rule view.  Tableau consumers also offer a schematic introduction
-     view of plain facts with loose types, while retaining their literal
-     premise use.  All routes share one invocation fact environment. *)
+  (* Safe consumers insert each literal fact.  Search consumers declare
+     each implication's schematic view as an unsafe Dest rule and insert
+     only the other facts and the implications the claset declines.
+     Tableau consumers also declare a schematic safe Intro view of a
+     non-implication fact with loose type variables, and insert the fact
+     as well.  All routes share one invocation fact environment. *)
   datatype fact_consumer = SafeFacts | SearchFacts | TableauFacts
 
   (* The fact environment belongs to the tactic application and retains
@@ -299,12 +303,12 @@ sig
      original theorem that are shared with the goal keep their types;
      quantified variables are freshly specialized and never classified
      as fixed by a coincidentally equal goal-variable name.  Hypothesis
-     support keeps its types.  A fact the goal's type variables already
-     cover is inserted as it is.  An assumption's type variables are
-     fixed, where
-     Isabelle's [using] leaves a fact's schematic and instantiates
-     them per use, so a fact may contribute more than one assumption,
-     one per distinct instance. *)
+     support keeps its types.  A fact whose type variables all occur in
+     the goal is inserted as written, followed by the instances the goal
+     determines.  An assumption's type variables are fixed, where
+     Isabelle's [using] leaves a fact's schematic and instantiates them
+     per use, so a fact may contribute more than one assumption, one per
+     distinct instance. *)
   val INSERT_FACTS_TAC : thm list -> tactic
   (* The compatibility insertion path charged to an invocation budget.
      Subterm and match attempts charge Candidate, theorem instances
@@ -314,8 +318,9 @@ sig
     searchBudget.budget -> thm list -> tactic
 
   (* The persistent form of a rule name, as recorded in the claset delta
-     stream: a "Thy$Name" kernel name where the source name identifies a
-     stored theorem, and the name unchanged otherwise. *)
+     stream: a bare name (taken in the current theory) or "Thy.Name"
+     becomes the "Thy$Name" key; a name containing "$", or with more than
+     one ".", is returned unchanged.  No theorem lookup is made. *)
   val normalise_rule_name : string -> string
 
   (* A contribution must be pure and deterministic.  Its result for a given

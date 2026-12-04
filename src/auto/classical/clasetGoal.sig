@@ -20,8 +20,9 @@ sig
   val marked_terms : term list -> meta list
   val marked_types : term list -> tymeta list
 
-  (* Assumptions, including markerLib labels and abbreviations, are kept in
-     their original order and otherwise treated as opaque formulae. *)
+  (* Every term of the goal is reduced by [clasetNorm.goal_reduce_conv].
+     Assumptions, including markerLib labels and abbreviations, keep their
+     order and get no special treatment. *)
   val from_goal : goal -> node
   val create : {goals : cgoal list, store : store, level : int} -> node
 
@@ -54,7 +55,8 @@ sig
      conclusion constrains the unknown, so only a step that guesses it
      closes the goal. *)
   val stands_on_unknown : node -> int -> bool
-  (* Return [start] if all goals in the range stand on unknowns. *)
+  (* The first position in the range whose goal does not stand on an
+     unknown, or [start] if all do. *)
   val first_settled_position : node -> {start : int, count : int} -> int
   val replace_goal : node ->
                      {pos : int, children : cgoal list, store : store} ->
@@ -92,17 +94,14 @@ sig
   val equal : node * node -> bool
   val compare : node * node -> order
 
-  (* D24 materialization.  [render] exposes engine metavariables as their
-     reserved marked frees, so HOL4 tactics necessarily treat them as rigid.
-     [unrender] verifies and retains those same markers while lifting fresh
-     frees as eigenparameters; a result containing a marker absent from the
-     rendered input is rejected.  On this marked path it records the returned
-     validation as an opaque wrapper replay action.  The marker-free Phase-1
-     path remains a plain lift; its wrapper call site owns the same record.
-
-     Thus wrappers cannot instantiate engine metavariables.  Isabelle-style
-     solver-level wrapper instantiation remains an explicit Phase-3 option,
-     rather than weakening this rigid interface. *)
+  (* [render] exposes engine metavariables as their reserved marked frees,
+     so HOL4 tactics treat them as rigid.  [unrender] lifts a tactic's
+     result back: it rejects a result carrying a term or type marker absent
+     from the rendered input, or a new free variable that is not fresh, and
+     lifts the new frees as eigenparameters.  When the rendered goal
+     carries markers it records the validation as an opaque Wrapper replay
+     step; otherwise the caller records the step.  Wrappers therefore
+     cannot instantiate engine metavariables. *)
   val render : node -> int -> goal
   val render_goals : node -> goal list
   val unrender : node -> int -> goal list * validation -> node option

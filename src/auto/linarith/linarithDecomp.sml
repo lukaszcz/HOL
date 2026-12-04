@@ -39,8 +39,7 @@ fun instance_of tm = linarithData.instance_for (Term.type_of tm)
 fun supported source tm =
   let
     val dest = #dest source
-    (* Read off the carrier's registration, and read off once for the
-       whole traversal rather than per subterm. *)
+    (* Read once for the whole traversal rather than per subterm. *)
     val compound = linarithData.compound_ops source
     fun keeps_injection tm =
       List.exists (fn recognises => recognises tm) compound
@@ -341,35 +340,20 @@ fun decompose tm =
 
 (* Decomposing a term is a pure function of it and of the instance and
    injection registries, and one decision asks for the same terms
-   several times over.  The result cache in linarithLib alone asks
-   is_relevant of the goal, then the atoms of the goal and of every
-   context theorem's conclusion -- twice, once to split the context into
-   connected components and once to attach each theorem to its own --
-   and the procedure behind it asks is_relevant once more.  So the
-   answers are remembered, keyed on the registry generation the lookups
-   inside them read, exactly as the registry's own derivations are.
+   several times over: the result cache in linarithLib screens the goal
+   with is_relevant and reads the atoms of the goal and of every context
+   theorem, and the procedure behind it screens the goal again.  So the
+   answers are remembered, keyed on the registry generation through
+   linarithData.memo.
 
-   The table is bounded, because this sits under the simplifier and is
-   offered every boolean subterm of every simplification: an unbounded
-   one would grow with the length of the session rather than with the
-   work in hand.  What it exists to hold is one decision's working set
-   -- a goal, its context theorems, and the subterms of both -- and
-   enough neighbouring decisions that a simplifier pass over a goal
-   finds its own earlier answers, which a capacity in the thousands is
-   generously above either way.  Overflow discards the table rather than
-   evicting an entry: it is the same recovery as a registry change, it
-   costs no per-entry bookkeeping on the path that matters, and a
-   working set this far below the capacity reaches it rarely enough that
-   which entry is dropped cannot be worth deciding. *)
+   The table is bounded because this sits under the simplifier and is
+   offered every boolean subterm of every simplification; it is meant
+   to hold one decision's working set and its neighbours.  Overflow
+   discards the whole table rather than evicting an entry: that is the
+   same recovery as a registry change and needs no per-entry
+   bookkeeping. *)
 val memo_capacity = 2000
 
-(* The generation rule itself is linarithData's, taken from there rather
-   than restated: what the helper holds per generation is the table's
-   cell, so a change to when a derivation goes stale reaches this table
-   along with the registry's own.  The capacity is not the helper's
-   business -- everything else it serves is one value per generation, and
-   a bound belongs to the table that can grow -- so it stays here, at the
-   one insertion that can reach it. *)
 val decomp_table =
   linarithData.memo
     (fn () =>

@@ -1901,8 +1901,8 @@ fun disj_intro vars left right =
       (DISCH right (DISJ1 (ASSUME left) right)))
 
 (* Distinct single-premise introductions whose conclusion matches
-   [p \/ p].  Variants differing only in a variable's name would now be
-   one rule. *)
+   [p \/ p].  Variants differing only in a variable's name would be one
+   rule once the variable is bound. *)
 val disj_from_right = DISCH q (DISJ2 p (ASSUME q))
 val disj_from_left = DISCH p (DISJ1 (ASSUME p) q)
 
@@ -3082,7 +3082,7 @@ val _ =
        end)
 
 val tyinfo_multispec_p = ``claset_tyinfo_multispec_p : bool``
-(* A dedicated variable name no longer isolates a fixture: the parameter is
+(* A dedicated variable name does not isolate a fixture: the parameter is
    bound, so the proposition itself has to be distinct. *)
 val tyinfo_multispec_conj =
   boolSyntax.mk_conj (tyinfo_multispec_p, tyinfo_multispec_p)
@@ -3939,13 +3939,10 @@ val _ =
            | _ => false
        end)
 
-(* Cover is by name and what decides the fact is where the goal
-   applies it.  A fact at one type variable meeting a goal that
-   mentions two, and states the fact at the second, was left assumed
-   at the first alone, where nothing the goal states could meet it:
-   [source_sorted_all_distinct_unique] at [:'a] against a goal about
-   sorted mapped lists is the shape it was found on.  Neither the fact
-   nor the goal below is a corpus entry. *)
+(* Cover is by name, and the goal may need the fact at another of its
+   types: a fact at [:'a] meeting a goal that mentions [:'a] and [:'b]
+   and states the fact at [:'b] is inserted at [:'b] as well as as
+   written.  Neither the fact nor the goal below is a corpus entry. *)
 val pair_projection = Thm.REFL ``FST ((x, x) : 'a # 'a)``
 
 val _ =
@@ -4418,12 +4415,9 @@ val _ =
        end)
 
 (* An invocation's facts are routed: a citation that is an implication
-   becomes a rule of the invocation claset, where the search can
-   instantiate it per use and resolve its premises, and is kept out of
-   the assumptions, where a second copy of it only widens the search;
-   one that is not an implication states at its own shape what the
-   assumption already offers, so nothing is declared for it and it is
-   assumed as before.  What the search receives is read off the body,
+   becomes a rule of the invocation claset and is kept out of the
+   assumptions; one that is not an implication is assumed and nothing is
+   declared for it.  What the search receives is read off the body,
    which is handed the claset the invocation built, and what the goal
    receives is read off the residual goal.  Neither theorem below is a
    corpus entry. *)
@@ -4633,8 +4627,6 @@ val _ =
              Term.aconv assumption (concl invocation_equation)
          | _ => false)
 
-(* The shared work meter is what lets a caller ask how much search a
-   proof did.  Nesting must not lose the enclosing measurement. *)
 val _ =
   test
     ("invocation budget separates candidate and application work",
@@ -4796,6 +4788,8 @@ val _ =
                #candidates (searchBudget.usage leaf) = 2
              end)
 
+(* The shared work meter is what lets a caller ask how much search a
+   proof did.  Nesting must not lose the enclosing measurement. *)
 val _ =
   test
     ("the search-work meter reports each run and keeps the enclosing one",

@@ -20,11 +20,11 @@ datatype introduction =
    plain [definition]'s only where one is separately declared.  It
    carries a [function]'s too, from the point a [termination] block
    proves its termination: such a function with no other fact about it
-   closes an instance of its equations [by simp] (measured against
-   Isabelle2025-2, 2026-09-19).  The translation's own constants -- the
-   ones Isabelle writes inline, the ones encoding a type HOL4 states
-   differently, and the ones that rename a constant HOL4 already has --
-   withhold nothing the source had, so they stay.  A constructor is the
+   closes an instance of its equations [by simp] in Isabelle2025-2.
+   The translation's own constants -- the ones Isabelle writes inline,
+   the ones encoding a type HOL4 states differently, and the ones that
+   rename a constant HOL4 already has -- withhold nothing the source
+   had, so they stay.  A constructor is the
    other way round: Isabelle's simpset cannot unfold one, and the
    translation's equation for it would give a goal more than the source
    proof had.
@@ -190,9 +190,7 @@ fun location name =
    Set.thy:1610 and [Sigma] is introduced at Product_Type.thy:1005;
    Product_Type imports Fun and Fun imports Set, so nothing about
    [Sigma] was in scope for that proof.  Handing it those rules anyway
-   is handing it a claset its source method never read, and it is not
-   free: with them the tableau deepens from 88 branches to 1181 and the
-   proof is lost.
+   is handing it a claset its source method never read.
 
    [declaring_theories] is the theories the ambient set declares from
    and [ancestry] the import closure of each theory the corpus draws a

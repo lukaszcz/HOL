@@ -25,9 +25,9 @@ val ac_ops : linarithCancel.ac_ops =
    t * 2 * 3; cancellation matches summands syntactically, so without
    MUL_CANON_CONV that term never meets the t * 6 on the other side and
    a correct certificate replays to a true relation rather than to
-   falsity.  The int and real instances get this from their polynomial
-   normalizers; num has no polynomial conversion and composes the two
-   canonicalizers itself. *)
+   falsity.  The int, real and rat instances get this from their
+   polynomial normalizers; num has no polynomial conversion and
+   composes the two canonicalizers itself. *)
 val expression_conv =
   linarithCancel.mk_expression_conv numSyntax.num
     [Conv.DEPTH_CONV numSimps.MUL_CANON_CONV,

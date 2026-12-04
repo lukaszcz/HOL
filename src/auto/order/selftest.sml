@@ -5,11 +5,12 @@ fun check (name, predicate) =
   (tprint name;
    if predicate () then OK () else die "failed")
 
-(* None of these goals is a benchmark entry.  Each poses one shape the
-   procedure has to read -- a chain longer than a single transitivity
-   step, a named order that has to be taken apart, a distinction closed
-   by antisymmetry, a negative literal turned round by totality, a
-   strict primitive -- and the last two pin what it refuses. *)
+(* None of the [proves] and [refuses] goals below is a benchmark entry.
+   Each poses one shape the procedure has to read -- a chain longer than
+   a single transitivity step, a named order that has to be taken apart,
+   a distinction closed by antisymmetry, a negative literal turned round
+   by totality, a strict primitive -- and the [refuses] goals pin what
+   it refuses. *)
 
 fun proves tm = (ORDER_PROVE tm; true) handle Feedback.HOL_ERR _ => false
 

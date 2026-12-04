@@ -10,8 +10,8 @@
 
      LINARITH_TAC ths          full procedure: splitting, injections,
                                [arith] facts
-     SIMPLE_LINARITH_TAC ths   additive core only -- faster, no
-                               operator splitting
+     SIMPLE_LINARITH_TAC ths   core procedure only, no operator
+                               splitting
      CFG_LINARITH_TAC cfg ths  explicit configuration
      LINARITH_PROVE tm         forward-rule form, returns the theorem
      LINARITH_CONV             conversion deciding a relation
@@ -32,8 +32,8 @@ Libs
   linarithLib intLinarith realLinarith ratLinarith
 
 (* --------------------------------------------------------------------------
-   Natural numbers.  Truncated subtraction, MIN/MAX, SUC and literal
-   MOD/DIV are all understood.
+   Natural numbers: truncated subtraction, MIN/MAX, SUC and MOD by a
+   literal.
    -------------------------------------------------------------------------- *)
 
 Theorem num_min_max:
@@ -60,10 +60,9 @@ Proof
   LINARITH_TAC []
 QED
 
-(* SIMPLE_LINARITH_TAC: no operator splitting, just the additive core
-   on the goal's assumptions and conclusion -- cheaper on goals that
-   do not need more.  Unlike LINARITH_TAC it does not preprocess the
-   goal's structure, so strip the implication first. *)
+(* SIMPLE_LINARITH_TAC: no operator splitting, just the core procedure
+   on the goal's assumptions and conclusion as they stand, so the
+   implication is stripped first. *)
 
 Theorem num_simple_chain:
   (a:num) < b /\ b < c ==> a + 1 < c + 1
@@ -72,8 +71,8 @@ Proof
 QED
 
 (* --------------------------------------------------------------------------
-   Integers: signed arithmetic, ABS/int_min/int_max splitting, and the
-   euclidean facts for division and remainder by literals.
+   Integers: ABS splitting, and the euclidean facts for division and
+   remainder by literals.
    -------------------------------------------------------------------------- *)
 
 Theorem int_abs_nonneg:
@@ -129,8 +128,8 @@ Proof
 QED
 
 (* --------------------------------------------------------------------------
-   Mixed-carrier goals: the registered injections connect num, int,
-   real and rat atoms occurring in one goal.
+   Mixed-carrier goals: the registered injections connect atoms of
+   different carriers occurring in one goal.
    -------------------------------------------------------------------------- *)
 
 Theorem mixed_num_int:
@@ -160,12 +159,10 @@ QED
 
 (* --------------------------------------------------------------------------
    LINARITH_ss: linear arithmetic inside the simplifier.  Added to a
-   simpset, the procedure is asked about an arithmetic atom wherever
-   the traversal meets one: the atom rewriting has left standing, and
-   the side condition of a conditional rewrite, which is simplified
-   with the same simpset.  Here EL_TAKE's guard [x < n] follows from
-   the assumption [x + 1 < n] only by linear reasoning, which bool_ss
-   alone cannot supply.
+   simpset, it decides the arithmetic atoms the traversal meets from
+   the context's assumptions, including the side conditions of
+   conditional rewrites.  Here EL_TAKE's guard [x < n] follows from
+   the assumption [x + 1 < n] by linear reasoning.
    -------------------------------------------------------------------------- *)
 
 Theorem simp_fragment_demo:

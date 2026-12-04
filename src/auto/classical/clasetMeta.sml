@@ -58,9 +58,9 @@ fun same_tymeta left right =
 (* [occurring] is every variable that stands in a binding's residue.
    Expansion only substitutes one residue into another, so no variable
    outside it can appear in any normalized residue, and registering an
-   eigenvariable the set does not hold cannot invalidate a binding.  The
-   check it replaces normalizes every binding in the store at every
-   eigenvariable introduction, which is quadratic in the bindings a
+   eigenvariable the set does not hold cannot invalidate a binding.  This
+   spares [register_eigen] normalizing every binding in the store at
+   every eigenvariable introduction, which is quadratic in the bindings a
    branch has made. *)
 type store =
   {allows : (string, term list) Redblackmap.dict,
@@ -596,15 +596,11 @@ fun bind (m, tm) store =
                      (fn (variable, known) =>
                        Redblackset.add (known, #1 (dest_var variable)))
                      (#occurring store) variables}
-              (* Adding a binding whose normalized residue contains no
-                 eigenvariable cannot invalidate the eigen scopes of any
-                 existing binding.  A later binding which does introduce an
-                 eigenvariable still performs the complete transitive check,
-                 so this fast path preserves the store invariant while
-                 avoiding a quadratic rescan for rigid propositional
-                 structure. *)
-              (* The occurs check excludes the new binding's redex
-                 from this already normalized residue. *)
+              (* A residue without eigenvariables cannot break any
+                 binding's allow-set, so only a binding that introduces an
+                 eigenvariable rechecks them all.  [valid_variable] has
+                 already excluded the new binding's redex from this
+                 normalized residue. *)
               val introduces_eigen =
                 List.exists (is_eigen store) variables
               val permitted =

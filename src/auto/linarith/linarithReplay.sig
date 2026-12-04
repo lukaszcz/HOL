@@ -41,8 +41,9 @@ sig
         {kind : searchBudget.kind, usage : searchBudget.usage}
 
   (* Shares the caller's budget with certificate search.  A result is
-     proved only after kernel replay and support discharge complete.  A
-     nested side proof uses the enclosing tactic's context directly. *)
+     proved only after kernel replay and support discharge complete.
+     The replay tactic runs in the given context, so a nested side
+     proof passes the enclosing tactic's own. *)
   val fwd_prove_budgeted_in :
     Context.t -> searchBudget.budget -> config -> Thm.thm list ->
     Term.term -> budget_outcome

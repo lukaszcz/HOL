@@ -25,7 +25,7 @@ val definitions =
       {name = name, theorem = DB.fetch "parityTranslation" name})
     benchIsabelleAmbient.introductions
 
-(* The one lemma in the ambient set.  Isabelle's [sorted] *is*
+(* The ambient set's one correspondence.  Isabelle's [sorted] *is*
    [sorted_wrt (<=)], so every fact its simpset carries about a sorted
    list -- [sorted_upt] and the rest -- applies to the [sorted_wrt]
    reading without anyone naming it.  HOL4 states those facts about its
@@ -245,24 +245,17 @@ val ambient_definitions =
    a rule that states a corpus goal is withheld on that goal.
 
    An entry carries the class Isabelle gives it, [!] safe and plain
-   unsafe, with the one exception below.  The two directions were
-   measured and they disagree, so neither reading can be applied
-   blanket.  A safe elimination whose major premise is entirely
-   schematic is applied at every tableau node, so it meets the
-   undetermined literals a witness-guessing branch leaves behind: the
-   seed clasets measured [set_L1610_Pow_Compl] at 88 tableau branches
-   with such a rule unsafe and 3638 and past budget with it [sdest]
-   (measured 2026-09-09; that goal has since become a shortfall of its
-   own, over budget in either class, so the contrast is the record of
-   what the class cost and not a goal to re-run for it), and
-   [map_add_SomeD] is that shape.  It costs nothing there --
-   [map_L611] closes in 0.107s safe and 0.100s unsafe -- so it is
-   carried unsafe against its [dest!].  The Sigma rules run the other
-   way: safe, they close [split_paired_Ball_Sigma], its [Bex] twin,
-   [Times_subset_cancel2] and [SigmaE]; unsafe, the same rules did not
-   return in twenty minutes on the first of those.  Their major
-   premise names the constant, so a tableau node meets them only where
-   a Sigma is on the branch. *)
+   unsafe, with one exception.  A safe elimination whose major premise
+   is entirely schematic is applied at every tableau node, where it
+   meets the undetermined literals a witness-guessing branch leaves
+   behind and multiplies the branches.  [map_add_SomeD] is that shape,
+   and [map_L611] closes with it unsafe as well as safe, so it is
+   carried unsafe against its [dest!].  The Sigma rules stay safe:
+   their major premise names the constant, so a tableau node meets
+   them only where a Sigma is on the branch, and they close
+   [split_paired_Ball_Sigma], its [Bex] twin, [Times_subset_cancel2]
+   and [SigmaE], the first of which unsafe rules do not close within
+   the budget. *)
 val declared_rules =
   let
     fun named constructor safety name =
@@ -440,8 +433,10 @@ val argument_sites =
     (argument, benchIsabelleAmbient.parse_location
       (declaration_site (benchLib.argument_name argument)))) arguments
 
-(* Cross-file scope stays fixed as the corpus moves through a file.
-   Keep same-file declarations in order for the per-goal scope check. *)
+(* Memoised on the goal's file: whether a declaration in another file
+   is in scope depends only on the goal's file.  A same-file
+   declaration keeps its site for the per-line check in
+   [arguments_at]. *)
 val arguments_in_file =
   memoUtil.keyed_memo
     (fn (file : string, _) => fn (previous, _) => file = previous)
@@ -519,9 +514,9 @@ val _ = benchLib.set_definitional_context (map #theorem wrapper_definitions)
    declared, and a citation the source method names is read nowhere.
    [list_L7508_lexord_trans] cites [lexord_partial_trans] as an intro
    rule and its residual is stated on LLEX, which that rule does not
-   mention; across the correspondence the goal closes in 0.065s.
-   Crossed rather than read through, because the ambient context is cut
-   to what was in scope at the goal's own line: a goal above the
+   mention; across the correspondence the goal closes.  Crossed
+   rather than read through, because the ambient context is cut to
+   what was in scope at the goal's own line: a goal above the
    definition does not carry it and still spells the alias. *)
 val _ =
   benchLib.set_correspondences

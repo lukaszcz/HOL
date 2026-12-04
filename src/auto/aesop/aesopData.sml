@@ -22,8 +22,8 @@ fun aesop_simp_rewrites_of ctxt =
   #get_global_value_of aesop_simp_data ctxt
 
 (* Start from srw_ss, NOT clasimp_ss: aesop leaves splitting
-   to search.  The unsafe solver is set per context, in aesop_derived_of
-   below. *)
+   to search.  The unsafe solver is set per [arith] fact list, in
+   aesop_value_of_srw below. *)
 fun aesop_base ss =
   ss
   |> clasimpLib.weaken_cond_congruence

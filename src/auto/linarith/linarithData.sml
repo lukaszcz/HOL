@@ -375,7 +375,7 @@ fun remove_arith_split name =
    the re-declaration of an edited rule, in the session that edited it
    -- replaces the theorem in place and leaves the key set exactly as
    it was.  Nor would a counter bumped at the delta sites be, because
-   AncestryData's set_ancestry installs a whole table without applying
+   AncestryData's set_parents installs a whole table without applying
    a delta to the old one.  The theorems move under all three, and a
    table rebuilt into equal but fresh theorems recomputes rather than
    answering out of the old one -- which costs a recomputation and

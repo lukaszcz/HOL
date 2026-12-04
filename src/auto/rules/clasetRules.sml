@@ -125,20 +125,11 @@ fun generalise_parameters checkpoint th =
     if List.null rigid then th else GENL rigid th
   end
 
-(* An Isabelle rule never quantifies the subject its conclusion is about:
-   a stored theorem is in hhf normal form, so what the source writes as a
-   meta-bound conclusion variable is schematic, and the rule's index is an
-   atom.  HOL4 has no meta level and states the same rule with an object
-   binder -- [option_induction] is [P NONE /\ (!a. P (SOME a)) ==> !x. P x]
-   against Isabelle's [option.induct], whose conclusion is [?P ?option].
-   Read as a rule, the binder makes the index a universal formula, which
-   the atomic goal the rule exists to close never meets.  This is not a
-   normalisation the claset may apply on its own: for an ambient rule whose
-   conclusion is a bare pattern application the atomised index matches every
-   goal, which is precisely why Isabelle keeps such rules out of its own
-   claset and passes them per call.  So the operation is offered, not
-   imposed -- a caller that knows a HOL4 theorem stands for an hhf-normal
-   Isabelle one asks for it by name. *)
+(* Conclusion atomisation (see [atomise_conclusion] in the signature).
+   Example: HOL4's [option_induction] is
+   [P NONE /\ (!a. P (SOME a)) ==> !x. P x], where Isabelle's
+   [option.induct] concludes [?P ?option]; read as a rule, the binder makes
+   the index a universal formula that no atomic goal meets. *)
 
 fun undisch_spine checkpoint th =
   (checkpoint ();
@@ -671,10 +662,10 @@ fun decl_group ({kind, safe, ...} : rulespec) =
     | Forward => if safe then 6 else 7
     | Norm => if safe then 8 else 9
 
-(* Match Bires.decl_ord: declarations are grouped by kind-class before
-   their decreasing insertion tags establish recency within that class.
-   The six classical groups retain their established order; the new
-   Forward and Norm groups follow them. *)
+(* As Isabelle's Bires.decl_ord: declarations are grouped by kind-class
+   (safe intro, elim, dest, then unsafe intro, elim, dest) and ordered by
+   tag within a group.  The Forward and Norm groups, which Isabelle's
+   classical reasoner lacks, follow the six classical groups. *)
 fun decl_order (d1 : decl, d2 : decl) =
   case Int.compare (decl_group (#spec d1), decl_group (#spec d2)) of
       EQUAL => compare_tag (#tag d1, #tag d2)
@@ -689,8 +680,8 @@ fun decl_merge_order (d1 : decl, d2 : decl) =
     | _ =>
         (case compare_tag (#tag d1, #tag d2) of
             LESS => GREATER
-          (* A negative reservation can reuse an index. Keep the
-             declaration-order tie break from the previous stable sort. *)
+          (* Equal tags arise only when a negative reservation reused an
+             index; break the tie by [decl_order]. *)
           | EQUAL => decl_order (d1, d2)
           | GREATER => LESS)
 
@@ -772,8 +763,6 @@ fun decl_name_member decls name = Option.isSome (find_decl decls name)
 
 fun dest_decls (Decls {ordered, ...}) = Portable.HOLSusp.force ordered
 
-(* Replay uses exact derived conclusions, with the same precedence as
-   [dest_decls]. It still checks hypotheses and variant priority. *)
 fun decls_for_derived_concl (Decls {derived, ...}) conclusion =
   Option.getOpt
     (Termtab.lookup (Portable.HOLSusp.force derived) conclusion, [])
@@ -789,7 +778,8 @@ fun rule_description ({kind, safe, ...} : rulespec) =
    cross-kind diagnostics -- a rule the caller never named cannot be the
    declaration mistake those warnings are meant to report, and the
    invocation-scoped tactics would otherwise repeat them on every goal --
-   nor the refusal of a rule whose conclusion duplicates an installed one.
+   nor the refusal of a rule whose canonical statement duplicates an
+   installed rule of the same kind.
    A derived rule belongs to the declaration that produced it, so two
    declarations deriving the same rule each own a copy: retracting one must
    leave the other's contribution in place.  Name collisions are refused

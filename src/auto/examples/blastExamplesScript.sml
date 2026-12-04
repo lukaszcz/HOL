@@ -9,16 +9,13 @@
    found, replays it through the kernel, so soundness never depends on
    the search.
 
-   Compared with FAST_TAC's goal-state search, the tableau
-   representation makes blast much faster on hard first-order
-   problems, at the price of a less predictable relationship to the
-   original goal when it fails.  Like the classical tactics it uses
-   the ambient claset plus its [thm list] argument (facts and
-   Intro/Elim/Dest/... markers -- see clasetExamplesScript).
+   Like the classical tactics it uses the ambient claset plus its
+   [thm list] argument (facts and Intro/Elim/Dest/... markers -- see
+   clasetExamplesScript).
 
      BLAST_TAC ths            search with iterative deepening up to
                               !tableauLib.depth_limit (default 20)
-     BLAST_DEPTH_TAC n ths    search to exactly depth n
+     BLAST_DEPTH_TAC n ths    one search with depth bound n
 
    CS_BLAST_DEPTH_TAC takes an explicit claset instead of the ambient
    one, and tableauLib.tryIt runs the search alone -- returning the
@@ -52,9 +49,7 @@ Proof
 QED
 
 (* --------------------------------------------------------------------------
-   First-order goals.  These are the problems tableau search is built
-   for: the blast selftest closes all of Pelletier 1-46, 52 and 62
-   with BLAST_TAC, each within a 30-second budget.
+   First-order goals.
    -------------------------------------------------------------------------- *)
 
 (* Pelletier problem 29 *)
@@ -84,8 +79,8 @@ Proof
   BLAST_TAC []
 QED
 
-(* Pelletier problem 34, "Andrews's challenge": a stack of
-   equivalences whose truth-table explosion defeats naive search. *)
+(* Pelletier problem 34, "Andrews's challenge": nested equivalences
+   between quantified formulas. *)
 Theorem blast_andrews_challenge:
   ((?x:'a. !y. p x <=> p y) <=>
    ((?x. q x) <=> (!y. p y))) <=>
@@ -121,8 +116,8 @@ QED
 (* --------------------------------------------------------------------------
    Depth control.  BLAST_TAC deepens iteratively up to
    !tableauLib.depth_limit (default 20), so an explicit bound is
-   needed only to cap a search known to blow up, or to document how
-   deep a proof is: Pelletier 36 above is closed at tableau depth 9.
+   needed only to cap a search, or to document how deep a proof is:
+   a bound of 9 suffices for Pelletier 36 above.
    -------------------------------------------------------------------------- *)
 
 Theorem blast_depth_demo:

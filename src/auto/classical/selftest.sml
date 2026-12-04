@@ -1,8 +1,7 @@
 open HolKernel testutils searchHeap
 
-(* Keep this large, historically written test file readable while the tactic
-   API carries an explicit context.  The production tests below intentionally
-   exercise the old two-argument VALID convenience shape. *)
+(* The tests call Tactical.VALID without a context; this shim supplies the
+   current one. *)
 structure SelfTestTactical = Tactical
 structure Tactical =
 struct
@@ -2698,7 +2697,7 @@ val _ =
          initial_names = global_rule_names ()
        end)
 
-(* TASK_07 group 1: golden safe-cascade ordering. *)
+(* Golden safe-cascade ordering. *)
 
 fun step_gives cs goal expected_kind expected_goals =
   case first_step safe_step cs goal of
@@ -3006,7 +3005,7 @@ val _ =
            expected
        end)
 
-(* TASK_07 group 2: CLARIFY_TAC restrictions and bimatch2. *)
+(* CLARIFY_TAC restrictions and bimatch2. *)
 
 fun three_premise_intro () =
   let
@@ -3137,7 +3136,7 @@ val _ =
          same_goals residues [goal]
        end)
 
-(* TASK_07 group 3: SAFE_TAC against the seed claset. *)
+(* SAFE_TAC against the seed claset. *)
 
 val _ =
   test
@@ -3226,11 +3225,11 @@ val _ =
          same_goals residues [goal]
        end)
 
-(* TASK_07 group 4: failure, markers, wrappers, and state isolation. *)
+(* Failure, markers, wrappers, and state isolation. *)
 
 val _ =
   test
-    ("D27 exposes raw no-change behavior through TRY",
+    ("SAFE_TAC and CLARIFY_TAC fail on no change and TRY keeps the goal",
      fn () =>
        let
          val goal = ([], phase1_pa)
@@ -3395,7 +3394,7 @@ val _ =
                   | _ => false)
        end)
 
-(* TASK_07 group 5: the materialized hypothesis-substitution slot. *)
+(* The materialized hypothesis-substitution slot. *)
 
 val phase1_y = Term.mk_var ("phase1_y", Type.ind)
 val phase1_f = Term.mk_var ("phase1_f", Type.ind --> Type.ind)
@@ -3459,7 +3458,7 @@ val _ =
            [([], phase1_ra)]
        end)
 
-(* TASK_10: unify-mode cascades and bounded depth selection. *)
+(* Unify-mode cascades and bounded depth selection. *)
 
 fun drain_steps sequence =
   case seq.cases sequence of
@@ -3783,13 +3782,6 @@ val _ =
                end
        end)
 
-(* The step saturates, and stops where the equality it reached carries a
-   metavariable.  Replay runs against a grounded goal, and the binding the
-   search chose later can make that equality substitutable after all: a
-   replay that saturates afresh then eliminates what the recorded step
-   left standing, and the step recorded against it finds nothing to do.
-   So the step replays the eliminations it made, not the ones its goal
-   now admits. *)
 (* A step's recorded result proves its goal in the spelling the engine
    rendered it in, and replay runs that result against the goal the
    caller posed: a caller who writes a quantifier contracted poses
@@ -3837,6 +3829,13 @@ val _ =
            | _ => false
        end)
 
+(* The step saturates, and stops where the equality it reached carries a
+   metavariable.  Replay runs against a grounded goal, and the binding the
+   search chose later can make that equality substitutable after all: a
+   replay that saturates afresh then eliminates what the recorded step
+   left standing, and the step recorded against it finds nothing to do.
+   So the step replays the eliminations it made, not the ones its goal
+   now admits. *)
 val _ =
   test
     ("hyp-subst replays its own eliminations, not a fresh saturation",
@@ -3952,7 +3951,7 @@ val _ =
          not (retained unsafe_runs) andalso retained dup_runs
        end)
 
-(* TASK_11: grounded, zero-search replay and shared vocabulary. *)
+(* Grounded, zero-search replay and shared vocabulary. *)
 
 fun first_node_step step cs node pos =
   case seq.cases (step cs (node, pos)) of
@@ -5593,7 +5592,7 @@ val _ =
            | clasetReplay.Replayed _ => false
        end)
 
-(* TASK_12: D24 rigid wrapper materialization and opaque replay. *)
+(* Rigid wrapper materialization and opaque replay. *)
 
 val _ =
   test
@@ -5733,7 +5732,7 @@ val _ =
          not (Option.isSome (clasetGoal.unrender node 1 result))
        end)
 
-(* TASK_13: search drivers, dynamic pruning, bounding, and tracing. *)
+(* Search drivers, dynamic pruning, bounding, and tracing. *)
 
 fun search_node goals store =
   clasetGoal.create {goals = goals, store = store, level = 0}
@@ -6410,16 +6409,11 @@ val _ =
        handle error as HOL_ERR _ =>
          (Feedback.HOL_MESG (Feedback.exn_to_string error); false))
 
-(* -------------------------------------------------------------------------
- * TASK_16: Pelletier fast-parity corpus (BEGIN reusable corpus).
- *
- * These are direct HOL4 translations of Pelletier 1--17 and the
- * easy-quantifier problems for which Paulson's blast report Table 1 records
- * successful Isabelle Fast_tac runs: 24, 26, and 28.  Pelletier 18--23, 25,
- * 27, and 29--33 are retained for the complete TASK_23 blast corpus; Table 1
- * does not report Fast_tac results for them.  Problem 34 is explicitly
- * retained there as expected-unsolved by Fast_tac (Table 1 says "failed").
- * ------------------------------------------------------------------------- *)
+(* Pelletier fast-parity corpus: HOL4 translations of Pelletier 1--17 and
+   of 24, 26 and 28, the easy-quantifier problems for which Paulson's
+   blast report (Table 1) records successful Isabelle Fast_tac runs.  The
+   BLAST_TAC corpus in src/auto/blast/selftest.sml covers Pelletier
+   1--46, 52 and 62. *)
 
 val pelletier_fast_corpus : (int * term) list =
   [(1, “(P ==> Q) <=> (~Q ==> ~P)”),
@@ -6454,8 +6448,6 @@ val pelletier_fast_corpus : (int * term) list =
           ((!x. Q x \/ R x) ==> ?x. Q x /\ ss x) /\
           ((?x. ss x) ==> !x. L x ==> M x) ==>
           (!x. P x /\ L x ==> M x)”)]
-
-(* TASK_16: Pelletier fast-parity corpus (END reusable corpus). *)
 
 val pelletier_fast_budget = Time.fromSeconds 30
 val pelletier_fast_solved = ref 0
@@ -6500,7 +6492,7 @@ val _ =
 
 val _ =
   test
-    ("D25 prunes alternatives whose bindings cannot reach a sibling",
+    ("commitment prunes alternatives whose bindings cannot reach a sibling",
      fn () =>
        let
          val rigid = Term.mk_var ("prune_rigid", bool_ty)
@@ -6530,7 +6522,7 @@ val _ =
 
 val _ =
   test
-    ("D25 retains alternatives that bind an indirect sibling metavariable",
+    ("commitment keeps alternatives binding an indirect sibling metavariable",
      fn () =>
        let
          val (tymeta, type_store) =
@@ -6578,7 +6570,7 @@ val _ =
 
 val _ =
   test
-    ("D25 follows type dependencies inside term binding residues",
+    ("commitment follows type dependencies inside term binding residues",
      fn () =>
        let
          val (outer_ty, store) = clasetMeta.new_tymeta clasetMeta.empty
@@ -6615,7 +6607,7 @@ val _ =
 
 val _ =
   test
-    ("D25 does not mistake a solved later sibling for the active goal",
+    ("commitment does not mistake a solved later sibling for the active goal",
      fn () =>
        let
          val active = Term.mk_var ("prune_active", bool_ty)
@@ -6736,7 +6728,7 @@ val _ =
          null (notices_of 3 (Tactical.trace_tac ("classical.trace", 0) best))
        end)
 
-(* TASK_14: public and claset-explicit driver surfaces. *)
+(* Public and claset-explicit driver surfaces. *)
 
 fun tactic_solves tactic goal =
   let val (residues, _) = Tactical.VALID tactic goal
@@ -6770,10 +6762,9 @@ val _ =
                ss c ==> ss d ==> c <> d ==> q c d”))
 
 (* Eta contracts [!x. P x] to [$! P], and [dest_forall] fails on the
-   contracted form: a goal posed that way had no binder any step could
-   take apart, so it was inert whatever its assumptions said.  The goal
-   normalisation spells such a quantifier back out, which is what makes
-   the two spellings one goal. *)
+   contracted form, so as posed such a goal has no binder a step can take
+   apart.  The goal normalisation spells the quantifier back out, which is
+   what makes the two spellings one goal. *)
 val _ =
   test
     ("an eta-contracted universal goal is still stripped",
@@ -7028,7 +7019,7 @@ val _ =
            drivers
        end)
 
-(* TASK_15 group 1: eigenvariable discipline through every driver. *)
+(* Eigenvariable discipline through every driver. *)
 
 val complete_drivers =
   [("FAST_TAC", classicalLib.FAST_TAC []),
@@ -7093,7 +7084,7 @@ val _ =
     ("all drivers reject capture from a sibling-local parameter",
      fn () => every_driver_fails sibling_eigen_non_theorem)
 
-(* TASK_15 group 2: replay and grounding at the driver boundary. *)
+(* Replay and grounding at the driver boundary. *)
 
 fun theorem_equal left right =
   Term.aconv (concl left) (concl right) andalso
@@ -7131,7 +7122,7 @@ val _ =
 
 val _ =
   test
-    ("D24 metavariable wrapper round-trips through a complete driver",
+    ("safe wrapper sees metavariable goals inside a complete driver",
      fn () =>
        let
          val witness = Term.mk_var ("wrapper_driver_witness", Type.bool)
@@ -7156,7 +7147,7 @@ val _ =
          tactic_solves tactic ([], target) andalso !saw_marked_goal
        end)
 
-(* TASK_15 group 3: driver selection, bounds, and D25 pruning. *)
+(* Driver selection, bounds, and dynamic pruning. *)
 
 val _ =
   test
@@ -7343,7 +7334,7 @@ val _ =
 
 val _ =
   test
-    ("D25 negative case retains shared alternatives in the driver",
+    ("commitment keeps alternatives binding a shared sibling metavariable",
      fn () =>
        let
          val (shared, store0) = bool_meta [] clasetMeta.empty
@@ -7762,7 +7753,7 @@ val _ =
 
 val _ =
   test
-    ("strict assumption replay rejects selector drift while legacy recovers",
+    ("selected assumption replay rejects drift that enumeration recovers",
      fn () =>
        let
          val p = Term.mk_var ("strict_replay_p", Type.bool)
@@ -7905,7 +7896,7 @@ val _ =
 
 val _ =
   test
-    ("legacy closure and substitution enumeration keeps occurrence order",
+    ("enumerated closure and substitution steps keep occurrence order",
      fn () =>
        let
          val p = Term.mk_var ("prepared_legacy_p", Type.bool)
@@ -8061,7 +8052,7 @@ val _ =
        end)
 
 (* Search work is reported to the shared meter, not just to the per-search
-   counter the previous test reads. *)
+   counter [clasetSearch.node_count]. *)
 val _ =
   test
     ("classical search charges the shared work meter",
@@ -8219,10 +8210,10 @@ end
 
 (* The engine reduces the caller's goal on the way in, so a result assembled
    from its own validations proves the reduced goal and not the one the
-   caller posed.  Both entry points that hand back engine goals directly are
-   asserted; the complete-search drivers replay their record against the
-   caller's goal and reconstruct the spelling for themselves.  The goal is
-   not a corpus entry. *)
+   caller posed.  SAFE_TAC and SAFE_STEP_TAC, which hand back engine goals
+   directly, are asserted; the complete-search drivers replay their record
+   against the caller's goal and reconstruct the spelling for themselves.
+   The goal is not a corpus entry. *)
 local
   val posed_b = mk_var ("b", alpha)
   val posed_x = mk_var ("x", alpha)
@@ -8248,8 +8239,6 @@ val _ =
          (Tactical.REPEAT (classicalLib.SAFE_STEP_TAC [boolTheory.TRUTH])))
 end
 
-(* A plain citation must be available to safe inference even when its
-   implication shape also admits an unsafe search-rule reading. *)
 val _ = Theory.new_theory "classicalFactSelftest"
 
 val _ = Datatype.Datatype
@@ -8362,6 +8351,8 @@ val _ =
            SOME "no change"
        end)
 
+(* A plain citation must be available to safe inference even when its
+   implication shape also admits an unsafe search-rule reading. *)
 val safe_fact_q_def =
   new_definition
     ("safe_fact_q_def", ``safe_fact_q (x:'a) <=> T``)

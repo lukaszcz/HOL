@@ -30,8 +30,8 @@ sig
      cannot be silently satisfied by an unrelated crash; the boundary
      budget is much tighter than the goal budget, so that a boundary is
      one the tactics report rather than one they run into.  remedy names
-     the decision procedure that would close the goal, and is what the
-     suite prints when the boundary moves. *)
+     the decision procedure that would close the goal; the suite prints
+     it in the goal's label and when the boundary moves. *)
   datatype strength_outcome =
       StrengthSuccess
     | StrengthExpectedFailure of {error : string, remedy : string}

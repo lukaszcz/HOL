@@ -1,7 +1,7 @@
 open HolKernel testutils
 
-(* Preserve the historical convenience shape used by these checks while
-   the tactic kernel carries an explicit context. *)
+(* [VALID] and [TAC_PROOF] at the current context, so the checks below
+   need not pass one. *)
 structure SelfTestTactical = Tactical
 structure Tactical =
 struct
@@ -160,12 +160,10 @@ val _ =
        end)
 
 (* HOLBENCHSHORTFALLSONLY and HOLBENCHFAMILY with HOLBENCHGOAL restrict
-   a debugging run to part of the corpus.  They were read inside
-   [run_family], which measures the hand-built families above as well:
-   with the first set, the family two checks up lost the goal it
-   asserts an exact set for and the suite failed on a switch that is
-   supposed to select goals.  The restriction is an argument now, so
-   what it selects is checkable here without an environment. *)
+   a debugging run to part of the corpus.  Only [run_corpus_family]
+   applies them, so the hand-built families above keep their exact
+   sets, and [restrict] takes the restriction as an argument, so what
+   it selects is checkable here without an environment. *)
 val restriction_family =
   {family = "unit", goals = map prepared [solved_goal, failed_goal],
    shortfalls = [failed_shortfall]}
@@ -406,9 +404,9 @@ val r = mk_var ("bench_unit_r", bool)
 val s = mk_var ("bench_unit_s", bool)
 
 (* An instance measuring what a recipe-local schema adds has to be one
-   the ambient simpset cannot close by itself.  A permutation is no
-   longer such an instance: an equivalence between a term and a
-   permutation of itself is decided ambiently.  So the schemas measured
+   the ambient simpset cannot close by itself.  A permutation is not:
+   an equivalence between a term and a permutation of itself is
+   decided ambiently.  So the schemas measured
    here distribute rather than commute, and each instance nests one
    distributed operand so that it is an instance of the schema and not
    the schema's own statement. *)
@@ -1170,7 +1168,7 @@ val _ =
    else.  The goal below is one the simpset closes and the tableau does
    not, which is what makes the last two rows mean anything: the
    recipe must leave it open when what it carries is a classical rule
-   -- and the ambient claset is a classical rule every blast goal now
+   -- and the ambient claset is a classical rule every blast goal
    carries -- and must still close it when what it carries is the
    rewrite an [unfolding] resolves to.  The first two rows keep the
    others honest: a tableau that closed the goal itself, or a simpset
@@ -1222,17 +1220,12 @@ val _ =
    with no [SUBSET] in it at all.  Left behind, the rule matches
    nothing and the search guesses the set it would have named.
 
-   That is what the row was written for, and it no longer measures
-   it.  Ablated -- rules never carried -- the goal below still closes
-   and the row stays green, at HEAD as well as here, so the 30.3s
-   against 3.9s this comment used to quote has rotted: the ambient
-   claset now closes the membership reading without the carried rule.
-   The row is kept as the weaker guard it has become, that the goal
-   closes within its budget at all, and the mechanism above is for
-   the moment untested.  Restating the goal does not recover it: an
-   intersection keeps the pass on but puts the goal out of reach
-   altogether, failing at a 60s budget, and an empty union or a
-   singleton closes without the rule just as the variable does. *)
+   The row does not isolate that: the goal below also closes with no
+   rule carried, the ambient claset closing the membership reading by
+   itself, so it only guards that the goal closes within its budget.
+   No restatement found isolates it either: an intersection keeps the
+   pass on but puts the goal out of reach, and an empty union or a
+   singleton closes without the rule. *)
 val stranded_rule_goal =
   ``v_B0 SUBSET IMAGE v_f0 v_A0 <=>
     ?b_AA. b_AA SUBSET v_A0 /\ v_B0 = IMAGE v_f0 b_AA``
@@ -1278,7 +1271,7 @@ val _ =
                 substituted_hypothesis_goal))
        end)
 
-(* ---- Phase A detectors ------------------------------------------- *)
+(* ---- Corpus integrity detectors ---------------------------------- *)
 
 fun guard_entry id method arguments goal : benchLib.corpus_goal =
   {id = id, goal = goal, source_method = method,
@@ -1305,7 +1298,7 @@ val _ =
        benchGuards.recognition_route subset_goal subset_flipped =
        SOME "syntactic")
 
-(* The shape that made this necessary: a translation lemma stating a
+(* The shape this guards against: a translation lemma stating a
    membership characterisation with its conjuncts in the other order
    and its equation the other way round is the goal it would be handed
    to, and comparing the terms as written does not see it. *)
@@ -1346,8 +1339,7 @@ val _ =
    comparison that strips only the citation puts its conclusion beside
    the whole goal and never sees it.  The quantifier prefix is where
    the two drift apart: the same statement written with the bound
-   variables in another order is not alpha-equivalent to it, which is
-   how a translation stated as its own goal went unnoticed. *)
+   variables in another order is not alpha-equivalent to it. *)
 val premised_goal =
   ``!l1 l2 n. n < LENGTH (l1 : 'a list) ==> EL n (l1 ++ l2) = EL n l1``
 
@@ -1397,8 +1389,7 @@ val _ =
    be positive, and only then binds the dividend.  Taking the prefix off
    once leaves the second one standing in the conclusion, where it is
    nothing the goal says, and the rule reads as no reading of the goal
-   at all.  Two corpus goals that are such a rule were measured with
-   their own statement left in the simpset. *)
+   at all. *)
 val _ =
   check
     ("A1 catches a theorem that quantifies again after its premise",
@@ -1979,7 +1970,7 @@ val _ =
        benchGuards.goal_signature length_reverse_goal andalso
        benchGuards.goal_signature p <> benchGuards.goal_signature q)
 
-(* ---- Phase B: the method parser ---------------------------------- *)
+(* ---- The method parser ------------------------------------------- *)
 
 fun parses text = benchRecipe.parse text
 
@@ -2247,8 +2238,8 @@ val _ =
             "by (auto simp del: X simp: X [symmetric])"]
        end)
 
-(* Every Isabelle method string in the corpus parses.  This is the
-   coverage claim B1 makes: no fallback, no hand-written override. *)
+(* Every Isabelle method string in the corpus parses: recipes have no
+   fallback and no hand-written override. *)
 fun from_isabelle (entry : benchLib.corpus_goal) =
   String.isPrefix "src/HOL/" (#file (#provenance entry))
 
@@ -2285,7 +2276,7 @@ val _ =
              String.concatWith "\n             " unparseable_methods ^ "\n");
         null unparseable_methods))
 
-(* ---- Phase B: the name table ------------------------------------- *)
+(* ---- The name table ---------------------------------------------- *)
 
 (* Every name an Isabelle method cites has to resolve, or the recipe
    cannot be derived from the method. *)
@@ -2422,9 +2413,7 @@ val _ =
 
 (* Two entries under one citation is two answers to one question, and
    [lookup] silently takes the first: the second is unreachable and can
-   contradict the one that wins.  Five did -- three calling a citation
-   unrepresented that the winning entry resolves to a translation
-   lemma, two naming a different translation lemma for it. *)
+   contradict the one that wins. *)
 val repeated_entries =
   let
     fun repeats [] = []
@@ -2632,7 +2621,7 @@ val _ =
               | _ => false)
          cited_instances)
 
-(* ---- Phase B: the method dispatcher ------------------------------- *)
+(* ---- The method dispatcher --------------------------------------- *)
 
 val corpus_method_heads =
   let
@@ -2669,9 +2658,9 @@ val _ =
        raises_with ["no HOL4 tactic", "sledgehammer"]
          (fn () => benchTactics.tactic "sledgehammer"))
 
-(* ---- Phase B: recipes derived from the source method -------------- *)
+(* ---- Recipes derived from the source method ---------------------- *)
 
-(* The end-to-end claim Phase B makes: what the harness runs on a
+(* The end-to-end claim: what the harness runs on a
    translated goal follows from the method string and the goal alone.
    A corpus entry has no recipe field to write, so this cannot be
    satisfied by editing entries; it fails if a goal reaches the harness
@@ -3090,13 +3079,10 @@ val _ =
             (!value. property value ==> property (SOME T))) ==>
            property (SOME T)``)
 
-(* What survives of the lfp-witness coverage is the soundness half.
+(* Only the soundness half of the lfp-witness coverage is tested.
    [lfp_witness_tac] reduces [?x. x = body x] to a monotonicity
    subgoal, and BLAST does not discharge that subgoal from general
-   inputs: the positive cases here used to be closed by the fixed-point
-   lemmas the corpus supplied, which is what A2 rejects.  The gap is
-   recorded in the Phase C ledger against [set_theory_L79], and the
-   positive cases belong with the fix. *)
+   inputs; positive cases belong with a fix for that. *)
 val _ =
   check
     ("lfp witness rejects an antitone complement transformer",
@@ -3204,9 +3190,8 @@ val _ =
 (* src/HOL/List.thy @ f7e02b7e, dropWhile_eq_Cons_conv.  HOL4 states
    dropWhile_eq_nil for the empty result and dropWhile_eq_DROP for the
    index, and nothing that reads a nonempty result back as a
-   decomposition of the list, so the name table used to answer the
-   citation Unrepresented and the three extract results that name it
-   were measured without it.  The goal below is not a corpus entry and
+   decomposition of the list, so the translation states the rule.  The
+   goal below is not a corpus entry and
    is not the rule: it asks only for the rule's second conjunct, which
    no ambient dropWhile equation reaches -- the list the dropWhile ran
    down is a variable. *)
@@ -3290,26 +3275,12 @@ val _ =
          ``(bench_period_count : num) MOD 2 = 0 ==>
            FUNPOW (\value : bool. ~value) bench_period_count T = T``)
 
-(* The generalization tests that used to sit here ran a corpus
-   entry's recipe against a statement the corpus does not contain, so
-   a tactic that recognised the corpus statement would fail them.
-   Each took its recipe from a corpus entry that is now a registered
-   shortfall -- the recipes they supplied were built from lemmas the
-   Isabelle method never names, and a test whose base goal does not
-   solve says nothing about recognition, so the test goes with the
-   entry.  The entries were [list_L5409_nths_drop],
-   [list_L6384_sorted_insort_insert_key], [list_L6453_sorted_transpose],
-   [list_L6847_sorted_list_of_set_nonempty],
-   [list_L6873_nth_sorted_list_of_set_greaterThanAtMost],
-   [list_L3381_anon_L3381], [list_L5527_Nil_in_shufflesI],
-   [list_L8673_these_set_code] and [list_L7954_listrel_iff_nth].
-   Closing any of those shortfalls means restoring its generalization
-   test in the same commit, as [list_L7508_lexord_trans]'s,
-   [list_L7771_wf_measures]'s and [list_L7922_wf_listrel1_iff]'s are
-   restored below.  The last two below
-   are not restorations: [list_L7570_asym_lenlex] and
-   [list_L7318_lenlex_length] never carried one, and gained one with
-   the composite definition of [lenlex] that closed them. *)
+(* Generalization tests: a corpus entry's recipe run against a
+   statement the corpus does not contain, so a tactic that recognised
+   the corpus statement would fail them.  A registered shortfall has
+   none, since a test whose base goal does not solve says nothing about
+   recognition; closing a shortfall means adding its generalization
+   test in the same commit. *)
 
 fun retarget_goal id goal (base : benchLib.corpus_goal) =
   {id = id, goal = goal, source_method = #source_method base,
@@ -3654,34 +3625,8 @@ val _ =
          benchLinarith.run)
 
 (* A6.  Goal statements are owner-signed: a changed hash means a goal
-   statement moved, which needs an explicit decision rather than an
-   updated pin.  The List/map signature was last moved on the owner's
-   decision to state [list_L8044_listrel1_subset_listrel]'s two
-   inclusions folded, as relation$RSUBSET, rather than pointwise:
-   Isabelle states both with its one subset, a relation being a set of
-   pairs there, and unfolded the conclusion's LIST_REL stands at
-   variable lists where auto's first simplification pass reads it --
-   a step ahead of where the source's own method meets it, which
-   Isabelle's [auto] fails at too when the lemma is restated that way.
-
-   The decision before that stated [list_L7401_lexord_append_leftD]'s
-   premise as its source does, [!item. ~relation item item] rather
-   than [relation$irreflexive relation]: Isabelle's
-   [lexord_append_leftD] states that premise unfolded, and rendering it
-   through the HOL4 constant asked the assigned method to unfold a
-   constant its method string does not name.
-
-   The decision before that rendered Isabelle's [fun_upd] as a
-   translation constant rather than inlining its body: seventeen goals
-   carry an update, and against the inlined conditional none of the
-   results Isabelle states of the unapplied constant can be stated at
-   all.
-
-   The Linarith signature moved on the owner's decision to drop the
-   Presburger family, whose one [arith] goal joined this one.  The
-   Classical signature moved with the Algebra family: the harness
-   loaded ringLib for it, whose overload read [classical_L124]'s
-   predicate variable [R] as [r.carrier]. *)
+   statement moved, which needs an explicit owner decision rather than
+   an updated pin. *)
 val goal_term_pins =
   [("Classical", "DF9E4108"), ("Sets", "7641FC9E"),
    ("List/map", "507D17D7"), ("Linarith", "3F5B7CE4")]
@@ -3711,9 +3656,7 @@ fun read_all path =
 (* The measurement a report records beside its results: the times, and
    the date the run was made.  Two reports of the same corpus differ in
    both and agree on everything else, so the comparison below has to
-   read past them -- and the date is the half that used to be a literal
-   in the prose, which is how it came to date the numbers beside it
-   eleven days early. *)
+   read past them. *)
 fun report date costs tail =
   "# Report\n\nThe report was generated on " ^ date ^
   " with a budget.\n\n## Cost of the solutions\n\n| a | " ^ costs ^
@@ -3732,10 +3675,8 @@ val _ =
 (* The comparison measures the whole corpus, so it can only run where
    the whole corpus is what this run measures: a family run and a run
    without the battery each measure a part of it, and level 1 measures
-   none.  Skipped rather than answered true in those runs -- answering
-   true prints the same green row as a comparison that happened, and
-   the family run is how the corpus is measured here, so the row has
-   never meant what it says. *)
+   none.  Skipped rather than answered true in those runs, so a green
+   row always means the comparison happened. *)
 val whole_corpus_measured =
   benchLib.selftest_level () >= 2 andalso
   not (Option.isSome (OS.Process.getEnv "HOLBENCHFAMILY")) andalso

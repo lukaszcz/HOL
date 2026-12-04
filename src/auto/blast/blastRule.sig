@@ -24,10 +24,10 @@ sig
      from their context with traceUtil.level_of. *)
   val tracer : traceUtil.tracer
 
-  (* A cache belongs to one tableau search.  Cached rule templates are
-     instantiated freshly on retrieval because their variables are mutable.
-     It is made with the search's blast.trace level, at which conversion
-     reports the elimination rules it drops. *)
+  (* A cache belongs to one tableau search.  Cached rule templates that
+     hold variables or Skolems are copied on retrieval because their
+     variables are mutable.  It is made with the search's blast.trace
+     level, at which conversion reports the elimination rules it drops. *)
   type cache
   val newCache : traceUtil.level -> cache
   val conversionCount : cache -> int
@@ -75,14 +75,17 @@ sig
   (* Premises that share an unbound variable are not independent for a
      search that attempts their branches in order: the branch attempted
      first decides the shared variable and its sibling inherits that
-     decision.  [rotatePremises k rule] restates the rule with premise [k]
-     leading, relative order otherwise kept, so a search may attempt the
-     split the other way round.  The stored theorem is permuted with the
+     decision.  [rotatePremises k rule] restates the rule with its premises
+     rotated cyclically so that premise [k] leads, so a search may attempt
+     the split in another order.  The stored theorem is permuted with the
      premises, which keeps a recorded application replayable subgoal by
-     subgoal.  NONE when the rule has no stored theorem to permute. *)
+     subgoal.  NONE when [k > 0] and the rule has no stored theorem. *)
   val rotatePremises : int -> tableau_rule -> tableau_rule option
 
-  (* Introduction-rule duplication is deliberately absent: with delayed
-     unsafe rules that arm is dead (Isabelle blast.ML:537-539). *)
+  (* The theorem a recorded application replays: the stored theorem, or
+     for a duplicating elimination its REV_DUP_ELIM_RULE form.  NONE for
+     pseudo-rules.  Introduction-rule duplication is deliberately absent:
+     with delayed unsafe rules that arm is dead (Isabelle
+     blast.ML:537-539). *)
   val replayTheorem : tableau_rule -> bool -> thm option
 end

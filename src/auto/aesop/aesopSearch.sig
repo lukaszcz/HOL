@@ -64,8 +64,9 @@ sig
   val search_in :
     Context.t -> aesop_config -> rule_source -> tree -> search_outcome
   (* A candidate yield retains the goal/rule generation and the next
-     unexamined alternative.  Extend the same budget, then resume this
-     session.  Other limits remain explicit terminal outcomes for now. *)
+     unexamined alternative: extend the same budget, then resume this
+     session.  Any other limit is terminal.  A change to the registered
+     tactic rules restarts the search, keeping the budget. *)
   val new_budget_session :
     searchBudget.budget -> aesop_config ->
     (searchBudget.budget -> rule_source) -> tree -> budget_session

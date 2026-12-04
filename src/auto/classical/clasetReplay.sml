@@ -98,9 +98,10 @@ fun delete_nth function_name =
   clasetNorm.delete_nth ("clasetReplay", function_name)
 
 (* Replay reproduces what the search did, so it shapes terms exactly as the
-   search shaped them: beta and eta, and no membership crossing.  Where the
-   search crossed [x IN P] against [P x] it did so to compare two forms, and
-   replay meets that with [clasetNorm.align_conclusion] at the same places. *)
+   search shaped them: [clasetNorm.reduce_conv], with no membership
+   crossing.  Where the search crossed [x IN P] against [P x] it did so to
+   compare two forms, and replay meets that with
+   [clasetNorm.align_conclusion] at the same places. *)
 val normalize_conv = clasetNorm.reduce_conv
 val normalize_thm = clasetNorm.normalize_thm
 

@@ -15,8 +15,9 @@ sig
      vars : var list,
      lim : int}
 
-  (* T1--T6 of the blast report.  Rule steps always rotate their new
-     material; this is implicit because the search has no other mode. *)
+  (* The steps a search records; blastReconstruct replays them in order.
+     Assumption positions count from 1 in the replay goal's assumptions;
+     [major] is an elimination's major premise, NONE for introductions. *)
   datatype script_step =
       HypSubst of
         {equality : int, changed : bool list,
@@ -100,10 +101,9 @@ sig
      given. *)
   val searchGoal :
     Context.t -> claset -> int -> goal -> (proof -> 'a) -> 'a option
-  (* This and the measured/debug entry points enable internal
-     instrumentation.  The legacy searchGoal, tryGoal and deepenGoal entry
-     points do not poll a stop predicate; they do maintain the
-     inference/resource counters below, and every fixed-depth run reports
+  (* Fixed-depth search returning its statistics.  searchGoal, tryGoal and
+     deepenGoal run the same search and drop them.  None of these polls a
+     stop predicate.  Every fixed-depth run, from any entry point, reports
      its depth, branch and inference counts to searchWork.
 
      Statistics cover the complete fixed-depth run, including work before
@@ -129,18 +129,16 @@ sig
      means a complete substituted branch was produced.  Literal-close
      success means unification found a closer, whether or not later
      backtracking retains it.  cooperative_checkpoints is exactly the number
-     of stop-predicate calls.  searchGoalWithStats and ordinary search report
-     zero for these measured-only fields.  An attempt is recorded only after
-     its immediately preceding cooperative poll succeeds, just before the
-     candidate conversion, rule unification, equality substitution, or
-     literal-close operation starts.
+     of stop-predicate calls.  Unmeasured search (searchGoalWithStats,
+     searchGoalForReplay) reports zero for these fields.  An attempt is
+     recorded only after its immediately preceding cooperative poll
+     succeeds, just before the candidate conversion, rule unification,
+     equality substitution, or literal-close operation starts.
 
-     These are internal search-engine metrics.  For comparison with
-     Isabelle's published Table 1, only configured_depth and the
-     branches_created value from one completed, fixed-depth run correspond
-     to its depth and ntried columns.  maximum_resource_cost and
-     inferences_performed, all phase counters, and values accumulated across
-     iterative-deepening runs are not published Isabelle/Blast statistics. *)
+     Of these, only configured_depth and branches_created of one
+     completed fixed-depth run correspond to columns (depth, ntried) of
+     Table 1 in Paulson's blast report; the other counters and sums over
+     iterative-deepening runs have no published counterpart. *)
   val searchGoalWithStats :
     Context.t -> claset -> int -> goal -> (proof -> 'a) ->
     {result : 'a option, statistics : statistics}
@@ -164,29 +162,22 @@ sig
      Completed and result = NONE.  If debug is false, fullTrace is empty.
      Exceptions raised by stop propagate unchanged; they are never interpreted
      as search-control exceptions.  searchGoalMeasured translates the HOL goal
-     into fresh engine-owned prototerms.  On the explicit Interrupted path
-     only, it abandons those
-     engine-owned assignments instead of traversing their trail.  With debug
-     enabled, fullTrace can expose those prototerms as part of the returned
-     snapshot; their cutoff-time bindings are intentionally left intact, but
-     no caller-supplied reference is involved.  Predicate and continuation
-     exceptions still restore before they propagate unchanged.
+     into fresh engine-owned prototerms.  On the Interrupted path only, it
+     abandons their assignments instead of traversing the trail; with debug
+     enabled, fullTrace can expose those prototerms with their cutoff-time
+     bindings, but no caller-supplied reference.  Predicate and continuation
+     exceptions restore the trail before they propagate unchanged.
      emergency_cleanup_assignments records assignments traversed by exception
      cleanup; normal search backtracking is excluded.
      remaining_trail_assignments records the engine-local trail size when the
      snapshot is assembled.  It is zero after a restored interruption, but
      may be nonzero after an owned interruption or successful continuation.
 
-     This is cooperative timing, not a hard real-time bound.  Polling excludes
-     time spent in the arbitrary caller-supplied stop predicate, the arbitrary
-     successful continuation and proof reconstruction it may invoke, one
-     indivisible HOL kernel or other primitive operation between checkpoints,
-     and emergency rollback cleanup.  Consequently none of those
-     intervals has a latency bound supplied by this API.  Goal-owned explicit
-     interruption has no trail-cleanup interval, so once its checkpoint is
-     reached the coherent snapshot is assembled without a trail traversal.
-     Ordinary and statistics-only search select the original unmeasured worker
-     families and do not construct measured local workers. *)
+     This is cooperative timing, not a hard real-time bound: no latency
+     bound covers the stop predicate, the continuation and the proof
+     reconstruction it may invoke, an indivisible kernel or other primitive
+     operation between checkpoints, or emergency rollback.  Unmeasured
+     search never constructs the measured workers. *)
   val searchGoalMeasured :
     Context.t -> {debug : bool, stop : unit -> bool} ->
     claset -> int -> goal -> (proof -> 'a) -> 'a measured_result
@@ -194,7 +185,7 @@ sig
      normalization and equality substitution checkpoints charge
      normalization work.  Successful transitions charge applications.
      A limit restores mutable search state and is distinct from exhaustive
-     failure.  This fixed-depth adapter does not retain a tableau cursor. *)
+     failure.  The search cannot be resumed after a limit. *)
   val searchGoalBudgeted :
     Context.t -> searchBudget.budget -> claset -> int -> goal ->
     (proof -> 'a) -> 'a budget_outcome
@@ -220,7 +211,7 @@ sig
   val deepenGoal :
     Context.t -> claset -> goal -> (proof -> 'a) -> 'a option
 
-  (* Focused observations of the port's search heuristics. *)
+  (* The port's search heuristics, exported for focused tests. *)
   val instantiationPenalty : int -> int
   (* True when a step's assignments, those outside the rule's own
      variables, left a branch unknown bound to a term with a rigid

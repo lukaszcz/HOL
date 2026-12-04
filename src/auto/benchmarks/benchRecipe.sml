@@ -410,7 +410,7 @@ fun argument_of resolve normalised_subject modifier =
    the goal's own antecedent is what discharges them, so the argument
    says no more than the citation does.  A citation whose first premise
    matches no antecedent is an error naming it: supplying the fact as
-   stated instead is the silent fallback B1 forbids. *)
+   stated instead would be a silent fallback. *)
 val assumption_resolution = "[OF assms]"
 
 fun leading_implications term =

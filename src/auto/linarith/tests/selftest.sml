@@ -14,10 +14,9 @@ val _ =
        null (linarithData.arith_facts ()) andalso
        null (linarithData.arith_split_thms ()))
 
-(* The num split seeds no longer carry [arith_split]: they reach the
-   split channel through the instance's pre_split, which is the other
-   half of what the split rules union.  Pinned here, where the attribute
-   table used to be. *)
+(* The num split seeds do not carry [arith_split]: they reach the split
+   channel through the instance's pre_split, which is the other half of
+   what the split rules union. *)
 val num_split_seeds =
   [linarithSeedTheory.NUM_MIN_SPLIT,
    linarithSeedTheory.NUM_MAX_SPLIT,
@@ -148,10 +147,8 @@ val _ =
          boolSyntax.T)
 
 (* Replay normalizes the two sides of a derived relation, so norm_conv is
-   offered bare expressions as well as relations.  It used to answer
-   those by raising UNCHANGED out of the whole conversion, because
-   relation_conv signalled "not a relation" that way and ORELSEC catches
-   HOL_ERR only. *)
+   offered bare expressions as well as relations, and must normalize
+   them rather than raise UNCHANGED. *)
 val _ =
   check
     ("num norm_conv canonicalizes a bare expression",
@@ -1428,7 +1425,7 @@ val _ =
          | _ => false)
 
 (* Golden kernel-replay tests.  These construct certificates directly so
-   every replay constructor and every currently shipped num kit slot is
+   every replay constructor and every shipped num kit slot is
    exercised independently of Fourier--Motzkin search. *)
 
 fun num_less left right = numSyntax.mk_less (left, right)
@@ -2456,9 +2453,8 @@ val _ =
             | _ => false)
        end)
 
-(* Conditionals are the propositional form the old six-theorem rewrite
-   list could not reach; normalForms.NNF_CONV splits them on both sides
-   of the turnstile. *)
+(* Propositional conditionals: normalForms.NNF_CONV splits them on both
+   sides of the turnstile. *)
 val cond_condition =
   Term.mk_var ("linarith_cond_condition", Type.bool)
 val cond_premise =
@@ -2676,9 +2672,8 @@ val _ =
 
 (* The certificate for this one scales a row twice, so replay builds
    q * 2 * 3 while the other side carries q * 6.  Cancellation matches
-   summands syntactically, so until scaling renormalized its result and
-   num canonicalized products, the solver reported a refutation that
-   replay then could not derive falsity from. *)
+   summands syntactically, so replay reaches falsity only because
+   scaling renormalizes its result and num canonicalizes products. *)
 val _ =
   check
     ("a doubly scaled row replays to falsity",
@@ -3729,10 +3724,9 @@ val _ =
 
 (* The result cache records failures, so a registration that turns a
    failure into a proof has to reach it, and the library rather than
-   the caller is what has to notice.  Discreteness is the registry-only
-   half of the decision: the cached entries run the forward procedure,
-   which does no operator splitting and reads no table, so a dense num
-   instance decides this goal the other way. *)
+   the caller is what has to notice.  Discreteness is a registry-only
+   change that decides this goal: x < y gives x + 1 <= y only over a
+   discrete carrier, so a dense num instance fails where num proves. *)
 val dense_num_instance =
   {ty = #ty num_instance,
    discrete = NONE,
@@ -3844,9 +3838,8 @@ fun solver_declines context tm =
 
 (* The condition outside the guard is discharged only by refuting the
    context, and a context with nothing arithmetic in it has no row to
-   refute.  So the question is declined where it cannot be answered,
-   which costs no inference at all -- not the assumption of the context
-   the refutation attempt used to open with. *)
+   refute.  So the question is declined before any refutation attempt,
+   at the cost of no inference at all. *)
 val _ =
   check
     ("an arithmetic-free context costs the solver no inference",
@@ -4146,21 +4139,16 @@ val _ =
 
 (* An interrupt is the caller asking the search to stop, not a
    diagnosis of anything, so no part of the cached channel may record
-   it, replace it, or answer it with a refusal.  The failure this
-   guards against is not hypothetical.  The slot that carries a
-   malformed instance's error past RCACHE was consulted for every
-   exception, so an interrupt raised anywhere the slot had not been
-   filled came back out as [decline ""] -- a refusal.  A simplifier
-   reads a refusal as "side condition not provable" and carries on,
-   which left a budget unable to stop any search whose side conditions
-   reach this solver.
+   it, replace it, or answer it with a refusal.  A simplifier reads a
+   refusal as "side condition not provable" and carries on, so an
+   interrupt turned into one would leave a budget unable to stop any
+   search whose side conditions reach this solver.
 
    The instance below interrupts only on atoms mentioning one
    variable, and that variable sits in a context component of its own.
    RCACHE splits the context by connected component and tries them in
-   turn, so the goal's component is decided first and declines --
-   filling the slot -- and the interrupt then arrives with the slot
-   already occupied.  That is the order the failure needs. *)
+   turn, so the goal's component is decided first and declines, and the
+   interrupt arrives after that decline. *)
 val interrupting_variable =
   Term.mk_var ("linarith_public_interrupting", numSyntax.num)
 
@@ -4313,11 +4301,8 @@ val _ =
    instances suite runs all 54 and checks that vendored total; running
    the core partition here is what puts the strength corpus where the
    num instance is built, and the numbering check below pins the list to
-   the core subset of the numbering.
-
-   On 2026-08-02 the full core selftest took 13.2s at level 2 versus
-   12.2s at level 1 on an AMD Ryzen 9 9950X.  The 90s suite budget,
-   30s goal budget, and 5s boundary budget leave ample headroom. *)
+   the core subset of the numbering.  The goals run only at
+   HOLSELFTESTLEVEL 2 and above; the numbering check always runs. *)
 
 val _ =
   check_numbering

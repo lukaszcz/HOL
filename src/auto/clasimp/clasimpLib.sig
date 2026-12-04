@@ -1,4 +1,3 @@
-(* All source-sensitive public inputs/outputs are explicitly tracked. *)
 signature clasimpLib =
 sig
   include Abbrev
@@ -28,12 +27,14 @@ sig
   val witness_subgoaler_budgeted :
     searchBudget.budget -> Traverse.subgoaler
 
-  (* Replaces the conditional congruence of a simpset by the weak form,
-     which simplifies the condition and leaves the branches to whatever
-     case split the caller arranges.  Exported so that the simpsets
-     derived elsewhere in this layer (aesop) share the arrangement
-     rather than restating it.  Reports a simpset with no conditional
-     congruence to replace rather than returning it unchanged. *)
+  (* Replaces the CONG fragment of a simpset by the weak conditional
+     congruence, which simplifies the condition and leaves the branches
+     to whatever case split the caller arranges, together with CONG's
+     other congruences and ones that simplify a bounded existential's
+     body ([MEM], [IN]) with its bound in context.  Exported so that the
+     simpsets derived elsewhere in this layer (aesop) share the
+     arrangement rather than restating it.  Raises HOL_ERR on a simpset
+     with no CONG fragment rather than returning it unchanged. *)
   val weaken_cond_congruence : simpLib.simpset -> simpLib.simpset
 
   (* The conditional-rewrite depth of this layer's simpsets. *)
@@ -41,10 +42,10 @@ sig
 
   (* A derivation from srw_ss that takes the bottom-up declarations as a
      layer of their own, so that a declaration does not repeat it.
-     [base] is applied to the lift of srw_ss without that layer and
-     memoised on the rest of srw_ss; [layered derived add] is memoised on
-     the layer, and [add] puts the layer on a simpset.  Exported so that
-     the simpsets derived elsewhere in this layer (aesop) share it. *)
+     [base] is applied to srw_ss without that layer and memoised on
+     it; [layered derived add] is memoised on the layer, and [add] puts
+     the layer on a simpset.  Exported so that the simpsets derived
+     elsewhere in this layer (aesop) share it. *)
   val layered_srw_derivation :
     {base : simpLib.simpset -> 'b,
      layered : 'b Susp.susp ->
@@ -57,11 +58,12 @@ sig
      is it at the ambient context. *)
   val clasimp_ss_of : Context.t -> simpLib.simpset
 
-  (* From-scratch certified LHS-view candidates, for derivation and its
-     exactness/performance checks. Each triple retains its original
-     source and name. This does not install views or alter rewrite
-     controls. Derivation has a finite per-source allowance; the caller's
-     charge callback is shared by both normalization attempts. *)
+  (* The LHS views of a simpset's rewrites, derived from scratch: for
+     each source that has one, its name, the source theorem and the
+     view, which restates the source with its left-hand side's arguments
+     in the simpset's normal form.  Installs nothing.  Each source has a
+     fixed normalization allowance; the callback is charged for every
+     step, including those of the renaming-stability check. *)
   val derive_lhs_views : (unit -> unit) -> simpLib.simpset ->
     (simpLib.thname option * thm * thm) list
 
@@ -74,11 +76,11 @@ sig
      rejection : lhs_view_rejection option, footprint : term list,
      abstraction_positions : (KernelSig.kernelid * int) list,
      normalization : int}
-  (* The same derivation including rejected sources, visited dependencies
-     and replay charges. Each entry retains its native source handle;
-     installed views are not sources for another derivation.
-     An unchanged LHS after failed conditional work
-     is distinguished from an indexed proof of irreducibility. *)
+  (* The same derivation with an entry for every source: its handle, the
+     view or the reason there is none, the terms the derivation inspected
+     (footprint), the abstraction positions it read and the
+     normalization steps it charged.  Installed views are not sources
+     for another derivation. *)
   val derive_lhs_view_entries : (unit -> unit) -> simpLib.simpset ->
     lhs_view_entry list
   (* Fresh derivation with a complete explicit abstraction-position policy,
@@ -112,31 +114,35 @@ sig
   val working_full_simpset : working_simpset -> simpLib.simpset
   (* The simpset stripped of its order and linear-arithmetic procedures,
      and which of them it had: the fragments, and the lin_arith solver,
-     which a simpset may carry without the fragment *)
+     which a simpset may carry without the fragment.  The plain form
+     strips the original simpset and never forces view construction;
+     the other strips the viewed one. *)
   val working_decision_base : working_simpset ->
     {stripped : simpLib.simpset, order : bool, linarith : bool,
      solver : bool}
   val working_plain_decision_base : working_simpset ->
     {stripped : simpLib.simpset, order : bool, linarith : bool,
      solver : bool}
-  (* The default state is owned by the stateful derivation hook. Explicit
-     simpsets test the last requested default's identity first, then use
-     the same bounded cache without forcing an unused default derivation.
-     Public tactic placement of view construction remains independent. *)
+  (* The working state of clasimp_ss (), derived and kept with it. *)
   val clasimp_working_simpset : unit -> working_simpset
   (* The working state of that context's srw_ss and [arith] set. *)
   val clasimp_working_simpset_of : Context.t -> working_simpset
+  (* The state last returned for a clasimp simpset when given that
+     simpset, otherwise one from the shared bounded cache; never derives
+     the default. *)
   val working_simpset_of : simpLib.simpset -> working_simpset
 
   type supplied_rule_binding
-  (* Compile originals before a first pass without priming the ambient set;
-     deferred views retain their origins and remaining allowances. *)
+  (* Splits theorem arguments into controls (claset markers and simp
+     directives other than bounds) and originals, and compiles the
+     originals against the simpset without installing them.  Views
+     derived later keep the compiled handles and remaining allowances. *)
   val prepare_supplied_rules : simpLib.simpset -> thm list ->
     supplied_rule_binding
   val supplied_rule_controls : supplied_rule_binding -> thm list
   val supplied_rule_originals : supplied_rule_binding -> thm list
-  (* Use cached compiled positions, including filter/exclusion decisions,
-     together with the given ambient set; never recompile raw arguments. *)
+  (* The abstraction policy of the compiled originals' positions and
+     those of the given ambient set; never recompiles the arguments. *)
   val supplied_rule_policy : (unit -> unit) -> simpLib.simpset ->
     supplied_rule_binding -> Traverse.child_first_policy
   val install_supplied_rules : supplied_rule_binding ->
@@ -150,8 +156,7 @@ sig
      recorded normalization charge. Completed stages survive a later
      cutoff; incomplete groups do not. Eight derived ambient tables cache
      exact suspension sets and supplied abstraction positions. The ambient
-     and supplied entries share the surviving invocation policy. This
-     constructor does not bind public tactics. *)
+     and supplied entries share the surviving invocation policy. *)
   val make_supplied_view_cache : unit ->
     (unit -> unit) -> lhs_view_table -> supplied_rule_binding ->
     supplied_view_binding
@@ -168,7 +173,7 @@ sig
     Traverse.child_first_policy
   (* Materialize the binding's adjusted ambient table, sharing its cached
      viewed simpset and decision base without re-deriving the raw table.
-     This does not install supplied originals or select public placement. *)
+     This does not install supplied originals. *)
   val working_simpset_for : supplied_view_binding -> working_simpset
   val install_supplied_views : supplied_view_binding ->
     simpLib.simpset -> simpLib.simpset
@@ -180,9 +185,9 @@ sig
   (* Before a first pass, detect converses from native patterns without
      forcing ambient views. The binding owns the caller's normalization
      callback; late views continue charging it without repeating detection.
-     Eight
-     native inventories and masked sets, plus 256 completed theorem groups,
-     are retained; hits replay charges and incomplete groups are absent. *)
+     Eight native inventories and masked sets, plus 256 completed theorem
+     groups, are retained; hits replay charges and incomplete groups are
+     absent. *)
   val make_supplied_converse_cache : unit -> (unit -> unit) ->
     simpLib.simpset -> supplied_rule_binding -> supplied_converse_binding
   val supplied_converse_rules : supplied_converse_binding ->
@@ -195,17 +200,19 @@ sig
     simpLib.rewrite_source list
   val supplied_converse_stats : supplied_converse_binding ->
     {normalization : int, derived : int, memoized : int}
+  (* As make_supplied_view_cache, for a converse binding: reuses its
+     suspensions, working simpset and callback.  The table must be of
+     the binding's ambient or working simpset. *)
   val make_supplied_view_cache_after : unit -> lhs_view_table ->
     supplied_converse_binding -> supplied_view_binding
 
   type bound_simplification
   (* The early binding already reflects invocation rewrite controls.
-     Prepare the runtime basis once, install its originals once, and
-     retain a lazy table provider without selecting public placement.
+     Prepares the runtime simpset once, installs the originals once, and
+     keeps the table provider unforced until views are requested.
      Requested views attach to that same installed simpset and share its
      remaining original/ambient allowances. Existing supplied occurrences
-     keep precedence over newly attached ambient views. The provider may
-     be eager, deferred or backed by a persisted table. *)
+     keep precedence over newly attached ambient views. *)
   val make_bound_simplification :
     (simpLib.simpset -> simpLib.simpset) -> (unit -> lhs_view_table) ->
     supplied_converse_binding -> bound_simplification
@@ -213,22 +220,21 @@ sig
     simpLib.simpset
   val bound_simplification_policy : bound_simplification ->
     Traverse.child_first_policy
-  (* Select raw or viewed state explicitly; each consumer retains the
-     installed originals and their solver context. Extra arguments are
-     local/dynamic rules, not the already bound original citations. *)
+  (* The boolean selects the viewed simpset over the raw one; both carry
+     the installed originals.  Extra arguments are further rules, not
+     the already bound ones. *)
   val asm_full_simp_bound : bool -> bound_simplification -> thm list -> tactic
   val safe_asm_full_simp_bound : bool -> bound_simplification ->
     thm list -> tactic
   val cascade_safe_simp_bound : bool -> bound_simplification ->
     thm list -> tactic
-  (* Apply simp directives before early binding; table placement stays lazy.
-     Requirement payloads share native origins; checks recur per simp step.
-     Assumption controls recur over each pass's current context. Callers
-     resolve goal-dependent abbreviations and label references first;
-     the public standalone entry points perform that resolution. *)
-  (* The first argument is the clasimp.trace level, read with
-     traceUtil.level_of tracer, at which binding reports the ambient
-     converses it suspends. *)
+  (* Applies simp directives, then binds; the view table stays unforced.
+     Requirement payloads are bound with the originals and their checks
+     rerun at each simplification step; assumption controls apply to
+     each pass's current assumptions.  Callers resolve goal-dependent
+     abbreviations and label references first.  The first argument is
+     the clasimp.trace level, read with traceUtil.level_of tracer, at
+     which binding reports the ambient converses it suspends. *)
   val prepare_bound_simplification :
     traceUtil.level -> (simpLib.simpset -> simpLib.simpset) ->
     (unit -> unit) -> simpLib.simpset -> thm list -> bound_simplification
@@ -251,7 +257,7 @@ sig
      methods take, rather than restating it. *)
   val with_extensionality : simpLib.simpset -> tactic -> tactic
 
-  (* True where the pointwise reading of an equation between functions is
+  (* True where the pointwise reading of an equation between sets is
      its membership and not its application: a side is headed by a
      constant the simpset states a membership fact about -- some rewrite
      of its own has [_ IN c ...] for a left-hand side, as the [set],
@@ -260,9 +266,11 @@ sig
      applied, and read as a membership meets none of them.  It asks this
      of the equation it is given: a caller whose own pass reaches
      equations below the goal's conclusion asks it of each of those.
-     The closure collects the compiled heads when an equation needs
-     them, including installed views and respecting removals and filters.
-     Exported for the same reason as [states_a_reading] below. *)
+     The closure collects the simpset's active rewrites' heads when an
+     equation first needs them.  Exported so that a method built from
+     HOL4's simplifier directly -- the parity corpus builds its recipes
+     that way -- can make the same decision about its own set-equality
+     pass. *)
   val reads_as_membership : simpLib.simpset -> term -> bool
 
   (* True of a rewrite that states how an equation between functions is
@@ -270,17 +278,19 @@ sig
      what [fun_eq_iff] and a membership reading are and what no other
      rewrite is.  The extensional steps above impose a reading of their
      own, and they stand down where one of these takes the equation
-     first.  Exported so that a method built from HOL4's simplifier
-     directly -- the parity corpus builds its recipes that way -- can
-     make the same decision about its own set-equality pass. *)
+     first. *)
   val states_a_reading : thm -> bool
 
-  (* True if a supplied rewrite applies to the function equation as given.
-     The rewrites may be quantified or conjoined. *)
+  (* True if the term is an equation between functions and a conjunct of
+     one of the rewrites (quantified or not) states a reading and
+     rewrites it at the root. *)
   val reads_as_supplied : thm list -> term -> bool
 
-  (* Bind citations once, suspending ambient converses for this invocation.
-     Public ambient views remain pending the construction-placement choice. *)
+  (* Simplification with the assumptions.  Each application binds the
+     theorem arguments once, suspending the ambient rewrites that are
+     their converses, simplifies with the raw simpset and retries the
+     goals it leaves with the LHS-viewed one.  The safe form offers only
+     the safe solvers. *)
   val asm_full_simp : simpLib.simpset -> thm list -> tactic
   val safe_asm_full_simp : simpLib.simpset -> thm list -> tactic
 
@@ -289,36 +299,39 @@ sig
   val add_safe_simp_wrapper :
     simpLib.simpset -> thm list -> clasetLib.claset -> clasetLib.claset
 
-  (* Pure [iff] decision tree.  Callers choose where to install the
-     derived claset rules and the normalized simpset rewrite. *)
+  (* The claset rules (named after the string) and the simpset rewrite
+     an [iff] declaration of the theorem derives, installing neither. *)
   val iff_declaration :
     string -> thm ->
     {rules :
        (clasetRules.rulespec * (string * thm)) list,
      rewrite : thm}
 
-  (* Installs the rules of an iff_declaration.  They are derived rather than
-     named by the user, so a duplicate among them is dropped silently. *)
+  (* Installs the rules of an iff_declaration as derived rules: a
+     cross-kind clash is not reported, and a rule duplicating an
+     installed one is still added, so each declaration owns its rules. *)
   val add_iff_rules :
     (clasetRules.rulespec * (string * thm)) list ->
     clasetLib.claset -> clasetLib.claset
 
   val remove_iff : string -> unit
 
-  (* An [iff] whose simpset half is installed as a low-priority reducer,
-     so that the traversal offers it a subject the rewrites and the
-     descent have already left alone.  Isabelle's simplifier rewrites the
-     innermost redex first and so never offers such a rule anything else;
-     HOL4's rewrites the outermost first, where a rule about an arbitrary
-     term of a type -- [x <> NONE] -- fires above every rule about that
-     term's own head.  The claset halves are those of [iff]. *)
+  (* Retracts an [iff_bottom_up] declaration: an [iff] whose simpset half
+     is installed as a low-priority reducer, so that the traversal offers
+     it a subject the rewrites and the descent have already left alone.
+     Isabelle's simplifier rewrites the innermost redex first and so
+     never offers such a rule anything else; HOL4's rewrites the
+     outermost first, where a rule about an arbitrary term of a type --
+     [x <> NONE] -- fires above every rule about that term's own
+     head.  The claset halves are those of [iff]. *)
   val remove_iff_bottom_up : string -> unit
 
-  (* The same declaration without the claset halves, for a law the source
-     declares [simp] and not [iff].  Isabelle's miniscoping laws are the
-     family: fired above a quantifier's body, as HOL4's order would fire
-     an ordinary rewrite, such a law pushes the quantifier past a side
-     whose own antecedent the body had not yet been read with. *)
+  (* Retracts a [simp_bottom_up] declaration: [iff_bottom_up] without the
+     claset halves, for a law the source declares [simp] and not [iff].
+     Isabelle's miniscoping laws are the family: fired above a
+     quantifier's body, as HOL4's order would fire an ordinary rewrite,
+     such a law pushes the quantifier past a side whose own antecedent
+     the body had not yet been read with. *)
   val remove_simp_bottom_up : string -> unit
 
   (* The simpset half of that declaration, for a rewrite a caller
@@ -331,7 +344,7 @@ sig
      the only subject Isabelle's order ever offers it.  The rewrites are
      unconditional equations, as the declaration's are. *)
   val normalised_subject_fragment : thm list -> simpLib.ssfrag
-  (* Ordinary comparison/default clients keep their independent engine. *)
+  (* Identical to normalised_subject_fragment. *)
   val normalised_subject_fragment_ordinary : thm list -> simpLib.ssfrag
 
   (* Whether the simplifier can make a rewrite of this argument that is
@@ -358,18 +371,21 @@ sig
     (clasetLib.claset -> simpLib.simpset -> thm list -> tactic) ->
     clasetLib.claset -> simpLib.simpset -> thm list -> tactic
 
-  (* Keep declaration payloads apart from ambient view reducers. Resolve
-     labels before one binding; retain the invocation fact environment. *)
+  (* As process_clasimp_args, but resolves labels and binds the
+     simplification arguments once (prepare_bound_simplification,
+     charging the budget); the body receives the binding, the invocation
+     claset and its fact environment. *)
   val process_clasimp_bound_args : clasetLib.fact_consumer ->
     searchBudget.budget -> (simpLib.simpset -> simpLib.simpset) ->
     (bound_simplification -> clasetLib.claset ->
      clasetFacts.environment -> tactic) ->
     clasetLib.claset -> simpLib.simpset -> thm list -> tactic
 
-  (* Retry open work with certified fact/rule transport, retaining the
-     bound originals, policy and fact environment. Derivation restores
-     remaining quotas; aliases require compiled sources. The boolean selects
-     raw or viewed state explicitly, without choosing a public default. *)
+  (* As process_clasimp_bound_args; where the body fails or leaves
+     goals, retries it with the invocation's facts and claset rules
+     restated in the simpset's normal form (certified views keeping each
+     rule's role and hypotheses), and keeps the retry if it leaves fewer
+     goals.  The boolean selects the viewed simpset over the raw one. *)
   val process_clasimp_bound_fact_views : bool -> clasetLib.fact_consumer ->
     searchBudget.budget -> (simpLib.simpset -> simpLib.simpset) ->
     (bound_simplification -> clasetLib.claset ->
@@ -388,8 +404,10 @@ sig
   type force_schedule =
     {best : force_slice, tableau : force_slice, depth : force_slice,
      blast_depth : int, classical_depth : int}
-  (* Each positive slice is doubled after a yield. First-best, depth and
-     tableau retain their search state across turns. *)
+  (* FORCE's engines (first-best, tableau, classical depth) take turns,
+     each on its own slice of the invocation budget; slices must be
+     positive and double after each yield.  Engines keep their search
+     state across turns.  A depth of 0 disables that engine. *)
   val force_schedule : force_schedule ref
   val CS_FORCE_TAC :
     clasetLib.claset -> simpLib.simpset -> tactic
@@ -402,8 +420,9 @@ sig
   val CS_CLARSIMP_TAC :
     clasetLib.claset -> simpLib.simpset -> tactic
 
-  (* Driver stages retain one bound invocation across direct and nested
-     simplification. View selection remains explicit for table placement. *)
+  (* The tactics on an existing binding, which serves both their own
+     simplification and the wrappers they add to the claset.  The
+     boolean selects the viewed simpset over the raw one. *)
   val auto_bound : {blast : int, depth : int} -> bool ->
     bound_simplification -> clasetLib.claset -> tactic
   val force_bound : searchBudget.budget -> bool ->
@@ -421,28 +440,29 @@ sig
     {blast : int, depth : int} -> thm list -> tactic
   val AUTO_TAC : thm list -> tactic
   val FORCE_TAC : thm list -> tactic
+  (* FORCE_TAC and CLARSIMP_TAC charging the given budget instead of a
+     fresh one; exhausting it raises searchBudget.LimitReached. *)
   val FORCE_TAC_BUDGETED :
     searchBudget.budget -> thm list -> tactic
   val FASTFORCE_TAC : thm list -> tactic
   val SLOWSIMP_TAC : thm list -> tactic
   val BESTSIMP_TAC : thm list -> tactic
   val CLARSIMP_TAC : thm list -> tactic
-  (* The supplied invocation budget charges child-first normalization.
-     LimitReached propagates as a typed resource outcome. *)
   val CLARSIMP_TAC_BUDGETED :
     searchBudget.budget -> thm list -> tactic
 
-  (* METIS_TAC with each fact offered in the ambient normal form as well
-     as its own.  A first-order step runs on a goal the simplification
-     before it normalised, and a library lemma is not stated in that
-     normal form; offering both spellings is what lets the fact meet the
-     goal, and it can only add to what METIS_TAC would have found. *)
+  (* METIS_TAC, after LAMBDA_LIFT_TAC where it applies, with each fact
+     offered in the ambient normal form as well as its own.  A
+     first-order step runs on a goal the simplification before it
+     normalised, and a library lemma is not stated in that normal form;
+     offering both spellings is what lets the fact meet the goal. *)
   val AMBIENT_METIS_TAC : thm list -> tactic
 
   (* Name each abstraction that stands in an argument position with a
      goal-level variable and carry its defining equation into the goal.
      A first-order search can then instantiate a function variable with
      the name, where instantiating it with the abstraction itself leaves
-     a redex the search has no rule to reduce. *)
+     a redex the search has no rule to reduce.  Fails if there is no
+     such abstraction. *)
   val LAMBDA_LIFT_TAC : tactic
 end

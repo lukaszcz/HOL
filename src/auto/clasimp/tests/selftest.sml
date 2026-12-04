@@ -1763,7 +1763,7 @@ val _ =
 
 val _ =
   check
-    ("constructor intros do not duplicate Phase 0 injectivity seeds",
+    ("constructor intros do not duplicate TypeBase injectivity rules",
      fn () =>
        let
          val {dest, intro} = constructor_rule_names hook_tyinfo 0
@@ -1924,9 +1924,7 @@ in
 (* The rewrite that cannot fire is not merely inert: it matches every
    equation and calls the solver on an existential at each, and the search
    that carries it does not come back, so a regression here stops the
-   suite rather than failing a row.  There is no budget to bound it with
-   -- [Timeout.apply] around this tactic never fired inside the selftest
-   binary, where the same call preempts in an interactive session. *)
+   suite rather than failing a row. *)
 
 val _ =
   check
@@ -3362,13 +3360,12 @@ val _ =
 
 (* Isabelle's force_tac ends in first_best_tac alone: the method carries
    no tableau leg at all (src/Provers/clasimp.ML:167 @ Isabelle2025-2).
-   Ours keeps one, but behind the parity leg rather than in front of it.
-   The goal below is a partial map read at two points -- the shape
-   Isabelle closes with force and with nothing weaker, neither simp nor
-   fastforce nor blast.  Best-first closes it in milliseconds; the
-   tableau does not return on it, so with the legs the other way round
-   the budget is spent before the leg that carries the parity is
-   reached.  The bound is what makes that a failure rather than a hang. *)
+   Ours keeps one, taking bounded turns with best-first, so it cannot
+   spend the budget before the leg that carries the parity runs.  The
+   goal below is a partial map read at two points -- the shape Isabelle
+   closes with force and with nothing weaker, neither simp nor fastforce
+   nor blast.  Best-first closes it; the tableau does not return on it.
+   The bound is what makes a regression a failure rather than a hang. *)
 val force_partial_map_goal : Abbrev.goal =
   ([``(force_m : 'a -> 'b option) force_x = SOME force_e``,
     ``(force_m : 'a -> 'b option) force_a = NONE``],
@@ -4380,8 +4377,9 @@ fun eta_rule_fixture body =
           in checked (clasimpLib.asm_full_simp_bound viewed bound []) end
         fun controls () =
           let
-            (* A concrete lambda contracts in a raw F2 pass. F1 may then
-               match its certified reduced-LHS view and close the goal. *)
+            (* With [specific_rule] the raw pass only contracts the
+               concrete lambda; the viewed pass matches the rule's
+               certified reduced-LHS view and closes the goal. *)
             val scope_results =
               [null (apply_at named [] target),
                contracted (apply_at removed [] target),

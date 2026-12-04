@@ -55,8 +55,9 @@ sig
      conclusions rather than a rewrite of each. *)
   val has_order_axiom : thm list -> bool
 
-  (* The literal a term states, read positively.  A negated relational
-     atom has no positive reading and yields NONE: turning one round is
+  (* The literal a term states, read positively.  A negated equation
+     yields Distinct.  A negated relational atom has no positive reading
+     and yields NONE: turning one round is
      what totality is for, and that happens to a fact and not to a
      target.  [is_literal] is the companion guard, on the other side
      from [has_order_axiom]: it keeps the procedure off the atoms that

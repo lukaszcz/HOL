@@ -4,15 +4,17 @@ sig
 
   type origin = string * string
 
-  (* Beta, eta, and the membership crossing at formula positions.  See
-     the note in the implementation for why membership is the normal
-     form. *)
+  (* Beta, eta, [x IN (\y. b)], and [FST]/[SND] of a pair, everywhere;
+     no membership crossing. *)
   val reduce_conv : conv
   (* [reduce_conv] without eta, for a goal the caller posed: contracting
      there would re-spell a quantifier the caller wrote out.  A quantifier
      the caller posed contracted is spelled back out, [$! P] being a binder
      no tactic can take apart. *)
   val goal_reduce_conv : conv
+  (* The membership crossing at formula positions, then [reduce_conv]: the
+     normal form for comparing.  See the note in the implementation for
+     why membership is the normal form. *)
   val normalize_conv : conv
   (* The crossing alone, for a caller that keeps its own beta-eta, and its
      inverse, for a caller that has to try both spellings.  The [_with]

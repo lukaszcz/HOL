@@ -5,10 +5,10 @@ open HolKernel boolLib
 
 val ERR = mk_HOL_ERR "orderLib"
 
-(* An order axiom or edge may carry schematic type parameters even when
-   the initial goal uses a concrete relation.  Match the theorem-backed
-   invocation view at each relation head actually present in the goal.
-   The matcher keeps support and genuinely fixed parameters rigid. *)
+(* A supplied order axiom or edge may carry schematic variables even when
+   the goal uses a concrete relation.  Its schematic view is matched at
+   each relation head present in the goal; the matcher keeps support and
+   fixed parameters rigid. *)
 fun relation_of (_, term) =
   if is_comb term then
     let val left = rator term
@@ -175,11 +175,11 @@ fun ORDER_PROVE tm =
 
 fun ORDER_CONV tm = EQT_INTRO (ORDER_PROVE tm)
 
-(* Ground contexts are derived once per addition to the simplifier's
-   context.  A citation with schematic types gets an extra view only
-   when the current atom has a matching relation head.  That view is
-   cached under the whole atom and discarded when the context changes;
-   an assumed theorem cannot escape its fixed support types. *)
+(* A citation with schematic variables gets an extra view only when the
+   current atom has a matching relation head.  That view is cached under
+   the whole atom (the 128 most recent atoms) and discarded when the
+   context changes; an assumed theorem cannot escape its fixed support
+   types. *)
 fun make_order_reducer budget =
   let
     val contexts_of =

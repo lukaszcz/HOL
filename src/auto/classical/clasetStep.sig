@@ -74,18 +74,18 @@ sig
   (* Engine-native forward application.  The first [immediate] premises are
      discharged from assumptions without consuming them; the residual
      theorem is added as a new head assumption of the sole child.  NONE
-     asks for every premise of the canonical rule, which is the count the
-     step derives anyway: the theorem is canonicalized once here and reused
-     by every application, so no caller needs to canonicalize it to supply
-     that count.  Every combination of assumptions that discharges the
-     immediate premises is an alternative, except that no result repeats
-     an assumption the goal already has or an earlier result added. *)
+     asks for every premise of the canonical rule; the step canonicalizes
+     the theorem once and reuses it for every application.  Every
+     combination of assumptions that discharges the immediate premises is
+     an alternative, except that no result adds an assumption the goal
+     already has, or one an earlier result added with the same bindings
+     of existing metavariables. *)
   val forward_rule_step :
     {theorem : thm, immediate : int option,
      mode : clasetUnify.mode} -> step
   (* The budgeted form charges each premise/major examination and each
      raw result inspection before work.  LimitReached propagates to the
-     caller; the legacy form keeps its existing unbounded sequence API. *)
+     caller; [forward_rule_step] charges nothing. *)
   val forward_rule_step_budgeted :
     searchBudget.budget ->
     {theorem : thm, immediate : int option,
@@ -109,11 +109,10 @@ sig
   val blast_contradiction_step : step
   val blast_rule_step :
     clasetLib.claset -> {theorem : thm, elim : bool} -> step
-  (* The additive [_at] forms select assumption occurrences before applying
-     theorem/tactic logic.  Rule selectors use NONE only for introductions
-     and a positive, in-range SOME position only for eliminations; a shape,
-     range, polarity or matching error is clean nonapplication.  Internally
-     all diagnostic families share this same singleton selection layer. *)
+  (* The [_at] forms take the assumption occurrences to use instead of
+     enumerating them.  [major] is NONE for an introduction and a positive,
+     in-range position for an elimination; a shape, range, polarity or
+     matching error gives no result rather than an exception. *)
   val blast_assumption_step_at : int -> step
   val blast_contradiction_step_at :
     {negative : int, positive : int} -> step

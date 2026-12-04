@@ -3,8 +3,6 @@ struct
 
 open Abbrev HolKernel
 
-(* Select the tracked engine before constructing any clasimp fragments or
-   binding sources. Ordinary persistence is deliberately a separate path. *)
 structure OrdinaryTraverse = Traverse
 
 val ERR = mk_HOL_ERR "clasimpLib"
@@ -270,12 +268,12 @@ end
 
    What it must not be stated of is every conjunction, which is
    Isabelle's [conj_cong]: Isabelle declines to make that a default
-   congruence and a measurement agrees, the four-square identity of the
-   algebra corpus going from 0.9s to 483s against a 30s budget as the
-   conjunctive side conditions of the ring rewrites each acquire a
-   context.  Keeping the bound rigid is not a weakening towards that
-   measurement but the source's own shape: a bounded quantifier is what
-   Isabelle carries a congruence for.  It also keeps the rule away from
+   congruence, and stated of every conjunction it gives each conjunctive
+   side condition of a rewrite a context, which drives ring rewriting
+   (the four-square identity of the algebra corpus) far past its
+   budget.  Keeping the bound rigid is the source's own shape: a
+   bounded quantifier is what Isabelle carries a congruence for.  It
+   also keeps the rule away from
    an existential a *rewrite* is conditional on -- [submonoid_element]
    in src/algebra states [x IN H] under [?h. h << g /\ ...], whose
    conjuncts are not a bound on the variable -- where opening the body
@@ -438,12 +436,10 @@ val list_equation_ss =
    carries its left conjuncts into the right one's context -- that is
    what [rev_conj_cong] is, and the corpus names it -- so reordering a
    conjunction takes away the context a conditional rewrite is
-   discharged in; measured, an ambient AC fragment costs the
-   translation theory's own proof of [source_set_zip].  So the
-   permutation is *decided* rather than imposed: the two sides are
-   ordered privately, and if they agree the equivalence is closed.  The
-   goal is either proved or untouched, and no term anywhere is
-   reordered. *)
+   discharged in.  So the permutation is *decided* rather than imposed:
+   the two sides are ordered privately, and if they agree the
+   equivalence is closed.  The goal is either proved or untouched, and
+   no term anywhere is reordered. *)
 local
   val permutation_frag =
     simpLib.SSFRAG
@@ -597,12 +593,11 @@ fun clasimp_core ss =
      simproc fragment normalises a linear term as well as deciding an
      atom -- [std_ss ++ numSimps.ARITH_DP_ss] answers [LENGTH l - 1 - n]
      with [LENGTH l - (n + 1)] -- and the reducer of the facts layer only
-     decides.  So two spellings of one term never met here: this simpset
-     folds the repeated subtraction to [LENGTH l - (1 + n)] and leaves it
-     beside [LENGTH l - (n + 1)].  [ARITH_AC_ss] is that normalisation on
-     its own, and it is num only; the int and real instances have no AC
-     fragment to point at, which is a limit of this line and not of the
-     argument for it. *)
+     decides.  Without the normalisation two spellings of one term do not
+     meet: the repeated subtraction folds to [LENGTH l - (1 + n)] and
+     stays beside [LENGTH l - (n + 1)].  [ARITH_AC_ss] is that
+     normalisation on its own, and it is num only; the int and real
+     instances have no AC fragment to add. *)
   |> (fn ss' => simpLib.++ (ss', numSimps.ARITH_AC_ss))
   |> simpLib.set_safe_solvers [safe_solver]
   |> simpLib.set_subgoaler witness_subgoaler
@@ -620,9 +615,10 @@ fun clasimp_with_facts core facts =
      there: the arithmetic solver "is really only useful to detect
      inconsistencies among the premises for subgoals which are not
      themselves (in)equalities, because the latter activate
-     fast_nat_arith_simproc anyway".  The layer carried only that half,
-     so an unfolded interval left a linear fact about num -- an atom in
-     the goal rather than the condition of a rewrite -- standing. *)
+     fast_nat_arith_simproc anyway".  With the solver alone, a linear
+     fact about num that an unfolded interval leaves -- an atom in the
+     goal rather than the condition of a rewrite -- would stay standing;
+     the fragment decides it. *)
   simpLib.++ (core, linarithLib.LINARITH_ss_with facts)
   |> simpLib.add_unsafe_solver
        (linarithLib.linarith_solver_with_facts facts)
@@ -761,9 +757,18 @@ type decision_base =
   {stripped : simpLib.simpset, order : bool, linarith : bool,
    solver : bool}
 
-(* Prepare once for the whole source inventory. No rule is selected by
-   goal relevance or size. Opaque reducers conservatively defeat the
-   indexed pre-test. Original rewrite controls are restored by simpLib. *)
+(* Why a source has no LHS view:
+   NoReducibleArguments  it is unconditional and the pre-test
+                         (may_reduce_arguments of simpLib's
+                         prepare_child_first) rules out reducing its
+                         LHS's arguments;
+   UnchangedLHS          normalizing the arguments left the LHS as it was;
+   JoinableLHS           the normalized LHS meets the RHS or its normal
+                         form;
+   RenamingUnstable      renaming the source's variables changes the view;
+   DerivationLimited     the per-source normalization allowance ran out;
+   UnsupportedLHS        the derivation failed, or the view would keep an
+                         assumed premise as a hypothesis. *)
 datatype lhs_view_rejection =
     NoReducibleArguments | UnchangedLHS | JoinableLHS
   | RenamingUnstable | DerivationLimited | UnsupportedLHS
@@ -803,27 +808,22 @@ fun remove_present_frags names ss =
     (List.filter (frag_present ss) names) ss
   handle Conv.UNCHANGED => ss
 
-(* LHS views are derived once for a simpset and kept with it: they are a
-   function of the simpset, which carries the bottom-up declarations of its
-   context ([iff_bottom_up] below).  The linear-arithmetic procedures are
-   stripped because views must not depend on arithmetic: they carry the
-   [arith] facts of the context the simpset was derived for, and a view
-   table is reused as the predecessor of another simpset's, which may
-   carry other facts.  An invocation runs them on its goal with its own
-   context.  Stripping them rebuilds the
-   simpset, so it is done once for each simpset derived from.
+(* LHS views are derived from a view base: the simpset with its
+   linear-arithmetic fragment and solver stripped.  Views must not depend
+   on arithmetic: those procedures carry the [arith] facts of the context
+   the simpset was derived for, and a view table is reused as the
+   predecessor of another simpset's, which may carry other facts.  An
+   invocation runs them on its goal with its own context.
 
-   A derivation is given the simpset it derives from, the view base, and
-   a table records it: whether a table is stale for a simpset is a
-   question about their bases, not about the simpsets themselves, which
-   differ in the linear-arithmetic layer alone when they carry other
-   [arith] facts.  A clasimp-derived value supplies its core, which is
-   that simpset without the layer; any other simpset's base is the strip.
-   The base is delayed, so that a cache hit forces neither the core nor
-   the strip.  A clasimp-derived value's base is the strip of its core
-   with the bottom-up layer: the core keeps whatever linear-arithmetic
-   procedures srw_ss itself carries.  The strip returns its argument where
-   it has none. *)
+   A table records the base it was derived from, so whether a table is
+   stale for a simpset is a question about their bases: clasimp
+   simpsets that differ only in their [arith] facts share one.  A
+   clasimp-derived value's base is the strip of its core, with the
+   bottom-up layer added; the core keeps whatever linear-arithmetic
+   procedures srw_ss itself carries.  Any other simpset's base is its own
+   strip, memoised for the most recent simpset.  The base is delayed, so
+   that a cache hit forces no strip.  The strip returns its argument
+   where it has none. *)
 type view_base = simpLib.simpset Susp.susp
 
 fun strip_view_procedures ss =
@@ -836,6 +836,12 @@ val view_derivation_simpset =
 fun stripped_view_base ss : view_base =
   Susp.delay (fn () => view_derivation_simpset ss)
 
+(* A view restates a source with its left-hand side's arguments in the
+   normal form of [base].  Every source of the inventory is a candidate,
+   whatever the goal.  Each source has an allowance of 20000
+   normalization steps, each also charged to [caller_charge], whose
+   exceptions propagate.  The footprint is every term the derivation
+   inspected, for dependency invalidation. *)
 fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
   let
     exception DerivationLimit
@@ -1051,7 +1057,11 @@ fun table_dependency_index entries =
       (Binarymap.mkDict KernelSig.id_compare) entries
   end
 
-(* Opaque reducers can change answers when their primed context changes. *)
+(* A table for [ss] that reuses [previous]'s entries for the sources whose
+   footprint no changed rewrite key reaches.  A context-sensitive simpset
+   (decision procedures, solvers, a subgoaler) is rederived whole on any
+   change, since their answers may depend on any context theorem; so is
+   one whose abstraction positions changed. *)
 fun update_lhs_view_table_with_positions caller_charge previous base ss
       positions =
   let
@@ -1189,7 +1199,10 @@ fun update_lhs_view_table caller_charge previous base ss =
   update_lhs_view_table_with_positions caller_charge previous base ss
     (positions_of_sources (#1 (simpLib.rewrite_sources ss [])))
 
-(* Bounded memoization is independent of when callers request a table. *)
+(* The eight most recent tables, keyed by simpset identity.  A new
+   table's predecessor is a kept table whose source list is a suffix of
+   the new one's, else the one with most reusable entries; ties go to
+   the fewest context changes. *)
 fun make_lhs_view_cache_of_base caller_charge =
   let
     val tables = ref ([] : lhs_view_table list)
@@ -1344,7 +1357,8 @@ type supplied_view_memo =
    entries : lhs_view_entry list option,
    converses : (simpLib.rewrite_source list * int) option}
 
-(* Replay each unit before returning a cached theorem, including cutoffs. *)
+(* A memo hit charges the units the derivation it replaces charged,
+   including those spent before a cutoff. *)
 fun replay_normalization charge units =
   let fun loop 0 = () | loop n = (charge (); loop (n-1))
   in loop units end
@@ -1779,8 +1793,11 @@ fun bound_simplification_simpset viewed (BoundSimplification data) =
 
 fun bound_simplification_policy (BoundSimplification data) = #policy data
 
-(* Residual goals continue with views under the same bound occurrences,
-   normalization callback and invocation budget; completed proofs remain. *)
+(* [make false] first; its residual goals continue with [make true] under
+   the same bound occurrences, normalization callback and invocation
+   budget, and if that fails on any of them the raw result stands.  If
+   [make false] fails, [make true] runs on the goal, and the first error
+   is reported if that fails too. *)
 fun deferred_view_tactic make goal ctxt =
   let
     val initial = (SOME (make false goal ctxt),NONE)
@@ -1852,11 +1869,9 @@ fun working_simpset_for (SuppliedViewBinding {table,...}) =
         full= #full data,decisions= #decisions data,plain= #plain data}
   end
 
-(* BasicProvers supplies the initialization seed, not the predecessor.
-   The bounded identity/source memo
-   above retains completed tables across changes; the derived value owns
-   its lazy working state, for the simpset ss whose LHS views derive from
-   base. *)
+(* The working state a clasimp-derived value owns, for the simpset [ss]
+   whose LHS views derive from [base].  The shared bounded cache keeps
+   completed tables as predecessors across srw_ss changes. *)
 fun owned_working_simpset base ss = cached_working_simpset base ss
 
 (* The bottom-up declarations are one srw_ss fragment ([bottom_up_fragment]
@@ -1927,9 +1942,9 @@ fun layered_srw_derivation {base, layered} =
    each fact list builds only the facts layer on that.  The lists,
    compared element-wise by identity, key a memo of the four most recent,
    so going back to an earlier fact list answers the value it had,
-   working state and LHS views included.  The bound is 4 because each
-   entry keeps a full simpset with its working state and view tables
-   alive, and the observed alternation uses two fact lists.  The views
+   working state and LHS views included.  The bound is small because
+   each entry keeps a full simpset with its working state and view
+   tables alive.  The views
    derive from the strip of the core with the bottom-up layer, so they
    follow the declarations and do not depend on arithmetic. *)
 fun derive_clasimp_value core base facts =
@@ -2017,11 +2032,11 @@ val asm_full_simp_config : simpLib.xsimptac_config =
    imp_rebuild = true,
    imp_premises = true}
 
-(* Each public tactic application owns this allocation. Nested simplifier
-   passes receive the same callback, including passes installed as search
-   wrappers. The million-unit default includes nested arithmetic and
-   order proofs; a lower cap clipped finite seed simplification. The
-   explicit budgeted entry point can choose other limits. *)
+(* Each public tactic application owns one such budget.  Nested
+   simplifier passes, including those installed as search wrappers, and
+   their nested arithmetic and order proofs all charge it.  FORCE_TAC
+   allocates [force_budget] instead, and the _BUDGETED entry points take
+   the caller's. *)
 fun normalization_budget () =
   searchBudget.create
     {candidates = NONE, applications = NONE,
@@ -2030,9 +2045,9 @@ fun normalization_budget () =
 fun charge_normalization budget () =
   searchBudget.charge budget searchBudget.Normalization
 
-(* Replace the static decision procedures only for this tactic invocation.
-   Their legacy fragments remain available to standalone simpsets, while
-   this copy shares the caller's budget and explicit proof context. *)
+(* Replace the static decision procedures for this tactic invocation by
+   copies that charge the invocation's budget and read the given
+   context; the simpset itself keeps the static ones. *)
 fun budgeted_decisions_of ctxt budget
       ({stripped, order, linarith, solver} : decision_base) =
   let
@@ -2153,15 +2168,15 @@ val membership_extensionality =
         Tactic.BETA_TAC,
         Rewrite.REWRITE_TAC []])
 
+(* Fragment declarations omit aliases and may include rules the compiler
+   discarded. Read the same active inventory the simplifier was given. *)
+fun effective_rewrites ss = map #2 (#1 (simpLib.rewrite_sources ss []))
+
 (* A rewrite states a fact about a head on the membership when its own
    left-hand side is a membership at that head: [MEM x l] is
    [x IN set l], [IN_IMAGE] and [IN_INTER] are the same shape, and
    [NOT_IN_EMPTY] is that shape negated.  The heads so collected are what
    the invocation states on the membership and nothing else is. *)
-(* Fragment declarations omit aliases and may include rules the compiler
-   discarded. Read the same active inventory the simplifier was given. *)
-fun effective_rewrites ss = map #2 (#1 (simpLib.rewrite_sources ss []))
-
 fun membership_heads_of rewrites =
   let
     (* Opening a binder can rename its variables but cannot change
@@ -2284,7 +2299,7 @@ fun pointwise_with charge heads goal =
    so no goal that already closes takes a different route.  Where
    simplification reports nothing to do the step still applies if the
    conclusion is a function equation -- that is the case it exists for
-   -- and where neither applies the composite fails as it did.
+   -- and where neither applies the composite fails.
 
    It belongs to a method, not to a step of one.  [extensional_normalize]
    below already puts a goal that arrives as a function equation into
@@ -2625,8 +2640,8 @@ fun add_simp_wrapper_bound viewed state extras =
 fun add_safe_simp_wrapper_bound viewed state extras =
   add_safe_simp_wrapper_tactic (cascade_safe_simp_bound viewed state extras)
 
-(* Standalone wrapper constructors retain their existing interface. Each
-   embedded simplification owns a budget when a caller invokes it. *)
+(* Each application of the wrapped simplification allocates its own
+   normalization budget. *)
 fun add_simp_wrapper ss simp_args =
   let
     fun wrapper step =
@@ -2932,7 +2947,7 @@ fun iff_finaliser {thyname} deltas db =
 
    A low-priority reducer is what the traversal reaches only once the
    rewrites and the descent have both left a node alone, which is the order
-   Isabelle applies such a rule in: on the term above it now yields
+   Isabelle applies such a rule in: on the term above it yields
    [n x = NONE ==> ?y. m x = SOME y], and on a subject that is a variable
    it yields what the rewrite did.  So the declaration differs from [iff]
    in where its simpset half goes and nowhere else -- the claset halves are
@@ -3156,8 +3171,7 @@ val remove_simp_bottom_up =
 
    Claset candidate order uses declaration recency as a tie-break.  Since
    [intro] and [iff] inhabit different delta streams, their relative recency
-   in one theory may be permuted on reload.  This affects ties only; a shared
-   declaration counter can be introduced if later benchmarks need one. *)
+   in one theory may be permuted on reload.  This affects ties only. *)
 val iff_data =
   thmTable.register_finalised
     {settype = "iff", initial_value = Symtab.empty,
@@ -3186,8 +3200,7 @@ val remove_iff =
    matches every equation in the goal, and whose condition the match
    determines nothing of.  It cannot fire, and it is not merely inert: the
    simplifier reaches it at every equation and calls its solver on the
-   existential, so a four-assumption goal does not come back in a minute
-   where the same call without the argument returns at once.
+   existential each time.
 
    The rule reaches those goals as an unsafe destruction rule instead: its
    premises say where the condition variables come from, so the reasoner
@@ -3195,10 +3208,8 @@ val remove_iff =
    what Isabelle's subgoaler does when it instantiates the schematics a
    condition carries, and the declaration Isabelle's own libraries give
    this rule family ([dest: inj_onD]).  Conclusion-directed instead, as an
-   introduction rule, it is offered on every equality goal with the
-   witnesses its premises name left to the search to guess: measured on the
-   corpus goal that names [inj_onD], the destruction rule closes it and the
-   introduction rule does not close it in twelve times the time.
+   introduction rule, it would be offered on every equality goal with the
+   witnesses its premises name left to the search to guess.
 
    The test is on that exact shape, and reads the argument's form rather
    than its name.  A conditional equation between variables whose conditions
@@ -4028,9 +4039,8 @@ fun search_stages limit =
   end
 
 (* Try the witness-producing tableau at its invocation bound, then deepen
-   the classical engine geometrically.  Re-running tableau from depth one
-   repeats its whole frontier and caused previously cheap depth-four goals
-   to spend their budget before reaching that bound.  Both legs remain
+   the classical engine geometrically.  Deepening the tableau from depth
+   one would repeat its whole frontier at every stage.  Both legs are
    bounded, and tableau witnesses are not hidden behind a complete
    classical traversal. *)
 fun staged_auto_search {blast, depth} tableau_cs classical_cs =
@@ -4564,10 +4574,10 @@ fun CLARSIMP_TAC_BUDGETED budget =
    [[x] ++ l], and the ambient EVERY_MEM iff reads EVERY as membership.
    A fact stated the library's way then never meets such a goal, where
    Isabelle's metis reads its facts in the one normal form its simp
-   leaves goals in.  Each fact enters in every spelling -- the same
-   closing of a normal-form gap from HOL4's side that SUC_FILTER
-   performs for the simpset -- so nothing METIS_TAC would have found is
-   lost. *)
+   leaves goals in.  Each fact enters in its own form and in its ambient
+   normal forms, whole and consequent-only -- the same closing of a
+   normal-form gap from HOL4's side that SUC_FILTER performs for the
+   simpset -- so no fact METIS_TAC would have been given is lost. *)
 local
   (* A rule the ambient set already carries normalizes to nothing when
      the whole of it is rewritten -- it rewrites itself away -- so the
@@ -4655,8 +4665,8 @@ local
     else found
 
   fun abstractions terms =
-    (* Cons the first eligible occurrence, as deduplicating the reversed
-       traversal with op_mk_set did. *)
+    (* Each eligible abstraction once, at its first occurrence; the list
+       is in reverse order of discovery. *)
     #2 (List.foldl (fn (term, found) => scan [] term found)
           (Term.empty_tmset, []) terms)
 
@@ -4709,7 +4719,7 @@ in
     end
 end
 
-(* The forms are computed once for each context the tactic runs in. *)
+(* The forms are memoised for the most recent context the tactic ran in. *)
 fun AMBIENT_METIS_TAC theorems =
   let
     val forms = memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)

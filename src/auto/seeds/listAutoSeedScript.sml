@@ -141,32 +141,19 @@ QED
    equal length, then never see the MAP they reduce.
 
    The elimination is declared safe, which is the class the source gives
-   [imageE].  It stood unsafe here until 2026-09-20, on the reading that
-   a safe elimination is tried at every node of the tableau and that its
-   entirely schematic major premise would then meet the undetermined
-   literals a witness-guessing branch leaves behind.  Measured across the
-   six families that reading costs a goal and buys none: the safe class
-   loses nothing, and it is what takes
-   [list_L7054_set_trans_list_step_subset_trancl] of the list/map corpus
-   apart, where a membership in a FLAT over a MAP over a FILTER stands
-   past the two stages the assigned method runs the classical leg to --
-   Isabelle's own [auto_tac ctxt = mk_auto_tac ctxt 4 2] of
-   src/Provers/clasimp.ML.  Declared unsafe each decomposition spends a
-   stage and the goal is left with the membership standing; declared
-   safe they spend none, and what is then left is the closure those two
-   edges have to be built into, which set_relationAutoSeed's rules
-   close.  [set_L1610_Pow_Compl] of the sets corpus, the
-   witness-guessing goal the unsafe reading was chosen for, runs to its
-   budget under both classes and is a shortfall of its own either
-   way. *)
+   [imageE].  A safe decomposition spends no stage of the classical leg,
+   which AUTO_TAC runs for two stages, as Isabelle's [auto_tac ctxt =
+   mk_auto_tac ctxt 4 2] of src/Provers/clasimp.ML does.  Declared
+   unsafe, each decomposition of a membership in a FLAT over a MAP would
+   spend a stage, and the bound could run out before the decomposed
+   membership is used; the seeds selftest checks this boundary. *)
 Theorem MEM_FLAT_AUTO[simp] = listTheory.MEM_FLAT
 
 (* The set reading of the same source rule, which the membership
    reading does not cover: a flattened list also stands as a set of its
-   own, with no membership around it for MEM_FLAT_AUTO to meet.
-   [list_L4011_length_remdups_concat] is where that shows -- its simp
-   leaves [CARD (set (FLAT xss)) = CARD (BIGUNION (IMAGE set (set
-   xss)))], two readings of one set under a CARD.  The rule is stated in
+   own, with no membership around it for MEM_FLAT_AUTO to meet, as in
+   [CARD (set (FLAT xss)) = CARD (BIGUNION (IMAGE set (set xss)))],
+   two readings of one set under a CARD.  The rule is stated in
    the source's image form rather than HOL4's LIST_TO_SET_FLAT, whose
    [set (MAP set ls)] right-hand side would need the image reading of a
    mapped list, which this layer declines to declare for the reason
@@ -221,7 +208,7 @@ QED
    becomes a disjunction and no rule stated on the bounded quantifier
    matches it again.  What is left, [!e. e = x \/ MEM e xs ==> P e]
    against [P x /\ !e. MEM e xs ==> P e], is not closed by the ambient
-   simpset -- measured -- and needs a distributive law and a one-point
+   simpset and needs a distributive law and a one-point
    elimination that Isabelle never reaches for, because its clause
    fires above the membership and not inside it.  These are that
    clause; stated on the quantifier they are reached first, so the cons
@@ -312,9 +299,8 @@ Theorem ZIP_NIL_RIGHT_AUTO[simp] = CONJUNCT1 (CONJUNCT2 listTheory.ZIP_def)
    asks both pairs to be of equal length where the source asks it of the
    prefixes alone.  What the source's orientation buys is that a zip of
    two lists built the same way to the left comes apart, and its rules
-   then meet the pieces: [list_L8044_listrel1_subset_listrel] is where
-   that shows -- the two lists differ at one position, and split at it
-   what is left is a diagonal zip on either side. *)
+   then meet the pieces: two lists that differ at one position, split
+   there, leave a diagonal zip on either side. *)
 Theorem ZIP_APPEND_AUTO[simp]:
   !prefix left suffix right.
     LENGTH prefix = LENGTH left ==>
@@ -384,11 +370,9 @@ Theorem DROP_LENGTH_TOO_LONG_AUTO[simp] = listTheory.DROP_LENGTH_TOO_LONG
 
 (* src/HOL/List.thy @ f7e02b7e, the takeWhile and dropWhile primrecs.
    Both are primrec there, so both recursion equations are simp.  HOL4
-   tags dropWhile_def and leaves takeWhile_def untagged -- it is the newer
-   constant and its equations were added without changing any
-   pre-existing simpset -- so the two halves of one decomposition
-   reduce differently: a goal that walks a list drops its dropWhile
-   away and keeps the takeWhile whole. *)
+   tags dropWhile_def [simp] and leaves takeWhile_def untagged, so the
+   two halves of one decomposition reduce differently: a goal that walks
+   a list drops its dropWhile away and keeps the takeWhile whole. *)
 Theorem takeWhile_AUTO[simp] = listTheory.takeWhile_def
 
 (* src/HOL/List.thy @ f7e02b7e, the results about those two that

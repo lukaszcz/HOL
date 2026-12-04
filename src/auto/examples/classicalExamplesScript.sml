@@ -152,19 +152,18 @@ Proof
 QED
 
 (* --------------------------------------------------------------------------
-   The search variants.  On small goals they are interchangeable; they
-   differ in how they explore the search space, and each dominates on
-   some class of larger problems:
+   The search variants.  They differ in how they explore the search
+   space:
 
-     BEST_TAC     expands the smallest open goal first, so it recovers
-                  from a locally bad rule choice that would send
-                  depth-first search down a long blind alley;
-     SLOW_TAC     backtracks over more alternatives than FAST_TAC
-                  (including how assumptions pair with rules), trading
-                  time for coverage;
+     BEST_TAC     expands the smallest proof state first, so a locally
+                  bad rule choice does not commit it to one branch;
+     SLOW_TAC     backtracks over more alternatives than FAST_TAC: it
+                  also tries the unsafe rules where a unifying step
+                  applies;
      ASTAR_TAC    best-first, weighting goal size against proof depth;
-     DEEPEN_TAC   complete for its rule set: searches to depth 1, 2,
-                  ... so it cannot diverge down an infinite branch.
+     DEEPEN_TAC   depth-first search under the depth bounds 4, 6, 8
+                  and 10 in turn, so no branch runs deeper than the
+                  bound.
 
    SLOW_BEST_TAC and SLOW_ASTAR_TAC are BEST_TAC and ASTAR_TAC run
    with SLOW_TAC's wider step, and FIRST_BEST_TAC is BEST_TAC free to
@@ -182,9 +181,7 @@ Proof
   BEST_TAC []
 QED
 
-(* Pelletier problem 18: the witness has to serve for every [x], so a
-   depth-first searcher that commits to the first candidate never
-   recovers; iterative deepening finds the two-step proof. *)
+(* Pelletier problem 18 *)
 Theorem deepen_pelletier_18:
   ?y:'a. !x. P y ==> P x
 Proof

@@ -15,8 +15,8 @@ QED
 
 (* src/HOL/Fun.thy:140 @ f7e02b7e.  A rewrite only: Isabelle states
    inj_on as a definition and declares it to neither simpset nor
-   claset, and the [iff] elimination this used to carry unfolded every
-   INJ assumption before a supplied inj_onD could apply to it. *)
+   claset, and the elimination an [iff] declaration derives would unfold
+   every INJ assumption before a supplied inj_onD could apply to it. *)
 Theorem INJ_DEF_AUTO[simp]:
   !function source target.
     INJ function source target <=>
@@ -30,10 +30,10 @@ QED
 
 (* src/HOL/Set.thy:566-1088 @ f7e02b7e *)
 (* src/HOL/Set.thy:566-569 @ f7e02b7e.  This one declaration carries
-        both empty_iff and emptyE: stated as a negation, the [iff]
-        machinery derives the safe elimination that closes a branch on
-        a membership in the empty set.  The tableau leg has no simpset,
-        so without the rule it can only carry such a membership along. *)
+   both empty_iff and emptyE: stated as a negation, the [iff] machinery
+   derives the safe elimination that closes a branch on a membership in
+   the empty set.  The tableau leg has no simpset, so without the rule
+   it can only carry such a membership along. *)
 Theorem NOT_IN_EMPTY_AUTO[iff] = pred_setTheory.NOT_IN_EMPTY
 
 Theorem EMPTY_SUBSET_AUTO[iff] = pred_setTheory.EMPTY_SUBSET
@@ -111,21 +111,6 @@ QED
 (* src/HOL/Set.thy:1746-1752 @ f7e02b7e. *)
 Theorem IN_PREIMAGE_AUTO[iff] = pred_setTheory.IN_PREIMAGE
 
-(* src/HOL/Set.thy:484,493,501,505 @ f7e02b7e.  Isabelle states the
-   membership reading of a subset as [subset_eq] (:505) and declares it
-   to neither simpset nor claset: a subset is settled classically, by
-   [subsetI] [intro!] and the two unsafe eliminations [subsetD] (:493)
-   and [subsetCE] (:501).  Carrying the equivalence as an [iff] instead
-   put the reading in the simpset, where Isabelle keeps it out, and a
-   quantified subset among the assumptions then became a conditional
-   rewrite whose condition carries a variable its left-hand side does
-   not: [set (TAKE i l) SUBSET set l] rewrites to [MEM x l] conditional
-   on [MEM x (TAKE i l)], and since the left-hand side is a membership
-   at two variables it matches every membership, while discharging the
-   condition reproduces the same shape.  [map_L519] is the goal that
-   found it -- its [using set_take_subset] hands the search exactly
-   that assumption, and simplification did not return inside five
-   minutes. *)
 (* src/HOL/Set.thy:824-825 @ f7e02b7e.  [singletonI] [intro!], whose
    own comment there reads "Redundant?  But unlike insertCI, it proves
    the subgoal immediately!".  That is the whole of what it adds: the
@@ -134,16 +119,25 @@ Theorem IN_PREIMAGE_AUTO[iff] = pred_setTheory.IN_PREIMAGE
    settles it on a singleton and is then left holding the equation that
    names the element, which it must solve before the branch closes.
    Stated with the element in both places the rule closes the branch
-   outright, the set being determined by the same unification.
-   Measured on [set_theory_L168], whose witness is a singleton: open at
-   the ambient claset, closed in 1.3s with this rule, and insertCI's
-   own classical form (:778) closes nothing there. *)
+   outright, the set being determined by the same unification. *)
 Theorem IN_SING_I_AUTO[sintro]:
   !item. item IN {item}
 Proof
   REWRITE_TAC [pred_setTheory.IN_SING]
 QED
 
+(* src/HOL/Set.thy:484,493,501,505 @ f7e02b7e.  Isabelle states the
+   membership reading of a subset as [subset_eq] (:505) and declares it
+   to neither simpset nor claset: a subset is settled classically, by
+   [subsetI] [intro!] and the two unsafe eliminations [subsetD] (:493)
+   and [subsetCE] (:501).  Carrying the equivalence as an [iff] instead
+   would put the reading in the simpset, where Isabelle keeps it out,
+   and a quantified subset among the assumptions would become a
+   conditional rewrite whose condition carries a variable its left-hand
+   side does not: [set (TAKE i l) SUBSET set l] rewrites to [MEM x l]
+   conditional on [MEM x (TAKE i l)], and since the left-hand side is a
+   membership at two variables it matches every membership, while
+   discharging the condition reproduces the same shape. *)
 Theorem SUBSET_I_AUTO[sintro]:
   !left right.
     (!item. item IN left ==> item IN right) ==> left SUBSET right
@@ -213,9 +207,7 @@ QED
    siblings into it as context, so stated the source's way the
    membership is in hand when the equality's right-hand side is
    simplified, and a fact of the form [x IN s ==> f x = g x] applies
-   there.  Stated the other way it never does -- measured, that is the
-   whole of [set_L968_image_cong] of the sets corpus, whose method is
-   simp alone and whose search never runs.  The content is IN_IMAGE
+   there.  Stated the other way it never does.  The content is IN_IMAGE
    itself; only the order differs. *)
 Theorem IN_IMAGE_AUTO[iff]:
   !function collection value.
@@ -250,8 +242,8 @@ QED
    B to it, where HOL4 reaches the same membership as
    IN_BIGUNION and IN_IMAGE separately and leaves an undetermined set
    standing between them, fixed only by an equation under a further
-   existential.  Neither simplifier eliminates a quantifier so fixed --
-   measured on both -- so the unfused route stops one layer in, and a
+   existential.  Neither simplifier eliminates a quantifier so fixed,
+   so the unfused route stops one layer in, and a
    membership in a union of a union never reaches the layer beneath it.
    [bex_simps]'s image clause does the same for an image the membership
    is the bound of: it applies the function to the name rather than

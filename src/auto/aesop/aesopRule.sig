@@ -33,9 +33,10 @@ sig
     {name : string, phase : rphase, theorem : thm,
      mode : clasetUnify.mode} -> rule
 
-  (* HOL goals are propositions, so this builder registers introduction
-     rules for an inductive relation rather than datatype constructors in
-     Lean's sense.  The ordinary form is unsafe by default. *)
+  (* HOL goals are propositions, so the theorems are the introduction
+     rules of an inductive relation rather than datatype constructors in
+     Lean's sense.  Each theorem is one alternative.  The ordinary form is
+     unsafe, at 50 percent unless [percent] says otherwise. *)
   val constructors_rule :
     {name : string, theorems : thm list, percent : int option,
      mode : clasetUnify.mode} -> rule
@@ -43,11 +44,10 @@ sig
     {name : string, theorems : thm list,
      mode : clasetUnify.mode} -> rule
 
-  (* [immediate] is a nonempty prefix of theorem premises.  Those premises
-     are discharged from assumptions without consuming them; any remaining
-     premise suffix stays as an implication in the added hypothesis.
-     [default_forward_rule] leaves the count to the step, which takes every
-     premise of the canonical rule it derives anyway. *)
+  (* The first [immediate] premises of the theorem are discharged from
+     assumptions without consuming them; the remaining premises stay as an
+     implication in the added hypothesis.  [default_forward_rule] makes
+     every premise of the canonical rule immediate. *)
   val forward_rule :
     {name : string, phase : rphase, theorem : thm, immediate : int,
      mode : clasetUnify.mode} -> rule

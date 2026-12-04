@@ -49,10 +49,9 @@ End
    Declaring the rule [sintro] makes every claset-based tactic apply it
    eagerly whenever the goal's conclusion matches [subp s t].
 
-   Note the explicit outer quantifiers: a declared rule must be a
-   closed theorem.  The quantified variables are the rule's schematic
-   ones -- a free variable would be treated as a fixed constant and
-   the rule would only ever match itself.
+   The quantified variables are the rule's schematic ones.  Free
+   variables not occurring in a hypothesis are generalised on
+   declaration, so the outer quantifiers could also be left off.
    -------------------------------------------------------------------------- *)
 
 Theorem subp_I[sintro]:
@@ -70,8 +69,7 @@ QED
    revisit -- exactly like Isabelle's [dest] declarations.
 
    Unsafe declarations take an optional priority, a predicted success
-   percentage from 1 to 100 (higher = tried earlier); [dest] alone
-   uses the default ordering.
+   percentage from 1 to 100 (see below); [dest] alone means 50.
    -------------------------------------------------------------------------- *)
 
 Theorem subp_D[dest]:
@@ -139,7 +137,7 @@ QED
 Theorem subp_D_marker_demo:
   subp s t /\ s x ==> t x
 Proof
-  FAST_TAC [Del "clasetExamples.subp_D", Dest (iffLR subp_def)]
+  FAST_TAC [Del "clasetExamples$subp_D", Dest (iffLR subp_def)]
 QED
 
 (* An Intro marker: introducing [inhab] needs a witness, so the rule is
@@ -154,8 +152,7 @@ QED
 
 (* A plain theorem in the list is inserted as a fact (an extra
    assumption) rather than as a rule.  Here the fact [inhab_sing]
-   feeds the [forward] declaration [subp_inhab]: without it the claset
-   has no way to establish inhabitation. *)
+   feeds the [forward] declaration [subp_inhab]. *)
 
 Definition sing_def:
   sing (a:'a) = \x. x = a
@@ -177,13 +174,13 @@ QED
    Priorities on unsafe declarations.
 
    An unsafe attribute may carry a number from 1 to 100: the predicted
-   percentage of goals on which trying the rule pays off.  Candidates
-   are tried in decreasing order of it, so a cheap, usually-right rule
-   can be put ahead of a speculative one.  Introducing [inhab s]
-   requires inventing a witness, which succeeds only when the witness
-   is already in reach, hence the modest 40 below.  (Safe declarations
-   are applied eagerly and unconditionally, so a priority on one is
-   ignored.)
+   percentage of goals on which trying the rule pays off.  AESOP_TAC
+   tries unsafe candidates in decreasing order of it, so a cheap,
+   usually-right rule can be put ahead of a speculative one; the
+   classical searchers do not read it.  Introducing [inhab s] requires
+   inventing a witness, which succeeds only when the witness is
+   already in reach, hence the modest 40 below.  Safe attributes take
+   no number: [sintro=40] is an error.
    -------------------------------------------------------------------------- *)
 
 Theorem inhab_I[intro=40]:
@@ -240,8 +237,9 @@ QED
 (* --------------------------------------------------------------------------
    Normalisation rules: [norm].
 
-   A [norm] rule is applied to every goal in the normalisation phase
-   that precedes search, repeatedly until nothing changes -- the place
+   A [norm] rule is applied in the normalisation phase each goal goes
+   through before its safe and unsafe rules, repeatedly until nothing
+   changes -- the place
    for canonicalising a spelling rather than reasoning about it.  Here
    [nonempty] is a synonym users write, and the [norm] rule rewrites it
    away so the search only ever sees [inhab].  Normalisation rules are
@@ -265,8 +263,8 @@ Proof
 QED
 
 (* The same goal as [inhab_of_member] above, written in the synonym:
-   normalisation turns it back into the [inhab] form, and the search
-   then closes it with the [intro=40] rule as before. *)
+   normalisation turns it into the [inhab] form, which the [intro=40]
+   rule then closes. *)
 
 Theorem nonempty_of_member:
   s (a:'a) ==> nonempty s
@@ -288,7 +286,8 @@ QED
      pp_claset                     pretty-printer for clasets
 
    Rule names: an attribute declaration is recorded under
-   "<theory>.<theorem-name>"; those are the names Del and delrule take.
+   "<theory>$<theorem-name>", the name Del takes; delrule and
+   temp_delrule also accept "<theory>.<theorem-name>".
 
    A retracted declaration disappears for descendant theories too.  The
    theorem below is declared and immediately retracted, so importing

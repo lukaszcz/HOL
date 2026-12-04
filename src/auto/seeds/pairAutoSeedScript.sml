@@ -7,10 +7,10 @@ Libs
 (* src/HOL/Product_Type.thy:520,524 @ f7e02b7e.  [split_paired_All] and
    [split_paired_Ex] are simp there and declared to no simpset here, so
    a quantifier over a pair is never taken apart.  Declared [iff] and
-   not [simp]: as a rewrite it fires on every pair quantifier, and the
-   translated goals quantify over pairs constantly -- measured, that
-   stalls the list/map family.  As an iff rule it reaches the classical
-   search, which applies it to a goal rather than to every subterm. *)
+   not [simp]: as a rewrite it fires on every pair quantifier, and
+   translated goals quantify over pairs constantly.  As an iff rule it
+   reaches the classical search, which applies it to a goal rather than
+   to every subterm. *)
 Theorem FORALL_PROD_AUTO[iff] = pairTheory.FORALL_PROD
 Theorem EXISTS_PROD_AUTO[iff] = pairTheory.EXISTS_PROD
 

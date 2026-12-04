@@ -24,8 +24,8 @@ Theorem REAL_LE_TRANS_ARITH[arith] = realTheory.REAL_LE_TRANS
 Theorem REAL_LT_IMP_LE_ARITH[arith] = realTheory.REAL_LT_IMP_LE
 Theorem REAL_EQ_IMP_LE_ARITH[arith] = realTheory.REAL_EQ_IMP_LE
 
-(* src/HOL/Groups.thy:221-341,563-612 @ f7e02b7e.  Rat lives here
-   because Phase 8 deliberately has no separate rational seed. *)
+(* src/HOL/Groups.thy:221-341,563-612 @ f7e02b7e.  The rat rules live
+   here too: there is no separate rational seed. *)
 Theorem REAL_ADD_ASSOC_ALGEBRA[algebra_simps, field_simps] =
   realTheory.REAL_ADD_ASSOC
 

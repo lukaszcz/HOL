@@ -150,8 +150,9 @@ fun charge_many budget kind units =
       val (admitted, counters) = admit budget units []
     in
       List.app (fn used => used := !used + admitted) counters;
-      (* The next charge chooses the same exhausted budget, or raises
-         Overflow with the same counter updates as consecutive charges. *)
+      (* The next unit's charge fails as the first refused consecutive
+         charge would: LimitReached from the same exhausted budget, or
+         Overflow, after the same counter updates. *)
       if admitted = units then () else charge budget kind
     end
 

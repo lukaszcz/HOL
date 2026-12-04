@@ -190,8 +190,8 @@ fun core_with work function hint config goal ctxt =
    caller owns, its own arguments, is still classified where the value
    is built: a malformed argument is the caller's mistake and is better
    reported at the tactic than at some later goal.  The per-application
-   reads are what the memos above make cheap -- a generation compare,
-   not a rebuild. *)
+   reads are cheap because the derived data is memoized (linarithData's
+   memo and memo_with_splits): a key compare, not a rebuild. *)
 fun simple_linarith_tac_with make_work function arguments =
   let
     val argument_facts = map (simple_argument function) arguments
@@ -299,23 +299,16 @@ fun filter_relevant (assumptions, conclusion) _ =
    arrives from the registry rather than being named.
 
    The rule is built over Rewrite.bool_rewrites rather than over
-   Rewrite.implicit_rewrites, which is what Rewrite.REWRITE_RULE would
-   read.  What the pass wants beyond the registry's rules is the
-   propositional tidy-up their output asks for, and that is a fixed
-   set; the implicit set is neither fixed nor anything this layer
-   chose.  A theory loaded halfway through a session adds to it
-   (pairLib, listScript) or replaces it wholesale (integerScript), so
-   reading it would decide the same goal one way or the other according
-   to which theories a session had loaded and in what order -- and
-   REWRITE_RULE reads it where the partial application is built, so the
-   memo below would additionally freeze whichever state that was, and
-   the order that decided a goal would be the order of the loads
-   against the first call rather than against the goal.
+   Rewrite.implicit_rewrites, which Rewrite.REWRITE_RULE would read.
+   Beyond the registry's rules the pass wants only the fixed
+   propositional tidy-up their output asks for.  The implicit set
+   changes as theories load, so reading it would make the outcome
+   depend on load order, and the memo below would freeze whichever
+   state the first call saw.
 
-   With that, both the rewrite list and the rule are a pure function of
-   the instance registry, so they are built once per registry state
-   rather than once per tactic call: the rule builds a rewrite net, and
-   the net does not depend on the goal. *)
+   With that, the rule is a pure function of the instance registry, so
+   its rewrite net is built once per registry state rather than once
+   per tactic call. *)
 fun carrier_nnf_rewrites () =
   List.concat (map #nnf_rules (linarithData.all_instances ()))
 
@@ -410,12 +403,9 @@ fun limit_exceeded (work : work) function limit =
     raise ERR function message
   end
 
-(* One theorem per conclusion, in order of first occurrence -- an order
-   compute_split_rules below depends on.  Term.compare, the order the
-   conclusions are keyed by, parts company with aconv only over terms
-   the tables these results reach -- the solver's atom index, the
-   result cache's store and its context graph -- would merge in any
-   case, all three being keyed on Term.compare themselves. *)
+(* One theorem per conclusion, compared by Term.compare (that is, up
+   to aconv), in order of first occurrence -- an order
+   compute_split_rules below depends on. *)
 fun distinct_thms_with work theorems =
   listUtil.distinct_by
     (fn pair => (candidate work; Term.compare pair))
@@ -874,9 +864,9 @@ fun complementary_implications_tac_with work config cache ctxt
    they can be avoided:
 
    Disjunction elimination comes first.  An operator split does not
-   branch by itself — it replaces a MIN, MAX or truncated subtraction
+   branch by itself -- it replaces a MIN, MAX or truncated subtraction
    by a conditional statement of its cases, which normalization turns
-   into a disjunction — so disjunction elimination is what consumes
+   into a disjunction -- so disjunction elimination is what consumes
    what operator splitting produces.  Leaving those disjunctions
    standing lets the operators reappear in every one of them, and the
    splitting never finishes.
@@ -906,12 +896,8 @@ fun complementary_implications_tac_with work config cache ctxt
    alternation that on its own never finishes.  The bounds are the
    backstop for an instance whose atom facts have no finite closure.
 
-   split_limit keeps its meaning of an operator-splitting and
-   augmentation bound, now counted along a branch of the search rather
-   than along a preprocessing chain.
-
-   The failure hint is an argument of the search rather than of this
-   function, so a caller can read it off the goal without rebuilding
+   The failure hint is an argument of the closure split_on_demand_with
+   returns, so a caller can read it off the goal without rebuilding
    the rewriting the search sets up once. *)
 type search_branch =
   {splits : int, augmentations : int, processed : Termtab.set}
@@ -966,12 +952,12 @@ fun split_on_demand_with work function config split_tac =
     val start : search_branch =
       {splits = 0, augmentations = 0, processed = Termtab.empty}
 
-    (* One remaining operator cannot multiply later sign choices, so it
-       keeps the established splitter.  If the result of the current split
-       still contains a splittable operator, there were at least two pending
-       and the generic implication expansion would introduce a third live
-       case before the next operator.  That branch-count boundary is the
-       threshold for the direct binary path. *)
+    (* Whether an operator split leaves another splittable operator in
+       one of its goals.  If so, the goals go through open_node, which
+       first tries to branch directly on a complementary implication
+       pair; flattening the pair would otherwise add a third live case
+       before the next operator.  With one operator left there are no
+       later sign choices to multiply, and the ordinary node suffices. *)
     fun has_successor_split ctxt (goals, _) =
       List.exists
         (fn goal =>
@@ -1113,22 +1099,13 @@ fun LINARITH_TAC_BUDGETED budget arguments =
 fun atomized_assumptions premises =
   List.concat (map (CONJUNCTS o Thm.ASSUME) premises)
 
-(* The same search the tactic runs, on the terms as given.  A single
-   refutation attempt on generalized terms -- which is what this was --
-   decides strictly less in two ways that compound: generalization
-   abstracts every atom that is not a variable or a literal, so [x - y],
-   [MIN x y] and [x DIV 3] reach the refutation as opaque variables, and
-   the phases
-   that exist to eliminate them, the on-demand [-]/MIN/MAX splits and
-   the DIV/MOD augmentation, then have nothing to look at.  Every
+(* The same search the tactic runs, on the terms as given.  Every
    consumer but LINARITH_TAC -- the side-condition solver, the
    LINARITH_ss reducer, LINARITH_CONV and LINARITH_PROVE -- arrives
-   here, so the procedure answered one question as a tactic and a
-   smaller one everywhere else.
-
-   Nothing needed the generalization: the search calls the same
-   refutation on the assumptions of a real goal every time it is
-   reached as a tactic. *)
+   here, so the terms are not generalized: abstracting atoms such as
+   [x - y], [MIN x y] and [x DIV 3] to variables would hide them from
+   the operator splits and the DIV/MOD augmentation, and these entries
+   would decide less than the tactic. *)
 val forward_search_name = "forward_search"
 
 fun forward_search_with work ctxt conclusion =
@@ -1292,9 +1269,9 @@ fun cache_check tm =
    climbed a rung at a time by CACHED_LINARITH below, each rung its own
    cache question, and that is what lets the solver ask the first rung
    alone: a side-condition solver has no use for a disproof, and asking
-   for one here spent a whole second refutation whose only possible
-   products were a failure and a |- tm = F that EQT_ELIM could only turn
-   into an error.
+   for one here would spend a whole second refutation whose only
+   possible products are a failure and a |- tm = F that EQT_ELIM could
+   only turn into an error.
 
    Splitting the rungs is also what keeps the cache sound under that
    asymmetry.  RCACHE records failures as well as successes, so a rung
@@ -1322,9 +1299,7 @@ val cached_error_slots = ref ([] : exn option ref list)
 (* An interrupt is not a diagnosis.  It never enters a slot, and it is
    never what a slot replays: the slot exists to carry a malformed
    extension's error past RCACHE, and a caller asking the search to
-   stop is not that.  Recording one would also lose it, because a slot
-   keeps its first occupant and the search has usually declined
-   something already by the time the interrupt lands. *)
+   stop is not that.  A slot keeps its first occupant. *)
 fun remember_cached_error error =
   case !cached_error_slots of
       [] => ()
@@ -1397,8 +1372,7 @@ fun clear_linarith_caches () = Cache.clear_cache linarith_cache
    The [arith] table needs no entry here.  The entry point that reads
    it assumes its facts into the context it hands the cache, so a
    change to the table is a change of context, which is what RCACHE
-   already decides staleness by.  Nor does [arith_split]: the cached
-   procedure is the forward one, which does no operator splitting. *)
+   already decides staleness by. *)
 val discard_stale_results =
   linarithData.memo (fn () => clear_linarith_caches ())
 
@@ -1677,35 +1651,22 @@ fun LINARITH_ss_with facts =
 (* Whether a context could refute F at all.  Every row the procedure
    builds comes from a premise it can decompose, and the nonnegativity
    rows come from the atoms of those premises, so a context with no
-   arithmetic in it yields no rows, and no rows refute nothing.  The
-   test is shell_relevant, the one the search itself filters assumptions
-   by, applied through the connectives a premise is atomized along: it
-   answers yes to strictly more than the procedure can use -- any
-   boolean equation, any term with a subterm at a registered type -- so
-   what it declines is declined for cause.
+   arithmetic in it yields no rows and refutes nothing.  The test is
+   shell_relevant, the one the search itself filters assumptions by; it
+   over-approximates what the procedure can use -- any boolean
+   equation, any term with a subterm at a registered type -- so what it
+   declines is declined for cause.
 
-   The answer is remembered, because the answer this guard exists to
-   give is the expensive one.  List.exists stops at a yes; a no is
-   reached only after every context theorem has been walked, and
-   shell_relevant's ATOM leaf answers no only after find_term has
-   visited every subterm and asked the registry about the type of each.
+   The answer is remembered because a no is the expensive answer (every
+   context theorem walked, every subterm's type looked up), and
    Traverse offers the solver every side condition of every conditional
-   rewrite, and the context is the traversal region's rather than the
-   condition's, so the same walk would otherwise be repeated per
-   condition.
-
-   The key is the context itself, compared element-wise by pointer: it
-   is what the answer is about, it arrives with the call, and it is no
-   equality type, so this is keyed_memo rather than one of the
-   generation memos.  A single entry suffices -- the context does not
-   move between the side conditions of one region -- and the list
-   final_solver_tac freshly conses out of reducer_context @
-   solver_context is still hit by the pointer compare.
-
-   The generation is in the key beside it because shell_relevant reads
-   the registry, through is_relevant and through the instance_for behind
-   has_registered_subterm, so the same context answers differently
-   across a registration. *)
+   rewrite against the same region context.  The key is the context,
+   compared element-wise by pointer -- it is no equality type, so this
+   is keyed_memo -- so the list final_solver_tac freshly conses out of
+   reducer_context @ solver_context still hits.  A single entry
+   suffices, since the context does not move between the side
+   conditions of one region.  The registry generation is in the key
+   too, because shell_relevant reads the registry. *)
 fun same_context_key (left_generation : int, left_thms)
                      (right_generation, right_thms) =
   left_generation = right_generation andalso
@@ -1725,38 +1686,20 @@ fun refutable_context theorems =
    the provability of the condition is asked: a solver has no use for
    the |- tm = F the reducer's second rung would go looking for.
 
-   A condition the guard rejects is one the arithmetic has no row for
-   -- MEM x l, P y, an equation at an unregistered type -- and the
-   procedure adds the negated conclusion as one more row, so refuting
-   it alongside the context is refuting the context alone.  The only
-   way such a condition is discharged is therefore from a contradictory
-   context, which is what asking for F and applying CONTR says, and
-   asking for F asks through the cache, since F is the other term the
-   guard admits.  Traverse offers the solver every side condition of
-   every conditional rewrite, so that question is worth asking only of a
-   context that could answer it.
+   A condition cache_check rejects is one the arithmetic has no row for
+   -- MEM x l, P y, an equation at an unregistered type -- so refuting
+   its negation alongside the context is refuting the context alone.
+   It is discharged only from a contradictory context: ask for F
+   (which cache_check admits, so through the cache) and apply CONTR,
+   but only of a context refutable_context says could answer.
 
-   The context asked about is the simplifier's alone, the [arith] table
-   the refutation would also see notwithstanding.  The table is a set
-   of theorems, so its facts hold together and refute nothing by
-   themselves; every further row comes from a premise the procedure can
-   decompose, and if not one context theorem carries arithmetic --
-   which is what shell_relevant over-approximates, so it misses none --
-   the table's rows are all there is and the question is answered
-   before it is asked.  Adding the table to the guard would therefore
-   never turn a refusal into a proof; what it would do is make the
-   guard true at every call in a session where a single [arith] fact
-   has been declared anywhere in the ancestry, which is what the
-   attribute is for, and send every non-arithmetic side condition of
-   every conditional rewrite under the simpsets that carry this solver
-   through a contradiction search that cannot succeed.
-
-   A table that did refute F by itself -- possible only of facts
-   carrying hypotheses, which the envelope discharges again -- would be
-   a self-contradictory table, and would say so at the same volume on
-   every call, since neither the question nor its answer would depend
-   on the condition being asked about.  That is a state to report, not
-   one to spend a search per side condition rediscovering. *)
+   refutable_context looks at the simplifier's context alone, not the
+   [arith] table the refutation would also see.  The table's facts hold
+   together, so they refute nothing without a context theorem that
+   carries arithmetic; counting the table would make the guard true in
+   every session that declares a single [arith] fact, and send every
+   non-arithmetic side condition through a contradiction search that
+   cannot succeed. *)
 fun linarith_solver_core prove : Traverse.ssolver =
   {name = linarith_solver_name,
    solve = fn {context_thms, ...} => fn tm =>

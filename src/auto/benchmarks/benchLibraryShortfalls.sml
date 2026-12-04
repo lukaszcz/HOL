@@ -2,16 +2,12 @@ structure benchLibraryShortfalls =
 struct
 
 (* Records for the list, map, option, string and product-type goals
-   that the assigned tactic did not close in the 2026-08-28
-   measurement.  The classification names the root cause and the note
-   says what stands in the way.  A goal listed in [over_budget] was
-   cut off by the budget rather than reporting no proof, so its
-   classification is the family it belongs to rather than an observed
-   residual; a goal whose own note already says it ran out the budget
-   is not listed again there.  That list is measured, not inherited:
-   the engine work since has brought twelve of its goals back inside
-   the budget, and each now carries the class its residual says it
-   belongs to (re-measured 2026-09-15). *)
+   the assigned tactic does not close.  The classification names the
+   root cause and the note says what stands in the way.  A goal listed
+   in [over_budget] is cut off by the budget rather than reporting no
+   proof, so its classification is the family it belongs to rather than
+   an observed residual; a goal whose own note already says it runs out
+   the budget is not listed there. *)
 
 (* Isabelle's [code_unfold] lemmas at List.thy:8259 and 8273 state that
    a set-encoded relation and its predicate encoding agree:
@@ -80,28 +76,21 @@ val list_decomposition_witnesses =
      ^ "at a member")
     ["list_L8673_these_set_code"]
 
-(* src/HOL/List.thy:6138 @ f7e02b7e.  Four causes were found here and
-   three are fixed: a fact frozen at a type the goal never states it
-   at, an order premise the search could not ask for, and a cited
-   implication that reached the search only as an assumption.  What is
-   left is measured rather than inherited -- the recipe runs a live
-   search with both of the method's citations in front of it,
-   expansions=256 and no residual, and spends the budget.  The fourth
-   cause read earlier, that Isabelle's one [inj_on] is spelled
-   [source_inj_on] at this goal and [INJ _ _ UNIV] at the cited
-   [source_map_inj_on], is refuted in both directions: restating the
-   goal leaves it exactly where it was, and restating the fact costs
+(* src/HOL/List.thy:6138 @ f7e02b7e.  The recipe runs a live search
+   with both of the method's citations in front of it, leaves no
+   residual, and spends the budget.  The two spellings of Isabelle's
+   one [inj_on] -- [source_inj_on] at this goal, [INJ _ _ UNIV] at the
+   cited [source_map_inj_on] -- are not the cause: restating the goal
+   leaves it where it was, and restating the fact costs
    [list_L1193_inj_on_map_eq_map] and [list_L1213_inj_on_mapI], whose
-   own hypotheses are written the transparent way the ambient INJ
-   unfolding reads. *)
+   hypotheses are written the way the ambient INJ unfolding reads. *)
 val over_budget_with_no_residual =
   classified "over budget with no residual"
     ("the recipe runs a live search with both of the method's "
      ^ "citations in front of it -- expansions=256, no residual -- "
-     ^ "and spends the budget; three separate causes of this goal's "
-     ^ "failure have been fixed and the fourth is not the two "
-     ^ "spellings of the cited injectivity premise, which is measured "
-     ^ "and refuted in both directions")
+     ^ "and spends the budget; the two spellings of the cited "
+     ^ "injectivity premise are not the cause, since restating either "
+     ^ "one as the other leaves the goal unclosed")
     ["list_L6138_map_sorted_distinct_set_unique"]
 
 (* src/HOL/List.thy:9013,6761 @ f7e02b7e.  [list_all_transfer] is
@@ -110,8 +99,8 @@ val over_budget_with_no_residual =
    are the same one, so the source proof is the citation and nothing
    else.  [list_L6761] reaches the same place by the other road -- its
    citation is represented, as [source_strict_sorted_equal_unique], and
-   is the goal word for word, so rule A1 withholds it and the recipe is
-   authored without it.  [Uniq_def], the method's other citation, is
+   is the goal word for word, so rule A1 withholds it and the recipe
+   runs without it.  [Uniq_def], the method's other citation, is
    inlined and carries no fact. *)
 val the_only_citation_states_the_goal =
   classified "the only citation states the goal"
@@ -131,9 +120,8 @@ val the_only_citation_states_the_goal =
    are the locale lemmas of the fold that builds it -- its head is the
    least element, and it is empty exactly when the set is -- and HOL4
    has no constant of its own to state them on, so a sort at a set
-   known only to be finite reduces nowhere.  L6770 was filed under a
-   cardinality reading and is here on its residual: both halves of its
-   iff are left, and what each turns on is
+   known only to be finite reduces nowhere.  [list_L6770] belongs here
+   by its residual: both halves of its iff are left, and what each turns on is
    [source_sorted_key_list_of_set le function domain = target], the
    same sort at the same kind of set. *)
 val sorted_list_of_a_set =
@@ -155,7 +143,7 @@ val sorted_list_of_a_set =
    position where neither is applied, so identifying them is an
    extensionality step.  Isabelle's own simp does not take it either --
    [filter (%x. ~ f x) xs = filter (Not o f) xs] fails under plain simp
-   in Isabelle2025-2, measured 2026-09-18. *)
+   in Isabelle2025-2. *)
 val a_composed_predicate_at_a_function_argument =
   classified "a composed predicate at a function argument"
     ("the residual equates FILTER at a negated lambda with FILTER at "
@@ -178,8 +166,8 @@ val indexing_through_list_constructors =
      "list_L6487_nth_nth_transpose_sorted",
      "list_L6873_nth_sorted_list_of_set_greaterThanAtMost"]
 
-(* src/HOL/Fun.thy:140-141,196-201 @ f7e02b7e.  Owner decision D-D13
-   keeps the ambient unfolding, so this goal keeps a record. *)
+(* src/HOL/Fun.thy:140-141,196-201 @ f7e02b7e.  The layer's ambient INJ
+   unfolding is the owner's decision, so this goal keeps a record. *)
 val the_codomain_the_source_predicate_has_not =
   classified "the codomain the source predicate has not"
     ("Isabelle's [inj_on f A] carries no codomain and HOL4's "
@@ -195,14 +183,10 @@ val the_codomain_the_source_predicate_has_not =
      ^ "the codomain discharged by an unsafe introduction the goal "
      ^ "closes in 0.046s.  The unfolding stays because Isabelle keeps "
      ^ "[inj_on] opaque while declaring specific facts about it "
-     ^ "simp, and this layer put one blanket rewrite where that set "
+     ^ "simp, and this layer puts one blanket rewrite where that set "
      ^ "of facts stands")
     ["list_L3919_bij_betw_nth"]
 
-(* What used to be one class saying only that the method reported no
-   proof.  Each goal's residual was read and each names a different
-   cause; [list_L7998_listrel_rtrancl_refl] left the class altogether,
-   its citation now resolved as the source method instantiates it. *)
 
 val the_cited_characterisation_has_no_counterpart =
   classified "the cited characterisation has no counterpart"
@@ -238,25 +222,18 @@ val an_injectivity_premise_no_ambient_fact_reaches =
      ^ "a rewrite, and [INJ_CARD_IMAGE] states it as [INJ f s t] "
      ^ "whose [t] the left-hand side does not determine, so the "
      ^ "condition arrives existentially closed.  The shape is what "
-     ^ "is missing and not the solver's strength: measured in "
-     ^ "Isabelle 2026-09-20, its own simplifier leaves a conditional "
-     ^ "rule unfired where the conditions stand as earlier conjuncts "
+     ^ "is missing and not the solver's strength: Isabelle's own "
+     ^ "simplifier likewise leaves a conditional rule unfired where "
+     ^ "the conditions stand as earlier conjuncts "
      ^ "of the antecedent -- in the membership spelling and in the "
      ^ "bound one alike -- and fires it once they stand as "
      ^ "assumptions, which is what HOL4's solver does here too")
     ["string_L178_card_UNIV_char"]
 
-(* The earlier reading -- that the translation renders foldr as FOLDL
-   over REVERSE -- was wrong: [source_foldr] is FOLDR.  The FOLDL over
-   a REVERSE arrives from the cited [foldr_conv_fold], which is what
-   Isabelle's own proofs rewrite with.  The reading after that -- that
-   the append law was the goal and rule A1 withheld it -- was wrong
-   too: the law the source route needs is [source_fold_append], which
-   is ambient and stands in the recipe.  What stood between the two
-   was the reversal the citation leaves around the append, which the
-   seeded [rev_append] now moves, and [list_L3421_foldr_append] left
-   the class with it.  What is left is a second cause the other two
-   share. *)
+(* [source_foldr] is FOLDR.  The FOLDL over a REVERSE comes from the
+   cited [foldr_conv_fold], which is what Isabelle's own proofs rewrite
+   with, and the append law the source route needs is the ambient
+   [source_fold_append]. *)
 val a_point_free_law_stated_applied =
   classified "a point-free law stated applied"
     ("Isabelle states [fold_map] and [fold_filter] at the function "
@@ -285,14 +262,10 @@ val fold_against_a_set_aggregate =
      ^ "instance the goal needs")
     ["list_L3381_anon_L3381", "list_L3385_anon_L3385"]
 
-(* [source_sorted] is now [source_sorted_wrt], and the ambient bridge
-   has crossed: the residual below is stated on HOL4's own adjacent
-   SORTED, with nothing of the all-pairs reading left in it.  So the
-   class is no longer about the two readings at all -- it is what the
-   engine cannot do with SORTED once it has it.  Two goals have left
-   it: [list_L6761] is withholding its only citation and not a fact
-   about SORTED at all, and [list_L6053] needs no induction, which the
-   note used to claim of all three. *)
+(* The ambient bridge has crossed, so the residual is stated on HOL4's
+   own adjacent SORTED with nothing of the all-pairs reading left in
+   it: the class is what the engine cannot do with SORTED once it has
+   it. *)
 val sortedness_beyond_the_bridge =
   classified "sortedness beyond the bridge"
     ("the residual is stated on HOL4's adjacent SORTED, so the "
@@ -301,19 +274,18 @@ val sortedness_beyond_the_bridge =
      ^ "does not perform")
     ["list_L6384_sorted_insort_insert_key"]
 
-(* src/HOL/List.thy:6053 @ f7e02b7e.  Measured, not read off the
-   residual's shape: the residual
+(* src/HOL/List.thy:6053 @ f7e02b7e.  The assigned tactic leaves the
+   residual
    [right < LENGTH xs, left <= right, !l r. l < r ==> r < LENGTH xs ==>
     le xs[l] xs[r], WeakLinearOrder le |- le xs[left] xs[right]]
-   is left open by the assigned tactic, and closes in 0.102s once
-   [left < right \/ left = right] is handed over as an assumption.
-   Reflexivity is already reachable from the order premise (closed in
-   0.006s), and the split is provable where it is the goal (0.010s), so
-   neither half is the obstruction -- what is missing is the step that
-   takes a [<=] standing in the assumptions to the disjunction.  The
-   source method gets it from the cited [nat_less_le], which rewrites
-   the quantified premise's [<] into [<= /\ <>]; the name table pins
-   that citation engine-native, and the ambient simpset leaves [a < b]
+   open, and closes it once [left < right \/ left = right] is handed
+   over as an assumption.  Reflexivity is reachable from the order
+   premise and the split is provable where it is the goal, so neither
+   half is the obstruction -- what is missing is the step that takes a
+   [<=] standing in the assumptions to the disjunction.  The source
+   method gets it from the cited [nat_less_le], which rewrites the
+   quantified premise's [<] into [<= /\ <>]; the name table pins that
+   citation engine-native, and the ambient simpset leaves [a < b]
    unchanged. *)
 val the_order_split_the_citation_supplies =
   classified "the order split the citation supplies"
@@ -327,8 +299,8 @@ val the_order_split_the_citation_supplies =
 
 val numeral_against_Suc =
   classified "numeral against Suc"
-    ("two mismatches block this residual and each was measured to "
-     ^ "block on its own.  The successor is in both spellings -- "
+    ("two mismatches block this residual and each blocks it on its "
+     ^ "own.  The successor is in both spellings -- "
      ^ "[index + 1] in the cited fact and [SUC index] in the goal -- "
      ^ "and neither is HOL4's normal form for the other, where "
      ^ "Isabelle's arithmetic simp takes [1 + n] to [Suc n] and the "
@@ -343,14 +315,8 @@ val numeral_against_Suc =
      ^ "work rather than engine work")
     ["list_L5301_nth_rotate1"]
 
-(* Two of this class's goals were not in it: their citation is a
-   definition Isabelle states unapplied -- [curry_def] at
-   Product_Type.thy:781, [gr0_conv_Suc] at Nat.thy:714 -- which the
-   name table answered with HOL4's applied equation, and the applied
-   equation is the goal.  Both are stated in the translation as the
-   source states them and both close.  The rest are the real thing:
-   the fact the source method names is, in Isabelle too, the goal's own
-   statement.  [list_L1921_in_set_conv_nth] is the one that is neither.
+(* The fact the source method names is, in Isabelle too, the goal's
+   own statement -- except for [list_L1921_in_set_conv_nth].
    Isabelle's [set_conv_nth] is a set equation, and its own
    [in_set_conv_nth] follows by rewriting [set xs] inside [x : set xs].
    The translation renders list membership as MEM, which is HOL4's
@@ -382,13 +348,12 @@ val integer_interval_emptiness =
      ^ "source method does not name and no simpset carries")
     ["list_L3695_upto_aux_rec"]
 
-(* The successor clause has been seeded -- arithmetic states it as
-   FUNPOW_SUC and declared it to no simpset, where the source's is a
-   primrec equation and simp -- and [list_L5194_rotate_Suc] left the
-   class with it.  What remains is the other half, and it is not a
-   declaration but a statement: HOL4 has no single-step swap under any
-   name, and the name table's [FUNPOW_COMM] is the commuting law
-   between two iterations, which the goal's shape does not meet. *)
+(* The successor clause is seeded (arithmetic's FUNPOW_SUC, which HOL4
+   declares to no simpset, where the source's is a primrec equation and
+   simp).  What is missing is the other half, a statement rather than
+   a declaration: HOL4 has no single-step swap under any name, and the
+   name table's [FUNPOW_COMM] is the commuting law between two
+   iterations, which the goal's shape does not meet. *)
 val rotation_by_iteration =
   classified "rotation by iteration"
     ("the iteration unfolds and the residual is a FUNPOW law HOL4 "
@@ -411,10 +376,6 @@ val definitional_unfolding_stops_short =
      ^ "reduces what it exposes")
     ["list_L5441_distinct_set_subseqs", "list_L8701_trancl_set_ntrancl"]
 
-(* What used to be one class saying the residual was an INJ, SURJ or
-   BIJ claim the tactic does not decompose.  Two of the three are not
-   that, and the third is a constant the translation has to inline;
-   each residual was read on 2026-09-20 and each names its own cause. *)
 
 val the_mapped_distinctness_equivalence =
   classified "the mapped distinctness equivalence"
@@ -429,13 +390,6 @@ val the_mapped_distinctness_equivalence =
      ^ "searching")
     ["list_L6690_distinct_if_distinct_map"]
 
-(* Two classes left the accounting when the surjectivity bridge
-   landed: "the surjective half is an atom"
-   ([product_type_L1329_bij_betw_map_prod]) and "the inlined swap"
-   ([product_type_L988_bij_swap]).  Both named the same atom -- HOL4
-   states SURJ where the source states an image equation -- and the
-   second is now closed where Isabelle's own [auto] on the inlined
-   form is not. *)
 
 (* src/HOL/Map.thy:363 @ f7e02b7e.  Isabelle closes this one from its
    simpset, by [map_add_find_right], and that declaration's translated
@@ -450,21 +404,21 @@ val the_ambient_rule_is_the_goal =
      ^ "withholds it here")
     ["map_L887_map_le_map_add"]
 
-(* src/HOL/Map.thy:810 @ f7e02b7e.  [map_add_comm] reaches the goal as a
-   rewrite now.  It goes in as a fact, so it stands as a universal
-   assumption with a domain-disjointness condition, and the simplifier
-   the search runs before each unsafe step instantiates it at the redex
-   that condition pins and commutes there.  That step is the one the
-   source proof needs: the membership branch it serves -- a value held
-   by one map read out of the sum -- closes outright once the commuted
-   sum is in reach of the ambient [map_add_find_right].  What is left is
-   the set equality the goal is stated as, on which the recipe still
-   runs out a budget ten times the measurement's. *)
+(* src/HOL/Map.thy:810 @ f7e02b7e.  [map_add_comm] goes in as a fact,
+   so it stands as a universal assumption with a domain-disjointness
+   condition, and the simplifier the search runs before each unsafe
+   step instantiates it at the redex that condition pins and commutes
+   there.  That is the step the source proof needs: the membership
+   branch it serves -- a value held by one map read out of the sum --
+   closes once the commuted sum is in reach of the ambient
+   [map_add_find_right].  What is left is the set equality the goal is
+   stated as, on which the recipe runs out even a budget ten times the
+   measurement's. *)
 val map_sum_commuted_under_a_fact =
   classified "map sum commuted under a fact"
-    ("the commuting fact now reaches its redex and the membership "
-     ^ "branch it serves closes, and the set equality around it still "
-     ^ "runs out a budget ten times the measurement's")
+    ("the commuting fact reaches its redex and the membership branch "
+     ^ "it serves closes; the set equality the goal is stated as runs "
+     ^ "out even a budget ten times the measurement's")
     ["map_L810_graph_map_add"]
 
 (* src/HOL/Option.thy:317,320 @ f7e02b7e.  Both goals are set
@@ -473,10 +427,10 @@ val map_sum_commuted_under_a_fact =
    [x' = NONE] is atomic, and what the claset derived about an option
    is an introduction on [!y. x <> SOME y] and a destruction from it,
    neither of which meets the goal until it is negated.  Isabelle's
-   [auto] fails on that same subgoal (measured 2026-09-19) and never
-   reaches it, closing the source lemma from [these_def] instead: the
-   divergence is upstream of the residual, in how the set equality is
-   taken apart, and not a rule the claset lacks. *)
+   [auto] fails on that same subgoal and never reaches it, closing the
+   source lemma from [these_def] instead: the divergence is upstream
+   of the residual, in how the set equality is taken apart, and not a
+   rule the claset lacks. *)
 val these_set_equality_route =
   classified "these set equality route"
     ("the set equality is taken apart into memberships and the "
@@ -502,46 +456,12 @@ val sigma_and_times_rule_forms =
     ["product_type_L1088_Collect_case_prod_Sigma",
      "product_type_L688_The_split_eq"]
 
-(* Five goals the corrected circularity guard newly withholds a rule
-   from, all in the [characterisation is the goal] class above and
-   dated to the measurement that found them.  Four are one conjunct of
-   a conjunctive rule -- [listTheory.ZIP], [EVERY_DEF], [EXISTS_DEF]
-   and the ambient [in_measures] -- and the simpset splits each into a
-   rewrite that is the goal.  The fifth is [listTheory.SHORTLEX_NIL2],
-   which is the goal once the translation of [lenlex] is unfolded; the
-   guard used to compare a rule's conclusion against the goal with the
-   goal's quantifier prefix still on, so neither reading matched.
-
-   Five have left the class since, none of them because the guard
-   released the rule: a withheld rule leaves the goal to the rest of
-   the layer, and each of the five is reached by a second route.
-   [list_L1851_nth_Cons_Suc] withholds one conjunct of [listTheory.EL]
-   and is reached by the seeded EL_CONS, which takes a cons at an index
-   known only to be non-zero, as the successor in the goal is.  The two
-   [LIST_REL_NIL] readings, [list_L3014_list_all2_Nil] and
-   [list_L3017_list_all2_Nil2], are reached once the seeded one-sided
-   nil equations for ZIP empty the [set (zip xs ys)] the cited
-   [list_all2_iff] expands to.  [list_L7775_in_measures_2] withholds
-   one conjunct of the ambient [in_measures] and is reached by the
-   citation it names: [measures] is now defined as the source defines
-   it, and unfolding it leaves a pair of conses in the equal-length
-   lexicographic order the ambient [Cons_in_lex] takes apart.
-   [list_L7300_Nil_lenlex_iff2] no longer meets [SHORTLEX_NIL2] at
-   all: [lenlex] is now the source's composite too, and unfolding it
-   leaves the nil in the equal-length order the ambient
-   [Nil2_notin_lex] rejects.
-
-   Two more have left it, and these two because the second route now
-   exists.  [list_L8187_list_all_Cons_iff] and
-   [list_L8195_list_ex_Cons_iff] withhold one conjunct of [EVERY_DEF]
-   and of [EXISTS_DEF], and what the cited [list_all_iff] /
-   [list_ex_iff] leave is a bounded quantifier over a cons.  Isabelle
-   reads [set (x # xs)] as an insert, so the insert clauses of
-   [ball_simps] and [bex_simps], both simp there, split the head off
-   above the membership; HOL4 spells the membership as MEM, whose own
-   cons equation is simp too, and outermost-first the quantifier
-   descends into that instead.  The seeded list reading of those
-   clauses is stated on the quantifier, so it is reached first. *)
+(* A goal that one conjunct of a conjunctive rule states: the simpset
+   splits the rule into one rewrite per conjunct, so the circularity
+   guard withholds it, and the goal is left to the rest of the layer.
+   [list_L2740_zip_Cons_Cons] is one conjunct of [listTheory.ZIP] and
+   has no second route; goals of the same shape that a seed or a
+   citation reaches another way close. *)
 val a_reading_of_the_characterisation_is_the_goal =
   map
     (fn id =>

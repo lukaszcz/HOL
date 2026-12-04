@@ -31,10 +31,10 @@ sig
         {kind : searchBudget.kind, usage : searchBudget.usage}
 
   (* The budgeted frontier keeps the heap, visited set, and a partially
-     consumed child sequence across candidate/application yields.  It does
-     not read the legacy node_limit.  A cutoff raised inside a supplied
-     expansion is explicit but terminal until that expansion itself offers
-     a resumable cursor.  Extend the same budget before resuming a yield. *)
+     consumed child sequence across yields; it does not read [node_limit].
+     A budget cutoff raised inside the supplied expansion also yields, and
+     resuming retries the cut-off pull.  Extend the same budget before
+     resuming a yield. *)
   val new_best_session :
     traceUtil.level -> searchBudget.budget -> (node -> bool) -> expansion ->
     node -> frontier_session
@@ -43,9 +43,10 @@ sig
     node -> frontier_session
   val resume_frontier : frontier_session -> frontier_outcome
 
-  (* Restart [bounded] at start, start + inc, ... .  Once one bound has
-     a result, all of that bound's results are retained and no later bound
-     is attempted. *)
+  (* [DEEPEN level (inc, limit) bounded start] runs [bounded] at bounds
+     start, start + inc, ..., up to [limit].  Once one bound has a result,
+     all of that bound's results are retained and no later bound is
+     attempted.  [inc] must be positive. *)
   val DEEPEN :
     traceUtil.level -> int * int -> (int -> expansion) -> int -> expansion
 end

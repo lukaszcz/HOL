@@ -2288,8 +2288,8 @@ End
    src/HOL/List.thy:226-231.  The source decomposes the list with
    dropWhile and takeWhile, and the results about extract are proved by
    rewriting with those two; a paraphrase in terms of any other
-   decomposition -- SPLITP was the earlier one -- states the same
-   function but leaves the source's own proofs without their rewrites. *)
+   decomposition, such as SPLITP, states the same function but leaves
+   the source's own proofs without their rewrites. *)
 Definition source_extract_def:
   source_extract predicate xs =
     case dropWhile ($~ o predicate) xs of
@@ -2594,7 +2594,7 @@ QED
 
 (* Removing an element keeps a list sorted.  Under the all-pairs
    reading this needs no order assumption, where the adjacent reading
-   needed transitivity to re-relate the two neighbours of the gap. *)
+   would need transitivity to re-relate the two neighbours of the gap. *)
 Theorem source_sorted_wrt_remove1:
   !relation value xs : 'a list.
     source_sorted_wrt relation xs ==>
@@ -6264,10 +6264,10 @@ QED
    naming [fun_upd_def] -- and Map.thy states result after result of the
    unapplied constant simp: [map_add_upd] at :369, [restrict_fun_upd] at
    :441, [dom_fun_upd] at :581, [fun_upd_None_if_notin_dom] at :707.
-   The corpus carried the body instead, against which none of them can
-   be stated at all: the body is a conditional, and the weak conditional
-   congruence Isabelle and this layer both keep leaves a branch alone,
-   so no rewrite reaches the map the update is built on. *)
+   Against the body none of them can be stated at all: the body is a
+   conditional, and the weak conditional congruence Isabelle and this
+   layer both keep leaves a branch alone, so no rewrite reaches the map
+   the update is built on. *)
 Definition source_fun_upd_def:
   source_fun_upd func key value =
     \query. if query = key then value else func query
@@ -6990,9 +6990,8 @@ QED
 (* Isabelle/HOL src/HOL/Map.thy:501 [map_upd_upds_conv_if], not
    declared and named by map_L519's method.  Isabelle states it of the
    two constants, an update of a list update against a list update of
-   an update; it was unstatable while the corpus carried the update as
-   a beta-redex, and the option case had to be written out on both
-   sides instead. *)
+   an update, which needs the update as a constant rather than a
+   beta-redex. *)
 Theorem source_map_upd_upds_conv_if:
   !function key value keys values.
     source_map_upds (source_fun_upd function key (SOME value)) keys values =
@@ -7022,10 +7021,10 @@ QED
 
 (* Isabelle/HOL src/HOL/Map.thy:610 [map_add_comm].  A map sum
    commutes where the two domains are disjoint.  The statement needs
-   [map_add] as a term, so it was unstatable while the corpus carried
-   the sum as a beta-redex; map_L810 names it, and Map.thy:610 is not
-   itself a corpus goal.  [dom] stays inlined, as the corpus renders
-   it -- the goal that cites this states its own hypothesis that way. *)
+   [map_add] as a constant rather than a beta-redex; map_L810 names it,
+   and Map.thy:610 is not itself a corpus goal.  [dom] stays inlined,
+   as the corpus renders it -- the goal that cites this states its own
+   hypothesis that way. *)
 Theorem source_map_add_comm:
   !left right.
     (\candidate. left candidate <> NONE) INTER
@@ -7771,9 +7770,9 @@ QED
 
 (* Isabelle/HOL src/HOL/Product_Type.thy:1005 [Sigma], a plain
    definition.  It is a constant there and a method reaches its body
-   only by naming [Sigma_def]; the corpus carried the body instead,
-   which handed every Sigma goal an unfolding its source proof never
-   saw.  Stated at two arguments, as Isabelle states it.  [Times] is an
+   only by naming [Sigma_def]; carrying the body instead would hand
+   every Sigma goal an unfolding its source proof never saw.  Stated
+   at two arguments, as Isabelle states it.  [Times] is an
    abbreviation for [Sigma A (\_. B)] and stays inlined, as Isabelle
    inlines it. *)
 Definition source_Sigma_def:
@@ -7824,10 +7823,10 @@ QED
 
 (* src/HOL/Product_Type.thy:1238 [Product_Type.product], a qualified
    definition standing for [A * B].  It is a constant there and
-   [member_product] is proved by naming [product_def]; the corpus
-   carried the body instead, and unfolded past [Sigma] at that, which
-   left the lemma stating a Sigma against its own unfolding while every
-   other [*] in the corpus kept the constant. *)
+   [member_product] is proved by naming [product_def]; carrying the
+   body instead, unfolded past [Sigma], would leave the lemma stating a
+   Sigma against its own unfolding while every other [*] in the corpus
+   keeps the constant. *)
 Definition source_product_def:
   source_product left right = source_Sigma left (\unused. right)
 End

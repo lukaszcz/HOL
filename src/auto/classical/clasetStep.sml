@@ -424,7 +424,8 @@ fun dedup_tagged [] = []
    stated applied sits under its own head, where a membership goal atom
    never reaches it.  So each lookup is made in both spellings as well as
    as posed; the unifier decides what actually matches, and
-   [candidate_order] sorts the answers together.  A rule that mixes the
+   [clasetLib.prepared_classical_candidates] sorts the answers together.
+   A rule that mixes the
    two spellings in one conclusion is still reached only as it is
    written.
 
@@ -904,7 +905,7 @@ fun try_forward charge mode {source, prepared} immediate positioned node pos
       end
     (* The stack is the multi-premise cursor.  Charge before removing a
        candidate from its frame, so a cutoff resumes at that comparison.
-       Exact matches precede unification matches as in the old sequence. *)
+       Exact matches precede unification matches. *)
     datatype work =
         Expand of term list * int list * clasetMeta.store
       | CheckExact of
@@ -1191,10 +1192,10 @@ fun rule_results note_skip =
 
 datatype exact_major_selector = AllMajors | ExactMajor of int option
 
-(* Keep the legacy exact-rule path just as lazy as it was before selectors:
-   introductions do not inspect the goal until their delayed attempt is
-   pulled, and eliminations walk the original assumption list incrementally.
-   Only the additive exact selector indexes an assumption eagerly. *)
+(* [AllMajors] stays lazy: introductions do not inspect the goal until
+   their delayed attempt is pulled, and eliminations walk the assumption
+   list incrementally.  Only [ExactMajor] looks its assumption up
+   eagerly. *)
 fun exact_rule_attempts attempt selector elim node pos =
   case (selector, elim) of
       (AllMajors, false) => attempt NONE
@@ -1468,9 +1469,9 @@ fun plain_tactic_results_in ctxt kind action tactic (node, pos) =
               end
       end)
 
-(* T1 affectedness is computed on the branch syntax, before beta/eta
-   normalization.  Instantiate engine bindings structurally, but preserve
-   those redexes so this transition agrees with
+(* Blast decides which assumptions a substitution affects on the branch
+   syntax, before beta/eta normalization.  Instantiate engine bindings
+   structurally, but preserve those redexes so this transition agrees with
    blastSearch.equalTrackedSubstMeasured. *)
 fun instantiate_without_reduction store tm =
   clasetMeta.instantiate store tm
@@ -2421,9 +2422,8 @@ fun lazy_append left right =
    -- are safe rules read in Unify mode, so they are unifying steps, and a
    goal whose every unifying step guesses an unknown never sees an unsafe
    step that guesses none.  So where the unifying steps guess without
-   exception, the unsafe steps that guess nothing are offered first and the
-   guesses are kept behind them: strictly the alternatives the cut offered
-   before, reordered, with the guess-free unsafe steps added in front. *)
+   exception, the unsafe steps that guess nothing are offered first, then
+   the unifying steps' guesses, then the unsafe steps' guesses. *)
 fun unsafe_rung derive fast cs (input as (node, _)) =
   if not fast then
     guesses_last (undetermined_metas node)
@@ -2476,8 +2476,8 @@ fun slow_step_in ctxt cs =
    child is closed only by a step that guesses it, where a sibling's
    proof may settle it outright: a rule whose conclusion carries an
    unknown its remaining premises do not fix leaves exactly that pair,
-   and solving the premise first abandons a conjunction that is
-   solvable, which made the rule unusable at any bound.  Isabelle's
+   and solving the premise first would abandon a solvable conjunction,
+   leaving the rule unusable at any bound.  Isabelle's
    depth_tac (src/Provers/classical.ML:715 @ Isabelle2025-2) always
    takes the first child and reaches those states through higher-order
    unification instead, enumerating instances of the undetermined

@@ -508,8 +508,9 @@ fun copy_canonical checkpoint
      conclusion = copy_term conclusion}
   end
 
-(* A rule carrying hypotheses is not a statement the memo can key on, and
-   a claset rule never has any; it is converted afresh. *)
+(* Only hypothesis-free theorems are memoised.  A rule carrying
+   hypotheses, such as one derived from a supplied fact with support, is
+   converted afresh. *)
 fun canonical_dataMeasured checkpoint is_elim theorem =
   if not (List.null (Thm.hyp theorem)) then
     compute_canonical_data checkpoint is_elim theorem
@@ -896,7 +897,7 @@ fun query_skeleton_measured checkpoint measured normalize need_distinct_query
                     else genvar expected
                   end
               | (head, _) =>
-                  (* Measured queries poll during the original second walk. *)
+                  (* A measured query polls while walking to the head. *)
                   unknown track expected term
                     (if measured then poll_head term else head))
            handle HOL_ERR _ => genvar expected)
@@ -968,8 +969,8 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       val normalize =
         if measured then blastTerm.normMeasured checkpoint
         else blastTerm.norm
-      (* Only the safe zero-premise partition can hold constructor clashes.
-         Keep the second traversal's original checkpoints when measured. *)
+      (* Only the safe zero-premise partition can hold constructor clashes;
+         a measured lookup builds the distinct query regardless. *)
       val (query, distinct_query) =
         query_skeleton_measured checkpoint measured normalize
           (measured orelse clasetLib.has_distinct_rules first) formula
@@ -985,8 +986,8 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       val initial = select first
       val order = clasetRules.candidate_order_measured checkpoint
     in
-      (* Individual partitions are already ordered. Measured lookups
-         still poll at the original final sort's comparisons. *)
+      (* Each partition is already ordered, so merging suffices.  A
+         measured lookup sorts instead, polling at each comparison. *)
       if safe then
         let val later = select (clasetLib.safep_part claset)
         in
@@ -997,8 +998,8 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       else initial
     end
 
-(* Rule variables are assigned destructively and off-trail by unify.  Keep
-   pristine templates in a search cache, and give every acquisition fresh
+(* Rule variables are assigned destructively and off-trail by unify.  A
+   search cache keeps pristine templates, and every acquisition gets fresh
    rule variables and fresh rule-local Skolems.  Variables and Skolems from
    the branch formula remain shared with the branch. *)
 datatype 'a skolem_names =
@@ -1028,8 +1029,8 @@ fun copyRulesWith _ false _ _ _ _ _ [] = []
                  (fn (source, _) => source = name) entries)
         | NameTable entries => Redblackmap.peek (entries, name)
 
-    (* Keep small collections cheap and keep measured lookups polling in
-       their original order. *)
+    (* Small collections stay association lists.  A measured copy always
+       uses the list, polling at each visited entry. *)
     fun insert (entry as (name, value)) names =
       case names of
           NameTable entries =>
@@ -1087,8 +1088,8 @@ fun copyRulesWith _ false _ _ _ _ _ [] = []
               | SOME term => add_skolems term names))
         (add_skolems formula (NameList [])) vars
 
-    (* Only freshening a Skolem needs this information. In a measured
-       acquisition keep the traversal at its existing checkpoints. *)
+    (* Only freshening a Skolem needs this information.  A measured
+       acquisition collects it up front. *)
     val external_skolems =
       Portable.HOLSusp.delay collect_external_skolems
     val _ =
@@ -1160,8 +1161,8 @@ fun copyRulesWith _ false _ _ _ _ _ [] = []
        copies cached canonical data. Its only borrowed cells are in vars,
        which are kept directly. The sole pseudo-rule may also borrow from
        the formula, which cannot contain these newly converted locals.
-       Template storage and freshening preserve that separation. Keep the
-       full lookup history when measured so the checkpoints stay the same. *)
+       Template storage and freshening preserve that separation.  A
+       measured copy keeps one lookup history across all rules. *)
     fun copy_rule
           ({origin, pattern, premises, hidden_assumptions} : tableau_rule) =
       (checkpoint ();
@@ -1310,8 +1311,8 @@ fun safeRules cache claset vars formula =
 fun unsafeRules cache claset vars formula =
   acquire cache claset false vars formula
 
-(* Deferring a formula needs only the presence of rules. Cache misses
-   still populate the same templates as an ordinary acquisition. *)
+(* Deferring a formula needs only the presence of rules.  A cache miss
+   populates the same templates as an ordinary acquisition. *)
 fun hasUnsafeRules cache claset vars formula =
   not (null (acquireWith plain_monitor false cache claset false vars
     formula #rules))

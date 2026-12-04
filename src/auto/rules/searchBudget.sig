@@ -19,18 +19,21 @@ sig
 
   val create : limits -> budget
   val unbounded : unit -> budget
-  (* A child has its own turn limits and charges the same work to every
-     ancestor. A local limit can be extended without resetting usage. *)
+  (* A child has its own limits and charges each unit to every ancestor
+     as well; a unit is admitted only if no budget on the chain is
+     exhausted. *)
   val child : budget -> limits -> budget
   val usage : budget -> usage
   val available : budget -> kind -> bool
-  (* Charge before work starts.  A zero limit rejects its first unit. *)
+  (* Charge before work starts.  A zero limit rejects its first unit.
+     Raises LimitReached with the usage of the innermost exhausted budget,
+     before any counter changes. *)
   val charge : budget -> kind -> unit
   (* Equivalent to consecutive charges with no intervening work. *)
   val charge_many : budget -> kind -> int -> unit
-  (* Add an explicit allocation to a finite limit.  An unbounded
-     dimension remains unbounded.  This preserves usage and lets a
-     suspended invocation resume with its existing cursors. *)
+  (* Add an allocation to a finite limit; an unbounded dimension remains
+     unbounded.  Usage is kept, so a suspended invocation can resume with
+     its existing cursors. *)
   val extend : budget -> kind -> int -> unit
 
   (* One charge callback per kind; [free_charger] charges nothing. *)

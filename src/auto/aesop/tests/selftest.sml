@@ -1651,9 +1651,8 @@ val _ =
 (* The goals of one cluster are conjunctive, and a member proved without
    assigning the metavariable they share discharges only itself: it
    installs no application that could copy its siblings, and a norm-proved
-   member has no application at all.  Reading such a cluster as proved is
-   what used to send [extract] into "winning forest has no proof of goal
-   N" on Pelletier 30. *)
+   member has no application at all.  The cluster, its application and
+   the root therefore stay unproved. *)
 val norm_coupled_tree0 =
   new_tree cluster_store1 fifo_goal []
 val (norm_coupled_root, norm_coupled_tree1) =
@@ -3184,7 +3183,7 @@ val search_skip_outcome =
     (new_tree clasetMeta.empty
       (tree_cgoal [] [] search_limit_goal) [])
 
-(* An unsafe rule whose alternatives do not fit the global budget is
+(* An unsafe rule whose alternatives do not fit the global rapp cap is
    inapplicable at that goal, not the end of the search: installing a
    prefix of them would be order-dependent incompleteness, and failing
    outright loses every other rule. *)
@@ -3814,13 +3813,11 @@ val _ =
    are discharged unevenly: one member closes without assigning the
    metavariable they share -- on Pelletier 30 normalisation alone proves
    it -- so no copy of the sibling is made anywhere and the sibling stays
-   open.  Reading the cluster disjunctively declared the application, and
-   with it the root, proved, and [extract] then walked into a sibling it
-   had no proof of and reported "winning forest has no proof of goal N".
-   That is the engine contradicting itself, which is what the assertions
-   below are about.  Pelletier 30 also exercises a wrapper record made
+   open.  The cluster must then stay unproved: proving it would send
+   [extract] into a sibling it has no proof of ("winning forest has no
+   proof of goal N").  Pelletier 30 also exercises a wrapper record made
    before one shared marker is assigned while another remains open; final
-   replay must apply the available assignment rather than returning the
+   replay must apply the available assignment rather than return the
    stale wrapper result unchanged. *)
 val aesop_coupled_goals =
   [(30,
@@ -4011,8 +4008,8 @@ val _ =
      fn () => follows_arith_context unbudgeted_in
                  aesop_arith_fact_goal)
 
-(* A regression guard: AESOP_TAC's simp step goes through the budgeted
-   path, which already read the context. *)
+(* The same through AESOP_TAC, whose simp step uses the simpset it
+   derives from the context it is applied in. *)
 val _ =
   check
     ("AESOP_TAC reads the [arith] set of its context",

@@ -307,7 +307,7 @@ fun strip_truth_equivalence term =
    direction: the renaming is read off the term before the reordering,
    so two statements whose free variables first occur in different
    orders are not identified.  That direction is the safe one -- a
-   missed identification leaves the pre-existing comparison in charge,
+   missed identification leaves the syntactic comparison in charge,
    and an identification that fires drops a citation, which can only
    ask HOL4 for more. *)
 fun rename_free term =
@@ -414,7 +414,7 @@ fun statement_normal_form term =
 
    The context is installed rather than read here, because the
    translation theory is built above this module.  Nothing installed
-   means the plain syntactic comparison, which is what this was. *)
+   means the plain syntactic comparison. *)
 val definitional_context : thm list ref = ref []
 
 fun memoized_unfolding definitions =
@@ -557,10 +557,9 @@ fun contentless term =
    premise speaks about, discharge it, and quantify again over what is
    left -- [!x s. x NOTIN s ==> !t. s SUBSET x INSERT t <=> s SUBSET t]
    -- and taking the prefix off once leaves the inner one standing in
-   the conclusion, where it is nothing the goal says.  Such a rule was
-   read as no reading of the goal at all, and two goals that are one of
-   these rules were measured with their own statement left in the
-   simpset.  So a reading with premises is read on beyond them, for as
+   the conclusion, where it is nothing the goal says, and the rule
+   would not be read as stating the goal at all.  So a reading with
+   premises is read on beyond them, for as
    often as a prefix reappears.  The readings that stop there are kept
    beside the ones that go on, because a conclusion that is the whole
    goal is a reading of it in its own right and reading past its prefix
@@ -1031,11 +1030,12 @@ val benchmark_safe_solver =
         Tactic.ACCEPT_TAC boolTheory.TRUTH,
         Tactical.FIRST_ASSUM Tactic.CONTR_TAC])
 
-(* Rule A1 on the context's simpset: a rewrite that states the goal is not
-   what closes it.  The filter goes through simpLib, which replays the
-   simpset's own history, rather than rebuilding it from its fragments:
-   the fragments are not the simpset.  Rebuilt from them, what the layer
-   had removed by name comes back -- [APPEND_ASSOC], which
+(* The context's simpset without the rewrites that state the goal (the
+   measurement-time counterpart of detector A1).  The filter goes
+   through simpLib, which replays the simpset's own history, rather
+   than rebuilding it from its fragments: the fragments are not the
+   simpset.  Rebuilt from them, what the layer had removed by name
+   comes back -- [APPEND_ASSOC], which
    [clasimpLib] drops because it and the equation normalisation that
    respells a trailing cons are each other's reverse, and the pair
    loops. *)
@@ -1221,8 +1221,7 @@ fun all_blast_args args = List.concat (map blast_arg args)
    a fact the source method names, so a goal with no pair in it is given
    it neither faithfully nor usefully: it arrives as an assumption, which
    is a universal the search instantiates afresh on every branch it
-   opens.  [DISJOINT A B ==> DISJOINT B A] closes in milliseconds without
-   it and does not return inside the budget with it. *)
+   opens. *)
 fun type_mentions_pair ty =
   case Lib.total Type.dest_thy_type ty of
       SOME {Thy = "pair", Tyop = "prod", ...} => true
@@ -1581,8 +1580,7 @@ fun tactic_for simpset goal Simp args exclusions =
            argument here is ambient and reaches the search as the
            rules the declaration derived, never as an equivalence.
            Letting it into the pass below would turn that pass on for
-           every blast goal an [iff] is in scope of, which is what it
-           was gated away from. *)
+           every blast goal an [iff] is in scope of. *)
         val simps =
           List.mapPartial simp_arg (List.filter (not o iff_argument) args)
         (* Isabelle's [blast] never unfolds an equation.  One with a
@@ -1595,10 +1593,9 @@ fun tactic_for simpset goal Simp args exclusions =
            have substituted, and the last [IMAGE] standing under a
            [SUBSET], which is the major premise of [subset_imageE], the
            rule the method itself supplies.  With nothing for that rule
-           to match the search is blind: measured, 3055 branches and
-           past the budget dissolved, 0.016s left standing.  What the
-           pass is for is the equation no substitution reaches, which
-           is the one with the same variable on both sides. *)
+           to match the search is blind.  What the pass is for is
+           the equation no substitution reaches, which is the one with
+           the same variable on both sides. *)
         fun substitutable term =
           case Lib.total boolSyntax.dest_eq term of
               NONE => false
@@ -1635,10 +1632,9 @@ fun tactic_for simpset goal Simp args exclusions =
            argument list instead would make it depend on arguments
            that are not rewrites -- a [dest:] the method named, or the
            ambient claset, which by construction the method did not
-           name.  It did, until the ambient claset arrived: it turned
-           the pass on for every blast goal at once, and
+           name and which would turn the pass on for every blast goal:
            [classical_L803], a Hilbert-system goal with no rewrite in
-           sight, went from 0.029s to past fifteen minutes. *)
+           sight, would then exceed the budget. *)
         val preprocess =
           if null simps then
             Tactical.TRY
@@ -1829,10 +1825,9 @@ fun tactic_for simpset goal Simp args exclusions =
           (all_class_args args))
 
 (* The simpset is prepared once for the goal and handed to every
-   tactic the recipe composes, which each built their own before.  A
-   recipe cannot change what it would contain: it is derived from the
-   goal and the ambient declarations, and compiling a recipe reads
-   both without touching either. *)
+   tactic the recipe composes.  A recipe cannot change what it would
+   contain: it is derived from the goal and the ambient declarations,
+   and compiling a recipe reads both without touching either. *)
 fun compile_recipe simpset entry recipe =
   case recipe of
       Invoke (tactic_id, args) =>
@@ -1959,8 +1954,8 @@ fun exclusion_diagnostic claset ({goal, excl, ...} : corpus_goal) =
    attributes, which here admit asynchronous interrupts: a runaway
    computation really is cut off, as the selftest checks directly.  A
    tactic can still overrun its budget by a wide margin, but not for
-   want of an interrupt -- see the note on swallowed interrupts in the
-   benchmark harness documentation. *)
+   want of an interrupt -- see the note on swallowed interrupts in
+   README.md. *)
 fun within_budget budget work =
   SOME (Timeout.apply budget work ())
   handle Timeout.TIMEOUT _ => NONE
@@ -2162,13 +2157,12 @@ fun assert_accounting (args as {family, goals, shortfalls, ...}) =
 fun selected level ({representative, ...} : corpus_goal) =
   level >= 2 orelse representative
 
-(* Which goals of a corpus family a debugging run wants to see.  This
-   restricts the corpus and nothing else: it was read inside
-   [run_family], where it also reached the hand-built families the
-   selftest measures the harness itself with, and emptying one of those
-   made it fail an exact-set check that has nothing to do with the
-   corpus.  [restrict] takes the restriction rather than reading it, so
-   what it does is checkable without an environment. *)
+(* Which goals of a corpus family a debugging run wants to see.  Only
+   [run_corpus_family] applies it, so it never reaches the hand-built
+   families the selftest measures the harness itself with, whose
+   exact-set checks it would break.  [restrict] takes the restriction
+   rather than reading the environment, so it is checkable without
+   one. *)
 type restriction = {
   shortfalls_only : bool,
   goals_wanted : (string * string list) option

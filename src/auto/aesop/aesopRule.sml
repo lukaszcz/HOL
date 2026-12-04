@@ -79,9 +79,6 @@ fun constructors_rule_with phase function_name
            theorems),
      once = false}
 
-(* Lean's datatype constructors builder has no direct HOL analogue because
-   HOL goals are propositions.  Here constructors means the introduction
-   rules of an inductive relation. *)
 fun constructors_rule {name, theorems, percent, mode} =
   constructors_rule_with
     (RUnsafe
@@ -213,11 +210,6 @@ fun register_tactic_rule
       {newest = (tactic_rule registration, index) :: newest,
        generation = generation + 1})
 
-(* Registration is session-global and additive, which is what a library
-   augmenting the engine wants.  A caller whose registrations belong to a
-   bounded scope -- a tactic installing a rule for one invocation, a test
-   exercising one -- runs them inside this combinator instead, which
-   restores the registry afterwards whether [f] returns or raises. *)
 fun with_tactic_rules f x =
   let
     val saved = #newest (Sref.value tactic_registry)
@@ -354,8 +346,8 @@ fun is_no_asms theorem =
 
 fun simp_rule_with {name, simpset, controls} : rule =
   let
-    (* GEN_GLOBAL_SIMP_TAC deliberately traverses assumptions.  NoAsms
-       therefore selects its safe conclusion-only counterpart. *)
+    (* safe_asm_full_simp also rewrites the assumptions; a NoAsms
+       control selects the safe conclusion-only GEN_SIMP_TAC instead. *)
     val tactic =
       if List.exists is_no_asms controls then
         simpLib.GEN_SIMP_TAC {safe = true} simpset controls
@@ -432,9 +424,10 @@ fun candidate_declarations budget claset conclusion assumptions qvars =
       clasetLib.aesop_hyp_rules_measured checkpoint claset
         {q = assumption, qvars = qvars,
          flexible_type = clasetMeta.is_tymeta}
-    (* A short list is cheaper to query directly. On longer lists, index
-       only successful queries so assuming unrelated facts stays cheap.
-       Charged queries visit every occurrence. *)
+    (* An unbudgeted query of eight or more assumptions skips repeats of
+       an assumption that already produced candidates; recording only
+       those keeps unrelated assumptions cheap.  Shorter lists and
+       budgeted queries visit every occurrence. *)
     val hypotheses =
       case (budget, assumptions) of
           (NONE, _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _) =>

@@ -64,9 +64,8 @@ sig
   val goals : tree -> goal list
   val rapps : tree -> rapp list
   val clusters : tree -> cluster list
-  (* The number of installed rule applications, without building the list
-     of them: the search consults it once per expansion to police its
-     global rapp budget. *)
+  (* The number of installed rule applications, without building their
+     list; the search checks its [max_rapps] cap against it. *)
   val rapp_count : tree -> int
 
   val child_rapps : tree -> gid -> rid list
@@ -111,10 +110,11 @@ sig
     Context.t -> rule -> clasetGoal.node ->
     (step_record list * clasetGoal.node) option
 
-  (* Installation creates ordinary children.  Copying extends this single
-     boundary in aesopTree without requiring search clients to change.
-     Sibling alternatives may still be installed after one has proved the
-     parent; a stuck parent cannot be extended. *)
+  (* Installs the application's children, plus copies of the goals
+     beside its ancestry that depend on metavariables the application
+     assigns or drops; copies are created nowhere else.  Sibling
+     alternatives may still be installed after one has proved the parent;
+     installing below a stuck goal raises. *)
   val install_rapp :
     gid -> rapp_data -> tree ->
     {rapp : rid, goals : gid list, tree : tree}

@@ -26,11 +26,9 @@ fun translated theorem () = Theorems [named "parityTranslation" theorem]
 (* Isabelle's [t.split] and [t.split_asm] come out of the datatype
    package; HOL4's counterparts are derived from TypeBase on demand and
    stored nowhere, so they are named after the case constant they split,
-   which is the identity the simplifier registers them under.  The
-   [t_case_eq] theorems the table used to name here are not split rules
-   at all -- their left side is an equation and not [P (case ...)] -- so
-   the splitter dropped every one of them and the [split:] element of
-   the method never reached the goal. *)
+   which is the identity the simplifier registers them under.  A
+   [t_case_eq] theorem is not a split rule -- its left side is an
+   equation and not [P (case ...)] -- and the splitter would drop it. *)
 fun split_named theorem =
   {name =
      splitLib.split_thm_name theorem ^
@@ -234,9 +232,7 @@ fun at_goal_variables bindings build () =
    written over.  The goal variables the term mentions stay free, as
    the ones it replaces do: Isabelle instantiates at a variable its
    proof state has fixed, and re-generalising here would hand the
-   search a quantified predicate to guess instead -- measured, the
-   generalised form does not return in five minutes where this one
-   closes the goal in 0.026s. *)
+   search a quantified predicate to guess instead. *)
 fun at_goal_terms bindings build () =
   at_goal_instance "at_goal_terms"
     (map (fn (name, term) => (name, fn _ => term)) bindings)
@@ -1006,9 +1002,8 @@ val table : (string * (unit -> resolution)) list =
    translated "source_list_ex1_def"),
   ("list_ex_iff",
    library "list" "EXISTS_MEM"),
-  (* LIST_REL_rules stores the same general cons introduction as its
-     second conjunct.  Extract it by kernel inference rather than citing
-     LIST_REL_cons_I, which this HOL4 dependency does not export. *)
+  (* HOL4 states the cons introduction only as the second conjunct of
+     LIST_REL_rules. *)
   ("listrel.intros",
    bundle [library "list" "LIST_REL_NIL",
            later_cases (library "list" "LIST_REL_rules")]),

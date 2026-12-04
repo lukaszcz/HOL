@@ -41,10 +41,8 @@ val _ =
          (ileq (iplus ix i3) (iplus ix i2)))
 
 (* Replay normalizes the two sides of a derived relation, so norm_conv is
-   offered bare expressions as well as relations.  It used to answer
-   those by raising UNCHANGED out of the whole conversion, because
-   relation_conv signalled "not a relation" that way and ORELSEC catches
-   HOL_ERR only. *)
+   offered bare expressions as well as relations, and must normalize
+   them rather than raise UNCHANGED. *)
 val _ =
   check
     ("int norm_conv canonicalizes a bare expression",
@@ -123,9 +121,8 @@ val _ =
          (canonical_form real_instance (rplus r3 rx))
          (canonical_form real_instance (rplus rx r3)))
 
-(* REAL_POLY_CONV turns x / 3 into 1 / 3 * x, and RealField's rational
-   compset did not terminate on that literal, so a real relation
-   containing a division hung the whole tactic. *)
+(* REAL_POLY_CONV turns x / 3 into 1 / 3 * x; normalizing a relation
+   with that rational literal must terminate. *)
 val rdiv3 = realSyntax.mk_div (rx, r3)
 
 val _ =
@@ -575,8 +572,8 @@ fun simple_closes goal =
 (* An injection is stripped from an argument built out of the operators
    it distributes over, and a successor is one of them: SUC k is the sum
    k + 1, which is how the source carrier decomposes it as well.  Kept
-   whole, &(SUC n) was an atom unrelated to n, and a goal the naturals
-   close stayed open one carrier up. *)
+   whole, &(SUC n) would be an atom unrelated to n, and a goal the
+   naturals close would stay open one carrier up. *)
 val n_suc = numSyntax.mk_suc n
 
 val _ =
@@ -712,13 +709,11 @@ val _ =
           boolSyntax.F))
 
 (* rat_minv 0 is unspecified -- ratTheory fixes 0 / x = 0 and nothing
-   about x / 0 -- so a quotient by zero has no literal value to report.
-   dest_lit used to answer 0 for one, which made &5 / 0q a constant in
-   the decomposed row: the solver believed it had refuted the negation
-   of &5 / 0q < 1q, replay could not build the theorem from that, and
-   the run ended in an internal-inconsistency warning.  The quotient is
-   an atom instead, as demult already treats a divisor that cancels to
-   zero. *)
+   about x / 0 -- so a quotient by zero has no literal value to report,
+   and is an atom, as demult treats a divisor that cancels to zero.
+   Reading &5 / 0q as a constant would let the solver claim a
+   refutation of the negation of &5 / 0q < 1q that replay cannot
+   build, ending in an internal-inconsistency warning. *)
 val q5 = #mk_lit (#dest rat_instance) (Arbrat.fromInt 5)
 val qdiv0 = ratSyntax.mk_rat_div (q5, q0)
 
@@ -871,13 +866,9 @@ val _ =
    Isabelle's nat coercion truncates negative integers, so [20], [21],
    [53], and [54] use Num (int_max i 0), rather than HOL4's
    absolute-value Num coercion.  The two upstream "oops" goals, [47] and
-   [48], are among the shared ones and are described there.
-
-   On 2026-08-02 the full instances selftest took 10.0s at level 2 versus
-   7.7s at level 1 on an AMD Ryzen 9 9950X, down from 50.2s at level 2
-   before the tactics began splitting on demand.  The 120s suite budget,
-   30s goal budget, and 5s boundary budget deliberately leave ample
-   headroom.
+   [48], are among the shared ones and are described there.  The goals
+   run only at HOLSELFTESTLEVEL 2 and above; the numbering check always
+   runs.
 
    linarithCorpus owns the driver, the budgets and the canonical goal
    numbering; the numbering check below pins the merged list to all of

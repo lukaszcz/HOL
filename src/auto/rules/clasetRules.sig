@@ -6,10 +6,10 @@ sig
 
   datatype rulekind = Intro | Elim | Dest | Forward | Norm
   (* For unsafe Intro, Elim, Dest, and Forward rules, [prio] is a
-     predicted success percentage in the range 1--100.  For Norm rules it
-     is an integer penalty (any integer, with the built-in simplifier at
-     zero), and NONE denotes the default penalty zero.  Priorities on safe
-     rules are reserved and currently ignored. *)
+     predicted success percentage in the range 1--100; NONE means 50.
+     For Norm rules it is an integer penalty (any integer, with the
+     built-in simplifier at zero), and NONE means zero.  Priorities on
+     safe rules are ignored, and the attributes reject them. *)
   type rulespec = {kind : rulekind, safe : bool, prio : int option}
   type tag = {weight : int, index : int}
   type brl = bool * thm

@@ -29,9 +29,9 @@ fun move_children ctxt count node =
     move 1 node
   end
 
-(* Static stored-rule prefixes may already account for an explicit tableau
-   introduction.  Keep the zero-cost fallback for genuine tableau-only
-   pseudo-steps, without adding another stored-rule replay action. *)
+(* A stored rule's replayed premises may already account for a tableau
+   introduction (ImpIntro, AllIntro), so the unchanged node is offered
+   after the engine step. *)
 fun apply_pseudo step node =
   seq.append (apply step node) (seq.result node)
 

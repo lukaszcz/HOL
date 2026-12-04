@@ -19,10 +19,6 @@ in
 type net_entry = classical_entry
 type netpair = net_entry clasetNet.net * net_entry clasetNet.net
 
-(* [info] is the declaration's canonical rule forms, which [make_rule_decl]
-   already derived -- with real kernel inferences -- when the rule was
-   declared.  Carrying it through retrieval is what keeps an engine from
-   deriving it again for every rule that matches a goal. *)
 type aesop_rule =
   {name : string, spec : rulespec, thm : thm, info : info}
 type aentry = {tag : tag, rule : aesop_rule}
@@ -254,10 +250,6 @@ fun add_rule_by extend spec named_th cs =
 
 val add_rule = add_rule_by extend_decl
 
-(* Rules a library derives from a user declaration rather than rules the
-   user named.  Such a rule belongs to the declaration that produced it, so
-   it is installed even when its conclusion duplicates an installed rule,
-   and it carries none of the diagnostics add_rule prints. *)
 val add_derived_rule = add_rule_by extend_derived_decl
 
 val sintro_spec = {kind = Intro, safe = true, prio = NONE}
@@ -671,8 +663,9 @@ fun unify_intro_candidates_measured checkpoint
   candidate_order_measured checkpoint
     (map #1 (unify_candidates checkpoint inet tm))
 
-(* Static nets retain their historical broad skeleton query; only lazy
-   pair generation must distinguish true search metas from rigid frees. *)
+(* The static net is queried with every free variable of [tm] schematic;
+   only lazy pair generation distinguishes the query's genuine metas from
+   rigid frees. *)
 fun unify_elim_candidates_lazy (meter as {checkpoint, ...})
       (((_, enet), distinct) : claset_part) tm query =
   let
@@ -819,9 +812,8 @@ fun persistent_name name = KernelSig.name_toString name
    because theory names cannot contain "$", and a name ThmSetData.toKName
    rejects can spell no key at all; both come back unchanged, leaving
    each table to decide whether a name denoting nothing is a silent
-   no-op (our retraction, which tries the source spelling too) or an
-   error worth telling the user about (linarithData's, which shares
-   this normalisation). *)
+   no-op (temp_delrule, which tries the source spelling too) or an
+   error worth telling the user about (thmTable.remove). *)
 fun normalise_rule_name s =
     if String.isSubstring "$" s then s
     else (persistent_name (ThmSetData.toKName s) handle HOL_ERR _ => s)
@@ -853,8 +845,8 @@ fun apply_delta delta (cs, owned, _) =
   let val cs' = apply_cdelta delta cs
   in (cs', live_owned cs' owned, Ready) end
 
-(* Add all declarations before rebuilding the nets.  Theory loading uses this
-   once for a delta batch, rather than extending a net for each declaration. *)
+(* Updates only the declaration table: for a delta batch containing a
+   removal, [batch_apply] rebuilds the nets once after the whole batch. *)
 fun update_decls (ADD addition) decls =
       (case take_looked_up addition of
            NONE => decls
@@ -900,9 +892,8 @@ fun batch_apply deltas (cs as CS {decls, wrappers, distinct, ...}) =
 
 (* TypeBase facts are derived data: they are never ancestry deltas.  A
    contribution may decline a tyinfo by raising (as TypeBasePure's datatype
-   accessors do for non-datatypes), so make the listener total.  Contributions
-   are value providers and must be pure and deterministic: their invocation
-   count and timing are deliberately not part of the public API. *)
+   accessors do for non-datatypes); [rules_for_tyinfo] treats that as no
+   rules. *)
 val tyinfo_contributions = ref ([] : tyinfo_contribution list)
 
 fun same_spec
@@ -1211,9 +1202,10 @@ fun iff_rules name theorem =
     val safe = null prems
     fun spec kind = {kind = kind, safe = safe, prio = NONE}
 
-    (* GEN_ALL's set traversal may reverse source binders.  Retain their
-       declaration order, then generalise any remaining conclusion-only
-       variables in GEN_ALL's established order. *)
+    (* GEN_ALL's set traversal may reverse source binders.  Generalise
+       the source binders in their order, then the remaining free
+       variables of the conclusion not free in a hypothesis, in
+       Term.compare order. *)
     fun gen_all_ordered result =
       let
         val eligible =
@@ -1318,8 +1310,8 @@ fun delrule name =
    are derived from the caller's ambient state and are never deltas. *)
 fun persistent_claset_of_theory thy = Option.map #1 (#DB adresult thy)
 
-(* Preserve the historical effective view by catching the persistent state up
-   with the caller's current TypeBase, just as [the_claset] does. *)
+(* The persistent state caught up with the caller's current TypeBase, as
+   [the_claset] sees it. *)
 fun claset_of_theory thy =
   Option.map (catch_up_typebase (TypeBase.elts_of (Context.snapshot ())))
     (persistent_claset_of_theory thy)
@@ -1567,9 +1559,6 @@ fun prepare_transported_rule ({spec, info, ...} : transport_rule) theorem =
 
 end
 
-(* The first "<prefix><n>" with n at least [from] that no declaration
-   already uses.  Invocation-scoped rules are named this way so that a
-   marker argument can never collide with a user declaration. *)
 fun fresh_rule_name_indexed {prefix, from} (CS {decls, ...}) =
   let
     fun find index =
@@ -2012,21 +2001,14 @@ fun maximal_type_joins_with budgeted charge ordered substitutions =
    nothing the goal can use as written: its atoms are at a type no
    term of the goal is at, so nothing it states can meet anything the
    goal states.  Such a fact is replaced by the instances the goal
-   determines for it.
+   determines for it, and kept as written if there are none.
 
    A fact whose type variables the goal does mention is kept and the
-   instances are offered beside it.  Mentioning is by name and what
-   decides the fact is where the goal applies it:
-   [source_sorted_all_distinct_unique] is at [:'a] and a goal about
-   sorted mapped lists mentions [:'a] and [:'b] both, needing the fact
-   at the second, so reading the name as cover leaves it assumed at a
-   type the goal never states it at -- measured under that reading, the
-   goal fails at 0.698s with the fact as written and closes at 0.019s
-   with it at the goal's types.  Keeping the fact is what the guesswork
-   an instance risks asks for, and it costs nothing: [image_cong] meets
-   an equality at the goal's element type and one at its image type,
-   where the instance the goal needs is the citation itself, and the
-   citation still stands.
+   instances are offered beside it.  Mentioning is by name, and the goal
+   may need the fact at another of its types: a fact at [:'a] against a
+   goal that mentions [:'a] and [:'b] may be wanted at [:'b].  Keeping
+   the fact guards against a wrong guess, since the instance the goal
+   needs may be the citation itself.
 
    A match then contributes only where it leaves alone the type
    variables the fact shares with the goal through a genuine free
@@ -2247,34 +2229,28 @@ fun INSERT_FACTS_TAC facts =
 fun INSERT_FACTS_TAC_BUDGETED budget facts =
   insert_facts_tac_with (SOME budget) facts
 
-(* A supplied fact that is an implication is declared to the invocation
-   claset and left out of the assumptions.  Isabelle's [using] chains a
-   fact whose type variables stay schematic and whose premises its
-   reasoner resolves where the proof wants a rule; an assumption here
-   is type-fixed -- the instances [goal_type_instances] offers are the
-   eager approximation of the first half -- and is a rule only where
-   the search makes one of it, through the quantifier and implication
-   eliminations, which is the expensive route to the same step.
-
-   The assumption is not merely redundant beside the rule: it enlarges
-   the search the rule was meant to shorten, because both routes stay
-   open at every node.  Measured on the sorted-unique chain of
-   list_L6138, its two citations being the facts the source method
-   names: inserted only, the goal fails at 75.2s; inserted and
-   declared, it does not return inside 300s; declared and not
-   inserted, it closes at 1.140s.
+(* For a search or tableau consumer, a supplied fact that is an
+   implication is declared to the invocation claset and left out of the
+   assumptions.  Isabelle's [using] chains a fact whose type variables
+   stay schematic and whose premises its reasoner resolves where the
+   proof wants a rule; an assumption here is type-fixed -- the instances
+   [goal_type_instances_with] offers are the eager approximation of the
+   first half -- and is a rule only where the search makes one of it,
+   through the quantifier and implication eliminations, which is the
+   expensive route to the same step.  The assumption is not merely
+   redundant beside the rule: it enlarges the search, because both
+   routes stay open at every node.
 
    Only an implication is declared instead of being inserted.  A fact
    that is not one stays an assumption: its shape can serve as a premise
    or occur under a connective.  Tableau search also gets a safe
    introduction view when such a fact has loose type variables, because
    an inserted assumption fixes them before a later goal exposes their
-   useful carrier.  A negation is not an
-   implication here: [is_imp_only] keeps [~P] opaque, which is what
-   leaves a negated fact where the tableau reads it as a literal.  A
-   fact the claset declines -- an implication whose shape makes no
-   destruction rule -- stays an assumption too, so no fact is lost by
-   the routing. *)
+   useful carrier.  A negation is not an implication here: [is_imp_only]
+   keeps [~P] opaque, which leaves a negated fact where the tableau reads
+   it as a literal.  A fact the claset declines -- an implication whose
+   shape makes no destruction rule -- stays an assumption too, so no
+   fact is lost by the routing. *)
 val invocation_fact_spec : rulespec =
   {kind = clasetRules.Dest, safe = false, prio = NONE}
 

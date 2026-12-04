@@ -36,7 +36,7 @@ val _ =
 
 val _ =
   check
-    ("Phase-8 named seed collections are registered",
+    ("named seed collections are registered",
      fn () =>
        List.all
          (fn name =>
@@ -170,7 +170,7 @@ val _ =
 
 val _ =
   check
-    ("assembled Phase-8 seed and TypeBase safe corpus passes the audit",
+    ("assembled seed and TypeBase safe corpus passes the audit",
      fn () =>
        let
          val report = seedAudit.audit {waivers = []}
@@ -543,11 +543,12 @@ val _ =
 
 (* The state the search above reaches once it has a witness: a negated
    equation to prove against a stored implication and a contradicting
-   value.  A depth-first search used not to come back from here at all --
-   the unsafe simp wrapper rebuilt the negation that the classical [~]
-   introduction had just taken apart, and the two alternated for ever.
-   Whether FAST search closes it is a question of strength and is left a
-   pass either way; that it terminates and reports what it found is not. *)
+   value.  Here the unsafe simp wrapper can rebuild the negation that the
+   classical [~] introduction has just taken apart, and a depth-first
+   search that let the two alternate would never come back.  Whether
+   FAST search closes the goal is a question of strength and is left a
+   pass either way; that it terminates and reports what it found is
+   not. *)
 val negated_equation_goal : Abbrev.goal =
   ([``!seed_neg_key seed_neg_value.
         seed_neg_left seed_neg_key = SOME seed_neg_value ==>
@@ -594,10 +595,10 @@ val _ =
                  (!item. seed_empty_r item ==> seed_empty_p item) ==>
                  {item | seed_empty_r item /\ seed_empty_q item} = {}``)])
 
-(* src/HOL/Set.thy:551 @ f7e02b7e.  Neither goal is a corpus entry.  The
-   claset's set equality was introduction-only, so a search that had to
-   read an equality out of the hypotheses reported no proof without
-   engaging at all; withholding SET_EQUALITY_CASES_AUTO leaves both of
+(* src/HOL/Set.thy:551 @ f7e02b7e.  Neither goal is a corpus entry.
+   Without SET_EQUALITY_CASES_AUTO the claset handles a set equality by
+   introduction only, so a search that has to read an equality out of
+   the hypotheses cannot use it; withholding the rule leaves both of
    these unproved. *)
 val _ =
   check
@@ -711,9 +712,9 @@ val _ =
          closed
        end)
 
-(* A datatype and relation introduced by a client theory use the same
-   declaration path as the bundled seeds.  The definition stays opaque to
-   search; only the temporary destination rule exposes its consequence. *)
+(* A datatype and relation defined by a client.  The definition stays
+   opaque to search; only a temporary dest rule exposes its consequence,
+   and deleting the rule makes it opaque again. *)
 val _ = Datatype.Datatype `extension_node =
   ExtensionStart | ExtensionEnd`
 
@@ -754,7 +755,7 @@ val _ =
 
 (* src/HOL/List.thy:1830,1966-1969,2328,2337,1824 @ f7e02b7e.  None
    of the goals below is a corpus entry, and none is one of the rules:
-   each indexes a list built by a constructor the seeds now push an
+   each indexes a list built by a constructor the seeds push an
    index through, and then asks something the arithmetic settles.
    Excluding the seeds leaves every one of them with the index and the
    constructor side by side. *)
@@ -1107,8 +1108,7 @@ val _ =
    moved past the append before the supplied fold law reaches the
    append underneath it, the second before the ambient involution
    reaches the reversal.  The tactic is the simplifier alone, which is
-   what the source declares the rule to: the search closes both
-   without it, by an induction no simplifier takes. *)
+   what the source declares the rule to. *)
 val _ =
   let
     val simplify =
@@ -1172,7 +1172,7 @@ val _ =
          ([], ``!(xs : 'a list) x y z. adjacent (x::y::z::xs) y z``))
 
 (* A null and an empty list are one thing to Isabelle's simpset and
-   were two to HOL4's.  The goal below states a hypothesis with one
+   two to HOL4's ambient one.  The goal below states a hypothesis with one
    spelling and its conclusion with the other, so it closes only if the
    step between them is declared. *)
 val _ =
@@ -1188,15 +1188,12 @@ val _ =
    two decompositions deep, and MEM_MAP_CASES_AUTO is declared safe
    there, as Isabelle declares [imageE] [elim!]: the decompositions are
    taken in the safe cascade and spend no stage of the classical leg,
-   so the two stages the method runs it to are still there for the
-   implication beyond them.  Declared an ordinary dest rule each
-   decomposition spends a stage instead, the bound is out before the
-   implication is reached, and the second goal is left open -- which is
-   the half of [list_L7054_set_trans_list_step_subset_trancl] of the
-   list/map corpus this rule answers for, the closure the decomposition
-   uncovers being set_relationAutoSeed's.  The first goal asks for
-   nothing past the decompositions and closes under either class; it is
-   here to put the boundary where the measurement found it. *)
+   so AUTO_TAC's two stages are still there for the implication beyond
+   them.  Declared an ordinary dest rule, each decomposition would spend
+   a stage, the bound would run out before the implication is reached,
+   and the second goal would be left open.  The first goal asks for
+   nothing past the decompositions and closes under either class; it
+   marks the boundary. *)
 val _ =
   check
     ("a flattened mapped membership decomposes without spending a stage",
@@ -1321,7 +1318,7 @@ val _ =
    and outermost-first a quantified membership descends into MEM's own
    cons equation instead, leaving a disjunctive bound that no rule
    about the quantifier matches again -- and what that leaves is not
-   closed by the ambient simpset, measured. *)
+   closed by the ambient simpset. *)
 val _ =
   check
     ("a bounded quantifier over a cons splits off the head",
@@ -1351,7 +1348,7 @@ val _ =
    set the equation has not fixed, and the arithmetic that would decide
    the denial is handed a literal carrying an unsolved variable.  Where
    the denial is an assumption rather than a consequence the branch
-   closes either way -- measured -- which is why the premise here is an
+   closes either way, which is why the premise here is an
    order and not a disequality.  [singletonI] closes its branch where
    it settles the set, so the denial meets a determined one; that is
    what Isabelle's own comment on the rule says it is for. *)

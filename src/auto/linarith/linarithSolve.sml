@@ -3,9 +3,9 @@ struct
 
 val ERR = Feedback.mk_HOL_ERR "linarithSolve"
 
-(* Nonneg generalizes upstream Nat (fast_lin_arith.ML:191-202). *)
 datatype lineq_type = Eq | Le | Lt
 
+(* Nonneg generalizes upstream Nat (fast_lin_arith.ML:191-202). *)
 datatype injust =
     Asm of int
   | Nonneg of Term.term
@@ -168,8 +168,8 @@ fun is_contradictory (Lineq (k, ty, _, _)) =
 
 (* The equation pivot is a coefficient of least magnitude among the
    nonzero entries of the equations; ties go to the one met first in
-   row-then-column order.  A unit coefficient
-   wins immediately in the unmetered scan.
+   row-then-column order.  A unit coefficient wins immediately in the
+   unmetered scan.
 
    NONE means no equation has a nonzero coefficient.  elim reaches
    this only with nontrivial rows, so that is exactly "no equations",
@@ -203,7 +203,7 @@ fun pivot_equation_with (work : work) rows =
           (candidate work;
            over_rows (i + 1) rest (in_row i 0 coeffs best))
     (* Splitting the pivot row out by index leaves the other equations
-       in their original order, as Lib.pluck did. *)
+       in their original order. *)
     fun split _ [] _ = NONE
       | split 0 (row :: rest) prefix =
           SOME (row, List.revAppend (prefix, rest))
@@ -254,7 +254,7 @@ fun choose_blowup_with work [] = NONE
   | choose_blowup_with ({metered = false, ...} : work) [_] = NONE
   | choose_blowup_with work (rows as Lineq (_, _, first, _) :: _) =
       let
-        (* Preserve the metered row visits before scanning coefficients. *)
+        (* Metered search charges a visit per row before the scan. *)
         val _ =
           if #metered work then List.app (fn _ => candidate work) rows
           else ()
@@ -501,8 +501,8 @@ fun elim_rows_with (work : work) column nontrivial ineqs =
           (fn row => (candidate work; is_trivial_with work row)) ineqs
     fun report_pivot kind v =
       trace work (fn () => kind ^ " pivot " ^ Int.toString (column v))
-    (* Ordinary elimination can discard a column that is zero in all
-       remaining rows. Retain the original column numbers for tracing. *)
+    (* Unmetered elimination can drop the pivot column from the rows.
+       column maps the remaining positions back for tracing. *)
     fun dropped v = if #metered work then NONE else SOME v
     fun next drop_column =
       case drop_column of
@@ -573,7 +573,7 @@ fun elim_rows_with (work : work) column nontrivial ineqs =
     case List.find (fn row => (candidate work; is_contradictory row)) triv of
         SOME (Lineq (_, _, _, just)) => SOME just
       | NONE =>
-        (* The metered path retains the original classification charges. *)
+        (* Metered search charges a second classification pass. *)
         if #metered work andalso not (List.null triv) then
           elim_rows_with work column false nontriv
         else if List.null nontriv then NONE
@@ -620,8 +620,7 @@ fun common_denominator lhs lhs_const rhs rhs_const =
 
 (* Termtab is keyed on Term.compare, whose EQUAL is exactly Term.aconv
    (both ignore a bound variable's name and compare its type), so the
-   index classifies atoms the same way the linear search it replaces
-   did. *)
+   index identifies atoms up to alpha-equivalence. *)
 type atom_index = {width : int, column : int Termtab.table}
 
 fun atom_index_with work atoms =
@@ -637,9 +636,8 @@ fun atom_index_with work atoms =
 (* Scattering the polynomial into its columns costs
    O(A + |poly| * log A), against the O(A * |poly|) of one linear
    search of the polynomial per column.  Atoms outside the index have
-   no column and are dropped, as they were by mapping over the atom
-   list.  The entries are placed back to front so that the first
-   occurrence of a repeated atom wins, as List.find did. *)
+   no column and are dropped.  The entries are placed back to front so
+   that the first occurrence of a repeated atom wins. *)
 fun scatter_with work ({width, column} : atom_index) m poly =
   let
     val row = Array.array (width, zero)
@@ -723,10 +721,9 @@ fun mklineq_with work index
          assumption -- lineq attaches the scaling by m outside them, and
          replay executes them in that order -- so the constant they
          contribute to a row whose other constants have already been
-         multiplied by m is m, not 1.  Using 1 built a row weaker than
-         its own justification by m - 1, which costs no soundness but
-         loses refutations of discrete systems the certificate would
-         have justified. *)
+         multiplied by m is m, not 1.  A row built with 1 would be
+         weaker than its own justification by m - 1 and lose
+         refutations of discrete systems. *)
       | (REL_LE, true) =>
           if discrete then
             lineq (Arbint.- (m, c), Le, diff,

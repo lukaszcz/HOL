@@ -10,17 +10,16 @@ sig
      [symmetric], [OF ...], [THEN ...] -- is its own key.  Where the
      attribute is [OF assms], the entry names the fact the citation
      resolves and [benchRecipe.to_recipe] supplies it at the instance
-     the goal's own assumptions determine.  A citation
-     whose attribute only instantiates it -- [of ...], [where ...] --
-     is its own key too, and resolves either to the general theorem or,
-     through [instantiated] or [at_goal_variables], to the instance the
-     source method wrote.  Matching recovers an instantiation only when
-     the general statement's left-hand side occurs in the goal; where
-     the instance collapses a constant -- an identity key turning
-     [insort_key f] into [insort] -- it does not, and the general
-     theorem reaches the goal not at all, and where the instance is a
-     ground equivalence the goal has to take apart, a quantified one
-     will not do.  The instantiating terms are transcribed from the
+     the goal's own assumptions determine.  A citation whose attribute
+     only instantiates it -- [of ...], [where ...] -- is its own key
+     too, and resolves either to the general theorem or, through
+     [instantiated], [at_goal_variables] or [at_goal_terms], to the
+     instance the source method wrote.  The instance is needed where
+     matching cannot recover it: where it collapses a constant -- an
+     identity key turning [insort_key f] into [insort] -- so the general
+     statement's left-hand side never occurs in the goal, and where it
+     is a ground equivalence the goal has to take apart, which a
+     quantified one is not.  The instantiating terms are transcribed from the
      method, never chosen per goal, so the entry says the same thing
      for every goal that cites that string.
 

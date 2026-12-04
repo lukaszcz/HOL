@@ -2773,12 +2773,10 @@ val _ =
          #literal_close_attempts (#phase equality) = 3 andalso
          #literal_close_successes (#phase equality) = 1 andalso
          #cooperative_checkpoints (#phase unsafe) > 0 andalso
-         (* Three, not four: the witness goal is [x IN phase_exact_ep], and
-            an existential-introduction rule is no longer offered to it.  A
-            var-headed application was a wildcard in the index and matched
-            every intro rule; in the membership spelling the atom carries a
-            head the index can discriminate on, and the enumeration that is
-            dropped is one whose conclusion could never unify. *)
+         (* Three: the witness goal is [x IN phase_exact_ep], whose IN
+            head the index discriminates on, so the existential
+            introduction, whose conclusion could never unify with it, is
+            not offered to it. *)
          #candidate_rules_enumerated (#phase unsafe) = 3 andalso
          #candidate_conversions_attempted (#phase unsafe) = 3 andalso
          #safe_rule_attempts (#phase unsafe) = 0 andalso
@@ -4098,12 +4096,10 @@ val _ =
              SOME ([], validation) =>
                let val theorem = validation []
                in
-                 (* Four, not five: in the membership spelling the goal
-                    after the delta step is the first-order literal
+                 (* Four: in the membership spelling the goal after the
+                    delta step is the first-order literal
                     [sk IN quantified_reconstruct_S], which closes against
-                    the derived assumption directly.  The applied spelling
-                    left a Skolem-headed application that the search had to
-                    defer and close by contradiction. *)
+                    the derived assumption directly, with no deferral. *)
                  length (#script proof) = 4 andalso
                  Term.aconv (concl theorem) target andalso
                  HOLset.equal
@@ -4954,9 +4950,7 @@ val _ =
    applies a constant to the bound variable reaches the search already
    contracted: [!z. p ==> z] is [$! ($==> p)].  The elimination that takes
    a universal apart is stored under its [!y. P y] major premise, and the
-   net has to offer it for that shape -- indexing the stored abstraction
-   structurally hid it, and no assumption of this form could be used at
-   all. *)
+   net has to offer it for that shape too. *)
 val _ =
   test
     ("an eta-contracted universal assumption is still eliminated",
@@ -5004,7 +4998,7 @@ val _ =
    Isabelle's [using] leaves them schematic.  A supplied rule whose
    statement carries a type variable the goal does not -- [bijI] relates
    three sets at [:'a] and [:'b] where a goal about one function needs
-   them equal -- was therefore unusable. *)
+   them equal -- must still apply at the goal's types. *)
 val _ =
   test
     ("a supplied fact applies at the types the goal fixes",
@@ -5362,7 +5356,7 @@ val _ =
     shared_metavariable_splits
 
 (* -------------------------------------------------------------------------
- * TASK_23: Pelletier 1--46, 52 and 62 (BEGIN corpus).
+ * Pelletier 1--46, 52 and 62.
  *
  * The formulae follow the corrected standard formulations used by
  * Isabelle/HOL's HOL/ex/Classical.thy.  In particular, 28 and 34 are the
@@ -5491,17 +5485,15 @@ val pelletier_corpus : (int * Term.term) list =
           (!x. (~p a \/ p x \/ p (f (f x))) /\
                (~p a \/ ~p (f x) \/ p (f (f x))))”)]
 
-(* TASK_23: Pelletier 1--46, 52 and 62 (END corpus). *)
-
 val pelletier_budget = Time.fromSeconds 30
 val pelletier_solved = ref 0
 
 (* Problems the tableau search does not yet solve within the budget.
-   These are search deficiencies to fix, not properties of the goals:
-   Entries are asserted to FAIL, so fixing one turns this suite red and
-   forces the list to shrink -- the accounting has teeth in both
-   directions.  A problem is NEVER to be closed by naming it, or its
-   statement, in a preprocessor, rewrite table or claset seed. *)
+   These are search deficiencies to fix, not properties of the goals.
+   Entries are asserted to fail, so fixing one turns this suite red until
+   it is removed from the list.  A problem is NEVER to be closed by naming
+   it, or its statement, in a preprocessor, rewrite table or claset
+   seed. *)
 val pelletier_expected_failures = []
 
 fun expected_failure number =
@@ -5551,7 +5543,7 @@ val _ =
        andalso (!pelletier_solved = 48))
 
 (* -------------------------------------------------------------------------
- * TASK_24: Table-1 depths, set problems, Halting II, and robustness.
+ * Table-1 depths, set problems, Halting II, and robustness.
  * ------------------------------------------------------------------------- *)
 
 val blast_regression_budget = Time.fromSeconds 30
@@ -5735,7 +5727,7 @@ val _ =
 (* These are the classical set rules used only by this selftest.  In
    particular there is deliberately no rule for ~(x IN UNIV): the blast
    paper reports that it greatly enlarges the Singleton search space.  A
-   Phase-8 seed change must preserve these regressions when adding one. *)
+   seed change that adds one must keep these tests passing. *)
 
 val SET_EQUAL_I =
   prove
@@ -5868,13 +5860,11 @@ val _ =
        blast_solves (tableauLib.BLAST_DEPTH_TAC 4 blast_set_common_rules)
          ([], “(A:'a set) SUBSET C ==> (\x. x IN A) SUBSET (\x. x IN C)”))
 
-(* A projection applied to an explicit pair is a redex the classical
-   layer did not reduce: the simpset carries [pairTheory.FST], so
-   AUTO_TAC closed such a goal while FAST_TAC and BLAST_TAC did not.
-   The engines now reduce a goal's redexes on the way in, and blast
-   inherits it.  Neither goal below is a corpus entry; both arrive in
-   the shape a translated [Sigma] produces, a set former over FST and
-   SND crossed against a pair. *)
+(* A projection applied to an explicit pair is a redex.  The engines
+   reduce a goal's redexes on the way in, so blast closes such a goal
+   without the simpset's [pairTheory.FST].  Neither goal below is a
+   corpus entry; both arrive in the shape a translated [Sigma] produces,
+   a set former over FST and SND crossed against a pair. *)
 val _ =
   test
     ("blast reduces a projection applied to an explicit pair",

@@ -197,8 +197,8 @@ fun lookup_with meter entries name =
   Option.map snd
     (List.find (fn (n, _) => (candidate meter; n = name)) entries)
 
-(* The two derived axioms.  Totality is not usually stated: HOL4's linear
-   orders carry [trichotomous], which with reflexivity is the same thing. *)
+(* Totality is derived when not stated: HOL4's linear orders carry
+   [trichotomous], which with reflexivity is the same thing. *)
 fun derive_total_with meter entries =
   case lookup_with meter entries "total" of
       SOME theorem => SOME theorem
@@ -300,7 +300,7 @@ fun negated_rule_with meter rule {reflexive, total, ...} =
           val pending =
             Portable.HOLSusp.delay (fn () => MATCH_MP (MATCH_MP rule r) t)
         in
-          (* Each use retains its original charge and cutoff point. *)
+          (* The rule is derived once, but every use is charged. *)
           fn () => (application meter; SOME (Portable.HOLSusp.force pending))
         end
     | _ => (fn () => NONE)

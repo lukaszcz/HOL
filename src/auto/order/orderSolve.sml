@@ -33,8 +33,9 @@ datatype path =
 fun path_theorem (Proved theorem) = theorem
   | path_theorem (Pending pending) = Portable.HOLSusp.force pending
 
-(* Ordinary graph searches need proofs only along the selected paths.
-   Metered calls construct them at the original charged operations. *)
+(* Unbudgeted searches (max_nodes set) delay proofs and build only those
+   along the paths used.  Budgeted searches build each proof at once,
+   where its step is charged. *)
 fun derive_path (work : work) derive =
   case #max_nodes work of
       NONE => Proved (derive ())
@@ -207,10 +208,11 @@ fun outgoing_bucket outgoing source =
     | NONE => []
 
 (* A scan can use a newly reached node at later edges in the same round.
-   Earlier edges must wait for the next round. Schedule just the edges
-   that can relax, in the same (round, original position) order, so that
-   a node still gets the same first path. Edges from a source reached
-   in the initial scans are eligible from round zero. *)
+   Earlier edges must wait for the next round.  Schedule just the edges
+   that can relax, in the (round, edge-list position) order of the full
+   rescans in [rounds], so that each node gets the same first path.
+   Edges from a source reached in the initial scans are eligible from
+   round zero. *)
 fun indexed_rounds work relax outgoing source nodes =
   let
     val empty =
@@ -270,8 +272,8 @@ fun reachable work transitivity edges outgoing observe source =
                let
                  val bucket =
                    outgoing_bucket (force_outgoing edges outgoing) source
-                 (* The bucket is reversed. Put the first original edge
-                    first so it still supplies the proof. *)
+                 (* The bucket is in reverse edge order; folding restores
+                    it, so the first edge in the list supplies the proof. *)
                  fun add ((_, e : edge), nodes) = (#target e, #path e) :: nodes
                in
                  ReachedList (List.foldl add [] bucket)
@@ -279,8 +281,8 @@ fun reachable work transitivity edges outgoing observe source =
     | SOME instantiate =>
         let
           val step = instantiate ()
-          (* Keep the same settlement and comparison order for metered
-             calls.  Ordinary calls can index by alpha-equivalence. *)
+          (* Metered calls keep reached nodes in a list, charging each
+             comparison.  Ordinary calls index them by alpha-equivalence. *)
           val empty =
             case #max_nodes work of
                 NONE => ReachedList []
@@ -348,9 +350,9 @@ fun reachable work transitivity edges outgoing observe source =
 fun reach_from work transitive distinctions edges
       ({outgoing, components} : graph_indexes) =
   let
-    (* Share the rule across ordinary traversals, and instantiate it only
-       when a composed path is used. Metered traversals keep the original
-       eager instantiation for each source. *)
+    (* Ordinary traversals share the rule and instantiate it only when a
+       composed path is used.  Metered traversals instantiate it eagerly
+       for each source. *)
     fun transitivity theorem =
       let
         fun derive () = MATCH_MP order_weak_trans theorem
@@ -507,8 +509,8 @@ fun equality_lookup (work : work) equalities =
           val scans = ref 8
         in
           fn endpoints =>
-            (* Keep early lookups cheap. Repeated misses pay for a
-               shared index. The first equality in either direction
+            (* The first eight lookups scan the list; later ones use an
+               index built once.  The first equality in either direction
                wins, and symmetry is applied only to the chosen proof. *)
             if !scans > 0 then
               (scans := !scans - 1; stated work equalities endpoints)

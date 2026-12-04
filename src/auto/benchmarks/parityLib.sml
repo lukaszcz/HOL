@@ -10,13 +10,11 @@ fun count_cause cause shortfalls =
       (fn ({cause = item, ...} : benchLib.shortfall) => item = cause)
       shortfalls)
 
-(* A battery tactic is run on every goal whose recipe does not already
-   use it, solved goals included, so most of what it closes the
-   assigned tactic closed too.  Reporting that total under the word
-   "additional" invites the reader to add the columns to the
-   assigned-tactic count.  Counted here instead are the goals the
-   battery tactic closed and the assigned tactic did not: the goals
-   where the choice of tactic, not HOL4, is what the corpus measured. *)
+(* The goals a battery tactic closed and the assigned tactic did not:
+   the goals where the choice of tactic, not HOL4, is what the corpus
+   measured.  A battery tactic runs on every goal whose recipe does not
+   already use it, solved goals included, so its total solve count
+   would overlap the assigned-tactic count. *)
 fun battery_counts assigned battery =
   let
     fun count ((id, tactic_id, outcome), totals as (auto, blast, aesop)) =
@@ -306,12 +304,8 @@ fun withheld_section () =
    the cut section's own solved column repeats the table above it. *)
 val cost_heading = "## Cost of the solutions"
 
-(* The date the run was made is measurement as much as the times are,
-   and it was a literal in the prose above until it went stale: the
-   thirty-two re-measures since it was last written changed the numbers
-   and left the sentence dating them eleven days early.  It is written
-   by the clock now, which puts it outside what two reports of the same
-   corpus have to agree on -- so the comparison replaces it on both
+(* The date the run was made is measurement as much as the times are.
+   It is written by the clock, so the comparison replaces it on both
    sides rather than reading it.  The written form is fixed, so its
    length is. *)
 val date_prefix = "The report was generated on "
@@ -410,18 +404,17 @@ fun render () =
       "one set for the whole corpus rather than a per-goal choice. It ",
       "is a formality on neither side: an out-of-scope rewrite is a ",
       "fact the source proof did not have, and an out-of-scope ",
-      "classical rule is search the source proof was not paying for -- ",
-      "given the two `Sigma` rules, `Pow_Compl`'s tableau goes from 88 ",
-      "branches to 1181 and the proof is lost.\n\n",
+      "classical rule is search the source proof was not paying ",
+      "for.\n\n",
       "The comparison data was mined from Isabelle/HOL commit ",
       "`f7e02b7e`. Each in-repository benchmark entry records its source ",
       "file, line, method, and commit. The report was generated on ",
       generation_date (),
       " with a 30-second limit for each tactic attempt. The ",
       "limit is an asynchronous interrupt, so a goal can overrun it by ",
-      "the time its search takes to reach an interruptible point; the ",
-      "times below are wall-clock and record the overrun where it ",
-      "happened.\n\n",
+      "the time its search takes to reach an interruptible point; a ",
+      "goal whose wall-clock time reaches the limit counts as over ",
+      "budget even if it then closes.\n\n",
       "## Scope\n\n",
       "The corpus covers six Isabelle theories at one commit -- ",
       "`Set.thy`, `List.thy`, `Product_Type.thy`, `Map.thy`, ",
@@ -515,8 +508,10 @@ fun render () =
       "solutions plus accepted scope exclusions plus assigned-tactic ",
       "limitations.\n\n",
       "## Goals another tactic would have closed\n\n",
-      "The exhaustive run also tries three general-purpose HOL4 ",
-      "tactics on every goal whose recipe does not already use them. A ",
+      "The exhaustive run also tries general-purpose HOL4 tactics on ",
+      "every goal whose recipe does not already use them: `AESOP_TAC` ",
+      "on every family, `BLAST_TAC` on Sets and `AUTO_TAC` on the ",
+      "others. A ",
       "goal is counted below when that tactic closed it and the ",
       "assigned tactic did not, so each column measures what the ",
       "method-to-tactic mapping cost rather than what HOL4 cannot do. ",

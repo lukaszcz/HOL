@@ -1,7 +1,8 @@
 (*
   Search drivers for the classical reasoner.
 
-  DEPTH_FIRST and DEPTH_SOLVE follow Pure/search.ML lines 38--75:
+  Line numbers refer to src/Pure/search.ML @ Isabelle2025-2.
+  DEPTH_FIRST and DEPTH_SOLVE follow lines 38--75:
   an explicit stack of lazy child sequences and duplicate-solution
   suppression.  BEST_FIRST follows lines 180--199, including eager child
   enumeration and deletion of all equal minima.  ASTAR follows lines
@@ -9,20 +10,20 @@
   DEEPEN follows lines 147--154 and restarts the bounded search until its
   first successful bound.
 
-  DEPTH_SOLVE additionally implements dynamic, lossless commitment.  A node
-  carries the bindings made while solving its first open goal.  When that
-  goal disappears, alternatives in its subtree are discarded exactly when
-  no such binding occurs in a remaining goal or in a binding reachable from
-  one.  This is the persistent-store counterpart of blast's trail-based
-  clashVar/prune test.  Frontier searches do not make per-goal commitments,
-  so BEST_FIRST and ASTAR deliberately do not prune.
+  DEPTH_SOLVE additionally implements dynamic, lossless commitment.  When
+  the first open goal of a choice point's source disappears, the
+  remaining alternatives of that choice point are discarded exactly when
+  no metavariable bound since the source occurs in a remaining goal or in
+  a binding reachable from one.  This is the persistent-store counterpart
+  of blast's trail-based clashVar/prune test.  Frontier searches do not
+  make per-goal commitments, so BEST_FIRST and ASTAR deliberately do not
+  prune.
 
-  This dynamic test supersedes the old static safe_depth_tac DETERM test.
-  Isabelle 2005 made rigid goals deterministic, as its comment says.  A 2009
-  refactoring inverted that branch and releases since then have cut choices
-  precisely for goals containing shared schematic variables.  Keeping the
-  actual binding dependency is both stronger and more selective: rigid
-  subtrees commit, while shared metavariables retain the needed choices.
+  This dynamic test stands in for the static DETERM test of Isabelle's
+  safe_depth_tac (src/Provers/classical.ML), which commits for any goal
+  containing a schematic variable.  Tracking the actual binding
+  dependency is both stronger and more selective: rigid subtrees commit,
+  while shared metavariables retain the needed choices.
 
   The "classical.trace" trace is registered by clasetReplay, and each
   driver takes the level to report at as its first argument.  Level 1
@@ -133,7 +134,8 @@ fun add_mark
 
 fun replicate count value = List.tabulate (count, fn _ => value)
 
-(* Pruned depth search expands the first open goal.  A one-child transition
+(* Set the child's search level and update its per-goal binding marks,
+   taking the first goal as the one expanded.  A one-child transition
    stays in the same subtree and accumulates its bindings.  Branch children
    start fresh marks: bindings made by their parent inference belong to the
    enclosing choice point, whose store diff is checked separately. *)

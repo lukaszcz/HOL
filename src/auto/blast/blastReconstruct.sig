@@ -6,7 +6,9 @@ sig
   type proof = blastSearch.proof
 
   (* Reconstruction executes the recorded tableau script left-to-right on a
-     typed classical-engine node, then grounds and kernel-replays once. *)
+     typed classical-engine node, then grounds the closed node and replays
+     it in the kernel.  NONE when no engine alternative of the script
+     replays. *)
   val reconstruct :
     Context.t -> goal -> proof -> (goal list * validation) option
   val reconstructWith :

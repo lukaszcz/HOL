@@ -137,9 +137,8 @@ fun membership_conv_with is_hole = Conv.QCONV (formula false is_hole)
 
 val membership_conv = membership_conv_with clasetMeta.is_meta
 
-(* Membership at every position, the mirror of [applied_conv]: where the two
-   spellings of an application are both normal forms, these two decide which
-   is which, and neither is where a term settles. *)
+(* Membership at every position, the mirror of [applied_conv]: a spelling
+   for lookups, not a normal form. *)
 val crossed_conv = Conv.QCONV (formula true clasetMeta.is_meta)
 
 (* The other direction: [IN] unfolded, which is its definition.  Unfolding is
@@ -174,13 +173,11 @@ val member_beta_conv = Conv.THENC (unfold_membership, BETA_CONV)
    reduced, and its premises become goals the caller reads.  The crossing
    deliberately stays out of it, so a residual goal comes back written the
    way it was posed.  [normalize_conv] adds the crossing and is for
-   comparing: the matcher and [align_conclusion] use it, and nothing that
-   builds a goal does. *)
-(* [FST (a, b)] is a redex of the same kind, and the engines meet it
-   because a translated [Sigma] is a set former over FST and SND, so a
-   membership crossed against a pair leaves one behind.  The simpset
-   reduces it and the classical layer did not, which is why AUTO_TAC
-   closed such a goal and FAST_TAC and BLAST_TAC did not. *)
+   comparing: [align_conclusion] uses it, and nothing that builds a goal
+   does. *)
+(* [FST (a, b)] and [SND (a, b)] are redexes of the same kind, and the
+   engines meet them because a translated [Sigma] is a set former over FST
+   and SND, so a membership crossed against a pair leaves one behind. *)
 val fst_conv = Conv.REWR_CONV pairTheory.FST
 val snd_conv = Conv.REWR_CONV pairTheory.SND
 
