@@ -47,6 +47,10 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   rendered-tactic and multi-step alternative pulls.  A: committed safe
   rules, installed unsafe alternatives.  N: each normalisation-rule
   scan.  Work inside a rendered tactic's callback is the callback's own.
+  The session applies every rule with its budget's `charger`, so rules
+  from the `aesopRule` builders are charged as claset rules are; an
+  unbudgeted search applies them with `free_charger`.  The rule source
+  receives the budget for candidate retrieval.
 - BLAST (`tableauLib.CS_BLAST_DEPTH_BUDGETED`,
   `CS_BLAST_DEPTH_RESUMABLE`).  C: scan and unification checkpoints.
   A: committed tableau transitions.  N: term normalisation, equality

@@ -307,10 +307,12 @@ fun is_phase expected ({phase, ...} : aesopRule.rule) =
 fun engine_step_succeeds rule goal =
   case #apply (rule : aesopRule.rule) of
       aesopRule.EngineStep step =>
-        not (seq.null (step (clasetGoal.from_goal goal, 1)))
+        not (seq.null
+          (step searchBudget.free_charger (clasetGoal.from_goal goal, 1)))
     | aesopRule.ContextualStep make_step =>
         not (seq.null
-          (make_step (Context.snapshot ()) (clasetGoal.from_goal goal, 1)))
+          (make_step (Context.snapshot ()) searchBudget.free_charger
+             (clasetGoal.from_goal goal, 1)))
     | _ => false
 
 val _ =
@@ -437,13 +439,17 @@ val _ =
 fun first_engine_record rule goal =
   case #apply (rule : aesopRule.rule) of
       aesopRule.EngineStep step =>
-        (case seq.cases (step (clasetGoal.from_goal goal, 1)) of
+        (case
+           seq.cases
+             (step searchBudget.free_charger
+                (clasetGoal.from_goal goal, 1))
+         of
              SOME ((record, _), _) => SOME record
            | NONE => NONE)
     | aesopRule.ContextualStep make_step =>
         (case
            seq.cases
-             (make_step (Context.snapshot ())
+             (make_step (Context.snapshot ()) searchBudget.free_charger
                 (clasetGoal.from_goal goal, 1))
          of
              SOME ((record, _), _) => SOME record
@@ -566,13 +572,17 @@ val _ =
 fun first_engine_result rule goal =
   case #apply (rule : aesopRule.rule) of
       aesopRule.EngineStep step =>
-        (case seq.cases (step (clasetGoal.from_goal goal, 1)) of
+        (case
+           seq.cases
+             (step searchBudget.free_charger
+                (clasetGoal.from_goal goal, 1))
+         of
              SOME (result, _) => SOME result
            | NONE => NONE)
     | aesopRule.ContextualStep make_step =>
         (case
            seq.cases
-             (make_step (Context.snapshot ())
+             (make_step (Context.snapshot ()) searchBudget.free_charger
                 (clasetGoal.from_goal goal, 1))
          of
              SOME (result, _) => SOME result
@@ -1038,7 +1048,7 @@ val norm_restart_tree0 =
 val norm_restart_root =
   aesopTree.root norm_restart_tree0
 val norm_restart_outcome =
-  aesopNorm.normalise_in (Context.snapshot ()) NONE
+  aesopNorm.normalise_in (Context.snapshot ()) searchBudget.free_charger
     {max_depth = 10, rules = norm_restart_rules}
     norm_restart_root norm_restart_tree0
 
@@ -1068,7 +1078,7 @@ val norm_simp_tree0 =
 val norm_simp_root =
   aesopTree.root norm_simp_tree0
 val norm_simp_outcome =
-  aesopNorm.normalise_in (Context.snapshot ()) NONE
+  aesopNorm.normalise_in (Context.snapshot ()) searchBudget.free_charger
     {max_depth = 10,
      rules = [custom_norm_simp, negative_norm]}
     norm_simp_root norm_simp_tree0
@@ -1148,7 +1158,7 @@ val norm_builtin_tree0 =
 val norm_builtin_root =
   aesopTree.root norm_builtin_tree0
 val norm_builtin_outcome =
-  aesopNorm.normalise_in (Context.snapshot ()) NONE
+  aesopNorm.normalise_in (Context.snapshot ()) searchBudget.free_charger
     {max_depth = 10, rules = aesopRule.norm_builtins []}
     norm_builtin_root norm_builtin_tree0
 
@@ -1179,7 +1189,7 @@ val norm_subst_tree0 =
 val norm_subst_root =
   aesopTree.root norm_subst_tree0
 val norm_subst_outcome =
-  aesopNorm.normalise_in (Context.snapshot ()) NONE
+  aesopNorm.normalise_in (Context.snapshot ()) searchBudget.free_charger
     {max_depth = 10, rules = aesopRule.norm_builtins []}
     norm_subst_root norm_subst_tree0
 
@@ -1216,7 +1226,7 @@ fun run_simp_controls controls =
     val root = aesopTree.root tree0
   in
     (root,
-     aesopNorm.normalise_in (Context.snapshot ()) NONE
+     aesopNorm.normalise_in (Context.snapshot ()) searchBudget.free_charger
        {max_depth = 10,
         rules = [aesopRule.simp_rule controls]} root tree0)
   end
@@ -1256,7 +1266,7 @@ val branching_norm_tree0 =
 val branching_norm_root =
   aesopTree.root branching_norm_tree0
 val branching_norm_outcome =
-  aesopNorm.normalise_in (Context.snapshot ()) NONE
+  aesopNorm.normalise_in (Context.snapshot ()) searchBudget.free_charger
     {max_depth = 10, rules = [branching_norm_rule]}
     branching_norm_root branching_norm_tree0
 
@@ -1278,7 +1288,7 @@ fun duplicated_disch input =
 
 val alternative_norm_rule : aesopRule.rule =
   {name = "alternatives", phase = aesopRule.RNorm 0,
-   apply = aesopRule.EngineStep duplicated_disch, once = false}
+   apply = aesopRule.EngineStep (K duplicated_disch), once = false}
 val alternative_norm_tree0 =
   new_tree clasetMeta.empty
     (tree_cgoal [] []
@@ -1286,7 +1296,7 @@ val alternative_norm_tree0 =
 val alternative_norm_root =
   aesopTree.root alternative_norm_tree0
 val alternative_norm_outcome =
-  aesopNorm.normalise_in (Context.snapshot ()) NONE
+  aesopNorm.normalise_in (Context.snapshot ()) searchBudget.free_charger
     {max_depth = 10, rules = [alternative_norm_rule]}
     alternative_norm_root alternative_norm_tree0
 
@@ -1315,7 +1325,7 @@ val binding_norm_tree0 =
 val binding_norm_root =
   aesopTree.root binding_norm_tree0
 val binding_norm_outcome =
-  aesopNorm.normalise_in (Context.snapshot ()) NONE
+  aesopNorm.normalise_in (Context.snapshot ()) searchBudget.free_charger
     {max_depth = 10, rules = [binding_norm_rule]}
     binding_norm_root binding_norm_tree0
 
@@ -1344,7 +1354,7 @@ val looping_norm_tree0 =
 val looping_norm_root =
   aesopTree.root looping_norm_tree0
 val looping_norm_outcome =
-  aesopNorm.normalise_in (Context.snapshot ()) NONE
+  aesopNorm.normalise_in (Context.snapshot ()) searchBudget.free_charger
     {max_depth = 3, rules = looping_norm_rules}
     looping_norm_root looping_norm_tree0
 
@@ -2457,12 +2467,12 @@ val _ =
                aesopTree.Proved
          | _ => false)
 
-fun duplicate_search_step input =
+fun duplicate_search_step meter input =
   case
     seq.cases
-      ((clasetStep.rule_step traceUtil.silent
+      (clasetStep.rule_step traceUtil.silent
          {theorem = boolTheory.TRUTH, elim = false,
-          mode = clasetUnify.Match}) input)
+          mode = clasetUnify.Match} meter input)
   of
       NONE => seq.empty
     | SOME (result, _) => seq.fromList [result, result]
@@ -2695,7 +2705,7 @@ val search_frontier_goal =
 val search_disch_rule : aesopRule.rule =
   {name = "disch", phase = aesopRule.RNorm 0,
    apply = aesopRule.EngineStep
-     (fn input =>
+     (fn _ => fn input =>
        clasetStep.blast_disch_step_in (Context.snapshot ()) input),
    once = false}
 val search_frontier_tree =
@@ -3163,12 +3173,12 @@ val _ =
                    | _ => false)
          | _ => false)
 
-fun triple_search_step input =
+fun triple_search_step meter input =
   case
     seq.cases
-      ((clasetStep.rule_step traceUtil.silent
+      (clasetStep.rule_step traceUtil.silent
          {theorem = boolTheory.TRUTH, elim = false,
-          mode = clasetUnify.Match}) input)
+          mode = clasetUnify.Match} meter input)
   of
       NONE => seq.empty
     | SOME (result, _) => seq.fromList [result, result, result]
@@ -4464,19 +4474,20 @@ val _ =
 
 (* The first pull offers a proof; the second certifies that it is unique.
    Yielding between them must retain the first result in both phases. *)
-fun counted_alternative_rule_with theorem budget phase : aesopRule.rule =
+fun counted_alternative_rule_with theorem phase : aesopRule.rule =
   let
-    fun step input =
+    fun step (meter : searchBudget.charger) input =
       let
         val result =
           Option.map #1
             (seq.cases
-              ((clasetStep.rule_step traceUtil.silent
+              (clasetStep.rule_step traceUtil.silent
                  {theorem = theorem, elim = false,
-                  mode = clasetUnify.Match}) input))
+                  mode = clasetUnify.Match} searchBudget.free_charger
+                 input))
         val first = ref true
         fun next () =
-          (searchBudget.charge budget searchBudget.Candidate;
+          (#candidate meter ();
            if !first then (first := false; result) else NONE)
       in
         seq.fresult next
@@ -4489,13 +4500,13 @@ fun counted_alternative_rule_with theorem budget phase : aesopRule.rule =
 val counted_alternative_rule =
   counted_alternative_rule_with boolTheory.TRUTH
 
-fun counted_safe_source budget =
+fun counted_safe_source _ =
   search_source []
-    (fn _ => [counted_alternative_rule budget aesopRule.RSafe]) []
+    (fn _ => [counted_alternative_rule aesopRule.RSafe]) []
 
-fun counted_unsafe_source budget =
+fun counted_unsafe_source _ =
   search_source [] (fn _ => [])
-    [counted_alternative_rule budget (aesopRule.RUnsafe 50)]
+    [counted_alternative_rule (aesopRule.RUnsafe 50)]
 
 fun counted_resume make_source =
   let
@@ -4553,8 +4564,8 @@ fun resume_siblings phase =
          mode = clasetUnify.Match}
     val v = hd variables
     val reflexive = GEN v (REFL v)
-    fun make_source budget (input as {cgoal, ...}) =
-      let val closer = counted_alternative_rule_with reflexive budget phase
+    fun make_source _ (input as {cgoal, ...}) =
+      let val closer = counted_alternative_rule_with reflexive phase
       in
         if aconv (#w cgoal) target then search_source [] (K [opener]) [] input
         else
@@ -4567,14 +4578,16 @@ fun resume_siblings phase =
     val tree = new_tree clasetMeta.empty (tree_cgoal [] [] target) []
     val session = aesopSearch.new_budget_session budget
       {max_rapps = width + 1, max_depth = 3} make_source tree
+    (* The opener's introduction attempt and two pulls per closer. *)
+    val total = 2 * width + 1
     fun resume expected =
       case aesopSearch.resume_budget_session session of
           aesopSearch.ResumedYielded {kind = searchBudget.Candidate, usage, ...}
-            => expected < 2 * width andalso #candidates usage = expected andalso
+            => expected < total andalso #candidates usage = expected andalso
                (searchBudget.extend budget searchBudget.Candidate 1;
                 resume (expected + 1))
         | aesopSearch.ResumedFinished (aesopSearch.SearchProved proved) =>
-            expected = 2 * width andalso
+            expected = total andalso
             #candidates (searchBudget.usage budget) = expected andalso
             closes_goal (aesopSearch.REPLAY_TAC proved) ([], target)
         | _ => false
@@ -4763,14 +4776,16 @@ val _ =
          val seen = ref ([] : int list)
          val goal = ([boolSyntax.T], boolSyntax.T)
          val node = clasetGoal.from_goal goal
-         fun step ctxt input =
+         fun step ctxt _ input =
            (seen := Context.Data.get explicit_context_slot ctxt :: !seen;
             clasetStep.blast_assumption_step input)
          val rule : aesopRule.rule =
            {name = "contextual-engine", phase = aesopRule.RSafe,
             apply = aesopRule.ContextualStep step, once = false}
-         val first = aesopTree.rule_results_in first_context rule node
-         val second = aesopTree.rule_results_in second_context rule node
+         fun results ctxt =
+           aesopTree.rule_results_in ctxt searchBudget.free_charger rule node
+         val first = results first_context
+         val second = results second_context
          fun closes sequence =
            case seq.cases sequence of
                SOME (([_], next), _) =>
@@ -4840,7 +4855,7 @@ val _ =
 
 val _ =
   check
-    ("budgeted claset assembly charges an ordinary elimination major",
+    ("a claset elimination rule charges its major to the applying meter",
      fn () =>
        let
          val budget =
@@ -4848,7 +4863,7 @@ val _ =
              {candidates = SOME 0, applications = NONE,
               normalization = NONE}
          val rules =
-           aesopRule.claset_rules_with (SOME budget)
+           aesopRule.claset_rules_with NONE
              {ctxt = Context.snapshot (),
               claset = elim_dest_cs, mode = clasetUnify.Match,
               conclusion = elim_q, assumptions = [elim_p],
@@ -4865,6 +4880,7 @@ val _ =
                let
                  val cursor =
                    make_step (Context.snapshot ())
+                     (searchBudget.charger budget)
                      (clasetGoal.from_goal ([elim_p], elim_q), 1)
                  val stopped =
                    ((ignore (seq.cases cursor); false)
@@ -4880,6 +4896,100 @@ val _ =
                end
            | _ => false
        end)
+
+(* The candidates a session under an unbounded budget spends proving
+   [goal] with the [safe] and [unsafe] rules; NONE unless the session
+   proves the goal and the proof replays. *)
+fun session_candidates goal (safe, unsafe) =
+  let
+    val (assumptions, target) = goal
+    val budget = searchBudget.unbounded ()
+    val tree =
+      new_tree clasetMeta.empty (tree_cgoal [] assumptions target) []
+    val session =
+      aesopSearch.new_budget_session budget
+        {max_rapps = 10, max_depth = 10}
+        (fn _ => search_source [] (K safe) unsafe) tree
+  in
+    case aesopSearch.resume_budget_session session of
+        aesopSearch.ResumedFinished (aesopSearch.SearchProved proved) =>
+          if closes_goal (aesopSearch.REPLAY_TAC proved) goal then
+            SOME (#candidates (searchBudget.usage budget))
+          else NONE
+      | _ => NONE
+  end
+
+(* [rule] with every step applied free of charge, whatever it is given. *)
+fun uncharged ({name, phase, apply, once} : aesopRule.rule) : aesopRule.rule =
+  let
+    fun free step _ = step searchBudget.free_charger
+    val free_apply =
+      case apply of
+          aesopRule.EngineStep step => aesopRule.EngineStep (free step)
+        | aesopRule.ContextualStep step =>
+            aesopRule.ContextualStep (free o step)
+        | aesopRule.MultiStep steps =>
+            aesopRule.MultiStep (map (fn step => free o step) steps)
+        | rendered => rendered
+  in
+    {name = name, phase = phase, apply = free_apply, once = once}
+  end
+
+val charged_p = Term.mk_var ("charged_builder_p", Type.bool)
+val charged_q = Term.mk_var ("charged_builder_q", Type.bool)
+fun as_safe rule = ([rule], [])
+fun as_unsafe rule = ([], [rule])
+fun after_closers rule = (aesopRule.closers () @ [rule], [])
+val charged_forward_goal =
+  ([boolSyntax.mk_conj (charged_p, charged_q)], charged_p)
+
+(* A rule from each theorem builder, with a goal it closes and its place in
+   the rule set. *)
+val charged_builders =
+  [("apply_rule", ([], boolSyntax.T), as_safe,
+    aesopRule.apply_rule
+      {name = "charged-apply", phase = aesopRule.RSafe,
+       theorem = boolTheory.TRUTH, mode = clasetUnify.Match}),
+   ("constructors_rule", ([], boolSyntax.T), as_unsafe,
+    aesopRule.constructors_rule
+      {name = "charged-constructors", theorems = [boolTheory.TRUTH],
+       percent = NONE, mode = clasetUnify.Match}),
+   ("safe_constructors_rule", ([], boolSyntax.T), as_safe,
+    aesopRule.safe_constructors_rule
+      {name = "charged-safe-constructors", theorems = [boolTheory.TRUTH],
+       mode = clasetUnify.Match}),
+   ("cases_rule", ([boolSyntax.F], charged_p), as_safe,
+    aesopRule.cases_rule
+      {name = "charged-cases", phase = aesopRule.RSafe,
+       theorem = boolTheory.FALSITY, patterns = [],
+       mode = clasetUnify.Match}),
+   ("forward_rule", charged_forward_goal, after_closers,
+    aesopRule.forward_rule
+      {name = "charged-forward", phase = aesopRule.RSafe,
+       theorem = boolTheory.AND1_THM, immediate = 1,
+       mode = clasetUnify.Match}),
+   ("default_forward_rule", charged_forward_goal, after_closers,
+    aesopRule.default_forward_rule
+      {name = "charged-default-forward", phase = aesopRule.RSafe,
+       theorem = boolTheory.AND1_THM, mode = clasetUnify.Match})]
+
+val _ =
+  check
+    ("a budgeted session charges the rules of every theorem builder",
+     fn () =>
+       List.all
+         (fn (name, goal, place, rule) =>
+           case (session_candidates goal (place (uncharged rule)),
+                 session_candidates goal (place rule)) of
+               (SOME free, SOME charged) =>
+                 free < charged orelse
+                 (print (name ^ ": " ^ Int.toString free ^
+                         " candidates free, " ^ Int.toString charged ^
+                         " charged\n");
+                  false)
+             | _ => (print (name ^ ": the session did not prove\n");
+                     false))
+         charged_builders)
 
 val _ =
   check
@@ -5086,7 +5196,9 @@ fun skip_trace_of rule level =
       Lib.with_flag
         (Feedback.MESG_outstream, fn m => notices := m :: !notices)
         (fn () =>
-          seq.take 1 (aesopTree.rule_results_in ctxt rule node)) ()
+          seq.take 1
+            (aesopTree.rule_results_in ctxt searchBudget.free_charger rule
+               node)) ()
   in
     (rev (!notices), length results)
   end

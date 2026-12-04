@@ -2047,19 +2047,12 @@ fun direct_step results (node, pos) =
 val blast_assumption_step = direct_step unifying_assumption_results
 val blast_contradiction_step =
   direct_step unifying_contradiction_results
-fun rule_step level {theorem, elim, mode} =
+fun rule_step level {theorem, elim, mode} (meter : searchBudget.charger) =
   direct_step
-    (supplied_rule_results_with (fn () => ()) (level_note level)
+    (supplied_rule_results_with (#candidate meter) (level_note level)
       AllMajors FullPrefixes mode
       clasetLib.empty_cs {theorem = theorem, elim = elim})
-fun rule_step_budgeted level budget {theorem, elim, mode} =
-  direct_step
-    (supplied_rule_results_with
-      (fn () => searchBudget.charge budget searchBudget.Candidate)
-      (level_note level)
-      AllMajors FullPrefixes mode
-      clasetLib.empty_cs {theorem = theorem, elim = elim})
-fun forward_rule_step_with charge {theorem, immediate, mode} =
+fun forward_rule_step {theorem, immediate, mode} =
   let
     (* Canonicalizing here serves both the range check and every later
        application, so the rule is put in canonical form exactly once. *)
@@ -2074,16 +2067,11 @@ fun forward_rule_step_with charge {theorem, immediate, mode} =
         raise mk_HOL_ERR "clasetStep" "forward_rule_step"
           "the immediate-premise count is out of range"
   in
-    direct_step
-      (forward_rule_results charge mode
-        {source = theorem, prepared = prepared} count)
+    fn (meter : searchBudget.charger) =>
+      direct_step
+        (forward_rule_results (#candidate meter) mode
+          {source = theorem, prepared = prepared} count)
   end
-fun forward_rule_step specification =
-  forward_rule_step_with (fn () => ()) specification
-fun forward_rule_step_budgeted budget specification =
-  forward_rule_step_with
-    (fn () => searchBudget.charge budget searchBudget.Candidate)
-    specification
 type forward_cursor = (step_record * node) seq.seq
 datatype forward_scan =
     ForwardYield of

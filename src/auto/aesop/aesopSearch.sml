@@ -56,6 +56,10 @@ val postponed_percent = 90
 fun charge NONE _ = ()
   | charge (SOME budget) kind = searchBudget.charge budget kind
 
+(* The charger a search applies its rules with. *)
+fun meter_of NONE = searchBudget.free_charger
+  | meter_of (SOME budget) = searchBudget.charger budget
+
 fun cgoal_string ({params, asl, w} : cgoal) =
   let
     val parameters =
@@ -91,9 +95,10 @@ fun next_application alternatives =
   handle HOL_ERR _ => NONE
        | Match => NONE
 
-(* Engine and contextual steps do their own metering, if any; rendered
-   tactics and multi-step rules are charged here before each alternative
-   is forced, so a yield leaves the sequence at the same position. *)
+(* Engine and contextual steps charge the meter they are applied with;
+   rendered tactics and multi-step rules are charged here before each
+   alternative is forced, so a yield leaves the sequence at the same
+   position. *)
 fun charge_external_pull budget ({apply, ...} : aesopRule.rule) =
   case apply of
       aesopRule.EngineStep _ => ()
@@ -183,16 +188,16 @@ fun application_assigned goal node =
    For any other safe rule a second alternative is a genuine choice that
    the safe phase must not make, so such a rule applies only when it has
    exactly one. *)
-fun safe_alternatives ctxt budget (rule : aesopRule.rule) node =
+fun safe_alternatives ctxt budget meter (rule : aesopRule.rule) node =
   (* Delayed, so that a rule which raises while producing its sequence at
      all is caught by the walk over that sequence. *)
   if #once rule then
-    seq.delay (fn () => aesopTree.rule_results_in ctxt rule node)
+    seq.delay (fn () => aesopTree.rule_results_in ctxt meter rule node)
   else if not (Option.isSome budget) then
     (* One pull decides uniqueness when the scan cannot yield. *)
     seq.delay
       (fn () =>
-        case seq.cases (aesopTree.rule_results_in ctxt rule node) of
+        case seq.cases (aesopTree.rule_results_in ctxt meter rule node) of
             NONE => seq.empty
           | SOME (result, rest) =>
               (case seq.cases rest of
@@ -202,7 +207,7 @@ fun safe_alternatives ctxt budget (rule : aesopRule.rule) node =
     let
       val remaining =
         ref (seq.delay (fn () =>
-          aesopTree.rule_results_in ctxt rule node))
+          aesopTree.rule_results_in ctxt meter rule node))
       val first = ref (NONE :
         (clasetReplay.step_record list * clasetGoal.node) option)
       val decided = ref (NONE :
@@ -322,6 +327,7 @@ fun safe_phase ctxt level budget (cache : safe_scan_cache)
                     end
             end
     val node = #node scan
+    val meter = meter_of budget
     val has_dependencies =
       not (aesopTree.dependencies_empty (#deps goal))
     (* The tree is fixed for the whole scan, so its budget is decided once
@@ -351,7 +357,7 @@ fun safe_phase ctxt level budget (cache : safe_scan_cache)
                       #current scan :=
                         SOME
                           (rule,
-                           safe_alternatives ctxt budget rule node)
+                           safe_alternatives ctxt budget meter rule node)
                     else ();
                     next_candidate ()))
 
@@ -450,7 +456,7 @@ fun next_safe_with ctxt level include_irrelevant pop_goal
                   | SOME rules => #norm rules
             in
               case
-                aesopNorm.normalise_in ctxt budget
+                aesopNorm.normalise_in ctxt (meter_of budget)
                   {max_depth = max_depth, rules = norm_rules}
                   id remaining
               of
@@ -616,7 +622,7 @@ type scan_cache =
 fun empty_scan_cache () : scan_cache =
   {scans = ref Inttab.empty, active = ref NONE}
 
-fun new_unsafe_scan ctxt generation goal rule : unsafe_scan =
+fun new_unsafe_scan ctxt meter generation goal rule : unsafe_scan =
   let
     val node = aesopTree.child_node goal
   in
@@ -624,7 +630,7 @@ fun new_unsafe_scan ctxt generation goal rule : unsafe_scan =
      registry_generation = generation,
      remaining =
        ref (seq.delay (fn () =>
-         aesopTree.rule_results_in ctxt rule node)),
+         aesopTree.rule_results_in ctxt meter rule node)),
      reversed = ref []}
   end
 
@@ -674,7 +680,9 @@ fun resumable_unsafe_applications ctxt budget (cache : scan_cache) goal rule =
              (Inttab.lookup (!(#scans cache)) (#id goal)) of
           SOME saved => saved
         | NONE =>
-            let val fresh = new_unsafe_scan ctxt generation goal rule
+            let
+              val fresh =
+                new_unsafe_scan ctxt (meter_of budget) generation goal rule
             in
               #scans cache :=
                 Inttab.update (#id goal, fresh) (!(#scans cache));
@@ -693,7 +701,8 @@ fun unsafe_applications ctxt budget cache goal rule =
   case budget of
       NONE =>
         (finish_unsafe_scan NONE
-           (new_unsafe_scan ctxt (aesopRule.registry_generation ()) goal rule)
+           (new_unsafe_scan ctxt searchBudget.free_charger
+              (aesopRule.registry_generation ()) goal rule)
          handle HOL_ERR _ => []
               | Match => [])
     | SOME _ => resumable_unsafe_applications ctxt budget cache goal rule

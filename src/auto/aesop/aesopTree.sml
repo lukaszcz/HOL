@@ -414,11 +414,11 @@ fun rendered_results ctxt tactic node =
 (* One reading of a rule's alternatives for both engine phases: [aesopNorm]
    takes the unique one, the safe phase of [aesopSearch] commits to one and
    its unsafe phase installs them all. *)
-fun rule_results_in ctxt ({apply, ...} : rule) node =
+fun rule_results_in ctxt meter ({apply, ...} : rule) node =
   case apply of
-      aesopRule.EngineStep step => engine_results step node
+      aesopRule.EngineStep step => engine_results (step meter) node
     | aesopRule.ContextualStep make_step =>
-        seq.delay (fn () => engine_results (make_step ctxt) node)
+        seq.delay (fn () => engine_results (make_step ctxt meter) node)
     | aesopRule.RenderedTactic tactic =>
         rendered_results ctxt tactic node
     | aesopRule.MultiStep make_steps =>
@@ -426,11 +426,12 @@ fun rule_results_in ctxt ({apply, ...} : rule) node =
           (seq.fromList
             (map
               (fn make_step =>
-                seq.delay (fn () => engine_results (make_step ctxt) node))
+                seq.delay (fn () =>
+                  engine_results (make_step ctxt meter) node))
               make_steps))
 
-fun unique_rule_result_in ctxt rule node =
-  case seq.take 2 (rule_results_in ctxt rule node) of
+fun unique_rule_result_in ctxt meter rule node =
+  case seq.take 2 (rule_results_in ctxt meter rule node) of
       [result] => SOME result
     | _ => NONE
 

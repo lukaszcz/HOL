@@ -4084,7 +4084,8 @@ val _ =
            drain_exact
              (clasetStep.rule_step traceUtil.silent
                {theorem = theorem, elim = false,
-                mode = clasetUnify.Match} (input ()))
+                mode = clasetUnify.Match} searchBudget.free_charger
+               (input ()))
          val (ordinary_children, ordinary_validation) =
            clasetReplay.RULE_TAC
               {theorem = SPEC target theorem, elim = false,
@@ -4126,7 +4127,7 @@ val _ =
            drain_exact
              (clasetStep.rule_step traceUtil.silent
                {theorem = theorem, elim = elim,
-                mode = clasetUnify.Unify}
+                mode = clasetUnify.Unify} searchBudget.free_charger
                (clasetGoal.from_goal goal, 1))
          fun blast theorem elim goal =
            drain_exact
@@ -4285,7 +4286,7 @@ fun forward_alternatives assumptions =
       drain_exact
         (clasetStep.forward_rule_step
           {theorem = forward_reach_rule, immediate = NONE,
-           mode = clasetUnify.Match}
+           mode = clasetUnify.Match} searchBudget.free_charger
           (clasetGoal.from_goal goal, 1))
     fun added (record, node) =
       case rendered_goals node of
@@ -4357,9 +4358,10 @@ val _ =
          val node = clasetGoal.from_goal
            (assumptions, forward_goal_target)
          fun step budget =
-           clasetStep.forward_rule_step_budgeted budget
+           clasetStep.forward_rule_step
              {theorem = forward_reach_rule, immediate = NONE,
-              mode = clasetUnify.Match} (node, 1)
+              mode = clasetUnify.Match} (searchBudget.charger budget)
+             (node, 1)
          val limited =
            searchBudget.create
              {candidates = SOME 0, applications = NONE,
@@ -4396,15 +4398,17 @@ val _ =
              {candidates = SOME 1, applications = NONE,
               normalization = NONE}
          val cursor =
-           clasetStep.forward_rule_step_budgeted budget
+           clasetStep.forward_rule_step
              {theorem = forward_reach_rule, immediate = NONE,
-              mode = clasetUnify.Match} (node, 1)
+              mode = clasetUnify.Match} (searchBudget.charger budget)
+             (node, 1)
          val reference_budget = searchBudget.unbounded ()
          val reference =
            drain_exact
-             (clasetStep.forward_rule_step_budgeted reference_budget
+             (clasetStep.forward_rule_step
                {theorem = forward_reach_rule, immediate = NONE,
-                mode = clasetUnify.Match} (node, 1))
+                mode = clasetUnify.Match}
+               (searchBudget.charger reference_budget) (node, 1))
          val initial_cutoff =
            case clasetStep.next_forward cursor of
                clasetStep.ForwardScanLimit
@@ -4481,9 +4485,10 @@ val _ =
          val goal = (assumptions, forward_goal_target)
          val node = clasetGoal.from_goal goal
          fun scan budget =
-           clasetStep.forward_rule_step_budgeted budget
+           clasetStep.forward_rule_step
              {theorem = forward_product_rule, immediate = NONE,
-              mode = clasetUnify.Match} (node, 1)
+              mode = clasetUnify.Match} (searchBudget.charger budget)
+             (node, 1)
          val small =
            searchBudget.create
              {candidates = SOME 3, applications = NONE,
@@ -4584,7 +4589,8 @@ val _ =
              drain_exact
                (clasetStep.forward_rule_step
                  {theorem = theorem, immediate = NONE,
-                  mode = clasetUnify.Unify} (node, 1))
+                  mode = clasetUnify.Unify} searchBudget.free_charger
+                 (node, 1))
            end
          fun results assumptions = results_for rule assumptions
          val plain = results premise

@@ -69,18 +69,18 @@ fun new_binding created parent child =
 (* Normalisation rewrites a goal in place, so a norm rule must be
    deterministic and must not split the goal.  A [MultiStep] rule is a
    choice between its steps by construction, so it never normalises. *)
-fun raw_application ctxt (rule : rule) node =
+fun raw_application ctxt meter (rule : rule) node =
   case #apply rule of
       aesopRule.MultiStep _ => Inapplicable
     | _ =>
-        (case aesopTree.unique_rule_result_in ctxt rule node of
+        (case aesopTree.unique_rule_result_in ctxt meter rule node of
              SOME ([record], next) =>
                if clasetGoal.goal_count next > 1 then Inapplicable
                else Applied {record = record, node = next}
            | _ => Inapplicable)
 
-fun application ctxt rule node =
-  case raw_application ctxt rule node of
+fun application ctxt meter rule node =
+  case raw_application ctxt meter rule node of
       Inapplicable => Inapplicable
     | Applied {record, node = next} =>
         if
@@ -111,7 +111,8 @@ fun finish id reversed_records iterations node tree =
         raise ERR "finish" "a norm chain retained more than one goal"
   end
 
-fun normalise_in ctxt budget {max_depth, rules} id tree =
+fun normalise_in ctxt (meter : searchBudget.charger) {max_depth, rules} id
+      tree =
   if max_depth < 0 then
     raise ERR "normalise" "max_depth must not be negative"
   else
@@ -126,11 +127,8 @@ fun normalise_in ctxt budget {max_depth, rules} id tree =
           fun scan reversed_records iterations node [] =
                 finish id reversed_records iterations node tree
             | scan reversed_records iterations node (rule :: rest) =
-                (Option.app
-                   (fn meter =>
-                     searchBudget.charge meter searchBudget.Normalization)
-                   budget;
-                 case application ctxt rule node of
+                (#normalization meter ();
+                 case application ctxt meter rule node of
                      Inapplicable =>
                        scan reversed_records iterations node rest
                    | Applied {record, node = next} =>

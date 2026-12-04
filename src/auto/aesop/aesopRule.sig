@@ -9,11 +9,18 @@ sig
     | RSafe
     | RUnsafe of int
 
+  (* A step is applied with the charger of the search applying it: a
+     budgeted session's budget, [searchBudget.free_charger] otherwise.
+     The steps the theorem builders and claset declarations make charge
+     it a Candidate per introduction or elimination-major attempt and per
+     forward premise scan (src/auto/RESOURCE_BUDGETS.md). *)
   datatype rapply =
-      EngineStep of clasetStep.step
-    | ContextualStep of Context.t -> clasetStep.step
+      EngineStep of searchBudget.charger -> clasetStep.step
+    | ContextualStep of
+        Context.t -> searchBudget.charger -> clasetStep.step
     | RenderedTactic of NTactical.ntactic
-    | MultiStep of (Context.t -> clasetStep.step) list
+    | MultiStep of
+        (Context.t -> searchBudget.charger -> clasetStep.step) list
 
   type rule =
     {name : string, phase : rphase, apply : rapply, once : bool}
@@ -123,8 +130,8 @@ sig
 
   (* Explicit-context callers have already assembled their invocation
      simpset.  This form preserves that simpset and forwards only the
-     generic simplifier controls to the built-in normalisation rule.  The
-     claset rules charge [budget] when one is given. *)
+     generic simplifier controls to the built-in normalisation rule.
+     Candidate retrieval charges [budget] when one is given. *)
   val claset_rules_with :
     searchBudget.budget option ->
     {ctxt : Context.t,

@@ -63,10 +63,14 @@ sig
      never pays for it.  Not memoised -- each application recomputes. *)
   val search_in :
     Context.t -> aesop_config -> rule_source -> tree -> search_outcome
-  (* A candidate yield retains the goal/rule generation and the next
-     unexamined alternative: extend the same budget, then resume this
-     session.  Any other limit is terminal.  A change to the registered
-     tactic rules restarts the search, keeping the budget. *)
+  (* The session applies every rule with the budget's charger, and the
+     rule source receives the budget to charge its own work, such as
+     candidate retrieval.  An unbudgeted search applies its rules with
+     [searchBudget.free_charger].  A candidate yield retains the goal/rule
+     generation and the next unexamined alternative: extend the same
+     budget, then resume this session.  Any other limit is terminal.  A
+     change to the registered tactic rules restarts the search, keeping
+     the budget. *)
   val new_budget_session :
     searchBudget.budget -> aesop_config ->
     (searchBudget.budget -> rule_source) -> tree -> budget_session

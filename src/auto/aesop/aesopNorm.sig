@@ -12,8 +12,9 @@ sig
   (* Successful rules are counted against [max_depth].  The fixpoint is
      installed atomically; an iteration-limit result retains the input tree
      so callers can stop the branch without exposing a partial norm chain.
-     Each rule attempt is charged to the budget, when one is given. *)
+     Each rule attempt is charged to [meter] as Normalization, and the
+     rule's steps are applied with it. *)
   val normalise_in :
-    Context.t -> searchBudget.budget option ->
+    Context.t -> searchBudget.charger ->
     {max_depth : int, rules : rule list} -> gid -> tree -> outcome
 end

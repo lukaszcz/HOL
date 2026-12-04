@@ -61,15 +61,14 @@ sig
   (* Wrapper-free application of one supplied rule through the ordinary
      child policy.  Each sequence result is one application alternative.
      In Match mode a rule that would leave premise variables unfixed is
-     refused; the refusal is traced at the given level, at threshold 1. *)
+     refused; the refusal is traced at the given level, at threshold 1.
+     The step charges the charger a Candidate before each introduction
+     or elimination-major attempt; the lazy sequence keeps the unexamined
+     attempt on a budget cutoff. *)
   val rule_step :
     traceUtil.level ->
-    {theorem : thm, elim : bool, mode : clasetUnify.mode} -> step
-  (* Charge before each introduction or elimination-major attempt.  The
-     lazy sequence keeps the unexamined attempt on a budget cutoff. *)
-  val rule_step_budgeted :
-    traceUtil.level -> searchBudget.budget ->
-    {theorem : thm, elim : bool, mode : clasetUnify.mode} -> step
+    {theorem : thm, elim : bool, mode : clasetUnify.mode} ->
+    searchBudget.charger -> step
 
   (* Engine-native forward application.  The first [immediate] premises are
      discharged from assumptions without consuming them; the residual
@@ -79,17 +78,12 @@ sig
      combination of assumptions that discharges the immediate premises is
      an alternative, except that no result adds an assumption the goal
      already has, or one an earlier result added with the same bindings
-     of existing metavariables. *)
+     of existing metavariables.  The step charges the charger a Candidate
+     before each premise/major examination and each raw result
+     inspection; LimitReached propagates to the caller. *)
   val forward_rule_step :
     {theorem : thm, immediate : int option,
-     mode : clasetUnify.mode} -> step
-  (* The budgeted form charges each premise/major examination and each
-     raw result inspection before work.  LimitReached propagates to the
-     caller; [forward_rule_step] charges nothing. *)
-  val forward_rule_step_budgeted :
-    searchBudget.budget ->
-    {theorem : thm, immediate : int option,
-     mode : clasetUnify.mode} -> step
+     mode : clasetUnify.mode} -> searchBudget.charger -> step
 
   type forward_cursor = (step_record * node) seq.seq
   datatype forward_scan =

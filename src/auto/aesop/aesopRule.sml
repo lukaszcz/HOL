@@ -8,11 +8,11 @@ datatype rphase =
   | RSafe
   | RUnsafe of int
 
-  datatype rapply =
-    EngineStep of clasetStep.step
-  | ContextualStep of Context.t -> clasetStep.step
+datatype rapply =
+    EngineStep of searchBudget.charger -> clasetStep.step
+  | ContextualStep of Context.t -> searchBudget.charger -> clasetStep.step
   | RenderedTactic of NTactical.ntactic
-  | MultiStep of (Context.t -> clasetStep.step) list
+  | MultiStep of (Context.t -> searchBudget.charger -> clasetStep.step) list
 
 datatype tactic_index =
     TargetPattern of term
@@ -55,13 +55,16 @@ fun phase_of_spec ({kind, safe, prio} : clasetRules.rulespec) =
    context the step runs in. *)
 fun aesop_level ctxt = traceUtil.level_of aesopData.tracer ctxt
 
+(* A supplied theorem's step in [ctxt], charging the meter it is applied
+   with. *)
+fun supplied_step specification ctxt =
+  clasetStep.rule_step (aesop_level ctxt) specification
+
 fun apply_rule {name, phase, theorem, mode} : rule =
   {name = name, phase = phase,
    apply =
      ContextualStep
-       (fn ctxt =>
-         clasetStep.rule_step (aesop_level ctxt)
-           {theorem = theorem, elim = false, mode = mode}),
+       (supplied_step {theorem = theorem, elim = false, mode = mode}),
    once = false}
 
 fun constructors_rule_with phase function_name
@@ -73,9 +76,8 @@ fun constructors_rule_with phase function_name
      apply =
        MultiStep
          (map
-           (fn theorem => fn ctxt =>
-             clasetStep.rule_step (aesop_level ctxt)
-               {theorem = theorem, elim = false, mode = mode})
+           (fn theorem =>
+             supplied_step {theorem = theorem, elim = false, mode = mode})
            theorems),
      once = false}
 
@@ -91,28 +93,22 @@ fun safe_constructors_rule {name, theorems, mode} =
   constructors_rule_with RSafe "safe_constructors_rule"
     {name = name, theorems = theorems, mode = mode}
 
-(* The engine step, charging [budget] when one is given. *)
-fun metered_step unmetered _ NONE = unmetered
-  | metered_step _ metered (SOME meter) = metered meter
-
-fun forward_rule_with budget immediate
-    {name, phase, theorem, mode} : rule =
+fun forward_rule_with immediate {name, phase, theorem, mode} : rule =
   {name = name, phase = phase,
    apply =
      EngineStep
-       (metered_step clasetStep.forward_rule_step
-          clasetStep.forward_rule_step_budgeted budget
+       (clasetStep.forward_rule_step
           {theorem = theorem, immediate = immediate, mode = mode}),
    once = true}
 
 fun forward_rule {name, phase, theorem, immediate, mode} =
-  forward_rule_with NONE (SOME immediate)
+  forward_rule_with (SOME immediate)
     {name = name, phase = phase, theorem = theorem, mode = mode}
 
 (* The step canonicalizes the theorem once for all of its applications and
    takes every premise of that canonical rule when asked for NONE, so the
    all-immediate default costs no canonicalization here. *)
-val default_forward_rule = forward_rule_with NONE NONE
+val default_forward_rule = forward_rule_with NONE
 
 fun forward_duplicate store previous candidate =
   let
@@ -165,11 +161,10 @@ fun cases_rule {name, phase, theorem, patterns, mode} : rule =
   {name = name, phase = phase,
    apply =
      ContextualStep
-       (fn ctxt =>
+       (fn ctxt => fn meter =>
          gated_engine_step patterns
-           (fn input =>
-             clasetStep.rule_step (aesop_level ctxt)
-               {theorem = theorem, elim = true, mode = mode} input)),
+           (supplied_step {theorem = theorem, elim = true, mode = mode}
+              ctxt meter)),
    once = false}
 
 fun goal_matches_index NONE _ = true
@@ -374,13 +369,13 @@ fun simp_rule arguments =
 
 fun norm_builtins_with simp : rule list =
   [{name = "disch", phase = RNorm 0,
-    apply = ContextualStep clasetStep.blast_disch_step_in,
+    apply = ContextualStep (K o clasetStep.blast_disch_step_in),
     once = false},
    {name = "gen", phase = RNorm 0,
-    apply = ContextualStep clasetStep.blast_gen_step_in,
+    apply = ContextualStep (K o clasetStep.blast_gen_step_in),
     once = false},
    {name = "hyp-subst", phase = RNorm 0,
-    apply = ContextualStep clasetStep.blast_hyp_subst_step_in,
+    apply = ContextualStep (K o clasetStep.blast_hyp_subst_step_in),
     once = false},
    simp]
 
@@ -388,10 +383,10 @@ fun norm_builtins simp_args = norm_builtins_with (simp_rule simp_args)
 
 fun closers () : rule list =
   [{name = "assumption", phase = RSafe,
-    apply = EngineStep clasetStep.blast_assumption_step,
+    apply = EngineStep (K clasetStep.blast_assumption_step),
     once = false},
    {name = "contradiction", phase = RSafe,
-    apply = EngineStep clasetStep.blast_contradiction_step,
+    apply = EngineStep (K clasetStep.blast_contradiction_step),
     once = false}]
 
 fun safe_rules
@@ -451,7 +446,7 @@ fun candidate_declarations budget claset conclusion assumptions qvars =
 
 fun canonical_source ({info, ...} : candidate) = #1 (#rl info)
 
-fun declaration_rule budget mode
+fun declaration_rule mode
       (candidate as {spec, name, thm, ...} : candidate) : rule =
   let
     val kind = #kind spec
@@ -459,24 +454,17 @@ fun declaration_rule budget mode
       kind = clasetRules.Elim orelse kind = clasetRules.Dest
   in
     if kind = clasetRules.Forward then
-      forward_rule_with budget NONE
+      forward_rule_with NONE
         {name = name, phase = phase_of_spec spec,
          theorem = thm, mode = mode}
     else
-      let val source = canonical_source candidate
-      in
-        {name = name, phase = phase_of_spec spec,
-         apply =
-           ContextualStep
-             (fn ctxt =>
-               let val level = aesop_level ctxt
-               in
-                 metered_step (clasetStep.rule_step level)
-                   (clasetStep.rule_step_budgeted level) budget
-                   {theorem = source, elim = elim, mode = mode}
-               end),
-         once = false}
-      end
+      {name = name, phase = phase_of_spec spec,
+       apply =
+         ContextualStep
+           (supplied_step
+             {theorem = canonical_source candidate, elim = elim,
+              mode = mode}),
+       once = false}
   end
 
 fun declaration_classes candidates =
@@ -531,12 +519,12 @@ fun claset_rules_core
       candidate_declarations budget claset conclusion assumptions qvars
     val (safe0_candidates, safep_candidates, forward_candidates,
          unsafe_candidates) = declaration_classes candidates
-    val safe0 = map (declaration_rule budget mode) safe0_candidates
-    val safep = map (declaration_rule budget mode) safep_candidates
-    val forwards = map (declaration_rule budget mode) forward_candidates
-    val unsafe_claset = map (declaration_rule budget mode) unsafe_candidates
+    val safe0 = map (declaration_rule mode) safe0_candidates
+    val safep = map (declaration_rule mode) safep_candidates
+    val forwards = map (declaration_rule mode) forward_candidates
+    val unsafe_claset = map (declaration_rule mode) unsafe_candidates
     val norm_declarations =
-      map (declaration_rule budget clasetUnify.Match)
+      map (declaration_rule clasetUnify.Match)
         (clasetLib.norm_rules claset)
     val splits = split_rules ctxt
     val (norm_tactics, safe_tactics, unsafe_tactics) =
