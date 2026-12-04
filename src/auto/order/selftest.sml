@@ -784,6 +784,29 @@ val _ =
          end)
   end
 
+(* A goal ORDER_TAC does not prove makes the tactic itself fail, so
+   tacticals that recover from a failing tactic see the failure. *)
+val unproved_order_goal : goal =
+  ([], ``!R a b c. relation$transitive R ==> R a b ==> R b c ==> R c a``)
+
+val _ =
+  check
+    ("ORDER_TAC fails when applied to a goal it does not prove",
+     fn () =>
+       (ignore (ORDER_TAC [] unproved_order_goal (Context.snapshot ()));
+        false)
+       handle Feedback.HOL_ERR _ => true)
+
+val _ =
+  check
+    ("ORDER_TAC [] ORELSE ALL_TAC leaves an unproved goal unchanged",
+     fn () =>
+       case Tactical.VALID (Tactical.ORELSE (ORDER_TAC [], Tactical.ALL_TAC))
+              unproved_order_goal (Context.snapshot ()) of
+           ([(asl, w)], _) =>
+             null asl andalso Term.aconv w (#2 unproved_order_goal)
+         | _ => false)
+
 val _ =
   check
     ("ORDER_TAC uses supplied edges with their theorem support",
@@ -814,9 +837,7 @@ val _ =
                     Tactical.VALID (ORDER_TAC facts) goal
                       (Context.snapshot()))
                   (assumptions, edge a c) of
-               SOME ([], validation) =>
-                 (SOME (validation [])
-                    handle Feedback.HOL_ERR _ => NONE)
+               SOME ([], validation) => SOME (validation [])
              | _ => NONE
          val supported =
            closes supplied [order_axiom, first_support, second_support]

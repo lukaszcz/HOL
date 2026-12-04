@@ -156,8 +156,9 @@ fun order_fact_views (goal as (asl, w)) theorems =
 fun solve theorems (goal as (asl, w)) _ =
   let
     val facts = List.map ASSUME asl @ order_fact_views goal theorems
+    val theorem = orderSolve.prove_with facts w
   in
-    ([], fn _ => orderSolve.prove_with facts w)
+    ([], fn _ => theorem)
   end
 
 fun ORDER_TAC theorems =
@@ -165,13 +166,10 @@ fun ORDER_TAC theorems =
   REPEAT (DISCH_THEN STRIP_ASSUME_TAC) THEN
   solve theorems
 
+(* ORDER_TAC either proves the goal or raises, so it leaves no goals. *)
 fun ORDER_PROVE tm =
-  let
-    val (goals, validation) = ORDER_TAC [] ([], tm) (Context.snapshot())
-  in
-    if null goals then validation []
-    else raise ERR "ORDER_PROVE" "unsolved goals"
-  end
+  let val (_, validation) = ORDER_TAC [] ([], tm) (Context.snapshot())
+  in validation [] end
 
 fun ORDER_CONV tm = EQT_INTRO (ORDER_PROVE tm)
 
