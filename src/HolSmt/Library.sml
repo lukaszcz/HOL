@@ -539,6 +539,29 @@ struct
            tags_to_string axioms ^ "; theorem: " ^ thm_to_string thm)
     end
 
+  (* A universal law, specialised once to fresh variables, for
+     [law_specl]. *)
+  fun specialised_law law =
+    let
+      val variables = List.map (Term.genvar o Term.type_of)
+        (#1 (boolSyntax.strip_forall (Thm.concl law)))
+    in (variables, Drule.SPECL variables law) end
+
+  (* Drule.ISPECL operands law, as one INST: each SPEC rebuilds the body,
+     copying the operands earlier SPECs put there. *)
+  fun law_specl (variables, law) operands =
+    let
+      val (types, _) = ListPair.foldl
+        (fn (variable, operand, theta) => Type.raw_match_type
+          (Term.type_of variable) (Term.type_of operand) theta)
+        ([], []) (variables, operands)
+    in
+      Thm.INST (ListPair.map (fn (variable, operand) =>
+          {redex = Term.inst types variable, residue = operand})
+        (variables, operands))
+        (Thm.INST_TYPE types law)
+    end
+
   (* `is_def_oriented` must return false when:
      1. `lhs` is not a variable in `var_set` but `rhs` is, or
      2. `lhs` and `rhs` are both variables in `var_set` but `rhs` is smaller

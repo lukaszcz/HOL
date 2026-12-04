@@ -954,6 +954,8 @@ local
        (!(cpc_fp_private_identity_index ()),(term,observe)))
   fun is_cpc_fp_private_marker term =
     is_cpc_fp_private_marker_observed no_private_identity_observation term
+  fun cpc_fp_private_markers_registered () =
+    not (HOLset.isEmpty (!(cpc_fp_private_identity_index ())))
 
   fun cpc_fp_private_bindings () = !(cpc_fp_private_bindings_ref ())
   fun cpc_fp_private_unbound_markers () =
@@ -1396,20 +1398,31 @@ local
     | _ => cpc_skolem_error "cpc_purify_parsefn"
         "malformed @purify application"
 
+  (* @name. ~(left name = right name), the witness of a function
+     disequality.  Substituting the operands into a small template keeps
+     them shared: binding the variable in the built body (mk_abs) would copy
+     them. *)
+  fun cpc_deq_diff name left right =
+    let
+      val function_type = Term.type_of left
+      val variable = Term.mk_var (name, #1 (Type.dom_rng function_type))
+      val f = Term.genvar function_type
+      val g = Term.genvar function_type
+    in
+      Term.subst [{redex = f, residue = left}, {redex = g, residue = right}]
+        (boolSyntax.mk_select (variable, boolSyntax.mk_neg
+          (boolSyntax.mk_eq (Term.mk_comb (f, variable),
+            Term.mk_comb (g, variable)))))
+    end
+
   fun cpc_array_deq_diff_parsefn token indices args =
     case (token, indices,
         cpc_exact_args "cpc_array_deq_diff_parsefn" 2 args) of
       ("@array_deq_diff", [], [left, right]) =>
         let
-          val (index, _) = cpc_function_types token left
+          val _ = cpc_function_types token left
           val _ = cpc_expect_same token left right
-          val variable = Term.variant (Term.all_varsl [left, right])
-            (Term.mk_var ("array_deq_diff_x", index))
-        in
-          boolSyntax.mk_select (variable, boolSyntax.mk_neg
-            (boolSyntax.mk_eq (Term.mk_comb (left, variable),
-              Term.mk_comb (right, variable))))
-        end
+        in cpc_deq_diff "array_deq_diff_x" left right end
     | _ => cpc_skolem_error "cpc_array_deq_diff_parsefn"
         "malformed @array_deq_diff application"
 
@@ -1462,17 +1475,11 @@ local
     case (token, indices, cpc_exact_args "cpc_sets_deq_diff_parsefn" 2 args) of
       ("@sets_deq_diff", [], [left, right]) =>
         let
-          val (element, range) = cpc_function_types token left
+          val (_, range) = cpc_function_types token left
           val _ = cpc_expect_type token Type.bool
             (Term.mk_var ("set_range", range))
           val _ = cpc_expect_same token left right
-          val variable = Term.variant (Term.all_varsl [left, right])
-            (Term.mk_var ("sets_deq_diff_x", element))
-        in
-          boolSyntax.mk_select (variable, boolSyntax.mk_neg
-            (boolSyntax.mk_eq (Term.mk_comb (left, variable),
-              Term.mk_comb (right, variable))))
-        end
+        in cpc_deq_diff "sets_deq_diff_x" left right end
     | _ => cpc_skolem_error "cpc_sets_deq_diff_parsefn"
         "malformed @sets_deq_diff application"
 
@@ -1506,19 +1513,13 @@ local
       case (token, args) of
         ("@bags_deq_diff", [left, right]) =>
           let
-            val element = cpc_bag_element token left
+            val _ = cpc_bag_element token left
             val _ =
               if Type.compare (Term.type_of left, Term.type_of right) = EQUAL
               then ()
               else cpc_skolem_error token
                 "expected two Bags of the same type"
-            val variable = Term.variant (Term.all_varsl [left, right])
-              (Term.mk_var ("bags_deq_diff_x", element))
-          in
-            boolSyntax.mk_select (variable, boolSyntax.mk_neg
-              (boolSyntax.mk_eq (Term.mk_comb (left, variable),
-                Term.mk_comb (right, variable))))
-          end
+          in cpc_deq_diff "bags_deq_diff_x" left right end
       | ("@tables_group_part", [table]) =>
           let
             val bag_ty = cpc_bag_element token table
@@ -4240,6 +4241,7 @@ in
   val with_cpc_fp_private_proof = with_cpc_fp_private_proof
   val with_cpc_fp_private_source_terms = with_cpc_fp_private_source_terms
   val is_cpc_fp_private_marker = is_cpc_fp_private_marker
+  val cpc_fp_private_markers_registered = cpc_fp_private_markers_registered
   val is_cpc_fp_private_marker_observed =
     is_cpc_fp_private_marker_observed
   val cpc_fp_private_unbound_markers = cpc_fp_private_unbound_markers

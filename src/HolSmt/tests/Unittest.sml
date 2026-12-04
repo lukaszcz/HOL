@@ -17349,6 +17349,18 @@ let
   val abs_two = intSyntax.mk_absval ``2i``
   val abs_eq = CPC_ProofReplay.replay_arith_abs_eq_for_test [a, b]
   val abs_gt = CPC_ProofReplay.replay_arith_abs_int_gt_for_test [a, b]
+  (* real sides: open compound, closed literals, and equal copies *)
+  val real_abs_cases =
+    [(``u + 1r``, ``v:real``), (``5r / 2``, ``7r / 2``),
+     (``u + 1r``, ``u + 1r``)]
+  fun check_real_abs_eq (left, right) =
+    assert (Thm.concl (CPC_ProofReplay.replay_arith_abs_eq_for_test
+        [left, right]) ~~ boolSyntax.mk_eq
+      (boolSyntax.mk_eq
+         (realSyntax.mk_absval left, realSyntax.mk_absval right),
+       boolSyntax.mk_disj (boolSyntax.mk_eq (left, right),
+         boolSyntax.mk_eq (left, realSyntax.mk_negated right))),
+      "real arith-abs-eq replay produced the wrong conclusion")
   val abs_gt_target = boolSyntax.mk_eq
     (intSyntax.mk_greater (abs_a, abs_b),
      boolSyntax.mk_cond
@@ -17402,6 +17414,7 @@ in
   List.app check_reduction reductions;
   List.app check_eval eval_cases;
   List.app check_cnf_ite cnf_ite_cases;
+  List.app check_real_abs_eq real_abs_cases;
   assert (Thm.concl abs_eq ~~ boolSyntax.mk_eq
       (boolSyntax.mk_eq (abs_a, abs_b),
        boolSyntax.mk_disj (boolSyntax.mk_eq (a, b),
@@ -18924,25 +18937,47 @@ in
     (assumptions, boolSyntax.F, proof))
 end
 
+(* Operands of sharing depth 300 for the tests below: @name(i+1) is
+   [step] of @namei, which it uses twice, so an operand unfolds to about
+   2^300 nodes and a procedure that walks it as a tree does not finish. *)
+val shared_operand_depth = 300
+fun shared_operand_chain step name leaf = String.concat
+  (("(define @" ^ name ^ "0 () " ^ leaf ^ ")") ::
+   List.tabulate (shared_operand_depth, fn i =>
+     "(define @" ^ name ^ Int.toString (i + 1) ^ " () " ^
+     step ("@" ^ name ^ Int.toString i) ^ ")"))
+fun shared_operand name = "@" ^ name ^ Int.toString shared_operand_depth
+
+(* A refutation over shared operands replays within ten seconds to F,
+   with exactly its assumptions as hypotheses and no oracle. *)
+fun check_shared_operand_refutation label body =
+let
+  val (assumptions, theorem) =
+    Timeout.apply (Time.fromSeconds 10) check_cpc_refutation body
+    handle Timeout.TIMEOUT _ => die ("FAIL: " ^ label ^
+      " did not terminate")
+  fun member hyps term = List.exists (fn hyp => hyp ~~ term) hyps
+in
+  assert_concl_alpha (label, theorem, boolSyntax.F);
+  assert (List.length (Thm.hyp theorem) = List.length assumptions
+      andalso List.all (member assumptions) (Thm.hyp theorem),
+    label ^ " changed its hypotheses");
+  check_oracle_tags label theorem
+end
+
 (* One step of each Boolean rule that instantiates its schema, on
-   operands of sharing depth 300: @x(i+1) = (ite @xi q (not @xi)), so an
-   operand unfolds to about 2^300 nodes and a procedure that walks it as
-   a tree does not finish.  Each step declares its conclusion, which
-   replay checks exactly, and contra closes it against the assumed
-   negation (of the X that contra exposes from a result X = true). *)
+   operands @x(i+1) = (ite @xi q (not @xi)).  Each step declares its
+   conclusion, which replay checks exactly, and contra closes it against
+   the assumed negation (of the X that contra exposes from a result
+   X = true). *)
 fun cpc_shared_operand_boolean_schemas () =
 let
-  val depth = 300
-  fun chain name leaf = String.concat
-    (("(define @" ^ name ^ "0 () " ^ leaf ^ ")") ::
-     List.tabulate (depth, fn i =>
-       "(define @" ^ name ^ Int.toString (i + 1) ^ " () (ite @" ^ name ^
-       Int.toString i ^ " q (not @" ^ name ^ Int.toString i ^ ")))"))
+  fun chain name leaf = shared_operand_chain
+    (fn t => "(ite " ^ t ^ " q (not " ^ t ^ "))") name leaf
   val chains = chain "e" "p" ^ chain "f" "p2" ^ chain "g" "p3"
-  fun operand name = "@" ^ name ^ Int.toString depth
-  val e = operand "e"
-  val f = operand "f"
-  val g = operand "g"
+  val e = shared_operand "e"
+  val f = shared_operand "f"
+  val g = shared_operand "g"
   fun app operator operands =
     "(" ^ String.concatWith " " (operator :: operands) ^ ")"
   fun neg t = app "not" [t]
@@ -18959,20 +18994,10 @@ let
         (case premise of NONE => "" | SOME _ => " :premises (@a)") ^
         (if null args then ""
          else " :args (" ^ String.concatWith " " args ^ ")") ^ ")"
-      val body = chains ^ premise_text ^
-        "(assume @neg " ^ neg closing ^ ")" ^ step ^
-        "(step @z false :rule contra :premises (@r @neg))"
-      val (assumptions, theorem) =
-        Timeout.apply (Time.fromSeconds 10) check_cpc_refutation body
-        handle Timeout.TIMEOUT _ => die ("FAIL: " ^ label ^
-          " did not terminate")
-      fun member hyps term = List.exists (fn hyp => hyp ~~ term) hyps
     in
-      assert_concl_alpha (label, theorem, boolSyntax.F);
-      assert (List.length (Thm.hyp theorem) = List.length assumptions
-          andalso List.all (member assumptions) (Thm.hyp theorem),
-        label ^ " changed its hypotheses");
-      check_oracle_tags label theorem
+      check_shared_operand_refutation label (chains ^ premise_text ^
+        "(assume @neg " ^ neg closing ^ ")" ^ step ^
+        "(step @z false :rule contra :premises (@r @neg))")
     end
   fun rewrite rule args conclusion = (rule, NONE, args, conclusion, conclusion)
   fun consequence rule premise conclusion =
@@ -19027,7 +19052,174 @@ in
     consequence "ite_elim2" ite (app "or" [e, g]),
     consequence "not_ite_elim1" (neg ite) (app "or" [neg e, neg f]),
     consequence "not_ite_elim2" (neg ite) (app "or" [e, neg g]),
-    consequence "implies_elim" imp (app "or" [neg e, f])]
+    consequence "implies_elim" imp (app "or" [neg e, f]),
+    ("ite-neg-branch", SOME (eq (neg g, e)), [f, e, g],
+     eq (app "ite" [f, e, g], eq (f, e)), eq (app "ite" [f, e, g], eq (f, e)))]
+end
+
+(* One step of each theory rule that instantiates a law, on shared
+   integer, real, word, string and regular-language operands; as above,
+   contra closes each step against the negation of its conclusion, which
+   every step but the last two declares. *)
+fun cpc_shared_operand_theory_schemas () =
+let
+  fun chain operation name leaf = shared_operand_chain
+    (fn t => "(ite p " ^ t ^ " " ^ operation t ^ ")") name leaf
+  val chains = String.concat [
+    "(declare-const a Int)(declare-const b Int)(declare-const c Int)",
+    "(declare-const u Real)(declare-const r Bool)",
+    "(declare-const x (_ BitVec 8))(declare-const arr (Array Int Int))",
+    "(declare-const st String)",
+    chain (fn t => "(+ " ^ t ^ " 1)") "n" "a",
+    chain (fn t => "(+ " ^ t ^ " 1)") "m" "b",
+    chain (fn t => "(+ " ^ t ^ " 1.0)") "s" "u",
+    chain (fn t => "(bvnot " ^ t ^ ")") "w" "x",
+    chain (fn t => "(str.++ " ^ t ^ " \"a\")") "S" "st",
+    shared_operand_chain (fn t => "(ite " ^ t ^ " q (not " ^ t ^ "))")
+      "e" "p2"]
+  val n = shared_operand "n"
+  val m = shared_operand "m"
+  val s = shared_operand "s"
+  val w = shared_operand "w"
+  val S = shared_operand "S"
+  val e = shared_operand "e"
+  val zero = "#b00000000"
+  fun check (rule, text) =
+    check_shared_operand_refutation ("shared-operand " ^ rule)
+      (chains ^ text)
+  fun step rule premise args conclusion =
+    (rule, (case premise of NONE => "" | SOME t => "(assume @a " ^ t ^ ")") ^
+      "(assume @neg (not " ^ conclusion ^ "))(step @r " ^ conclusion ^
+      " :rule " ^ rule ^
+      (case premise of NONE => "" | SOME _ => " :premises (@a)") ^
+      (if args = "" then "" else " :args (" ^ args ^ ")") ^ ")" ^
+      "(step @z false :rule contra :premises (@r @neg))")
+  fun rewrite rule args conclusion = step rule NONE args conclusion
+  fun ite_lift (rule, relation) = rewrite rule (e ^ " " ^ n ^ " " ^ m ^ " a")
+    ("(= (" ^ relation ^ " (ite " ^ e ^ " " ^ n ^ " " ^ m ^ ") a) (ite " ^
+     e ^ " (" ^ relation ^ " " ^ n ^ " a) (" ^ relation ^ " " ^ m ^ " a)))")
+  fun shift (rule, operator) = rewrite rule (w ^ " 8")
+    ("(= (" ^ operator ^ " " ^ w ^ " " ^ zero ^ ") " ^ w ^ ")")
+  fun maximum (rule, relation, condition, bound) = rewrite rule (n ^ " " ^ m)
+    ("(= (" ^ relation ^ " (ite " ^ condition ^ " " ^ n ^ " " ^ m ^ ") " ^
+     bound ^ ") true)")
+  val split =
+    "(= (select (store arr c " ^ m ^ ") " ^ n ^ ") (ite (= " ^ n ^ " c) " ^
+    m ^ " (select arr " ^ n ^ ")))"
+  (* ALL_DISTINCT over the elements = the conjunction of the given pairs *)
+  fun distinct_elim elements pairs =
+    let
+      fun differ (i, j) = "(not (= " ^ List.nth (elements, i) ^ " " ^
+        List.nth (elements, j) ^ "))"
+      val conclusion = "(= (distinct " ^ String.concatWith " " elements ^
+        ") (and " ^ String.concatWith " " (List.map differ pairs) ^ "))"
+    in rewrite "distinct-elim" conclusion conclusion end
+  val (n1, n2, n3, n4, m1) =
+    ("(+ " ^ n ^ " 1)", "(+ " ^ n ^ " 2)", "(+ " ^ n ^ " 3)",
+     "(+ " ^ n ^ " 4)", "(+ " ^ m ^ " 1)")
+  val sum = "(+ " ^ n ^ " " ^ m ^ ")"
+  val select_true = "(select ((as const (Array Bool Bool)) true) (= a a))"
+in
+  List.app check (List.map ite_lift
+    [("eq-ite-lift", "="), ("arith-leq-ite-lift", "<="),
+     ("arith-geq-ite-lift", ">=")] @
+   List.map shift
+    [("bv-shl-by-const-0", "bvshl"), ("bv-lshr-by-const-0", "bvlshr"),
+     ("bv-ashr-by-const-0", "bvashr")] @
+   [rewrite "distinct-binary-elim" (n ^ " " ^ m)
+      ("(= (distinct " ^ n ^ " " ^ m ^ ") (not (= " ^ n ^ " " ^ m ^ ")))"),
+    rewrite "bv-xor-duplicate" w ("(= (bvxor " ^ w ^ " " ^ w ^ ") " ^
+      zero ^ ")"),
+    rewrite "bv-not-idemp" w ("(= (bvnot (bvnot " ^ w ^ ")) " ^ w ^ ")"),
+    rewrite "bv_poly_norm_eq" ("(= (= " ^ w ^ " x) (= x " ^ w ^ "))")
+      ("(= (= " ^ w ^ " x) (= x " ^ w ^ "))"),
+    rewrite "bv-shl-by-const-2" (w ^ " 9 8")
+      ("(= (bvshl " ^ w ^ " #b00001001) " ^ zero ^ ")"),
+    maximum ("arith-max-geq1", ">=", "(>= " ^ n ^ " " ^ m ^ ")", n),
+    maximum ("arith-max-geq2", ">=", "(>= " ^ n ^ " " ^ m ^ ")", m),
+    maximum ("arith-min-lt2", "<=", "(not (>= " ^ n ^ " " ^ m ^ "))", m),
+    rewrite "arith-abs-int-gt" (n ^ " " ^ m)
+      ("(= (> (abs " ^ n ^ ") (abs " ^ m ^ ")) (ite (>= " ^ n ^
+       " 0) (ite (>= " ^ m ^ " 0) (> " ^ n ^ " " ^ m ^ ") (> " ^ n ^
+       " (- " ^ m ^ "))) (ite (>= " ^ m ^ " 0) (> (- " ^ n ^ ") " ^ m ^
+       ") (> (- " ^ n ^ ") (- " ^ m ^ ")))))"),
+    step "instantiate"
+      (SOME "(forall ((i Int) (j Int)) (= (+ i j) (+ j i)))") (n ^ " " ^ m)
+      ("(= (+ " ^ n ^ " " ^ m ^ ") (+ " ^ m ^ " " ^ n ^ "))"),
+    rewrite "arith-int-div-total" (n ^ " 3")
+      ("(= (div " ^ n ^ " 3) (div_total " ^ n ^ " 3))"),
+    rewrite "arith-div-total-zero-real" s ("(= (/_total " ^ s ^
+      " 0.0) 0.0)"),
+    rewrite "arith_reduction" ("(div " ^ n ^ " " ^ m ^ ")")
+      ("(= (div " ^ n ^ " " ^ m ^ ") (ite (= " ^ m ^ " 0) (div " ^ n ^
+       " 0) (div_total " ^ n ^ " " ^ m ^ ")))"),
+    rewrite "array-read-over-write" ("arr " ^ n ^ " " ^ m)
+      ("(= (select (store arr " ^ n ^ " " ^ m ^ ") " ^ n ^ ") " ^ m ^ ")"),
+    rewrite "array-store-overwrite" ("arr " ^ n ^ " " ^ m ^ " c")
+      ("(= (store (store arr " ^ n ^ " " ^ m ^ ") " ^ n ^
+       " c) (store arr " ^ n ^ " c))"),
+    rewrite "array-store-self" ("arr " ^ n)
+      ("(= (store arr " ^ n ^ " (select arr " ^ n ^ ")) arr)"),
+    step "array-read-over-write2" (SOME ("(= (= " ^ n ^ " c) false)"))
+      ("arr " ^ n ^ " c " ^ m)
+      ("(= (select (store arr " ^ n ^ " " ^ m ^ ") c) (select arr c))"),
+    step "array-store-swap" (SOME ("(= (= " ^ n ^ " c) false)"))
+      ("arr " ^ n ^ " c " ^ m ^ " b")
+      ("(= (store (store arr " ^ n ^ " " ^ m ^ ") c b) " ^
+       "(store (store arr c b) " ^ n ^ " " ^ m ^ "))"),
+    rewrite "str-lt-elim" (S ^ " \"b\"")
+      ("(= (str.< " ^ S ^ " \"b\") (and (not (= " ^ S ^
+       " \"b\")) (str.<= " ^ S ^ " \"b\")))"),
+    rewrite "str-is-digit-elim" S
+      ("(= (str.is_digit " ^ S ^ ") (and (<= 48 (str.to_code " ^ S ^
+       ")) (<= (str.to_code " ^ S ^ ") 57)))"),
+    step "symm" (SOME ("(distinct (str.to_re " ^ S ^ ") re.none)")) ""
+      ("(distinct re.none (str.to_re " ^ S ^ "))"),
+    rewrite "distinct-elim"
+      ("(= (distinct " ^ n ^ " " ^ m ^ ") (not (= " ^ n ^ " " ^ m ^ ")))")
+      ("(= (distinct " ^ n ^ " " ^ m ^ ") (not (= " ^ n ^ " " ^ m ^ ")))"),
+    distinct_elim [n, n1, n2] [(0, 1), (0, 2), (1, 2)],
+    distinct_elim [n, m, sum] [(1, 2), (0, 2), (1, 0)],
+    distinct_elim [n, n1, n2, n3, n4]
+      [(3, 1), (0, 2), (4, 2), (1, 0), (2, 3), (0, 3), (4, 1), (1, 2),
+       (0, 4), (3, 4)],
+    distinct_elim [n, m, sum, n1, m1]
+      [(1, 4), (2, 0), (3, 4), (0, 1), (2, 3), (4, 0), (1, 3), (2, 1),
+       (0, 3), (4, 2)],
+    rewrite "distinct-false"
+      ("(= (distinct " ^ n ^ " " ^ m ^ " " ^ n ^ ") false)")
+      ("(= (distinct " ^ n ^ " " ^ m ^ " " ^ n ^ ") false)"),
+    rewrite "arrays-select-const"
+      ("(= (select ((as const (Array Int Bool)) false) " ^ n ^ ") false)")
+      ("(= (select ((as const (Array Int Bool)) false) " ^ n ^ ") false)"),
+    rewrite "arrays-select-const" ("(= " ^ select_true ^ " (= a a))")
+      ("(= " ^ select_true ^ " (= a a))"),
+    rewrite "array-read-over-write2" ("arr " ^ n ^ " c (select arr c)")
+      ("(= (select (store arr " ^ n ^ " (select arr c)) c) (select arr c))"),
+    rewrite "bv-extract-not" "#b00000101 1 6"
+      "(= ((_ extract 6 1) (bvnot #b00000101)) \
+      \(bvnot ((_ extract 6 1) #b00000101)))",
+    rewrite "bv-extract-whole" (w ^ " 7")
+      ("(= ((_ extract 7 0) " ^ w ^ ") " ^ w ^ ")"),
+    rewrite "bv-extract-not" (w ^ " 1 6")
+      ("(= ((_ extract 6 1) (bvnot " ^ w ^ ")) (bvnot ((_ extract 6 1) " ^
+       w ^ ")))"),
+    rewrite "bv-extract-concat-1" (w ^ " @bv_empty #b1010 1 6")
+      ("(= ((_ extract 6 1) (concat #b1010 " ^ w ^ ")) ((_ extract 6 1) " ^
+       w ^ "))"),
+    rewrite "bv-shl-by-const-1" (w ^ " 2 8 5")
+      ("(= (bvshl " ^ w ^ " #b00000010) (concat ((_ extract 5 0) " ^ w ^
+       ") #b00))"),
+    ("array-read-over-write-split",
+     "(assume @neg (not " ^ split ^ "))" ^
+     "(step @r :rule array-read-over-write-split :args (arr " ^ n ^ " " ^
+     m ^ " c))(step @z false :rule contra :premises (@r @neg))"),
+    ("chain_resolution",
+     "(assume @a (or " ^ e ^ " q))(assume @b (or (not " ^ e ^ ") r))" ^
+     "(assume @neg (not (or q r)))" ^
+     "(step @r :rule chain_resolution :premises (@a @b) " ^
+     ":args ((@list true) (@list " ^ e ^ ")))" ^
+     "(step @z false :rule contra :premises (@r @neg))")])
 end
 
 (* The argument and premise refusals of the rules that instantiate a
@@ -39567,6 +39759,8 @@ let
       cpc_proof_replay_boolean_rewrites_success),
     ("cpc_shared_operand_boolean_schemas",
       cpc_shared_operand_boolean_schemas),
+    ("cpc_shared_operand_theory_schemas",
+      cpc_shared_operand_theory_schemas),
     ("cpc_boolean_schema_refusals", cpc_boolean_schema_refusals),
     ("cpc_proof_replay_seq_rules_success",
       cpc_proof_replay_seq_rules_success),

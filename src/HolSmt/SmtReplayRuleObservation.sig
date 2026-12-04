@@ -24,7 +24,6 @@ sig
   val D_CONTR : Term.term -> Thm.thm -> Thm.thm
   val D_EQF_ELIM : Thm.thm -> Thm.thm
   val D_PROVE_HYP : Thm.thm -> Thm.thm -> Thm.thm
-  val D_SPECL : Term.term list -> Thm.thm -> Thm.thm
   val INST : (Term.term,Term.term) Lib.subst -> Thm.thm -> Thm.thm
   val INST_TYPE : (Type.hol_type,Type.hol_type) Lib.subst -> Thm.thm -> Thm.thm
   val inst_ty_term : (Term.term,Term.term) Lib.subst *

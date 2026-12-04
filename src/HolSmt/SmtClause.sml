@@ -67,13 +67,15 @@ struct
     end
   fun contains literal clause = Option.isSome (find literal clause)
 
-  val swap = boolTheory.DISJ_COMM
-  val move = HolSmtTheory.clause_move
-  val associate = HolSmtTheory.clause_associate
+  val swap = Library.specialised_law boolTheory.DISJ_COMM
+  val move = Library.specialised_law HolSmtTheory.clause_move
+  val associate = Library.specialised_law HolSmtTheory.clause_associate
   val right_false = cooperTheory.F_or_r
   val left_false = cooperTheory.F_or_l
-  val positive_resolution = HolSmtTheory.clause_positive_resolution
-  val negative_resolution = HolSmtTheory.clause_negative_resolution
+  val positive_resolution =
+    Library.specialised_law HolSmtTheory.clause_positive_resolution
+  val negative_resolution =
+    Library.specialised_law HolSmtTheory.clause_negative_resolution
 
   (* Move exactly the indexed occurrence.  Each recursive step uses a small
      general equality; it never reinterprets a literal's internal syntax. *)
@@ -88,15 +90,14 @@ struct
             extract (position - 1) rest (#2 (boolSyntax.dest_disj source))
           val result =
             if List.null remaining then
-              SmtReplayRuleObservation.D_SPECL
-                [literal, boolSyntax.lhs (Thm.concl tail_eq)] swap
+              Library.law_specl swap
+                [literal, boolSyntax.lhs (Thm.concl tail_eq)]
             else
               let
                 val (pivot, suffix) =
                   boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl tail_eq))
                 val lifted = Conv.RAND_CONV (fn _ => tail_eq) source
-                val moved = SmtReplayRuleObservation.D_SPECL
-                  [literal, pivot, suffix] move
+                val moved = Library.law_specl move [literal, pivot, suffix]
               in SmtReplayRuleObservation.TRANS lifted moved end
         in (literal :: remaining, result) end
     | extract _ [] _ = raise ERR "extract" "invalid literal occurrence"
@@ -108,8 +109,8 @@ struct
         | nonempty (literal :: rest) source =
             let
               val (_, suffix) = boolSyntax.dest_disj source
-              val associated = SmtReplayRuleObservation.D_SPECL
-                [literal, suffix, right_term] associate
+              val associated =
+                Library.law_specl associate [literal, suffix, right_term]
               val tail_eq = nonempty rest suffix
               val lifted = Conv.RAND_CONV (fn _ => tail_eq)
                 (boolSyntax.rhs (Thm.concl associated))
@@ -139,9 +140,9 @@ struct
               #2 (boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl equality)))
             val left_term = residual first_eq
             val right_term = residual second_eq
-            val law = SmtReplayRuleObservation.D_SPECL
-              [atom, left_term, right_term]
+            val law = Library.law_specl
               (if negative then negative_resolution else positive_resolution)
+              [atom, left_term, right_term]
             val resolved = SmtReplayRuleObservation.MP
               (SmtReplayRuleObservation.MP law
                 (SmtReplayRuleObservation.EQ_MP

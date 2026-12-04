@@ -23,7 +23,6 @@ struct
   fun D_CONTR a b = Drule.CONTR a b
   fun D_EQF_ELIM a = Drule.EQF_ELIM a
   fun D_PROVE_HYP a b = Drule.PROVE_HYP a b
-  fun D_SPECL a b = Drule.SPECL a b
   fun INST a b = Thm.INST a b
   fun INST_TYPE a b = Thm.INST_TYPE a b
   fun inst_ty_term (terms,types) proof =
