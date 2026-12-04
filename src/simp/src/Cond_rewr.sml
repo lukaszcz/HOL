@@ -65,11 +65,19 @@ end
  * need var < f(var2,var3))                                               *
  * -----------------------------------------------------------------------*)
 
+(* Count an abstraction's body without opening its binder. *)
+val size_under_binders =
+    Term.raw_fold {atom = fn _ => fn _ => 1,
+                   bv = fn _ => fn _ => 1,
+                   comb = fn _ => fn f => fn x => f + x,
+                   abs = fn _ => fn _ => fn b => 1 + b} 0
+
 fun size_of_term tm =
-     case dest_term tm
-      of LAMB(Bvar,Body) => 1 + size_of_term Body
-       | COMB(Rator,Rand) => size_of_term Rator + size_of_term Rand
-       | _ => 1
+  if is_comb tm then
+    let val (f,x) = dest_comb tm
+    in size_of_term f + size_of_term x end
+  else if is_abs tm then size_under_binders tm
+  else 1
 
 val op lex_cmp = pair_compare
 infix lex_cmp
@@ -91,38 +99,57 @@ fun hd_compare (env1, env2) (t1, t2) =
      lex_cmp Type.compare)
     (dest_hd env1 t1, dest_hd env2 t2)
 
-fun ac_term_ord0 n (e as (env1, env2)) (tm1, tm2) = let
-  val cmp = ac_term_ord0 n e
-in
-  case Int.compare (size_of_term tm1, size_of_term tm2) of
-    EQUAL => let
+fun ac_term_ord0 n e (pair as (tm1, tm2)) =
+  (* Under binders, a shared term can have different environments. *)
+  if n = 0 andalso fast_term_eq tm1 tm2 then EQUAL
+  else
+    case Int.compare (size_of_term tm1, size_of_term tm2) of
+      EQUAL => ac_term_ord_equal_size n e pair
+    | ord => ord
+and ac_term_ord_equal_size n (e as (env1, env2)) (tm1, tm2) =
+  if is_abs tm1 then
+    if is_abs tm2 then
+      let
+        val (bv1, bdy1) = dest_abs tm1
+        val (bv2, bdy2) = dest_abs tm2
+      in
+        case Type.compare (type_of bv1, type_of bv2) of
+          EQUAL =>
+            ac_term_ord_equal_size (n + 1)
+              (Termtab.update (bv1, n) env1, Termtab.update (bv2, n) env2)
+              (bdy1, bdy2)
+        | ord => ord
+      end
+    else GREATER
+  else if is_abs tm2 then LESS
+  else
+    let
+      val (f, xs) = strip_comb tm1
+      val (g, ys) = strip_comb tm2
     in
-      if is_abs tm1 then
-        if is_abs tm2 then let
-            val (bv1, bdy1) = dest_abs tm1
-            val (bv2, bdy2) = dest_abs tm2
+      case hd_compare e (f, g) of
+        EQUAL =>
+          let
+            fun args ([], []) = EQUAL
+              | args ([x], [y]) =
+                  (* The heads and preceding arguments have equal weights. *)
+                  if n = 0 andalso fast_term_eq x y then EQUAL
+                  else ac_term_ord_equal_size n e (x, y)
+              | args (x::xs, y::ys) =
+                  (case ac_term_ord0 n e (x, y) of
+                     EQUAL => args (xs, ys)
+                   | ord => ord)
+              | args _ = raise Fail "ac_term_ord: unequal arity"
           in
-            case Type.compare(type_of bv1, type_of bv2) of
-              EQUAL => let
-                val env1' = Termtab.update (bv1, n) env1
-                val env2' = Termtab.update (bv2, n) env2
-              in
-                ac_term_ord0 (n + 1) (env1', env2') (bdy1, bdy2)
-              end
-            | x => x
+            case Int.compare (length xs, length ys) of
+              EQUAL =>
+                if is_abs f orelse is_abs g then
+                  list_compare (ac_term_ord0 n e) (xs, ys)
+                else args (xs, ys)
+            | ord => ord
           end
-        else GREATER
-      else if is_abs tm2 then LESS
-      else let
-          val (f, xs) = strip_comb tm1
-          val (g, ys) = strip_comb tm2
-        in
-          (hd_compare e lex_cmp Int.compare lex_cmp list_compare cmp)
-          (((f, length xs), xs), ((g, length ys), ys))
-        end
+      | ord => ord
     end
-  | x => x
-end
 val empty_dict = Termtab.empty
 val ac_term_ord = ac_term_ord0 0 (empty_dict, empty_dict)
 
@@ -294,8 +321,8 @@ fun ac_term_ord(tm1,tm2) =
                  failwith "looping rewrite")
               else ()
 
-            val _ = if isperm andalso ac_term_ord(l, r) <> GREATER andalso
-                       not bounded
+            val _ = if isperm andalso not bounded andalso
+                       ac_term_ord(l, r) <> GREATER
                     then
                       (trace(4, IGNORE("possibly looping",conditional_eqn));
                        failwith "permutative rewr: not applied")
@@ -343,10 +370,17 @@ val BOUNDED_t = mk_thy_const {Thy = "bool", Name = "BOUNDED",
                               Ty = bool --> bool}
 fun loops th = let
   val (l,r) = dest_eq (concl th)
+  (* Follow find_term's traversal, opening binders with body. *)
+  fun contains t =
+    aconv l t orelse
+    (if is_abs t then contains (body t)
+     else if is_comb t then
+       let val (f,x) = dest_comb t
+       in (contains f handle HOL_ERR _ => false) orelse contains x end
+     else false)
 in
   if is_var l then free_in l r
-  else
-    can (HolKernel.find_term (aconv l)) r
+  else (contains r handle Interrupt => raise Interrupt | _ => false)
 end handle HOL_ERR _ => failwith "loops"
 
 
@@ -408,11 +442,26 @@ val CONJ_DISCH =
    * IMP_EQ_CANON [mk_thm([],`foo (s1,s2) ==> P s2`];
    * IMP_EQ_CANON (mk_thm([],`foo (s1,s2) ==> (v1 = v2)`));
    * ----------------------------------------------------------------------*)
-(* new version of this due to is_imp/negation problem in hol90 *)
+(* Only explicit implications contribute rewrite conditions. *)
+fun explicit_imp tm =
+  if is_comb tm then
+    let val (f,r) = dest_comb tm in
+      if is_comb f then
+        let val (c,l) = dest_comb f
+        in if aconv c boolSyntax.implication then SOME (l,r) else NONE end
+      else NONE
+    end
+  else NONE
 
 fun UNDISCH_ALL th =
-  if is_imp (concl th) then UNDISCH_ALL (UNDISCH th)
-  else th;;
+  case explicit_imp (concl th) of
+    SOME _ => UNDISCH_ALL (UNDISCH th)
+  | NONE => th
+
+fun undisch_conditions th conditions =
+  case explicit_imp (concl th) of
+    SOME (ant,_) => undisch_conditions (UNDISCH th) (ant :: conditions)
+  | NONE => (List.rev conditions,th)
 
 val truth_tm = boolSyntax.T
 val false_tm = boolSyntax.F
@@ -424,14 +473,14 @@ val FT_EQ_F = PROVE_HYP (UNDISCH_ALL (NOT_ELIM (CONJUNCT2 BOOL_EQ_DISTINCT)))
                         (UNDISCH_ALL x_eq_false)
 
 fun IMP_EQ_CANON (thm,bnd) = let
-  val conditions = #1 (strip_imp (concl thm))
-  val hypfvs = hyp_frees thm
-  val undisch_thm = UNDISCH_ALL thm
+  val (conditions, undisch_thm) = undisch_conditions thm []
   val conc = concl undisch_thm
+  fun in_hypotheses v =
+    isSome (HOLset.find (Term.var_occurs v) (hypset thm))
   fun IMP_EQ_CANONb th = IMP_EQ_CANON (th, bnd)
   val undisch_rewrites =
       if (is_eq conc) then
-        if loops undisch_thm andalso bnd = BoundedRewrites.UNBOUNDED then
+        if bnd = BoundedRewrites.UNBOUNDED andalso loops undisch_thm then
           (trace(1,IGNORE("looping rewrite (but adding EQT versions)",thm));
            [(EQT_INTRO undisch_thm, bnd), (EQT_INTRO (SYM undisch_thm), bnd)])
         else
@@ -448,11 +497,11 @@ fun IMP_EQ_CANON (thm,bnd) = let
               let
                 fun safelhs t =
                   not (is_var t) orelse type_of t <> bool orelse
-                  t IN hypfvs orelse bnd <> BoundedRewrites.UNBOUNDED
+                  bnd <> BoundedRewrites.UNBOUNDED orelse in_hypotheses t
+                val rhs_fvs = FVL [r] empty_tmset
                 val base =
-                    if HOLset.isEmpty
-                         (HOLset.difference(FVL [r] empty_tmset,
-                                            FVL (l::hyp thm) empty_tmset))
+                    if (HOLset.isEmpty rhs_fvs orelse
+                        HOLset.isSubset (rhs_fvs, FVL [l] (hyp_frees thm)))
                        andalso safelhs l
                     then undisch_thm
                     else
@@ -484,7 +533,7 @@ fun IMP_EQ_CANON (thm,bnd) = let
         in
           if is_eq n then
             [(EQF_INTRO undisch_thm, bnd), (EQF_INTRO (GSYM undisch_thm), bnd)]
-          else if is_var n andalso not (n IN hypfvs) then
+          else if is_var n andalso not (in_hypotheses n) then
             (trace(1, IGNORE ("boolean variable conclusion", thm)); [])
           else
             [(EQF_INTRO undisch_thm, bnd)]
@@ -513,7 +562,7 @@ fun IMP_EQ_CANON (thm,bnd) = let
             end
           else []
         end
-      else if is_var conc andalso not (conc IN hypfvs) then
+      else if is_var conc andalso not (in_hypotheses conc) then
         (trace(1, IGNORE ("boolean variable conclusion", thm)); [])
       else
         [(EQT_INTRO undisch_thm, bnd)]
@@ -523,9 +572,9 @@ end handle e => WRAP_ERR("IMP_EQ_CANON",e);
 
 
 fun QUANTIFY_CONDITIONS (thm, bnd) =
-    if is_imp (concl thm) then
+    (case explicit_imp (concl thm) of
+      SOME (condition, consequent) =>
       let
-        val (condition, consequent) = dest_imp (concl thm)
         val condition_fvs = FVL [condition] empty_tmset
         val candidates =
             if HOLset.isEmpty condition_fvs then condition_fvs
@@ -540,7 +589,7 @@ fun QUANTIFY_CONDITIONS (thm, bnd) =
       in
         [(quan_thm, bnd)]
       end
-    else [(thm, bnd)]
+    | NONE => [(thm, bnd)])
  handle e => WRAP_ERR("QUANTIFY_CONDITIONS",e)
 
 fun imp_canon_munge acc antthlist =
@@ -560,9 +609,9 @@ fun IMP_CANON acc thl =
           in
             IMP_CANON acc ((ants, th1, bnd) :: (ants, th2, bnd) :: ths)
           end
-        else if is_imp w then let
-            val (ant,c) = dest_imp w
-          in
+        else
+          case explicit_imp w of
+            SOME (ant,c) =>
             if is_conj ant then let
                 val (conj1,conj2) = dest_conj ant
                 val newth =
@@ -598,16 +647,16 @@ fun IMP_CANON acc thl =
                  Instead, convert to |- ~P *)
             else
               IMP_CANON acc ((ant::ants, UNDISCH th, bnd)::ths)
-          end
-        else if is_forall w then
-          IMP_CANON acc ((ants, SPEC_ALL th, bnd) :: ths)
-        else if is_res_forall w then let
-            val newth = CONV_RULE (REWR_CONV RES_FORALL_THM THENC
-                                   QUANT_CONV (RAND_CONV BETA_CONV)) th
-          in
-            IMP_CANON acc ((ants, newth, bnd) :: ths)
-          end
-        else IMP_CANON ((ants, th, bnd)::acc) ths
+          | NONE =>
+              if is_forall w then
+                IMP_CANON acc ((ants, SPEC_ALL th, bnd) :: ths)
+              else if is_res_forall w then let
+                  val newth = CONV_RULE (REWR_CONV RES_FORALL_THM THENC
+                                         QUANT_CONV (RAND_CONV BETA_CONV)) th
+                in
+                  IMP_CANON acc ((ants, newth, bnd) :: ths)
+                end
+              else IMP_CANON ((ants, th, bnd)::acc) ths
       end
 
 val IMP_CANON = (fn (th,bnd) => IMP_CANON [] [([], th, bnd)])

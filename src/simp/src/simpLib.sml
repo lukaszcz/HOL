@@ -64,6 +64,17 @@ fun source_index include_source sources =
 fun many_source_queries (_::_::_::_::_) = true
   | many_source_queries _ = false
 
+(* Test the ratio without measuring either list in full. *)
+fun at_least_four_per [] _ = true
+  | at_least_four_per (_::xs) (_::_::_::_::ys) =
+      at_least_four_per xs ys
+  | at_least_four_per _ _ = false
+
+(* A sparse query index requires one additional group of four sources. *)
+fun sparse_source_queries queries (_::_::_::_::sources) =
+      at_least_four_per queries sources
+  | sparse_source_queries _ _ = false
+
 (* Lookups select the last source-list entry at each origin, then check
    its statement. Sparse lookups index only requested origins. Report
    completeness so replay can reuse a dense index for surviving controls. *)
@@ -75,7 +86,7 @@ fun queried_source_index queries sources =
       val index = source_index
         (fn source => Lib.mem (origin source) wanted) sources
     in (index,false) end
-  else if length queries < length sources div 4 then
+  else if sparse_source_queries queries sources then
     let
       val wanted = Binaryset.addList
         (Binaryset.empty rewrite_source_compare,queries)
@@ -99,17 +110,11 @@ fun group_items groups key =
 (* Match within each origin bucket because replay can change a statement
    without changing its origin. *)
 fun source_finder sources query_key queries =
-  let
-    (* Index sources directly when there are at least four queries per
-       source. Stop the ratio check as soon as it can be decided. *)
-    fun many_queries [] _ = true
-      | many_queries (_::ss) (_::_::_::_::qs) = many_queries ss qs
-      | many_queries _ _ = false
-  in case (sources,queries) of
+  case (sources,queries) of
       (_::_::_::_,_::_::_::_::_) =>
         let
           val matching_origins =
-            if many_queries sources queries then sources
+            if at_least_four_per sources queries then sources
             else
               let
                 val wanted = Binaryset.addList
@@ -125,7 +130,6 @@ fun source_finder sources query_key queries =
         end
     | _ => fn wanted =>
         List.find (fn other => same_rewrite_source (wanted,other)) sources
-  end
 
 local open markerTheory in end;
 
@@ -193,7 +197,16 @@ fun mk_rewr_convdata (nmopt,(thm,tag)) : tagged_convdata option = let
         | SOME (thypart,b) => (thypart, "rewrite:"^b)
 in
   let
-    val key = SOME (free_varsl (hyp th), lhs(#2 (strip_imp(concl th))))
+    fun key_lhs tm =
+      if is_comb tm then
+        let val (f,r) = dest_comb tm
+        in
+          if is_comb f andalso same_const (rator f) boolSyntax.implication
+          then key_lhs r
+          else lhs tm
+        end
+      else lhs tm
+    val key = SOME (free_varsl (hyp th), key_lhs (concl th))
     val bound = case tag of
                     UNBOUNDED => NONE | BOUNDED r => SOME (r, !r)
     val prepared = Cond_rewr.prepare (nm,th) tag
@@ -375,11 +388,13 @@ val empty_frag_data =
    relsimps=[], loopers=[], unsafe_solvers=[], safe_solvers=[]}
 val empty_ssfrag = SSFRAG_CON empty_frag_data
 
+fun tag_legacy_conv conv : tagged_convdata =
+  {thypart=NONE, cd=lift_convdata conv, legacy= #conv conv,
+   source=NONE, prepared=NONE, bound=NONE}
+
 fun SSFRAG {name,convs,rewrs,ac,filter,dprocs,congs} =
   let
-    val convs = map (fn c => {thypart=NONE,cd=lift_convdata c,
-                             legacy= #conv c,source=NONE,
-                             prepared=NONE,bound=NONE}) convs
+    val convs = map tag_legacy_conv convs
     val rewrs = map source_slot rewrs
     val ac = map source_slot ac
     val congs = map normCong congs
@@ -449,14 +464,14 @@ fun ac_ss aclist =
      filter=NONE, dprocs=[], congs=[], threaded_congs=[], relsimps=[],
      loopers=[], unsafe_solvers=[], safe_solvers=[]}
 
-fun conv_ss conv =
+fun conv_fragment convs =
   SSFRAG_CON
-    {name=NONE, convs=[{thypart=NONE,cd=lift_convdata conv,
-                       legacy= #conv conv,source=NONE,
-                       prepared=NONE,bound=NONE}],
+    {name=NONE, convs=convs,
      rewrs=[], ac=[], views=[], filter=NONE, dprocs=[], congs=[],
      threaded_congs=[], relsimps=[], loopers=[],
      unsafe_solvers=[], safe_solvers=[]}
+
+fun conv_ss conv = conv_fragment [tag_legacy_conv conv]
 
 fun relsimp_ss rsdata =
   SSFRAG_CON
@@ -510,21 +525,26 @@ fun merge_filters s =
 (*---------------------------------------------------------------------------*)
 
 fun merge_ss (s:ssfrag list) =
-  SSFRAG_CON
+  let
+    fun collect field =
+      List.foldr (fn (frag,tail) => field (D frag) @ tail) [] s
+  in
+    SSFRAG_CON
     { name     = merge_names s,
-      convs    = flatten (map (#convs o D) s),
-      rewrs    = map (source_slot o #item) (flatten (map (#rewrs o D) s)),
+      convs    = collect #convs,
+      rewrs    = map (source_slot o #item) (collect #rewrs),
       filter   = merge_filters s,
-      ac       = map (source_slot o #item) (flatten (map (#ac o D) s)),
-      views    = flatten (map (#views o D) s),
-      dprocs   = flatten (map (#dprocs o D) s),
-      congs    = flatten (map (#congs o D) s),
-      threaded_congs = flatten (map (#threaded_congs o D) s),
-      relsimps = flatten (map (#relsimps o D) s),
-      loopers  = flatten (map (#loopers o D) s),
-      unsafe_solvers = flatten (map (#unsafe_solvers o D) s),
-      safe_solvers = flatten (map (#safe_solvers o D) s)
+      ac       = map (source_slot o #item) (collect #ac),
+      views    = collect #views,
+      dprocs   = collect #dprocs,
+      congs    = collect #congs,
+      threaded_congs = collect #threaded_congs,
+      relsimps = collect #relsimps,
+      loopers  = collect #loopers,
+      unsafe_solvers = collect #unsafe_solvers,
+      safe_solvers = collect #safe_solvers
     }
+  end
 
 fun named_rewrites name = (name_ss name) o rewrites;
 fun named_rewrites_with_names name = (name_ss name) o rewrites_with_names;
@@ -532,12 +552,13 @@ fun named_merge_ss name = (name_ss name) o merge_ss;
 
 fun std_conv_ss {name,conv,pats} =
   let
-    fun cnv k = conv_ss {conv = K (K conv), trace = 2, name = name, key = k}
+    val legacy = K (K conv)
+    fun cnv key =
+      tag_legacy_conv {conv=legacy, trace=2, name=name, key=key}
   in
-    if null pats then
-      cnv NONE
-    else
-      merge_ss (map (fn p => cnv (SOME([],p))) pats)
+    case pats of
+        [] => conv_fragment [cnv NONE]
+      | _ => conv_fragment (map (fn p => cnv (SOME ([],p))) pats)
   end
 
 fun ssfrag_name (SSFRAG_CON s) = #name s
@@ -583,13 +604,12 @@ fun names_member [] = K false
     let val anonymous = Lib.mem "" names
     in fn SOME n => Lib.mem n names | NONE => anonymous end
 
+fun at_least 0 _ = true
+  | at_least _ [] = false
+  | at_least n (_::rest) = at_least (n - 1) rest
+
 fun partition_ssfrags names frags =
-  let
-    fun at_least 0 _ = true
-      | at_least _ [] = false
-      | at_least n (_::rest) = at_least (n - 1) rest
-  in
-    case names of
+  case names of
         [selected] =>
           List.partition
             (fn f => case ssfrag_name f of
@@ -610,7 +630,6 @@ fun partition_ssfrags names frags =
             List.partition
               (fn f => case ssfrag_name f of SOME name => Lib.mem name names
                                            | NONE => false) frags
-  end
 
 (*---------------------------------------------------------------------------*)
 (* Simpsets and basic operations on them. Simpsets contain enough            *)
@@ -1654,62 +1673,50 @@ fun mk_tactic_solver (name,tac) =
    (f,x,y)
  end
 
- datatype munge_action = TH of thm | POP
+ type relational_rewrite = control * thm * conv Susp.susp
 
- fun munge base subsets asms (thlistlist, n) = let
-   val munge = munge base subsets
-   val isbase = can (match_term base)
- in
-   case thlistlist of
-     [] => n
-   | [] :: rest => munge asms (rest, n)
-   | (TH th :: ths) :: rest => let
-     in
-       case CONJUNCTS (SPEC_ALL th) of
-         [] => raise Fail "munge: Can't happen"
-       | [th] => let
-           open Net
-         in
-           if is_imp (concl th) then
-             munge (#1 (dest_imp (concl th)) :: asms)
-                   ((TH (UNDISCH th)::POP::ths)::rest, n)
-           else
-             case total dest_binop (concl th) of
-               SOME (R,from,to) => let
-                 fun foldthis (t,th) = DISCH t th
-                 fun insert (t,th0) n = let
-                   val (th,bound) = dest_tagged_rewrite th0
+ fun munge base subsets =
+   let
+     val isbase = Opening.samerel base
+     fun add asms (th,n) =
+       let
+         val th = SPEC_ALL th
+         val conclusion = concl th
+       in
+         case total dest_binop conclusion of
+             NONE => n
+           | SOME (r,from,to) =>
+               if same_const r boolSyntax.conjunction then
+                 List.foldl (add asms) n (CONJUNCTS th)
+               else if aconv r boolSyntax.implication then
+                 add (from::asms) (UNDISCH th,n)
+               else if isbase r then
+                 let
+                   val (th,bound) = dest_tagged_rewrite th
                    val looksloopy = aconv from to orelse
-                                    (Cond_rewr.is_var_perm (from,to) andalso
-                                     case bound of UNBOUNDED => true
-                                                 | _ => false)
+                     (Cond_rewr.is_var_perm (from,to) andalso
+                      case bound of UNBOUNDED => true | _ => false)
                  in
                    if looksloopy then n
                    else
-                     Net.insert (t, (bound, List.foldl foldthis th asms)) n
-                 end
-
-               in
-                 if isbase R then
-                   munge asms (ths :: rest, insert (mk_comb(R,from),th) n)
-                 else
-                   case List.find (fn (t,_) => aconv R t) subsets of
-                     NONE => munge asms (ths :: rest, n)
-                   | SOME (_, sub_th) => let
-                       val new_th = MATCH_MP sub_th th
+                     let
+                       val th = List.foldl (fn (t,th) => DISCH t th) th asms
+                       (* Preparation failures remain candidate failures. *)
+                       val matcher = Susp.delay (fn () =>
+                         PART_MATCH (rator o #2 o strip_imp) th)
                      in
-                       munge asms ((TH new_th :: ths) :: rest, n)
+                       Net.insert (rator conclusion, (bound,th,matcher)) n
                      end
-               end
-             | NONE => munge asms (ths :: rest, n)
-         end
-       | thlist => munge asms (map TH thlist :: ths :: rest, n)
-     end
-   | (POP :: ths) :: rest => munge (tl asms) (ths::rest, n)
- end
+                 end
+               else
+                 case List.find (fn (t,_) => aconv r t) subsets of
+                     NONE => n
+                   | SOME (_,sub_th) => add asms (MATCH_MP sub_th th,n)
+       end
+   in add [] end
 
  fun mk_reducer rel_t subsets initial_rewrites = let
-   exception redExn of (control * thm) Net.net
+   exception redExn of relational_rewrite Net.net
    fun munge_subset_th th = let
      val (_, impn) = strip_forall (concl th)
      val (a, _) = dest_imp impn
@@ -1717,17 +1724,17 @@ fun mk_tactic_solver (name,tac) =
    in
      (f, th)
    end
-   val subsets = map munge_subset_th subsets
+   val add_rule = munge rel_t (map munge_subset_th subsets)
    fun addcontext (ctxt, thms) = let
      val n = case ctxt of redExn n => n
                         | _ => raise ERR ("mk_reducer.addcontext",
                                           "Wrong sort of ctxt")
-     val n' = munge rel_t subsets [] ([map TH thms], n)
+     val n' = List.foldl add_rule n thms
    in
      redExn n'
    end
    val initial_ctxt = addcontext (redExn Net.empty, initial_rewrites)
-   fun applythm solver t (bound, th) = let
+   fun applythm solver t (bound, th, matcher) = let
      val _ =
          trace(7, Trace.LZ_TEXT (fn () =>
            "Attempting rewrite: " ^ Hol_pp.thm_to_string th))
@@ -1739,31 +1746,25 @@ fun mk_tactic_solver (name,tac) =
                                        "Bound exceeded on rwt.")
                      end
                  | UNBOUNDED => ()
-     val matched = PART_MATCH (rator o #2 o strip_imp) th t
+     val matched = Susp.force matcher t
      fun do_sideconds th =
-         if is_imp (concl th) then let
-           val (h,c) = dest_imp (concl th)
-           val _ = trace(3,Trace.SIDECOND_ATTEMPT h)
-           val scond = solver h
-           val _ = trace(2,Trace.SIDECOND_SOLVED scond)
-         in
-           do_sideconds (MP th scond)
-         end
-       else (dec(); trace(2,Trace.REWRITING("?",t,th)); th)
+       case total liteLib.dest_imp (concl th) of
+           NONE => (dec(); trace(2,Trace.REWRITING("?",t,th)); th)
+         | SOME (h,_) =>
+             let
+               val _ = trace(3,Trace.SIDECOND_ATTEMPT h)
+               val scond = solver h
+               val _ = trace(2,Trace.SIDECOND_SOLVED scond)
+             in
+               do_sideconds (MP th scond)
+             end
    in
      do_sideconds matched
    end
 
-   fun mk_icomb(f, x) = let
-     val (f_domty, _) = Type.dom_rng (type_of f)
-     val xty = type_of x
-     val theta = Type.match_type f_domty xty
-   in
-     mk_comb(Term.inst theta f, x)
-   end
-
+   val matches_relation = Opening.samerel rel_t
    fun apply {solver,conv,context,stack,relation = (relation,_)} t = let
-     val _ = can (match_term rel_t) relation orelse
+     val _ = matches_relation relation orelse
              raise ERR ("mk_reducer.apply", "Wrong relation")
      val n = case context of redExn n => n
                            | _ => raise ERR ("apply", "Wrong sort of ctxt")
@@ -1829,9 +1830,9 @@ fun mk_tactic_solver (name,tac) =
          SOME n => Binaryset.member(excluded, n)
        | NONE => false
 
- fun compile_native_named event slot component named =
+ fun compile_native_named_rev event slot component named acc =
    let
-     fun compile _ [] acc = List.rev acc
+     fun compile _ [] acc = acc
        | compile conjunct (rw::rest) acc =
            let val next = conjunct + 1
            in
@@ -1846,11 +1847,12 @@ fun mk_tactic_solver (name,tac) =
                | _ => compile next rest acc
            end
    in
-     compile 1 named []
+     compile 1 named acc
    end
 
  fun compile_native event mk_rewrs slot component item =
-   compile_native_named event slot component (mk_named_rewrs mk_rewrs item)
+   List.rev (compile_native_named_rev event slot component
+     (mk_named_rewrs mk_rewrs item) [])
 
  fun compile_native_rewrite event mk_rewrs {item=(nm,th),token} =
    let
@@ -1882,9 +1884,9 @@ fun mk_tactic_solver (name,tac) =
        (fn (slot,component,rw) =>
          (slot,component,mk_named_rewrs mk_rewrs rw)) acrewrs
    in
-     flatten (map
-       (fn (slot,component,rws) =>
-         compile_native_named event slot component rws) named)
+     List.rev (List.foldl
+       (fn ((slot,component,rws),acc) =>
+         compile_native_named_rev event slot component rws acc) [] named)
    end
 
  datatype rewrite_bundle = RewriteBundle of
@@ -2070,8 +2072,6 @@ fun mk_tactic_solver (name,tac) =
        end
 
    val reltravs = map rsd_travrules relsimps
-   val relrels = List.concat (map travrel reltravs)
-   val relations = sset_rels @ relrels
    val strategy = #strategy sset
    val strategy =
      if null (#loopers ssf) andalso null (#unsafe_solvers ssf) andalso
@@ -2084,7 +2084,8 @@ fun mk_tactic_solver (name,tac) =
  in
    let
      val history = ADDFRAG
-       (setfrag_views (map #2 compiled_views) f,event,
+       (if null views then f else setfrag_views (map #2 compiled_views) f,
+        event,
         native_override,suspended)
        :: history
      fun retain_source ({source,...} : tagged_convdata,sources) =
@@ -2096,11 +2097,19 @@ fun mk_tactic_solver (name,tac) =
          (List.foldr (fn ((data,_),sources) => retain_source (data,sources))
             view_rewrites native) convs
      val travrules =
-       merge_travrules
-         (travrules::mk_travrules relations congs::
-          (if null threaded_congs then reltravs
-           else Travrules.mk_threaded_travrules relations
-                                            threaded_congs::reltravs))
+       case (sset_rels,congs,threaded_congs,relsimps) of
+           ([_],[],[],[]) => travrules
+         | _ =>
+             let
+               val relations =
+                 sset_rels @ List.concat (map travrel reltravs)
+             in
+               merge_travrules
+                 (travrules::mk_travrules relations congs::
+                  (if null threaded_congs then reltravs
+                   else Travrules.mk_threaded_travrules relations
+                                                    threaded_congs::reltravs))
+             end
    in
      SS {mk_rewrs = mk_rewrs, history = history, initial_net = net,
          rewrite_sources = rewrite_sources, native_sources = native_sources,
@@ -2109,11 +2118,13 @@ fun mk_tactic_solver (name,tac) =
    end
  end
 
+ fun add_fragment (ss,fragment) =
+   add_frag_native AvailableSources NONE [] NONE
+     (source_token ()) (ss,fragment)
+
  fun op++ (ss,fragment) =
    (* A prohibited addition preserves the simpset and source serial. *)
-   if is_excluded ss fragment then ss
-   else add_frag_native AvailableSources NONE [] NONE
-          (source_token ()) (ss,fragment)
+   if is_excluded ss fragment then ss else add_fragment (ss,fragment)
 
  fun setexcluded e (SS s) =
    SS {mk_rewrs = #mk_rewrs s, history = #history s,
@@ -2122,15 +2133,16 @@ fun mk_tactic_solver (name,tac) =
        travrules = #travrules s, limit = #limit s,
        excluded = e, strategy = #strategy s}
 
+ fun unexclude name (ss as SS data) =
+   if Binaryset.isEmpty (#excluded data) then ss
+   else
+     setexcluded (Binaryset.delete (#excluded data,name)) ss
+     handle NotFound => ss
+
  (* Installs a bundle not yet in the simpset. *)
  fun add_rewrite_bundle (RewriteBundle {parts,...}) views ss =
    let
      val views_by_event = grouped_by Int.compare (source_event o #1) views
-     fun unexclude name (ss as SS data) =
-       if Binaryset.isEmpty (#excluded data) then ss
-       else
-         setexcluded (Binaryset.delete (#excluded data,name)) ss
-         handle NotFound => ss
      fun install ((fragment,event,native),ss) =
        let
          val name = valOf (frag_name fragment)
@@ -2182,8 +2194,9 @@ fun set_mk_rewrs mk_rewrs (SS s) =
 
 (* Ordinary replay resets declared quotas, including a quota shared by
    several compiled conjuncts. Prepared shapes need no rewrite-maker call. *)
-fun freshen_prepared_native {rules,slot_local} =
-  let
+fun freshen_prepared_native (native as {rules,slot_local}) =
+  if not (List.exists (source_is_bounded o #2) rules) then native
+  else let
     val fresh =
       if slot_local then
         (* Each slot has its own counter and its rules remain contiguous. *)
@@ -2322,9 +2335,13 @@ fun remove_ssfrags_with_controls _ [] _ = raise Conv.UNCHANGED
       (SS{history,limit,excluded,native_sources,...}) =
     let
       val removes = adds_named_frag names
-      (* A miss can leave the history in place. *)
-      val _ = List.exists removes history orelse raise Conv.UNCHANGED
-      val history' = List.filter (not o removes) history
+      (* Check the prefix once and copy it only if a fragment is removed. *)
+      fun remove_first _ [] = raise Conv.UNCHANGED
+        | remove_first n (item::rest) =
+            if removes item then
+              List.take (history,n) @ List.filter (not o removes) rest
+            else remove_first (n + 1) rest
+      val history' = remove_first 0 history
       val rebind = if not preserve then NONE else
         SOME (rebind_source_controls
           (fn () => source_index source_is_bounded native_sources))
@@ -2419,15 +2436,10 @@ fun exclude_ssfrags names (SS{history,limit,excluded,...}) =
 (* Force-include a fragment, even if its name is in the simpset's
    excluded set — and remove that name from the excluded set so that
    subsequent `++` of the same fragment also succeeds. *)
-fun force_add (ss as SS sset) f =
-    let val excluded' =
-            case frag_name f of
-                SOME n => (Binaryset.delete(#excluded sset, n)
-                           handle NotFound => #excluded sset)
-              | NONE => #excluded sset
-    in
-      setexcluded excluded' ss ++ f
-    end
+fun force_add ss f =
+    case frag_name f of
+        SOME name => add_fragment (unexclude name ss,f)
+      | NONE => add_fragment (ss,f)
 
 fun clear_rules (SS s) =
   let
@@ -2465,13 +2477,18 @@ fun rewrite_context_changes (old_ss as SS old,current_ss as SS current) =
           | scan (item::rest) excluded convs structural makers =
               case item of
                   DELETE_EVENT excls =>
-                    scan rest (map #pattern excls @ excluded)
-                         convs structural makers
+                    let
+                      val matches =
+                        prepare_entry_name_match (map #pattern excls)
+                    in
+                      scan rest (matches::excluded) convs structural makers
+                    end
                 | ADDFRAG (SSFRAG_CON f,event,_,_) =>
                     let
                       fun add ([],_,found) = found
                         | add ({thypart,cd={name,key,...},...}::cs,i,found) =
-                            if entry_name_match (thypart,name) excluded then
+                            if List.exists (fn matches => matches thypart name)
+                                           excluded then
                               add (cs,i+1,found)
                             else add (cs,i+1,((event,i),key)::found)
                       val special =
@@ -2491,19 +2508,25 @@ fun rewrite_context_changes (old_ss as SS old,current_ss as SS current) =
                     scan rest excluded convs structural (f::makers)
                 | _ => scan rest excluded convs structural makers
       in scan history [] [] [] [] end
-    (* Appending a fragment leaves the conversion entries in the shared
-       suffix alone. Only the new event contributes to the delta. *)
-    fun added_fragment ((item as ADDFRAG _)::rest) previous =
-          if Portable.pointer_eq (rest,previous) then SOME item else NONE
-      | added_fragment _ _ = NONE
-    fun viewless (ADDFRAG (SSFRAG_CON {views,...},_,_,_)) = null views
-      | viewless _ = false
+    (* Fragment and strategy additions preserve the conversion entries in
+       the shared suffix. Strategy fields are compared separately below. *)
+    fun added_event (item::rest) previous =
+          if Portable.pointer_eq (rest,previous) then
+            case item of
+                ADDFRAG (SSFRAG_CON {views,...},_,_,_) =>
+                  SOME ([item],null views)
+              | STRATEGY_EVENT _ =>
+                  SOME ([],Portable.pointer_eq
+                    (#native_sources old,#native_sources current))
+              | _ => NONE
+          else NONE
+      | added_event _ _ = NONE
     fun changed_histories (old as _::_, current as _::_) =
-          (case added_fragment current old of
-               SOME item => ([],[item],viewless item)
+          (case added_event current old of
+               SOME (events,viewless) => ([],events,viewless)
              | NONE =>
-                 case added_fragment old current of
-                     SOME item => ([item],[],viewless item)
+                 case added_event old current of
+                     SOME (events,viewless) => (events,[],viewless)
                    | NONE => (old,current,false))
       | changed_histories (old,current) = (old,current,false)
     val (old_history,new_history,viewless_delta) =
@@ -2578,8 +2601,8 @@ fun rewrite_context_changes (old_ss as SS old,current_ss as SS current) =
                 (#1 (queried_source_index queries sources))
       end
     fun views_changed () =
-      (* A viewless addition introduces its own event's sources only.
-         A view in the shared history can only use an earlier source. *)
+      (* A strategy addition leaves views and their sources alone. A
+         viewless fragment introduces sources only for its own event. *)
       not (viewless_delta orelse
            (same_history andalso
             Portable.pointer_eq (#native_sources old,#native_sources current)))
@@ -2599,7 +2622,7 @@ fun rewrite_context_changes (old_ss as SS old,current_ss as SS current) =
           let
             (* A short scan avoids constructing an index for small sets. *)
             val present =
-              if length others < 64 then
+              if not (at_least 64 others) then
                 fn id => List.exists (fn (other,_) => id = other) others
               else
                 let
@@ -2643,6 +2666,8 @@ fun rewrite_context_changes (old_ss as SS old,current_ss as SS current) =
 (*---------------------------------------------------------------------------*)
 
  exception CONVNET of net;
+ fun context_net (CONVNET net) = net
+   | context_net context = raise context
 
  (* Invocation-supplied bounded rewrites are decoded once, then compiled
     against each marker-adjusted simpset without allocating fresh controls. *)
@@ -2670,7 +2695,7 @@ fun rewrite_context_changes (old_ss as SS old,current_ss as SS current) =
      net_add_convs initial_net
        (context_convdata "rewrite: prepared context" mk_rewrs prepared)
    fun addcontext (context,thms) = let
-     val net = (raise context) handle CONVNET net => net
+     val net = context_net context
      val cthms = map dest_tagged_rewrite thms
      val data = context_convdata "rewrite: from context" mk_rewrs cthms
    in
@@ -2680,7 +2705,7 @@ fun rewrite_context_changes (old_ss as SS old,current_ss as SS current) =
 
  fun legacy_rewriter {initial,addcontext} = let
    fun apply {solver,conv,context,stack,relation} tm = let
-     val net = (raise context) handle CONVNET net => net
+     val net = context_net context
    in
      tryfind (fn {ci = {conval,...},...} => conval solver stack tm)
              (lookup tm net)
@@ -2696,7 +2721,7 @@ fun rewrite_context_changes (old_ss as SS old,current_ss as SS current) =
    val {initial,addcontext} = rewriter_context_for_ss_prepared ss prepared
    exception PolicyAbort of exn
    fun apply {solver,conv,context,stack,cond_depth,term_ord,relation} tm = let
-     val net = (raise context) handle CONVNET net => net
+     val net = context_net context
      val ctxt = {solver=solver, stack=stack, cond_depth=cond_depth,
                  term_ord=term_ord}
      (* Only the policy check is an abort; conversion exceptions remain
@@ -2780,7 +2805,7 @@ fun rewrite_context_changes (old_ss as SS old,current_ss as SS current) =
    let
      val {mk_rewrs,initial_net,...} = data
      fun addcontext (context,thms) = let
-       val net = (raise context) handle CONVNET net => net
+       val net = context_net context
      in
        CONVNET
          (net_add_convs net (List.concat (map (convdata mk_rewrs) thms)))
@@ -2979,8 +3004,9 @@ fun rewrite_sources (SS data) thl =
   let
     fun supplied th =
       let
-        val plain = #1 (BoundedRewrites.DEST_BOUNDED th)
-                    handle HOL_ERR _ => th
+        val plain =
+          if HOLset.isEmpty (hypset th) then th
+          else #1 (BoundedRewrites.DEST_BOUNDED th) handle HOL_ERR _ => th
         val _ = case markerLib.dest_directive plain of
                     NONE => ()
                   | SOME _ => raise ERR ("rewrite_sources",
@@ -3055,7 +3081,7 @@ fun prepare_child_first_with_observer observer
       (fn ({configured={bound,...},...} : net_conv_info) => fn found =>
         case bound of NONE => found | SOME allowance => allowance :: found)
       (#initial_net data) []
-    fun scoped conversion tm =
+    fun with_bounds conversion tm =
       let
         val saved = map (fn (r, _) => (r, !r)) bounds
         fun restore () = List.app (fn (r, n) => r := n) saved
@@ -3065,6 +3091,9 @@ fun prepare_child_first_with_observer observer
       in
         Portable.finally restore run tm
       end
+    val scoped =
+      if null bounds then with_child_first_callbacks callback_failure
+      else with_bounds
     fun traversal premises =
       Traverse.CHILD_FIRST_WITH_ABORT check_abort observer policy xdata
         {reducer_context=premises,solver_context=[]}
@@ -3160,7 +3189,7 @@ fun reconcile_hyps asl th =
   let
     val hypotheses = hyp th
     val find_asm =
-      if HOLset.numItems (hypset th) < 64 orelse length asl < 128 then
+      if HOLset.numItems (hypset th) < 64 orelse not (at_least 128 asl) then
         (fn h => List.find (aconv h) asl)
       else
         let
@@ -3336,11 +3365,12 @@ fun strategy_free ss ths =
     val s = strategy_of ss
     fun frag_free (SSFRAG_CON {loopers,unsafe_solvers,safe_solvers,...}) =
       null loopers andalso null unsafe_solvers andalso null safe_solvers
+    fun head tm = if is_comb tm then head (rator tm) else tm
     (* Req0/ReqD and successful bounded removal preserve concl; a failed
        bound falls through to that same head. Do not build proofs or run
        monitor hooks here, nor inspect payloads underneath AC or Cong. *)
     fun arg_free th =
-      if same_const markerSyntax.Split_tm (#1 (strip_comb (concl th))) then
+      if same_const markerSyntax.Split_tm (head (concl th)) then
         false
       else
         case markerLib.destFRAG th of
@@ -3547,8 +3577,6 @@ type xsimptac_config =
      {base : simptac_config, concl_in_fixpoint : bool, imp_rebuild : bool,
       imp_premises : bool}
 
-fun same_goals (goals1,goals2) = boolSyntax.goals_eq goals1 goals2
-
 (* Apply a continuation independently to annotated goals, retaining all
    validation functions. *)
 fun map_annotated next annotated ctxt =
@@ -3567,20 +3595,9 @@ fun bind_annotated (annotated,validation) next ctxt =
     in (output,validation o validate)
     end
 
-fun continue_annotated (annotated,validation) next ctxt =
-    let
-      fun tag_result state g ctxt =
-        let val (goals,validate) = next state g ctxt
-        in (map (fn goal => (goal,())) goals,validate)
-        end
-      val (tagged,validate) = map_annotated tag_result annotated ctxt
-    in
-      (map #1 tagged,validation o validate)
-    end
-
 (* Continue from an unannotated tactic result. *)
 fun then_annotated (goals,validation) next ctxt =
-    continue_annotated
+    bind_annotated
       (map (fn g => (g,())) goals,validation) (fn () => next) ctxt
 
 fun rotate_assumption cfg =
@@ -3835,27 +3852,30 @@ fun gen_global_simp_tac_with_bound traversal bound mode
                    val pass as (annotated,validation) =
                      counted_pass traversal base ss traversal_state
                        solver_context assumptions k goal ctxt
-                   val unchanged =
-                     same_goals (map #1 annotated,[goal])
-                   fun clear_change state =
-                     if unchanged then
-                       {last= ~1,structural=false,k= #k state,
-                        index= #index state}
-                     else state
                    val pass' =
-                     (map (fn (g,state) => (g,clear_change state)) annotated,
-                      validation)
+                     case annotated of
+                         [(g,state)] =>
+                           if (#last state <> ~1 orelse #structural state)
+                              andalso boolSyntax.goal_eq g goal then
+                             ([(g,{last= ~1,structural=false,k= #k state,
+                                    index= #index state})],validation)
+                           else pass
+                       | _ => pass
                  in
-                   continue_annotated pass' after_pass ctxt
+                   bind_annotated pass' after_pass ctxt
                  end
 
                and after_pass state goal ctxt =
                  if concl_in_fixpoint then
                    let
                      val result as (goals,_) = conclusion_tac goal ctxt
+                     val unchanged =
+                       case goals of
+                           [g] => boolSyntax.goal_eq g goal
+                         | _ => false
                      fun continue next = then_annotated result next ctxt
                    in
-                     if not (same_goals (goals,[goal])) then
+                     if not unchanged then
                        continue (fixpoint ~1)
                      else if #structural state then
                        continue (fixpoint ~1)
@@ -3947,8 +3967,8 @@ fun tyi_to_ssdata tyinfo =
       val tyname = thy ^ "$" ^ tyop
       val {rewrs = rws0, convs} = TypeBasePure.simpls_of tyinfo;
       fun name_of th i =
-          case DB.revlookup th of
-              DB_dtype.Stored {Thy, Name} :: _ => {Thy = Thy, Name = Name}
+          case DB.revhead th of
+              SOME (DB_dtype.Stored {Thy, Name}) => {Thy = Thy, Name = Name}
             | _ => {Thy = "", Name = tyname ^ " simpl. " ^ Int.toString i}
       fun reduce (th, (i,A)) =
           (i + 1, (SOME (name_of th i), th) :: A)
