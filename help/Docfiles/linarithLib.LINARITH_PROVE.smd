@@ -33,4 +33,6 @@ val transitivity =
 [`linarithLib`](#linarithLib),
 [`linarithLib.LINARITH_TAC`](#linarithLib.LINARITH_TAC),
 [`linarithLib.LINARITH_CONV`](#linarithLib.LINARITH_CONV),
-[`linarithLib.SIMPLE_LINARITH_TAC`](#linarithLib.SIMPLE_LINARITH_TAC)
+[`linarithLib.SIMPLE_LINARITH_TAC`](#linarithLib.SIMPLE_LINARITH_TAC),
+[`linarithLib.LINARITH_PROVE_BUDGETED_IN`](#linarithLib.LINARITH_PROVE_BUDGETED_IN),
+[`linarithLib.CACHED_LINARITH`](#linarithLib.CACHED_LINARITH)

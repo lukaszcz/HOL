@@ -22,4 +22,5 @@ Returns no result where `SAFE_TAC` would fail.
 
 [`classicalLib.SAFE_TAC`](#classicalLib.SAFE_TAC),
 [`classicalLib.CS_CLARIFY_TAC`](#classicalLib.CS_CLARIFY_TAC),
-[`classicalLib.CS_SAFE_STEP_TAC`](#classicalLib.CS_SAFE_STEP_TAC)
+[`classicalLib.CS_SAFE_STEP_TAC`](#classicalLib.CS_SAFE_STEP_TAC),
+[`NTactical`](#NTactical)

@@ -19,7 +19,7 @@ backtracking, and the unsafe rules are explored best-first in order of
 their success percentages. Goals that share a metavariable are kept
 together, and a successful proof is replayed through the kernel. The
 default limits are 200 rule applications and depth 30
-(`aesopLib.default_config`).
+([`aesopLib.default_config`](#aesopLib.default_config)).
 
 Rule markers in `thms`, including the Aesop-only `Norm`, `Forward` and
 `SForward`, change the claset for this call; `Simp th` and `Iff th` add a

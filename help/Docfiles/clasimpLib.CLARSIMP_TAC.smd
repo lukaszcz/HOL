@@ -44,4 +44,5 @@ QED
 [`clasimpLib.CS_CLARSIMP_TAC`](#clasimpLib.CS_CLARSIMP_TAC),
 [`clasimpLib.AUTO_TAC`](#clasimpLib.AUTO_TAC),
 [`classicalLib.CLARIFY_TAC`](#classicalLib.CLARIFY_TAC),
-[`simpLib.split_ss`](#simpLib.split_ss)
+[`simpLib.split_ss`](#simpLib.split_ss),
+[`clasimpLib.CLARSIMP_TAC_BUDGETED`](#clasimpLib.CLARSIMP_TAC_BUDGETED)

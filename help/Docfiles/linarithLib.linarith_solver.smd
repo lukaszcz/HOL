@@ -50,4 +50,5 @@ QED
 [`linarithLib.linarith_solver_with_facts`](#linarithLib.linarith_solver_with_facts),
 [`simpLib.add_unsafe_solver`](#simpLib.add_unsafe_solver),
 [`simpLib.remove_solver`](#simpLib.remove_solver),
-[`linarithData.arith`](#linarithData.arith)
+[`linarithData.arith`](#linarithData.arith),
+[`linarithLib.linarith_solver_budgeted`](#linarithLib.linarith_solver_budgeted)

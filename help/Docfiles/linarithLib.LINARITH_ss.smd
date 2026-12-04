@@ -14,8 +14,8 @@ Simpset fragment deciding linear-arithmetic atoms.
 when the search of [`linarithLib.LINARITH_PROVE`](#linarithLib.LINARITH_PROVE)
 proves it, or its negation, from the simplifier's context theorems and the
 [`[arith]`](#linarithData.arith) facts. Answers are cached against the
-context; `linarithLib.clear_linarith_caches ()` empties the cache. The
-fragment is not part of `srw_ss ()`.
+context; [`clear_linarith_caches`](#linarithLib.clear_linarith_caches)
+empties the cache. The fragment is not part of `srw_ss ()`.
 
 ### Failure
 
@@ -46,4 +46,6 @@ QED
 [`orderLib.ORDER_ss`](#orderLib.ORDER_ss),
 [`linarithLib.LINARITH_TAC`](#linarithLib.LINARITH_TAC),
 [`simpLib.++`](#simpLib..KAL),
-[`simpLib.SSFRAG`](#simpLib.SSFRAG)
+[`simpLib.SSFRAG`](#simpLib.SSFRAG),
+[`linarithLib.CACHED_LINARITH`](#linarithLib.CACHED_LINARITH),
+[`linarithLib.clear_linarith_caches`](#linarithLib.clear_linarith_caches)

@@ -12,7 +12,8 @@ Registers a session-local Aesop rule that a rule builder returned.
 `augment_aesop_rule rule` registers an already built rule, keeping its
 name, phase and retrieval test, for the Aesop calls that follow in the
 current session; it is not stored in a theory. It takes the output of a
-builder such as `aesopLib.cases_rule_for`, which
+builder such as
+[`aesopLib.cases_rule_for`](#aesopLib.cases_rule_for), which
 [`aesopLib.augment_aesop`](#aesopLib.augment_aesop) cannot, since that
 builds its rule from a tactic.
 
@@ -35,4 +36,5 @@ val _ =
 [`aesopLib.augment_aesop`](#aesopLib.augment_aesop),
 [`aesopLib.AESOP_TAC`](#aesopLib.AESOP_TAC),
 [`aesopLib.AESOP_SAFE_TAC`](#aesopLib.AESOP_SAFE_TAC),
-[`clasetLib`](#clasetLib)
+[`clasetLib`](#clasetLib),
+[`aesopLib.cases_rule_for`](#aesopLib.cases_rule_for)

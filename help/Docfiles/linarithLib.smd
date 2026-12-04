@@ -28,7 +28,8 @@ The entry points are the tactics
 [`CFG_LINARITH_TAC`](#linarithLib.CFG_LINARITH_TAC) and
 [`SIMPLE_LINARITH_TAC`](#linarithLib.SIMPLE_LINARITH_TAC); the rule
 [`LINARITH_PROVE`](#linarithLib.LINARITH_PROVE) and the conversion
-[`LINARITH_CONV`](#linarithLib.LINARITH_CONV); `CACHED_LINARITH`, the
+[`LINARITH_CONV`](#linarithLib.LINARITH_CONV);
+[`CACHED_LINARITH`](#linarithLib.CACHED_LINARITH), the
 same decision against a list of context theorems, answered from a result
 cache; and, for the simplifier, the fragment
 [`LINARITH_ss`](#linarithLib.LINARITH_ss) and the unsafe solver

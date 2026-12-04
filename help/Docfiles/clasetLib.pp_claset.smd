@@ -1,0 +1,32 @@
+>>__ Parse.temp_set_grammars $ valOf $ grammarDB {thyname="hol"};
+## `pp_claset`
+
+``` hol4
+clasetLib.pp_claset : clasetLib.claset Parse.pprinter
+```
+
+------------------------------------------------------------------------
+
+Pretty-prints a claset.
+
+`pp_claset cs` prints the introduction, elimination and destruction rules
+of `cs`, in sections by classification (safe before unsafe), each rule as
+its name in brackets followed by its theorem, and then the names of the
+safe and unsafe wrappers. The rules are in
+[`clasetLib.rules_of`](#clasetLib.rules_of) order. Forward and
+normalisation rules are not printed.
+
+### Failure
+
+Never fails.
+
+### Example
+
+``` hol4
+print (PP.pp_to_string 75 clasetLib.pp_claset (clasetLib.the_claset ()))
+```
+
+### See also
+
+[`clasetLib.rules_of`](#clasetLib.rules_of),
+[`clasetLib.the_claset`](#clasetLib.the_claset)

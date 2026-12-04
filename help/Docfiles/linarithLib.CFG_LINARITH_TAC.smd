@@ -42,4 +42,6 @@ QED
 
 [`linarithLib`](#linarithLib),
 [`linarithLib.LINARITH_TAC`](#linarithLib.LINARITH_TAC),
-[`linarithLib.SIMPLE_LINARITH_TAC`](#linarithLib.SIMPLE_LINARITH_TAC)
+[`linarithLib.SIMPLE_LINARITH_TAC`](#linarithLib.SIMPLE_LINARITH_TAC),
+[`linarithLib.CFG_LINARITH_TAC_BUDGETED`](#linarithLib.CFG_LINARITH_TAC_BUDGETED),
+[`linarithLib.default_config`](#linarithLib.default_config)

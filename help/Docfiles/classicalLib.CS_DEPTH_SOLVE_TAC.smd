@@ -39,4 +39,5 @@ val depth_search =
 [`classicalLib.CS_DEEPEN_TAC`](#classicalLib.CS_DEEPEN_TAC),
 [`classicalLib.DEEPEN_TAC`](#classicalLib.DEEPEN_TAC),
 [`clasimpLib.AUTO_DEPTH_TAC`](#clasimpLib.AUTO_DEPTH_TAC),
-[`tableauLib.CS_BLAST_DEPTH_TAC`](#tableauLib.CS_BLAST_DEPTH_TAC)
+[`tableauLib.CS_BLAST_DEPTH_TAC`](#tableauLib.CS_BLAST_DEPTH_TAC),
+[`classicalLib.CS_DEPTH_SOLVE_TAC_BUDGETED`](#classicalLib.CS_DEPTH_SOLVE_TAC_BUDGETED)

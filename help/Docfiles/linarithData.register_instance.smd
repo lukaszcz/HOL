@@ -19,7 +19,7 @@ fields are described at the type in `linarithData.sig`.
 `register_instance` makes the instance available for the rest of the
 session. An existing instance for the same type is replaced, with a
 warning. Injections between carriers are registered separately with
-`linarithData.register_injection`.
+[`linarithData.register_injection`](#linarithData.register_injection).
 
 ### Failure
 
@@ -42,4 +42,5 @@ fun reinstall_num_instance () =
 [`linarithLib`](#linarithLib),
 [`linarithData.arith`](#linarithData.arith),
 [`linarithData.arith_split`](#linarithData.arith_split),
-[`linarithLib.LINARITH_TAC`](#linarithLib.LINARITH_TAC)
+[`linarithLib.LINARITH_TAC`](#linarithLib.LINARITH_TAC),
+[`linarithData.register_injection`](#linarithData.register_injection)

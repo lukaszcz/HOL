@@ -55,4 +55,5 @@ QED
 [`linarithLib.CFG_LINARITH_TAC`](#linarithLib.CFG_LINARITH_TAC),
 [`linarithData.arith`](#linarithData.arith),
 [`linarithData.arith_split`](#linarithData.arith_split),
-[`splitLib.SPLIT_TAC`](#splitLib.SPLIT_TAC)
+[`splitLib.SPLIT_TAC`](#splitLib.SPLIT_TAC),
+[`linarithLib.LINARITH_TAC_BUDGETED`](#linarithLib.LINARITH_TAC_BUDGETED)

@@ -68,4 +68,5 @@ QED
 [`clasetLib.Iff`](#clasetLib.Iff),
 [`clasetLib.Simp`](#clasetLib.Simp),
 [`clasetLib`](#clasetLib),
-[`bossLib.SIMP_TAC`](#bossLib.SIMP_TAC)
+[`bossLib.SIMP_TAC`](#bossLib.SIMP_TAC),
+[`clasimpLib.remove_iff_bottom_up`](#clasimpLib.remove_iff_bottom_up)

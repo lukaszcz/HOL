@@ -48,4 +48,5 @@ val _ =
 [`aesopLib.augment_aesop_rule`](#aesopLib.augment_aesop_rule),
 [`aesopLib.AESOP_TAC`](#aesopLib.AESOP_TAC),
 [`aesopLib.AESOP_SAFE_TAC`](#aesopLib.AESOP_SAFE_TAC),
-[`clasetLib`](#clasetLib)
+[`clasetLib`](#clasetLib),
+[`NTactical.LIFT`](#NTactical.LIFT)

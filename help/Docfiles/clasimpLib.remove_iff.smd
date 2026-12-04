@@ -38,4 +38,5 @@ clasimpLib.remove_iff "my_iff";
 
 [`clasimpLib.iff`](#clasimpLib.iff),
 [`clasetLib.Iff`](#clasetLib.Iff),
-[`clasetLib.Del`](#clasetLib.Del)
+[`clasetLib.Del`](#clasetLib.Del),
+[`clasimpLib.remove_iff_bottom_up`](#clasimpLib.remove_iff_bottom_up)

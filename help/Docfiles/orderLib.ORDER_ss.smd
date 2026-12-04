@@ -33,4 +33,8 @@ val order_ss = simpLib.++
 
 ### See also
 
-[`linarithLib.LINARITH_ss`](#linarithLib.LINARITH_ss)
+[`linarithLib.LINARITH_ss`](#linarithLib.LINARITH_ss),
+[`orderLib.ORDER_ss_budgeted`](#orderLib.ORDER_ss_budgeted),
+[`orderLib.ORDER_TAC`](#orderLib.ORDER_TAC),
+[`orderLib.ORDER_CONV`](#orderLib.ORDER_CONV),
+[`searchBudget`](#searchBudget)

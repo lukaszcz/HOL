@@ -26,4 +26,6 @@ Applying the fragment's reducer raises `searchBudget.LimitReached` when
 
 [`linarithLib.LINARITH_ss`](#linarithLib.LINARITH_ss),
 [`linarithLib.LINARITH_ss_with`](#linarithLib.LINARITH_ss_with),
-[`linarithData.arith`](#linarithData.arith)
+[`linarithData.arith`](#linarithData.arith),
+[`searchBudget`](#searchBudget),
+[`linarithLib.linarith_solver_budgeted`](#linarithLib.linarith_solver_budgeted)

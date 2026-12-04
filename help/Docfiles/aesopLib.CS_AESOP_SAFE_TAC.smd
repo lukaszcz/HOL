@@ -33,4 +33,5 @@ val safe_aesop =
 
 [`aesopLib.AESOP_SAFE_TAC`](#aesopLib.AESOP_SAFE_TAC),
 [`aesopLib.CS_AESOP_TAC`](#aesopLib.CS_AESOP_TAC),
-[`aesopLib.augment_aesop`](#aesopLib.augment_aesop)
+[`aesopLib.augment_aesop`](#aesopLib.augment_aesop),
+[`aesopLib.default_config`](#aesopLib.default_config)

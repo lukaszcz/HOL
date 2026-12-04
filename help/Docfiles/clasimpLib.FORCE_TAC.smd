@@ -19,7 +19,7 @@ non-duplicating classical depth search at bounds 1, 2 and 4. The
 classical searches use simplification as an unsafe wrapper. Each search
 runs in turns of bounded work, and the whole call has a fixed work
 budget; the bounds and turn sizes are set by
-`clasimpLib.force_schedule`.
+[`clasimpLib.force_schedule`](#clasimpLib.force_schedule).
 
 Rule markers in `thms` change the claset for this call; `Simp th` and
 `Iff th` add a rewrite, or an `[iff]` declaration, for this call;
@@ -49,4 +49,6 @@ QED
 [`clasimpLib.FASTFORCE_TAC`](#clasimpLib.FASTFORCE_TAC),
 [`clasimpLib.AUTO_TAC`](#clasimpLib.AUTO_TAC),
 [`clasimpLib.add_simp_wrapper`](#clasimpLib.add_simp_wrapper),
-[`classicalLib.FIRST_BEST_TAC`](#classicalLib.FIRST_BEST_TAC)
+[`classicalLib.FIRST_BEST_TAC`](#classicalLib.FIRST_BEST_TAC),
+[`clasimpLib.FORCE_TAC_BUDGETED`](#clasimpLib.FORCE_TAC_BUDGETED),
+[`clasimpLib.force_schedule`](#clasimpLib.force_schedule)
