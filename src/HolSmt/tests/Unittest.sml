@@ -1761,6 +1761,35 @@ in
   compare_thms (thm, final_thm)
 end
 
+fun z3_remove_definitions_shared_binder_success () =
+let
+  val x = Term.mk_var ("binding_result",Type.bool)
+  val y = Term.mk_var ("binding_input",Type.bool)
+  val v = Term.mk_var ("binding_local",Type.bool)
+  fun shared 0 = v
+    | shared n =
+        let val child = shared (n - 1)
+        in boolSyntax.mk_conj (child,child) end
+  val value = shared 19
+  val lambda = boolSyntax.mk_forall (v,boolSyntax.mk_disj (v,y))
+  val definitions = [boolSyntax.mk_eq (x,lambda), boolSyntax.mk_eq (y,value)]
+  val theorem = List.foldl (fn (definition,th) => Drule.ADD_ASSUM definition th)
+    (Thm.MP (Thm.NOT_ELIM (Thm.ASSUME (boolSyntax.mk_neg x))) (Thm.ASSUME x))
+    definitions
+  val actual = Z3_ProofReplay.remove_definitions
+    (HOLset.fromList Term.compare definitions,
+     HOLset.fromList Term.compare [x,y],theorem)
+  val expected = Term.subst [{redex=y,residue=value}] lambda
+in
+  assert_concl_alpha ("definition under a shared binder",actual,boolSyntax.F);
+  assert (HOLset.equal (Thm.hypset actual,HOLset.fromList Term.compare
+      [expected,boolSyntax.mk_neg expected]),
+    "shared definition binder changed its exact source assumptions");
+  assert (HOLset.member (SmtReplayImport.free_variables_dag expected,v),
+    "insertion under the binder captured a free variable");
+  check_oracle_tags "definition under a shared binder" actual
+end
+
 fun remove_definitions_dependency_first_word_success () =
 let
   fun variable_set variables =
@@ -29513,6 +29542,29 @@ let
     | SmtSkeletonProve.Proved _ => die "shared identity was expanded"
 in () end
 
+fun skeleton_crowded_endpoint_pairs () =
+  let
+    val f = ``crowded_endpoint_f:bool -> bool``
+    fun spine i =
+      let val leaf = Term.mk_var ("crowded" ^ Int.toString i, Type.bool) in
+        funpow 20 (fn term => Term.mk_comb (f,term)) leaf
+      end
+    fun build lo hi =
+      if hi - lo = 1 then spine lo
+      else let val mid = (lo + hi) div 2 in
+        boolSyntax.mk_conj (build lo mid,build mid hi)
+      end
+    val left = build 0 256
+    val right = build 0 256
+    val theorem = SmtSkeletonProve.nodewise_equality left right
+    val (lhs,rhs) = boolSyntax.dest_eq (Thm.concl theorem)
+  in
+    assert (Portable.pointer_eq (left,lhs) andalso
+      Portable.pointer_eq (right,rhs), "crowded transport lost an endpoint");
+    assert_no_hyps ("crowded endpoint transport",theorem);
+    check_oracle_tags "crowded endpoint transport" theorem
+  end
+
 fun skeleton_owned_exact_transport_success () =
 let
   val combiner = Term.mk_var ("transport_combine",``:num -> num -> num``)
@@ -42110,6 +42162,8 @@ let
     ("remove_definitions_tricky2", fn () => remove_defs_test remove_defs_tricky2),
     ("remove_definitions_circular1", fn () => remove_defs_test remove_defs_circular1),
     ("remove_definitions_circular2", fn () => remove_defs_test remove_defs_circular2),
+    ("z3_remove_definitions_shared_binder_success",
+      z3_remove_definitions_shared_binder_success),
     ("remove_definitions_dependency_first_word_success",
       remove_definitions_dependency_first_word_success),
     ("script_ast_locations_success", script_ast_locations_success),
@@ -43002,6 +43056,7 @@ let
     ("skeleton_structural_atom_cache_exact_lhs_success",
       skeleton_structural_atom_cache_exact_lhs_success),
     ("skeleton_ground_regex_progress", skeleton_ground_regex_progress),
+    ("skeleton_crowded_endpoint_pairs", skeleton_crowded_endpoint_pairs),
     ("skeleton_owned_exact_transport_success",
       skeleton_owned_exact_transport_success),
     ("skeleton_node_cache_metric_split_success",

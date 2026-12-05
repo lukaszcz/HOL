@@ -40,4 +40,12 @@ sig
                   check_type : Type.hol_type -> unit}} ->
     {outcome : outcome,
      reflexive_sources : (SmtReplayGraph.node * Thm.thm) list}
+  (* For the Z3 definition owner, which uses native theorem instantiation. *)
+  val resolve_needed_checked_variables_retaining_binders : environment ->
+    {preserved : SmtReplayGraph.node list,
+     laws : (SmtReplayGraph.node * Thm.thm) list,
+     admission : {metric : SmtReplayGraph.metric,limit : int,
+                  check_type : Type.hol_type -> unit}} ->
+    {outcome : outcome,
+     reflexive_sources : (SmtReplayGraph.node * Thm.thm) list}
 end

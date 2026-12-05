@@ -11379,7 +11379,15 @@ local
       val admission = {metric = G.RawNodes,
         limit = SmtResource.max_bv_replay_term_nodes,
         check_type = fn _ => ()}
-      val checked = E.resolve_needed_checked_variables environment
+      val projection_budget = Z3_DefinitionProjection.operand_budget
+      val large_original = List.exists (fn node =>
+        case G.unfolded_nodes graph G.RawNodes projection_budget node of
+          SOME size => size > projection_budget | NONE => false) sources
+      val resolve =
+        if large_original
+        then E.resolve_needed_checked_variables_retaining_binders
+        else E.resolve_needed_checked_variables
+      val checked = resolve environment
         {preserved = [], laws = laws, admission = admission}
       val laws = laws @ #reflexive_sources checked
       fun cycle_error selection =
@@ -11429,10 +11437,6 @@ local
         | E.ResolutionRefused _ => resolution_error ()
       fun finalize () =
       let
-        val projection_budget = Z3_DefinitionProjection.operand_budget
-        val large_original = List.exists (fn node =>
-          case G.unfolded_nodes graph G.RawNodes projection_budget node of
-            SOME size => size > projection_budget | NONE => false) sources
         (* An unchanged imported residue already has an authentic original
            spelling. Reuse it in native images rather than cloning its DAG and
            forcing PROVE_HYP to compare two unfolded trees. This chooses syntax

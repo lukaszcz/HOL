@@ -207,6 +207,120 @@ struct
   fun settle table (current, slot, code) key value =
     bind Place table current slot code key value
 
+  (* A private depth-aware memo keeps large same-code families in their own
+     tables. Ordinary pointer tables have no additional lookup path. *)
+  fun memo_deepening {hint, same, depth, initial, plateau} =
+    let
+      datatype ('key, 'a) level = Level of
+        {depth : int, storage : ('key, 'a) keyed_table,
+         routes : (word, ('key, 'a) level) Redblackmap.dict ref,
+         postponed : (word, int) Redblackmap.dict ref, next : int ref}
+      (* Re-coding is paid for by a scan of the same-code bucket. An
+         active level's deeper code and largest bucket together must be
+         cheaper than that scan. The estimate prices the sampled paths. *)
+      fun price ordinal = 5 * (2 * ordinal + 1)
+      fun crowded depth = Int.max (192, 2 * price (8 * depth))
+      fun make depth = Level {depth = depth,
+        storage = new {hint = hint depth, initial = initial, plateau = plateau},
+        routes = ref (Redblackmap.mkDict Word.compare),
+        postponed = ref (Redblackmap.mkDict Word.compare),
+        next = ref (crowded depth)}
+      val root = make depth
+      fun siblings Empty _ saved = saved
+        | siblings (Entry (key, value, code, rest)) chosen saved =
+            siblings rest chosen
+              (if code = chosen then (key,value) :: saved else saved)
+      fun adapt (Level {depth, storage = {buckets, ...},
+                       routes, postponed, ...}) code count =
+        let
+          val next = 8 * depth
+          val floor = crowded depth
+          val wait = Option.getOpt (Redblackmap.peek (!postponed,code), floor)
+        in
+          if count < wait then ()
+          else
+            let
+              val current = !buckets
+              val entries = siblings (Array.sub (current, index current code))
+                code []
+              val size = length entries
+              fun diverse [] = false
+                | diverse ((first, _) :: rest) =
+                    let val code = hint next first in
+                      List.exists (fn (key, _) => hint next key <> code)
+                        (List.take (rest, Int.min (7, length rest)))
+                    end
+              val detail =
+                if size >= floor andalso diverse entries then
+                  let
+                    val child as Level {storage, ...} = make next
+                    val _ = List.app
+                      (fn (key, value) => insert storage key value) entries
+                    fun chain_length Empty n = n
+                      | chain_length (Entry (_,_,_,rest)) n =
+                          chain_length rest (n + 1)
+                    val longest = Array.foldl (fn (chain, largest) =>
+                      Int.max (largest,chain_length chain 0))
+                      0 (!(#buckets storage))
+                  in if longest + price next < size then SOME child else NONE end
+                else NONE
+            in
+              case detail of
+                SOME child => routes := Redblackmap.insert (!routes,code,child)
+              | NONE => postponed := Redblackmap.insert
+                  (!postponed,code,2 * count)
+            end
+        end
+      fun route routes code =
+        if Redblackmap.numItems (!routes) = 0 then NONE
+        else Redblackmap.peek (!routes, code)
+      fun count_chain Empty count = count
+        | count_chain (Entry (_,_,_,rest)) count = count_chain rest (count + 1)
+      (* Check only when a missed lookup had an existing chain to scan.
+         Recursion can fill a bucket during a first visit down a spine. *)
+      fun collisions (Level {storage = {entries, ...}, next, ...}) chain =
+        if !entries < !next then 0
+        else case chain of
+          Empty => 0
+        | _ => (next := !entries + 61; count_chain chain 0)
+      fun remember (level as Level {storage, routes, ...}) code key value
+          current slot count =
+        let
+          val routing_code =
+            if Array.length current = 1 then (#hint storage) key else code
+        in
+          case route routes routing_code of
+            SOME child => store child key value
+          | NONE =>
+              (bind Place storage current slot code key value;
+               if count >= 192 then adapt level routing_code count else ())
+        end
+      and store (level as Level {storage = {hint, buckets, ...}, ...}) key value =
+        let val active = !buckets
+            val code = code_of hint active key
+        in remember level code key value active (index active code) 0 end
+      fun at (level as Level {storage = {hint, buckets, ...}, routes, ...})
+            key compute =
+        let
+          val current = !buckets
+          val code = code_of hint current key
+          val slot = index current code
+        in
+          case route routes code of
+            SOME child => at child key compute
+          | NONE =>
+              let val chain = Array.sub (current, slot) in
+                case find same chain key of
+                  SOME value => value
+                | NONE =>
+                    let val count = collisions level chain
+                        val value = compute ()
+                    in remember level code key value current slot count;
+                       value end
+              end
+        end
+    in at root end
+
   (* The value bound to [key] under [same], or else [compute ()], which
      [how] binds: one hint and one reduction for the lookup and the
      store, unless [compute] grew the table. *)

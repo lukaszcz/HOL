@@ -1093,16 +1093,6 @@ struct
             else raise REANCHOR_LIMIT
       val compared = ref 0
       val bucket_count = 4093
-      (* Small exact transports need few buckets. Preserve the routes,
-         allocating backing blocks only when an entry is inserted. *)
-      val block_size = 256
-      val cache = Array.array
-        ((bucket_count+block_size-1) div block_size,
-         NONE : (term * term * thm) list Array.array option)
-      fun cached bucket =
-        case Array.sub (cache,bucket div block_size) of
-          NONE => []
-        | SOME block => Array.sub (block,bucket mod block_size)
       fun hash_string string =
         CharVector.foldl (fn (character, hash) =>
           (hash * 33 + Char.ord character) mod bucket_count) 17 string
@@ -1120,22 +1110,22 @@ struct
                endpoint has not passed inspect yet. Keep both bodies opaque
                until compute admits the matching abstraction pair. *)
             else shallow_hash 0 term
-      fun pair_bucket (left, right) =
-        (97 * shallow_hash 3 left + shallow_hash 3 right) mod bucket_count
-      fun visit (left, right) =
+      fun pair_code depth (left, right) =
+        if depth = 3 then Word.fromInt
+          ((97 * shallow_hash 3 left + shallow_hash 3 right) mod bucket_count)
+        else 0w97 * SmtReplayImport.pointer_code depth left +
+          SmtReplayImport.pointer_code depth right
+      fun same ((left, right), (saved_left, saved_right)) =
+        Portable.pointer_eq (left, saved_left) andalso
+        Portable.pointer_eq (right, saved_right)
+      val memo = SmtPointerTable.memo_deepening
+        {hint = pair_code, same = same, depth = 3, initial = 31,
+         plateau = bucket_count}
+      fun visit (key as (left, right)) =
         (* A shared application needs only result-Type work, not the
            annotations of descendants that this shortcut never visits. *)
         if Portable.pointer_eq (left, right) then checked_refl left
-        else
-          let val bucket = pair_bucket (left, right) in
-          case List.find
-              (fn (saved_left, saved_right, _) =>
-                Portable.pointer_eq (left, saved_left) andalso
-                Portable.pointer_eq (right, saved_right))
-              (cached bucket) of
-            SOME (_, _, theorem) => theorem
-          | NONE => compute (left, right)
-          end
+        else memo key (fn () => compute key)
       and compute (left, right) =
         let
           val _ = compared := !compared + 1
@@ -1174,18 +1164,6 @@ struct
                  TRANS's mismatch error without constructing unadmitted
                  reflexivity theorems for the right endpoint. *)
               raise Feedback.mk_HOL_ERR "Thm" "TRANS" ""
-          val bucket = pair_bucket (left, right)
-          val index = bucket div block_size
-          val block = case Array.sub (cache,index) of
-              SOME block => block
-            | NONE =>
-                let val block = Array.array
-                      (Int.min (block_size,bucket_count-index*block_size),[])
-                    val _ = Array.update (cache,index,SOME block)
-                in block end
-          val offset = bucket mod block_size
-          val _ = Array.update
-            (block,offset,(left,right,theorem)::Array.sub (block,offset))
         in
           theorem
         end

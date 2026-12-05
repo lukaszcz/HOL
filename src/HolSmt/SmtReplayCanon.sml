@@ -381,17 +381,23 @@ struct
      Also answers whether every physically distinct subterm got a node of
      its own: nodes are numbered in creation order, so a visit that finds
      an older node has met a copy of a subterm already seen. *)
-  fun import_nodewise graph scope allowance binder root =
+  fun import_nodewise graph scope allowance reuse_atoms binder root =
     let
       val types = new_type_order ()
       val memo = new_pointer_table ()
       val observed = ref 0
       val newest = ref ~1
       val distinct = ref true
+      val recent_atoms = Susp.delay new_pointer_table
       fun visit term =
-          case SmtPointerTable.lookup memo term of
+        if not reuse_atoms andalso
+            (Term.is_var term orelse Term.is_const term)
+        then SmtPointerTable.remember (Susp.force recent_atoms)
+          (fn atom => create atom false) term
+        else case SmtPointerTable.lookup memo term of
             SOME source => source
-          | NONE =>
+          | NONE => create term true
+      and create term remember =
               let
                 val _ = case allowance of NONE => ()
                   | SOME maximum =>
@@ -423,7 +429,8 @@ struct
                 val id = G.node_id (#node source)
                 val _ = if id > !newest then newest := id
                   else distinct := false
-                val _ = SmtPointerTable.insert memo term source
+                val _ = if remember then
+                    SmtPointerTable.insert memo term source else ()
               in source end
     in (visit root,!distinct) end
 
@@ -443,16 +450,55 @@ struct
 
   (* Optional sharing retains the old DAG allowance and opaque-binder
      fallback. Exhaustion is still identity, never a new replay refusal. *)
-  fun share_conv root =
+  (* An evicted atom can be counted again. This establishes only an
+     upper bound for this optional conversion's private import. *)
+  fun conservative_admission maximum root =
     let
-      val graph = G.new ()
-      val scope = G.root_scope graph
-      val maximum = SmtResource.max_bv_replay_term_nodes
-      (* Preserve the old metadata-only refusal before any source proof. *)
-      val _ = G.plan_import graph scope maximum root
-      val binder = import_binder_island graph scope maximum
-        "canon-binder-sharing"
-    in #bridge (#1 (import_nodewise graph scope (SOME maximum) binder root))
+      val compounds = new_pointer_table ()
+      val atoms = new_pointer_table ()
+      fun first_atom term =
+        case SmtPointerTable.lookup atoms term of
+          SOME () => false
+        | NONE =>
+            (SmtPointerTable.remember atoms (fn _ => ()) term; true)
+      fun visit [] _ = true
+        | visit (term :: pending) count =
+            if Term.is_comb term then
+              if not (SmtPointerTable.mark compounds term) then
+                visit pending count
+              else if count = maximum then false
+              else
+                let val (operator, operand) = Term.dest_comb term in
+                  visit (operator :: operand :: pending) (count + 1)
+                end
+            else if Term.is_var term orelse Term.is_const term then
+              if first_atom term then
+                count < maximum andalso visit pending (count + 1)
+              else visit pending count
+            else if Term.is_abs term then
+              if SmtPointerTable.mark compounds term then
+                count < maximum andalso visit pending (count + 1)
+              else visit pending count
+            else false
+    in visit [root] 0 end
+
+  fun share_with_limit maximum root =
+    let
+      fun prove reuse_atoms =
+        let
+          val graph = G.new ()
+          val scope = G.root_scope graph
+          val _ = if reuse_atoms then ignore (G.plan_import graph scope
+              maximum root) else ()
+          val binder = import_binder_island graph scope maximum
+            "canon-binder-sharing"
+        in #bridge (#1 (import_nodewise graph scope (SOME maximum)
+          reuse_atoms binder root))
+        end
+    in
+      if conservative_admission maximum root
+      then prove false handle SHARE_LIMIT => prove true
+      else prove true
     end
     handle SHARE_LIMIT => checked_refl root
       | Feedback.HOL_ERR error =>
@@ -461,6 +507,9 @@ struct
              Feedback.message_of error =
                "application import DAG budget exhausted"
           then checked_refl root else raise Feedback.HOL_ERR error
+
+  fun share_conv root =
+    share_with_limit SmtResource.max_bv_replay_term_nodes root
 
   (* Expose exactly a declaration's constructor shape, not an arbitrary
      depth of the source DAG. Pattern variables are opaque typed holes;
@@ -624,7 +673,7 @@ struct
               in {node = #node imported,original = term,
                   bridge = Thm.TRANS theorem (#bridge imported)} end
           end
-      val (source,distinct) = import_nodewise graph scope NONE binder root
+      val (source,distinct) = import_nodewise graph scope NONE true binder root
       fun schema node =
         if not descend andalso node <> #node source then NONE
         else case propose (G.representative graph node) of NONE => NONE
