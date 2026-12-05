@@ -22832,6 +22832,50 @@ in
     Z3_ProofReplay.bv_th_lemma_prove_for_test
 end
 
+fun z3_bv_word_arith_budget_retry_success () =
+let
+  val word = wordsSyntax.mk_int_word_type 64
+  val a = Term.mk_var ("budget_word_a",word)
+  val b = Term.mk_var ("budget_word_b",word)
+  fun shared 0 = a
+    | shared depth =
+        let val child = shared (depth-1) in
+          wordsSyntax.mk_word_add (child,child)
+        end
+  fun check depth limit =
+    let
+      val p = shared depth
+      val lhs = wordsSyntax.mk_word_mul (p,wordsSyntax.mk_word_add (b,a))
+      val rhs = wordsSyntax.mk_word_add
+        (wordsSyntax.mk_word_mul (p,b),wordsSyntax.mk_word_mul (p,a))
+      val target = boolSyntax.mk_eq (lhs,rhs)
+      val observed = SmtResource.term_nodes_up_to limit target
+      val budgets = ref []
+      fun prove () =
+        (budgets := SmtResource.current_budget () :: !budgets;
+         Z3_ProofReplay.bv_rewrite16_for_test target)
+      val sentinel_called = ref false
+      fun decline () =
+        (sentinel_called := true;
+         raise Feedback.mk_HOL_ERR "Unittest" "word_arith_retry"
+           "later rung declined")
+      val theorem = SmtResource.budget_ladder (SmtResource.budget_rung prove)
+        [SmtResource.budget_rung decline]
+    in
+      assert (observed = limit + 1,
+        "word goal stayed inside the original bound");
+      assert (!sentinel_called andalso
+        !budgets = [SmtResource.Unbudgeted,SmtResource.Budgeted],
+        "word arithmetic did not retry its refused budget");
+      assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
+        "retried word arithmetic changed the theorem");
+      check_oracle_tags "retried word arithmetic" theorem
+    end
+in
+  check 15 SmtResource.max_bitblast_term_nodes;
+  check 18 SmtResource.max_bv_replay_term_nodes
+end
+
 (* The basic BV th-lemma branch tries the BV rung on a word goal and, when
    it fails, the array/METIS fallback; a goal without words declines. *)
 fun z3_bv_th_lemma_basic_branch_contract () =
@@ -43352,6 +43396,8 @@ let
       z3_bv_retained_lemma_replay_success),
     ("z3_bv_rung_limits_contract",
       z3_bv_rung_limits_contract),
+    ("z3_bv_word_arith_budget_retry_success",
+      z3_bv_word_arith_budget_retry_success),
     ("z3_bv_th_lemma_basic_branch_contract",
       z3_bv_th_lemma_basic_branch_contract),
     ("cpc_next_fp_contract", cpc_next_fp_contract),

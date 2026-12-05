@@ -5948,14 +5948,31 @@ local
            | HolSatLib.SAT_satisfiable _ =>
         raise ERR name "word decision procedure found a counterexample"
 
-  (* A BV method among several: past its size limit or budget it fails with
-     a HOL_ERR, so the next one runs. *)
+  (* A BV method among several: in the first pass its own size and time
+     limits steer the current rung. A worker timeout retains its diagnostic
+     without recording a breach of this envelope. *)
   fun bv_resource_prove_after_admission case_id prove target =
-    SmtResource.with_resource_step_time "BitVector" case_id
-      (fn target =>
-        (SmtResource.check_nodes case_id SmtResource.term_nodes_up_to
-           SmtResource.max_bv_replay_term_nodes target;
-         prove target)) target
+    case SmtResource.current_budget () of
+      SmtResource.Unbudgeted => prove target
+    | SmtResource.Budgeted =>
+        let
+          fun work target =
+            let
+              val maximum = SmtResource.max_bv_replay_term_nodes
+              val observed = SmtResource.term_nodes_up_to maximum target
+              val _ = if observed <= maximum then ()
+                      else SmtResource.budget_breached ()
+              val _ = SmtResource.check_limit case_id maximum observed
+            in prove target end
+        in
+          case SmtResource.try_resource_step_time "BitVector" case_id
+                 work target of
+            SOME theorem => theorem
+          | NONE =>
+              (SmtResource.budget_breached ();
+               SmtResource.raise_step_time_limit "BitVector" case_id
+                 SmtResource.max_bv_replay_step_time)
+        end
 
   fun bv_resource_prove case_id prove target =
     (require_bv_family case_id target;
@@ -6076,7 +6093,16 @@ local
           (word_decider_attempt "z3_rewrite(WORD_ARITH_CONV)"
             word_arith_prove))) target
 
-  fun bv_rewrite_prove_with_word_prover word_prover
+  fun rewrite16_with_retry defer rewrite_profile target =
+    let
+      fun run () = rewrite16 rewrite_profile target
+      fun refused error =
+        (defer (fn () => SmtResource.budget_ladder
+           (SmtResource.budget_rung run) []);
+         raise error)
+    in SmtResource.scoped_rung refused run SmtResource.Budgeted end
+
+  fun bv_rewrite_prove_with_word_prover word_prover word_arithmetic
       rewrite_profile direct_bv lowered_bv
       pre_bblast definitions target =
     let
@@ -6154,7 +6180,7 @@ local
     in
       case route of
         DirectBV occurring =>
-          shared_circuit (bv_next_rung (rewrite16 rewrite_profile)
+          shared_circuit (bv_next_rung (word_arithmetic rewrite_profile)
             (if List.null occurring then
                rewrite18 "rewrite(18)" false
              else
@@ -6171,7 +6197,7 @@ local
     end
 
   val bv_rewrite_prove_with_pre_bblast =
-    bv_rewrite_prove_with_word_prover SmtWordGraph.prove
+    bv_rewrite_prove_with_word_prover SmtWordGraph.prove rewrite16
 
   fun no_pre_bblast _ =
     raise ERR "bv_rewrite_prove" "no pre-BBLAST decomposition"
@@ -6235,12 +6261,13 @@ local
       | HolSatLib.SAT_satisfiable _ =>
         raise ERR "concat_definition_prove" "concat identity is false"
 
-  fun bv_rewrite_prove rewrite_profile pre_bblast (state : state) =
+  fun bv_rewrite_prove word_arithmetic rewrite_profile pre_bblast
+      (state : state) =
     bv_rewrite_prove_with_word_prover
       (if HOLset.isEmpty (#concat_bits state) then
          SmtWordGraph.prove_in (#word_context state)
-       else concat_word_prove (#word_context state)) rewrite_profile has_word_atom
-      (has_allocated_fp_bv_atom state) pre_bblast
+       else concat_word_prove (#word_context state)) word_arithmetic
+      rewrite_profile has_word_atom (has_allocated_fp_bv_atom state) pre_bblast
       (#translation_definitions state)
 
   fun fp_bit_decompositions (state : state) =
@@ -7030,8 +7057,10 @@ local
       [if_f_and, if_and_f, Drule.SPEC_ALL boolTheory.NOT_IMP, not_or,
        double_negation]
 
-    fun z3_rewrite (state, t) =
+    fun z3_rewrite_in_step retry_word_arithmetic (state, t) =
   let
+    (* Recursive obligations are still part of the caller's first pass. *)
+    fun z3_rewrite input = z3_rewrite_in_step false input
     val (l, r) = boolSyntax.dest_eq t
     val attempts = ref ([] : string list)
     val deferred_unification = ref (NONE : (thm * term list) option)
@@ -7039,6 +7068,9 @@ local
       ref (NONE : (thm * term) option)
     val pre_bblast_skeleton_attempted = ref false
     val pre_bblast_state = ref (NONE : state option)
+    val word_arith_retry =
+      if retry_word_arithmetic then SOME (ref (NONE : (unit -> thm) option))
+      else NONE
     fun record_attempt fragment =
       if List.exists (Lib.equal fragment) (!attempts) then ()
       else attempts := !attempts @ [fragment]
@@ -7742,8 +7774,13 @@ local
           (fn t => rewrite_operand_law t
              handle Feedback.HOL_ERR _ =>
                SmtReplayCanon.smt_rdiv_simp_prove t) t
+      val word_arithmetic =
+        case word_arith_retry of
+          NONE => rewrite16
+        | SOME pending =>
+            rewrite16_with_retry (fn retry => pending := SOME retry)
       val thm =
-        (bv_rewrite_prove (rewrite_profile "bit-vectors")
+        (bv_rewrite_prove word_arithmetic (rewrite_profile "bit-vectors")
            pre_bblast_skeleton state t
          handle Feedback.HOL_ERR _ =>
 
@@ -7981,11 +8018,26 @@ local
 
     handle Feedback.HOL_ERR _ =>
 
-    profile "rewrite(26)(unsupported)"
-      (fn target =>
-        raise unsupported_rewrite (#z3_version state) (!attempts) target) t)
+    (* A required word arithmetic route that reached its own bound runs
+       again only after every original method has declined. *)
+    (let
+       val previous_attempts = !attempts
+       fun unsupported () = profile "rewrite(26)(unsupported)"
+         (fn target => raise unsupported_rewrite (#z3_version state)
+           previous_attempts target) t
+     in
+       case Option.mapPartial (fn pending => !pending) word_arith_retry of
+         NONE => unsupported ()
+       | SOME retry =>
+           (let val theorem = retry () in
+              (state_cache_thm state theorem, theorem)
+            end
+            handle Feedback.HOL_ERR _ => unsupported ())
+     end))
   end
   handle REWRITE_BOUNDARY error => raise error
+
+  val z3_rewrite = z3_rewrite_in_step true
 
   (* A Boolean circuit can close before orientation, whose normal form is
      useful for theory rewrites but irrelevant to propositional validity.
