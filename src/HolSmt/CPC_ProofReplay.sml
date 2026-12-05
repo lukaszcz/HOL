@@ -5,7 +5,6 @@ struct
 
   open CPC_GraphClosedPrivateComponent
   open CPC_GraphProofReplay CPC_GraphLexicalTransport
-  open SmtReplayDependencies
 
   (* HOL4_CPC_REPLAY_TRACE: "1" traces replay, "full" also each detail. *)
   datatype trace_level = TraceOff | TraceOn | TraceFull
@@ -2745,18 +2744,8 @@ local
             raise Conv.UNCHANGED
           val () = profile_event "CPC(canon:translator-definition)"
         in theorem end
-      fun dependency_binder_admission binder =
-        (ignore (SmtResource.term_children binder);
-         SOME SmtResource.max_bv_replay_term_nodes)
-      fun has_free_variables current =
-        case SmtReplayDependencies.source_presence
-            {dag_limit = Option.valOf Int.maxInt,
-             admit_binder = dependency_binder_admission} current of
-          SOME answer => answer
-        | NONE => raise ERR "strong_cpc_canon_conv"
-            "free-variable presence is unknown after dependency admission"
       fun finish current =
-        if not (has_free_variables current) then
+        if not (SmtReplayImport.has_free_variables_dag current) then
           bossLib.SIMP_CONV (bossLib.srw_ss ())
             [HolSmtTheory.smt_rdiv_eq_div,
              intrealTheory.INT_FLOOR] current

@@ -318,17 +318,8 @@ struct
         val graph = G.new ()
         val scope = G.root_scope graph
         val source = G.import graph scope source_limit count
-        (* Application admission belongs to the enclosing word graph.
-           Standalone projection calls impose no new source DAG quota.
-           Binder islands keep their standing opening diagnostic. *)
-        val summary = SmtReplayDependencies.graph_summary
-          {graph = graph, root = #node source,
-           admit_binder = fn term =>
-             (ignore (SmtResource.term_children term); SOME limit)}
-        val _ = case summary of
-            G.Known [] => ()
-          | G.Known _ => raise Declined "nonliteral priority count"
-          | G.Unknown => raise Declined "unadmitted priority count"
+        val _ = not (SmtReplayImport.has_free_variables_dag count) orelse
+          raise Declined "nonliteral priority count"
         val admission = SmtWordGraph.new_type_admission ()
         val evaluated = ref (Redblackmap.mkDict Int.compare)
 

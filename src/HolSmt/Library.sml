@@ -2173,17 +2173,12 @@ struct
           fun captures_bound term =
             if List.null bound then false
             else
-              case SmtReplayDependencies.source_summary
-                  {dag_limit = Option.valOf Int.maxInt,
-                   admit_binder = fn binder =>
-                     (ignore (SmtResource.term_children binder);
-                      SOME SmtResource.max_bv_replay_term_nodes)} term of
-                SmtReplayGraph.Known variables =>
-                  List.exists (fn variable =>
-                    List.exists (Term.aconv variable) variables) bound
-              | SmtReplayGraph.Unknown =>
-                  raise Feedback.mk_HOL_ERR "Library" "arith_prove_raw"
-                    "conditional dependency admission is incomplete"
+              let
+                val free = SmtReplayImport.free_variables_dag term
+              in
+                List.exists (fn variable => HOLset.member (free, variable))
+                  bound
+              end
           fun visit term =
             let
               val bucket = SmtReplayImport.pointer_bucket 4 2039 term

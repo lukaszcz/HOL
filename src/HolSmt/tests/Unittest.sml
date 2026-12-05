@@ -35407,8 +35407,8 @@ in
   Count.counting_thms false
 end handle primary => (Count.counting_thms false; raise primary)
 
-(* Resource/dependency agreement is checked only on bounded native inputs.
-   The depth-80 application case is checked from graph provenance, not FVL. *)
+(* Compare graph metrics and free variables with native results on
+   bounded inputs. Shared applications also exercise exact metadata. *)
 fun replay_dependency_metadata_success () =
 let
   val x = Term.mk_var ("metadata_x",Type.bool)
@@ -35447,14 +35447,13 @@ let
         | _ => node
       val node = opened (#node source)
       val expected = Term.free_vars term
-      val summary = SmtReplayDependencies.graph_summary
-        {graph=graph,root= #node source,admit_binder=fn _ => SOME 128}
-      val _ = assert (same_variables expected (known summary) andalso
-          same_variables expected (known (G.free_variables graph node)) andalso
-          SmtReplayDependencies.source_presence
-            {dag_limit=8192,admit_binder=fn _ => SOME 128} term =
-              SOME (not (null expected)),
-        "bounded native and metadata FV/presence queries disagree")
+      val _ = assert
+        (same_variables expected (known (G.free_variables graph node)),
+         "bounded native and graph free-variable queries disagree")
+      val _ = assert
+        (HOLset.equal (HOLset.addList (Term.empty_tmset, expected),
+           SmtReplayImport.free_variables_dag term),
+         "bounded native and shared free-variable queries disagree")
       val _ = List.app (fn (metric,size) => List.app (fn limit =>
         assert (G.unfolded_nodes graph metric limit node =
             SOME (Int.min (limit+1,size)),
@@ -35464,19 +35463,22 @@ let
          (G.BinderInclusiveNodes,inclusive term)]
     in () end
   val _ = List.app check samples
+  val binder = Term.mk_abs (x, y)
+  fun apply_binder () = Term.mk_comb (binder, boolSyntax.T)
+  fun unshared 0 = apply_binder ()
+    | unshared depth = boolSyntax.mk_conj
+        (unshared (depth - 1), unshared (depth - 1))
+  val _ = List.app (fn term => assert
+    (HOLset.equal (HOLset.singleton Term.compare y,
+       SmtReplayImport.free_variables_dag term),
+     "shared binder disappeared from a free-variable traversal"))
+    [shared 80 (apply_binder ()), unshared 6]
   val graph = G.new ()
   val scope = G.root_scope graph
   val deep = G.import graph scope 8192 (shared 80 x)
   val actual = G.free_variables graph (#node deep)
   val _ = assert (same_variables [x] (known actual),
     "dependency observation lost DAG visits, storage or typed output work")
-  fun denied _ = raise Fail "application DAG requested binder admission"
-  val _ = assert (same_variables [x] (known
-      (SmtReplayDependencies.source_summary
-        {dag_limit=8192,admit_binder=denied} (shared 80 x))) andalso
-      SmtReplayDependencies.source_presence
-        {dag_limit=8192,admit_binder=denied} (shared 80 x) = SOME true,
-    "ordinary dependency DAG acquired an unfolded-root cutoff")
   val rigid = G.variable graph scope G.RigidSource x
   val flexible = G.variable graph scope G.SolverFlexible x
   val generated = G.variable graph scope G.Generated x
@@ -35508,17 +35510,6 @@ let
         G.Unknown => true | _ => false) andalso
      (case G.free_variables graph opaque of G.Unknown => true | _ => false),
     "observed opaque query certified closure or collected partial typed FV")
-  val _ = assert (case SmtReplayDependencies.graph_summary
-      {graph=graph,root=opaque,admit_binder=fn _ => NONE} of
-        G.Unknown => true | _ => false,
-    "unadmitted opaque dependencies became closed")
-  val _ = assert (SmtReplayDependencies.source_presence
-      {dag_limit=8192,admit_binder=fn _ => NONE} (Term.mk_abs (y,x)) = NONE,
-    "unknown presence was reported as absence")
-  val _ = assert (SmtReplayDependencies.source_presence
-      {dag_limit=8192,admit_binder=denied}
-      (boolSyntax.mk_conj (x,Term.mk_comb (Term.mk_abs (y,y),x))) = SOME true,
-    "exposed source witness needlessly opened an opaque binder")
   fun exclusion depth =
     let
       fun nest 0 = x

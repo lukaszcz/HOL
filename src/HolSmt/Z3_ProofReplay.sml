@@ -18,7 +18,6 @@ local
     Profile.profile_with_exn_name name f x
 
   open Z3_Proof
-  open SmtReplayDependencies
 
   val op ++ = bossLib.++
   val op >> = Tactical.>>
@@ -26,75 +25,9 @@ local
 
   val ERR = Feedback.mk_HOL_ERR "Z3_ProofReplay"
 
-  (* Compatibility queries use owned typed constructor dependencies. The
-     old uncapped definition importer receives no new whole-root quota;
-     each binder retains the standing binder-opening metric and diagnostic.
-     Direct graph replay already retains these dependencies from parsing. *)
-  fun dependency_binder_admission binder =
-    (ignore (SmtResource.term_children binder);
-     SOME SmtResource.max_bv_replay_term_nodes)
-  fun replay_free_variables context term =
-    case SmtReplayDependencies.source_summary
-        {dag_limit = Option.valOf Int.maxInt,
-         admit_binder = dependency_binder_admission} term of
-        SmtReplayGraph.Known variables =>
-          HOLset.addList (Term.empty_tmset,variables)
-      | SmtReplayGraph.Unknown => raise ERR context
-          "source dependency admission is incomplete"
-  fun replay_has_free_variables_legacy term =
-    case SmtReplayDependencies.source_presence
-        {dag_limit = Option.valOf Int.maxInt,
-         admit_binder = dependency_binder_admission} term of
-      SOME answer => answer
-    | NONE => raise ERR "hypothesis"
-        "free-variable presence is unknown after dependency admission"
+  val replay_free_variables = SmtReplayImport.free_variables_dag
 
-  (* Positive-only source metadata avoids constructing an import proof DAG.
-     Complete, current, binder-free small-Type inputs cannot acquire binder
-     obligations. Every other input retains the uncapped owned importer. *)
-  fun replay_has_free_variables source =
-    let
-      exception Decline
-      val found = ref false
-      val types = Array.array (16, NONE : Type.hol_type option)
-      val slot = ref 0
-      fun small_type ty =
-        if Array.exists (fn NONE => false | SOME old =>
-            Portable.pointer_eq (old,ty)) types then ()
-        else
-          let
-            val remaining = ref 64
-            fun check ty =
-              if !remaining = 0 then raise Decline
-              else
-                (remaining := !remaining - 1;
-                 if Type.is_vartype ty then ()
-                 else List.app check (#Args (Type.dest_thy_type ty)))
-            val _ = check ty
-            val _ = if Type.uptodate_type ty then () else raise Decline
-          in
-            Array.update (types,!slot,SOME ty);
-            slot := (!slot + 1) mod Array.length types
-          end
-      fun inspect term =
-        if Term.is_abs term then raise Decline
-        else if Term.is_comb term then ()
-        else if Term.is_var term orelse Term.is_const term then
-          (small_type (Term.type_of term);
-           if Term.uptodate_term term then () else raise Decline;
-           if Term.is_var term then found := true else ())
-        else raise Decline
-      fun children term =
-        if Term.is_comb term then [Term.rator term,Term.rand term] else []
-      fun fast () =
-        let
-          val {complete,...} = SmtResource.bounded_structure_with_children
-            children inspect SmtResource.max_skeleton_replay_dag_nodes source
-        in complete andalso !found end
-    in
-      if (fast () handle Decline => false) then true
-      else replay_has_free_variables_legacy source
-    end
+  val replay_has_free_variables = SmtReplayImport.has_free_variables_dag
 
   val asserted_membership_diagnostic =
     "HOLSMT_TRANSLATION_ASSERTED_MEMBERSHIP"
@@ -7145,7 +7078,7 @@ local
         SmtReplayCanon.is_arith_type (Term.type_of variable)
       val _ = HOLset.foldl (fn (variable, accepted) =>
         accepted andalso arithmetic_variable variable) true
-        (replay_free_variables "linear_arithmetic_rewrite_prove" target) orelse
+        (replay_free_variables target) orelse
         raise ERR "linear_arithmetic_rewrite_prove"
           "rewrite has a non-arithmetic variable"
       val _ = has_arithmetic_operator target orelse
@@ -7222,9 +7155,10 @@ local
         end
       val decision = reflexive ()
         handle Feedback.HOL_ERR _ =>
-          let val variables = HOLset.listItems
-            (replay_free_variables "definition_normalization_prove"
-              normalized) in
+          let
+            val variables = HOLset.listItems
+              (replay_free_variables normalized)
+          in
             if not (List.null variables) andalso
                List.all (SmtReplayCanon.is_arith_type o Term.type_of) variables
             then profile "definition-normalization(owner:arithmetic)"
@@ -8435,7 +8369,7 @@ local
        The resulting theorem retains only checked definitional hypotheses,
        which final replay eliminates as usual. *)
     let
-      val free_vars = replay_free_variables "z3_rewrite" t
+      val free_vars = replay_free_variables t
       val has_concat_bit = not (HOLset.isEmpty
         (HOLset.intersection (free_vars, #concat_bits state)))
       val packed_vars = fp_packed_vars state @
@@ -11212,7 +11146,7 @@ local
         else
           raise ERR "with_definition_dependency"
             "oriented name is absent from stored definition"
-      val dependencies = replay_free_variables "with_definition_dependency" rhs
+      val dependencies = replay_free_variables rhs
       val entry = (definition, lhs, rhs,
         HOLset.member (dependencies, lhs), name_on_left)
     in
@@ -11294,10 +11228,13 @@ local
                 G.Application (left, right) =>
                   G.application graph scope (open_node left, open_node right)
               | G.OpaqueRetained =>
-                  let val term = G.representative graph node
-                      val limit = Option.valOf
-                        (dependency_binder_admission term)
-                  in #node (G.admit_binder graph scope limit term) end
+                  let
+                    val term = G.representative graph node
+                    val _ = ignore (SmtResource.term_children term)
+                  in
+                    #node (G.admit_binder graph scope
+                      SmtResource.max_bv_replay_term_nodes term)
+                  end
               | _ => node
             val () = opened := Redblackmap.insert
               (!opened, G.node_id node, saved)
@@ -11597,8 +11534,6 @@ in
   val hypothesis_theorem_for_test = z3_hypothesis_theorem
   val hypothesis_theorem_with_for_test = z3_hypothesis_theorem_with
   val hypothesis_has_free_variables_for_test = replay_has_free_variables
-  val hypothesis_has_free_variables_legacy_for_test =
-    replay_has_free_variables_legacy
   val asserted_membership_diagnostic = asserted_membership_diagnostic
   val unsupported_rewrite_diagnostic = unsupported_rewrite_diagnostic
   val unsupported_hyp_removal_diagnostic =
@@ -11610,8 +11545,7 @@ in
       (definition, lhs, rhs, self_dependent, true)
   fun definition_dependency_summary_for_test definition =
     let
-      val variables = replay_free_variables
-        "definition_dependency_summary_for_test" definition
+      val variables = replay_free_variables definition
     in
     with_definition_dependency variables definition
       (fn ((_, _, _, self_dependent, _), dependencies) =>
@@ -11739,7 +11673,7 @@ in
       val (source, packed) = boolSyntax.dest_eq equation
       val _ = wordsSyntax.is_word_concat packed orelse
         raise ERR "define_concat_bits" "not a concat decomposition"
-      val source_vars = replay_free_variables "define_concat_bits" source
+      val source_vars = replay_free_variables source
       val _ = HOLset.isEmpty
         (HOLset.intersection (source_vars, #flexible_vars state)) orelse
         raise ERR "define_concat_bits" "source has a flexible proof variable"
