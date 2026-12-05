@@ -6406,89 +6406,76 @@ local
         let
           val (left_word, _) = boolSyntax.dest_eq target
           val _ = wordsSyntax.dim_of left_word
-          datatype structural_key =
-              StructuralVariable of string * Type.hol_type
-            | StructuralConstant of Term.term
-            | StructuralApplication of int * int
-            | StructuralOpaque of Term.term
-          val structural_nodes = ref ([] : (structural_key * int) list)
-          val structural_memo = ref ([] : (Term.term * int) list)
+          (* Structural identities: equal ids exactly for terms with
+             equal variables, constants and application structure.  An
+             abstraction is its own identity: the pointer table answers a
+             repeated object before a new id is drawn.  A node's entry also
+             keeps its template once abstracted.  Both pointer tables
+             (nodes, and the bits seen) take this shape. *)
+          val pointer_table = {hint = SmtReplayImport.pointer_bucket 64,
+            initial = 31, ceiling = 4093}
+          val nodes = SmtPointerTable.new pointer_table
+          val atom_ids = ref (Redblackmap.mkDict Term.compare)
+          (* Keyed by the operator's and the operand's identities. *)
+          val application_ids = SmtPointerTable.new
+            {hint = fn modulus => fn (operator, operand) =>
+               (31 * operator + operand) mod modulus,
+             initial = 31, ceiling = Array.maxLen}
+          fun same_application ((operator, operand), (operator', operand')) =
+            operator = operator' andalso operand = operand'
           val next_structural_id = ref 0
-          fun same_key (StructuralVariable (left_name, left_type),
-                        StructuralVariable (right_name, right_type)) =
-                left_name = right_name andalso
-                Type.compare (left_type, right_type) = EQUAL
-            | same_key (StructuralConstant left, StructuralConstant right) =
-                Term.same_const left right andalso
-                Type.compare (Term.type_of left, Term.type_of right) = EQUAL
-            | same_key (StructuralApplication (left_operator, left_operand),
-                        StructuralApplication
-                          (right_operator, right_operand)) =
-                left_operator = right_operator andalso
-                left_operand = right_operand
-            | same_key (StructuralOpaque left, StructuralOpaque right) =
-                Portable.pointer_eq (left, right)
-            | same_key _ = false
-          fun intern key =
-            case List.find
-                (fn (saved, _) => same_key (key, saved)) (!structural_nodes) of
-              SOME (_, identity) => identity
+          fun fresh_id () =
+            let val identity = !next_structural_id
+            in next_structural_id := identity + 1; identity end
+          fun atom_id term =
+            case Redblackmap.peek (!atom_ids, term) of
+              SOME identity => identity
             | NONE =>
-                let val identity = !next_structural_id in
-                  next_structural_id := identity + 1;
-                  structural_nodes := (key, identity) :: !structural_nodes;
-                  identity
-                end
-          fun structural_id term =
-            case List.find
-                (fn (saved, _) => Portable.pointer_eq (term, saved))
-                (!structural_memo) of
-              SOME (_, identity) => identity
-            | NONE =>
-                let
-                  val key =
-                    if Term.is_var term then
-                      StructuralVariable (Term.dest_var term)
-                    else if Term.is_const term then StructuralConstant term
-                    else if Term.is_comb term then
-                      let val (operator, operand) = Term.dest_comb term
-                      in StructuralApplication
-                        (structural_id operator, structural_id operand) end
-                    else StructuralOpaque term
-                  val identity = intern key
-                  val _ = structural_memo :=
-                    (term, identity) :: !structural_memo
-                in identity end
-          val seen = ref ([] : Term.term list)
-          val collected = ref ([] : Term.term list)
+                let val identity = fresh_id ()
+                in atom_ids := Redblackmap.insert (!atom_ids, term, identity);
+                   identity end
+          fun node term =
+            SmtPointerTable.memo nodes term (fn () =>
+              (if Term.is_var term orelse Term.is_const term then
+                 atom_id term
+               else if Term.is_comb term then
+                 let val (operator, operand) = Term.dest_comb term
+                 in
+                   SmtPointerTable.memo_with same_application
+                     application_ids
+                     (structural_id operator, structural_id operand) fresh_id
+                 end
+               else fresh_id (),
+               ref (NONE : Term.term option)))
+          and structural_id term = #1 (node term)
+          val seen = SmtPointerTable.new pointer_table
+          (* Each bit with its structural identity, newest first. *)
+          val collected = ref ([] : (int * Term.term) list)
           fun add_bit bit =
-            if List.exists
-                 (fn saved => structural_id bit = structural_id saved)
-                 (!collected) then ()
-            else if List.length (!collected) = 16 then
-              raise ERR "bv_poly_norm"
-                "word constructor schema exceeds sixteen Boolean inputs"
-            else collected := bit :: !collected
+            let val identity = structural_id bit in
+              if List.exists (fn (saved, _) => saved = identity)
+                   (!collected) then ()
+              else if List.length (!collected) = 16 then
+                raise ERR "bv_poly_norm"
+                  "word constructor schema exceeds sixteen Boolean inputs"
+              else collected := (identity, bit) :: !collected
+            end
+          (* A bit is a conditional, so a leaf is neither a bit nor holds
+             one. *)
           fun collect term =
-            if List.exists
-                 (fn saved => Portable.pointer_eq (term, saved)) (!seen) then
-              ()
-            else
-              let val _ = seen := term :: !seen in
-                case singleton_bit term of
-                  SOME bit => add_bit bit
-                | NONE =>
-                    if Term.is_comb term then
-                      let val (operator, operand) = Term.dest_comb term
-                      in collect operator; collect operand end
-                    else ()
-              end
+            if Term.is_comb term andalso SmtPointerTable.mark seen term then
+              case singleton_bit term of
+                SOME bit => add_bit bit
+              | NONE =>
+                  let val (operator, operand) = Term.dest_comb term
+                  in collect operator; collect operand end
+            else ()
           val constructor_source =
             case singleton_bit left_word of
               SOME condition => condition
             | NONE => left_word
           val _ = collect constructor_source
-          val bits = List.rev (!collected)
+          val (identities, bits) = ListPair.unzip (List.rev (!collected))
           val _ =
             case OS.Process.getEnv "HOL4_CPC_REPLAY_SHAPE" of
               SOME "1" => Feedback.HOL_MESG
@@ -6497,33 +6484,25 @@ local
           val _ = not (List.null bits) orelse raise ERR "bv_poly_norm"
             "word constructor schema found no Boolean constructors"
           val variables = List.map (fn _ => Term.genvar Type.bool) bits
-          val replacements = ListPair.mapEq
-            (fn (bit, variable) => (structural_id bit, variable))
-            (bits, variables)
-          fun replacement term pairs =
-            case pairs of
-              [] => NONE
-            | (identity, variable) :: rest =>
-                if structural_id term = identity then SOME variable
-                else replacement term rest
-          val memo = ref ([] : (Term.term * Term.term) list)
+          val replacements = ListPair.zipEq (identities, variables)
           fun abstract term =
-            case List.find
-                (fn (saved, _) => Portable.pointer_eq (term, saved)) (!memo) of
-              SOME (_, result) => result
-            | NONE =>
-                let
-                  val result =
-                    case replacement term replacements of
-                      SOME variable => variable
-                    | NONE =>
-                        if Term.is_comb term then
-                          let val (operator, operand) = Term.dest_comb term
-                          in Term.mk_comb
-                            (abstract operator, abstract operand) end
-                        else term
-                  val _ = memo := (term, result) :: !memo
-                in result end
+            let val (identity, template) = node term in
+              case !template of
+                SOME result => result
+              | NONE =>
+                  let
+                    val result =
+                      case List.find (fn (saved, _) => saved = identity)
+                          replacements of
+                        SOME (_, variable) => variable
+                      | NONE =>
+                          if Term.is_comb term then
+                            let val (operator, operand) = Term.dest_comb term
+                            in Term.mk_comb
+                              (abstract operator, abstract operand) end
+                          else term
+                  in template := SOME result; result end
+            end
           val template = abstract target
           val template_nodes = SmtResource.dag_nodes_up_to 257 template
           val _ =
