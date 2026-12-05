@@ -4757,8 +4757,19 @@ local
           val shared = boolSyntax.rhs (Thm.concl equality)
           val cache = current_def_axiom_cache ()
           fun suspend () = let val saved = !cache in cache:=NONE;saved end
-          val theorem = Portable.bracket suspend (fn saved => cache:=saved)
-            (fn _ => def_axiom_skeleton_prove state shared)
+          val theorem =
+            Portable.bracket suspend (fn saved => cache:=saved)
+              (fn _ => def_axiom_skeleton_prove state shared)
+            handle Feedback.HOL_ERR error =>
+              if SmtResource.is_limit error andalso
+                 Feedback.top_function_of error = "admitted_def_axiom_measure"
+              then
+                (profile "def-axiom(4)(propositional-circuit)"
+                   SmtSkeletonProve.propositional_prove shared
+                 handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR error
+                      | HolSatLib.SAT_cex _ => raise Feedback.HOL_ERR error
+                      | HolSatLib.SAT_satisfiable _ => raise Feedback.HOL_ERR error)
+              else raise Feedback.HOL_ERR error
         in Thm.EQ_MP (Thm.SYM equality) theorem end
       fun native () = SmtArrayProve.set_simp_prove target
     in

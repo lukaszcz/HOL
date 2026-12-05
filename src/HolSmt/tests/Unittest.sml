@@ -26906,6 +26906,54 @@ in
   check_oracle_tags "shared definition axiom" theorem
 end
 
+fun terminal_propositional_fixture () =
+let
+  fun variable side n = Term.mk_var
+    ("def_axiom_terminal_" ^ side ^ Int.toString n,Type.bool)
+  fun tower 0 term = term
+    | tower n term =
+        let val child = tower (n - 1) term
+        in boolSyntax.mk_conj (child,child) end
+  val pairs = List.tabulate (1550,fn n => (variable "p" n,variable "q" n))
+  val pairs = (tower 20 (variable "shared" 0),variable "guard" 0) :: pairs
+  fun side orient =
+    let
+      fun build [(p,q)] = boolSyntax.mk_conj (orient (p,q))
+        | build leaves =
+            let val half = length leaves div 2
+            in boolSyntax.mk_conj (build (List.take (leaves,half)),
+                                  build (List.drop (leaves,half))) end
+    in build pairs end
+in
+  boolSyntax.mk_eq (side I,side (fn (p,q) => (q,p)))
+end
+
+fun z3_def_axiom_shared_replay_propositional_terminal () =
+let
+  val target = terminal_propositional_fixture ()
+  val share = SmtReplayCanon.share_conv target
+  val shared = boolSyntax.rhs (Thm.concl share)
+  val limit = SmtResource.max_skeleton_replay_dag_nodes
+  val maximum = SmtResource.max_bv_replay_term_nodes
+  val _ = assert (SmtResource.dag_nodes_up_to limit shared > limit andalso
+    not (Option.isSome (SmtReplayImport.bounded_raw_size maximum target)),
+    "propositional definition axiom missed the shared admission limit")
+  val name = "def-axiom(4)(propositional-circuit)_OK"
+  val prior = profile_count name
+  val theorem = Z3_ProofReplay.def_axiom_for_test target
+  val expected = SmtSkeletonProve.propositional_prove shared
+  fun tags theorem = (Tag.dest_tag (Thm.tag theorem),
+    Dep.thydepl_of (Tag.dep_of (Thm.tag theorem)))
+in
+  assert (profile_count name = prior+1,
+    "definition axiom missed the checked terminal propositional circuit");
+  assert (Portable.pointer_eq (Thm.concl theorem,target) andalso
+    tags theorem = tags expected,
+    "terminal definition axiom changed the source endpoint or dependencies");
+  assert_no_hyps ("terminal definition axiom",theorem);
+  check_oracle_tags "terminal definition axiom" theorem
+end
+
 fun z3_def_axiom_shared_replay_preserves_native () =
 let
   val item = Term.mk_var ("set_probe_item",numSyntax.num)
@@ -43211,6 +43259,8 @@ let
       z3_def_axiom_skeleton_size_ordering),
     ("z3_def_axiom_shared_replay_after_admission",
       z3_def_axiom_shared_replay_after_admission),
+    ("z3_def_axiom_shared_replay_propositional_terminal",
+      z3_def_axiom_shared_replay_propositional_terminal),
     ("z3_def_axiom_shared_replay_preserves_native",
       z3_def_axiom_shared_replay_preserves_native),
     ("z3_def_axiom_shared_excluded_middle_terminates",
