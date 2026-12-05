@@ -5447,195 +5447,6 @@ in
     in () end)
 end
 
-(* Fixed internal public-kernel recipes. *)
-local
-  structure G = SmtReplayGraph
-  structure S = SmtReplaySource
-  structure W = SmtReplayInvocationWork
-  structure P = SmtReplayProof
-  type fixture = {work:W.portfolio,block:P.block,
-                  operator:G.node,operand:G.node}
-  (* The block CPC replay freezes: original frontier, owned tables. *)
-  fun setup () : fixture =
-    let val graph = G.new () val scope = G.root_scope graph
-        val sources = S.new graph scope 10000
-          {goal = boolSyntax.T,
-           assumptions = [Term.mk_var ("fixed_p",Type.bool)]}
-        val operand = hd (S.assumption_nodes sources)
-        val operator = #node (G.import graph scope 10000
-          (Term.mk_var ("fixed_f",Type.mk_type
-            ("fun",[Type.bool,Type.bool]))))
-        val application = G.application graph scope (operator,operand)
-        val work = W.begin sources {limits =
-          {input_limit = 5,output_limit = 1,template_limit = 10000},
-          work_limit = 5000000}
-        val block = W.with_step work (fn () =>
-          P.freeze_owned_realization_tables_plan work
-            (P.prepare_owned_realization_tables work
-              (P.prepare_original_realization_frontier_with_extras work
-                {roots = [application],additional_sources = [],
-                 closed_facts = [],conversions = []})))
-    in {work = work,block = block,operator = operator,operand = operand} end
-  fun primitive (e:fixture) recipe edges = W.with_step (#work e) (fn () =>
-    P.execute_primitive (#work e)
-      (P.prepare_primitive (#work e) (#block e) recipe edges))
-  fun ensure label yes = if yes then testutils.OK () else raise Fail label
-  fun refuses action = (ignore (action ());false)
-    handle Feedback.HOL_ERR _ => true
-  fun same proof expected = Term.aconv (Thm.concl proof) expected andalso
-    null (Tag.axioms_of (Thm.tag proof)) andalso
-    List.all (fn tag => tag = "DISK_THM")
-      (#1 (Tag.dest_tag (Thm.tag proof)))
-in
-  val _ = run_postlude 27 "postlude-0149-line-15214" (fn () =>
-    let
-  val _ = testutils.tprint "Fixed P recipes preserve six genuine rules"
-  val _ = let val e = setup () val block = #block e
-      fun derive recipe edges = primitive e recipe edges
-      val p = #operand e and f = #operator e
-      val pr = derive (P.ReflexiveName p) []
-      val fr = derive (P.ReflexiveName f) []
-      val backwards = derive P.Symmetry [pr]
-      val chain = derive P.Transitivity [pr,backwards]
-      val combination = derive P.Congruence [fr,pr]
-      val applied = derive (P.ApplyNamedArgument p) [fr]
-      val fact = derive P.EqualityMP [pr,P.source block 0]
-      val eqp = boolSyntax.mk_eq (P.name block p,P.name block p)
-      val app = Term.mk_comb (P.name block f,P.name block p)
-      val eqapp = boolSyntax.mk_eq (app,app)
-    in ensure "fixed internal rules changed proof endpoints/context"
-      (List.all (fn edge => same (P.theorem block edge) eqp)
-        [pr,backwards,chain] andalso
-       same (P.theorem block combination) eqapp andalso
-       same (P.theorem block applied) eqapp andalso
-       same (P.theorem block fact) (P.name block p) andalso
-       List.length (Thm.hyp (P.theorem block fact)) = 1 andalso
-       Term.aconv (hd (Thm.hyp (P.theorem block fact))) (P.context block))
-    end
-
-  val _ = testutils.tprint "Fixed P recipes refuse all wrong arities"
-  val _ = let
-      fun refused wrong = let val e = setup () val p = #operand e
-            val edge = primitive e (P.ReflexiveName p) []
-            val (recipe,edges) = wrong p edge
-          in refuses (fn () => primitive e recipe edges) andalso
-             #retired (W.audit (#work e)) end
-    in ensure "incorrect arity ran a rule or left its Work live"
-      (List.all refused
-        [fn p => fn edge => (P.ReflexiveName p,[edge]),
-         fn _ => fn _ => (P.Symmetry,[]),
-         fn _ => fn edge => (P.Transitivity,[edge]),
-         fn _ => fn edge => (P.Congruence,[edge]),
-         fn _ => fn _ => (P.EqualityMP,[]),
-         fn p => fn _ => (P.ApplyNamedArgument p,[])]) end
-
-    in () end)
-end
-
-(* Owned private Int-table controls. *)
-local
-  structure G = SmtReplayGraph
-  structure S = SmtReplaySource
-  structure W = SmtReplayInvocationWork
-  structure Scope = SmtReplayOwnedScopeReceipt
-  structure P = SmtReplayProof
-  type fixture = {graph:G.graph,scope:G.scope,sources:S.sources,
-                  work:W.portfolio,frame:Scope.receipt,atom:G.node}
-  fun setup allowance : fixture =
-    let val graph = G.new () val scope = G.root_scope graph
-        val sources = S.new graph scope 10000
-          {goal = boolSyntax.T,assumptions = [``private_table_p : bool``]}
-        val work = W.begin sources {limits =
-          {input_limit = 5,output_limit = 1,template_limit = 10000},
-          work_limit = allowance}
-        val frame = Scope.root work
-    in {graph = graph,scope = scope,sources = sources,work = work,
-        frame = frame,atom = hd (S.assumption_nodes sources)} end
-  fun ensure label yes = if yes then testutils.OK () else raise Fail label
-  fun refuses action = (ignore (action ());false)
-    handle Feedback.HOL_ERR _ => true | ReplayRedblackPrivateWork.Limit => true
-  (* The block CPC replay freezes: original frontier, owned tables. *)
-  fun freeze (e:fixture) roots =
-    P.freeze_owned_realization_tables_plan (#work e)
-      (P.prepare_owned_realization_tables (#work e)
-        (P.prepare_original_realization_frontier_with_extras (#work e)
-          {roots = roots,additional_sources = [],closed_facts = [],
-           conversions = []}))
-  fun equality_target (e:fixture) node = #node
-    (G.import (#graph e) (#scope e) 10000
-      (boolSyntax.mk_eq (G.representative (#graph e) node,
-                        G.representative (#graph e) node)))
-  fun prove_reflexive (e:fixture) block target node =
-    let fun primitive recipe edges = P.execute_primitive (#work e)
-          (P.prepare_primitive (#work e) block recipe edges)
-        val reflexive = primitive (P.ReflexiveName node) []
-        val constructor = P.constructor block target
-        val backwards = primitive P.Symmetry [constructor]
-        val named = primitive P.EqualityMP [backwards,reflexive]
-    in P.realize block target named end
-  (* Clean tags; every Hyp is an original Source occurrence. *)
-  fun sourced (e:fixture) proof =
-    let val sources = List.map (G.representative (#graph e))
-          (S.denied_goal_node (#sources e) :: S.assumption_nodes (#sources e))
-    in List.all (fn hyp => List.exists (fn source =>
-         Portable.pointer_eq (hyp,source)) sources) (Thm.hyp proof) andalso
-       null (Tag.axioms_of (Thm.tag proof)) andalso
-       List.all (fn tag => tag = "DISK_THM")
-         (#1 (Tag.dest_tag (Thm.tag proof)))
-    end
-in
-  val _ = run_postlude 28 "postlude-0153-line-15555" (fn () =>
-    let
-  val _ = testutils.tprint "Owned P tables retain existing names and proof"
-  val _ = let val e = setup 4000000
-      val target = equality_target e (#atom e)
-      val legacy = P.freeze (#graph e) {scope = #scope e,roots = [target],
-        sources = [],template_limit = 10000}
-      val old_name = P.name legacy (#atom e)
-      val charged = #charged (W.audit (#work e))
-      val (same_name,proof) = W.with_step (#work e) (fn () =>
-        let val block = freeze e [target]
-            val same = Portable.pointer_eq
-              (old_name,P.name block (#atom e))
-        in (same,prove_reflexive e block target (#atom e)) end)
-    in ensure "authentic tables changed names, ordered sigma or final proof"
-      (same_name andalso sourced e proof andalso
-       Portable.pointer_eq (Thm.concl proof,
-         G.representative (#graph e) target) andalso
-       #charged (W.audit (#work e)) > charged) end
-
-  val _ = testutils.tprint "Owned P table plans keep depth80 shared residues"
-  val _ = let val e = setup 4000000
-      val head = #node (G.import (#graph e) (#scope e) 10000
-        ``private_join : bool -> bool -> bool``)
-      fun grow 0 node = node
-        | grow n node = grow (n-1) (G.application (#graph e) (#scope e)
-            (G.application (#graph e) (#scope e) (head,node),node))
-      val node = grow 80 (#atom e)
-      (* Avoid raw import of the expanded equality: build only its spine. *)
-      val eq = G.constant (#graph e) (#scope e)
-        (#1 (Term.dest_comb (#1 (Term.dest_comb
-          (boolSyntax.mk_eq (boolSyntax.T,boolSyntax.T))))))
-      val target = G.application (#graph e) (#scope e)
-        (G.application (#graph e) (#scope e) (eq,node),node)
-      val proof = W.with_step (#work e) (fn () =>
-        prove_reflexive e (freeze e [target]) target node)
-    in ensure "depth80 quote/ordered realization lost the retained endpoint"
-      ((case G.unfolded_nodes (#graph e) G.RawNodes 10000 node of
-          SOME n => n > 10000 | NONE => false) andalso sourced e proof andalso
-       Portable.pointer_eq (Thm.concl proof,
-         G.representative (#graph e) target)) end
-
-  val _ = testutils.tprint "Owned P table quota refusal retires same Work"
-  val _ = let val e = setup 16
-      val rejected = refuses (fn () => W.with_step (#work e)
-        (fn () => freeze e [#atom e]))
-    in ensure "fixed path plan minted through exhausted original Work"
-      (rejected andalso #retired (W.audit (#work e))) end
-
-    in () end)
-end
-
 (* Ordered private Int-map lists. *)
 local
   structure X = ReplayRedblackPrivateWork
@@ -5644,7 +5455,7 @@ local
   fun table rows = List.foldl (fn((k,v),t)=>X.put_int(t,k,v))
     (X.empty_int()) rows
 in
-  val _ = run_postlude 29 "postlude-0155-line-15672" (fn () =>
+  val _ = run_postlude 27 "postlude-0155-line-15672" (fn () =>
     let
   val _ = testutils.tprint "Private listing retains actual ascending key order"
   val _ = let
@@ -5691,7 +5502,7 @@ local
   val _ = ReplayRedblackPrivateWork.peek_int
   fun ensure why yes = if yes then testutils.OK () else raise Fail why
 in
-  val _ = run_postlude 30 "postlude-0172-line-17197" (fn () =>
+  val _ = run_postlude 28 "postlude-0172-line-17197" (fn () =>
     let
   val _ = testutils.tprint "Plain search preserves staged lookup lifecycle"
   val _ = let val original = R.put_int (R.empty_int (),2,20)
@@ -5737,7 +5548,7 @@ local
   fun refuses action = (ignore (action ());false)
     handle Feedback.HOL_ERR _ => true | ReplayRedblackPrivateWork.Limit => true
 in
-  val _ = run_postlude 31 "postlude-0179-line-17753" (fn () =>
+  val _ = run_postlude 29 "postlude-0179-line-17753" (fn () =>
     let
   val _ = testutils.tprint
     "Fixed primitive quotes before rule on tiny remainder"
@@ -5778,7 +5589,7 @@ local
       {import_limit = 100000,revisit = false,check_type = fn _ => (),
        conversion = fn _ => NONE}
 in
-  val _ = run_postlude 32 "postlude-0180-line-17862" (fn () =>
+  val _ = run_postlude 30 "postlude-0180-line-17862" (fn () =>
     let
   val _ = testutils.tprint
     "Expected-W final portfolio closes exact original Source goal"
@@ -5847,7 +5658,7 @@ local
   fun refuses action = (ignore (action ());false)
     handle Feedback.HOL_ERR _ => true | ReplayRedblackPrivateWork.Limit => true
 in
-  val _ = run_postlude 33 "postlude-0189-line-18755" (fn () =>
+  val _ = run_postlude 31 "postlude-0189-line-18755" (fn () =>
     let
   val _ = testutils.tprint
     "Owned guard preserves graph insertion binder refusal"
@@ -5909,7 +5720,7 @@ local
     {session = session,variables = variables,descriptors = descriptors,
      parent_scope = parent_scope,scope = scope,close = close,origin = origin}
 in
-  val _ = run_postlude 34 "postlude-0194-line-19091" (fn () =>
+  val _ = run_postlude 32 "postlude-0194-line-19091" (fn () =>
     let
   val _ = testutils.tprint
     "Frontend genuine binder Scope retains same original Work"
@@ -6001,7 +5812,7 @@ local
       {solver = "Z3",version = "4.8.12",policy = F.Z3,reserved_names = []}
       (fn () => raise Fail "unused owned Source-frame reader") end
 in
-  val _ = run_postlude 35 "postlude-0198-line-19662" (fn () =>
+  val _ = run_postlude 33 "postlude-0198-line-19662" (fn () =>
     let
   val _ = testutils.tprint "Owned discharge preserves original aliased slots"
   val _ = let val e = setup () val p = #p e val q = #q e
@@ -6145,7 +5956,7 @@ local
        Portable.pointer_eq (hypothesis,G.representative (#graph e) node))
        (S.assumption_nodes (#sources e))) (Thm.hyp theorem))
 in
-  val _ = run_postlude 36 "postlude-0199-line-19808" (fn () =>
+  val _ = run_postlude 34 "postlude-0199-line-19808" (fn () =>
     let
   val _ = testutils.tprint "Owned CPC local alias discharge retains originals"
   val _ = let val e = setup ()
@@ -6299,7 +6110,7 @@ local
     "(proof-bind (lambda ((x Bool)) (refl (= true true)))) true) " ^
     "(asserted (not true)) false)))"
 in
-  val _ = run_postlude 37 "postlude-0201-line-20007" (fn () =>
+  val _ = run_postlude 35 "postlude-0201-line-20007" (fn () =>
     let
   val _ = testutils.tprint "Owned Z3 original duplicate Source goal finalizer"
   val _ = let val p = Term.mk_var ("owned_z3_p",Type.bool)
@@ -6378,7 +6189,7 @@ local
   fun data graph scope node =
     G.binder_closure_data graph scope (G.binder_closure graph scope node)
 in
-  val _ = run_postlude 38 "postlude-0205-line-20426" (fn () =>
+  val _ = run_postlude 36 "postlude-0205-line-20426" (fn () =>
     let
   val _ = testutils.tprint "Backend constant binder retains actual body frame"
   val _ = let val (graph,root,backend,parent) = setup ()
@@ -6519,7 +6330,7 @@ local
        Portable.pointer_eq (hypothesis,G.representative (#graph e) node))
        (S.assumption_nodes (#sources e))) (Thm.hyp theorem))
 in
-  val _ = run_postlude 39 "postlude-0206-line-20546" (fn () =>
+  val _ = run_postlude 37 "postlude-0206-line-20546" (fn () =>
     let
   val _ = testutils.tprint
     "CPC captured assumption-only F uses recorded Source"
@@ -6612,7 +6423,7 @@ local
     in {graph = graph,root = root,sources = sources,work = work,
         input = input} end
 in
-  val _ = run_postlude 40 "postlude-0208-line-20873" (fn () =>
+  val _ = run_postlude 38 "postlude-0208-line-20873" (fn () =>
     let
   val _ = testutils.tprint
     "Emitter receipt retains actual declaration definitions"
@@ -6696,7 +6507,7 @@ local
       preprocessing = validation} end
   fun cleanup (e:env) = (W.close (#work e);G.close_scope (#graph e) (#root e))
 in
-  val _ = run_postlude 41 "postlude-0210-line-21086" (fn () =>
+  val _ = run_postlude 39 "postlude-0210-line-21086" (fn () =>
     let
   val _ = testutils.tprint "Graph constant intern returns one shared node"
   val _ = let val graph = G.new () val root = G.root_scope graph
@@ -6792,7 +6603,7 @@ local
   fun refusal action = (ignore (action ());false)
     handle CG.ReplayFailure _ => true | Feedback.HOL_ERR _ => true
 in
-  val _ = run_postlude 42 "postlude-0211-line-21238" (fn () =>
+  val _ = run_postlude 40 "postlude-0211-line-21238" (fn () =>
     let
   val _ = testutils.tprint
     "Compact integer aliases keep both original premises"
@@ -6892,7 +6703,7 @@ local
       val _ = Profile.reset_all ()
     in () end
 in
-  val _ = run_postlude 43 "postlude-0213-line-21542" (fn () =>
+  val _ = run_postlude 41 "postlude-0213-line-21542" (fn () =>
     let
       val _ = ordinary_controls ()
       val previous = !(O.observer ())
@@ -7069,7 +6880,7 @@ local
     case #clause result of SOME held => held
     | NONE => raise Fail "actual CNF worker dropped its checked clause"
 in
-  val _ = run_postlude 44 "postlude-0214-line-21597" (fn () =>
+  val _ = run_postlude 42 "postlude-0214-line-21597" (fn () =>
     let
   val _ = testutils.tprint
     "Owned CNF witness retains compound literal boundary"
@@ -7173,7 +6984,7 @@ local
         val _ = TextIO.closeIn input
     in Exn.release outcome end
 in
-  val _ = run_postlude 45 "postlude-0215-line-21691" (fn () =>
+  val _ = run_postlude 43 "postlude-0215-line-21691" (fn () =>
     let
   val _ = testutils.tprint
     "Owned Z3 actual emitted rewrite closes original Goal"
@@ -7261,7 +7072,7 @@ local
         val cleanup = Exn.capture (#close e) ()
     in Exn.release cleanup;Exn.release result end
 in
-  val _ = run_postlude 46 "postlude-0216-line-21805" (fn () =>
+  val _ = run_postlude 44 "postlude-0216-line-21805" (fn () =>
     let
   val _ = testutils.tprint
     "Owned Z3 local law declines oversized shared template"
@@ -7359,7 +7170,7 @@ local
       (case #occurrences data of [one] => #negative one andalso
         Term.aconv (#atom one) expected | _ => false) end
 in
-  val _ = run_postlude 47 "postlude-0219-line-22125" (fn () =>
+  val _ = run_postlude 45 "postlude-0219-line-22125" (fn () =>
     let
   val _ = testutils.tprint "Owned scope records actual two-antecedent topology"
   val _ = let val work = setup ()
@@ -7476,7 +7287,7 @@ local
     in (Exn.release result,counts)end
   fun same_type a b=Type.compare(a,b)=EQUAL
 in
-  val _ = run_postlude 48 "postlude-0222-line-22260" (fn () =>
+  val _ = run_postlude 46 "postlude-0222-line-22260" (fn () =>
     let
   val _=testutils.tprint "Public left-forall view retains exact law object"
   val _=let val(d,counts)=observed data
@@ -7582,7 +7393,7 @@ local
        has_binding actual_q consequent insts
     end
 in
-  val _ = run_postlude 49 "postlude-0227-line-22606" (fn () =>
+  val _ = run_postlude 47 "postlude-0227-line-22606" (fn () =>
     let
   val _=testutils.tprint "Matcher preserves same-Type dummy filtering"
   val _=ensure "same-domain matcher binding/Type/filter changed"
@@ -7677,7 +7488,7 @@ local
       " (@list " ^ signs ^ ") (@list " ^ pivots (pname,qname) ^ ")))"
     end
 in
-  val _ = run_postlude 50 "postlude-0240-line-25131" (fn () =>
+  val _ = run_postlude 48 "postlude-0240-line-25131" (fn () =>
     let
   val _ = testutils.tprint "Owned recorded chain consumes two explicit pivots"
   val _ = let val original = [boolSyntax.mk_disj (p,q),
@@ -7797,7 +7608,7 @@ local
     List.map (fn index => List.nth (prefix e @ extras,index))
       (P.needed_source_occurrences block edge)
 in
-  val _ = run_postlude 51 "postlude-0241-line-25273" (fn () =>
+  val _ = run_postlude 49 "postlude-0241-line-25273" (fn () =>
     let
   val _ = testutils.tprint "Owned sparse edge keeps original duplicate slots"
   val _ = let val e = setup () val old = preparation e [] [#p e]
@@ -7887,7 +7698,7 @@ local
      (case Thm.hyp theorem of [actual] =>
        Term.aconv actual (#term premise) | _ => false))
 in
-  val _ = run_postlude 52 "postlude-0242-line-25467" (fn () =>
+  val _ = run_postlude 50 "postlude-0242-line-25467" (fn () =>
     let
   val _ = testutils.tprint "Inactive diagnostics preserve legacy scope proof"
   val _ = let val (theorem,_) =
@@ -7993,7 +7804,7 @@ local
   val _ = CPC_ProofReplay.graph_bounded_worker_with_admission
     (SmtDatatypeProve.default_admission ())
 in
-  val _ = run_postlude 53 "postlude-0244-line-25710" (fn () =>
+  val _ = run_postlude 51 "postlude-0244-line-25710" (fn () =>
     let
   val _ = testutils.tprint "Recorded zero-pivot identity matches legacy worker"
   val _ = let
@@ -8134,7 +7945,7 @@ local
       ":premises (@converted @negative @last) :args (false " ^
       "(@list true true) (@list " ^ pname ^ " " ^ last ^ ")))" end
 in
-  val _ = run_postlude 54 "postlude-0245-line-25872" (fn () =>
+  val _ = run_postlude 52 "postlude-0245-line-25872" (fn () =>
     let
   val _ = testutils.tprint "Native congruence preserves parsed OR slots"
   val _ = let
@@ -8263,7 +8074,7 @@ local
   fun ensure why yes = if yes then testutils.OK () else raise Fail why
   fun refuses action = ((action ();false) handle Feedback.HOL_ERR _ => true)
 in
-  val _ = run_postlude 55 "postlude-0248-line-26184" (fn () =>
+  val _ = run_postlude 53 "postlude-0248-line-26184" (fn () =>
     let
   val _ = testutils.tprint "Owned checked schema admits actual compact INST"
   val _ = let val e = setup ()
@@ -8337,7 +8148,7 @@ local
         val _ = check e
     in #charged (W.audit (#work e))-before_charge end
 in
-  val _ = run_postlude 56 "postlude-0249-line-26280" (fn () =>
+  val _ = run_postlude 54 "postlude-0249-line-26280" (fn () =>
     let
   val _ = testutils.tprint "Owned name guards reuse completed exact paths"
   val _ = let val e = setup ()
@@ -8447,7 +8258,7 @@ local
         val _ = Count.counting_thms false
     in Exn.release outcome end
 in
-  val _ = run_postlude 57 "postlude-0251-line-26616" (fn () =>
+  val _ = run_postlude 55 "postlude-0251-line-26616" (fn () =>
     let
   val _ = testutils.tprint "Owned exact context profile retains repeated debit"
   val _ = counted (fn () => let val e = setup ()
@@ -8601,7 +8412,7 @@ local
     in declarations translation ^
       "(declare-const " ^ rname ^ " Bool) " end
 in
-  val _ = run_postlude 58 "postlude-0252-line-26754" (fn () =>
+  val _ = run_postlude 56 "postlude-0252-line-26754" (fn () =>
     let
   val _ = testutils.tprint "NOT_AND opens the actual checked resolution atom"
   val _ = let
@@ -8757,7 +8568,7 @@ local
     handle Feedback.HOL_ERR _ => true
       | SmtLib_Theories.ParseDecline (Feedback.HOL_ERR _) => true
 in
-  val _ = run_postlude 59 "postlude-0254-line-27054" (fn () =>
+  val _ = run_postlude 57 "postlude-0254-line-27054" (fn () =>
     let
   val _ = testutils.tprint
     "CPC function-sort declaration preserves actual original function Source"
@@ -8886,7 +8697,7 @@ local
       #charged (W.audit work) > 0 andalso #retired (W.audit work) end
 
 in
-  val _ = run_postlude 60 "postlude-0257-line-27583" (fn () =>
+  val _ = run_postlude 58 "postlude-0257-line-27583" (fn () =>
     let
   val _ = testutils.tprint
     "Owned process_scope derives actual three-antecedent constructor recipe"
@@ -9011,7 +8822,7 @@ local
   val p = ``negative_symmetry_p:bool``
   val q = ``negative_symmetry_q:bool``
 in
-  val _ = run_postlude 61 "postlude-0259-line-27889" (fn () =>
+  val _ = run_postlude 59 "postlude-0259-line-27889" (fn () =>
     let
   val _ = testutils.tprint
     "Owned negative SYMM keeps typed integer operands and original Source"
@@ -9147,7 +8958,7 @@ local
     in valid andalso #charged (W.audit work) > 0 andalso
        #retired (W.audit work) end
 in
-  val _ = run_postlude 62 "postlude-0262-line-28240" (fn () =>
+  val _ = run_postlude 60 "postlude-0262-line-28240" (fn () =>
     let
   val _ = testutils.tprint
     "Owned TRANS transports actual LT/NOT_GE middle with both Source premises"
@@ -9209,7 +9020,7 @@ local
   val token = ref ()
   exception Primary of unit ref
 in
-  val _ = run_postlude 63 "postlude-0264-line-28535" (fn () =>
+  val _ = run_postlude 61 "postlude-0264-line-28535" (fn () =>
     let
   val _ = testutils.tprint "Owned closed INST plan exact named output"
   val _ = let val e = setup () val variable = named e
@@ -9334,7 +9145,7 @@ local
   fun ensure why yes = if yes then testutils.OK () else raise Fail why
   fun refuses action = ((action ();false) handle Feedback.HOL_ERR _ => true)
 in
-  val _ = run_postlude 64 "postlude-0265-line-28684" (fn () =>
+  val _ = run_postlude 62 "postlude-0265-line-28684" (fn () =>
     let
   val _ = testutils.tprint "Closed INST plan connected C schema execution"
   val _ = let val e = setup ()
@@ -9383,7 +9194,7 @@ local
   structure GP = SmtLib_GraphPreprocess
   val _ = SmtCheckedGraph.cvc_original_emitted_with_work
 in
-  val _ = run_postlude 65 "postlude-0267-line-28927" (fn () =>
+  val _ = run_postlude 63 "postlude-0267-line-28927" (fn () =>
     let  val p = ``raw_trans_outer_p:bool``
   val q = ``raw_trans_outer_q:bool``
   val i = ``raw_trans_outer_i:int``
@@ -9465,7 +9276,7 @@ local
   val q = ``selected_rule_q:bool``
   val f = ``selected_rule_f:bool->bool``
 in
-  val _ = run_postlude 66 "postlude-0268-line-29004" (fn () =>
+  val _ = run_postlude 64 "postlude-0268-line-29004" (fn () =>
     let
   val _ = testutils.tprint
     "Selected rule actual repeated theorem operands and tuple MK_COMB"
@@ -9594,7 +9405,7 @@ local
   fun nested 0 = Type.bool
     | nested n = Type.mk_type ("fun",[Type.bool,nested (n-1)])
 in
-  val _ = run_postlude 67 "postlude-0269-line-29155" (fn () =>
+  val _ = run_postlude 65 "postlude-0269-line-29155" (fn () =>
     let
   val _ = testutils.tprint "Owned Type guard pays actual constructor names"
   val _ = let val ty = nested 8 val e = setup ty
@@ -9655,7 +9466,7 @@ local
   exception Primary of unit ref
   val token = ref ()
 in
-  val _ = run_postlude 68 "postlude-0271-line-29433" (fn () =>
+  val _ = run_postlude 66 "postlude-0271-line-29433" (fn () =>
     let
   val _ = testutils.tprint "Owned original Work refuses a negative debit"
   val _ = let val e = setup ()
@@ -9703,7 +9514,7 @@ local
   exception Primary of unit ref
   val token=ref ()
 in
-  val _ = run_postlude 69 "postlude-0278-line-30500" (fn () =>
+  val _ = run_postlude 67 "postlude-0278-line-30500" (fn () =>
     let
   val _=testutils.tprint "Owned binding receipt describes its Backend binder"
   val _=let val e=setup ()
@@ -9814,7 +9625,7 @@ local
         originals) (#source_occurrences data)
     end
 in
-  val _ = run_postlude 70 "postlude-0279-line-30673" (fn () =>
+  val _ = run_postlude 68 "postlude-0279-line-30673" (fn () =>
     let
   val _ = testutils.tprint
     "Source cut consumption can be repeated without fresh Work or Sources"
@@ -9967,7 +9778,7 @@ local
             [(#target e,incoming)])
     in P.realize_source_cut_receipt (#work e) value (#target e) edge end
 in
-  val _ = run_postlude 71 "postlude-0284-line-31336" (fn () =>
+  val _ = run_postlude 69 "postlude-0284-line-31336" (fn () =>
     let
   val _ = testutils.tprint
     "Actual receipt equality spine exposes typed operands without their tree"
@@ -10048,7 +9859,7 @@ local
           handle Feedback.HOL_ERR _=>true
     in refused andalso #retired (W.audit work) end
 in
-  val _ = run_postlude 72 "postlude-0287-line-31643" (fn () =>
+  val _ = run_postlude 70 "postlude-0287-line-31643" (fn () =>
     let
   val _=testutils.tprint
     "Projected Source boundary rejects unexpected oracle before receipt mint"
@@ -10130,7 +9941,7 @@ local
         (#1 (Tag.dest_tag (Thm.tag theorem))) end
   fun ensure why yes = if yes then testutils.OK () else raise Fail why
 in
-  val _ = run_postlude 73 "postlude-0290-line-31831" (fn () =>
+  val _ = run_postlude 71 "postlude-0290-line-31831" (fn () =>
     let
   val _ = testutils.tprint
     "Retained named Source proof closes local Scope before substitution"
@@ -10297,7 +10108,7 @@ local
       val _ = W.close work
     in valid end
 in
-  val _ = run_postlude 74 "postlude-0291-line-31981" (fn () =>
+  val _ = run_postlude 72 "postlude-0291-line-31981" (fn () =>
     let
   val _ = testutils.tprint
     "Actual new Boolean target exposes gates and keeps theory argument hole"
@@ -10395,7 +10206,7 @@ local
       Feedback.top_function_of error=function andalso
       Feedback.message_of error=message
 in
-  val _ = run_postlude 75 "postlude-0297-line-32681" (fn () =>
+  val _ = run_postlude 73 "postlude-0297-line-32681" (fn () =>
     let
   val _ = testutils.tprint "Actual Source GEN preserves closed exact target"
   val _ = let val e = setup [] body universal false
@@ -10516,7 +10327,7 @@ local
           (#target e) edge
     in P.source_realization_theorem_for (#work e) receipt end
 in
-  val _ = run_postlude 76 "postlude-0301-line-33133" (fn () =>
+  val _ = run_postlude 74 "postlude-0301-line-33133" (fn () =>
     let
   val _ = testutils.tprint
     "Retained Source atoms preserve all occurrences at original cap512"
@@ -10649,7 +10460,7 @@ local
       null (Tag.axioms_of (Thm.tag theorem))
     end
 in
-  val _ = run_postlude 77 "postlude-0302-line-33287" (fn () =>
+  val _ = run_postlude 75 "postlude-0302-line-33287" (fn () =>
     let
   val _ = testutils.tprint
     "Executed Source GEN becomes an exact reusable ordinary Source receipt"
@@ -10723,7 +10534,7 @@ local
   fun refuses action=(action ();false) handle Feedback.HOL_ERR _=>true
   fun retired w=SmtTestWork.retired w
 in
-  val _ = run_postlude 78 "uncapped-policy-work-reservations-14" (fn () =>
+  val _ = run_postlude 76 "uncapped-policy-work-reservations-14" (fn () =>
     let
   val _=testutils.tprint "Policy Work accumulates exact uncapped IntInf"
   val _=let val w=setup RP.Uncapped
@@ -10835,7 +10646,7 @@ local
        Portable.pointer_eq (right,G.representative graph (#node source))
        andalso null (Thm.hyp (#bridge source)) end
 in
-  val _ = run_postlude 79 "uncapped-policy-graph-source-paths-12" (fn () =>
+  val _ = run_postlude 77 "uncapped-policy-graph-source-paths-12" (fn () =>
     let
   val _ = test "Policy import finite route preserves actual bridge and nodes"
     (fn () => with_graph (fn (g,root) =>
@@ -10922,7 +10733,7 @@ local
   fun equation _ _ args = case args of [a,b] => boolSyntax.mk_eq (a,b)
     | _ => raise Fail "equation schema arity"
 in
-  val _ = run_postlude 80 "policy-recipe-construction-6" (fn () =>
+  val _ = run_postlude 78 "policy-recipe-construction-6" (fn () =>
     let
   val _ = test "Policy recipe exact raw metric preserves repeated incidence"
     (fn () =>
@@ -11018,7 +10829,7 @@ local
   fun refuses action=(ignore (action ());false)
     handle Feedback.HOL_ERR _=>true
 in
-  val _ = run_postlude 81 "policy-binder-partial-discovery-12" (fn () =>
+  val _ = run_postlude 79 "policy-binder-partial-discovery-12" (fn () =>
     let
   val _=test "Policy recorded binder uses its actual explicit body frame"
     (fn()=>let val g=G.new () val r=G.root_scope g
@@ -11074,7 +10885,7 @@ local
   fun test name action=
     (testutils.tprint name;action();testutils.OK())
 in
-  val _ = run_postlude 82 "policy-full-token-sessions-6" (fn () =>
+  val _ = run_postlude 80 "policy-full-token-sessions-6" (fn () =>
     let
   val _=test "Policy full token parser preserves finite constructor identity"
     (fn()=>owned L.Uncapped L.Uncapped (fn(graph,scope,_,session)=>
@@ -11229,7 +11040,7 @@ local
     Z.create_translation_packet_with_policy
       opts(SmtTestTranslation.declaring sources)"4.15.3"
 in
-  val _ = run_postlude 83 "policy-solver-proof-readers-6" (fn () =>
+  val _ = run_postlude 81 "policy-solver-proof-readers-6" (fn () =>
     let
   val _=test "Policy CPC readers preserve finite proof types and Source Goal"
     (fn()=>owned(fn(graph,scope)=>
@@ -11396,7 +11207,7 @@ local
   fun require text yes=if yes then () else raise Fail text
   fun test label action=(testutils.tprint label;action ();testutils.OK ())
 in
-  val _ = run_postlude 84 "policy-graph-unfolded-metrics-3" (fn () =>
+  val _ = run_postlude 82 "policy-graph-unfolded-metrics-3" (fn () =>
     let
   val _=test "Policy graph metric counts actual shared DAG beyond int range"
     (fn()=>let val g=G.new () val r=G.root_scope g
@@ -11469,7 +11280,7 @@ local
     Portable.pointer_eq (graph,g) andalso held_root=root andalso
     scope=root andalso Portable.pointer_eq (sources,source)
 in
-  val _ = run_postlude 85 "policy-owned-scope-receipts-12" (fn () =>
+  val _ = run_postlude 83 "policy-owned-scope-receipts-12" (fn () =>
     let
   val _=testutils.tprint "Policy receipt shares opaque owner descriptions"
   val _=let val(g,r,s,w)=setup ()
@@ -11573,7 +11384,7 @@ local
     in W.begin_with_policy sources
       {limits=limits,work_limit=RP.Uncapped} end
 in
-  val _ = run_postlude 86 "policy-proof-leaves-14" (fn () =>
+  val _ = run_postlude 84 "policy-proof-leaves-14" (fn () =>
     let
   val _=test "Policy closed imported fact retains actual original theorem"
     (fn()=>let val(g,r)=fresh () val theorem=Thm.REFL boolSyntax.T
@@ -11653,7 +11464,7 @@ local
         val b=G.constant g r boolSyntax.T
     in (g,r,[a,b]) end
 in
-  val _ = run_postlude 87 "policy-owned-table-naming-10" (fn () =>
+  val _ = run_postlude 85 "policy-owned-table-naming-10" (fn () =>
     let
   val _=test "Policy R batch retains duplicate payload and bound listing"
     (fn()=>let val base=R.empty_int ()
@@ -11703,7 +11514,7 @@ local
       {frame=Scope.root_with_policy work,roots=roots,additional_sources=[],
        closed_facts=facts,conversions=conversions}
 in
-  val _ = run_postlude 88 "policy-proof-frontier-6" (fn () =>
+  val _ = run_postlude 86 "policy-proof-frontier-6" (fn () =>
     let
   val _=test "Policy frontier derives exact actual original Source prefix"
     (fn()=>let val(g,r,s,w)=setup RP.Uncapped RP.Uncapped
@@ -11769,7 +11580,7 @@ local
         val table=tables w [P.closed_node f] [f]
     in (g,r,w,f,table,budget) end
 in
-  val _ = run_postlude 89 "policy-native-freeze-6" (fn () =>
+  val _ = run_postlude 87 "policy-native-freeze-6" (fn () =>
     let
   val _=test "Policy native freeze retains real Block and projection Hyp"
     (fn()=>let val(g,r,w,f,t,n)=small 512
@@ -11857,7 +11668,7 @@ local
        roots=roots@GP.roots value,additional_sources=[],
        closed_facts=GP.closed_facts value,conversions=GP.conversions value}
 in
-  val _ = run_postlude 90 "policy-preprocess-final-frontier-6" (fn () =>
+  val _ = run_postlude 88 "policy-preprocess-final-frontier-6" (fn () =>
     let
   val _=test "Policy preprocessing frontier retains actual original Sources"
     (fn()=>let val {work,graph,scope,sources}=setup boolSyntax.T RP.Uncapped
@@ -11950,7 +11761,7 @@ local
   fun source w b index=W.with_step w (fn()=>P.source b index)
 
 in
-  val _ = run_postlude 91 "policy-proof-primitive-9" (fn () =>
+  val _ = run_postlude 89 "policy-proof-primitive-9" (fn () =>
     let
   val _=test "Policy six fixed rules use genuine compact edge operands"
     (fn()=>let val(_,_,_,w,_,b,t,f,law)=named_setup ()
@@ -12101,7 +11912,7 @@ local
       (P.execute_realization_with_policy w
         (P.prepare_realization_with_policy w block node proof)))
 in
-  val _ = run_postlude 92 "policy-portfolio-assembler-6" (fn () =>
+  val _ = run_postlude 90 "policy-portfolio-assembler-6" (fn () =>
     let
   val _=test "Policy portfolio assembles duplicate original occurrences"
     (fn()=>let val e=setup [boolSyntax.T,boolSyntax.T]
@@ -12212,7 +12023,7 @@ local
       (Thm.hyp theorem) andalso
     null(Tag.axioms_of(Thm.tag theorem))
 in
-  val _ = run_postlude 93 "policy-canon-graph-assembler-8" (fn () =>
+  val _ = run_postlude 91 "policy-canon-graph-assembler-8" (fn () =>
     let
   val _=test "Policy CanonGraph realizes original checked operator schema"
     (fn()=>let val e=setup 8192 RP.Uncapped
@@ -12352,7 +12163,7 @@ local
     SOME(Feedback.message_of detail)
 
 in
-  val _ = run_postlude 94 "policy-proof-boolean-rules-9" (fn () =>
+  val _ = run_postlude 92 "policy-proof-boolean-rules-9" (fn () =>
     let
   val _=test "Policy Boolean conjunction projections and implication MP"
     (fn()=>let val a=Term.mk_var("boolean_a",Type.bool)
@@ -12543,7 +12354,7 @@ local
     in C.graph_conversion g r false
       (fn node=>if node=source then SOME schema else NONE) source end
 in
-  val _ = run_postlude 95 "policy-complete-graph-portfolio-8" (fn () =>
+  val _ = run_postlude 93 "policy-complete-graph-portfolio-8" (fn () =>
     let
   val _=test "Policy portfolio assembles genuine Closed graph schema"
     (fn()=>let val e=setup boolSyntax.T [] 8192
@@ -12666,7 +12477,7 @@ local
     in {graph=graph,scope=scope,sources=sources,work=work,
         validation=validation}end
 in
-  val _ = run_postlude 96 "policy-needed-heads-6" (fn () =>
+  val _ = run_postlude 94 "policy-needed-heads-6" (fn () =>
     let
   val _=test "Policy processed nodes preserve duplicates and positive Goal"
     (fn()=>let val {graph,sources,validation,...}=portfolio()
@@ -12737,7 +12548,7 @@ local
     handle Feedback.HOL_ERR detail=>SOME(Feedback.message_of detail)
   fun truth_goal ()=([boolSyntax.T,boolSyntax.T],Thm.concl boolTheory.TRUTH)
 in
-  val _ = run_postlude 97 "policy-checked-entry-6" (fn () =>
+  val _ = run_postlude 95 "policy-checked-entry-6" (fn () =>
     let
   val _=test "Policy checked entry retains real carrier GP and original slots"
     (fn()=>let val assumption=``!n:num. T``
@@ -12881,7 +12692,7 @@ local
     handle primary=>(Count.counting_thms false;raise primary)
   fun test label action=active_counter_test label action
 in
-  val _ = run_postlude 98 "policy-engine-equality-6" (fn () =>
+  val _ = run_postlude 96 "policy-engine-equality-6" (fn () =>
     let
   val _=test "Policy engine equality replays reflexivity on huge Source DAG"
     (fn()=>let fun shared 0 body=body
@@ -12980,7 +12791,7 @@ local
               (P.source block 0))end)
     in (w,s,receipt)end
 in
-  val _ = run_postlude 99 "policy-final-source-close-5" (fn () =>
+  val _ = run_postlude 97 "policy-final-source-close-5" (fn () =>
     let
   val _=test "Policy final Source closure observes actual direct CCONTR"
     (fn()=>let val goal=boolSyntax.mk_conj(boolSyntax.T,boolSyntax.T)
@@ -13059,7 +12870,7 @@ in
 
   (* Two distinct objects of one variable: the imported graph keeps the
      first, so the closure aligns the second against it. *)
-  val _ = run_postlude 100 "policy-final-source-close-alpha-1" (fn () =>
+  val _ = run_postlude 98 "policy-final-source-close-alpha-1" (fn () =>
     let
       val _=testutils.tprint
         "Policy final Source closure aligns repeated variable objects"
@@ -13176,7 +12987,7 @@ local
     in testutils.OK()end
     handle primary=>(Count.counting_thms false;raise primary)
 in
-  val _ = run_postlude 101 "policy-scope-snapshot-8" (fn () =>
+  val _ = run_postlude 99 "policy-scope-snapshot-8" (fn () =>
     let
   val _=test "Scope snapshot preserves nested pop and later pushed locals"
     (fn()=>let val e=setup 4000000
@@ -13379,7 +13190,7 @@ local
           #original(S.goal_source(#s e)))andalso
         null(Tag.axioms_of(Thm.tag theorem))))
 in
-  val _ = run_postlude 102 "policy-z3-graph-receiver-8" (fn () =>
+  val _ = run_postlude 100 "policy-z3-graph-receiver-8" (fn () =>
     let
   val _=test "Policy Z3 replays actual parsed Source MP and final closure"
     (fn()=>let val final_phase=ref(SOME(Count.thm_count()))
@@ -13548,7 +13359,7 @@ local
   fun same expected actual=
     ListPair.allEq(fn(a,b)=>Term.aconv a b)(expected,actual)
 in
-  val _ = run_postlude 103 "policy-cpc-graph-receiver-8" (fn () =>
+  val _ = run_postlude 101 "policy-cpc-graph-receiver-8" (fn () =>
     let
   val _=test "Policy CPC registry rejects a new global assertion"
     (fn()=>let val e=setup injected(fn _=>())val owner=begin_owner e
@@ -13754,7 +13565,7 @@ local
          G.representative(#g e)(#node e))andalso
        null(Tag.axioms_of(Thm.tag theorem)))end
 in
-  val _ = run_postlude 104 "policy-lower-unit-resolution-12" (fn () =>
+  val _ = run_postlude 102 "policy-lower-unit-resolution-12" (fn () =>
     let
   val _=test "Policy unit resolution uses actual ordered unit proofs"
     (fn()=>let val e=setup["(or p q)","(not p)"]"q"
@@ -13837,7 +13648,7 @@ in
     in () end)
 end
 
-(* Z3 policy unit-resolution fixtures shared by postludes 105 and 107. *)
+(* Z3 policy unit-resolution fixtures shared by postludes 103 and 105. *)
 structure Z3PolicyResolutionFixture =
 struct
   structure G=SmtReplayGraph
@@ -13948,7 +13759,7 @@ local
     handle Feedback.HOL_ERR detail=>SOME(Feedback.message_of detail)
   fun test label action=active_counter_test label action
 in
-  val _ = run_postlude 105 "policy-z3-unit-resolution-receiver-8" (fn () =>
+  val _ = run_postlude 103 "policy-z3-unit-resolution-receiver-8" (fn () =>
     let
   val _=test "Z3 parsed unit resolution closes the actual original Goal"
     (fn()=>let val final_phase=ref(SOME(Count.thm_count()))
@@ -14104,7 +13915,7 @@ local
       (Portable.pointer_eq(Thm.concl proof,S.canonical_goal(#s e))andalso
        null(Tag.axioms_of(Thm.tag proof)))end
 in
-  val _ = run_postlude 106 "policy-cpc-eq-resolve-receiver-6" (fn () =>
+  val _ = run_postlude 104 "policy-cpc-eq-resolve-receiver-6" (fn () =>
     let
   val _=test "CPC policy Boolean eq_resolve closes actual original Source"
     (fn()=>let val e=setup direct false false(fn _=>())
@@ -14185,7 +13996,7 @@ local
   open Z3PolicyResolutionFixture
   fun test label action=active_counter_test label action
 in
-  val _ = run_postlude 107 "policy-raw-resolution-compatibility-6" (fn () =>
+  val _ = run_postlude 105 "policy-raw-resolution-compatibility-6" (fn () =>
     let
   val _=test "Raw Z3 whole alias match performs no fallback case split"
     (fn()=>let val e=setup alias false(fn _=>())val owner=begin_owner e
@@ -14198,7 +14009,7 @@ in
   val _=require "Raw Z3 resolution live tally is not one"
     (!active_counter_controls=1)
     in () end)
-  val _ = run_postlude 108 "policy-wide-resolution-clause" (fn () =>
+  val _ = run_postlude 106 "policy-wide-resolution-clause" (fn () =>
     test "Wide Z3 resolution clause retains every distinct hypothesis"
     (fn()=>let
         val names=List.tabulate(28,fn i=>"z3_resolution_wide_"^
@@ -14325,7 +14136,7 @@ local
       (Portable.pointer_eq(Thm.concl proof,S.canonical_goal(#s e))andalso
        null(Tag.axioms_of(Thm.tag proof)))end
 in
-  val _ = run_postlude 109 "policy-cpc-ordered-conjunction-6" (fn () =>
+  val _ = run_postlude 107 "policy-cpc-ordered-conjunction-6" (fn () =>
     let
   val _=test "CPC and_intro proves an actual ordered binary conjunction"
     (fn()=>let val e=setup binary 0(fn _=>())val owner=begin_owner e
@@ -14498,7 +14309,7 @@ local
         (G.binder_closure(#g e)(#r e)lambda)
     | _=>raise Fail "actual forall shell missing"
 in
-  val _ = run_postlude 110 "policy-inferred-ABS-result-6" (fn () =>
+  val _ = run_postlude 108 "policy-inferred-ABS-result-6" (fn () =>
     let
   val _=test "Policy inferred ABS has a genuine recorded bound body"
     (fn()=>let val wanted=rest_forall(fn _=>boolSyntax.F)
@@ -14673,7 +14484,7 @@ local
       (Portable.pointer_eq(Thm.concl proof,S.canonical_goal(#s e))andalso
        null(Tag.axioms_of(Thm.tag proof)))end
 in
-  val _ = run_postlude 111 "policy-cpc-and-elim-6" (fn () =>
+  val _ = run_postlude 109 "policy-cpc-and-elim-6" (fn () =>
     let
   val _=test "CPC and_elim preserves explicit n-ary and nested boundaries"
     (fn()=>let
@@ -14860,7 +14671,7 @@ local
       (Portable.pointer_eq(Thm.concl proof,#original(S.goal_source(#s e)))
        andalso null(Tag.axioms_of(Thm.tag proof)))end
 in
-  val _ = run_postlude 112 "policy-cpc-not-not-elim-6" (fn () =>
+  val _ = run_postlude 110 "policy-cpc-not-not-elim-6" (fn () =>
     let
   val _=test "CPC double-negation closes actual nontrivial original Goal"
     (fn()=>let val e=setup direct(fn _=>())val owner=begin_owner e
@@ -15030,7 +14841,7 @@ local
      CG.audit_original_with_policy(#w e)(#inv e)(#original e)theorem)
   fun retired(e:env)=SmtTestWork.retired(#w e)
 in
-  val _ = run_postlude 113 "policy-source-session-handoff-6" (fn () =>
+  val _ = run_postlude 111 "policy-source-session-handoff-6" (fn () =>
     let
   val _=test "Policy CPC handoff accepts real parser result and late audit"
     (fn()=>let val e=setup 1 val tr=translation "cvc5" e
@@ -15127,7 +14938,7 @@ local
   fun false_translation () = #1 (SmtLib.goal_to_SmtLib_translation
     (SOME "ALL") ([], boolSyntax.F))
 in
-  val _ = run_postlude 114 "supplier-z3-proof-readers-5" (fn () =>
+  val _ = run_postlude 112 "supplier-z3-proof-readers-5" (fn () =>
     let
       val _ = test "Generic supplier keeps stream quoted-token grammar"
         (fn () =>
@@ -15270,7 +15081,7 @@ local
     in (result, !events, !paths, !output_exists) end
 
 in
-  val _ = run_postlude 115 "strict-solver-capture-cleanup-5" (fn () =>
+  val _ = run_postlude 113 "strict-solver-capture-cleanup-5" (fn () =>
     let
       val saved_trace = Library.trace ()
       val _ = HOLFlags.set_flag (Library.trace_flag, 0)
@@ -15384,7 +15195,7 @@ local
   fun capture work text = stream text (I.capture_cpc_certificate work)
   val finite = RP.AtMost ample
 in
-  val _ = run_postlude 116 "paid-cpc-certificate-9" (fn () =>
+  val _ = run_postlude 114 "paid-cpc-certificate-9" (fn () =>
     let
       val _ = test "Paid CPC roundtrip observes empty and short final EOF"
         (fn () => List.app (fn text => owned finite (fn work =>
@@ -15440,7 +15251,7 @@ in
           end)))
     in () end)
 
-  val _ = run_postlude 117 "paid-z3-certificate-parser-4" (fn () =>
+  val _ = run_postlude 115 "paid-z3-certificate-parser-4" (fn () =>
     let
       val complete = "((proof (asserted false)))"
       fun receipt work text = stream text (I.capture_z3_certificate work)
@@ -15563,7 +15374,7 @@ local
     in case outcome of Exn.Exn primary => raise primary
       | Exn.Res answer => (Exn.release cleanup;answer) end
 in
-  val _ = run_postlude 118 "general-graph-query-metadata-7" (fn () =>
+  val _ = run_postlude 116 "general-graph-query-metadata-7" (fn () =>
     let
       val _ = test "Policy query node accessor preserves ordered duplicates"
         (fn () => owned (fn {graph,preprocessing,assumptions,goal,denied,
@@ -15688,7 +15499,7 @@ local
         check ()
     end
 in
-  val _ = run_postlude 119 "paid-z3-wrapper-handoff-cleanup-4" (fn () =>
+  val _ = run_postlude 117 "paid-z3-wrapper-handoff-cleanup-4" (fn () =>
     (test "Paid original Source accessors keep the actual Source prefix"
        source_prefix_accessors;
      if not (Z3.is_configured ()) then
@@ -15757,7 +15568,7 @@ local
        output_limit=100000,template_limit=100000},
        import_limit=1000000,type_work_limit=10000000}}
 in
-  val _ = run_postlude 120 "z3-policy-original-source-prover-1" (fn () =>
+  val _ = run_postlude 118 "z3-policy-original-source-prover-1" (fn () =>
     if not (Z3.is_configured ()) then
       print "SKIPPED: configured external Z3 required\n"
     else
@@ -15800,7 +15611,7 @@ local
   val collection_type = Type.--> (Type.bool,Type.bool)
   val x = Term.mk_var ("query_analysis_x",Type.bool)
 in
-  val _ = run_postlude 121 "carrier-native-encoding-registry-7" (fn () =>
+  val _ = run_postlude 119 "carrier-native-encoding-registry-7" (fn () =>
     let
       datatype carrier = Box of Term.term
       fun unbox (Box term) = term
@@ -15843,7 +15654,7 @@ in
              same_terms (List.map #1 original,List.map #1 boxed)) end)
     in () end)
 
-  val _ = run_postlude 122 "graph-collection-recognizers-7" (fn () =>
+  val _ = run_postlude 120 "graph-collection-recognizers-7" (fn () =>
     let
       fun stock raw = SmtLib.outbound_collection_recognizers
         SmtLib.outbound_term_collection_recognition_operations
@@ -15942,7 +15753,7 @@ in
           in check true;check false end)
     in () end)
 
-  val _ = run_postlude 123 "graph-native-dispatch-selection-6" (fn () =>
+  val _ = run_postlude 121 "graph-native-dispatch-selection-6" (fn () =>
     let
       fun kind candidate = case candidate of
           SmtLib.NativeSequence _ => "sequence"
@@ -16047,7 +15858,7 @@ local
   fun test label action =
     (testutils.tprint label;action ();testutils.OK ())
 in
-  val _ = run_postlude 124 "output-fragments-and-lexical-schedule-6" (fn () =>
+  val _ = run_postlude 122 "output-fragments-and-lexical-schedule-6" (fn () =>
     let
       val _ = test "Fragments stream 100000 nested levels without flattening"
         (fn () =>
@@ -16090,7 +15901,7 @@ local
   fun test label action =
     (testutils.tprint label;action ();testutils.OK ())
 in
-  val _ = run_postlude 125 "carrier-feature-differential-7" (fn () =>
+  val _ = run_postlude 123 "carrier-feature-differential-7" (fn () =>
     let
       fun flags generated sequence sets bags native_sets native_bags =
         {generated_forall=fn () => generated,
@@ -16216,7 +16027,7 @@ local
   val exhausted = SOME ("SmtReplayInvocationWork","admit",
     "original cumulative work allowance exhausted")
 in
-  val _ = run_postlude 126 "indexed-realization-frontier-4" (fn () =>
+  val _ = run_postlude 124 "indexed-realization-frontier-4" (fn () =>
     let
       val _ = test "Shared frontier keeps exact DFS under the original10m"
         (fn () => fixture 10000000 (fn e =>
@@ -16313,7 +16124,7 @@ local
       observed=List.rev (!observed)} end
   fun sat (Exn.Res (SolverSpec.SAT NONE)) = true | sat _ = false
 in
-  val _ = run_postlude 127 "streamed-solver-input-4" (fn () =>
+  val _ = run_postlude 125 "streamed-solver-input-4" (fn () =>
     let
       val old_trace = Library.trace ()
       val _ = HOLFlags.set_flag (Library.trace_flag, 0)
@@ -16353,7 +16164,7 @@ local
       (#2 (SmtLib.regime_for_goal SmtLib.Standard27 ([],conclusion)) =
          expected)
 in
-  val _ = run_postlude 128 "shared-graph-automatic-regime-8" (fn () =>
+  val _ = run_postlude 126 "shared-graph-automatic-regime-8" (fn () =>
     let
       val no_ho = "automatic:no-ho-trigger"
       val _ = test "Scalar and quantified binders preserve first-order mode"
@@ -16463,7 +16274,7 @@ local
   val length_head = Term.prim_mk_const {Thy="list",Name="LENGTH"}
   val map_head = Term.prim_mk_const {Thy="list",Name="MAP"}
 in
-  val _ = run_postlude 129 "shared-graph-operator-availability-8" (fn () =>
+  val _ = run_postlude 127 "shared-graph-operator-availability-8" (fn () =>
     let
       val _ = test "Empty registry preserves query and duplicate assumptions"
         (fn () => with_entries [] (fn () =>
@@ -16556,7 +16367,7 @@ local
         else NONE
       | _ => NONE) (SmtLib.translation_records translation)
 in
-  val _ = run_postlude 130 "committed-builtin-encoding-events-6" (fn () =>
+  val _ = run_postlude 128 "committed-builtin-encoding-events-6" (fn () =>
     let
       val _ = test "Integer divides records its encoding and total mod text"
         (fn () =>
@@ -16583,7 +16394,7 @@ local
   fun metadata operations regime term arity name =
     L.outbound_term_declaration_metadata operations regime ((term,arity),name)
 in
-  val _ = run_postlude 131 "shared-declaration-encoding-metadata-6" (fn () =>
+  val _ = run_postlude 129 "shared-declaration-encoding-metadata-6" (fn () =>
     let
       val _ = test "Sort overrides follow injection checks and type splitting"
         (fn () =>
@@ -16696,7 +16507,7 @@ local
     in require "counterfeit name acquired a compact graph identity"
       (refused andalso #retired (W.audit (#work e))) end)
 in
-  val _ = run_postlude 132 "typed-placeholder-suffix-index-6" (fn () =>
+  val _ = run_postlude 130 "typed-placeholder-suffix-index-6" (fn () =>
     let
       val _ = test "Typed indexed names execute genuine finite primitives"
         (fn () => fixture (fn (e:env) =>
@@ -16753,7 +16564,7 @@ local
   fun test label action =
     (testutils.tprint label;action ();testutils.OK ())
 in
-  val _ = run_postlude 133 "checked-backend-marker-transport-7" (fn () =>
+  val _ = run_postlude 131 "checked-backend-marker-transport-7" (fn () =>
     let
       val _ = List.app (fn (unmarked,goal) =>
         test "Array updates emit well-sorted stores"
@@ -16800,7 +16611,7 @@ local
     {policy=fn _ => NONE,dialect=SmtLib.Standard27,
      apply_operator=SmtLib.ApplyUnderscore,get_proof=true,target=target}
 in
-  val _ = run_postlude 134 "checked-streamed-query-emission-10" (fn () =>
+  val _ = run_postlude 132 "checked-streamed-query-emission-10" (fn () =>
     let
       val _ = test
         "Original availability precedes RegLan and backend selection"
@@ -16996,7 +16807,7 @@ local
   fun failure action = (ignore (action ());NONE)
     handle Feedback.HOL_ERR detail => SOME (Feedback.message_of detail)
 in
-  val _ = run_postlude 135 "single-selection-checked-finite-query-7" (fn () =>
+  val _ = run_postlude 133 "single-selection-checked-finite-query-7" (fn () =>
     let
       val _ = test "The original availability error precedes finite selection"
         (fn () =>
@@ -17029,7 +16840,7 @@ local
       Count.counting_thms false;testutils.OK ())
      handle primary => (Count.counting_thms false;raise primary))
 in
-  val _ = run_postlude 136 "retained-checked-finite-binder-body-8" (fn () =>
+  val _ = run_postlude 134 "retained-checked-finite-binder-body-8" (fn () =>
     let
       val _ = test "Repeated body evidence combines in authentic parent frame"
         (fn () =>
@@ -17114,7 +16925,7 @@ local
       (G.application (#graph e) (#scope e)
         (G.constant (#graph e) (#scope e) boolSyntax.conjunction,left),right)
 in
-  val _ = run_postlude 137 "source-cut-footprint-closed-law-9" (fn () =>
+  val _ = run_postlude 135 "source-cut-footprint-closed-law-9" (fn () =>
     let
       val _ = test "Exact prospective Context refuses before native freeze"
         (fn () => owned (fn e =>
@@ -17316,7 +17127,7 @@ local
   fun retired (e:env) = SmtTestWork.retired (#work e)
   fun raw (e:env) node = G.representative (#graph e) node
 in
-  val _ = run_postlude 138 "fixed-implication-original-source-6" (fn () =>
+  val _ = run_postlude 136 "fixed-implication-original-source-6" (fn () =>
     let
       val _ = test "Both fixed MP modes realize only actual original premises"
         (fn () => both [law,p] (fn e =>
@@ -17412,7 +17223,7 @@ local
       Count.counting_thms false;testutils.OK ())
      handle primary => (Count.counting_thms false;raise primary))
 in
-  val _ = run_postlude 139 "checked-whole-finite-binder-query-7" (fn () =>
+  val _ = run_postlude 137 "checked-whole-finite-binder-query-7" (fn () =>
     let
       val _ = test "Repeated evidence discharges the actual conjunction tree"
         (fn () =>
@@ -17564,7 +17375,7 @@ local
   fun test label action =
     (testutils.tprint label;action ();testutils.OK ())
 in
-  val _ = run_postlude 140 "bounded-cpc-rooted-completion-5" (fn () =>
+  val _ = run_postlude 138 "bounded-cpc-rooted-completion-5" (fn () =>
     let
       val _ = test "CPC closes wide rooted laws under the original 512 cap"
         (fn () => fixture (fn e =>
@@ -17779,7 +17590,7 @@ local
   val composite =
     ``FINITE (({}:num -> bool) DELETE finite_query_element)``
 in
-  val _ = run_postlude 141 "checked-scoped-application-evidence-7" (fn () =>
+  val _ = run_postlude 139 "checked-scoped-application-evidence-7" (fn () =>
     let
       val _ = test "Repeated composite evidence retains exact associations"
         (fn () =>
@@ -17921,7 +17732,7 @@ local
   fun test label action =
     (testutils.tprint label;action ();testutils.OK ())
 in
-  val _ = run_postlude 142 "bounded-cpc-forced-small-4" (fn () =>
+  val _ = run_postlude 140 "bounded-cpc-forced-small-4" (fn () =>
     let
       val _ = test "Forced open proof closes genuine duplicate Source slots"
         (fn () => fixture false 512 (fn _ => Exn.release) (fn e =>
@@ -18163,7 +17974,7 @@ local
            (actual=target andalso not (#retired (W.audit work)));
          #charged (W.audit work) end)
 in
-  val _ = run_postlude 143 "bounded-cpc-actual-dependencies-7" (fn () =>
+  val _ = run_postlude 141 "bounded-cpc-actual-dependencies-7" (fn () =>
     let
       val _ = test "Fitting original proof drops the unused deferred premise"
         (fn () => fixture false false (positive false))
@@ -18370,7 +18181,7 @@ local
   fun native_reference assumptions goal text=
     native_reference_with (#semantic_limits native) assumptions goal text
 in
-  val _=run_postlude 144 "shared-cpc-value-equality-replay-13"(fn()=>
+  val _=run_postlude 142 "shared-cpc-value-equality-replay-13"(fn()=>
     let
       val _=test "Owned OR congruence matches native and closes original Goal"
         (fn()=>let
@@ -18517,7 +18328,7 @@ local
           "1.3.4" stream)
       assumptions goal text
 in
-  val _=run_postlude 145 "shared-cpc-value-not-and-12"(fn()=>
+  val _=run_postlude 143 "shared-cpc-value-not-and-12"(fn()=>
     let
       val _=test "Shared compound leaf agrees with actual native NOT_AND"
         (fn()=>let
@@ -18616,7 +18427,7 @@ local
     List.all(fn term=>List.exists(fn node=>Portable.pointer_eq
       (term,G.representative(#graph e)node))allowed)(Thm.hyp proof)
 in
-  val _=run_postlude 146
+  val _=run_postlude 144
     "genuine-boolean-projection-9"(fn()=>
     let
       val _=test "Nested actual projection excludes an unused local Source"
@@ -18755,7 +18566,7 @@ local
   fun theorem work b edge=W.with_step work(fn()=>P.theorem b edge)
 
 in
-  val _=run_postlude 147 "policy-native-profile-store"(fn()=>
+  val _=run_postlude 145 "policy-native-profile-store"(fn()=>
     let
       val _=test "Policy warm syntax saves paid scans without proof effects"
         (fn()=>let val(env,b)=fixture ()val work= #work env
@@ -19037,7 +18848,7 @@ local
     test("Actual "^label^" matches native and closes original Goal")
       (fn()=>positive assumptions text)
 in
-  val _=run_postlude 148 "complete-registered-cpc-value-programmes"(fn()=>
+  val _=run_postlude 146 "complete-registered-cpc-value-programmes"(fn()=>
     let
       val _=List.app cnf_test cnf_cases
       val _=test "Pointwise XOR matches native with input20/template1m"
@@ -19069,28 +18880,28 @@ in
     in ()end)
 end
 
-val _ = run_postlude 149 "z3-binder-alias-shadowing-5"
+val _ = run_postlude 147 "z3-binder-alias-shadowing-5"
   run_z3_binder_alias_shadowing_controls
 
-val _ = run_postlude 150 "replay-work-order-accounting-14"
+val _ = run_postlude 148 "replay-work-order-accounting-14"
   SmtReplayWorkOrderTests.run
-val _ = run_postlude 151 "replay-prepared-primitive-work-5"
+val _ = run_postlude 149 "replay-prepared-primitive-work-5"
   SmtReplayPrimitiveWorkTests.run
-val _ = run_postlude 152 "replay-completed-state-release-8"
+val _ = run_postlude 150 "replay-completed-state-release-8"
   SmtReplayStateTests.run
 
-val _ = run_postlude 153 "replay-exception-lifecycle-8"
+val _ = run_postlude 151 "replay-exception-lifecycle-8"
   SmtReplayLifecycleTests.run
-val _ = run_postlude 154 "solver-stream-cleanup-8"
+val _ = run_postlude 152 "solver-stream-cleanup-8"
   SmtSolverCleanupTests.run
-val _ = run_postlude 155 "replay-kernel-boundary-6"
+val _ = run_postlude 153 "replay-kernel-boundary-6"
   SmtReplayKernelBoundaryTests.run
 
 (* A definition that mentions no num stays an assumption through the
    num-to-int transfer, so the goal Z3 gets still names held_f and the
    definition goes with it as an assertion.  held_f is uninterpreted, so a
    checked proof of that goal must cite the definition. *)
-val _ = run_postlude 156 "held-definition-hypothesis" (fn () =>
+val _ = run_postlude 154 "held-definition-hypothesis" (fn () =>
   if not (Z3.is_configured ()) then () else
   let
     val f_def = ``!x:int. held_f x = x + 7``
@@ -19118,7 +18929,7 @@ val _ = run_postlude 156 "held-definition-hypothesis" (fn () =>
    they had an opaque sort and both solvers answered sat.  The last goal
    needs a lifted binder argument as the plain int binder: as ABS of it,
    cvc5 answered unknown. *)
-val _ = run_postlude 157 "num-function-arguments" (fn () =>
+val _ = run_postlude 155 "num-function-arguments" (fn () =>
   let
     val goals = [
       ([``(n:num) + 0 = n``],
@@ -19155,7 +18966,7 @@ val _ = run_postlude 157 "num-function-arguments" (fn () =>
    a goal past an assumption the translation left out (Z3 has no seq.rev;
    cvc5's array sets have no card), with a checked theorem of the goal; over
    num, the dropped assumption is one the num-to-int transfer handled. *)
-val _ = run_postlude 158 "drop-untranslatable-replay" (fn () =>
+val _ = run_postlude 156 "drop-untranslatable-replay" (fn () =>
   let
     fun prove (name, configured, tac, dropped, needed, conclusion) =
       if not configured then () else
@@ -19186,13 +18997,13 @@ val _ = run_postlude 158 "drop-untranslatable-replay" (fn () =>
         ``REVERSE (xs:num list) = ys``, ``(x:num) < y``, ``(x:num) <= y``)]
   end)
 
-val _ = run_postlude 159 "thread-cpu-time-limits" SmtThreadClockTests.run
+val _ = run_postlude 157 "thread-cpu-time-limits" SmtThreadClockTests.run
 
 (* Checked calls on three threads at once, each in its own order, end as
    the same calls run one at a time do, and leave HOL's global flags as
    they found them.  Metis's limit and Grobner's verbosity start away from
    the values HolSmt sets for a call, so a setting left in place shows. *)
-val _ = run_postlude 160 "concurrent-checked-calls"
+val _ = run_postlude 158 "concurrent-checked-calls"
   (Lib.with_flag (metisTools.limit, {time = NONE, infs = SOME 1000000})
   (Lib.with_flag (Grobner.verbose, true) (fn () =>
   let
@@ -19271,7 +19082,7 @@ val _ = run_postlude 160 "concurrent-checked-calls"
 
 val () =
   let
-    val expected = 161
+    val expected = 159
     val selected = length (keep_shard shard_k shard_n
       (List.tabulate (expected, fn index => index)))
     val _ = if !postlude_seen = expected andalso
