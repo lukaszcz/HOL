@@ -43,7 +43,6 @@ struct
      node_cache_structural_reanchor_attempts : int,
      node_cache_structural_reanchor_successes : int,
      node_cache_structural_reanchor_fallbacks : int,
-     node_cache_reanchor_seconds : Time.time,
      residual_atoms : int,
      atom_seconds : Time.time,
      sat_seconds : Time.time,
@@ -55,7 +54,6 @@ struct
     | NodeCacheStructuralReanchorAttempt
     | NodeCacheStructuralReanchorSuccess
     | NodeCacheStructuralReanchorFallback
-    | NodeCacheReanchorTime of Time.time
 
   val node_cache_observer =
     ThreadCell.new (fn () => (NONE : (node_cache_event -> unit) option))
@@ -258,7 +256,6 @@ struct
   fun new_cache_live_check () =
     live_check_with_hints (cache_signature ()) (new_live_memo ())
   val saturated_add = SmtResource.saturated_add
-  val phase = SmtResource.profile_phase
 
   fun skeleton_children term =
     if Term.aconv term boolSyntax.T orelse
@@ -1879,8 +1876,7 @@ struct
               end
           end)
       val theorem = case find 0 current of
-          SOME theorem => phase "skeleton/schematic-certificate-hit"
-            validate theorem
+          SOME theorem => validate theorem
         | NONE => let val theorem = validate (prove ())
                   in retain theorem; theorem end
     in theorem end
@@ -1973,7 +1969,7 @@ struct
         (fn node => boolSyntax.mk_eq
           (symbolic (node_id node), body (node_kind node)))
         connective_nodes
-      val cnf_equivalence = phase "skeleton/gate-cnf"
+      val cnf_equivalence =
         (SmtCircuitSat.balanced_equivalences o
          List.map SmtCircuitSat.definition_cnf) equations
       val antecedent = boolSyntax.lhs (Thm.concl cnf_equivalence)
@@ -1994,7 +1990,7 @@ struct
            List.all (Term.is_var o #redex) substitution then ()
         else raise ERR "checked_graph_sat_prove"
           "generated graph substitution domains overlap"
-      val definition_theorem = phase "skeleton/reflexive-definitions"
+      val definition_theorem =
         (SmtCircuitSat.balanced_conjunction o
          List.map (Thm.REFL o node_representative)) connective_nodes
       val _ = observe_sat_target sat_target
@@ -2007,41 +2003,32 @@ struct
         (fn () => SmtCircuitSat.prove_cnf (cnf, symbolic (node_id root)))
       val cnf_theorem =
         case !(sat_completion_observer ()) of
-          NONE => phase "skeleton/sat-search+checking"
-            prove ()
+          NONE => prove ()
         | SOME observer =>
             let
               val started = Time.now ()
-              val theorem = phase "skeleton/sat-search+checking"
-                prove ()
+              val theorem = prove ()
               val elapsed = Time.- (Time.now (), started)
               val _ = observer (sat_target, elapsed)
             in
               theorem
             end
-      val target_theorem = phase "skeleton/circuit-implication"
+      val target_theorem =
         (fn () =>
           let val supplied_cnf = Thm.EQ_MP cnf_equivalence
             (Thm.ASSUME antecedent)
           in Thm.DISCH antecedent (Thm.MP cnf_theorem supplied_cnf) end) ()
       val target_theorem = exact_conclusion target target_theorem
-      val instantiated = phase "skeleton/combined-instantiation"
-        (fn substitution => Thm.INST substitution target_theorem)
-        substitution
-      val theorem = phase "skeleton/cnf-definitions"
-        (fn definitions => Thm.MP instantiated definitions)
-        definition_theorem
+      val instantiated = Thm.INST substitution target_theorem
+      val theorem = Thm.MP instantiated definition_theorem
     in
       (theorem,sat_target,measurements)
     end
 
-  fun measure_sat_target target =
-    phase "skeleton/sat-target-measure" term_measure target
-
   fun checked_graph_sat_prove_in context entries root =
     let
       fun measure _ target =
-        let val metrics = measure_sat_target target
+        let val metrics = term_measure target
         in (#dag_nodes metrics,metrics) end
       val (theorem,sat_target,{tree_nodes,dag_nodes}) =
         checked_graph_sat_prove_using measure context entries root
@@ -2270,20 +2257,18 @@ struct
       val _ = #refresh_caches context ()
       val _ = Term.type_of target = Type.bool orelse
         raise ERR "propositional_prove" "target is not Boolean"
-      val graph = phase "skeleton/propositional-cnf"
-        (build_cnf_graph_mode true) target
+      val graph = build_cnf_graph_mode true target
       val GraphNode {kind, ...} = #root graph
       (* Every live name occurs in the CNF or its output. The cache
          cannot retain a target with more distinct names than its node
          allowance. This client only needs the checked theorem. *)
       fun measure names target =
         (if names > SmtResource.max_skeleton_replay_dag_nodes then names
-         else #dag_nodes (measure_sat_target target), ())
+         else #dag_nodes (term_measure target), ())
       val actual = case kind of
           GraphTrue => boolTheory.TRUTH
-        | _ => #1 (phase "skeleton/propositional-sat"
-            (checked_graph_sat_prove_using measure context (#entries graph))
-            (#root graph))
+        | _ => #1 (checked_graph_sat_prove_using measure context
+            (#entries graph) (#root graph))
       val _ = List.null (Thm.hyp actual) orelse
         raise ERR "propositional_prove" "SAT theorem has hypotheses"
       val GraphNode {equality, ...} = #root graph
@@ -2536,7 +2521,6 @@ struct
       val node_reanchor_attempts = ref 0
       val node_reanchor_successes = ref 0
       val node_reanchor_fallbacks = ref 0
-      val node_reanchor_time = ref Time.zeroTime
       val atom_requests = ref 0
       val atom_proofs = ref 0
       val atom_hits = ref 0
@@ -2649,22 +2633,6 @@ struct
                           !node_reanchor_attempts + 1
                         val _ = observe_node_cache
                           NodeCacheStructuralReanchorAttempt
-                        val timer =
-                          if SmtResource.e0_enabled () then
-                            SOME (Timer.startRealTimer ())
-                          else NONE
-                        fun finish () =
-                          case timer of
-                            NONE => ()
-                          | SOME timer =>
-                              let
-                                val elapsed = Timer.checkRealTimer timer
-                                val _ = node_reanchor_time := Time.+
-                                  (!node_reanchor_time, elapsed)
-                              in
-                                observe_node_cache
-                                  (NodeCacheReanchorTime elapsed)
-                              end
                         fun fallback () =
                           (node_reanchor_fallbacks :=
                              !node_reanchor_fallbacks + 1;
@@ -2681,7 +2649,7 @@ struct
                             result
                           end
                       in
-                        (Portable.finally finish reanchor ()
+                        (reanchor ()
                          handle REANCHOR_LIMIT => fallback ()
                               | Feedback.HOL_ERR detail =>
                                   if cache_admission_refusal detail then
@@ -2690,29 +2658,15 @@ struct
                       end)
                | NONE => compute children)
         end
-      val normalization = Lib.fst
-        (phase "skeleton/conversion" visit target)
+      val normalization = Lib.fst (visit target)
       (* Every successful atom expansion changes its leaf. Connective
          congruence preserves the path to that leaf in the result. *)
       val normalized = boolSyntax.rhs (Thm.concl normalization)
-      val graph = phase "skeleton/cnf-normalization"
-        build_cnf_graph normalized
-      val _ = SmtResource.emit_e0
-        ("skeleton-graph nodes=" ^ Int.toString (#graph_nodes graph) ^
-         " observations=" ^ Int.toString (#graph_observations graph) ^
-         " edges=" ^ Int.toString (#graph_edges graph) ^
-         " raw_nodes=" ^ Int.toString (#raw_nodes graph) ^
-         " raw_edges=" ^ Int.toString (#raw_edges graph) ^
-         " type_nodes=" ^ Int.toString (#type_nodes graph) ^
-         " type_observations=" ^
-           Int.toString (#type_observations graph) ^
-         " type_edges=" ^ Int.toString (#type_edges graph) ^
-         " leaf_transport_nodes=" ^ Int.toString (#transport_nodes graph) ^
-         " leaf_transport_wall=" ^ Time.toString (#transport_seconds graph))
+      val graph = build_cnf_graph normalized
       val GraphNode {equality = idempotence, ...} = #root graph
       val sat_timer = Timer.startRealTimer ()
       val {theorem = actual_theorem, sat_tree_nodes, sat_dag_nodes, ...} =
-        (phase "skeleton/cnf+sat" checked_graph_sat_prove
+        (checked_graph_sat_prove
           (#entries graph) (#root graph)
          handle HolSatLib.SAT_cex theorem =>
            let
@@ -2761,23 +2715,12 @@ struct
       (* SAT instantiates a generated root with its representative. A
          literal root uses the matching Boolean constant. The EQ_MP steps
          return the graph source and then the exact normalization lhs. *)
-      val idempotence_sym = phase "skeleton/idempotence-sym"
-        Thm.SYM idempotence
-      val converted_theorem = phase "skeleton/idempotence-eq-mp"
-        (fn equality => Thm.EQ_MP equality actual_theorem)
-        idempotence_sym
-      val normalization_sym = phase "skeleton/normalization-sym"
-        Thm.SYM normalization
-      val theorem = phase "skeleton/normalization-eq-mp"
-        (fn equality => Thm.EQ_MP equality converted_theorem)
-        normalization_sym
-      val _ = phase "skeleton/final-hypothesis-check"
-        (fn () =>
-          if List.null (Thm.hyp theorem) then ()
-          else raise ERR "prove" "result theorem has hypotheses") ()
-      val _ = phase "skeleton/final-oracle-check"
-        (fn () => Library.check_oracle_tags
-          "SmtSkeletonProve" "result" theorem) ()
+      val converted_theorem = Thm.EQ_MP (Thm.SYM idempotence) actual_theorem
+      val theorem = Thm.EQ_MP (Thm.SYM normalization) converted_theorem
+      val _ =
+        if List.null (Thm.hyp theorem) then ()
+        else raise ERR "prove" "result theorem has hypotheses"
+      val _ = Library.check_oracle_tags "SmtSkeletonProve" "result" theorem
       val total_time = Timer.checkRealTimer total_timer
       val procedure_calls = Redblackmap.foldl
         (fn (name, count, result) => (name, count) :: result) [] (!calls)
@@ -2806,7 +2749,6 @@ struct
          node_cache_structural_reanchor_attempts = !node_reanchor_attempts,
          node_cache_structural_reanchor_successes = !node_reanchor_successes,
          node_cache_structural_reanchor_fallbacks = !node_reanchor_fallbacks,
-         node_cache_reanchor_seconds = !node_reanchor_time,
          residual_atoms = #residual_atoms graph,
          atom_seconds = !atom_time,
          sat_seconds = sat_time,

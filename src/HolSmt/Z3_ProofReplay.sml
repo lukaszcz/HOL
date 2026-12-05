@@ -192,8 +192,7 @@ local
           val cached=case key of NONE=>NONE
             | SOME id=>Redblackmap.peek (!word_laws,id)
         in case cached of SOME law=>
-            SmtResource.profile_phase "z3-bv-template-cache-hit"
-              (SmtSkeletonProve.exact_conclusion schema) law
+            SmtSkeletonProve.exact_conclusion schema law
           | NONE=>let
               val law=make ()
               val _=List.null (Thm.hyp law) orelse
@@ -234,7 +233,7 @@ local
                 "fp-field-law" law
             in SmtSkeletonProve.nodewise_exact_left source law end
         in case cached of SOME law =>
-            SmtResource.profile_phase "z3-fp-field-cache-hit" validate law
+            validate law
           | NONE => let
               val law = validate (make ())
               val _ = refresh ()
@@ -404,8 +403,6 @@ local
       fun cached source make =
         case #node_id context source of NONE=>decline ()
         | SOME _=> #field_law context source make
-      val stage=case data of NONE=>"fp/narrow-scale-law"
-        | SOME _=>"fp/narrow-alignment-law"
       val scale_narrow =
         smtfloatReplayAddSubWordTheory.smtfp_word_retained_scale_narrow
       val align_narrow =
@@ -447,7 +444,7 @@ local
                 in (law,[e |-> left_raw,f |-> right_raw,v |-> value]) end
           val theorem=Thm.INST substitutions law
         in SmtSkeletonProve.nodewise_exact_left term theorem end
-    in SmtResource.profile_phase stage produce () end
+    in produce () end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
          | SmtSkeletonProve.REANCHOR_LIMIT => raise Conv.UNCHANGED
          | HolSatLib.SAT_cex _ => raise Conv.UNCHANGED
@@ -513,8 +510,7 @@ local
          boolTheory.LET_THM,wordsTheory.WORD_SUB_REFL,
          wordsTheory.WORD_LS]
         schema
-      val law=SmtResource.profile_phase "fp/alignment-law"
-        (fn () => #field_law context schema make) ()
+      val law = #field_law context schema make
       val theorem=Thm.INST
         (List.map (fn (v,value)=>v |-> value) parameters) law
     in SmtSkeletonProve.nodewise_exact_left term theorem end
@@ -543,16 +539,16 @@ local
         let
           val _=List.all (small_type o Term.type_of)
             (source::arguments) orelse decline ()
-          val (definition,offset,stage)=case (name,arguments) of
+          val (definition,offset)=case (name,arguments) of
               ("smtfp_word_encode_fields",[_,_,_,scale,data]) =>
                 if typed 4 scale andalso typed 9 data then
                   (smtfloatReplayEncodeWordTheory.smtfp_word_encode_fields_grs,
-                   2020,"fp/grs-encode-law")
+                   2020)
                 else (decline (); raise Conv.UNCHANGED)
             | ("smtfp_word_round_qrd_up",[_,_,data,count]) =>
                 if typed 9 data andalso typed 4 count then
                   (smtfloatReplayEncodeWordTheory.smtfp_word_round_qrd_up_def,
-                   2030,"fp/grs-round-law")
+                   2030)
                 else (decline (); raise Conv.UNCHANGED)
             | _ => (decline (); raise Conv.UNCHANGED)
           val variables=ListPair.mapEq (fn (position,argument)=>
@@ -563,8 +559,7 @@ local
           fun make () = Conv.CONV_RULE
             (Conv.RAND_CONV (simpLib.SIMP_CONV bossLib.pure_ss
               [boolTheory.LET_THM])) (Conv.REWR_CONV definition schema)
-          val law=SmtResource.profile_phase stage
-            (fn () => #field_law context schema make) ()
+          val law = #field_law context schema make
           val theorem=Thm.INST (ListPair.mapEq
             (fn (variable,argument)=>variable |-> argument)
             (variables,arguments)) law
@@ -638,7 +633,7 @@ local
                   fun make () = simpLib.SIMP_CONV bossLib.pure_ss
                     [smtfloatTheory.smtfp_unpack_pack_rounding,
                      definition] schema
-                  val law=SmtResource.profile_phase "fp/self-add-law"
+                  val law=
                     (fn () => #field_law context schema make) ()
                   val _=not (Term.aconv (boolSyntax.lhs (Thm.concl law))
                     (boolSyntax.rhs (Thm.concl law))) orelse decline ()
@@ -2355,28 +2350,6 @@ local
      skeleton_attempts = !skeleton_attempts, entries = !cardinality,
      peak_entries = !peak_cardinality}
 
-  fun def_axiom_cache_statistics_text
-      ({enabled, limit, lookups, hits, misses, inserts, capacity_refusals,
-        failures, skeleton_attempts, entries, peak_entries}
-       : def_axiom_cache_statistics) =
-    "def_cache_enabled=" ^ Bool.toString enabled ^
-    " def_cache_limit=" ^ Int.toString limit ^
-    " def_cache_lookups=" ^ Int.toString lookups ^
-    " def_cache_hits=" ^ Int.toString hits ^
-    " def_cache_misses=" ^ Int.toString misses ^
-    " def_cache_inserts=" ^ Int.toString inserts ^
-    " def_cache_capacity_refusals=" ^ Int.toString capacity_refusals ^
-    " def_cache_failures=" ^ Int.toString failures ^
-    " def_cache_skeleton_attempts=" ^ Int.toString skeleton_attempts ^
-    " def_cache_entries=" ^ Int.toString entries ^
-    " def_cache_peak_entries=" ^ Int.toString peak_entries
-
-  fun current_def_axiom_cache_text () =
-    def_axiom_cache_statistics_text
-      (case live_def_axiom_cache () of
-         NONE => empty_def_axiom_cache_statistics
-       | SOME cache => def_axiom_cache_statistics cache)
-
   fun with_def_axiom_cache_boundary_for limit replay input =
     if !(def_axiom_cache_boundary_depth ()) > 0 then
       (ignore (live_def_axiom_cache ()); replay input)
@@ -2389,8 +2362,7 @@ local
         val _ = def_axiom_cache_boundary_depth () := 1
         fun clear () =
           (current_def_axiom_cache () := NONE;
-           def_axiom_cache_boundary_depth () := 0;
-           SmtResource.invoke_e0_diagnostic_hook "def-axiom-cache-summary")
+           def_axiom_cache_boundary_depth () := 0)
         val outcome = Exn.capture replay input
       in
         case outcome of
@@ -2455,974 +2427,28 @@ local
     | SOME cache => #skeleton_attempts cache :=
         !(#skeleton_attempts cache) + 1
 
-  type local_structure = unit -> string
-  type proof_step_state =
-    {id : int, rule : string, status : string,
-     local_info : local_structure option}
-  val active_proof_step =
-    ThreadCell.new (fn () => (NONE : proof_step_state option))
-  val latest_proof_step =
-    ThreadCell.new (fn () => (NONE : proof_step_state option))
-  val first_failed_proof_step =
-    ThreadCell.new (fn () => (NONE : proof_step_state option))
   val replay_completed_steps = ThreadCell.new (fn () => 0)
 
-  datatype measured_route =
-      MeasuredDefAxiom
-    | MeasuredSkeletonCongruence
-
-  type sampled_node_key = term * hol_type * int
-
-  fun sampled_node_key_compare
-      ((left, left_type, left_depth),
-       (right, right_type, right_depth)) =
-    case Term.compare (left, right) of
-      EQUAL =>
-        (case Type.compare (left_type, right_type) of
-           EQUAL => Int.compare (left_depth, right_depth)
-         | order => order)
-    | order => order
-
-  type route_measurement =
-    {calls : int ref,
-     targets : (term, int) Redblackmap.dict ref,
-     target_calls_observed : int ref,
-     targets_unique : int ref,
-     target_repeats_lower_bound : int ref,
-     target_max_multiplicity : int ref,
-     targets_untracked : int ref,
-     target_preflight_truncations : int ref,
-     target_coverage_complete : bool ref,
-     sampled_subnodes : (sampled_node_key, int) Redblackmap.dict ref,
-     sampled_observations : int ref,
-     sampled_unique : int ref,
-     sampled_repeats_lower_bound : int ref,
-     sampled_max_multiplicity : int ref,
-     sampled_targets_truncated : int ref,
-     sampled_scan_truncations : int ref,
-     sampled_entry_truncations : int ref,
-     sampled_errors : int ref,
-     sampled_coverage_complete : bool ref}
-  type skeleton_measurement =
-    {successes : int ref,
-     target_dag_nodes : int ref,
-     skeleton_dag_nodes : int ref,
-     normalized_dag_nodes : int ref,
-     sat_dag_nodes : int ref,
-     distinct_atoms : int ref,
-     residual_atoms : int ref,
-     graph_nodes : int ref,
-     graph_observations : int ref,
-     graph_edges : int ref,
-     graph_type_nodes : int ref,
-     graph_type_observations : int ref,
-     graph_type_edges : int ref,
-     graph_leaf_transport_nodes : int ref,
-     graph_leaf_transport_time : Time.time ref,
-     node_cache_hits : int ref,
-     node_pointer_hits : int ref,
-     node_reanchor_attempts : int ref,
-     node_reanchor_successes : int ref,
-     node_reanchor_fallbacks : int ref,
-     node_reanchor_time : Time.time ref,
-     sat_time : Time.time ref,
-     total_time : Time.time ref}
-  datatype pending_sat_shape =
-      PendingSatShapeUntracked
-    | PendingSatShapeHit
-    | PendingSatShapeMiss of term
-  type sat_shape_measurement =
-    {cache_limit : int,
-     calls : int ref,
-     calls_observed : int ref,
-     shapes : (term, int) Redblackmap.dict ref,
-     unique : int ref,
-     repeats : int ref,
-     max_multiplicity : int ref,
-     untracked : int ref,
-     errors : int ref,
-     coverage_complete : bool ref,
-     cache_entries : (term, unit) Redblackmap.dict ref,
-     cache_lookups : int ref,
-     cache_hits : int ref,
-     cache_inserts : int ref,
-     cache_capacity_refusals : int ref,
-     pending : pending_sat_shape list ref,
-     pending_calls : int ref,
-     completed_calls : int ref,
-     completed_wall : Time.time ref,
-     cache_hit_completed_calls : int ref,
-     cache_hit_sat_wall : Time.time ref,
-     cache_hit_sat_max_wall : Time.time ref}
-  type replay_measurement =
-    {def_axiom : route_measurement,
-     skeleton_congruence : route_measurement,
-     skeleton : skeleton_measurement,
-     sat_shapes : sat_shape_measurement,
-     total_sample_scans : int ref,
-     total_sampled_observations : int ref,
-     diagnostic_errors : int ref}
-
-  (* Bounds entered 1,377 def-axiom skeleton calls.  This retains at most
-     2,048 whole-target roots.  Subnode data is a deterministic lower-bound
-     sample: 64 scope-canonical nodes and 256 scan steps per target.  The
-     invocation caps cover every one of the 2,048 observed calls. *)
-  val max_measured_target_calls = 2048
-  val max_sampled_subnodes_per_target = 64
-  val max_sample_scans_per_target = 256
-  val max_sampled_observations = 131072
-  val max_sample_scans = 524288
-  val max_measured_sat_shape_calls = 2048
-  val max_sat_shape_cache_entries = 2048
-  val max_sat_shape_nodes =
-    8 * SmtResource.max_skeleton_replay_dag_nodes + 32
-
-  fun new_route_measurement () : route_measurement =
-    {calls = ref 0,
-     targets = ref (Redblackmap.mkDict Term.compare),
-     target_calls_observed = ref 0,
-     targets_unique = ref 0,
-     target_repeats_lower_bound = ref 0,
-     target_max_multiplicity = ref 0,
-     targets_untracked = ref 0,
-     target_preflight_truncations = ref 0,
-     target_coverage_complete = ref true,
-     sampled_subnodes = ref
-       (Redblackmap.mkDict sampled_node_key_compare),
-     sampled_observations = ref 0,
-     sampled_unique = ref 0,
-     sampled_repeats_lower_bound = ref 0,
-     sampled_max_multiplicity = ref 0,
-     sampled_targets_truncated = ref 0,
-     sampled_scan_truncations = ref 0,
-     sampled_entry_truncations = ref 0,
-     sampled_errors = ref 0,
-     sampled_coverage_complete = ref true}
-
-  fun new_skeleton_measurement () : skeleton_measurement =
-    {successes = ref 0,
-     target_dag_nodes = ref 0,
-     skeleton_dag_nodes = ref 0,
-     normalized_dag_nodes = ref 0,
-     sat_dag_nodes = ref 0,
-     distinct_atoms = ref 0,
-     residual_atoms = ref 0,
-     graph_nodes = ref 0,
-     graph_observations = ref 0,
-     graph_edges = ref 0,
-     graph_type_nodes = ref 0,
-     graph_type_observations = ref 0,
-     graph_type_edges = ref 0,
-     graph_leaf_transport_nodes = ref 0,
-     graph_leaf_transport_time = ref Time.zeroTime,
-     node_cache_hits = ref 0,
-     node_pointer_hits = ref 0,
-     node_reanchor_attempts = ref 0,
-     node_reanchor_successes = ref 0,
-     node_reanchor_fallbacks = ref 0,
-     node_reanchor_time = ref Time.zeroTime,
-     sat_time = ref Time.zeroTime,
-     total_time = ref Time.zeroTime}
-
-  fun new_sat_shape_measurement cache_limit : sat_shape_measurement =
-    {cache_limit = cache_limit,
-     calls = ref 0,
-     calls_observed = ref 0,
-     shapes = ref (Redblackmap.mkDict Term.compare),
-     unique = ref 0,
-     repeats = ref 0,
-     max_multiplicity = ref 0,
-     untracked = ref 0,
-     errors = ref 0,
-     coverage_complete = ref true,
-     cache_entries = ref (Redblackmap.mkDict Term.compare),
-     cache_lookups = ref 0,
-     cache_hits = ref 0,
-     cache_inserts = ref 0,
-     cache_capacity_refusals = ref 0,
-     pending = ref [],
-     pending_calls = ref 0,
-     completed_calls = ref 0,
-     completed_wall = ref Time.zeroTime,
-     cache_hit_completed_calls = ref 0,
-     cache_hit_sat_wall = ref Time.zeroTime,
-     cache_hit_sat_max_wall = ref Time.zeroTime}
-
-  fun new_replay_measurement () : replay_measurement =
-    {def_axiom = new_route_measurement (),
-     skeleton_congruence = new_route_measurement (),
-     skeleton = new_skeleton_measurement (),
-     sat_shapes = new_sat_shape_measurement max_sat_shape_cache_entries,
-     total_sample_scans = ref 0,
-     total_sampled_observations = ref 0,
-     diagnostic_errors = ref 0}
-
-  val current_replay_measurement =
-    ThreadCell.new (fn () => (NONE : replay_measurement option))
-  val last_replay_measurement_summary =
-    ThreadCell.new (fn () => "measurement_enabled=false")
-
-  fun measured_route statistics MeasuredDefAxiom = #def_axiom statistics
-    | measured_route statistics MeasuredSkeletonCongruence =
-        #skeleton_congruence statistics
-
-  fun route_measurement_text name
-      ({calls, target_calls_observed, targets_unique,
-        target_repeats_lower_bound, target_max_multiplicity,
-        targets_untracked, target_preflight_truncations,
-        target_coverage_complete, sampled_observations,
-        sampled_unique, sampled_repeats_lower_bound,
-        sampled_max_multiplicity, sampled_targets_truncated,
-        sampled_scan_truncations, sampled_entry_truncations, sampled_errors,
-        sampled_coverage_complete, ...}
-       : route_measurement) =
-      name ^ "_calls_started=" ^ Int.toString (!calls) ^
-      " " ^ name ^ "_target_calls_observed=" ^
-        Int.toString (!target_calls_observed) ^
-      " " ^ name ^ "_targets_unique_observed=" ^
-        Int.toString (!targets_unique) ^
-      " " ^ name ^ "_target_repeats_observed_lower_bound=" ^
-        Int.toString (!target_repeats_lower_bound) ^
-      " " ^ name ^ "_target_max_multiplicity_observed_lower_bound=" ^
-        Int.toString (!target_max_multiplicity) ^
-      " " ^ name ^ "_targets_untracked=" ^
-        Int.toString (!targets_untracked) ^
-      " " ^ name ^ "_target_preflight_truncations=" ^
-        Int.toString (!target_preflight_truncations) ^
-      " " ^ name ^ "_target_coverage_complete=" ^
-        Bool.toString (!target_coverage_complete) ^
-      " " ^ name ^ "_sampled_observations=" ^
-        Int.toString (!sampled_observations) ^
-      " " ^ name ^ "_sampled_unique_observed=" ^
-        Int.toString (!sampled_unique) ^
-      " " ^ name ^ "_sampled_repeats_observed_lower_bound=" ^
-        Int.toString (!sampled_repeats_lower_bound) ^
-      " " ^ name ^ "_sampled_max_multiplicity_observed_lower_bound=" ^
-        Int.toString (!sampled_max_multiplicity) ^
-      " " ^ name ^ "_sampled_targets_truncated=" ^
-        Int.toString (!sampled_targets_truncated) ^
-      " " ^ name ^ "_sampled_scan_truncations=" ^
-        Int.toString (!sampled_scan_truncations) ^
-      " " ^ name ^ "_sampled_entry_truncations=" ^
-        Int.toString (!sampled_entry_truncations) ^
-      " " ^ name ^ "_sampled_errors=" ^
-        Int.toString (!sampled_errors) ^
-      " " ^ name ^ "_sampled_coverage_complete=" ^
-        Bool.toString (!sampled_coverage_complete)
-
-  fun skeleton_measurement_text
-      ({successes, target_dag_nodes, skeleton_dag_nodes,
-        normalized_dag_nodes, sat_dag_nodes, distinct_atoms, residual_atoms,
-        graph_nodes, graph_observations, graph_edges, graph_type_nodes,
-        graph_type_observations, graph_type_edges, graph_leaf_transport_nodes,
-        graph_leaf_transport_time,
-        node_cache_hits, node_pointer_hits, node_reanchor_attempts,
-        node_reanchor_successes, node_reanchor_fallbacks, node_reanchor_time,
-        sat_time, total_time} : skeleton_measurement) =
-    " skeleton_successes=" ^ Int.toString (!successes) ^
-    " skeleton_target_dag_sum=" ^ Int.toString (!target_dag_nodes) ^
-    " skeleton_skeleton_dag_sum=" ^ Int.toString (!skeleton_dag_nodes) ^
-    " skeleton_normalized_dag_sum=" ^
-      Int.toString (!normalized_dag_nodes) ^
-    " skeleton_sat_dag_sum=" ^ Int.toString (!sat_dag_nodes) ^
-    " skeleton_distinct_atoms_sum=" ^ Int.toString (!distinct_atoms) ^
-    " skeleton_residual_atoms_sum=" ^ Int.toString (!residual_atoms) ^
-    " skeleton_graph_nodes_sum=" ^ Int.toString (!graph_nodes) ^
-    " skeleton_graph_observations_sum=" ^
-      Int.toString (!graph_observations) ^
-    " skeleton_graph_edges_sum=" ^ Int.toString (!graph_edges) ^
-    " skeleton_graph_type_nodes_sum=" ^ Int.toString (!graph_type_nodes) ^
-    " skeleton_graph_type_observations_sum=" ^
-      Int.toString (!graph_type_observations) ^
-    " skeleton_graph_type_edges_sum=" ^ Int.toString (!graph_type_edges) ^
-    " skeleton_graph_leaf_transport_nodes_sum=" ^
-      Int.toString (!graph_leaf_transport_nodes) ^
-    " skeleton_graph_leaf_transport_wall=" ^
-      Time.toString (!graph_leaf_transport_time) ^
-    " skeleton_node_cache_hits=" ^ Int.toString (!node_cache_hits) ^
-    " skeleton_node_pointer_hits=" ^ Int.toString (!node_pointer_hits) ^
-    " skeleton_node_reanchor_attempts=" ^
-      Int.toString (!node_reanchor_attempts) ^
-    " skeleton_node_reanchor_successes=" ^
-      Int.toString (!node_reanchor_successes) ^
-    " skeleton_node_reanchor_fallbacks=" ^
-      Int.toString (!node_reanchor_fallbacks) ^
-    " skeleton_node_reanchor_wall=" ^ Time.toString (!node_reanchor_time) ^
-    " skeleton_sat_wall=" ^ Time.toString (!sat_time) ^
-    " skeleton_total_wall=" ^ Time.toString (!total_time)
-
-  fun sat_shape_measurement_text
-      ({cache_limit, calls, calls_observed, unique, repeats,
-        max_multiplicity, untracked, errors, coverage_complete,
-        cache_entries, cache_lookups, cache_hits, cache_inserts,
-        cache_capacity_refusals, pending_calls, completed_calls,
-        completed_wall, cache_hit_completed_calls, cache_hit_sat_wall,
-        cache_hit_sat_max_wall, ...} : sat_shape_measurement) =
-    " sat_shape_calls_started=" ^ Int.toString (!calls) ^
-    " sat_shape_calls_observed=" ^ Int.toString (!calls_observed) ^
-    " sat_shape_unique_observed=" ^ Int.toString (!unique) ^
-    " sat_shape_repeats_observed_lower_bound=" ^
-      Int.toString (!repeats) ^
-    " sat_shape_max_multiplicity_observed_lower_bound=" ^
-      Int.toString (!max_multiplicity) ^
-    " sat_shape_untracked=" ^ Int.toString (!untracked) ^
-    " sat_shape_errors=" ^ Int.toString (!errors) ^
-    " sat_shape_coverage_complete=" ^
-      Bool.toString (!coverage_complete) ^
-    " sat_shape_cache_limit=" ^ Int.toString cache_limit ^
-    " sat_shape_cache_lookups=" ^ Int.toString (!cache_lookups) ^
-    " sat_shape_cache_hits=" ^ Int.toString (!cache_hits) ^
-    " sat_shape_cache_inserts=" ^ Int.toString (!cache_inserts) ^
-    " sat_shape_cache_capacity_refusals=" ^
-      Int.toString (!cache_capacity_refusals) ^
-    " sat_shape_cache_entries=" ^
-      Int.toString (Redblackmap.numItems (!cache_entries)) ^
-    " sat_shape_pending_calls=" ^ Int.toString (!pending_calls) ^
-    " sat_shape_sat_completed_calls=" ^ Int.toString (!completed_calls) ^
-    " sat_shape_sat_completed_wall=" ^ Time.toString (!completed_wall) ^
-    " sat_shape_cache_hit_completed_calls=" ^
-      Int.toString (!cache_hit_completed_calls) ^
-    " sat_shape_cache_hit_sat_wall=" ^ Time.toString (!cache_hit_sat_wall) ^
-    " sat_shape_cache_hit_sat_max_wall=" ^
-      Time.toString (!cache_hit_sat_max_wall)
-
-  fun replay_measurement_text statistics =
-    "measurement_enabled=true " ^
-    route_measurement_text "def_attempt" (#def_axiom statistics) ^ " " ^
-    route_measurement_text "cong" (#skeleton_congruence statistics) ^
-    skeleton_measurement_text (#skeleton statistics) ^
-    sat_shape_measurement_text (#sat_shapes statistics) ^
-    " measurement_sample_scans=" ^
-      Int.toString (!(#total_sample_scans statistics)) ^
-    " measurement_sampled_observations=" ^
-      Int.toString (!(#total_sampled_observations statistics)) ^
-    " measurement_diagnostic_errors=" ^
-      Int.toString (!(#diagnostic_errors statistics))
-
-  fun current_replay_measurement_text () =
-    case !(current_replay_measurement ()) of
-      NONE => !(last_replay_measurement_summary ())
-    | SOME statistics => replay_measurement_text statistics
-
-  fun reset_replay_measurement () =
-    (last_replay_measurement_summary () := "measurement_enabled=false";
-     current_replay_measurement () :=
-       if SmtResource.e0_enabled () then SOME (new_replay_measurement ())
-       else NONE)
-
-  fun detach_replay_measurement () =
-    let val detached = !(current_replay_measurement ())
-    in current_replay_measurement () := NONE; detached end
-
-  fun finish_replay_measurement NONE = ()
-    | finish_replay_measurement (SOME statistics) =
-        (SmtResource.invoke_e0_diagnostic_hook "measurement-summary";
-         last_replay_measurement_summary () :=
-           replay_measurement_text statistics)
-
-  fun terminal_diagnostic_exception exn =
-    SmtResource.terminal_diagnostic_exception exn
-
-  fun mark_target_diagnostic_error statistics route_statistics =
-    (#diagnostic_errors statistics := !(#diagnostic_errors statistics) + 1;
-     #targets_untracked route_statistics :=
-       !(#targets_untracked route_statistics) + 1;
-     #target_coverage_complete route_statistics := false)
-
-  fun mark_sample_diagnostic_error statistics route_statistics =
-    (#diagnostic_errors statistics := !(#diagnostic_errors statistics) + 1;
-     #sampled_errors route_statistics :=
-       !(#sampled_errors route_statistics) + 1;
-     #sampled_coverage_complete route_statistics := false)
-
-  fun record_measured_target route target =
-    case !(current_replay_measurement ()) of
-      NONE => ()
-    | SOME statistics =>
-        let
-          val route_statistics = measured_route statistics route
-          val calls = #calls route_statistics
-          val targets = #targets route_statistics
-          val _ = calls := !calls + 1
-          fun terminal_or_mark_target exn =
-            if terminal_diagnostic_exception exn then raise exn
-            else (mark_target_diagnostic_error statistics route_statistics;
-                  false)
-          fun terminal_or_mark_sample exn =
-            if terminal_diagnostic_exception exn then raise exn
-            else mark_sample_diagnostic_error statistics route_statistics
-          fun skip_preflight () =
-            (#target_preflight_truncations route_statistics :=
-               !(#target_preflight_truncations route_statistics) + 1;
-             #targets_untracked route_statistics :=
-               !(#targets_untracked route_statistics) + 1;
-             #target_coverage_complete route_statistics := false;
-             #sampled_coverage_complete route_statistics := false)
-          fun target_preflight () =
-            if SmtResource.dag_nodes_up_to
-                SmtResource.max_skeleton_replay_dag_nodes target >
-                SmtResource.max_skeleton_replay_dag_nodes
-            then (skip_preflight (); false)
-            else true
-          fun commit_target () =
-            if !(#target_calls_observed route_statistics) >=
-                max_measured_target_calls then
-              (#targets_untracked route_statistics :=
-                 !(#targets_untracked route_statistics) + 1;
-               #target_coverage_complete route_statistics := false;
-               #sampled_coverage_complete route_statistics := false;
-               false)
-            else
-              let
-                val previous = Redblackmap.peek (!targets, target)
-                val count = Option.getOpt (previous, 0) + 1
-                val updated = Redblackmap.insert (!targets, target, count)
-              in
-                targets := updated;
-                #target_calls_observed route_statistics :=
-                  !(#target_calls_observed route_statistics) + 1;
-                (case previous of
-                   NONE => #targets_unique route_statistics :=
-                     !(#targets_unique route_statistics) + 1
-                 | SOME _ => #target_repeats_lower_bound route_statistics :=
-                     !(#target_repeats_lower_bound route_statistics) + 1);
-                #target_max_multiplicity route_statistics := Int.max
-                  (!(#target_max_multiplicity route_statistics), count);
-                true
-              end
-          val seen = ref ([] : (term * int list) list)
-          val sampled = ref 0
-          val scans = ref 0
-          val next_scope = ref 0
-          fun same_seen (term, scope) (saved, saved_scope) =
-            scope = saved_scope andalso Portable.pointer_eq (term, saved)
-          fun canonical term binders : sampled_node_key =
-            (List.foldl (fn (binder, body) => Term.mk_abs (binder, body))
-               term binders,
-             Term.type_of term, List.length binders)
-          fun add_sample key =
-            let
-              val samples = #sampled_subnodes route_statistics
-              val previous = Redblackmap.peek (!samples, key)
-              val count = Option.getOpt (previous, 0) + 1
-              val updated = Redblackmap.insert (!samples, key, count)
-            in
-              samples := updated;
-              sampled := !sampled + 1;
-              #sampled_observations route_statistics :=
-                !(#sampled_observations route_statistics) + 1;
-              #total_sampled_observations statistics :=
-                !(#total_sampled_observations statistics) + 1;
-              (case previous of
-                 NONE => #sampled_unique route_statistics :=
-                   !(#sampled_unique route_statistics) + 1
-               | SOME _ => #sampled_repeats_lower_bound route_statistics :=
-                   !(#sampled_repeats_lower_bound route_statistics) + 1);
-              #sampled_max_multiplicity route_statistics := Int.max
-                (!(#sampled_max_multiplicity route_statistics), count)
-            end
-          fun loop [] = ()
-            | loop pending =
-                if !sampled >= max_sampled_subnodes_per_target then
-                  (#sampled_targets_truncated route_statistics :=
-                     !(#sampled_targets_truncated route_statistics) + 1;
-                   #sampled_coverage_complete route_statistics := false)
-                else if !scans >= max_sample_scans_per_target orelse
-                    !(#total_sample_scans statistics) >= max_sample_scans then
-                  (#sampled_scan_truncations route_statistics :=
-                     !(#sampled_scan_truncations route_statistics) + 1;
-                   #sampled_coverage_complete route_statistics := false)
-                else if !(#total_sampled_observations statistics) >=
-                    max_sampled_observations then
-                  (#sampled_entry_truncations route_statistics :=
-                     !(#sampled_entry_truncations route_statistics) + 1;
-                   #sampled_coverage_complete route_statistics := false)
-                else
-                  let
-                    val (term, binders, scope) = hd pending
-                    val pending = tl pending
-                    val _ = scans := !scans + 1
-                    val _ = #total_sample_scans statistics :=
-                      !(#total_sample_scans statistics) + 1
-                  in
-                    if List.exists (same_seen (term, scope)) (!seen) then
-                      loop pending
-                    else
-                      let
-                        val _ = seen := (term, scope) :: !seen
-                        val _ = add_sample (canonical term binders)
-                        val pending =
-                          if Term.is_comb term then
-                            let val (operator, operand) = Term.dest_comb term
-                            in
-                              (operator, binders, scope) ::
-                              (operand, binders, scope) :: pending
-                            end
-                          else if Term.is_abs term then
-                            let
-                              val (binder, body) = Term.dest_abs term
-                              val stamp = !next_scope
-                              val _ = next_scope := stamp + 1
-                            in
-                              (body, binder :: binders, stamp :: scope) ::
-                                pending
-                            end
-                          else pending
-                      in
-                        loop pending
-                      end
-                  end
-          fun sample () =
-            (SmtResource.invoke_e0_diagnostic_hook "measurement-sample";
-             loop [(target, [], [])])
-          val admitted = target_preflight ()
-            handle exn => terminal_or_mark_target exn
-          val committed = admitted andalso
-            (commit_target () handle exn => terminal_or_mark_target exn)
-        in
-          if committed then
-            (sample () handle exn => terminal_or_mark_sample exn)
-          else ()
-        end
-
-  fun add_metric destination amount = destination :=
-    SmtResource.saturated_add (!destination) amount
-
-  fun record_skeleton_metrics
-      (metrics : SmtSkeletonProve.metrics) =
-    case !(current_replay_measurement ()) of
-      NONE => ()
-    | SOME statistics =>
-        let val skeleton = #skeleton statistics
-        in
-          #successes skeleton := !(#successes skeleton) + 1;
-          add_metric (#target_dag_nodes skeleton) (#target_dag_nodes metrics);
-          add_metric (#skeleton_dag_nodes skeleton)
-            (#skeleton_dag_nodes metrics);
-          add_metric (#normalized_dag_nodes skeleton)
-            (#normalized_dag_nodes metrics);
-          add_metric (#sat_dag_nodes skeleton) (#sat_dag_nodes metrics);
-          add_metric (#distinct_atoms skeleton) (#distinct_atoms metrics);
-          add_metric (#residual_atoms skeleton) (#residual_atoms metrics);
-          add_metric (#graph_nodes skeleton) (#graph_nodes metrics);
-          add_metric (#graph_observations skeleton)
-            (#graph_observations metrics);
-          add_metric (#graph_edges skeleton) (#graph_edges metrics);
-          add_metric (#graph_type_nodes skeleton) (#graph_type_nodes metrics);
-          add_metric (#graph_type_observations skeleton)
-            (#graph_type_observations metrics);
-          add_metric (#graph_type_edges skeleton) (#graph_type_edges metrics);
-          add_metric (#graph_leaf_transport_nodes skeleton)
-            (#graph_leaf_transport_nodes metrics);
-          #graph_leaf_transport_time skeleton := Time.+
-            (!(#graph_leaf_transport_time skeleton),
-             #graph_leaf_transport_seconds metrics);
-          #sat_time skeleton := Time.+
-            (!(#sat_time skeleton), #sat_seconds metrics);
-          #total_time skeleton := Time.+
-            (!(#total_time skeleton), #total_seconds metrics)
-        end
-        handle exn =>
-          if terminal_diagnostic_exception exn then raise exn
-          else #diagnostic_errors statistics :=
-            !(#diagnostic_errors statistics) + 1
-
-  fun canonical_sat_shape target =
-    let
-      val observed = SmtResource.dag_nodes_up_to max_sat_shape_nodes target
-      val _ = if observed <= max_sat_shape_nodes then ()
-        else raise ERR "canonical_sat_shape"
-          "checked SAT target exceeded the diagnostic shape bound"
-      val nodes = ref (Redblackmap.mkDict Term.compare)
-      val variables = ref (Redblackmap.mkDict Term.compare)
-      val next_variable = ref 0
-      fun canonical_variable variable =
-        case Redblackmap.peek (!variables, variable) of
-          SOME result => result
-        | NONE =>
-            let
-              val index = !next_variable
-              val result = Term.mk_var
-                ("__holsmt_sat_shape_" ^ Int.toString index, Type.bool)
-            in
-              next_variable := index + 1;
-              variables := Redblackmap.insert
-                (!variables, variable, result);
-              result
-            end
-      fun visit_children [] result = List.rev result
-        | visit_children (child :: rest) result =
-            visit_children rest (visit child :: result)
-      and visit term =
-        case Redblackmap.peek (!nodes, term) of
-          SOME result => result
-        | NONE =>
-            let
-              val result =
-                if Term.is_var term andalso Term.type_of term = Type.bool then
-                  canonical_variable term
-                else
-                  case SmtSkeletonProve.skeleton_children term of
-                    SOME [] => term
-                  | SOME children =>
-                      let
-                        val (head, _) = boolSyntax.strip_comb term
-                      in
-                        List.foldl
-                          (fn (child, function) =>
-                            Term.mk_comb (function, child))
-                          head (visit_children children [])
-                      end
-                  | NONE => raise ERR "canonical_sat_shape"
-                      "checked SAT target contains an opaque non-variable"
-              val _ = nodes := Redblackmap.insert (!nodes, term, result)
-            in
-              result
-            end
-      val _ = if Term.type_of target = Type.bool then ()
-        else raise ERR "canonical_sat_shape"
-          "checked SAT target is not Boolean"
-    in
-      visit target
-    end
-
-  fun record_sat_shape_target
-      (measurement : sat_shape_measurement) target =
-    let
-      val calls = #calls measurement
-      val _ = calls := !calls + 1
-      fun push pending =
-        (#pending measurement := pending :: !(#pending measurement);
-         #pending_calls measurement := !(#pending_calls measurement) + 1)
-      fun mark_error () =
-        (#errors measurement := !(#errors measurement) + 1;
-         #untracked measurement := !(#untracked measurement) + 1;
-         #coverage_complete measurement := false;
-         push PendingSatShapeUntracked;
-         false)
-      fun record () =
-        if !calls > max_measured_sat_shape_calls then
-          (#untracked measurement := !(#untracked measurement) + 1;
-           #coverage_complete measurement := false;
-           push PendingSatShapeUntracked;
-           true)
-        else
-          let
-            val shape = canonical_sat_shape target
-            val shapes = #shapes measurement
-            val previous = Redblackmap.peek (!shapes, shape)
-            val count = Option.getOpt (previous, 0) + 1
-            val _ = shapes := Redblackmap.insert (!shapes, shape, count)
-            val _ = #calls_observed measurement :=
-              !(#calls_observed measurement) + 1
-            val _ =
-              case previous of
-                NONE => #unique measurement := !(#unique measurement) + 1
-              | SOME _ => #repeats measurement :=
-                  !(#repeats measurement) + 1
-            val _ = #max_multiplicity measurement := Int.max
-              (!(#max_multiplicity measurement), count)
-            val cache = #cache_entries measurement
-            val _ = #cache_lookups measurement :=
-              !(#cache_lookups measurement) + 1
-          in
-            case Redblackmap.peek (!cache, shape) of
-              SOME () =>
-                (#cache_hits measurement :=
-                   !(#cache_hits measurement) + 1;
-                 push PendingSatShapeHit;
-                 true)
-            | NONE =>
-                (push (PendingSatShapeMiss shape); true)
-          end
-    in
-      record () handle exn =>
-        if terminal_diagnostic_exception exn then raise exn else mark_error ()
-    end
-
-  fun record_sat_shape_completion
-      (measurement : sat_shape_measurement) elapsed =
-    let
-      fun mark_error () =
-        (#errors measurement := !(#errors measurement) + 1;
-         #coverage_complete measurement := false;
-         false)
-      fun complete pending =
-        case pending of
-          PendingSatShapeUntracked => true
-        | PendingSatShapeHit =>
-            (#cache_hit_completed_calls measurement :=
-               !(#cache_hit_completed_calls measurement) + 1;
-             #cache_hit_sat_wall measurement := Time.+
-               (!(#cache_hit_sat_wall measurement), elapsed);
-             #cache_hit_sat_max_wall measurement :=
-               if Time.compare
-                    (elapsed, !(#cache_hit_sat_max_wall measurement)) = GREATER
-               then elapsed
-               else !(#cache_hit_sat_max_wall measurement);
-             true)
-        | PendingSatShapeMiss shape =>
-            let val cache = #cache_entries measurement
-            in
-              case Redblackmap.peek (!cache, shape) of
-                SOME () => true
-              | NONE =>
-                  if Redblackmap.numItems (!cache) <
-                      #cache_limit measurement then
-                    (cache := Redblackmap.insert (!cache, shape, ());
-                     #cache_inserts measurement :=
-                       !(#cache_inserts measurement) + 1;
-                     true)
-                  else
-                    (#cache_capacity_refusals measurement :=
-                       !(#cache_capacity_refusals measurement) + 1;
-                     true)
-            end
-      fun record () =
-        let
-          val _ = #completed_calls measurement :=
-            !(#completed_calls measurement) + 1
-          val _ = #completed_wall measurement := Time.+
-            (!(#completed_wall measurement), elapsed)
-        in
-          case !(#pending measurement) of
-            [] => mark_error ()
-          | pending :: rest =>
-              (#pending measurement := rest;
-               #pending_calls measurement :=
-                 !(#pending_calls measurement) - 1;
-               complete pending)
-        end
-    in
-      record () handle exn =>
-        if terminal_diagnostic_exception exn then raise exn else mark_error ()
-    end
-
-  fun observe_skeleton_sat_target target =
-    case !(current_replay_measurement ()) of
-      NONE => ()
-    | SOME statistics =>
-        if record_sat_shape_target (#sat_shapes statistics) target then ()
-        else #diagnostic_errors statistics :=
-          !(#diagnostic_errors statistics) + 1
-
-  fun observe_skeleton_sat_completion (_, elapsed) =
-    case !(current_replay_measurement ()) of
-      NONE => ()
-    | SOME statistics =>
-        if record_sat_shape_completion (#sat_shapes statistics) elapsed then ()
-        else #diagnostic_errors statistics :=
-          !(#diagnostic_errors statistics) + 1
-
-  fun observe_skeleton_node_cache event =
-    case !(current_replay_measurement ()) of
-      NONE => ()
-    | SOME statistics =>
-        let val skeleton = #skeleton statistics
-        in
-          case event of
-            SmtSkeletonProve.NodeCachePointerHit =>
-              (add_metric (#node_cache_hits skeleton) 1;
-               add_metric (#node_pointer_hits skeleton) 1)
-          | SmtSkeletonProve.NodeCacheStructuralReanchorAttempt =>
-              (add_metric (#node_cache_hits skeleton) 1;
-               add_metric (#node_reanchor_attempts skeleton) 1)
-          | SmtSkeletonProve.NodeCacheStructuralReanchorSuccess =>
-              add_metric (#node_reanchor_successes skeleton) 1
-          | SmtSkeletonProve.NodeCacheStructuralReanchorFallback =>
-              add_metric (#node_reanchor_fallbacks skeleton) 1
-          | SmtSkeletonProve.NodeCacheReanchorTime elapsed =>
-              #node_reanchor_time skeleton := Time.+
-                (!(#node_reanchor_time skeleton), elapsed)
-        end
-        handle exn =>
-          if terminal_diagnostic_exception exn then raise exn
-          else #diagnostic_errors statistics :=
-            !(#diagnostic_errors statistics) + 1
-
-  fun proof_step_state id rule status local_info : proof_step_state =
-    {id = id, rule = rule, status = status, local_info = local_info}
-
-  fun set_latest_proof_step id rule status local_info =
-    (latest_proof_step () := SOME
-      (proof_step_state id rule status local_info);
-     if (!(replay_completed_steps ()) < 20 orelse
-         !(replay_completed_steps ()) >= 350 andalso
-         !(replay_completed_steps ()) < 700) andalso
-        OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
-       (Feedback.HOL_MESG
-         ("Z3 replay step: id=" ^ Int.toString id ^
-          " rule=" ^ rule ^ " status=" ^ status ^
-          " completed=" ^ Int.toString (!(replay_completed_steps ())));
-        TextIO.flushOut TextIO.stdOut)
-     else ())
-
-  fun track_proof_step_with_local id rule local_info action input =
-    let
-      val previous_step = !(active_proof_step ())
-      fun restore () = active_proof_step () := previous_step
-      fun fail exn =
-        (case !(first_failed_proof_step ()) of
-           NONE =>
-             first_failed_proof_step () := SOME
-               (proof_step_state id rule "failure" local_info)
-         | SOME _ => ();
-         raise exn)
-      fun work () =
-        (active_proof_step () := SOME
-           (proof_step_state id rule "active" local_info);
-         set_latest_proof_step id rule "start" local_info;
-         action input handle exn => fail exn)
-    in
-      Portable.finally restore work ()
-    end
-
-  fun track_proof_step id rule action input =
-    track_proof_step_with_local id rule NONE action input
-
-  fun replay_snapshot_step () =
-    case !(first_failed_proof_step ()) of
-      SOME {id, rule, status, ...} => SOME (id, rule, status)
-    | NONE =>
-        case !(active_proof_step ()) of
-          SOME {id, rule, ...} => SOME (id, rule, "active")
-        | NONE =>
-            case !(latest_proof_step ()) of
-              SOME {id, rule, status, ...} => SOME (id, rule, status)
-            | NONE => NONE
-
-  fun replay_snapshot_local () =
-    case !(first_failed_proof_step ()) of
-      SOME {local_info, ...} => local_info
-    | NONE =>
-        case !(active_proof_step ()) of
-          SOME {local_info, ...} => local_info
-        | NONE =>
-            case !(latest_proof_step ()) of
-              SOME {local_info, ...} => local_info
-            | NONE => NONE
-
-  fun clear_step_local NONE = NONE
-    | clear_step_local (SOME {id, rule, status, ...}) =
-        SOME (proof_step_state id rule status NONE)
-
-  fun clear_replay_local_structures () =
-    (active_proof_step () := clear_step_local (!(active_proof_step ()));
-     latest_proof_step () := clear_step_local (!(latest_proof_step ()));
-     first_failed_proof_step () :=
-       clear_step_local (!(first_failed_proof_step ())))
-
-  fun emit_replay_snapshot exn =
-    let
-      val step =
-        case replay_snapshot_step () of
-          NONE => "id=unavailable rule=unavailable status=unavailable"
-        | SOME (id, rule, status) =>
-            "id=" ^ Int.toString id ^ " rule=" ^ rule ^
-            " status=" ^ status
-      val local_text =
-        case replay_snapshot_local () of
-          NONE => "local=unavailable"
-        | SOME describe =>
-            describe ()
-            handle diagnostic_exn =>
-              if terminal_diagnostic_exception diagnostic_exn then
-                raise diagnostic_exn
-              else "local=unavailable diagnostic_exception=" ^
-                SmtResource.exception_class diagnostic_exn
-      val measurement_text =
-        (current_replay_measurement_text () handle diagnostic_exn =>
-          if terminal_diagnostic_exception diagnostic_exn then
-            raise diagnostic_exn
-          else "measurement_unavailable=true measurement_exception=" ^
-            SmtResource.exception_class diagnostic_exn)
-      val cache_text =
-        (current_def_axiom_cache_text () handle diagnostic_exn =>
-          if terminal_diagnostic_exception diagnostic_exn then
-            raise diagnostic_exn
-          else "def_cache_unavailable=true def_cache_exception=" ^
-            SmtResource.exception_class diagnostic_exn)
-      val message = SmtResource.bounded_text 4096
-        ("replay-snapshot " ^ step ^ " exception=" ^
-         SmtResource.exception_class exn ^ " " ^ cache_text ^ " " ^
-         measurement_text ^ " " ^ local_text)
-    in
-      SmtResource.emit_e0_replay_snapshot message;
-      SmtResource.emit_profile_summary ()
-    end
-
-  fun with_e0_replay_snapshot replay input =
-    if not (SmtResource.e0_enabled ()) then replay input
-    else
-      replay input
-      handle exn => SmtResource.resolve_diagnostic_exception exn
-        (fn () => emit_replay_snapshot exn)
-        (fn original => raise original)
-
-  val replay_measurement_boundary_depth = ThreadCell.new (fn () => 0)
-
-  fun with_e0_replay_boundary replay input =
-    if !(replay_measurement_boundary_depth ()) > 0 then
-      with_e0_replay_snapshot replay input
-    else
-      let
-        val _ = replay_measurement_boundary_depth () := 1
-        val _ = active_proof_step () := NONE
-        val _ = latest_proof_step () := NONE
-        val _ = first_failed_proof_step () := NONE
-        val _ = reset_replay_measurement ()
-        fun run () =
-          case !(current_replay_measurement ()) of
-            NONE => with_e0_replay_snapshot replay input
-          | SOME _ => SmtSkeletonProve.with_sat_observers
-              (SOME observe_skeleton_sat_target)
-              (SOME observe_skeleton_sat_completion)
-              (with_e0_replay_snapshot replay) input
-        fun clear () =
-          let
-            val detached = detach_replay_measurement ()
-            val _ = replay_measurement_boundary_depth () := 0
-            val _ = clear_replay_local_structures ()
-          in
-            finish_replay_measurement detached
-          end
-        val outcome = Exn.capture run ()
-      in
-        case outcome of
-          Exn.Res result =>
-            (case Exn.capture clear () of
-               Exn.Res _ => result
-             | Exn.Exn cleanup_exn =>
-                 SmtResource.resolve_diagnostic_exception cleanup_exn
-                   (fn () => ()) (fn _ => result))
-        | Exn.Exn replay_exn =>
-            SmtResource.resolve_diagnostic_exception replay_exn clear
-              (fn original => raise original)
-      end
+  fun trace_proof_step id rule status =
+    if (!(replay_completed_steps ()) < 20 orelse
+        !(replay_completed_steps ()) >= 350 andalso
+        !(replay_completed_steps ()) < 700) andalso
+       OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
+      (Feedback.HOL_MESG
+        ("Z3 replay step: id=" ^ Int.toString id ^
+         " rule=" ^ rule ^ " status=" ^ status ^
+         " completed=" ^ Int.toString (!(replay_completed_steps ())));
+       TextIO.flushOut TextIO.stdOut)
+    else ()
 
   fun admitted_def_axiom_measure measure target =
     let
       val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      (* dag_nodes_up_to already computes this complete bounded structure.
-         Retain that same admission result for diagnostics instead of
-         walking every axiom a second time. *)
-      val structure_metrics = SmtResource.profile_phase
-        "skeleton/admission-bounded"
-        (SmtResource.bounded_structure maximum) target
-      val observed = #dag_nodes structure_metrics
+      val observed = SmtResource.dag_nodes_up_to maximum target
       val _ = SmtResource.check_limit "admitted_def_axiom_measure"
         maximum observed
-      val _ = SmtResource.emit_e0
-        ("structure stage=skeleton-admission nodes=" ^
-         Int.toString observed ^ " edges=" ^
-         Int.toString (#edges structure_metrics) ^ " binder_depth=" ^
-         Int.toString (#max_binder_depth structure_metrics) ^
-         " identifier_bytes=" ^
-         Int.toString (#max_identifier_bytes structure_metrics) ^
-         " complete=" ^ Bool.toString (#complete structure_metrics))
     in
-      SmtResource.profile_phase "skeleton/measurement-full"
-        measure target
+      measure target
     end
 
   val max_def_axiom_boolean_spine_nodes = 512
@@ -3951,8 +2977,7 @@ local
     end
 
   fun def_axiom_skeleton_prove (state : state) target =
-    (record_measured_target MeasuredDefAxiom target;
-     SmtResource.with_resource_step_time
+    SmtResource.with_resource_step_time
       "Skeleton" "z3-def-axiom"
       (fn target =>
         let
@@ -3966,8 +2991,6 @@ local
           val _ = admitted_def_axiom_measure (fn _ => ()) target
           fun skeleton_prove () =
             let
-              val _ = SmtResource.profile_phase
-                "skeleton/ownership-ownerless" (fn () => ()) ()
               val cached = probe_def_axiom_cache target
               fun prove () =
                 let
@@ -3975,10 +2998,7 @@ local
                   val signature_witness = def_axiom_signature ()
                 in
                   case profile "def-axiom(1)(skeleton-worker)"
-                      (SmtSkeletonProve.with_node_cache_observer
-                        (case !(current_replay_measurement ()) of
-                           NONE => NONE
-                         | SOME _ => SOME observe_skeleton_node_cache)
+                      (SmtSkeletonProve.with_node_cache_observer NONE
                         (fn () => SmtSkeletonProve.attempt_with_owners
                           (def_axiom_skeleton_context state)
                           def_axiom_skeleton_owners
@@ -3986,7 +3006,6 @@ local
                     SmtSkeletonProve.Proved result =>
                       let
                         val theorem = #theorem result
-                        val _ = record_skeleton_metrics (#metrics result)
                         (* A successful callback spanning retirement is not
                            reusable work in either declaration lifetime. *)
                         val _ = if same_def_axiom_signature
@@ -4076,7 +3095,7 @@ local
             end
         in
           structural_prove ()
-        end) target)
+        end) target
 
   (* TAUT_PROVE as one of several methods: past its size limit or budget it
      fails with a HOL_ERR. *)
@@ -4459,10 +3478,9 @@ local
                  term
              else raise Conv.UNCHANGED)
       fun phase name f x =
-        SmtResource.profile_phase name
-          (if shared_target then
-             SmtResource.with_resource_step_time "FloatingPoint" name f
-           else f) x
+        if shared_target then
+          SmtResource.with_resource_step_time "FloatingPoint" name f x
+        else f x
       fun known_bridge () =
         let
           fun decline ()=raise ERR "fp_known_bridge" "no compact value schema"
@@ -4698,7 +3716,7 @@ local
                  | SmtFpGraph.Declined _=>SmtFpGraph.convert_atom term
                  | Conv.UNCHANGED=>SmtFpGraph.convert_atom term
           val atom_theorem = phase "z3-fp-packed-atom-lower"
-            (SmtResource.profile_phase "z3/fp-packed/atom"
+            (
               (if direct_atom then
                  if value_equality then
                    (fn term => SmtResource.or_else
@@ -4808,10 +3826,9 @@ local
                             else Term.genvar (Term.type_of argument)) arguments
                           val schematic = wordsSyntax.mk_index
                             (Term.list_mk_comb (head,variables),index)
-                          val law = SmtResource.profile_phase
-                            "fp/projection-law"
-                            (SmtWordGraph.normalize_with_node_conversion
-                              node_conversion) schematic
+                          val law =
+                            SmtWordGraph.normalize_with_node_conversion
+                              node_conversion schematic
                           val _ = if List.length (!projection_laws) <
                               SmtResource.max_skeleton_replay_dag_nodes then
                             projection_laws :=
@@ -4826,9 +3843,7 @@ local
                     (Thm.INST substitutions law) end
                 fun pack_conversion term =
                   case #representation context (Term.rand term) of
-                    SOME theorem => SmtResource.profile_phase
-                      "z3-fp-known-representation"
-                      (Thm.AP_TERM (Term.rator term)) theorem
+                    SOME theorem => Thm.AP_TERM (Term.rator term) theorem
                   | NONE => let
                     val (head,value) = Term.dest_comb term
                   in
@@ -4927,7 +3942,7 @@ local
                           val variables=List.map
                             (Term.genvar o Term.type_of) arguments
                           val schema=Term.list_mk_comb (head,variables)
-                          val law=SmtResource.profile_phase "fp/atom-law"
+                          val law=
                             SmtWordGraph.normalize schema
                           val _ = if List.length (!atom_laws) <
                               SmtResource.max_skeleton_replay_dag_nodes then
@@ -4996,7 +4011,7 @@ local
                   let
                     val (operator,index)=Term.dest_comb term
                     val (head,word)=Term.dest_comb operator
-                    val source = SmtResource.profile_phase "fp/index-source"
+                    val source =
                       (fn word =>
                         if packed word then pack_conversion word
                         else (rewrite_fp_compact_fields_in context word
@@ -5088,8 +4103,7 @@ local
                     Thm.BETA_CONV term
                   else if Term.type_of term = Type.bool orelse
                       Term.type_of term = numSyntax.num then
-                    (SmtResource.profile_phase "fp/boolean-projection"
-                       boolean_projection term
+                    (boolean_projection term
                      handle Conv.UNCHANGED => leaf term)
                   else raise Conv.UNCHANGED)
                 fun new_normalizer () =
@@ -5140,7 +4154,7 @@ local
                           Thm.TRANS (SmtSkeletonProve.checked_leaf_transport
                             (#intern admission) (#metadata admission)
                             term left) theorem
-                        else SmtResource.profile_phase "fp/cache-anchor"
+                        else
                           (SmtSkeletonProve.reanchor_cached_theorem term)
                           theorem
                       end
@@ -5200,8 +4214,7 @@ local
                    | NONE => let val normalize=new_normalizer ()
                        in #normalizer context:=SOME normalize; normalize end)
                     scalar
-                val reduce = SmtResource.profile_phase "z3/fp-packed/scalar"
-                  normalize_scalar
+                val reduce = normalize_scalar
                 fun normalize theorem = Thm.EQ_MP
                   (reduce (Thm.concl theorem)) theorem
                 val facts = List.map normalize facts
@@ -5214,7 +4227,7 @@ local
                     val final=boolSyntax.rhs (Thm.concl conversion)
                     val _=Option.app (fn observe=>observe final)
                       (!(packed_atom_residue_observer ()))
-                    val proved=SmtResource.profile_phase "z3/fp-packed/sat"
+                    val proved=
                       (fn () => SmtReplayWordProgram.prove_in (#sat context)
                         (#hole context) complete (fn () =>
                           let val native=SmtReplayWordProgram.prepare_source
@@ -5266,8 +4279,7 @@ local
                   in SmtSkeletonProve.exact_conclusion residue
                     (if atom_on_left then Thm.SYM result else result) end
               in
-                (SmtResource.profile_phase "z3-fp-field-definition"
-                   field_definition ()
+                (field_definition ()
                  handle Feedback.HOL_ERR _=>decide residue
                       | SmtFpGraph.Declined _=>decide residue
                       | HolSatLib.SAT_cex _=>decide residue
@@ -5305,8 +4317,7 @@ local
                 (if atom_on_left then exact else Thm.SYM exact) true_atom
               val representation=Thm.EQ_MP (Thm.SYM instantiated) encoded_fact
             in #remember context representation end
-          val _=(SmtResource.profile_phase "z3-fp-learn-representation"
-              learn () handle Feedback.HOL_ERR _=>()
+          val _=(learn () handle Feedback.HOL_ERR _=>()
                    | SmtFpGraph.Declined _=>()
                    | HolSatLib.SAT_cex _=>()
                    | HolSatLib.SAT_satisfiable _=>()
@@ -5314,7 +4325,7 @@ local
           val _ = #remember context exact
         in exact end
       fun produce () =
-        (SmtResource.profile_phase "z3-fp-known-bridge" known_bridge ()
+        (known_bridge ()
          handle Feedback.HOL_ERR _=>convert ()
               | SmtFpGraph.Declined _=>convert ()
               | HolSatLib.SAT_cex _=>convert ()
@@ -5847,21 +4858,17 @@ local
   fun z3_hypothesis_theorem_with
       free_variable_present char_domain char_prove assume t =
     let
-      fun fallback () = SmtResource.profile_phase
-        "hypothesis/fallback-assume" assume t
-      val open_hypothesis = SmtResource.profile_phase
-        "hypothesis/free-variable-presence" free_variable_present t
+      fun fallback () = assume t
+      val open_hypothesis = free_variable_present t
     in
       if open_hypothesis then fallback ()
       else
         let
-          val character_domain = SmtResource.profile_phase
-            "hypothesis/char-domain-admission" char_domain t
+          val character_domain = char_domain t
         in
           if character_domain then
             SmtResource.or_else
-              (fn () => SmtResource.profile_phase
-                "hypothesis/char-proof" char_prove t)
+              (fn () => char_prove t)
               fallback
           else fallback ()
         end
@@ -8179,7 +7186,6 @@ local
            congruence proof succeeds.  A decline leaves BBLAST with the
            original state. *)
         val _ = pre_bblast_skeleton_attempted := true
-        val _ = record_measured_target MeasuredSkeletonCongruence t
         val (state', theorem) =
           rewrite_profile "boolean/binder-skeleton"
             "rewrite(25a)(skeleton-congruence)" skeleton_congruence ()
@@ -8347,7 +7353,6 @@ local
                   (if is_function_type (Term.type_of l) andalso
                       Term.is_comb l andalso Term.is_comb r then
                      (pre_bblast_skeleton_attempted := true;
-                      record_measured_target MeasuredSkeletonCongruence t;
                       rewrite_profile "boolean/binder-skeleton"
                         "rewrite(9a)(skeleton-congruence)"
                         skeleton_congruence ())
@@ -8594,7 +7599,6 @@ local
           then NONE
           else
             (pre_bblast_skeleton_attempted := true;
-             record_measured_target MeasuredSkeletonCongruence t;
              SOME (rewrite_profile "boolean/binder-skeleton"
                "rewrite(21a)(skeleton-first)" skeleton_congruence ()))
             handle Feedback.HOL_ERR _ => NONE
@@ -8682,9 +7686,8 @@ local
        raise ERR "z3_rewrite"
          "skeleton congruence already declined before BBLAST"
      else
-       (record_measured_target MeasuredSkeletonCongruence t;
-        rewrite_profile "boolean/binder-skeleton"
-          "rewrite(25a)(skeleton-congruence)" skeleton_congruence ()))
+       rewrite_profile "boolean/binder-skeleton"
+         "rewrite(25a)(skeleton-congruence)" skeleton_congruence ())
     handle Feedback.HOL_ERR _ =>
 
     (* Proof-local terms have already reached the general unifier before the
@@ -10725,69 +9728,6 @@ local
     | proofterm_concl (ID _) = NONE
     | proofterm_concl (THEOREM thm) = SOME (Thm.concl thm)
 
-  (* Construct timeout attribution only while unwinding the E0 boundary.
-     Direct premises are sampled without descending into the proof tree, and
-     the conclusion uses the same fixed DAG bound as skeleton diagnostics. *)
-  fun proofterm_local_structure proofterm =
-    let
-      val premise_limit = 64
-      fun premise_ref (ID id) = "@" ^ Int.toString id
-        | premise_ref (THEOREM _) = "theorem"
-        | premise_ref premise = proofterm_replay_handler premise
-      fun sample (0, rest, refs, count) =
-            (List.rev refs, count, not (List.null rest))
-        | sample (_, [], refs, count) = (List.rev refs, count, false)
-        | sample (remaining, premise :: rest, refs, count) =
-            sample (remaining - 1, rest,
-              SmtResource.bounded_text 64 (premise_ref premise) :: refs,
-              count + 1)
-      val (premise_refs, premise_count, premises_more) =
-        sample (premise_limit, proofterm_premises proofterm, [], 0)
-      val premise_text = SmtResource.bounded_text 2048
-        (String.concatWith "," premise_refs)
-      val conclusion_text =
-        case proofterm_concl proofterm of
-          NONE => "conclusion=unavailable"
-        | SOME conclusion =>
-            let
-              val maximum = SmtResource.max_skeleton_replay_dag_nodes
-              val structure_metrics =
-                SmtResource.bounded_structure maximum conclusion
-              val prefix =
-                "conclusion_nodes=" ^
-                Int.toString (#dag_nodes structure_metrics) ^
-                " conclusion_edges=" ^
-                Int.toString (#edges structure_metrics) ^
-                " conclusion_binder_depth=" ^
-                Int.toString (#max_binder_depth structure_metrics) ^
-                " conclusion_identifier_bytes=" ^
-                Int.toString (#max_identifier_bytes structure_metrics) ^
-                " conclusion_complete=" ^
-                Bool.toString (#complete structure_metrics)
-            in
-              if #complete structure_metrics then
-                let
-                  val digest = SmtResource.bounded_graph_digest
-                    (maximum + 1) conclusion
-                in
-                  prefix ^ " conclusion_digest=" ^ #digest digest ^
-                  " conclusion_serialization_bytes=" ^
-                  Int.toString (#serialization_bytes digest) ^
-                  " conclusion_serialization=" ^ #serialization digest
-                end
-              else
-                prefix ^
-                " conclusion_digest=unavailable-oversized" ^
-                " conclusion_serialization=<oversized>"
-            end
-    in
-      "local_rule=" ^ SmtResource.bounded_text 96
-        (proofterm_rule_name proofterm) ^
-      " direct_premises_shown=" ^ Int.toString premise_count ^
-      " direct_premises_more=" ^ Bool.toString premises_more ^
-      " direct_premise_refs=[" ^ premise_text ^ "] " ^ conclusion_text
-    end
-
   fun proofterm_ref (ID id) = "ID " ^ Int.toString id
     | proofterm_ref (THEOREM thm) = "THEOREM(" ^ term_diag (Thm.concl thm) ^ ")"
     | proofterm_ref pt =
@@ -11131,10 +10071,6 @@ local
         | SOME pt =>
             let
               val rule = proofterm_rule_name pt
-              val local_info =
-                if SmtResource.e0_enabled () then
-                  SOME (fn () => proofterm_local_structure pt)
-                else NONE
               fun cache_result ((state, proof), thm) =
                 let
                   val _ =
@@ -11147,7 +10083,7 @@ local
                     (proof_steps proof, id, THEOREM thm)
                   val proof = update_proof_steps proof steps
                   val _ =
-                    set_latest_proof_step id rule "end" local_info
+                    trace_proof_step id rule "end"
                   val _ = replay_completed_steps () :=
                     !(replay_completed_steps ()) + 1
                   val _ =
@@ -11166,23 +10102,14 @@ local
                 in
                   ((state, proof), thm)
                 end
-              fun replay () =
-                (if Library.trace () > 2 then
-                   Feedback.HOL_MESG
-                     ("HolSmtLib: replaying proof at ID " ^ Int.toString id)
-                 else ();
-                 (* Nested IDs restore this ID when they return. *)
-                 thm_of_proofterm ((state, proof), pt) cache_result)
+              val _ = trace_proof_step id rule "start"
+              val _ = if Library.trace () > 2 then
+                  Feedback.HOL_MESG
+                    ("HolSmtLib: replaying proof at ID " ^ Int.toString id)
+                else ()
               val result =
-                case local_info of
-                  SOME _ =>
-                    track_proof_step_with_local id rule local_info replay ()
-                | NONE => track_proof_step id rule replay ()
+                thm_of_proofterm ((state, proof), pt) cache_result
             in
-              (* The ID owns only its local derivation and cache insertion.
-                 Restore the previous active ID before the caller's CPS
-                 continuation starts, so later work cannot be attributed to
-                 an already completed child. *)
               continuation result
             end
         | NONE =>
@@ -11735,27 +10662,12 @@ in
         if first then def_axiom_decline
           "def_axiom_conjunction_clause" "injected ordinary decline"
         else 17) [true, false]
-  val with_e0_replay_boundary = with_e0_replay_boundary
   val with_def_axiom_cache_boundary_for_test =
     with_def_axiom_cache_boundary_for
   fun def_axiom_cache_retained_entries_for_test () =
     case !(current_def_axiom_cache ()) of
       NONE => 0
     | SOME cache => !(#cardinality cache)
-  fun replay_measurement_state_size_for_test () =
-    case !(current_replay_measurement ()) of
-      NONE => 0
-    | SOME statistics =>
-        Redblackmap.numItems (!(#targets (#def_axiom statistics))) +
-        Redblackmap.numItems
-          (!(#sampled_subnodes (#def_axiom statistics))) +
-        Redblackmap.numItems
-          (!(#targets (#skeleton_congruence statistics))) +
-        Redblackmap.numItems
-          (!(#sampled_subnodes (#skeleton_congruence statistics))) +
-        Redblackmap.numItems (!(#shapes (#sat_shapes statistics))) +
-        Redblackmap.numItems
-          (!(#cache_entries (#sat_shapes statistics)))
   fun bv_family_measure_for_test target =
     term_contains_type_measure wordsSyntax.is_word_type target
   fun bv_rewrite_prove_for_test target =
@@ -12040,162 +10952,6 @@ in
       def_axiom_skeleton_prove state target
     end
 
-  fun e0_measurement_targets_for_test
-      {def_axiom_targets, congruence_targets, force_invocation_truncation,
-       fail} =
-  let
-    fun replay () =
-      (if force_invocation_truncation then
-         (case !(current_replay_measurement ()) of
-            NONE => ()
-          | SOME statistics =>
-              #total_sampled_observations statistics :=
-                max_sampled_observations)
-       else ();
-       List.app (record_measured_target MeasuredDefAxiom)
-         def_axiom_targets;
-       List.app (record_measured_target MeasuredSkeletonCongruence)
-         congruence_targets;
-       if fail then raise Fail "measurement fixture failure" else ())
-    val failed =
-      ((SmtResource.with_e0_invocation_for_test
-          (with_e0_replay_boundary replay) ();
-        false)
-       handle Fail "measurement fixture failure" => true)
-  in
-    {failed = failed,
-     summary = !(last_replay_measurement_summary ()),
-     retained_terms = replay_measurement_state_size_for_test ()}
-  end
-
-  fun e0_measurement_sample_failure_for_test target =
-  let
-    fun hook site =
-      if site = "measurement-sample" then
-        raise Fail "injected sample failure"
-      else ()
-  in
-    SmtResource.with_e0_diagnostic_hook_for_test hook
-      (fn () => e0_measurement_targets_for_test
-        {def_axiom_targets = [target], congruence_targets = [],
-         force_invocation_truncation = false, fail = false}) ()
-  end
-
-  fun e0_measurement_preserves_result_for_test target =
-  let
-    fun replay () =
-      (record_measured_target MeasuredSkeletonCongruence target; target)
-    val result = SmtResource.with_e0_invocation_for_test
-      (with_e0_replay_boundary replay) ()
-  in
-    {result = result, summary = !(last_replay_measurement_summary ()),
-     retained_terms = replay_measurement_state_size_for_test ()}
-  end
-
-  fun e0_def_axiom_measurement_for_test targets =
-  let
-    fun replay () = List.app (fn target =>
-      ignore (def_axiom_for_test target)) targets
-    val _ = SmtResource.with_e0_invocation_for_test
-      (with_e0_replay_boundary replay) ()
-  in
-    {summary = !(last_replay_measurement_summary ()),
-     retained_terms = replay_measurement_state_size_for_test ()}
-  end
-
-  fun e0_direct_skeleton_measurement_for_test targets =
-  let
-    val context = SmtSkeletonProve.new_context []
-    val owners = Redblackmap.mkDict Term.compare
-    fun replay () = List.app (fn target =>
-      ignore (SmtSkeletonProve.prove_with_owners context owners
-        (SmtResource.term_measure target) target)) targets
-    val _ = SmtResource.with_e0_invocation_for_test
-      (with_e0_replay_boundary replay) ()
-  in
-    {summary = !(last_replay_measurement_summary ()),
-     retained_terms = replay_measurement_state_size_for_test ()}
-  end
-
-  fun e0_disabled_sat_observer_for_test target =
-  let
-    val target_calls = ref 0
-    val completion_calls = ref 0
-    val context = SmtSkeletonProve.new_context []
-    val owners = Redblackmap.mkDict Term.compare
-    fun replay () = #theorem (SmtSkeletonProve.prove_with_owners
-      context owners (SmtResource.term_measure target) target)
-    val theorem = SmtSkeletonProve.with_sat_observers
-      (SOME (fn _ => target_calls := !target_calls + 1))
-      (SOME (fn _ => completion_calls := !completion_calls + 1))
-      (with_e0_replay_boundary replay) ()
-  in
-    {observer_calls = !target_calls,
-     completion_observer_calls = !completion_calls, theorem = theorem,
-     summary = !(last_replay_measurement_summary ()),
-     retained_terms = replay_measurement_state_size_for_test ()}
-  end
-
-  fun e0_measurement_exception_for_test raised target =
-  let
-    fun replay () =
-      (record_measured_target MeasuredDefAxiom target; raise raised)
-    val propagated =
-      ((SmtResource.with_e0_invocation_for_test
-          (with_e0_replay_boundary replay) ();
-        false)
-       handle exn => General.exnName exn = General.exnName raised)
-  in
-    {propagated = propagated,
-     summary = !(last_replay_measurement_summary ()),
-     retained_terms = replay_measurement_state_size_for_test ()}
-  end
-
-  fun e0_nested_measurement_for_test (outer_target, inner_target) =
-  let
-    fun inner () = record_measured_target MeasuredDefAxiom inner_target
-    fun outer () =
-      (record_measured_target MeasuredDefAxiom outer_target;
-       with_e0_replay_boundary inner ();
-       record_measured_target MeasuredDefAxiom outer_target)
-    val _ = SmtResource.with_e0_invocation_for_test
-      (with_e0_replay_boundary outer) ()
-  in
-    {summary = !(last_replay_measurement_summary ()),
-     retained_terms = replay_measurement_state_size_for_test ()}
-  end
-
-  fun e0_partial_node_cache_metrics_for_test fail =
-  let
-    fun replay () =
-      (List.app observe_skeleton_node_cache
-         [SmtSkeletonProve.NodeCachePointerHit,
-          SmtSkeletonProve.NodeCacheStructuralReanchorAttempt,
-          SmtSkeletonProve.NodeCacheStructuralReanchorFallback,
-          SmtSkeletonProve.NodeCacheReanchorTime
-            (Time.fromMilliseconds 7)];
-       if fail then raise Fail "partial cache fixture" else ())
-    val failed =
-      ((SmtResource.with_e0_invocation_for_test
-          (with_e0_replay_boundary replay) ();
-        false)
-       handle Fail "partial cache fixture" => true)
-  in
-    {failed = failed,
-     summary = !(last_replay_measurement_summary ()),
-     retained_terms = replay_measurement_state_size_for_test ()}
-  end
-
-  fun e0_disabled_measurement_for_test target =
-  let
-    val _ = current_replay_measurement () := NONE
-    val _ = last_replay_measurement_summary () := "measurement_enabled=false"
-    val _ = record_measured_target MeasuredDefAxiom target
-  in
-    {summary = !(last_replay_measurement_summary ()),
-     retained_terms = replay_measurement_state_size_for_test ()}
-  end
-
   fun replay_root_with_state_for_test proof =
   SmtSeqProve.with_admission_errors (fn () =>
   let
@@ -12264,9 +11020,7 @@ in
 
   fun check_proof_with_definitions definitions args : Thm.thm =
     with_def_axiom_cache_boundary
-      (SmtResource.with_e0_invocation
-        (with_e0_replay_boundary
-          (profile "check_proof(total)" (check_proof_impl definitions)))) args
+      (profile "check_proof(total)" (check_proof_impl definitions)) args
 
   fun check_proof args : Thm.thm = check_proof_with_definitions [] args
   structure ReplayGraph = SmtReplayGraph
@@ -12532,12 +11286,11 @@ in
   fun check_graph_proof_with_definitions definitions graph scope
       args =
     with_def_axiom_cache_boundary
-      (SmtResource.with_e0_invocation (with_e0_replay_boundary
-        (fn {sources,proof,template_limit} =>
-          Z3_GraphProofReplay.check_proof_using graph scope
-            {sources = sources,proof = proof,template_limit = template_limit,
-             local_law = graph_bounded_local_law graph definitions proof,
-             nnf = graph_bounded_nnf graph})))
+      (fn {sources,proof,template_limit} =>
+        Z3_GraphProofReplay.check_proof_using graph scope
+          {sources = sources,proof = proof,template_limit = template_limit,
+           local_law = graph_bounded_local_law graph definitions proof,
+           nnf = graph_bounded_nnf graph})
       args
 
 end  (* local *)

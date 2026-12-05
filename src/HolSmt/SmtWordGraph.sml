@@ -1292,11 +1292,9 @@ struct
          bit_cache := Redblackmap.mkDict
            (pair_compare (Int.compare, Arbnum.compare))))
 
-      val normalized = SmtResource.profile_phase "word-graph-normalize"
-        normalize_source root
+      val normalized = normalize_source root
       val normalized_right = right root normalized
-      val (expanded, _) = SmtResource.profile_phase "word-graph-expand"
-        expand normalized_right
+      val (expanded, _) = expand normalized_right
       val changed = isSome normalized orelse isSome expanded
       val combined = compose normalized expanded
       val combined = case combined of SOME theorem => theorem
@@ -2225,22 +2223,17 @@ struct
           fun replay () = SmtCircuitSat.prove_cnf_on_model on_model (cnf,output)
           val prove =
             if cache then
-              let
-                val measure = SmtResource.profile_phase
-                  "skeleton/sat-target-measure"
-                  SmtSkeletonProve.term_measure target
+              let val measure = SmtSkeletonProve.term_measure target
               in fn () => SmtSkeletonProve.cached_sat_proof
                 (#sat_context context) target (#dag_nodes measure) replay end
             else replay
           val _ = SmtSkeletonProve.observe_sat_target target
-          fun timed () = SmtResource.profile_phase
-            "skeleton/sat-search+checking" prove ()
           val law = phase "sat" (fn () =>
             case !(SmtSkeletonProve.sat_completion_observer ()) of
-              NONE => timed ()
+              NONE => prove ()
             | SOME observer =>
                 let val started = Time.now ()
-                    val theorem = timed ()
+                    val theorem = prove ()
                     val _ = observer (target,Time.- (Time.now (),started))
                 in theorem end) ()
         in phase "assemble-sat" (fn () => P.compose block
@@ -2440,8 +2433,7 @@ struct
       fun full_circuit () =
         prove_using_in prove_discovered context unchanged_node shared
       val result =
-        SmtResource.profile_phase "word-graph-Boolean-congruence"
-          (SmtSkeletonProve.congruence_prove_in (#sat_context context)) shared
+        SmtSkeletonProve.congruence_prove_in (#sat_context context) shared
         handle Feedback.HOL_ERR _ => full_circuit ()
              | HolSatLib.SAT_cex _ => full_circuit ()
              | HolSatLib.SAT_satisfiable _ => full_circuit ()

@@ -192,7 +192,7 @@ structure SolverSpec = struct
       (pre : Abbrev.goal -> 'a * input_writer)
       (command_stem : 'a -> string)
       (post : 'a -> string -> result) : Abbrev.goal -> result =
-  fn goal => SmtResource.with_e0_invocation (fn goal =>
+  fn goal =>
   let
     (* call 'pre goal' to generate SMT solver input *)
     val (x, inputs) = quiet pre goal
@@ -206,9 +206,7 @@ structure SolverSpec = struct
        handle exn =>
          if strict_capture andalso terminal_capture_exception exn then
            raise exn
-         else SmtResource.emit_e0
-           ("capture=refused reason=" ^
-            SmtResource.bounded_text 240 (General.exnMessage exn)))
+         else ())
     fun work() = let
       val _ = write_input infile inputs
       val _ = observe "input" infile
@@ -218,8 +216,7 @@ structure SolverSpec = struct
                 Feedback.HOL_MESG ("HolSmtLib: calling external command '" ^
                                    cmd ^ "'")
               else ()
-      val _ = SmtResource.profile_phase "solver/certificate-generation"
-        SatProcess.system cmd
+      val _ = SatProcess.system cmd
       val _ = observe "output" outfile
       (* call 'post' to determine the result *)
       val result = post x outfile
@@ -257,7 +254,7 @@ structure SolverSpec = struct
         else ()
   in
     complete_owned finish work ()
-  end) goal
+  end
 
   (* Retain the list API and its exact fragment order. Both forms use the
      same external invocation, capture, timeout and validation boundary. *)

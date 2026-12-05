@@ -207,8 +207,7 @@ struct
         else
           (case SmtResource.with_resource_step_time
               "Skeleton" "general-reduction-ownership"
-              (SmtResource.profile_phase
-                "skeleton/ownership-analysis" analyze)
+              analyze
               target of
             NONE => Declined
           | SOME {owners, target_measure} =>

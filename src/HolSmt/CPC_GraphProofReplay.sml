@@ -1850,8 +1850,7 @@ struct
             {serial = occurrence,node = node result,
              provenance = #provenance (fact result)})
         in result end
-      val completed = SmtResource.profile_phase "cvc/graph-rule-admission"
-        (List.map observed) (#commands proof)
+      val completed = List.map observed (#commands proof)
       val final = case completed of
           [] => raise ERR "check_contradiction" "empty CPC proof"
         | _ => List.last completed
@@ -4000,9 +3999,8 @@ struct
                     bounded_result work
               in action (fn () =>
                    let val _ = complete_phase "tables.before"
-                       val tables = SmtResource.profile_phase
-                         "cvc/graph-table-admission"
-                         (P.prepare_owned_realization_tables work) frontier
+                       val tables =
+                         P.prepare_owned_realization_tables work frontier
                        val _ = complete_phase "tables.after"
                        val _ = complete_phase "freeze.before"
                        (* A common context restores discarded Sources.
@@ -4011,9 +4009,7 @@ struct
                        val freeze = if pruned_law then
                            P.freeze_owned_needed_realization_tables_plan
                          else P.freeze_owned_realization_tables_plan
-                       val block =
-                         SmtResource.profile_phase "cvc/graph-freeze"
-                           (freeze work) tables
+                       val block = freeze work tables
                        val _ = complete_phase "freeze.after"
                    in block end)
               end
@@ -4052,8 +4048,7 @@ struct
                     (R.apply_law graph block) step
                   val _ = memo := Redblackmap.insert (!memo,serial step,edge)
                 in edge end
-          val edge = SmtResource.profile_phase "cvc/graph-construction"
-            (fn () => action (fn () => assemble root)) ()
+          val edge = action (fn () => assemble root)
           val dependency_ids = action (fn () => P.dependencies block edge)
           (* Source occurrences have roles, not just proposition IDs. A
              genuine checked local law can itself conclude the obligation;
@@ -4122,8 +4117,8 @@ struct
         in action (fn () =>
           let
             val _ = complete_phase "realize.before"
-            val theorem = SmtResource.profile_phase "cvc/graph-realization"
-              (P.realize_with_sources block target edge)
+            val theorem =
+              P.realize_with_sources block target edge
               (fn (_,node) => Redblackmap.peek (!witnesses,G.node_id node))
             val _ = complete_phase "realize.after"
           in theorem end) end

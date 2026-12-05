@@ -18201,7 +18201,7 @@ let
     [``(1w:256 word) * (a - b) = -1w * (b - a)``,
      ``(1w:256 word) * (f (n:int) - g (a && f n) n) =
        -1w * (g (a && f n) n - f n)``]
-  fun replay proof = SmtResource.with_e0_invocation
+  fun replay proof =
     CPC_ProofReplay.replay_root_for_test (parse_cpc_proof_string proof)
   val () = Profile.reset_all ()
   val theorems = List.map replay proofs
@@ -27174,11 +27174,10 @@ let
   val shared = tautology ()
   val pointer_target = boolSyntax.mk_conj (shared, shared)
   val structural_target = boolSyntax.mk_conj (tautology (), tautology ())
-  fun prove target = SmtResource.with_e0_invocation
-    (fn target => SmtSkeletonProve.prove_with_owners
-      (SmtSkeletonProve.new_context [])
-      (Redblackmap.mkDict Term.compare)
-      (SmtResource.term_measure target) target) target
+  fun prove target = SmtSkeletonProve.prove_with_owners
+    (SmtSkeletonProve.new_context [])
+    (Redblackmap.mkDict Term.compare)
+    (SmtResource.term_measure target) target
   val pointer_metrics = #metrics (prove pointer_target)
   val structural_metrics = #metrics (prove structural_target)
   val declined_atom = ``task31_node_cache_declined:bool``
@@ -27212,9 +27211,6 @@ in
       #node_cache_structural_reanchor_successes structural_metrics = 1 andalso
       #node_cache_structural_reanchor_fallbacks structural_metrics = 0,
     "structural node-cache reanchor was not classified exactly");
-  assert (Time.compare
-      (#node_cache_reanchor_seconds structural_metrics, Time.zeroTime) <> LESS,
-    "structural node-cache reanchor recorded a negative duration");
   assert ((case declined of SmtSkeletonProve.Declined => true | _ => false)
       andalso !observed_attempts = 1 andalso !observed_successes = 1,
     "node-cache observer lost partial events when the skeleton declined")
@@ -29028,7 +29024,7 @@ in
   ()
 end
 
-fun z3_e0_diagnostic_exception_precedence_success () =
+fun smt_diagnostic_exception_precedence_success () =
 let
   val timeout = Timeout.TIMEOUT Time.zeroTime
   fun classify action =
@@ -29046,16 +29042,15 @@ let
     SmtResource.resolve_diagnostic_exception (Fail "primary")
       (fn () => raise timeout) (fn original => raise original))
   val close_primary_terminal = classify (fn () =>
-    Z3.close_diagnostic_precedence_for_test timeout)
+    SolverSpec.complete_owned (fn () => raise Interrupt)
+      (fn () => raise timeout) ())
 in
   assert (generic_primary_terminal = "timeout" andalso
       close_primary_terminal = "timeout" andalso
       !continuation_calls = 0,
     "terminal primary exception lost precedence to diagnostics");
   assert (generic_secondary_terminal = "timeout",
-    "terminal secondary exception was lost during diagnostic cleanup");
-  assert (not (SmtResource.e0_enabled ()),
-    "diagnostic exception precedence fixture leaked E0 replay state")
+    "terminal secondary exception was lost during diagnostic cleanup")
 end
 
 fun z3_emitted_definition_word_replay_success () =
@@ -34903,7 +34898,7 @@ let
   val other_format = ``smtfp_word_pair_trace (s3:word4) (a3:word9) (b3:word9)
       (sx3:word1) (sy3:word1)``
   val _ = Profile.reset_all ()
-  val cached = SmtResource.with_e0_invocation SmtFpGraph.lower_words
+  val cached = SmtFpGraph.lower_words
     (pairSyntax.mk_pair (small,pairSyntax.mk_pair (second,other_format)))
   val _ = assert_no_hyps ("FP schema reuse", cached)
   val _ = check_oracle_tags "FP schema reuse" cached
@@ -43061,8 +43056,8 @@ let
       skeleton_owned_exact_transport_success),
     ("skeleton_node_cache_metric_split_success",
       skeleton_node_cache_metric_split_success),
-    ("z3_e0_diagnostic_exception_precedence_success",
-      z3_e0_diagnostic_exception_precedence_success),
+    ("smt_diagnostic_exception_precedence_success",
+      smt_diagnostic_exception_precedence_success),
     ("z3_emitted_definition_word_replay_success",
       z3_emitted_definition_word_replay_success),
     ("z3_trans_star_chain_search_replay_no_metis_success",
