@@ -660,7 +660,8 @@ local
        set; this is the enforcement half of translation round-trip identity. *)
     allowed_asserted_hyps : Term.term HOLset.set,
     assertion_projections : Thm.thm Termtab.table option ref,
-    datatype_admit : Term.term -> unit,
+    datatype_services : {admit : Term.term -> unit,
+      prove : Term.term -> Thm.thm},
     (* keeps track of assumptions; (only) these may remain in the
        final theorem *)
     asserted_hyps : Term.term HOLset.set,
@@ -704,9 +705,11 @@ local
     z3_version : string
   }
 
+  fun datatype_admit (state : state) = #admit (#datatype_services state)
+
   fun state_assert (s : state) (t : Term.term) : state =
     {
-      datatype_admit = #datatype_admit s,
+      datatype_services = #datatype_services s,
       allowed_asserted_hyps = #allowed_asserted_hyps s,
       assertion_projections = #assertion_projections s,
       asserted_hyps = HOLset.add (#asserted_hyps s, t),
@@ -760,7 +763,7 @@ local
         case #definition_occurrences_rev s of NONE => NONE
         | SOME previous => SOME (List.rev terms @ previous),
       flexible_vars = List.foldl make_rigid (#flexible_vars s) newly_rigid,
-      datatype_admit = #datatype_admit s,
+      datatype_services = #datatype_services s,
       thm_cache = #thm_cache s,
       large_thm_cache = #large_thm_cache s,
       var_set = #var_set s,
@@ -792,7 +795,7 @@ local
       definition_hyps = #definition_hyps s,
       definition_occurrences_rev = #definition_occurrences_rev s,
       flexible_vars = #flexible_vars s,
-      datatype_admit = #datatype_admit s,
+      datatype_services = #datatype_services s,
       fp_context = #fp_context s,
       thm_cache = if large then #thm_cache s
                   else Net.insert (conclusion, thm) (#thm_cache s),
@@ -7573,7 +7576,7 @@ local
                (fn t =>
                   if SmtBagProve.has_bag_encoding t then
                     SmtBagProve.encoded_bag_prove_with_admission
-                      (#datatype_admit state) arith_prove t
+                      (datatype_admit state) arith_prove t
                   else raise ERR "z3_rewrite" "no bag encoding") t
            in
              (state_cache_thm state thm, thm)
@@ -7588,7 +7591,7 @@ local
                       (fn t =>
                          if SmtSeqProve.has_seq_type t then
                            SmtSeqProve.typed_seq_prove_with_admission
-                             (#datatype_admit state) t
+                             (datatype_admit state) t
                          else raise ERR "z3_rewrite" "no sequence operation")
                       t
                   in
@@ -7804,7 +7807,7 @@ local
            facts and fails loudly outside those shapes. *)
         rewrite_profile "datatypes" "rewrite(21)(datatype)"
           (SmtDatatypeProve.datatype_prove_without_metis_with_admission
-            (#datatype_admit state)) t
+            (datatype_admit state)) t
 
     in
       (case !pre_bblast_state of
@@ -7847,10 +7850,10 @@ local
        rewrites cannot touch back through the whole ladder. *)
     rewrite_profile "datatypes" "rewrite(21a)(datatype-normalize)" (fn () =>
       let
-        val _ = #datatype_admit state t
+        val _ = datatype_admit state t
         val (l_thm, r_thm) =
           case SmtDatatypeProve.normalize_equation_with_admission
-                 (#datatype_admit state) t of
+                 (datatype_admit state) t of
             SmtDatatypeProve.NoRewrites =>
               raise ERR "z3_rewrite" "no datatype rewrites"
           | SmtDatatypeProve.NoRedex =>
@@ -7995,7 +7998,7 @@ local
        confines every source to the goal. *)
     let
       fun substitute assertions =
-        asserted_equality_substitution_prove (#datatype_admit state)
+        asserted_equality_substitution_prove (datatype_admit state)
           (HOLset.listItems assertions) t
       val theorem = rewrite_profile "asserted-equality-substitution"
         "rewrite(25c)(asserted-equality-substitution)"
@@ -8826,7 +8829,7 @@ local
     let
       (* E1(b): the general Bag prover fails loudly outside its family. *)
       val thm = profile "th_lemma[bag](2)(bag_prove)"
-        (SmtBagProve.bag_steered (#datatype_admit state) arith_prove) t
+        (SmtBagProve.bag_steered (datatype_admit state) arith_prove) t
     in
       (state_cache_thm state thm, thm)
     end)
@@ -9465,8 +9468,7 @@ local
         (* E1(b): TypeBase-driven reconstruction is general for selected
            registered datatype facts and fails loudly outside those shapes. *)
         val thm = profile "th_lemma[datatype](2)"
-          (SmtDatatypeProve.datatype_prove_generalizing_with_admission
-            (#datatype_admit state)) t
+          (#prove (#datatype_services state)) t
       in
         (* cache 'thm' *)
         (state_cache_thm state thm, thm)
@@ -9745,11 +9747,11 @@ local
         SmtResource.budget_ladder
           (fn budget =>
             profile "th_lemma[seq](2)(seq_prove)"
-              (SmtSeqProve.seq_rung (#datatype_admit state) budget) t)
+              (SmtSeqProve.seq_rung (datatype_admit state) budget) t)
           [fn budget =>
             (* E1(b): contextual Seq replay fails loudly at its boundary. *)
             profile "th_lemma[seq](3)(contextual)"
-              (SmtSeqProve.contextual_rung (#datatype_admit state) budget
+              (SmtSeqProve.contextual_rung (datatype_admit state) budget
                 (HOLset.listItems (#asserted_hyps state))) t]
     in
       (state_cache_thm state thm, thm)
@@ -11090,9 +11092,9 @@ in
         state (proof_steps proof)
     end
 
-  fun new_replay_state_admitted admit
+  fun new_replay_state_using datatype_services
       allowed_asserted_hyps definitions proof : state = {
-    datatype_admit = admit,
+    datatype_services = datatype_services,
     allowed_asserted_hyps = allowed_asserted_hyps,
     assertion_projections = ref NONE,
     asserted_hyps = Term.empty_tmset,
@@ -11114,12 +11116,16 @@ in
     z3_version = proof_version proof
   }
 
-  fun initial_replay_state_admitted admit allowed definitions proof =
+  fun initial_replay_state_using services allowed definitions proof =
     discover_concat_bits proof
-      (new_replay_state_admitted admit allowed definitions proof)
+      (new_replay_state_using services allowed definitions proof)
+
+  fun initial_replay_state_admitted admit =
+    initial_replay_state_using {admit=admit,
+      prove=SmtDatatypeProve.datatype_prove_generalizing_with_admission admit}
 
   fun initial_replay_state allowed definitions proof =
-    initial_replay_state_admitted (SmtDatatypeProve.default_admission ())
+    initial_replay_state_using (SmtDatatypeProve.native_datatype_services ())
       allowed definitions proof
 
   fun new_compact_source_prover_for_test implementation =

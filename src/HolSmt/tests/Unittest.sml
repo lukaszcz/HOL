@@ -34380,6 +34380,69 @@ in
   check_oracle_tags "large open hypothesis" theorem
 end
 
+fun z3_datatype_native_admission_retry_success () =
+let
+  val (translation, _) = SmtLib.goal_to_SmtLib_translation NONE
+    ([], ``(a:int option) = SOME b``)
+  val dicts = SmtLib.parser_dicts_for_translation translation
+  fun certificate depth =
+    let
+      fun name 0 = "a" | name i = "layer" ^ Int.toString i
+      fun bind i =
+        "(let ((" ^ name i ^ " (f " ^ name (i - 1) ^ " " ^
+        name (i - 1) ^ "))) "
+      val x = name depth
+      val target = "(or (= " ^ x ^ " (ctor_Option_Int_SOME " ^
+        "(sel_Option_Int_ctor_Option_Int_SOME_0 " ^ x ^ "))) " ^
+        "(not ((_ is ctor_Option_Int_SOME) " ^ x ^ ")))"
+      val text = "((declare-fun f (Option_Int Option_Int) Option_Int) " ^
+        "(declare-fun a () Option_Int) (proof " ^
+        String.concat (List.tabulate (depth, fn i => bind (i + 1))) ^
+        "(let ((claim " ^ target ^ ")) " ^
+        "(unit-resolution (asserted (not claim)) " ^
+        "((_ th-lemma datatype 0) claim) false)" ^
+        String.implode (List.tabulate (depth + 3, fn _ => #")"))
+      val proof = parse_z3_proof_string_with_dicts dicts "4.15.3" text
+      val (claim,source) = case Redblackmap.peek
+          (Z3_Proof.proof_steps proof,0) of
+          SOME (Z3_Proof.UNIT_RESOLUTION
+            ([Z3_Proof.ASSERTED source,
+              Z3_Proof.TH_LEMMA_DATATYPE (_,[],claim)],_)) => (claim,source)
+        | _ => die "expected a parsed datatype proof with its original source"
+    in (proof,claim,source) end
+  val (proof,claim,source) = certificate 18
+  val limit = SmtResource.max_bv_replay_term_nodes
+  val label = "native datatype replay after source admission"
+  val _ = Profile.reset_all ()
+  val theorem = Z3_ProofReplay.check_proof ([],claim,proof)
+  val _ = assert (SmtResource.term_nodes_up_to limit claim > limit,
+    "native datatype target should exceed its original source limit")
+  val _ = assert (profile_call_count "datatype(source-split)_OK" = 1,
+    "native datatype replay did not use the checked source retry")
+  val _ = assert_concl_alpha (label,theorem,boolSyntax.F)
+  val _ = assert (HOLset.equal (Thm.hypset theorem,
+      HOLset.singleton Term.compare source),
+    "native datatype proof changed its original assertion")
+  val _ = check_oracle_tags label theorem
+  val (small,small_claim,_) = certificate 11
+  val default = SmtDatatypeProve.default_admission ()
+  val message = "arithmetic operator schema exceeds local admission"
+  fun admit t =
+    if Portable.pointer_eq (t,small_claim) then
+      raise Feedback.mk_HOL_ERR "SmtReplayArithmetic" "prove" message
+    else default t
+  val _ = Profile.reset_all ()
+  val refused =
+    ((ignore (Z3_ProofReplay.replay_root_admitted admit [] small); false)
+     handle Feedback.HOL_ERR error =>
+       String.isSubstring ("SmtReplayArithmetic.prove: " ^ message)
+         (Feedback.message_of error))
+in
+  assert (refused, "custom datatype admission size error was not retained");
+  assert (profile_call_count "datatype(source-split)" = 0,
+    "custom admission unexpectedly enabled the native source retry")
+end
+
 fun z3_datatype_acyclicity_disjunction_retry_success () =
 let
   val cycle = ``(l:smt_left) = SmtLeft (SmtRight l)``
@@ -43852,6 +43915,8 @@ let
       z3_noncharacter_hypothesis_skips_free_vars),
     ("z3_large_open_hypothesis_skips_char_admission",
       z3_large_open_hypothesis_skips_char_admission),
+    ("z3_datatype_native_admission_retry_success",
+      z3_datatype_native_admission_retry_success),
     ("z3_datatype_acyclicity_disjunction_retry_success",
       z3_datatype_acyclicity_disjunction_retry_success),
     ("z3_rewrite_datatype_rung_replay_success",

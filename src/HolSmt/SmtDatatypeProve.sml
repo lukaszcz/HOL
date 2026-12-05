@@ -331,6 +331,35 @@ struct
         Array.update (active,rank,SOME entry)) sources
     in (index,active) end
 
+  fun constructor_headed tm =
+    let
+      val (head, _) = boolSyntax.strip_comb tm
+      val constructors = constructors_of (Term.type_of tm)
+    in
+      List.exists (fn constructor => Term.same_const head constructor)
+        constructors
+    end
+    handle Feedback.HOL_ERR _ => false
+
+  fun named_datatype_operands t =
+    let
+      fun children term =
+        if Term.is_comb term then
+          let val (operator,operand) = Term.dest_comb term
+          in [operator,operand] end
+        else []
+      fun operand term =
+        let val ty = Term.type_of term in
+          ty <> Type.bool andalso not (Lib.can Type.dom_rng ty) andalso
+          not (constructor_headed term)
+        end
+    in
+      if SmtPointerTable.shared_enough 32 children
+        {hint=SmtReplayImport.pointer_code 4,same=Portable.pointer_eq} [t]
+      then SmtReplayProof.named_operands operand t
+      else NONE
+    end
+
   (* Each invocation supplies its own admission continuation. Declaration
      bundles are projected by kernel CONJUNCT rules before generic matching;
      an unrelated large conjunction must not hide a useful small equation. *)
@@ -1021,16 +1050,6 @@ struct
   fun datatype_simp_prove t =
     datatype_simp_with_rewrites (fn () => datatype_rewrite_thms t) true t
 
-  fun constructor_headed tm =
-    let
-      val (head, _) = boolSyntax.strip_comb tm
-      val constructors = constructors_of (Term.type_of tm)
-    in
-      List.exists (fn constructor => Term.same_const head constructor)
-        constructors
-    end
-    handle Feedback.HOL_ERR _ => false
-
   fun compare_term_size (left, right) =
     Int.compare (Term.term_size left, Term.term_size right)
 
@@ -1202,21 +1221,8 @@ struct
     let
       val _ = admit t
       val thms = datatype_rewrite_thms t
-      fun children term =
-        if Term.is_comb term then
-          let val (operator,operand) = Term.dest_comb term
-          in [operator,operand] end
-        else []
-      fun operand term =
-        let val ty = Term.type_of term in
-          ty <> Type.bool andalso not (Lib.can Type.dom_rng ty) andalso
-          not (constructor_headed term)
-        end
       fun compact () =
-        if not (SmtPointerTable.shared_enough 32 children
-          {hint=SmtReplayImport.pointer_code 4,same=Portable.pointer_eq} [t])
-        then raise Conv.UNCHANGED
-        else case SmtReplayProof.named_operands operand t of
+        case named_datatype_operands t of
            SOME (goal,restore) =>
              let
                val theorem = Thm.INST restore (profile "datatype(metis-compact)"
@@ -1451,6 +1457,29 @@ struct
     #prove_without_metis (checked_procedures admit) t
   fun datatype_prove_generalizing_with_admission admit t =
     #prove_generalizing (checked_procedures admit) t
+  (* Only the owner constructing the default check receives this prover.
+     Caller-supplied admission continues to use the ordinary checked API.
+     Retrying uses the same check for the named exhaustion proof; kernel
+     INST restores the original source operands. *)
+  fun native_datatype_services () =
+    let
+      val admit = default_admission ()
+      fun prove t =
+        let
+          fun retry () =
+            (case named_datatype_operands t of
+               NONE => NONE
+             | SOME (goal,restore) =>
+                 SOME (Thm.INST restore (profile "datatype(source-split)"
+                   (#exhaustiveness (checked_procedures admit)) goal)))
+            handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+        in
+          SmtReplayArithmetic.with_native_source_limit admit [t]
+            (fn check => datatype_prove_generalizing_with_admission check t)
+            retry
+        end
+    in {admit=admit,prove=prove} end
+
   fun datatype_consequence_prove (assumptions,conclusion) =
     #consequence (checked_procedures (default_admission ()))
       (assumptions,conclusion)
