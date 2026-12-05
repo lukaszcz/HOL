@@ -10399,7 +10399,7 @@ local
            (fn () => raise Conv.UNCHANGED))
     in convert end
 
-  fun normalize_fp_word_data sources node_conversion term =
+  fun normalize_fp_word_data_using retained sources node_conversion term =
     (* These CPC callbacks decline variables already. With no choice data,
        retain the original term adapter and its structural law memoization.
        A small DAG can still have an enormous unfolded word circuit: use
@@ -10414,9 +10414,11 @@ local
           SmtResource.max_bitblast_term_nodes term) then
       SmtWordGraph.normalize_with_node_conversion_stopping
         sources node_conversion term
-    else SmtWordGraph.normalize_retaining_sources_with_node_conversion
-      sources (fn node => node_conversion node
+    else retained sources (fn node => node_conversion node
         handle SmtFpGraph.Declined _ => raise Conv.UNCHANGED) term
+
+  val normalize_fp_word_data = normalize_fp_word_data_using
+    SmtWordGraph.normalize_retaining_sources_with_node_conversion
 
   fun admitted_source_alpha admitted left right =
     if admitted left andalso admitted right then
@@ -11835,7 +11837,23 @@ local
                    | Feedback.HOL_ERR _ => continuation ()
 
   exception FpBindingCounterexample
-  fun replay_trust_admitted_mode candidate_validation
+  fun bounded_fp_word_circuit replay =
+    replay SmtWordGraph.normalize_retaining_sources_with_node_conversion ()
+
+  fun steering_fp_word_circuit replay =
+    replay SmtWordGraph.normalize_retaining_sources_with_steering_import ()
+
+  (* The retry can now reach a checked counterexample or a no-progress
+     result beyond the import limit. Keep the bounded refusal in either
+     case without changing the existing small-circuit path. *)
+  fun retry_fp_word_circuit replay =
+    steering_fp_word_circuit replay
+    handle HolSatLib.SAT_satisfiable _ =>
+             raise ERR "trust" "FP word circuit is not valid"
+         | Conv.UNCHANGED =>
+             raise ERR "trust" "FP word circuit made no progress"
+
+  fun replay_trust_admitted_mode_using word_circuit candidate_validation
       admit allow_defer force_fp state prems args =
     SmtSeqProve.with_admission_errors (fn () =>
     let
@@ -12215,7 +12233,7 @@ local
           raise ERR "trust" "FP/word bridge residue is not valid"
              | Conv.UNCHANGED =>
           raise ERR "trust" "FP/word bridge made no progress"
-      fun replay_fp_word_circuit () =
+      fun replay_fp_word_circuit retained () =
         let
           fun fp_source term =
             let val {Thy, Tyop, ...} =
@@ -12280,7 +12298,7 @@ local
                 in SmtSkeletonProve.anchor_left term
                   (if Portable.pointer_eq (schema,term) then law
                    else observed_inst substitutions law) end
-          val normalized = normalize_fp_word_data (!sources)
+          val normalized = normalize_fp_word_data_using retained (!sources)
             convert_node target
           val residue = boolSyntax.rhs (Thm.concl normalized)
           fun canonical_fact source =
@@ -13371,7 +13389,7 @@ local
       else if force_fp andalso word_equality_target () then
         next_fp
           (fn () => profile "CPC(rung:trust/fp-word-circuit)"
-            replay_fp_word_circuit ())
+            word_circuit replay_fp_word_circuit)
           (fn () => profile "CPC(rung:trust/fp_deferred)"
             deferred_fp_trust ())
       else if force_fp orelse fp_term_dag target then
@@ -13481,6 +13499,9 @@ local
             prove_scoped_arithmetic ())
           (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
     end)
+
+  val replay_trust_admitted_mode =
+    replay_trust_admitted_mode_using bounded_fp_word_circuit
 
   fun replay_trust_admitted admit force_fp state prems args =
     replay_trust_admitted_mode false admit (not force_fp) force_fp
@@ -23816,7 +23837,7 @@ local
      assumption while the HOL goal retains its surface form.  Discharge only
      hypotheses that follow from the original replay context; this is a
      checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps (asl, g, thm) =
+  fun remove_extra_hyps retry (asl, g, thm) =
     let
       val context = boolSyntax.mk_neg g :: asl
       val expected = HOLset.addList (Term.empty_tmset, context)
@@ -23971,14 +23992,16 @@ local
       fun remove_hyp (hyp, result) =
         Drule.PROVE_HYP (prove_hyp hyp) result
         handle Feedback.HOL_ERR holerr =>
-          raise ERR "remove_extra_hyps"
+          (case retry hyp result of
+             SOME theorem => theorem
+           | NONE => raise ERR "remove_extra_hyps"
             ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
              "bridges; hypothesis=" ^ Library.term_to_string hyp ^
              "; attempted=[canonical assumption, array-set echo, " ^
              "FP special values, " ^
              "floor/ceiling negation, datatype normalization, conditional " ^
              "arithmetic]; " ^
-             "underlying=" ^ Feedback.message_of holerr)
+             "underlying=" ^ Feedback.message_of holerr))
     in
       HOLset.foldl remove_hyp thm bad_hyps
     end
@@ -24024,7 +24047,8 @@ local
 
 in
 
-  val remove_hyps_for_test = remove_extra_hyps
+  fun no_fp_word_import_retry _ _ = NONE
+  val remove_hyps_for_test = remove_extra_hyps no_fp_word_import_retry
   val next_fp_for_test = next_fp
 
   val prove_boolean_circuit =
@@ -25111,6 +25135,7 @@ in
       val _ = trace_checked (fn () =>
         "hypotheses=" ^ Int.toString (HOLset.numItems extra))
       val dependency_memo = ref (Redblackmap.mkDict Term.compare)
+      val limited = ref Term.empty_tmset
       fun prove_exact_hyp proof result =
         let
           val conclusion = Thm.concl proof
@@ -25170,6 +25195,23 @@ in
               val _ = dependency_memo :=
                 Redblackmap.insert (!dependency_memo, target, proof)
             in proof end
+      fun replay_checked word_circuit hypothesis =
+        let
+          val proof = replay_trust_admitted_mode_using word_circuit false
+            (SmtDatatypeProve.default_admission ())
+            false false state [] [hypothesis]
+          val _ = HOLset.member (Thm.hypset proof, hypothesis) andalso
+            raise ERR "discharge_later_checked_steps"
+              "checked trust replay deferred the hypothesis again"
+        in proof end
+      fun record_import_limit hypothesis replay =
+        let
+          fun record error =
+            (limited := HOLset.add (!limited,hypothesis); raise error)
+        in
+          SmtResource.scoped_rung record
+            (fn () => steering_fp_word_circuit replay) SmtResource.Budgeted
+        end
       fun discharge (hypothesis, result) = (SmtResource.within_cpu_time
         SmtResource.max_hypothesis_entailment_time (fn () =>
         let
@@ -25179,15 +25221,8 @@ in
              Int.toString (SmtResource.dag_nodes_up_to 1025 hypothesis)))
           val _ = trace_checked (fn () =>
             "shape=" ^ shallow_shape 3 hypothesis)
-          fun replay_checked () =
-            let
-              val proof = replay_trust_admitted_mode false
-                (SmtDatatypeProve.default_admission ())
-                false false state [] [hypothesis]
-              val _ = HOLset.member (Thm.hypset proof, hypothesis) andalso
-                raise ERR "discharge_later_checked_steps"
-                  "checked trust replay deferred the hypothesis again"
-            in proof end
+          fun replay () =
+            replay_checked (record_import_limit hypothesis) hypothesis
           fun checked_proof () =
             let
               val large =
@@ -25195,14 +25230,14 @@ in
                 not (Option.isSome
                   (SmtReplayImport.bounded_raw_size 256 hypothesis))
             in if large then
-              replay_checked ()
+              replay ()
             else
               (SmtResource.or_else
                  (fn () => cached_thm state hypothesis)
                  (fn () =>
                    SmtResource.or_else
                      (fn () => dependency_proof Term.empty_tmset hypothesis)
-                     replay_checked))
+                     replay))
             end
           fun checked_generalization () =
             let
@@ -25237,8 +25272,26 @@ in
                  (trace_checked (fn () =>
                     "deferred: " ^ Feedback.message_of holerr);
                   result)
+      (* Give the ordinary context bridges their original chance to prove
+         this obligation before enlarging the retained word import. *)
+      fun retry hypothesis result =
+        if HOLset.member (!limited,hypothesis) then
+          (SOME (SmtResource.within_cpu_time
+            SmtResource.max_hypothesis_entailment_time (fn () =>
+              let
+                fun unbounded replay =
+                  SmtResource.scoped_rung (fn error => raise error)
+                    (fn () => retry_fp_word_circuit replay)
+                    SmtResource.Unbudgeted
+                val proof = replay_checked unbounded hypothesis
+              in prove_exact_hyp proof result end) ())
+           handle Feedback.HOL_ERR _ => NONE
+                | Timeout.TIMEOUT _ => NONE)
+        else NONE
+      val discharged = HOLset.foldl discharge theorem extra
     in
-      HOLset.foldl discharge theorem extra
+      (discharged,
+       if HOLset.isEmpty (!limited) then no_fp_word_import_retry else retry)
     end
 
   (* The legacy receiver needs the same dynamic isolation as graph workers.
@@ -25302,10 +25355,11 @@ in
       val _ = trace_check "unbound private markers reconstructed"
       val thm = profile "CPC(check:private_constants)"
         (instantiate_cpc_private_constants state allowed) thm
-      val thm = profile "CPC(check:discharge_later_checked_steps)"
+      val (thm,retry) = profile "CPC(check:discharge_later_checked_steps)"
         (discharge_later_checked_steps state allowed) thm
       val _ = trace_check "checked hypotheses discharged"
-      val thm = profile "CPC(check:remove_extra_hyps)" remove_extra_hyps
+      val thm = profile "CPC(check:remove_extra_hyps)"
+        (remove_extra_hyps retry)
         (asl, g, thm)
       val _ = trace_check "extra hypotheses removed"
       val _ = profile "CPC(check:hypotheses)" HOLset.isSubset
@@ -25415,7 +25469,13 @@ in
       val _ = if #replay_handler (#rule step) = HTrust then () else
         raise ERR "graph_bounded_force_worker" "expected registered TRUST"
       val state = initial_state definitions (List.map #term premises)
-      val theorem = replay_trust true state
+      fun run replay =
+        SmtResource.steering_rung_keep_error (fn () =>
+          case SmtResource.current_budget () of
+            SmtResource.Budgeted => steering_fp_word_circuit replay
+          | SmtResource.Unbudgeted => retry_fp_word_circuit replay)
+      val theorem = replay_trust_admitted_mode_using run false
+        (SmtDatatypeProve.default_admission ()) false true state
         (List.map (Thm.ASSUME o #term) premises) (List.map #term (#args step))
     in (theorem,{term = Thm.concl theorem,
       provenance = AtomicProvenance}) end
@@ -25453,7 +25513,9 @@ in
         cache_stats = #cache_stats initial,
         thm_cache = List.foldl (fn (proof, cache) =>
           Net.insert (Thm.concl proof, {thm = proof}) cache) Net.empty proofs}
-    in discharge_later_checked_steps state (#asserted_hyps state) theorem end
+    in
+      #1 (discharge_later_checked_steps state (#asserted_hyps state) theorem)
+    end
 
   fun replay_root_with_definitions_for_test definitions proof =
     CPC_ProofParser.with_cpc_fp_private_proof proof (fn () =>

@@ -80,6 +80,12 @@ sig
     {scope : SmtReplayGraph.scope,roots : SmtReplayGraph.node list,
      sources : SmtReplayGraph.node list,closed_facts : closed_fact list,
      conversions : closed_conversion list,template_limit : int} -> block
+  (* Legacy terminal rung only. Freeze, compact guard and re-freeze share
+     this rung's admission; fixed and Work-owned routes keep their limits. *)
+  val freeze_with_steering_conversions : SmtReplayGraph.graph ->
+    {scope : SmtReplayGraph.scope,roots : SmtReplayGraph.node list,
+     sources : SmtReplayGraph.node list,closed_facts : closed_fact list,
+     conversions : closed_conversion list,template_limit : int} -> block
   val prepare_needed_sources_with_conversions : SmtReplayGraph.graph ->
     {scope : SmtReplayGraph.scope,roots : SmtReplayGraph.node list,
      sources : SmtReplayGraph.node list,closed_facts : closed_fact list,

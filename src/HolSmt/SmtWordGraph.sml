@@ -1986,14 +1986,13 @@ struct
      Discover every bounded schema first. Then instantiate only those local
      laws, joining their exact endpoints with MK_COMB/TRANS. In particular,
      never substitute actual operands into a completed circuit theorem. *)
-  fun normalize_retaining_sources_with_node_conversion sources
-      node_conversion root =
+  fun normalize_retaining_sources_using import sources node_conversion root =
     let
       val graph = G.new ()
       val scope = G.root_scope graph
       val _ = List.app (fn term => ignore (G.retain_source graph scope term))
         sources
-      val source = #node (G.import graph scope maximum root)
+      val source = #node (import graph scope root)
       val early = ref (Redblackmap.mkDict Int.compare)
       val late = ref (Redblackmap.mkDict Int.compare)
       fun record (pre,node,result,proof) =
@@ -2058,6 +2057,29 @@ struct
         raise ERR "realize_local" "local law has hypotheses"
       val _ = Library.check_oracle_tags "SmtWordGraph" "realize_local" theorem
     in theorem end
+
+  val normalize_retaining_sources_with_node_conversion =
+    normalize_retaining_sources_using
+      (fn graph => fn scope => G.import graph scope maximum)
+
+  (* Only this initial retained-source import can steer the owning rung.
+     The retry leaves local discovery and its proof admissions in place. *)
+  fun import_with_budget graph scope term =
+    case SmtResource.current_budget () of
+      SmtResource.Unbudgeted => G.import_with_policy graph scope
+        SmtReplayResourcePolicy.Uncapped term
+    | SmtResource.Budgeted => G.import graph scope maximum term
+        handle Feedback.HOL_ERR error =>
+          (if Feedback.top_structure_of error = "SmtReplayGraph" andalso
+              Feedback.top_function_of error = "import" andalso
+              Feedback.message_of error =
+                "application import DAG budget exhausted" then
+             SmtResource.budget_breached ()
+           else ();
+           raise Feedback.HOL_ERR error)
+
+  val normalize_retaining_sources_with_steering_import =
+    normalize_retaining_sources_using import_with_budget
 
   local
     val type_operator = #Tyop o Type.dest_thy_typeid o Type.mk_thy_type
@@ -2135,7 +2157,8 @@ struct
      operands, their definitions and any realized Hyp never enter a matcher,
      simplifier or SAT-template substitution. Close SAT and word proofs
      together, THEN realize the original statement once. *)
-  fun prove_discovered_using_in refute (context : context) graph scope plan =
+  fun prove_discovered_with_freeze freeze retained_retry refute
+      (context : context) graph scope plan =
     let
       fun phase name action = Profile.profile_with_exn_name
         ("word-graph/prove/" ^ name) action
@@ -2162,7 +2185,7 @@ struct
         (fn () => List.filter (Option.isSome o gate)
           (G.reachable graph [result])) ()
       val block = phase "prepare" (fn () =>
-        P.freeze_with_conversions graph
+        freeze graph
           {scope=scope,roots=C.graph_roots plan,sources=[],closed_facts=[],
            conversions=C.graph_conversions plan,
            template_limit=SmtResource.max_bv_replay_term_nodes}) ()
@@ -2183,28 +2206,33 @@ struct
             P.compose block
               (fn proofs => Thm.MP law (Drule.LIST_CONJ proofs))
               definitions) () end
-      fun circuit_sat () =
+      fun circuit_sat cache =
         let
-          (* Fixed Boolean constructors over names: this optional inventory
-             is bounded by the standing Skeleton cap. Larger circuits keep
-             the original propositional producer and admissions. *)
+          (* The ordinary route uses this Boolean inventory within the
+             standing Skeleton cap. The retained retry starts with a source
+             that the ordinary admission declined. *)
           val equivalence = SmtCircuitSat.balanced_equivalences
             (List.map SmtCircuitSat.definition_cnf equations)
           val cnf = boolSyntax.rhs (Thm.concl equivalence)
           val output = P.name block result
           val target = boolSyntax.mk_imp (cnf,output)
-          val measure = SmtResource.profile_phase
-            "skeleton/sat-target-measure" SmtSkeletonProve.term_measure target
-          val _ = SmtSkeletonProve.observe_sat_target target
           (* Gate equations determine the output for every leaf valuation.
              The normalization recipe uses closed equalities, so an exact
              model of this output also falsifies the source. *)
           fun on_model _ =
             if refute andalso exact_boolean_frontier graph gate result then
               raise CheckedRefutation else ()
-          fun prove () = SmtSkeletonProve.cached_sat_proof
-            (#sat_context context) target (#dag_nodes measure)
-            (fn () => SmtCircuitSat.prove_cnf_on_model on_model (cnf,output))
+          fun replay () = SmtCircuitSat.prove_cnf_on_model on_model (cnf,output)
+          val prove =
+            if cache then
+              let
+                val measure = SmtResource.profile_phase
+                  "skeleton/sat-target-measure"
+                  SmtSkeletonProve.term_measure target
+              in fn () => SmtSkeletonProve.cached_sat_proof
+                (#sat_context context) target (#dag_nodes measure) replay end
+            else replay
+          val _ = SmtSkeletonProve.observe_sat_target target
           fun timed () = SmtResource.profile_phase
             "skeleton/sat-search+checking" prove ()
           val law = phase "sat" (fn () =>
@@ -2218,8 +2246,10 @@ struct
         in phase "assemble-sat" (fn () => P.compose block
           (fn proofs => Thm.MP law (Thm.EQ_MP equivalence
             (SmtCircuitSat.balanced_conjunction proofs))) definitions) () end
-      val proof = if length gates <=
-          SmtResource.max_skeleton_replay_dag_nodes then circuit_sat ()
+      val small = length gates <= SmtResource.max_skeleton_replay_dag_nodes
+      val proof =
+        if small then circuit_sat true
+        else if retained_retry then circuit_sat false
         else original_sat ()
       val conversion = phase "assemble-normalization" (fn () => P.compose block
         (fn [named,constructor] => Thm.EQ_MP constructor named
@@ -2231,11 +2261,20 @@ struct
           | _ => raise Fail "word graph SAT transport") [conversion,proof]) ()
     in phase "realize" (P.realize block source) proof end
 
+  fun prove_discovered_using_in retained_retry refute context graph scope plan =
+    if retained_retry then
+      SmtResource.steering_rung_keep_error (fn () =>
+        prove_discovered_with_freeze P.freeze_with_steering_conversions
+          retained_retry refute context graph scope plan)
+    else
+      prove_discovered_with_freeze P.freeze_with_conversions
+        retained_retry refute context graph scope plan
+
   fun prove_discovered_in context graph scope plan =
-    prove_discovered_using_in false context graph scope plan
+    prove_discovered_using_in false false context graph scope plan
 
   fun prove_discovered_outcome_in context graph scope plan =
-    Proved (prove_discovered_using_in true context graph scope plan)
+    Proved (prove_discovered_using_in false true context graph scope plan)
     handle CheckedRefutation => Refuted
 
   fun prove_refutable_discovered_in context graph scope plan =
@@ -2243,12 +2282,12 @@ struct
       Proved theorem => theorem
     | Refuted => raise CheckedRefutation
 
-  fun prove_graph_using_in prove_discovered (context : context)
+  fun prove_graph_using_in limit prove_discovered (context : context)
       node_conversion target =
     let
       val graph = G.new ()
       val scope = G.root_scope graph
-      val source = #node (G.import graph scope maximum target)
+      val source = #node (G.import graph scope limit target)
       val admission = new_type_admission ()
       val conversions = guarded_conversions
         {word_conversion=builtin_word_conversion,
@@ -2367,9 +2406,19 @@ struct
              | WidePrefix => NONE
     in case root_schema () of SOME theorem => theorem
       | NONE =>
-          prove_graph_using_in prove_discovered context node_conversion target
+          prove_graph_using_in maximum prove_discovered context node_conversion
+            target
     end
 
+
+  fun prove_retained_in context target =
+    let
+      val share_thm = SmtReplayCanon.share_conv target
+      val shared = boolSyntax.rhs (Thm.concl share_thm)
+      val proof = prove_graph_using_in Array.maxLen
+        (prove_discovered_using_in true false)
+        (proof_context context) unchanged_node shared
+    in Thm.EQ_MP (Thm.SYM share_thm) proof end
 
   (* Normalize a shared finite-word circuit once, retaining shared operator
      projection proofs, then replay a checked SAT certificate for its Boolean

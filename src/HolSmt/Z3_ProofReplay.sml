@@ -9415,15 +9415,35 @@ local
       in
         if name <> "bv" then general ()
         else
-          (SmtResource.check_nodes "th_lemma[bv](shared-word)"
-             SmtResource.dag_nodes_up_to
-             SmtResource.max_skeleton_replay_dag_nodes target;
-           (state, profile "th_lemma[bv](shared-word)"
-             (SmtResource.with_resource_step_time
-               "BitVector" "z3-bv-shared-word" shared) target))
-          handle Feedback.HOL_ERR _ => general ()
-               | HolSatLib.SAT_cex _ => general ()
-               | HolSatLib.SAT_satisfiable _ => general ()
+          let
+            val maximum = SmtResource.max_skeleton_replay_dag_nodes
+            val admitted = SOME
+              (SmtResource.dag_nodes_up_to maximum target <= maximum)
+              handle Feedback.HOL_ERR _ => NONE
+            fun retry error =
+              if SmtResource.is_limit error andalso
+                 Feedback.top_function_of error = "bv-th-lemma" then
+                ((let
+                    val theorem = profile "th_lemma[bv](retained-circuit)"
+                      (word_decider_attempt "bv_retained_circuit"
+                        (SmtWordGraph.prove_retained_in (#word_context state)))
+                      target
+                  in (state_cache_thm state theorem, theorem) end)
+                 handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR error)
+              else raise Feedback.HOL_ERR error
+          in
+            case admitted of
+              SOME true =>
+                ((state, profile "th_lemma[bv](shared-word)"
+                   (SmtResource.with_resource_step_time
+                     "BitVector" "z3-bv-shared-word" shared) target)
+                 handle Feedback.HOL_ERR _ => general ()
+                      | HolSatLib.SAT_cex _ => general ()
+                      | HolSatLib.SAT_satisfiable _ => general ())
+            | SOME false =>
+                (general () handle Feedback.HOL_ERR error => retry error)
+            | NONE => general ()
+          end
       end
     fun general () =
       ((state,

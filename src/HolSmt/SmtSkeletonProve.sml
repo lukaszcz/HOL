@@ -1912,7 +1912,8 @@ struct
     cached_sat_proof_using new_semantic_order context target
       (fn () => cost) prove
 
-  fun checked_graph_sat_prove_in (context : sat_context) entries root =
+  fun checked_graph_sat_prove_using measure (context : sat_context)
+      entries root =
     let
       val _ = #refresh_caches context ()
       fun node_id (GraphNode {id, ...}) = id
@@ -2002,8 +2003,8 @@ struct
       val target = boolSyntax.mk_imp
         (antecedent, symbolic (node_id root))
       val sat_target = boolSyntax.mk_imp (cnf, symbolic (node_id root))
-      val sat_measure = phase "skeleton/sat-target-measure"
-        term_measure sat_target
+      val (retained_cost,measurements) =
+        measure (Redblackmap.numItems variables) sat_target
       val substitution = List.map
         (fn node => Redblackmap.find (variables, node_id node) |->
           node_representative node)
@@ -2024,7 +2025,7 @@ struct
          so native comparison cannot enter a large source annotation. *)
       fun prove () = cached_sat_proof_using (fn () => Term.compare)
         context sat_target
-        (fn () => #dag_nodes sat_measure)
+        (fn () => retained_cost)
         (fn () => SmtCircuitSat.prove_cnf (cnf, symbolic (node_id root)))
       val cnf_theorem =
         case !(sat_completion_observer ()) of
@@ -2053,10 +2054,21 @@ struct
         (fn definitions => Thm.MP instantiated definitions)
         definition_theorem
     in
-      {theorem = theorem, sat_target = sat_target,
-       sat_tree_nodes = #tree_nodes sat_measure,
-       sat_dag_nodes = #dag_nodes sat_measure}
+      (theorem,sat_target,measurements)
     end
+
+  fun measure_sat_target target =
+    phase "skeleton/sat-target-measure" term_measure target
+
+  fun checked_graph_sat_prove_in context entries root =
+    let
+      fun measure _ target =
+        let val metrics = measure_sat_target target
+        in (#dag_nodes metrics,metrics) end
+      val (theorem,sat_target,{tree_nodes,dag_nodes}) =
+        checked_graph_sat_prove_using measure context entries root
+    in {theorem=theorem,sat_target=sat_target,
+        sat_tree_nodes=tree_nodes,sat_dag_nodes=dag_nodes} end
 
   fun checked_graph_sat_prove entries root =
     checked_graph_sat_prove_in (new_sat_context ()) entries root
@@ -2283,10 +2295,17 @@ struct
       val graph = phase "skeleton/propositional-cnf"
         (build_cnf_graph_mode true) target
       val GraphNode {kind, ...} = #root graph
+      (* Every live name occurs in the CNF or its output. The cache
+         cannot retain a target with more distinct names than its node
+         allowance. This client only needs the checked theorem. *)
+      fun measure names target =
+        (if names > SmtResource.max_skeleton_replay_dag_nodes then names
+         else #dag_nodes (measure_sat_target target), ())
       val actual = case kind of
           GraphTrue => boolTheory.TRUTH
-        | _ => #theorem (phase "skeleton/propositional-sat"
-            (checked_graph_sat_prove_in context (#entries graph)) (#root graph))
+        | _ => #1 (phase "skeleton/propositional-sat"
+            (checked_graph_sat_prove_using measure context (#entries graph))
+            (#root graph))
       val _ = List.null (Thm.hyp actual) orelse
         raise ERR "propositional_prove" "SAT theorem has hypotheses"
       val GraphNode {equality, ...} = #root graph

@@ -446,15 +446,46 @@ struct
     Thm.EQ_MP (Thm.SYM normalized) residue_thm
   end
 
-  fun tier2_bitblast_prove_with_decompositions decompositions t =
+  fun tier2_bitblast_attempt time decompositions t =
     if not (is_tier2_atom_conversion t) then
       raise ERR "tier2_bitblast_prove" "not a Tier-2 atom conversion"
     else
-      SmtResource.with_bitblast_step_time tier2_case_id
+      time tier2_case_id
         (fn t =>
           (SmtResource.check_nodes tier2_case_id SmtResource.term_nodes_up_to
              SmtResource.max_bitblast_term_nodes t;
            tier2_bitblast_uncapped decompositions t)) t
+
+  val tier2_bitblast_prove_with_decompositions =
+    tier2_bitblast_attempt SmtResource.with_bitblast_step_time
+
+  fun tier2_retained_prove word_prover decompositions target =
+    let
+      val facts = List.map (fn ({equation, ...} : bit_decomposition) =>
+        bit_decomposition_prove decompositions equation) decompositions
+      val packed = if null facts then Thm.REFL target else
+        Library.checked_definition_rewrite_conv facts target
+      (* The FP atom classifier only admits unary and binary applications.
+         Inspect that fixed spine before asking for the registered head. *)
+      fun candidate head =
+        Term.is_const head orelse
+        (Term.is_comb head andalso Term.is_const (Term.rator head))
+      fun lower term =
+        if Term.is_comb term andalso candidate (Term.rator term) andalso
+           SmtFpGraph.lower_atom_domain term then
+          (SmtFpGraph.lower_atom term
+           handle SmtFpGraph.Declined _ => raise Conv.UNCHANGED)
+        else raise Conv.UNCHANGED
+      val lowered = SmtReplayCanon.dag_orientation_conv lower
+        (boolSyntax.rhs (Thm.concl packed))
+      val equality = Thm.TRANS packed lowered
+      val residue = boolSyntax.rhs (Thm.concl equality)
+      val proof = word_circuit_prove_with word_prover residue
+    in Thm.EQ_MP (Thm.SYM equality) proof end
+    handle HolSatLib.SAT_cex _ =>
+        raise ERR "tier2_retained_prove" "word residue is not valid"
+         | HolSatLib.SAT_satisfiable _ =>
+        raise ERR "tier2_retained_prove" "word residue is not valid"
 
   fun mentions_to_real t =
     dag_contains "fp-to-real-domain"
@@ -478,9 +509,17 @@ struct
     let val {Thy, Name, ...} = Term.dest_thy_const tm
     in Redblackset.member (addsub_names, (Thy, Name)) end
 
-  fun is_addsub_app tm =
-    let val (head, args) = boolSyntax.strip_comb tm
-    in is_addsub_const head andalso List.length args = 3 end
+  (* Classification needs exactly three applications of a constant.
+     Follow only those rators. Stripping each complete operator spine
+     repeats work on every prefix of a long application. *)
+  fun is_ternary_app is_constant term =
+    let
+      fun head 0 tm = is_constant tm
+        | head remaining tm =
+            Term.is_comb tm andalso head (remaining - 1) (Term.rator tm)
+    in head 3 term end
+
+  val is_addsub_app = is_ternary_app is_addsub_const
 
   fun addsub_result_type t =
     case dag_find "fp-addsub-domain" is_addsub_app t of
@@ -517,9 +556,7 @@ struct
     let val {Thy, Name, ...} = Term.dest_thy_const tm
     in Redblackset.member (mul_names, (Thy, Name)) end
 
-  fun is_mul_app tm =
-    let val (head, args) = boolSyntax.strip_comb tm
-    in is_mul_const head andalso List.length args = 3 end
+  val is_mul_app = is_ternary_app is_mul_const
 
   fun mul_result_type t =
     case dag_find "fp-mul-domain" is_mul_app t of
@@ -713,16 +750,9 @@ struct
       (trace_rung ("declined=" ^ name);
        continuation ())
 
-  fun fp_prove_with_context_mode symbolic_prover arith_prove
+  fun fp_prove_with_context_mode word_prover symbolic_prover arith_prove
       eligible_decompositions all_decompositions t =
     let
-      fun tier2 continuation =
-        next_named_rung "tier2-bitblast"
-          (* E1(a): checked lowering plus BBLAST decides the selected
-             finite Tier-2 atom/decomposition fragment, subject to D4. *)
-          (profile "fp(5)(tier2-bitblast)"
-            (tier2_bitblast_prove_with_decompositions
-              all_decompositions)) t continuation
       fun symbolic continuation =
         next_named_rung "symbolic-arithmetic"
           (* E1(b): checked circuit lowering and terminal BV decision
@@ -732,11 +762,42 @@ struct
       fun unsupported_fallback () =
         profile "fp(7)(unsupported)" unsupported t
       fun later () =
-        if dag_contains "fp-arithmetic-domain"
-            (fn tm => is_addsub_app tm orelse is_mul_app tm) t then
-          symbolic (fn () => tier2 unsupported_fallback)
-        else
-          tier2 (fn () => symbolic unsupported_fallback)
+        let
+          val retry_tier2 = ref false
+          fun budgeted target =
+            (case tier2_bitblast_attempt
+                (SmtResource.try_resource_step_time "FloatingPoint")
+                all_decompositions target of
+               SOME proof => proof
+             | NONE =>
+                 (retry_tier2 := true;
+                  SmtResource.raise_step_time_limit "FloatingPoint"
+                    tier2_case_id
+                    (SmtResource.max_step_time_for "FloatingPoint")))
+            handle error as Feedback.HOL_ERR detail =>
+              (if SmtResource.is_limit detail andalso
+                  Feedback.top_function_of detail = tier2_case_id then
+                 retry_tier2 := true
+               else ();
+               raise error)
+          fun tier2 continuation =
+            next_named_rung "tier2-bitblast"
+              (profile "fp(5)(tier2-bitblast)" budgeted) t continuation
+          fun final () =
+            if !retry_tier2 then
+              next_named_rung "tier2-retained"
+                (profile "fp(5a)(tier2-retained)"
+                  (tier2_retained_prove word_prover all_decompositions))
+                t unsupported_fallback
+            else unsupported_fallback ()
+        in
+          if dag_contains "fp-arithmetic-domain"
+              (is_ternary_app
+                (fn tm => is_addsub_const tm orelse is_mul_const tm)) t then
+            symbolic (fn () => tier2 final)
+          else
+            tier2 (fn () => symbolic final)
+        end
     in
       if not (has_fp_theory_term t) then
         unsupported t
@@ -764,12 +825,12 @@ struct
 
   fun fp_prove_with_word_prover word_prover arith_prove
       eligible_decompositions all_decompositions =
-    fp_prove_with_context_mode
+    fp_prove_with_context_mode word_prover
       (symbolic_arithmetic_prove_mode_with word_prover false) arith_prove
       eligible_decompositions all_decompositions
 
   fun fp_prove_with_decompositions_and_arith arith_prove decompositions =
-    fp_prove_with_context_mode symbolic_arithmetic_prove arith_prove
-      decompositions decompositions
+    fp_prove_with_context_mode tier2_word_graph_prove
+      symbolic_arithmetic_prove arith_prove decompositions decompositions
 
 end

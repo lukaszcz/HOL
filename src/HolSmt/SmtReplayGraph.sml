@@ -68,13 +68,16 @@ struct
      FixedStorage metadata IDs below are a separate, unchanged API. *)
   type frame = {parent : scope option, active : bool ref,
                 bindings : ((string * int), node) Redblackmap.dict}
+  type cached_type = Type.hol_type * (int * int)
   type legacy_index_state =
     {types:(type_key,int) Redblackmap.dict ref,
      keys:(key,node) Redblackmap.dict ref,
      entries:(int * entry) option array,
      frames:(int * frame) array,
      metrics:(int,(IntInf.int * IntInf.int) option) Redblackmap.dict ref,
-     recent:(Type.hol_type * int) list ref}
+     recent:cached_type list ref,
+     recent_size:int ref,
+     retained:cached_type list ref}
   type paid_index_state =
     {root:scope,meter:R.scope_meter,
      types:int R.graph_key_map ref,keys:node R.graph_key_map ref,
@@ -160,7 +163,8 @@ struct
           (* 256 scope hints keyed by the low 8 ID bits; each vacant
              slot holds an ID that never maps to that slot. *)
           frames=Array.tabulate (256,fn slot => (slot+1,vacant)),
-          metrics=ref (Redblackmap.mkDict Int.compare),recent=ref []},
+          metrics=ref (Redblackmap.mkDict Int.compare),recent=ref [],
+          recent_size=ref 0,retained=ref []},
        imports = Array.array (4093, []),
        binders = ref (Redblackmap.mkDict Int.compare),
        binder_closures = ref (Redblackmap.mkDict Int.compare),
@@ -289,15 +293,51 @@ struct
       | PaidIndices p =>
           (R.scope_meter_charge (#meter p) 32;
            R.scope_member_string (#meter p) (!(#reserved g),name))
-  fun legacy_recent_type (state:legacy_index_state) ty =
-    let fun seek _ [] = NONE
-          | seek previous ((item as (saved,id))::rest) =
-              if Portable.pointer_eq (saved,ty) then
-                (if List.null previous then () else
-                   #recent state := item :: List.revAppend (previous,rest);
-                 SOME id)
-              else seek (item::previous) rest
-    in seek [] (!(#recent state)) end
+  val expensive_type = 64
+  fun remember_legacy_type (state:legacy_index_state) item =
+    (#recent state := item :: !(#recent state);
+     #recent_size state := !(#recent_size state) + 1)
+
+  fun seek_retained_type (state:legacy_index_state) ty =
+    let
+      fun seek _ [] = NONE
+        | seek previous ((item as (saved,data))::rest) =
+            if Portable.pointer_eq (saved,ty) then
+              (#retained state := List.revAppend (previous,rest);
+               remember_legacy_type state item;
+               SOME data)
+            else seek (item::previous) rest
+    in seek [] (!(#retained state)) end
+
+  fun seek_legacy_type beyond_recent (state:legacy_index_state) ty
+      prior entries =
+    let
+      fun seek _ [] =
+            if beyond_recent then seek_retained_type state ty else NONE
+        | seek previous ((item as (saved,data))::rest) =
+            if Portable.pointer_eq (saved,ty) then
+              (if List.null previous then () else
+                 #recent state := item :: List.revAppend (previous,rest);
+               SOME data)
+            else seek (item::previous) rest
+    in seek prior entries end
+
+  (* Keep large shared annotations even when many cheap aliases are new.
+     Trim between descents, so a traversal can reuse every subtype it has
+     visited, including cheap children reached again from another branch. *)
+  fun trim_legacy_types (state:legacy_index_state) =
+    if !(#recent_size state) < 64 then () else
+      let
+        val entries = !(#recent state)
+        fun retain (item as (_,(_,size)), rest) =
+          if size = expensive_type then item :: rest else rest
+        val retained = List.foldr retain (!(#retained state))
+          (List.drop (entries,32))
+      in
+        #recent state := List.take (entries,32);
+        #recent_size state := 32;
+        #retained state := retained
+      end
   fun paid_recent_type (g:graph) (p:paid_index_state) ty =
     let val meter= #meter p
         val saved=paid_index_snapshot g p
@@ -320,32 +360,49 @@ struct
                          #validation_changes g := revision;SOME id end)
                  else seek (item::previous) rest)
     in seek [] (#recent saved) end
+  fun legacy_type_key (state:legacy_index_state) key =
+    case Redblackmap.peek (!(#types state),key) of
+      SOME id => id
+    | NONE =>
+        let val id=Redblackmap.numItems (!(#types state))
+        in #types state := Redblackmap.insert (!(#types state),key,id);
+           id end
+
+  fun legacy_type_miss beyond_recent state ty =
+    let
+      val {Tyop,Args,...}=Type.dest_thy_typeid ty
+      val (ids,size)=legacy_type_arguments beyond_recent state Args
+      val data=(legacy_type_key state (TypeOperator (Tyop,ids)),size)
+      val _=remember_legacy_type state (ty,data)
+    in data end
+  and legacy_child_type beyond_recent state ty =
+    if Type.is_vartype ty then
+      (legacy_type_key state (TypeVariable (Type.dest_vartype ty)),1)
+    else
+      case seek_legacy_type beyond_recent state ty [] (!(#recent state)) of
+        SOME data => data
+      | NONE => legacy_type_miss beyond_recent state ty
+  and legacy_type_arguments _ _ [] = ([],1)
+    | legacy_type_arguments beyond_recent state (child::rest) =
+        let val (id,child_size)=legacy_child_type beyond_recent state child
+            val (ids,size)=legacy_type_arguments beyond_recent state rest
+        in (id::ids,Int.min (expensive_type,child_size+size)) end
+
+  fun legacy_root_miss state ty prior entries =
+    case seek_legacy_type true state ty prior entries of SOME (id,_) => id
+    | NONE => (trim_legacy_types state; #1 (legacy_type_miss true state ty))
+
   fun intern_type (g:graph) ty =
     case #indices g of
         LegacyIndices state =>
-          let
-            fun intern_key key =
-              case Redblackmap.peek (!(#types state),key) of
-                SOME id => id
-              | NONE =>
-                  let val id=Redblackmap.numItems (!(#types state))
-                  in #types state := Redblackmap.insert
-                       (!(#types state),key,id);id end
-          in
-            (* Type variables already supply a complete key. Keep them
-               out of the pointer cache for shared operator arguments. *)
-            if Type.is_vartype ty then
-              intern_key (TypeVariable (Type.dest_vartype ty))
-            else
-              case legacy_recent_type state ty of SOME id => id
-              | NONE =>
-                  let
-                    val {Tyop,Args,...}=Type.dest_thy_typeid ty
-                    val id=intern_key
-                      (TypeOperator (Tyop,List.map (intern_type g) Args))
-                    val _= #recent state := (ty,id):: !(#recent state)
-                  in id end
-          end
+          if Type.is_vartype ty then
+            legacy_type_key state (TypeVariable (Type.dest_vartype ty))
+          else
+            (case !(#recent state) of
+               (first as (saved,(id,_)))::rest =>
+                 if Portable.pointer_eq (saved,ty) then id
+                 else legacy_root_miss state ty [first] rest
+             | [] => legacy_root_miss state ty [] [])
       | PaidIndices state =>
           (case paid_recent_type g state ty of SOME id => id
            | NONE =>
@@ -532,17 +589,18 @@ struct
         in if semantic_member_name g name then choose ()
            else name end
     in variable g scope SolverFlexible (Term.mk_var (choose (),ty)) end
-  fun constant g scope term =
+  fun constant_using choose_type g scope term =
     let
       val _ = semantic_entry_charge g 128
       val scope = root_scope g
       val {Name,Ty,...} = Term.dest_thy_constid term
-      val tid = intern_type g Ty
+      val tid = choose_type g Ty
     in intern g (ConstantKey (Name,tid))
       {scope = scope, ty = Ty, type_id = tid, term = term,
        view = Constant Name, raw = SOME 1, inclusive = SOME 1,
        source = ref NONE, exact_raw = ref UnknownRaw}
     end
+  val constant = constant_using intern_type
   fun new_scope (g : graph) parent bindings =
     let
       fun bind ((term,node),table) =
@@ -612,15 +670,15 @@ struct
     in case lookup_binding g scope term of
           SOME node => node | NONE => default
     end
-  fun application g scope (operator,operand) =
+  fun application_using choose_type g scope (operator,operand) =
     let
       val _ = semantic_entry_charge g 128
       val left = entry g operator
       val right = entry g operand
       val (domain,range) = Type.dom_rng (#ty left)
-      val _ = if intern_type g domain = #type_id right then () else
+      val _ = if choose_type g domain = #type_id right then () else
         raise ERR "application" "application operand type mismatch"
-      val tid = intern_type g range
+      val tid = choose_type g range
       val term = SmtReplayLeafProof.application (semantic_entry_charge g)
         (#term left) (#term right)
     in intern g
@@ -631,6 +689,8 @@ struct
        inclusive = sum (#inclusive left) (#inclusive right), source = ref NONE,
        exact_raw=ref (ApplicationRaw (#exact_raw left,#exact_raw right))}
     end
+
+  val application = application_using intern_type
 
   (* Reuse an existing source application when its decoded children are
      already the canonical representatives. Retain the same constructor and
@@ -669,6 +729,13 @@ struct
      syntax. The debit is bookkeeping, never proof or native admission. *)
   fun implication_with_graph_debit (g:graph) scope debit premises target =
     let
+      (* The quotation below covers the current recent list and the small
+         fixed Type grammar. This construction needs neither trimming nor
+         a search beyond that list. Paid indices debit their own work. *)
+      fun quoted_type (g:graph) ty =
+        case #indices g of
+          PaidIndices _ => intern_type g ty
+        | LegacyIndices state => #1 (legacy_child_type false state ty)
       (* Red-black height <= 2 ceil(log2(n+1)); include empty leaves
          and prospective growth. Quote arithmetic preparation too. *)
       fun height count =
@@ -721,9 +788,10 @@ struct
           val _ = debit (128 * (1 + height (!(#next g))))
           val (domain,range) = Type.dom_rng (type_of g left)
           val _ = prepay [domain,range]
-        in application g scope (left,right) end
+        in application_using quoted_type g scope (left,right) end
       val _ = prepay [Term.type_of boolSyntax.implication]
-      val operator = constant g scope boolSyntax.implication
+      val operator =
+        constant_using quoted_type g scope boolSyntax.implication
       fun build [] = (debit 2;target)
         | build (premise::rest) =
             let val _ = debit 4

@@ -24,6 +24,8 @@ sig
   type context
   val new_context : unit -> context
   val prove_in : context -> Term.term -> Thm.thm
+  (* Retained replay after the ordinary source admission has declined. *)
+  val prove_retained_in : context -> Term.term -> Thm.thm
   (* Inside with_shared_schemas the builtin normalizations share checked
      operator schemas; a nested call starts empty and restores the outer
      scope's on exit.  A certificate replay runs in one such scope. *)
@@ -66,6 +68,10 @@ sig
   (* Same retained-source admission as graph_normalize_using_with_metrics;
      complete discovery precedes checked local-law realization. Bounded
      closed operator frontiers may be reused within this invocation. *)
+  (* For an owning budget rung. The initial import records only its own
+     limit refusal; the unbudgeted run uses the exact policy importer. *)
+  val normalize_retaining_sources_with_steering_import :
+    Term.term list -> Conv.conv -> Conv.conv
   val normalize_retaining_sources_with_node_conversion :
     Term.term list -> Conv.conv -> Conv.conv
   val normalize_using_with_metrics :
