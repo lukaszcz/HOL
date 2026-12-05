@@ -2171,7 +2171,9 @@ struct
         [numSyntax.num, intSyntax.int_ty, realSyntax.real_ty]
       fun collect bound =
         let
-          val seen = Array.array (2039, [] : Term.term list)
+          val seen = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 2039,
+             plateau = Array.maxLen}
           fun captures_bound term =
             if List.null bound then false
             else
@@ -2181,29 +2183,30 @@ struct
                 List.exists (fn variable => HOLset.member (free, variable))
                   bound
               end
-          fun visit term =
-            let
-              val bucket = SmtReplayImport.pointer_bucket 4 2039 term
-              val prior = Array.sub (seen, bucket)
-              val fresh = not (List.exists
-                (fn old => Portable.pointer_eq (term, old)) prior)
-            in
-              if not fresh then ()
-              else
-                (Array.update (seen, bucket, term :: prior);
-                 if arithmetic term andalso boolSyntax.is_cond term andalso
-                    not (captures_bound term)
-                 then
-                   atoms := term :: !atoms
-                 else
-                   case Lib.total Term.dest_abs term of
-                     SOME (variable, body) => collect (variable :: bound) body
-                   | NONE =>
-                       (case Lib.total Term.dest_comb term of
-                          SOME (operator, operand) =>
-                            (visit operator; visit operand)
-                        | NONE => ()))
+          fun compound term = Term.is_comb term orelse Term.is_abs term
+          fun conditional operator =
+            Term.is_comb operator andalso
+            let val first = Term.rator operator in
+              Term.is_comb first andalso
+              Term.same_const (Term.rator first) boolSyntax.conditional
             end
+          fun visit term =
+            if Term.is_comb term then
+              let val (operator,operand) = Term.dest_comb term in
+                (* An application of two atoms cannot be a conditional. *)
+                if compound operator orelse compound operand then
+                  SmtPointerTable.memo seen term (fn () =>
+                    if conditional operator andalso arithmetic term andalso
+                       not (captures_bound term)
+                    then atoms := term :: !atoms
+                    else (visit operator; visit operand))
+                else ()
+              end
+            else if Term.is_abs term then
+              SmtPointerTable.memo seen term (fn () =>
+                let val (variable,body) = Term.dest_abs term
+                in collect (variable :: bound) body end)
+            else ()
         in visit end
       val _ = collect [] tm
       fun abstract_proof () = prove_abstracting_atoms

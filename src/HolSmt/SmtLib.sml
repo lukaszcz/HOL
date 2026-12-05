@@ -8841,24 +8841,25 @@ in
         ignore (Library.exists_shared_subterm check conclusion)
       end
     else let
-      (* Retain sharing across roots, including repeated unary spines. *)
       val seen = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_code 4, initial = 31,
-         plateau = 4093}
-      fun visit [] = ()
-        | visit (term :: pending) =
-            if Term.is_comb term then
-              if SmtPointerTable.mark seen term then
-                let val (operator,operand) = Term.dest_comb term
-                    val _ = check_reglan_application (operator,operand)
-                in visit (operator :: operand :: pending) end
-              else visit pending
-            else if Term.is_abs term andalso
-                    SmtPointerTable.mark seen term then
-              visit (Lib.snd (Term.dest_abs term) :: pending)
-            else visit pending
+        {hint = SmtReplayImport.pointer_code 4, initial = 1,
+         plateau = Array.maxLen}
+      fun compound term = Term.is_comb term orelse Term.is_abs term
+      fun visit term =
+        if Term.is_comb term then
+          let val (operator,operand) = Term.dest_comb term in
+            if compound operator orelse compound operand then
+              SmtPointerTable.memo seen term (fn () =>
+                (check_reglan_application (operator,operand);
+                 visit operator;
+                 visit operand))
+            else check_reglan_application (operator,operand)
+          end
+        else if Term.is_abs term then
+          SmtPointerTable.memo seen term (fn () => visit (Term.body term))
+        else ()
     in
-      visit (conclusion :: assumptions)
+      List.app visit (conclusion :: assumptions)
     end
 
   local
