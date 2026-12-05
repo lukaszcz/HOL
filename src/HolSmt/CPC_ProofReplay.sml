@@ -6438,6 +6438,25 @@ local
                  Time.toString (Timer.checkRealTimer (Option.valOf timer)))
             else ()
         in theorem end
+      fun outcome_rung name procedure () = (name, traced name procedure ())
+      fun rung name procedure =
+        outcome_rung name (SmtWordGraph.Proved o procedure)
+      fun clean_closed theorem =
+        null (Thm.hyp theorem) andalso
+        (Library.check_oracle_tags "CPC_ProofReplay" "bv_poly_norm" theorem;
+         true)
+      fun is_holsmt_xor term =
+        let
+          val (operator, arguments) = boolSyntax.strip_comb term
+          val {Thy, Name, ...} = Term.dest_thy_const operator
+        in Thy = "HolSmt" andalso Name = "xor" andalso
+           List.length arguments = 2 end
+        handle Feedback.HOL_ERR _ => false
+      (* The word graph's SAT stage reads HolSmt$xor as an atom; a node
+         conversion gives it the gate's meaning. *)
+      fun xor_conversion term =
+        if is_holsmt_xor term then Conv.REWR_CONV HolSmtTheory.xor_def term
+        else raise Conv.UNCHANGED
       fun singleton_bit word =
         let
           val (bit, then_word, else_word) = boolSyntax.dest_cond word
@@ -6599,13 +6618,6 @@ local
           (observed_inst substitutions template_theorem) end
       fun schematic_bvite_words () =
         let
-          fun is_holsmt_xor term =
-            let
-              val (operator, arguments) = boolSyntax.strip_comb term
-              val {Thy, Name, ...} = Term.dest_thy_const operator
-            in Thy = "HolSmt" andalso Name = "xor" andalso
-               List.length arguments = 2 end
-            handle Feedback.HOL_ERR _ => false
           val boolean_template = target
           fun fp_projection_conversion term =
             (SmtFpGraph.convert_word_projection term
@@ -6729,33 +6741,89 @@ local
             (fn ((_, definition), body) =>
               boolSyntax.mk_imp (definition, body))
             circuit_root definitions
-          val circuit_theorem = HolSatLib.SAT_PROVE circuit_goal
-            handle HolSatLib.SAT_cex _ =>
-              raise ERR "bv_poly_norm" "Boolean circuit is not valid"
-          val instantiated_circuit = observed_inst (!circuit_substitutions)
-            circuit_theorem
-          fun discharge ((term, _), (index, theorem)) =
+          (* HolSat proves that the reported assignment falsifies the
+             circuit. A contradictory antecedent cannot supply a model. *)
+          fun exact_model witness =
             let
-              val definition_theorem =
-                if is_holsmt_xor term then
-                  Conv.REWR_CONV HolSmtTheory.xor_def term
-                else Thm.REFL term
-            in (index + 1, Thm.MP theorem definition_theorem) end
-          val (_, residue_theorem) = List.foldl discharge
-            (0, instantiated_circuit) definitions
-          val generalized_theorem = Thm.EQ_MP (Thm.SYM blasted)
-            residue_theorem
-          in generalized_theorem end
+              val conclusion = Thm.concl witness
+              fun denies denied =
+                let val goal = boolSyntax.dest_neg denied in
+                  Portable.pointer_eq (goal, circuit_goal) orelse
+                  Term.aconv goal circuit_goal
+                end
+              fun consistent [] _ = true
+                | consistent (term :: rest) signs =
+                    if boolSyntax.Teq term then consistent rest signs
+                    else if boolSyntax.is_conj term then
+                      let val (left, right) = boolSyntax.dest_conj term in
+                        consistent (left :: right :: rest) signs
+                      end
+                    else
+                      let
+                        val positive = not (boolSyntax.is_neg term)
+                        val variable = if positive then term
+                          else boolSyntax.dest_neg term
+                      in
+                        Term.is_var variable andalso
+                        (case Redblackmap.peek (signs, variable) of
+                           SOME sign => sign = positive andalso
+                             consistent rest signs
+                         | NONE => consistent rest
+                             (Redblackmap.insert (signs, variable, positive)))
+                      end
+            in
+              clean_closed witness andalso
+              (case Lib.total boolSyntax.dest_imp conclusion of
+                 SOME (assignment, denied) => denies denied andalso
+                   consistent [assignment] (Redblackmap.mkDict Term.compare)
+               | NONE => denies conclusion)
+            end
+            handle Feedback.HOL_ERR _ => false
+          (* Both lists are in reverse creation order. Each definition
+             has one substitution with the same residue object. The
+             remaining residues are the leaves, interned by Term.compare. *)
+          fun leaves [] _ collected = collected
+            | leaves ({redex = _, residue} :: rest) pending collected =
+                case pending of
+                  (term, _) :: more =>
+                    if Portable.pointer_eq (term, residue) then
+                      leaves rest more collected
+                    else leaves rest pending (residue :: collected)
+                | [] => leaves rest [] (residue :: collected)
+          val result = SmtWordGraph.Proved (HolSatLib.SAT_PROVE circuit_goal)
+            handle HolSatLib.SAT_cex witness =>
+              if clean_closed blasted andalso exact_model witness andalso
+                 SmtWordGraph.independent_leaves
+                   (leaves (!circuit_substitutions) (!circuit_definitions) [])
+              then SmtWordGraph.Refuted
+              else raise ERR "bv_poly_norm" "Boolean circuit is not valid"
+          in
+            case result of
+              SmtWordGraph.Refuted => SmtWordGraph.Refuted
+            | SmtWordGraph.Proved circuit_theorem =>
+                let
+                  val instantiated_circuit =
+                    observed_inst (!circuit_substitutions) circuit_theorem
+                  fun discharge ((term, _), (index, theorem)) =
+                    let
+                      val definition_theorem =
+                        if is_holsmt_xor term then
+                          Conv.REWR_CONV HolSmtTheory.xor_def term
+                        else Thm.REFL term
+                    in (index + 1, Thm.MP theorem definition_theorem) end
+                  val (_, residue_theorem) = List.foldl discharge
+                    (0, instantiated_circuit) definitions
+                in SmtWordGraph.Proved
+                  (Thm.EQ_MP (Thm.SYM blasted) residue_theorem) end
+          end
           fun circuit_path () =
             (profile_event "CPC(bvite_words:circuit)"; legacy ())
           fun compact_path () =
             (profile_event "CPC(bvite_words:compact)";
-             SmtWordGraph.prove_with_node_conversion
+             SmtWordGraph.prove_with_node_conversion_outcome
               (fn term => fp_projection_conversion term
-                handle Conv.UNCHANGED =>
-                  if is_holsmt_xor term then
-                    Conv.REWR_CONV HolSmtTheory.xor_def term
-                  else raise Conv.UNCHANGED) boolean_template
+                handle Conv.UNCHANGED => xor_conversion term)
+              boolean_template
             handle HolSatLib.SAT_cex _ =>
               raise ERR "bv_poly_norm" "Boolean circuit is not valid"
                  | HolSatLib.SAT_satisfiable _ =>
@@ -6880,9 +6948,21 @@ local
             [HolSmtTheory.xor_def] target
             handle Conv.UNCHANGED => Thm.REFL target
           val residue = boolSyntax.rhs (Thm.concl normalized)
-          val residue_theorem = Library.replay_BBLAST_PROVE residue
+          (* The checked blastLib counterexample evaluates the residue
+             after applying the countermodel to its variables. *)
+          val result =
+            SmtWordGraph.Proved (Library.replay_BBLAST_PROVE residue)
+            handle HolSatLib.SAT_cex evaluation =>
+              if boolSyntax.Feq (boolSyntax.rhs (Thm.concl evaluation)) andalso
+                 clean_closed normalized andalso clean_closed evaluation
+              then SmtWordGraph.Refuted
+              else raise ERR "bv_poly_norm"
+                "Boolean-normalized target is not valid"
         in
-          Thm.EQ_MP (Thm.SYM normalized) residue_theorem
+          case result of
+            SmtWordGraph.Refuted => SmtWordGraph.Refuted
+          | SmtWordGraph.Proved theorem => SmtWordGraph.Proved
+              (Thm.EQ_MP (Thm.SYM normalized) theorem)
         end
         handle HolSatLib.SAT_cex _ =>
           raise ERR "bv_poly_norm" "Boolean-normalized target is not valid"
@@ -7029,6 +7109,9 @@ local
           val _ = collect left
           val _ = collect right
           val memo = ref (Redblackmap.mkDict Int.compare)
+          (* Whether a gate of the bits stays outside the atoms: the bits
+             of an operand mk_bbterm recovered as a word with xor bits. *)
+          val has_xor = ref false
           fun abstract term =
             let val id = identity term in
               case Redblackmap.peek (!atoms, id) of
@@ -7038,6 +7121,8 @@ local
                     SOME result => result
                   | NONE =>
                       let
+                        val _ = if is_holsmt_xor term then has_xor := true
+                          else ()
                         val result =
                           if Term.is_comb term then Term.mk_comb
                             (abstract (Term.rator term),
@@ -7053,12 +7138,33 @@ local
           (* The bit values are arbitrary.  Prove only their constructor
              equation, then restore the shared carry circuits by kernel INST. *)
           val schematic = abstract target
-          val theorem = SmtWordGraph.prove schematic
-          val substitutions = List.map
-            (fn (_, (term, variable)) => {redex = variable, residue = term})
-            (Redblackmap.listItems (!atoms))
-        in Thm.INST substitutions theorem end
+          val result =
+            if !has_xor then
+              SmtWordGraph.prove_with_node_conversion_outcome xor_conversion
+                schematic
+            else SmtWordGraph.prove_outcome schematic
+        in
+          case result of
+            SmtWordGraph.Proved theorem =>
+              let
+                val substitutions = List.map (fn (_, (term, variable)) =>
+                  {redex = variable, residue = term})
+                  (Redblackmap.listItems (!atoms))
+              in SmtWordGraph.Proved (Thm.INST substitutions theorem) end
+          | SmtWordGraph.Refuted =>
+              (* The structural index merges equal source variables, and
+                 abstract replaces all their occurrences. Restoring such
+                 atoms is a renaming. Other residues can constrain the
+                 schematic variables' values. *)
+              if List.all (fn (_, (term, _)) => Term.is_var term)
+                   (Redblackmap.listItems (!atoms))
+              then SmtWordGraph.Refuted
+              else raise ERR "bv_poly_norm"
+                "bitblast equality circuit is not valid"
+        end
         handle HolSatLib.SAT_cex _ =>
+          raise ERR "bv_poly_norm" "bitblast equality circuit is not valid"
+             | HolSatLib.SAT_satisfiable _ =>
           raise ERR "bv_poly_norm" "bitblast equality circuit is not valid"
       fun word_arithmetic () = wordsLib.WORD_ARITH_PROVE target
         handle HolSatLib.SAT_cex _ =>
@@ -7094,64 +7200,70 @@ local
               word_circuit_equation target
           else raise ERR "bv_poly_norm" "not a word circuit of this shape"
         end
-    in
-      traced "bitblast_equality_circuit" bitblast_equality_circuit ()
+      val (name, result) =
+      outcome_rung "bitblast_equality_circuit" bitblast_equality_circuit ()
       handle Feedback.HOL_ERR _ =>
-      traced "schematic_one_bit"
+      rung "schematic_one_bit"
         (profile "CPC(rung:word/poly_norm_schematic_one_bit)"
           schematic_one_bit) ()
       handle Feedback.HOL_ERR _ =>
-      traced "schematic_word_constructors"
+      rung "schematic_word_constructors"
         (profile "CPC(rung:word/poly_norm_schematic_word_constructors)"
           schematic_word_constructors) ()
       handle Feedback.HOL_ERR _ =>
-      traced "schematic_bvite"
+      rung "schematic_bvite"
         (profile "CPC(rung:word/poly_norm_schematic_bvite)"
           schematic_bvite) ()
       handle Feedback.HOL_ERR _ =>
-      traced "schematic_word_ring"
+      rung "schematic_word_ring"
         (profile "CPC(rung:word/poly_norm_schematic_word_ring)"
           schematic_word_ring) ()
       handle Feedback.HOL_ERR _ =>
-      traced "word_circuit" (word_circuit (fn word =>
+      rung "word_circuit" (word_circuit (fn word =>
         wordsSyntax.is_word_mul word orelse is_division word)) ()
       handle Feedback.HOL_ERR _ =>
-      traced "schematic_bvite_words"
+      outcome_rung "schematic_bvite_words"
         (profile "CPC(rung:word/poly_norm_schematic_bvite_words)"
           schematic_bvite_words) ()
       handle Feedback.HOL_ERR _ =>
-      traced "word_circuit" (word_circuit wordsSyntax.is_word_extract) ()
+      rung "word_circuit" (word_circuit wordsSyntax.is_word_extract) ()
       handle Feedback.HOL_ERR _ =>
-      traced "schematic_bvcomp"
+      rung "schematic_bvcomp"
         (profile "CPC(rung:word/poly_norm_schematic_bvcomp)"
           schematic_bvcomp) ()
       handle Feedback.HOL_ERR _ =>
-      traced "graph" (profile "CPC(rung:word/poly_norm_graph)"
+      rung "graph" (profile "CPC(rung:word/poly_norm_graph)"
         diagnosed_graph) ()
       handle Feedback.HOL_ERR _ =>
-      traced "boolean_word"
+      outcome_rung "boolean_word"
         (profile "CPC(rung:word/poly_norm_boolean_word)"
           boolean_word_normalization) ()
       handle Feedback.HOL_ERR _ =>
-      traced "bitblast_equivalence"
+      rung "bitblast_equivalence"
         (profile "CPC(rung:word/bitblast_equivalence)"
           bitblast_equivalence) ()
       handle Feedback.HOL_ERR _ =>
-      traced "arith" (profile "CPC(rung:word/poly_norm_arith)"
+      rung "arith" (profile "CPC(rung:word/poly_norm_arith)"
         word_arithmetic) ()
       handle Feedback.HOL_ERR _ =>
-      traced "boolean_cases"
+      rung "boolean_cases"
         (profile "CPC(rung:word/poly_norm_boolean_cases)"
           boolean_cases) ()
       handle Feedback.HOL_ERR _ =>
-        profile "CPC(rung:word/poly_norm_full_simp)" Tactical.TAC_PROOF
+      ("full_simp", SmtWordGraph.Proved
+        (profile "CPC(rung:word/poly_norm_full_simp)" Tactical.TAC_PROOF
           (([], target),
-          Tactical.THEN
-            (bossLib.FULL_SIMP_TAC
-               (simpLib.++ (simpLib.++ (simpLib.++
-                 (bossLib.list_ss, boolSimps.COND_elim_ss), wordsLib.WORD_ss),
-                wordsLib.WORD_BIT_EQ_ss)) [boolTheory.EQ_SYM_EQ],
-             tautLib.TAUT_TAC))
+           Tactical.THEN
+             (bossLib.FULL_SIMP_TAC
+                (simpLib.++ (simpLib.++ (simpLib.++
+                  (bossLib.list_ss, boolSimps.COND_elim_ss), wordsLib.WORD_ss),
+                 wordsLib.WORD_BIT_EQ_ss)) [boolTheory.EQ_SYM_EQ],
+              tautLib.TAUT_TAC))))
+    in
+      case result of
+        SmtWordGraph.Proved theorem => theorem
+      | SmtWordGraph.Refuted =>
+          raise ERR "bv_poly_norm" (name ^ " refuted the target")
     end
 
   fun replay_bv_bitwise_slicing args =

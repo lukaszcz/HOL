@@ -23756,6 +23756,49 @@ in
   check_oracle_tags "shared bitblast equality" theorem
 end
 
+(* cvc5's bv_bitblast_step for a word equality whose left word mk_bbterm
+   recovers as a word_xor and whose bits are HolSmt$xor gates of the
+   operands' bits.  The equality circuit rung gives HolSmt$xor its
+   meaning before the SAT stage, and proves the step. *)
+fun cpc_bitblast_equality_exclusive_or_success () =
+let
+  val text =
+    "(declare-const x (_ BitVec 4)) (declare-const y (_ BitVec 4)) \
+    \(declare-const u (_ BitVec 4)) (define @t6 () (@bit 1 u)) (define @t7 () \
+    \(@bit 2 u)) (define @t10 () (@bit 0 u)) (define @t11 () (xor @t10 \
+    \false)) (define @t12 () (and @t11 false)) (define @t13 () (and @t10 \
+    \false)) (define @t14 () (or @t13 @t12)) (define @t15 () (xor @t6 true)) \
+    \(define @t16 () (and @t15 @t14)) (define @t17 () (and @t6 true)) (define \
+    \@t18 () (or @t17 @t16)) (define @t19 () (xor @t7 false)) (define @t20 () \
+    \(and @t19 @t18)) (define @t21 () (and @t7 false)) (define @t22 () (or \
+    \@t21 @t20)) (define @t23 () (@bit 3 u)) (define @t24 () (xor @t23 \
+    \false)) (define @t25 () (xor @t24 @t22)) (define @t26 () (@bit 3 y)) \
+    \(define @t27 () (@bit 3 x)) (define @t28 () (xor @t27 @t26)) (define \
+    \@t29 () (= @t28 @t25)) (define @t30 () (xor @t19 @t18)) (define @t31 () \
+    \(@bit 2 y)) (define @t32 () (@bit 2 x)) (define @t33 () (xor @t32 @t31)) \
+    \(define @t34 () (= @t33 @t30)) (define @t35 () (xor @t15 @t14)) (define \
+    \@t36 () (@bit 1 y)) (define @t37 () (@bit 1 x)) (define @t38 () (xor \
+    \@t37 @t36)) (define @t39 () (= @t38 @t35)) (define @t40 () (xor @t11 \
+    \false)) (define @t41 () (@bit 0 y)) (define @t42 () (@bit 0 x)) (define \
+    \@t43 () (xor @t42 @t41)) (define @t44 () (= @t43 @t40)) (define @t45 () \
+    \(and @t44 @t39 @t34 @t29)) (define @t46 () (@from_bools @t40 @t35 @t30 \
+    \@t25)) (define @t47 () (@from_bools @t43 @t38 @t33 @t28)) (step @p42 \
+    \:rule bv_bitblast_step :args ((= (= @t47 @t46) @t45)))"
+  val proof = parse_cpc_proof_string ("(" ^ text ^ ")")
+  val target = case CPC_Proof.proof_commands proof of
+      [CPC_Proof.STEP {args = [{term, ...}], ...}] => term
+    | _ => die "exclusive or equality text is not one step"
+  val _ = Profile.reset_all ()
+  val theorem = CPC_ProofReplay.replay_root_for_test proof
+in
+  assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
+    "exclusive or equality replay changed the step's equation");
+  check_oracle_tags "exclusive or equality" theorem;
+  (* the ladder's first rung has no profile entry; the second has one *)
+  assert (profile_count "CPC(rung:word/poly_norm_schematic_one_bit)" = 0,
+    "exclusive or equality left the equality circuit rung")
+end
+
 (* cvc5's bv_bitblast_step for a 256-bit bvadd of a literal: a ripple-carry
    adder over @bit projections.  Blasting x + 31w bit by bit re-derives the
    carry chain from bit 0 for every bit, which took about 30 s of CPU. *)
@@ -23787,6 +23830,105 @@ in
   assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
     "wide adder bitblast replay changed the adder equation");
   check_oracle_tags "wide adder bitblast" theorem
+end
+
+fun cpc_bitblast_equality_refuted () =
+let
+  val independent_bits =
+    ``((x:word2) = y) <=> (x ' 1 <=> ~(y ' 1)) /\ (x ' 0 <=> y ' 0)``
+  val renamed_atom =
+    ``(((if b then 1w else 0w):word1) = 0w) <=> (b /\ (q \/ ~q))``
+  fun check target =
+    let
+      val _ = Profile.reset_all ()
+      val diagnostic =
+        (ignore (CPC_ProofReplay.replay_bv_poly_norm_for_test [target]); "")
+        handle Feedback.HOL_ERR error => Feedback.message_of error
+    in
+      assert (diagnostic = "bitblast_equality_circuit refuted the target",
+        "an exact word equality countermodel did not settle the first rung");
+      assert (profile_count "CPC(rung:word/poly_norm_schematic_one_bit)" = 0,
+        "the ladder continued after refuting the bitblast equality")
+    end
+in
+  List.app check [independent_bits, renamed_atom]
+end
+
+(* The first rung abstracts ~b, but b also occurs directly in the target.
+   A model of the schematic can give them the same value. *)
+fun cpc_bitblast_equality_dependent_atom_success () =
+let
+  val target =
+    ``(((if ~b then 1w else 0w):word1) = 0w) <=> (b /\ (q \/ ~q))``
+  val _ = Profile.reset_all ()
+  val theorem = CPC_ProofReplay.replay_bv_poly_norm_for_test [target]
+in
+  assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
+    "the replay changed the equality with a dependent atom");
+  check_oracle_tags "bitblast equality with a dependent atom" theorem;
+  assert (profile_count "CPC(rung:word/poly_norm_schematic_one_bit)" = 1,
+    "a schematic countermodel ended the ladder for a valid target")
+end
+
+fun cpc_word_boolean_circuit_copied_leaf_success () =
+let
+  val word = ``x:word2``
+  fun bit () = wordsSyntax.mk_index (word, numSyntax.zero_tm)
+  val first = bit ()
+  val second = bit ()
+  val _ = assert (not (Portable.pointer_eq (first, second)),
+    "the copied bits share a term object")
+  (* The literal projection gives the legacy normalization work to do. *)
+  val target = boolSyntax.mk_conj
+    (boolSyntax.mk_eq (first, second), ``(0w:word2) ' 0 <=> F``)
+  val _ = Profile.reset_all ()
+  val theorem = CPC_ProofReplay.replay_bv_poly_norm_for_test [target]
+in
+  assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
+    "the replay changed the equality of copied bits");
+  check_oracle_tags "word circuit equality of copied bits" theorem;
+  assert (profile_count "CPC(bvite_words:circuit)" = 1 andalso
+          profile_count "CPC(bvite_words:compact)" = 0,
+    "the Boolean circuit failed to prove the equality of copied bits")
+end
+
+fun cpc_word_boolean_circuit_refuted () =
+let
+  val compact = ``((x:word2) ' 0) <=> ~((x:word2) ' 1)``
+  val legacy = boolSyntax.mk_conj (compact, ``(0w:word2) ' 0 <=> F``)
+  fun check (target, compact_calls) =
+    let
+      val _ = Profile.reset_all ()
+      val diagnostic =
+        (ignore (CPC_ProofReplay.replay_bv_poly_norm_for_test [target]); "")
+        handle Feedback.HOL_ERR error => Feedback.message_of error
+    in
+      assert (diagnostic = "schematic_bvite_words refuted the target",
+        "the Boolean circuit failed to refute distinct bits");
+      assert (profile_count "CPC(bvite_words:circuit)" = 1 andalso
+              profile_count "CPC(bvite_words:compact)" = compact_calls andalso
+              profile_count "CPC(rung:word/poly_norm_graph)" = 0,
+        "the Boolean circuit refutation took an unexpected route")
+    end
+in
+  List.app check [(legacy, 0), (compact, 1)]
+end
+
+fun cpc_boolean_word_refuted () =
+let
+  (* The earlier Boolean circuits treat the numeric equality as an atom. *)
+  val target = ``w2n (x:word2) = 0``
+  val _ = Profile.reset_all ()
+  val diagnostic =
+    (ignore (CPC_ProofReplay.replay_bv_poly_norm_for_test [target]); "")
+    handle Feedback.HOL_ERR error => Feedback.message_of error
+in
+  assert (diagnostic = "boolean_word refuted the target",
+    "Boolean word normalization failed to refute the target");
+  assert (profile_count "CPC(rung:word/bitblast_equivalence)" = 0 andalso
+          profile_count "CPC(rung:word/poly_norm_arith)" = 0 andalso
+          profile_count "CPC(rung:word/poly_norm_full_simp)" = 0,
+    "the ladder continued after Boolean word normalization refuted the target")
 end
 
 (* cvc5 1.3.4's bit-blasting of products and divisions, copied from its
@@ -37771,6 +37913,88 @@ let
   val _ = check_oracle_tags "Boolean circuit retry" retry
 in () end
 
+fun word_graph_refutation_success () =
+let
+  val cap = SmtResource.max_bv_replay_term_nodes
+  val context = SmtWordGraph.new_context ()
+  fun run prove retained statement =
+    let
+      val graph = G.new ()
+      val scope = G.root_scope graph
+      val _ = List.app (fn term => ignore (G.retain_source graph scope term))
+        retained
+      val source = #node (G.import graph scope cap statement)
+      val plan = C.graph_conversion graph scope false (fn _ => NONE) source
+    in prove context graph scope plan end
+  val outcome = run SmtWordGraph.prove_discovered_outcome_in
+  fun refuted description result =
+    case result of SmtWordGraph.Refuted => ()
+      | SmtWordGraph.Proved _ => die (description ^ " was proved")
+  fun declined description action =
+    case Exn.capture action () of
+      Exn.Exn (HolSatLib.SAT_satisfiable ()) => ()
+    | Exn.Exn exn => raise exn
+    | Exn.Res _ => die (description ^ " did not decline")
+
+  val _ = refuted "Boolean contradiction" (outcome [] ``p /\ ~p``)
+  val _ = refuted "False constant" (outcome [] boolSyntax.F)
+  val _ = refuted "Word equality" (SmtWordGraph.prove_outcome
+    ``(refutation_word:word2) = 0w``)
+  val _ = refuted "Distinct bits of one word" (outcome []
+    ``((refutation_word:word2) ' 0) = (refutation_word ' 1)``)
+  fun xor_conversion term = Conv.REWR_CONV HolSmtTheory.xor_def term
+    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+  val _ = refuted "Checked xor conversion"
+    (SmtWordGraph.prove_with_node_conversion_outcome
+      xor_conversion ``HolSmt$xor p p``)
+
+  val word = ``refutation_word:word2``
+  fun bit () = wordsSyntax.mk_index (word,numSyntax.zero_tm)
+  val first = bit ()
+  val second = bit ()
+  val _ = assert (not (Portable.pointer_eq (first,second)),
+    "copied bits share a source pointer")
+  val copied = boolSyntax.mk_eq (first,second)
+  val _ = case outcome [] copied of
+      SmtWordGraph.Refuted => die "pointer-distinct copies were refuted"
+    | SmtWordGraph.Proved theorem =>
+        (assert_concl_alpha ("copied word bits",theorem,copied);
+         assert_no_hyps ("copied word bits",theorem);
+         check_oracle_tags "copied word bits" theorem)
+  val _ = declined "Opaque bit alias" (fn () => outcome [first] copied)
+  val _ = declined "Scoped bit alias" (fn () =>
+    let
+      val graph = G.new ()
+      val scope = G.root_scope graph
+      val child = G.new_scope graph scope []
+      fun import frame term = #node (G.import graph frame cap term)
+      val partial = import scope (Term.rator copied)
+      val source = G.application graph scope (partial,import child second)
+      val hole = Term.genvar Type.bool
+      val schema = C.checked_graph_schema graph scope
+        {theorem=Thm.REFL hole,holes=[hole],operands=[source],
+         template_limit=cap}
+      val plan = C.graph_schema_leaf graph scope
+        {schema=schema,observe=fn () => ()}
+    in SmtWordGraph.prove_discovered_outcome_in context graph scope plan end)
+  val _ = declined "Dependent leaf" (fn () => outcome []
+    ``((refutation_word:word2) = 0w) ==> ~(refutation_word ' 0)``)
+  val _ = declined "Polymorphic dimension" (fn () => outcome []
+    ``(refutation_word:'a word) ' 0``)
+  val _ = declined "Out-of-range index" (fn () => outcome []
+    ``(refutation_word:word2) ' 2``)
+  val other_zero = Term.mk_comb (numSyntax.numeral_tm,numSyntax.alt_zero_tm)
+  val other_bit = wordsSyntax.mk_index (word,other_zero)
+  val _ = declined "Noncanonical index alias" (fn () =>
+    outcome [] (boolSyntax.mk_eq (first,other_bit)))
+  val _ = declined "Legacy proof" (fn () =>
+    run SmtWordGraph.prove_discovered_in [] ``p /\ ~p``)
+  val _ = declined "Completion observer SAT exception" (fn () =>
+    SmtSkeletonProve.with_sat_observers NONE
+      (SOME (fn _ => raise HolSatLib.SAT_satisfiable ()))
+      (outcome []) copied)
+in () end
+
 fun word_graph_discovery_invariants_success () =
 let
   val cap = SmtResource.max_bv_replay_term_nodes
@@ -40282,6 +40506,7 @@ let
      ("word_graph_wide_bitwise_success", word_graph_wide_bitwise_success),
      ("word_graph_boolean_circuit_success",
        word_graph_boolean_circuit_success),
+    ("word_graph_refutation_success", word_graph_refutation_success),
     ("word_graph_discovery_invariants_success",
       word_graph_discovery_invariants_success),
     ("cpc_reglan_native_aggregate_focused_success",
@@ -41156,6 +41381,15 @@ let
       replay_polynomial_normal_form_success),
     ("cpc_shared_bitblast_equality_success",
       cpc_shared_bitblast_equality_success),
+    ("cpc_bitblast_equality_exclusive_or_success",
+      cpc_bitblast_equality_exclusive_or_success),
+    ("cpc_bitblast_equality_refuted", cpc_bitblast_equality_refuted),
+    ("cpc_bitblast_equality_dependent_atom_success",
+      cpc_bitblast_equality_dependent_atom_success),
+    ("cpc_word_boolean_circuit_copied_leaf_success",
+      cpc_word_boolean_circuit_copied_leaf_success),
+    ("cpc_word_boolean_circuit_refuted", cpc_word_boolean_circuit_refuted),
+    ("cpc_boolean_word_refuted", cpc_boolean_word_refuted),
     ("cpc_wide_adder_bitblast_success",
       cpc_wide_adder_bitblast_success),
     ("cpc_word_circuit_bitblast_success",

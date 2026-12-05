@@ -12,6 +12,9 @@ struct
 
   val term_maximum = SmtResource.max_bv_replay_term_nodes
 
+  datatype outcome = Proved of thm | Refuted
+  exception CheckedRefutation
+
   type metrics =
     {visited_nodes : int,
      normalized_nodes : int,
@@ -2056,25 +2059,97 @@ struct
       val _ = Library.check_oracle_tags "SmtWordGraph" "realize_local" theorem
     in theorem end
 
+  local
+    val type_operator = #Tyop o Type.dest_thy_typeid o Type.mk_thy_type
+    val one = type_operator {Thy="one",Tyop="one",Args=[]}
+    val bit0 = type_operator {Thy="fcp",Tyop="bit0",Args=[Type.alpha]}
+    val bit1 = type_operator {Thy="fcp",Tyop="bit1",Args=[Type.alpha]}
+  in
+  fun concrete_width dimension =
+    case Lib.total Type.dest_thy_typeid dimension of
+      SOME {Tyop,Args=[],...} => if Tyop=one then SOME Arbnum.one else NONE
+    | SOME {Tyop,Args=[inner],...} =>
+        if Tyop=bit0 then Option.map Arbnum.times2 (concrete_width inner)
+        else if Tyop=bit1 then
+          Option.map (Arbnum.plus1 o Arbnum.times2) (concrete_width inner)
+        else NONE
+    | _ => NONE
+  end
+
+  fun independent_leaf term =
+    if Term.is_var term then Term.type_of term = Type.bool
+    else case Lib.total wordsSyntax.dest_index term of
+      SOME (word,index) => Term.is_var word andalso
+        (case (concrete_width (wordsSyntax.dim_of word),
+               Lib.total numSyntax.dest_numeral index) of
+           (SOME width,SOME n) => Arbnum.< (n,width) andalso
+             Term.term_eq index (numSyntax.mk_numeral n)
+         | _ => false)
+    | NONE => false
+    handle Feedback.HOL_ERR _ => false
+
+  val independent_leaves = List.all independent_leaf
+
+  (* Canonical root applications over rigid variables and canonical
+     numerals are interned structurally. Each distinct bit name selects a
+     distinct position of a word variable. FCP_BETA lets these positions
+     take arbitrary values, together with the Boolean variables. *)
+  fun exact_boolean_frontier graph gate result =
+    let
+      val root = G.root_scope graph
+      fun numeral node = case G.view graph node of
+          G.Constant _ => true
+        | G.Application (operator,operand) =>
+            G.node_scope graph node = root andalso
+            (case G.view graph operator of G.Constant _ => numeral operand
+              | _ => false)
+        | _ => false
+      fun leaf node = case G.view graph node of
+          G.Variable (G.RigidSource,term) => Term.type_of term = Type.bool
+        | G.Application (partial,index) =>
+            G.node_scope graph node = root andalso
+            G.node_scope graph partial = root andalso
+            (case G.view graph partial of
+               G.Application (head,word) =>
+                 (case (G.view graph head,G.view graph word) of
+                    (G.Constant _,G.Variable (G.RigidSource,_)) =>
+                      numeral index andalso
+                      independent_leaf (G.representative graph node)
+                  | _ => false)
+             | _ => false)
+        | _ => false
+      fun visit [] _ = true
+        | visit (node :: rest) seen =
+            let val id = G.node_id node in
+              if Redblackset.member (seen,id) then visit rest seen
+              else
+                let val seen = Redblackset.add (seen,id) in
+                  case gate node of
+                    SOME (_,operands) => visit (operands @ rest) seen
+                  | NONE => leaf node andalso visit rest seen
+                end
+            end
+    in visit [result] (Redblackset.empty Int.compare) end
+
   (* SAT sees only Boolean constructors over compact block names. Word
      operands, their definitions and any realized Hyp never enter a matcher,
      simplifier or SAT-template substitution. Close SAT and word proofs
      together, THEN realize the original statement once. *)
-  fun prove_discovered_in (context : context) graph scope plan =
+  fun prove_discovered_using_in refute (context : context) graph scope plan =
     let
       fun phase name action = Profile.profile_with_exn_name
         ("word-graph/prove/" ^ name) action
       val _ = #refresh_caches context ()
       val source = C.graph_source plan
       val result = C.graph_result plan
-      fun boolean node =
+      fun gate node =
         case SmtBooleanGraph.bounded_gate_application graph node of
-          NONE => false
-        | SOME (term,args) =>
+          NONE => NONE
+        | application as SOME (term,args) =>
             let val arity = length args
                 fun named constant n = arity=n andalso
                   Term.same_const term constant
-            in named boolSyntax.T 0 orelse named boolSyntax.F 0 orelse
+            in if named boolSyntax.T 0 orelse named boolSyntax.F 0 orelse
               named boolSyntax.negation 1 orelse
               named boolSyntax.conjunction 2 orelse
               named boolSyntax.disjunction 2 orelse
@@ -2082,9 +2157,10 @@ struct
               (named boolSyntax.equality 2 andalso
                G.type_of graph (hd args)=Type.bool) orelse
               (named boolSyntax.conditional 3 andalso
-               G.type_of graph node=Type.bool) end
+               G.type_of graph node=Type.bool) then application else NONE end
       val gates = phase "gates"
-        (fn () => List.filter boolean (G.reachable graph [result])) ()
+        (fn () => List.filter (Option.isSome o gate)
+          (G.reachable graph [result])) ()
       val block = phase "prepare" (fn () =>
         P.freeze_with_conversions graph
           {scope=scope,roots=C.graph_roots plan,sources=[],closed_facts=[],
@@ -2120,9 +2196,15 @@ struct
           val measure = SmtResource.profile_phase
             "skeleton/sat-target-measure" SmtSkeletonProve.term_measure target
           val _ = SmtSkeletonProve.observe_sat_target target
+          (* Gate equations determine the output for every leaf valuation.
+             The normalization recipe uses closed equalities, so an exact
+             model of this output also falsifies the source. *)
+          fun on_model _ =
+            if refute andalso exact_boolean_frontier graph gate result then
+              raise CheckedRefutation else ()
           fun prove () = SmtSkeletonProve.cached_sat_proof
             (#sat_context context) target (#dag_nodes measure)
-            (fn () => SmtCircuitSat.prove_cnf (cnf,output))
+            (fn () => SmtCircuitSat.prove_cnf_on_model on_model (cnf,output))
           fun timed () = SmtResource.profile_phase
             "skeleton/sat-search+checking" prove ()
           val law = phase "sat" (fn () =>
@@ -2149,7 +2231,20 @@ struct
           | _ => raise Fail "word graph SAT transport") [conversion,proof]) ()
     in phase "realize" (P.realize block source) proof end
 
-  fun prove_graph_using_in (context : context) node_conversion target =
+  fun prove_discovered_in context graph scope plan =
+    prove_discovered_using_in false context graph scope plan
+
+  fun prove_discovered_outcome_in context graph scope plan =
+    Proved (prove_discovered_using_in true context graph scope plan)
+    handle CheckedRefutation => Refuted
+
+  fun prove_refutable_discovered_in context graph scope plan =
+    case prove_discovered_outcome_in context graph scope plan of
+      Proved theorem => theorem
+    | Refuted => raise CheckedRefutation
+
+  fun prove_graph_using_in prove_discovered (context : context)
+      node_conversion target =
     let
       val graph = G.new ()
       val scope = G.root_scope graph
@@ -2174,20 +2269,22 @@ struct
       val canonical_frontiers =
         Portable.pointer_eq (node_conversion,unchanged_node) andalso
         not (Library.no_fastpath ())
-      val (plan,_) = discover_using_in canonical_frontiers context true admission
+      val (plan,_) = discover_using_in canonical_frontiers context true
+        admission
         {callback_failed= #callback_failed conversions,
          word_conversion= #word_conversion conversions,
          bit_conversion= #bit_conversion conversions,node_conversion=reflexive}
         NONE graph scope source
     in SmtSkeletonProve.exact_conclusion target
-      (prove_discovered_in context graph scope plan) end
+      (prove_discovered context graph scope plan) end
 
   (* Retain the cheap completed-schema route for shallow word identities.
      The whole schema proof (word lowering AND SAT) closes on holes. Its
      typed root law is itself the complete compact proof, so no unused
      operand-interior definitions need to be assembled. The callers check
      the target's DAG size before selecting this proof path. *)
-  fun prove_using_in (context : context) node_conversion target =
+  fun prove_using_in prove_discovered (context : context)
+      node_conversion target =
     let
       val _ = #refresh_caches context ()
       val context = proof_context context
@@ -2269,13 +2366,15 @@ struct
              | HolSatLib.SAT_satisfiable _ => NONE
              | WidePrefix => NONE
     in case root_schema () of SOME theorem => theorem
-      | NONE => prove_graph_using_in context node_conversion target end
+      | NONE =>
+          prove_graph_using_in prove_discovered context node_conversion target
+    end
 
 
   (* Normalize a shared finite-word circuit once, retaining shared operator
      projection proofs, then replay a checked SAT certificate for its Boolean
      graph.  No theory atom is assumed true by the propositional stage. *)
-  fun prove_in (context : context) target =
+  fun prove_using_context prove_discovered (context : context) target =
     let
       val _ = #refresh_caches context ()
       val source_maximum = SmtResource.max_bv_replay_term_nodes
@@ -2289,7 +2388,8 @@ struct
       (* Reflexivity belongs to this decision procedure, not to the word
          conversion's representation contract.  Check it both before word
          expansion and on reflexive equalities introduced by that expansion. *)
-      fun full_circuit () = prove_using_in context unchanged_node shared
+      fun full_circuit () =
+        prove_using_in prove_discovered context unchanged_node shared
       val result =
         SmtResource.profile_phase "word-graph-Boolean-congruence"
           (SmtSkeletonProve.congruence_prove_in (#sat_context context)) shared
@@ -2300,16 +2400,30 @@ struct
       Thm.EQ_MP (Thm.SYM share_thm) result
     end
 
-  fun prove_with_node_conversion node_conversion target =
+  val prove_in = prove_using_context prove_discovered_in
+
+  fun prove_with_conversion prove_discovered node_conversion target =
     let
       val input = SmtResource.dag_nodes_up_to maximum target
       val _ = SmtResource.check_limit "word-graph-input" maximum input
     in
-      prove_using_in (schema_sharing_context (new_context ()))
+      prove_using_in prove_discovered (schema_sharing_context (new_context ()))
         node_conversion target
     end
 
+  val prove_with_node_conversion = prove_with_conversion prove_discovered_in
+
+  fun prove_with_node_conversion_outcome node_conversion target =
+    Proved (prove_with_conversion prove_refutable_discovered_in
+      node_conversion target)
+    handle CheckedRefutation => Refuted
+
   fun prove target =
     prove_in (schema_sharing_context (new_context ())) target
+
+  fun prove_outcome target =
+    Proved (prove_using_context prove_refutable_discovered_in
+      (schema_sharing_context (new_context ())) target)
+    handle CheckedRefutation => Refuted
 
 end
