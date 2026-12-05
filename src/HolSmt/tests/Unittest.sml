@@ -13522,9 +13522,10 @@ let
     "(define @x () (@var \"x\" Option_Int)) \
     \(define @y () (@var \"y\" Int)) \
     \(define @q () (forall (@list @x) (select v0 @x))) "
-  val option_right =
-    "(and (select v0 ctor_Option_Int_NONE) \
-    \(forall (@list @y) (select v0 (ctor_Option_Int_SOME @y))))"
+  val option_none = "(select v0 ctor_Option_Int_NONE)"
+  fun option_branch body = "(forall (@list @y) " ^ body ^ ")"
+  val option_some = option_branch "(select v0 (ctor_Option_Int_SOME @y))"
+  fun both first second = "(and " ^ first ^ " " ^ second ^ ")"
   fun replay goal prefix right =
     let
       val (translation, _) =
@@ -13546,7 +13547,14 @@ let
       check_oracle_tags "quantified datatype split" theorem
     end
 in
-  check option_target option_prefix option_right;
+  check option_target option_prefix (both option_none option_some);
+  check ``(!x:int option. P x) = ((!y. P (SOME y)) /\ P NONE)``
+    option_prefix (both option_some option_none);
+  assert ((ignore (replay option_target option_prefix
+      (both option_none (option_branch option_none))); false)
+    handle Feedback.HOL_ERR error => Feedback.message_of error =
+      "CPC step @p (rule quant-dt-split) failed: NO_TAC",
+    "quantified datatype split changed the backward matcher failure");
   check
     ``(!x:bool+int. !z:int. P x z) =
       ((!z b. P (INL b) z) /\ (!z i. P (INR i) z))``

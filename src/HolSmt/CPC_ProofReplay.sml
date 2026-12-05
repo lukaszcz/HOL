@@ -8055,10 +8055,11 @@ local
       (* A nullary constructor's body may itself be a conjunction. *)
       val cases = Drule.CONJ_LIST (List.length constructors)
         (Thm.ASSUME right)
+      val accept_left = Tactic.MATCH_ACCEPT_TAC (Thm.ASSUME left)
       val forward = Thm.DISCH left
         (Drule.LIST_CONJ (List.map
           (fn branch => Tactical.TAC_PROOF (([left], Thm.concl branch),
-            Tactic.MATCH_ACCEPT_TAC (Thm.ASSUME left))) cases))
+            accept_left)) cases))
       val backward = Thm.DISCH right
         (Tactical.TAC_PROOF (([right], left),
           Tactical.THEN
