@@ -75,6 +75,39 @@ fun isSuccess s = Process.isSuccess s
 *)
 
 local
+fun make_solver_tmp () =
+    let val base = OS.FileSys.tmpName ()
+        val dir = base ^ ".d"
+    in (Posix.FileSys.mkdir (dir,Posix.FileSys.S.irwxu); (base,dir))
+       handle e => (dimacsTools.clean_files [base]; Exn.reraise e)
+    end
+
+fun remove_solver_tmp (base,dir) =
+    let
+      fun drain retries =
+        (dimacsTools.clean_files
+           (map (fn file => OS.Path.concat (dir,file)) (Portable.listDir dir));
+         OS.FileSys.rmDir dir
+         handle e as OS.SysErr (_,SOME code) =>
+           (* A create already in progress when the group was killed can
+              complete after the directory was read. *)
+           if code = Posix.Error.notempty andalso retries > 0
+           then drain (retries-1) else raise e)
+    in dimacsTools.with_cleanup (fn () => dimacsTools.clean_files [base])
+         drain 2
+    end
+
+fun run_minisat command =
+    let
+      fun quote s = "'" ^ String.translate
+        (fn #"'" => "'\\''" | c => str c) s ^ "'"
+      val cleaned = ref (Exn.Res ())
+      val status = Portable.bracket make_solver_tmp
+        (fn tmp => cleaned := Exn.capture remove_solver_tmp tmp)
+        (fn (_,dir) =>
+          SatProcess.system ("export TMPDIR=" ^ quote dir ^ "; " ^ command))
+    in Exn.release (!cleaned); status end
+
 fun invoke_sat parse sat_solver infile =
  let
    val (name,executable,notime_run,only_true,failure_string,start_string,
@@ -85,7 +118,8 @@ fun invoke_sat parse sat_solver infile =
         getSolverEnd sat_solver)
    val outfile    = infile ^ "." ^ name
    val run_cmd    = notime_run executable (infile,outfile)
-   val code       = SatProcess.system run_cmd
+   val code       = if Systeml.isUnix andalso name = getSolverName minisatp
+                    then run_minisat run_cmd else SatProcess.system run_cmd
    val _          = if isSuccess code orelse
                        (name="minisat" orelse name="minisatp")
                     then () (* minisat returns non-std exit code on success *)

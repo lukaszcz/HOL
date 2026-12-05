@@ -164,6 +164,45 @@ local
     callback_case NONE "UNSAT\n" (SOME error) NONE GEN_SAT (raised error)
   val _ = control "SAT callback failures remove all owned solver files"
     (fn () => List.all failed [primary, Interrupt, Timeout.TIMEOUT duration])
+  val _ = if not Systeml.isUnix then () else
+    control "interrupted MiniSat removes its scratch directory" (fn () =>
+      let
+        val base = OS.FileSys.tmpName ()
+        val (partial,ready,fallback) =
+          (base ^ ".partial",base ^ ".ready",base ^ ".scratch")
+        fun sh s = "'" ^ String.translate
+          (fn #"'" => "'\\''" | c => str c) s ^ "'"
+        val inherited = sh (getOpt (OS.Process.getEnv "TMPDIR",""))
+        fun run _ _ = String.concat
+          ["if [ \"${TMPDIR-}\" = ",inherited," ]; then scratch=",sh fallback,
+           "; else scratch=\"$TMPDIR/proof\"; fi\n",
+           ": > \"$scratch\" && printf %s \"$scratch\" > ",sh partial,
+           " && mv ",sh partial," ",sh ready," && exec sleep 30"]
+        val backend = named_solver (getSolverName minisatp) run NONE
+        val conf = set_solver backend (set_term ``~(p /\ q)`` base_config)
+        fun await 0 = false
+          | await n = exists ready orelse
+              (OS.Process.sleep (Time.fromMilliseconds 10); await (n-1))
+        fun interrupted () =
+          Thread_Attributes.with_attributes
+            Thread_Attributes.private_interrupts (fn _ =>
+              let val target = Thread.self ()
+                  val _ = Thread.fork (fn () =>
+                    if await 2000 then Thread.interrupt target else (), [])
+              in raised Interrupt (Exn.capture GEN_SAT conf) end)
+      in
+        dimacsTools.with_cleanup
+          (fn () => dimacsTools.clean_files [base,partial,ready,fallback])
+          (fn () =>
+            if not (interrupted ()) orelse not (exists ready) then false
+            else
+              let val stream = TextIO.openIn ready
+                  val scratch = dimacsTools.with_cleanup
+                    (fn () => TextIO.closeIn stream) TextIO.inputAll stream
+              in scratch <> fallback andalso not (exists scratch) andalso
+                 not (exists (OS.Path.dir scratch)) end) ()
+      end)
+
   val _ = control "SAT postprocessor failures remove all owned solver files"
     (fn () => List.all (fn error =>
       callback_case NONE "UNSAT\n" NONE (SOME error) GEN_SAT (raised error))
@@ -1145,8 +1184,7 @@ local
 
   val _ = control "ordinary false obligations are never certified"
     (fn () => List.all (fn bytes => with_trace bytes (fn conf =>
-      let val th = GEN_SAT (set_term ``p /\ q`` conf)
-      in not (concl th ~~ ``~(p /\ q)``) andalso null (hyp th) end
+      (GEN_SAT (set_term ``p /\ q`` conf); false)
       handle HOL_ERR _ => true | Domain => true | Subscript => true
            | SAT_cex _ => true))
       [[2,0,0], roots, roots @ forward, roots @ backward])

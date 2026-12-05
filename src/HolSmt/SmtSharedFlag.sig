@@ -16,6 +16,15 @@ sig
      gone from the next time another thread enters or leaves. *)
   val with_setting : setting -> ('a -> 'b) -> 'a -> 'b
 
+  (* A lock held by one thread at a time. *)
+  type lock
+  val new_lock : string -> lock
+
+  (* [with_lock l f x] is [f x] holding [l]; a thread already holding [l]
+     just runs [f x].  Waiting for [l] can be interrupted, and a thread
+     killed while holding it loses it to the next waiter within 50 ms. *)
+  val with_lock : lock -> ('a -> 'b) -> 'a -> 'b
+
   (* Feedback.emit_MESG and Feedback.emit_WARNING off *)
   val quiet_messages : setting
   val quiet_warnings : setting
