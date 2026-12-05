@@ -31004,6 +31004,22 @@ fun opaque_padding n =
       | pad k t = pad (k - 1) (Term.mk_comb (f, t))
   in pad n (Term.mk_var ("pad_x", Type.alpha)) end
 
+fun z3_shared_unconstrained_arithmetic_success () =
+  let
+    val x = ``omega_x:int``
+    val w = ``omega_w:int``
+    val y = ``omega_y:int``
+    val p = ``omega_p:bool``
+    val sum = funpow 13 (fn term => intSyntax.mk_plus (term, term)) x
+    val target = boolSyntax.mk_imp (intSyntax.mk_leq (sum,w),
+      boolSyntax.mk_eq (boolSyntax.mk_cond (p,y,y),y))
+    val theorem = Z3_ProofReplay.arith_prove_for_test target
+  in
+    assert_concl_alpha ("shared unconstrained arithmetic", theorem, target);
+    assert_no_hyps ("shared unconstrained arithmetic", theorem);
+    check_oracle_tags "shared unconstrained arithmetic" theorem
+  end
+
 fun arith_linear_splits_small_targets_only_success () =
 let
   (* Three independent conditionals around an unprovable inequality.
@@ -42143,6 +42159,8 @@ let
       cpc_arith_geq_tighten_conditional_success),
     ("symbolic_power_avoids_nla_route_success",
       symbolic_power_avoids_nla_route_success),
+    ("z3_shared_unconstrained_arithmetic_success",
+      z3_shared_unconstrained_arithmetic_success),
     ("arith_linear_splits_small_targets_only_success",
       arith_linear_splits_small_targets_only_success),
     ("cpc_arith_mult_relation_replay_success",

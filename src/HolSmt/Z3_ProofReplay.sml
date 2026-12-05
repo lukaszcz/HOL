@@ -1989,15 +1989,75 @@ local
             RealField.REAL_ARITH_TAC goal
         else
           profile ("arith-linear(" ^ rung ^ ")(int)") intLib.ARITH_TAC goal
+      (* With no arithmetic assumptions, either sign of an inequality
+         can be made false by varying a free variable absent from the
+         other side. The original Omega reducer tries both signs. *)
+      fun independent variable term =
+        let
+          val seen = SmtReplayCanon.new_pointer_table ()
+          fun visit node =
+            not (SmtPointerTable.mark seen node) orelse
+            (if Term.is_var node then not (Term.term_eq variable node)
+             else if intSyntax.is_plus node then
+               let val (left,right) = intSyntax.dest_plus node
+               in visit left andalso visit right end
+             else intSyntax.is_int_literal node)
+        in visit term end
+      fun unconstrained term =
+        let
+          fun unmatched (left,right) =
+            Term.is_var right andalso independent right left
+          val sides =
+            if intSyntax.is_less term then SOME (intSyntax.dest_less term)
+            else if intSyntax.is_leq term then SOME (intSyntax.dest_leq term)
+            else NONE
+        in
+          case sides of NONE => false
+            | SOME (left,right) =>
+                unmatched (left,right) orelse unmatched (right,left)
+        end
+      fun omit_failed_search
+            (Traverse.REDUCER {name,initial,addcontext,apply}) =
+        let
+          exception Context of {underlying : exn, assumptions : bool}
+          fun unpack context = (raise context) handle Context fields => fields
+          fun add (context,theorems) =
+            let val {underlying,assumptions} = unpack context in
+              Context {underlying=addcontext (underlying,theorems),
+                assumptions=assumptions orelse
+                  List.exists (not o null o Thm.hyp) theorems}
+            end
+          fun reduce {solver,conv,context,stack,relation} term =
+            let val {underlying,assumptions} = unpack context in
+              if not assumptions andalso unconstrained term then
+                Conv.NO_CONV term
+              else
+                apply {solver=solver,conv=conv,context=underlying,stack=stack,
+                  relation=relation} term
+            end
+        in
+          Traverse.REDUCER {name=name,initial=Context
+            {underlying=initial,assumptions=false},addcontext=add,apply=reduce}
+        end
+      fun guarded_arithmetic () =
+        let
+          val {name,rewrs,congs,ac,filter,dprocs,...} =
+            simpLib.dest_ssfrag intSimps.INT_ARITH_ss
+        in
+          simpLib.SSFRAG {name=name,rewrs=rewrs,ac=ac,filter=filter,congs=congs,
+            convs=[],dprocs=List.map omit_failed_search dprocs}
+        end
       val TRY = Tactical.TRY
       fun arithmetic tm =
         let val ty = Term.type_of tm
         in ty = intSyntax.int_ty orelse ty = realSyntax.real_ty end
+      val small = SmtResource.term_nodes_up_to arith_split_max_target_nodes t
+        <= arith_split_max_target_nodes
       val normalize_tac =
-        if SmtResource.term_nodes_up_to arith_split_max_target_nodes t <=
-             arith_split_max_target_nodes andalso
-           SmtResource.contains arithmetic t
+        if small andalso SmtResource.contains arithmetic t
         then bossLib.RW_TAC else simpLib.SIMP_TAC
+      val int_arith = if small then intSimps.INT_ARITH_ss
+                      else guarded_arithmetic ()
     in
       Tactical.TAC_PROOF (([], t),
         (* E1(a): proved unfolding normalizes the integer div/mod syntax. *)
@@ -2018,7 +2078,7 @@ local
         >> profile "arith-linear(4)(polynomial-normalize)"
           (normalize_tac
             (bossLib.arith_ss ++ intSimps.INT_RWTS_ss ++
-             intSimps.INT_ARITH_ss ++ realSimps.REAL_ARITH_ss)
+             int_arith ++ realSimps.REAL_ARITH_ss)
             [Conv.GSYM integerTheory.INT_NEG_MINUS1])
         (* E1(a): bounded evaluation decides closed arithmetic subterms. *)
         >> TRY (Tactic.CONV_TAC profiled_ground_subterm_eval_conv)
