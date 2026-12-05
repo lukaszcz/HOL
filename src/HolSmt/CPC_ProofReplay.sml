@@ -6730,6 +6730,23 @@ local
         case !word_input_refusal of
           NONE => ()
         | SOME failure => raise failure
+      fun operands term =
+        if Term.is_comb term then #2 (boolSyntax.strip_comb term) else []
+      val sharing_start = 128
+      val unshared_nodes = sharing_start * sharing_start
+      fun shared_below term =
+        SmtPointerTable.shared_enough sharing_start operands
+          Portable.pointer_eq [term]
+      val shared = Susp.delay (fn () => shared_below target)
+      val known_unshared = ref false
+      fun target_shared () = not (!known_unshared) andalso Susp.force shared
+      fun tree_nodes_within cap term =
+        let
+          fun walk ([], count) = count
+            | walk (node :: pending, count) =
+                if count > cap then count
+                else walk (operands node @ pending, count + 1)
+        in walk ([term], 0) end
       val trace_large =
         OS.Process.getEnv "HOL4_CPC_REPLAY_SHAPE" = SOME "1"
       fun shape depth term =
@@ -6796,19 +6813,59 @@ local
           else NONE
         end
         handle Feedback.HOL_ERR _ => NONE
-      fun schematic_one_bit () =
+      fun graph_proof prove =
+        (decline_rejected_word_input ();
+         prove (simpLib.SIMP_CONV
+           (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
+           [wordsTheory.word_compare_def]) target)
+      (* Count the same operand tree as [shared_below] while making the
+         one-bit template. A replaced bit contributes its original tree. *)
+      fun one_bit_abstraction stop bit_term =
         let
-          val (_, bit_equality) = boolSyntax.dest_eq target
-          val (_, bit_term) = boolSyntax.dest_eq bit_equality
           val variable = Term.genvar Type.bool
-          fun abstract term =
-            if Portable.pointer_eq (term, bit_term) orelse
-               Term.aconv term bit_term then variable
+          val covered = ref 0
+          val stopped = ref false
+          fun cover nodes =
+            let val count = !covered in
+              if count > unshared_nodes then ()
+              else
+                let val total = count + nodes in
+                  covered := total;
+                  if total > unshared_nodes then stopped := stop () else ()
+                end
+            end
+          val replace_bit =
+            if Term.is_comb bit_term then
+              let
+                val extra = Susp.delay (fn () =>
+                  tree_nodes_within unshared_nodes bit_term - 1)
+              in fn () => (cover (Susp.force extra); variable) end
+            else fn () => variable
+          fun same_bit term =
+            Portable.pointer_eq (term, bit_term) orelse
+            Term.aconv term bit_term
+          val matches_bit =
+            if Term.is_var bit_term then
+              fn term => Term.is_var term andalso same_bit term
+            else same_bit
+          fun spine term =
+            if matches_bit term then replace_bit ()
             else if Term.is_comb term then
               let val (operator, operand) = Term.dest_comb term
-              in Term.mk_comb (abstract operator, abstract operand) end
+              in Term.mk_comb (spine operator, node operand) end
             else term
-          val template = abstract target
+          and node term =
+            if !stopped then term else (cover 1; spine term)
+          val template = node target
+        in
+          if !stopped then NONE
+          else
+            (if !covered <= unshared_nodes then known_unshared := true
+             else ();
+             SOME (variable, template))
+        end
+      fun prove_one_bit_template bit_term (variable, template) =
+        let
           val template_theorem = Tactical.TAC_PROOF (([], template),
             Tactical.THEN
               (Tactic.BOOL_CASES_TAC variable, bossLib.EVAL_TAC))
@@ -6816,6 +6873,32 @@ local
           retain_producer_conclusion template [(variable,bit_term)] target
             (observed_inst [{redex = variable, residue = bit_term}]
               template_theorem)
+        end
+      fun schematic_one_bit () =
+        let
+          val (_, bit_equality) = boolSyntax.dest_eq target
+          val (_, bit_term) = boolSyntax.dest_eq bit_equality
+          fun prove template =
+            SmtWordGraph.Proved
+              (profile "CPC(rung:word/poly_norm_one_bit_template)"
+                (prove_one_bit_template bit_term) template)
+          fun graph () =
+            profile "CPC(rung:word/poly_norm_one_bit_graph)"
+              graph_proof SmtWordGraph.prove_with_node_conversion_outcome
+          fun graph_or fallback =
+            graph ()
+            handle Feedback.HOL_ERR _ => fallback ()
+                 | HolSatLib.SAT_cex _ => fallback ()
+                 | HolSatLib.SAT_satisfiable _ => fallback ()
+          fun whole_template () =
+            prove (valOf (one_bit_abstraction (fn () => false) bit_term))
+        in
+          if Term.type_of bit_term = Type.bool then
+            case one_bit_abstraction target_shared bit_term of
+              SOME template => prove template
+            | NONE => graph_or whole_template
+          else if target_shared () then graph_or whole_template
+          else whole_template ()
         end
       fun schematic_word_constructors () =
         let
@@ -7300,11 +7383,7 @@ local
         handle HolSatLib.SAT_cex _ =>
           raise ERR "bv_poly_norm" "Boolean-normalized target is not valid"
       fun graph_normalization () =
-        (decline_rejected_word_input ();
-         SmtWordGraph.prove_with_node_conversion
-           (simpLib.SIMP_CONV
-             (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
-             [wordsTheory.word_compare_def]) target)
+        graph_proof SmtWordGraph.prove_with_node_conversion
         handle HolSatLib.SAT_cex _ =>
           raise ERR "bv_poly_norm" "graph-normalized residue is not valid"
              | HolSatLib.SAT_satisfiable _ =>
@@ -7339,7 +7418,7 @@ local
          non-ring subterms denote, so replace each of them by a fresh
          variable and normalise the ring skeleton algebraically.  This
          avoids bit-blasting wide multiplications. *)
-      fun schematic_word_ring () =
+      val ring_template = Susp.delay (fn () =>
         let
           val (left, right) = boolSyntax.dest_eq target
           fun is_ring_operation term =
@@ -7389,6 +7468,13 @@ local
           val _ = SmtResource.check_nodes "bv_poly_norm"
             SmtResource.dag_nodes_up_to
             SmtResource.max_skeleton_replay_dag_nodes template
+        in Portable.PASS (template, !atoms) end
+        handle error as Feedback.HOL_ERR _ => Portable.FAIL error)
+      fun schematic_word_ring () =
+        let
+          val (template, atoms) = case Susp.force ring_template of
+              Portable.PASS pair => pair
+            | Portable.FAIL error => raise error
           val normalized = SmtResource.with_resource_step_time
               "BitVector" "word-ring-schema" wordsLib.WORD_ARITH_CONV template
             handle Conv.UNCHANGED =>
@@ -7399,7 +7485,7 @@ local
             raise ERR "bv_poly_norm" "word ring sides normalise differently"
           val substitutions = List.map
             (fn (term, variable) => {redex = variable, residue = term})
-            (!atoms)
+            atoms
         in Thm.INST substitutions (Drule.EQT_ELIM normalized) end
       (* Abstract the nonconstant bits of singleton word operands.
          Index the whole target immediately for equality, but index only
@@ -7583,32 +7669,7 @@ local
           | SmtWordGraph.Refuted =>
               raise ERR "bv_poly_norm" "operand circuit schematic is not valid"
         end
-      fun whole_ladder () =
-      outcome_rung "bitblast_equality_circuit" bitblast_equality_circuit ()
-      handle Feedback.HOL_ERR _ =>
-      rung "schematic_one_bit"
-        (profile "CPC(rung:word/poly_norm_schematic_one_bit)"
-          schematic_one_bit) ()
-      handle Feedback.HOL_ERR _ =>
-      rung "schematic_word_constructors"
-        (profile "CPC(rung:word/poly_norm_schematic_word_constructors)"
-          schematic_word_constructors) ()
-      handle Feedback.HOL_ERR _ =>
-      rung "schematic_bvite"
-        (profile "CPC(rung:word/poly_norm_schematic_bvite)"
-          schematic_bvite) ()
-      handle Feedback.HOL_ERR _ =>
-      rung "schematic_word_ring"
-        (profile "CPC(rung:word/poly_norm_schematic_word_ring)"
-          schematic_word_ring) ()
-      handle Feedback.HOL_ERR _ =>
-      rung "word_circuit" (word_circuit (fn word =>
-        wordsSyntax.is_word_mul word orelse is_division word orelse
-        wordsSyntax.is_word_add word orelse
-        wordsSyntax.is_word_2comp word orelse is_shift word) is_circuit) ()
-      handle Feedback.HOL_ERR _ =>
-      schematic_circuit ()
-      handle Feedback.HOL_ERR _ =>
+      fun trailing () =
       rung "word_circuit"
         (word_circuit wordsSyntax.is_word_extract is_blasted) ()
       handle Feedback.HOL_ERR _ =>
@@ -7646,6 +7707,65 @@ local
                   (bossLib.list_ss, boolSimps.COND_elim_ss), wordsLib.WORD_ss),
                  wordsLib.WORD_BIT_EQ_ss)) [boolTheory.EQ_SYM_EQ],
               tautLib.TAUT_TAC))))
+      fun word_bvite () =
+        rung "schematic_bvite"
+          (profile "CPC(rung:word/poly_norm_schematic_bvite)"
+            schematic_bvite) ()
+      fun word_ring () =
+        rung "schematic_word_ring"
+          (profile "CPC(rung:word/poly_norm_schematic_word_ring)"
+            schematic_word_ring) ()
+      fun circuit () =
+        rung "word_circuit" (word_circuit (fn word =>
+          wordsSyntax.is_word_mul word orelse is_division word orelse
+          wordsSyntax.is_word_add word orelse
+          wordsSyntax.is_word_2comp word orelse is_shift word) is_circuit) ()
+      fun first_word () =
+        SOME (circuit ())
+        handle Feedback.HOL_ERR _ =>
+          (SOME (schematic_circuit ()) handle Feedback.HOL_ERR _ => NONE)
+      fun retry [] fallback = fallback ()
+        | retry (rung :: rest) fallback =
+            rung () handle Feedback.HOL_ERR _ => retry rest fallback
+      (* Keep both tree methods available after the word methods decline. *)
+      fun after_tree [] =
+            (case first_word () of SOME result => result | NONE => trailing ())
+        | after_tree postponed =
+            (case (first_word () handle Conv.UNCHANGED =>
+                     SOME (retry postponed (fn () => raise Conv.UNCHANGED))) of
+               SOME result => result
+             | NONE => retry postponed trailing)
+      fun ring_case postponed =
+        case Susp.force ring_template of
+          Portable.PASS (template, _) =>
+            if shared_below template then after_tree (postponed @ [word_ring])
+            else (word_ring ()
+                  handle Feedback.HOL_ERR _ => after_tree postponed)
+        | Portable.FAIL _ =>
+            word_ring () handle Feedback.HOL_ERR _ => after_tree postponed
+      fun tree_cases () =
+        let
+          val defer =
+            case Lib.total boolSyntax.dest_eq target of
+              SOME (left, _) =>
+                if boolSyntax.is_cond left then target_shared () else false
+            | NONE => false
+        in
+          if defer then ring_case [word_bvite]
+          else (word_bvite () handle Feedback.HOL_ERR _ => ring_case [])
+        end
+      fun whole_ladder () =
+      outcome_rung "bitblast_equality_circuit" bitblast_equality_circuit ()
+      handle Feedback.HOL_ERR _ =>
+      outcome_rung "schematic_one_bit"
+        (profile "CPC(rung:word/poly_norm_schematic_one_bit)"
+          schematic_one_bit) ()
+      handle Feedback.HOL_ERR _ =>
+      rung "schematic_word_constructors"
+        (profile "CPC(rung:word/poly_norm_schematic_word_constructors)"
+          schematic_word_constructors) ()
+      handle Feedback.HOL_ERR _ =>
+      tree_cases ()
     in
       case rungs of
         Operand_schematic_rungs => schematic_circuit ()

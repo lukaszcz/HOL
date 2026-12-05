@@ -24801,6 +24801,48 @@ in
      ("negation", negation), ("5-bit arithmetic right shift", ashr5)]
 end
 
+fun cpc_shared_one_bit_ladder () =
+  let
+    val b = Term.mk_var ("b", Type.bool)
+    fun tower 0 = boolSyntax.T
+      | tower depth =
+          let val child = tower (depth - 1)
+          in boolSyntax.mk_cond (b, child, child) end
+    fun target depth truth = boolSyntax.mk_eq
+      (boolSyntax.mk_cond (b, tower depth, boolSyntax.F),
+       boolSyntax.mk_eq (truth, b))
+    fun replay term = CPC_ProofReplay.replay_bv_poly_norm_for_test [term]
+    val graph = "CPC(rung:word/poly_norm_one_bit_graph)"
+    val template = "CPC(rung:word/poly_norm_one_bit_template)"
+    fun prove (term, first, skipped) =
+      let
+        val _ = Profile.reset_all ()
+        val theorem = replay term
+        val _ = assert (Thm.concl theorem ~~ term andalso null (Thm.hyp theorem),
+          "CPC one-bit replay changed its target or hypotheses")
+        val _ = check_oracle_tags "CPC one-bit ladder" theorem
+      in
+        assert (profile_count first = 1 andalso profile_count skipped = 0,
+          "CPC one-bit replay chose the wrong first route")
+      end
+    val _ = prove (target 4 boolSyntax.T, template, graph)
+    val _ = prove (target 16 boolSyntax.T, graph, template)
+    val _ = Profile.reset_all ()
+    val false_target = target 16 boolSyntax.F
+    val _ =
+      case Exn.capture replay false_target of
+        Exn.Exn (HOL_ERR error) =>
+          assert (Feedback.message_of error =
+            "schematic_one_bit refuted the target",
+            "CPC one-bit refutation returned the wrong diagnostic")
+      | Exn.Exn error => raise error
+      | Exn.Res _ => die "CPC one-bit replay accepted a refuted target"
+  in
+    assert (profile_count graph = 1 andalso profile_count template = 0 andalso
+      profile_count "CPC(rung:word/poly_norm_schematic_word_constructors)" = 0,
+      "CPC word replay continued after a checked one-bit refutation")
+  end
+
 (* cvc5's bv_bitblast_step for y * z <+ v1 at 4 bits, the comparison of
    a product's bits, with y a bit-blasted word whose bits are gates of a
    chain past the word graph's input bound, as a 48-bit product's are:
@@ -41674,6 +41716,7 @@ let
       cpc_word_circuit_extraction_success),
     ("cpc_word_circuit_shift_sum_negation_success",
       cpc_word_circuit_shift_sum_negation_success),
+    ("cpc_shared_one_bit_ladder", cpc_shared_one_bit_ladder),
     ("cpc_operand_bits_success", cpc_operand_bits_success),
     ("cpc_operand_bits_refuted_schematic_declines",
       cpc_operand_bits_refuted_schematic_declines),
