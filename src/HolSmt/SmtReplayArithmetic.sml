@@ -33,6 +33,32 @@ struct
         if !(admission_scopes ()) = 0 then raise primary
         else raise TerminalAdmission primary
 
+  (* A native owner may retry exactly the raw size refusal of its
+     original input. Give it a private marker, without changing ordinary
+     admission or its terminal behavior through a replay ladder. *)
+  fun with_native_source_limit admit roots run retry =
+    let
+      exception SourceLimit of exn
+      fun original_source term =
+        List.exists (fn root => Portable.pointer_eq (root,term)) roots
+      fun check term = admit term
+        handle error as Feedback.HOL_ERR detail =>
+          if Feedback.top_structure_of detail = "SmtReplayArithmetic" andalso
+             Feedback.message_of detail =
+               "arithmetic operator schema exceeds local admission" andalso
+             original_source term then raise SourceLimit error
+          else raise error
+      fun resume original restore =
+        case retry () handle TerminalAdmission (Feedback.HOL_ERR _) => NONE of
+          SOME value => value
+        | NONE => restore original
+    in
+      run check
+      handle TerminalAdmission (SourceLimit original) =>
+        resume original (fn error => raise TerminalAdmission error)
+      | SourceLimit original => resume original (fn error => raise error)
+    end
+
   fun has_numeric_operand graph {inputs,observe} =
     let
       fun compare pair = (observe ();Int.compare pair)
@@ -120,11 +146,10 @@ struct
 
   (* For a check kept over a whole replay.  Every subterm of an admitted
      term is admitted, with its own raw size, so admitted applications and
-     abstractions are recorded by pointer with their sizes, and a later
-     term built from
-     recorded parts is walked only through its new nodes.  Sizes and Type
-     checks are new_term_check's; a term that fails here is decided by
-     new_term_check, so failures keep its diagnostics.  A bucket keeps its
+     abstractions are recorded by pointer with their sizes. Later terms
+     built from recorded parts are walked only through their new nodes.
+     A proven raw size refusal uses new_term_check's diagnostic directly.
+     Other failures are decided by new_term_check. Each bucket holds its
      eight latest entries: equal but distinct terms share a bucket. *)
   fun new_shared_term_check limit =
     let
@@ -132,7 +157,7 @@ struct
       val check_type = new_type_check (fn () => ())
       val buckets = 16381
       val table = ref (NONE : (Term.term * int) list Array.array option)
-      exception Exceeds
+      exception Exceeds of bool
       fun recorded term = case !table of
           NONE => NONE
         | SOME array => Option.map #2 (List.find
@@ -154,9 +179,11 @@ struct
       (* The raw size of [term] if it is at most [budget].  Under a binder
          already bounded ([bounded]), every term is within the budget. *)
       fun size bounded budget term =
-        if budget < 1 then raise Exceeds
+        if budget < 1 then raise Exceeds (not bounded)
         else case recorded term of
-          SOME n => if n <= budget then n else raise Exceeds
+          SOME n =>
+            if n <= budget then n
+            else raise Exceeds (not bounded andalso Term.is_comb term)
         | NONE =>
             (check_type (Term.type_of term);
              if Term.is_comb term then
@@ -182,13 +209,22 @@ struct
                        SmtReplayImport.bounded_raw_size_with_type_check_observed
                          {check_type=check_type,observe=fn () => (),
                           limit=budget} term of
-                     NONE => raise Exceeds
+                     NONE => raise Exceeds true
                    | SOME _ => open_body ()
                in record term n;n end
              else 1)
     in
       fn term => ignore (size false limit term)
-        handle Exceeds => full term | Feedback.HOL_ERR _ => full term
+        (* Outside an opened binder we follow the native preorder
+           and remaining raw count. An admitted application has already
+           passed the binder checks for its whole tree. If its cached
+           size is too large for the remaining count, the native scan
+           of any prefix of it has the same size refusal. An explicit
+           binder preflight returning NONE already ran that scan. *)
+        handle Exceeds true => raise ERR "prove"
+                 "arithmetic operator schema exceeds local admission"
+             | Exceeds false => full term
+             | Feedback.HOL_ERR _ => full term
     end
 
   fun prove_admitted_using bounded_variables graph scope

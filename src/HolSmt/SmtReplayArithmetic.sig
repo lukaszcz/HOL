@@ -8,6 +8,9 @@ sig
   val propagate_admission_error : exn -> 'a
   (* Invocation-local syntax admission with the original primitive-Type
      allowance/diagnostic, without evaluating word dimensions. *)
+  val with_native_source_limit : (Term.term -> unit) -> Term.term list ->
+    ((Term.term -> unit) -> 'a) -> (unit -> 'a option) -> 'a
+
   val new_type_check : (unit -> unit) -> Type.hol_type -> unit
   (* Complete native obligation admission, including buried annotations. *)
   val new_term_check : {limit:int,observe:unit -> unit} -> Term.term -> unit

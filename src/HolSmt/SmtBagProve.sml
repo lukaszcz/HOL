@@ -1492,4 +1492,106 @@ struct
     SOME (#contextual_routed (checked_procedures admit) budget context t)
     handle OwnLimit _ => NONE
 
+  (* Direct union laws are the owned proposals on an oversized source.
+     Recognize their shared operands before trying any compact proof. *)
+  fun union_source_shape context target =
+    let
+      fun same left right = Portable.pointer_eq (left,right)
+      fun neutral (union,value) =
+        case Lib.total bagSyntax.dest_union union of
+          SOME (left,right) =>
+            (same right value andalso bagSyntax.is_empty left) orelse
+            (same left value andalso bagSyntax.is_empty right)
+        | NONE => false
+      fun count term = Term.dest_comb (intSyntax.dest_injected term)
+      fun added (union,sum) =
+        let
+          val (operand,element) = count union
+          val (left,right) = bagSyntax.dest_union operand
+          val (first,second) = intSyntax.dest_plus sum
+          val (one,i) = count first
+          val (two,j) = count second
+        in
+          same element i andalso same element j andalso
+          ((same left one andalso same right two) orelse
+           (same left two andalso same right one))
+        end handle Feedback.HOL_ERR _ => false
+      fun membership term =
+        let
+          val (operator,bag) = Term.dest_comb term
+          val (head,element) = Term.dest_comb operator
+        in
+          if Term.same_const head (bag_const "BAG_IN")
+          then SOME (element,bag) else NONE
+        end handle Feedback.HOL_ERR _ => NONE
+      fun supported element (left,right) hypothesis =
+        case membership hypothesis of
+          SOME (same_element,bag) =>
+            same element same_element andalso
+            (same left bag orelse same right bag)
+        | NONE => false
+    in
+      case Lib.total boolSyntax.dest_eq target of
+        SOME (left,right) => neutral (left,right) orelse neutral (right,left)
+          orelse added (left,right) orelse added (right,left)
+      | NONE =>
+          case membership target of
+            SOME (element,bag) =>
+              (case Lib.total bagSyntax.dest_union bag of
+                 SOME operands => List.exists (supported element operands)
+                   context
+               | NONE => false)
+          | NONE => false
+    end
+
+  (* Bound the physical source walk before naming any operand. A
+     binder is an opaque leaf and receives its full native admission.
+     Types in named operands retain the native annotation check. *)
+  fun compact_sources admit prove context target =
+    let
+      exception Declined
+      val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
+      fun children term =
+        if Term.is_comb term then [Term.rator term, Term.rand term] else []
+      fun inspect term =
+        if Term.is_abs term then admit term
+        else check_type (Term.type_of term)
+      fun fits _ [] = true
+        | fits remaining (term :: rest) =
+            remaining > 0 andalso
+            let val {complete,dag_nodes,...} =
+              SmtResource.bounded_structure_with_children
+                children inspect remaining term
+            in complete andalso fits (remaining - dag_nodes) rest end
+      fun decline _ _ = raise Declined
+    in
+      if fits SmtResource.max_skeleton_replay_dag_nodes (target :: context)
+      then SOME (SmtSharedSimp.on_named_operands prove decline context target)
+      else NONE
+    end handle Declined => NONE
+
+
+  (* The ordinary Bag procedures above are unchanged. Only the native
+     contextual owner retries its original source-size refusal. *)
+  fun bag_contextual_rung_with_source_retry arith admit context t budget =
+    case budget of
+      SmtResource.Unbudgeted => bag_contextual_rung admit context t budget
+    | SmtResource.Budgeted =>
+        let
+          fun compact context t =
+            SmtResource.budget_ladder (bag_rung admit arith t)
+              [bag_contextual_rung admit context t]
+          fun retry () =
+            if union_source_shape context t then
+              Option.map SOME (Option.join
+                (SmtResource.try_resource_step_time "Bag"
+                  "contextual-source"
+                  (fn () => compact_sources admit compact context t) ()))
+              handle Feedback.HOL_ERR _ => NONE
+            else NONE
+        in
+          SmtReplayArithmetic.with_native_source_limit admit (t :: context)
+            (fn check => bag_contextual_rung check context t budget) retry
+        end
+
 end

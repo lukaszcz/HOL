@@ -25,4 +25,7 @@ sig
     Term.term -> Thm.thm
   val bag_contextual_rung : (Term.term -> unit) -> Term.term list ->
     Term.term -> SmtResource.step_budget -> Thm.thm option
+  val bag_contextual_rung_with_source_retry : (Term.term -> Thm.thm) ->
+    (Term.term -> unit) -> Term.term list -> Term.term ->
+    SmtResource.step_budget -> Thm.thm option
 end

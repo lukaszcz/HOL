@@ -12005,7 +12005,8 @@ local
          | Conv.UNCHANGED =>
              raise ERR "trust" "FP word circuit made no progress"
 
-  fun replay_trust_admitted_mode_using word_circuit candidate_validation
+  fun replay_trust_admitted_mode_using word_circuit native_bag
+      candidate_validation
       admit allow_defer force_fp state prems args =
     SmtSeqProve.with_admission_errors (fn () =>
     let
@@ -12166,8 +12167,10 @@ local
           val context =
               HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
               List.map Thm.concl prems
-          val theorem = SmtBagProve.bag_contextual_rung admit
-            context target budget
+          val rung = if native_bag then
+              SmtBagProve.bag_contextual_rung_with_source_retry arith_prove
+            else SmtBagProve.bag_contextual_rung
+          val theorem = rung admit context target budget
         in
           Option.map (fn thm => List.foldl
             (fn (premise, proved) => Drule.PROVE_HYP premise proved) thm prems)
@@ -13652,12 +13655,12 @@ local
     end)
 
   val replay_trust_admitted_mode =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit
+    replay_trust_admitted_mode_using bounded_fp_word_circuit false
 
-  fun replay_trust_admitted admit force_fp state prems args =
-    replay_trust_admitted_mode false admit (not force_fp) force_fp
-      state prems args
-  fun replay_trust force_fp state prems args = replay_trust_admitted
+  fun replay_trust_admitted native_bag admit force_fp state prems args =
+    replay_trust_admitted_mode_using bounded_fp_word_circuit native_bag
+      false admit (not force_fp) force_fp state prems args
+  fun replay_trust force_fp state prems args = replay_trust_admitted false
     (SmtDatatypeProve.default_admission ()) force_fp state prems args
 
   fun replay_ite_eq args =
@@ -21600,7 +21603,7 @@ local
          "; conclusion=" ^ conclusion_text)
     end
 
-  fun replay_step_admitted datatype_admit record_scope strong_canon state
+  fun replay_step_admitted native_bag datatype_admit record_scope strong_canon state
       (step : step) =
     (* Keep Seq admission failures opaque to every enclosing HOL_ERR rung.
        A graph invocation owns the outer scope when this worker is nested. *)
@@ -23369,7 +23372,8 @@ local
            | HIteFalseCond => opaque ( replay_ite_false_cond args)
            | HIteNegBranch => opaque ( replay_ite_neg_branch args prems)
            | HTrust => opaque
-               (replay_trust_admitted datatype_admit false state prems args)
+               (replay_trust_admitted native_bag datatype_admit
+                  false state prems args)
            | HIteEq => opaque ( replay_ite_eq args)
            | HIteElim1 => opaque ( replay_ite_elim1 prems)
            | HIteElim2 => opaque ( replay_ite_elim2 prems)
@@ -23644,7 +23648,7 @@ local
 
   (* All legacy/default entries retain the original opaque scope result. *)
   fun replay_step_with_scope_boundary record_scope strong_canon state step =
-    replay_step_admitted (SmtDatatypeProve.default_admission ())
+    replay_step_admitted true (SmtDatatypeProve.default_admission ())
       record_scope strong_canon state step
 
   fun replay_step strong_canon state step =
@@ -25348,7 +25352,7 @@ in
             in proof end
       fun replay_checked word_circuit hypothesis =
         let
-          val proof = replay_trust_admitted_mode_using word_circuit false
+          val proof = replay_trust_admitted_mode_using word_circuit false false
             (SmtDatatypeProve.default_admission ())
             false false state [] [hypothesis]
           val _ = HOLset.member (Thm.hypset proof, hypothesis) andalso
@@ -25579,7 +25583,7 @@ in
         (fn (id,{term,provenance},state) => cache_step state id
           "graph-local-premise" (exact_result provenance (Thm.ASSUME term)))
         initial (#premises step,premises)
-      val (state,theorem) = replay_step_admitted admit NONE
+      val (state,theorem) = replay_step_admitted false admit NONE
         (strong_cpc_canon_conv definitions) state step
     in (theorem,step_located (find_step "graph_bounded_worker" state (#id step)))
     end
@@ -25595,7 +25599,7 @@ in
           "graph-local-premise" (exact_result provenance (Thm.ASSUME term)))
         initial (#premises step,premises)
       val produced_scope = ref (NONE : replay_result option)
-      val (state,theorem) = replay_step_admitted admit
+      val (state,theorem) = replay_step_admitted false admit
         (SOME produced_scope) (strong_cpc_canon_conv definitions) state step
       val saved = find_step "graph_bounded_worker_with_clause" state (#id step)
       val actual_result = case !produced_scope of NONE => #result saved
@@ -25625,7 +25629,7 @@ in
           case SmtResource.current_budget () of
             SmtResource.Budgeted => steering_fp_word_circuit replay
           | SmtResource.Unbudgeted => retry_fp_word_circuit replay)
-      val theorem = replay_trust_admitted_mode_using run false
+      val theorem = replay_trust_admitted_mode_using run false false
         (SmtDatatypeProve.default_admission ()) false true state
         (List.map (Thm.ASSUME o #term) premises) (List.map #term (#args step))
     in (theorem,{term = Thm.concl theorem,

@@ -19706,9 +19706,8 @@ in
     "CPC Bag trust did not route through SmtBagProve")
 end
 
-fun cpc_bag_shared_replay_retry () =
+fun shared_cpc_bag_declarations depth =
   let
-    val depth = 12
     fun node i = "@b" ^ Int.toString i
     val definitions = String.concat (List.tabulate (depth, fn i =>
       let val previous = node i in
@@ -19719,6 +19718,11 @@ fun cpc_bag_shared_replay_retry () =
     val declarations =
       "((declare-const p Bool)(declare-const b (Bag Int))" ^
       "(define @b0 () b)" ^ definitions
+  in (declarations,top) end
+
+fun cpc_bag_shared_replay_retry () =
+  let
+    val (declarations,top) = shared_cpc_bag_declarations 12
     val proof = parse_cvc_bag_proof_string
       (declarations ^
        "(step @root :rule trust :args ((= (bag.union_disjoint " ^ top ^
@@ -19751,6 +19755,76 @@ fun cpc_bag_shared_replay_retry () =
       HOLset.singleton Term.compare support),
       "CPC contextual Bag retry changed the source hypothesis");
     check_oracle_tags "CPC contextual Bag retry" contextual_theorem
+  end
+
+fun cpc_bag_native_admission_source_retry () =
+  let
+    val (prefix,bag) = shared_cpc_bag_declarations 16
+    val declarations = prefix ^
+      "(declare-const c (Bag Int))(declare-const k Int)"
+    fun source context goal = parse_cvc_bag_proof_string
+      (declarations ^ context ^
+       "(step @root :rule trust :args (" ^ goal ^ ")))")
+    val union = "(bag.union_disjoint " ^ bag ^ " c)"
+    val membership = "(bag.member k " ^ union ^ ")"
+    val premise = "(assume @support (bag.member k " ^ bag ^ "))"
+    val empty = "(= (bag.union_disjoint " ^ bag ^
+      " (as bag.empty (Bag Int))) " ^ bag ^ ")"
+    val counts = "(= (bag.count k " ^ union ^ ") (+ (bag.count k " ^
+      bag ^ ") (bag.count k c)))"
+    fun check label proof =
+      let
+        val commands = CPC_Proof.proof_commands proof
+        val [CPC_Proof.STEP {args = [{term=target,...}],...}] =
+          [List.last commands]
+        val expected = List.mapPartial (fn command => case command of
+            CPC_Proof.ASSUME (_,{term,...}) => SOME term | _ => NONE)
+          commands
+        val limit = SmtResource.max_bv_replay_term_nodes
+        val _ = assert (SmtResource.term_nodes_up_to limit target = limit + 1,
+          "Bag source retry fixture did not exceed native admission")
+        val theorem = within_mutator_seconds 2
+          CPC_ProofReplay.replay_root_for_test proof
+      in
+        assert_concl_alpha (label,theorem,target);
+        assert (HOLset.equal (Thm.hypset theorem,
+          HOLset.fromList Term.compare expected),
+          label ^ " changed the exact source hypotheses");
+        check_oracle_tags label theorem
+      end
+    val contextual = source premise membership
+    val _ = check "CPC native Bag empty union" (source "" empty)
+    val _ = check "CPC native Bag union count" (source "" counts)
+    val _ = check "CPC native Bag contextual membership" contextual
+    val refusal = "arithmetic operator schema exceeds local admission"
+    val _ = expect_hol_error_contains "CPC unsupported large membership"
+      refusal (fn () => ignore (CPC_ProofReplay.replay_root_for_test
+        (source "" membership)))
+    val [CPC_Proof.ASSUME (support,located),CPC_Proof.STEP original] =
+      CPC_Proof.proof_commands contextual
+    val {id,conclusion,rule,args,...} = original
+    val step : CPC_Proof.step =
+      {id=id,conclusion=conclusion,rule=rule,premises=[support],args=args}
+    val [{term=target,...}] = args
+    val admit = SmtDatatypeProve.default_admission ()
+    val observed = ref false
+    fun custom error term =
+      if Portable.pointer_eq (term,target) then
+        (observed := true; raise error)
+      else admit term
+    fun attempt error = CPC_ProofReplay.graph_bounded_worker_with_admission
+      (custom error) [] (step,[located])
+    val _ = expect_hol_error_contains "CPC own-worker Bag admission" refusal
+      (fn () => ignore (attempt
+        (Feedback.mk_HOL_ERR "SmtReplayArithmetic" "prove" refusal)))
+    val _ = assert (!observed,"CPC Bag bypassed the supplied native admission")
+    exception SuppliedAdmission
+    val _ = observed := false
+    val result = Exn.capture attempt SuppliedAdmission
+  in
+    assert (!observed andalso
+        (case result of Exn.Exn SuppliedAdmission => true | _ => false),
+      "CPC Bag changed the original supplied admission exception")
   end
 
 fun z3_bag_shared_replay_retry () =
@@ -25873,6 +25947,24 @@ let
   val _ = assert (outcome shared (List.nth (terms, 5)) = "admitted" andalso
       outcome shared (List.nth (terms, 6)) <> "admitted",
     "the shared term check misjudged nested binders")
+  (* A late Type error must remain hidden by the earlier raw size refusal.
+     The same binder first in the syntax still has its Type diagnostic. *)
+  fun large_type 0 = Type.bool
+    | large_type depth =
+        let val child = large_type (depth - 1)
+        in Type.--> (child,child) end
+  val binder = Term.mk_abs (Term.mk_var ("wide",large_type 21),T)
+  val annotated = boolSyntax.mk_eq (binder,binder)
+  val deep = boolSyntax.mk_conj (part,part)
+  val raw_first = boolSyntax.mk_conj
+    (boolSyntax.mk_conj (deep,deep),annotated)
+  val type_first = boolSyntax.mk_conj (annotated,deep)
+  val raw = outcome full raw_first
+  val ty = outcome full type_first
+  val _ = assert (raw = "arithmetic operator schema exceeds local admission"
+      andalso ty <> raw andalso ty <> "admitted" andalso
+      outcome shared raw_first = raw andalso outcome shared type_first = ty,
+    "size and Type errors were selected in the wrong order")
   val theorem = SmtDatatypeProve.datatype_prove_with_admission
     (SmtDatatypeProve.default_admission ()) ``!x:num. NONE <> SOME x``
 in
@@ -43026,6 +43118,8 @@ let
     ("cpc_proof_replay_set_rules_success",
       cpc_proof_replay_set_rules_success),
     ("cpc_bag_shared_replay_retry", cpc_bag_shared_replay_retry),
+    ("cpc_bag_native_admission_source_retry",
+      cpc_bag_native_admission_source_retry),
     ("z3_bag_shared_replay_retry", z3_bag_shared_replay_retry),
     ("cpc_proof_replay_bag_trust_success",
       cpc_proof_replay_bag_trust_success),
