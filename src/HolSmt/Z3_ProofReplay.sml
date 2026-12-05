@@ -2011,7 +2011,7 @@ local
             | SOME (left,right) =>
                 unmatched (left,right) orelse unmatched (right,left)
         end
-      fun omit_failed_search
+      fun omit_unconditional_failure
             (Traverse.REDUCER {name,initial,addcontext,apply}) =
         let
           exception Context of {underlying : exn, assumptions : bool}
@@ -2034,25 +2034,186 @@ local
           Traverse.REDUCER {name=name,initial=Context
             {underlying=initial,assumptions=false},addcontext=add,apply=reduce}
         end
-      fun guarded_arithmetic () =
+      fun inequality t =
+        if intSyntax.is_less t then SOME (intSyntax.dest_less t, true)
+        else if intSyntax.is_leq t then SOME (intSyntax.dest_leq t, false)
+        else NONE
+      (* Inspect small affine comparisons as well as native variable
+         comparisons. Rewrites often put both variables on the left. *)
+      fun difference left right =
+        let
+          val remaining = ref 10
+          exception NonAffine
+          fun add variable weight (offset, coefficients) =
+            let
+              val previous = Option.getOpt (Redblackmap.peek
+                (coefficients, variable), Arbint.zero)
+            in (offset, Redblackmap.insert (coefficients, variable,
+                  Arbint.+ (weight, previous))) end
+          fun atom sign term (state as (offset, coefficients)) =
+            let
+              val _ = remaining := !remaining - 1
+              val _ = if !remaining < 0 then raise NonAffine else ()
+              fun add_children (left,right) =
+                atom sign right (atom sign left state)
+              fun scale (left,right) =
+                if intSyntax.is_int_literal left then
+                  atom (Arbint.* (sign,intSyntax.int_of_term left)) right state
+                else if intSyntax.is_int_literal right then
+                  atom (Arbint.* (sign,intSyntax.int_of_term right)) left state
+                else raise NonAffine
+            in
+              if Term.is_var term then add term sign state
+              else if intSyntax.is_int_literal term then
+                (Arbint.+ (offset, Arbint.* (sign,intSyntax.int_of_term term)),
+                 coefficients)
+              else if intSyntax.is_plus term then
+                add_children (intSyntax.dest_plus term)
+              else if intSyntax.is_minus term then
+                let val (left,right) = intSyntax.dest_minus term in
+                  atom (Arbint.~ sign) right (atom sign left state)
+                end
+              else if intSyntax.is_negated term then
+                atom (Arbint.~ sign) (intSyntax.dest_negated term) state
+              else if intSyntax.is_mult term then
+                scale (intSyntax.dest_mult term)
+              else raise NonAffine
+            end
+          val start = (Arbint.zero, Redblackmap.mkDict Term.compare)
+        in
+          SOME (atom (Arbint.~ Arbint.one) right (atom Arbint.one left start))
+          handle NonAffine => NONE
+        end
+      fun evaluate valuation (offset,coefficients) =
+        List.foldl (fn ((variable,coefficient),sum) =>
+          Arbint.+ (sum, Arbint.* (coefficient, valuation variable))) offset
+          (Redblackmap.listItems coefficients)
+      fun holds assignment (comparison,strict) =
+        let val n = evaluate assignment comparison in
+          Arbint.< (n,Arbint.zero) orelse
+          (not strict andalso Arbint.compare (n,Arbint.zero) = EQUAL)
+        end
+      (* Omit only the failed decision. Both assignments satisfy every
+         premise the integer reducer received, and they disagree on the
+         comparison. Unsupported expressions still use the original
+         reducer with all its premises. *)
+      fun finite_models (comparison as (_,coefficients),strict) premises =
+        let
+          val active = Redblackmap.listItems coefficients
+          val true_seen = ref false and false_seen = ref false
+          fun consider assignment =
+            if List.all (holds assignment) premises then
+              (if holds assignment (comparison,strict) then true_seen := true
+               else false_seen := true;
+               !true_seen andalso !false_seen)
+            else false
+          fun assign [] bindings =
+                consider (fn variable =>
+                  case List.find (fn (key,_) => Term.term_eq key variable)
+                         bindings of
+                    NONE => Arbint.zero
+                  | SOME (_,value) => value)
+            | assign ((variable,_) :: rest) bindings =
+                List.exists (fn value => assign rest
+                  ((variable,Arbint.fromInt value) :: bindings)) [0,1,~1,2,~2]
+        in length active <= 2 andalso assign active [] end
+      fun has_both_models (variables,premises) term =
+        let
+          fun unmatched (left,right) =
+            Term.is_var right andalso not (HOLset.member (variables,right))
+            andalso independent right left
+          fun free (variable, coefficient) =
+            Arbint.compare (coefficient, Arbint.zero) <> EQUAL andalso
+            not (HOLset.member (variables,variable))
+        in
+          case inequality term of NONE => false
+            | SOME ((left,right),strict) =>
+                unmatched (left,right) orelse unmatched (right,left) orelse
+                (case difference left right of
+                   SOME (comparison as (_,coefficients)) =>
+                     List.exists free (Redblackmap.listItems coefficients)
+                     orelse finite_models (comparison,strict) premises
+                 | NONE => false)
+        end
+      (* The zero assignment satisfies every retained comparison. A
+         variable absent from the premises remains free in that model. *)
+      fun extend_variables (theorem, (variables,premises)) =
+        if null (Thm.hyp theorem) then SOME (variables,premises)
+        else
+          let val proposition = Thm.concl theorem in
+            (* The integer reducer ignores propositions whose only atom
+               is a Boolean variable, including the condition of a split. *)
+            if Term.is_var proposition orelse
+               (boolSyntax.is_neg proposition andalso
+                Term.is_var (boolSyntax.dest_neg proposition))
+            then SOME (variables,premises)
+            else case inequality proposition of NONE => NONE
+            | SOME ((left,right),strict) =>
+                (case difference left right of NONE => NONE
+                 | SOME (comparison as (offset,coefficients)) =>
+                     if Arbint.< (offset, Arbint.zero) orelse
+                        (not strict andalso
+                         Arbint.compare (offset, Arbint.zero) = EQUAL)
+                     then SOME (List.foldl (fn ((var,_),set) =>
+                            HOLset.add (set,var)) variables
+                            (Redblackmap.listItems coefficients),
+                            (comparison,strict) :: premises)
+                     else NONE)
+          end
+      fun add_variables (theorem, variables) =
+        Option.mapPartial (fn set => extend_variables (theorem,set)) variables
+      fun omit_failed_search
+            (Traverse.REDUCER {name,initial,addcontext,apply}) =
+        let
+          type model = Term.term HOLset.set *
+            ((Arbint.int * (Term.term, Arbint.int) Redblackmap.dict) * bool) list
+          exception Context of {underlying : exn, variables : model option}
+          fun unpack context = (raise context) handle Context fields => fields
+          fun add (context,theorems) =
+            let val {underlying,variables} = unpack context in
+              Context {underlying=addcontext (underlying,theorems),
+                variables=List.foldl add_variables variables theorems}
+            end
+          fun reduce {solver,conv,context,stack,relation} term =
+            let val {underlying,variables} = unpack context
+                val skip = case variables of NONE => false
+                  | SOME variables => has_both_models variables term
+            in
+              if skip then Conv.NO_CONV term
+              else apply {solver=solver,conv=conv,context=underlying,stack=stack,
+                  relation=relation} term
+            end
+        in
+          Traverse.REDUCER {name=name,initial=Context
+            {underlying=initial,variables=SOME (Term.empty_tmset,[])},
+            addcontext=add,apply=reduce}
+        end
+      fun guarded_arithmetic reduce =
         let
           val {name,rewrs,congs,ac,filter,dprocs,...} =
             simpLib.dest_ssfrag intSimps.INT_ARITH_ss
         in
           simpLib.SSFRAG {name=name,rewrs=rewrs,ac=ac,filter=filter,congs=congs,
-            convs=[],dprocs=List.map omit_failed_search dprocs}
+            convs=[],dprocs=List.map reduce dprocs}
         end
       val TRY = Tactical.TRY
       fun arithmetic tm =
         let val ty = Term.type_of tm
         in ty = intSyntax.int_ty orelse ty = realSyntax.real_ty end
-      val small = SmtResource.term_nodes_up_to arith_split_max_target_nodes t
-        <= arith_split_max_target_nodes
+      val nodes = SmtResource.term_nodes_up_to arith_split_max_target_nodes t
+      val small = nodes <= arith_split_max_target_nodes
       val normalize_tac =
         if small andalso SmtResource.contains arithmetic t
         then bossLib.RW_TAC else simpLib.SIMP_TAC
-      val int_arith = if small then intSimps.INT_ARITH_ss
-                      else guarded_arithmetic ()
+      fun has_prefix 0 _ = true
+        | has_prefix count term =
+            boolSyntax.is_imp_only term andalso
+            has_prefix (count - 1) (Term.rand term)
+      val int_arith =
+        if nodes > 192 andalso has_prefix 24 t then
+          guarded_arithmetic omit_failed_search
+        else if small then intSimps.INT_ARITH_ss
+        else guarded_arithmetic omit_unconditional_failure
     in
       Tactical.TAC_PROOF (([], t),
         (* E1(a): proved unfolding normalizes the integer div/mod syntax. *)

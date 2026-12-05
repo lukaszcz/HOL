@@ -31894,6 +31894,34 @@ fun opaque_padding n =
       | pad k t = pad (k - 1) (Term.mk_comb (f, t))
   in pad n (Term.mk_var ("pad_x", Type.alpha)) end
 
+fun z3_many_inequality_premises_success () =
+let
+  val target =
+    ``(if p then (x:int) else y) <= x + y + 1 ==> 0 <= x ==>
+      0 <= y ==> (if p then x else y) <= x + y``
+  fun variable n = Term.mk_var ("order" ^ Int.toString n,intSyntax.int_ty)
+  val premises = List.tabulate (53, fn n =>
+    intSyntax.mk_leq (variable n, variable (n+1)))
+  val implication = List.foldr boolSyntax.mk_imp target premises
+  val proof = Z3_Proof.empty_proof "4.15.8"
+  val metadata = Z3_Proof.mk_th_lemma_metadata ("arith",NONE,[])
+  fun run term =
+    let val steps = Redblackmap.insert (Z3_Proof.proof_steps proof, 0,
+          Z3_Proof.TH_LEMMA_ARITH (metadata,[],term))
+    in Z3_ProofReplay.replay_root_for_test
+      (Z3_Proof.update_proof_steps proof steps)
+    end
+  val reference = run target
+  val theorem = run implication
+  fun dependencies thm = Dep.thydepl_of (Tag.dep_of (Thm.tag thm))
+in
+  assert_concl_alpha ("arithmetic with many premises", theorem, implication);
+  assert_no_hyps ("arithmetic with many premises", theorem);
+  assert (dependencies theorem = dependencies reference,
+    "arithmetic with independent premises changed the proof dependencies");
+  check_oracle_tags "arithmetic with many premises" theorem
+end
+
 fun z3_shared_unconstrained_arithmetic_success () =
   let
     val x = ``omega_x:int``
@@ -43394,6 +43422,8 @@ let
       cpc_arith_geq_tighten_conditional_success),
     ("symbolic_power_avoids_nla_route_success",
       symbolic_power_avoids_nla_route_success),
+    ("z3_many_inequality_premises_success",
+      z3_many_inequality_premises_success),
     ("z3_shared_unconstrained_arithmetic_success",
       z3_shared_unconstrained_arithmetic_success),
     ("arith_linear_splits_small_targets_only_success",
