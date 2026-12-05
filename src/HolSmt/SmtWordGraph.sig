@@ -26,6 +26,8 @@ sig
   val prove_in : context -> Term.term -> Thm.thm
   (* Retained replay after the ordinary source admission has declined. *)
   val prove_retained_in : context -> Term.term -> Thm.thm
+  (* Late recovery for conjunctions with a scoped word binder equality. *)
+  val prove_retained_binders_in : context -> Term.term -> Thm.thm
   (* Inside with_shared_schemas the builtin normalizations share checked
      operator schemas; a nested call starts empty and restores the outer
      scope's on exit.  A certificate replay runs in one such scope. *)

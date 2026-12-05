@@ -22906,6 +22906,89 @@ in
     Z3_ProofReplay.bv_th_lemma_prove_for_test
 end
 
+(* A native BV proof keeps its rigid shared input beneath a word binder. *)
+fun z3_bv_scoped_word_binder_replay_success () =
+let
+  fun run depth prefix_count operands success recovered =
+    let
+      fun name 0 = "a" | name n = "d" ^ Int.toString n
+      val lets = String.concat (List.tabulate (depth, fn i =>
+        "(let ((" ^ name (i+1) ^ " (bvadd " ^ name i ^ " " ^ name i ^ "))) "))
+      val operand = name depth
+      fun binder body =
+        "(forall ((x (_ BitVec 64))) (= " ^ body ^ " x))"
+      val (left,right) = operands operand
+      val bound = "(= " ^ binder left ^ " " ^ binder right ^ ")"
+      fun prefix i =
+        let val n = Int.toString i in ("small_x" ^ n,"small_y" ^ n) end
+      val prefixes = List.tabulate (prefix_count,prefix)
+      val target = List.foldr (fn ((x,y),tail) =>
+        "(and (= (bvand " ^ x ^ " " ^ y ^ ") (bvand " ^ y ^ " " ^ x ^ ")) " ^
+        tail ^ ")") bound prefixes
+      val proof_text = "((proof " ^ lets ^ "(let ((claim " ^ target ^ ")) " ^
+        "(unit-resolution (asserted (not claim)) " ^
+        "((_ th-lemma bv bit-blast 1) claim) false))" ^
+        String.implode (List.tabulate (depth, fn _ => #")")) ^ "))"
+      val (types,base) = SmtLib_Logics.parsedicts_of_logic "QF_BV"
+      fun add (name,width) dict =
+        Library.extend_dict ((name,SmtLib_Theories.K_zero_zero
+          (Term.mk_var (name,wordsSyntax.mk_int_word_type width))),dict)
+      val terms = List.foldl (fn ((x,y),dict) => add (x,8) (add (y,8) dict))
+        (add ("a",64) base) prefixes
+      val proof = parse_z3_proof_string_with_dicts (types,terms)
+        "4.15.3" proof_text
+      val root = Redblackmap.peek (Z3_Proof.proof_steps proof,0)
+      val (claim,source) = case root of
+          SOME (Z3_Proof.UNIT_RESOLUTION
+            ([Z3_Proof.ASSERTED source,
+              Z3_Proof.TH_LEMMA_BV (metadata,[],claim)],_)) =>
+            (assert (Z3_Proof.th_lemma_metadata_to_string metadata =
+                "theory=bv, subkind=bit-blast, indices=[1]",
+              "changed parsed word binder metadata");
+             (claim,source))
+        | _ => raise Fail "expected the parsed BV lemma and original source"
+      val profile_name = "th_lemma[bv](retained-word-binders)"
+      val before_recovery = profile_count profile_name
+      val diagnostic = if prefix_count = 0 then
+          "SmtResource.term_children: limit exceeded: binder body of " ^
+          "more than 2000000 nodes as a tree"
+        else "SmtResource.bv-th-lemma: limit exceeded: more than 2000000 nodes"
+      val result = Exn.capture Z3_ProofReplay.check_proof ([],claim,proof)
+      val _ = assert (profile_count profile_name - before_recovery =
+        (if recovered then 1 else 0), "unexpected word binder recovery")
+    in case (success,result) of
+         (true,Exn.Res theorem) =>
+           (check_oracle_tags "native word binder" theorem;
+            assert_concl_alpha ("native word binder",theorem,boolSyntax.F);
+            assert (case Thm.hyp theorem of
+               [hyp] => Portable.pointer_eq (source,hyp) | _ => false,
+              "native word binder changed the original source"))
+       | (false,Exn.Exn (Feedback.HOL_ERR error)) =>
+           assert (Feedback.top_structure_of error = "Z3_ProofReplay" andalso
+             Feedback.top_function_of error =
+               "th_lemma[theory=bv, subkind=bit-blast, indices=[1]]" andalso
+             String.isSuffix diagnostic (Feedback.message_of error),
+             "native word binder replaced the original failure")
+       | (true,Exn.Exn (Feedback.HOL_ERR error)) =>
+           raise Fail (Feedback.message_of error)
+       | (_,Exn.Exn error) => raise error
+       | _ => raise Fail "invalid native word binder proved"
+    end
+  fun ordinary right operand =
+    ("(bvand x " ^ operand ^ ")", "(" ^ right ^ " " ^ operand ^ " x)")
+  fun capture operand =
+    let val dependent = "(bvadd " ^ operand ^ " x)" in
+      ("(bvand x " ^ dependent ^ ")", "(bvand " ^ dependent ^ " x)")
+    end
+in
+  run 19 900 (ordinary "bvand") true true;
+  run 19 0 (ordinary "bvand") true true;
+  run 19 0 (ordinary "bvor") false true;
+  run 8 0 (ordinary "bvand") true false;
+  run 19 900 (ordinary "bvor") false true;
+  run 19 900 capture false true
+end
+
 fun z3_bv_word_arith_budget_retry_success () =
 let
   val word = wordsSyntax.mk_int_word_type 64
@@ -43558,6 +43641,8 @@ let
       z3_bv_retained_lemma_replay_success),
     ("z3_bv_rung_limits_contract",
       z3_bv_rung_limits_contract),
+    ("z3_bv_scoped_word_binder_replay_success",
+      z3_bv_scoped_word_binder_replay_success),
     ("z3_bv_word_arith_budget_retry_success",
       z3_bv_word_arith_budget_retry_success),
     ("z3_bv_th_lemma_basic_branch_contract",

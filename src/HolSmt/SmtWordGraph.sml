@@ -2443,6 +2443,99 @@ struct
 
   val prove_in = prove_using_context prove_discovered_in
 
+  (* Match a small binder skeleton against the original abstraction. Scoped
+     matching supplies capture-free operands directly from that source.
+     Only the schematic body goes through ABS; INST inserts the operands
+     into the finished theorem. *)
+  fun prove_word_binder context target =
+    let
+      val (left,right) = boolSyntax.dest_eq target
+      fun peel term =
+        if Term.is_abs term then (NONE,term)
+        else if Term.is_comb term then
+          let val (operator,binder) = Term.dest_comb term in
+            if Term.is_abs binder andalso
+              (Term.same_const operator boolSyntax.universal orelse
+               Term.same_const operator boolSyntax.existential)
+            then (SOME operator,binder)
+            else raise Conv.UNCHANGED
+          end
+        else raise Conv.UNCHANGED
+      val (lq,labs) = peel left
+      val (rq,rabs) = peel right
+      val _ = case (lq,rq) of (NONE,NONE) => ()
+        | (SOME l,SOME r) => if Term.term_eq l r then ()
+            else raise Conv.UNCHANGED
+        | _ => raise Conv.UNCHANGED
+      val lty = Term.type_of labs
+      val (domain,_) = Type.dom_rng lty
+      val _ = if lty = Term.type_of rabs andalso
+          wordsSyntax.is_word_type domain then ()
+        else raise Conv.UNCHANGED
+      val x = Term.genvar domain
+      fun clip depth term =
+        if Term.is_const term orelse
+            (Term.is_var term andalso Term.term_eq term x) then term
+        else if depth > 0 then
+          let val (head,args) = strip_comb term in
+            if Term.is_const head then
+              list_mk_comb (head,List.map (clip (depth - 1)) args)
+            else Term.genvar (Term.type_of term)
+          end
+        else Term.genvar (Term.type_of term)
+      fun source abs =
+        let
+          val opened = boolSyntax.rhs (Thm.concl
+            (Thm.Beta (Thm.REFL (Term.mk_comb (abs,x)))))
+          (* A predicate and its immediate word operator form the schema.
+             The matcher refuses a hole that would capture the binder. *)
+          val template = clip 2 opened
+          val (theta,_) = Term.match_term (Term.mk_abs (x,template)) abs
+        in (template,theta) end
+      val (l,ltheta) = source labs
+      val (r,rtheta) = source rabs
+      val substitutions = ref []
+      fun canonical {redex,residue} =
+        let
+          val match = List.find (fn {residue=actual,...} =>
+            Term.aconv residue actual) (!substitutions)
+          val chosen = case match of SOME maplet => #redex maplet
+            | NONE => (substitutions := {redex=redex,residue=residue} ::
+                !substitutions; redex)
+        in {redex=redex,residue=chosen} end
+      val (l,r) = (Term.subst (List.map canonical ltheta) l,
+                   Term.subst (List.map canonical rtheta) r)
+      val result = Thm.ABS x (prove_in context (boolSyntax.mk_eq (l,r)))
+      val result = case lq of NONE => result
+        | SOME operator => Thm.MK_COMB (Thm.REFL operator,result)
+      val realized = Thm.INST (!substitutions) result
+    in Thm.EQ_MP (Thm.ALPHA (Thm.concl realized) target) realized end
+
+  fun prove_retained_binders_in context target =
+    let
+      val memo = SmtPointerTable.new
+        {hint=SmtReplayImport.pointer_code 4,initial=1,plateau=Array.maxLen}
+      fun finish term result = case result of
+          SOME theorem => theorem
+        | NONE => prove_in context term
+      fun recover term = SmtPointerTable.memo memo term (fn () =>
+        if boolSyntax.is_conj term then
+          let
+            val (left,right) = boolSyntax.dest_conj term
+            val (l,r) = (recover left,recover right)
+          in case (l,r) of (NONE,NONE) => NONE
+             | _ => SOME (Thm.CONJ (finish left l) (finish right r))
+          end
+        else if boolSyntax.is_eq term then
+          (SOME (prove_word_binder context term)
+           handle Conv.UNCHANGED => NONE)
+        else NONE)
+    in case recover target of
+         SOME theorem =>
+           Thm.EQ_MP (Thm.ALPHA (Thm.concl theorem) target) theorem
+       | NONE => raise ERR "prove_retained_binders_in" "no word binder equality"
+    end
+
   fun prove_with_conversion prove_discovered node_conversion target =
     let
       val input = SmtResource.dag_nodes_up_to maximum target

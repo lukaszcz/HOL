@@ -8740,32 +8740,56 @@ local
         else
           let
             val maximum = SmtResource.max_skeleton_replay_dag_nodes
-            val admitted = SOME
-              (SmtResource.dag_nodes_up_to maximum target <= maximum)
-              handle Feedback.HOL_ERR _ => NONE
+            fun binder_limit error =
+              SmtResource.is_limit error andalso
+              Feedback.top_function_of error = "term_children"
+            datatype admission = Fits | Oversized | BinderLimit | Unknown
+            val admitted =
+              (if SmtResource.dag_nodes_up_to maximum target <= maximum
+               then Fits else Oversized)
+              handle Feedback.HOL_ERR error =>
+                if binder_limit error then BinderLimit else Unknown
+            fun recover_binders () =
+              profile "th_lemma[bv](retained-word-binders)"
+                (SmtResource.with_resource_step_time "BitVector"
+                  "z3-bv-retained-word-binders"
+                  (word_decider_attempt "bv_retained_word_binders"
+                    (SmtWordGraph.prove_retained_binders_in
+                      (#word_context state)))) target
+            fun accept theorem = (state_cache_thm state theorem,theorem)
             fun retry error =
               if SmtResource.is_limit error andalso
                  Feedback.top_function_of error = "bv-th-lemma" then
-                ((let
-                    val theorem = profile "th_lemma[bv](retained-circuit)"
-                      (word_decider_attempt "bv_retained_circuit"
-                        (SmtWordGraph.prove_retained_in (#word_context state)))
-                      target
-                  in (state_cache_thm state theorem, theorem) end)
+                (accept
+                  (profile "th_lemma[bv](retained-circuit)"
+                    (word_decider_attempt "bv_retained_circuit"
+                      (SmtWordGraph.prove_retained_in (#word_context state)))
+                    target
+                    handle Feedback.HOL_ERR refusal =>
+                      if binder_limit refusal then recover_binders ()
+                      else raise Feedback.HOL_ERR refusal)
                  handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR error)
               else raise Feedback.HOL_ERR error
           in
             case admitted of
-              SOME true =>
+              Fits =>
                 ((state, profile "th_lemma[bv](shared-word)"
                    (SmtResource.with_resource_step_time
                      "BitVector" "z3-bv-shared-word" shared) target)
                  handle Feedback.HOL_ERR _ => general ()
                       | HolSatLib.SAT_cex _ => general ()
                       | HolSatLib.SAT_satisfiable _ => general ())
-            | SOME false =>
+            | Oversized =>
                 (general () handle Feedback.HOL_ERR error => retry error)
-            | NONE => general ()
+            | BinderLimit =>
+                (* General replay starts with its own admission. Recover
+                   only if that original attempt also ends at this fence. *)
+                (general () handle Feedback.HOL_ERR error =>
+                  if binder_limit error then
+                    (accept (recover_binders ())
+                     handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR error)
+                  else raise Feedback.HOL_ERR error)
+            | Unknown => general ()
           end
       end
     fun general () =
