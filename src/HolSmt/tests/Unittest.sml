@@ -32518,6 +32518,74 @@ fun assert_z3_set_captured_shape (name, tm) =
      die ("FAIL: captured Z3 set shape " ^ name ^ " did not replay: " ^
        Feedback.message_of holerr))
 
+(* Z3 can emit these shapes over a let-bound operand. The bounded named
+   theorem proves the smaller step, and the larger step needs its retry
+   after the general procedures have declined. *)
+fun z3_shared_proforma_retry () =
+let
+  val declarations =
+    "(set-logic ALL) (declare-fun f (Int Int) Int) " ^
+    "(declare-fun leaf () Int) (declare-fun x () Int) " ^
+    "(declare-fun p () Bool) (declare-fun q () Bool) " ^
+    "(declare-fun arr () (Array Int Int)) "
+  fun parse depth step =
+    let
+      fun name 0 = "leaf"
+        | name n = "?layer" ^ Int.toString n
+      val lets = List.tabulate (depth, fn i =>
+        "(let ((" ^ name (i + 1) ^ " (f " ^ name i ^ " " ^ name i ^ "))) ")
+      val closing = String.implode (List.tabulate (depth + 2, fn _ => #")"))
+    in
+      parse_z3_proof_string "4.15.3"
+        ("(" ^ declarations ^ "(proof " ^ String.concat lets ^
+         step (name depth) ^ closing)
+    end
+  fun check depth step =
+    let
+      val proof = parse depth step
+      val (label, profile, target) =
+        case Redblackmap.peek (Z3_Proof.proof_steps proof, 0) of
+          SOME (Z3_Proof.REWRITE target) =>
+            ("shared conditional rewrite", "rewrite(9)(proforma)", target)
+        | SOME (Z3_Proof.TH_LEMMA_ARRAY (_, _, target)) =>
+            ("shared Array lemma", "th_lemma[array](1)(proforma)", target)
+        | _ => die "unexpected shared proforma step"
+      val limit = SmtResource.max_bitblast_term_nodes
+      val oversized = SmtResource.term_nodes_up_to limit target > limit
+      val _ = assert (oversized = (depth = 15),
+        label ^ " did not test the original tree limit")
+      val _ = Profile.reset_all ()
+      val theorem = Z3_ProofReplay.replay_root_for_test proof
+      val named = profile_count (profile ^ "_OK") = 1
+      val refused = profile_count (profile ^ "_HOL_ERR") > 0
+      (* The ambient simpset can also let the legacy Array prover win. *)
+      val array_won = oversized andalso
+        profile_count "th_lemma[array](3)(array_prove)_OK" = 1
+    in
+      assert_concl_alpha (label, theorem, target);
+      assert_no_hyps (label, theorem);
+      check_oracle_tags label theorem;
+      assert (refused = oversized andalso named <> array_won,
+        label ^ " missed its named proforma or preserved Array route");
+      if named then SOME (Tag.dep_of (Thm.tag theorem)) else NONE
+    end
+  fun same_dependencies step =
+    let
+      val budgeted = check 14 step
+      val retried = check 15 step
+    in
+      assert (not (Option.isSome retried) orelse budgeted = retried,
+        "retry changed named proforma dependencies")
+    end
+in
+  same_dependencies (fn a =>
+    "(rewrite (= (ite p (ite q " ^ a ^ " x) " ^ a ^
+    ") (ite (and p (not q)) x " ^ a ^ ")))");
+  same_dependencies (fn a =>
+    "((_ th-lemma array) (or (= " ^ a ^ " x) (= (select arr " ^ a ^
+    ") (select (store arr x 0) " ^ a ^ "))))")
+end
+
 fun z3_array_shared_index_retry () =
   let
     val index = ``route_k:int``
@@ -43588,6 +43656,7 @@ let
       collection_replay_table_completeness_success),
     ("replay_theorem_consumed_audit_success",
       replay_theorem_consumed_audit_success),
+    ("z3_shared_proforma_retry", z3_shared_proforma_retry),
     ("z3_array_shared_index_retry", z3_array_shared_index_retry),
     ("z3_set_captured_shapes_replay_success",
       z3_set_captured_shapes_replay_success),

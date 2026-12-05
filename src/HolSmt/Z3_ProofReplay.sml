@@ -6093,14 +6093,16 @@ local
           (word_decider_attempt "z3_rewrite(WORD_ARITH_CONV)"
             word_arith_prove))) target
 
-  fun rewrite16_with_retry defer rewrite_profile target =
-    let
-      fun run () = rewrite16 rewrite_profile target
-      fun refused error =
-        (defer (fn () => SmtResource.budget_ladder
-           (SmtResource.budget_rung run) []);
-         raise error)
-    in SmtResource.scoped_rung refused run SmtResource.Budgeted end
+  fun budgeted_rewrite pending run =
+    case pending of
+      NONE => run ()
+    | SOME slot =>
+        let
+          fun refused error =
+            (slot := SOME (fn () => SmtResource.budget_ladder
+               (SmtResource.budget_rung run) []);
+             raise error)
+        in SmtResource.scoped_rung refused run SmtResource.Budgeted end
 
   fun bv_rewrite_prove_with_word_prover word_prover word_arithmetic
       rewrite_profile direct_bv lowered_bv
@@ -7057,7 +7059,7 @@ local
       [if_f_and, if_and_f, Drule.SPEC_ALL boolTheory.NOT_IMP, not_or,
        double_negation]
 
-    fun z3_rewrite_in_step retry_word_arithmetic (state, t) =
+    fun z3_rewrite_in_step retry_required_rungs (state, t) =
   let
     (* Recursive obligations are still part of the caller's first pass. *)
     fun z3_rewrite input = z3_rewrite_in_step false input
@@ -7068,9 +7070,11 @@ local
       ref (NONE : (thm * term) option)
     val pre_bblast_skeleton_attempted = ref false
     val pre_bblast_state = ref (NONE : state option)
-    val word_arith_retry =
-      if retry_word_arithmetic then SOME (ref (NONE : (unit -> thm) option))
+    fun retry_slot () =
+      if retry_required_rungs then SOME (ref (NONE : (unit -> thm) option))
       else NONE
+    val word_arith_retry = retry_slot ()
+    val proforma_retry = retry_slot ()
     fun record_attempt fragment =
       if List.exists (Lib.equal fragment) (!attempts) then ()
       else attempts := !attempts @ [fragment]
@@ -7603,14 +7607,12 @@ local
                     "rewrite(8)(quantified-boolean)"
                     quantified_boolean_rewrite_prove t)
                   handle Feedback.HOL_ERR _ =>
-                  (* E1(c): rewrite proformas are redundant performance
-                     caches. *)
-                  (state, rewrite_profile "proforma-fastpaths"
-                    "rewrite(9)(proforma)"
-                    (fn target =>
-                      Library.require_fastpath "Z3 rewrite proforma" target
-                        Z3_ProformaThms.prove_rewrite target)
-                    t)
+                  let
+                    fun proforma () = rewrite_profile "proforma-fastpaths"
+                      "rewrite(9)(proforma)"
+                      (Library.require_fastpath "Z3 rewrite proforma" t
+                        Z3_ProformaThms.prove_rewrite) t
+                  in (state, budgeted_rewrite proforma_retry proforma) end
                   handle Feedback.HOL_ERR _ =>
                   (* Shared application structure is a kernel congruence
                      obligation even when its result has function type.  Try
@@ -7774,11 +7776,9 @@ local
           (fn t => rewrite_operand_law t
              handle Feedback.HOL_ERR _ =>
                SmtReplayCanon.smt_rdiv_simp_prove t) t
-      val word_arithmetic =
-        case word_arith_retry of
-          NONE => rewrite16
-        | SOME pending =>
-            rewrite16_with_retry (fn retry => pending := SOME retry)
+      fun word_arithmetic rewrite_profile target =
+        budgeted_rewrite word_arith_retry
+          (fn () => rewrite16 rewrite_profile target)
       val thm =
         (bv_rewrite_prove word_arithmetic (rewrite_profile "bit-vectors")
            pre_bblast_skeleton state t
@@ -8018,21 +8018,25 @@ local
 
     handle Feedback.HOL_ERR _ =>
 
-    (* A required word arithmetic route that reached its own bound runs
-       again only after every original method has declined. *)
+    (* Keep the existing word arithmetic retry ahead of the new recovery.
+       Proforma retry can only extend replay when that route also declines. *)
     (let
        val previous_attempts = !attempts
        fun unsupported () = profile "rewrite(26)(unsupported)"
-         (fn target => raise unsupported_rewrite (#z3_version state)
+         (fn target =>
+           raise unsupported_rewrite (#z3_version state)
            previous_attempts target) t
+       fun retry pending finish otherwise =
+         case Option.mapPartial (fn slot => !slot) pending of
+           NONE => otherwise ()
+         | SOME rung =>
+             finish (rung ()) handle Feedback.HOL_ERR _ => otherwise ()
+       fun retry_proforma () =
+         retry proforma_retry (fn theorem => (state, theorem)) unsupported
      in
-       case Option.mapPartial (fn pending => !pending) word_arith_retry of
-         NONE => unsupported ()
-       | SOME retry =>
-           (let val theorem = retry () in
-              (state_cache_thm state theorem, theorem)
-            end
-            handle Feedback.HOL_ERR _ => unsupported ())
+       retry word_arith_retry
+         (fn theorem => (state_cache_thm state theorem, theorem))
+         retry_proforma
      end))
   end
   handle REWRITE_BOUNDARY error => raise error
@@ -8773,15 +8777,17 @@ local
         checked_general t')
     val (state, thm) =
       if has_proforma then
-        ((state,
-          (* E1(c): th-lemma proformas are redundant performance caches. *)
-          profile ("th_lemma[" ^ name ^ "](1)(proforma)")
-            (fn target =>
-              Library.require_fastpath "Z3 th-lemma proforma" target
-                (Z3_ProformaThms.prove
-                  Z3_ProformaThms.th_lemma_thms) target)
-            t')
-         handle Feedback.HOL_ERR _ => general ())
+        let
+          fun proforma () =
+            profile ("th_lemma[" ^ name ^ "](1)(proforma)")
+              (Library.require_fastpath "Z3 th-lemma proforma" t'
+                (Z3_ProformaThms.prove Z3_ProformaThms.th_lemma_thms)) t'
+        in
+          (* The general rung's diagnostic wins if the retry declines. *)
+          SmtResource.budget_ladder
+            (SmtResource.budget_rung (fn () => (state, proforma ())))
+            [fn _ => SOME (general ())]
+        end
       else general ()
   in
     (state, Drule.LIST_MP thms thm)
