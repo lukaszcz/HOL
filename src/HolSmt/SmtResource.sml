@@ -510,29 +510,8 @@ struct
       val types = ref (Redblackmap.mkDict Type.compare)
       val next = ref 0
       val reserved = ref 0
-      val count = 4093
-      val hint = pointer_bucket count
-      val physical = ref (Array.array (1,[] : (Term.term * int) list))
-      val remaining = ref 8
-      fun push buckets slot entry =
-        Array.update (buckets,slot,entry :: Array.sub (buckets,slot))
-      (* A recursive visit may have promoted the array before its caller
-         returns to store another entry from a small-bucket lookup. *)
-      fun save_small (entry as (term,_)) =
-        let val current = !physical in
-          if Array.length current <> 1 then push current (hint term) entry
-          else if !remaining > 0 then
-            (remaining := !remaining - 1; push current 0 entry)
-          else
-            let
-              val table = Array.array (count,[])
-              val _ = List.app (fn entry as (term,_) =>
-                push table (hint term) entry) (List.rev (Array.sub (current,0)))
-            in
-              physical := table;
-              push table (hint term) entry
-            end
-        end
+      val physical = SmtPointerTable.new
+        {hint = pointer_code, initial = 1, plateau = Array.maxLen}
       fun type_id ty = case intern_type of
           SOME intern => intern ty
         | NONE =>
@@ -549,17 +528,9 @@ struct
             let val id = fresh ()
             in #insert nodes (key,id); id end
       fun visit term =
-        let
-          val table = !physical
-          val small = Array.length table = 1
-          val bucket = if small then 0 else hint term
-          val found = List.find
-            (fn (prior, _) => Portable.pointer_eq (term, prior))
-            (Array.sub (table, bucket))
-        in
-          case found of
-            SOME (_, id) => SOME id
-          | NONE =>
+          case SmtPointerTable.probe physical term of
+            SmtPointerTable.Bound id => SOME id
+          | SmtPointerTable.Unbound place =>
               if !reserved >= maximum then NONE
               else
                 let
@@ -591,11 +562,8 @@ struct
                            end)
                   val _ = case result of
                       NONE => ()
-                    | SOME id =>
-                        if small then save_small (term,id)
-                        else push table bucket (term,id)
+                    | SOME id => SmtPointerTable.settle physical place term id
                 in result end
-        end
     in visit end
 
   (* Existing term clients retain their original abstraction/Type policy. *)
@@ -648,39 +616,17 @@ struct
   (* A compact scan of the pointer-distinct nodes of [root], while [within]
      holds of the node count.  Edges count children of each admitted DAG
      node once; identifier sizes come only from variable and constant
-     metadata and never render a term. *)
+     metadata and never render a term.  A node enters the seen table when
+     it is left, so a lookup never compares with the nodes on the current
+     path (in an acyclic graph a node met again has been left): an
+     unshared chain, whose nodes the hint cannot tell apart, costs its
+     length. *)
   fun structure_walk children_at inspect within root : bounded_structure =
     let
-      val bucket_count = 4093
-      (* Retain the fixed routes; small scans allocate only used blocks. *)
-      val block_size = 256
-      val seen_buckets = Array.array
-        ((bucket_count+block_size-1) div block_size,
-         NONE : Term.term list Array.array option)
-      val pointer_hash = pointer_bucket bucket_count
-      fun seen term =
-        let
-          val index = pointer_hash term
-          val block_index = index div block_size
-          val offset = index mod block_size
-        in
-          case Array.sub (seen_buckets,block_index) of
-            NONE =>
-              let
-                val block = Array.array
-                  (Int.min (block_size,
-                     bucket_count-block_index*block_size),[])
-                val _ = Array.update (block,offset,[term])
-                val _ = Array.update (seen_buckets,block_index,SOME block)
-              in false end
-          | SOME block =>
-              let val bucket = Array.sub (block,offset) in
-                if List.exists
-                  (fn saved => Portable.pointer_eq (term,saved)) bucket
-                then true
-                else (Array.update (block,offset,term::bucket);false)
-              end
-        end
+      datatype frame = Enter of Term.term * int
+        | Leave of Term.term * (Term.term, unit) SmtPointerTable.place
+      val seen = SmtPointerTable.new
+        {hint = pointer_code, initial = 1, plateau = Array.maxLen}
       fun identifier_bytes term =
         if Term.is_var term then String.size (#1 (Term.dest_var term))
         else if Term.is_const term then
@@ -689,11 +635,16 @@ struct
       fun loop ([], nodes, edges, depth, identifier) =
             {dag_nodes = nodes, edges = edges, max_binder_depth = depth,
              max_identifier_bytes = identifier, complete = true}
-        | loop ((term, binder_depth) :: pending, nodes, edges,
+        | loop (Leave (term, place) :: pending, nodes, edges, depth,
+            identifier) =
+            (SmtPointerTable.settle seen place term ();
+             loop (pending, nodes, edges, depth, identifier))
+        | loop (Enter (term, binder_depth) :: pending, nodes, edges,
             depth, identifier) =
-            if seen term then
-              loop (pending, nodes, edges, depth, identifier)
-            else
+            case SmtPointerTable.probe seen term of
+              SmtPointerTable.Bound () =>
+                loop (pending, nodes, edges, depth, identifier)
+            | SmtPointerTable.Unbound place =>
               let
                 val _ = inspect term
                 val nodes = nodes + 1
@@ -705,8 +656,13 @@ struct
                 val next_depth =
                   if Term.is_abs term then binder_depth + 1
                   else binder_depth
-                val pending = List.map
-                  (fn child => (child, next_depth)) children @ pending
+                val pending =
+                  if List.null children then
+                    (SmtPointerTable.settle seen place term (); pending)
+                  else
+                    List.foldr
+                      (fn (child, rest) => Enter (child, next_depth) :: rest)
+                      (Leave (term, place) :: pending) children
               in
                 if not (within nodes) then
                   {dag_nodes = nodes, edges = edges,
@@ -716,7 +672,7 @@ struct
                   loop (pending, nodes, edges, depth, identifier)
               end
     in
-      loop ([(root, 0)], 0, 0, 0, 0)
+      loop ([Enter (root, 0)], 0, 0, 0, 0)
   end
 
   (* The scan with a hard distinct-node bound. *)
@@ -761,7 +717,7 @@ struct
   fun bounded_graph_digest limit root =
     let
       val ids = SmtPointerTable.new
-        {hint = pointer_code, initial = 31, plateau = 4093}
+        {hint = pointer_code, initial = 31, plateau = Array.maxLen}
       val next_id = ref 0
       val entries = ref ([] : string list)
       fun label term =
@@ -773,24 +729,20 @@ struct
         else if Term.is_abs term then "lambda"
         else if Term.is_comb term then "apply"
         else "term"
-      fun visit term =
-        case SmtPointerTable.lookup ids term of
-          SOME id => id
-        | NONE =>
-            let
-              val id = !next_id
-              val _ = next_id := id + 1
-              val _ = id < limit orelse
-                raise ERR "bounded_graph_digest"
-                  "diagnostic graph exceeds its bound"
-              val _ = SmtPointerTable.insert ids term id
-              val child_ids = List.map visit (term_children term)
-              val entry = Int.toString id ^ ":" ^ label term ^ "(" ^
-                String.concatWith "," (List.map Int.toString child_ids) ^ ");"
-              val _ = entries := entry :: !entries
-            in
-              id
-            end
+      fun visit term = SmtPointerTable.memo ids term (fn () =>
+        let
+          val id = !next_id
+          val _ = next_id := id + 1
+          val _ = id < limit orelse
+            raise ERR "bounded_graph_digest"
+              "diagnostic graph exceeds its bound"
+          val child_ids = List.map visit (term_children term)
+          val entry = Int.toString id ^ ":" ^ label term ^ "(" ^
+            String.concatWith "," (List.map Int.toString child_ids) ^ ");"
+        in
+          entries := entry :: !entries;
+          id
+        end)
       val _ = visit root
       val serialization = String.concat (List.rev (!entries))
     in

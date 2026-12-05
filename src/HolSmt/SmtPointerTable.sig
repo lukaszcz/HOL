@@ -46,6 +46,13 @@ sig
                   (unit -> 'a) -> 'a
   (* Number of bindings currently retained, including duplicates. *)
   val size : ('key, 'a) keyed_table -> int
+  (* Locate a key, or retain its position until its value is available.
+     The position remains valid if other bindings grow this table. *)
+  type ('key, 'a) place
+  datatype ('key, 'a) probe = Bound of 'a | Unbound of ('key, 'a) place
+  val probe : ('key, 'a) keyed_table -> 'key -> ('key, 'a) probe
+  val settle : ('key, 'a) keyed_table -> ('key, 'a) place -> 'key -> 'a -> unit
+
   (* [shared_enough start children same roots]: whether the graph below
      [roots], with nodes identified by [same], is shared enough for an
      exact memo to pay over a walk of its tree: for B = start, 2 * start,

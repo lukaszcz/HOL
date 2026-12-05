@@ -40549,6 +40549,30 @@ let
     andalso pair (a, b) 3 = 1 andalso pair (a, b') 4 = 2)
 in () end
 
+fun smt_resource_shared_structure () =
+  let
+    val x = Term.mk_var ("resource_shared_x", Type.bool)
+    val f = Term.mk_var ("resource_shared_f", Type.--> (Type.bool, Type.bool))
+    fun extend 0 term = term
+      | extend n term = extend (n - 1) (Term.mk_comb (f, term))
+    val chain = extend 100000 x
+    val inspected = ref 0
+    val {dag_nodes, edges, complete, ...} =
+      SmtResource.bounded_structure_with_inspector
+        (fn _ => inspected := !inspected + 1) 100002 chain
+    val () = assert (complete andalso dag_nodes = 100002 andalso
+        edges = 200000 andalso !inspected = dag_nodes,
+      "shared structure did not inspect the application chain exactly once")
+    val shared = boolSyntax.mk_conj (chain, chain)
+    val visit = SmtResource.new_bounded_term_index 100005
+  in
+    case (visit shared, visit chain, visit chain) of
+      (SOME top, SOME first, SOME second) =>
+        assert (top <> first andalso first = second,
+          "shared structure index did not keep its completed operands")
+    | _ => die "FAIL: shared structure index refused an admitted chain"
+  end
+
 fun smt_resource_or_else () =
 let
   val ordinary = Feedback.mk_HOL_ERR "Unittest" "or_else" "ordinary"
@@ -40845,6 +40869,7 @@ let
       word_division_untranslated_operators),
     ("cvc_native_bag_goal_nested_application_success",
       cvc_native_bag_goal_nested_application_success),
+    ("smt_resource_shared_structure", smt_resource_shared_structure),
     ("smt_resource_or_else", smt_resource_or_else),
     ("cvc_cpc_command_uses_standard_proof",
       cvc_cpc_command_uses_standard_proof),

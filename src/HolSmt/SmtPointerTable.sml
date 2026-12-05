@@ -190,6 +190,23 @@ struct
       | Forget => forget table latest slot code key value
     end
 
+  type ('key, 'a) place = ('key, 'a) chain Array.array * int * word
+  datatype ('key, 'a) probe = Bound of 'a | Unbound of ('key, 'a) place
+
+  fun probe ({hint, buckets, ...} : ('key, 'a) keyed_table) key =
+    let
+      val current = !buckets
+      val code = code_of hint current key
+      val slot = index current code
+    in
+      case find Portable.pointer_eq (Array.sub (current, slot)) key of
+        SOME value => Bound value
+      | NONE => Unbound (current, slot, code)
+    end
+
+  fun settle table (current, slot, code) key value =
+    bind Place table current slot code key value
+
   (* The value bound to [key] under [same], or else [compute ()], which
      [how] binds: one hint and one reduction for the lookup and the
      store, unless [compute] grew the table. *)
