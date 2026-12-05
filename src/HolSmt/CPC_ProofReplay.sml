@@ -5603,6 +5603,11 @@ local
      for its 1-bit singletons. *)
   val bit_one = wordsSyntax.mk_word (Arbnum.one, Arbnum.one)
   val bit_zero = wordsSyntax.mk_word (Arbnum.zero, Arbnum.one)
+  (* mk_bbterm's 1-bit word of a bit b: if b then 1w else 0w *)
+  fun is_singleton word =
+    boolSyntax.is_cond word andalso
+    Term.aconv (boolSyntax.rand (boolSyntax.rator word)) bit_one andalso
+    Term.aconv (boolSyntax.rand word) bit_zero
   val singleton_variable = Term.mk_var ("b", Type.bool)
   val singleton_index = Thm.INST_TYPE
     [{redex = Type.alpha, residue = wordsSyntax.dim_of bit_one}]
@@ -5670,6 +5675,12 @@ local
     Term.is_comb term andalso Term.is_comb (Term.rator term) andalso
     Term.same_const bvudiv (Term.rator (Term.rator term))
 
+  (* The gates of HolSmtTheory.WORD_BITWISE_INDEX *)
+  datatype bitwise_gate = And_gate | Or_gate | Xor_gate | Not_gate
+  (* COND_CONG at :bool *)
+  val boolean_cond_cong = Library.specialised_law (Thm.INST_TYPE
+    [{redex = Type.alpha, residue = Type.bool}] boolTheory.COND_CONG)
+
   (* |- x * y = w, |- (h >< l) x = w, |- smt_bvudiv x y = w and
      |- word_mod x y = w for cvc5's bit-blasted multiplication,
      extraction, bvudiv and bvurem: w (and each operand) is built from
@@ -5736,6 +5747,10 @@ local
       fun last_conjunct 0 theorem = theorem
         | last_conjunct n theorem = last_conjunct (n - 1)
             (Thm.CONJUNCT2 theorem)
+      fun bitwise_conjunct And_gate = conjunct 0
+        | bitwise_conjunct Or_gate = conjunct 1
+        | bitwise_conjunct Xor_gate = conjunct 2
+        | bitwise_conjunct Not_gate = last_conjunct 3
       val and_clauses = Drule.SPEC_ALL boolTheory.AND_CLAUSES
       val cond_clauses = Drule.SPEC_ALL boolTheory.COND_CLAUSES
       val xor_gates = HolSmtTheory.BSUM_BCARRY_XOR
@@ -5874,12 +5889,17 @@ local
               rules
             end
       (* project word: |- word ' i = b_i for each bit b_i of word as cvc5
-         names it, one theorem per bit of word: word_bit i v for a
-         variable v (mk_bbterm's name for the concatenation of all of v's
-         bits), the bits of a concatenation of singletons
-         if b then 1w else 0w and of a literal (all bits constant), an
-         extraction's bits of its operand, and the circuit of a product at
-         the target's width.  Other shapes fail with HOL_ERR. *)
+         names it, one theorem per bit of word: the bits of a
+         concatenation of singletons if b then 1w else 0w and of a literal
+         (all bits constant), an extraction's bits of its operand, the
+         circuit of a product at the target's width, a bitwise word's
+         gates over its operands' bits, and word_bit i w for any other
+         word w.  These match cvc5's bits only where they are w's
+         selectors (mk_bbterm's name for such a word): w a variable or a
+         purified term of none of the shapes above.  A purified term of
+         one of those shapes, an xnor word, and an xor word recovered
+         from bits ~(a = b) get bits that differ from cvc5's, and the
+         comparison declines the step. *)
       val projections = ref ([] : (Term.term * Thm.thm vector) list)
       fun project word =
         case List.find (fn (projected, _) =>
@@ -5889,14 +5909,7 @@ local
             let val bits = project_uncached word
             in projections := (word, bits) :: !projections; bits end
       and project_uncached word =
-        if Term.is_var word then
-          let val (word_width, bound) = word_bounds word
-          in
-            Vector.tabulate (word_width, fn i =>
-              Thm.MP (Drule.ISPECL [word, numeral i] wordsTheory.word_bit)
-                (bound i))
-          end
-        else if wordsSyntax.is_word_concat word then
+        if wordsSyntax.is_word_concat word then
           let
             val (high, low) = wordsSyntax.dest_word_concat word
             val high_bits = project high
@@ -5911,19 +5924,55 @@ local
               (if i < low_width then Vector.sub (low_bits, i)
                else Vector.sub (high_bits, i - low_width))) rules
           end
-        else if boolSyntax.is_cond word then
-          let val (bit, one, zero) = boolSyntax.dest_cond word
-          in
-            if Term.aconv one bit_one andalso Term.aconv zero bit_zero then
-              Vector.fromList [Thm.INST
-                [{redex = singleton_variable, residue = bit}]
-                singleton_index]
-            else raise ERR "word_circuit_equation" "unsupported operand shape"
-          end
+        else if is_singleton word then
+          Vector.fromList [Thm.INST
+            [{redex = singleton_variable,
+              residue = #1 (boolSyntax.dest_cond word)}] singleton_index]
         else if wordsSyntax.is_word_mul word then product_bits word
         else if wordsSyntax.is_word_extract word then extract_bits word
         else if wordsSyntax.is_word_literal word then literal_bits word
-        else raise ERR "word_circuit_equation" "unsupported operand shape"
+        else if wordsSyntax.is_word_and word then bitwise_bits And_gate word
+        else if wordsSyntax.is_word_or word then bitwise_bits Or_gate word
+        else if wordsSyntax.is_word_xor word then bitwise_bits Xor_gate word
+        else if wordsSyntax.is_word_1comp word then bitwise_bits Not_gate word
+        else
+          let
+            val (word_width, bound) = word_bounds word
+            val variable = Term.genvar (Term.type_of word)
+            val rule = Drule.ISPEC variable wordsTheory.word_bit
+            val theta = [{redex = variable, residue = word}]
+          in
+            Vector.tabulate (word_width, fn i => Thm.INST theta
+              (Thm.MP (Thm.SPEC (numeral i) rule) (bound i)))
+          end
+      (* |- (v && w) ' i = v_i /\ w_i, and so on for ||, ?? and ~ through
+         kind's conjunct of WORD_BITWISE_INDEX over variables v and w, from
+         the operands' bits v_i and w_i. *)
+      and bitwise_bits kind word =
+        let
+          val operands = Lib.snd (boolSyntax.strip_comb word)
+          val operand_bits = List.map project operands
+          val (word_width, bound) = word_bounds word
+          val variables = [Term.genvar (Term.type_of word),
+            Term.genvar (Term.type_of word)]
+          val rule = Drule.ISPECL variables HolSmtTheory.WORD_BITWISE_INDEX
+          (* one operand of word_1comp: v only *)
+          val theta = ListPair.map (fn (variable, operand) =>
+            {redex = variable, residue = operand}) (variables, operands)
+          fun bit i =
+            let
+              val schema = bitwise_conjunct kind
+                (Thm.MP (Thm.SPEC (numeral i) rule) (bound i))
+              val gate =
+                Lib.fst (boolSyntax.strip_comb (boolSyntax.rhs
+                  (Thm.concl schema)))
+            in
+              Thm.TRANS (Thm.INST theta schema)
+                (List.foldl (fn (bits, theorem) =>
+                   Thm.MK_COMB (theorem, Vector.sub (bits, i)))
+                   (Thm.REFL gate) operand_bits)
+            end
+        in Vector.tabulate (word_width, bit) end
       (* |- n2w k ' i = T or F: a 1-bit 1w's or 0w's bit by a lemma, any
          other literal's by evaluating BIT i k. *)
       and literal_bits word =
@@ -6090,11 +6139,18 @@ local
                 Vector.sub (zero_bits, i)))
           fun falses k tail = if k = width then tail
             else falses (k + 1) (Thm.CONJ (Thm.REFL boolSyntax.F) tail)
+          (* The kernel's INST and SPEC walk the terms they substitute
+             into without sharing, but place a residue without walking it,
+             and the divisor y can be a large DAG (a product's bits).  So
+             the schemas below are over y_var, and y replaces it only at
+             the end, by INST of divisor. *)
+          val divisor = {redex = y_var, residue = y}
           (* |- ((~) o $' y) i = ~y_i for y's bit y_i *)
-          val y_index = Term.rator (fcpSyntax.mk_fcp_index (y, numeral 0))
+          val negation = Drule.ISPECL [boolSyntax.negation,
+            Term.rator (fcpSyntax.mk_fcp_index (y_var, numeral 0))]
+            combinTheory.o_THM
           val negated_bits = Vector.tabulate (width, fn i => Thm.TRANS
-            (Drule.ISPECL [boolSyntax.negation, y_index, numeral i]
-              combinTheory.o_THM)
+            (Thm.INST [divisor] (Thm.SPEC (numeral i) negation))
             (Thm.AP_TERM boolSyntax.negation (Vector.sub (y_bits, i))))
           (* Schemas over a variable u for u <+ y and u - y, and over x for
              the step of x // y and word_mod x y, with r the sum of the
@@ -6108,13 +6164,13 @@ local
                carries = Vector.tabulate (width, carry), base = base}
             end
           val subtraction = unfolded
-            (Drule.ISPECL [u_var, y] blastTheory.BITWISE_SUB)
+            (Drule.ISPECL [u_var, y_var] blastTheory.BITWISE_SUB)
           val lower = Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV
             (Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RATOR_CONV
               (Conv.RAND_CONV (Conv.REWR_CONV (dimension width))))))))
-            (Drule.ISPECL [u_var, y] blastTheory.BITWISE_LO)
-          val stepped = Drule.ISPECL [x_var, y] HolSmtTheory.WORD_DIVMOD_STEP
-          val nonzero = Lib.fst (boolSyntax.dest_imp (Thm.concl stepped))
+            (Drule.ISPECL [u_var, y_var] blastTheory.BITWISE_LO)
+          val stepped =
+            Drule.ISPECL [x_var, y_var] HolSmtTheory.WORD_DIVMOD_STEP
           val sum = Term.rand (Lib.snd (boolSyntax.dest_imp
             (Thm.concl stepped)))
           val step = Conv.CONV_RULE
@@ -6181,7 +6237,7 @@ local
           (* |- word <+ y = ~c and |- (word - y) ' i = d_i *)
           fun compare word bits =
             let
-              val theta = [{redex = u_var, residue = word}]
+              val theta = [{redex = u_var, residue = word}, divisor]
               val (carry, difference) = ripple subtraction theta
                 (fn i => Vector.sub (bits, i))
                 (fn i => Vector.sub (negated_bits, i))
@@ -6223,7 +6279,7 @@ local
               end
             else
               let
-                val theta = [{redex = x_var, residue = word}]
+                val theta = [{redex = x_var, residue = word}, divisor]
                 val (next_quotient, next_remainder) = level
                   (wordsSyntax.mk_word_lsr (word, numeral 1))
                   (Vector.tabulate (width, fn i =>
@@ -6261,29 +6317,37 @@ local
                        (difference i)))))
               end
           val (quotient, remainder) = level x x_bits
-          (* |- (y = 0w) <=> Z, Z's conjuncts matched to y's bits *)
+          (* |- (y = 0w) <=> Z for cvc5's zero test
+             Z = (y_0 <=> F) /\ ... /\ (y_(n-1) <=> F): y's bitwise test
+             reordered over variables p_i, instantiated with its conjuncts
+             and checked against Z node by node. *)
           val tested = zero_bitwise y y_bits
-          val bitwise = boolSyntax.rhs (Thm.concl tested)
-          fun atoms assumption = List.foldl (fn (atom, map) =>
-              Redblackmap.insert (map, Thm.concl atom, atom))
-            (Redblackmap.insert (Redblackmap.mkDict Term.compare,
-               boolSyntax.T, boolTheory.TRUTH))
-            (Drule.CONJUNCTS (Thm.ASSUME assumption))
-          fun conjoin map term =
-            if boolSyntax.is_conj term then
-              Thm.CONJ (conjoin map (Term.rand (Term.rator term)))
-                (conjoin map (Term.rand term))
-            else
-              case Redblackmap.peek (map, term) of
-                SOME atom => atom
-              | NONE => raise ERR "word_circuit_equation"
-                  "zero divisor test of other bits"
-          val is_zero = Thm.TRANS tested (Drule.IMP_ANTISYM_RULE
-            (Thm.DISCH bitwise (conjoin (atoms bitwise) zero_test))
-            (Thm.DISCH zero_test (conjoin (atoms zero_test) bitwise)))
-          val conditions = Drule.ISPECL [x, y] HolSmtTheory.WORD_DIVMOD_INDEX
-          val cases = Thm.INST_TYPE [{redex = Type.alpha, residue = Type.bool}]
-            boolTheory.COND_CONG
+          val variables =
+            List.tabulate (width, fn _ => Term.genvar Type.bool)
+          val descending = boolSyntax.list_mk_conj
+            (List.rev (boolSyntax.T :: variables))
+          val ascending = boolSyntax.list_mk_conj variables
+          val reordered = Drule.IMP_ANTISYM_RULE
+            (Thm.DISCH descending (Drule.LIST_CONJ (List.drop (List.rev
+               (Drule.CONJUNCTS (Thm.ASSUME descending)), 1))))
+            (Thm.DISCH ascending (Drule.LIST_CONJ (List.rev
+               (boolTheory.TRUTH :: Drule.CONJUNCTS
+                  (Thm.ASSUME ascending)))))
+          val reordered = Thm.INST (ListPair.map (fn (variable, atom) =>
+              {redex = variable, residue = atom})
+            (List.rev variables, boolSyntax.strip_conj
+               (boolSyntax.rhs (Thm.concl tested)))) reordered
+          val is_zero = Thm.TRANS (Thm.TRANS tested reordered)
+            (SmtSkeletonProve.nodewise_equality
+               (boolSyntax.rhs (Thm.concl reordered)) zero_test)
+          val operands = [{redex = x_var, residue = x}, divisor]
+          val conditions =
+            Drule.ISPECL [x_var, y_var] HolSmtTheory.WORD_DIVMOD_INDEX
+          (* |- ~(y = 0w) <=> ~Z, for the step's hypothesis y <> 0w *)
+          val nonzero = Thm.AP_TERM boolSyntax.negation is_zero
+          val nonzero_test = boolSyntax.rhs (Thm.concl nonzero)
+          val nonzero_hypothesis =
+            Thm.EQ_MP (Thm.SYM nonzero) (Thm.ASSUME nonzero_test)
           val (select, zero_bit, results) =
             if wordsSyntax.is_word_mod division
             then (Thm.CONJUNCT2, fn i => Vector.sub (x_bits, i), remainder)
@@ -6296,14 +6360,15 @@ local
               val (left, right) = boolSyntax.dest_eq (Thm.concl result)
             in
               Thm.TRANS
-                (select (Thm.MP (Thm.SPEC (numeral i) conditions) (bound i)))
-                (Thm.MP (Drule.SPECL [boolSyntax.dest_neg nonzero, zero_test,
-                     zero_left, zero_right, left, right] cases)
+                (select (Thm.INST operands
+                   (Thm.MP (Thm.SPEC (numeral i) conditions) (bound i))))
+                (Thm.MP (Library.law_specl boolean_cond_cong
+                     [boolSyntax.lhs (Thm.concl is_zero), zero_test,
+                      zero_left, zero_right, left, right])
                    (Drule.LIST_CONJ [is_zero,
                       Thm.DISCH zero_test (zero_bit i),
-                      Conv.CONV_RULE (Conv.LAND_CONV (Conv.RAND_CONV
-                        (Conv.REWR_CONV is_zero)))
-                        (Thm.DISCH nonzero result)]))
+                      Thm.DISCH nonzero_test
+                        (Drule.PROVE_HYP nonzero_hypothesis result)]))
             end
         in Vector.tabulate (width, bit) end
       val right_bits = project right
@@ -7008,16 +7073,19 @@ local
       (* Products and divisions take the circuit before
          schematic_bvite_words, which blasts each of their bits separately;
          extractions only after it declines.  A bit-blast step's right side
-         is mk_bbterm's word: a variable, a concatenation, a singleton or a
-         literal.  Other shapes skip the rung before its profile timers. *)
+         is mk_bbterm's word: a variable, a literal, or concatenations of
+         singletons if b then 1w else 0w.  Other shapes skip the rung
+         before its profile timers. *)
+      fun is_blasted word =
+        Term.is_var word orelse wordsSyntax.is_word_literal word orelse
+        is_singleton word orelse
+        (wordsSyntax.is_word_concat word andalso
+         let val (high, low) = wordsSyntax.dest_word_concat word
+         in is_blasted high andalso is_blasted low end)
       fun word_circuit is_shape () =
         let val (left, right) = boolSyntax.dest_eq target
         in
-          if is_shape left andalso (Term.is_var right orelse
-              wordsSyntax.is_word_concat right orelse
-              boolSyntax.is_cond right orelse
-              wordsSyntax.is_word_literal right)
-          then
+          if is_shape left andalso is_blasted right then
             profile "CPC(rung:word/poly_norm_word_circuit)"
               word_circuit_equation target
           else raise ERR "bv_poly_norm" "not a word circuit of this shape"

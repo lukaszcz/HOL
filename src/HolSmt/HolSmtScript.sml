@@ -3854,6 +3854,18 @@ Proof
     wordsTheory.DIMINDEX_GT_0]
 QED
 
+(* The bits of the bitwise words mk_bbterm recovers, in cvc5's form *)
+Theorem WORD_BITWISE_INDEX:
+  !v w:'a word i. i < dimindex(:'a) ==>
+    ((v && w) ' i <=> v ' i /\ w ' i) /\
+    ((v || w) ' i <=> v ' i \/ w ' i) /\
+    ((v ?? w) ' i <=> xor (v ' i) (w ' i)) /\
+    ((~v) ' i <=> ~(v ' i))
+Proof
+  srw_tac [fcpLib.FCP_ss] [wordsTheory.word_and_def, wordsTheory.word_or_def,
+    wordsTheory.word_xor_def, wordsTheory.word_1comp_def, xor_def]
+QED
+
 (* Word rewrites (Library) *)
 Theorem WORD_BIT_EXTRACT =
   simpLib.SIMP_PROVE (bossLib.std_ss ++ wordsLib.WORD_BIT_EQ_ss)
