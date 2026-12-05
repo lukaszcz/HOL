@@ -891,8 +891,8 @@ local
            lowering [(_ map and) a ((_ map not) b)] reaches replay as the
            pointwise [a x /\ ~b x] proposition rather than an opaque lambda
            application. *)
-        fun has_update tm = Lib.can (HolKernel.find_term
-          combinSyntax.is_update_comb) tm
+        val has_update = SmtResource.exists_subterm
+          combinSyntax.is_update_comb
         fun select array =
           case Lib.total Term.dest_abs array of
             SOME (variable, body) =>

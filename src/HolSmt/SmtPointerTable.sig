@@ -25,6 +25,10 @@ sig
   val peek : ('key * 'a) list -> 'key -> 'a option
   (* The most recent binding of a physically identical key. *)
   val lookup : ('key, 'a) keyed_table -> 'key -> 'a option
+  (* Compare at most [cap] keys, returning the number compared. A miss
+     at the cap need not have exhausted the bucket. *)
+  val lookup_counted : ('key, 'a) keyed_table -> int -> 'key ->
+    'a option * int
   val insert : ('key, 'a) keyed_table -> 'key -> 'a -> unit
   (* [remember table compute term] is the value bound to [term], or else
      [compute term], bound to it in a memo that may forget: a full bucket

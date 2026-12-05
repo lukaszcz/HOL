@@ -13374,11 +13374,10 @@ local
       fun bag_context () =
         List.exists SmtBagProve.has_native_bag_encoding
           (target :: context_terms ())
-      fun fp_term_dag root =
-        Lib.can (HolKernel.find_term (fn term =>
-          Term.is_const term andalso
-          let val {Thy, ...} = Term.dest_thy_const term
-          in Thy = "smtfloat" orelse Thy = "binary_ieee" end)) root
+      val fp_term_dag = SmtResource.exists_subterm (fn term =>
+        Term.is_const term andalso
+        let val {Thy, ...} = Term.dest_thy_const term
+        in Thy = "smtfloat" orelse Thy = "binary_ieee" end)
       fun fp_context () =
         List.exists fp_term_dag (target :: context_terms ())
       fun has_private_fp_marker root =

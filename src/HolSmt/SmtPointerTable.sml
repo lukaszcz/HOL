@@ -77,6 +77,17 @@ struct
   fun lookup ({hint, buckets, ...} : ('key, 'a) keyed_table) key =
     find Portable.pointer_eq (chain_of hint (!buckets) key) key
 
+  fun lookup_counted ({hint, buckets, ...} : ('key, 'a) keyed_table)
+        cap key =
+    let
+      fun scan Empty depth = (NONE, depth)
+        | scan (Entry (saved, value, _, rest)) depth =
+            if depth >= cap then (NONE, depth)
+            else if Portable.pointer_eq (key, saved)
+            then (SOME value, depth + 1)
+            else scan rest (depth + 1)
+    in scan (chain_of hint (!buckets) key) 0 end
+
   (* Move every entry of [current] into a larger array: below the
      plateau, the first larger size that holds the entries at [load], but
      never past the plateau, as a bounded table grows; leaving the

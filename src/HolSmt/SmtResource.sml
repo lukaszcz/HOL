@@ -384,6 +384,83 @@ struct
   (* Opening a binder rebuilds its body, which loses the body's sharing:
      a binder whose body is over max_bv_replay_term_nodes as a tree is not
      opened, and the walk fails with a limit error. *)
+  val boundary = 100
+
+  (* The caller threads its count through the ordinary walk. Probe at the
+     first checkpoint and at successive doublings of that count. *)
+  fun doubling_checkpoints {first} action =
+    let val next = ref first
+    in {next = next, passed = fn count => (next := 2 * !next; action count)}
+    end
+
+  local
+    exception SearchLimit
+    exception Answer of bool
+
+    fun search_shared predicate budget root =
+      let
+        val table = SmtPointerTable.new
+          {hint = SmtReplayImport.pointer_code 16, initial = 7, plateau = 4093}
+        val spent = ref 0
+        fun spend cost =
+          (spent := !spent + cost;
+           if !spent > budget then raise SearchLimit else ())
+        fun atom tm = Term.is_var tm orelse Term.is_const tm
+        fun duplicate term =
+          let
+            val (seen, compares) =
+              SmtPointerTable.lookup_counted table (budget - !spent) term
+            val _ = spend compares
+          in
+            case seen of
+              SOME () => true
+            | NONE =>
+                if !spent = budget then raise SearchLimit
+                else (SmtPointerTable.insert table term (); false)
+          end
+        (* Leaves and applications of two atoms cost less to revisit than
+           to record. Their predicate calls still count towards the budget. *)
+        fun visit [] = false
+          | visit (term :: rest) =
+              (spend 1;
+               if Term.is_comb term then
+                 let val (operator, operand) = Term.dest_comb term in
+                   if not (atom operator andalso atom operand) andalso
+                      duplicate term then visit rest
+                   else
+                     predicate term orelse visit (operator :: operand :: rest)
+                 end
+               else if Term.is_abs term then
+                 if duplicate term then visit rest
+                 else predicate term orelse visit (Term.body term :: rest)
+               else predicate term orelse visit rest)
+      in SOME (visit [root]) handle SearchLimit => NONE end
+  in
+    (* Like find_term, test the node before its body or operands. After
+       a long prefix, try a memoized walk charged to the work already
+       done. Predicates are pure, so skipping a repeated object is safe.
+       This checkpoint leaves the 3001-visit linear case on the plain
+       walk and the shared conditional chain can finish below 100k visits. *)
+    fun exists_subterm predicate root =
+      let
+        val {next, passed} = doubling_checkpoints {first = 3072}
+          (fn count =>
+            case search_shared predicate (count div boundary) root of
+              SOME answer => raise Answer answer
+            | NONE => ())
+        fun visit (term, count) =
+          (if count >= !next then passed count else ();
+           if predicate term then ~1
+           else if Term.is_abs term then visit (Term.body term, count + 1)
+           else if Term.is_comb term then
+             let
+               val (operator, operand) = Term.dest_comb term
+               val after = visit (operator, count + 1)
+             in if after < 0 then after else visit (operand, after) end
+           else count + 1)
+      in visit (root, 0) < 0 handle Answer answer => answer end
+  end
+
   fun term_children term =
     if Term.is_comb term then
       let val (operator, operand) = Term.dest_comb term

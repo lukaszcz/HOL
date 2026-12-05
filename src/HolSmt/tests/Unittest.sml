@@ -41813,6 +41813,55 @@ in
   assert (current_budget () = Budgeted, "the scope outlived its rung")
 end
 
+fun smt_parser_shared_subterm () =
+  let
+    val int_ty = intSyntax.int_ty
+    val p = Term.mk_var ("p", Type.bool)
+    val x = Term.mk_var ("x", int_ty)
+    val one = intSyntax.term_of_int (Arbint.fromInt 1)
+    val nth = Term.prim_mk_const {Thy = "smtstringz3", Name = "seq_nth_i"}
+    val g = Term.mk_var ("g", Type.--> (Term.type_of nth, int_ty))
+    val hit = Term.mk_comb (g, nth)
+    fun is_nth term = Term.is_const term andalso
+      let val {Thy, Name, ...} = Term.dest_thy_const term
+      in Thy = "smtstringz3" andalso Name = "seq_nth_i" end
+    fun linear leaf 0 = leaf
+      | linear leaf depth =
+          intSyntax.mk_plus (linear leaf (depth - 1), one)
+    fun shared 0 = x
+      | shared depth =
+          let val child = shared (depth - 1) in
+            boolSyntax.mk_cond (p, child, intSyntax.mk_plus (child, one))
+          end
+    fun counted search predicate term =
+      let
+        val calls = ref 0
+        val answer = search
+          (fn child => (calls := !calls + 1; predicate child)) term
+      in (answer, !calls) end
+    fun old predicate term = Lib.can (HolKernel.find_term predicate) term
+    fun compare predicate term =
+      if counted old predicate term =
+         counted SmtResource.exists_subterm predicate term then ()
+      else die "FAIL: parser subterm search changed its plain traversal"
+    val _ = List.app (compare is_nth) [linear x 300, linear hit 300]
+    val y = Term.mk_var ("y", int_ty)
+    val nested = Term.mk_abs (x, Term.mk_abs (y, intSyntax.mk_plus (y, hit)))
+    fun named name tm = Term.is_var tm andalso #1 (Term.dest_var tm) = name
+    val _ = List.app (fn pred => compare pred nested)
+      [named "y", named "missing", is_nth]
+    val chain = shared 22
+    val (miss, absent_visits) =
+      counted SmtResource.exists_subterm is_nth chain
+    val (found, present_visits) =
+      counted SmtResource.exists_subterm is_nth
+        (boolSyntax.mk_cond (p, chain, hit))
+  in
+    if not miss andalso found andalso absent_visits <= 100000 andalso
+       present_visits <= 100000 then ()
+    else die "FAIL: parser subterm search did not rescue a shared chain"
+  end
+
 fun smt_resource_or_else () =
 let
   val ordinary = Feedback.mk_HOL_ERR "Unittest" "or_else" "ordinary"
@@ -42111,6 +42160,7 @@ let
       cvc_native_bag_goal_nested_application_success),
     ("smt_pointer_table_shared_enough", smt_pointer_table_shared_enough),
     ("smt_resource_shared_structure", smt_resource_shared_structure),
+    ("smt_parser_shared_subterm", smt_parser_shared_subterm),
     ("smt_resource_or_else", smt_resource_or_else),
     ("smt_resource_nested_steering_rungs",
       smt_resource_nested_steering_rungs),
