@@ -26908,6 +26908,22 @@ let
   val target = boolSyntax.mk_disj
     (boolSyntax.mk_cond (p, boolSyntax.mk_neg q, r),
      boolSyntax.mk_disj (boolSyntax.mk_neg p, q))
+  fun check_proforma (label, law, clause) =
+    let
+      val theorem = Z3_ProofReplay.def_axiom_for_test clause
+      fun dependencies thm = Tag.dep_of (Thm.tag thm)
+    in
+      assert_concl_alpha (label, theorem, clause);
+      assert_no_hyps (label, theorem);
+      check_oracle_tags label theorem;
+      assert (Library.no_fastpath () orelse dependencies theorem =
+        dependencies law, label ^ " changed the proforma dependencies")
+    end
+  val () = List.app check_proforma
+    [("negated then disjunction", HolSmtTheory.d025,
+      ``(if p then ~(q \/ r) else s) \/ ~p \/ q \/ r``),
+     ("negated else disjunction", HolSmtTheory.d026,
+      ``(if p then q else ~(r \/ s)) \/ p \/ r \/ s``)]
   val () = Profile.reset_all ()
   val () = assert_shared_def_axiom "negated disjunction input def-axiom"
     target

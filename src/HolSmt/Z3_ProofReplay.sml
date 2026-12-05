@@ -2456,10 +2456,15 @@ local
   val max_def_axiom_atom_compare_nodes = 256
   val max_def_axiom_atom_compare_work = 131072
 
-  fun def_axiom_clause_frontier (state : state) =
-    if Library.no_fastpath () then SmtSkeletonProve.clause_frontier_prove
-    else SmtSkeletonProve.clause_frontier_prove_indexed
-      (#frontier_context state) (def_axiom_skeleton_context state)
+  fun def_axiom_clause_frontier keep_negated_disjunctions (state : state) =
+    if Library.no_fastpath () then
+      if keep_negated_disjunctions then SmtSkeletonProve.clause_frontier_prove
+      else SmtSkeletonProve.clause_frontier_prove_initial
+    else
+      (if keep_negated_disjunctions then
+         SmtSkeletonProve.clause_frontier_prove_indexed
+       else SmtSkeletonProve.clause_frontier_prove_indexed_initial)
+        (#frontier_context state) (def_axiom_skeleton_context state)
 
   datatype def_axiom_disjunction_step =
       DefAxiomDisjunctionLeft of term
@@ -3054,7 +3059,7 @@ local
                           Z3_ProformaThms.def_axiom_thms)) target))
                   (fn () =>
                     (profile "def-axiom(1c2)(clause-frontier)"
-                      (def_axiom_clause_frontier state
+                      (def_axiom_clause_frontier false state
                         max_def_axiom_boolean_spine_nodes) target
                      handle Feedback.HOL_ERR _ => skeleton ()))
               fun direct () =
@@ -4725,27 +4730,7 @@ local
       raise ERR "def_axiom_word_circuit_route"
         "word normalization left the goal unchanged"
 
-  fun z3_def_axiom (state : state, t) =
-    (* Prove the small gate clause before inspecting its potentially large
-       Boolean inputs.  Only the bounded template is specialized.  The
-       frontier reads the literals and the immediate arguments of one
-       connective, counting each step against its spine bound, and keeps
-       those arguments as opaque atoms, so it needs no admission on the size
-       of the clause. *)
-    SmtResource.or_else
-      (fn () =>
-        (state, profile "def-axiom(0)(clause-frontier)"
-          (SmtResource.with_resource_step_time "Skeleton" "z3-def-axiom"
-            (def_axiom_clause_frontier state
-               max_def_axiom_boolean_spine_nodes)) t))
-      (fn () =>
-    (* Apply bounded structural definition-clause rules before abstracting
-       arbitrary theory atoms into the generic checked-SAT skeleton.  All
-       routes share the same size limit and step-time budget. *)
-    (state, profile "def-axiom(1)(bounded)"
-      (def_axiom_skeleton_prove state) t)
-    handle DEF_AXIOM_STRUCTURAL_UNEXPECTED exn => raise exn
-         | Feedback.HOL_ERR _ =>
+  fun def_axiom_legacy_fallback state t =
     SmtResource.or_else
       (fn () =>
         (state, profile "def-axiom(1e)(guarded-conditional)"
@@ -4792,7 +4777,41 @@ local
     in
       (state, Drule.IMP_ELIM (Lib.fst (Thm.EQ_IMP_RULE l_eq_r)))
     end)
-      (fn () => (state, def_axiom_case_split t)))))))
+      (fn () => (state, def_axiom_case_split t))))))
+
+  fun z3_def_axiom (state : state, t) =
+    (* Prove the small gate clause before inspecting its potentially large
+       Boolean inputs.  Only the bounded template is specialized.  The
+       frontier reads the literals and the immediate arguments of one
+       connective, counting each step against its spine bound, and keeps
+       those arguments as opaque atoms, so it needs no admission on the size
+       of the clause. *)
+    let
+      fun frontier keep_negated_disjunctions () =
+        (state, profile "def-axiom(0)(clause-frontier)"
+          (SmtResource.with_resource_step_time "Skeleton" "z3-def-axiom"
+            (def_axiom_clause_frontier keep_negated_disjunctions state
+               max_def_axiom_boolean_spine_nodes)) t)
+      fun legacy_fallback () = def_axiom_legacy_fallback state t
+      fun last_frontier () =
+        legacy_fallback () handle error as Feedback.HOL_ERR _ =>
+          SmtResource.or_else (frontier true) (fn () => raise error)
+      (* If the old size admission refused the clause, there is no earlier
+         proof to retain. The extended frontier can still prove its small
+         schema without asking the Set simplifier to traverse the inputs. *)
+      fun retry detail =
+        if SmtResource.is_limit detail andalso
+           Feedback.top_function_of detail = "admitted_def_axiom_measure"
+        then SmtResource.or_else (frontier true) legacy_fallback
+        else last_frontier ()
+    in
+      SmtResource.or_else (frontier false)
+        (fn () =>
+           (state, profile "def-axiom(1)(bounded)"
+             (def_axiom_skeleton_prove state) t)
+           handle DEF_AXIOM_STRUCTURAL_UNEXPECTED exn => raise exn
+                | Feedback.HOL_ERR detail => retry detail)
+    end
 
   (* With only variable applications in the operand, bool_ss has no
      rewrites inside it. Prove the same quantified equality over a Boolean

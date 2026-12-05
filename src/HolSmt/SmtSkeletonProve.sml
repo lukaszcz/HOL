@@ -2049,7 +2049,8 @@ struct
      atoms into a checked tautology proves the exact original clause.  This
      is incomplete by design; callers retain the full graph procedure. *)
   local
-  fun clause_frontier_prove_using_order make_order reuse_context limit target =
+  fun clause_frontier_prove_using_order keep_negated_disjunctions
+      make_order reuse_context limit target =
     let
       val term_order = make_order ()
       val empty_terms = HOLset.empty term_order
@@ -2085,7 +2086,9 @@ struct
             (fn term => Option.getOpt (skeleton_children term, []))
             (HOLset.listItems exposed))
           val stops = HOLset.addList (empty_terms,
-            inputs @ List.filter boolSyntax.is_disj (List.map base inputs) @
+            inputs @ (if keep_negated_disjunctions
+              then List.filter boolSyntax.is_disj (List.map base inputs)
+              else []) @
             (* The opaque attempt must also keep complete positive
                disjunctions named by negative literals. Flattening p \/ q
                in (p \/ q) \/ ~(p \/ q) loses its complementary occurrence.
@@ -2223,9 +2226,11 @@ struct
 
   in
   val clause_frontier_prove_using =
-    clause_frontier_prove_using_order new_semantic_order
+    clause_frontier_prove_using_order true new_semantic_order
 
   val clause_frontier_prove = clause_frontier_prove_using NONE
+  val clause_frontier_prove_initial =
+    clause_frontier_prove_using_order false new_semantic_order NONE
   fun clause_frontier_prove_in context =
     clause_frontier_prove_using (SOME context)
 
@@ -2233,7 +2238,7 @@ struct
      Index only operands compared by the frontier. Any declined key or
      generation change restarts with the original semantic order inside
      the same caller step. The clause's native admission is independent. *)
-  fun clause_frontier_prove_indexed context
+  fun clause_frontier_prove_indexed_using keep_negated_disjunctions context
       (Context {atom_index,cache_generation,...}) limit target =
     let
       exception DeclinedIndex
@@ -2245,10 +2250,15 @@ struct
       fun order (left,right) =
         if Portable.pointer_eq (left,right) then EQUAL
         else Int.compare (key left,key right)
-      fun run () = clause_frontier_prove_using_order (fn () => order)
-        (SOME context) limit target
+      fun run () = clause_frontier_prove_using_order keep_negated_disjunctions
+        (fn () => order) (SOME context) limit target
     in run () handle DeclinedIndex =>
-      clause_frontier_prove_in context limit target end
+      clause_frontier_prove_using_order keep_negated_disjunctions
+        new_semantic_order (SOME context) limit target end
+
+  val clause_frontier_prove_indexed = clause_frontier_prove_indexed_using true
+  val clause_frontier_prove_indexed_initial =
+    clause_frontier_prove_indexed_using false
   end
   end
 
