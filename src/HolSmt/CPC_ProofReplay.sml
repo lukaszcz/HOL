@@ -13192,11 +13192,10 @@ local
             HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
             List.map Thm.concl prems
           val thm =
-            SmtResource.or_else
-              (fn () => SmtSeqProve.seq_prove_with_admission admit target)
-              (fn () =>
-                SmtSeqProve.seq_contextual_prove_with_admission
-                  admit context target)
+            SmtResource.budget_ladder
+              (fn budget => SmtSeqProve.seq_rung admit budget target)
+              [fn budget =>
+                SmtSeqProve.contextual_rung admit budget context target]
         in
           List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
             thm prems
@@ -19407,9 +19406,9 @@ local
                SmtSeqProve.seq_contextual_prove_with_admission
                  admit context target))
         else
-          (SmtResource.or_else
-             (fn () => SmtStringProve.string_rewrite_prove target)
-             (fn () => SmtStringProve.string_contextual_prove context target))
+          SmtResource.budget_ladder
+            (SmtStringProve.string_rewrite_rung target)
+            [SmtStringProve.string_contextual_rung context target]
     in
       List.foldl
         (fn (premise, proved) => Drule.PROVE_HYP premise proved)

@@ -23,4 +23,11 @@ sig
   val seq_contextual_prove_with_admission : (Term.term -> unit) ->
     Term.term list -> Term.term -> Thm.thm
 
+  (* Required replay rungs. Budgeted runs retain their own old limits
+     and return NONE on expiry. Unbudgeted retries use shared forms. *)
+  val seq_rung : (Term.term -> unit) -> SmtResource.step_budget ->
+    Term.term -> Thm.thm option
+  val contextual_rung : (Term.term -> unit) -> SmtResource.step_budget ->
+    Term.term list -> Term.term -> Thm.thm option
+
 end

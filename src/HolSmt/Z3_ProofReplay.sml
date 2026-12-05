@@ -10329,7 +10329,7 @@ local
      distinguishable from an ordinary prover failure — the contextual rung
      below would otherwise mask a gated clause behind the generic unsupported
      message. *)
-  fun string_th_lemma_wrapper dispatch_theory gate metadata prover
+  fun string_th_lemma_wrapper dispatch_theory gate metadata make_theory_rung
       (state, thms, t) =
   let
     val t' = boolSyntax.list_mk_imp (List.map Thm.concl thms, t)
@@ -10337,26 +10337,27 @@ local
     val () = gate t'
     fun theory () =
       (* E1(b): the general String/regex procedure gates its family. *)
-      profile ("th_lemma[" ^ dispatch_theory ^ "](1)(theory)")
-        prover t'
+      make_theory_rung
+        (profile ("th_lemma[" ^ dispatch_theory ^ "](1)(theory)")) t'
     fun contextual () =
       (* E1(b): contextual String/regex replay fails loudly at exit. *)
-      profile ("th_lemma[" ^ dispatch_theory ^ "](2)(contextual)")
-        (SmtStringProve.string_contextual_prove_cached
-          (#string_index_cache state) context) t'
+      SmtStringProve.string_contextual_rung_cached
+        (profile ("th_lemma[" ^ dispatch_theory ^ "](2)(contextual)"))
+        (#string_index_cache state) context t'
     fun unsupported () =
       raise ERR ("z3_th_lemma_" ^ dispatch_theory)
         (unsupported_string_th_lemma_message dispatch_theory
           state metadata t')
     fun legacy () =
-      if not (List.null context) andalso
-         SmtStringProve.has_contextual_index_target t'
-      then
-        SmtResource.or_else contextual (fn () =>
-          SmtResource.or_else theory unsupported)
-      else
-        SmtResource.or_else theory (fn () =>
-          SmtResource.or_else contextual unsupported)
+      let
+        val theory_rung = theory ()
+        val contextual_rung = contextual ()
+      in
+        if not (List.null context) andalso
+           SmtStringProve.has_contextual_index_target t'
+        then SmtResource.budget_ladder contextual_rung [theory_rung]
+        else SmtResource.budget_ladder theory_rung [contextual_rung]
+      end handle Feedback.HOL_ERR _ => unsupported ()
     val (general, thm) =
       case skeleton_general_attempt state t' of
         SmtSkeletonDispatch.Proved result =>
@@ -10373,16 +10374,15 @@ local
     let
       val thm =
         (* E1(b): the general Seq procedure gates its supported family. *)
-        SmtResource.or_else
-          (fn () =>
+        SmtResource.budget_ladder
+          (fn budget =>
             profile "th_lemma[seq](2)(seq_prove)"
-              (SmtSeqProve.seq_prove_with_admission (#datatype_admit state)) t)
-          (fn () =>
+              (SmtSeqProve.seq_rung (#datatype_admit state) budget) t)
+          [fn budget =>
             (* E1(b): contextual Seq replay fails loudly at its boundary. *)
             profile "th_lemma[seq](3)(contextual)"
-            (SmtSeqProve.seq_contextual_prove_with_admission
-              (#datatype_admit state)
-              (HOLset.listItems (#asserted_hyps state))) t)
+              (SmtSeqProve.contextual_rung (#datatype_admit state) budget
+                (HOLset.listItems (#asserted_hyps state))) t]
     in
       (state_cache_thm state thm, thm)
     end)
@@ -10396,7 +10396,10 @@ local
       val target = boolSyntax.list_mk_imp (List.map Thm.concl thms, t)
       fun string_route () =
         string_th_lemma_wrapper "seq" SmtStringProve.check_seq_type
-          metadata (SmtStringProve.string_prove arith_prove) args
+          metadata (fn observe => fn target => fn _ =>
+            SOME (observe
+              (fn () => SmtStringProve.string_prove arith_prove target) ()))
+          args
       fun direct_head_tail theorem =
         let
           fun attempt theorem =
@@ -10438,7 +10441,7 @@ local
 
   fun z3_th_lemma_char metadata =
     string_th_lemma_wrapper "char" (fn _ => ()) metadata
-      SmtStringProve.char_prove
+      SmtStringProve.char_prove_rung
 
   fun z3_trans (state, thm1, thm2, t) =
     (state, if SmtRegLanProve.is_equiv t then

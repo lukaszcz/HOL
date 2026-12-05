@@ -15166,7 +15166,8 @@ let
       seq_unit (seq_nth_i s 3) = smtstr_at s (&3)``
   val cache = SmtStringProve.new_contextual_index_cache ()
   fun cached_fact context rule =
-    case SmtStringProve.cached_contextual_index_facts cache context
+    case SmtStringProve.cached_contextual_index_facts cache
+           (bossLib.METIS_TAC []) context
            (numSyntax.mk_numeral (Arbnum.fromInt 2)) rule of
       theorem :: _ => theorem
     | [] => die "FAIL: contextual index specialization failed"
@@ -15187,7 +15188,7 @@ let
       smtstringz3Theory.aut_accept_loop_range_nth_at)
   val combined_power_facts =
     SmtStringProve.cached_contextual_index_facts cache
-      [power_premise, second_power_premise]
+      (bossLib.METIS_TAC []) [power_premise, second_power_premise]
       (numSyntax.mk_numeral (Arbnum.fromInt 2))
       smtstringz3Theory.smt_in_power_range_nth_at
   val index = SmtStringProve.replay_parametric_seq_prove index_target
@@ -15243,6 +15244,54 @@ in
   assert (List.null (Thm.hyp theorem),
     "CPC substring reduction retained hypotheses");
   check_oracle_tags "CPC substring reduction" theorem
+end
+
+(* Many distinct subterms cross the physical String budget without
+   relying on a large unfolded tree or on parser construction costs. *)
+fun terminal_string_padding () =
+  let
+    fun build lo hi =
+      if hi = lo + 1 then
+        let val atom = Term.mk_var
+          ("string_pad_" ^ Int.toString lo, Type.bool)
+        in boolSyntax.mk_eq (atom,atom) end
+      else
+        let val mid = (lo + hi) div 2 in
+          boolSyntax.mk_conj (build lo mid,build mid hi)
+        end
+    val maximum = SmtResource.max_bitblast_term_nodes
+    val padding = build 0 (maximum div 5 + 2000)
+    val (types, terms) = SmtLib_Logics.parsedicts_of_logic "ALL"
+    val terms = Library.extend_dict
+      (("padding",SmtLib_Theories.K_zero_zero padding),terms)
+  in
+    assert (SmtResource.dag_nodes_up_to maximum padding > maximum,
+      "String padding did not cross the physical node limit");
+    (types,terms)
+  end
+
+fun cpc_terminal_string_contextual_replay_success () =
+let
+  val dicts = terminal_string_padding ()
+  val text = "((declare-const a String) (declare-const b String) \
+    \(assume @h (= a b)) \
+    \(step @out :rule trust :premises (@h) \
+    \ :args ((and (= (str.len a) (str.len b)) padding))))"
+  val proof = Portable.bracket (fn () => TextIO.openString text) TextIO.closeIn
+    (CPC_ProofParser.parse_stream_with_version dicts "1.3.4")
+  val (premise,target) = case CPC_Proof.proof_commands proof of
+      [CPC_Proof.ASSUME (_,{term=premise,...}),
+       CPC_Proof.STEP {args=[{term=target,...}],...}] => (premise,target)
+    | _ => die "missing parsed String trust premise or target"
+  val () = Profile.reset_all ()
+  val theorem = CPC_ProofReplay.replay_root_for_test proof
+in
+  assert (Thm.concl theorem ~~ target andalso HOLset.equal
+    (Thm.hypset theorem,HOLset.add (Term.empty_tmset,premise)),
+    "String contextual retry changed the parsed conclusion or hypotheses");
+  check_oracle_tags "terminal CPC String contextual replay" theorem;
+  assert (profile_count "string-contextual(after-budget-refusal)_OK" = 1,
+    "CPC trust did not consume the terminal String contextual retry")
 end
 
 fun cpc_rare_inventory_part1_success () =
@@ -15399,6 +15448,33 @@ in
       Type.bool, "TASK23 string replay did not return a proposition"))
     [contains_refl, seq_contains_refl, contains, contains_omitted,
      seq_contains, length, seq_length, prefix]
+end
+
+fun cpc_shared_string_len_zero_success () =
+let
+  fun name index = "@s" ^ Int.toString index
+  val declarations =
+    "(declare-const flag Bool) (declare-const a String) " ^
+    "(declare-const b String) (define @s0 () a) " ^
+    String.concat (List.tabulate (16, fn index =>
+      "(define " ^ name (index+1) ^ " () (ite flag " ^ name index ^
+        " " ^ name index ^ ")) "))
+  val proof = parse_cpc_proof_string ("(" ^ declarations ^
+    "(step @out (= (= (str.len (str.++ @s16 b)) 0) " ^
+      "(and (= @s16 \"\") (= (str.len b) 0))) " ^
+      ":rule str-len-eq-zero-concat-rec :args (@s16 b \"\")))")
+  val target = case List.last (CPC_Proof.proof_commands proof) of
+      CPC_Proof.STEP {conclusion = SOME {term,...},...} => term
+    | _ => die "missing the String length conclusion"
+  val maximum = SmtResource.max_bitblast_term_nodes
+  val () = assert (SmtResource.term_nodes_up_to maximum target > maximum,
+    "shared String fixture stayed below the ordinary String bound")
+  val theorem = SmtResource.within_cpu_time (Time.fromSeconds 10)
+    CPC_ProofReplay.replay_root_for_test proof
+in
+  assert (Thm.concl theorem ~~ target, "shared String conclusion changed");
+  assert_no_hyps ("shared String length", theorem);
+  check_oracle_tags "shared String length" theorem
 end
 
 fun cpc_rare_inventory_part1_diagnostic () =
@@ -21472,6 +21548,68 @@ in
   check_version "4.11.2";
   check_version "4.15.3"
 end
+
+fun cpc_sequence_shared_replacement_retry () =
+  let
+    val depth = 16
+    fun name n = "@s" ^ Int.toString n
+    val definitions = String.concat (List.tabulate (depth, fn i =>
+      "(define " ^ name (i + 1) ^ " () (ite p " ^ name i ^ " " ^ name i ^ "))"))
+    val source = "((declare-const p Bool)(define @s0 () (seq.unit 0))" ^
+      definitions ^ "(step @out :rule trust :args ((= (seq.replace_all " ^
+      name depth ^ " (seq.unit 0) (seq.unit 3)) (seq.unit 3)))))"
+    val (tydict, tmdict) = SmtLib_Logics.parsedicts_of_logic "ALL"
+    val dicts = (Library.union_dict tydict SmtLib_Theories.CVC5_Seq.tydict,
+      Library.union_dict tmdict SmtLib_Theories.CVC5_Seq.tmdict)
+    val stream = TextIO.openString source
+    val proof = Portable.finally (fn () => TextIO.closeIn stream)
+      (CPC_ProofParser.parse_stream_with_version dicts "1.3.4") stream
+    val target = case CPC_Proof.proof_commands proof of
+        [CPC_Proof.STEP {args = [{term, ...}], ...}] => term
+      | _ => die "CPC Sequence fixture did not parse a trust argument"
+    val limit = SmtResource.max_bitblast_term_nodes
+    val _ = assert (SmtResource.term_nodes_up_to limit target = limit + 1,
+      "CPC Sequence fixture did not cross the old replay count")
+    val theorem = CPC_ProofReplay.replay_root_for_test proof
+  in
+    assert_concl_alpha ("CPC shared Sequence retry", theorem, target);
+    assert_no_hyps ("CPC shared Sequence retry", theorem);
+    check_oracle_tags "CPC shared Sequence retry" theorem
+  end
+
+fun z3_sequence_shared_replacement_retry () =
+  let
+    val p = Term.mk_var ("p", Type.bool)
+    val singleton = ``[0:int]``
+    fun shared 0 = singleton
+      | shared depth =
+          let val child = shared (depth - 1)
+          in boolSyntax.mk_cond (p, child, child) end
+    val substitutions =
+      [{redex = ``xs:int list``, residue = shared 16}]
+    val target = Term.subst substitutions
+      ``smt_seq_replace_all (xs:int list) [0] [3] = [3]``
+    val limit = SmtResource.max_bitblast_term_nodes
+    val _ = assert (SmtResource.term_nodes_up_to limit target = limit + 1,
+      "Z3 Sequence fixture did not cross the old replay count")
+    val _ =
+      case Exn.capture (SmtSeqProve.seq_prove_with_admission (fn _ => ()))
+             target of
+        Exn.Exn (HOL_ERR error) => assert (SmtResource.is_limit error,
+          "ordinary Sequence admission returned the wrong limit")
+      | Exn.Exn error => raise error
+      | Exn.Res _ => die "optional Sequence replay lost its original bound"
+    val initial = Z3_Proof.empty_proof "4.15.3"
+    val metadata = Z3_Proof.mk_th_lemma_metadata ("seq", NONE, [])
+    val steps = Redblackmap.insert (Z3_Proof.proof_steps initial, 0,
+      Z3_Proof.TH_LEMMA_SEQ (metadata, [], target))
+    val theorem = Z3_ProofReplay.replay_root_for_test
+      (Z3_Proof.update_proof_steps initial steps)
+  in
+    assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
+      "Z3 Sequence retry changed its target or hypotheses");
+    check_oracle_tags "Z3 shared Sequence retry" theorem
+  end
 
 fun z3_seq_unit_inv_total_compositional_success () =
 let
@@ -33141,6 +33279,28 @@ in
   check_oracle_tags "Z3 regexp alias dispatch" alias
 end
 
+fun z3_terminal_char_replay_success () =
+let
+  val dicts = terminal_string_padding ()
+  val bits = String.concatWith " " (List.tabulate (18,fn _ => "false"))
+  val text = "((proof ((_ th-lemma char) (and (= (_ Char 0) " ^
+    "((_ bits2char bits2char) " ^ bits ^ ")) padding))))"
+  val proof = Portable.bracket (fn () => TextIO.openString text) TextIO.closeIn
+    (Z3_ProofParser.parse_stream_with_version dicts "4.12.4")
+  val target = case Redblackmap.peek (Z3_Proof.proof_steps proof,0) of
+      SOME (Z3_Proof.TH_LEMMA_CHAR (_,[],target)) => target
+    | _ => die "missing parsed character lemma"
+  val () = Profile.reset_all ()
+  val theorem = Z3_ProofReplay.replay_root_for_test proof
+in
+  assert (Thm.concl theorem ~~ target, "character retry changed conclusion");
+  assert_no_hyps ("terminal Z3 character replay",theorem);
+  check_oracle_tags "terminal Z3 character replay" theorem;
+  assert (profile_call_count "char(after-budget-refusal)_OK" = 1 andalso
+    profile_call_count "char(1)(bitblast)_OK" = 1,
+    "terminal character retry did not retain the checked bitblaster")
+end
+
 fun z3_char_th_lemma_bit_decomposition_success () =
 let
   fun bit_arguments (0, _) = []
@@ -33399,6 +33559,39 @@ in
      ("Z3 regex difference rewrite", re_diff)];
   check_oracle_tags "Z3 no-quote symbolic rewrite" no_quote;
   ()
+end
+
+fun z3_shared_reglan_string_rewrite_success () =
+let
+  fun name 0 = "a"
+    | name index = "s" ^ Int.toString index
+  val binders = String.concat (List.tabulate (16, fn index =>
+    "(let ((" ^ name (index+1) ^ " (ite flag " ^ name index ^
+      " " ^ name index ^ "))) "))
+  val text = "((proof " ^ binders ^
+    "(rewrite (= (str.to_re (str.++ s16 \"\")) (str.to_re s16)))" ^
+      String.implode (List.tabulate (16,fn _ => #")")) ^ "))"
+  val (tydict,tmdict) = SmtLib_Logics.parsedicts_of_logic "ALL"
+  val string = Type.mk_thy_type {Thy="smtstring",Tyop="smtstr",Args=[]}
+  fun extend (name,typ) dict =
+    Library.extend_dict
+      ((name,SmtLib_Theories.K_zero_zero (Term.mk_var (name,typ))),dict)
+  val dicts = (tydict,extend ("a",string) (extend ("flag",Type.bool) tmdict))
+  val proof = Portable.bracket (fn () => TextIO.openString text) TextIO.closeIn
+    (Z3_ProofParser.parse_stream_with_version dicts "4.12.4")
+  val target = case Redblackmap.peek (Z3_Proof.proof_steps proof,0) of
+      SOME (Z3_Proof.REWRITE target) => target
+    | _ => die "missing the RegLan rewrite conclusion"
+  val maximum = SmtResource.max_bitblast_term_nodes
+  val () = assert (SmtRegLanProve.is_equiv target andalso
+    SmtResource.term_nodes_up_to maximum target > maximum,
+    "shared RegLan fixture stayed below the String rewrite bound")
+  val theorem = SmtResource.within_cpu_time (Time.fromSeconds 10)
+    Z3_ProofReplay.replay_root_for_test proof
+in
+  assert (Thm.concl theorem ~~ target, "shared RegLan conclusion changed");
+  assert_no_hyps ("shared RegLan String rewrite", theorem);
+  check_oracle_tags "shared RegLan String rewrite" theorem
 end
 
 fun string_rewrite_family_order_success () =
@@ -41871,8 +42064,12 @@ let
       z3_string_parametric_heldout_specializations_success),
     ("cpc_substr_reduction_omitted_conclusion_success",
       cpc_substr_reduction_omitted_conclusion_success),
+    ("cpc_terminal_string_contextual_replay_success",
+     cpc_terminal_string_contextual_replay_success),
     ("cpc_rare_inventory_part1_success",
       cpc_rare_inventory_part1_success),
+    ("cpc_shared_string_len_zero_success",
+      cpc_shared_string_len_zero_success),
     ("cpc_rare_inventory_part1_diagnostic",
       cpc_rare_inventory_part1_diagnostic),
     ("cpc_rare_inventory_part2_public_replay_success",
@@ -42165,6 +42362,10 @@ let
       z3_proof_parser_floatingpoint_decomposition_success),
     ("z3_proof_parser_string_internal_symbols_success",
       z3_proof_parser_string_internal_symbols_success),
+    ("cpc_sequence_shared_replacement_retry",
+      cpc_sequence_shared_replacement_retry),
+    ("z3_sequence_shared_replacement_retry",
+      z3_sequence_shared_replacement_retry),
     ("z3_seq_unit_inv_total_compositional_success",
       z3_seq_unit_inv_total_compositional_success),
     ("z3_proof_parser_char_th_lemma_index_success",
@@ -42514,6 +42715,7 @@ let
       string_sequence_guard_shared_terms),
     ("z3_string_th_lemma_dispatch_success",
       z3_string_th_lemma_dispatch_success),
+    ("z3_terminal_char_replay_success", z3_terminal_char_replay_success),
     ("z3_char_th_lemma_bit_decomposition_success",
       z3_char_th_lemma_bit_decomposition_success),
     ("z3_char_th_lemma_shaped_diagnostics",
@@ -42530,6 +42732,8 @@ let
       z3_rewrite_datatype_rung_replay_success),
     ("z3_rewrite_string_rungs_replay_success",
       z3_rewrite_string_rungs_replay_success),
+    ("z3_shared_reglan_string_rewrite_success",
+      z3_shared_reglan_string_rewrite_success),
     ("string_rewrite_family_order_success",
       string_rewrite_family_order_success),
     ("z3_string_th_lemma_dag_limit_success",

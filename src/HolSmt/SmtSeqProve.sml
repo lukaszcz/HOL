@@ -69,6 +69,9 @@ struct
 
   val seq_ss = simpLib.++ (bossLib.srw_ss(), intSimps.INT_RWTS_ss)
 
+  val seq_rules = SmtSharedSimp.rules
+    (simpLib.++ (seq_ss, simpLib.rewrites list_rewrites))
+
   fun named thy names tm =
     Term.is_const tm andalso
     let val {Thy, Name, ...} = Term.dest_thy_const tm
@@ -127,20 +130,27 @@ struct
     val computing_scalars = ref false
     val matching_lists = ref true
     val checkpoint = ref (NONE : (unit -> unit) option)
-    fun with_step_time label work =
+    fun try_step_time label work =
       let
         val budget = SmtResource.max_step_time_for "Sequence"
         fun run check () =
           let
             val previous = !checkpoint
             fun restore () = checkpoint := previous
-            fun prove () = (checkpoint := SOME check; work ())
+            fun prove () =
+              (checkpoint := SOME check; work ())
+              handle Timeout.TIMEOUT _ =>
+                SmtResource.raise_step_time_limit "Sequence" label budget
           in Portable.finally restore prove () end
       in
-        SmtThreadClock.apply_within_budget_checking budget run ()
-        handle Timeout.TIMEOUT _ =>
-          SmtResource.raise_step_time_limit "Sequence" label budget
+        SOME (SmtThreadClock.apply_within_budget_checking budget run ())
+        handle Timeout.TIMEOUT _ => NONE
       end
+    fun with_step_time label work =
+      case try_step_time label work of
+        SOME theorem => theorem
+      | NONE => SmtResource.raise_step_time_limit "Sequence" label
+          (SmtResource.max_step_time_for "Sequence")
     fun admit tm = check tm handle primary => raise AdmissionFailure primary
     fun protect f x = f x handle AdmissionFailure primary =>
       SmtReplayArithmetic.propagate_admission_error primary
@@ -1304,28 +1314,39 @@ struct
     else
       raise ERR "update_reverse_prove" "not an update/reverse shape"
 
+  fun contextual_today context t =
+    (List.app admit (t :: context);
+     with_rewrites (List.map Thm.ASSUME context @ list_rewrites)
+       (fn ss =>
+         let
+           val shape = shape_lengths t
+           val target = case shape of NONE => t
+             | SOME th => boolSyntax.rhs (Thm.concl th)
+           val result = theorem (Tactical.TAC_PROOF ((context, target),
+             checked_tactic (bossLib.ASM_SIMP_TAC ss [])))
+         in
+           case shape of NONE => result
+           | SOME th => theorem (Thm.EQ_MP (Thm.SYM th) result)
+         end))
+
   fun seq_contextual_prove context t =
     if has_seq_type t then
-      with_step_time "seq-contextual" (fn () =>
-          (List.app admit (t::context);
-           with_rewrites (List.map Thm.ASSUME context @ list_rewrites)
-             (fn ss =>
-               let val shape = shape_lengths t
-                   val target = case shape of NONE => t
-                     | SOME th => boolSyntax.rhs (Thm.concl th)
-                   val result = theorem (Tactical.TAC_PROOF ((context,target),
-                     checked_tactic (bossLib.ASM_SIMP_TAC ss [])))
-               in case shape of NONE => result
-                 | SOME th => theorem (Thm.EQ_MP (Thm.SYM th) result)
-               end)))
-    else
-      unsupported t
+      with_step_time "seq-contextual" (fn () => contextual_today context t)
+    else unsupported t
 
-  fun typed_seq_prove t =
-    with_step_time "seq" (fn () =>
+  fun contextual_rung budget context t =
+    if not (has_seq_type t) then unsupported t
+    else
+      case budget of
+        SmtResource.Budgeted =>
+          try_step_time "seq-contextual" (fn () => contextual_today context t)
+      | SmtResource.Unbudgeted =>
+          (List.app admit (t :: context);
+           SOME (theorem (SmtSharedSimp.on_normal_form
+             seq_rules context contextual_today t)))
+
+  fun typed_today t =
     let
-      val _ = SmtResource.check_nodes "seq"
-        SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes t
       val _ = admit t
     in
       (* Recursive replacement has its own checked driver. Do not first
@@ -1349,7 +1370,31 @@ struct
       SmtResource.or_else (fn () => indexof_replace_prove t) (fn () =>
       SmtResource.or_else (fn () => update_reverse_prove t)
         (fn () => unsupported t))))))))))
-    end)
+    end
+
+  fun typed_seq_prove t =
+    with_step_time "seq" (fn () =>
+      (SmtResource.check_nodes "seq" SmtResource.term_nodes_up_to
+         SmtResource.max_bitblast_term_nodes t;
+       typed_today t))
+
+  fun seq_rung budget t =
+    if not (has_seq_type t) then unsupported t
+    else
+      case budget of
+        SmtResource.Budgeted =>
+          let
+            val limit = SmtResource.max_bitblast_term_nodes
+            fun bounded t =
+              if SmtResource.term_nodes_up_to limit t > limit then NONE
+              else SOME (typed_today t)
+          in
+            Option.join (try_step_time "seq" (fn () => bounded t))
+          end
+      | SmtResource.Unbudgeted =>
+          (admit t;
+           SOME (theorem (SmtSharedSimp.on_normal_form
+             seq_rules [] (fn _ => typed_today) t)))
 
   fun seq_prove t =
     if not (has_seq_type t) then unsupported t else typed_seq_prove t
@@ -1357,6 +1402,9 @@ struct
     {prove=protect seq_prove,typed=protect typed_seq_prove,
      contextual=fn context =>
        protect (seq_contextual_prove context),
+     rung=fn budget => protect (seq_rung budget),
+     contextual_rung=fn budget => fn context =>
+       protect (contextual_rung budget context),
      concat_length=protect concat_length_prove,
      unit_empty=protect unit_empty_prove,access=protect access_prove,
      prefix_suffix_contains=protect prefix_suffix_contains_prove,
@@ -1379,4 +1427,7 @@ struct
   fun prefix_suffix_contains_prove t = #prefix_suffix_contains (default ()) t
   fun indexof_replace_prove t = #indexof_replace (default ()) t
   fun update_reverse_prove t = #update_reverse (default ()) t
+  fun seq_rung admit = #rung (checked_procedures admit)
+  fun contextual_rung admit = #contextual_rung (checked_procedures admit)
+
 end
