@@ -20,6 +20,9 @@ struct
   structure Prov = CPC_Proof
 
   fun require message yes = if yes then () else raise Fail message
+  (* the message is built only when the check fails: printing a term
+     walks its whole tree *)
+  fun require_by message yes = if yes then () else raise Fail (message ())
 
   (* ---------------------------------------------------------------- *)
   (* Literals and rows                                                *)
@@ -448,10 +451,10 @@ struct
      assumptions and the denied goal. *)
   fun graph_accepted (row:row) provenance_of lits
       {clause,hyps,provenance,closed} =
-    (require (#label row ^ ": graph literal " ^ term_to_string clause
-       ^ " not " ^ term_to_string (clause_term lits))
+    (require_by (fn () => #label row ^ ": graph literal " ^
+       term_to_string clause ^ " not " ^ term_to_string (clause_term lits))
        (aconv clause (clause_term lits));
-     require (#label row ^ ": graph provenance " ^
+     require_by (fn () => #label row ^ ": graph provenance " ^
        (case provenance of NONE => "none"
          | SOME p => show_provenance p) ^ " not " ^
        show_provenance (provenance_of lits))

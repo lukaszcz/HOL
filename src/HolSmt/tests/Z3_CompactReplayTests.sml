@@ -13,14 +13,18 @@ struct
   structure RP = SmtReplayResourcePolicy
   val maximum = 10000
   fun require message yes = if yes then () else raise Fail message
+  (* the message is built only when the check fails: printing a term
+     walks its whole tree *)
+  fun require_by message yes = if yes then () else raise Fail (message ())
   fun clean theorem =
     let val (tags,_) = Tag.dest_tag (Thm.tag theorem)
     in require "unexpected proof tags"
       (List.all (fn tag => tag = "DISK_THM") tags andalso
        null (Tag.axioms_of (Thm.tag theorem))) end
   fun exact expected hypotheses theorem =
-    (require ("wrong endpoint: " ^ term_to_string (Thm.concl theorem) ^
-       " expected " ^ term_to_string expected)
+    (require_by (fn () => "wrong endpoint: " ^
+       term_to_string (Thm.concl theorem) ^ " expected " ^
+       term_to_string expected)
        (Term.aconv (Thm.concl theorem) expected);
      require "wrong canonical Hyp" (HOLset.equal
        (Thm.hypset theorem,HOLset.addList (Term.empty_tmset,hypotheses)));

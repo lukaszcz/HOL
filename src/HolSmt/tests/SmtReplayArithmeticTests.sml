@@ -11,13 +11,18 @@ struct
   structure ZR = Z3_GraphProofReplay
   val limit = 4096
   fun require message yes = if yes then () else raise Fail message
+  (* the message is built only when the check fails: printing a term
+     walks its whole tree *)
+  fun require_by message yes = if yes then () else raise Fail (message ())
   fun exact term hypotheses theorem =
-    (require ("arithmetic endpoint changed: " ^ term_to_string
-       (Thm.concl theorem) ^ " expected " ^ term_to_string term)
+    (require_by (fn () => "arithmetic endpoint changed: " ^
+       term_to_string (Thm.concl theorem) ^ " expected " ^
+       term_to_string term)
        (Thm.concl theorem ~~ term);
-     require ("arithmetic hypotheses changed: " ^ String.concatWith ","
-       (List.map term_to_string (Thm.hyp theorem))) (HOLset.equal
-       (Thm.hypset theorem,HOLset.addList (Term.empty_tmset,hypotheses)));
+     require_by (fn () => "arithmetic hypotheses changed: " ^
+       String.concatWith "," (List.map term_to_string (Thm.hyp theorem)))
+       (HOLset.equal
+         (Thm.hypset theorem,HOLset.addList (Term.empty_tmset,hypotheses)));
      Library.check_oracle_tags "SmtReplayArithmeticTests" "exact" theorem)
   fun refuses action =
     (action ();false) handle Feedback.HOL_ERR _ => true
