@@ -16,4 +16,8 @@ sig
      directly and let the requested procedure prove its consequent. *)
   val after_budget_refusal : rules -> Term.term list ->
     (Term.term list -> Term.term -> Thm.thm) -> Term.term -> Thm.thm
+  (* Try a checked proof over names for repeated shared arguments. *)
+  val on_named_operands : (Term.term list -> Term.term -> Thm.thm) ->
+    (Term.term list -> Term.term -> Thm.thm) ->
+    Term.term list -> Term.term -> Thm.thm
 end

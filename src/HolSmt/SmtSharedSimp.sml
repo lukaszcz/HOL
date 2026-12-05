@@ -661,4 +661,88 @@ struct
   fun after_budget_refusal rules context prove term =
     attempt_or_original true rules context prove term
 
+  (* In the second pass, try a proof over variables for repeated large
+     arguments. Count the applications outside binders once and retain
+     their child views; opening a delayed term again can copy its children. *)
+  fun on_named_operands prove fallback context target =
+    let
+      datatype operand = Leaf of Term.term | App of view
+      withtype view =
+        {source : Term.term, operator : operand, argument : operand,
+         uses : int ref, tree_size : int, named : Term.term option ref}
+      val nodes = SmtPointerTable.new
+        {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
+      val limit = SmtResource.max_bitblast_term_nodes
+      fun tree_size (Leaf _) = 1
+        | tree_size (App {tree_size, ...}) = tree_size
+      fun collect source =
+        if not (Term.is_comb source) then Leaf source
+        else
+          let
+            val node as {uses, ...} =
+              SmtPointerTable.memo nodes source (fn () =>
+                let
+                  val (operator, argument) = Term.dest_comb source
+                  val operator' = collect operator
+                  val argument' = collect argument
+                in
+                  {source = source, operator = operator',
+                   argument = argument', uses = ref 0, named = ref NONE,
+                   tree_size = Int.min (limit, 1 + tree_size operator' +
+                     tree_size argument')}
+                end)
+          in
+            uses := !uses + 1;
+            App node
+          end
+      val root = collect target
+      val premises = List.map collect context
+      val distinct = SmtPointerTable.size nodes
+      val threshold = (limit - distinct) div (2 * Int.max (1, distinct))
+      val substitution = ref []
+      fun original (Leaf term) = term
+        | original (App {source, ...}) = source
+      fun name (Leaf term) = term
+        | name (App {source, operator, argument, uses, tree_size, named}) =
+            case !named of
+              SOME term => term
+            | NONE =>
+                let
+                  val term =
+                    if !uses > 1 andalso tree_size > threshold then
+                      let val variable = Term.genvar (Term.type_of source) in
+                        substitution := {redex = variable, residue = source}
+                          :: !substitution;
+                        variable
+                      end
+                    else
+                      let
+                        val rator = name operator
+                        val rand = name argument
+                      in
+                        if Portable.pointer_eq (rator, original operator)
+                           andalso Portable.pointer_eq
+                             (rand, original argument)
+                        then source else Term.mk_comb (rator, rand)
+                      end
+                in
+                  named := SOME term;
+                  term
+                end
+      val compact = name root
+      val compact_context = List.map name premises
+    in
+      case !substitution of
+        [] => fallback context target
+      | theta =>
+          let
+            val candidate = SOME (prove compact_context compact)
+              handle Feedback.HOL_ERR _ => NONE
+          in
+            case candidate of
+              NONE => fallback context target
+            | SOME theorem => Thm.INST theta theorem
+          end
+    end
+
 end

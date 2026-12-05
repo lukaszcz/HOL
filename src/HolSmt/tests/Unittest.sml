@@ -19669,6 +19669,85 @@ in
     "CPC Bag trust did not route through SmtBagProve")
 end
 
+fun cpc_bag_shared_replay_retry () =
+  let
+    val depth = 12
+    fun node i = "@b" ^ Int.toString i
+    val definitions = String.concat (List.tabulate (depth, fn i =>
+      let val previous = node i in
+        "(define " ^ node (i + 1) ^ " () (ite p " ^ previous ^
+        " (bag.union_disjoint " ^ previous ^ " (bag 0 1))))"
+      end))
+    val top = node depth
+    val declarations =
+      "((declare-const p Bool)(declare-const b (Bag Int))" ^
+      "(define @b0 () b)" ^ definitions
+    val proof = parse_cvc_bag_proof_string
+      (declarations ^
+       "(step @root :rule trust :args ((= (bag.union_disjoint " ^ top ^
+       " (as bag.empty (Bag Int))) " ^ top ^ "))))")
+    val contextual = parse_cvc_bag_proof_string
+      (declarations ^ "(declare-const c (Bag Int))(declare-const k Int)" ^
+       "(assume @support (bag.member k " ^ top ^ "))" ^
+       "(step @root :rule trust :args ((bag.member k (bag.union_disjoint " ^
+       top ^ " c)))))")
+    val target = case CPC_Proof.proof_commands proof of
+        [CPC_Proof.STEP {args = [{term, ...}], ...}] => term
+      | _ => die "CPC Bag fixture did not parse a trust argument"
+    val (support, member) = case CPC_Proof.proof_commands contextual of
+        [CPC_Proof.ASSUME (_, {term = support, ...}),
+         CPC_Proof.STEP {args = [{term, ...}], ...}] => (support, term)
+      | _ => die "CPC Bag fixture did not parse a contextual argument"
+    val limit = SmtResource.max_bitblast_term_nodes
+    fun check_count term =
+      assert (SmtResource.term_nodes_up_to limit term = limit + 1,
+        "shared Bag fixture did not reach the replay count")
+    val _ = List.app check_count [target, member]
+    val theorem = CPC_ProofReplay.replay_root_for_test proof
+    val contextual_theorem = CPC_ProofReplay.replay_root_for_test contextual
+  in
+    assert_concl_alpha ("CPC shared Bag retry", theorem, target);
+    assert_no_hyps ("CPC shared Bag retry", theorem);
+    check_oracle_tags "CPC shared Bag retry" theorem;
+    assert_concl_alpha ("CPC contextual Bag retry", contextual_theorem, member);
+    assert (HOLset.equal (Thm.hypset contextual_theorem,
+      HOLset.singleton Term.compare support),
+      "CPC contextual Bag retry changed the source hypothesis");
+    check_oracle_tags "CPC contextual Bag retry" contextual_theorem
+  end
+
+fun z3_bag_shared_replay_retry () =
+  let
+    val flag = ``route_p:bool``
+    val leaf = ``route_b:int -> num``
+    fun extend 0 = leaf
+      | extend n =
+          let val inner = extend (n - 1) in
+            boolSyntax.mk_cond (flag, inner,
+              bagSyntax.mk_insert (``0i``, inner))
+          end
+    val shared = extend 16
+    val other = ``route_c:int -> num``
+    val index = ``route_k:int``
+    val target = boolSyntax.mk_eq
+      (Term.mk_comb (bagSyntax.mk_union (shared, other), index),
+       numSyntax.mk_plus (Term.mk_comb (shared, index),
+         Term.mk_comb (other, index)))
+    val limit = SmtResource.max_bitblast_term_nodes
+    val _ = assert (SmtResource.term_nodes_up_to limit target = limit + 1,
+      "shared Bag fixture did not reach the replay count")
+    val proof = Z3_Proof.empty_proof "4.15.3"
+    val metadata = Z3_Proof.mk_th_lemma_metadata ("array", NONE, [])
+    val steps = Redblackmap.insert (Z3_Proof.proof_steps proof, 0,
+      Z3_Proof.TH_LEMMA_ARRAY (metadata, [], target))
+    val theorem = Z3_ProofReplay.replay_root_for_test
+      (Z3_Proof.update_proof_steps proof steps)
+  in
+    assert_concl_alpha ("Z3 shared Bag retry", theorem, target);
+    assert (null (Thm.hyp theorem), "shared Bag replay added hypotheses");
+    check_oracle_tags "Z3 shared Bag retry" theorem
+  end
+
 fun cpc_proof_replay_fp_trust_success () =
 let
   val proof = parse_cpc_proof_string
@@ -22232,6 +22311,37 @@ in
       assert (result = 37 andalso !invoked,
         "small shared fast path did not invoke its guarded worker")
     end
+end
+
+fun fastpath_scoped_budget_contract () =
+if Library.no_fastpath () then () else
+let
+  open SmtResource
+  fun nest 0 tm = tm
+    | nest n tm = nest (n - 1) (boolSyntax.mk_conj (tm, boolSyntax.T))
+  val target = nest 70000 boolSyntax.T
+  val calls = ref []
+  fun prove t = (calls := current_budget () :: !calls; Thm.REFL t)
+  val result = steering_rung_keep_error (fn () =>
+    Library.require_fastpath "mandatory worker" target prove target)
+  val () = assert (Thm.concl result ~~ boolSyntax.mk_eq (target, target)
+    andalso null (Thm.hyp result), "unbounded worker proved a different goal")
+  val () = check_oracle_tags "unbounded fast path" result
+  fun optional () =
+    Library.optional_fastpath "optional worker" target prove target
+  fun decline () =
+    (assert (not (Option.isSome (optional ())), "optional worker ran");
+     raise Feedback.mk_HOL_ERR "Unittest" "optional" "ordinary decline")
+  val ordinary =
+    (ignore (budget_rung decline Budgeted); false)
+    handle Feedback.HOL_ERR error =>
+      Feedback.message_of error = "ordinary decline"
+in
+  assert (ordinary, "optional refusal marked a budget breach");
+  assert ((case budget_rung optional Unbudgeted of
+      SOME NONE => true | _ => false),
+    "optional worker ignored its count in the unbounded pass");
+  assert (!calls = [Unbudgeted], "wrong budget for the fast path worker")
 end
 
 fun cpc_fastpath_error_and_cache_atomicity_contract () =
@@ -31796,6 +31906,39 @@ fun assert_z3_set_captured_shape (name, tm) =
    handle Feedback.HOL_ERR holerr =>
      die ("FAIL: captured Z3 set shape " ^ name ^ " did not replay: " ^
        Feedback.message_of holerr))
+
+fun z3_array_shared_index_retry () =
+  let
+    val index = ``route_k:int``
+    val flag = ``route_p:bool``
+    fun extend 0 = index
+      | extend n =
+          let val inner = extend (n - 1) in
+            boolSyntax.mk_cond (flag, inner,
+              intSyntax.mk_plus (inner, ``1:int``))
+          end
+    val shared = extend 16
+    val other = ``route_j:int``
+    val value = ``route_v:int``
+    val array = ``route_a:int -> int``
+    val stored = Term.mk_comb (combinSyntax.mk_update (shared, value), array)
+    val target = boolSyntax.mk_disj (boolSyntax.mk_eq (shared, other),
+      boolSyntax.mk_eq (Term.mk_comb (stored, other),
+        Term.mk_comb (array, other)))
+    val limit = SmtResource.max_bitblast_term_nodes
+    val _ = assert (SmtResource.term_nodes_up_to limit target = limit + 1,
+      "shared Array index did not reach the replay count")
+    val proof = Z3_Proof.empty_proof "4.15.3"
+    val metadata = Z3_Proof.mk_th_lemma_metadata ("array", NONE, [])
+    val steps = Redblackmap.insert (Z3_Proof.proof_steps proof, 0,
+      Z3_Proof.TH_LEMMA_ARRAY (metadata, [], target))
+    val theorem = Z3_ProofReplay.replay_root_for_test
+      (Z3_Proof.update_proof_steps proof steps)
+  in
+    assert_concl_alpha ("Z3 array shared index retry", theorem, target);
+    assert (null (Thm.hyp theorem), "shared Array replay added hypotheses");
+    check_oracle_tags "Z3 array shared index retry" theorem
+  end
 
 fun z3_set_captured_shapes_replay_success () =
   List.app assert_z3_set_captured_shape [
@@ -42208,6 +42351,8 @@ let
     ("cpc_finite_literal_card_success", cpc_finite_literal_card_success),
     ("cpc_proof_replay_set_rules_success",
       cpc_proof_replay_set_rules_success),
+    ("cpc_bag_shared_replay_retry", cpc_bag_shared_replay_retry),
+    ("z3_bag_shared_replay_retry", z3_bag_shared_replay_retry),
     ("cpc_proof_replay_bag_trust_success",
       cpc_proof_replay_bag_trust_success),
     ("cpc_proof_replay_fp_trust_success",
@@ -42559,6 +42704,7 @@ let
       z3_general_skeleton_reduction_integration_success),
     ("shared_fastpath_budget_contract",
       shared_fastpath_budget_contract),
+    ("fastpath_scoped_budget_contract", fastpath_scoped_budget_contract),
     ("cpc_fastpath_error_and_cache_atomicity_contract",
       cpc_fastpath_error_and_cache_atomicity_contract),
     ("z3_bv_complete_route_phase_profiles_success",
@@ -42657,6 +42803,7 @@ let
       collection_replay_table_completeness_success),
     ("replay_theorem_consumed_audit_success",
       replay_theorem_consumed_audit_success),
+    ("z3_array_shared_index_retry", z3_array_shared_index_retry),
     ("z3_set_captured_shapes_replay_success",
       z3_set_captured_shapes_replay_success),
     ("z3_set_raw_captures_replay_success",

@@ -9457,8 +9457,7 @@ local
     let
       (* E1(b): the general Bag prover fails loudly outside its family. *)
       val thm = profile "th_lemma[bag](2)(bag_prove)"
-        (SmtBagProve.bag_prove_with_admission
-          (#datatype_admit state) arith_prove) t
+        (SmtBagProve.bag_steered (#datatype_admit state) arith_prove) t
     in
       (state_cache_thm state thm, thm)
     end)
@@ -9983,7 +9982,7 @@ local
               symbolic-index and extensional shapes and fails loudly outside
               them or at its D4 boundary. *)
            val thm = profile "th_lemma[array](3)(array_prove)"
-             SmtArrayProve.array_prove t
+             SmtArrayProve.array_steered t
          in
            (* cache 'thm' *)
            (state_cache_thm state thm, thm)

@@ -228,7 +228,7 @@ struct
       "Array UPDATE simplification" simp_prove_update t
     handle Feedback.HOL_ERR _ => admitted_array_prove t
 
-  fun array_prove t =
+  fun array_entry prove t =
     (* Solver preprocessing can erase every Array term from a trivial
        th-lemma conclusion.  Kernel truth/reflexivity is theory-neutral and
        bounded, so retain it before admission; only actual Array/Set work may
@@ -236,8 +236,44 @@ struct
     profile "array(0)(reflexive)" trivial_prove t
     handle Feedback.HOL_ERR _ =>
       if has_array_family t then
-        with_replay_budget "array-replay" array_prove_unbounded t
+        prove t
       else
         unsupported t
+
+
+  val array_prove =
+    array_entry (with_replay_budget "array-replay" array_prove_unbounded)
+
+  local
+    val label = "array-replay"
+    val limit = SmtResource.max_bitblast_term_nodes
+    fun budgeted t =
+      case SmtResource.try_resource_step_time "Array" label
+        (fn goal =>
+           (if SmtResource.term_nodes_up_to limit goal > limit then
+              (SmtResource.budget_breached ();
+               SmtResource.raise_limit label
+                 ("more than " ^ Int.toString limit ^ " nodes"))
+            else array_prove_unbounded goal)) t of
+        SOME theorem => theorem
+      | NONE =>
+          (SmtResource.budget_breached ();
+           SmtResource.raise_step_time_limit "Array" label
+             (SmtResource.max_step_time_for "Array"))
+    val rules = SmtSharedSimp.rules array_ss
+    fun compact t =
+      SmtSharedSimp.on_named_operands
+        (fn _ => profile "array(named)" array_prove_unbounded)
+        (fn context => SmtSharedSimp.on_normal_form rules context
+          (fn _ => array_prove_unbounded)) [] t
+    fun routed t = array_entry (fn goal =>
+      case SmtResource.current_budget () of
+        SmtResource.Budgeted => budgeted goal
+      | SmtResource.Unbudgeted => compact goal) t
+  in
+    fun array_rung t = SmtResource.budget_rung (fn () => routed t)
+    fun array_steered t =
+      SmtResource.steering_rung_keep_error (fn () => routed t)
+  end
 
 end

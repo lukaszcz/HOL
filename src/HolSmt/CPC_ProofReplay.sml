@@ -527,15 +527,6 @@ local
       (max_cached_theorem_dag_nodes + 1) (Thm.concl theorem) <=
     max_cached_theorem_dag_nodes
 
-  fun theorem_cache_fastpath target prove input =
-    Library.require_fastpath "CPC theorem cache" target prove input
-
-  fun optional_fastpath fastpath target worker input =
-    SOME (fastpath target worker input)
-    handle Feedback.HOL_ERR holerr =>
-      if Library.is_fastpath_refusal holerr then NONE
-      else raise Feedback.HOL_ERR holerr
-
   type cache_stats = {
     hits : int ref,
     misses : int ref,
@@ -689,7 +680,7 @@ local
     Option.isSome (HOLset.find is_private_const
       (SmtReplayImport.FVL_dag [tm] Term.empty_tmset))
 
-  fun cache_thm_with_fastpath fastpath state thm =
+  fun cache_thm state thm =
     if not theorem_cache_enabled then
       (profile_event "CPC(cache:insert_disabled)";
        state)
@@ -703,7 +694,7 @@ local
         val thm_cache = if reset then Net.empty else #thm_cache state
         val () = if reset then profile_event "CPC(cache:reset)" else ()
       in
-      case optional_fastpath fastpath (Thm.concl thm)
+      case Library.optional_fastpath "CPC theorem cache" (Thm.concl thm)
           (fn () => Net.insert (Thm.concl thm, {thm = thm})
             thm_cache) () of
         NONE =>
@@ -725,9 +716,6 @@ local
           cache_stats = stats
         } end
       end
-
-  fun cache_thm state thm =
-    cache_thm_with_fastpath theorem_cache_fastpath state thm
 
   fun cache_step state id rule_name (result : replay_result) =
   let
@@ -806,7 +794,7 @@ local
     handle Redblackmap.NotFound =>
       raise ERR what ("CPC premise step '" ^ id ^ "' was not found")
 
-  fun cached_thm_with_fastpath fastpath state tm =
+  fun cached_thm state tm =
     if not theorem_cache_enabled then
       (profile_event "CPC(cache:probe_disabled)";
        raise ERR "cached_thm" "CPC theorem cache is disabled")
@@ -877,15 +865,12 @@ local
                raise ERR "cached_thm"
                  "no alpha-identical cached CPC theorem")
       in
-        case optional_fastpath fastpath tm compute () of
+        case Library.optional_fastpath "CPC theorem cache" tm compute () of
           NONE =>
             (profile_event "CPC(cache:probe_budget_refused)";
              raise ERR "cached_thm" "CPC theorem cache budget refused")
         | SOME outcome => profile "CPC(cache:probe)" commit outcome
       end
-
-  fun cached_thm state tm =
-    cached_thm_with_fastpath theorem_cache_fastpath state tm
 
   fun cache_stats state =
     let val stats = #cache_stats state in {
@@ -4006,9 +3991,9 @@ local
         else if name = "sets-eval-op" then
           (Tactical.TAC_PROOF (([], target),
              bossLib.SIMP_TAC (bossLib.srw_ss ()) [])
-           handle Feedback.HOL_ERR _ => SmtArrayProve.array_prove target)
+           handle Feedback.HOL_ERR _ => SmtArrayProve.array_steered target)
         else if SmtArrayProve.has_set_term target then
-          SmtArrayProve.array_prove target
+          SmtArrayProve.array_steered target
         else
           raise ERR name
             ("set rule conclusion has no native Set term: " ^
@@ -9584,8 +9569,7 @@ local
       val target = boolSyntax.list_mk_conj
         (case List.map Thm.concl prems of [] => [boolSyntax.T] | terms => terms)
     in
-      optional_fastpath
-        (Library.require_fastpath "CPC eq_resolve arithmetic preflight")
+      Library.optional_fastpath "CPC eq_resolve arithmetic preflight"
         target worker prems
     end
 
@@ -10285,7 +10269,7 @@ local
       val target =
         case conclusion of SOME target => target | NONE => omitted_target ()
     in
-      prove_from_prems SmtArrayProve.array_prove prems target
+      prove_from_prems SmtArrayProve.array_steered prems target
     end
 
   (* Conditional laws of the ite rewrites, specialised once *)
@@ -12000,31 +11984,29 @@ local
         end
       fun replay_set () =
         SmtResource.budget_ladder replay_set_direct
-          [fn _ => SOME (SmtArrayProve.array_prove target)]
+          [SmtArrayProve.array_rung target]
       fun unsupported_set () =
         raise ERR "trust"
           ("unsupported CPC Set step: rule=trust; theory=set; " ^
            "conclusion=" ^ Library.term_to_string target)
-      fun replay_bag () =
-        SmtBagProve.bag_prove_with_admission admit arith_prove target
-      fun prove_scoped_bag () =
-        SmtResource.or_else
-          (fn () =>
-            let
-              val context =
-                HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-                List.map Thm.concl prems
-              val thm = SmtBagProve.bag_contextual_prove_with_admission
-                admit context target
-            in
-              List.foldl
-                (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-                thm prems
-            end)
-          (fn () =>
-            raise ERR "trust"
-              ("unsupported CPC Bag step: rule=trust; theory=bag; " ^
-               "conclusion=" ^ Library.term_to_string target))
+      fun replay_bag budget =
+        SmtBagProve.bag_rung admit arith_prove target budget
+      fun prove_scoped_bag budget =
+        let
+          val context =
+              HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
+              List.map Thm.concl prems
+          val theorem = SmtBagProve.bag_contextual_rung admit
+            context target budget
+        in
+          Option.map (fn thm => List.foldl
+            (fn (premise, proved) => Drule.PROVE_HYP premise proved) thm prems)
+            theorem
+        end
+        handle Feedback.HOL_ERR _ =>
+          raise ERR "trust"
+            ("unsupported CPC Bag step: rule=trust; theory=bag; " ^
+             "conclusion=" ^ Library.term_to_string target)
       fun replay_fp () =
         SmtFpProve.fp_prove_with_decompositions_and_arith
           arith_prove [] target
@@ -13484,10 +13466,9 @@ local
       else if string_context () then
         profile "CPC(rung:trust/string)" replay_string ()
       else if bag_context () then
-        SmtResource.or_else
-          (fn () => profile "CPC(rung:trust/bag)" replay_bag ())
-          (fn () => profile "CPC(rung:trust/bag_context)"
-            prove_scoped_bag ())
+        SmtResource.budget_ladder
+          (profile "CPC(rung:trust/bag)" replay_bag)
+          [profile "CPC(rung:trust/bag_context)" prove_scoped_bag]
       else if set_context () then
         SmtResource.or_else
           (fn () => profile "CPC(rung:trust/set)" replay_set ())
