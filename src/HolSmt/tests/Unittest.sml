@@ -32669,6 +32669,64 @@ in
     ") (select (store arr x 0) " ^ a ^ "))))")
 end
 
+fun z3_array_literal_read_through_updates () =
+let
+  fun parse writes destination reverse =
+    let
+      fun bind ((index, value), (array, next, opens)) =
+        let val name = "?a" ^ Int.toString next in
+          (name, next + 1, ("(let ((" ^ name ^ " (store " ^ array ^ " " ^
+           Int.toString index ^ " " ^ value ^ "))) ") :: opens)
+        end
+      val (array, _, opens) = List.foldl bind ("arr", 1, []) writes
+      val read = "(select " ^ array ^ " 0)"
+      val (left,right) =
+        if reverse then (destination,read) else (read,destination)
+      val ending =
+        String.implode (List.tabulate (length opens + 2, fn _ => #")"))
+    in
+      parse_z3_proof_string "4.15.3"
+        ("((set-logic ALL) (declare-fun arr () (Array Int Int)) " ^
+         "(declare-fun value () Int) (declare-fun old () Int) (proof " ^
+         String.concat (List.rev opens) ^ "((_ th-lemma array) (= " ^
+         left ^ " " ^ right ^ "))" ^ ending)
+    end
+  fun replay prove proof =
+    let
+      val target = case Redblackmap.peek (Z3_Proof.proof_steps proof, 0) of
+          SOME (Z3_Proof.TH_LEMMA_ARRAY (_,_,target)) => target
+        | _ => die "expected a parsed Array th-lemma"
+      val _ = Profile.reset_all ()
+      val theorem = within_mutator_seconds 1 prove (proof, target)
+    in
+      assert_concl_alpha ("Array literal read-through", theorem, target);
+      assert_no_hyps ("Array literal read-through", theorem);
+      check_oracle_tags "Array literal read-through" theorem;
+      assert (profile_count "array(1)(update-simp)_OK" = 1,
+        "Array read did not retain the update simplification route");
+      Tag.dep_of (Thm.tag theorem)
+    end
+  fun misses n = List.tabulate (n, fn i => (i + 1, "value"))
+  fun ordinary (proof, _) = Z3_ProofReplay.replay_root_for_test proof
+  fun retry (_, target) =
+    case SmtArrayProve.array_rung target SmtResource.Unbudgeted of
+      SOME theorem => theorem
+    | NONE => die "unbudgeted Array worker declined by budget"
+  val small = replay ordinary (parse (misses 2) "(select arr 0)" false)
+  val long = replay retry (parse (misses 140) "(select arr 0)" false)
+  val reversed = replay retry (parse (misses 140) "(select arr 0)" true)
+  val _ = replay retry (parse ([(0,"old"), (1,"value"), (0,"value")] @ misses 4)
+    "value" false)
+  val duplicate = replay retry (parse (List.tabulate (5, fn _ => (1,"value")))
+    "(select arr 0)" false)
+  val update_eq = Dep.depid_of (Tag.dep_of (Thm.tag combinTheory.UPDATE_EQ))
+in
+  assert (small = long andalso small = reversed,
+    "transported Array lookup changed the simplifier dependencies");
+  assert (List.exists (fn dep => Dep.depid_compare (dep,update_eq) = EQUAL)
+    (Dep.depidl_of duplicate), "duplicate writes lost UPDATE_EQ")
+end
+
 fun z3_array_shared_index_retry () =
   let
     val index = ``route_k:int``
@@ -43841,6 +43899,8 @@ let
     ("replay_theorem_consumed_audit_success",
       replay_theorem_consumed_audit_success),
     ("z3_shared_proforma_retry", z3_shared_proforma_retry),
+    ("z3_array_literal_read_through_updates",
+      z3_array_literal_read_through_updates),
     ("z3_array_shared_index_retry", z3_array_shared_index_retry),
     ("z3_set_captured_shapes_replay_success",
       z3_set_captured_shapes_replay_success),
