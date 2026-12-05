@@ -4108,3 +4108,68 @@ Theorem REAL_POW_3 =
         (Thm.SPEC (numSyntax.mk_numeral (Arbnum.fromInt 2))
           (Thm.SPEC (Term.mk_var ("x", realSyntax.real_ty))
             (Thm.CONJUNCT2 realTheory.pow)))))
+
+(* The arith-mod-over-mod rules over any operands: a remainder stands
+   for its dividend inside a remainder by the same divisor, and terms
+   with equal remainders keep them in a sum or product with the same
+   term on either side. *)
+Theorem smt_emod_total_absorb:
+  !c r. c <> 0 ==>
+        (smt_emod_total (smt_emod_total r c) c = smt_emod_total r c)
+Proof
+  rpt strip_tac >> simp [smt_emod_total_def, integerTheory.EMOD_DEF]
+QED
+
+Theorem smt_emod_total_add_left:
+  !c a b s. c <> 0 ==> (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (a + s) c = smt_emod_total (b + s) c)
+Proof
+  rpt gen_tac >> strip_tac >> `ABS c <> 0` by simp [] >>
+  asm_simp_tac (srw_ss()) [smt_emod_total_def, integerTheory.EMOD_DEF] >>
+  strip_tac >>
+  metis_tac [integerTheory.INT_MOD_PLUS]
+QED
+
+Theorem smt_emod_total_add_right:
+  !c a b s. c <> 0 ==> (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (s + a) c = smt_emod_total (s + b) c)
+Proof
+  rpt gen_tac >> strip_tac >> `ABS c <> 0` by simp [] >>
+  asm_simp_tac (srw_ss()) [smt_emod_total_def, integerTheory.EMOD_DEF] >>
+  strip_tac >>
+  metis_tac [integerTheory.INT_MOD_PLUS]
+QED
+
+Theorem INT_MOD_MUL_MOD[local]:
+  !k x s. k <> 0 ==> ((x % k * s) % k = (x * s) % k)
+Proof
+  rpt strip_tac >>
+  `x * s = x / k * s * k + x % k * s`
+    by (CONV_TAC (LAND_CONV (LAND_CONV (REWR_CONV (CONJUNCT1
+          (Q.SPEC `x` (MATCH_MP integerTheory.INT_DIVISION
+             (ASSUME ``k <> 0i``))))))) >>
+        simp [integerTheory.INT_RDISTRIB,
+              AC integerTheory.INT_MUL_ASSOC integerTheory.INT_MUL_COMM]) >>
+  pop_assum SUBST1_TAC >>
+  simp [integerTheory.INT_MOD_ADD_MULTIPLES]
+QED
+
+Theorem smt_emod_total_mult_left:
+  !c a b s. c <> 0 ==> (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (a * s) c = smt_emod_total (b * s) c)
+Proof
+  rpt gen_tac >> strip_tac >> `ABS c <> 0` by simp [] >>
+  asm_simp_tac (srw_ss()) [smt_emod_total_def, integerTheory.EMOD_DEF] >>
+  strip_tac >>
+  metis_tac [INT_MOD_MUL_MOD]
+QED
+
+Theorem smt_emod_total_mult_right:
+  !c a b s. c <> 0 ==> (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (s * a) c = smt_emod_total (s * b) c)
+Proof
+  rpt gen_tac >> strip_tac >> `ABS c <> 0` by simp [] >>
+  asm_simp_tac (srw_ss()) [smt_emod_total_def, integerTheory.EMOD_DEF] >>
+  strip_tac >>
+  metis_tac [INT_MOD_MUL_MOD, integerTheory.INT_MUL_COMM]
+QED

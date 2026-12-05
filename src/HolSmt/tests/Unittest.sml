@@ -30815,6 +30815,39 @@ in
      ("Real", ``((if (x:real) >= y then x else y) >= y) = T``)]
 end
 
+fun cpc_shared_divisible_fallback_success () =
+let
+  val p = Term.mk_var ("shared_divisibility_guard",Type.bool)
+  val ty = intSyntax.int_ty
+  val value = Term.mk_var ("shared_divisibility_numerator",ty)
+  val two = intSyntax.term_of_int (Arbint.fromInt 2)
+  val six = intSyntax.term_of_int (Arbint.fromInt 6)
+  fun tower 0 = two
+    | tower n =
+        let val child = tower (n - 1)
+        in boolSyntax.mk_cond (p,child,child) end
+  val divisor = tower 10
+  val guard = boolSyntax.mk_neg (boolSyntax.mk_eq (divisor,intSyntax.zero_tm))
+  val operation = Term.prim_mk_const {Thy="HolSmt",Name="smt_emod_total"}
+  fun check label numerator expected =
+    let
+      val theorem = CPC_ProofReplay.replay_rare_rewrite_for_test
+        "arith-divisible-elim" [divisor,numerator]
+      val target = boolSyntax.mk_eq
+        (Term.list_mk_comb (operation,[numerator,divisor]),intSyntax.zero_tm)
+    in
+      assert_concl_alpha (label,theorem,target);
+      assert (HOLset.equal (Thm.hypset theorem,
+          HOLset.fromList Term.compare expected),
+        "divisibility replay changed the source hypotheses");
+      check_oracle_tags label theorem
+    end
+in
+  check "shared literal divisibility" six [guard];
+  check "shared divisibility fallback" value
+    [guard,intSyntax.mk_divides (divisor,value)]
+end
+
 fun arithmetic_shared_conditional_abstraction_success () =
 let
   val atom = ``if p then (x:int) else -x``
@@ -41995,6 +42028,8 @@ let
       arithmetic_shared_type_fallback_success),
     ("cpc_shared_arith_geq_tighten_success",
       cpc_shared_arith_geq_tighten_success),
+    ("cpc_shared_divisible_fallback_success",
+      cpc_shared_divisible_fallback_success),
     ("arithmetic_shared_conditional_abstraction_success",
       arithmetic_shared_conditional_abstraction_success),
     ("cpc_arithmetic_eliminated_cast_success",

@@ -1054,16 +1054,39 @@ struct
       unary [boolSyntax.negation] term
   end
 
-  (* A proposition [target] with each distinct node of its polynomial
-     skeleton normalized by polynomial_conv from its normalized operands,
-     so that s + s over a node already known to be c * x costs one small
-     normalization; atoms stay whole.  Each node's theorem is restated on
-     the node itself, so that its users compare only their own outer
-     nodes.  The result is the normalized proposition and the map back
-     from a theorem about it to one about [target] itself. *)
-  fun shared_polynomial_form target =
+  local
+    fun combine operator operand (NONE, NONE) = NONE
+      | combine _ operand (SOME theorem, NONE) =
+          SOME (Thm.AP_THM theorem operand)
+      | combine operator _ (NONE, SOME theorem) =
+          SOME (Thm.AP_TERM operator theorem)
+      | combine _ _ (SOME left, SOME right) =
+          SOME (Thm.MK_COMB (left, right))
+  in
+    (* |- term = term' by congruence over [normal] of the operands along
+       the application spine of [term], or NONE when [normal] changes
+       none. *)
+    fun operand_congruence normal term =
+      let
+        val (operator, operand) = Term.dest_comb term
+        val spine =
+          if Term.is_comb operator then operand_congruence normal operator
+          else NONE
+      in
+        combine operator operand (spine, normal operand)
+      end
+  end
+
+  (* |- target = target' with each application node of [target] handled
+     through [memo node compute], which returns the node's stored result
+     or stores and returns [compute node].  A node where [skeleton] holds is
+     rebuilt by congruence over its normalized operands and then rewritten
+     by QCONV [conv]; any other gets [other normal node], [normal] being
+     this memoised recursion.  Each node's theorem is restated on the node
+     itself, so that its users compare only their own outer nodes.  NONE
+     when [target] stays unchanged. *)
+  fun shared_form {skeleton, conv, other, memo} target =
     let
-      val memo = new_pointer_table ()
       (* [theorem] with [term] as its left side, which congruence rebuilt
          over operands already restated: ALPHA compares outer nodes only *)
       fun restated term theorem =
@@ -1071,49 +1094,58 @@ struct
           if Portable.pointer_eq (left, term) then theorem
           else Thm.TRANS (Thm.ALPHA term left) theorem
         end
-      fun combine operator operand (NONE, NONE) = NONE
-        | combine _ operand (SOME theorem, NONE) =
-            SOME (Thm.AP_THM theorem operand)
-        | combine operator _ (NONE, SOME theorem) =
-            SOME (Thm.AP_TERM operator theorem)
-        | combine _ _ (SOME left, SOME right) =
-            SOME (Thm.MK_COMB (left, right))
-      fun congruence term =
-        let val (operator, operand) = Term.dest_comb term in
-          combine operator operand (spine operator, normal operand)
-        end
-      and spine term = if Term.is_comb term then congruence term else NONE
-      and normal term =
-        if not (Term.is_comb term) then NONE
-        else
-          case SmtPointerTable.lookup memo term of
+      fun form term =
+        if skeleton term then
+          let
+            val operands = operand_congruence normal term
+            val current = case operands of
+                NONE => term
+              | SOME theorem => boolSyntax.rhs (Thm.concl theorem)
+            val normalized = Conv.QCONV conv current
+          in
+            SOME (case operands of
+                NONE => normalized
+              | SOME theorem => Thm.TRANS theorem normalized)
+          end
+        else other normal term
+      and normal term = if Term.is_comb term then memo term node else NONE
+      and node term = Option.map (restated term) (form term)
+    in
+      normal target
+    end
+
+  (* A proposition [target] with each distinct node of its polynomial
+     skeleton normalized by polynomial_conv from its normalized operands,
+     so that s + s over a node already known to be c * x costs one small
+     normalization; atoms stay whole.  The result is the normalized
+     proposition and the map back from a theorem about it to one about
+     [target] itself. *)
+  local
+    fun conv term = polynomial_conv (Term.type_of term) term
+    fun other normal term =
+      if proposition term then operand_congruence normal term else NONE
+  in
+    fun shared_polynomial_form target =
+      let
+        val table = new_pointer_table ()
+        fun memo term compute =
+          case SmtPointerTable.lookup table term of
             SOME result => result
           | NONE =>
-              let
-                val result =
-                  if polynomial term then
-                    let
-                      val operands = congruence term
-                      val current = case operands of
-                          NONE => term
-                        | SOME theorem => boolSyntax.rhs (Thm.concl theorem)
-                      val normalized = Conv.QCONV
-                        (polynomial_conv (Term.type_of term)) current
-                    in
-                      SOME (case operands of
-                          NONE => normalized
-                        | SOME theorem => Thm.TRANS theorem normalized)
-                    end
-                  else if proposition term then congruence term
-                  else NONE
-                val result = Option.map (restated term) result
-              in SmtPointerTable.insert memo term result; result end
-    in
-      case normal target of
-        NONE => raise ERR "shared_polynomial_form" "no polynomial to normalize"
-      | SOME theorem =>
-          (boolSyntax.rhs (Thm.concl theorem), Thm.EQ_MP (Thm.SYM theorem))
-    end
+              let val result = compute term in
+                SmtPointerTable.insert table term result; result
+              end
+      in
+        case shared_form
+               {skeleton = polynomial, conv = conv, other = other,
+                memo = memo} target of
+          NONE =>
+            raise ERR "shared_polynomial_form" "no polynomial to normalize"
+        | SOME theorem =>
+            (boolSyntax.rhs (Thm.concl theorem),
+             Thm.EQ_MP (Thm.SYM theorem))
+      end
+  end
 
   (* Whether the tree of the polynomial skeleton of [term] is far larger
      than its DAG: a tree of more than B * B nodes over at most B distinct

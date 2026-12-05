@@ -4460,6 +4460,58 @@ local
 
   val replay_cong = replay_cong_with_retention retain_application_endpoints
 
+  (* Whether [terms] unfold to far more application nodes than they have
+     distinct ones (SmtPointerTable.shared_enough from 16).  The fallback
+     uses the schematic proof only after the legacy tactic declines. *)
+  fun shared_operands terms =
+    SmtPointerTable.shared_enough 16
+      (fn term =>
+         if Term.is_comb term then [Term.rator term, Term.rand term]
+         else [])
+      Portable.pointer_eq terms
+
+  (* [~(n = 0), n int_divides t] |- smt_emod_total t n = 0, with fewer
+     hypotheses where the simplifier decides the divisibility *)
+  fun divisible_elim n t =
+    let
+      val guard =
+        boolSyntax.mk_neg (boolSyntax.mk_eq (n, intSyntax.zero_tm))
+      val divisible = intSyntax.mk_divides (n, t)
+      val total_eq = Thm.MP (Library.law_specl emod_total_eq_law [t, n])
+        (Thm.ASSUME guard)
+      val remainder_zero = Tactical.TAC_PROOF
+        (([guard, divisible],
+          boolSyntax.mk_eq
+            (SmtLib_Theories.mk_int_emod (t, n), intSyntax.zero_tm)),
+         Tactical.THEN
+           (bossLib.SIMP_TAC (bossLib.srw_ss())
+              [integerTheory.EMOD_DEF, integerTheory.INT_ABS],
+            Tactical.THEN (Tactic.COND_CASES_TAC,
+              metisLib.METIS_TAC
+                [integerTheory.INT_DIVIDES_MOD0,
+                 integerTheory.INT_DIVIDES_NEG])))
+    in
+      Thm.TRANS total_eq remainder_zero
+    end
+
+  (* The same over variables, so with both hypotheses *)
+  val divisible_elim_law = ThreadCell.new (fn () =>
+    let
+      val n = Term.mk_var ("n", intSyntax.int_ty)
+      val t = Term.mk_var ("t", intSyntax.int_ty)
+    in ([n, t], divisible_elim n t) end)
+
+  (* The laws of the arith-mod-over-mod rules, which hold of any operands
+     and context, so are applied without looking inside them *)
+  val emod_total_absorb_law =
+    Library.specialised_law HolSmtTheory.smt_emod_total_absorb
+  val emod_total_add_laws =
+    (Library.specialised_law HolSmtTheory.smt_emod_total_add_left,
+     Library.specialised_law HolSmtTheory.smt_emod_total_add_right)
+  val emod_total_mult_laws =
+    (Library.specialised_law HolSmtTheory.smt_emod_total_mult_left,
+     Library.specialised_law HolSmtTheory.smt_emod_total_mult_right)
+
   fun replay_rare_rewrite name args =
     let
       val smt_ediv_total_tm = Term.prim_mk_const
@@ -4665,7 +4717,36 @@ local
           [] => intSyntax.zero_tm
         | first :: rest => List.foldl
             (fn (right, left) => operation (left, right)) first rest
-      fun mod_context c ts r ss operation =
+      (* [~(c = 0)] |- smt_emod_total (smt_emod_total r c) c =
+         smt_emod_total r c *)
+      fun absorbed c r =
+        Thm.MP (Library.law_specl emod_total_absorb_law [c, r])
+          (Thm.ASSUME (guard_not_zero c))
+      (* [~(c = 0)] |- smt_emod_total (fold (ts @ [smt_emod_total r c] @
+         ss)) c = smt_emod_total (fold (ts @ [r] @ ss)) c, from absorbed
+         by the congruence laws along the context: no operand is looked
+         inside *)
+      fun mod_congruence c ts r ss (left_law, right_law) operation =
+        let
+          val nonzero = Thm.ASSUME (guard_not_zero c)
+          fun congruence law (theorem, s) =
+            let
+              val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
+            in
+              Thm.MP (Thm.MP (Library.law_specl law
+                  [c, Term.rand (Term.rator left),
+                   Term.rand (Term.rator right), s])
+                nonzero)
+                theorem
+            end
+          val prefixed = case ts of
+              [] => absorbed c r
+            | _ => congruence right_law (absorbed c r, fold_int operation ts)
+        in
+          List.foldl (fn (s, theorem) => congruence left_law (theorem, s))
+            prefixed ss
+        end
+      fun mod_context c ts r ss laws operation =
         let
           val ts = list_terms ts
           val ss = list_terms ss
@@ -4683,14 +4764,19 @@ local
                integerTheory.EMOD_DEF,
                integerTheory.INT_MOD_MOD,
                integerTheory.INT_MOD_ADD_MULTIPLES])
+          handle primary as Feedback.HOL_ERR _ =>
+            if shared_operands (c :: r :: ts @ ss) then
+              (mod_congruence c ts r ss laws operation
+               handle Feedback.HOL_ERR _ => raise primary)
+            else raise primary
         end
       fun mod_context_add args =
         (case args of
-           [c, ts, r, ss] => mod_context c ts r ss intSyntax.mk_plus
+           [c, ts, r, ss] => mod_context c ts r ss emod_total_add_laws intSyntax.mk_plus
          | _ => raise ERR name "expected c, ts, r, ss arguments")
       fun mod_context_mult args =
         (case args of
-           [c, ts, r, ss] => mod_context c ts r ss intSyntax.mk_mult
+           [c, ts, r, ss] => mod_context c ts r ss emod_total_mult_laws intSyntax.mk_mult
          | _ => raise ERR name "expected c, ts, r, ss arguments")
     in case (name, args) of
       ("exists-elim", [target]) =>
@@ -5000,26 +5086,11 @@ local
         Thm.MP (Library.law_specl emod_total_neg_law [a, b])
           (guard_thm (intSyntax.mk_less (b, intSyntax.zero_tm)))
     | ("arith-divisible-elim", [n, t]) =>
-        let
-          val guard = guard_not_zero n
-          val divisible = intSyntax.mk_divides (n, t)
-          val target = boolSyntax.mk_eq
-            (smt_emod_total (t, n), intSyntax.zero_tm)
-          val total_eq = Thm.MP (total_eq_emod t n) (Thm.ASSUME guard)
-          val remainder_zero = Tactical.TAC_PROOF
-            (([guard, divisible],
-              boolSyntax.mk_eq
-                (SmtLib_Theories.mk_int_emod (t, n), intSyntax.zero_tm)),
-             Tactical.THEN
-               (bossLib.SIMP_TAC (bossLib.srw_ss())
-                  [integerTheory.EMOD_DEF, integerTheory.INT_ABS],
-                Tactical.THEN (Tactic.COND_CASES_TAC,
-                  metisLib.METIS_TAC
-                    [integerTheory.INT_DIVIDES_MOD0,
-                     integerTheory.INT_DIVIDES_NEG])))
-        in
-          Thm.TRANS total_eq remainder_zero
-        end
+        (divisible_elim n t handle primary as Feedback.HOL_ERR _ =>
+          if shared_operands [n, t] then
+            (Library.law_specl (!(divisible_elim_law ())) [n, t]
+             handle Feedback.HOL_ERR _ => raise primary)
+          else raise primary)
     | ("arith-mod-over-mod-1", [c, r]) =>
         let
           val guard = guard_not_zero c
