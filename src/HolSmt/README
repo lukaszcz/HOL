@@ -544,12 +544,12 @@ and the experimental kernel.  Outside HolSmt and HolSat, the libraries it
 uses carry only independent additions; existing definitions, interfaces and
 initialization are unchanged.
 
-Checked replay has no limit on the size of the proof text and no budget for
-a replay as a whole.  Size bounds and CPU-time budgets steer replay among
-the procedures tried in order for a step: a size threshold selects a
-procedure, an attempt past its bound or budget fails like any other and
-replay goes on to the next procedure, and iterative normalizations stop
-after a fixed number of passes.  The shared constants are in
+Checked replay accepts proof text of any size. A caller can set a deadline
+for the whole invocation. An ordered replay ladder first tries its
+procedures with their ordinary bounds. If they all decline, procedures
+with a checked retry run again in order after reaching their own bounds.
+Optional procedures keep their admission bounds in both passes. Iterative
+normalization has its own termination bounds. The shared constants are in
 `SmtResource.sml`: 200,000 term nodes and 10 seconds per bit-blast attempt;
 2,000,000 term nodes and 90 seconds per bit-vector attempt; 8,192 DAG nodes
 and 30 seconds per skeleton attempt; 10 seconds per deferred hypothesis
@@ -558,10 +558,11 @@ generally has no budget: replay of a hard step runs until it ends or the
 caller interrupts it.  Budget times count the replaying thread's CPU time,
 read from `/proc/thread-self/stat` (where that can't be read, as on macOS,
 the lesser of wall-clock and process CPU time), and a call that computes
-nothing is stopped after 20 times its limit of wall-clock time.  A checked
-tactic either returns a theorem for the original goal or fails: with an
-enumerated unsupported diagnostic, or because the solver reports `sat`,
-`unknown` or an error.  No checked path falls back to an oracle.
+nothing receives an interrupt after 20 times its limit in wall-clock time.
+Sequence rewrite checkpoints also check whether their step budget has
+expired. A successful checked tactic returns a theorem for the original
+goal. Unsupported steps, solver `sat` and `unknown` results, and solver
+errors produce diagnostics. No checked path falls back to an oracle.
 
 The `smtreplayheap` built by `Holmake` preloads these replay libraries (not
 solver entry points or workload state) for drivers and the sharded
