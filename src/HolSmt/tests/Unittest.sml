@@ -19936,6 +19936,64 @@ in
   rejected (boolSyntax.mk_imp (left, collision))
 end
 
+fun cpc_true_elim_large_normal_form () =
+let
+  fun app f xs = "(" ^ String.concatWith " " (f :: xs) ^ ")"
+  fun eq l r = app "=" [l, r]
+  fun refls n = List.tabulate (n, fn i =>
+    eq (Int.toString i) (Int.toString i))
+  fun decls names sort = String.concat (List.map (fn name =>
+    "(declare-const " ^ name ^ " " ^ sort ^ ")") names)
+  (* @N<d>: (ite p t (+ t 1)) over a, d + 1 distinct nodes, a tree of about
+     2^d *)
+  fun int_chain d =
+    "(define @N0 () a)" ^ String.concat (List.tabulate (d, fn i =>
+      "(define @N" ^ Int.toString (i + 1) ^ " () (ite p @N" ^
+      Int.toString i ^ " (+ @N" ^ Int.toString i ^ " 1)))"))
+  fun replay text = CPC_ProofReplay.replay_root_for_test
+    (parse_cpc_proof_string ("(" ^ text ^ ")"))
+  val decls = decls ["p"] "Bool" ^ decls ["a", "b"] "Int"
+  fun true_elim premise =
+    replay (decls ^ "(assume @eq " ^ premise ^ ")" ^
+      "(step @out :rule true_elim :premises (@eq))")
+  (* 10,000 conjuncts exceed the 8,192-node guard. *)
+  val large = app "and" (refls 10000)
+  (* Both endpoints can be proved, but the right crosses the guard.
+     The bounded left proof must retain the right endpoint as conclusion. *)
+  val bounded = within_mutator_seconds 10 true_elim (eq (eq "0" "0") large)
+  val (_, large_endpoint) =
+    boolSyntax.dest_eq (Portable.the_single (Thm.hyp bounded))
+  val _ = assert (Thm.concl bounded ~~ large_endpoint,
+    "CPC true_elim retried the right endpoint before the bounded left")
+  val _ = check_oracle_tags "CPC true_elim bounded orientation" bounded
+  val right = within_mutator_seconds 10 true_elim (eq "p" large)
+  val _ = assert (Thm.concl right ~~ ``p:bool``,
+    "CPC true_elim did not prove a large right normal form")
+  val _ = check_oracle_tags "CPC true_elim large right normal form" right
+  val left = within_mutator_seconds 10 true_elim (eq large "p")
+  val _ = assert (Thm.concl left ~~ ``p:bool``,
+    "CPC true_elim did not prove a large left normal form")
+  val _ = check_oracle_tags "CPC true_elim large left normal form" left
+  (* a deep shared leaf: a walk of its tree would not finish *)
+  val shared = within_mutator_seconds 5 (fn () =>
+    replay (decls ^ int_chain 100 ^
+      "(assume @eq (= p (and (= @N100 @N100) (= 0 0))))" ^
+      "(step @out :rule true_elim :premises (@eq))")) ()
+  val _ = assert (Thm.concl shared ~~ ``p:bool``,
+    "CPC true_elim did not prove a shared normal form")
+  val _ = check_oracle_tags "CPC true_elim shared normal form" shared
+in
+  (* declines: a non-reflexive leaf after a large or a shared spine *)
+  expect_hol_error_contains "CPC true_elim large non-reflexive leaf"
+    "true_elim" (fn () => ignore (within_mutator_seconds 10 true_elim
+      (eq "p" (app "and" (refls 10000 @ [eq "a" "b"])))));
+  expect_hol_error_contains "CPC true_elim shared non-reflexive leaf"
+    "true_elim" (fn () => ignore (within_mutator_seconds 5 (fn () =>
+      replay (decls ^ int_chain 100 ^
+        "(assume @eq (= p (and (= @N100 @N100) (= @N100 b))))" ^
+        "(step @out :rule true_elim :premises (@eq))")) ()))
+end
+
 fun cpc_true_elim_shared_normal_form () =
 let
   val depth = 16
@@ -40920,6 +40978,7 @@ let
     ("cpc_boolean_circuit_xor_success", cpc_boolean_circuit_xor_success),
     ("cpc_boolean_circuit_shared_projection_success",
       cpc_boolean_circuit_shared_projection_success),
+    ("cpc_true_elim_large_normal_form", cpc_true_elim_large_normal_form),
     ("cpc_true_elim_shared_normal_form", cpc_true_elim_shared_normal_form),
     ("cpc_fp_private_alpha_index", cpc_fp_private_alpha_index),
     ("constructor_source_alpha_short_circuit",

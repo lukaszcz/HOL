@@ -3490,30 +3490,38 @@ local
          term.  Reconstruct its truth structurally.  This is deliberately
          not a general simplifier: normal-form connectives are rebuilt by
          kernel inferences and leaves must be reflexive equalities. *)
-      fun prove_true_normal_form term =
+      fun normal_form_prover budget =
         let
-          val _ = SmtResource.check_nodes "true_elim"
-            SmtResource.dag_nodes_up_to
-            SmtResource.max_skeleton_replay_dag_nodes term
+          val unbudgeted = budget = SmtResource.Unbudgeted
           val memo = SmtPointerTable.new
             {hint = SmtReplayImport.pointer_bucket 4, initial = 7,
              ceiling = 4093}
+          (* Keep the source shell for the caller's kernel checks. *)
+          fun align term theorem =
+            let val actual = Thm.concl theorem in
+              if Portable.pointer_eq (actual,term) then theorem
+              else Thm.EQ_MP (Thm.ALPHA actual term) theorem
+            end
+          (* Large normal forms may have many cheap reflexive leaves.
+             Skip the cache only when neither operand needs comparison. *)
+          fun prove term =
+            if unbudgeted then
+              case Lib.total boolSyntax.dest_eq term of
+                SOME (left, right) =>
+                  if Portable.pointer_eq (left,right) andalso
+                     Type.compare (Term.type_of left, Type.bool) <> EQUAL
+                  then align term (Thm.REFL left)
+                  else memoized term
+              | NONE => memoized term
+            else memoized term
           (* A shared disjunct can also fail at several occurrences. Cache
              only the checked result or the ordinary HOL refusal. *)
-          fun prove term =
+          and memoized term =
             case SmtPointerTable.lookup memo term of
               SOME result => Exn.release result
             | NONE =>
                 let
-                  (* Keep the exact source shell for the caller's kernel
-                     checks. Its proved children have already been aligned. *)
-                  val result =
-                    let val theorem = derive term
-                        val actual = Thm.concl theorem
-                    in Exn.Res
-                      (if Portable.pointer_eq (actual,term) then theorem
-                       else Thm.EQ_MP (Thm.ALPHA actual term) theorem)
-                    end
+                  val result = Exn.Res (align term (derive term))
                     handle error as Feedback.HOL_ERR _ => Exn.Exn error
                   val _ = SmtPointerTable.insert memo term result
                 in Exn.release result end
@@ -3542,10 +3550,17 @@ local
                               else raise ERR "true_elim"
                                 "Boolean normal form has a non-reflexive leaf"
                             end))
-          val theorem = SmtResource.with_resource_step_time "Skeleton"
-            "cpc-true-elim-normalization" prove term
-        in theorem
-        end
+        in prove end
+
+      fun prove_true_normal_form SmtResource.Budgeted term =
+            let val limit = SmtResource.max_skeleton_replay_dag_nodes in
+              if SmtResource.dag_nodes_up_to limit term > limit then NONE
+              else SmtResource.try_resource_step_time "Skeleton"
+                "cpc-true-elim-normalization"
+                (normal_form_prover SmtResource.Budgeted) term
+            end
+        | prove_true_normal_form SmtResource.Unbudgeted term =
+            SOME (normal_form_prover SmtResource.Unbudgeted term)
     in
       if Term.aconv conclusion boolSyntax.T then premise
       else
@@ -3558,13 +3573,13 @@ local
           else if Term.aconv left boolSyntax.T then
             Drule.EQT_ELIM (Thm.SYM premise)
           else
-            (* Congruence and transitivity can leave an evaluable Boolean
-               normal form in place of CPC's literal [true].  Establish that
-               normal form by its checked Boolean structure before eliminating
-               it. *)
-            (Thm.EQ_MP (Thm.SYM premise) (prove_true_normal_form right)
-             handle Feedback.HOL_ERR _ =>
-               Thm.EQ_MP premise (prove_true_normal_form left))
+            (* Try both orientations with their original guards before
+               retrying either beyond a guard. *)
+            SmtResource.budget_ladder
+              (fn budget => Option.map (Thm.EQ_MP (Thm.SYM premise))
+                (prove_true_normal_form budget right))
+              [fn budget => Option.map (Thm.EQ_MP premise)
+                (prove_true_normal_form budget left)]
         end
     end
 

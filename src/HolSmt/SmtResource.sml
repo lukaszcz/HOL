@@ -945,6 +945,11 @@ struct
   fun within_cpu_time budget f x =
     SmtThreadClock.apply_within_budget budget f x
 
+  fun raise_step_time_limit category case_id budget =
+    raise_limit "with_resource_step_time"
+      (category ^ " step " ^ case_id ^ " took more than " ^
+       LargeInt.toString (Time.toSeconds budget) ^ " s of CPU time")
+
   (* A step-time budget bounds one of several methods tried for the same
      obligation: past it the method fails with a HOL_ERR, so the next one
      runs. *)
@@ -952,13 +957,68 @@ struct
     let val budget = max_step_time_for category in
       within_cpu_time budget f x
       handle Timeout.TIMEOUT _ =>
-        raise_limit "with_resource_step_time"
-          (category ^ " step " ^ case_id ^ " took more than " ^
-           LargeInt.toString (Time.toSeconds budget) ^ " s of CPU time")
+        raise_step_time_limit category case_id budget
     end
 
   fun with_bitblast_step_time case_id f x =
     with_resource_step_time "FloatingPoint" case_id f x
+
+  (* NONE records only this clock's expiration. A timeout raised by
+     the work keeps the ordinary step-time failure. *)
+  fun try_resource_step_time category case_id f x =
+    let
+      val budget = max_step_time_for category
+      fun work x =
+        f x handle Timeout.TIMEOUT _ =>
+          raise_step_time_limit category case_id budget
+    in
+      SOME (within_cpu_time budget work x)
+      handle Timeout.TIMEOUT _ => NONE
+    end
+
+  datatype step_budget = Budgeted | Unbudgeted
+
+  (* The procedures for one obligation, in order.  A rung answers SOME,
+     declines with a HOL_ERR, or returns NONE when, run [Budgeted], it
+     ended by its own budget.  Each rung runs [Budgeted] in its place;
+     if none answers, the rungs that returned NONE run again
+     [Unbudgeted], in order. A lone rung runs [Unbudgeted] at once.
+     The failure is the HOL_ERR of the last rung, by
+     position, that declined, in whichever pass: a rung run again
+     declines in its own place.  A rung is the procedure's own code with
+     its own handlers: what it raises other than a HOL_ERR is converted
+     where the procedure converts it, and the ladder passes it on. *)
+  fun budget_ladder first rest =
+    let
+      datatype 'a outcome = Answer of 'a | Breach | Decline of exn
+      fun attempt budget rung =
+        (case rung budget of SOME result => Answer result | NONE => Breach)
+        handle (error as Feedback.HOL_ERR _) => Decline error
+      (* [outcomes], last rung first *)
+      fun failure [] =
+            raise Feedback.mk_HOL_ERR "SmtResource" "budget_ladder"
+              "every procedure ran out"
+        | failure (Decline error :: _) = raise error
+        | failure (_ :: outcomes) = failure outcomes
+      (* [steps], first rung first: each rung with its outcome in pass 1;
+         [outcomes], last rung first *)
+      fun retry [] outcomes = failure outcomes
+        | retry ((rung, Breach) :: steps) outcomes =
+            (case attempt Unbudgeted rung of
+               Answer result => result
+             | outcome => retry steps (outcome :: outcomes))
+        | retry ((_, outcome) :: steps) outcomes =
+            retry steps (outcome :: outcomes)
+      fun budgeted [] steps = retry (List.rev steps) []
+        | budgeted (rung :: rungs) steps =
+            case attempt Budgeted rung of
+              Answer result => result
+            | outcome => budgeted rungs ((rung, outcome) :: steps)
+    in
+      case rest of
+        [] => retry [(first, Breach)] []
+      | _ => budgeted (first :: rest) []
+    end
 
   (* METIS replay rungs: 1 s of the replaying thread's CPU time.  Past it
      the rung fails with a HOL_ERR, so the next rung runs.  METIS's own
