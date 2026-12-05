@@ -5507,26 +5507,28 @@ local
         end
     in visit term end
 
-  (* The ripple-carry unfolding of x + y by blastTheory.BITWISE_ADD, with
-     X = $' x and Y = $' y:
-       bit finish k  |- (x + y) ' k = bsum (x ' k) (y ' k) (BCARRY k X Y F),
+  (* The ripple-carry unfolding of an adder |- s = FCP i. BSUM i X Y c
+     (an instance of blastTheory.BITWISE_ADD or BITWISE_SUB, or of
+     HolSmtTheory.WORD_ADD_CARRY_BSUM):
+       bit finish k  |- s ' k = bsum (X k) (Y k) (BCARRY k X Y c),
                      its right side rewritten by finish;
-       carry n       |- BCARRY (n + 1) X Y F =
-                          bcarry (X n) (Y n) (BCARRY n X Y F);
-       base          |- BCARRY 0 X Y F = F. *)
-  fun adder_unfolding x y width =
+       carry n       |- BCARRY (n + 1) X Y c =
+                          bcarry (X n) (Y n) (BCARRY n X Y c);
+       base          |- BCARRY 0 X Y c = c. *)
+  fun adder_unfolding adder width =
     let
-      val X = Term.rator (fcpSyntax.mk_fcp_index (x, numSyntax.zero_tm))
-      val Y = Term.rator (fcpSyntax.mk_fcp_index (y, numSyntax.zero_tm))
+      val (sum, blasted) = boolSyntax.dest_eq (Thm.concl adder)
+      val summand = Lib.snd (Term.dest_abs (Term.rand blasted))
+      val c = Term.rand summand
+      val Y = Term.rand (Term.rator summand)
+      val X = Term.rand (Term.rator (Term.rator summand))
       val dimension = fcpLib.DIMINDEX (Arbnum.fromInt width)
       fun carry n =
         Conv.CONV_RULE (Conv.LAND_CONV
           (Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RATOR_CONV
             (Conv.RAND_CONV numLib.REDUCE_CONV)))))
-          (Drule.SPECL [numSyntax.term_of_int n, X, Y, boolSyntax.F]
+          (Drule.SPECL [numSyntax.term_of_int n, X, Y, c]
             (Thm.CONJUNCT2 blastTheory.BCARRY_def))
-      val sum = wordsSyntax.mk_word_add (x, y)
-      val adder = Drule.ISPECL [x, y] blastTheory.BITWISE_ADD
       fun bit finish k =
         let
           val projected = Conv.RATOR_CONV (Conv.RAND_CONV
@@ -5543,8 +5545,7 @@ local
               (Conv.REWR_CONV blastTheory.BSUM_def, finish))))
             (Thm.MP beta bound)
         in Thm.TRANS projected bsum end
-      val base = Drule.SPECL [X, Y, boolSyntax.F]
-        (Thm.CONJUNCT1 blastTheory.BCARRY_def)
+      val base = Drule.SPECL [X, Y, c] (Thm.CONJUNCT1 blastTheory.BCARRY_def)
     in {bit = bit, carry = carry, base = base} end
 
   (* |- (x + y) ' k = bsum (x ' k) (y ' k) carry_k for each k < width.
@@ -5552,7 +5553,8 @@ local
      linear carry chain instead of each unfolding its own. *)
   fun adder_bits x y width =
     let
-      val {bit, carry, base} = adder_unfolding x y width
+      val {bit, carry, base} =
+        adder_unfolding (Drule.ISPECL [x, y] blastTheory.BITWISE_ADD) width
       fun next_carry (n, previous) =
         let
           val unfolded = carry n
@@ -5661,12 +5663,22 @@ local
           (fcpSyntax.mk_fcp_index (right, numSyntax.term_of_int k)))
     end
 
-  (* |- x * y = w and |- (h >< l) x = w for cvc5's bit-blasted
-     multiplication and extraction: w (and each operand) is built from
-     bits by mk_bbterm, and w's bits are the operands' bits, through the
-     shift-add circuit of cvc5's shiftAddMultiplier for a product (an n-ary
-     one folded to the left).  The circuit is rebuilt by unfolding
-     blastTheory.BITWISE_MUL into its ripple-carry stages and checked
+  (* smt_bvudiv x y and word_mod x y, cvc5's bvudiv and bvurem *)
+  val bvudiv = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_bvudiv"}
+  fun is_division term =
+    wordsSyntax.is_word_mod term orelse
+    Term.is_comb term andalso Term.is_comb (Term.rator term) andalso
+    Term.same_const bvudiv (Term.rator (Term.rator term))
+
+  (* |- x * y = w, |- (h >< l) x = w, |- smt_bvudiv x y = w and
+     |- word_mod x y = w for cvc5's bit-blasted multiplication,
+     extraction, bvudiv and bvurem: w (and each operand) is built from
+     bits by mk_bbterm, and w's bits are the
+     operands' bits, through the shift-add circuit of cvc5's
+     shiftAddMultiplier for a product (an n-ary one folded to the left)
+     and the restoring divider of its uDivModRec for a division.  The
+     circuit is rebuilt by unfolding blastTheory.BITWISE_MUL into its
+     ripple-carry stages (division_bits for a division) and checked
      against w's bits node by node, so the cost follows the circuit's
      distinct nodes.  Other operand shapes fail with HOL_ERR.
      The kernel's SPEC, INST and BETA_CONV walk the whole term they
@@ -5776,7 +5788,8 @@ local
                  (Conv.RAND_CONV (Conv.REWR_CONV (conjunct 0 and_clauses)),
                   Conv.RAND_CONV (Conv.RAND_CONV reduceLib.SBC_CONV))]
             (fcpSyntax.mk_fcp_index (Vector.sub (partials, k), numeral i))
-          val {bit, carry, base} = adder_unfolding a_var p_var width
+          val {bit, carry, base} = adder_unfolding
+            (Drule.ISPECL [a_var, p_var] blastTheory.BITWISE_ADD) width
         in
           {product = product,
            partials = Vector.tabulate (width, fn k =>
@@ -5794,6 +5807,20 @@ local
         (fcpSyntax.mk_fcp_index (x_var, numeral 0)))
       val bsum = Term.prim_mk_const {Thy = "blast", Name = "bsum"}
       val bcarry = Term.prim_mk_const {Thy = "blast", Name = "bcarry"}
+      fun is_false theorem =
+        Term.aconv (boolSyntax.rhs (Thm.concl theorem)) boolSyntax.F
+      (* |- s = rule's right side for operator b c d, from an adder stage
+         schema |- s = operator b' c' d' under theta and |- b' = b,
+         |- c' = c and |- d' = d. *)
+      fun gate theta operator rule schema first second third =
+        let
+          val theorem = Thm.TRANS (Thm.INST theta schema)
+            (Thm.MK_COMB (Thm.MK_COMB (Thm.AP_TERM operator first, second),
+               third))
+        in
+          Thm.TRANS theorem
+            (Conv.REWR_CONV rule (boolSyntax.rhs (Thm.concl theorem)))
+        end
       (* |- (a @@ b) ' i = b ' i or a ' (i - m) for b of width m, over
          variables a and b, per operand and result types. *)
       val concatenations = ref ([] : ((Type.hol_type * Type.hol_type *
@@ -5960,8 +5987,6 @@ local
                 (Thm.AP_THM (Thm.AP_TERM index zero_sum) (numeral i))
                 (partial 0 i))
             end
-          fun is_false theorem =
-            Term.aconv (boolSyntax.rhs (Thm.concl theorem)) boolSyntax.F
           fun stage k sum_bits =
             let
               val (sum, partial_product) =
@@ -5971,26 +5996,22 @@ local
               val partial_bits = Vector.tabulate (width, partial k)
               (* Below stage k, the partial product and carry are F and
                  cvc5 leaves the sum bit as it is. *)
-              fun gate operator general unchanged schema i carry =
-                let
-                  val theorem = Thm.TRANS (Thm.INST theta schema)
-                    (Thm.MK_COMB (Thm.MK_COMB (Thm.AP_TERM operator
-                      (Vector.sub (sum_bits, i)),
-                      Vector.sub (partial_bits, i)), carry))
-                  val rule = if is_false (Vector.sub (partial_bits, i))
-                      andalso is_false carry then unchanged else general
+              fun stage_gate operator general unchanged schema i carry =
+                let val partial = Vector.sub (partial_bits, i)
                 in
-                  Thm.TRANS theorem
-                    (Conv.REWR_CONV rule (boolSyntax.rhs (Thm.concl theorem)))
+                  gate theta operator
+                    (if is_false partial andalso is_false carry then unchanged
+                     else general)
+                    schema (Vector.sub (sum_bits, i)) partial carry
                 end
               fun bits i carry acc =
                 let
-                  val bit = gate bsum (conjunct 0 xor_gates)
+                  val bit = stage_gate bsum (conjunct 0 xor_gates)
                     (conjunct 2 xor_gates) (Vector.sub (sums, i)) i carry
                 in
                   if i + 1 = width then Vector.fromList (List.rev (bit :: acc))
                   else bits (i + 1)
-                    (gate bcarry (conjunct 1 xor_gates)
+                    (stage_gate bcarry (conjunct 1 xor_gates)
                       (last_conjunct 3 xor_gates) (Vector.sub (carries, i))
                       i carry)
                     (bit :: acc)
@@ -6037,8 +6058,266 @@ local
                 (Vector.sub (word_bits, operand_index))
             end
         in Vector.tabulate (extraction_width, bit) end
+      (* cvc5's divider (uDivModRec) for a quotient smt_bvudiv x y or
+         remainder word_mod x y at the target's width: |- division ' i = d_i
+         over the operands' bits.  Level j divides x >>> j by y from level
+         j + 1 by HolSmtTheory.WORD_DIVMOD_STEP, under the hypothesis
+         y <> 0w: it compares x >>> j with y, adds bit j of x to the
+         doubled remainder of level j + 1 and compares and subtracts that
+         sum r and y, the adders unfolded as blastTheory.BITWISE_LO,
+         BITWISE_SUB and HolSmtTheory.WORD_ADD_CARRY_BSUM state them.  As
+         cvc5's recursion, the levels end at the first x >>> j with only F
+         bits, by WORD_DIVMOD_ZERO.  The top level selects the result for
+         y = 0w by WORD_DIVMOD_INDEX under cvc5's zero test Z of y's bits,
+         the condition of the right side's first bit, proved equal to
+         y = 0w. *)
+      fun division_bits division zero_test =
+        let
+          val (x, y) = (Term.rand (Term.rator division), Term.rand division)
+          val x_bits = project x
+          val y_bits = project y
+          val (zero_quotient, zero_remainder) = Drule.CONJ_PAIR (Drule.UNDISCH
+            (Drule.ISPEC y HolSmtTheory.WORD_DIVMOD_ZERO))
+          val zero_word = boolSyntax.rhs (Thm.concl zero_quotient)
+          val zero_bit = Thm.INST_TYPE
+            [{redex = Type.alpha, residue = dimension_type}] wordsTheory.word_0
+          val zero_bits = Vector.tabulate (width, fn i => Drule.EQF_INTRO
+            (Thm.MP (Thm.SPEC (numeral i) zero_bit) (bound i)))
+          (* |- (word = 0w) <=> (b_(n-1) <=> F) /\ ... /\ (b_0 <=> F) /\ T *)
+          fun zero_bitwise word bits =
+            bitwise_equation word zero_word width (fn i =>
+              Thm.MK_COMB (Thm.AP_TERM bool_equality (Vector.sub (bits, i)),
+                Vector.sub (zero_bits, i)))
+          fun falses k tail = if k = width then tail
+            else falses (k + 1) (Thm.CONJ (Thm.REFL boolSyntax.F) tail)
+          (* |- ((~) o $' y) i = ~y_i for y's bit y_i *)
+          val y_index = Term.rator (fcpSyntax.mk_fcp_index (y, numeral 0))
+          val negated_bits = Vector.tabulate (width, fn i => Thm.TRANS
+            (Drule.ISPECL [boolSyntax.negation, y_index, numeral i]
+              combinTheory.o_THM)
+            (Thm.AP_TERM boolSyntax.negation (Vector.sub (y_bits, i))))
+          (* Schemas over a variable u for u <+ y and u - y, and over x for
+             the step of x // y and word_mod x y, with r the sum of the
+             doubled remainder of x >>> 1 and bit 0 of x, the bits of
+             x >>> 1 and of the doubled remainder, and the adder of r. *)
+          val u_var = Term.genvar word_type
+          fun unfolded adder =
+            let val {bit, carry, base} = adder_unfolding adder width
+            in
+              {sums = Vector.tabulate (width, bit Conv.ALL_CONV),
+               carries = Vector.tabulate (width, carry), base = base}
+            end
+          val subtraction = unfolded
+            (Drule.ISPECL [u_var, y] blastTheory.BITWISE_SUB)
+          val lower = Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV
+            (Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RATOR_CONV
+              (Conv.RAND_CONV (Conv.REWR_CONV (dimension width))))))))
+            (Drule.ISPECL [u_var, y] blastTheory.BITWISE_LO)
+          val stepped = Drule.ISPECL [x_var, y] HolSmtTheory.WORD_DIVMOD_STEP
+          val nonzero = Lib.fst (boolSyntax.dest_imp (Thm.concl stepped))
+          val sum = Term.rand (Lib.snd (boolSyntax.dest_imp
+            (Thm.concl stepped)))
+          val step = Conv.CONV_RULE
+            (Conv.THENC (Conv.REWR_CONV boolTheory.LET_THM, Thm.BETA_CONV))
+            (Drule.UNDISCH stepped)
+          val remainders = Vector.tabulate (width, fn i =>
+            Thm.MP (Thm.SPEC (numeral i) (conjunct 0 step)) (bound i))
+          val quotients = Vector.tabulate (width, fn i =>
+            if i = 0 then conjunct 1 step
+            else Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV
+                (Conv.RAND_CONV reduceLib.SBC_CONV)))
+              (Thm.MP (Thm.SPEC (numeral i) (last_conjunct 2 step))
+                 (Thm.CONJ (less 0 i) (bound i))))
+          val (doubled_sum, increment) = wordsSyntax.dest_word_add sum
+          val (doubled, zero) = wordsSyntax.dest_word_add doubled_sum
+          val adder = unfolded (Drule.ISPECL
+            [doubled, zero, #1 (boolSyntax.dest_cond increment)]
+            HolSmtTheory.WORD_ADD_CARRY_BSUM)
+          val and_true = Conv.REWR_CONV (conjunct 0 and_clauses)
+          val and_false = Conv.REWR_CONV (conjunct 2 and_clauses)
+          (* |- (x >>> 1) ' i = x ' (i + 1), or F for the top bit *)
+          val halving = Drule.ISPECL [x_var, numeral 1]
+            wordsTheory.word_lsr_def
+          val halves = Vector.tabulate (width, fn i => Conv.EVERY_CONV
+            [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV halving)),
+             Conv.REWR_CONV (beta i), Thm.BETA_CONV,
+             Conv.LAND_CONV (Conv.THENC
+               (Conv.RAND_CONV (Conv.REWR_CONV (dimension width)),
+                reduceLib.REDUCE_CONV)),
+             if i + 1 < width
+             then Conv.THENC (and_true, Conv.RAND_CONV reduceLib.REDUCE_CONV)
+             else and_false]
+            (fcpSyntax.mk_fcp_index
+              (boolSyntax.lhs (Thm.concl halving), numeral i)))
+          (* |- (m << 1) ' i = m ' (i - 1), or F for bit 0 *)
+          val doubling = Drule.ISPECL
+            [Term.rand (Term.rator doubled), numeral 1]
+            wordsTheory.word_lsl_def
+          val doublings = Vector.tabulate (width, fn i => Conv.EVERY_CONV
+            [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV doubling)),
+             Conv.REWR_CONV (beta i), Thm.BETA_CONV,
+             Conv.LAND_CONV (Conv.REWR_CONV (Drule.EQT_INTRO (bound i))),
+             and_true, Conv.LAND_CONV reduceLib.LE_CONV,
+             if i = 0 then and_false
+             else Conv.THENC (and_true, Conv.RAND_CONV reduceLib.SBC_CONV)]
+            (fcpSyntax.mk_fcp_index (doubled, numeral i)))
+          (* The carry out and the sum bits of an unfolded adder under
+             theta, from its operands' and carry in's theorems. *)
+          fun ripple {sums, carries, base} theta first second carry_in =
+            let
+              fun chain k previous acc =
+                if k = width then Vector.fromList (List.rev (previous :: acc))
+                else chain (k + 1)
+                  (gate theta bcarry (conjunct 1 xor_gates)
+                    (Vector.sub (carries, k)) (first k) (second k) previous)
+                  (previous :: acc)
+              val chained =
+                chain 0 (Thm.TRANS (Thm.INST theta base) carry_in) []
+            in
+              (Vector.sub (chained, width), fn k =>
+                gate theta bsum (conjunct 0 xor_gates) (Vector.sub (sums, k))
+                  (first k) (second k) (Vector.sub (chained, k)))
+            end
+          (* |- word <+ y = ~c and |- (word - y) ' i = d_i *)
+          fun compare word bits =
+            let
+              val theta = [{redex = u_var, residue = word}]
+              val (carry, difference) = ripple subtraction theta
+                (fn i => Vector.sub (bits, i))
+                (fn i => Vector.sub (negated_bits, i))
+                (Thm.REFL boolSyntax.T)
+            in
+              (Thm.TRANS (Thm.INST theta lower)
+                 (Thm.AP_TERM boolSyntax.negation carry),
+               difference)
+            end
+          val conditional = Term.inst
+            [{redex = Type.alpha, residue = Type.bool}] boolSyntax.conditional
+          fun choose test yes no =
+            Thm.MK_COMB (Thm.MK_COMB (Thm.AP_TERM conditional test, yes), no)
+          val false_bit = Thm.REFL boolSyntax.F
+          val true_bit = Thm.REFL boolSyntax.T
+          val quotient_operator =
+            Term.rator (Term.rator (wordsSyntax.mk_word_div (x_var, y)))
+          val remainder_operator =
+            Term.rator (Term.rator (wordsSyntax.mk_word_mod (x_var, y)))
+          (* y <> 0w |- (word // y) ' i = q_i and
+             y <> 0w |- word_mod word y ' i = r_i *)
+          fun level word bits =
+            if Vector.all is_false bits then
+              let
+                val zero = Thm.EQ_MP (Thm.SYM (zero_bitwise word bits))
+                  (falses 0 boolTheory.TRUTH)
+                fun result operator zero_result =
+                  let
+                    val equation = Thm.TRANS
+                      (Thm.AP_THM (Thm.AP_TERM operator zero) y) zero_result
+                  in
+                    Vector.tabulate (width, fn i => Thm.TRANS
+                      (Thm.AP_THM (Thm.AP_TERM index equation) (numeral i))
+                      (Vector.sub (zero_bits, i)))
+                  end
+              in
+                (result quotient_operator zero_quotient,
+                 result remainder_operator zero_remainder)
+              end
+            else
+              let
+                val theta = [{redex = x_var, residue = word}]
+                val (next_quotient, next_remainder) = level
+                  (wordsSyntax.mk_word_lsr (word, numeral 1))
+                  (Vector.tabulate (width, fn i =>
+                     let val bit = Thm.INST theta (Vector.sub (halves, i))
+                     in
+                       if i + 1 < width
+                       then Thm.TRANS bit (Vector.sub (bits, i + 1))
+                       else bit
+                     end))
+                val (below, _) = compare word bits
+                val doubled_bits = Vector.tabulate (width, fn i =>
+                  let val bit = Thm.INST theta (Vector.sub (doublings, i))
+                  in
+                    if i = 0 then bit
+                    else Thm.TRANS bit (Vector.sub (next_remainder, i - 1))
+                  end)
+                val parity = choose (Thm.AP_THM (Thm.AP_TERM bool_equality
+                  (Vector.sub (bits, 0))) boolSyntax.T) true_bit false_bit
+                val (_, sum_bit) = ripple adder theta
+                  (fn i => Vector.sub (doubled_bits, i))
+                  (fn i => Vector.sub (zero_bits, i)) parity
+                val sum_bits = Vector.tabulate (width, sum_bit)
+                val (sum_below, difference) =
+                  compare (Term.subst theta sum) sum_bits
+              in
+                (Vector.tabulate (width, fn i => Thm.TRANS
+                   (Thm.INST theta (Vector.sub (quotients, i)))
+                   (choose below false_bit
+                     (if i = 0 then choose sum_below false_bit true_bit
+                      else Vector.sub (next_quotient, i - 1)))),
+                 Vector.tabulate (width, fn i => Thm.TRANS
+                   (Thm.INST theta (Vector.sub (remainders, i)))
+                   (choose below (Vector.sub (bits, i))
+                     (choose sum_below (Vector.sub (sum_bits, i))
+                       (difference i)))))
+              end
+          val (quotient, remainder) = level x x_bits
+          (* |- (y = 0w) <=> Z, Z's conjuncts matched to y's bits *)
+          val tested = zero_bitwise y y_bits
+          val bitwise = boolSyntax.rhs (Thm.concl tested)
+          fun atoms assumption = List.foldl (fn (atom, map) =>
+              Redblackmap.insert (map, Thm.concl atom, atom))
+            (Redblackmap.insert (Redblackmap.mkDict Term.compare,
+               boolSyntax.T, boolTheory.TRUTH))
+            (Drule.CONJUNCTS (Thm.ASSUME assumption))
+          fun conjoin map term =
+            if boolSyntax.is_conj term then
+              Thm.CONJ (conjoin map (Term.rand (Term.rator term)))
+                (conjoin map (Term.rand term))
+            else
+              case Redblackmap.peek (map, term) of
+                SOME atom => atom
+              | NONE => raise ERR "word_circuit_equation"
+                  "zero divisor test of other bits"
+          val is_zero = Thm.TRANS tested (Drule.IMP_ANTISYM_RULE
+            (Thm.DISCH bitwise (conjoin (atoms bitwise) zero_test))
+            (Thm.DISCH zero_test (conjoin (atoms zero_test) bitwise)))
+          val conditions = Drule.ISPECL [x, y] HolSmtTheory.WORD_DIVMOD_INDEX
+          val cases = Thm.INST_TYPE [{redex = Type.alpha, residue = Type.bool}]
+            boolTheory.COND_CONG
+          val (select, zero_bit, results) =
+            if wordsSyntax.is_word_mod division
+            then (Thm.CONJUNCT2, fn i => Vector.sub (x_bits, i), remainder)
+            else (Thm.CONJUNCT1, fn _ => true_bit, quotient)
+          fun bit i =
+            let
+              val result = Vector.sub (results, i)
+              val (zero_left, zero_right) =
+                boolSyntax.dest_eq (Thm.concl (zero_bit i))
+              val (left, right) = boolSyntax.dest_eq (Thm.concl result)
+            in
+              Thm.TRANS
+                (select (Thm.MP (Thm.SPEC (numeral i) conditions) (bound i)))
+                (Thm.MP (Drule.SPECL [boolSyntax.dest_neg nonzero, zero_test,
+                     zero_left, zero_right, left, right] cases)
+                   (Drule.LIST_CONJ [is_zero,
+                      Thm.DISCH zero_test (zero_bit i),
+                      Conv.CONV_RULE (Conv.LAND_CONV (Conv.RAND_CONV
+                        (Conv.REWR_CONV is_zero)))
+                        (Thm.DISCH nonzero result)]))
+            end
+        in Vector.tabulate (width, bit) end
       val right_bits = project right
-      val left_bits = project left
+      (* A bit-blasted division's first bit tests the divisor for zero. *)
+      val left_bits =
+        if is_division left then
+          let
+            val first = boolSyntax.rhs (Thm.concl (Vector.sub (right_bits, 0)))
+          in
+            if boolSyntax.is_cond first
+            then division_bits left (#1 (boolSyntax.dest_cond first))
+            else raise ERR "word_circuit_equation" "unsupported operand shape"
+          end
+        else project left
       val blasted = bitwise_equation left right width (fn k =>
         Thm.MK_COMB (Thm.AP_TERM bool_equality (Vector.sub (left_bits, k)),
           Vector.sub (right_bits, k)))
@@ -6747,11 +7026,11 @@ local
              bossLib.EVAL_TAC))
         end
       fun diagnosed_graph () = graph_normalization ()
-      (* Products take the circuit before schematic_bvite_words, which
-         blasts each product bit separately; extractions only after it
-         declines.  A bit-blast step's right side is mk_bbterm's word: a
-         variable, a concatenation, a singleton or a literal.  Other shapes
-         skip the rung before its profile timers. *)
+      (* Products and divisions take the circuit before
+         schematic_bvite_words, which blasts each of their bits separately;
+         extractions only after it declines.  A bit-blast step's right side
+         is mk_bbterm's word: a variable, a concatenation, a singleton or a
+         literal.  Other shapes skip the rung before its profile timers. *)
       fun word_circuit is_shape () =
         let val (left, right) = boolSyntax.dest_eq target
         in
@@ -6783,7 +7062,8 @@ local
         (profile "CPC(rung:word/poly_norm_schematic_word_ring)"
           schematic_word_ring) ()
       handle Feedback.HOL_ERR _ =>
-      traced "word_circuit" (word_circuit wordsSyntax.is_word_mul) ()
+      traced "word_circuit" (word_circuit (fn word =>
+        wordsSyntax.is_word_mul word orelse is_division word)) ()
       handle Feedback.HOL_ERR _ =>
       traced "schematic_bvite_words"
         (profile "CPC(rung:word/poly_norm_schematic_bvite_words)"

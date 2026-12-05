@@ -3690,6 +3690,170 @@ Proof
   rpt gen_tac >> Cases_on `c` >> SIMP_TAC bool_ss [EQ_SYM_EQ]
 QED
 
+(* cvc5's divider (uDivModRec): restoring division, one dividend bit a
+   level, over the word circuit's ripple-carry adder *)
+Theorem DIV_MOD_RESTORING_STEP[local]:
+  !A B. 0 < B ==>
+    let S = 2 * ((A DIV 2) MOD B) + A MOD 2 in
+    (A DIV B = 2 * ((A DIV 2) DIV B) + (if S < B then 0 else 1)) /\
+    (A MOD B = if S < B then S else S - B)
+Proof
+  rpt strip_tac >> simp_tac std_ss [LET_THM] >>
+  `(A = A DIV 2 * 2 + A MOD 2) /\ A MOD 2 < 2 /\
+   (A DIV 2 = A DIV 2 DIV B * B + A DIV 2 MOD B) /\ A DIV 2 MOD B < B`
+    by metis_tac [arithmeticTheory.DIVISION, DECIDE ``0 < 2n``] >>
+  qabbrev_tac `Q = A DIV 2 DIV B` >> qabbrev_tac `R = A DIV 2 MOD B` >>
+  qabbrev_tac `D = A DIV 2` >> qabbrev_tac `P = A MOD 2` >>
+  `A = 2 * Q * B + (2 * R + P)` by DECIDE_TAC >>
+  Cases_on `2 * R + P < B` >> asm_simp_tac std_ss [] >| [
+    conj_tac >| [
+      irule arithmeticTheory.DIV_UNIQUE >> qexists_tac `2 * R + P`,
+      irule arithmeticTheory.MOD_UNIQUE >> qexists_tac `2 * Q`],
+    conj_tac >| [
+      irule arithmeticTheory.DIV_UNIQUE >> qexists_tac `2 * R + P - B`,
+      irule arithmeticTheory.MOD_UNIQUE >> qexists_tac `2 * Q + 1`]] >>
+  simp [arithmeticTheory.RIGHT_ADD_DISTRIB]
+QED
+
+Theorem BSUM_N2W[local]:
+  !i x y c. i < dimindex(:'a) ==>
+    (blast$BSUM i ($' (n2w x :'a word)) ($' (n2w y :'a word)) c <=>
+     BIT i (x + y + if c then 1 else 0))
+Proof
+  rpt strip_tac >> REWRITE_TAC [GSYM blastTheory.BSUM_LEM] >>
+  MATCH_MP_TAC blastTheory.BSUM_EQ >>
+  srw_tac [ARITH_ss] [wordsTheory.word_index]
+QED
+
+(* An adder with a carry in, as blastTheory.BITWISE_ADD without one *)
+Theorem WORD_ADD_CARRY_BSUM:
+  !x y:'a word c.
+    x + y + (if c then 1w else 0w) = FCP i. blast$BSUM i ($' x) ($' y) c
+Proof
+  Cases >> Cases >> Cases_on `c` >>
+  srw_tac [fcpLib.FCP_ss]
+    [wordsTheory.word_add_n2w, wordsTheory.word_index, BSUM_N2W]
+QED
+
+Theorem WORD_DIVMOD_ZERO:
+  !b:'a word. b <> 0w ==> (0w // b = 0w) /\ (word_mod 0w b = 0w)
+Proof
+  Cases >> srw_tac [] [wordsTheory.word_div_def, wordsTheory.word_mod_def,
+    arithmeticTheory.ZERO_DIV]
+QED
+
+(* The bits of bvudiv and bvurem, by whether the divisor is zero *)
+Theorem WORD_DIVMOD_INDEX:
+  !a b:'a word k. k < dimindex(:'a) ==>
+    ((smt_bvudiv a b ' k <=> if b = 0w then T else (a // b) ' k) /\
+     (word_mod a b ' k <=> if b = 0w then a ' k else word_mod a b ' k))
+Proof
+  rpt strip_tac >> Cases_on `b = 0w` >>
+  asm_simp_tac bool_ss [smt_bvudiv_def, wordsTheory.word_T] >>
+  srw_tac [] [wordsTheory.word_mod_def]
+QED
+
+Theorem BIT_TWICE_PLUS[local]:
+  !Q s i. s < 2 ==>
+    (BIT i (2 * Q + s) <=> if i = 0 then s = 1 else BIT (i - 1) Q)
+Proof
+  rpt strip_tac >> Cases_on `i` >| [
+    `(s = 0) \/ (s = 1)` by DECIDE_TAC >>
+    simp [bitTheory.BIT0_ODD, arithmeticTheory.ODD_ADD,
+      arithmeticTheory.ODD_MULT],
+    simp [GSYM bitTheory.BIT_DIV2] >>
+    `(2 * Q + s) DIV 2 = Q` suffices_by simp [] >>
+    irule arithmeticTheory.DIV_UNIQUE >> qexists_tac `s` >> simp []]
+QED
+
+Theorem N2W_LSR_1[local]:
+  !A. A < dimword(:'a) ==> ((n2w A :'a word) >>> 1 = n2w (A DIV 2))
+Proof
+  rpt strip_tac >>
+  REWRITE_TAC [GSYM wordsTheory.w2n_11, wordsTheory.w2n_lsr] >>
+  `A DIV 2 <= A` by simp [arithmeticTheory.DIV_LESS_EQ] >> simp []
+QED
+
+Theorem N2W_LSL_1[local]:
+  !X. 2 * X < dimword(:'a) ==> ((n2w X :'a word) << 1 = n2w (2 * X))
+Proof
+  rpt strip_tac >> REWRITE_TAC [wordsTheory.word_lsl_n2w] >> rw [] >>
+  `dimindex(:'a) = 1`
+    by (assume_tac wordsTheory.DIMINDEX_GT_0 >> DECIDE_TAC) >>
+  fs [wordsTheory.dimword_def] >> `X = 0` by DECIDE_TAC >> simp []
+QED
+
+Theorem ODD_BIT_WORD[local]:
+  !A. A < dimword(:'a) ==>
+    ((if (if (n2w A :'a word) ' 0 <=> T then T else F) then 1w else 0w) =
+     (n2w (A MOD 2) :'a word))
+Proof
+  rpt strip_tac >>
+  simp [wordsTheory.word_index, wordsTheory.DIMINDEX_GT_0,
+    bitTheory.BIT0_ODD] >>
+  Cases_on `ODD A` >> fs [arithmeticTheory.ODD_EVEN, arithmeticTheory.MOD_2]
+QED
+
+(* One level of the divider for a nonzero divisor: r is the partial
+   remainder of x >>> 1 shifted in front of x's lowest bit, by cvc5's
+   adder; x <+ y and r <+ y are its subtractors' carries. *)
+Theorem WORD_DIVMOD_STEP:
+  !x y:'a word. y <> 0w ==>
+    let r = word_mod (x >>> 1) y << 1 + 0w +
+            (if (if x ' 0 <=> T then T else F) then 1w else 0w) in
+    (!i. i < dimindex(:'a) ==>
+         (word_mod x y ' i <=>
+          if x <+ y then x ' i else if r <+ y then r ' i else (r - y) ' i)) /\
+    ((x // y) ' 0 <=> if x <+ y then F else if r <+ y then F else T) /\
+    (!i. 0 < i /\ i < dimindex(:'a) ==>
+         ((x // y) ' i <=>
+          if x <+ y then F else (x >>> 1 // y) ' (i - 1)))
+Proof
+  rpt gen_tac >>
+  qspec_then `x` (qx_choose_then `A` strip_assume_tac)
+    wordsTheory.ranged_word_nchotomy >>
+  qspec_then `y` (qx_choose_then `B` strip_assume_tac)
+    wordsTheory.ranged_word_nchotomy >>
+  rpt BasicProvers.VAR_EQ_TAC >> strip_tac >> simp_tac std_ss [LET_THM] >>
+  `0 < B` by (Cases_on `B` >> fs []) >>
+  qabbrev_tac `M = A DIV 2 MOD B` >>
+  qabbrev_tac `Rm = 2 * M + A MOD 2` >>
+  `M <= A DIV 2 /\ A DIV 2 <= A` by simp [Abbr `M`,
+    arithmeticTheory.MOD_LESS_EQ, arithmeticTheory.DIV_LESS_EQ] >>
+  `A DIV 2 < dimword(:'a) /\ 2 * M < dimword(:'a) /\ Rm <= A` by (
+    qunabbrev_tac `Rm` >>
+    mp_tac (Q.SPEC `A` (MATCH_MP arithmeticTheory.DIVISION
+      (DECIDE ``0 < 2n``))) >>
+    DECIDE_TAC) >>
+  Q.SUBGOAL_THEN `((n2w A :'a word) >>> 1 = n2w (A DIV 2)) /\
+   (word_mod (n2w (A DIV 2)) (n2w B) :'a word = n2w M) /\
+   ((n2w M :'a word) << 1 = n2w (2 * M)) /\
+   ((if (n2w A :'a word) ' 0 then 1w else 0w) = (n2w (A MOD 2) :'a word))`
+    (fn th => REWRITE_TAC [th]) >- (mp_tac (Q.SPEC `A` ODD_BIT_WORD) >>
+      simp [N2W_LSR_1, N2W_LSL_1, wordsTheory.word_mod_def, Abbr `M`]) >>
+  `(n2w (2 * M) + 0w + n2w (A MOD 2) :'a word) = n2w Rm`
+    by simp [wordsTheory.word_add_n2w, Abbr `Rm`] >>
+  pop_assum (fn th => REWRITE_TAC [th]) >>
+  Q.SUBGOAL_THEN `(n2w A <+ (n2w B :'a word) <=> A < B) /\
+   (n2w Rm <+ (n2w B :'a word) <=> Rm < B)`
+    (fn th => REWRITE_TAC [th]) >- simp [wordsTheory.word_lo_n2w] >>
+  asm_simp_tac std_ss [wordsTheory.word_mod_def, wordsTheory.word_div_def,
+    wordsTheory.w2n_n2w, arithmeticTheory.LESS_MOD] >>
+  Cases_on `A < B` >- asm_simp_tac std_ss [arithmeticTheory.LESS_MOD,
+    arithmeticTheory.LESS_DIV_EQ_ZERO, wordsTheory.word_index,
+    bitTheory.BIT_ZERO, wordsTheory.word_0, wordsTheory.DIMINDEX_GT_0] >>
+  mp_tac (Q.SPECL [`A`, `B`] DIV_MOD_RESTORING_STEP) >>
+  asm_simp_tac std_ss [LET_THM] >> strip_tac >>
+  qspecl_then [`A DIV 2 DIV B`, `if Rm < B then 0 else 1`]
+    (fn th => mp_tac (Q.GEN `i` (Q.SPEC `i` th))) BIT_TWICE_PLUS >>
+  `(if Rm < B then 0 else 1) < 2n` by rw [] >>
+  asm_simp_tac std_ss [] >> rpt strip_tac >>
+  asm_simp_tac arith_ss [wordsTheory.word_index] >>
+  Cases_on `Rm < B` >>
+  fs [GSYM wordsTheory.n2w_sub, wordsTheory.word_index,
+    wordsTheory.DIMINDEX_GT_0]
+QED
+
 (* Word rewrites (Library) *)
 Theorem WORD_BIT_EXTRACT =
   simpLib.SIMP_PROVE (bossLib.std_ss ++ wordsLib.WORD_BIT_EQ_ss)

@@ -23731,11 +23731,15 @@ in
   check_oracle_tags "wide adder bitblast" theorem
 end
 
-(* cvc5 1.3.4's bit-blasting of products, copied from its proofs of
-   extract[1:1](x * x) = 1 for a 10-bit x and of
-   x * 3 = y + 1 /\ x * 3 = y + 2 for 4-bit words (a literal operand).
+(* cvc5 1.3.4's bit-blasting of products and divisions, copied from its
+   proofs of extract[1:1](x * x) = 1 for a 10-bit x, of
+   x * 3 = y + 1 /\ x * 3 = y + 2 for 4-bit words (a literal operand), of
+   bvudiv x y >u x and bvurem x y >=u y with y <> 0 for 3-bit words (the
+   circuits still test the divisor for zero), and of bvudiv x 3 >u x and
+   bvurem x 0 <> x for 2-bit words (literal divisors, one of them zero).
    Blasting a product through the word graph stopped at blastLib's
-   multiply limit beyond width 8, and the replay did not finish. *)
+   multiply limit beyond width 8, and the replay did not finish; no rung
+   replayed a division. *)
 fun cpc_word_circuit_bitblast_success () =
 let
   val square =
@@ -23856,6 +23860,224 @@ let
     \(@from_bools @t34 @t67 @t64 @t60)) (define @t76 () (@from_bools true \
     \true false false)) (define @t77 () (@from_bools @t26 @t27 @t28 @t31)) \
     \(step @p87 :rule bv_bitblast_step :args ((= (bvmul @t77 @t76) @t73)))"
+  val quotient =
+    "(declare-const y (_ BitVec 3)) (declare-const x (_ BitVec 3)) (define \
+    \@t3 () (@bit 0 y)) (define @t4 () (not @t3)) (define @t5 () (@bit 2 x)) \
+    \(define @t6 () (xor @t5 @t4)) (define @t7 () (and @t5 @t4)) (define @t9 \
+    \() (@bit 1 y)) (define @t10 () (not @t9)) (define @t11 () (@bit 1 x)) \
+    \(define @t12 () (xor @t11 @t4)) (define @t13 () (and @t11 @t4)) (define \
+    \@t15 () (xor @t5 @t10)) (define @t17 () (and @t5 @t10)) (define @t19 () \
+    \(@bit 2 y)) (define @t20 () (not @t19)) (define @t21 () (@bit 0 x)) \
+    \(define @t22 () (xor @t21 @t4)) (define @t23 () (and @t21 @t4)) (define \
+    \@t25 () (xor @t11 @t10)) (define @t27 () (and @t11 @t10)) (define @t29 \
+    \() (xor @t5 @t20)) (define @t31 () (and @t5 @t20)) (define @t38 () (= \
+    \@t5 true)) (define @t39 () (xor false false)) (define @t40 () (ite @t38 \
+    \true false)) (define @t41 () (xor @t39 @t40)) (define @t42 () (xor @t41 \
+    \@t4)) (define @t43 () (and @t42 true)) (define @t44 () (and @t41 @t4)) \
+    \(define @t45 () (or @t44 @t43)) (define @t46 () (and @t39 @t40)) (define \
+    \@t47 () (and false false)) (define @t48 () (or @t47 @t46)) (define @t49 \
+    \() (xor @t39 @t48)) (define @t50 () (xor @t49 @t10)) (define @t51 () \
+    \(and @t50 @t45)) (define @t52 () (and false @t10)) (define @t53 () (and \
+    \@t49 @t10)) (define @t54 () (or @t53 @t51)) (define @t55 () (and @t39 \
+    \@t48)) (define @t56 () (or @t47 @t55)) (define @t57 () (xor @t39 @t56)) \
+    \(define @t58 () (xor @t57 @t20)) (define @t59 () (and @t58 @t54)) \
+    \(define @t60 () (and false @t20)) (define @t61 () (and @t57 @t20)) \
+    \(define @t62 () (or @t61 @t59)) (define @t63 () (and @t6 true)) (define \
+    \@t64 () (or @t7 @t63)) (define @t65 () (and (xor false @t10) @t64)) \
+    \(define @t66 () (or @t52 @t65)) (define @t67 () (xor false @t20)) \
+    \(define @t68 () (and @t67 @t66)) (define @t69 () (or @t60 @t68)) (define \
+    \@t70 () (not @t62)) (define @t71 () (ite @t70 false true)) (define @t72 \
+    \() (and @t12 true)) (define @t73 () (or @t13 @t72)) (define @t74 () (and \
+    \@t15 @t73)) (define @t75 () (or @t17 @t74)) (define @t76 () (and @t67 \
+    \@t75)) (define @t77 () (or @t60 @t76)) (define @t78 () (not @t69)) \
+    \(define @t79 () (ite @t78 false @t71)) (define @t80 () (and @t22 true)) \
+    \(define @t81 () (or @t23 @t80)) (define @t82 () (and @t25 @t81)) (define \
+    \@t83 () (or @t27 @t82)) (define @t84 () (and @t29 @t83)) (define @t85 () \
+    \(or @t31 @t84)) (define @t86 () (not @t77)) (define @t87 () (ite @t86 \
+    \false @t79)) (define @t88 () (and (= @t3 false) (= @t9 false) (= @t19 \
+    \false))) (define @t89 () (not @t85)) (define @t90 () (ite @t89 false \
+    \@t87)) (define @t92 () (ite @t88 true @t90)) (define @t107 () (= @t11 \
+    \true)) (define @t108 () (ite @t107 true false)) (define @t109 () (xor \
+    \@t39 @t108)) (define @t110 () (xor @t109 @t4)) (define @t111 () (and \
+    \@t110 true)) (define @t112 () (and @t109 @t4)) (define @t113 () (or \
+    \@t112 @t111)) (define @t114 () (and @t39 @t108)) (define @t115 () (or \
+    \@t47 @t114)) (define @t116 () (xor @t42 true)) (define @t117 () (ite \
+    \@t70 @t41 @t116)) (define @t118 () (ite @t78 @t5 @t117)) (define @t119 \
+    \() (xor @t118 false)) (define @t120 () (xor @t119 @t115)) (define @t121 \
+    \() (xor @t120 @t10)) (define @t122 () (and @t121 @t113)) (define @t123 \
+    \() (and @t120 @t10)) (define @t124 () (or @t123 @t122)) (define @t125 () \
+    \(and @t119 @t115)) (define @t126 () (and @t118 false)) (define @t127 () \
+    \(or @t126 @t125)) (define @t129 () (xor @t50 @t45)) (define @t130 () \
+    \(ite @t70 @t49 @t129)) (define @t131 () (ite @t78 false @t130)) (define \
+    \@t132 () (xor (xor @t131 false) @t127)) (define @t133 () (xor @t132 \
+    \@t20)) (define @t134 () (and @t133 @t124)) (define @t135 () (and @t132 \
+    \@t20)) (define @t136 () (or @t135 @t134)) (define @t137 () (not @t136)) \
+    \(define @t138 () (ite @t137 false true)) (define @t139 () (ite @t86 \
+    \false @t138)) (define @t140 () (ite @t89 false @t139)) (define @t142 () \
+    \(ite @t88 true @t140)) (define @t144 () (= @t21 true)) (define @t145 () \
+    \(ite @t144 true false)) (define @t146 () (xor @t39 @t145)) (define @t147 \
+    \() (xor @t146 @t4)) (define @t148 () (and @t147 true)) (define @t149 () \
+    \(and @t146 @t4)) (define @t150 () (or @t149 @t148)) (define @t154 () \
+    \(and @t39 @t145)) (define @t155 () (or @t47 @t154)) (define @t156 () \
+    \(xor @t110 true)) (define @t157 () (ite @t137 @t109 @t156)) (define \
+    \@t158 () (ite @t86 @t11 @t157)) (define @t159 () (xor @t158 false)) \
+    \(define @t160 () (xor @t159 @t155)) (define @t161 () (xor @t160 @t10)) \
+    \(define @t162 () (and @t161 @t150)) (define @t163 () (and @t160 @t10)) \
+    \(define @t164 () (or @t163 @t162)) (define @t168 () (and @t159 @t155)) \
+    \(define @t169 () (and @t158 false)) (define @t170 () (or @t169 @t168)) \
+    \(define @t171 () (xor @t121 @t113)) (define @t172 () (ite @t137 @t120 \
+    \@t171)) (define @t173 () (ite @t86 @t5 @t172)) (define @t174 () (xor \
+    \(xor @t173 false) @t170)) (define @t175 () (xor @t174 @t20)) (define \
+    \@t176 () (and @t175 @t164)) (define @t177 () (and @t174 @t20)) (define \
+    \@t178 () (or @t177 @t176)) (define @t179 () (ite (not @t178) false \
+    \true)) (define @t180 () (ite @t89 false @t179)) (define @t183 () (ite \
+    \@t88 true @t180)) (define @t190 () (@from_bools @t183 @t142 @t92)) \
+    \(define @t191 () (@from_bools @t21 @t11 @t5)) (define @t192 () \
+    \(@from_bools @t3 @t9 @t19)) (step @p316 :rule bv_bitblast_step :args ((= \
+    \(bvudiv @t191 @t192) @t190)))"
+  val remainder =
+    "(declare-const x (_ BitVec 3)) (declare-const y (_ BitVec 3)) (define \
+    \@t3 () (@bit 0 y)) (define @t4 () (not @t3)) (define @t5 () (@bit 0 x)) \
+    \(define @t6 () (xor @t5 @t4)) (define @t7 () (and @t5 @t4)) (define @t9 \
+    \() (@bit 1 y)) (define @t10 () (not @t9)) (define @t11 () (@bit 1 x)) \
+    \(define @t12 () (xor @t11 @t10)) (define @t14 () (and @t11 @t10)) \
+    \(define @t16 () (@bit 2 y)) (define @t17 () (not @t16)) (define @t18 () \
+    \(@bit 2 x)) (define @t19 () (xor @t18 @t17)) (define @t21 () (and @t18 \
+    \@t17)) (define @t23 () (and @t18 @t10)) (define @t25 () (xor @t11 @t4)) \
+    \(define @t27 () (and @t11 @t4)) (define @t29 () (xor @t18 @t4)) (define \
+    \@t31 () (and @t18 @t4)) (define @t45 () (xor @t18 @t10)) (define @t95 () \
+    \(and (= @t3 false) (= @t9 false) (= @t16 false))) (define @t97 () \
+    \(@from_bools @t3 @t9 @t16)) (define @t116 () (= @t5 true)) (define @t117 \
+    \() (xor false false)) (define @t118 () (ite @t116 true false)) (define \
+    \@t119 () (and @t117 @t118)) (define @t120 () (and false false)) (define \
+    \@t121 () (or @t120 @t119)) (define @t122 () (= @t11 true)) (define @t123 \
+    \() (ite @t122 true false)) (define @t124 () (xor @t117 @t123)) (define \
+    \@t125 () (xor @t124 @t4)) (define @t126 () (and @t125 true)) (define \
+    \@t127 () (and @t124 @t4)) (define @t128 () (or @t127 @t126)) (define \
+    \@t129 () (and @t117 @t123)) (define @t130 () (or @t120 @t129)) (define \
+    \@t131 () (= @t18 true)) (define @t132 () (ite @t131 true false)) (define \
+    \@t133 () (xor @t117 @t132)) (define @t134 () (xor @t133 @t4)) (define \
+    \@t136 () (and @t134 true)) (define @t137 () (and @t133 @t4)) (define \
+    \@t138 () (or @t137 @t136)) (define @t139 () (and @t117 @t132)) (define \
+    \@t140 () (or @t120 @t139)) (define @t141 () (xor @t117 @t140)) (define \
+    \@t142 () (xor @t141 @t10)) (define @t143 () (and @t142 @t138)) (define \
+    \@t144 () (and false @t10)) (define @t145 () (and @t141 @t10)) (define \
+    \@t146 () (or @t145 @t143)) (define @t147 () (and @t117 @t140)) (define \
+    \@t148 () (or @t120 @t147)) (define @t149 () (xor @t117 @t148)) (define \
+    \@t150 () (xor @t149 @t17)) (define @t151 () (and @t150 @t146)) (define \
+    \@t152 () (and false @t17)) (define @t153 () (and @t149 @t17)) (define \
+    \@t154 () (or @t153 @t151)) (define @t155 () (xor @t134 true)) (define \
+    \@t156 () (and @t29 true)) (define @t157 () (or @t31 @t156)) (define \
+    \@t158 () (and (xor false @t10) @t157)) (define @t159 () (or @t144 \
+    \@t158)) (define @t160 () (xor false @t17)) (define @t161 () (and @t160 \
+    \@t159)) (define @t162 () (or @t152 @t161)) (define @t163 () (not @t154)) \
+    \(define @t164 () (ite @t163 @t133 @t155)) (define @t165 () (not @t162)) \
+    \(define @t166 () (ite @t165 @t18 @t164)) (define @t167 () (xor @t166 \
+    \false)) (define @t168 () (xor @t167 @t130)) (define @t169 () (xor @t168 \
+    \@t10)) (define @t170 () (and @t169 @t128)) (define @t171 () (and @t168 \
+    \@t10)) (define @t172 () (or @t171 @t170)) (define @t173 () (and @t167 \
+    \@t130)) (define @t174 () (and @t166 false)) (define @t175 () (or @t174 \
+    \@t173)) (define @t177 () (xor @t142 @t138)) (define @t178 () (ite @t163 \
+    \@t141 @t177)) (define @t179 () (ite @t165 false @t178)) (define @t180 () \
+    \(xor (xor @t179 false) @t175)) (define @t181 () (xor @t180 @t17)) \
+    \(define @t182 () (and @t181 @t172)) (define @t183 () (and @t180 @t17)) \
+    \(define @t184 () (or @t183 @t182)) (define @t185 () (xor @t125 true)) \
+    \(define @t186 () (and @t25 true)) (define @t187 () (or @t27 @t186)) \
+    \(define @t188 () (and @t45 @t187)) (define @t189 () (or @t23 @t188)) \
+    \(define @t190 () (and @t160 @t189)) (define @t191 () (or @t152 @t190)) \
+    \(define @t192 () (not @t184)) (define @t193 () (ite @t192 @t124 @t185)) \
+    \(define @t194 () (not @t191)) (define @t195 () (ite @t194 @t11 @t193)) \
+    \(define @t196 () (xor @t195 false)) (define @t197 () (and @t196 @t121)) \
+    \(define @t198 () (and @t195 false)) (define @t199 () (or @t198 @t197)) \
+    \(define @t200 () (xor @t169 @t128)) (define @t201 () (ite @t192 @t168 \
+    \@t200)) (define @t202 () (ite @t194 @t18 @t201)) (define @t203 () (xor \
+    \(xor @t202 false) @t199)) (define @t204 () (xor @t117 @t118)) (define \
+    \@t205 () (xor @t204 @t4)) (define @t206 () (and @t205 true)) (define \
+    \@t207 () (and @t204 @t4)) (define @t208 () (or @t207 @t206)) (define \
+    \@t209 () (xor @t196 @t121)) (define @t210 () (xor @t209 @t10)) (define \
+    \@t211 () (and @t210 @t208)) (define @t212 () (and @t209 @t10)) (define \
+    \@t213 () (or @t212 @t211)) (define @t214 () (xor @t203 @t17)) (define \
+    \@t215 () (xor @t214 @t213)) (define @t216 () (and @t214 @t213)) (define \
+    \@t217 () (and @t203 @t17)) (define @t218 () (or @t217 @t216)) (define \
+    \@t219 () (and @t6 true)) (define @t220 () (or @t7 @t219)) (define @t221 \
+    \() (and @t12 @t220)) (define @t222 () (or @t14 @t221)) (define @t223 () \
+    \(and @t19 @t222)) (define @t224 () (or @t21 @t223)) (define @t225 () \
+    \(not @t218)) (define @t226 () (ite @t225 @t203 @t215)) (define @t227 () \
+    \(not @t224)) (define @t228 () (ite @t95 @t18 (ite @t227 @t18 @t226))) \
+    \(define @t231 () (xor @t210 @t208)) (define @t232 () (ite @t225 @t209 \
+    \@t231)) (define @t233 () (ite @t95 @t11 (ite @t227 @t11 @t232))) (define \
+    \@t236 () (xor @t205 true)) (define @t237 () (ite @t225 @t204 @t236)) \
+    \(define @t238 () (ite @t95 @t5 (ite @t227 @t5 @t237))) (define @t246 () \
+    \(@from_bools @t238 @t233 @t228)) (define @t247 () (@from_bools @t5 @t11 \
+    \@t18)) (step @p411 :rule bv_bitblast_step :args ((= (bvurem @t247 @t97) \
+    \@t246)))"
+  val literal =
+    "(declare-const x (_ BitVec 2)) (define @t2 () (@bit 0 x)) (define @t3 () \
+    \(@bit 1 x)) (define @t8 () (and false false)) (define @t9 () (not true)) \
+    \(define @t10 () (= @t3 true)) (define @t11 () (xor false false)) (define \
+    \@t12 () (ite @t10 true false)) (define @t13 () (xor @t11 @t12)) (define \
+    \@t14 () (xor @t13 @t9)) (define @t15 () (and @t14 true)) (define @t16 () \
+    \(and @t13 @t9)) (define @t17 () (or @t16 @t15)) (define @t18 () (and \
+    \@t11 @t12)) (define @t19 () (or @t8 @t18)) (define @t20 () (xor @t11 \
+    \@t19)) (define @t21 () (xor @t20 @t9)) (define @t22 () (and @t21 @t17)) \
+    \(define @t23 () (and @t20 @t9)) (define @t24 () (or @t23 @t22)) (define \
+    \@t25 () (xor @t3 @t9)) (define @t26 () (and @t25 true)) (define @t27 () \
+    \(and @t3 @t9)) (define @t28 () (or @t27 @t26)) (define @t29 () (xor \
+    \false @t9)) (define @t30 () (and @t29 @t28)) (define @t31 () (and false \
+    \@t9)) (define @t32 () (or @t31 @t30)) (define @t33 () (not @t24)) \
+    \(define @t34 () (ite @t33 false true)) (define @t35 () (xor @t2 @t9)) \
+    \(define @t36 () (and @t35 true)) (define @t37 () (and @t2 @t9)) (define \
+    \@t38 () (or @t37 @t36)) (define @t39 () (and @t25 @t38)) (define @t40 () \
+    \(or @t27 @t39)) (define @t41 () (not @t32)) (define @t42 () (ite @t41 \
+    \false @t34)) (define @t43 () (= true false)) (define @t44 () (and @t43 \
+    \@t43)) (define @t45 () (not @t40)) (define @t46 () (ite @t45 false \
+    \@t42)) (define @t47 () (ite @t44 true @t46)) (define @t49 () (= @t2 \
+    \true)) (define @t50 () (ite @t49 true false)) (define @t51 () (xor @t11 \
+    \@t50)) (define @t52 () (xor @t51 @t9)) (define @t53 () (and @t52 true)) \
+    \(define @t54 () (and @t51 @t9)) (define @t55 () (or @t54 @t53)) (define \
+    \@t56 () (and @t11 @t50)) (define @t57 () (or @t8 @t56)) (define @t58 () \
+    \(xor @t14 true)) (define @t59 () (ite @t33 @t13 @t58)) (define @t60 () \
+    \(ite @t41 @t3 @t59)) (define @t61 () (xor (xor @t60 false) @t57)) \
+    \(define @t62 () (xor @t61 @t9)) (define @t63 () (and @t62 @t55)) (define \
+    \@t64 () (and @t61 @t9)) (define @t65 () (or @t64 @t63)) (define @t66 () \
+    \(ite (not @t65) false true)) (define @t67 () (ite @t45 false @t66)) \
+    \(define @t69 () (ite @t44 true @t67)) (define @t73 () (@from_bools @t69 \
+    \@t47)) (define @t74 () (@from_bools @t2 @t3)) (define @t75 () \
+    \(@from_bools true true)) (step @p189 :rule bv_bitblast_step :args ((= \
+    \(bvudiv @t74 @t75) @t73)))"
+  val zero =
+    "(declare-const x (_ BitVec 2)) (define @t3 () (@bit 1 x)) (define @t4 () \
+    \(@bit 0 x)) (define @t9 () (= @t4 true)) (define @t10 () (xor false \
+    \false)) (define @t11 () (ite @t9 true false)) (define @t12 () (and @t10 \
+    \@t11)) (define @t13 () (and false false)) (define @t14 () (or @t13 \
+    \@t12)) (define @t16 () (= @t3 true)) (define @t17 () (ite @t16 true \
+    \false)) (define @t18 () (xor @t10 @t17)) (define @t19 () (not false)) \
+    \(define @t20 () (xor @t18 @t19)) (define @t21 () (and @t20 true)) \
+    \(define @t22 () (and @t18 @t19)) (define @t23 () (or @t22 @t21)) (define \
+    \@t24 () (and @t10 @t17)) (define @t25 () (or @t13 @t24)) (define @t26 () \
+    \(xor @t10 @t25)) (define @t27 () (xor @t26 @t19)) (define @t28 () (and \
+    \@t27 @t23)) (define @t29 () (and @t26 @t19)) (define @t30 () (or @t29 \
+    \@t28)) (define @t31 () (xor @t20 true)) (define @t32 () (xor @t3 @t19)) \
+    \(define @t33 () (and @t32 true)) (define @t34 () (and @t3 @t19)) (define \
+    \@t35 () (or @t34 @t33)) (define @t36 () (xor false @t19)) (define @t37 \
+    \() (and @t36 @t35)) (define @t38 () (and false @t19)) (define @t39 () \
+    \(or @t38 @t37)) (define @t40 () (ite (not @t30) @t18 @t31)) (define @t41 \
+    \() (ite (not @t39) @t3 @t40)) (define @t42 () (xor (xor @t41 false) \
+    \@t14)) (define @t43 () (xor @t10 @t11)) (define @t44 () (xor @t43 @t19)) \
+    \(define @t45 () (and @t44 true)) (define @t46 () (and @t43 @t19)) \
+    \(define @t47 () (or @t46 @t45)) (define @t48 () (xor @t42 @t19)) (define \
+    \@t49 () (xor @t48 @t47)) (define @t50 () (and @t48 @t47)) (define @t51 \
+    \() (and @t42 @t19)) (define @t52 () (or @t51 @t50)) (define @t53 () (xor \
+    \@t4 @t19)) (define @t54 () (and @t53 true)) (define @t55 () (and @t4 \
+    \@t19)) (define @t56 () (or @t55 @t54)) (define @t57 () (and @t32 @t56)) \
+    \(define @t58 () (or @t34 @t57)) (define @t59 () (not @t52)) (define @t60 \
+    \() (ite @t59 @t42 @t49)) (define @t61 () (= false false)) (define @t62 \
+    \() (and @t61 @t61)) (define @t63 () (not @t58)) (define @t64 () (ite \
+    \@t62 @t3 (ite @t63 @t3 @t60))) (define @t66 () (xor @t44 true)) (define \
+    \@t67 () (ite @t59 @t43 @t66)) (define @t68 () (ite @t62 @t4 (ite @t63 \
+    \@t4 @t67))) (define @t71 () (@from_bools @t68 @t64)) (define @t72 () \
+    \(@from_bools @t4 @t3)) (define @t73 () (@from_bools false false)) (step \
+    \@p168 :rule bv_bitblast_step :args ((= (bvurem @t72 @t73) @t71)))"
   fun replay (name, text) =
     let
       val proof = parse_cpc_proof_string ("(" ^ text ^ ")")
@@ -23875,13 +24097,16 @@ let
     end
 in
   List.app replay
-    [("10-bit square", square), ("constant product", constant)]
+    [("10-bit square", square), ("constant product", constant),
+     ("3-bit quotient", quotient), ("3-bit remainder", remainder),
+     ("quotient by a literal", literal),
+     ("remainder by literal zero", zero)]
 end
 
-(* The word circuit rung declines a product or an extraction whose right
-   side is not a bit-blasted word, or of an operand it cannot project
-   (among them conditionals other than mk_bbterm's 1-bit singletons), and
-   the rungs after it replay the step as before. *)
+(* The word circuit rung declines a product, a division or an extraction
+   whose right side is not a bit-blasted word, or of an operand it cannot
+   project (among them conditionals other than mk_bbterm's 1-bit
+   singletons), and the rungs after it replay the step as before. *)
 fun cpc_word_circuit_declined_shapes () =
 let
   fun declined (target, rung) =
@@ -23915,6 +24140,13 @@ in
         w * (x @@ (if c then y else z))``,
       "poly_norm_schematic_bvite_words"),
      (``(3 >< 1) (x + y) = (3 >< 1) (y + x) : word3``,
+      "poly_norm_boolean_word"),
+     (``word_mod x y = word_mod x y : word4``,
+      "poly_norm_schematic_bvite_words"),
+     (``HolSmt$smt_bvudiv x y =
+          (if c then HolSmt$smt_bvudiv x y else HolSmt$smt_bvudiv x y)
+          : word4``, "poly_norm_schematic_bvite_words"),
+     (``word_mod x (y && z) = word_mod x (z && y) : word4``,
       "poly_norm_boolean_word")]
 end
 
