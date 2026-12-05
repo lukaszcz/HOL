@@ -466,4 +466,9 @@ sig
   val execute_unit_resolution_with_policy :
     SmtReplayInvocationWork.portfolio -> policy_unit_resolution_plan -> edge
 
+  (* Name physically shared applications outside binders and return the
+     substitution that restores each source operand. *)
+  val named_operands : (Term.term -> bool) -> Term.term ->
+    (Term.term * (Term.term, Term.term) Lib.subst) option
+
 end

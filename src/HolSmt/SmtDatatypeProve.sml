@@ -1193,12 +1193,43 @@ struct
         metisLib.METIS_PROVE (acyclic_thms @ thms) t) ()
     end
 
-  fun metis_datatype_prove t =
-    let val _ = admit t
-        val thms = datatype_rewrite_thms t
+  datatype metis_mode = NoMetis | BoundedMetis | SharedMetis
+
+  fun metis_datatype_prove mode t =
+    let
+      val _ = admit t
+      val thms = datatype_rewrite_thms t
+      fun children term =
+        if Term.is_comb term then
+          let val (operator,operand) = Term.dest_comb term
+          in [operator,operand] end
+        else []
+      fun operand term =
+        let val ty = Term.type_of term in
+          ty <> Type.bool andalso not (Lib.can Type.dom_rng ty) andalso
+          not (constructor_headed term)
+        end
+      fun compact () =
+        if not (SmtPointerTable.shared_enough 32 children
+          {hint=SmtReplayImport.pointer_code 4,same=Portable.pointer_eq} [t])
+        then raise Conv.UNCHANGED
+        else case SmtReplayProof.named_operands operand t of
+           SOME (goal,restore) =>
+             let
+               val theorem = Thm.INST restore (profile "datatype(metis-compact)"
+                 (metisLib.METIS_PROVE thms) goal)
+             in
+               if Term.aconv (Thm.concl theorem) t then theorem
+               else raise Conv.UNCHANGED
+             end
+         | NONE => raise Conv.UNCHANGED
     in
-      if List.null thms orelse not (metis_admits t) then unsupported t
-      else with_metis_limit (fn () => metisLib.METIS_PROVE thms t) ()
+      if null thms then unsupported t
+      else if metis_admits t then
+        with_metis_limit (fn () => metisLib.METIS_PROVE thms t) ()
+      else if mode = SharedMetis then
+        (with_metis_limit compact () handle Conv.UNCHANGED => unsupported t)
+      else unsupported t
     end
 
   fun datatype_fragment_admits t =
@@ -1266,7 +1297,7 @@ struct
     in
       if Term.aconv (Thm.concl theorem) t then theorem else unsupported t
     end
-  fun direct_datatype_prove use_metis t =
+  fun direct_datatype_prove mode t =
     let val _ = admit t
         val _ = profile "datatype(fragment-precondition)"
           require_datatype_fragment t
@@ -1282,8 +1313,8 @@ struct
           profile "datatype(exhaustiveness)"
             (exhaustiveness_with_rewrites rewrites fallback) t
         fun finish () =
-          if use_metis then profile "datatype(metis)" metis_datatype_prove t
-          else unsupported t
+          case mode of NoMetis => unsupported t
+          | _ => profile "datatype(metis)" (metis_datatype_prove mode) t
     in
       (simplify immediate handle Feedback.HOL_ERR _ =>
        profile "datatype(acyclicity)" acyclicity_prove t)
@@ -1292,11 +1323,11 @@ struct
             (simplify true handle Feedback.HOL_ERR _ => finish ()))
          handle Feedback.HOL_ERR _ => unsupported t)
     end
-  fun datatype_prove t = direct_datatype_prove true t
+  fun datatype_prove t = direct_datatype_prove SharedMetis t
   (* Z3's datatype th-lemmas only: on a failure, generalize the lemma's
      outermost compound case scrutinees. *)
   fun datatype_prove_generalizing t =
-    direct_datatype_prove true t
+    direct_datatype_prove BoundedMetis t
     handle Feedback.HOL_ERR _ =>
       (profile "datatype(generalized)" (generalized_exhaustiveness true) t
        handle Feedback.HOL_ERR _ => unsupported t)
@@ -1306,7 +1337,7 @@ struct
      over the datatype rewrites: the acyclicity rung still calls metis once
      it has a size inequality for one of the target's equalities, which is
      how acyclicity rewrites such as (x = C (D x)) = F replay. *)
-  fun datatype_prove_without_metis t = direct_datatype_prove false t
+  fun datatype_prove_without_metis t = direct_datatype_prove NoMetis t
 
   (* Establish a datatype consequence under its actual HOL assumptions.  The
      closed implication is proved from TypeBase facts and then instantiated
@@ -1316,7 +1347,7 @@ struct
       val _ = List.app admit (conclusion :: assumptions)
       val implication = List.foldr boolSyntax.mk_imp conclusion assumptions
       val _ = admit implication
-      val theorem = datatype_prove implication
+      val theorem = direct_datatype_prove BoundedMetis implication
     in
       List.foldl
         (fn (assumption, thm) => Thm.MP thm (Thm.ASSUME assumption))
@@ -1334,7 +1365,7 @@ struct
      split_terms=protect datatype_split_terms,
      rewrites=protect datatype_rewrite_thms,
      fragment=protect datatype_fragment_admits,
-     metis=protect metis_datatype_prove,
+     metis=protect (metis_datatype_prove SharedMetis),
      with_simpset=fn prove => protect (fn () =>
        with_exported_rewrites prove) ()}
   end

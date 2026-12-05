@@ -32983,6 +32983,35 @@ fun datatype_exhaustiveness_split_cap_scales_success () =
       "datatype split search did not stop exactly at its scaled cap")
   end
 
+fun datatype_metis_shared_operands_success () =
+let
+  val p = Term.mk_var ("metis_guard",Type.bool)
+  val x = Term.mk_var ("metis_x",intSyntax.int_ty)
+  val y = Term.mk_var ("metis_y",intSyntax.int_ty)
+  fun tower 0 = x
+    | tower n =
+        let val child = tower (n - 1) in
+          boolSyntax.mk_cond (p,child,intSyntax.mk_plus
+            (child,intSyntax.one_tm))
+        end
+  val value = tower 12
+  val result = boolSyntax.mk_eq (value,y)
+  val some = optionSyntax.mk_some
+  val premise = boolSyntax.mk_conj (boolSyntax.mk_eq (some value,some y),
+    boolSyntax.mk_neg (boolSyntax.mk_eq
+      (optionSyntax.mk_none intSyntax.int_ty,some y)))
+  val target = boolSyntax.mk_imp (premise,result)
+  val () = Profile.reset_all ()
+  val theorem = #metis (datatype_procedures ()) target
+  val label = "datatype METIS with shared operands"
+in
+  assert_no_hyps (label,theorem);
+  assert_concl_alpha (label,theorem,target);
+  check_oracle_tags label theorem;
+  assert (profile_call_count "datatype(metis-compact)_OK" = 1,
+    "final datatype METIS did not prove the goal over its named operands")
+end
+
 fun datatype_metis_declines_large_target_success () =
   let
     fun excluded_middle value =
@@ -43214,6 +43243,8 @@ let
       datatype_exhaustiveness_split_cap_success),
     ("datatype_exhaustiveness_split_cap_scales_success",
       datatype_exhaustiveness_split_cap_scales_success),
+    ("datatype_metis_shared_operands_success",
+      datatype_metis_shared_operands_success),
     ("datatype_metis_declines_large_target_success",
       datatype_metis_declines_large_target_success),
     ("datatype_constructor_reconstruction_success",

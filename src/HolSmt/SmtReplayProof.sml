@@ -8098,4 +8098,51 @@ struct
           primitive=NONE}end)
     handle primary=>(W.close expected;raise primary))
 
+  fun named_operands nameable target =
+    let
+      val nodes = SmtPointerTable.new
+        {hint=SmtReplayImport.pointer_code 4,initial=31,plateau=4093}
+      fun count [] = ()
+        | count (term :: pending) =
+            if not (Term.is_comb term) then count pending
+            else
+              case SmtPointerTable.lookup nodes term of
+                SOME (references,_) => (references := 2; count pending)
+              | NONE =>
+                  (SmtPointerTable.insert nodes term (ref 1,ref NONE);
+                   count (Term.rator term :: Term.rand term :: pending))
+      val () = count [target]
+      val substitutions = ref []
+      fun name term =
+        if not (Term.is_comb term) then term
+        else
+          case SmtPointerTable.lookup nodes term of
+            NONE => raise ERR "named_operands" "uncounted application"
+          | SOME (_,ref (SOME result)) => result
+          | SOME (references,saved) =>
+              let
+                val result =
+                  if !references > 1 andalso nameable term then
+                    let val variable = Term.genvar (Term.type_of term) in
+                      substitutions := {redex=variable,residue=term} ::
+                        !substitutions;
+                      variable
+                    end
+                  else
+                    let
+                      val (operator,operand) = Term.dest_comb term
+                      val operator' = name operator
+                      val operand' = name operand
+                    in
+                      if Portable.pointer_eq (operator,operator') andalso
+                         Portable.pointer_eq (operand,operand') then term
+                      else Term.mk_comb (operator',operand')
+                    end
+              in saved := SOME result; result end
+      val goal = name target
+    in
+      case !substitutions of [] => NONE
+      | restore => SOME (goal,restore)
+    end
+
 end
