@@ -24620,6 +24620,99 @@ in
     "the extraction did not take the word circuit rung")
 end
 
+(* cvc5's bv_bitblast_step for y * z <+ v1 at 4 bits, the comparison of
+   a product's bits, with y a bit-blasted word whose bits are gates of a
+   chain past the word graph's input bound, as a 48-bit product's are:
+   schematic_bvite_words declines the step, and the operand bits rung
+   replays it over variables for the product's bits. *)
+fun cpc_operand_bits_success () =
+let
+  val text =
+    "(declare-const v2 (_ BitVec 4)) (declare-const y (_ BitVec 4)) \
+    \(declare-const z (_ BitVec 4)) (declare-const v1 (_ BitVec 4)) (define \
+    \@t6 () (@bit 0 y)) (define @t7 () (@bit 3 z)) (define @t8 () (and @t7 \
+    \@t6)) (define @t9 () (@bit 2 z)) (define @t10 () (@bit 1 z)) (define \
+    \@t11 () (@bit 1 y)) (define @t12 () (@bit 0 z)) (define @t14 () (and \
+    \@t10 @t11)) (define @t15 () (@bit 2 y)) (define @t16 () (and @t12 @t15)) \
+    \(define @t17 () (xor @t16 @t14)) (define @t20 () (and @t9 @t6)) (define \
+    \@t21 () (and @t10 @t6)) (define @t22 () (and @t12 @t11)) (define @t23 () \
+    \(xor @t22 @t21)) (define @t24 () (and @t23 false)) (define @t25 () (and \
+    \@t22 @t21)) (define @t26 () (or @t25 @t24)) (define @t27 () (xor @t17 \
+    \@t26)) (define @t28 () (xor @t27 @t20)) (define @t29 () (and @t28 \
+    \false)) (define @t31 () (and @t27 @t20)) (define @t32 () (or @t31 @t29)) \
+    \(define @t33 () (and @t9 @t11)) (define @t35 () (and @t17 @t26)) (define \
+    \@t37 () (and @t16 @t14)) (define @t38 () (or @t37 @t35)) (define @t39 () \
+    \(@bit 3 y)) (define @t40 () (xor (and @t12 @t39) (and @t10 @t15))) \
+    \(define @t41 () (xor @t40 @t38)) (define @t42 () (xor @t41 @t33)) \
+    \(define @t43 () (xor @t42 @t32)) (define @t44 () (xor @t43 @t8)) (define \
+    \@t47 () (xor @t44 false)) (define @t51 () (xor @t28 false)) (define @t55 \
+    \() (xor @t23 false)) (define @t61 () (and @t12 @t6)) (define @t68 () \
+    \(@from_bools @t61 @t55 @t51 @t47)) (define @t88 () (@bit 3 v1)) (define \
+    \@t91 () (@bit 2 v1)) (define @t94 () (@bit 1 v1)) (define @t97 () (@bit \
+    \0 v1)) (define @t109 () (@from_bools @t97 @t94 @t91 @t88)) (define @t119 \
+    \() (not @t47)) (define @t120 () (and @t119 @t88)) (define @t121 () (not \
+    \@t51)) (define @t122 () (and @t121 @t91)) (define @t123 () (not @t55)) \
+    \(define @t124 () (and @t123 @t94)) (define @t125 () (not @t61)) (define \
+    \@t126 () (= @t55 @t94)) (define @t128 () (and @t126 (and @t125 @t97))) \
+    \(define @t129 () (or @t128 @t124)) (define @t130 () (= @t51 @t91)) \
+    \(define @t131 () (and @t130 @t129)) (define @t132 () (or @t131 @t122)) \
+    \(define @t133 () (= @t47 @t88)) (define @t134 () (and @t133 @t132)) \
+    \(define @t135 () (or @t134 @t120)) (step @p146 :rule bv_bitblast_step \
+    \:args ((= (bvult @t68 @t109) @t135)))"
+  val proof = parse_cpc_proof_string ("(" ^ text ^ ")")
+  val step = case CPC_Proof.proof_commands proof of
+      [CPC_Proof.STEP {args = [{term, ...}], ...}] => term
+    | _ => die "operand bits text is not one step"
+  val (a, b) = (Term.mk_var ("a", Type.bool), Term.mk_var ("b", Type.bool))
+  val maximum = SmtResource.max_skeleton_replay_dag_nodes
+  (* [g_n, g_(n-1), g_(n-2), g_(n-3)] for g_0 = a and
+     g_(k+1) = g_k /\ b or g_k \/ a, two nodes a gate *)
+  fun chain k gates =
+    if k = maximum div 2 then List.take (gates, 4)
+    else chain (k + 1)
+      ((if k mod 2 = 0 then boolSyntax.mk_conj (hd gates, b)
+        else boolSyntax.mk_disj (hd gates, a)) :: gates)
+  val y = Term.mk_var ("y", ``:word4``)
+  val target = Term.subst
+    [{redex = y, residue = SmtLib_Theories.mk_bbterm (chain 0 [a])}] step
+  val _ = assert (SmtResource.dag_nodes_up_to (maximum + 1) target > maximum,
+    "the comparison no longer exceeds the word graph's input bound")
+  val _ = Profile.reset_all ()
+  val theorem = CPC_ProofReplay.replay_bv_poly_norm_for_test [target]
+in
+  assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
+    "operand bits replay changed the step's equation");
+  check_oracle_tags "operand bits" theorem;
+  assert (profile_count "CPC(rung:word/poly_norm_operand_bits)_OK" = 1,
+    "the comparison did not take the operand bits rung")
+end
+
+(* The original bit is a conjunction of copies of a. Replacing it by
+   a fresh variable gives the inner circuit a countermodel, while the
+   original equality is valid. The conjunction exceeds the input bound
+   of the circuit attempted before operand_bits. *)
+fun cpc_operand_bits_refuted_schematic_declines () =
+let
+  val a = Term.mk_var ("a", Type.bool)
+  val maximum = SmtResource.max_skeleton_replay_dag_nodes
+  fun chain 0 bit = bit
+    | chain n bit = chain (n - 1) (boolSyntax.mk_conj (a, bit))
+  val word = SmtLib_Theories.mk_bbterm [chain (maximum div 2 + 1) a]
+  val target = ``word_lsb ^word = ^a``
+  val _ = assert (SmtResource.dag_nodes_up_to (maximum + 1) target > maximum,
+    "the dependent comparison no longer exceeds the word graph bound")
+  val _ = Profile.reset_all ()
+  val theorem = CPC_ProofReplay.replay_bv_poly_norm_for_test [target]
+in
+  assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
+    "the dependent operand replay changed the target");
+  check_oracle_tags "dependent operand bits" theorem;
+  assert (profile_count "CPC(rung:word/poly_norm_schematic_bvite_words)_OK" = 1
+      andalso
+      profile_count "CPC(rung:word/poly_norm_operand_bits)_HOL_ERR" = 1,
+    "the schematic countermodel did not decline only the operand bits rung")
+end
+
 (* A masked wide word reaches schematic_bvite_words; the circuit path goes
    first there, and the compact path takes only what it rejects. *)
 fun cpc_bvite_words_circuit_first_success () =
@@ -41398,6 +41491,9 @@ let
       cpc_word_circuit_declined_shapes),
     ("cpc_word_circuit_extraction_success",
       cpc_word_circuit_extraction_success),
+    ("cpc_operand_bits_success", cpc_operand_bits_success),
+    ("cpc_operand_bits_refuted_schematic_declines",
+      cpc_operand_bits_refuted_schematic_declines),
     ("cpc_bvite_words_circuit_first_success",
       cpc_bvite_words_circuit_first_success),
     ("cpc_word_schemas_shared_per_replay_success",

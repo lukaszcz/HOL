@@ -6400,9 +6400,18 @@ local
           (boolSyntax.rhs (Thm.concl blasted))) circuits)
     end
 
-  fun replay_bv_poly_norm args =
+  datatype bv_poly_norm_rungs = Whole_ladder | Operand_schematic_rungs
+
+  fun bv_poly_norm_rungs rungs target =
     let
-      val target = expect_one_arg "bv_poly_norm" args
+      (* The legacy, compact and graph methods use the same source bound
+         on this target. Save the first admission refusal for the other
+         two. A recursive call on a schematic has its own admission. *)
+      val word_input_refusal = ref (NONE : exn option)
+      fun decline_rejected_word_input () =
+        case !word_input_refusal of
+          NONE => ()
+        | SOME failure => raise failure
       val trace_large =
         OS.Process.getEnv "HOL4_CPC_REPLAY_SHAPE" = SOME "1"
       fun shape depth term =
@@ -6649,6 +6658,11 @@ local
           val first_blast =
             SmtWordGraph.normalize_with_node_conversion
               node_conversion boolean_template
+            handle failure as Feedback.HOL_ERR error =>
+              (if SmtResource.is_limit error andalso
+                  Feedback.top_function_of error = "word-graph-input"
+               then word_input_refusal := SOME failure else ();
+               raise failure)
           val first_residue = boolSyntax.rhs (Thm.concl first_blast)
           (* Words left after the first pass get a second one.  A residue
              without them is already Boolean, and the circuit below treats
@@ -6820,6 +6834,7 @@ local
             (profile_event "CPC(bvite_words:circuit)"; legacy ())
           fun compact_path () =
             (profile_event "CPC(bvite_words:compact)";
+             decline_rejected_word_input ();
              SmtWordGraph.prove_with_node_conversion_outcome
               (fn term => fp_projection_conversion term
                 handle Conv.UNCHANGED => xor_conversion term)
@@ -6967,10 +6982,11 @@ local
         handle HolSatLib.SAT_cex _ =>
           raise ERR "bv_poly_norm" "Boolean-normalized target is not valid"
       fun graph_normalization () =
-        SmtWordGraph.prove_with_node_conversion
-          (simpLib.SIMP_CONV
-            (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
-            [wordsTheory.word_compare_def]) target
+        (decline_rejected_word_input ();
+         SmtWordGraph.prove_with_node_conversion
+           (simpLib.SIMP_CONV
+             (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
+             [wordsTheory.word_compare_def]) target)
         handle HolSatLib.SAT_cex _ =>
           raise ERR "bv_poly_norm" "graph-normalized residue is not valid"
              | HolSatLib.SAT_satisfiable _ =>
@@ -7067,13 +7083,11 @@ local
             (fn (term, variable) => {redex = variable, residue = term})
             (!atoms)
         in Thm.INST substitutions (Drule.EQT_ELIM normalized) end
-      fun bitblast_equality_circuit () =
+      (* Abstract the nonconstant bits of singleton word operands.
+         Index the whole target immediately for equality, but index only
+         the left operand until the operand_bits rung admits the shape. *)
+      fun abstract_operand_bits {index_target, operands} =
         let
-          val (word_equality, bits) = boolSyntax.dest_eq target
-          val (left, right) = boolSyntax.dest_eq word_equality
-          val _ = wordsSyntax.is_word_type (Term.type_of left) andalso
-                  boolSyntax.is_conj bits orelse
-            raise ERR "bv_poly_norm" "not a bitblasted word equality"
           val index = SmtResource.new_bounded_term_index
             SmtResource.max_bv_replay_term_nodes
           fun identity term =
@@ -7081,7 +7095,7 @@ local
               SOME id => id
             | NONE => raise ERR "bv_poly_norm"
                 "bitblast operand indexing exhausted its source budget"
-          val _ = identity target
+          val _ = if index_target then ignore (identity target) else ()
           val atoms = ref (Redblackmap.mkDict Int.compare :
             (int, Term.term * Term.term) Redblackmap.dict)
           val seen = ref (Redblackmap.mkDict Int.compare)
@@ -7106,58 +7120,77 @@ local
                        (collect (Term.rator term); collect (Term.rand term))
                      else ())
             end
-          val _ = collect left
-          val _ = collect right
-          val memo = ref (Redblackmap.mkDict Int.compare)
-          (* Whether a gate of the bits stays outside the atoms: the bits
-             of an operand mk_bbterm recovered as a word with xor bits. *)
-          val has_xor = ref false
-          fun abstract term =
-            let val id = identity term in
-              case Redblackmap.peek (!atoms, id) of
-                SOME (_, variable) => variable
-              | NONE =>
-                  case Redblackmap.peek (!memo, id) of
-                    SOME result => result
+          val _ = List.app collect operands
+          val atoms = !atoms
+          fun all_variable_atoms () =
+            Redblackmap.foldl (fn (_, (term, _), all_variables) =>
+              all_variables andalso Term.is_var term) true atoms
+          fun substitutions () =
+            List.map (fn (_, (term, variable)) =>
+              {redex = variable, residue = term}) (Redblackmap.listItems atoms)
+          fun abstraction () =
+            let
+              val memo = ref (Redblackmap.mkDict Int.compare)
+              (* The gates of a word recovered by mk_bbterm may still
+                 contain HolSmt$xor outside the abstracted bits. *)
+              val has_xor = ref false
+              fun abstract term =
+                let val id = identity term in
+                  case Redblackmap.peek (atoms, id) of
+                    SOME (_, variable) => variable
                   | NONE =>
-                      let
-                        val _ = if is_holsmt_xor term then has_xor := true
-                          else ()
-                        val result =
-                          if Term.is_comb term then Term.mk_comb
-                            (abstract (Term.rator term),
-                             abstract (Term.rand term))
-                          else if Term.is_abs term then
-                            raise ERR "bv_poly_norm"
-                              "binder in bitblast equality circuit"
-                          else term
-                        val _ = memo := Redblackmap.insert
-                          (!memo, id, result)
-                      in result end
-            end
+                      case Redblackmap.peek (!memo, id) of
+                        SOME result => result
+                      | NONE =>
+                          let
+                            val _ = if is_holsmt_xor term then has_xor := true
+                              else ()
+                            val result =
+                              if Term.is_comb term then Term.mk_comb
+                                (abstract (Term.rator term),
+                                 abstract (Term.rand term))
+                              else if Term.is_abs term then
+                                raise ERR "bv_poly_norm"
+                                  "binder in bitblast equality circuit"
+                              else term
+                            val _ = memo := Redblackmap.insert
+                              (!memo, id, result)
+                          in result end
+                end
+              val schematic = abstract target
+            in {schematic = schematic, xor = !has_xor} end
+        in
+          {abstraction = abstraction, substitutions = substitutions,
+           all_variable_atoms = all_variable_atoms}
+        end
+      fun bitblast_equality_circuit () =
+        let
+          val (word_equality, bits) = boolSyntax.dest_eq target
+          val (left, right) = boolSyntax.dest_eq word_equality
+          val _ = wordsSyntax.is_word_type (Term.type_of left) andalso
+                  boolSyntax.is_conj bits orelse
+            raise ERR "bv_poly_norm" "not a bitblasted word equality"
           (* The bit values are arbitrary.  Prove only their constructor
              equation, then restore the shared carry circuits by kernel INST. *)
-          val schematic = abstract target
+          val {abstraction, substitutions, all_variable_atoms} =
+            abstract_operand_bits
+              {index_target = true, operands = [left, right]}
+          val {schematic, xor} = abstraction ()
           val result =
-            if !has_xor then
+            if xor then
               SmtWordGraph.prove_with_node_conversion_outcome xor_conversion
                 schematic
             else SmtWordGraph.prove_outcome schematic
         in
           case result of
             SmtWordGraph.Proved theorem =>
-              let
-                val substitutions = List.map (fn (_, (term, variable)) =>
-                  {redex = variable, residue = term})
-                  (Redblackmap.listItems (!atoms))
-              in SmtWordGraph.Proved (Thm.INST substitutions theorem) end
+              SmtWordGraph.Proved (Thm.INST (substitutions ()) theorem)
           | SmtWordGraph.Refuted =>
               (* The structural index merges equal source variables, and
                  abstract replaces all their occurrences. Restoring such
                  atoms is a renaming. Other residues can constrain the
                  schematic variables' values. *)
-              if List.all (fn (_, (term, _)) => Term.is_var term)
-                   (Redblackmap.listItems (!atoms))
+              if all_variable_atoms ()
               then SmtWordGraph.Refuted
               else raise ERR "bv_poly_norm"
                 "bitblast equality circuit is not valid"
@@ -7200,7 +7233,31 @@ local
               word_circuit_equation target
           else raise ERR "bv_poly_norm" "not a word circuit of this shape"
         end
-      val (name, result) =
+      fun schematic_circuit () =
+        outcome_rung "schematic_bvite_words"
+          (profile "CPC(rung:word/poly_norm_schematic_bvite_words)"
+            schematic_bvite_words) ()
+      (* Try the circuit over variables for the operand bits. These bits
+         can be dependent in the source, so a schematic countermodel
+         only declines this rung. *)
+      fun operand_bits () =
+        let
+          val (left, right) = boolSyntax.dest_eq target
+          val _ = not (boolSyntax.is_eq left) andalso
+            (Term.type_of right = Type.bool orelse is_blasted right)
+            orelse raise ERR "bv_poly_norm" "not a bit-blast step"
+          val {abstraction, substitutions, all_variable_atoms} =
+            abstract_operand_bits {index_target = false, operands = [left]}
+          val _ = not (all_variable_atoms ()) orelse
+            raise ERR "bv_poly_norm" "no operand circuit bits"
+          val {schematic, ...} = abstraction ()
+        in
+          case #2 (bv_poly_norm_rungs Operand_schematic_rungs schematic) of
+            SmtWordGraph.Proved theorem => Thm.INST (substitutions ()) theorem
+          | SmtWordGraph.Refuted =>
+              raise ERR "bv_poly_norm" "operand circuit schematic is not valid"
+        end
+      fun whole_ladder () =
       outcome_rung "bitblast_equality_circuit" bitblast_equality_circuit ()
       handle Feedback.HOL_ERR _ =>
       rung "schematic_one_bit"
@@ -7222,11 +7279,12 @@ local
       rung "word_circuit" (word_circuit (fn word =>
         wordsSyntax.is_word_mul word orelse is_division word)) ()
       handle Feedback.HOL_ERR _ =>
-      outcome_rung "schematic_bvite_words"
-        (profile "CPC(rung:word/poly_norm_schematic_bvite_words)"
-          schematic_bvite_words) ()
+      schematic_circuit ()
       handle Feedback.HOL_ERR _ =>
       rung "word_circuit" (word_circuit wordsSyntax.is_word_extract) ()
+      handle Feedback.HOL_ERR _ =>
+      rung "operand_bits" (profile "CPC(rung:word/poly_norm_operand_bits)"
+        operand_bits) ()
       handle Feedback.HOL_ERR _ =>
       rung "schematic_bvcomp"
         (profile "CPC(rung:word/poly_norm_schematic_bvcomp)"
@@ -7260,11 +7318,17 @@ local
                  wordsLib.WORD_BIT_EQ_ss)) [boolTheory.EQ_SYM_EQ],
               tautLib.TAUT_TAC))))
     in
-      case result of
-        SmtWordGraph.Proved theorem => theorem
-      | SmtWordGraph.Refuted =>
-          raise ERR "bv_poly_norm" (name ^ " refuted the target")
+      case rungs of
+        Operand_schematic_rungs => schematic_circuit ()
+      | Whole_ladder => whole_ladder ()
     end
+
+  fun replay_bv_poly_norm args =
+    case bv_poly_norm_rungs Whole_ladder
+        (expect_one_arg "bv_poly_norm" args) of
+      (_, SmtWordGraph.Proved theorem) => theorem
+    | (name, SmtWordGraph.Refuted) =>
+        raise ERR "bv_poly_norm" (name ^ " refuted the target")
 
   fun replay_bv_bitwise_slicing args =
     let
