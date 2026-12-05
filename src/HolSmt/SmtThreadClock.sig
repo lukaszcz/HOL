@@ -31,6 +31,12 @@ sig
      limit's) is passed on. *)
   val apply_within_budget : Time.time -> ('a -> 'b) -> 'a -> 'b
 
+  (* As apply_within_budget, with a checkpoint scoped to this work. It
+     raises Interrupt after this deadline has fired, including if an
+     opaque worker caught the original delivery. *)
+  val apply_within_budget_checking :
+    Time.time -> ((unit -> unit) -> 'a -> 'b) -> 'a -> 'b
+
   (* the wall backstop of [apply_within_budget], in multiples of its budget *)
   val backstop_factor : real
 

@@ -126,6 +126,21 @@ struct
     val interrupted = ref (NONE : exn option)
     val computing_scalars = ref false
     val matching_lists = ref true
+    val checkpoint = ref (NONE : (unit -> unit) option)
+    fun with_step_time label work =
+      let
+        val budget = SmtResource.max_step_time_for "Sequence"
+        fun run check () =
+          let
+            val previous = !checkpoint
+            fun restore () = checkpoint := previous
+            fun prove () = (checkpoint := SOME check; work ())
+          in Portable.finally restore prove () end
+      in
+        SmtThreadClock.apply_within_budget_checking budget run ()
+        handle Timeout.TIMEOUT _ =>
+          SmtResource.raise_step_time_limit "Sequence" label budget
+      end
     fun admit tm = check tm handle primary => raise AdmissionFailure primary
     fun protect f x = f x handle AdmissionFailure primary =>
       SmtReplayArithmetic.propagate_admission_error primary
@@ -483,7 +498,11 @@ struct
           | SOME primary =>
               (interrupted := NONE;raise AdmissionFailure primary)
         val _ = List.app (fn th => ignore (theorem th)) facts
-        val result = SmtDatatypeProve.with_checked_rewrites_using admit
+        val rewrites = case !checkpoint of
+          NONE => SmtDatatypeProve.with_checked_rewrites_using admit
+        | SOME check =>
+            SmtDatatypeProve.with_checked_rewrites_checkpoint check admit
+        val result = rewrites
           (fn () => simpLib.++ (seq_ss,simpLib.rewrites facts))
           local_step prove handle primary => (restore ();raise primary)
         val _ = restore ()
@@ -1287,8 +1306,7 @@ struct
 
   fun seq_contextual_prove context t =
     if has_seq_type t then
-      SmtResource.with_resource_step_time "Sequence" "seq-contextual"
-        (fn () =>
+      with_step_time "seq-contextual" (fn () =>
           (List.app admit (t::context);
            with_rewrites (List.map Thm.ASSUME context @ list_rewrites)
              (fn ss =>
@@ -1299,12 +1317,12 @@ struct
                      checked_tactic (bossLib.ASM_SIMP_TAC ss [])))
                in case shape of NONE => result
                  | SOME th => theorem (Thm.EQ_MP (Thm.SYM th) result)
-               end))) ()
+               end)))
     else
       unsupported t
 
   fun typed_seq_prove t =
-    SmtResource.with_resource_step_time "Sequence" "seq" (fn () =>
+    with_step_time "seq" (fn () =>
     let
       val _ = SmtResource.check_nodes "seq"
         SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes t
@@ -1331,7 +1349,7 @@ struct
       SmtResource.or_else (fn () => indexof_replace_prove t) (fn () =>
       SmtResource.or_else (fn () => update_reverse_prove t)
         (fn () => unsupported t))))))))))
-    end) ()
+    end)
 
   fun seq_prove t =
     if not (has_seq_type t) then unsupported t else typed_seq_prove t

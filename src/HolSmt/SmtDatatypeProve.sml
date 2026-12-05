@@ -335,7 +335,7 @@ struct
      bundles are projected by kernel CONJUNCT rules before generic matching;
      an unrelated large conjunction must not hide a useful small equation. *)
   fun checked_procedures_using_preflight source_ss local_conversion
-      split_conversions preflight check =
+      split_conversions preflight checkpoint check =
   let
   (* Admission/Work/observer failures must not become proof-search misses. *)
   exception AdmissionFailure of exn
@@ -974,6 +974,9 @@ struct
           simpLib.++ (ss,simpLib.dproc_ss proc))
         (simpLib.++ (pureSimps.pure_ss,boolSimps.CONG_ss))
         (#dprocs standard)
+      val rewrite = case checkpoint of NONE => rewrite
+        | SOME check => fn solver => fn stack => fn tm =>
+            (check (); rewrite solver stack tm)
       val ss = simpLib.++ (base,simpLib.conv_ss
         {name="admitted datatype exports",key=NONE,trace=2,conv=rewrite})
     in (ss,interrupted) end
@@ -1340,7 +1343,7 @@ struct
   fun checked_procedures_using source_ss local_conversion
       split_conversions check =
     checked_procedures_using_preflight source_ss local_conversion
-      split_conversions NONE check
+      split_conversions NONE NONE check
 
   fun checked_procedures check =
     checked_procedures_using bossLib.srw_ss (fn _ => raise Conv.UNCHANGED)
@@ -1353,13 +1356,19 @@ struct
     #with_simpset
       (checked_procedures_using source_ss conversion true check) prove
 
+  fun with_checked_rewrites_checkpoint checkpoint check source_ss
+      conversion prove =
+    #with_simpset
+      (checked_procedures_using_preflight source_ss conversion true
+        NONE (SOME checkpoint) check) prove
+
   (* The callback receives the protected admission continuation, the
      canonical SPEC_ALL theorem, and the redex. Use admit for terminal
      admission failures; raise HOL_ERR directly to try the next rule. *)
   fun with_checked_rewrites_preflight check source_ss preflight prove =
     #with_simpset
       (checked_procedures_using_preflight source_ss
-        (fn _ => raise Conv.UNCHANGED) true (SOME preflight) check) prove
+        (fn _ => raise Conv.UNCHANGED) true (SOME preflight) NONE check) prove
 
   fun default_admission () = SmtReplayArithmetic.new_shared_term_check
     SmtResource.max_bv_replay_term_nodes
