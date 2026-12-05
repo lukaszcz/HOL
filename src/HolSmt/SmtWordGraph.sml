@@ -640,13 +640,13 @@ struct
       val bucket_count = 8191
       (* Operator templates are usually tiny.  Allocate their physical
          indexes to match the admitted input, growing only when generated
-         syntax needs it.  Keep the old maximum bucket count and exact
-         pointer keys; storage layout supplies no equality or proof fact. *)
+         syntax needs it. The initial sizing limit is also the plateau.
+         Exact pointer keys decide cache hits. *)
       val initial_buckets = Int.max (17, Int.min (bucket_count, input_nodes))
       fun new_pointer_table () : 'a SmtPointerTable.table =
         SmtPointerTable.new
-          {hint = SmtResource.pointer_bucket, initial = initial_buckets,
-           ceiling = bucket_count}
+          {hint = SmtResource.pointer_code, initial = initial_buckets,
+           plateau = bucket_count}
       val reserved = ref (HOLset.empty String.compare)
       fun seed_source term =
         if Term.is_var term then
@@ -1078,8 +1078,8 @@ struct
           val allowed = Term.free_vars schematic
           (* A scan may cover one bit even when the input circuit is large. *)
           val seen = SmtPointerTable.new
-            {hint = SmtResource.pointer_bucket, initial = 17,
-             ceiling = bucket_count}
+            {hint = SmtResource.pointer_code, initial = 17,
+             plateau = bucket_count}
           fun visit term =
             if not (SmtPointerTable.mark seen term) then true
             else let

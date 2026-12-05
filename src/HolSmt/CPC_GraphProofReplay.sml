@@ -1885,8 +1885,8 @@ struct
         (case canonical_sources of _ :: _ :: _ => true | _ => false)
       fun hypothesis_index terms =
         let val index = SmtPointerTable.new
-              {hint = SmtReplayImport.pointer_bucket 4,
-               initial = 7, ceiling = 4093}
+              {hint = SmtReplayImport.pointer_code 4,
+               initial = 7, plateau = 4093}
             val _ = List.app (fn term => ignore
               (SmtPointerTable.mark index term)) terms
         in fn term => Option.isSome (SmtPointerTable.lookup index term) end

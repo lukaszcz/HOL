@@ -382,8 +382,8 @@ local
     else
       let
         val seen = SmtPointerTable.new
-          {hint = SmtReplayImport.pointer_bucket 4,
-           initial = 7, ceiling = 4093}
+          {hint = SmtReplayImport.pointer_code 4,
+           initial = 7, plateau = 4093}
         (* Opening a binder copies its body as a tree, so no node below
            it is shared: marking them would only fill the table. *)
         fun unshared [] = false
@@ -441,8 +441,8 @@ local
               val memo = case !pending of SOME saved => saved
                 | NONE =>
                     let val fresh = SmtPointerTable.new
-                      {hint = SmtReplayImport.pointer_bucket 4,
-                       initial = 7, ceiling = 4093}
+                      {hint = SmtReplayImport.pointer_code 4,
+                       initial = 7, plateau = 4093}
                     in pending := SOME fresh; fresh end
             in
               SmtPointerTable.insert memo term provenance;
@@ -3483,8 +3483,8 @@ local
         let
           val unbudgeted = budget = SmtResource.Unbudgeted
           val memo = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_bucket 4, initial = 7,
-             ceiling = 4093}
+            {hint = SmtReplayImport.pointer_code 4, initial = 7,
+             plateau = 4093}
           (* Keep the source shell for the caller's kernel checks. *)
           fun align term theorem =
             let val actual = Thm.concl theorem in
@@ -4384,8 +4384,8 @@ local
     | compound =>
         let
           val variables = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_bucket 4, initial = 7,
-             ceiling = 4093}
+            {hint = SmtReplayImport.pointer_code 4, initial = 7,
+             plateau = 4093}
           fun add (operand, instances) =
             if Option.isSome (SmtPointerTable.lookup variables operand)
             then instances
@@ -4574,8 +4574,8 @@ local
             let
               val n = List.length elements
               val positions = SmtPointerTable.new
-                {hint = SmtReplayImport.pointer_bucket 4, initial = 7,
-                 ceiling = 4093}
+                {hint = SmtReplayImport.pointer_code 4, initial = 7,
+                 plateau = 4093}
               fun place (term, (i, repeated)) =
                 if Option.isSome (SmtPointerTable.lookup positions term)
                 then (i + 1, true)
@@ -6910,15 +6910,16 @@ local
              repeated object before a new id is drawn.  A node's entry also
              keeps its template once abstracted.  Both pointer tables
              (nodes, and the bits seen) take this shape. *)
-          val pointer_table = {hint = SmtReplayImport.pointer_bucket 64,
-            initial = 31, ceiling = 4093}
+          val pointer_table = {hint = SmtReplayImport.pointer_code 64,
+            initial = 31, plateau = 4093}
           val nodes = SmtPointerTable.new pointer_table
           val atom_ids = ref (Redblackmap.mkDict Term.compare)
           (* Keyed by the operator's and the operand's identities. *)
           val application_ids = SmtPointerTable.new
-            {hint = fn modulus => fn (operator, operand) =>
-               (31 * operator + operand) mod modulus,
-             initial = 31, ceiling = Array.maxLen}
+            {hint = fn (operator, operand) =>
+               Word.+ (Word.* (0w31, Word.fromInt operator),
+                       Word.fromInt operand),
+             initial = 31, plateau = Array.maxLen}
           fun same_application ((operator, operand), (operator', operand')) =
             operator = operator' andalso operand = operand'
           val next_structural_id = ref 0
@@ -24777,7 +24778,7 @@ in
             SmtFpGraph.lower_atom_domain hypothesis
         | NONE => false
       val operation_costs = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_bucket 4, initial = 7, ceiling = 4093}
+        {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
       (* Cache subterms by identity, while counting each argument occurrence
          towards the unfolded cost used to order bridges. *)
       fun cost term =

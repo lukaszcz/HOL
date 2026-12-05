@@ -98,8 +98,8 @@ struct
         case !memo of SOME saved => saved
         | NONE =>
             let val saved = SmtPointerTable.new
-              {hint = SmtReplayImport.pointer_bucket 6,
-               initial = 67, ceiling = 4093}
+              {hint = SmtReplayImport.pointer_code 6,
+               initial = 67, plateau = 4093}
             in memo := SOME saved; saved end
       fun smtstr head =
         Term.is_const head andalso
@@ -1004,13 +1004,13 @@ struct
     | FamilyFound of int
     | TraversalLimit of int
 
-  (* A pointer-identity visited set; the hash only selects a bucket.  Its
-     fixed 4093 buckets never grow.  [seen] is true on a repeat visit. *)
+  (* The visited set starts at its 4093-bucket plateau. Physical identity
+     decides whether a node has already been visited. *)
   fun new_pointer_seen () =
     let
       val table : unit SmtPointerTable.table = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_bucket 3, initial = 4093,
-         ceiling = 4093}
+        {hint = SmtReplayImport.pointer_code 3, initial = 4093,
+         plateau = 4093}
     in
       fn term => not (SmtPointerTable.mark table term)
     end

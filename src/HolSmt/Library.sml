@@ -1318,8 +1318,8 @@ struct
       fun substitution root =
         let
           val memo = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_bucket 2, initial = 1,
-             ceiling = 4093}
+            {hint = SmtReplayImport.pointer_code 2, initial = 1,
+             plateau = 4093}
           fun leaf term =
             if Term.is_var term then
               case Redblackmap.peek (Susp.force residues, term) of
@@ -1666,7 +1666,8 @@ struct
         let
           val frontier = ref pending
           val completed = SmtPointerTable.new
-            {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093}
+            {hint = SmtReplayImport.pointer_code 4, initial = 31,
+             plateau = 4093}
           fun advance fuel =
             (raise QuickResult (quick fuel (!frontier)))
             handle PauseQuick rest => frontier := rest
@@ -1754,7 +1755,8 @@ struct
     let
       exception Entangled
       val memo = Portable.HOLSusp.delay (fn () => SmtPointerTable.new
-        {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093})
+        {hint = SmtReplayImport.pointer_code 4, initial = 31,
+         plateau = 4093})
       fun compound t = Term.is_comb t orelse Term.is_abs t
       (* An application's prefix supplies the head and the accumulated
          argument properties. The LENGTH barrier applies to the entire

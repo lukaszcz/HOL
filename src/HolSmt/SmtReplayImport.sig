@@ -4,6 +4,8 @@ signature SmtReplayImport =
 sig
   (* Bounded public application-path hint. Binder bodies remain opaque and
      every bucket hit still requires an exact physical-identity check. *)
+  val pointer_code : int -> Term.term -> word
+  (* [pointer_code] reduced modulo a positive bucket count. *)
   val pointer_bucket : int -> int -> Term.term -> int
   (* Same bounded programme with paid metadata observations, not a
      hash certificate or permission to use a native operand. *)

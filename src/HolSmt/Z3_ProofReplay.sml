@@ -5914,7 +5914,7 @@ local
   fun z3_intro_def_general (state, target) =
   let
     fun new_table () = SmtPointerTable.new
-      {hint = SmtReplayImport.pointer_bucket 4, initial = 31, ceiling = 4093}
+      {hint = SmtReplayImport.pointer_code 4, initial = 31, plateau = 4093}
     (* Library.subterms and Term.free_vars, visiting each physically
        distinct node once: a repeated object adds nothing to either list,
        and the first occurrences keep their order. *)
@@ -6237,8 +6237,8 @@ local
                      andalso Portable.pointer_eq (r, r')) [(l, r)]
              then
                decided := SOME (SmtPointerTable.new
-                 {hint = SmtReplayImport.pointer_bucket 4, initial = 31,
-                  ceiling = 4093})
+                 {hint = SmtReplayImport.pointer_code 4, initial = 31,
+                  plateau = 4093})
              else ();
              decided_congruence pair)
     and remembered_congruence table (l, r) =

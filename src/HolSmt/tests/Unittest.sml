@@ -39961,8 +39961,8 @@ let
   fun distinct_nodes limit term =
     let
       val seen = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_bucket 4, initial = 31,
-         ceiling = 4093}
+        {hint = SmtReplayImport.pointer_code 4, initial = 31,
+         plateau = 4093}
       val count = ref 0
       fun visit term =
         if !count > limit orelse not (SmtPointerTable.mark seen term) then ()
@@ -40306,19 +40306,40 @@ end
 fun smt_pointer_table () =
 let
   fun check name b = if b then () else die ("FAIL: pointer table " ^ name)
-  val moduli = ref ([] : int list)
-  fun spy modulus _ = (moduli := modulus :: !moduli; 0)
-  fun constant modulus term = (ignore term; ignore modulus; 0)
   fun fresh index = Term.mk_var ("pt" ^ Int.toString index, Type.bool)
-  fun buckets_seen () = List.foldl Int.max 0 (!moduli)
-  (* Moduli in call order with consecutive repeats removed. *)
-  fun distinct_moduli () =
-    List.rev (List.foldl (fn (m, acc) => case acc of
-      m' :: _ => if m = m' then acc else m :: acc
-    | [] => [m]) [] (List.rev (!moduli)))
+  (* The code of [fresh i] is i, counting the calls. *)
+  val hinted = ref 0
+  fun spy term =
+    (hinted := !hinted + 1;
+     Word.fromInt (valOf (Int.fromString
+       (String.extract (#1 (Term.dest_var term), 2, NONE)))))
+  fun constant _ = 0w0
+  val pts = Vector.tabulate (4095, fresh)
+  fun pt i = Vector.sub (pts, i)
+  (* Keys [pt i] for i in [from, upto), bound to i. *)
+  fun fill table from upto =
+    List.app (fn i => SmtPointerTable.insert table (pt i) i)
+      (List.tabulate (upto - from, fn i => from + i))
+  fun all_found table upto = List.all (fn i =>
+    SmtPointerTable.lookup table (pt i) = SOME i) (List.tabulate (upto,
+      fn i => i))
+  (* An independently allocated copy misses after comparing every entry
+     in its bucket. The failed computation leaves the table unchanged. *)
+  fun bucket_of table i =
+    let
+      exception Missing
+      val compared = ref 0
+      fun same pair = (compared := !compared + 1; Portable.pointer_eq pair)
+    in
+      (ignore (SmtPointerTable.memo_with same table (fresh i)
+         (fn () => raise Missing));
+       die "FAIL: pointer table reused an independent key")
+      handle Missing => !compared
+    end
   (* mark: first visit true, repeat false; equal but distinct terms differ *)
   val set = SmtPointerTable.new
-    {hint = SmtReplayImport.pointer_bucket 3, initial = 17, ceiling = 8191}
+    {hint = SmtReplayImport.pointer_code 3, initial = 17,
+      plateau = Array.maxLen}
   val x = fresh 0
   val x' = fresh 0
   val _ = check "distinct equal terms" (Term.aconv x x' andalso
@@ -40330,7 +40351,7 @@ let
   val _ = check "size" (SmtPointerTable.size set = 2)
   (* collisions: every key in one bucket still resolves by pointer *)
   val tbl : int SmtPointerTable.table = SmtPointerTable.new
-    {hint = constant, initial = 4, ceiling = 4}
+    {hint = constant, initial = 4, plateau = 4}
   val keys = List.tabulate (20, fresh)
   val _ = List.app (fn (i, k) => SmtPointerTable.insert tbl k i)
     (ListPair.zip (List.tabulate (20, fn i => i), keys))
@@ -40338,35 +40359,54 @@ let
     SmtPointerTable.lookup tbl k = SOME i)
     (ListPair.zip (List.tabulate (20, fn i => i), keys)))
   val _ = check "collision miss" (SmtPointerTable.lookup tbl (fresh 0) = NONE)
-  (* growth past 2 * size keeps every key and honours the ceiling *)
-  val grow : int SmtPointerTable.table = SmtPointerTable.new
-    {hint = spy, initial = 5, ceiling = 100}
-  val many = List.tabulate (300, fresh)
-  val _ = List.app (fn (i, k) => SmtPointerTable.insert grow k i)
-    (ListPair.zip (List.tabulate (300, fn i => i), many))
-  val _ = check "growth rule" (distinct_moduli () = [5, 11, 23, 47, 95, 100])
-  val _ = check "grown within ceiling" (buckets_seen () <= 100)
-  val _ = check "growth keeps keys" (List.all (fn (i, k) =>
-    SmtPointerTable.lookup grow k = SOME i)
-    (ListPair.zip (List.tabulate (300, fn i => i), many)))
-  val _ = check "ceiling reached" (buckets_seen () = 100)
-  val _ = moduli := []
+  (* growth past 2 * size entries, to 2 * size + 1 buckets: 5, 11, 23,
+     47, 95, 191; a move keeps the stored code, so each insert hints
+     once *)
   val first : int SmtPointerTable.table = SmtPointerTable.new
-    {hint = spy, initial = 5, ceiling = 100}
-  val _ = List.app (fn k => SmtPointerTable.insert first k 0)
-    (List.take (many, 10))
-  val _ = check "no growth at 2 * size entries" (distinct_moduli () = [5])
-  val _ = SmtPointerTable.insert first (List.nth (many, 10)) 0
-  val _ = check "growth on the 11th insert" (distinct_moduli () = [5, 11])
-  val _ = moduli := []
-  val capped : int SmtPointerTable.table = SmtPointerTable.new
-    {hint = spy, initial = 5, ceiling = 5}
-  val _ = List.app (fn (i, k) => SmtPointerTable.insert capped k i)
-    (ListPair.zip (List.tabulate (300, fn i => i), many))
-  val _ = check "ceiling stops growth" (List.all (fn m => m = 5) (!moduli))
+    {hint = spy, initial = 5, plateau = Array.maxLen}
+  val _ = fill first 0 10
+  val _ = check "no growth at 2 * size entries" (bucket_of first 0 = 2)
+  val _ = fill first 10 11
+  val _ = check "growth on the 11th insert" (bucket_of first 0 = 1)
+  val grow : int SmtPointerTable.table = SmtPointerTable.new
+    {hint = spy, initial = 5, plateau = Array.maxLen}
+  val _ = hinted := 0
+  val _ = fill grow 0 190
+  val _ = check "95 buckets at 190 entries" (!hinted = 190 andalso
+    bucket_of grow 0 = 2)
+  val _ = hinted := 0
+  val _ = fill grow 190 300
+  val _ = check "growth keeps keys and codes" (!hinted = 110 andalso
+    bucket_of grow 0 = 2 andalso bucket_of grow 109 = 1 andalso
+    all_found grow 300)
+  (* The growth from 11 stops at the 20-bucket plateau. *)
+  val below : int SmtPointerTable.table = SmtPointerTable.new
+    {hint = spy, initial = 5, plateau = 20}
+  val _ = fill below 0 41
+  val _ = check "growth stops at the plateau" (bucket_of below 0 = 3)
+  (* 576 entries fill the plateau at 192 per bucket. The next insert
+     grows to 2047 buckets, two sizes past 511, using the stored codes. *)
+  val plateau : int SmtPointerTable.table = SmtPointerTable.new
+    {hint = spy, initial = 3, plateau = 3}
+  val _ = hinted := 0
+  val _ = fill plateau 0 576
+  val _ = check "no growth at 192 entries per bucket"
+    (!hinted = 576 andalso bucket_of plateau 0 = 192)
+  val _ = hinted := 0
+  val _ = fill plateau 576 577
+  val _ = check "growth past the plateau" (!hinted = 1 andalso
+    bucket_of plateau 0 = 1 andalso bucket_of plateau 2047 = 1 andalso
+    all_found plateau 577)
+  val _ = fill plateau 577 4094
+  val _ = check "two per bucket past the plateau" (bucket_of plateau 0 = 2)
+  val _ = fill plateau 4094 4095
+  val _ = check "growth at two per bucket past the plateau"
+    (bucket_of plateau 0 = 1 andalso bucket_of plateau 8191 = 1 andalso
+     all_found plateau 4095)
   (* newest first for a repeated key, across growth *)
+  val many = List.tabulate (300, fresh)
   val newest : int SmtPointerTable.table = SmtPointerTable.new
-    {hint = constant, initial = 3, ceiling = 1000}
+    {hint = constant, initial = 3, plateau = Array.maxLen}
   val key = fresh 1000
   val _ = SmtPointerTable.insert newest key 1
   val _ = List.app (fn k => SmtPointerTable.insert newest k 0) many
@@ -40377,94 +40417,132 @@ let
   val _ = check "newest across growth" (SmtPointerTable.lookup newest key
     = SOME 2)
   val repeated : int SmtPointerTable.table = SmtPointerTable.new
-    {hint = SmtReplayImport.pointer_bucket 2, initial = 3, ceiling = 8191}
+    {hint = SmtReplayImport.pointer_code 2, initial = 3, plateau = Array.maxLen}
   val _ = List.app (fn n => SmtPointerTable.insert repeated key n)
     (List.tabulate (50, fn n => n))
   val _ = check "repeated key newest" (SmtPointerTable.lookup repeated key
     = SOME 49)
   (* clear empties but does not shrink *)
-  val _ = moduli := []
   val _ = SmtPointerTable.clear grow
   val _ = check "cleared size" (SmtPointerTable.size grow = 0)
-  val _ = check "cleared miss" (List.all (fn k =>
-    SmtPointerTable.lookup grow k = NONE) many)
-  val grown_buckets = List.hd (!moduli)
-  val _ = check "clear keeps size" (grown_buckets = buckets_seen ()
-    andalso grown_buckets > 5)
-  val _ = SmtPointerTable.insert grow x 7
-  val _ = check "usable after clear" (SmtPointerTable.lookup grow x = SOME 7)
+  val _ = check "cleared miss" (List.all (fn i =>
+    SmtPointerTable.lookup grow (pt i) = NONE) (List.tabulate (300,
+      fn i => i)))
+  (* 191 buckets: codes 0 and 191 share one, 95 has its own *)
+  val _ = List.app (fn i => SmtPointerTable.insert grow (pt i) i)
+    [0, 95, 191]
+  val _ = check "clear keeps size" (bucket_of grow 0 = 2 andalso
+    bucket_of grow 95 = 1)
+  val _ = check "usable after clear"
+    (SmtPointerTable.lookup grow (pt 95) = SOME 95)
   (* one bucket is a list: no hint through 64 keys, whichever operation
-     adds them; the 65th grows it once, to 63 buckets *)
-  val keys65 = List.take (many, 65)
+     adds them; the 65th hints each listed key once, into 63 buckets *)
   fun listed add =
     let
-      val _ = moduli := []
-      val table = SmtPointerTable.new {hint = spy, initial = 1, ceiling = 999}
-      val _ = List.app (add table) (List.take (keys65, 64))
-      val _ = List.app (ignore o SmtPointerTable.lookup table)
-        (List.take (keys65, 64))
-      val unhinted = null (!moduli)
-      val _ = add table (List.nth (keys65, 64))
+      val table = SmtPointerTable.new
+        {hint = spy, initial = 1, plateau = Array.maxLen}
+      val _ = hinted := 0
+      val _ = List.app (fn i => add table (pt i)) (List.tabulate (64,
+        fn i => i))
+      val _ = List.app (fn i => ignore (SmtPointerTable.lookup table (pt i)))
+        (List.tabulate (64, fn i => i))
+      val unhinted = !hinted = 0
+      val _ = add table (pt 64)
     in
-      unhinted andalso distinct_moduli () = [63] andalso
-      List.all (isSome o SmtPointerTable.lookup table) keys65
+      unhinted andalso !hinted = 65 andalso bucket_of table 0 = 2 andalso
+      bucket_of table 2 = 1
     end
   val _ = check "list insert" (listed (fn t => fn k =>
     SmtPointerTable.insert t k 0))
   val _ = check "list mark" (listed (fn t => ignore o SmtPointerTable.mark t))
   val _ = check "list remember" (listed (fn t =>
     ignore o SmtPointerTable.remember t (fn _ => 0)))
-  val _ = moduli := []
+  (* from the list's 63 buckets, growth past 126 entries to 127 *)
   val later : int SmtPointerTable.table = SmtPointerTable.new
-    {hint = spy, initial = 1, ceiling = 200}
-  val _ = List.app (fn (i, k) => SmtPointerTable.insert later k i)
-    (ListPair.zip (List.tabulate (300, fn i => i), many))
-  val _ = check "list then growth rule"
-    (distinct_moduli () = [63, 127, 200])
-  val _ = check "list growth keeps keys" (List.all (fn (i, k) =>
-    SmtPointerTable.lookup later k = SOME i)
-    (ListPair.zip (List.tabulate (300, fn i => i), many)))
+    {hint = spy, initial = 1, plateau = Array.maxLen}
+  val _ = fill later 0 126
+  val _ = check "63 buckets at 126 entries" (bucket_of later 0 = 2)
+  val _ = fill later 126 127
+  val _ = check "list then growth rule" (bucket_of later 0 = 1 andalso
+    bucket_of later 127 = 1)
+  val _ = fill later 127 300
+  val _ = check "list growth keeps keys" (all_found later 300)
   (* remember: a list keeps every key; a hinted bucket of 8 restarts *)
   val calls = ref 0
   fun counted _ = (calls := !calls + 1; 0)
   val kept : int SmtPointerTable.table = SmtPointerTable.new
-    {hint = spy, initial = 1, ceiling = 999}
+    {hint = spy, initial = 1, plateau = Array.maxLen}
   val _ = List.app (ignore o SmtPointerTable.remember kept counted)
     (List.take (many, 64) @ List.take (many, 64))
   val _ = check "list remembers every key" (!calls = 64)
   val _ = calls := 0
   val full : int SmtPointerTable.table = SmtPointerTable.new
-    {hint = constant, initial = 4, ceiling = 4}
+    {hint = constant, initial = 4, plateau = 4}
   val _ = List.app (ignore o SmtPointerTable.remember full counted)
     (List.take (many, 8) @ List.take (many, 8))
   val _ = check "bucket of 8 kept" (!calls = 8)
   val _ = SmtPointerTable.remember full counted (List.nth (many, 8))
   val _ = check "full bucket restarts" (!calls = 9 andalso
+    SmtPointerTable.size full = 1 andalso
     SmtPointerTable.lookup full (hd many) = NONE andalso
     SmtPointerTable.lookup full (List.nth (many, 8)) = SOME 0)
-  (* memo: compute once; a compute that grows the table is still stored
-     where lookup finds it (the hint never gives the stale slot 0) *)
+  val mixed : int SmtPointerTable.table = SmtPointerTable.new
+    {hint = spy, initial = 4, plateau = 4}
+  val _ = fill mixed 1 2
+  val _ = List.app (fn i => SmtPointerTable.insert mixed (pt (4 * i)) i)
+    (List.tabulate (11, fn i => i))
+  val _ = SmtPointerTable.remember mixed counted (pt 44)
+  val _ = check "eviction deducts each binding in the bucket"
+    (SmtPointerTable.size mixed = 2 andalso
+     SmtPointerTable.lookup mixed (pt 0) = NONE andalso
+     SmtPointerTable.lookup mixed (pt 1) = SOME 1 andalso
+     SmtPointerTable.lookup mixed (pt 44) = SOME 0)
+  (* Nine keys repeatedly fill and replace one bucket. The retained load
+     stays below the plateau's exit even after 1024 misses. *)
+  val churn : int SmtPointerTable.table = SmtPointerTable.new
+    {hint = spy, initial = 3, plateau = 3}
+  val _ = calls := 0
+  val _ = List.app (fn i => ignore
+    (SmtPointerTable.remember churn counted (pt (3 * (i mod 9)))))
+    (List.tabulate (1024, fn i => i))
+  val _ = check "eviction churn keeps the plateau"
+    (!calls = 1024 andalso SmtPointerTable.size churn = 8 andalso
+     bucket_of churn 30000 = 8)
+  (* memo: compute once; a compute that grows the table out of its list
+     stores the key where lookup finds it (its code is not the list's 0) *)
   val _ = calls := 0
   val last : int SmtPointerTable.table = SmtPointerTable.new
-    {hint = fn size => fn _ => size - 1, initial = 1, ceiling = 999}
+    {hint = fn _ => 0w62, initial = 1, plateau = Array.maxLen}
   val memo_key = fresh 2000
   fun compute () =
     (calls := !calls + 1;
-     List.app (fn k => SmtPointerTable.insert last k 0) keys65; 7)
+     List.app (fn k => SmtPointerTable.insert last k 0) (List.take (many, 65));
+     7)
   val _ = check "memo computes"
     (SmtPointerTable.memo last memo_key compute = 7)
   val _ = check "memo stored across growth"
     (SmtPointerTable.lookup last memo_key = SOME 7)
   val _ = check "memo computes once"
     (SmtPointerTable.memo last memo_key compute = 7 andalso !calls = 1)
+  (* A memoized computation that grows a hinted table can reuse the code
+     it already paid for. Code 10 moves from bucket 0 to bucket 10. *)
+  val moving : int SmtPointerTable.table = SmtPointerTable.new
+    {hint = spy, initial = 5, plateau = Array.maxLen}
+  val _ = fill moving 0 10
+  val _ = hinted := 0
+  fun grow_inside () = (fill moving 11 12; 17)
+  val _ = check "memo reuses hint across array growth"
+    (SmtPointerTable.memo moving (pt 10) grow_inside = 17 andalso
+     !hinted = 2 andalso SmtPointerTable.lookup moving (pt 10) = SOME 17)
   (* memo_with: pairs equal by both pointers, hinted by the first *)
   val (a, b) = (fresh 3000, fresh 3001)
   val b' = fresh 3001
   fun same ((a, b), (c, d)) =
     Portable.pointer_eq (a, c) andalso Portable.pointer_eq (b, d)
   val pairs : (term * term, int) SmtPointerTable.keyed_table =
-    SmtPointerTable.new {hint = fn size => fn (a, _) =>
-      SmtReplayImport.pointer_bucket 2 size a, initial = 7, ceiling = 99}
+    SmtPointerTable.new {hint = fn (a, _) =>
+      SmtReplayImport.pointer_code 2 a, initial = 7,
+      plateau = Array.maxLen}
   fun pair key value =
     SmtPointerTable.memo_with same pairs key (fn () => value)
   val _ = check "memo_with" (pair (a, b) 1 = 1 andalso pair (a, b') 2 = 2

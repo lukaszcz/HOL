@@ -64,7 +64,7 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtReplayCanon"
 
   fun new_pointer_table () = SmtPointerTable.new
-    {hint = SmtResource.pointer_bucket, initial = 31, ceiling = 4093}
+    {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
 
   (* Whether tm applies ediv or emod to two arguments: the trigger of the
      ground-total pass, which reduces children before their parent, so a

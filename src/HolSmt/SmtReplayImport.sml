@@ -74,11 +74,8 @@ struct
      without constructing observer calls at every metadata instruction.
      Keep the paid programme above literal: its debits and first refusals
      are part of the resource contract. Neither route establishes equality. *)
-  fun pointer_bucket depth modulus root =
+  fun pointer_code depth root =
     let
-      val _ = if modulus > 0 then () else
-        raise Feedback.mk_HOL_ERR "SmtReplayImport" "pointer_bucket"
-          "nonpositive bucket count"
       fun head term =
         if Term.is_var term then
           CharVector.foldl
@@ -118,8 +115,13 @@ struct
                 fun mix code = Word.+ (prefix,Word.* (0w17,code))
               in (mix left,mix right) end
       val (left,right) = samples (Int.max (0,depth)) root
-      val hash = Word.+ (Word.* (0w37,left),right)
-    in Word.toInt (Word.mod (hash,Word.fromInt modulus)) end
+    in Word.+ (Word.* (0w37,left),right) end
+  fun pointer_bucket depth modulus root =
+    if modulus > 0 then
+      Word.toInt (Word.mod (pointer_code depth root,Word.fromInt modulus))
+    else
+      raise Feedback.mk_HOL_ERR "SmtReplayImport" "pointer_bucket"
+        "nonpositive bucket count"
 
   datatype traversal = Dag | Tree
   datatype free_variable_query = Collect

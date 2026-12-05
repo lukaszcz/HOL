@@ -1986,7 +1986,8 @@ local
     let
       val uncached = ref 32
       val cache = Portable.HOLSusp.delay (fn () => SmtPointerTable.new
-        {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093})
+        {hint = SmtReplayImport.pointer_code 4, initial = 31,
+         plateau = 4093})
       fun compound tm = Term.is_comb tm orelse Term.is_abs tm
       (* Skip ordinary application spines so recursive walks of them stay
          tail recursive. Shared branches have two compound children. *)
@@ -7019,7 +7020,8 @@ local
           (* The selected backends and evidence are fixed for this traversal.
              Cache only exact input subterms, including opened binder bodies. *)
           val rewritten = SmtPointerTable.new
-            {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093}
+            {hint = SmtReplayImport.pointer_code 4, initial = 31,
+             plateau = 4093}
           fun replace_finite tm =
             case SmtPointerTable.lookup rewritten tm of
               SOME result => result
@@ -8841,7 +8843,8 @@ in
     else let
       (* Retain sharing across roots, including repeated unary spines. *)
       val seen = SmtPointerTable.new
-        {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093}
+        {hint = SmtReplayImport.pointer_code 4, initial = 31,
+         plateau = 4093}
       fun visit [] = ()
         | visit (term :: pending) =
             if Term.is_comb term then

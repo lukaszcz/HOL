@@ -291,8 +291,11 @@ struct
   (* Pointer-cache indexing must distinguish broad, homogeneous application
      DAGs without unfolding their trees.  Two bounded operand paths reach
      beyond the identical operator prefixes of curried applications.  This
-     is only an index hint: every hit is resolved by exact pointer equality. *)
-  val pointer_bucket = SmtReplayImport.pointer_bucket 16
+     is only an index hint: every hit is resolved by exact pointer equality.
+     Tables store the code. Private bucket arrays use its reduction. *)
+  val pointer_depth = 16
+  val pointer_code = SmtReplayImport.pointer_code pointer_depth
+  val pointer_bucket = SmtReplayImport.pointer_bucket pointer_depth
 
   (* Repeated primitive types should not migrate to the cold end of a
      type-admission cache as independently allocated types are discovered.
@@ -758,7 +761,7 @@ struct
   fun bounded_graph_digest limit root =
     let
       val ids = SmtPointerTable.new
-        {hint = pointer_bucket, initial = 31, ceiling = 4093}
+        {hint = pointer_code, initial = 31, plateau = 4093}
       val next_id = ref 0
       val entries = ref ([] : string list)
       fun label term =

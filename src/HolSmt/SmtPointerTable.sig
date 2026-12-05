@@ -5,14 +5,20 @@ sig
   type ('key, 'a) keyed_table
   type 'a table = (Term.term, 'a) keyed_table
 
-  (* [hint modulus key] selects a bucket in [0, modulus).  It only places
-     keys: lookups compare by physical identity (or [memo_with]'s
-     equality), so the hint supplies no equality or proof fact.  The table
-     starts with [initial] buckets and doubles (plus one) when entries
-     exceed twice the bucket count, never beyond [ceiling] buckets.  A
-     table of one bucket is a list, never hinted, until it holds more than
-     64 keys; it then grows to the first such size that holds them. *)
-  val new : {hint : int -> 'key -> int, initial : int, ceiling : int}
+  (* [hint key] is a code that places [key] in the bucket the code selects
+     modulo the bucket count.  It only places keys: lookups compare by
+     physical identity (or [memo_with]'s equality), so the hint supplies
+     no equality or proof fact.  Entries keep their codes, so the table
+     grows without hinting again.  It starts with [initial] buckets and,
+     when entries exceed twice the bucket count, grows to the first of
+     2n+1, 2(2n+1)+1, ... buckets that holds them two a bucket, up to
+     [plateau]. It leaves the plateau when entries exceed 192 per bucket,
+     growing two sizes past the first that holds them two a bucket. After
+     that it grows two sizes whenever entries exceed twice the bucket
+     count. With [plateau = Array.maxLen], it follows the growth before
+     the plateau up to the array's capacity. A table of one bucket is a
+     list and first hints its keys when the 65th insertion grows it. *)
+  val new : {hint : 'key -> word, initial : int, plateau : int}
             -> ('key, 'a) keyed_table
   (* The most recent binding of [term] in an association list, by physical
      identity.  Shared with callers that keep small pointer-keyed lists. *)
@@ -38,7 +44,7 @@ sig
      the hint) instead of physical identity. *)
   val memo_with : ('key * 'key -> bool) -> ('key, 'a) keyed_table -> 'key ->
                   (unit -> 'a) -> 'a
-  (* Number of insertions since creation or the last [clear]. *)
+  (* Number of bindings currently retained, including duplicates. *)
   val size : ('key, 'a) keyed_table -> int
   (* [shared_enough start children same roots]: whether the graph below
      [roots], with nodes identified by [same], is shared enough for an
