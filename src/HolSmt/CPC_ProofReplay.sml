@@ -4464,6 +4464,151 @@ local
          else [])
       {hint = SmtResource.pointer_code, same = Portable.pointer_eq} terms
 
+  (* A duplicated COND layer contributes at least five nodes besides
+     the two copies of its child. Check the first unfolded-size cutoff
+     without walking a tree or building a sharing table. *)
+  fun large_conditional_divisor term =
+    let
+      fun large bound term =
+        bound <= 1 orelse
+        let val (_, left, right) = boolSyntax.dest_cond term
+        in Portable.pointer_eq (left, right) andalso
+           large ((bound - 4) div 2) left
+        end handle Feedback.HOL_ERR _ => false
+    in large (16 * 16 + 1) term end
+
+  local
+    open Thm boolSyntax
+
+    (* Use the actual registered theorem, with the three premise shapes
+       checked once. Its six independent variables are instantiated
+       together after the contextual conversions. Successive GEN/SPEC
+       of the opened rule would repeatedly rebuild the matched terms. *)
+    val conditional_rule = List.find (fn rule =>
+        let
+          val (_,body) = strip_forall (concl rule)
+          val (_,tail) = dest_imp body
+          val (_,tail) = dest_imp tail
+          val (_,result) = dest_imp tail
+        in is_cond (lhs result) end handle Feedback.HOL_ERR _ => false)
+      (#congs (simpLib.dest_ssfrag boolSimps.CONG_ss))
+
+    fun one_instantiation rule =
+      let
+        fun bind redex residue = {redex = redex, residue = residue}
+        val template = INST_TYPE [bind Type.alpha intSyntax.int_ty]
+          (Drule.GSPEC (Drule.GEN_ALL rule))
+        val (guard_eq, tail) = dest_imp (concl template)
+        val (left_imp, tail) = dest_imp tail
+        val (right_imp, result) = dest_imp tail
+        val (old, next) = dest_eq result
+        val (g,l,r) = dest_cond old
+        val (g',l',r') = dest_cond next
+        val vars = [g,l,r,g',l',r']
+        val valid = null (hyp template) andalso List.all Term.is_var vars
+          andalso HOLset.numItems (HOLset.fromList Term.compare vars) = 6
+          andalso Term.aconv guard_eq (mk_eq (g,g'))
+          andalso Term.aconv left_imp (mk_imp (g',mk_eq (l,l')))
+          andalso Term.aconv right_imp (mk_imp (mk_neg g',mk_eq (r,r')))
+        fun assemble depther (guard,left,right) =
+          let
+            fun evaluate assms t =
+              let val oper = Term.rator (Term.rator (mk_eq (t,t))) in
+                (depther (assms,oper) t, true)
+                handle Feedback.HOL_ERR _ => (REFL t,false)
+              end
+            val (guard_th, guard_changed) = evaluate [] guard
+            val guard' = rhs (concl guard_th)
+            val negative = mk_neg guard'
+            val (left_th,left_changed) = evaluate [ASSUME guard'] left
+            val negative_th = ASSUME negative
+            val right_context = Conv.CONV_RULE
+              (depther ([],equality)) negative_th
+              handle Feedback.HOL_ERR _ => negative_th
+            val (right_th,right_changed) = evaluate [right_context] right
+          in
+            if guard_changed orelse left_changed orelse right_changed then
+              let
+                val opened = INST [bind g guard, bind l left, bind r right,
+                  bind g' guard', bind l' (rhs (concl left_th)),
+                  bind r' (rhs (concl right_th))] template
+              in
+                MP (MP (MP opened guard_th) (DISCH guard' left_th))
+                  (DISCH negative right_th)
+              end
+            else raise Conv.UNCHANGED
+          end
+        fun replace (old : Opening.congproc) relation =
+          let val original = old relation in
+            fn (args as {depther,...}) => fn term =>
+              case Lib.total dest_cond term of
+                SOME (parts as (_,left,_)) =>
+                  if Type.compare (Term.type_of left,intSyntax.int_ty) = EQUAL
+                  then assemble depther parts
+                  else original args term
+              | NONE => original args term
+          end
+      in if valid then SOME (rule,replace) else NONE end
+      handle Feedback.HOL_ERR _ => NONE
+
+    val conditional = Option.mapPartial one_instantiation conditional_rule
+
+    fun extra_equality (preorder as Travrules.PREORDER (rel,_,_)) =
+      Term.same_const rel equality andalso
+      not (Portable.pointer_eq (preorder,Travrules.EQ_preorder))
+
+    fun relsimp_equality ({refl,...} : simpLib.relsimpdata) =
+      let val (_,body) = strip_forall (concl refl)
+      in Term.same_const (Term.rator (Term.rator body)) equality end
+  in
+    (* Native traversal orders congruences from the newest simpset
+       fragment to the oldest, then its default equality congruence.
+       Deletions affect the rewrite net, and weakeners add procedures
+       to the separate weakening list. Keep the actual procedures in
+       order and replace only the registered conditional. *)
+    fun q3_conditional_conv ss rules =
+      case conditional of
+        NONE => NONE
+      | SOME (rule,replace) =>
+          let
+            val {history,...} = simpLib.dest_simpset ss
+            val {rewriters,dprocs,relation,travrules,limit} =
+              simpLib.traversedata_for_ss ss
+            val Travrules.TRAVRULES {relations,congprocs,weakenprocs} =
+              travrules
+            fun sources [] = []
+              | sources (simpLib.ADDFRAG fragment :: rest) =
+                  let val {congs,relsimps,...} = simpLib.dest_ssfrag fragment
+                  in
+                    if List.exists relsimp_equality relsimps then
+                      raise ERR "q3_conditional_conv" "custom equality preorder"
+                    else congs @ sources rest
+                  end
+              | sources (simpLib.ADDWEAKENER (rels,_,_) :: rest) =
+                  if List.exists extra_equality rels then
+                    raise ERR "q3_conditional_conv" "custom equality preorder"
+                  else sources rest
+              | sources (_ :: rest) = sources rest
+            fun corresponding installed [] [base] =
+                  if installed then SOME [base] else NONE
+              | corresponding installed (source::rest) (proc::tail) =
+                  if Portable.pointer_eq (source,rule) then
+                    Option.map (fn procs => replace proc :: procs)
+                      (corresponding true rest tail)
+                  else Option.map (fn procs => proc :: procs)
+                    (corresponding installed rest tail)
+              | corresponding _ _ _ = NONE
+            fun traverse congprocs = Conv.TRY_CONV (Traverse.TRAVERSE
+              {rewriters=rewriters,dprocs=dprocs,relation=relation,limit=limit,
+               travrules=Travrules.TRAVRULES
+                 {relations=relations,congprocs=congprocs,
+                  weakenprocs=weakenprocs}} rules)
+          in
+            Option.map traverse
+              (corresponding false (sources (rev history)) congprocs)
+          end handle Feedback.HOL_ERR _ => NONE
+  end
+
   (* [~(n = 0), n int_divides t] |- smt_emod_total t n = 0, with fewer
      hypotheses where the simplifier decides the divisibility *)
   fun divisible_elim n t =
@@ -4473,13 +4618,19 @@ local
       val divisible = intSyntax.mk_divides (n, t)
       val total_eq = Thm.MP (Library.law_specl emod_total_eq_law [t, n])
         (Thm.ASSUME guard)
+      val ss = bossLib.srw_ss ()
+      val rules = [integerTheory.EMOD_DEF, integerTheory.INT_ABS]
+      val simp =
+        case if large_conditional_divisor n then q3_conditional_conv ss rules
+             else NONE of
+          SOME conv => Tactic.CONV_TAC conv
+        | NONE => bossLib.SIMP_TAC ss rules
       val remainder_zero = Tactical.TAC_PROOF
         (([guard, divisible],
           boolSyntax.mk_eq
             (SmtLib_Theories.mk_int_emod (t, n), intSyntax.zero_tm)),
          Tactical.THEN
-           (bossLib.SIMP_TAC (bossLib.srw_ss())
-              [integerTheory.EMOD_DEF, integerTheory.INT_ABS],
+           (simp,
             Tactical.THEN (Tactic.COND_CASES_TAC,
               metisLib.METIS_TAC
                 [integerTheory.INT_DIVIDES_MOD0,

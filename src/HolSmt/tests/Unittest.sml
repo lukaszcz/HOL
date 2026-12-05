@@ -31479,6 +31479,66 @@ in
     [guard,intSyntax.mk_divides (divisor,value)]
 end
 
+fun cpc_shared_divisible_native_success () =
+let
+  fun divisor i = "@divisor" ^ Int.toString i
+  fun parse depth =
+    let
+      val defs = List.tabulate (depth, fn i =>
+        "(define " ^ divisor (i + 1) ^ " () (ite p " ^ divisor i ^ " " ^
+        divisor i ^ "))")
+      val n = divisor depth
+    in
+      parse_cpc_proof_string
+        ("((declare-const p Bool)(define " ^ divisor 0 ^ " () 2)" ^
+         String.concat defs ^
+         "(step @root (= (mod_total 6 " ^ n ^ ") 0)" ^
+         " :rule arith-divisible-elim :args (" ^ n ^ " 6)))")
+    end
+  fun check label proof =
+    let
+      val [CPC_Proof.STEP {args = divisor_arg :: _,
+                           conclusion = SOME target,...}] =
+        CPC_Proof.proof_commands proof
+      val guard = boolSyntax.mk_neg (boolSyntax.mk_eq
+        (#term divisor_arg,intSyntax.zero_tm))
+      val theorem = within_mutator_seconds 2
+        CPC_ProofReplay.replay_root_for_test proof
+    in
+      assert_concl_alpha (label,theorem,#term target);
+      assert (HOLset.equal (Thm.hypset theorem,
+          HOLset.singleton Term.compare guard),
+        label ^ " changed the divisor hypothesis");
+      check_oracle_tags label theorem;
+      Tag.dep_of (Thm.tag theorem)
+    end
+  val deep = parse 20
+  val shallow = check "literal divisor with one conditional" (parse 1)
+  val standard = check "literal divisor with twenty conditionals" deep
+  val _ = assert (Dep.thydepl_of shallow = Dep.thydepl_of standard,
+    "shared divisor changed the native proof dependencies")
+  val p = Term.mk_var ("p",Type.bool)
+  val two = intSyntax.term_of_int (Arbint.fromInt 2)
+  fun nested 0 = two
+    | nested d =
+        let val child = nested (d - 1)
+        in boolSyntax.mk_cond (p,child,child) end
+  val custom = Theory.save_thm ("cpc_shared_divisible_nested_divisor",
+    prove (boolSyntax.mk_forall (p,boolSyntax.mk_eq (nested 3,two)),simp []))
+  val wanted = Dep.depid_of (Tag.dep_of (Thm.tag custom))
+  val modified = BasicProvers.with_simpset_updates
+    (fn ss => simpLib.++ (ss,simpLib.rewrites [custom]))
+    (check "shared literal divisor with a custom rewrite") deep
+  val _ = assert (List.exists
+    (fn dep => Dep.depid_compare (dep,wanted) = EQUAL)
+    (Dep.depidl_of modified),
+    "shared divisor skipped an active custom rewrite")
+  val restored = check "shared literal divisor with restored simpset" deep
+in
+  assert (Dep.thydepl_of restored = Dep.thydepl_of standard,
+    "custom divisor rewrite persisted after restoration")
+end
+
 fun arithmetic_shared_conditional_abstraction_success () =
 let
   val atom = ``if p then (x:int) else -x``
@@ -40834,11 +40894,8 @@ in
     "definition rewrite unshared its result")
 end
 
-(* An unused binder over a deeply shared right side.  The binder body is
-   a tree (the kernel's mk_abs rebuilds it), but the right side is one
-   shared object: the step is an instance of FORALL_SIMP or EXISTS_SIMP
-   that compares the body with it once, not a simplification of the tree.
-   Shapes the law does not cover keep the simplifier route. *)
+(* The native simplifier's dependencies survive both a shared variable
+   application and a constant under an unused binder. *)
 fun z3_elim_unused_shared_operand () =
 let
   val depth = 18
@@ -40854,26 +40911,47 @@ let
       ("(" ^ declarations ^ "(proof (let ((a0 eu_x)) " ^ lets ^ step ^
        closing ^ ")))")
   val top = "a" ^ Int.toString depth
-  fun check (label, quantifier) =
+  fun parsed_target quantifier body =
     let
       val proof = parse ("(elim-unused (= (" ^ quantifier ^
-        " ((v Int)) (eu_p " ^ top ^ ")) (eu_p " ^ top ^ ")))")
-      val expected =
-        case Redblackmap.peek (Z3_Proof.proof_steps proof, 0) of
+        " ((v Int)) " ^ body ^ ") " ^ body ^ "))")
+      val target = case Redblackmap.peek (Z3_Proof.proof_steps proof, 0) of
           SOME (Z3_Proof.ELIM_UNUSED conclusion) => conclusion
-        | _ => die ("FAIL: " ^ label ^ " did not parse to elim-unused")
+        | _ => die "unused-binder fixture did not parse to elim-unused"
+    in (proof,target) end
+  fun dependencies theorem =
+    Dep.thydepl_of (Tag.dep_of (Thm.tag theorem))
+  fun check (label, quantifier) =
+    let
+      val (proof,target) = parsed_target quantifier ("(eu_p " ^ top ^ ")")
+      val (_, shallow) = parsed_target quantifier "(eu_p (eu_f eu_x eu_x))"
+      val legacy = simpLib.SIMP_PROVE boolSimps.bool_ss [] shallow
       val theorem =
         within_mutator_seconds 1 Z3_ProofReplay.replay_root_for_test proof
         handle Timeout.TIMEOUT _ =>
           die ("FAIL: " ^ label ^ " simplified the binder body as a tree")
     in
-      assert_concl_alpha (label, theorem, expected);
-      assert (List.null (Thm.hyp theorem),
-        label ^ " retained unexpected hypotheses");
+      assert_concl_alpha (label, theorem, target);
+      assert_no_hyps (label, theorem);
+      assert (dependencies theorem = dependencies legacy,
+        label ^ " changed the simplifier dependencies");
       check_oracle_tags label theorem
+    end
+  fun check_constant (quantifier, constant) =
+    let
+      val (proof,target) = parsed_target quantifier constant
+      val theorem = Z3_ProofReplay.replay_root_for_test proof
+      val legacy = simpLib.SIMP_PROVE boolSimps.bool_ss [] target
+    in
+      assert_concl_alpha ("constant unused binder", theorem, target);
+      assert (dependencies theorem = dependencies legacy,
+        "constant unused binder changed the simplifier dependencies")
     end
   val _ = check ("shared unused forall", "forall")
   val _ = check ("shared unused exists", "exists")
+  val _ = List.app check_constant
+    [("forall","true"), ("forall","false"), ("exists","true"),
+     ("exists","false")]
   val two = parse_z3_proof_string "4.15.3"
     ("(" ^ declarations ^ "(proof (elim-unused (= (forall ((v Int) " ^
      "(w Int)) (eu_p eu_x)) (eu_p eu_x)))))")
@@ -43019,6 +43097,8 @@ let
       cpc_shared_arith_geq_tighten_success),
     ("cpc_shared_divisible_fallback_success",
       cpc_shared_divisible_fallback_success),
+    ("cpc_shared_divisible_native_success",
+      cpc_shared_divisible_native_success),
     ("arithmetic_shared_conditional_abstraction_success",
       arithmetic_shared_conditional_abstraction_success),
     ("cpc_arithmetic_eliminated_cast_success",

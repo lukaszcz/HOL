@@ -5783,32 +5783,62 @@ local
     end)
       (fn () => (state, def_axiom_case_split t)))))))
 
-  (* [(Q x. p) = p] for one unused binder Q is FORALL_SIMP or EXISTS_SIMP
-     at its right side.  SPEC inserts that side by pointer, so the step
-     compares the binder body with it once instead of simplifying the tree
-     that the binder made of it. *)
+  (* With only variable applications in the operand, bool_ss has no
+     rewrites inside it. Prove the same quantified equality over a Boolean
+     variable and instantiate that proof without simplifying the body. *)
+  val unused_binder_schemas = ThreadCell.new (fn () =>
+    (simpLib.SIMP_PROVE boolSimps.bool_ss [] ``(!v:'a. p) = p``,
+     simpLib.SIMP_PROVE boolSimps.bool_ss [] ``(?v:'a. p) = p``))
+
+  fun variable_applications term =
+    let
+      val seen = SmtPointerTable.new
+        {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
+      fun visit term =
+        if Term.is_comb term then
+          SmtPointerTable.memo seen term (fn () =>
+            let val (operator, argument) = Term.dest_comb term in
+              visit operator andalso visit argument
+            end)
+        else Term.is_var term
+    in visit term end
+
   fun unused_binder_instance t =
     let
       val (left, right) = boolSyntax.dest_eq t
       val (binder, abstraction) = Term.dest_comb left
-      val law =
-        if Term.same_const binder boolSyntax.universal then
-          boolTheory.FORALL_SIMP
-        else if Term.same_const binder boolSyntax.existential then
-          boolTheory.EXISTS_SIMP
+      val (forall_schema, exists_schema) = !(unused_binder_schemas ())
+      val schema =
+        if Term.same_const binder boolSyntax.universal then forall_schema
+        else if Term.same_const binder boolSyntax.existential then exists_schema
         else raise ERR "unused_binder_instance" "not a quantifier"
       val bound = Lib.fst (Type.dom_rng (Term.type_of abstraction))
-      val instance =
-        Thm.SPEC right (Thm.INST_TYPE [Type.alpha |-> bound] law)
+      val schema = Thm.INST_TYPE [Type.alpha |-> bound] schema
+      val instance = Thm.INST [boolSyntax.rhs (Thm.concl schema) |-> right] schema
     in
       Thm.EQ_MP (Thm.ALPHA (Thm.concl instance) t) instance
     end
 
   (* Unused binders can occur beneath retained, used binders. *)
   fun z3_elim_unused (state, t) =
-    (state, unused_binder_instance t
-      handle Feedback.HOL_ERR _ =>
-        simpLib.SIMP_PROVE boolSimps.bool_ss [] t)
+    let
+      fun original () = simpLib.SIMP_PROVE boolSimps.bool_ss [] t
+      val large_variable_application =
+        (let
+           val right = boolSyntax.rhs t
+         in
+           Term.is_comb right andalso
+           let val (operator, argument) = Term.dest_comb right in
+             Term.is_var operator andalso Term.is_comb argument andalso
+             SmtResource.term_nodes_up_to 64 argument > 64 andalso
+             variable_applications argument
+           end
+         end handle Feedback.HOL_ERR _ => false)
+      val theorem =
+        if large_variable_application then
+          unused_binder_instance t handle Feedback.HOL_ERR _ => original ()
+        else original ()
+    in (state, theorem) end
     handle Conv.UNCHANGED =>
       raise ERR "z3_elim_unused" "unused-binder equality did not simplify"
 
