@@ -2897,8 +2897,9 @@ local
      than the bridge between the neighboring equality endpoints.  Recognize
      such identities with a deliberately bounded kernel proof, so TRANS does
      not have to normalize an increasingly shared Boolean context merely to
-     discover that the premise is logically neutral. *)
-  fun bounded_propositional_proof goal =
+     discover that the premise is logically neutral.  [on_bound] runs
+     before a refusal by a bound. *)
+  fun bounded_propositional_proof on_bound goal =
     let
       val node_limit = 256
       val atom_limit = 16
@@ -2907,13 +2908,15 @@ local
       fun add_atom term =
         if List.exists (fn saved => Term.aconv saved term) (!atoms) then ()
         else if List.length (!atoms) >= atom_limit then
-          raise ERR "trans" "propositional neutral atom bound exceeded"
+          (on_bound ();
+           raise ERR "trans" "propositional neutral atom bound exceeded")
         else atoms := term :: !atoms
       fun visit term =
         let
           val _ = nodes := !nodes + 1
           val _ = !nodes <= node_limit orelse
-            raise ERR "trans" "propositional neutral node bound exceeded"
+            (on_bound ();
+             raise ERR "trans" "propositional neutral node bound exceeded")
         in
           if Term.aconv term boolSyntax.T orelse
              Term.aconv term boolSyntax.F then ()
@@ -2939,13 +2942,14 @@ local
       val _ = visit goal
     in tautLib.TAUT_PROVE goal end
 
-  fun bounded_propositional_tautology theorem =
-    (ignore (bounded_propositional_proof (Thm.concl theorem)); true)
+  fun propositional_tautology propositional theorem =
+    (ignore (propositional (Thm.concl theorem)); true)
     handle Feedback.HOL_ERR _ => false
 
   (* Canonical Boolean bodies may permute a quantified clause.  Lift the
-     checked body equality so TRANS keeps the next certificate endpoint. *)
-  fun quantified_boolean_equality (left, right) =
+     checked body equality, proved by [propositional], so TRANS keeps the
+     next certificate endpoint. *)
+  fun quantified_boolean_equality_using propositional (left, right) =
     let
       (* Check before free-variable scans or substitutions touch the prefix. *)
       fun check_prefix remaining term =
@@ -2970,14 +2974,16 @@ local
             if boolSyntax.is_forall left_body andalso
                boolSyntax.is_forall right_body then
               prove (left_body, right_body)
-            else bounded_propositional_proof
-              (boolSyntax.mk_eq (left_body, right_body))
+            else propositional (boolSyntax.mk_eq (left_body, right_body))
         in
           Thm.AP_TERM (Term.rator left) (Thm.ABS variable body_equality)
         end
     in
       prove (left, right)
     end
+
+  val quantified_boolean_equality =
+    quantified_boolean_equality_using (bounded_propositional_proof ignore)
 
   fun replay_trans_with_provenance
       (premise_steps : replayed_step list) =
@@ -3073,7 +3079,9 @@ local
       | first :: rest => List.foldl compose first rest
     end
 
-  fun replay_canonical_trans_with_provenance strong_canon
+  (* [propositional] recognizes a logically neutral premise once the
+     canonical bridges fail. *)
+  fun replay_canonical_trans_using propositional strong_canon
       (premise_steps : replayed_step list) =
     let
       fun try work fallback =
@@ -3159,7 +3167,8 @@ local
                     if Term.aconv normalized_left normalized_right then
                       finish left_norm' right_norm'
                     else if rung = 0 then refine 1
-                    else case Lib.total quantified_boolean_equality
+                    else case Lib.total
+                        (quantified_boolean_equality_using propositional)
                         (normalized_left, normalized_right) of
                       SOME bridge =>
                         finish (Thm.TRANS left_norm' bridge) right_norm'
@@ -3190,9 +3199,9 @@ local
               "CPC(rung:canonical_trans/provenance-canonical)"
               (fn () => canonical_orientations ()
                 handle Feedback.HOL_ERR error =>
-                  if bounded_propositional_tautology accumulated then
+                  if propositional_tautology propositional accumulated then
                     (retain_support next accumulated, next_provenance)
-                  else if bounded_propositional_tautology next then
+                  else if propositional_tautology propositional next then
                     (retain_support accumulated next, accumulated_provenance)
                   else raise Feedback.HOL_ERR error) ()
         end
@@ -8324,9 +8333,12 @@ local
 
   (* Prove a shared Boolean circuit without expanding its unfolded tree.
      Every internal node receives a Tseitin variable; instantiation followed
-     by reflexivity discharges the exact defining equations. *)
-  fun prove_boolean_dag_tautology_with_leaf_conversion_using
-      chunk_depth prover stops leaf_conversion label goal =
+     by reflexivity discharges the exact defining equations.  A [Budgeted]
+     proof refuses past the direct SAT definition count and the bit-blast
+     step time, so its caller's next procedure runs; an [Unbudgeted] one is
+     a last attempt. *)
+  fun prove_boolean_dag_tautology_within
+      budget chunk_depth prover stops leaf_conversion label goal =
     let
       val bucket_count = boolean_dag_bucket_count
       fun bucket_index term = boolean_dag_term_hash 4 term
@@ -8344,9 +8356,11 @@ local
       val template =
         if List.null definitions then root
         else boolSyntax.mk_imp (definition_term, root)
-      val _ = List.length definitions <= 1200 orelse
+      val _ = budget = SmtResource.Unbudgeted orelse
+        List.length definitions <= 1200 orelse
         raise ERR "circuit" "Boolean circuit exceeds the direct SAT limit"
-      val law = SmtResource.with_bitblast_step_time label prover template
+      val law = SmtResource.with_step_budget budget "FloatingPoint" label
+        prover template
       val theorem = observed_inst substitutions law
       val result =
         if List.null definitions then theorem
@@ -8404,6 +8418,11 @@ local
       val exact = Thm.EQ_MP (align (Thm.concl result) goal) result
     in exact end
 
+  fun prove_boolean_dag_tautology_with_leaf_conversion_using
+      chunk_depth prover stops leaf_conversion label goal =
+    prove_boolean_dag_tautology_within SmtResource.Budgeted
+      chunk_depth prover stops leaf_conversion label goal
+
   fun prove_boolean_dag_tautology_with_leaf_conversion
       stops leaf_conversion label goal =
     prove_boolean_dag_tautology_with_leaf_conversion_using
@@ -8419,6 +8438,14 @@ local
 
   fun prove_boolean_dag_tautology label goal =
     prove_boolean_dag_tautology_stopping [] label goal
+
+  (* TRANS's last attempt at a logically neutral premise: the shared
+     circuit's SAT proof, unbounded.  A countermodel is a refusal. *)
+  fun propositional_circuit_proof goal =
+    prove_boolean_dag_tautology_within SmtResource.Unbudgeted NONE
+      HolSatLib.SAT_PROVE [] (fn _ => NONE) "cpc-trans-propositional" goal
+    handle HolSatLib.SAT_cex _ =>
+      raise ERR "trans" "premise is not a propositional tautology"
 
   fun xor_graph_tautology target =
     let
@@ -11886,7 +11913,7 @@ local
             profile "CPC(rung:trust/rdiv_zero_irrelevant)"
               irrelevant_zero_rewrite ()
         end
-      fun replay_set_direct () =
+      fun replay_set_direct budget =
         let
           val context =
             HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
@@ -11950,20 +11977,30 @@ local
                 Tactical.TAC_PROOF ((context, target),
                   bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) []))
               card_lower_bound
-          val thm = SmtResource.with_resource_step_time "Set" "contextual"
-            (fn () =>
-              (List.app (SmtResource.check_nodes "trust"
-                 SmtResource.term_nodes_up_to
-                 SmtResource.max_bitblast_term_nodes) (target :: context);
-               contextual ())) ()
+          val limit = SmtResource.max_bitblast_term_nodes
+          fun budgeted () =
+            if List.exists (fn term =>
+                SmtResource.term_nodes_up_to limit term > limit)
+                (target :: context) then NONE
+            else SOME (contextual ())
+          fun resumed () =
+            if List.exists (fn premise => Term.aconv premise target) context
+            then Thm.ASSUME target
+            else contextual ()
+          val proof =
+            case budget of
+              SmtResource.Unbudgeted => SOME (resumed ())
+            | SmtResource.Budgeted =>
+                Option.join (SmtResource.try_resource_step_time
+                  "Set" "contextual" budgeted ())
         in
-          List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-            thm prems
+          Option.map (fn thm =>
+            List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
+              thm prems) proof
         end
       fun replay_set () =
-        SmtResource.or_else
-          replay_set_direct
-          (fn () => SmtArrayProve.array_prove target)
+        SmtResource.budget_ladder replay_set_direct
+          [fn _ => SOME (SmtArrayProve.array_prove target)]
       fun unsupported_set () =
         raise ERR "trust"
           ("unsupported CPC Set step: rule=trust; theory=set; " ^
@@ -22791,45 +22828,51 @@ local
                        SOME result => result
                      | NONE =>
                     let
+                      (* Keep all existing fallbacks ahead of the retry. *)
+                      fun bounded_canonical direct_error =
+                        (replay_canonical_trans_using
+                           (bounded_propositional_proof
+                              SmtResource.budget_breached)
+                           strong_canon premise_steps
+                         handle Feedback.HOL_ERR canonical_error =>
+                           ((let
+                               val shared =
+                                 replay_shared_trans_result premise_steps
+                             in
+                               (result_theorem shared,
+                                result_provenance shared)
+                             end)
+                            handle Feedback.HOL_ERR shared_error =>
+                              (canonical_trans (),
+                               UnavailableProvenance
+                                 ("trans exact endpoint unavailable; " ^
+                                  "direct: " ^
+                                  Feedback.message_of direct_error ^
+                                  "; canonical: " ^
+                                  Feedback.message_of canonical_error ^
+                                  "; shared: " ^
+                                  Feedback.message_of shared_error ^
+                                  "; premises: " ^
+                                  String.concatWith "; "
+                                    (List.map (fn premise =>
+                                      Library.term_to_string
+                                        (Thm.concl
+                                          (step_theorem premise)) ^
+                                      " [" ^ provenance_shape
+                                        (step_provenance premise) ^ "]")
+                                      premise_steps)))))
                       val (theorem, provenance) =
-                        (trans_phase "direct" (fn () =>
-                           replay_trans_with_provenance premise_steps)
-                         handle Feedback.HOL_ERR direct_error =>
-                           let
-                             val canonical =
-                               replay_canonical_trans_with_provenance
-                                 strong_canon
-                                 premise_steps
-                           in
-                             canonical
-                           end
-                           handle Feedback.HOL_ERR canonical_error =>
-                             ((let
-                                 val shared =
-                                   replay_shared_trans_result premise_steps
-                               in
-                                 (result_theorem shared,
-                                  result_provenance shared)
-                               end)
-                              handle Feedback.HOL_ERR shared_error =>
-                                (canonical_trans (),
-                                 UnavailableProvenance
-                                   ("trans exact endpoint unavailable; " ^
-                                    "direct: " ^
-                                    Feedback.message_of direct_error ^
-                                    "; canonical: " ^
-                                    Feedback.message_of canonical_error ^
-                                    "; shared: " ^
-                                    Feedback.message_of shared_error ^
-                                    "; premises: " ^
-                                    String.concatWith "; "
-                                      (List.map (fn premise =>
-                                        Library.term_to_string
-                                          (Thm.concl
-                                            (step_theorem premise)) ^
-                                        " [" ^ provenance_shape
-                                          (step_provenance premise) ^ "]")
-                                        premise_steps)))))
+                        trans_phase "direct" (fn () =>
+                          replay_trans_with_provenance premise_steps)
+                        handle Feedback.HOL_ERR direct_error =>
+                          SmtResource.steering_rung_keep_error
+                            (fn () => case SmtResource.current_budget () of
+                               SmtResource.Budgeted =>
+                                 bounded_canonical direct_error
+                             | SmtResource.Unbudgeted =>
+                                 replay_canonical_trans_using
+                                   propositional_circuit_proof strong_canon
+                                   premise_steps)
                     in trans_phase "result" (fn () =>
                       exact_result provenance theorem) end)
                     )

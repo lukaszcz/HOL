@@ -933,6 +933,10 @@ struct
 
   datatype step_budget = Budgeted | Unbudgeted
 
+  fun with_step_budget Budgeted category case_id f x =
+        with_resource_step_time category case_id f x
+    | with_step_budget Unbudgeted _ _ f x = f x
+
   (* The procedures for one obligation, in order.  A rung answers SOME,
      declines with a HOL_ERR, or returns NONE when, run [Budgeted], it
      ended by its own budget.  Each rung runs [Budgeted] in its place;
@@ -974,6 +978,64 @@ struct
         [] => retry [(first, Breach)] []
       | _ => budgeted (first :: rest) []
     end
+
+  (* The budget of the rung this thread runs (budget_rung), and whether
+     a bound that steers it was reached during it.  A thread outside any
+     rung, such as a worker another thread started, runs [Budgeted], as
+     every bound did before rungs had budgets. *)
+  val rung_scope : (step_budget * bool ref) option ThreadLocal.t =
+    ThreadLocal.new ()
+
+  fun current_scope () = Option.join (ThreadLocal.get rung_scope)
+
+  fun current_budget () =
+    case current_scope () of
+      SOME (budget, _) => budget
+    | NONE => Budgeted
+
+  (* Called by a bound that steers the current rung, just before it
+     raises what it raises when reached: a bound that the rung's
+     [Unbudgeted] run lifts.  A bound that holds in both runs does not
+     call it; the rung would only run again to fail the same way.  The
+     record is the calling thread's: a bound reached in a thread the rung
+     forks does not reach it.  Every bound that calls it runs in the
+     rung's own thread; SmtThreadClock runs the work in its caller and
+     only watches it from the thread it forks. *)
+  fun budget_breached () =
+    case current_scope () of
+      SOME (_, breached) => breached := true
+    | NONE => ()
+
+  (* Run with a fresh breach record. Restore the caller's scope before
+     continuing after a breach or propagating an exception. *)
+  fun scoped_rung on_breach rung budget =
+    let
+      val breached = ref false
+      fun enter () =
+        let val outer = current_scope () in
+          ThreadLocal.set (rung_scope, SOME (budget, breached));
+          outer
+        end
+      fun restore outer = ThreadLocal.set (rung_scope, outer)
+    in
+      Portable.bracket enter restore (fn _ => rung ())
+      handle error as Feedback.HOL_ERR _ =>
+        if !breached then on_breach error else raise error
+    end
+
+  (* NONE tells the ladder to retry a rung that failed after its own
+     bound recorded a breach. *)
+  fun budget_rung rung budget =
+    scoped_rung (fn _ => NONE) (SOME o rung) budget
+
+  (* Try a sole procedure with its original bounds. If it failed after
+     a breach, retry unbounded and retain the original HOL_ERR on a
+     second decline. *)
+  fun steering_rung_keep_error rung =
+    scoped_rung (fn error =>
+        budget_ladder (budget_rung rung) []
+        handle Feedback.HOL_ERR _ => raise error)
+      rung Budgeted
 
   (* METIS replay rungs: 1 s of the replaying thread's CPU time.  Past it
      the rung fails with a HOL_ERR, so the next rung runs.  METIS's own

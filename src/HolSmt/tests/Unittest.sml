@@ -24869,6 +24869,44 @@ in
      ("negation", negation), ("5-bit arithmetic right shift", ashr5)]
 end
 
+fun cpc_set_shared_context_replay () =
+  let
+    val (tydict, tmdict) = SmtLib_Logics.parsedicts_of_logic "ALL"
+    val dicts = (Library.union_dict tydict SmtLib_Theories.CVC5_Set.tydict,
+      Library.union_dict tmdict SmtLib_Theories.CVC5_Set.tmdict)
+    fun parse text =
+      let val stream = TextIO.openString text in
+        Portable.finally (fn () => TextIO.closeIn stream)
+          (CPC_ProofParser.parse_stream_with_version dicts "1.3.4") stream
+      end
+    fun name depth = "@b" ^ Int.toString depth
+    val depth = 18
+    val commands = String.concat (List.tabulate (depth, fn i =>
+      "(define " ^ name (i + 1) ^ " () (ite " ^ name i ^ " q (not " ^
+      name i ^ ")))"))
+    val parsed = parse
+      ("((declare-const p Bool)(declare-const q Bool)" ^
+       "(declare-const X (Set Int))(define @b0 () p)" ^ commands ^
+       "(assume @large " ^ name depth ^ ")(assume @member (set.member 0 X))" ^
+       "(step @out :rule trust :args ((set.member 0 X))))")
+    val (large, target) =
+      case CPC_Proof.proof_commands parsed of
+        [CPC_Proof.ASSUME (_, {term=large, ...}),
+         CPC_Proof.ASSUME (_, {term=target, ...}), CPC_Proof.STEP _] =>
+          (large, target)
+      | _ => die "Set context test did not preserve the assertions"
+    val limit = SmtResource.max_bitblast_term_nodes
+    val _ = assert (SmtResource.term_nodes_up_to limit large = limit + 1,
+      "Set context test did not reach the original tree limit")
+    val theorem = CPC_ProofReplay.replay_root_for_test parsed
+    val hypothesis = Thm.ASSUME target
+  in
+    assert (Thm.concl theorem ~~ target andalso
+      HOLset.equal (Thm.hypset theorem, Thm.hypset hypothesis) andalso
+      Tag.dest_tag (Thm.tag theorem) = Tag.dest_tag (Thm.tag hypothesis),
+      "Set retry did not retain the exact asserted membership")
+  end
+
 fun cpc_shared_one_bit_ladder () =
   let
     val b = Term.mk_var ("b", Type.bool)
@@ -39843,6 +39881,50 @@ in () end
 fun bag_named_obligations () =
   (SmtReplayBagTests.run ();bag_realization_admission_success ())
 
+fun cpc_trans_neutral_premise_unbounded () =
+let
+  fun atoms n = List.tabulate (n, fn i => "pa" ^ Int.toString i)
+  fun app f xs = "(" ^ String.concatWith " " (f :: xs) ^ ")"
+  fun eq l r = app "=" [l, r]
+  fun trans n definitions middle =
+    let
+      val declarations = String.concat (List.map (fn atom =>
+        "(declare-const " ^ atom ^ " Bool)") (atoms n))
+      val proof = parse_cpc_proof_string ("(" ^ declarations ^
+        "(declare-const a Int)(declare-const b Int)(declare-const c Int)" ^
+        definitions ^ "(assume @a1 (= a b))(assume @a2 " ^ middle ^ ")" ^
+        "(assume @a3 (= b c))" ^
+        "(step @out :rule trans :premises (@a1 @a2 @a3)))")
+      val hypotheses = List.mapPartial (fn command => case command of
+          CPC_Proof.ASSUME (_, {term, ...}) => SOME term
+        | _ => NONE) (CPC_Proof.proof_commands proof)
+      val theorem = CPC_ProofReplay.replay_root_for_test proof
+    in
+      assert (Thm.concl theorem ~~ ``(a:int) = c`` andalso
+        HOLset.equal (Thm.hypset theorem,
+          HOLset.fromList Term.compare hypotheses),
+        "CPC trans changed the conclusion or support of the neutral step");
+      check_oracle_tags "CPC trans unbounded neutral premise" theorem
+    end
+  val _ = within_mutator_seconds 10 (trans 40 "")
+    (eq (app "or" (atoms 40)) (app "or" (List.rev (atoms 40))))
+  val _ = within_mutator_seconds 10 (trans 17 "")
+    (eq (app "or" ["pa0", app "and" (atoms 17)])
+      (app "and" (List.map (fn a => app "or" ["pa0", a]) (atoms 17))))
+  (* Two distinct atoms, with more than 256 visits in the unfolded tree. *)
+  val shared = "(define @B0 () pa0)" ^ String.concat (List.tabulate (9,
+    fn i => let val previous = "@B" ^ Int.toString i in
+      "(define @B" ^ Int.toString (i + 1) ^ " () " ^
+      app "or" [previous, app "and" ["pa1", previous]] ^ ")"
+    end))
+  val _ = within_mutator_seconds 10 (trans 2 shared) (eq "@B9" "pa0")
+in
+  expect_hol_error_contains "CPC trans non-neutral 17-atom premise"
+    "checked middle-equality reconstruction failed"
+    (fn () => within_mutator_seconds 10 (trans 17 "")
+      (eq (app "or" (atoms 17)) (app "and" (atoms 17))))
+end
+
 fun cpc_quantified_trans_prefix_limit_success () =
 let
   val variables = List.tabulate
@@ -40869,6 +40951,42 @@ fun smt_resource_shared_structure () =
     | _ => die "FAIL: shared structure index refused an admitted chain"
   end
 
+fun smt_resource_nested_steering_rungs () =
+let
+  open SmtResource
+  fun fail message = raise Feedback.mk_HOL_ERR "Unittest" "rung" message
+  val runs = ref ([] : step_budget list)
+  fun inner retry () =
+    let val budget = current_budget () in
+      runs := budget :: !runs;
+      case budget of
+        Budgeted => (budget_breached (); fail "original decline")
+      | Unbudgeted => retry ()
+    end
+  fun outer () =
+    let
+      val answer = steering_rung_keep_error (inner (fn () => 7))
+      val _ = assert (answer = 7 andalso
+        !runs = [Unbudgeted, Budgeted] andalso
+        current_budget () = Unbudgeted,
+        "steered retry skipped its bounds or lost the enclosing scope")
+      val _ = runs := []
+      val _ = expect_hol_error_contains "declining steered retry"
+        "original decline"
+        (fn () => steering_rung_keep_error
+          (inner (fn () => fail "retry decline")))
+      val _ = assert (!runs = [Unbudgeted, Budgeted] andalso
+        current_budget () = Unbudgeted,
+        "a declining retry lost the enclosing scope")
+    in
+      fail "outer decline"
+    end
+  val _ = expect_hol_error_contains "enclosing rung after inner breach"
+    "outer decline" (fn () => budget_rung outer Unbudgeted)
+in
+  assert (current_budget () = Budgeted, "the scope outlived its rung")
+end
+
 fun smt_resource_or_else () =
 let
   val ordinary = Feedback.mk_HOL_ERR "Unittest" "or_else" "ordinary"
@@ -41168,6 +41286,8 @@ let
     ("smt_pointer_table_shared_enough", smt_pointer_table_shared_enough),
     ("smt_resource_shared_structure", smt_resource_shared_structure),
     ("smt_resource_or_else", smt_resource_or_else),
+    ("smt_resource_nested_steering_rungs",
+      smt_resource_nested_steering_rungs),
     ("cvc_cpc_command_uses_standard_proof",
       cvc_cpc_command_uses_standard_proof),
     ("binder_opening_resource_success", binder_opening_resource_success),
@@ -41859,6 +41979,8 @@ let
       cpc_eq_resolve_real_route_independent_success),
     ("cpc_proof_replay_omitted_arith_poly_norm_success",
       cpc_proof_replay_omitted_arith_poly_norm_success),
+    ("cpc_trans_neutral_premise_unbounded",
+      cpc_trans_neutral_premise_unbounded),
     ("cpc_quantified_trans_prefix_limit_success",
       cpc_quantified_trans_prefix_limit_success),
     ("cpc_instantiate_after_quantified_trans_success",
@@ -42120,6 +42242,7 @@ let
       cpc_word_circuit_extraction_success),
     ("cpc_word_circuit_shift_sum_negation_success",
       cpc_word_circuit_shift_sum_negation_success),
+    ("cpc_set_shared_context_replay", cpc_set_shared_context_replay),
     ("cpc_shared_one_bit_ladder", cpc_shared_one_bit_ladder),
     ("cpc_operand_bits_success", cpc_operand_bits_success),
     ("cpc_operand_bits_refuted_schematic_declines",
