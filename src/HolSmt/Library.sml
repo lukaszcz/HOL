@@ -1283,9 +1283,8 @@ struct
       fun substitution root =
         let
           val memo = SmtPointerTable.new
-            {hint = fn 1 => (fn _ => 0)
-                     | size => SmtReplayImport.pointer_bucket 2 size,
-             initial = 1, ceiling = 4093}
+            {hint = SmtReplayImport.pointer_bucket 2, initial = 1,
+             ceiling = 4093}
           fun leaf term =
             if Term.is_var term then
               case Redblackmap.peek (Susp.force residues, term) of

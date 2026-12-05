@@ -2,27 +2,38 @@
 
 structure SmtPointerTable :> SmtPointerTable =
 struct
-  type 'a table =
-    {hint : int -> Term.term -> int, ceiling : int,
-     buckets : (Term.term * 'a) list Array.array ref, entries : int ref}
+  type ('key, 'a) keyed_table =
+    {hint : int -> 'key -> int, ceiling : int,
+     buckets : ('key * 'a) list Array.array ref, entries : int ref}
+  type 'a table = (Term.term, 'a) keyed_table
 
-  fun new {hint, initial, ceiling} : 'a table =
+  fun new {hint, initial, ceiling} : ('key, 'a) keyed_table =
     {hint = hint, ceiling = ceiling,
      buckets = ref (Array.array (initial, [])), entries = ref 0}
 
-  fun peek entries term =
-    case List.find (fn (saved, _) => Portable.pointer_eq (term, saved))
-        entries of
+  fun peek_with same entries key =
+    case List.find (fn (saved, _) => same (key, saved)) entries of
       NONE => NONE
     | SOME (_, value) => SOME value
 
-  fun lookup ({hint, buckets, ...} : 'a table) term =
+  fun peek entries term = peek_with Portable.pointer_eq entries term
+
+  (* A table of one bucket is a list: the hint is first called when the
+     table grows. *)
+  fun index hint table key =
+    case Array.length table of 1 => 0 | size => hint size key
+
+  (* A single bucket grows once it holds more than this many keys. *)
+  val list_entries = 64
+
+  fun lookup ({hint, buckets, ...} : ('key, 'a) keyed_table) term =
     let val table = !buckets in
-      peek (Array.sub (table, hint (Array.length table) term)) term
+      peek (Array.sub (table, index hint table term)) term
     end
 
   (* Cons onto bucket [index] of the current array, growing if needed. *)
-  fun place ({hint, ceiling, buckets, entries} : 'a table) index term value =
+  fun place ({hint, ceiling, buckets, entries} : ('key, 'a) keyed_table)
+        index term value =
     let
       val table = !buckets
       val size = Array.length table
@@ -30,9 +41,16 @@ struct
         (table, index, (term, value) :: Array.sub (table, index))
       val _ = entries := !entries + 1
     in
-      if size < ceiling andalso !entries > 2 * size then
+      if size < ceiling andalso
+         !entries > (if size = 1 then list_entries else 2 * size) then
         let
-          val size = Int.min (ceiling, 2 * size + 1)
+          (* The first size of 3, 7, 15, ... that holds the entries at two
+             a bucket: one rehash a growth, and each growth doubles. *)
+          fun fit size =
+            if size < ceiling andalso !entries > 2 * size then
+              fit (Int.min (ceiling, 2 * size + 1))
+            else size
+          val size = fit (Int.min (ceiling, 2 * size + 1))
           val grown = Array.array (size, [])
           fun move (entry as (term, _)) =
             let val index = hint size term in
@@ -44,47 +62,66 @@ struct
       else ()
     end
 
-  fun insert (table as {hint, buckets, ...} : 'a table) term value =
+  fun insert (table as {hint, buckets, ...} : ('key, 'a) keyed_table)
+        term value =
     let val current = !buckets in
-      place table (hint (Array.length current) term) term value
+      place table (index hint current term) term value
     end
 
-  fun remember (table as {hint, buckets, ...} : 'a table) compute term =
+  fun clear ({buckets, entries, ...} : ('key, 'a) keyed_table) =
+    (Array.modify (fn _ => []) (!buckets); entries := 0)
+
+  fun mark (table as {hint, buckets, ...} : ('key, unit) keyed_table) term =
     let
       val current = !buckets
-      val index = hint (Array.length current) term
+      val slot = index hint current term
     in
-      case peek (Array.sub (current, index)) term of
+      case peek (Array.sub (current, slot)) term of
+        SOME () => false
+      | NONE => (place table slot term (); true)
+    end
+
+  (* The value bound to [key] under [same], or else [compute ()], which
+     [store table slot key value] binds at the slot [key] has in the table
+     [compute] leaves: one hint for the lookup and, unless [compute] grew
+     the table, for the store. *)
+  fun cached same store
+        (table as {hint, buckets, ...} : ('key, 'a) keyed_table) key compute =
+    let
+      val current = !buckets
+      val slot = index hint current key
+    in
+      case peek_with same (Array.sub (current, slot)) key of
         SOME value => value
       | NONE =>
           let
-            val value = compute term
-            val grown = !buckets
-            val index =
-              if grown = current then index
-              else hint (Array.length grown) term
-          in
-            if List.length (Array.sub (grown, index)) < 8 then
-              place table index term value
-            else Array.update (grown, index, [(term, value)]);
-            value
-          end
+            val value = compute ()
+            val latest = !buckets
+            val slot = if Portable.pointer_eq (current, latest) then slot
+              else index hint latest key
+          in store table slot key value; value end
     end
 
-  fun clear ({buckets, entries, ...} : 'a table) =
-    (Array.modify (fn _ => []) (!buckets); entries := 0)
+  fun memo_with same table key compute = cached same place table key compute
 
-  fun mark (table as {hint, buckets, ...} : unit table) term =
-    let
-      val current = !buckets
-      val index = hint (Array.length current) term
-    in
-      case peek (Array.sub (current, index)) term of
-        SOME () => false
-      | NONE => (place table index term (); true)
+  fun memo table key compute =
+    memo_with Portable.pointer_eq table key compute
+
+  (* A table of one bucket grows as [place] does; a hinted bucket that
+     holds eight keys restarts with the newest. *)
+  fun forget (table as {buckets, ...} : ('key, 'a) keyed_table)
+        slot term value =
+    let val current = !buckets in
+      if Array.length current = 1 orelse
+         List.length (Array.sub (current, slot)) < 8 then
+        place table slot term value
+      else Array.update (current, slot, [(term, value)])
     end
 
-  fun size ({entries, ...} : 'a table) = !entries
+  fun remember table compute term =
+    cached Portable.pointer_eq forget table term (fn () => compute term)
+
+  fun size ({entries, ...} : ('key, 'a) keyed_table) = !entries
 
   (* For B = start, 2 * start, ...: a tree of at most B * B nodes says no,
      else at most B distinct nodes say yes.  Both counts stop at their
