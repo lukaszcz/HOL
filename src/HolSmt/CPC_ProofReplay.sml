@@ -5674,6 +5674,9 @@ local
 
   (* smt_bvudiv x y and word_mod x y, cvc5's bvudiv and bvurem *)
   val bvudiv = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_bvudiv"}
+  fun is_shift word =
+    wordsSyntax.is_word_lsl_bv word orelse wordsSyntax.is_word_lsr_bv word
+    orelse wordsSyntax.is_word_asr_bv word
   fun is_division term =
     wordsSyntax.is_word_mod term orelse
     Term.is_comb term andalso Term.is_comb (Term.rator term) andalso
@@ -5684,18 +5687,26 @@ local
   (* COND_CONG at :bool *)
   val boolean_cond_cong = Library.specialised_law (Thm.INST_TYPE
     [{redex = Type.alpha, residue = Type.bool}] boolTheory.COND_CONG)
+  (* x <<~ b, x >>>~ b and x >>~ b, the conjuncts of
+     HolSmtTheory.WORD_SHIFT_BV_STAGES in that order *)
+  datatype shift = Left_shift | Logical_right_shift | Arithmetic_right_shift
+  (* |- word_msb (if c then y >> t else y) <=> word_msb y *)
+  val asr_stage_msb = Library.specialised_law HolSmtTheory.WORD_ASR_STAGE_MSB
 
-  (* |- x * y = w, |- (h >< l) x = w, |- smt_bvudiv x y = w and
-     |- word_mod x y = w for cvc5's bit-blasted multiplication,
-     extraction, bvudiv and bvurem: w (and each operand) is built from
-     bits by mk_bbterm, and w's bits are the
-     operands' bits, through the shift-add circuit of cvc5's
-     shiftAddMultiplier for a product (an n-ary one folded to the left)
-     and the restoring divider of its uDivModRec for a division.  The
-     circuit is rebuilt by unfolding blastTheory.BITWISE_MUL into its
-     ripple-carry stages (division_bits for a division) and checked
-     against w's bits node by node, so the cost follows the circuit's
-     distinct nodes.  Other operand shapes fail with HOL_ERR.
+  (* |- x * y = w, |- (h >< l) x = w, |- smt_bvudiv x y = w,
+     |- word_mod x y = w, |- x + y = w, |- -x = w and |- x <<~ b = w
+     (>>>~, >>~) for cvc5's bit-blasted multiplication, extraction,
+     bvudiv, bvurem, bvadd, bvneg and shifts: w (and each operand) is
+     built from bits by mk_bbterm, and w's bits are the operands' bits,
+     through the shift-add circuit of cvc5's shiftAddMultiplier for a
+     product (an n-ary one folded to the left), the restoring divider of
+     its uDivModRec for a division, its ripple-carry adder for a sum or
+     a negation and its barrel shifter for a shift.  The circuit is
+     rebuilt by unfolding blastTheory.BITWISE_MUL into its ripple-carry
+     stages (division_bits, sum_bits, negation_bits, shift_bits for the
+     others) and checked against w's bits node by node, so the cost
+     follows the circuit's distinct nodes.  Other operand shapes fail
+     with HOL_ERR.
      The kernel's SPEC, INST and BETA_CONV walk the whole term they
      substitute into, so operands and circuits enter only through INST of
      small schemas over variables and through MK_COMB. *)
@@ -5756,6 +5767,7 @@ local
         | bitwise_conjunct Xor_gate = conjunct 2
         | bitwise_conjunct Not_gate = last_conjunct 3
       val and_clauses = Drule.SPEC_ALL boolTheory.AND_CLAUSES
+      val or_clauses = Drule.SPEC_ALL boolTheory.OR_CLAUSES
       val cond_clauses = Drule.SPEC_ALL boolTheory.COND_CLAUSES
       val xor_gates = HolSmtTheory.BSUM_BCARRY_XOR
       val singletons = HolSmtTheory.WORD_SINGLETON_INDEX
@@ -5780,6 +5792,18 @@ local
                (last_conjunct 1 HolSmtTheory.FOLDL_COUNT_LIST),
              Conv.RATOR_CONV Thm.BETA_CONV, Thm.BETA_CONV,
              Conv.LAND_CONV unroll] term
+      (* An adder's stage schemas at the target's width *)
+      fun unfolded adder =
+        let val {bit, carry, base} = adder_unfolding adder width
+        in
+          {sums = Vector.tabulate (width, bit Conv.ALL_CONV),
+           carries = Vector.tabulate (width, carry), base = base}
+        end
+      (* a + p, and -x as cvc5 negates: ~x plus 0w with carry in T *)
+      val sum_schemas = Susp.delay (fn () =>
+        unfolded (Drule.ISPECL [a_var, p_var] blastTheory.BITWISE_ADD))
+      val negation_schemas = Susp.delay (fn () =>
+        unfolded (Drule.ISPEC x_var HolSmtTheory.WORD_NEG_BSUM))
       fun build_schemas () =
         let
           val product = Thm.TRANS
@@ -5807,21 +5831,14 @@ local
                  (Conv.RAND_CONV (Conv.REWR_CONV (conjunct 0 and_clauses)),
                   Conv.RAND_CONV (Conv.RAND_CONV reduceLib.SBC_CONV))]
             (fcpSyntax.mk_fcp_index (Vector.sub (partials, k), numeral i))
-          val {bit, carry, base} = adder_unfolding
-            (Drule.ISPECL [a_var, p_var] blastTheory.BITWISE_ADD) width
+          val {sums, carries, base} = Susp.force sum_schemas
         in
           {product = product,
            partials = Vector.tabulate (width, fn k =>
              Vector.tabulate (width, partial k)),
-           sums = Vector.tabulate (width, bit Conv.ALL_CONV),
-           carries = Vector.tabulate (width - 1, carry), base = base}
+           sums = sums, carries = carries, base = base}
         end
-      val schemas = ref NONE
-      fun get_schemas () =
-        case !schemas of
-          SOME built => built
-        | NONE => let val built = build_schemas ()
-                  in schemas := SOME built; built end
+      val get_schemas = Susp.delay build_schemas
       val index = Term.rator (Term.rator
         (fcpSyntax.mk_fcp_index (x_var, numeral 0)))
       val bsum = Term.prim_mk_const {Thy = "blast", Name = "bsum"}
@@ -5840,6 +5857,164 @@ local
           Thm.TRANS theorem
             (Conv.REWR_CONV rule (boolSyntax.rhs (Thm.concl theorem)))
         end
+      (* The carry out and the sum bits of an unfolded adder under
+         theta, from its operands' and carry in's theorems. *)
+      fun ripple {sums, carries, base} theta first second carry_in =
+        let
+          fun chain k previous acc =
+            if k = width then Vector.fromList (List.rev (previous :: acc))
+            else chain (k + 1)
+              (gate theta bcarry (conjunct 1 xor_gates)
+                (Vector.sub (carries, k)) (first k) (second k) previous)
+              (previous :: acc)
+          val chained =
+            chain 0 (Thm.TRANS (Thm.INST theta base) carry_in) []
+        in
+          (Vector.sub (chained, width), fn k =>
+            gate theta bsum (conjunct 0 xor_gates) (Vector.sub (sums, k))
+              (first k) (second k) (Vector.sub (chained, k)))
+        end
+      val and_true = Conv.REWR_CONV (conjunct 0 and_clauses)
+      val and_false = Conv.REWR_CONV (conjunct 2 and_clauses)
+      (* |- (w << t) ' i = w ' (i - t), or F for i < t; |- (w >>> t) ' i =
+         w ' (i + t), or F for i + t at or past the width; and |- (w >> t)
+         ' i = w ' (i + t), or word_msb w there; from shifted, the
+         definition's instance |- w << t = FCP i. ... (or >>>, >>). *)
+      fun left_shift_bit shifted t i = Conv.EVERY_CONV
+        [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV shifted)),
+         Conv.REWR_CONV (beta i), Thm.BETA_CONV,
+         Conv.LAND_CONV (Conv.REWR_CONV (Drule.EQT_INTRO (bound i))),
+         and_true, Conv.LAND_CONV reduceLib.LE_CONV,
+         if t <= i
+         then Conv.THENC (and_true, Conv.RAND_CONV reduceLib.SBC_CONV)
+         else and_false]
+        (fcpSyntax.mk_fcp_index
+          (boolSyntax.lhs (Thm.concl shifted), numeral i))
+      fun right_shift_bit shifted t i = Conv.EVERY_CONV
+        [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV shifted)),
+         Conv.REWR_CONV (beta i), Thm.BETA_CONV,
+         Conv.LAND_CONV (Conv.THENC
+           (Conv.RAND_CONV (Conv.REWR_CONV (dimension width)),
+            reduceLib.REDUCE_CONV)),
+         if i + t < width
+         then Conv.THENC (and_true, Conv.RAND_CONV reduceLib.REDUCE_CONV)
+         else and_false]
+        (fcpSyntax.mk_fcp_index
+          (boolSyntax.lhs (Thm.concl shifted), numeral i))
+      fun arithmetic_shift_bit shifted t i = Conv.EVERY_CONV
+        [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV shifted)),
+         Conv.REWR_CONV (beta i), Thm.BETA_CONV,
+         Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RAND_CONV (Conv.THENC
+           (Conv.LAND_CONV (Conv.REWR_CONV (dimension width)),
+            reduceLib.REDUCE_CONV)))),
+         if width <= i + t then Conv.REWR_CONV (conjunct 0 cond_clauses)
+         else Conv.THENC (Conv.REWR_CONV (last_conjunct 1 cond_clauses),
+           Conv.RAND_CONV reduceLib.REDUCE_CONV)]
+        (fcpSyntax.mk_fcp_index
+          (boolSyntax.lhs (Thm.concl shifted), numeral i))
+      val conditional = Term.inst
+        [{redex = Type.alpha, residue = Type.bool}] boolSyntax.conditional
+      (* |- (if c then u else v) = if ~c then v else u *)
+      val negated_test = Conv.REWR_CONV (Thm.SYM HolSmtTheory.COND_NEG)
+      (* |- (if c then a else p) ' n = if c then a ' n else p ' n over
+         variables c and n *)
+      val c_var = Term.genvar Type.bool
+      val n_var = Term.genvar numSyntax.num
+      val conditional_index = Susp.delay (fn () => Conv.THENC
+        (Conv.RATOR_CONV (Conv.REWR_CONV boolTheory.COND_RAND),
+         Conv.REWR_CONV boolTheory.COND_RATOR)
+        (fcpSyntax.mk_fcp_index (boolSyntax.mk_cond (c_var, a_var, p_var),
+           n_var)))
+      fun conditional_bit test yes no i = Thm.INST
+        [{redex = c_var, residue = test}, {redex = a_var, residue = yes},
+         {redex = p_var, residue = no}, {redex = n_var, residue = numeral i}]
+        (Susp.force conditional_index)
+      (* The ceil (log2 n) stages of cvc5's barrel shifter for n bits *)
+      fun stage_count k =
+        if Word.toInt (Word.<< (0w1, Word.fromInt k)) >= width then k
+        else stage_count (k + 1)
+      fun power k = Word.toInt (Word.<< (0w1, Word.fromInt k))
+      val reduced = Conv.CONV_RULE reduceLib.REDUCE_CONV
+      (* For a shift op (<<~, >>>~ or >>~) and its stage operator op',
+         schemas over x_var, y_var for x op b, with 2 ** k
+         reduced and n the width:
+           guard   |- x op b = if b <+ n2w n then x op' (w2n b MOD 2 ** S)
+                      else x op' n
+           zero    |- x op' (w2n b MOD 1) = x
+           steps   |- x op' (w2n b MOD 2 ** (k + 1)) = if b ' k then
+                      x op' (w2n b MOD 2 ** k) op' 2 ** k
+                      else x op' (w2n b MOD 2 ** k)
+         over a_var:
+           stages  |- (a op' 2 ** k) ' i = a ' j, F or word_msb a
+         and over x_var:
+           beyond  |- (x op' n) ' i = F or word_msb x
+           top     |- word_msb x = x ' (n - 1). *)
+      fun shift_schemas shift =
+        let
+          val stages = stage_count 0
+          val (definition, shift_bit, select) =
+            case shift of
+              Left_shift =>
+                (wordsTheory.word_lsl_def, left_shift_bit, conjunct 0)
+            | Logical_right_shift =>
+                (wordsTheory.word_lsr_def, right_shift_bit, conjunct 1)
+            | Arithmetic_right_shift =>
+                (wordsTheory.word_asr_def, arithmetic_shift_bit,
+                 last_conjunct 2)
+          val stated = Drule.ISPECL [numeral stages, x_var, y_var]
+            HolSmtTheory.WORD_SHIFT_BV_STAGES
+          val side = Drule.EQT_ELIM (Conv.THENC
+            (Rewrite.PURE_REWRITE_CONV [dimension width],
+             reduceLib.REDUCE_CONV)
+            (Lib.fst (boolSyntax.dest_imp (Thm.concl stated))))
+        in
+          {stages = stages,
+           guard = reduced (Rewrite.PURE_REWRITE_RULE [dimension width]
+             (select (Thm.MP stated side))),
+           zero = reduced (select (Drule.ISPECL [x_var, y_var]
+             HolSmtTheory.WORD_SHIFT_STAGE_ZERO)),
+           steps = Vector.tabulate (stages, fn k => reduced (select
+             (Thm.MP (Drule.ISPECL [x_var, y_var, numeral k]
+                HolSmtTheory.WORD_SHIFT_STAGE) (bound k)))),
+           stage_bits = Vector.tabulate (stages, fn k =>
+             Vector.tabulate (width, shift_bit (Drule.ISPECL
+               [a_var, numSyntax.term_of_int (power k)] definition)
+               (power k))),
+           beyond = Vector.tabulate (width, shift_bit
+             (Drule.ISPECL [x_var, numeral width] definition) width),
+           top = Conv.EVERY_CONV
+             [Conv.REWR_CONV wordsTheory.word_msb_def,
+              Conv.RAND_CONV (Conv.THENC
+                (Conv.LAND_CONV (Conv.REWR_CONV (dimension width)),
+                 reduceLib.REDUCE_CONV))]
+             (wordsSyntax.mk_word_msb x_var)}
+        end
+      val left_shifts = Susp.delay (fn () => shift_schemas Left_shift)
+      val logical_right_shifts =
+        Susp.delay (fn () => shift_schemas Logical_right_shift)
+      val arithmetic_right_shifts =
+        Susp.delay (fn () => shift_schemas Arithmetic_right_shift)
+      (* Over y_var, for cvc5's b <+ n2w n with n the width:
+           chain   |- b <+ n2w n <=> w2n b MOD 2 ** n < ...
+           zero    |- w2n b MOD 1 < w2n (n2w n) MOD 1 <=> F
+           steps   |- w2n b MOD 2 ** (k + 1) < ... <=> (b ' k <=> n2w n
+                      ' k) /\ w2n b MOD 2 ** k < ... \/ ~(b ' k) /\ n2w n ' k
+         and n2w n. *)
+      val comparison_schemas = Susp.delay (fn () =>
+        let
+          val literal = wordsSyntax.mk_n2w (numeral width, dimension_type)
+        in
+          {chain = reduced (Thm.MP
+             (Drule.ISPECL [y_var, literal, numeral width]
+                HolSmtTheory.WORD_LO_STAGES)
+             (Thm.SYM (dimension width))),
+           zero = Conv.CONV_RULE (Conv.LAND_CONV reduceLib.REDUCE_CONV)
+             (Drule.ISPECL [y_var, literal] HolSmtTheory.WORD_LO_STAGE_ZERO),
+           steps = Vector.tabulate (width, fn k => reduced
+             (Thm.MP (Drule.ISPECL [y_var, literal, numeral k]
+                HolSmtTheory.WORD_LO_STAGE) (bound k))),
+           literal = literal}
+        end)
       (* |- (a @@ b) ' i = b ' i or a ' (i - m) for b of width m, over
          variables a and b, per operand and result types. *)
       val concatenations = ref ([] : ((Type.hol_type * Type.hol_type *
@@ -5896,7 +6071,8 @@ local
          names it, one theorem per bit of word: the bits of a
          concatenation of singletons if b then 1w else 0w and of a literal
          (all bits constant), an extraction's bits of its operand, the
-         circuit of a product at the target's width, a bitwise word's
+         circuit of a product, a division, a sum, a negation or a shift
+         at the target's width, a bitwise word's
          gates over its operands' bits, and word_bit i w for any other
          word w.  These match cvc5's bits only where they are w's
          selectors (mk_bbterm's name for such a word): w a variable or a
@@ -5933,6 +6109,9 @@ local
             [{redex = singleton_variable,
               residue = #1 (boolSyntax.dest_cond word)}] singleton_index]
         else if wordsSyntax.is_word_mul word then product_bits word
+        else if wordsSyntax.is_word_add word then sum_bits word
+        else if wordsSyntax.is_word_2comp word then negation_bits word
+        else if is_shift word then shift_bits word
         else if wordsSyntax.is_word_extract word then extract_bits word
         else if wordsSyntax.is_word_literal word then literal_bits word
         else if wordsSyntax.is_word_and word then bitwise_bits And_gate word
@@ -5977,8 +6156,8 @@ local
                    (Thm.REFL gate) operand_bits)
             end
         in Vector.tabulate (word_width, bit) end
-      (* |- n2w k ' i = T or F: a 1-bit 1w's or 0w's bit by a lemma, any
-         other literal's by evaluating BIT i k. *)
+      (* |- n2w k ' i = T or F: a 1-bit 1w's or any 0w's bits by a lemma,
+         any other literal's by evaluating BIT i k. *)
       and literal_bits word =
         let
           val (word_width, bound) = word_bounds word
@@ -5990,6 +6169,15 @@ local
             singleton (conjunct 1 singletons)
           else if word_width = 1 andalso value = Arbnum.zero then
             singleton (last_conjunct 2 singletons)
+          else if value = Arbnum.zero then
+            let
+              val zero = Thm.INST_TYPE
+                [{redex = Type.alpha, residue = wordsSyntax.dim_of word}]
+                wordsTheory.word_0
+            in
+              Vector.tabulate (word_width, fn i => Drule.EQF_INTRO
+                (Thm.MP (Thm.SPEC (numeral i) zero) (bound i)))
+            end
           else
             Vector.tabulate (word_width, fn i =>
               Conv.CONV_RULE (Conv.RAND_CONV bossLib.EVAL)
@@ -6011,7 +6199,7 @@ local
           val x_bits = project x
           val y_bits = project y
           val {product = product_schema, partials, sums, carries, base} =
-            get_schemas ()
+            Susp.force get_schemas
           val operands = [{redex = x_var, residue = x},
             {redex = y_var, residue = y}]
           val expanded = Thm.INST operands product_schema
@@ -6079,6 +6267,183 @@ local
             (Thm.AP_THM (Thm.AP_TERM index expanded) (numeral i)) bit)
             circuit
         end
+      (* |- (x + y) ' i = s_i and |- (-x) ' i = s_i for cvc5's
+         ripple-carry adder over the operands' bits, at the target's
+         width. *)
+      and sum_bits sum =
+        let
+          val _ = Type.compare (Term.type_of sum, word_type) = EQUAL
+            orelse raise ERR "word_circuit_equation"
+              "sum of another type than the target"
+          val (x, y) = wordsSyntax.dest_word_add sum
+          val x_bits = project x
+          val y_bits = project y
+          val (_, bit) = ripple (Susp.force sum_schemas)
+            [{redex = a_var, residue = x}, {redex = p_var, residue = y}]
+            (fn i => Vector.sub (x_bits, i)) (fn i => Vector.sub (y_bits, i))
+            (Thm.REFL boolSyntax.F)
+        in Vector.tabulate (width, bit) end
+      and negation_bits negation =
+        let
+          val _ = Type.compare (Term.type_of negation, word_type) = EQUAL
+            orelse raise ERR "word_circuit_equation"
+              "negation of another type than the target"
+          val x = wordsSyntax.dest_word_2comp negation
+          val schemas as {base, ...} = Susp.force negation_schemas
+          (* base: |- BCARRY 0 ($' (~x)) ($' 0w) T = T *)
+          val zero_word = Term.rand (Term.rand (Term.rator
+            (boolSyntax.lhs (Thm.concl base))))
+          val complement_bits = project (wordsSyntax.mk_word_1comp x)
+          val zero_bits = project zero_word
+          val (_, bit) = ripple schemas [{redex = x_var, residue = x}]
+            (fn i => Vector.sub (complement_bits, i))
+            (fn i => Vector.sub (zero_bits, i)) (Thm.REFL boolSyntax.T)
+        in Vector.tabulate (width, bit) end
+      (* |- (x <<~ b) ' i = s_i (and >>>~, >>~) for cvc5's barrel
+         shifter: stage k + 1 is stage k shifted by 2 ** k where b's bit k
+         is set (stage 0 is x), and the result is the last stage where
+         b <+ n (cvc5's comparison chain), else F or x's sign.  The stage
+         words are built by MK_COMB, each holding the one before it by
+         pointer, and every bit is an instance of a schema. *)
+      and shift_bits word =
+        let
+          val _ = Type.compare (Term.type_of word, word_type) = EQUAL
+            orelse raise ERR "word_circuit_equation"
+              "shift of another type than the target"
+          val (x, b) = (Term.rand (Term.rator word), Term.rand word)
+          val shift =
+            if wordsSyntax.is_word_lsl_bv word then Left_shift
+            else if wordsSyntax.is_word_asr_bv word then Arithmetic_right_shift
+            else Logical_right_shift
+          val {stages, guard, zero, steps, stage_bits, beyond, top} =
+            Susp.force (case shift of
+               Left_shift => left_shifts
+             | Logical_right_shift => logical_right_shifts
+             | Arithmetic_right_shift => arithmetic_right_shifts)
+          val operands =
+            [{redex = x_var, residue = x}, {redex = y_var, residue = b}]
+          val x_bits = project x
+          val b_bits = project b
+          (* |- x op' (w2n b MOD 2 ** k) = stage k for k = 0, ..., S *)
+          fun stage_theorems k previous acc =
+            if k = stages then Vector.fromList (List.rev (previous :: acc))
+            else
+              let
+                val step = Thm.INST operands (Vector.sub (steps, k))
+                val choice = boolSyntax.rhs (Thm.concl step)
+                val shifted = Lib.snd (Term.dest_comb (Term.rator choice))
+              in
+                stage_theorems (k + 1)
+                  (Thm.TRANS step (Thm.MK_COMB (Thm.MK_COMB
+                     (Thm.REFL (Term.rator (Term.rator choice)),
+                      Thm.AP_THM (Thm.AP_TERM
+                        (Term.rator (Term.rator shifted)) previous)
+                        (Term.rand shifted)),
+                     previous)))
+                  (previous :: acc)
+              end
+          val stage_words = stage_theorems 0 (Thm.INST operands zero) []
+          fun stage k =
+            boolSyntax.rhs (Thm.concl (Vector.sub (stage_words, k)))
+          (* |- word_msb (stage k) = x's top bit, for an arithmetic shift *)
+          val sign = Thm.TRANS (Thm.INST [{redex = x_var, residue = x}] top)
+            (Vector.sub (x_bits, width - 1))
+          fun signs_from k previous acc =
+            if k = stages then Vector.fromList (List.rev (previous :: acc))
+            else
+              let
+                val (test, shifted, unshifted) =
+                  boolSyntax.dest_cond (stage (k + 1))
+              in
+                signs_from (k + 1) (Thm.TRANS (Library.law_specl
+                    asr_stage_msb [test, unshifted, Term.rand shifted])
+                    previous)
+                  (previous :: acc)
+              end
+          val stage_signs =
+            if shift = Arithmetic_right_shift then signs_from 0 sign []
+            else Vector.fromList []
+          (* stage k + 1's bits from stage k's: cvc5 tests b's bit k, or,
+             for a right shift where the shifted bit is in range, its
+             negation with the unshifted bit first *)
+          fun next_bits k bits =
+            let
+              val (test, shifted, unshifted) =
+                boolSyntax.dest_cond (stage (k + 1))
+              val schemas = Vector.sub (stage_bits, k)
+              val theta = [{redex = a_var, residue = unshifted}]
+              fun bit i =
+                let
+                  val moved = Thm.INST theta (Vector.sub (schemas, i))
+                  val value = boolSyntax.rhs (Thm.concl moved)
+                  val moved_bit =
+                    if Term.aconv value boolSyntax.F then moved
+                    else if wordsSyntax.is_word_msb value then
+                      Thm.TRANS moved (Vector.sub (stage_signs, k))
+                    else
+                      Thm.TRANS moved (Vector.sub (bits,
+                        numSyntax.int_of_term (Term.rand value)))
+                  val selected = Thm.TRANS
+                    (conditional_bit test shifted unshifted i)
+                    (Thm.MK_COMB (Thm.MK_COMB (Thm.AP_TERM conditional
+                       (Vector.sub (b_bits, k)), moved_bit),
+                       Vector.sub (bits, i)))
+                in
+                  if shift <> Left_shift andalso i + power k < width then
+                    Conv.CONV_RULE (Conv.RAND_CONV negated_test) selected
+                  else selected
+                end
+            in Vector.tabulate (width, bit) end
+          fun bits_from k bits =
+            if k = stages then bits else bits_from (k + 1) (next_bits k bits)
+          val last_bits = bits_from 0 x_bits
+          (* |- b <+ n2w n = cvc5's chain: r_0 = ~b_0 /\ c_0, r_(k+1) =
+             (b_k <=> c_k) /\ r_k \/ ~b_k /\ c_k for n's bits c_k *)
+          val {chain, zero = compare_zero, steps = compare_steps, literal} =
+            Susp.force comparison_schemas
+          val literal_bits = project literal
+          val bit_operand = [{redex = y_var, residue = b}]
+          fun compared k previous =
+            if k = width then previous
+            else
+              let
+                val literal_bit = Vector.sub (literal_bits, k)
+                val b_bit = Vector.sub (b_bits, k)
+                val next = Thm.TRANS
+                  (Thm.INST bit_operand (Vector.sub (compare_steps, k)))
+                  (Thm.MK_COMB (Thm.AP_TERM boolSyntax.disjunction
+                     (Thm.MK_COMB (Thm.AP_TERM boolSyntax.conjunction
+                        (Thm.MK_COMB (Thm.AP_TERM bool_equality b_bit,
+                           literal_bit)), previous)),
+                     Thm.MK_COMB (Thm.AP_TERM boolSyntax.conjunction
+                       (Thm.AP_TERM boolSyntax.negation b_bit), literal_bit)))
+              in
+                compared (k + 1) (if k > 0 then next
+                  else Conv.CONV_RULE (Conv.RAND_CONV (Conv.THENC
+                    (Conv.LAND_CONV (Conv.REWR_CONV (conjunct 3 and_clauses)),
+                     Conv.REWR_CONV (conjunct 2 or_clauses)))) next)
+              end
+          val compare = Thm.TRANS (Thm.INST bit_operand chain)
+            (compared 0 (Thm.INST bit_operand compare_zero))
+          (* x op b's bits: the last stage's below n, else F or x's sign *)
+          val guarded = Thm.INST operands guard
+          val (below, shifted, beyond_word) =
+            boolSyntax.dest_cond (boolSyntax.rhs (Thm.concl guarded))
+          val last = Vector.sub (stage_words, stages)
+          val x_operand = [{redex = x_var, residue = x}]
+          fun bit i =
+            let
+              val outside = Thm.INST x_operand (Vector.sub (beyond, i))
+            in
+              Thm.TRANS (Thm.AP_THM (Thm.AP_TERM index guarded) (numeral i))
+                (Thm.TRANS (conditional_bit below shifted beyond_word i)
+                  (Thm.MK_COMB (Thm.MK_COMB (Thm.AP_TERM conditional compare,
+                     Thm.TRANS (Thm.AP_THM (Thm.AP_TERM index last)
+                       (numeral i)) (Vector.sub (last_bits, i))),
+                     if shift = Arithmetic_right_shift
+                     then Thm.TRANS outside sign else outside)))
+            end
+        in Vector.tabulate (width, bit) end
       (* |- ((h >< l) x) ' i = x ' (i + l), through a schema over a
          variable for x, for each bit of the extraction. *)
       and extract_bits extraction =
@@ -6132,10 +6497,7 @@ local
           val (zero_quotient, zero_remainder) = Drule.CONJ_PAIR (Drule.UNDISCH
             (Drule.ISPEC y HolSmtTheory.WORD_DIVMOD_ZERO))
           val zero_word = boolSyntax.rhs (Thm.concl zero_quotient)
-          val zero_bit = Thm.INST_TYPE
-            [{redex = Type.alpha, residue = dimension_type}] wordsTheory.word_0
-          val zero_bits = Vector.tabulate (width, fn i => Drule.EQF_INTRO
-            (Thm.MP (Thm.SPEC (numeral i) zero_bit) (bound i)))
+          val zero_bits = project zero_word
           (* |- (word = 0w) <=> (b_(n-1) <=> F) /\ ... /\ (b_0 <=> F) /\ T *)
           fun zero_bitwise word bits =
             bitwise_equation word zero_word width (fn i =>
@@ -6161,12 +6523,6 @@ local
              doubled remainder of x >>> 1 and bit 0 of x, the bits of
              x >>> 1 and of the doubled remainder, and the adder of r. *)
           val u_var = Term.genvar word_type
-          fun unfolded adder =
-            let val {bit, carry, base} = adder_unfolding adder width
-            in
-              {sums = Vector.tabulate (width, bit Conv.ALL_CONV),
-               carries = Vector.tabulate (width, carry), base = base}
-            end
           val subtraction = unfolded
             (Drule.ISPECL [u_var, y_var] blastTheory.BITWISE_SUB)
           val lower = Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV
@@ -6193,51 +6549,15 @@ local
           val adder = unfolded (Drule.ISPECL
             [doubled, zero, #1 (boolSyntax.dest_cond increment)]
             HolSmtTheory.WORD_ADD_CARRY_BSUM)
-          val and_true = Conv.REWR_CONV (conjunct 0 and_clauses)
-          val and_false = Conv.REWR_CONV (conjunct 2 and_clauses)
           (* |- (x >>> 1) ' i = x ' (i + 1), or F for the top bit *)
           val halving = Drule.ISPECL [x_var, numeral 1]
             wordsTheory.word_lsr_def
-          val halves = Vector.tabulate (width, fn i => Conv.EVERY_CONV
-            [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV halving)),
-             Conv.REWR_CONV (beta i), Thm.BETA_CONV,
-             Conv.LAND_CONV (Conv.THENC
-               (Conv.RAND_CONV (Conv.REWR_CONV (dimension width)),
-                reduceLib.REDUCE_CONV)),
-             if i + 1 < width
-             then Conv.THENC (and_true, Conv.RAND_CONV reduceLib.REDUCE_CONV)
-             else and_false]
-            (fcpSyntax.mk_fcp_index
-              (boolSyntax.lhs (Thm.concl halving), numeral i)))
+          val halves = Vector.tabulate (width, right_shift_bit halving 1)
           (* |- (m << 1) ' i = m ' (i - 1), or F for bit 0 *)
           val doubling = Drule.ISPECL
             [Term.rand (Term.rator doubled), numeral 1]
             wordsTheory.word_lsl_def
-          val doublings = Vector.tabulate (width, fn i => Conv.EVERY_CONV
-            [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV doubling)),
-             Conv.REWR_CONV (beta i), Thm.BETA_CONV,
-             Conv.LAND_CONV (Conv.REWR_CONV (Drule.EQT_INTRO (bound i))),
-             and_true, Conv.LAND_CONV reduceLib.LE_CONV,
-             if i = 0 then and_false
-             else Conv.THENC (and_true, Conv.RAND_CONV reduceLib.SBC_CONV)]
-            (fcpSyntax.mk_fcp_index (doubled, numeral i)))
-          (* The carry out and the sum bits of an unfolded adder under
-             theta, from its operands' and carry in's theorems. *)
-          fun ripple {sums, carries, base} theta first second carry_in =
-            let
-              fun chain k previous acc =
-                if k = width then Vector.fromList (List.rev (previous :: acc))
-                else chain (k + 1)
-                  (gate theta bcarry (conjunct 1 xor_gates)
-                    (Vector.sub (carries, k)) (first k) (second k) previous)
-                  (previous :: acc)
-              val chained =
-                chain 0 (Thm.TRANS (Thm.INST theta base) carry_in) []
-            in
-              (Vector.sub (chained, width), fn k =>
-                gate theta bsum (conjunct 0 xor_gates) (Vector.sub (sums, k))
-                  (first k) (second k) (Vector.sub (chained, k)))
-            end
+          val doublings = Vector.tabulate (width, left_shift_bit doubling 1)
           (* |- word <+ y = ~c and |- (word - y) ' i = d_i *)
           fun compare word bits =
             let
@@ -6251,8 +6571,6 @@ local
                  (Thm.AP_TERM boolSyntax.negation carry),
                difference)
             end
-          val conditional = Term.inst
-            [{redex = Type.alpha, residue = Type.bool}] boolSyntax.conditional
           fun choose test yes no =
             Thm.MK_COMB (Thm.MK_COMB (Thm.AP_TERM conditional test, yes), no)
           val false_bit = Thm.REFL boolSyntax.F
@@ -7213,22 +7531,30 @@ local
              bossLib.EVAL_TAC))
         end
       fun diagnosed_graph () = graph_normalization ()
-      (* Products and divisions take the circuit before
-         schematic_bvite_words, which blasts each of their bits separately;
-         extractions only after it declines.  A bit-blast step's right side
-         is mk_bbterm's word: a variable, a literal, or concatenations of
-         singletons if b then 1w else 0w.  Other shapes skip the rung
-         before its profile timers. *)
+      (* Products, divisions, sums, negations and shifts take the circuit
+         before schematic_bvite_words, which blasts each of their bits
+         separately; extractions only after it declines.  A bit-blast
+         step's right side is mk_bbterm's word: a variable, a literal, or
+         concatenations of singletons if b then 1w else 0w.  cvc5 keeps
+         the constants in its gates (and b false, say), so each bit of a
+         product's, division's, sum's, negation's or shift's circuit is a
+         gate, never a bare selector or a constant, and their right side
+         is a singleton or a concatenation (is_circuit): with a variable
+         or a literal there, as in x <<~ 0w = x, they skip the rung.
+         Other shapes skip it too, all before its profile timers. *)
       fun is_blasted word =
         Term.is_var word orelse wordsSyntax.is_word_literal word orelse
         is_singleton word orelse
         (wordsSyntax.is_word_concat word andalso
          let val (high, low) = wordsSyntax.dest_word_concat word
          in is_blasted high andalso is_blasted low end)
-      fun word_circuit is_shape () =
+      fun is_circuit word =
+        is_singleton word orelse
+        (wordsSyntax.is_word_concat word andalso is_blasted word)
+      fun word_circuit is_shape is_right () =
         let val (left, right) = boolSyntax.dest_eq target
         in
-          if is_shape left andalso is_blasted right then
+          if is_shape left andalso is_right right then
             profile "CPC(rung:word/poly_norm_word_circuit)"
               word_circuit_equation target
           else raise ERR "bv_poly_norm" "not a word circuit of this shape"
@@ -7277,11 +7603,14 @@ local
           schematic_word_ring) ()
       handle Feedback.HOL_ERR _ =>
       rung "word_circuit" (word_circuit (fn word =>
-        wordsSyntax.is_word_mul word orelse is_division word)) ()
+        wordsSyntax.is_word_mul word orelse is_division word orelse
+        wordsSyntax.is_word_add word orelse
+        wordsSyntax.is_word_2comp word orelse is_shift word) is_circuit) ()
       handle Feedback.HOL_ERR _ =>
       schematic_circuit ()
       handle Feedback.HOL_ERR _ =>
-      rung "word_circuit" (word_circuit wordsSyntax.is_word_extract) ()
+      rung "word_circuit"
+        (word_circuit wordsSyntax.is_word_extract is_blasted) ()
       handle Feedback.HOL_ERR _ =>
       rung "operand_bits" (profile "CPC(rung:word/poly_norm_operand_bits)"
         operand_bits) ()

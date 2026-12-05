@@ -24534,11 +24534,13 @@ in
 end
 
 (* The word circuit rung declines a product, a division or an extraction
-   whose right side is not a bit-blasted word, and the rungs after it
+   whose right side is not a bit-blasted word, and a product, a sum, a
+   negation or a shift whose right side is a variable (never cvc5's
+   circuit for them), before its profile timers; the rungs after it
    replay the step as before. *)
 fun cpc_word_circuit_declined_shapes () =
 let
-  fun declined (target, rung) =
+  fun declined target =
     let
       val _ = Profile.reset_all ()
       val theorem = CPC_ProofReplay.replay_bv_poly_norm_for_test [target]
@@ -24546,13 +24548,15 @@ let
       assert (Thm.concl theorem ~~ target andalso null (Thm.hyp theorem),
         "declined word circuit replay changed the equation");
       check_oracle_tags "declined word circuit" theorem;
-      assert (
-        profile_count "CPC(rung:word/poly_norm_word_circuit)_OK" = 0
-        andalso profile_count ("CPC(rung:word/" ^ rung ^ ")_OK") = 1,
-        "a declined word circuit target did not reach " ^ rung)
+      assert (profile_count "CPC(rung:word/poly_norm_word_circuit)" = 0,
+        "the word circuit entered its prover for a declined shape")
     end
+  fun declined_then (target, rung) =
+    (declined target;
+     assert (profile_count ("CPC(rung:word/" ^ rung ^ ")_OK") = 1,
+       "a declined word circuit target did not reach " ^ rung))
 in
-  List.app declined
+  List.app declined_then
     [(``x * (y + z) = x * (y + z) : word4``,
       "poly_norm_schematic_bvite_words"),
      (``x * y = y * x : word4``, "poly_norm_schematic_bvite_words"),
@@ -24576,7 +24580,11 @@ in
           (if c then HolSmt$smt_bvudiv x y else HolSmt$smt_bvudiv x y)
           : word4``, "poly_norm_schematic_bvite_words"),
      (``word_mod x (y && z) = word_mod x (z && y) : word4``,
-      "poly_norm_boolean_word")]
+      "poly_norm_boolean_word"),
+     (``(x:word64) <<~ 0w = x``, "poly_norm_schematic_bvite_words")];
+  List.app declined
+    [``1w * (x:word64) = x``, ``(x:word64) + 0w = x``,
+     ``-(-(x:word64)) = x``]
 end
 
 (* An extraction from a bit-blasted word whose DAG exceeds the word
@@ -24618,6 +24626,179 @@ in
       andalso profile_count
         "CPC(rung:word/poly_norm_schematic_bvite_words)_OK" = 0,
     "the extraction did not take the word circuit rung")
+end
+
+(* cvc5 1.3.4's bv_bitblast_step for 4-bit bvshl, bvlshr, bvashr, a
+   three-operand bvadd and bvneg of variables, and for 5-bit bvashr (a
+   width not a power of two: three stages, and an amount compared with
+   5): the word circuit rung
+   rebuilds the barrel shifter, its comparison of the amount with the
+   width, the ripple-carry adders and the negation's adder, and
+   schematic_bvite_words does not run. *)
+fun cpc_word_circuit_shift_sum_negation_success () =
+let
+  val shl =
+    "(declare-const x (_ BitVec 4)) (declare-const y (_ BitVec 4)) \
+    \(declare-const u (_ BitVec 4)) (define @t26 () (@bit 2 y)) (define @t27 \
+    \() (not @t26)) (define @t28 () (@bit 3 y)) (define @t29 () (not @t28)) \
+    \(define @t30 () (@bit 3 x)) (define @t31 () (@bit 2 x)) (define @t32 () \
+    \(@bit 0 y)) (define @t33 () (@bit 1 x)) (define @t34 () (@bit 0 x)) \
+    \(define @t35 () (ite @t32 @t34 @t33)) (define @t36 () (@bit 1 y)) \
+    \(define @t37 () (ite @t36 @t35 (ite @t32 @t31 @t30))) (define @t40 () \
+    \(and @t29 false)) (define @t41 () (and @t27 true)) (define @t42 () (not \
+    \@t36)) (define @t43 () (and @t42 false)) (define @t44 () (not @t32)) \
+    \(define @t45 () (and (= @t36 false) (and @t44 false))) (define @t46 () \
+    \(or @t45 @t43)) (define @t47 () (and (= @t26 true) @t46)) (define @t48 \
+    \() (or @t47 @t41)) (define @t49 () (and (= @t28 false) @t48)) (define \
+    \@t50 () (or @t49 @t40)) (define @t51 () (ite @t50 @t37 false)) (define \
+    \@t54 () (ite @t32 @t33 @t31)) (define @t58 () (ite @t32 false @t34)) \
+    \(define @t59 () (ite @t36 @t58 @t54)) (define @t60 () (ite @t50 @t59 \
+    \false)) (define @t64 () (ite @t36 false @t35)) (define @t65 () (ite @t50 \
+    \@t64 false)) (define @t70 () (ite @t36 false @t58)) (define @t71 () (ite \
+    \@t50 @t70 false)) (define @t75 () (@from_bools @t71 @t65 @t60 @t51)) \
+    \(define @t78 () (@from_bools @t32 @t36 @t26 @t28)) (define @t79 () \
+    \(@from_bools @t34 @t33 @t31 @t30)) (step @p96 :rule bv_bitblast_step \
+    \:args ((= (bvshl @t79 @t78) @t75)))"
+  val lshr =
+    "(declare-const x (_ BitVec 4)) (declare-const y (_ BitVec 4)) \
+    \(declare-const u (_ BitVec 4)) (define @t26 () (@bit 3 x)) (define @t27 \
+    \() (@bit 0 y)) (define @t28 () (not @t27)) (define @t29 () (@bit 1 y)) \
+    \(define @t30 () (not @t29)) (define @t31 () (@bit 2 y)) (define @t32 () \
+    \(not @t31)) (define @t33 () (@bit 3 y)) (define @t34 () (not @t33)) \
+    \(define @t39 () (ite @t27 false @t26)) (define @t40 () (and @t34 false)) \
+    \(define @t41 () (and @t32 true)) (define @t42 () (and @t30 false)) \
+    \(define @t43 () (and (= @t29 false) (and @t28 false))) (define @t44 () \
+    \(or @t43 @t42)) (define @t45 () (and (= @t31 true) @t44)) (define @t46 \
+    \() (or @t45 @t41)) (define @t47 () (and (= @t33 false) @t46)) (define \
+    \@t48 () (or @t47 @t40)) (define @t49 () (ite @t29 false @t39)) (define \
+    \@t50 () (ite @t48 @t49 false)) (define @t53 () (@bit 2 x)) (define @t56 \
+    \() (ite @t28 @t53 @t26)) (define @t57 () (ite @t29 false @t56)) (define \
+    \@t58 () (ite @t48 @t57 false)) (define @t61 () (@bit 1 x)) (define @t64 \
+    \() (ite @t28 @t61 @t53)) (define @t65 () (ite @t30 @t64 @t39)) (define \
+    \@t66 () (ite @t48 @t65 false)) (define @t68 () (@bit 0 x)) (define @t72 \
+    \() (ite @t28 @t68 @t61)) (define @t73 () (ite @t30 @t72 @t56)) (define \
+    \@t74 () (ite @t48 @t73 false)) (define @t78 () (@from_bools @t74 @t66 \
+    \@t58 @t50)) (define @t81 () (@from_bools @t27 @t29 @t31 @t33)) (define \
+    \@t82 () (@from_bools @t68 @t61 @t53 @t26)) (step @p104 :rule \
+    \bv_bitblast_step :args ((= (bvlshr @t82 @t81) @t78)))"
+  val ashr =
+    "(declare-const x (_ BitVec 4)) (declare-const y (_ BitVec 4)) \
+    \(declare-const u (_ BitVec 4)) (define @t26 () (@bit 2 y)) (define @t27 \
+    \() (not @t26)) (define @t28 () (@bit 3 y)) (define @t29 () (not @t28)) \
+    \(define @t31 () (@bit 3 x)) (define @t32 () (@bit 1 y)) (define @t33 () \
+    \(@bit 0 y)) (define @t34 () (ite @t33 @t31 @t31)) (define @t35 () (ite \
+    \@t32 @t31 @t34)) (define @t36 () (and @t29 false)) (define @t37 () (and \
+    \@t27 true)) (define @t38 () (not @t32)) (define @t39 () (and @t38 \
+    \false)) (define @t40 () (not @t33)) (define @t41 () (and (= @t32 false) \
+    \(and @t40 false))) (define @t42 () (or @t41 @t39)) (define @t43 () (and \
+    \(= @t26 true) @t42)) (define @t44 () (or @t43 @t37)) (define @t45 () \
+    \(and (= @t28 false) @t44)) (define @t46 () (or @t45 @t36)) (define @t47 \
+    \() (ite @t46 @t35 @t31)) (define @t50 () (@bit 2 x)) (define @t51 () \
+    \(ite @t40 @t50 @t31)) (define @t52 () (ite @t32 @t31 @t51)) (define @t53 \
+    \() (ite @t46 @t52 @t31)) (define @t56 () (@bit 1 x)) (define @t57 () \
+    \(ite @t40 @t56 @t50)) (define @t58 () (ite @t46 (ite @t38 @t57 @t34) \
+    \@t31)) (define @t60 () (@bit 0 x)) (define @t64 () (ite @t40 @t60 @t56)) \
+    \(define @t65 () (ite @t46 (ite @t38 @t64 @t51) @t31)) (define @t69 () \
+    \(@from_bools @t65 @t58 @t53 @t47)) (define @t72 () (@from_bools @t33 \
+    \@t32 @t26 @t28)) (define @t73 () (@from_bools @t60 @t56 @t50 @t31)) \
+    \(step @p86 :rule bv_bitblast_step :args ((= (bvashr @t73 @t72) @t69)))"
+  val sum =
+    "(declare-const x (_ BitVec 4)) (declare-const y (_ BitVec 4)) \
+    \(declare-const z (_ BitVec 4)) (declare-const u (_ BitVec 4)) (define \
+    \@t10 () (@bit 0 y)) (define @t11 () (@bit 0 z)) (define @t12 () (@bit 0 \
+    \x)) (define @t13 () (xor @t12 @t11)) (define @t14 () (@bit 1 y)) (define \
+    \@t15 () (and @t12 @t11)) (define @t16 () (@bit 1 z)) (define @t17 () \
+    \(@bit 1 x)) (define @t18 () (xor @t17 @t16)) (define @t23 () (xor @t13 \
+    \false)) (define @t24 () (xor @t23 @t10)) (define @t25 () (and @t24 \
+    \false)) (define @t26 () (and @t23 @t10)) (define @t27 () (or @t26 @t25)) \
+    \(define @t28 () (and @t13 false)) (define @t29 () (or @t15 @t28)) \
+    \(define @t30 () (xor @t18 @t29)) (define @t31 () (xor @t30 @t14)) \
+    \(define @t32 () (and @t31 @t27)) (define @t33 () (and @t30 @t14)) \
+    \(define @t34 () (or @t33 @t32)) (define @t35 () (@bit 2 y)) (define @t37 \
+    \() (and @t18 @t29)) (define @t38 () (and @t17 @t16)) (define @t39 () (or \
+    \@t38 @t37)) (define @t40 () (@bit 2 z)) (define @t41 () (@bit 2 x)) \
+    \(define @t42 () (xor @t41 @t40)) (define @t43 () (xor @t42 @t39)) \
+    \(define @t44 () (xor @t43 @t35)) (define @t45 () (and @t44 @t34)) \
+    \(define @t46 () (and @t43 @t35)) (define @t47 () (or @t46 @t45)) (define \
+    \@t48 () (@bit 3 y)) (define @t49 () (and @t42 @t39)) (define @t50 () \
+    \(and @t41 @t40)) (define @t51 () (or @t50 @t49)) (define @t52 () (@bit 3 \
+    \z)) (define @t53 () (@bit 3 x)) (define @t54 () (xor @t53 @t52)) (define \
+    \@t55 () (xor @t54 @t51)) (define @t56 () (xor @t55 @t48)) (define @t57 \
+    \() (xor @t56 @t47)) (define @t79 () (xor @t44 @t34)) (define @t82 () \
+    \(xor @t31 @t27)) (define @t86 () (xor @t24 false)) (define @t89 () \
+    \(@from_bools @t86 @t82 @t79 @t57)) (define @t91 () (@from_bools @t10 \
+    \@t14 @t35 @t48)) (define @t92 () (@from_bools @t11 @t16 @t40 @t52)) \
+    \(define @t93 () (@from_bools @t12 @t17 @t41 @t53)) (step @p93 :rule \
+    \bv_bitblast_step :args ((= (bvadd @t93 @t92 @t91) @t89)))"
+  val ashr5 =
+    "(declare-const x (_ BitVec 5)) (declare-const y (_ BitVec 5)) \
+    \(declare-const u (_ BitVec 5)) (define @t32 () (@bit 2 y)) (define @t33 \
+    \() (not @t32)) (define @t34 () (@bit 0 y)) (define @t35 () (not @t34)) \
+    \(define @t36 () (@bit 1 y)) (define @t37 () (not @t36)) (define @t40 () \
+    \(@bit 3 y)) (define @t41 () (not @t40)) (define @t42 () (@bit 4 y)) \
+    \(define @t43 () (not @t42)) (define @t45 () (@bit 4 x)) (define @t46 () \
+    \(ite @t34 @t45 @t45)) (define @t47 () (ite @t36 @t45 @t46)) (define @t48 \
+    \() (ite @t32 @t45 @t47)) (define @t49 () (and @t43 false)) (define @t51 \
+    \() (and @t41 false)) (define @t52 () (and @t33 true)) (define @t54 () \
+    \(and @t37 false)) (define @t55 () (= @t36 false)) (define @t56 () (and \
+    \@t35 true)) (define @t57 () (and @t55 @t56)) (define @t58 () (or @t57 \
+    \@t54)) (define @t59 () (and (= @t32 true) @t58)) (define @t60 () (or \
+    \@t59 @t52)) (define @t61 () (and (= @t40 false) @t60)) (define @t62 () \
+    \(or @t61 @t51)) (define @t63 () (and (= @t42 false) @t62)) (define @t64 \
+    \() (or @t63 @t49)) (define @t65 () (ite @t64 @t48 @t45)) (define @t68 () \
+    \(@bit 3 x)) (define @t69 () (ite @t35 @t68 @t45)) (define @t70 () (ite \
+    \@t36 @t45 @t69)) (define @t71 () (ite @t32 @t45 @t70)) (define @t72 () \
+    \(ite @t64 @t71 @t45)) (define @t75 () (@bit 2 x)) (define @t76 () (ite \
+    \@t35 @t75 @t68)) (define @t77 () (ite @t32 @t45 (ite @t37 @t76 @t46))) \
+    \(define @t78 () (ite @t64 @t77 @t45)) (define @t81 () (@bit 1 x)) \
+    \(define @t82 () (ite @t35 @t81 @t75)) (define @t83 () (ite @t32 @t45 \
+    \(ite @t37 @t82 @t69))) (define @t84 () (ite @t64 @t83 @t45)) (define \
+    \@t86 () (@bit 0 x)) (define @t90 () (ite @t35 @t86 @t81)) (define @t91 \
+    \() (ite @t37 @t90 @t76)) (define @t92 () (ite @t64 (ite @t33 @t91 @t47) \
+    \@t45)) (define @t96 () (@from_bools @t92 @t84 @t78 @t72 @t65)) (define \
+    \@t99 () (@from_bools @t34 @t36 @t32 @t40 @t42)) (define @t100 () \
+    \(@from_bools @t86 @t81 @t75 @t68 @t45)) (step @p124 :rule \
+    \bv_bitblast_step :args ((= (bvashr @t100 @t99) @t96)))"
+  val negation =
+    "(declare-const y (_ BitVec 4)) (declare-const z (_ BitVec 4)) \
+    \(declare-const u (_ BitVec 4)) (define @t30 () (@bit 0 z)) (define @t32 \
+    \() (not @t30)) (define @t33 () (@bit 1 z)) (define @t34 () (not @t33)) \
+    \(define @t43 () (xor @t32 false)) (define @t44 () (xor @t43 true)) \
+    \(define @t51 () (and @t43 true)) (define @t52 () (and @t32 false)) \
+    \(define @t53 () (or @t52 @t51)) (define @t54 () (xor @t34 false)) \
+    \(define @t55 () (xor @t54 @t53)) (define @t66 () (and @t54 @t53)) \
+    \(define @t67 () (and @t34 false)) (define @t68 () (or @t67 @t66)) \
+    \(define @t69 () (@bit 2 z)) (define @t70 () (not @t69)) (define @t71 () \
+    \(xor @t70 false)) (define @t72 () (xor @t71 @t68)) (define @t86 () (and \
+    \@t71 @t68)) (define @t87 () (and @t70 false)) (define @t88 () (or @t87 \
+    \@t86)) (define @t89 () (@bit 3 z)) (define @t90 () (not @t89)) (define \
+    \@t91 () (xor (xor @t90 false) @t88)) (define @t111 () (@from_bools @t44 \
+    \@t55 @t72 @t91)) (define @t113 () (@from_bools @t30 @t33 @t69 @t89)) \
+    \(step @p139 :rule bv_bitblast_step :args ((= (bvneg @t113) @t111)))"
+  fun replay (name, text) =
+    let
+      val proof = parse_cpc_proof_string ("(" ^ text ^ ")")
+      val target = case CPC_Proof.proof_commands proof of
+          [CPC_Proof.STEP {args = [{term, ...}], ...}] => term
+        | _ => die (name ^ " text is not one step")
+      val _ = Profile.reset_all ()
+      val theorem = within_mutator_seconds 10
+        CPC_ProofReplay.replay_root_for_test proof
+    in
+      assert (Thm.concl theorem ~~ target andalso
+          null (Thm.hyp theorem),
+        name ^ " bitblast replay changed the step's equation");
+      check_oracle_tags name theorem;
+      assert (profile_count "CPC(rung:word/poly_norm_word_circuit)_OK" = 1
+          andalso profile_count
+            "CPC(rung:word/poly_norm_schematic_bvite_words)" = 0,
+        name ^ " bitblast step did not take the word circuit rung first")
+    end
+in
+  List.app replay
+    [("left shift", shl), ("logical right shift", lshr),
+     ("arithmetic right shift", ashr), ("three-operand sum", sum),
+     ("negation", negation), ("5-bit arithmetic right shift", ashr5)]
 end
 
 (* cvc5's bv_bitblast_step for y * z <+ v1 at 4 bits, the comparison of
@@ -41491,6 +41672,8 @@ let
       cpc_word_circuit_declined_shapes),
     ("cpc_word_circuit_extraction_success",
       cpc_word_circuit_extraction_success),
+    ("cpc_word_circuit_shift_sum_negation_success",
+      cpc_word_circuit_shift_sum_negation_success),
     ("cpc_operand_bits_success", cpc_operand_bits_success),
     ("cpc_operand_bits_refuted_schematic_declines",
       cpc_operand_bits_refuted_schematic_declines),
