@@ -1490,8 +1490,18 @@ struct
   (* Exact, theorem-driven ownership boundary for the character expansion
      kit.  It recognizes only shapes to which one of the three checked
      word18 bridge theorems actually applies, including the raw
-     [w2n c <= w2n d] order shape. *)
-  fun char_word_expansion_domain_scan applies target =
+     [w2n c <= w2n d] order shape.  The walk visits each pointer-distinct
+     subterm once and stops at the first one a theorem applies to. *)
+  fun char_word_expansion_applies term =
+    List.exists (fn theorem => char_theorem_applies_at theorem term)
+      char_word_expansion_theorems
+
+  fun char_word_expansion_domain target =
+    SmtResource.exists_dag char_word_expansion_applies target
+
+  (* A dispatcher can run before a legacy proof with different hypotheses.
+     Its optional atom expansion retains the original admission budget. *)
+  fun bounded_char_word_expansion_domain target =
     SmtResource.with_resource_step_time
       "String" "char-family-admission"
       (fn target =>
@@ -1514,7 +1524,7 @@ struct
                     val () = SmtResource.check_limit "char-family-admission"
                       maximum observed
                   in
-                    if applies term then true
+                    if char_word_expansion_applies term then true
                     else
                       loop observed
                         (SmtResource.term_children term @ pending)
@@ -1522,12 +1532,6 @@ struct
         in
           loop 0 [target]
         end) target
-
-  fun char_word_expansion_domain target =
-    char_word_expansion_domain_scan
-      (fn term => List.exists
-        (fn theorem => char_theorem_applies_at theorem term)
-        char_word_expansion_theorems) target
 
   fun compact_char_word_core_unbounded t =
     let
@@ -1599,7 +1603,7 @@ struct
   fun char_word_expansion_conv t =
     let
       val _ =
-        if char_word_expansion_domain t then ()
+        if bounded_char_word_expansion_domain t then ()
         else raise ERR "char_word_expansion_conv"
           "term is outside the checked character expansion domain"
     in

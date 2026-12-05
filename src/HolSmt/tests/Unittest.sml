@@ -355,6 +355,9 @@ val _ = new_constant
 val _ = new_constant ("smtlib_uf_logic_foo", ``:int -> int``)
 val _ = new_constant ("smt_macro_dep_f", ``:int -> int``)
 val _ = new_constant ("smt_macro_dep_g", ``:int -> int``)
+val _ = new_constant ("smt_regex_opaque_string", ``:smtstr``)
+val _ = new_constant
+  ("smt_regex_membership_pred", ``:(reglan -> bool) -> bool``)
 val _ = new_constant ("smt_macro_cyc_f", ``:int -> int``)
 val _ = new_constant ("smt_macro_cyc_g", ``:int -> int``)
 val _ = new_constant ("smtlib_array_uf_fun", ``:'a -> 'a``)
@@ -1859,6 +1862,13 @@ let
     (plus_one cycle_input) [] []
   val () = check_cycle
     "external-anchor packed definition cycle" external_cycle
+  val shared_anchor = funpow 20
+    (fn word => wordsSyntax.mk_word_add (word, word)) cycle_input
+  val packed_limit = SmtResource.max_bv_replay_term_nodes
+  val () = assert (SmtResource.term_nodes_up_to packed_limit shared_anchor >
+      packed_limit, "packed fixture no longer exceeds the operand bound")
+  val () = check_cycle "shared external-anchor packed definition cycle"
+    (packed_cycle cycle_word cycle_bits0 shared_anchor [] [])
   val () = check_cycle
     "undefined-proof-local-anchor packed definition cycle"
     (packed_cycle cycle_word cycle_bits0 cycle_input
@@ -19597,6 +19607,39 @@ in
     "CPC FP trust did not replay an FP proposition")
 end
 
+fun cpc_fp_trust_char_context_keeps_native_proof () =
+let
+  val word_type = wordsSyntax.mk_int_word_type 18
+  fun word_value name = wordsSyntax.mk_w2n (Term.mk_var (name, word_type))
+  val comparison = numSyntax.mk_leq (word_value "ch", word_value "other")
+  val predicate = Term.mk_var
+    ("char_context", Type.--> (Type.bool, Type.bool))
+  (* Each copy is a fresh term object but has the same semantic key. *)
+  fun copies 0 = Term.mk_var ("context_leaf", Type.bool)
+    | copies depth = boolSyntax.mk_conj
+        (copies (depth - 1), copies (depth - 1))
+  val context = Term.mk_comb (predicate,
+    boolSyntax.mk_conj (copies 13, comparison))
+  val maximum = SmtResource.max_skeleton_replay_dag_nodes
+  val () = assert (SmtResource.dag_nodes_up_to maximum context > maximum,
+    "CPC character context stayed below the physical DAG budget")
+  val target = ``smtfp_eq (smtfp_pzero : (3,5) smtfp) smtfp_nzero``
+  fun locate term = {term = term, provenance = CPC_Proof.AtomicProvenance}
+  val rule = valOf (CPC_Proof.lookup_rule "1.3.4" "trust")
+  val proof : CPC_Proof.proof = {cvc_version = "1.3.4", commands = [
+    CPC_Proof.ASSUME ("@context", locate context),
+    CPC_Proof.STEP {id = "@trust", rule = rule, conclusion = NONE,
+      premises = [], args = [locate target]}]}
+  val () = Profile.reset_all ()
+  val theorem = CPC_ProofReplay.replay_root_for_test proof
+in
+  assert_concl_alpha ("CPC FP trust with character context", theorem, target);
+  assert_no_hyps ("CPC FP trust with character context", theorem);
+  check_oracle_tags "CPC FP trust with character context" theorem;
+  assert (profile_count "CPC(rung:trust/fp)_OK" = 1,
+    "CPC character context changed the native FP proof route")
+end
+
 fun cpc_fp_atom_bridge_large_choice_success () =
 let
   val operand = ``x : (3,5) smtfp``
@@ -23477,6 +23520,31 @@ in
   check_oracle_tags "fresh checked definition" fresh_theorem
 end
 
+fun z3_rdiv_shared_word_doubling_success () =
+let
+  val a = ``shared_rdiv_a:word64``
+  val b = ``shared_rdiv_b:word64``
+  val shared = funpow 18 (fn word => wordsSyntax.mk_word_add (word,word)) a
+  val target = boolSyntax.mk_eq
+    (wordsSyntax.mk_word_mul (shared,b), wordsSyntax.mk_word_mul (b,shared))
+  val initial = Z3_Proof.empty_proof "4.12.4"
+  val steps = Redblackmap.insert
+    (Z3_Proof.proof_steps initial,0,Z3_Proof.REWRITE target)
+  val proof = Z3_Proof.update_proof_steps initial steps
+  val maximum = SmtResource.max_bv_replay_term_nodes
+  val () = assert (SmtResource.term_nodes_up_to maximum target > maximum,
+    "word doubling fixture did not exceed the direct word arithmetic bound")
+  val () = Profile.reset_all ()
+  val theorem = SmtResource.within_cpu_time (Time.fromSeconds 10)
+    Z3_ProofReplay.replay_root_for_test proof
+in
+  assert (Thm.concl theorem ~~ target, "shared word conclusion changed");
+  assert_no_hyps ("shared word doubling", theorem);
+  check_oracle_tags "shared word doubling" theorem;
+  assert (profile_call_count "rewrite(19)(smt-rdiv)_OK" = 1,
+    "shared word doubling did not use the generic simplifier rung")
+end
+
 fun replay_canonicalization_success () =
 let
   val alias_source =
@@ -26691,7 +26759,7 @@ let
   val cached =
     case owner first_atom of
       SmtSkeletonProve.Expanded theorem => theorem
-    | SmtSkeletonProve.Unable =>
+    | _ =>
         die "FAIL: structural-cache fixture owner declined"
   val occurrence =
     SmtSkeletonProve.reanchor_cached_theorem second_atom cached
@@ -28922,6 +28990,95 @@ in
       Int.toString
         (profile_call_count "th_lemma[arith](4)(bv)_OK")))
 end
+
+fun skeleton_ground_regex_progress () =
+let
+  val atom =
+    ``smt_regex_membership_pred (smt_in_re smt_regex_opaque_string)``
+  val unchanged = boolSyntax.mk_disj (atom, boolSyntax.mk_neg atom)
+  val admitted = boolSyntax.mk_conj
+    (``smt_in_re (SmtStr [97]) (reglan_to_re (SmtStr [97]))``, boolSyntax.T)
+  val context = SmtSkeletonDispatch.new_context
+    (fn _ => die "ground regex invoked arithmetic")
+  val _ = assert (Option.isSome (SmtSkeletonDispatch.analyze unchanged),
+    "unchanged ground-regex atom lost owner admission")
+  val _ = case SmtSkeletonDispatch.attempt context unchanged of
+      SmtSkeletonDispatch.Declined => ()
+    | SmtSkeletonDispatch.Proved _ => die "unchanged regex was expanded"
+  val _ = case SmtSkeletonDispatch.attempt context admitted of
+      SmtSkeletonDispatch.Proved {theorem,metrics} =>
+        (assert (Portable.pointer_eq (Thm.concl theorem,admitted),
+           "ground regex lost the exact source conclusion");
+         assert (#procedure_calls metrics = [("ground-regex",1)],
+           "ground regex missed its expansion route");
+         assert_no_hyps ("ground regex",theorem);
+         check_oracle_tags "ground regex" theorem)
+    | SmtSkeletonDispatch.Declined => die "ground regex could not expand"
+  fun shared_atom () =
+    let
+      val combiner = Term.mk_var ("regex_eval_combine",``:num -> num -> num``)
+      fun shared 0 = numSyntax.zero_tm
+        | shared n = let val child = shared (n - 1)
+            in Term.list_mk_comb (combiner,[child,child]) end
+    in Term.mk_comb (Term.mk_var ("regex_eval_atom",``:num -> bool``),
+      shared 28) end
+  val left = shared_atom ()
+  val right = shared_atom ()
+  val identity = within_mutator_seconds 3
+    (SmtSkeletonProve.nodewise_equality left) right
+  val owners = Redblackmap.insert (Redblackmap.mkDict Term.compare,
+    left,"evaluation")
+  val shared_context = SmtSkeletonProve.new_context
+    [{name="evaluation",expand=fn _ => SmtSkeletonProve.Evaluated identity}]
+  val target = boolSyntax.mk_disj (left,boolSyntax.mk_neg left)
+  val measure = SmtSkeletonProve.term_measure target
+  val _ = case within_mutator_seconds 3
+      (SmtSkeletonProve.attempt_with_owners shared_context owners measure)
+      target of
+      SmtSkeletonProve.Declined => ()
+    | SmtSkeletonProve.Proved _ => die "shared identity was expanded"
+in () end
+
+fun skeleton_owned_exact_transport_success () =
+let
+  val combiner = Term.mk_var ("transport_combine",``:num -> num -> num``)
+  fun payload start 1 = Term.mk_var
+        ("transport_arg_" ^ Int.toString start,numSyntax.num)
+    | payload start count =
+        let val half = count div 2 in
+          Term.list_mk_comb (combiner,
+            [payload start half, payload (start + half) (count - half)])
+        end
+  val large = Term.mk_comb (Term.mk_var ("transport_atom",``:num -> bool``),
+    payload 0 3000)
+  val fact = Thm.REFL numSyntax.zero_tm
+  val atom = Thm.concl fact
+  val expanded = Thm.TRANS (Drule.EQT_INTRO fact)
+    (Thm.SYM (Drule.EQT_INTRO (Thm.SPEC large boolTheory.EXCLUDED_MIDDLE)))
+  val target = boolSyntax.mk_conj (atom,boolSyntax.T)
+  val owners = Redblackmap.insert (Redblackmap.mkDict Term.compare,
+    atom,"transport")
+  val context = SmtSkeletonProve.new_context
+    [{name="transport",expand=fn _ => SmtSkeletonProve.Expanded expanded}]
+  val {theorem,metrics} = SmtSkeletonProve.prove_with_owners context owners
+    (SmtSkeletonProve.term_measure target) target
+  val _ = assert (#normalized_dag_nodes metrics >
+      SmtResource.max_skeleton_replay_dag_nodes,
+    "transport fixture stayed below the old transport bound")
+  val _ = assert (Portable.pointer_eq (Thm.concl theorem,target),
+    "owned transport lost the exact source conclusion")
+  val _ = assert_no_hyps ("owned transport",theorem)
+  val _ = check_oracle_tags "owned transport" theorem
+  val true_occurrence = Term.prim_mk_const {Thy="bool",Name="T"}
+  val constant_target = boolSyntax.mk_conj (true_occurrence,true_occurrence)
+  val {theorem=constant_theorem,...} = SmtSkeletonProve.prove_with_owners
+    (SmtSkeletonProve.new_context []) (Redblackmap.mkDict Term.compare)
+    (SmtSkeletonProve.term_measure constant_target) constant_target
+  val _ = assert (Portable.pointer_eq (Thm.concl constant_theorem,
+      constant_target), "constant transport lost the exact source conclusion")
+  val _ = assert_no_hyps ("constant transport",constant_theorem)
+  val _ = check_oracle_tags "constant transport" constant_theorem
+in () end
 
 fun z3_general_skeleton_reduction_integration_success () =
 let
@@ -33302,12 +33459,6 @@ end
 fun z3_string_th_lemma_dag_limit_success () =
 let
   val maximum = SmtResource.max_skeleton_replay_dag_nodes
-  fun check_refusal label run =
-    (run (); die ("FAIL: " ^ label ^ " admitted an oversized DAG"))
-    handle Feedback.HOL_ERR holerr =>
-      assert (is_limit_error "char-family-admission"
-          (more_than_nodes maximum) holerr,
-        label ^ " changed its DAG-limit refusal")
   fun char_bit index character =
     ``char_bit ^(numSyntax.mk_numeral (Arbnum.fromInt index))
         (w2n ^character)``
@@ -33356,21 +33507,13 @@ let
         balanced_conjunction (pair_conjunctions terms [])
   val oversized_no_match = balanced_conjunction
     (no_match_atoms (maximum + 32) [])
-  val () = check_refusal "Character family admission"
-    (fn () => ignore
-      (SmtStringProve.char_word_expansion_domain oversized_shared))
-  val () = check_refusal "Character no-match admission"
-    (fn () => ignore
-      (SmtStringProve.char_word_expansion_domain oversized_no_match))
-  val applicability_calls = ref 0
-  val () = check_refusal "Character pre-applicability admission"
-    (fn () => ignore
-      (SmtStringProve.char_word_expansion_domain_scan
-        (fn _ =>
-          (applicability_calls := !applicability_calls + 1;
-           false)) oversized_no_match))
-  val () = assert (!applicability_calls = maximum,
-    "character family cap did not precede applicability at the next node")
+  (* Character family admission answers on DAGs of any size. *)
+  val () = assert
+    (SmtStringProve.char_word_expansion_domain oversized_shared,
+     "Character family admission missed a shared character shape")
+  val () = assert
+    (not (SmtStringProve.char_word_expansion_domain oversized_no_match),
+     "Character no-match admission found a character shape")
   val measure = SmtResource.term_measure heldout
   val () = assert
     (#tree_nodes measure > maximum andalso #dag_nodes measure < maximum,
@@ -41750,6 +41893,8 @@ let
       cpc_proof_replay_bag_trust_success),
     ("cpc_proof_replay_fp_trust_success",
       cpc_proof_replay_fp_trust_success),
+    ("cpc_fp_trust_char_context_keeps_native_proof",
+      cpc_fp_trust_char_context_keeps_native_proof),
     ("cpc_fp_atom_bridge_large_choice_success",
       cpc_fp_atom_bridge_large_choice_success),
     ("cpc_fp_atom_bridge_sparse_context_success",
@@ -41946,6 +42091,8 @@ let
       gen_instantiation_protects_goal_variables_success),
     ("z3_checked_definition_names_are_rigid_success",
       z3_checked_definition_names_are_rigid_success),
+    ("z3_rdiv_shared_word_doubling_success",
+      z3_rdiv_shared_word_doubling_success),
     ("replay_canonicalization_success",
       replay_canonicalization_success),
     ("cpc_emitted_definition_identity_table_success",
@@ -42061,6 +42208,9 @@ let
       z3_def_axiom_cache_cleanup_precedence_success),
     ("skeleton_structural_atom_cache_exact_lhs_success",
       skeleton_structural_atom_cache_exact_lhs_success),
+    ("skeleton_ground_regex_progress", skeleton_ground_regex_progress),
+    ("skeleton_owned_exact_transport_success",
+      skeleton_owned_exact_transport_success),
     ("skeleton_node_cache_metric_split_success",
       skeleton_node_cache_metric_split_success),
     ("z3_e0_diagnostic_exception_precedence_success",

@@ -66,6 +66,156 @@ struct
   fun new_pointer_table () = SmtPointerTable.new
     {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
 
+  local
+    val word_add = wordsLib.WORD_ADD_CANON_CONV
+
+    (* Use shared coefficients for at least 1,024 occurrences of one
+       variable when their total fits the concrete word width. *)
+    fun no_wrap_depth root =
+      let
+        fun descend depth term =
+          if wordsSyntax.is_word_add term then
+            let val (left,right) = wordsSyntax.dest_word_add term in
+              if Portable.pointer_eq (left,right) then descend (depth+1) right
+              else NONE
+            end
+          else
+            if depth >= 10 andalso Term.is_var term then
+              let val width = fcpSyntax.dest_numeric_type
+                (wordsSyntax.dim_of term)
+              in
+                if Arbnum.> (width,Arbnum.fromInt depth) then SOME depth
+                else NONE
+              end
+            else NONE
+      in
+        descend 0 root handle Feedback.HOL_ERR _ => NONE
+      end
+
+    fun add_congruence source left right =
+      let
+        val operator = Term.rator (Term.rator source)
+        val rebuilt = Thm.MK_COMB
+          (Thm.MK_COMB (Thm.REFL operator,left),right)
+      in
+        Thm.TRANS rebuilt (word_add (boolSyntax.rhs (Thm.concl rebuilt)))
+      end
+
+    fun shared_add term depth =
+      let
+        (* Use the standard reduction on four original occurrences.
+           Subsequent additions combine the checked coefficients. *)
+        fun repeat term depth =
+          if depth <= 2 then word_add term
+          else
+            let
+              val child = #2 (wordsSyntax.dest_word_add term)
+              val proof = repeat child (depth-1)
+            in add_congruence term proof proof end
+        val first = Conv.REWR_CONV wordsTheory.WORD_ADD_ASSOC term
+        val rotated = boolSyntax.rhs (Thm.concl first)
+        val (left,child) = wordsSyntax.dest_word_add rotated
+        val double = #1 (wordsSyntax.dest_word_add left)
+        val proof = repeat child (depth-2)
+        val double_proof = add_congruence double proof proof
+        val left_proof = add_congruence left double_proof proof
+      in Thm.TRANS first (add_congruence rotated left_proof proof) end
+
+    fun contains_shared_add root =
+      let
+        val seen = new_pointer_table ()
+        fun visit term =
+          SmtPointerTable.mark seen term andalso
+          (Option.isSome (no_wrap_depth term) orelse
+           (Term.is_comb term andalso
+            let val (operator,operand) = Term.dest_comb term
+            in visit operator orelse visit operand end))
+      in visit root end
+
+    fun eligible goal =
+      case Lib.total boolSyntax.dest_eq goal of
+          SOME (left,right) =>
+            wordsSyntax.is_word_type (Term.type_of left) andalso
+            (contains_shared_add left orelse contains_shared_add right)
+        | NONE => false
+
+    val stock_add = List.map (#conv o #cd) (List.filter
+      (fn {cd,...} => #name cd = "WORD_ADD_CANON_CONV")
+      (#convs (simpLib.dest_ssfrag wordsLib.WORD_ARITH_ss)))
+
+    fun replay_simpset original =
+      let
+        val {history,limit,excluded} = simpLib.dest_simpset original
+        val pure_fragments = List.mapPartial
+          (fn simpLib.ADDFRAG frag => SOME (simpLib.dest_ssfrag frag)
+            | _ => NONE) (#history (simpLib.dest_simpset bossLib.pure_ss))
+        val pure_filters = List.mapPartial #filter pure_fragments
+        val pattern_procedures =
+          #dprocs (simpLib.dest_ssfrag patternMatchesLib.PMATCH_SIMP_ss)
+        fun bounded_rewrite (_,thm) =
+          Option.isSome (HOLset.find (fn hyp =>
+            Term.is_comb hyp andalso
+            Term.same_const (Term.rator hyp) boolSyntax.bounded_tm)
+            (Thm.hypset thm))
+        (* Keep simpsets with bounded rewrites or unknown stateful hooks
+           intact when replacing the stock conversion in its original slot. *)
+        fun replayable (simpLib.ADDFRAG fragment) =
+              let val {filter,dprocs,rewrs,...} = simpLib.dest_ssfrag fragment
+              in (case filter of NONE => true | SOME f =>
+                    List.exists (fn known => Portable.pointer_eq (f,known))
+                      pure_filters) andalso
+                 List.all (fn dp =>
+                   List.exists (fn known => Portable.pointer_eq (dp,known))
+                     pattern_procedures)
+                     dprocs andalso
+                 not (List.exists bounded_rewrite rewrs)
+              end
+          | replayable (simpLib.DELETE_EVENT _) = true
+          | replayable (simpLib.ADDWEAKENER _) = false
+        fun stock ({cd,...}: {thypart : string option, cd : simpLib.convdata}) =
+          #name cd = "WORD_ADD_CANON_CONV" andalso
+          List.exists (fn known => Portable.pointer_eq (#conv cd,known))
+            stock_add
+        fun rewrite {name,key,trace,conv} =
+          {name=name,key=key,trace=trace,conv=fn solver => fn stack => fn term =>
+             case no_wrap_depth term of
+                 NONE => conv solver stack term
+               | SOME depth =>
+                   (Conv.CHANGED_CONV (fn tm => shared_add tm depth) term
+                    handle Feedback.HOL_ERR _ => conv solver stack term)}
+        fun prepare fragment =
+          let
+            val {name,convs,rewrs,ac,filter,dprocs,congs,relsimps} =
+              simpLib.dest_ssfrag fragment
+          in
+            if List.exists stock convs andalso null congs andalso
+               null relsimps andalso
+               List.all (not o Option.isSome o #thypart) convs
+            then simpLib.SSFRAG
+              {name=name,rewrs=rewrs,ac=ac,filter=filter,dprocs=dprocs,congs=[],
+               convs=List.map (fn entry => if stock entry
+                 then rewrite (#cd entry) else #cd entry) convs}
+            else fragment
+          end
+        fun replay (simpLib.ADDFRAG fragment,ss) =
+              simpLib.++ (ss,prepare fragment)
+          | replay (simpLib.DELETE_EVENT removed,ss) =
+              simpLib.remove_simps removed ss
+          | replay (simpLib.ADDWEAKENER data,ss) =
+              simpLib.add_weakener data ss
+      in
+        if Option.isSome limit orelse not (null excluded) orelse
+           not (List.all replayable history) then original
+        else List.foldl replay simpLib.empty_ss history
+      end
+  in
+    fun smt_rdiv_simp_prove goal =
+      let val ss = bossLib.srw_ss () in
+        simpLib.SIMP_PROVE (if eligible goal then replay_simpset ss else ss)
+          [HolSmtTheory.smt_rdiv_eq_div] goal
+      end
+  end
+
   (* Whether tm applies ediv or emod to two arguments: the trigger of the
      ground-total pass, which reduces children before their parent, so a
      parent that is not ground yet may become ground. *)

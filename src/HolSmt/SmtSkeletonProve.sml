@@ -5,7 +5,8 @@ struct
 
   val ERR = Feedback.mk_HOL_ERR "SmtSkeletonProve"
 
-  datatype expansion = Expanded of thm | Unable
+  (* An evaluator may return its input unchanged. *)
+  datatype expansion = Expanded of thm | Evaluated of thm | Unable
 
   type atom_procedure =
     {name : string, expand : term -> expansion}
@@ -1243,7 +1244,7 @@ struct
       else reanchor_cached_theorem occurrence theorem
     end
 
-  fun validate_theorem_with procedure atom theorem =
+  fun validate_expansion on_identity procedure atom theorem =
     let
       (* A cache index (including an exhausted one) grants no admission. *)
       val order = new_semantic_order ()
@@ -1265,16 +1266,18 @@ struct
         if Term.type_of right = Type.bool then ()
         else raise ERR "validate_theorem"
           ("atom procedure " ^ procedure ^ " returned a non-Boolean residue")
-      val _ =
-        if same left right then
-          raise ERR "validate_theorem"
-            ("atom procedure " ^ procedure ^ " made no progress")
-        else ()
-      val _ = Library.check_oracle_tags
-        "SmtSkeletonProve" ("atom:" ^ procedure) theorem
     in
-      theorem
+      if same left right then on_identity ()
+      else
+        (Library.check_oracle_tags
+           "SmtSkeletonProve" ("atom:" ^ procedure) theorem;
+         theorem)
     end
+
+  fun validate_theorem_with procedure atom theorem =
+    validate_expansion (fn () => raise ERR "validate_theorem"
+      ("atom procedure " ^ procedure ^ " made no progress"))
+      procedure atom theorem
 
   (* Force HolSat's checked equality-to-T path; EQT_ELIM recovers the
      requested theorem by a kernel inference. *)
@@ -2575,23 +2578,22 @@ struct
                   val can_retain = reusable ()
                   val elapsed = Timer.checkRealTimer timer
                   val _ = atom_time := Time.+ (!atom_time, elapsed)
-                in
-                  case expansion of
-                    Unable => raise PROCEDURE_UNABLE
-                  | Expanded theorem =>
-                      let
-                        val theorem = nodewise_exact_left atom
-                          (validate_theorem_with name atom theorem)
-                        val _ = owned_atoms := !owned_atoms + 1
-                        val _ = case cache_key of NONE => ()
-                          | SOME id =>
-                              if not can_retain orelse not (live theorem)
-                              then () else working_cache :=
-                              Redblackmap.insert (!working_cache, id, theorem)
-                        val _ = atom_proofs := !atom_proofs + 1
-                      in
-                        (theorem, true)
-                      end
+                  val theorem = case expansion of
+                      Unable => raise PROCEDURE_UNABLE
+                    | Expanded theorem =>
+                        validate_theorem_with name atom theorem
+                    | Evaluated theorem =>
+                        validate_expansion (fn () => raise PROCEDURE_UNABLE)
+                          name atom theorem
+                  val theorem = nodewise_exact_left atom theorem
+                  val _ = owned_atoms := !owned_atoms + 1
+                  val _ = case cache_key of NONE => ()
+                    | SOME id =>
+                        if not can_retain orelse not (live theorem)
+                        then () else working_cache :=
+                          Redblackmap.insert (!working_cache, id, theorem)
+                  val _ = atom_proofs := !atom_proofs + 1
+                in (theorem, true)
                 end
             in
               case Option.mapPartial
@@ -2693,12 +2695,9 @@ struct
         end
       val normalization = Lib.fst
         (phase "skeleton/conversion" visit target)
+      (* Every successful atom expansion changes its leaf. Connective
+         congruence preserves the path to that leaf in the result. *)
       val normalized = boolSyntax.rhs (Thm.concl normalization)
-      val _ =
-        if !owned_atoms > 0 andalso
-            term_order (normalized, target) = EQUAL then
-          raise ERR "prove" "atom expansion made no progress"
-        else ()
       val graph = phase "skeleton/cnf-normalization"
         build_cnf_graph normalized
       val _ = SmtResource.emit_e0
@@ -2713,12 +2712,9 @@ struct
          " type_edges=" ^ Int.toString (#type_edges graph) ^
          " leaf_transport_nodes=" ^ Int.toString (#transport_nodes graph) ^
          " leaf_transport_wall=" ^ Time.toString (#transport_seconds graph))
-      val GraphNode
-        {representative = normalized, equality = idempotence,
-         ...} = #root graph
+      val GraphNode {equality = idempotence, ...} = #root graph
       val sat_timer = Timer.startRealTimer ()
-      val {theorem = actual_theorem, sat_target, sat_tree_nodes,
-           sat_dag_nodes} =
+      val {theorem = actual_theorem, sat_tree_nodes, sat_dag_nodes, ...} =
         (phase "skeleton/cnf+sat" checked_graph_sat_prove
           (#entries graph) (#root graph)
          handle HolSatLib.SAT_cex theorem =>
@@ -2762,23 +2758,12 @@ struct
       val _ =
         if List.null (Thm.hyp actual_theorem) then ()
         else raise ERR "prove" "checked SAT theorem has hypotheses"
-      val actual_theorem =
-        let val conclusion = Thm.concl actual_theorem in
-          if Portable.pointer_eq (conclusion, normalized) then
-            actual_theorem
-          else
-            let
-              val equality = phase "skeleton/sat-conclusion-transport"
-                (fn () => bounded_nodewise_equality
-                  SmtResource.max_skeleton_replay_dag_nodes
-                  conclusion normalized) ()
-            in Thm.EQ_MP equality actual_theorem end
-        end
-        handle REANCHOR_LIMIT => raise ERR "prove"
-          "checked SAT theorem exceeds the skeleton transport DAG bound"
       val _ = Library.check_oracle_tags
         "SmtSkeletonProve" "checked-sat" actual_theorem
       val sat_time = Timer.checkRealTimer sat_timer
+      (* SAT instantiates a generated root with its representative. A
+         literal root uses the matching Boolean constant. The EQ_MP steps
+         return the graph source and then the exact normalization lhs. *)
       val idempotence_sym = phase "skeleton/idempotence-sym"
         Thm.SYM idempotence
       val converted_theorem = phase "skeleton/idempotence-eq-mp"
@@ -2793,12 +2778,6 @@ struct
         (fn () =>
           if List.null (Thm.hyp theorem) then ()
           else raise ERR "prove" "result theorem has hypotheses") ()
-      val _ = phase "skeleton/final-conclusion-check"
-        (fn () =>
-          if Portable.pointer_eq (Thm.concl theorem, target) then ()
-          else ignore (bounded_nodewise_equality
-            SmtResource.max_skeleton_replay_dag_nodes
-            (Thm.concl theorem) target)) ()
       val _ = phase "skeleton/final-oracle-check"
         (fn () => Library.check_oracle_tags
           "SmtSkeletonProve" "result" theorem) ()

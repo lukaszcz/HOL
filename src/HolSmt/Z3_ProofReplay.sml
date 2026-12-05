@@ -8472,8 +8472,7 @@ local
         rewrite_profile "linear-real-division" "rewrite(19)(smt-rdiv)"
           (fn t => rewrite_operand_law t
              handle Feedback.HOL_ERR _ =>
-               simpLib.SIMP_PROVE (bossLib.srw_ss())
-                 [HolSmtTheory.smt_rdiv_eq_div] t) t
+               SmtReplayCanon.smt_rdiv_simp_prove t) t
       val thm =
         (bv_rewrite_prove (rewrite_profile "bit-vectors")
            pre_bblast_skeleton state t
@@ -11358,19 +11357,16 @@ local
           val request = {scope = scope, allocated = allocated,
             sources = sources, needed = needed, roots = roots,
             preserved = [], laws = laws, admission = admission}
-          fun finish outcome = case outcome of
-              Packed.Resolved {resolution, images, ...} => (resolution, images)
-            | Packed.RequiresWitness selection => cycle_error selection
-            | Packed.UnificationRefused _ => unification_error ()
-            | Packed.ResolutionRefused _ => resolution_error ()
-        in case Packed.resolve graph request of
-            Packed.Resolved result =>
-              (#resolution result, #images result)
+          val (outcome, refusal) = Packed.resolve_replay graph request
+        in case outcome of
+            Packed.Resolved {resolution, images, ...} =>
+              (resolution, images, refusal)
+          | Packed.RequiresWitness selection => cycle_error selection
+          | Packed.UnificationRefused _ => unification_error ()
           | Packed.ResolutionRefused _ => resolution_error ()
-          | _ => finish (Packed.resolve_with_fresh_bits graph request)
         end
-      val (resolution, images) = case #outcome checked of
-          E.Resolved resolution => (resolution, [])
+      val (resolution, images, refusal) = case #outcome checked of
+          E.Resolved resolution => (resolution, [], NONE)
         | E.RequiresWitness (selection as E.Unresolved _) =>
             cycle_error selection
         | E.RequiresWitness _ => packed ()
@@ -11379,115 +11375,135 @@ local
            swallowed to obtain that fallback. *)
         | E.UnificationRefused _ => packed ()
         | E.ResolutionRefused _ => resolution_error ()
-      val projection_budget = Z3_DefinitionProjection.operand_budget
-      val large_original = List.exists (fn node =>
-        case G.unfolded_nodes graph G.RawNodes projection_budget node of
-          SOME size => size > projection_budget | NONE => false) sources
-      (* An unchanged imported residue already has an authentic original
-         spelling. Reuse it in native images rather than cloning its DAG and
-         forcing PROVE_HYP to compare two unfolded trees. This chooses syntax
-         only; every discharge still has its own checked theorem below. *)
-      val native_images = ref (if not large_original then
-          Redblackmap.mkDict Int.compare
-        else let
-          val original_vector = Vector.fromList originals
-        in List.foldl (fn (row : E.definition, table) =>
-            if R.node resolution (#residue row) <> #residue row then table
-            else let
-              val (left, right) = boolSyntax.dest_eq
-                (Vector.sub (original_vector, #occurrence row))
-              val term = if #name_on_left row then right else left
-            in Redblackmap.insert (table, G.node_id (#residue row), term) end)
-            (Redblackmap.mkDict Int.compare) (E.definitions environment)
-        end)
-      fun native node = if not large_original then G.representative graph node
-        else case Redblackmap.peek (!native_images, G.node_id node) of
-          SOME term => term
-        | NONE => let
-            val term = case G.view graph node of
-                G.Application (left, right) =>
-                  Term.mk_comb (native left, native right)
-              | _ => G.representative graph node
-            val () = native_images := Redblackmap.insert
-              (!native_images, G.node_id node, term)
-          in term end
-      fun native_exact node proof =
-        let val target = native node in
-          if Portable.pointer_eq (Thm.concl proof, target) then proof
-          else Thm.EQ_MP (Thm.ALPHA (Thm.concl proof) target) proof
-        end
-      val substitutions = List.mapPartial (fn (variable, node) =>
-        let val resolved = R.node resolution node
-        in if resolved = node then NONE
-           else SOME (variable |-> native resolved) end)
-        (ListPair.zip (variables, allocated))
-      val image_table = List.foldl (fn ((index, proof), table) =>
-        Redblackmap.insert (table, index, proof))
-        (Redblackmap.mkDict Int.compare) images
-      val law_table = List.foldl (fn ((node, proof), table) =>
-        Redblackmap.insert (table, G.node_id node, proof))
-        (Redblackmap.mkDict Int.compare) laws
-      fun witness (index, source) =
-        let
-          val current = R.node resolution source
-          fun reflexivity () =
-            let
-              val target = native current
-              val (left, right) = boolSyntax.dest_eq target
-              val () = if Term.term_eq left right then () else
-                raise ERR "remove_definitions"
-                  "resolved stored assignment is not reflexive"
-            in native_exact current (Thm.REFL left) end
-        in case Redblackmap.peek (image_table, index) of
-            SOME proof => SOME (native_exact current proof)
-          | NONE => case Redblackmap.peek (law_table, G.node_id source) of
-              SOME proof => SOME (native_exact current
-                (Thm.INST substitutions proof))
-            | NONE => if Redblackset.member (needed_ids, G.node_id source)
-                then SOME (reflexivity ()) else NONE
-        end
-      (* No realized-theorem elimination loop: even closed-law and packed
-         images are prepared before this one traversal of the input theorem. *)
-      val witnessed = List.mapPartial (fn (index, (original, source)) =>
-        Option.map (fn proof => (original, source, proof))
-          (witness (index, source)))
-        (ListPair.zip (List.tabulate (List.length sources, Lib.I),
-          ListPair.zip (originals, sources)))
-      val hyp_thms = List.map #3 witnessed
-      (* Remove checked ground Sources before substitution, not by opening
-         or instantiating their discarded bodies. PROVE_HYP retains the exact
-         input Goal and every other Hyp/tag; there is still only one INST. *)
-      val discharged_thm = List.foldl
-        (fn ((_, proof), result) => Drule.PROVE_HYP proof result)
-        thm ground_laws
-      (* Small isolated components can be closed by bounded existential
-         projection, after removing the large independent definitions. This
-         keeps their irrelevant bindings out of the native input traversal.
-         Ineligible shapes use the unchanged one-shot path, never a refusal.
-         Both paths instantiate the input at most once. *)
-      val projection = if not large_original then NONE else
-        let
-          val retained = HOLset.listItems (HOLset.difference
-            (Thm.hypset discharged_thm,
-             HOLset.addList (Term.empty_tmset, originals)))
-        in Z3_DefinitionProjection.prepare
-          {assignments = substitutions, definitions = List.map
-             (fn (original, source, proof) =>
-               {source = original, proof = proof,
-                free = List.map (G.representative graph)
-                  (Option.valOf (G.free_variable_nodes graph source))})
-             witnessed,
-           retained = retained, conclusion = Thm.concl discharged_thm}
-        end
-      val (substitution, proofs) = case projection of NONE =>
-          (substitutions, hyp_thms)
-        | SOME plan => (Z3_DefinitionProjection.substitutions plan,
-            Z3_DefinitionProjection.early_witnesses plan)
-      val result = Thm.INST substitution discharged_thm
-      val result = List.foldl
-        (fn (proof, result) => Drule.PROVE_HYP proof result) result proofs
-    in case projection of NONE => result
-      | SOME plan => Z3_DefinitionProjection.finish plan result end
+      fun finalize () =
+      let
+        val projection_budget = Z3_DefinitionProjection.operand_budget
+        val large_original = List.exists (fn node =>
+          case G.unfolded_nodes graph G.RawNodes projection_budget node of
+            SOME size => size > projection_budget | NONE => false) sources
+        (* An unchanged imported residue already has an authentic original
+           spelling. Reuse it in native images rather than cloning its DAG and
+           forcing PROVE_HYP to compare two unfolded trees. This chooses syntax
+           only; every discharge still has its own checked theorem below. *)
+        val native_images = ref (if not large_original then
+            Redblackmap.mkDict Int.compare
+          else let
+            val original_vector = Vector.fromList originals
+          in List.foldl (fn (row : E.definition, table) =>
+              if R.node resolution (#residue row) <> #residue row then table
+              else let
+                val (left, right) = boolSyntax.dest_eq
+                  (Vector.sub (original_vector, #occurrence row))
+                val term = if #name_on_left row then right else left
+              in Redblackmap.insert (table, G.node_id (#residue row), term) end)
+              (Redblackmap.mkDict Int.compare) (E.definitions environment)
+          end)
+        fun native node =
+          if not large_original then G.representative graph node
+          else case Redblackmap.peek (!native_images, G.node_id node) of
+            SOME term => term
+          | NONE => let
+              val term = case G.view graph node of
+                  G.Application (left, right) =>
+                    Term.mk_comb (native left, native right)
+                | _ => G.representative graph node
+              val () = native_images := Redblackmap.insert
+                (!native_images, G.node_id node, term)
+            in term end
+        fun native_exact node proof =
+          let
+            val target = native node
+            fun alpha () =
+              if Portable.pointer_eq (Thm.concl proof, target) then proof
+              else Thm.EQ_MP (Thm.ALPHA (Thm.concl proof) target) proof
+          in
+            case refusal of
+                NONE => alpha ()
+              | SOME _ =>
+                  (* Both occurrences can contain the shared actual word. *)
+                  (SmtSkeletonProve.exact_conclusion target proof
+                   handle Feedback.HOL_ERR _ => alpha ())
+          end
+        val substitutions = List.mapPartial (fn (variable, node) =>
+          let val resolved = R.node resolution node
+          in if resolved = node then NONE
+             else SOME (variable |-> native resolved) end)
+          (ListPair.zip (variables, allocated))
+        val image_table = List.foldl (fn ((index, proof), table) =>
+          Redblackmap.insert (table, index, proof))
+          (Redblackmap.mkDict Int.compare) images
+        val law_table = List.foldl (fn ((node, proof), table) =>
+          Redblackmap.insert (table, G.node_id node, proof))
+          (Redblackmap.mkDict Int.compare) laws
+        fun witness (index, source) =
+          let
+            val current = R.node resolution source
+            fun reflexivity () =
+              let
+                val target = native current
+                val (left, right) = boolSyntax.dest_eq target
+                val () = if Term.term_eq left right then () else
+                  raise ERR "remove_definitions"
+                    "resolved stored assignment is not reflexive"
+              in native_exact current (Thm.REFL left) end
+          in case Redblackmap.peek (image_table, index) of
+              SOME proof => SOME (native_exact current proof)
+            | NONE => case Redblackmap.peek (law_table, G.node_id source) of
+                SOME proof => SOME (native_exact current
+                  (Thm.INST substitutions proof))
+              | NONE => if Redblackset.member (needed_ids, G.node_id source)
+                  then SOME (reflexivity ()) else NONE
+          end
+        (* No realized-theorem elimination loop: even closed-law and packed
+           images are prepared before this one traversal of the input theorem. *)
+        val witnessed = List.mapPartial (fn (index, (original, source)) =>
+          Option.map (fn proof => (original, source, proof))
+            (witness (index, source)))
+          (ListPair.zip (List.tabulate (List.length sources, Lib.I),
+            ListPair.zip (originals, sources)))
+        val hyp_thms = List.map #3 witnessed
+        (* Remove checked ground Sources before substitution, not by opening
+           or instantiating their discarded bodies. PROVE_HYP retains the exact
+           input Goal and every other Hyp/tag; there is still only one INST. *)
+        val discharged_thm = List.foldl
+          (fn ((_, proof), result) => Drule.PROVE_HYP proof result)
+          thm ground_laws
+        (* Small isolated components can be closed by bounded existential
+           projection, after removing the large independent definitions. This
+           keeps their irrelevant bindings out of the native input traversal.
+           Ineligible shapes use the unchanged one-shot path, never a refusal.
+           Both paths instantiate the input at most once. *)
+        val projection = if not large_original then NONE else
+          let
+            val retained = HOLset.listItems (HOLset.difference
+              (Thm.hypset discharged_thm,
+               HOLset.addList (Term.empty_tmset, originals)))
+          in Z3_DefinitionProjection.prepare
+            {assignments = substitutions, definitions = List.map
+               (fn (original, source, proof) =>
+                 {source = original, proof = proof,
+                  free = List.map (G.representative graph)
+                    (Option.valOf (G.free_variable_nodes graph source))})
+               witnessed,
+             retained = retained, conclusion = Thm.concl discharged_thm}
+          end
+        val (substitution, proofs) = case projection of NONE =>
+            (substitutions, hyp_thms)
+          | SOME plan => (Z3_DefinitionProjection.substitutions plan,
+              Z3_DefinitionProjection.early_witnesses plan)
+        val result = Thm.INST substitution discharged_thm
+        val result = List.foldl
+          (fn (proof, result) => Drule.PROVE_HYP proof result) result proofs
+      in
+        case projection of NONE => result
+          | SOME plan => Z3_DefinitionProjection.finish plan result
+      end
+    in
+      case refusal of
+          NONE => finalize ()
+        | SOME original =>
+            (finalize () handle Feedback.HOL_ERR _ => raise original)
+    end
   end
   end
 
