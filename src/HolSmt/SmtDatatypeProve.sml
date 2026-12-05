@@ -1156,7 +1156,7 @@ struct
 
   fun exhaustiveness_prove t = exhaustiveness_with_fallback true t
 
-  fun acyclicity_prove t =
+  fun acyclicity_with_limit exhausted t =
     let
       val _ = admit t
       val thms = datatype_rewrite_thms t @ datatype_size_thms t
@@ -1188,10 +1188,13 @@ struct
       else if List.exists (fn th => Term.aconv (Thm.concl th) t)
         acyclic_thms then Lib.first (fn th => Term.aconv (Thm.concl th) t)
         acyclic_thms
-      else if not (metis_admits t) then unsupported t
+      else if not (metis_admits t) then
+        (exhausted acyclic_thms; unsupported t)
       else with_metis_limit (fn () =>
         metisLib.METIS_PROVE (acyclic_thms @ thms) t) ()
     end
+
+  fun acyclicity_prove t = acyclicity_with_limit (fn _ => ()) t
 
   datatype metis_mode = NoMetis | BoundedMetis | SharedMetis
 
@@ -1297,7 +1300,7 @@ struct
     in
       if Term.aconv (Thm.concl theorem) t then theorem else unsupported t
     end
-  fun direct_datatype_prove mode t =
+  fun direct_datatype_prove acyclicity mode t =
     let val _ = admit t
         val _ = profile "datatype(fragment-precondition)"
           require_datatype_fragment t
@@ -1317,27 +1320,65 @@ struct
           | _ => profile "datatype(metis)" (metis_datatype_prove mode) t
     in
       (simplify immediate handle Feedback.HOL_ERR _ =>
-       profile "datatype(acyclicity)" acyclicity_prove t)
+       profile "datatype(acyclicity)" acyclicity t)
       handle Feedback.HOL_ERR _ =>
         ((if immediate then finish () else
             (simplify true handle Feedback.HOL_ERR _ => finish ()))
          handle Feedback.HOL_ERR _ => unsupported t)
     end
-  fun datatype_prove t = direct_datatype_prove SharedMetis t
+  fun datatype_prove t =
+    direct_datatype_prove acyclicity_prove SharedMetis t
   (* Z3's datatype th-lemmas only: on a failure, generalize the lemma's
      outermost compound case scrutinees. *)
   fun datatype_prove_generalizing t =
-    direct_datatype_prove BoundedMetis t
-    handle Feedback.HOL_ERR _ =>
-      (profile "datatype(generalized)" (generalized_exhaustiveness true) t
-       handle Feedback.HOL_ERR _ => unsupported t)
+    let
+      fun prove acyclicity =
+        direct_datatype_prove acyclicity BoundedMetis t
+        handle Feedback.HOL_ERR _ =>
+          profile "datatype(generalized)" (generalized_exhaustiveness true) t
+    in
+      if not (boolSyntax.is_disj t) then
+        (prove acyclicity_prove handle Feedback.HOL_ERR _ => unsupported t)
+      else
+        let
+          val cycle_facts = ref []
+          fun remember thms = cycle_facts := thms
+          fun prove_disjunction () =
+            let
+              val (left,right) = boolSyntax.dest_disj t
+              fun fact term =
+                List.find (fn th => Term.aconv (Thm.concl th) term)
+                  (!cycle_facts)
+            in
+              case fact left of
+                SOME th => Thm.DISJ1 th right
+              | NONE =>
+                  case fact right of
+                    SOME th => Thm.DISJ2 left th
+                  | NONE => raise Conv.UNCHANGED
+            end
+          (* The native acyclicity rung supplied these checked cycle
+             facts when its METIS target bound was reached. Give all
+             remaining native rungs their original chance first. *)
+          fun retry_cycle () =
+            if null (!cycle_facts) then unsupported t
+            else
+              (profile "datatype(acyclicity-disjunction)" prove_disjunction ()
+               handle Feedback.HOL_ERR _ => unsupported t
+                    | Conv.UNCHANGED => unsupported t)
+        in
+          prove (acyclicity_with_limit remember)
+          handle Feedback.HOL_ERR _ => retry_cycle ()
+        end
+    end
   (* Rewrite replay meets many targets no datatype procedure proves; each
      metis attempt there spends its whole limit, and a later rewrite rung
      proves the target instead.  This skips only the final metis search
      over the datatype rewrites: the acyclicity rung still calls metis once
      it has a size inequality for one of the target's equalities, which is
      how acyclicity rewrites such as (x = C (D x)) = F replay. *)
-  fun datatype_prove_without_metis t = direct_datatype_prove NoMetis t
+  fun datatype_prove_without_metis t =
+    direct_datatype_prove acyclicity_prove NoMetis t
 
   (* Establish a datatype consequence under its actual HOL assumptions.  The
      closed implication is proved from TypeBase facts and then instantiated
@@ -1347,7 +1388,8 @@ struct
       val _ = List.app admit (conclusion :: assumptions)
       val implication = List.foldr boolSyntax.mk_imp conclusion assumptions
       val _ = admit implication
-      val theorem = direct_datatype_prove BoundedMetis implication
+      val theorem =
+        direct_datatype_prove acyclicity_prove BoundedMetis implication
     in
       List.foldl
         (fn (assumption, thm) => Thm.MP thm (Thm.ASSUME assumption))

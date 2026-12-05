@@ -34380,6 +34380,42 @@ in
   check_oracle_tags "large open hypothesis" theorem
 end
 
+fun z3_datatype_acyclicity_disjunction_retry_success () =
+let
+  val cycle = ``(l:smt_left) = SmtLeft (SmtRight l)``
+  val (translation, _) = SmtLib.goal_to_SmtLib_translation NONE
+    ([``(i:int) = 0``], cycle)
+  val dicts = SmtLib.parser_dicts_for_translation translation
+  fun bind i =
+    let
+      val child = if i = 1 then "a" else "layer" ^ Int.toString (i - 1)
+    in "(let ((layer" ^ Int.toString i ^ " (f " ^ child ^ " " ^
+      child ^ "))) " end
+  val text =
+    "((declare-fun f (Int Int) Int) (declare-fun a () Int) " ^
+    "    (declare-fun l () Smt_left) (declare-fun q (Int) Bool) (proof " ^
+    String.concat (List.tabulate (9, fn i => bind (i + 1))) ^
+    "((_ th-lemma datatype 0) (or " ^
+    "    (not (= l (ctor_Smt_left_SmtLeft (ctor_Smt_right_SmtRight l)))) " ^
+    "    (q layer9)))" ^ String.implode (List.tabulate (11, fn _ => #")"))
+  val proof = parse_z3_proof_string_with_dicts dicts "4.15.3" text
+  val target = case Redblackmap.peek (Z3_Proof.proof_steps proof,0) of
+      SOME (Z3_Proof.TH_LEMMA_DATATYPE (_,_,term)) => term
+    | _ => die "expected a parsed datatype proof step"
+  val _ = Profile.reset_all ()
+  val theorem = Z3_ProofReplay.replay_root_for_test proof
+  val label = "datatype acyclicity after the METIS target bound"
+  val bound = SmtDatatypeProve.metis_max_target_nodes
+in
+  assert (SmtResource.term_nodes_up_to bound target > bound,
+    "target should exceed acyclicity's METIS bound");
+  assert (profile_call_count "datatype(acyclicity-disjunction)_OK" = 1,
+    "acyclicity disjunction retry should prove the target");
+  assert_no_hyps (label,theorem);
+  assert_concl_alpha (label,theorem,target);
+  check_oracle_tags label theorem
+end
+
 fun z3_rewrite_datatype_rung_replay_success () =
 let
   val acyclic_eq =
@@ -43816,6 +43852,8 @@ let
       z3_noncharacter_hypothesis_skips_free_vars),
     ("z3_large_open_hypothesis_skips_char_admission",
       z3_large_open_hypothesis_skips_char_admission),
+    ("z3_datatype_acyclicity_disjunction_retry_success",
+      z3_datatype_acyclicity_disjunction_retry_success),
     ("z3_rewrite_datatype_rung_replay_success",
       z3_rewrite_datatype_rung_replay_success),
     ("z3_rewrite_string_rungs_replay_success",
