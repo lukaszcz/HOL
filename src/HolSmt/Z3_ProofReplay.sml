@@ -4730,7 +4730,48 @@ local
       raise ERR "def_axiom_word_circuit_route"
         "word normalization left the goal unchanged"
 
-  fun def_axiom_legacy_fallback state t =
+  (* Keep actual Set obligations on their native route. Count the
+     propositional grammar over the shared input, including leaf types. *)
+  fun is_propositional_def_axiom target =
+    let
+      exception OutsideGrammar
+      fun children _ node =
+        if Term.is_var node andalso Term.type_of node = Type.bool then []
+        else case SmtSkeletonProve.skeleton_children node of
+          SOME operands => operands
+        | NONE => raise OutsideGrammar
+    in
+      (ignore (SmtResource.structure_walk children
+        (fn _ => ()) (fn _ => true) target); true)
+      handle OutsideGrammar => false
+    end
+
+  fun def_axiom_resimplify state target =
+    let
+      (* The original proof cache compares whole terms. Its optional
+         lookup may unpack the very sharing this retry has recovered.
+         Keep the invocation's already checked entries for ordinary work. *)
+      fun retry () =
+        let
+          val equality = SmtReplayCanon.share_conv target
+          val shared = boolSyntax.rhs (Thm.concl equality)
+          val cache = current_def_axiom_cache ()
+          fun suspend () = let val saved = !cache in cache:=NONE;saved end
+          val theorem = Portable.bracket suspend (fn saved => cache:=saved)
+            (fn _ => def_axiom_skeleton_prove state shared)
+        in Thm.EQ_MP (Thm.SYM equality) theorem end
+      fun native () = SmtArrayProve.set_simp_prove target
+    in
+      if is_propositional_def_axiom target andalso
+         not (Option.isSome (SmtReplayImport.bounded_raw_size
+           SmtResource.max_bv_replay_term_nodes target)) then
+        SmtResource.or_else
+          (fn () => profile "def-axiom(3)(shared-propositional)" retry ())
+          native
+      else native ()
+    end
+
+  fun def_axiom_legacy_fallback set_fallback state t =
     SmtResource.or_else
       (fn () =>
         (state, profile "def-axiom(1e)(guarded-conditional)"
@@ -4754,7 +4795,7 @@ local
        const-array forms before the propositional def-axiom cases below. *)
     SmtResource.or_else
       (fn () => (state, def_axiom_operand_law t
-         handle Feedback.HOL_ERR _ => SmtArrayProve.set_simp_prove t))
+         handle Feedback.HOL_ERR _ => set_fallback t))
       (fn () =>
     (* ~ALL_DISTINCT [x; y; z] \/ x <> y /\ x <> z /\ y <> z *)
     (* ~(ALL_DISTINCT [x; y; z] /\ T) \/ x <> y /\ x <> z /\ y <> z *)
@@ -4792,7 +4833,8 @@ local
           (SmtResource.with_resource_step_time "Skeleton" "z3-def-axiom"
             (def_axiom_clause_frontier keep_negated_disjunctions state
                max_def_axiom_boolean_spine_nodes)) t)
-      fun legacy_fallback () = def_axiom_legacy_fallback state t
+      fun legacy_fallback () =
+        def_axiom_legacy_fallback SmtArrayProve.set_simp_prove state t
       fun last_frontier () =
         legacy_fallback () handle error as Feedback.HOL_ERR _ =>
           SmtResource.or_else (frontier true) (fn () => raise error)
@@ -4802,7 +4844,8 @@ local
       fun retry detail =
         if SmtResource.is_limit detail andalso
            Feedback.top_function_of detail = "admitted_def_axiom_measure"
-        then SmtResource.or_else (frontier true) legacy_fallback
+        then SmtResource.or_else (frontier true) (fn () =>
+          def_axiom_legacy_fallback (def_axiom_resimplify state) state t)
         else last_frontier ()
     in
       SmtResource.or_else (frontier false)

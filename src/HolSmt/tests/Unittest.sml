@@ -26868,6 +26868,86 @@ in
   check_oracle_tags label theorem
 end
 
+fun z3_def_axiom_shared_replay_after_admission () =
+let
+  val p = Term.mk_var ("shared_axiom_p",Type.bool)
+  val q = Term.mk_var ("shared_axiom_q",Type.bool)
+  fun tower 0 term = term
+    | tower n term =
+        let val child = tower (n - 1) term
+        in boolSyntax.mk_conj (child,child) end
+  fun copy (p,q) = tower 16 (boolSyntax.mk_conj (p,q))
+  fun side pair = boolSyntax.list_mk_conj
+    (List.tabulate (200,fn _ => copy pair))
+  fun shared_side pair =
+    let val child = copy pair
+    in boolSyntax.list_mk_conj (List.tabulate (200,fn _ => child)) end
+  val target = boolSyntax.mk_eq (side (p,q),side (q,p))
+  val shared = boolSyntax.mk_eq (shared_side (p,q),shared_side (q,p))
+  val limit = SmtResource.max_skeleton_replay_dag_nodes
+  val maximum = SmtResource.max_bv_replay_term_nodes
+  val _ = assert (SmtResource.dag_nodes_up_to limit target > limit andalso
+    SmtResource.dag_nodes_up_to limit shared <= limit andalso
+    not (Option.isSome (SmtReplayImport.bounded_raw_size maximum target)),
+    "definition axiom fixture missed the shared replay admission boundary")
+  val name = "def-axiom(3)(shared-propositional)_OK"
+  val prior = profile_count name
+  val theorem = Z3_ProofReplay.def_axiom_for_test target
+  val ordinary = Z3_ProofReplay.def_axiom_bounded_for_test shared
+  fun tags theorem = (Tag.dest_tag (Thm.tag theorem),
+    Dep.thydepl_of (Tag.dep_of (Thm.tag theorem)))
+in
+  assert (profile_count name = prior+1,
+    "definition axiom did not replay the shared bounded derivation");
+  assert (Portable.pointer_eq (Thm.concl theorem,target) andalso
+    tags theorem = tags ordinary,
+    "shared definition axiom changed the source endpoint or dependencies");
+  assert_no_hyps ("shared definition axiom",theorem);
+  check_oracle_tags "shared definition axiom" theorem
+end
+
+fun z3_def_axiom_shared_replay_preserves_native () =
+let
+  val item = Term.mk_var ("set_probe_item",numSyntax.num)
+  val set_type = Type.--> (numSyntax.num,Type.bool)
+  fun build lo 1 =
+        let val set = Term.mk_var ("set_probe_" ^ Int.toString lo,set_type)
+        in (set,pred_setSyntax.mk_in (item,set)) end
+    | build lo count =
+        let val half = count div 2
+            val (a,p) = build lo half
+            val (b,q) = build (lo+half) (count-half)
+        in (pred_setSyntax.mk_union (a,b),boolSyntax.mk_disj (p,q)) end
+  val (set,rhs) = build 0 1400
+  val target = boolSyntax.mk_eq (pred_setSyntax.mk_in (item,set),rhs)
+  val limit = SmtResource.max_skeleton_replay_dag_nodes
+  val _ = assert (SmtResource.dag_nodes_up_to limit target > limit,
+    "Set fixture missed the original definition axiom admission")
+  val name = "def-axiom(3)(shared-propositional)"
+  val prior = profile_count name
+  val expected = SmtArrayProve.set_simp_prove target
+  val theorem = Z3_ProofReplay.def_axiom_for_test target
+  fun tags theorem = (Tag.dest_tag (Thm.tag theorem),
+    Dep.thydepl_of (Tag.dep_of (Thm.tag theorem)))
+  val invalid = pred_setSyntax.mk_in
+    (item,Term.mk_var ("unknown_set",set_type))
+  val rejected =
+    (ignore (Z3_ProofReplay.def_axiom_for_test invalid); NONE)
+    handle Feedback.HOL_ERR error =>
+      SOME (Feedback.top_structure_of error,Feedback.top_function_of error,
+            Feedback.message_of error)
+in
+  assert (profile_count name = prior,
+    "Set or invalid input entered the propositional retry");
+  assert (Term.aconv (Thm.concl theorem) (Thm.concl expected) andalso
+    HOLset.equal (Thm.hypset theorem,Thm.hypset expected) andalso
+    tags theorem = tags expected,
+    "native Set definition replay changed its proof or dependencies");
+  check_oracle_tags "native Set definition replay" theorem;
+  assert (rejected = SOME ("Tactical","TAC_PROOF","unsolved goals"),
+    "invalid definition axiom lost its original failure")
+end
+
 fun z3_def_axiom_shared_excluded_middle_terminates () =
 let
   val p = def_axiom_shared_circuit "def_axiom_shared"
@@ -43079,6 +43159,10 @@ let
       z3_def_axiom_word_circuit_success),
     ("z3_def_axiom_skeleton_size_ordering",
       z3_def_axiom_skeleton_size_ordering),
+    ("z3_def_axiom_shared_replay_after_admission",
+      z3_def_axiom_shared_replay_after_admission),
+    ("z3_def_axiom_shared_replay_preserves_native",
+      z3_def_axiom_shared_replay_preserves_native),
     ("z3_def_axiom_shared_excluded_middle_terminates",
       z3_def_axiom_shared_excluded_middle_terminates),
     ("z3_def_axiom_shared_gate_frontier",
