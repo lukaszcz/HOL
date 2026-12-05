@@ -60,6 +60,6 @@ sig
      nodes say yes.  It takes O(min (tree, dag * dag)) steps; on yes the
      DAG has at most the square root of the tree's nodes, on no the tree
      has at most start * start or four times the square of the DAG's. *)
-  val shared_enough : int -> ('a -> 'a list) -> ('a * 'a -> bool) ->
-    'a list -> bool
+  val shared_enough : int -> ('a -> 'a list) ->
+    {hint : 'a -> word, same : 'a * 'a -> bool} -> 'a list -> bool
 end

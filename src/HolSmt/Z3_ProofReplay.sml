@@ -6233,8 +6233,10 @@ local
           else
             (undecided := ~1;
              if SmtPointerTable.shared_enough 8 operand_pairs
-                  (fn ((l, r), (l', r')) => Portable.pointer_eq (l, l')
-                     andalso Portable.pointer_eq (r, r')) [(l, r)]
+                  {hint = fn (left, _) => SmtReplayImport.pointer_code 4 left,
+                   same = fn ((l, r), (l', r')) =>
+                     Portable.pointer_eq (l, l') andalso
+                     Portable.pointer_eq (r, r')} [(l, r)]
              then
                decided := SOME (SmtPointerTable.new
                  {hint = SmtReplayImport.pointer_code 4, initial = 31,

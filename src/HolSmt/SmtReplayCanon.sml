@@ -1157,7 +1157,9 @@ struct
           #2 (boolSyntax.strip_comb term)
         else []
     in
-      SmtPointerTable.shared_enough 128 operands Portable.pointer_eq [term]
+      SmtPointerTable.shared_enough 128 operands
+        {hint = SmtReplayImport.pointer_code 16, same = Portable.pointer_eq}
+        [term]
     end
 
   (* CPC and Z3 use "polynomial normalization" for both expression

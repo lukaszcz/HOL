@@ -234,29 +234,101 @@ struct
 
   fun size ({entries, ...} : ('key, 'a) keyed_table) = !entries
 
-  (* For B = start, 2 * start, ...: a tree of at most B * B nodes says no,
-     else at most B distinct nodes say yes.  Both counts stop at their
-     bound. *)
-  fun shared_enough start children same roots =
+  datatype 'node frame =
+    Enter of 'node * int ref
+  | Leave of 'node * int ref * int ref
+
+  val maximum = Option.getOpt (Int.maxInt, 1073741823)
+
+  fun add_size (a, b) =
+    if a > maximum - b then maximum else a + b
+
+  fun square n = if n > maximum div n then maximum else n * n
+
+  fun tree_walk children (stack as node :: rest, steps) =
+        if steps = 0 then stack
+        else tree_walk children (children node @ rest, steps - 1)
+    | tree_walk _ ([], _) = []
+
+  (* In units of an ordinary walk step, including the observed worst
+     normal bucket cost on tested inputs. Count extra comparisons
+     independently so the payback rule also handles crowded buckets. *)
+  val lookup_price = 49
+
+  fun count_shared children {hint, same} roots (initial, stack) =
     let
-      fun tree_within limit =
+      val table = new {hint = hint, initial = 1, plateau = Array.maxLen}
+      val {buckets, ...} = table
+      val total = ref 0
+      val known = ref 0
+      val comparisons = ref 0
+      fun compare pair = (comparisons := !comparisons + 1; same pair)
+      fun count bound (frames as Enter (node, sum) :: rest, entered) =
+            (case find compare (chain_of hint (!buckets) node) node of
+               SOME size =>
+                 (sum := add_size (!sum, size);
+                  known := add_size (!known, size);
+                  count bound (rest, entered))
+             | NONE =>
+                 if entered >= bound andalso
+                    add_size (lookup_price * entered, !comparisons) >= !known
+                 then (frames, entered)
+                 else
+                   let val own = ref 1 in
+                     known := add_size (!known, 1);
+                     count bound (List.foldr
+                       (fn (child, frames) => Enter (child, own) :: frames)
+                       (Leave (node, own, sum) :: rest) (children node),
+                       entered + 1)
+                   end)
+        | count bound (Leave (node, own, sum) :: rest, entered) =
+            (insert table node (!own); sum := add_size (!sum, !own);
+             count bound (rest, entered))
+        | count _ ([], entered) = ([], entered)
+      fun decide (bound, entered) =
+        !total > square bound andalso
+        (entered <= bound orelse decide (2 * bound, entered))
+      fun round (bound, pending, walked, frames, entered) =
         let
-          fun walk ([], _) = true
-            | walk (node :: rest, count) =
-                count < limit andalso walk (children node @ rest, count + 1)
-        in walk (roots, 0) end
+          val most = square bound
+          val (frames, entered) = count bound (frames, entered)
+        in
+          if List.null frames then decide (bound, entered)
+          else if !known > most then
+            round (2 * bound, pending, walked, frames, entered)
+          else
+            case tree_walk children (pending, most - walked) of
+              [] => false
+            | pending => round (2 * bound, pending, most, frames, entered)
+        end
+    in
+      round (initial, stack, square initial,
+        List.map (fn root => Enter (root, total)) roots, 0)
+    end
+
+  (* For B = start, 2 * start, ..., a finished tree of at most B * B
+     nodes says no. Otherwise, a DAG of at most B distinct nodes says
+     yes. The tree walk resumes where it stopped. The counted DAG is
+     retained across rounds after the small association-list probe. *)
+  fun shared_enough start children (keys as {same, ...}) roots =
+    let
       fun distinct_within limit =
         let
-          fun walk ([], _, _) = true
-            | walk (node :: rest, seen, count) =
+          fun visit ([], _, _) = true
+            | visit (node :: rest, seen, count) =
                 if List.exists (fn prior => same (prior, node)) seen then
-                  walk (rest, seen, count)
-                else
-                  count < limit andalso
-                  walk (children node @ rest, node :: seen, count + 1)
-        in walk (roots, [], 0) end
-      fun test bound =
-        not (tree_within (bound * bound)) andalso
-        (distinct_within bound orelse test (2 * bound))
-    in test start end
+                  visit (rest, seen, count)
+                else count < limit andalso
+                  visit (children node @ rest, node :: seen, count + 1)
+        in visit (roots, [], 0) end
+      fun test (bound, stack, walked) =
+        let val most = square bound in
+          case tree_walk children (stack, most - walked) of
+            [] => false
+          | stack =>
+              if bound >= 64 then
+                count_shared children keys roots (bound, stack)
+              else distinct_within bound orelse test (2 * bound, stack, most)
+        end
+    in test (start, roots, 0) end
 end

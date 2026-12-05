@@ -40582,6 +40582,110 @@ let
     andalso pair (a, b) 3 = 1 andalso pair (a, b') 4 = 2)
 in () end
 
+fun smt_pointer_table_shared_enough () =
+let
+  fun counts children {hint, same} roots =
+    let
+      val sizes = SmtPointerTable.new
+        {hint = hint, initial = 31, plateau = Array.maxLen}
+      fun size node =
+        SmtPointerTable.memo_with same sizes node (fn () =>
+          List.foldl (fn (child, sum) => sum + size child) (1 : IntInf.int)
+            (children node))
+      val tree = List.foldl (fn (root, sum) => sum + size root) 0 roots
+    in (tree, SmtPointerTable.size sizes) end
+  fun least start dag = if dag <= start then start else least (2 * start) dag
+  fun check name start children keys roots =
+    let
+      val (tree, dag) = counts children keys roots
+      val bound = IntInf.fromInt (least start dag)
+      val expected = tree > bound * bound
+      val verdict = SmtPointerTable.shared_enough start children keys roots
+    in
+      if verdict = expected then ()
+      else die ("FAIL: shared_enough " ^ name ^ " start " ^
+        Int.toString start ^ ", tree " ^ IntInf.toString tree ^ ", DAG " ^
+        Int.toString dag)
+    end
+  (* A DAG of [dag] integer nodes whose tree has [tree] nodes: a root over
+     a doubling chain c_m, ..., c_0 (c_j has two edges to c_(j-1)), leaves
+     and further edges to the chain for the rest of the tree. *)
+  fun graph (dag, tree) =
+    let
+      fun chain_size j = IntInf.pow (2, j + 1) - 1
+      fun fits m = m <= dag - 2 andalso
+        chain_size m + IntInf.fromInt (dag - 2 - m) <= tree - 1
+      fun longest m = if fits (m + 1) then longest (m + 1) else m
+      val m = longest 0
+      val leaves = dag - 2 - m
+      (* node 0 is the root, 1 + j is c_j, 2 + m + i the leaves *)
+      fun fill (rest, j, edges) =
+        if rest = 0 then edges
+        else if chain_size j <= rest then
+          fill (rest - chain_size j, j, (1 + j) :: edges)
+        else fill (rest, j - 1, edges)
+      val rest = tree - 1 - chain_size m - IntInf.fromInt leaves
+      val root = (1 + m) :: List.tabulate (leaves, fn i => 2 + m + i) @
+        fill (rest, m, [])
+      fun children 0 = root
+        | children node =
+            if node = 1 orelse node > 1 + m then [] else [node - 1, node - 1]
+    in children end
+  val integers = {hint = Word.fromInt, same = fn (a, b : int) => a = b}
+  fun boundary start =
+    List.app (fn bound =>
+      let val square = IntInf.fromInt bound * IntInf.fromInt bound in
+        List.app (fn (dag, tree) =>
+          check ("graph " ^ Int.toString dag ^ " " ^ IntInf.toString tree)
+            start (graph (dag, tree)) integers [0])
+          [(bound, square), (bound, square + 1), (bound + 1, square + 1),
+           (bound + 1, 4 * square), (bound + 1, 4 * square + 1),
+           (bound - 1, square + 1)]
+      end) [start, 2 * start, 4 * start]
+  val terms = {hint = SmtReplayImport.pointer_code 4,
+               same = Portable.pointer_eq}
+  fun operands term = #2 (boolSyntax.strip_comb term)
+  fun var prefix index = Term.mk_var (prefix ^ Int.toString index, Type.bool)
+  fun balanced prefix lo hi =
+    if hi - lo = 1 then var prefix lo
+    else
+      let val mid = (lo + hi) div 2 in
+        boolSyntax.mk_conj (balanced prefix lo mid, balanced prefix mid hi)
+      end
+  (* t_k = (t_(k-1) /\ p_k) \/ (t_(k-1) /\ q_k): five nodes a level *)
+  fun tower (p, q) depth =
+    List.foldl (fn (k, below) =>
+      boolSyntax.mk_disj (boolSyntax.mk_conj (below, var p k),
+        boolSyntax.mk_conj (below, var q k)))
+      (var p 0) (List.tabulate (depth, fn k => k + 1))
+  (* Z3's operand pairs, compared by the identity of both sides *)
+  fun operand_pairs (l, r) =
+    if Portable.pointer_eq (l, r) orelse
+       not (Term.is_comb l andalso Term.is_comb r)
+    then []
+    else [(Term.rator l, Term.rator r), (Term.rand l, Term.rand r)]
+  val pairs = {hint = fn (l, _) => SmtReplayImport.pointer_code 4 l,
+               same = fn ((l, r), (l', r')) =>
+                 Portable.pointer_eq (l, l') andalso
+                 Portable.pointer_eq (r, r')}
+  fun families start =
+    let val square = start * start in
+      boundary start;
+      (* unshared: at most start * start nodes says no from the walk *)
+      List.app (fn leaves =>
+        check ("tree of " ^ Int.toString leaves ^ " leaves") start operands
+          terms [balanced "p" 0 leaves])
+        [square div 2, square div 2 + 1, square, 4 * square];
+      List.app (fn depth =>
+        (check ("tower " ^ Int.toString depth) start operands terms
+           [tower ("p", "q") depth];
+         check ("pair tower " ^ Int.toString depth) start operand_pairs pairs
+           [(tower ("p", "q") depth, tower ("r", "s") depth)]))
+        [2, 4, 8, 16, 40]
+    end
+  val _ = List.app families [8, 16, 128]
+in () end
+
 fun smt_resource_shared_structure () =
   let
     val x = Term.mk_var ("resource_shared_x", Type.bool)
@@ -40902,6 +41006,7 @@ let
       word_division_untranslated_operators),
     ("cvc_native_bag_goal_nested_application_success",
       cvc_native_bag_goal_nested_application_success),
+    ("smt_pointer_table_shared_enough", smt_pointer_table_shared_enough),
     ("smt_resource_shared_structure", smt_resource_shared_structure),
     ("smt_resource_or_else", smt_resource_or_else),
     ("cvc_cpc_command_uses_standard_proof",

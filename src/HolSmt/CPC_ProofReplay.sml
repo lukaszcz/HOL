@@ -4468,7 +4468,7 @@ local
       (fn term =>
          if Term.is_comb term then [Term.rator term, Term.rand term]
          else [])
-      Portable.pointer_eq terms
+      {hint = SmtResource.pointer_code, same = Portable.pointer_eq} terms
 
   (* [~(n = 0), n int_divides t] |- smt_emod_total t n = 0, with fewer
      hypotheses where the simplifier decides the divisibility *)
@@ -6807,7 +6807,8 @@ local
       val unshared_nodes = sharing_start * sharing_start
       fun shared_below term =
         SmtPointerTable.shared_enough sharing_start operands
-          Portable.pointer_eq [term]
+          {hint = SmtReplayImport.pointer_code 16, same = Portable.pointer_eq}
+          [term]
       val shared = Susp.delay (fn () => shared_below target)
       val known_unshared = ref false
       fun target_shared () = not (!known_unshared) andalso Susp.force shared
