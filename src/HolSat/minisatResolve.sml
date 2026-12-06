@@ -263,13 +263,15 @@ fun resolve_clause steps lfn sva cl piv rth0 c1i =
     in rth end
 in
 
+fun clause_resolver lfn sva cl = resolve_clause (counter ()) lfn sva cl
+
 fun resolveClause lfn sva cl piv rth0 c1i =
-    resolve_clause (counter ()) lfn sva cl piv rth0 c1i
+    clause_resolver lfn sva cl piv rth0 c1i
 
 fun resolveChain lfn sva cl (nl,lnl) rci =
     let val ((_,c0i),(vi,c1i),nlt) = l2hh nl
         val r0 = getClause cl c0i
-        val resolve_step = resolve_clause (counter ()) lfn sva cl
+        val resolve_step = clause_resolver lfn sva cl
         val r1 = resolve_step vi r0 c1i
         val res = List.foldl (fn ((vi,ci),th) =>
                                  resolve_step vi th ci) r1 nlt

@@ -64,7 +64,7 @@ structure Z3 = struct
 
   val copy_file_bounded_memory = SolverSpec.copy_file_bounded_memory
 
-  (* Exact solver artifacts are retained only when this E0 hook is enabled.
+  (* HOL4_Z3_PROOF_CAPTURE_DIR enables exact solver artifact capture.
      Streaming the copy avoids allocating a proof-sized ML string.  A single
      invocation-local closure selects unique, non-overwriting targets and
      bounds file bytes, aggregate bytes, and copy time.  Refused or failed
@@ -101,8 +101,6 @@ structure Z3 = struct
             in
               stem
             end
-      fun refuse message = SmtResource.emit_e0
-        ("capture=refused reason=" ^ SmtResource.bounded_text 240 message)
       fun capture cmd_stem key stage source =
         let
           val _ = OS.FileSys.mkDir directory
@@ -147,10 +145,8 @@ structure Z3 = struct
         in
           ()
         end handle exn =>
-          SmtResource.resolve_diagnostic_exception exn
-            (fn () =>
-              (SmtResource.invoke_e0_diagnostic_hook "z3-capture-refusal";
-               refuse (General.exnMessage exn))) (fn _ => ())
+          if SmtResource.terminal_diagnostic_exception exn then raise exn
+          else ()
     in
       capture
     end
@@ -371,10 +367,6 @@ structure Z3 = struct
     parse ()
     handle Feedback.HOL_ERR holerr => classify_proof_parse_error holerr
 
-  fun close_diagnostic_precedence_for_test original =
-    SmtResource.resolve_diagnostic_exception original
-      (fn () => ()) (fn _ => ())
-
   fun check_reconstructed_theorem name ((As, g), thm) =
     let
       fun terms_to_string terms =
@@ -411,7 +403,7 @@ structure Z3 = struct
   (* Z3 (Linux/Unix), SMT-LIB file format, with proofs *)
   val Z3_SMT_Prover =
     mk_Z3_fun "Z3_SMT_Prover"
-      (SmtResource.profile_phase "z3/input-generation" (fn goal =>
+      (fn goal =>
         let
           val original_goal = goal
           val (goal, validation) = SolverSpec.simplify
@@ -422,7 +414,7 @@ structure Z3 = struct
           val goal = SmtLib.sent_goal translation goal
         in
           (((original_goal, goal, validation), translation), strings)
-        end))
+        end)
       proof_cmd_stem
       (fn ((original_goal, goal, validation), translation) =>
         fn outfile =>
@@ -446,33 +438,10 @@ structure Z3 = struct
                        command_string (current_proof_cmd_stem ()) ^ "\n" ^
                        "underlying exception: " ^ General.exnMessage exn)
             fun parse_proof () =
-              (let
-                 val proof =
-                   SmtResource.profile_phase "z3/parse+graph-construction"
-                     (Z3_ProofParser.parse_stream_with_version
-                       (SmtLib.parser_dicts_for_solver_translation
-                         "Z3" translation) (version_string ())) instream
-                 (* Graph metrics are observation only.  Keep their traversal
-                    entirely out of the ordinary checked path. *)
-                 val _ =
-                   if not (SmtResource.e0_enabled ()) then ()
-                   else
-                     ((let val graph = Z3_Proof.proof_graph_metrics proof
-                       in
-                         SmtResource.emit_e0
-                          ("proof_graph outer_nodes=" ^
-                            Int.toString (#nodes graph) ^
-                            " outer_direct_edges=" ^
-                            Int.toString (#edges graph) ^ " variables=" ^
-                            Int.toString (#variables graph) ^
-                            " bit_decompositions=" ^
-                            Int.toString (#bit_decompositions graph))
-                       end) handle exn =>
-                         SmtResource.resolve_diagnostic_exception exn
-                           (fn () => ()) (fn _ => ()))
-               in
-                 proof
-               end handle exn => contextualize_parse exn)
+              Z3_ProofParser.parse_stream_with_version
+                (SmtLib.parser_dicts_for_solver_translation "Z3" translation)
+                (version_string ()) instream
+              handle exn => contextualize_parse exn
             fun work () =
               let
                 val result = is_sat_stream instream
@@ -489,22 +458,18 @@ structure Z3 = struct
                         Feedback.HOL_MESG "HolSmtLib: checking Z3 proof"
                       else ()
                     val thm = quiet (fn () =>
-                      SmtResource.profile_phase "z3/replay"
-                        (Z3_ProofReplay.check_proof_with_definitions
+                      (Z3_ProofReplay.check_proof_with_definitions
                           (SmtLib.translation_definitions translation))
                         (As, g, proof))
                       handle Feedback.HOL_ERR holerr =>
                         raise_with_context "Z3_SMT_Prover" "proof replay"
                           (current_proof_cmd_stem ()) holerr
                     val thm = quiet (fn () =>
-                      SmtResource.profile_phase "z3/final-ccontr"
-                        (fn thm => Thm.CCONTR g thm) thm)
+                      Thm.CCONTR g thm)
                     val thm = quiet (fn () =>
-                      SmtResource.profile_phase "z3/final-validation"
-                        validation [thm])
+                      validation [thm])
                     val thm = quiet (fn () =>
-                      SmtResource.profile_phase "z3/final-checks"
-                        (check_reconstructed_theorem "Z3_SMT_Prover")
+                      (check_reconstructed_theorem "Z3_SMT_Prover")
                         (original_goal, thm))
                   in
                     SolverSpec.UNSAT (SOME thm)
@@ -519,7 +484,7 @@ structure Z3 = struct
   fun Z3_SMT_Graph_Prover limits =
     (SmtCheckedGraph.validate limits;
      mk_Z3_fun "Z3_SMT_Graph_Prover"
-      (SmtResource.profile_phase "z3/input-generation" (fn goal =>
+      (fn goal =>
         let
           val original_goal = goal
           val (goal, validation) = SolverSpec.simplify
@@ -530,7 +495,7 @@ structure Z3 = struct
           val goal = SmtLib.sent_goal translation goal
         in
           (((original_goal, goal, validation), translation), strings)
-        end))
+        end)
       proof_cmd_stem
       (fn ((original_goal,goal,validation),translation) => fn outfile =>
         let
@@ -560,11 +525,9 @@ structure Z3 = struct
                     | SmtCheckedGraph.ReplayFailure error => replay_error error
                 (* Graph replay already closed the denied goal exactly once. *)
                 val theorem = quiet (fn () =>
-                  SmtResource.profile_phase "z3/final-validation"
-                    validation [theorem])
+                  validation [theorem])
                 val theorem = quiet (fn () =>
-                  SmtResource.profile_phase "z3/final-checks"
-                    (check_reconstructed_theorem "Z3_SMT_Graph_Prover")
+                  (check_reconstructed_theorem "Z3_SMT_Graph_Prover")
                     (original_goal,theorem))
               in SolverSpec.UNSAT (SOME theorem) end
             | _ => status end
@@ -644,7 +607,7 @@ structure Z3 = struct
           SmtCheckedGraph.close_original invocation
       in SolverSpec.make_solver_with_capture_command_and_completion
         validate complete (z3_capture_for_invocation ())
-        (SmtResource.profile_phase "z3/input-generation" pre)
+        pre
         (fn _ => file ^ with_timeout_option proof_cmd_stem) post original end
 
 
@@ -698,7 +661,7 @@ structure Z3 = struct
           SmtCheckedGraph.close_original_with_work invocation
       in SolverSpec.make_solver_with_capture_command_and_completion
         validate complete (z3_capture_for_invocation ())
-        (SmtResource.profile_phase "z3/input-generation" pre)
+        pre
         (fn _ => file ^ with_timeout_option proof_cmd_stem) post original end
 
   (* Fixed genuine-emission counterpart; original Work/default wrappers above
@@ -756,7 +719,7 @@ structure Z3 = struct
           SmtCheckedGraph.close_original_with_work invocation
       in SolverSpec.make_solver_with_capture_command_and_completion
         validate complete (z3_capture_for_invocation ())
-        (SmtResource.profile_phase "z3/input-generation" pre)
+        pre
         (fn _ => file ^ with_timeout_option proof_cmd_stem) post original end
 
   (* Opt-in policy path. The same original Source/Work is retained from
@@ -797,7 +760,7 @@ structure Z3 = struct
                   work invocation translation
               in ((work,invocation,translation,version,options),strings)
               end
-          in SmtResource.profile_phase "z3/input-generation" prepare ()
+          in prepare ()
             handle primary =>
               ((Option.app
                   (fn (work,invocation) =>

@@ -152,20 +152,24 @@ fun isRoot v =
     Word.compare(Word.andb(Word.fromInt v,Word.fromInt 1),(Word.fromInt 0)) =
     EQUAL
 
-fun read_trace next ended consume advance add_root lfn cl sva id =
+fun read_trace_with next ended add_branch advance add_root id =
     if ended () then id
     else
       let val tmp = next ()
-          fun continue id = read_trace next ended consume advance add_root
-                                lfn cl sva id
+          fun continue id = read_trace_with next ended add_branch advance
+                                add_root id
       in
         if isRoot tmp then
           (add_root tmp id;
            advance id; continue (id+1))
-        else if addBranch_using next (consume id) lfn cl sva tmp id then
+        else if add_branch tmp id then
           (advance id; continue (id+1))
         else continue id
       end
+
+fun read_trace next ended consume advance add_root lfn cl sva =
+    read_trace_with next ended (fn tmp => fn id =>
+      addBranch_using next (consume id) lfn cl sva tmp id) advance add_root
 
 fun readTrace_using next ended consume advance lfn roots cl sva vc clauseth =
     read_trace next ended consume advance
@@ -236,6 +240,69 @@ fun count_uses path =
     handle error =>
       if dimacsTools.is_terminal error then raise error else NONE
 
+(* Decode the whole chain before checking it. Keep the first pivot in local
+   variables and reuse the tail buffer for every longer chain. *)
+fun buffered_branch next consume lfn cl sva =
+    let
+      val buffer : int Array.array option ref = ref NONE
+      val resolve_step = clause_resolver lfn sva cl
+      fun decode id values index pivot =
+          if pivot = ~1 then (values,index)
+          else
+            let
+              val premise = id - next ()
+              val capacity = Array.length values
+              val values =
+                  if index < capacity then values
+                  else
+                    let val grown = Array.array (capacity*2,0)
+                    in Array.copy {src=values,dst=grown,di=0};
+                       buffer := SOME grown; grown end
+            in
+              Array.update (values,index,pivot);
+              Array.update (values,index+1,premise);
+              decode id values (index+2) (next () - 1)
+            end
+      fun add_branch tag id =
+          let
+            val head = id - rshift tag
+            val pivot = next () - 1
+          in
+            if pivot = ~1 then false
+            else
+              let
+                val premise = id - next ()
+                val tail_pivot = next () - 1
+                fun initial () = resolve_step pivot (getClause cl head) premise
+                fun store theorem =
+                    (Dynarray.update (cl,id,theorem);
+                     consume head; consume premise)
+              in
+                if tail_pivot = ~1 then (store (initial ()); true)
+                else
+                  let
+                    val values =
+                        case !buffer of
+                            SOME values => values
+                          | NONE =>
+                              let val values = Array.array (16,0)
+                              in buffer := SOME values; values end
+                    val (values,used) = decode id values 0 tail_pivot
+                    fun check index result =
+                        if index = used then result
+                        else
+                          check (index+2)
+                            (resolve_step (Array.sub (values,index))
+                               result (Array.sub (values,index+1)))
+                    fun release index =
+                        if index >= used then ()
+                        else (consume (Array.sub (values,index));
+                              release (index+2))
+                  in store (check 0 (initial ())); release 1; true end
+              end
+          end
+    in add_branch end
+
 fun read_live_trace path lfn make_roots sva vc clauseth fin =
     let
       val bytes = OS.FileSys.fileSize path handle OS.SysErr _ => 0
@@ -259,7 +326,7 @@ fun read_live_trace path lfn make_roots sva vc clauseth fin =
       val (consume, advance) =
           case uses of
               (* Streaming replay has no reference counts to update. *)
-              NONE => (fn _ => ignore, ignore)
+              NONE => (ignore, ignore)
             | SOME (table,_,_) =>
                 let
                   fun consume ci =
@@ -278,10 +345,9 @@ fun read_live_trace path lfn make_roots sva vc clauseth fin =
                          Dynarray.sub (table,current-1) = 0 then
                         release (current-1)
                       else ()
-                  val consume_all = consume_branch consume
-                in (fn _ => consume_all, advance) end
-    in (read_trace next ended consume advance add_root
-          lfn cl sva 0,roots,cl) end
+                in (consume, advance) end
+      val add_branch = buffered_branch next consume lfn cl sva
+    in (read_trace_with next ended add_branch advance add_root 0,roots,cl) end
 
 (*build the clause/chain list *)
 fun parseTrace make_roots sva fname solver vc clauseth lfn proof =

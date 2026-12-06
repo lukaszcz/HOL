@@ -1,6 +1,13 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 signature SmtReplayPackedSCC =
 sig
+  type request =
+    {scope : SmtReplayGraph.scope,allocated : SmtReplayGraph.node list,
+     sources : SmtReplayGraph.node list,needed : SmtReplayGraph.node list,
+     roots : SmtReplayGraph.node list,preserved : SmtReplayGraph.node list,
+     laws : (SmtReplayGraph.node * Thm.thm) list,
+     admission : {metric : SmtReplayGraph.metric,limit : int,
+                  check_type : Type.hol_type -> unit}}
   datatype outcome = Resolved of
     {resolution : SmtReplayResolve.resolution,
      images : (int * Thm.thm) list,
@@ -17,20 +24,13 @@ sig
      An eligible packed family needs a real independent anchor outside its
      SCC and every original per-bit equation. No metadata is a theorem. *)
   val resolve : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope,allocated : SmtReplayGraph.node list,
-     sources : SmtReplayGraph.node list,needed : SmtReplayGraph.node list,
-     roots : SmtReplayGraph.node list,preserved : SmtReplayGraph.node list,
-     laws : (SmtReplayGraph.node * Thm.thm) list,
-     admission : {metric : SmtReplayGraph.metric,limit : int,
-                  check_type : Type.hol_type -> unit}} -> outcome
+    request -> outcome
   (* Explicit checked fresh-bit portfolio. Local abstract equations are
      DISCHarged before INST and proved by exact current REFL/MP afterward;
      no original Source occurrence or authority is added. *)
   val resolve_with_fresh_bits : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope,allocated : SmtReplayGraph.node list,
-     sources : SmtReplayGraph.node list,needed : SmtReplayGraph.node list,
-     roots : SmtReplayGraph.node list,preserved : SmtReplayGraph.node list,
-     laws : (SmtReplayGraph.node * Thm.thm) list,
-     admission : {metric : SmtReplayGraph.metric,limit : int,
-                  check_type : Type.hol_type -> unit}} -> outcome
+    request -> outcome
+  (* Required Z3 discharge. Recover only a certified unfolded-size refusal.
+     The caller retains that refusal until native discharge succeeds. *)
+  val resolve_replay : SmtReplayGraph.graph -> request -> outcome * exn option
 end

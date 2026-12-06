@@ -3866,6 +3866,134 @@ Proof
     wordsTheory.word_xor_def, wordsTheory.word_1comp_def, xor_def]
 QED
 
+Theorem MOD_2EXP_SUC_BIT[local]:
+  !n m. n MOD 2 ** SUC m = n MOD 2 ** m + if BIT m n then 2 ** m else 0
+Proof
+  rpt gen_tac >>
+  `n MOD 2 ** m <= n MOD 2 ** SUC m` by
+    (irule bitTheory.MOD_2EXP_MONO >> simp []) >>
+  REWRITE_TAC [GSYM bitTheory.SBIT_def, bitTheory.BIT_SLICE_THM,
+    bitTheory.SLICE_def, bitTheory.MOD_2EXP_def] >>
+  simp []
+QED
+
+Theorem WORD_INDEX_BIT[local]:
+  !b:'a word m. m < dimindex(:'a) ==> (b ' m <=> BIT m (w2n b))
+Proof
+  Cases >> rpt strip_tac >>
+  simp [wordsTheory.word_index, wordsTheory.w2n_n2w,
+    arithmeticTheory.LESS_MOD]
+QED
+
+(* cvc5's barrel shifters: stage m shifts by 2 ** m where the amount's
+   bit m is set; the last stage's word where the amount is below the
+   width, else the word shifted by the width. *)
+Theorem WORD_SHIFT_BV_STAGES:
+  !n x b:'a word. dimindex(:'a) <= 2 ** n ==>
+    (x <<~ b =
+     if b <+ n2w (dimindex(:'a)) then x << (w2n b MOD 2 ** n)
+     else x << dimindex(:'a)) /\
+    (x >>>~ b =
+     if b <+ n2w (dimindex(:'a)) then x >>> (w2n b MOD 2 ** n)
+     else x >>> dimindex(:'a)) /\
+    (x >>~ b =
+     if b <+ n2w (dimindex(:'a)) then x >> (w2n b MOD 2 ** n)
+     else x >> dimindex(:'a))
+Proof
+  rpt strip_tac >>
+  `w2n (n2w (dimindex(:'a)) : 'a word) = dimindex(:'a)` by
+    REWRITE_TAC [wordsTheory.w2n_n2w, MATCH_MP arithmeticTheory.LESS_MOD
+      wordsTheory.dimindex_lt_dimword] >>
+  `w2n b < dimindex(:'a) ==> w2n b < 2 ** n` by
+    metis_tac [arithmeticTheory.LESS_LESS_EQ_TRANS] >>
+  ASM_REWRITE_TAC [wordsTheory.word_lsl_bv_def, wordsTheory.word_lsr_bv_def,
+    wordsTheory.word_asr_bv_def, wordsTheory.WORD_LO] >>
+  Cases_on `w2n b < dimindex(:'a)` >>
+  fs [arithmeticTheory.NOT_LESS, arithmeticTheory.LESS_MOD,
+    wordsTheory.LSL_LIMIT, wordsTheory.LSR_LIMIT, wordsTheory.ASR_LIMIT]
+QED
+
+Theorem WORD_SHIFT_STAGE_ZERO:
+  !(x:'a word) (b:'a word).
+    (x << (w2n b MOD 2 ** 0) = x) /\ (x >>> (w2n b MOD 2 ** 0) = x) /\
+    (x >> (w2n b MOD 2 ** 0) = x)
+Proof
+  simp [wordsTheory.SHIFT_ZERO]
+QED
+
+Theorem WORD_SHIFT_STAGE:
+  !(x:'a word) (b:'a word) m. m < dimindex(:'a) ==>
+    (x << (w2n b MOD 2 ** SUC m) =
+     if b ' m then x << (w2n b MOD 2 ** m) << 2 ** m
+     else x << (w2n b MOD 2 ** m)) /\
+    (x >>> (w2n b MOD 2 ** SUC m) =
+     if b ' m then x >>> (w2n b MOD 2 ** m) >>> 2 ** m
+     else x >>> (w2n b MOD 2 ** m)) /\
+    (x >> (w2n b MOD 2 ** SUC m) =
+     if b ' m then x >> (w2n b MOD 2 ** m) >> 2 ** m
+     else x >> (w2n b MOD 2 ** m))
+Proof
+  rpt strip_tac >>
+  `b ' m <=> BIT m (w2n b)` by simp [WORD_INDEX_BIT] >>
+  ASM_REWRITE_TAC [MOD_2EXP_SUC_BIT] >>
+  Cases_on `BIT m (w2n b)` >>
+  ASM_REWRITE_TAC [wordsTheory.LSL_ADD, wordsTheory.LSR_ADD,
+    wordsTheory.ASR_ADD, arithmeticTheory.ADD_0]
+QED
+
+Theorem WORD_ASR_STAGE_MSB:
+  !c y:'a word t. word_msb (if c then y >> t else y) <=> word_msb y
+Proof
+  rw [] >>
+  `0 < dimindex(:'a)` by simp [wordsTheory.DIMINDEX_GT_0] >>
+  `dimindex(:'a) - 1 < dimindex(:'a)` by simp [] >>
+  simp [wordsTheory.word_msb_def, wordsTheory.word_asr_def,
+    fcpTheory.FCP_BETA] >>
+  rw [] >> `t = 0` by simp [] >> simp []
+QED
+
+(* cvc5's unsigned comparison chain, from bit 0 up *)
+Theorem WORD_LO_STAGES:
+  !a b:'a word n. (n = dimindex(:'a)) ==>
+    (a <+ b <=> w2n a MOD 2 ** n < w2n b MOD 2 ** n)
+Proof
+  rw [wordsTheory.WORD_LO] >>
+  simp [GSYM wordsTheory.dimword_def, wordsTheory.w2n_lt,
+    arithmeticTheory.LESS_MOD]
+QED
+
+Theorem WORD_LO_STAGE_ZERO:
+  !(a:'a word) (b:'a word). w2n a MOD 2 ** 0 < w2n b MOD 2 ** 0 <=> F
+Proof
+  simp []
+QED
+
+Theorem WORD_LO_STAGE:
+  !(a:'a word) (b:'a word) m. m < dimindex(:'a) ==>
+    (w2n a MOD 2 ** SUC m < w2n b MOD 2 ** SUC m <=>
+     (a ' m <=> b ' m) /\ w2n a MOD 2 ** m < w2n b MOD 2 ** m \/
+     ~(a ' m) /\ b ' m)
+Proof
+  rpt strip_tac >>
+  `(a ' m <=> BIT m (w2n a)) /\ (b ' m <=> BIT m (w2n b))` by
+    ASM_SIMP_TAC bool_ss [WORD_INDEX_BIT] >>
+  ASM_REWRITE_TAC [MOD_2EXP_SUC_BIT] >>
+  `w2n a MOD 2 ** m < 2 ** m /\ w2n b MOD 2 ** m < 2 ** m` by
+    (conj_tac >> irule arithmeticTheory.MOD_LESS >>
+     REWRITE_TAC [bitTheory.ZERO_LT_TWOEXP]) >>
+  Cases_on `BIT m (w2n a)` >> Cases_on `BIT m (w2n b)` >>
+  ASM_REWRITE_TAC [] >> simp []
+QED
+
+(* cvc5's negation: ~x plus 0w with carry in T *)
+Theorem WORD_NEG_BSUM:
+  !x:'a word. -x = FCP i. blast$BSUM i ($' (~x)) ($' (0w:'a word)) T
+Proof
+  gen_tac >> REWRITE_TAC [wordsTheory.WORD_NEG] >>
+  MATCH_ACCEPT_TAC (REWRITE_RULE [wordsTheory.WORD_ADD_0, COND_CLAUSES]
+    (Q.SPECL [`~x`, `0w`, `T`] WORD_ADD_CARRY_BSUM))
+QED
+
 (* Word rewrites (Library) *)
 Theorem WORD_BIT_EXTRACT =
   simpLib.SIMP_PROVE (bossLib.std_ss ++ wordsLib.WORD_BIT_EQ_ss)
@@ -3980,3 +4108,68 @@ Theorem REAL_POW_3 =
         (Thm.SPEC (numSyntax.mk_numeral (Arbnum.fromInt 2))
           (Thm.SPEC (Term.mk_var ("x", realSyntax.real_ty))
             (Thm.CONJUNCT2 realTheory.pow)))))
+
+(* The arith-mod-over-mod rules over any operands: a remainder stands
+   for its dividend inside a remainder by the same divisor, and terms
+   with equal remainders keep them in a sum or product with the same
+   term on either side. *)
+Theorem smt_emod_total_absorb:
+  !c r. c <> 0 ==>
+        (smt_emod_total (smt_emod_total r c) c = smt_emod_total r c)
+Proof
+  rpt strip_tac >> simp [smt_emod_total_def, integerTheory.EMOD_DEF]
+QED
+
+Theorem smt_emod_total_add_left:
+  !c a b s. c <> 0 ==> (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (a + s) c = smt_emod_total (b + s) c)
+Proof
+  rpt gen_tac >> strip_tac >> `ABS c <> 0` by simp [] >>
+  asm_simp_tac (srw_ss()) [smt_emod_total_def, integerTheory.EMOD_DEF] >>
+  strip_tac >>
+  metis_tac [integerTheory.INT_MOD_PLUS]
+QED
+
+Theorem smt_emod_total_add_right:
+  !c a b s. c <> 0 ==> (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (s + a) c = smt_emod_total (s + b) c)
+Proof
+  rpt gen_tac >> strip_tac >> `ABS c <> 0` by simp [] >>
+  asm_simp_tac (srw_ss()) [smt_emod_total_def, integerTheory.EMOD_DEF] >>
+  strip_tac >>
+  metis_tac [integerTheory.INT_MOD_PLUS]
+QED
+
+Theorem INT_MOD_MUL_MOD[local]:
+  !k x s. k <> 0 ==> ((x % k * s) % k = (x * s) % k)
+Proof
+  rpt strip_tac >>
+  `x * s = x / k * s * k + x % k * s`
+    by (CONV_TAC (LAND_CONV (LAND_CONV (REWR_CONV (CONJUNCT1
+          (Q.SPEC `x` (MATCH_MP integerTheory.INT_DIVISION
+             (ASSUME ``k <> 0i``))))))) >>
+        simp [integerTheory.INT_RDISTRIB,
+              AC integerTheory.INT_MUL_ASSOC integerTheory.INT_MUL_COMM]) >>
+  pop_assum SUBST1_TAC >>
+  simp [integerTheory.INT_MOD_ADD_MULTIPLES]
+QED
+
+Theorem smt_emod_total_mult_left:
+  !c a b s. c <> 0 ==> (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (a * s) c = smt_emod_total (b * s) c)
+Proof
+  rpt gen_tac >> strip_tac >> `ABS c <> 0` by simp [] >>
+  asm_simp_tac (srw_ss()) [smt_emod_total_def, integerTheory.EMOD_DEF] >>
+  strip_tac >>
+  metis_tac [INT_MOD_MUL_MOD]
+QED
+
+Theorem smt_emod_total_mult_right:
+  !c a b s. c <> 0 ==> (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (s * a) c = smt_emod_total (s * b) c)
+Proof
+  rpt gen_tac >> strip_tac >> `ABS c <> 0` by simp [] >>
+  asm_simp_tac (srw_ss()) [smt_emod_total_def, integerTheory.EMOD_DEF] >>
+  strip_tac >>
+  metis_tac [INT_MOD_MUL_MOD, integerTheory.INT_MUL_COMM]
+QED

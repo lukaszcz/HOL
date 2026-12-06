@@ -519,8 +519,7 @@ end
 
 structure SmtReplayCacheTests =
 struct
-  fun context () = SmtResource.with_e0_invocation
-    (fn () => Task49ContextTests.run ()) ()
+  fun context () = Task49ContextTests.run ()
 
   fun solvers () =
   let

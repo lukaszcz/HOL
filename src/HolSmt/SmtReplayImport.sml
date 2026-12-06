@@ -74,11 +74,8 @@ struct
      without constructing observer calls at every metadata instruction.
      Keep the paid programme above literal: its debits and first refusals
      are part of the resource contract. Neither route establishes equality. *)
-  fun pointer_bucket depth modulus root =
+  fun pointer_code depth root =
     let
-      val _ = if modulus > 0 then () else
-        raise Feedback.mk_HOL_ERR "SmtReplayImport" "pointer_bucket"
-          "nonpositive bucket count"
       fun head term =
         if Term.is_var term then
           CharVector.foldl
@@ -118,30 +115,79 @@ struct
                 fun mix code = Word.+ (prefix,Word.* (0w17,code))
               in (mix left,mix right) end
       val (left,right) = samples (Int.max (0,depth)) root
-      val hash = Word.+ (Word.* (0w37,left),right)
-    in Word.toInt (Word.mod (hash,Word.fromInt modulus)) end
+    in Word.+ (Word.* (0w37,left),right) end
+  fun pointer_bucket depth modulus root =
+    if modulus > 0 then
+      Word.toInt (Word.mod (pointer_code depth root,Word.fromInt modulus))
+    else
+      raise Feedback.mk_HOL_ERR "SmtReplayImport" "pointer_bucket"
+        "nonpositive bucket count"
+
+  datatype traversal = Dag | Tree
+  datatype free_variable_query = Collect
+    | CollectShared of (traversal -> Term.term * Term.term HOLset.set ->
+        Term.term HOLset.set)
+    | Witness of {dag : Term.term list ref, tree : Term.term list ref}
+  exception ExposedFreeVariable
+
+  fun binder_cache new_entry =
+    let
+      fun compare (left, right) = if Portable.pointer_eq (left, right)
+        then EQUAL else Term.compare (left, right)
+      val known = ref (Redblackmap.mkDict compare)
+      fun collect binder = case Redblackmap.peek (!known, binder) of
+          SOME entry => entry
+        | NONE =>
+            let val entry = new_entry (Term.FVL [binder] Term.empty_tmset)
+            in known := Redblackmap.insert (!known, binder, entry); entry end
+    in collect end
+
+  (* Either traversal can supply the answer. Share the kernel result while
+     adding it once to each traversal's own accumulator. *)
+  fun new_binder_union () =
+    let
+      val inspect = binder_cache (fn variables =>
+        {variables = variables, dag = ref false, tree = ref false})
+      fun add traversal (term, free) =
+        let
+          val {variables, dag, tree} = inspect term
+          val added = case traversal of Dag => dag | Tree => tree
+        in
+          if !added then free
+          else (added := true; HOLset.union (free, variables))
+        end
+    in add end
 
   (* Application sharing is context independent. Leave binders to the
      kernel's free-variable traversal rather than opening them with names.
      Advance an ordinary traversal at each cache comparison so collisions
      cannot make the identity cache slower than that traversal. *)
-  fun FVL_dag roots initial =
+  fun free_variables query roots initial =
     let
-      exception TreeComplete of Term.term HOLset.set
+      exception TreeComplete
+      fun variable (term, free) = case query of
+          Witness _ => raise ExposedFreeVariable
+        | _ => HOLset.add (free, term)
+      fun abstraction traversal (term, free) = case query of
+          Collect => Term.FVL [term] free
+        | CollectShared add => add traversal (term, free)
+        | Witness {dag, tree} =>
+            let val binders = case traversal of Dag => dag | Tree => tree
+            in binders := term :: !binders; free end
       val tree_pending = ref roots
       val tree_free = ref initial
       fun tree_step () = case !tree_pending of
-          [] => raise TreeComplete (!tree_free)
+          [] => raise TreeComplete
         | term :: rest =>
             if Term.is_var term then
               (tree_pending := rest;
-               tree_free := HOLset.add (!tree_free, term))
+               tree_free := variable (term, !tree_free))
             else if Term.is_comb term then
               let val (operator, operand) = Term.dest_comb term
               in tree_pending := operator :: operand :: rest end
             else (tree_pending := rest;
               if Term.is_abs term then
-                tree_free := Term.FVL [term] (!tree_free) else ())
+                tree_free := abstraction Tree (term, !tree_free) else ())
       val bucket_count = 4093
       (* Keep short traversals allocation-light. Use the same slot and
          newest-first bucket order before and after allocating the array. *)
@@ -174,14 +220,39 @@ struct
         end
       fun walk [] free = free
         | walk (term :: rest) free =
-            if Term.is_var term then walk rest (HOLset.add (free, term))
+            if Term.is_var term then walk rest (variable (term, free))
             else if Term.is_comb term then
               if seen term then walk rest free
               else let val (operator, operand) = Term.dest_comb term
                    in walk (operator :: operand :: rest) free end
-            else if Term.is_abs term then walk rest (Term.FVL [term] free)
+            else if Term.is_abs term then
+              walk rest (abstraction Dag (term, free))
             else walk rest free
-    in walk roots initial handle TreeComplete free => free end
+    in
+      walk roots initial handle TreeComplete =>
+        (case query of Witness {dag, tree} => dag := !tree | _ => ();
+         !tree_free)
+    end
+
+  val FVL_dag = free_variables Collect
+
+  fun free_variables_dag root = free_variables
+    (CollectShared (new_binder_union ())) [root] Term.empty_tmset
+
+  (* An exposed variable is already a witness. Defer the kernel's binder
+     walk until the application traversal finds no such variable. *)
+  fun has_free_variables_dag root =
+    let
+      val binders = ref []
+      val query = Witness {dag = binders, tree = ref []}
+      fun any_binder binders =
+        let val collect = binder_cache Lib.I
+        in List.exists (not o HOLset.isEmpty o collect) binders end
+    in
+      (ignore (free_variables query [root] Term.empty_tmset);
+       any_binder (!binders))
+      handle ExposedFreeVariable => true
+    end
 
   (* Stock standard dest_abs rebuilds its body. Beta on an atomic argument
      exposes the same syntax lazily, including when the input is a closure.

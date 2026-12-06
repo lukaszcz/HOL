@@ -144,26 +144,31 @@ struct
      the complete checked-replay rung behind it.  Use that rung's existing
      tree-node and step-time measures rather than a width/corpus threshold.
      Refusal is deliberately an ordinary HOL_ERR: the enclosing ladder must
-     continue to its complete procedure.  Exceptions raised by [fastpath]
-     itself are not caught or relabelled. *)
+     continue to its complete procedure.  Both measures steer the rung
+     (SmtResource.budget_breached): its [Unbudgeted] run, where the
+     complete procedure has no bound either, takes the fast route without
+     them.  Exceptions raised by [fastpath] itself are not caught or
+     relabelled. *)
   local
     datatype 'a fastpath_result =
         FastpathSuccess of 'a
       | FastpathWorkerTimeout of exn
-  in
-  fun require_fastpath component target fastpath input =
-    if no_fastpath () then
-      fastpath_refusal component
-        "disabled by HOL4_HOLSMT_NO_FASTPATH=1"
-    else
+    fun disabled component =
+      fastpath_refusal component "disabled by HOL4_HOLSMT_NO_FASTPATH=1"
+    (* today's bounded fast route; [past] runs before a refusal past a
+       bound *)
+    fun bounded past component target fastpath input =
+      if no_fastpath () then disabled component
+      else
       let
         val limit = SmtResource.max_bitblast_term_nodes
         val observed = SmtResource.term_nodes_up_to limit target
         val () =
           if observed <= limit then ()
-          else fastpath_refusal component
-            ("term-size observed=" ^ Int.toString observed ^
-             " maximum=" ^ Int.toString limit)
+          else (past ();
+                fastpath_refusal component
+                  ("term-size observed=" ^ Int.toString observed ^
+                   " maximum=" ^ Int.toString limit))
       in
         case (SmtResource.within_cpu_time
             SmtResource.max_bitblast_step_time
@@ -173,14 +178,32 @@ struct
                  FastpathWorkerTimeout timeout)
             input
           handle Timeout.TIMEOUT _ =>
-            fastpath_refusal component
-              ("step-time maximum=" ^
-               LargeInt.toString
-                 (Time.toSeconds SmtResource.max_bitblast_step_time) ^
-               " s")) of
+            (past ();
+             fastpath_refusal component
+               ("step-time maximum=" ^
+                LargeInt.toString
+                  (Time.toSeconds SmtResource.max_bitblast_step_time) ^
+                " s"))) of
           FastpathSuccess result => result
         | FastpathWorkerTimeout timeout => raise timeout
       end
+  in
+  fun require_fastpath component target fastpath input =
+    case SmtResource.current_budget () of
+      SmtResource.Budgeted =>
+        bounded SmtResource.budget_breached component target fastpath input
+    | SmtResource.Unbudgeted =>
+        if no_fastpath () then disabled component else fastpath input
+
+  (* A fast route that is optional at its site: the caller does the step
+     without it.  Its bounds choose between two ways of doing the step, so
+     they hold in both passes and are never a breach: NONE where the
+     bounded route refuses. *)
+  fun optional_fastpath component target fastpath input =
+    SOME (bounded (fn () => ()) component target fastpath input)
+    handle Feedback.HOL_ERR holerr =>
+      if is_fastpath_refusal holerr then NONE
+      else raise Feedback.HOL_ERR holerr
   end
 
   (***************************************************************************)
@@ -1318,8 +1341,8 @@ struct
       fun substitution root =
         let
           val memo = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_bucket 2, initial = 1,
-             ceiling = 4093}
+            {hint = SmtReplayImport.pointer_code 2, initial = 1,
+             plateau = 4093}
           fun leaf term =
             if Term.is_var term then
               case Redblackmap.peek (Susp.force residues, term) of
@@ -1666,7 +1689,8 @@ struct
         let
           val frontier = ref pending
           val completed = SmtPointerTable.new
-            {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093}
+            {hint = SmtReplayImport.pointer_code 4, initial = 31,
+             plateau = 4093}
           fun advance fuel =
             (raise QuickResult (quick fuel (!frontier)))
             handle PauseQuick rest => frontier := rest
@@ -1754,7 +1778,8 @@ struct
     let
       exception Entangled
       val memo = Portable.HOLSusp.delay (fn () => SmtPointerTable.new
-        {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093})
+        {hint = SmtReplayImport.pointer_code 4, initial = 31,
+         plateau = 4093})
       fun compound t = Term.is_comb t orelse Term.is_abs t
       (* An application's prefix supplies the head and the accumulated
          argument properties. The LENGTH barrier applies to the entire
@@ -2169,44 +2194,42 @@ struct
         [numSyntax.num, intSyntax.int_ty, realSyntax.real_ty]
       fun collect bound =
         let
-          val seen = Array.array (2039, [] : Term.term list)
+          val seen = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 2039,
+             plateau = Array.maxLen}
           fun captures_bound term =
             if List.null bound then false
             else
-              case SmtReplayDependencies.source_summary
-                  {dag_limit = Option.valOf Int.maxInt,
-                   admit_binder = fn binder =>
-                     (ignore (SmtResource.term_children binder);
-                      SOME SmtResource.max_bv_replay_term_nodes)} term of
-                SmtReplayGraph.Known variables =>
-                  List.exists (fn variable =>
-                    List.exists (Term.aconv variable) variables) bound
-              | SmtReplayGraph.Unknown =>
-                  raise Feedback.mk_HOL_ERR "Library" "arith_prove_raw"
-                    "conditional dependency admission is incomplete"
-          fun visit term =
-            let
-              val bucket = SmtReplayImport.pointer_bucket 4 2039 term
-              val prior = Array.sub (seen, bucket)
-              val fresh = not (List.exists
-                (fn old => Portable.pointer_eq (term, old)) prior)
-            in
-              if not fresh then ()
-              else
-                (Array.update (seen, bucket, term :: prior);
-                 if arithmetic term andalso boolSyntax.is_cond term andalso
-                    not (captures_bound term)
-                 then
-                   atoms := term :: !atoms
-                 else
-                   case Lib.total Term.dest_abs term of
-                     SOME (variable, body) => collect (variable :: bound) body
-                   | NONE =>
-                       (case Lib.total Term.dest_comb term of
-                          SOME (operator, operand) =>
-                            (visit operator; visit operand)
-                        | NONE => ()))
+              let
+                val free = SmtReplayImport.free_variables_dag term
+              in
+                List.exists (fn variable => HOLset.member (free, variable))
+                  bound
+              end
+          fun compound term = Term.is_comb term orelse Term.is_abs term
+          fun conditional operator =
+            Term.is_comb operator andalso
+            let val first = Term.rator operator in
+              Term.is_comb first andalso
+              Term.same_const (Term.rator first) boolSyntax.conditional
             end
+          fun visit term =
+            if Term.is_comb term then
+              let val (operator,operand) = Term.dest_comb term in
+                (* An application of two atoms cannot be a conditional. *)
+                if compound operator orelse compound operand then
+                  SmtPointerTable.memo seen term (fn () =>
+                    if conditional operator andalso arithmetic term andalso
+                       not (captures_bound term)
+                    then atoms := term :: !atoms
+                    else (visit operator; visit operand))
+                else ()
+              end
+            else if Term.is_abs term then
+              SmtPointerTable.memo seen term (fn () =>
+                let val (variable,body) = Term.dest_abs term
+                in collect (variable :: bound) body end)
+            else ()
         in visit end
       val _ = collect [] tm
       fun abstract_proof () = prove_abstracting_atoms

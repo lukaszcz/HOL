@@ -147,6 +147,22 @@ struct
                within Time.zeroTime (fn () => (started := true; true)) ())
              andalso not (!started))
         end)
+      val _ = test "a checkpoint detects a swallowed interrupt" (fn () =>
+        let
+          val caught = ref false and continued = ref false
+          fun work check () =
+            ((ignore (spin 0) handle Interrupt => caught := true);
+             check ();
+             continued := true)
+          val expired = times_out (fn () =>
+            Clock.apply_within_budget_checking (seconds 0.1) work ())
+        in
+          require "work continued after its expired checkpoint"
+            (expired andalso !caught andalso not (!continued));
+          require "the next guard did not return"
+            (Clock.apply_within_budget_checking (seconds 5.0)
+              (fn check => fn () => (check (); true)) ())
+        end)
       (* both watchers fire while the work defers interrupts, and the
          inner call takes the one pending interrupt *)
       val _ = test "a nested call that fired stops the outer call" (fn () =>

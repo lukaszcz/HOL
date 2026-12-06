@@ -185,7 +185,9 @@ struct
 
   (* Bounded, explicit opt-in. Pure variable cycles use actual U orientation;
      an unassigned reflexivity remains an ordinary closed Source witness. *)
-  fun resolve_needed_checked_variables
+  datatype binder_representation = Admitted | Retained
+
+  fun resolve_needed_checked_variables_using binder_representation
       (Environment
       {graph,scope,allocated,sources,needed,roots,definitions,selection})
       {preserved,laws,admission = {metric,limit,check_type}} =
@@ -274,15 +276,43 @@ struct
             | U.Unified result =>
                 (case R.prepare_using graph scope
                      (fn {node,resolve} =>
-                       let
-                         val (normalized,_) =
-                           SmtReplayUnifyBinder.normalize_raw graph scope
-                             {node=node,resolve=resolve,limit=limit}
-                         (* Reuse bounded alpha admission across separately
-                            cloned lexical frames. IDs alone cannot identify
-                            two normalized lambda spellings. *)
-                       in SOME (#node (G.admit_binder graph scope limit
-                         (G.representative graph normalized))) end)
+                       case binder_representation of
+                         Admitted =>
+                           let
+                             val (normalized,_) =
+                               SmtReplayUnifyBinder.normalize_raw graph scope
+                                 {node=node,resolve=resolve,limit=limit}
+                             (* Retain the old alpha admission for graph
+                                consumers that will open the resolved node. *)
+                           in SOME (#node (G.admit_binder graph scope limit
+                             (G.representative graph normalized))) end
+                       | Retained =>
+                           let
+                             (* [prepare_using] checks each assigned source's
+                                scope before resolving it. Resolve only the
+                                binder's recorded free variables, and insert
+                                their current values into the original
+                                abstraction syntax using kernel substitution.
+                                The resulting binder is opaque to the graph. *)
+                             fun image variable =
+                               let
+                                 val resolved = resolve variable
+                               in if resolved = variable then NONE
+                                  else SOME
+                                    {redex = G.representative graph variable,
+                                     residue = G.representative graph resolved}
+                               end
+                           in
+                             case G.free_variable_nodes graph node of
+                               NONE => NONE
+                             | SOME variables =>
+                                 let
+                                   val native = Term.subst
+                                     (List.mapPartial image variables)
+                                     (G.representative graph node)
+                                 in SOME (#node
+                                   (G.retain_source graph scope native)) end
+                           end)
                      {flexible = allocated,
                      assignments = U.assignments result,
                      roots = roots @ sources @ U.roots result,
@@ -293,4 +323,11 @@ struct
                        (List.map #stored ordinary)))
         in {outcome = outcome,reflexive_sources = reflexive_sources} end
     in run () end
+
+  val resolve_needed_checked_variables =
+    resolve_needed_checked_variables_using Admitted
+
+  val resolve_needed_checked_variables_retaining_binders =
+    resolve_needed_checked_variables_using Retained
+
 end

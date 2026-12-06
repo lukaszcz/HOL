@@ -5,6 +5,13 @@ struct
   structure E = SmtReplayDefinitionEnvironment
   structure U = SmtReplayUnify
   structure R = SmtReplayResolve
+  type request =
+    {scope : G.scope,allocated : G.node list,
+     sources : G.node list,needed : G.node list,
+     roots : G.node list,preserved : G.node list,
+     laws : (G.node * Thm.thm) list,
+     admission : {metric : G.metric,limit : int,
+                  check_type : Type.hol_type -> unit}}
   datatype outcome = Resolved of
     {resolution : R.resolution,images : (int * Thm.thm) list,
      assignments : E.definition list}
@@ -108,14 +115,26 @@ struct
             table part
         in (seen,table) end
     in #2 (List.foldl collect (set (),empty ()) order) end
-  fun resolve graph {scope,allocated,sources,needed,roots,preserved,laws,
-      admission = {metric,limit,check_type}} =
+  exception OperandRefusal of exn
+
+  fun reject error = raise error
+
+  fun check_witness_operands bound graph metric limit nodes =
+    let
+      fun check node =
+        case G.unfolded_nodes graph metric limit node of
+            SOME count =>
+              if count <= limit then () else
+                Option.app (fn refuse => refuse (ERR "resolve"
+                  "packed witness exceeds original graph limit")) bound
+          | NONE => raise ERR "resolve" "unknown packed witness size"
+    in List.app check nodes end
+
+  fun resolve_with_operand_bound bound graph
+      {scope,allocated,sources,needed,roots,preserved,laws,
+       admission = {metric,limit,check_type}} =
     let
       val _ = require (limit > 0) "nonpositive packed witness limit"
-      fun size node = case G.unfolded_nodes graph metric limit node of
-          SOME count => if count <= limit then count else raise ERR
-            "resolve" "packed witness exceeds original graph limit"
-        | NONE => raise ERR "resolve" "unknown packed witness size"
       val env = E.prepare graph {scope = scope,allocated = allocated,
         sources = sources,needed = needed,roots = roots @ preserved}
       val rows = E.definitions env
@@ -235,11 +254,12 @@ struct
       val families = List.rev families
       (* Only selected packed equations, anchors and bit definitions are
          witness operands. Unrelated needed acyclic rows keep their own
-         admission contract. Admit before type callbacks or word proof. *)
+         admission contract. Check the bounded entry before type callbacks
+         or word proof. *)
       val operands = List.concat (List.map
         (fn (row,anchor,bit_rows,_) =>
           packed_operands (row,anchor,bit_rows)) families)
-      val _ = List.app (fn node => ignore (size node)) operands
+      val _ = check_witness_operands bound graph metric limit operands
       val packed_ids = Redblackset.addList (set (),List.map
         (fn (row : E.definition,_,_,_) => G.node_id (#stored row)) families)
       val ordinary = List.filter (fn row : E.definition =>
@@ -290,12 +310,13 @@ struct
              | R.Resolved resolution => let
                  val resolution = R.record_assignment_sources resolution
                    (List.map #stored ordinary)
-                 (* Every current equation is admitted before the first
-                    type callback or fixed word-identity witness operation. *)
+                 (* Check current operand sizes for the bounded entry before
+                    type callbacks or fixed word-identity witness work. *)
                  val currents = List.map
                    (fn (row : E.definition,_,_,_) =>
                      R.node resolution (#stored row)) families
-                 val _ = List.app (fn node => ignore (size node)) currents
+                 val _ = check_witness_operands bound graph metric limit
+                   currents
                  val _ = List.app (check_type o G.type_of graph)
                    (G.reachable graph currents)
                  fun identity (row : E.definition,anchor,bit_rows,width) =
@@ -359,15 +380,11 @@ struct
     in if null families then RequiresWitness (E.selection env) else run () end
 
   (* Separate opt-in: conservative resolve above is exact. *)
-  fun resolve_using fresh graph
+  fun resolve_using bound fresh graph
       {scope,allocated,sources,needed,roots,preserved,laws,
       admission = {metric,limit,check_type}} =
     let
       val _ = require (limit > 0) "nonpositive packed witness limit"
-      fun size node = case G.unfolded_nodes graph metric limit node of
-          SOME count => if count <= limit then count else raise ERR
-            "resolve" "packed witness exceeds original graph limit"
-        | NONE => raise ERR "resolve" "unknown packed witness size"
       val env = E.prepare graph {scope = scope,allocated = allocated,
         sources = sources,needed = needed,roots = roots @ preserved}
       val rows = E.definitions env
@@ -544,7 +561,7 @@ struct
       val operands = List.concat (List.map
         (fn (row,anchor,pairs,_) => packed_operands
           (row,anchor,original_bit_rows by_name pairs)) families)
-      val _ = List.app (fn node => ignore (size node)) operands
+      val _ = check_witness_operands bound graph metric limit operands
       val packed_ids = Redblackset.addList (set (),List.map
         (fn (row : E.definition,_,_,_) => G.node_id (#stored row)) families)
       val obligation_pairs = if not fresh then [] else
@@ -553,7 +570,8 @@ struct
         obligation_pairs
       (* Prospective same-limit graph admission includes every generated
          equation BEFORE any type callback, ASSUME or proof-template work. *)
-      val _ = List.app (fn node => ignore (size node)) obligation_nodes
+      val _ = check_witness_operands (SOME reject) graph metric limit
+        obligation_nodes
       val ordinary = List.filter (fn row : E.definition =>
         not (has packed_ids (#stored row))) rows
       val selected = Redblackset.addList (set (),List.map
@@ -613,14 +631,14 @@ struct
              | R.Resolved resolution => let
                  val resolution = R.record_assignment_sources resolution
                    (List.map #stored ordinary)
-                 (* Every current equation is admitted before the first
-                    type callback or fixed word-identity witness operation. *)
+                 (* Check current operand sizes for the bounded entry before
+                    type callbacks or fixed word-identity witness work. *)
                  val currents = List.map
                    (fn (row : E.definition,_,_,_) =>
                      R.node resolution (#stored row)) families
                  val current_obligations = List.map
                    (R.node resolution) obligation_nodes
-                 val _ = List.app (fn node => ignore (size node))
+                 val _ = check_witness_operands bound graph metric limit
                    (currents @ current_obligations)
                  val _ = List.app (check_type o G.type_of graph)
                    (G.reachable graph (currents @ current_obligations))
@@ -729,6 +747,29 @@ struct
                in Resolved {resolution = resolution,images = images,
                     assignments = ordinary} end)
     in if null families then RequiresWitness (E.selection env) else run () end
-  fun resolve_with_fresh_bits graph inputs =
-    resolve_using true graph inputs
+  fun resolve graph request =
+    resolve_with_operand_bound (SOME reject) graph request
+
+  fun resolve_with_fresh_bits graph request =
+    resolve_using (SOME reject) true graph request
+
+  fun resolve_replay graph request =
+    let
+      (* A witness's actual operands stay shared. If only their unfolded
+         size refused this worker, retry it and keep its former error on
+         a second decline. The local proof template keeps its own checks. *)
+      fun attempt run =
+        (run (SOME (fn error => raise OperandRefusal error)), NONE)
+        handle OperandRefusal original =>
+          ((case run NONE of
+                result as Resolved _ => (result, SOME original)
+              | _ => raise original)
+           handle Feedback.HOL_ERR _ => raise original)
+    in
+      case attempt
+          (fn bound => resolve_with_operand_bound bound graph request) of
+          result as (Resolved _, _) => result
+        | result as (ResolutionRefused _, _) => result
+        | _ => attempt (fn bound => resolve_using bound true graph request)
+    end
 end

@@ -137,17 +137,18 @@ struct
      in
        Lib.tryfind instantiate rewrite_theorems
        handle Feedback.HOL_ERR _ =>
-         SmtResource.or_else (fn () =>
-          let
-            (* Exact syntax equality is a sufficient, checked special case
-               of language equivalence.  Reuse the String normalizer for
-               string computations embedded in regex constructors. *)
-            val endpoints = dest_equiv target
-            val equality = SmtStringProve.string_rewrite_prove
-              (boolSyntax.mk_eq endpoints)
-          in
-            Drule.MATCH_MP smtstringTheory.reglan_eq_imp_equiv equality
-          end)
-          (fn () => metis (rewrite_theorems @ congruence_theorems) target)
+         let
+           (* Exact syntax equality supplies a checked special case of
+              language equivalence. Keep bounded METIS before any retry. *)
+           val equality = SmtStringProve.string_rewrite_rung
+             (boolSyntax.mk_eq (dest_equiv target))
+           fun from_equality budget = Option.map
+             (Drule.MATCH_MP smtstringTheory.reglan_eq_imp_equiv)
+             (equality budget)
+         in
+           SmtResource.budget_ladder from_equality
+             [fn _ => SOME (metis (rewrite_theorems @ congruence_theorems)
+               target)]
+         end
      end)
 end

@@ -449,18 +449,4 @@ struct
     | proofterm_premises (UNIT_RESOLUTION (pts, _)) = pts
     | proofterm_premises _ = []
 
-  fun proof_graph_metrics proof =
-    let
-      val edges = Redblackmap.foldl
-        (fn (_, proofterm, total) =>
-          SmtResource.saturated_add total
-            (List.length (proofterm_premises proofterm)))
-        0 (proof_steps proof)
-    in
-      {nodes = Redblackmap.numItems (proof_steps proof),
-       edges = edges,
-       variables = HOLset.numItems (proof_vars proof),
-       bit_decompositions = List.length (proof_bit_decompositions proof)}
-    end
-
 end

@@ -461,7 +461,7 @@ in
   fun walk_terms children roots =
     let
       val seen = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_bucket 4, initial = 15, ceiling = 127}
+        {hint = SmtReplayImport.pointer_code 4, initial = 15, plateau = 127}
       val recent = Array.array (8, boolSyntax.T)
       val next = ref 0
       fun remember tm =

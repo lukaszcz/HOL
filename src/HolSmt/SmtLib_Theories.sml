@@ -1200,10 +1200,10 @@ in
        below, whose result is known to be Unicode despite HOL representing
        both Unicode and Int as [num]. *)
     fun is_z3_string_nth tm =
-      Lib.can (HolKernel.find_term (fn subterm =>
+      SmtResource.exists_subterm (fn subterm =>
         Term.is_const subterm andalso
         let val {Thy, Name, ...} = Term.dest_thy_const subterm
-        in Thy = "smtstringz3" andalso Name = "seq_nth_i" end)) tm
+        in Thy = "smtstringz3" andalso Name = "seq_nth_i" end) tm
 
     fun mk_seq_unit x =
       if is_z3_string_nth x then smtstring_app "smtstr_char" [x]

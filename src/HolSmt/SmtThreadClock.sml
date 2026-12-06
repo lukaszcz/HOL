@@ -137,7 +137,7 @@ val backstop_factor = 20.0
 
 datatype watch = Watching | Fired | Finished
 
-fun apply_within_budget budget work argument =
+fun apply_guard budget expired work argument =
   if Time.<= (budget, Time.zeroTime) then raise Timeout.TIMEOUT budget
   else
     Thread_Attributes.with_attributes Thread_Attributes.no_interrupts
@@ -165,6 +165,8 @@ fun apply_within_budget budget work argument =
               in
                 if left <= 0.0 orelse reached now then
                   (state := Fired;
+                   Option.app (fn flag => Sref.update flag (fn _ => true))
+                     expired;
                    Standard_Thread.interrupt_unsynchronized caller)
                 else
                   let
@@ -206,5 +208,16 @@ fun apply_within_budget budget work argument =
           then raise Timeout.TIMEOUT (Time.- (stop, started))
           else (Exn.release test; Exn.release result)
         end)
+
+fun apply_within_budget budget work =
+  apply_guard budget NONE work
+
+fun apply_within_budget_checking budget work argument =
+  let
+    val expired = Sref.new false
+    fun check () = if Sref.value expired then raise Interrupt else ()
+  in
+    apply_guard budget (SOME expired) (fn x => work check x) argument
+  end
 
 end

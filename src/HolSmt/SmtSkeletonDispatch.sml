@@ -57,6 +57,10 @@ struct
     SmtSkeletonProve.Expanded (conversion atom)
     handle Conv.UNCHANGED => SmtSkeletonProve.Unable
 
+  fun ground_regex_attempt atom =
+    SmtSkeletonProve.Evaluated (SmtStringProve.ground_eval_conv atom)
+    handle Conv.UNCHANGED => SmtSkeletonProve.Unable
+
   fun floating_point_attempt atom =
     SmtSkeletonProve.Expanded (SmtFpGraph.lower_atom atom)
     handle Conv.UNCHANGED => SmtSkeletonProve.Unable
@@ -88,7 +92,7 @@ struct
        {name = "floating-point",
         expand = floating_point_attempt},
        {name = "ground-regex",
-        expand = conversion_attempt SmtStringProve.ground_eval_conv},
+        expand = ground_regex_attempt},
        {name = "arithmetic",
         expand = arithmetic_attempt arith_prove}]
 
@@ -135,7 +139,7 @@ struct
       fun select atom =
         let
           val ((word, _, regex, arith, arith_boundary), _) = summary atom
-          val char = SmtStringProve.char_word_expansion_domain atom
+          val char = SmtStringProve.bounded_char_word_expansion_domain atom
           val fp = SmtFpGraph.lower_atom_domain atom
           val candidates =
             (if char then ["char-word"] else []) @
@@ -203,8 +207,7 @@ struct
         else
           (case SmtResource.with_resource_step_time
               "Skeleton" "general-reduction-ownership"
-              (SmtResource.profile_phase
-                "skeleton/ownership-analysis" analyze)
+              analyze
               target of
             NONE => Declined
           | SOME {owners, target_measure} =>

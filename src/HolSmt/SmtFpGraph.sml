@@ -318,17 +318,8 @@ struct
         val graph = G.new ()
         val scope = G.root_scope graph
         val source = G.import graph scope source_limit count
-        (* Application admission belongs to the enclosing word graph.
-           Standalone projection calls impose no new source DAG quota.
-           Binder islands keep their standing opening diagnostic. *)
-        val summary = SmtReplayDependencies.graph_summary
-          {graph = graph, root = #node source,
-           admit_binder = fn term =>
-             (ignore (SmtResource.term_children term); SOME limit)}
-        val _ = case summary of
-            G.Known [] => ()
-          | G.Known _ => raise Declined "nonliteral priority count"
-          | G.Unknown => raise Declined "unadmitted priority count"
+        val _ = not (SmtReplayImport.has_free_variables_dag count) orelse
+          raise Declined "nonliteral priority count"
         val admission = SmtWordGraph.new_type_admission ()
         val evaluated = ref (Redblackmap.mkDict Int.compare)
 
@@ -416,9 +407,7 @@ struct
                   val _ = SmtResource.dag_nodes_up_to_with_inspector admit
                     SmtResource.max_bv_replay_term_nodes
                     (Thm.concl definition)
-                  val law = SmtResource.profile_phase
-                    "fp-field/static-schema"
-                    (fn () =>
+                  val law = (fn () =>
                       let
                         val (domains, _) = boolSyntax.strip_fun
                           (Term.type_of generic_head)
@@ -517,11 +506,10 @@ struct
           full_named "pair" "SND" 1 term) then projection ()
       else if full_named "smtfloatReplayWord"
           "smtfp_word_priority" 2 term then
-        SmtResource.profile_phase "fp-field/priority" priority ()
+        priority ()
       else
         case helper_definition term of
-          SOME definition => SmtResource.profile_phase
-            "fp-field/helper" (fn () => helper term definition) ()
+          SOME definition => helper term definition
         | NONE =>
             if full_named "bool" "LET" 2 term then direct boolTheory.LET_THM
             else if full_named "pair" "pair_CASE" 2 term then
@@ -679,10 +667,8 @@ struct
         SOME entry => #theorem entry
       | NONE =>
           let
-            val theorem = SmtResource.profile_phase
-              "fp-graph/static-schema"
-              (fn () => build_arithmetic_schema admission subtract
-                head left_bits right_bits) ()
+            val theorem = build_arithmetic_schema admission subtract
+              head left_bits right_bits
             val entry = {source_type = source_type, subtract = subtract,
               theorem = theorem}
             val _ = cache := entry :: !cache
@@ -790,10 +776,8 @@ struct
       val (right_bits, _) = placeholder right_descriptor
       val schema = arithmetic_schema word_admission schema_cache
         subtract head left_bits right_bits
-      val instantiated = SmtResource.profile_phase
-        "fp-graph/late-insertion"
-        (fn () => Drule.INST_TY_TERM
-          (Term.match_term (boolSyntax.lhs (Thm.concl schema)) actual) schema) ()
+      val instantiated = Drule.INST_TY_TERM
+        (Term.match_term (boolSyntax.lhs (Thm.concl schema)) actual) schema
     in Thm.TRANS congruence instantiated end
 
   fun represent term =

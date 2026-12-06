@@ -64,7 +64,157 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtReplayCanon"
 
   fun new_pointer_table () = SmtPointerTable.new
-    {hint = SmtResource.pointer_bucket, initial = 31, ceiling = 4093}
+    {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
+
+  local
+    val word_add = wordsLib.WORD_ADD_CANON_CONV
+
+    (* Use shared coefficients for at least 1,024 occurrences of one
+       variable when their total fits the concrete word width. *)
+    fun no_wrap_depth root =
+      let
+        fun descend depth term =
+          if wordsSyntax.is_word_add term then
+            let val (left,right) = wordsSyntax.dest_word_add term in
+              if Portable.pointer_eq (left,right) then descend (depth+1) right
+              else NONE
+            end
+          else
+            if depth >= 10 andalso Term.is_var term then
+              let val width = fcpSyntax.dest_numeric_type
+                (wordsSyntax.dim_of term)
+              in
+                if Arbnum.> (width,Arbnum.fromInt depth) then SOME depth
+                else NONE
+              end
+            else NONE
+      in
+        descend 0 root handle Feedback.HOL_ERR _ => NONE
+      end
+
+    fun add_congruence source left right =
+      let
+        val operator = Term.rator (Term.rator source)
+        val rebuilt = Thm.MK_COMB
+          (Thm.MK_COMB (Thm.REFL operator,left),right)
+      in
+        Thm.TRANS rebuilt (word_add (boolSyntax.rhs (Thm.concl rebuilt)))
+      end
+
+    fun shared_add term depth =
+      let
+        (* Use the standard reduction on four original occurrences.
+           Subsequent additions combine the checked coefficients. *)
+        fun repeat term depth =
+          if depth <= 2 then word_add term
+          else
+            let
+              val child = #2 (wordsSyntax.dest_word_add term)
+              val proof = repeat child (depth-1)
+            in add_congruence term proof proof end
+        val first = Conv.REWR_CONV wordsTheory.WORD_ADD_ASSOC term
+        val rotated = boolSyntax.rhs (Thm.concl first)
+        val (left,child) = wordsSyntax.dest_word_add rotated
+        val double = #1 (wordsSyntax.dest_word_add left)
+        val proof = repeat child (depth-2)
+        val double_proof = add_congruence double proof proof
+        val left_proof = add_congruence left double_proof proof
+      in Thm.TRANS first (add_congruence rotated left_proof proof) end
+
+    fun contains_shared_add root =
+      let
+        val seen = new_pointer_table ()
+        fun visit term =
+          SmtPointerTable.mark seen term andalso
+          (Option.isSome (no_wrap_depth term) orelse
+           (Term.is_comb term andalso
+            let val (operator,operand) = Term.dest_comb term
+            in visit operator orelse visit operand end))
+      in visit root end
+
+    fun eligible goal =
+      case Lib.total boolSyntax.dest_eq goal of
+          SOME (left,right) =>
+            wordsSyntax.is_word_type (Term.type_of left) andalso
+            (contains_shared_add left orelse contains_shared_add right)
+        | NONE => false
+
+    val stock_add = List.map (#conv o #cd) (List.filter
+      (fn {cd,...} => #name cd = "WORD_ADD_CANON_CONV")
+      (#convs (simpLib.dest_ssfrag wordsLib.WORD_ARITH_ss)))
+
+    fun replay_simpset original =
+      let
+        val {history,limit,excluded} = simpLib.dest_simpset original
+        val pure_fragments = List.mapPartial
+          (fn simpLib.ADDFRAG frag => SOME (simpLib.dest_ssfrag frag)
+            | _ => NONE) (#history (simpLib.dest_simpset bossLib.pure_ss))
+        val pure_filters = List.mapPartial #filter pure_fragments
+        val pattern_procedures =
+          #dprocs (simpLib.dest_ssfrag patternMatchesLib.PMATCH_SIMP_ss)
+        fun bounded_rewrite (_,thm) =
+          Option.isSome (HOLset.find (fn hyp =>
+            Term.is_comb hyp andalso
+            Term.same_const (Term.rator hyp) boolSyntax.bounded_tm)
+            (Thm.hypset thm))
+        (* Keep simpsets with bounded rewrites or unknown stateful hooks
+           intact when replacing the stock conversion in its original slot. *)
+        fun replayable (simpLib.ADDFRAG fragment) =
+              let val {filter,dprocs,rewrs,...} = simpLib.dest_ssfrag fragment
+              in (case filter of NONE => true | SOME f =>
+                    List.exists (fn known => Portable.pointer_eq (f,known))
+                      pure_filters) andalso
+                 List.all (fn dp =>
+                   List.exists (fn known => Portable.pointer_eq (dp,known))
+                     pattern_procedures)
+                     dprocs andalso
+                 not (List.exists bounded_rewrite rewrs)
+              end
+          | replayable (simpLib.DELETE_EVENT _) = true
+          | replayable (simpLib.ADDWEAKENER _) = false
+        fun stock ({cd,...}: {thypart : string option, cd : simpLib.convdata}) =
+          #name cd = "WORD_ADD_CANON_CONV" andalso
+          List.exists (fn known => Portable.pointer_eq (#conv cd,known))
+            stock_add
+        fun rewrite {name,key,trace,conv} =
+          {name=name,key=key,trace=trace,conv=fn solver => fn stack => fn term =>
+             case no_wrap_depth term of
+                 NONE => conv solver stack term
+               | SOME depth =>
+                   (Conv.CHANGED_CONV (fn tm => shared_add tm depth) term
+                    handle Feedback.HOL_ERR _ => conv solver stack term)}
+        fun prepare fragment =
+          let
+            val {name,convs,rewrs,ac,filter,dprocs,congs,relsimps} =
+              simpLib.dest_ssfrag fragment
+          in
+            if List.exists stock convs andalso null congs andalso
+               null relsimps andalso
+               List.all (not o Option.isSome o #thypart) convs
+            then simpLib.SSFRAG
+              {name=name,rewrs=rewrs,ac=ac,filter=filter,dprocs=dprocs,congs=[],
+               convs=List.map (fn entry => if stock entry
+                 then rewrite (#cd entry) else #cd entry) convs}
+            else fragment
+          end
+        fun replay (simpLib.ADDFRAG fragment,ss) =
+              simpLib.++ (ss,prepare fragment)
+          | replay (simpLib.DELETE_EVENT removed,ss) =
+              simpLib.remove_simps removed ss
+          | replay (simpLib.ADDWEAKENER data,ss) =
+              simpLib.add_weakener data ss
+      in
+        if Option.isSome limit orelse not (null excluded) orelse
+           not (List.all replayable history) then original
+        else List.foldl replay simpLib.empty_ss history
+      end
+  in
+    fun smt_rdiv_simp_prove goal =
+      let val ss = bossLib.srw_ss () in
+        simpLib.SIMP_PROVE (if eligible goal then replay_simpset ss else ss)
+          [HolSmtTheory.smt_rdiv_eq_div] goal
+      end
+  end
 
   (* Whether tm applies ediv or emod to two arguments: the trigger of the
      ground-total pass, which reduces children before their parent, so a
@@ -231,17 +381,23 @@ struct
      Also answers whether every physically distinct subterm got a node of
      its own: nodes are numbered in creation order, so a visit that finds
      an older node has met a copy of a subterm already seen. *)
-  fun import_nodewise graph scope allowance binder root =
+  fun import_nodewise graph scope allowance reuse_atoms binder root =
     let
       val types = new_type_order ()
       val memo = new_pointer_table ()
       val observed = ref 0
       val newest = ref ~1
       val distinct = ref true
+      val recent_atoms = Susp.delay new_pointer_table
       fun visit term =
-          case SmtPointerTable.lookup memo term of
+        if not reuse_atoms andalso
+            (Term.is_var term orelse Term.is_const term)
+        then SmtPointerTable.remember (Susp.force recent_atoms)
+          (fn atom => create atom false) term
+        else case SmtPointerTable.lookup memo term of
             SOME source => source
-          | NONE =>
+          | NONE => create term true
+      and create term remember =
               let
                 val _ = case allowance of NONE => ()
                   | SOME maximum =>
@@ -273,7 +429,8 @@ struct
                 val id = G.node_id (#node source)
                 val _ = if id > !newest then newest := id
                   else distinct := false
-                val _ = SmtPointerTable.insert memo term source
+                val _ = if remember then
+                    SmtPointerTable.insert memo term source else ()
               in source end
     in (visit root,!distinct) end
 
@@ -293,16 +450,55 @@ struct
 
   (* Optional sharing retains the old DAG allowance and opaque-binder
      fallback. Exhaustion is still identity, never a new replay refusal. *)
-  fun share_conv root =
+  (* An evicted atom can be counted again. This establishes only an
+     upper bound for this optional conversion's private import. *)
+  fun conservative_admission maximum root =
     let
-      val graph = G.new ()
-      val scope = G.root_scope graph
-      val maximum = SmtResource.max_bv_replay_term_nodes
-      (* Preserve the old metadata-only refusal before any source proof. *)
-      val _ = G.plan_import graph scope maximum root
-      val binder = import_binder_island graph scope maximum
-        "canon-binder-sharing"
-    in #bridge (#1 (import_nodewise graph scope (SOME maximum) binder root))
+      val compounds = new_pointer_table ()
+      val atoms = new_pointer_table ()
+      fun first_atom term =
+        case SmtPointerTable.lookup atoms term of
+          SOME () => false
+        | NONE =>
+            (SmtPointerTable.remember atoms (fn _ => ()) term; true)
+      fun visit [] _ = true
+        | visit (term :: pending) count =
+            if Term.is_comb term then
+              if not (SmtPointerTable.mark compounds term) then
+                visit pending count
+              else if count = maximum then false
+              else
+                let val (operator, operand) = Term.dest_comb term in
+                  visit (operator :: operand :: pending) (count + 1)
+                end
+            else if Term.is_var term orelse Term.is_const term then
+              if first_atom term then
+                count < maximum andalso visit pending (count + 1)
+              else visit pending count
+            else if Term.is_abs term then
+              if SmtPointerTable.mark compounds term then
+                count < maximum andalso visit pending (count + 1)
+              else visit pending count
+            else false
+    in visit [root] 0 end
+
+  fun share_with_limit maximum root =
+    let
+      fun prove reuse_atoms =
+        let
+          val graph = G.new ()
+          val scope = G.root_scope graph
+          val _ = if reuse_atoms then ignore (G.plan_import graph scope
+              maximum root) else ()
+          val binder = import_binder_island graph scope maximum
+            "canon-binder-sharing"
+        in #bridge (#1 (import_nodewise graph scope (SOME maximum)
+          reuse_atoms binder root))
+        end
+    in
+      if conservative_admission maximum root
+      then prove false handle SHARE_LIMIT => prove true
+      else prove true
     end
     handle SHARE_LIMIT => checked_refl root
       | Feedback.HOL_ERR error =>
@@ -311,6 +507,9 @@ struct
              Feedback.message_of error =
                "application import DAG budget exhausted"
           then checked_refl root else raise Feedback.HOL_ERR error
+
+  fun share_conv root =
+    share_with_limit SmtResource.max_bv_replay_term_nodes root
 
   (* Expose exactly a declaration's constructor shape, not an arbitrary
      depth of the source DAG. Pattern variables are opaque typed holes;
@@ -474,7 +673,7 @@ struct
               in {node = #node imported,original = term,
                   bridge = Thm.TRANS theorem (#bridge imported)} end
           end
-      val (source,distinct) = import_nodewise graph scope NONE binder root
+      val (source,distinct) = import_nodewise graph scope NONE true binder root
       fun schema node =
         if not descend andalso node <> #node source then NONE
         else case propose (G.representative graph node) of NONE => NONE
@@ -1054,16 +1253,39 @@ struct
       unary [boolSyntax.negation] term
   end
 
-  (* A proposition [target] with each distinct node of its polynomial
-     skeleton normalized by polynomial_conv from its normalized operands,
-     so that s + s over a node already known to be c * x costs one small
-     normalization; atoms stay whole.  Each node's theorem is restated on
-     the node itself, so that its users compare only their own outer
-     nodes.  The result is the normalized proposition and the map back
-     from a theorem about it to one about [target] itself. *)
-  fun shared_polynomial_form target =
+  local
+    fun combine operator operand (NONE, NONE) = NONE
+      | combine _ operand (SOME theorem, NONE) =
+          SOME (Thm.AP_THM theorem operand)
+      | combine operator _ (NONE, SOME theorem) =
+          SOME (Thm.AP_TERM operator theorem)
+      | combine _ _ (SOME left, SOME right) =
+          SOME (Thm.MK_COMB (left, right))
+  in
+    (* |- term = term' by congruence over [normal] of the operands along
+       the application spine of [term], or NONE when [normal] changes
+       none. *)
+    fun operand_congruence normal term =
+      let
+        val (operator, operand) = Term.dest_comb term
+        val spine =
+          if Term.is_comb operator then operand_congruence normal operator
+          else NONE
+      in
+        combine operator operand (spine, normal operand)
+      end
+  end
+
+  (* |- target = target' with each application node of [target] handled
+     through [memo node compute], which returns the node's stored result
+     or stores and returns [compute node].  A node where [skeleton] holds is
+     rebuilt by congruence over its normalized operands and then rewritten
+     by QCONV [conv]; any other gets [other normal node], [normal] being
+     this memoised recursion.  Each node's theorem is restated on the node
+     itself, so that its users compare only their own outer nodes.  NONE
+     when [target] stays unchanged. *)
+  fun shared_form {skeleton, conv, other, memo} target =
     let
-      val memo = new_pointer_table ()
       (* [theorem] with [term] as its left side, which congruence rebuilt
          over operands already restated: ALPHA compares outer nodes only *)
       fun restated term theorem =
@@ -1071,49 +1293,58 @@ struct
           if Portable.pointer_eq (left, term) then theorem
           else Thm.TRANS (Thm.ALPHA term left) theorem
         end
-      fun combine operator operand (NONE, NONE) = NONE
-        | combine _ operand (SOME theorem, NONE) =
-            SOME (Thm.AP_THM theorem operand)
-        | combine operator _ (NONE, SOME theorem) =
-            SOME (Thm.AP_TERM operator theorem)
-        | combine _ _ (SOME left, SOME right) =
-            SOME (Thm.MK_COMB (left, right))
-      fun congruence term =
-        let val (operator, operand) = Term.dest_comb term in
-          combine operator operand (spine operator, normal operand)
-        end
-      and spine term = if Term.is_comb term then congruence term else NONE
-      and normal term =
-        if not (Term.is_comb term) then NONE
-        else
-          case SmtPointerTable.lookup memo term of
+      fun form term =
+        if skeleton term then
+          let
+            val operands = operand_congruence normal term
+            val current = case operands of
+                NONE => term
+              | SOME theorem => boolSyntax.rhs (Thm.concl theorem)
+            val normalized = Conv.QCONV conv current
+          in
+            SOME (case operands of
+                NONE => normalized
+              | SOME theorem => Thm.TRANS theorem normalized)
+          end
+        else other normal term
+      and normal term = if Term.is_comb term then memo term node else NONE
+      and node term = Option.map (restated term) (form term)
+    in
+      normal target
+    end
+
+  (* A proposition [target] with each distinct node of its polynomial
+     skeleton normalized by polynomial_conv from its normalized operands,
+     so that s + s over a node already known to be c * x costs one small
+     normalization; atoms stay whole.  The result is the normalized
+     proposition and the map back from a theorem about it to one about
+     [target] itself. *)
+  local
+    fun conv term = polynomial_conv (Term.type_of term) term
+    fun other normal term =
+      if proposition term then operand_congruence normal term else NONE
+  in
+    fun shared_polynomial_form target =
+      let
+        val table = new_pointer_table ()
+        fun memo term compute =
+          case SmtPointerTable.lookup table term of
             SOME result => result
           | NONE =>
-              let
-                val result =
-                  if polynomial term then
-                    let
-                      val operands = congruence term
-                      val current = case operands of
-                          NONE => term
-                        | SOME theorem => boolSyntax.rhs (Thm.concl theorem)
-                      val normalized = Conv.QCONV
-                        (polynomial_conv (Term.type_of term)) current
-                    in
-                      SOME (case operands of
-                          NONE => normalized
-                        | SOME theorem => Thm.TRANS theorem normalized)
-                    end
-                  else if proposition term then congruence term
-                  else NONE
-                val result = Option.map (restated term) result
-              in SmtPointerTable.insert memo term result; result end
-    in
-      case normal target of
-        NONE => raise ERR "shared_polynomial_form" "no polynomial to normalize"
-      | SOME theorem =>
-          (boolSyntax.rhs (Thm.concl theorem), Thm.EQ_MP (Thm.SYM theorem))
-    end
+              let val result = compute term in
+                SmtPointerTable.insert table term result; result
+              end
+      in
+        case shared_form
+               {skeleton = polynomial, conv = conv, other = other,
+                memo = memo} target of
+          NONE =>
+            raise ERR "shared_polynomial_form" "no polynomial to normalize"
+        | SOME theorem =>
+            (boolSyntax.rhs (Thm.concl theorem),
+             Thm.EQ_MP (Thm.SYM theorem))
+      end
+  end
 
   (* Whether the tree of the polynomial skeleton of [term] is far larger
      than its DAG: a tree of more than B * B nodes over at most B distinct
@@ -1125,7 +1356,9 @@ struct
           #2 (boolSyntax.strip_comb term)
         else []
     in
-      SmtPointerTable.shared_enough 128 operands Portable.pointer_eq [term]
+      SmtPointerTable.shared_enough 128 operands
+        {hint = SmtReplayImport.pointer_code 16, same = Portable.pointer_eq}
+        [term]
     end
 
   (* CPC and Z3 use "polynomial normalization" for both expression

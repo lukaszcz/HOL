@@ -121,14 +121,12 @@ fun prepare_source context target =
   val _=Term.type_of target=Type.bool orelse
     raise SmtSkeletonProve.ERR "propositional_prove"
       "target is not Boolean"
-  val graph=SmtSkeletonProve.phase "skeleton/propositional-cnf"
-    (SmtSkeletonProve.build_cnf_graph_mode true) target
+  val graph = SmtSkeletonProve.build_cnf_graph_mode true target
   val SmtSkeletonProve.GraphNode {kind,equality,...}= #root graph
   fun native () =
     let val actual=case kind of SmtSkeletonProve.GraphTrue=>boolTheory.TRUTH
-          | _=> #theorem (SmtSkeletonProve.phase "skeleton/propositional-sat"
-              (SmtSkeletonProve.checked_graph_sat_prove_in
-                context (#entries graph)) (#root graph))
+          | _ => #theorem (SmtSkeletonProve.checked_graph_sat_prove_in
+              context (#entries graph) (#root graph))
         val _=List.null (Thm.hyp actual) orelse
           raise SmtSkeletonProve.ERR "propositional_prove"
             "SAT theorem has hypotheses"

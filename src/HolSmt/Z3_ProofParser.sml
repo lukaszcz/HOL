@@ -891,8 +891,8 @@ local
            lowering [(_ map and) a ((_ map not) b)] reaches replay as the
            pointwise [a x /\ ~b x] proposition rather than an opaque lambda
            application. *)
-        fun has_update tm = Lib.can (HolKernel.find_term
-          combinSyntax.is_update_comb) tm
+        val has_update = SmtResource.exists_subterm
+          combinSyntax.is_update_comb
         fun select array =
           case Lib.total Term.dest_abs array of
             SOME (variable, body) =>
@@ -1462,10 +1462,8 @@ local
       (List.foldl
         (fn ((_, witness), vars) => HOLset.add (vars, witness))
         Term.empty_tmset string_witnesses)
-    val parsed = SmtResource.profile_phase "z3/parser-core+graph"
-      (parse_proof get_token) (tydict, tmdict, initial_proof)
-    val proof = SmtResource.profile_phase "z3/graph-finalization"
-      discover_bit_decompositions parsed
+    val parsed = parse_proof get_token (tydict, tmdict, initial_proof)
+    val proof = discover_bit_decompositions parsed
     val _ = if Library.trace () > 0 then
         (WARNING "parse_stream" ("ignoring token '" ^ get_token () ^
           "' (and perhaps others) after proof")

@@ -85,9 +85,9 @@ struct
   end
 
   (* Prove [cnf ==> output] without asking HolSat to re-clausify the graph.
-     SAT means this abstraction cannot discharge the obligation; no model
-     theorem is required.  Every UNSAT certificate is replayed in HOL. *)
-  fun prove_cnf (cnf, output) =
+     Report checked native models before declining a satisfiable CNF.
+     Every UNSAT certificate is replayed in HOL. *)
+  fun prove_cnf_on_model (on_model : thm -> unit) (cnf, output) =
     let
       val denied = boolSyntax.mk_neg output
       (* DIMACS abstracts T and F as atoms.  Supply their checked values. *)
@@ -119,7 +119,8 @@ struct
         case SmtCnfProve.prove_conjunction
             (cnf,[boolSyntax.T, not_false, denied]) of
           SmtCnfProve.Unknown => original ()
-        | SmtCnfProve.Model _ => raise HolSatLib.SAT_satisfiable ()
+        | SmtCnfProve.Model witness =>
+            (on_model witness; raise HolSatLib.SAT_satisfiable ())
         | SmtCnfProve.Refuted proof =>
             let
               val remaining = ref (Thm.hypset proof)
@@ -174,4 +175,6 @@ struct
       val _ = Library.check_oracle_tags
         "SmtCircuitSat" "CNF implication" theorem
     in theorem end
+
+  fun prove_cnf target = prove_cnf_on_model (fn _ => ()) target
 end

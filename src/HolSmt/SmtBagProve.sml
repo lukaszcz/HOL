@@ -5,6 +5,8 @@
 structure SmtBagProve :> SmtBagProve =
 struct
 
+  exception OwnLimit of exn
+
   val ERR = Feedback.mk_HOL_ERR "SmtBagProve"
 
   fun binder_too_large () =
@@ -425,6 +427,9 @@ struct
               in result end
         val _ = List.foldl phase initial sigma
       in () end
+    fun admitted_size count =
+      Option.getOpt (count, SmtResource.max_bv_replay_term_nodes)
+
     fun small tm = Option.isSome
       (SmtReplayImport.bounded_raw_size_with_type_check_observed
         {limit=128,observe=fn () => admit boolSyntax.T,
@@ -878,7 +883,7 @@ struct
                     val raw_size =
                       SmtReplayImport.bounded_raw_size_with_type_check_observed
                     val source_size = Int.max (!admitted_source_size,
-                      valOf (raw_size
+                      admitted_size (raw_size
                         {limit=SmtResource.max_bv_replay_term_nodes,
                          observe=tick,check_type=fn ty => admit
                            (Term.mk_var ("__smt_bag_annotation",ty))} tm))
@@ -1109,7 +1114,7 @@ struct
                (List.foldl simplify [] facts),
              Tactical.THEN (Tactical.POP_ASSUM_LIST drop,asm_simp)) end)) input
       in prove {convert=convert,simp=simp,full_simp=full_simp,
-           prove=fn tm => Drule.EQT_ELIM (convert [] tm)} end
+           prove=fn tm => Drule.EQT_ELIM (Conv.QCONV (convert []) tm)} end
     fun with_rewrites facts prove =
       let
         (* ++ canonicalizes and indexes its added patterns eagerly. The
@@ -1306,15 +1311,11 @@ struct
                        goal intLib.ARITH_TAC)))))))) t
     (* CPC's scoped fallback deliberately uses its old srw portfolio, not
        extra bag equations. Admit every actual Hyp and generated branch. *)
-    fun contextual (context,t) =
-      SmtResource.with_resource_step_time "Bag" "contextual" (fn () =>
-        (List.app admit (t::context);
-         SmtResource.check_nodes "contextual" SmtResource.term_nodes_up_to
-           SmtResource.max_bitblast_term_nodes t;
-         (* Retain the already admitted original source's raw allowance
+    fun contextual_prove context t =
+        ((* Retain the already admitted original source's raw allowance
             witness across simplifier descent. This is a lower bound on
             the caller's cap, never a larger admission policy. *)
-         (if small t then () else admitted_source_size := valOf
+         (if small t then () else admitted_source_size := admitted_size
            (SmtReplayImport.bounded_raw_size_with_type_check_observed
              {limit=SmtResource.max_bv_replay_term_nodes,
               observe=fn () => admit boolSyntax.T,
@@ -1333,7 +1334,14 @@ struct
                      (cases (fn context =>
                        convert (List.map Thm.ASSUME context))),
                      Tactical.THEN (full_simp,
-                       goal intLib.ARITH_TAC)))))) t)) ()
+                       goal intLib.ARITH_TAC)))))) t)
+
+    fun contextual (context,t) =
+      SmtResource.with_resource_step_time "Bag" "contextual" (fn () =>
+        (List.app admit (t::context);
+         SmtResource.check_nodes "contextual" SmtResource.term_nodes_up_to
+           SmtResource.max_bitblast_term_nodes t;
+         contextual_prove context t)) ()
 
     fun unsupported t =
       raise ERR "bag_prove"
@@ -1341,15 +1349,16 @@ struct
          "bag count characterizations and Z3 (_ map +) Int-array " ^
          "normalization; conclusion=" ^ Library.term_to_string t)
 
-    fun bag_prove_with_arith_unbounded arith_prove t =
-      if not (has_bag_encoding t) then unsupported t
-      else
+    fun unbounded arith_prove t =
         SmtResource.or_else (fn () =>
         SmtResource.or_else (fn () =>
         SmtResource.or_else (fn () => simp_prove t)
           (fn () => pointwise_prove t))
           (fn () => (admit t;arith_prove t)))
           (fn () => unsupported t)
+
+    fun bag_prove_with_arith_unbounded arith_prove t =
+      if has_bag_encoding t then unbounded arith_prove t else unsupported t
 
     fun encoded_bag_prove arith_prove t =
       SmtResource.with_resource_step_time "Bag" "bag-replay"
@@ -1362,8 +1371,103 @@ struct
       if not (has_bag_encoding t) then unsupported t
       else encoded_bag_prove arith_prove t
 
+    val limit = SmtResource.max_bitblast_term_nodes
+    fun budgeted label prepare prove t =
+      case SmtResource.try_resource_step_time "Bag" label
+        (fn goal =>
+           (prepare goal;
+            if SmtResource.term_nodes_up_to limit goal > limit then
+              (SmtResource.raise_limit label
+                 ("more than " ^ Int.toString limit ^ " nodes")
+               handle e as Feedback.HOL_ERR _ => raise OwnLimit e)
+            else prove goal)) t of
+        SOME theorem => theorem
+      | NONE =>
+          (SmtResource.raise_step_time_limit "Bag" label
+             (SmtResource.max_step_time_for "Bag")
+           handle e as Feedback.HOL_ERR _ => raise OwnLimit e)
+    fun over_shared rules prove context t =
+      SmtSharedSimp.on_named_operands prove
+        (fn premises => SmtSharedSimp.on_normal_form
+          (SmtSharedSimp.rules (rules ())) premises prove) context t
+    (* Assign T to Boolean variables and the empty bag to bag variables.
+       Sharing is memoized within each binder scope. A checked proof that
+       this instance is false rules out a proof with no hypotheses. *)
+    fun empty_model_refutes target =
+      let val (head, arguments) = boolSyntax.strip_comb target in
+        case arguments of
+          [_, _] =>
+            Term.same_const head (bag_const "BAG_IN") andalso
+            (let
+              fun fresh_table () = SmtPointerTable.new
+                {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
+              fun with_scope bound =
+                let
+                  val memo = fresh_table ()
+                  fun substitute term =
+                    if Term.is_comb term then
+                      SmtPointerTable.memo memo term (fn () =>
+                        let val (operator, argument) = Term.dest_comb term in
+                          Term.mk_comb
+                            (substitute operator, substitute argument)
+                        end)
+                    else if Term.is_abs term then
+                      SmtPointerTable.memo memo term (fn () =>
+                        let
+                          val (variable, body) = Term.dest_abs term
+                          val inner = with_scope (HOLset.add (bound, variable))
+                        in Term.mk_abs (variable, inner body) end)
+                    else if Term.is_var term andalso
+                            not (HOLset.member (bound, term)) then
+                      let val ty = Term.type_of term in
+                        if ty = Type.bool then boolSyntax.T
+                        else if bagSyntax.is_bag_ty ty then
+                          bagSyntax.mk_bag ([], bagSyntax.base_type term)
+                        else term
+                      end
+                    else term
+                in substitute end
+              val substitute = with_scope (HOLset.empty Term.compare)
+              val rules = SmtSharedSimp.rules (simpLib.++
+                (boolSimps.bool_ss, simpLib.rewrites [bagTheory.BAG_IN_BAG_UNION,
+                  bagTheory.BAG_UNION_EMPTY, bagTheory.NOT_IN_EMPTY_BAG]))
+              exception Inconclusive
+              fun truth _ term = if Term.same_const term boolSyntax.T
+                then boolTheory.TRUTH else raise Inconclusive
+              fun check () =
+                (ignore (SmtSharedSimp.on_normal_form rules []
+                   truth (boolSyntax.mk_neg (substitute target))); true)
+            in check () handle Inconclusive => false end)
+        | _ => false
+      end
+    fun replay_closed arith target =
+      if empty_model_refutes target then raise ERR "bag_prove"
+        "the membership has a checked counterexample"
+      else unbounded arith target
+    fun routed budget arith t =
+      if not (has_bag_encoding t) then unsupported t
+      else case budget of
+        SmtResource.Budgeted => budgeted "bag-replay" (fn _ => ())
+          (unbounded arith) t
+      | SmtResource.Unbudgeted => over_shared
+          (fn () => simpLib.++ (bossLib.srw_ss (),
+             simpLib.rewrites (bag_rewrites_for t)))
+          (fn _ => replay_closed arith) [] t
+    fun contextual_routed budget context t =
+      let fun prepare t = List.app admit (t :: context)
+          fun prove context t = (List.app admit (t :: context);
+            contextual_prove context t)
+      in
+        case budget of
+          SmtResource.Budgeted => budgeted "contextual" prepare
+            (contextual_prove context) t
+        | SmtResource.Unbudgeted => over_shared bossLib.srw_ss prove context t
+      end
   in
-    {prove=fn arith => protect (bag_prove_with_arith arith),
+    {routed=fn budget => fn arith => protect (routed budget arith),
+     contextual_routed=fn budget => fn context =>
+       protect (contextual_routed budget context),
+     prove=fn arith => protect (bag_prove_with_arith arith),
      encoded=fn arith => protect (encoded_bag_prove arith),
      contextual=protect contextual}
   end
@@ -1373,5 +1477,121 @@ struct
     #encoded (checked_procedures admit) arith
   fun bag_contextual_prove_with_admission admit context t =
     #contextual (checked_procedures admit) (context,t)
+
+  fun bag_rung admit arith t budget =
+    SOME (#routed (checked_procedures admit) budget arith t)
+    handle OwnLimit _ => NONE
+
+  fun bag_steered admit arith t =
+    #routed (checked_procedures admit) SmtResource.Budgeted arith t
+    handle OwnLimit error =>
+      (#routed (checked_procedures admit) SmtResource.Unbudgeted arith t
+       handle Feedback.HOL_ERR _ => raise error)
+
+  fun bag_contextual_rung admit context t budget =
+    SOME (#contextual_routed (checked_procedures admit) budget context t)
+    handle OwnLimit _ => NONE
+
+  (* Direct union laws are the owned proposals on an oversized source.
+     Recognize their shared operands before trying any compact proof. *)
+  fun union_source_shape context target =
+    let
+      fun same left right = Portable.pointer_eq (left,right)
+      fun neutral (union,value) =
+        case Lib.total bagSyntax.dest_union union of
+          SOME (left,right) =>
+            (same right value andalso bagSyntax.is_empty left) orelse
+            (same left value andalso bagSyntax.is_empty right)
+        | NONE => false
+      fun count term = Term.dest_comb (intSyntax.dest_injected term)
+      fun added (union,sum) =
+        let
+          val (operand,element) = count union
+          val (left,right) = bagSyntax.dest_union operand
+          val (first,second) = intSyntax.dest_plus sum
+          val (one,i) = count first
+          val (two,j) = count second
+        in
+          same element i andalso same element j andalso
+          ((same left one andalso same right two) orelse
+           (same left two andalso same right one))
+        end handle Feedback.HOL_ERR _ => false
+      fun membership term =
+        let
+          val (operator,bag) = Term.dest_comb term
+          val (head,element) = Term.dest_comb operator
+        in
+          if Term.same_const head (bag_const "BAG_IN")
+          then SOME (element,bag) else NONE
+        end handle Feedback.HOL_ERR _ => NONE
+      fun supported element (left,right) hypothesis =
+        case membership hypothesis of
+          SOME (same_element,bag) =>
+            same element same_element andalso
+            (same left bag orelse same right bag)
+        | NONE => false
+    in
+      case Lib.total boolSyntax.dest_eq target of
+        SOME (left,right) => neutral (left,right) orelse neutral (right,left)
+          orelse added (left,right) orelse added (right,left)
+      | NONE =>
+          case membership target of
+            SOME (element,bag) =>
+              (case Lib.total bagSyntax.dest_union bag of
+                 SOME operands => List.exists (supported element operands)
+                   context
+               | NONE => false)
+          | NONE => false
+    end
+
+  (* Bound the physical source walk before naming any operand. A
+     binder is an opaque leaf and receives its full native admission.
+     Types in named operands retain the native annotation check. *)
+  fun compact_sources admit prove context target =
+    let
+      exception Declined
+      val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
+      fun children term =
+        if Term.is_comb term then [Term.rator term, Term.rand term] else []
+      fun inspect term =
+        if Term.is_abs term then admit term
+        else check_type (Term.type_of term)
+      fun fits _ [] = true
+        | fits remaining (term :: rest) =
+            remaining > 0 andalso
+            let val {complete,dag_nodes,...} =
+              SmtResource.bounded_structure_with_children
+                children inspect remaining term
+            in complete andalso fits (remaining - dag_nodes) rest end
+      fun decline _ _ = raise Declined
+    in
+      if fits SmtResource.max_skeleton_replay_dag_nodes (target :: context)
+      then SOME (SmtSharedSimp.on_named_operands prove decline context target)
+      else NONE
+    end handle Declined => NONE
+
+
+  (* The ordinary Bag procedures above are unchanged. Only the native
+     contextual owner retries its original source-size refusal. *)
+  fun bag_contextual_rung_with_source_retry arith admit context t budget =
+    case budget of
+      SmtResource.Unbudgeted => bag_contextual_rung admit context t budget
+    | SmtResource.Budgeted =>
+        let
+          fun compact context t =
+            SmtResource.budget_ladder (bag_rung admit arith t)
+              [bag_contextual_rung admit context t]
+          fun retry () =
+            if union_source_shape context t then
+              Option.map SOME (Option.join
+                (SmtResource.try_resource_step_time "Bag"
+                  "contextual-source"
+                  (fn () => compact_sources admit compact context t) ()))
+              handle Feedback.HOL_ERR _ => NONE
+            else NONE
+        in
+          SmtReplayArithmetic.with_native_source_limit admit (t :: context)
+            (fn check => bag_contextual_rung check context t budget) retry
+        end
 
 end

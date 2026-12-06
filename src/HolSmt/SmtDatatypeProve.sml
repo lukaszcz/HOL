@@ -331,11 +331,40 @@ struct
         Array.update (active,rank,SOME entry)) sources
     in (index,active) end
 
+  fun constructor_headed tm =
+    let
+      val (head, _) = boolSyntax.strip_comb tm
+      val constructors = constructors_of (Term.type_of tm)
+    in
+      List.exists (fn constructor => Term.same_const head constructor)
+        constructors
+    end
+    handle Feedback.HOL_ERR _ => false
+
+  fun named_datatype_operands t =
+    let
+      fun children term =
+        if Term.is_comb term then
+          let val (operator,operand) = Term.dest_comb term
+          in [operator,operand] end
+        else []
+      fun operand term =
+        let val ty = Term.type_of term in
+          ty <> Type.bool andalso not (Lib.can Type.dom_rng ty) andalso
+          not (constructor_headed term)
+        end
+    in
+      if SmtPointerTable.shared_enough 32 children
+        {hint=SmtReplayImport.pointer_code 4,same=Portable.pointer_eq} [t]
+      then SmtReplayProof.named_operands operand t
+      else NONE
+    end
+
   (* Each invocation supplies its own admission continuation. Declaration
      bundles are projected by kernel CONJUNCT rules before generic matching;
      an unrelated large conjunction must not hide a useful small equation. *)
   fun checked_procedures_using_preflight source_ss local_conversion
-      split_conversions preflight check =
+      split_conversions preflight checkpoint check =
   let
   (* Admission/Work/observer failures must not become proof-search misses. *)
   exception AdmissionFailure of exn
@@ -974,6 +1003,9 @@ struct
           simpLib.++ (ss,simpLib.dproc_ss proc))
         (simpLib.++ (pureSimps.pure_ss,boolSimps.CONG_ss))
         (#dprocs standard)
+      val rewrite = case checkpoint of NONE => rewrite
+        | SOME check => fn solver => fn stack => fn tm =>
+            (check (); rewrite solver stack tm)
       val ss = simpLib.++ (base,simpLib.conv_ss
         {name="admitted datatype exports",key=NONE,trace=2,conv=rewrite})
     in (ss,interrupted) end
@@ -1017,16 +1049,6 @@ struct
 
   fun datatype_simp_prove t =
     datatype_simp_with_rewrites (fn () => datatype_rewrite_thms t) true t
-
-  fun constructor_headed tm =
-    let
-      val (head, _) = boolSyntax.strip_comb tm
-      val constructors = constructors_of (Term.type_of tm)
-    in
-      List.exists (fn constructor => Term.same_const head constructor)
-        constructors
-    end
-    handle Feedback.HOL_ERR _ => false
 
   fun compare_term_size (left, right) =
     Int.compare (Term.term_size left, Term.term_size right)
@@ -1153,7 +1175,7 @@ struct
 
   fun exhaustiveness_prove t = exhaustiveness_with_fallback true t
 
-  fun acyclicity_prove t =
+  fun acyclicity_with_limit exhausted t =
     let
       val _ = admit t
       val thms = datatype_rewrite_thms t @ datatype_size_thms t
@@ -1185,17 +1207,38 @@ struct
       else if List.exists (fn th => Term.aconv (Thm.concl th) t)
         acyclic_thms then Lib.first (fn th => Term.aconv (Thm.concl th) t)
         acyclic_thms
-      else if not (metis_admits t) then unsupported t
+      else if not (metis_admits t) then
+        (exhausted acyclic_thms; unsupported t)
       else with_metis_limit (fn () =>
         metisLib.METIS_PROVE (acyclic_thms @ thms) t) ()
     end
 
-  fun metis_datatype_prove t =
-    let val _ = admit t
-        val thms = datatype_rewrite_thms t
+  fun acyclicity_prove t = acyclicity_with_limit (fn _ => ()) t
+
+  datatype metis_mode = NoMetis | BoundedMetis | SharedMetis
+
+  fun metis_datatype_prove mode t =
+    let
+      val _ = admit t
+      val thms = datatype_rewrite_thms t
+      fun compact () =
+        case named_datatype_operands t of
+           SOME (goal,restore) =>
+             let
+               val theorem = Thm.INST restore (profile "datatype(metis-compact)"
+                 (metisLib.METIS_PROVE thms) goal)
+             in
+               if Term.aconv (Thm.concl theorem) t then theorem
+               else raise Conv.UNCHANGED
+             end
+         | NONE => raise Conv.UNCHANGED
     in
-      if List.null thms orelse not (metis_admits t) then unsupported t
-      else with_metis_limit (fn () => metisLib.METIS_PROVE thms t) ()
+      if null thms then unsupported t
+      else if metis_admits t then
+        with_metis_limit (fn () => metisLib.METIS_PROVE thms t) ()
+      else if mode = SharedMetis then
+        (with_metis_limit compact () handle Conv.UNCHANGED => unsupported t)
+      else unsupported t
     end
 
   fun datatype_fragment_admits t =
@@ -1263,7 +1306,7 @@ struct
     in
       if Term.aconv (Thm.concl theorem) t then theorem else unsupported t
     end
-  fun direct_datatype_prove use_metis t =
+  fun direct_datatype_prove acyclicity mode t =
     let val _ = admit t
         val _ = profile "datatype(fragment-precondition)"
           require_datatype_fragment t
@@ -1279,31 +1322,69 @@ struct
           profile "datatype(exhaustiveness)"
             (exhaustiveness_with_rewrites rewrites fallback) t
         fun finish () =
-          if use_metis then profile "datatype(metis)" metis_datatype_prove t
-          else unsupported t
+          case mode of NoMetis => unsupported t
+          | _ => profile "datatype(metis)" (metis_datatype_prove mode) t
     in
       (simplify immediate handle Feedback.HOL_ERR _ =>
-       profile "datatype(acyclicity)" acyclicity_prove t)
+       profile "datatype(acyclicity)" acyclicity t)
       handle Feedback.HOL_ERR _ =>
         ((if immediate then finish () else
             (simplify true handle Feedback.HOL_ERR _ => finish ()))
          handle Feedback.HOL_ERR _ => unsupported t)
     end
-  fun datatype_prove t = direct_datatype_prove true t
+  fun datatype_prove t =
+    direct_datatype_prove acyclicity_prove SharedMetis t
   (* Z3's datatype th-lemmas only: on a failure, generalize the lemma's
      outermost compound case scrutinees. *)
   fun datatype_prove_generalizing t =
-    direct_datatype_prove true t
-    handle Feedback.HOL_ERR _ =>
-      (profile "datatype(generalized)" (generalized_exhaustiveness true) t
-       handle Feedback.HOL_ERR _ => unsupported t)
+    let
+      fun prove acyclicity =
+        direct_datatype_prove acyclicity BoundedMetis t
+        handle Feedback.HOL_ERR _ =>
+          profile "datatype(generalized)" (generalized_exhaustiveness true) t
+    in
+      if not (boolSyntax.is_disj t) then
+        (prove acyclicity_prove handle Feedback.HOL_ERR _ => unsupported t)
+      else
+        let
+          val cycle_facts = ref []
+          fun remember thms = cycle_facts := thms
+          fun prove_disjunction () =
+            let
+              val (left,right) = boolSyntax.dest_disj t
+              fun fact term =
+                List.find (fn th => Term.aconv (Thm.concl th) term)
+                  (!cycle_facts)
+            in
+              case fact left of
+                SOME th => Thm.DISJ1 th right
+              | NONE =>
+                  case fact right of
+                    SOME th => Thm.DISJ2 left th
+                  | NONE => raise Conv.UNCHANGED
+            end
+          (* The native acyclicity rung supplied these checked cycle
+             facts when its METIS target bound was reached. Give all
+             remaining native rungs their original chance first. *)
+          fun retry_cycle () =
+            if null (!cycle_facts) then unsupported t
+            else
+              (profile "datatype(acyclicity-disjunction)" prove_disjunction ()
+               handle Feedback.HOL_ERR _ => unsupported t
+                    | Conv.UNCHANGED => unsupported t)
+        in
+          prove (acyclicity_with_limit remember)
+          handle Feedback.HOL_ERR _ => retry_cycle ()
+        end
+    end
   (* Rewrite replay meets many targets no datatype procedure proves; each
      metis attempt there spends its whole limit, and a later rewrite rung
      proves the target instead.  This skips only the final metis search
      over the datatype rewrites: the acyclicity rung still calls metis once
      it has a size inequality for one of the target's equalities, which is
      how acyclicity rewrites such as (x = C (D x)) = F replay. *)
-  fun datatype_prove_without_metis t = direct_datatype_prove false t
+  fun datatype_prove_without_metis t =
+    direct_datatype_prove acyclicity_prove NoMetis t
 
   (* Establish a datatype consequence under its actual HOL assumptions.  The
      closed implication is proved from TypeBase facts and then instantiated
@@ -1313,7 +1394,8 @@ struct
       val _ = List.app admit (conclusion :: assumptions)
       val implication = List.foldr boolSyntax.mk_imp conclusion assumptions
       val _ = admit implication
-      val theorem = datatype_prove implication
+      val theorem =
+        direct_datatype_prove acyclicity_prove BoundedMetis implication
     in
       List.foldl
         (fn (assumption, thm) => Thm.MP thm (Thm.ASSUME assumption))
@@ -1331,7 +1413,7 @@ struct
      split_terms=protect datatype_split_terms,
      rewrites=protect datatype_rewrite_thms,
      fragment=protect datatype_fragment_admits,
-     metis=protect metis_datatype_prove,
+     metis=protect (metis_datatype_prove SharedMetis),
      with_simpset=fn prove => protect (fn () =>
        with_exported_rewrites prove) ()}
   end
@@ -1340,7 +1422,7 @@ struct
   fun checked_procedures_using source_ss local_conversion
       split_conversions check =
     checked_procedures_using_preflight source_ss local_conversion
-      split_conversions NONE check
+      split_conversions NONE NONE check
 
   fun checked_procedures check =
     checked_procedures_using bossLib.srw_ss (fn _ => raise Conv.UNCHANGED)
@@ -1353,13 +1435,19 @@ struct
     #with_simpset
       (checked_procedures_using source_ss conversion true check) prove
 
+  fun with_checked_rewrites_checkpoint checkpoint check source_ss
+      conversion prove =
+    #with_simpset
+      (checked_procedures_using_preflight source_ss conversion true
+        NONE (SOME checkpoint) check) prove
+
   (* The callback receives the protected admission continuation, the
      canonical SPEC_ALL theorem, and the redex. Use admit for terminal
      admission failures; raise HOL_ERR directly to try the next rule. *)
   fun with_checked_rewrites_preflight check source_ss preflight prove =
     #with_simpset
       (checked_procedures_using_preflight source_ss
-        (fn _ => raise Conv.UNCHANGED) true (SOME preflight) check) prove
+        (fn _ => raise Conv.UNCHANGED) true (SOME preflight) NONE check) prove
 
   fun default_admission () = SmtReplayArithmetic.new_shared_term_check
     SmtResource.max_bv_replay_term_nodes
@@ -1369,6 +1457,29 @@ struct
     #prove_without_metis (checked_procedures admit) t
   fun datatype_prove_generalizing_with_admission admit t =
     #prove_generalizing (checked_procedures admit) t
+  (* Only the owner constructing the default check receives this prover.
+     Caller-supplied admission continues to use the ordinary checked API.
+     Retrying uses the same check for the named exhaustion proof; kernel
+     INST restores the original source operands. *)
+  fun native_datatype_services () =
+    let
+      val admit = default_admission ()
+      fun prove t =
+        let
+          fun retry () =
+            (case named_datatype_operands t of
+               NONE => NONE
+             | SOME (goal,restore) =>
+                 SOME (Thm.INST restore (profile "datatype(source-split)"
+                   (#exhaustiveness (checked_procedures admit)) goal)))
+            handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+        in
+          SmtReplayArithmetic.with_native_source_limit admit [t]
+            (fn check => datatype_prove_generalizing_with_admission check t)
+            retry
+        end
+    in {admit=admit,prove=prove} end
+
   fun datatype_consequence_prove (assumptions,conclusion) =
     #consequence (checked_procedures (default_admission ()))
       (assumptions,conclusion)

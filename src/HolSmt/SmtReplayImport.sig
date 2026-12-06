@@ -4,6 +4,8 @@ signature SmtReplayImport =
 sig
   (* Bounded public application-path hint. Binder bodies remain opaque and
      every bucket hit still requires an exact physical-identity check. *)
+  val pointer_code : int -> Term.term -> word
+  (* [pointer_code] reduced modulo a positive bucket count. *)
   val pointer_bucket : int -> int -> Term.term -> int
   (* Same bounded programme with paid metadata observations, not a
      hash certificate or permission to use a native operand. *)
@@ -13,6 +15,10 @@ sig
   (* Exact free variables, visiting shared application nodes once. *)
   val FVL_dag : Term.term list -> Term.term HOLset.set ->
     Term.term HOLset.set
+
+  (* Singleton queries reuse the kernel result for shared binders. *)
+  val free_variables_dag : Term.term -> Term.term HOLset.set
+  val has_free_variables_dag : Term.term -> bool
 
   (* Count-only view: marker names may collide with free variables. Never
      use this view for binding, free-variable analysis or proof endpoints. *)

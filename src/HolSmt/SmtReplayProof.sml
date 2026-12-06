@@ -10,15 +10,19 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtReplayProof"
 
   datatype boundary = datatype SmtReplayNamedContext.boundary
+  type witness_id = IntInf.int option ref
+  val witness_serial = Synchronized.var "SmtReplayProof.witness_serial"
+    (0 : IntInf.int)
+
   datatype closed_fact = ClosedFact of
     {graph : G.graph,scope : G.scope,node : G.node,original : Thm.thm,
-     canonical : Thm.thm,template_limit : int}
+     canonical : Thm.thm,template_limit : int,identity : witness_id}
     | PolicyRealizedClosedFact of
     {work:W.portfolio,graph:G.graph,scope:G.scope,node:G.node,
      theorem:Thm.thm,template_limit:SmtReplayResourcePolicy.limit}
   datatype closed_conversion = ClosedConversion of
     {graph : G.graph,scope : G.scope,source : G.node,target : G.node,
-     theorem : Thm.thm,template_limit : int}
+     theorem : Thm.thm,template_limit : int,identity : witness_id}
   datatype leaf = Source of G.node | Definition of G.node * Term.term
     | ClosedWitness of closed_fact | ConversionWitness of closed_conversion
   datatype dependency = Dependency of int * dependency_body
@@ -303,14 +307,22 @@ struct
     {proof:Thm.thm,indices:int list option,tree:boundary,
      context:Term.term,projections:Thm.thm vector,law:Thm.thm,
      geometry:(int * int * int) option}
+  type witness_lookup =
+    {remaining : IntInf.int ref, count : int,
+     slots : (IntInf.int -> int option) option ref}
+  datatype legacy_template = FixedTemplate
+    | ScopedTemplate of SmtReplayResourcePolicy.limit
+  datatype block_names =
+      LegacyNames of Term.term HOLset.set * legacy_template
+    | OwnedNames of fixed_names
   datatype block = Block of
     {owner : unit ref, graph : G.graph, scope : G.scope,
      nodes : (G.node * Term.term) table,
-     names : Term.term HOLset.set,
-     owned_names : fixed_names option,
+     names : block_names,
      leaves : leaf vector, tree : boundary, context : Term.term,
      projections : Thm.thm vector,
      leaf_index : (Term.term,int list) Redblackmap.dict option,
+     witness_index : witness_lookup option,
      definitions : int table,
      source_count : int, template_limit : int,
      next_dependency : int ref,
@@ -428,7 +440,7 @@ struct
             (SmtReplayRuleObservation.TRANS imported opened) theorem
     in ClosedFact {graph = graph,scope = scope,node = node,
       original = theorem,canonical = canonical,
-      template_limit = template_limit} end
+      template_limit = template_limit,identity = ref NONE} end
 
   (* Already canonical clean closed proof: no alignment operation exists.
      All established metric/type/Scope admission above is still performed. *)
@@ -480,7 +492,8 @@ struct
           andalso Type.compare (G.type_of graph target,Type.bool) = EQUAL
         then () else raise ERR "record_conversion" "Boolean endpoints required"
     in ClosedConversion {graph = graph,scope = scope,source = source,
-      target = target,theorem = theorem,template_limit = template_limit} end
+      target = target,theorem = theorem,template_limit = template_limit,
+      identity = ref NONE} end
   fun record_conversion graph scope request =
     record_conversion_internal false graph scope request
   fun record_typed_conversion graph scope request =
@@ -889,18 +902,66 @@ struct
         in syntax [term];syntax [term] end
     in Vector.app quote terms end
 
-  fun freeze_tables_with_frontier frontier owned sparse
+  fun index_witnesses leaves start count =
+    let
+      val stop = start+count
+      (* Commit a disjoint range before publishing any identity. An
+         interrupted index build can leave assigned keys in its witnesses. *)
+      val first = Synchronized.change_result witness_serial
+        (fn next => (next,next+IntInf.fromInt count))
+      fun reserve index identity =
+        case !identity of SOME id => id
+        | NONE =>
+            let val id = first + IntInf.fromInt (index-start)
+            in identity := SOME id; id end
+      fun collect index entries =
+        if index < start then entries
+        else
+          let val indexed = case Vector.sub (leaves,index) of
+              ClosedWitness (ClosedFact {identity,...}) =>
+                (reserve index identity,index) :: entries
+            | ConversionWitness (ClosedConversion {identity,...}) =>
+                (reserve index identity,index) :: entries
+            | _ => entries
+          in collect (index-1) indexed end
+      val entries = Synchronized.change_result witness_serial
+        (fn next => (collect (stop-1) [],next))
+      val {peek,insert} = SmtResource.new_key_map IntInf.compare
+        Word.fromLargeInt
+      fun add (id,index) = case peek id of SOME _ => ()
+        | NONE => insert (id,index)
+      val _ = List.app add entries
+    in peek end
+
+  (* A refusal steers only an explicitly scoped legacy caller. The fixed
+     legacy and both owned routes retain their original admission. *)
+  fun template_refusal budget operation message =
+    (case budget of ScopedTemplate _ => SmtResource.budget_breached ()
+     | FixedTemplate => ();
+     raise ERR operation message)
+
+  fun legacy_template (LegacyNames (_,budget)) = budget
+    | legacy_template (OwnedNames _) = FixedTemplate
+
+  fun freeze_tables_with_frontier frontier owned sparse budget
       closed_facts
       conversions graph
       {scope, roots, sources, template_limit} =
     let
       val _ = if template_limit >= 1 then () else
         raise ERR "freeze" "invalid compact template bound"
-      val _ = if List.length closed_facts <= template_limit then () else
-        raise ERR "freeze" "closed auxiliary incidence exceeds limit"
-      val _ = if List.length closed_facts + List.length conversions <=
-          template_limit then () else
-        raise ERR "freeze" "conversion incidence exceeds cap"
+      val bounded = case budget of
+          ScopedTemplate SmtReplayResourcePolicy.Uncapped => false
+        | _ => true
+      val closed_count = List.length closed_facts
+      val _ = if bounded andalso closed_count > template_limit then
+        template_refusal budget "freeze"
+          "closed auxiliary incidence exceeds limit"
+        else ()
+      val witness_count = closed_count + List.length conversions
+      val _ = if bounded andalso witness_count > template_limit then
+        template_refusal budget "freeze" "conversion incidence exceeds cap"
+        else ()
       val conversion_roots = List.concat (List.map (fn conversion =>
         [conversion_source conversion,conversion_target conversion])
         conversions)
@@ -940,16 +1001,16 @@ struct
       val leaf_terms = Vector.map (leaf_term names) leaves
       val tree = make_tree 0 (Vector.length leaves)
       val context = tree_term leaf_terms tree
-      val _ = case SmtReplayImport.bounded_raw_size template_limit context of
+      val _ = if not bounded then () else
+        case SmtReplayImport.bounded_raw_size template_limit context of
           SOME _ => ()
-        | NONE => raise ERR "freeze" "compact context exceeds template bound"
-      val owned_names = case owned of
-          SOME (_,_,OwnedTablesPlan {names,...}) => SOME names
-        | NONE => NONE
-      val name_set = case owned_names of NONE => table_foldl
-          (fn (_, (_, variable), set) => HOLset.add (set, variable))
-          (HOLset.empty Term.compare) nodes
-        | SOME _ => HOLset.empty Term.compare
+        | NONE => template_refusal budget "freeze"
+            "compact context exceeds template bound"
+      val names = case owned of
+          SOME (_,_,OwnedTablesPlan {names,...}) => OwnedNames names
+        | NONE => LegacyNames (table_foldl
+            (fn (_, (_, variable), set) => HOLset.add (set, variable))
+            (HOLset.empty Term.compare) nodes,budget)
       val _ = case (sparse,owned) of (true,SOME (work,_,_)) =>
           owned_sparse_projection_quote work template_limit leaf_terms
         | _ => ()
@@ -973,21 +1034,30 @@ struct
                   Redblackmap.insert (map, G.node_id node, index)
               | (_, _, map) => map)
             (Redblackmap.mkDict Int.compare) leaves)
+      val source_count = List.length sources
+      (* Repeated successful scans can justify building a shared index.
+         A block using few witnesses keeps the original preparation cost. *)
+      val witness_index = case owned of NONE =>
+          if witness_count >= 64 then SOME
+            {remaining = ref (128 * IntInf.fromInt witness_count),
+             count = witness_count, slots = ref NONE}
+          else NONE
+        | SOME _ => NONE
     in
       Block {owner = ref (), graph = graph, scope = scope, nodes = nodes,
-        names = name_set,owned_names = owned_names,leaves = leaves,
+        names = names,leaves = leaves,
         tree = tree, context = context, projections = projections,
-        leaf_index = leaf_index,
-        definitions = definition_index, source_count = List.length sources,
+        leaf_index = leaf_index,witness_index = witness_index,
+        definitions = definition_index, source_count = source_count,
         template_limit = template_limit,
         next_dependency = ref 0,primitive_metadata = ref NONE,
         assembly = ref NONE,
         owned_frame = Option.map (fn (work,frame,_) => (work,frame)) owned}
     end
 
-  fun freeze_internal sparse closed_facts conversions graph args =
-    freeze_tables_with_frontier NONE NONE sparse closed_facts conversions
-      graph args
+  fun freeze_internal sparse budget closed_facts conversions graph args =
+    freeze_tables_with_frontier NONE NONE sparse budget
+      closed_facts conversions graph args
   fun prepare_owned_realization_tables work
       (frontier as RealizationFrontier {frame,roots,sources,closed_facts,
          conversions,reachable,atoms,...}) =
@@ -1051,7 +1121,7 @@ struct
       let val data = realization_frontier_data_for expected frontier
           val block = freeze_tables_with_frontier (SOME frontier)
             (SOME (expected,frame,plan))
-            false closed_facts conversions graph
+            false FixedTemplate closed_facts conversions graph
             {scope = scope,roots = roots,sources = #sources data,
              template_limit = template}
           val _ = tables_phase expected "freeze.block.after" (fn () => "")
@@ -1066,7 +1136,7 @@ struct
       let val data = realization_frontier_data_for expected frontier
       in freeze_tables_with_frontier (SOME frontier)
            (SOME (expected,frame,plan))
-           true closed_facts conversions graph
+           true FixedTemplate closed_facts conversions graph
            {scope = scope,roots = roots,sources = #sources data,
             template_limit = template} end)
      handle primary => (W.close expected;raise primary))
@@ -1083,17 +1153,27 @@ struct
         freeze_owned_needed_realization_tables_plan expected tables) end)
      handle primary => (W.close expected;raise primary))
 
-  fun freeze graph args = freeze_internal false [] [] graph args
-  fun prepare_needed_sources graph args = freeze_internal true [] [] graph args
+  fun freeze graph args = freeze_internal false FixedTemplate [] [] graph args
+  fun prepare_needed_sources graph args =
+    freeze_internal true FixedTemplate [] [] graph args
 
-  fun freeze_with_conversions graph
+  fun freeze_conversions budget graph
       {scope,roots,sources,closed_facts,conversions,template_limit} =
-    freeze_internal false closed_facts conversions graph
+    freeze_internal false budget closed_facts conversions graph
       {scope = scope,roots = roots,sources = sources,
        template_limit = template_limit}
+  val freeze_with_conversions = freeze_conversions FixedTemplate
+  fun freeze_with_steering_conversions graph
+      (args as {template_limit,...}) =
+    let val limit = case SmtResource.current_budget () of
+          SmtResource.Budgeted =>
+            SmtReplayResourcePolicy.from_int template_limit
+        | SmtResource.Unbudgeted => SmtReplayResourcePolicy.Uncapped
+    in freeze_conversions (ScopedTemplate limit) graph args end
+
   fun prepare_needed_sources_with_conversions graph
       {scope,roots,sources,closed_facts,conversions,template_limit} =
-    freeze_internal true closed_facts conversions graph
+    freeze_internal true FixedTemplate closed_facts conversions graph
       {scope = scope,roots = roots,sources = sources,
        template_limit = template_limit}
 
@@ -1133,14 +1213,38 @@ struct
     if index >= 0 andalso index < source_count then projection block index
     else raise ERR "source" "unknown source occurrence"
 
-  fun closed (block as Block {leaves,...}) fact =
-    let fun seek index = if index >= Vector.length leaves then
-            raise ERR "closed" "auxiliary was not reserved before freeze"
-          else case Vector.sub (leaves,index) of ClosedWitness held =>
-            if Portable.pointer_eq (held,fact) then projection block index
-            else seek (index+1)
-          | _ => seek (index+1)
-    in seek 0 end
+  fun lookup_witness (block as Block {leaves,source_count,...})
+      ({remaining,count,slots} : witness_lookup) identity seek missing =
+    case !slots of
+      SOME indexed =>
+        (case !identity of NONE => missing ()
+         | SOME key =>
+             (case indexed key of
+                SOME index => projection block index
+              | NONE => missing ()))
+    | NONE =>
+        let
+          val index = seek 0
+          val remaining_scans = !remaining-IntInf.fromInt (index+1)
+          val _ = if remaining_scans <= 0 then
+              slots := SOME (index_witnesses leaves source_count count)
+            else remaining := remaining_scans
+        in projection block index end
+
+  fun closed (block as Block {leaves,witness_index,...}) fact =
+    let
+      fun missing () =
+        raise ERR "closed" "auxiliary was not reserved before freeze"
+      fun seek index = if index >= Vector.length leaves then missing ()
+        else case Vector.sub (leaves,index) of ClosedWitness held =>
+          if Portable.pointer_eq (held,fact) then index else seek (index+1)
+        | _ => seek (index+1)
+    in case witness_index of NONE => projection block (seek 0)
+      | SOME cache => (case fact of
+          ClosedFact {identity,...} =>
+            lookup_witness block cache identity seek missing
+        | _ => projection block (seek 0))
+    end
 
   fun definition (block as Block {definitions, ...}) node =
     case table_peek (definitions, G.node_id node) of
@@ -1149,24 +1253,29 @@ struct
 
   (* Guard the proof template BEFORE free-variable collection or matching.
      No large residue is passed to these ordinary kernel/library helpers. *)
-  fun conversion (block as Block {leaves,...}) plan =
-    let fun seek index =
-          if index = Vector.length leaves then
-            raise ERR "conversion" "conversion was not reserved before freeze"
-          else case Vector.sub (leaves,index) of ConversionWitness held =>
-              if Portable.pointer_eq (held,plan) then projection block index
-              else seek (index+1)
-            | _ => seek (index+1)
-    in seek 0 end
+  fun conversion (block as Block {leaves,witness_index,...})
+      (plan as ClosedConversion {identity,...}) =
+    let
+      fun missing () =
+        raise ERR "conversion" "conversion was not reserved before freeze"
+      fun seek index =
+        if index = Vector.length leaves then missing ()
+        else case Vector.sub (leaves,index) of ConversionWitness held =>
+          if Portable.pointer_eq (held,plan) then index else seek (index+1)
+        | _ => seek (index+1)
+    in case witness_index of NONE => projection block (seek 0)
+      | SOME cache => lookup_witness block cache identity seek missing
+    end
 
-  fun guard_legacy (Block {names,context,template_limit,...}) terms =
+  fun guard_legacy names context budget template_limit terms =
     let
       fun inspect term =
         if Portable.pointer_eq (term, context) then ()
         else let
           val _ = case SmtReplayImport.bounded_raw_size template_limit term of
               SOME _ => ()
-            | NONE => raise ERR "guard" "expanded compact proof template"
+            | NONE => template_refusal budget "guard"
+                "expanded compact proof template"
           fun visit under_binder term =
             if Term.is_var term then
               if under_binder andalso HOLset.member (names, term) then
@@ -1193,6 +1302,39 @@ struct
             then () else raise ERR "guard" "unowned compact variable"
         in () end
     in List.app inspect terms end
+
+  (* Outside binders each variable occurrence is free. Reuse an exact
+     completed visit at shared applications; under a binder the existing
+     graph-name restriction and kernel free-variable query still apply. *)
+  fun guard_uncapped names context terms =
+    let
+      fun table () = SmtPointerTable.new
+        {hint=SmtReplayImport.pointer_code 4,initial=1,plateau=Array.maxLen}
+      val outside = table ()
+      val inside = table ()
+      fun member term = HOLset.member (names,term)
+      fun require_member term = if member term then () else
+        raise ERR "guard" "unowned compact variable"
+      fun visit below term =
+        if not below andalso Portable.pointer_eq (term,context) then ()
+        else if Term.is_var term then
+          if not below then require_member term
+          else if member term then
+            raise ERR "guard" "graph insertion below a binder"
+          else ()
+        else if Term.is_const term then ()
+        else SmtPointerTable.memo (if below then inside else outside) term
+          (fn () =>
+            if Term.is_comb term then
+              let val (operator,operand) = Term.dest_comb term
+              in visit below operator;visit below operand end
+            else
+              let val (_,body) = Term.dest_abs term in
+                visit true body;
+                if below then () else
+                  HOLset.app require_member (Term.FVL [term] Term.empty_tmset)
+              end)
+    in List.app (visit false) terms end
 
   (* Actual public syntax paths are visited prospectively on the fixed-rule
      route. The separate first pass preserves the original size-first
@@ -1256,9 +1398,13 @@ struct
      supported calls outside an owned action. These plain queries confer no
      Work credit. Only the private fixed prepare path uses the paid visitor
      above; generic callback/private work is still an explicit gap. *)
-  fun guard (block as Block {owned_names,context,template_limit,...}) terms =
-    case owned_names of NONE => guard_legacy block terms
-      | SOME (FixedNames {work,strings,types,...}) =>
+  fun guard (Block {names,context,template_limit,...}) terms =
+    case names of
+        LegacyNames (members,ScopedTemplate SmtReplayResourcePolicy.Uncapped) =>
+          guard_uncapped members context terms
+      | LegacyNames (members,budget) =>
+          guard_legacy members context budget template_limit terms
+      | OwnedNames (FixedNames {work,strings,types,...}) =>
         ((let
             fun member term =
               let val (name,ty) = Term.dest_var term
@@ -2992,7 +3138,7 @@ struct
               held (implication law)
           | _ => raise ERR "prepare_primitive" "incorrect fixed recipe arity"
         val (names,common,limit) = case block of
-          Block {owned_names = SOME names,context,template_limit,...} =>
+          Block {names = OwnedNames names,context,template_limit,...} =>
             (names,context,template_limit)
         | _ => raise ERR "prepare_primitive" "missing owned naming plan"
         fun admit_operand term =
@@ -3247,11 +3393,11 @@ struct
      oracles:string list}
 
   fun prepare_closed_named_inst expected
-      (block as Block {owned_names,template_limit,...})
+      (block as Block {names,template_limit,...})
       {substitution,theorem} =
     ((W.spend expected 0;
       let
-        val names = case owned_names of SOME held => held | NONE =>
+        val names = case names of OwnedNames held => held | LegacyNames _ =>
           raise ERR "prepare_closed_named_inst" "missing owned name plan"
         fun spend n = W.spend expected n
         fun type_work ty =
@@ -3459,9 +3605,9 @@ struct
     ((W.spend expected 0;
       policy_legacy_block_only "prepare_boolean_projection" block;
       let
-        val Block {graph,scope,owned_names,context=common,
+        val Block {graph,scope,names,context=common,
           template_limit=limit,...}=block
-        val names=case owned_names of SOME held=>held | NONE=>
+        val names=case names of OwnedNames held=>held | LegacyNames _=>
           raise ERR "prepare_boolean_projection" "missing owned names"
         (* New local closures/records and actual inspector setup, not a
            native allowance or a substitute for its observed scans. *)
@@ -3851,7 +3997,7 @@ struct
 
   fun discharge_sources (old as Block
       {graph,scope,nodes,leaves,tree,context,source_count,
-       template_limit,leaf_index,...}) {indices,body,edge} =
+       template_limit,leaf_index,names,...}) {indices,body,edge} =
     let
       val _ = if Option.isSome leaf_index then
           raise ERR "discharge_sources" "sparse local discharge is unsupported"
@@ -3899,7 +4045,7 @@ struct
       val conversions = Vector.foldr
         (fn (ConversionWitness plan,rest) => plan :: rest | (_,rest) => rest)
         [] leaves
-      val next = freeze_with_conversions graph
+      val next = freeze_conversions (legacy_template names) graph
         {scope = scope,roots = roots,sources = retained,
          closed_facts = closed_facts,conversions = conversions,
          template_limit = template_limit}
@@ -3949,7 +4095,7 @@ struct
      No fresh Source portfolio, caller theorem or expanded residue is used. *)
   fun discharge_sources_with_work expected
       (old as Block {graph,scope,leaves,tree,context,source_count,
-        template_limit,leaf_index,owned_names,...})
+        template_limit,leaf_index,names,...})
       {indices,body,edge} =
     ((W.with_step expected (fn () =>
       let
@@ -4010,7 +4156,7 @@ struct
            credit for these additional operations. Lazy/kernel/private work
            remains a separate obligation. *)
         fun quote block terms =
-          let val names = case block of Block {owned_names = SOME names,...} =>
+          let val names = case block of Block {names = OwnedNames names,...} =>
                     names
                 | _ => raise ERR "discharge_sources_with_work"
                     "missing authentic owned names"
@@ -4954,7 +5100,7 @@ struct
       (SourceCutBlock {block,receipts,rows,slot_origins,...}) target edge =
     let
       val Block {graph,scope,leaves,nodes,template_limit,owned_frame,
-                       leaf_index,owned_names,...} = block
+                       leaf_index,names,...} = block
     in ((W.with_step expected (fn () =>
       let
         val frame = case owned_frame of SOME (_,frame) => frame
@@ -4963,8 +5109,8 @@ struct
         val _ = if Option.isSome leaf_index then () else
           raise ERR "realize_source_cut_receipt"
             "actual sparse dependency metadata required"
-        val names = case owned_names of SOME names => names
-          | NONE => raise ERR "realize_source_cut_receipt"
+        val names = case names of OwnedNames names => names
+          | LegacyNames _ => raise ERR "realize_source_cut_receipt"
               "missing authentic named vocabulary"
         val proof = theorem block edge
         val target_name = name block target
@@ -6566,9 +6712,9 @@ struct
         val definition_table=pr_finish_native_table expected definition_plan
           definition_rows (fn (_,value)=>IntInf.toInt value) contract
       in Block {owner=ref (),graph=graph,scope=scope,nodes=nodes,
-          names=HOLset.empty Term.compare,owned_names=SOME names,
+          names=OwnedNames names,
           leaves=leaves,tree=tree,context=context,projections=projections,
-          leaf_index=NONE,definitions=definition_table,
+          witness_index=NONE,leaf_index=NONE,definitions=definition_table,
           source_count=IntInf.toInt source_count,
           template_limit=native_template,
           next_dependency=ref 0,primitive_metadata=ref NONE,
@@ -6646,9 +6792,9 @@ struct
   fun pp_inspector work block
       (native:SmtReplayNativeContract.limits) =
     let val _=pp_spend work 12
-        val Block {nodes,owned_names,context,...}=block
-        val names=case owned_names of SOME value=>value
-          | NONE=>raise ERR "policy_primitive" "missing owned names"
+        val Block {nodes,names,context,...}=block
+        val names=case names of OwnedNames value=>value
+          | LegacyNames _=>raise ERR "policy_primitive" "missing owned names"
         val profiles=case nodes of
             PolicyFixedTable{profiles,...}=>profiles
           | _=>raise ERR "policy_primitive" "missing policy profile store"
@@ -6735,8 +6881,8 @@ struct
     ((let
         val (_,native)=pp_owner expected block
         val _=W.spend_policy expected 0
-        val Block {owned_names,template_limit,...}=block
-        val names = case owned_names of SOME held => held | NONE =>
+        val Block {names,template_limit,...}=block
+        val names = case names of OwnedNames held => held | LegacyNames _ =>
           raise ERR "policy_closed_inst" "missing owned name plan"
         val ceiling=IntInf.fromInt (#type_work_limit native)
         val prepared=SmtReplayNamedContext.prepare_named_inst
@@ -7951,5 +8097,52 @@ struct
       in Edge{theorem=result,dependencies=dependency,
           primitive=NONE}end)
     handle primary=>(W.close expected;raise primary))
+
+  fun named_operands nameable target =
+    let
+      val nodes = SmtPointerTable.new
+        {hint=SmtReplayImport.pointer_code 4,initial=31,plateau=4093}
+      fun count [] = ()
+        | count (term :: pending) =
+            if not (Term.is_comb term) then count pending
+            else
+              case SmtPointerTable.lookup nodes term of
+                SOME (references,_) => (references := 2; count pending)
+              | NONE =>
+                  (SmtPointerTable.insert nodes term (ref 1,ref NONE);
+                   count (Term.rator term :: Term.rand term :: pending))
+      val () = count [target]
+      val substitutions = ref []
+      fun name term =
+        if not (Term.is_comb term) then term
+        else
+          case SmtPointerTable.lookup nodes term of
+            NONE => raise ERR "named_operands" "uncounted application"
+          | SOME (_,ref (SOME result)) => result
+          | SOME (references,saved) =>
+              let
+                val result =
+                  if !references > 1 andalso nameable term then
+                    let val variable = Term.genvar (Term.type_of term) in
+                      substitutions := {redex=variable,residue=term} ::
+                        !substitutions;
+                      variable
+                    end
+                  else
+                    let
+                      val (operator,operand) = Term.dest_comb term
+                      val operator' = name operator
+                      val operand' = name operand
+                    in
+                      if Portable.pointer_eq (operator,operator') andalso
+                         Portable.pointer_eq (operand,operand') then term
+                      else Term.mk_comb (operator',operand')
+                    end
+              in saved := SOME result; result end
+      val goal = name target
+    in
+      case !substitutions of [] => NONE
+      | restore => SOME (goal,restore)
+    end
 
 end

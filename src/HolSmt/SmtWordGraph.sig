@@ -11,11 +11,23 @@ sig
 
   val normalize : Conv.conv
   val prove : Term.term -> Thm.thm
+  (* Refuted means a checked SAT model of the target's exact circuit.
+     Inconclusive attempts keep the existing decline exceptions. *)
+  datatype outcome = Proved of Thm.thm | Refuted
+  val prove_outcome : Term.term -> outcome
+  (* The caller supplies structurally distinct leaves. Each must be a
+     Boolean variable or a canonical in-range bit of a finite word
+     variable with a numeric dimension. *)
+  val independent_leaves : Term.term list -> bool
   (* Closed normalization proofs may be reused across certificate steps.
      Each context belongs to one replay and has a bounded cache. *)
   type context
   val new_context : unit -> context
   val prove_in : context -> Term.term -> Thm.thm
+  (* Retained replay after the ordinary source admission has declined. *)
+  val prove_retained_in : context -> Term.term -> Thm.thm
+  (* Late recovery for conjunctions with a scoped word binder equality. *)
+  val prove_retained_binders_in : context -> Term.term -> Thm.thm
   (* Inside with_shared_schemas the builtin normalizations share checked
      operator schemas; a nested call starts empty and restores the outer
      scope's on exit.  A certificate replay runs in one such scope. *)
@@ -25,10 +37,14 @@ sig
   (* Discovery/checked assembly, including the Boolean proof, precedes the
      only realization. Callbacks receive bounded typed operator frontiers. *)
   val prove_with_node_conversion : Conv.conv -> Term.term -> Thm.thm
+  val prove_with_node_conversion_outcome : Conv.conv -> Term.term -> outcome
   (* Complete Boolean closure of retained word/constructor recipes, then
-     perform their sole realization. Caller keeps its original admissions. *)
+     perform their sole realization. Supply the recipe's graph and scope
+     with the caller's original admissions. *)
   val prove_discovered_in : context -> SmtReplayGraph.graph ->
     SmtReplayGraph.scope -> SmtReplayCanonGraph.graph_conversion -> Thm.thm
+  val prove_discovered_outcome_in : context -> SmtReplayGraph.graph ->
+    SmtReplayGraph.scope -> SmtReplayCanonGraph.graph_conversion -> outcome
   val graph_normalize_in : context -> SmtReplayGraph.graph ->
     SmtReplayGraph.scope -> SmtReplayGraph.node ->
     SmtReplayCanonGraph.graph_conversion * metrics
@@ -54,6 +70,10 @@ sig
   (* Same retained-source admission as graph_normalize_using_with_metrics;
      complete discovery precedes checked local-law realization. Bounded
      closed operator frontiers may be reused within this invocation. *)
+  (* For an owning budget rung. The initial import records only its own
+     limit refusal; the unbudgeted run uses the exact policy importer. *)
+  val normalize_retaining_sources_with_steering_import :
+    Term.term list -> Conv.conv -> Conv.conv
   val normalize_retaining_sources_with_node_conversion :
     Term.term list -> Conv.conv -> Conv.conv
   val normalize_using_with_metrics :

@@ -5,7 +5,6 @@ struct
 
   open CPC_GraphClosedPrivateComponent
   open CPC_GraphProofReplay CPC_GraphLexicalTransport
-  open SmtReplayDependencies
 
   (* HOL4_CPC_REPLAY_TRACE: "1" traces replay, "full" also each detail. *)
   datatype trace_level = TraceOff | TraceOn | TraceFull
@@ -383,8 +382,8 @@ local
     else
       let
         val seen = SmtPointerTable.new
-          {hint = SmtReplayImport.pointer_bucket 4,
-           initial = 7, ceiling = 4093}
+          {hint = SmtReplayImport.pointer_code 4,
+           initial = 7, plateau = 4093}
         (* Opening a binder copies its body as a tree, so no node below
            it is shared: marking them would only fill the table. *)
         fun unshared [] = false
@@ -442,8 +441,8 @@ local
               val memo = case !pending of SOME saved => saved
                 | NONE =>
                     let val fresh = SmtPointerTable.new
-                      {hint = SmtReplayImport.pointer_bucket 4,
-                       initial = 7, ceiling = 4093}
+                      {hint = SmtReplayImport.pointer_code 4,
+                       initial = 7, plateau = 4093}
                     in pending := SOME fresh; fresh end
             in
               SmtPointerTable.insert memo term provenance;
@@ -527,15 +526,6 @@ local
     SmtResource.dag_nodes_up_to
       (max_cached_theorem_dag_nodes + 1) (Thm.concl theorem) <=
     max_cached_theorem_dag_nodes
-
-  fun theorem_cache_fastpath target prove input =
-    Library.require_fastpath "CPC theorem cache" target prove input
-
-  fun optional_fastpath fastpath target worker input =
-    SOME (fastpath target worker input)
-    handle Feedback.HOL_ERR holerr =>
-      if Library.is_fastpath_refusal holerr then NONE
-      else raise Feedback.HOL_ERR holerr
 
   type cache_stats = {
     hits : int ref,
@@ -690,7 +680,7 @@ local
     Option.isSome (HOLset.find is_private_const
       (SmtReplayImport.FVL_dag [tm] Term.empty_tmset))
 
-  fun cache_thm_with_fastpath fastpath state thm =
+  fun cache_thm state thm =
     if not theorem_cache_enabled then
       (profile_event "CPC(cache:insert_disabled)";
        state)
@@ -704,7 +694,7 @@ local
         val thm_cache = if reset then Net.empty else #thm_cache state
         val () = if reset then profile_event "CPC(cache:reset)" else ()
       in
-      case optional_fastpath fastpath (Thm.concl thm)
+      case Library.optional_fastpath "CPC theorem cache" (Thm.concl thm)
           (fn () => Net.insert (Thm.concl thm, {thm = thm})
             thm_cache) () of
         NONE =>
@@ -726,9 +716,6 @@ local
           cache_stats = stats
         } end
       end
-
-  fun cache_thm state thm =
-    cache_thm_with_fastpath theorem_cache_fastpath state thm
 
   fun cache_step state id rule_name (result : replay_result) =
   let
@@ -807,7 +794,7 @@ local
     handle Redblackmap.NotFound =>
       raise ERR what ("CPC premise step '" ^ id ^ "' was not found")
 
-  fun cached_thm_with_fastpath fastpath state tm =
+  fun cached_thm state tm =
     if not theorem_cache_enabled then
       (profile_event "CPC(cache:probe_disabled)";
        raise ERR "cached_thm" "CPC theorem cache is disabled")
@@ -878,15 +865,12 @@ local
                raise ERR "cached_thm"
                  "no alpha-identical cached CPC theorem")
       in
-        case optional_fastpath fastpath tm compute () of
+        case Library.optional_fastpath "CPC theorem cache" tm compute () of
           NONE =>
             (profile_event "CPC(cache:probe_budget_refused)";
              raise ERR "cached_thm" "CPC theorem cache budget refused")
         | SOME outcome => profile "CPC(cache:probe)" commit outcome
       end
-
-  fun cached_thm state tm =
-    cached_thm_with_fastpath theorem_cache_fastpath state tm
 
   fun cache_stats state =
     let val stats = #cache_stats state in {
@@ -2745,18 +2729,8 @@ local
             raise Conv.UNCHANGED
           val () = profile_event "CPC(canon:translator-definition)"
         in theorem end
-      fun dependency_binder_admission binder =
-        (ignore (SmtResource.term_children binder);
-         SOME SmtResource.max_bv_replay_term_nodes)
-      fun has_free_variables current =
-        case SmtReplayDependencies.source_presence
-            {dag_limit = Option.valOf Int.maxInt,
-             admit_binder = dependency_binder_admission} current of
-          SOME answer => answer
-        | NONE => raise ERR "strong_cpc_canon_conv"
-            "free-variable presence is unknown after dependency admission"
       fun finish current =
-        if not (has_free_variables current) then
+        if not (SmtReplayImport.has_free_variables_dag current) then
           bossLib.SIMP_CONV (bossLib.srw_ss ())
             [HolSmtTheory.smt_rdiv_eq_div,
              intrealTheory.INT_FLOOR] current
@@ -2908,8 +2882,9 @@ local
      than the bridge between the neighboring equality endpoints.  Recognize
      such identities with a deliberately bounded kernel proof, so TRANS does
      not have to normalize an increasingly shared Boolean context merely to
-     discover that the premise is logically neutral. *)
-  fun bounded_propositional_proof goal =
+     discover that the premise is logically neutral.  [on_bound] runs
+     before a refusal by a bound. *)
+  fun bounded_propositional_proof on_bound goal =
     let
       val node_limit = 256
       val atom_limit = 16
@@ -2918,13 +2893,15 @@ local
       fun add_atom term =
         if List.exists (fn saved => Term.aconv saved term) (!atoms) then ()
         else if List.length (!atoms) >= atom_limit then
-          raise ERR "trans" "propositional neutral atom bound exceeded"
+          (on_bound ();
+           raise ERR "trans" "propositional neutral atom bound exceeded")
         else atoms := term :: !atoms
       fun visit term =
         let
           val _ = nodes := !nodes + 1
           val _ = !nodes <= node_limit orelse
-            raise ERR "trans" "propositional neutral node bound exceeded"
+            (on_bound ();
+             raise ERR "trans" "propositional neutral node bound exceeded")
         in
           if Term.aconv term boolSyntax.T orelse
              Term.aconv term boolSyntax.F then ()
@@ -2950,13 +2927,14 @@ local
       val _ = visit goal
     in tautLib.TAUT_PROVE goal end
 
-  fun bounded_propositional_tautology theorem =
-    (ignore (bounded_propositional_proof (Thm.concl theorem)); true)
+  fun propositional_tautology propositional theorem =
+    (ignore (propositional (Thm.concl theorem)); true)
     handle Feedback.HOL_ERR _ => false
 
   (* Canonical Boolean bodies may permute a quantified clause.  Lift the
-     checked body equality so TRANS keeps the next certificate endpoint. *)
-  fun quantified_boolean_equality (left, right) =
+     checked body equality, proved by [propositional], so TRANS keeps the
+     next certificate endpoint. *)
+  fun quantified_boolean_equality_using propositional (left, right) =
     let
       (* Check before free-variable scans or substitutions touch the prefix. *)
       fun check_prefix remaining term =
@@ -2981,14 +2959,16 @@ local
             if boolSyntax.is_forall left_body andalso
                boolSyntax.is_forall right_body then
               prove (left_body, right_body)
-            else bounded_propositional_proof
-              (boolSyntax.mk_eq (left_body, right_body))
+            else propositional (boolSyntax.mk_eq (left_body, right_body))
         in
           Thm.AP_TERM (Term.rator left) (Thm.ABS variable body_equality)
         end
     in
       prove (left, right)
     end
+
+  val quantified_boolean_equality =
+    quantified_boolean_equality_using (bounded_propositional_proof ignore)
 
   fun replay_trans_with_provenance
       (premise_steps : replayed_step list) =
@@ -3084,7 +3064,9 @@ local
       | first :: rest => List.foldl compose first rest
     end
 
-  fun replay_canonical_trans_with_provenance strong_canon
+  (* [propositional] recognizes a logically neutral premise once the
+     canonical bridges fail. *)
+  fun replay_canonical_trans_using propositional strong_canon
       (premise_steps : replayed_step list) =
     let
       fun try work fallback =
@@ -3170,7 +3152,8 @@ local
                     if Term.aconv normalized_left normalized_right then
                       finish left_norm' right_norm'
                     else if rung = 0 then refine 1
-                    else case Lib.total quantified_boolean_equality
+                    else case Lib.total
+                        (quantified_boolean_equality_using propositional)
                         (normalized_left, normalized_right) of
                       SOME bridge =>
                         finish (Thm.TRANS left_norm' bridge) right_norm'
@@ -3201,9 +3184,9 @@ local
               "CPC(rung:canonical_trans/provenance-canonical)"
               (fn () => canonical_orientations ()
                 handle Feedback.HOL_ERR error =>
-                  if bounded_propositional_tautology accumulated then
+                  if propositional_tautology propositional accumulated then
                     (retain_support next accumulated, next_provenance)
-                  else if bounded_propositional_tautology next then
+                  else if propositional_tautology propositional next then
                     (retain_support accumulated next, accumulated_provenance)
                   else raise Feedback.HOL_ERR error) ()
         end
@@ -3490,30 +3473,38 @@ local
          term.  Reconstruct its truth structurally.  This is deliberately
          not a general simplifier: normal-form connectives are rebuilt by
          kernel inferences and leaves must be reflexive equalities. *)
-      fun prove_true_normal_form term =
+      fun normal_form_prover budget =
         let
-          val _ = SmtResource.check_nodes "true_elim"
-            SmtResource.dag_nodes_up_to
-            SmtResource.max_skeleton_replay_dag_nodes term
+          val unbudgeted = budget = SmtResource.Unbudgeted
           val memo = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_bucket 4, initial = 7,
-             ceiling = 4093}
+            {hint = SmtReplayImport.pointer_code 4, initial = 7,
+             plateau = 4093}
+          (* Keep the source shell for the caller's kernel checks. *)
+          fun align term theorem =
+            let val actual = Thm.concl theorem in
+              if Portable.pointer_eq (actual,term) then theorem
+              else Thm.EQ_MP (Thm.ALPHA actual term) theorem
+            end
+          (* Large normal forms may have many cheap reflexive leaves.
+             Skip the cache only when neither operand needs comparison. *)
+          fun prove term =
+            if unbudgeted then
+              case Lib.total boolSyntax.dest_eq term of
+                SOME (left, right) =>
+                  if Portable.pointer_eq (left,right) andalso
+                     Type.compare (Term.type_of left, Type.bool) <> EQUAL
+                  then align term (Thm.REFL left)
+                  else memoized term
+              | NONE => memoized term
+            else memoized term
           (* A shared disjunct can also fail at several occurrences. Cache
              only the checked result or the ordinary HOL refusal. *)
-          fun prove term =
+          and memoized term =
             case SmtPointerTable.lookup memo term of
               SOME result => Exn.release result
             | NONE =>
                 let
-                  (* Keep the exact source shell for the caller's kernel
-                     checks. Its proved children have already been aligned. *)
-                  val result =
-                    let val theorem = derive term
-                        val actual = Thm.concl theorem
-                    in Exn.Res
-                      (if Portable.pointer_eq (actual,term) then theorem
-                       else Thm.EQ_MP (Thm.ALPHA actual term) theorem)
-                    end
+                  val result = Exn.Res (align term (derive term))
                     handle error as Feedback.HOL_ERR _ => Exn.Exn error
                   val _ = SmtPointerTable.insert memo term result
                 in Exn.release result end
@@ -3542,10 +3533,17 @@ local
                               else raise ERR "true_elim"
                                 "Boolean normal form has a non-reflexive leaf"
                             end))
-          val theorem = SmtResource.with_resource_step_time "Skeleton"
-            "cpc-true-elim-normalization" prove term
-        in theorem
-        end
+        in prove end
+
+      fun prove_true_normal_form SmtResource.Budgeted term =
+            let val limit = SmtResource.max_skeleton_replay_dag_nodes in
+              if SmtResource.dag_nodes_up_to limit term > limit then NONE
+              else SmtResource.try_resource_step_time "Skeleton"
+                "cpc-true-elim-normalization"
+                (normal_form_prover SmtResource.Budgeted) term
+            end
+        | prove_true_normal_form SmtResource.Unbudgeted term =
+            SOME (normal_form_prover SmtResource.Unbudgeted term)
     in
       if Term.aconv conclusion boolSyntax.T then premise
       else
@@ -3558,13 +3556,13 @@ local
           else if Term.aconv left boolSyntax.T then
             Drule.EQT_ELIM (Thm.SYM premise)
           else
-            (* Congruence and transitivity can leave an evaluable Boolean
-               normal form in place of CPC's literal [true].  Establish that
-               normal form by its checked Boolean structure before eliminating
-               it. *)
-            (Thm.EQ_MP (Thm.SYM premise) (prove_true_normal_form right)
-             handle Feedback.HOL_ERR _ =>
-               Thm.EQ_MP premise (prove_true_normal_form left))
+            (* Try both orientations with their original guards before
+               retrying either beyond a guard. *)
+            SmtResource.budget_ladder
+              (fn budget => Option.map (Thm.EQ_MP (Thm.SYM premise))
+                (prove_true_normal_form budget right))
+              [fn budget => Option.map (Thm.EQ_MP premise)
+                (prove_true_normal_form budget left)]
         end
     end
 
@@ -3993,9 +3991,9 @@ local
         else if name = "sets-eval-op" then
           (Tactical.TAC_PROOF (([], target),
              bossLib.SIMP_TAC (bossLib.srw_ss ()) [])
-           handle Feedback.HOL_ERR _ => SmtArrayProve.array_prove target)
+           handle Feedback.HOL_ERR _ => SmtArrayProve.array_steered target)
         else if SmtArrayProve.has_set_term target then
-          SmtArrayProve.array_prove target
+          SmtArrayProve.array_steered target
         else
           raise ERR name
             ("set rule conclusion has no native Set term: " ^
@@ -4380,8 +4378,8 @@ local
     | compound =>
         let
           val variables = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_bucket 4, initial = 7,
-             ceiling = 4093}
+            {hint = SmtReplayImport.pointer_code 4, initial = 7,
+             plateau = 4093}
           fun add (operand, instances) =
             if Option.isSome (SmtPointerTable.lookup variables operand)
             then instances
@@ -4455,6 +4453,209 @@ local
              else raise error
 
   val replay_cong = replay_cong_with_retention retain_application_endpoints
+
+  (* Whether [terms] unfold to far more application nodes than they have
+     distinct ones (SmtPointerTable.shared_enough from 16).  The fallback
+     uses the schematic proof only after the legacy tactic declines. *)
+  fun shared_operands terms =
+    SmtPointerTable.shared_enough 16
+      (fn term =>
+         if Term.is_comb term then [Term.rator term, Term.rand term]
+         else [])
+      {hint = SmtResource.pointer_code, same = Portable.pointer_eq} terms
+
+  (* A duplicated COND layer contributes at least five nodes besides
+     the two copies of its child. Check the first unfolded-size cutoff
+     without walking a tree or building a sharing table. *)
+  fun large_conditional_divisor term =
+    let
+      fun large bound term =
+        bound <= 1 orelse
+        let val (_, left, right) = boolSyntax.dest_cond term
+        in Portable.pointer_eq (left, right) andalso
+           large ((bound - 4) div 2) left
+        end handle Feedback.HOL_ERR _ => false
+    in large (16 * 16 + 1) term end
+
+  local
+    open Thm boolSyntax
+
+    (* Use the actual registered theorem, with the three premise shapes
+       checked once. Its six independent variables are instantiated
+       together after the contextual conversions. Successive GEN/SPEC
+       of the opened rule would repeatedly rebuild the matched terms. *)
+    val conditional_rule = List.find (fn rule =>
+        let
+          val (_,body) = strip_forall (concl rule)
+          val (_,tail) = dest_imp body
+          val (_,tail) = dest_imp tail
+          val (_,result) = dest_imp tail
+        in is_cond (lhs result) end handle Feedback.HOL_ERR _ => false)
+      (#congs (simpLib.dest_ssfrag boolSimps.CONG_ss))
+
+    fun one_instantiation rule =
+      let
+        fun bind redex residue = {redex = redex, residue = residue}
+        val template = INST_TYPE [bind Type.alpha intSyntax.int_ty]
+          (Drule.GSPEC (Drule.GEN_ALL rule))
+        val (guard_eq, tail) = dest_imp (concl template)
+        val (left_imp, tail) = dest_imp tail
+        val (right_imp, result) = dest_imp tail
+        val (old, next) = dest_eq result
+        val (g,l,r) = dest_cond old
+        val (g',l',r') = dest_cond next
+        val vars = [g,l,r,g',l',r']
+        val valid = null (hyp template) andalso List.all Term.is_var vars
+          andalso HOLset.numItems (HOLset.fromList Term.compare vars) = 6
+          andalso Term.aconv guard_eq (mk_eq (g,g'))
+          andalso Term.aconv left_imp (mk_imp (g',mk_eq (l,l')))
+          andalso Term.aconv right_imp (mk_imp (mk_neg g',mk_eq (r,r')))
+        fun assemble depther (guard,left,right) =
+          let
+            fun evaluate assms t =
+              let val oper = Term.rator (Term.rator (mk_eq (t,t))) in
+                (depther (assms,oper) t, true)
+                handle Feedback.HOL_ERR _ => (REFL t,false)
+              end
+            val (guard_th, guard_changed) = evaluate [] guard
+            val guard' = rhs (concl guard_th)
+            val negative = mk_neg guard'
+            val (left_th,left_changed) = evaluate [ASSUME guard'] left
+            val negative_th = ASSUME negative
+            val right_context = Conv.CONV_RULE
+              (depther ([],equality)) negative_th
+              handle Feedback.HOL_ERR _ => negative_th
+            val (right_th,right_changed) = evaluate [right_context] right
+          in
+            if guard_changed orelse left_changed orelse right_changed then
+              let
+                val opened = INST [bind g guard, bind l left, bind r right,
+                  bind g' guard', bind l' (rhs (concl left_th)),
+                  bind r' (rhs (concl right_th))] template
+              in
+                MP (MP (MP opened guard_th) (DISCH guard' left_th))
+                  (DISCH negative right_th)
+              end
+            else raise Conv.UNCHANGED
+          end
+        fun replace (old : Opening.congproc) relation =
+          let val original = old relation in
+            fn (args as {depther,...}) => fn term =>
+              case Lib.total dest_cond term of
+                SOME (parts as (_,left,_)) =>
+                  if Type.compare (Term.type_of left,intSyntax.int_ty) = EQUAL
+                  then assemble depther parts
+                  else original args term
+              | NONE => original args term
+          end
+      in if valid then SOME (rule,replace) else NONE end
+      handle Feedback.HOL_ERR _ => NONE
+
+    val conditional = Option.mapPartial one_instantiation conditional_rule
+
+    fun extra_equality (preorder as Travrules.PREORDER (rel,_,_)) =
+      Term.same_const rel equality andalso
+      not (Portable.pointer_eq (preorder,Travrules.EQ_preorder))
+
+    fun relsimp_equality ({refl,...} : simpLib.relsimpdata) =
+      let val (_,body) = strip_forall (concl refl)
+      in Term.same_const (Term.rator (Term.rator body)) equality end
+  in
+    (* Native traversal orders congruences from the newest simpset
+       fragment to the oldest, then its default equality congruence.
+       Deletions affect the rewrite net, and weakeners add procedures
+       to the separate weakening list. Keep the actual procedures in
+       order and replace only the registered conditional. *)
+    fun q3_conditional_conv ss rules =
+      case conditional of
+        NONE => NONE
+      | SOME (rule,replace) =>
+          let
+            val {history,...} = simpLib.dest_simpset ss
+            val {rewriters,dprocs,relation,travrules,limit} =
+              simpLib.traversedata_for_ss ss
+            val Travrules.TRAVRULES {relations,congprocs,weakenprocs} =
+              travrules
+            fun sources [] = []
+              | sources (simpLib.ADDFRAG fragment :: rest) =
+                  let val {congs,relsimps,...} = simpLib.dest_ssfrag fragment
+                  in
+                    if List.exists relsimp_equality relsimps then
+                      raise ERR "q3_conditional_conv" "custom equality preorder"
+                    else congs @ sources rest
+                  end
+              | sources (simpLib.ADDWEAKENER (rels,_,_) :: rest) =
+                  if List.exists extra_equality rels then
+                    raise ERR "q3_conditional_conv" "custom equality preorder"
+                  else sources rest
+              | sources (_ :: rest) = sources rest
+            fun corresponding installed [] [base] =
+                  if installed then SOME [base] else NONE
+              | corresponding installed (source::rest) (proc::tail) =
+                  if Portable.pointer_eq (source,rule) then
+                    Option.map (fn procs => replace proc :: procs)
+                      (corresponding true rest tail)
+                  else Option.map (fn procs => proc :: procs)
+                    (corresponding installed rest tail)
+              | corresponding _ _ _ = NONE
+            fun traverse congprocs = Conv.TRY_CONV (Traverse.TRAVERSE
+              {rewriters=rewriters,dprocs=dprocs,relation=relation,limit=limit,
+               travrules=Travrules.TRAVRULES
+                 {relations=relations,congprocs=congprocs,
+                  weakenprocs=weakenprocs}} rules)
+          in
+            Option.map traverse
+              (corresponding false (sources (rev history)) congprocs)
+          end handle Feedback.HOL_ERR _ => NONE
+  end
+
+  (* [~(n = 0), n int_divides t] |- smt_emod_total t n = 0, with fewer
+     hypotheses where the simplifier decides the divisibility *)
+  fun divisible_elim n t =
+    let
+      val guard =
+        boolSyntax.mk_neg (boolSyntax.mk_eq (n, intSyntax.zero_tm))
+      val divisible = intSyntax.mk_divides (n, t)
+      val total_eq = Thm.MP (Library.law_specl emod_total_eq_law [t, n])
+        (Thm.ASSUME guard)
+      val ss = bossLib.srw_ss ()
+      val rules = [integerTheory.EMOD_DEF, integerTheory.INT_ABS]
+      val simp =
+        case if large_conditional_divisor n then q3_conditional_conv ss rules
+             else NONE of
+          SOME conv => Tactic.CONV_TAC conv
+        | NONE => bossLib.SIMP_TAC ss rules
+      val remainder_zero = Tactical.TAC_PROOF
+        (([guard, divisible],
+          boolSyntax.mk_eq
+            (SmtLib_Theories.mk_int_emod (t, n), intSyntax.zero_tm)),
+         Tactical.THEN
+           (simp,
+            Tactical.THEN (Tactic.COND_CASES_TAC,
+              metisLib.METIS_TAC
+                [integerTheory.INT_DIVIDES_MOD0,
+                 integerTheory.INT_DIVIDES_NEG])))
+    in
+      Thm.TRANS total_eq remainder_zero
+    end
+
+  (* The same over variables, so with both hypotheses *)
+  val divisible_elim_law = ThreadCell.new (fn () =>
+    let
+      val n = Term.mk_var ("n", intSyntax.int_ty)
+      val t = Term.mk_var ("t", intSyntax.int_ty)
+    in ([n, t], divisible_elim n t) end)
+
+  (* The laws of the arith-mod-over-mod rules, which hold of any operands
+     and context, so are applied without looking inside them *)
+  val emod_total_absorb_law =
+    Library.specialised_law HolSmtTheory.smt_emod_total_absorb
+  val emod_total_add_laws =
+    (Library.specialised_law HolSmtTheory.smt_emod_total_add_left,
+     Library.specialised_law HolSmtTheory.smt_emod_total_add_right)
+  val emod_total_mult_laws =
+    (Library.specialised_law HolSmtTheory.smt_emod_total_mult_left,
+     Library.specialised_law HolSmtTheory.smt_emod_total_mult_right)
 
   fun replay_rare_rewrite name args =
     let
@@ -4570,8 +4771,8 @@ local
             let
               val n = List.length elements
               val positions = SmtPointerTable.new
-                {hint = SmtReplayImport.pointer_bucket 4, initial = 7,
-                 ceiling = 4093}
+                {hint = SmtReplayImport.pointer_code 4, initial = 7,
+                 plateau = 4093}
               fun place (term, (i, repeated)) =
                 if Option.isSome (SmtPointerTable.lookup positions term)
                 then (i + 1, true)
@@ -4661,7 +4862,36 @@ local
           [] => intSyntax.zero_tm
         | first :: rest => List.foldl
             (fn (right, left) => operation (left, right)) first rest
-      fun mod_context c ts r ss operation =
+      (* [~(c = 0)] |- smt_emod_total (smt_emod_total r c) c =
+         smt_emod_total r c *)
+      fun absorbed c r =
+        Thm.MP (Library.law_specl emod_total_absorb_law [c, r])
+          (Thm.ASSUME (guard_not_zero c))
+      (* [~(c = 0)] |- smt_emod_total (fold (ts @ [smt_emod_total r c] @
+         ss)) c = smt_emod_total (fold (ts @ [r] @ ss)) c, from absorbed
+         by the congruence laws along the context: no operand is looked
+         inside *)
+      fun mod_congruence c ts r ss (left_law, right_law) operation =
+        let
+          val nonzero = Thm.ASSUME (guard_not_zero c)
+          fun congruence law (theorem, s) =
+            let
+              val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
+            in
+              Thm.MP (Thm.MP (Library.law_specl law
+                  [c, Term.rand (Term.rator left),
+                   Term.rand (Term.rator right), s])
+                nonzero)
+                theorem
+            end
+          val prefixed = case ts of
+              [] => absorbed c r
+            | _ => congruence right_law (absorbed c r, fold_int operation ts)
+        in
+          List.foldl (fn (s, theorem) => congruence left_law (theorem, s))
+            prefixed ss
+        end
+      fun mod_context c ts r ss laws operation =
         let
           val ts = list_terms ts
           val ss = list_terms ss
@@ -4679,14 +4909,19 @@ local
                integerTheory.EMOD_DEF,
                integerTheory.INT_MOD_MOD,
                integerTheory.INT_MOD_ADD_MULTIPLES])
+          handle primary as Feedback.HOL_ERR _ =>
+            if shared_operands (c :: r :: ts @ ss) then
+              (mod_congruence c ts r ss laws operation
+               handle Feedback.HOL_ERR _ => raise primary)
+            else raise primary
         end
       fun mod_context_add args =
         (case args of
-           [c, ts, r, ss] => mod_context c ts r ss intSyntax.mk_plus
+           [c, ts, r, ss] => mod_context c ts r ss emod_total_add_laws intSyntax.mk_plus
          | _ => raise ERR name "expected c, ts, r, ss arguments")
       fun mod_context_mult args =
         (case args of
-           [c, ts, r, ss] => mod_context c ts r ss intSyntax.mk_mult
+           [c, ts, r, ss] => mod_context c ts r ss emod_total_mult_laws intSyntax.mk_mult
          | _ => raise ERR name "expected c, ts, r, ss arguments")
     in case (name, args) of
       ("exists-elim", [target]) =>
@@ -4996,26 +5231,11 @@ local
         Thm.MP (Library.law_specl emod_total_neg_law [a, b])
           (guard_thm (intSyntax.mk_less (b, intSyntax.zero_tm)))
     | ("arith-divisible-elim", [n, t]) =>
-        let
-          val guard = guard_not_zero n
-          val divisible = intSyntax.mk_divides (n, t)
-          val target = boolSyntax.mk_eq
-            (smt_emod_total (t, n), intSyntax.zero_tm)
-          val total_eq = Thm.MP (total_eq_emod t n) (Thm.ASSUME guard)
-          val remainder_zero = Tactical.TAC_PROOF
-            (([guard, divisible],
-              boolSyntax.mk_eq
-                (SmtLib_Theories.mk_int_emod (t, n), intSyntax.zero_tm)),
-             Tactical.THEN
-               (bossLib.SIMP_TAC (bossLib.srw_ss())
-                  [integerTheory.EMOD_DEF, integerTheory.INT_ABS],
-                Tactical.THEN (Tactic.COND_CASES_TAC,
-                  metisLib.METIS_TAC
-                    [integerTheory.INT_DIVIDES_MOD0,
-                     integerTheory.INT_DIVIDES_NEG])))
-        in
-          Thm.TRANS total_eq remainder_zero
-        end
+        (divisible_elim n t handle primary as Feedback.HOL_ERR _ =>
+          if shared_operands [n, t] then
+            (Library.law_specl (!(divisible_elim_law ())) [n, t]
+             handle Feedback.HOL_ERR _ => raise primary)
+          else raise primary)
     | ("arith-mod-over-mod-1", [c, r]) =>
         let
           val guard = guard_not_zero c
@@ -5670,6 +5890,9 @@ local
 
   (* smt_bvudiv x y and word_mod x y, cvc5's bvudiv and bvurem *)
   val bvudiv = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_bvudiv"}
+  fun is_shift word =
+    wordsSyntax.is_word_lsl_bv word orelse wordsSyntax.is_word_lsr_bv word
+    orelse wordsSyntax.is_word_asr_bv word
   fun is_division term =
     wordsSyntax.is_word_mod term orelse
     Term.is_comb term andalso Term.is_comb (Term.rator term) andalso
@@ -5680,18 +5903,26 @@ local
   (* COND_CONG at :bool *)
   val boolean_cond_cong = Library.specialised_law (Thm.INST_TYPE
     [{redex = Type.alpha, residue = Type.bool}] boolTheory.COND_CONG)
+  (* x <<~ b, x >>>~ b and x >>~ b, the conjuncts of
+     HolSmtTheory.WORD_SHIFT_BV_STAGES in that order *)
+  datatype shift = Left_shift | Logical_right_shift | Arithmetic_right_shift
+  (* |- word_msb (if c then y >> t else y) <=> word_msb y *)
+  val asr_stage_msb = Library.specialised_law HolSmtTheory.WORD_ASR_STAGE_MSB
 
-  (* |- x * y = w, |- (h >< l) x = w, |- smt_bvudiv x y = w and
-     |- word_mod x y = w for cvc5's bit-blasted multiplication,
-     extraction, bvudiv and bvurem: w (and each operand) is built from
-     bits by mk_bbterm, and w's bits are the
-     operands' bits, through the shift-add circuit of cvc5's
-     shiftAddMultiplier for a product (an n-ary one folded to the left)
-     and the restoring divider of its uDivModRec for a division.  The
-     circuit is rebuilt by unfolding blastTheory.BITWISE_MUL into its
-     ripple-carry stages (division_bits for a division) and checked
-     against w's bits node by node, so the cost follows the circuit's
-     distinct nodes.  Other operand shapes fail with HOL_ERR.
+  (* |- x * y = w, |- (h >< l) x = w, |- smt_bvudiv x y = w,
+     |- word_mod x y = w, |- x + y = w, |- -x = w and |- x <<~ b = w
+     (>>>~, >>~) for cvc5's bit-blasted multiplication, extraction,
+     bvudiv, bvurem, bvadd, bvneg and shifts: w (and each operand) is
+     built from bits by mk_bbterm, and w's bits are the operands' bits,
+     through the shift-add circuit of cvc5's shiftAddMultiplier for a
+     product (an n-ary one folded to the left), the restoring divider of
+     its uDivModRec for a division, its ripple-carry adder for a sum or
+     a negation and its barrel shifter for a shift.  The circuit is
+     rebuilt by unfolding blastTheory.BITWISE_MUL into its ripple-carry
+     stages (division_bits, sum_bits, negation_bits, shift_bits for the
+     others) and checked against w's bits node by node, so the cost
+     follows the circuit's distinct nodes.  Other operand shapes fail
+     with HOL_ERR.
      The kernel's SPEC, INST and BETA_CONV walk the whole term they
      substitute into, so operands and circuits enter only through INST of
      small schemas over variables and through MK_COMB. *)
@@ -5752,6 +5983,7 @@ local
         | bitwise_conjunct Xor_gate = conjunct 2
         | bitwise_conjunct Not_gate = last_conjunct 3
       val and_clauses = Drule.SPEC_ALL boolTheory.AND_CLAUSES
+      val or_clauses = Drule.SPEC_ALL boolTheory.OR_CLAUSES
       val cond_clauses = Drule.SPEC_ALL boolTheory.COND_CLAUSES
       val xor_gates = HolSmtTheory.BSUM_BCARRY_XOR
       val singletons = HolSmtTheory.WORD_SINGLETON_INDEX
@@ -5776,6 +6008,18 @@ local
                (last_conjunct 1 HolSmtTheory.FOLDL_COUNT_LIST),
              Conv.RATOR_CONV Thm.BETA_CONV, Thm.BETA_CONV,
              Conv.LAND_CONV unroll] term
+      (* An adder's stage schemas at the target's width *)
+      fun unfolded adder =
+        let val {bit, carry, base} = adder_unfolding adder width
+        in
+          {sums = Vector.tabulate (width, bit Conv.ALL_CONV),
+           carries = Vector.tabulate (width, carry), base = base}
+        end
+      (* a + p, and -x as cvc5 negates: ~x plus 0w with carry in T *)
+      val sum_schemas = Susp.delay (fn () =>
+        unfolded (Drule.ISPECL [a_var, p_var] blastTheory.BITWISE_ADD))
+      val negation_schemas = Susp.delay (fn () =>
+        unfolded (Drule.ISPEC x_var HolSmtTheory.WORD_NEG_BSUM))
       fun build_schemas () =
         let
           val product = Thm.TRANS
@@ -5803,21 +6047,14 @@ local
                  (Conv.RAND_CONV (Conv.REWR_CONV (conjunct 0 and_clauses)),
                   Conv.RAND_CONV (Conv.RAND_CONV reduceLib.SBC_CONV))]
             (fcpSyntax.mk_fcp_index (Vector.sub (partials, k), numeral i))
-          val {bit, carry, base} = adder_unfolding
-            (Drule.ISPECL [a_var, p_var] blastTheory.BITWISE_ADD) width
+          val {sums, carries, base} = Susp.force sum_schemas
         in
           {product = product,
            partials = Vector.tabulate (width, fn k =>
              Vector.tabulate (width, partial k)),
-           sums = Vector.tabulate (width, bit Conv.ALL_CONV),
-           carries = Vector.tabulate (width - 1, carry), base = base}
+           sums = sums, carries = carries, base = base}
         end
-      val schemas = ref NONE
-      fun get_schemas () =
-        case !schemas of
-          SOME built => built
-        | NONE => let val built = build_schemas ()
-                  in schemas := SOME built; built end
+      val get_schemas = Susp.delay build_schemas
       val index = Term.rator (Term.rator
         (fcpSyntax.mk_fcp_index (x_var, numeral 0)))
       val bsum = Term.prim_mk_const {Thy = "blast", Name = "bsum"}
@@ -5836,6 +6073,164 @@ local
           Thm.TRANS theorem
             (Conv.REWR_CONV rule (boolSyntax.rhs (Thm.concl theorem)))
         end
+      (* The carry out and the sum bits of an unfolded adder under
+         theta, from its operands' and carry in's theorems. *)
+      fun ripple {sums, carries, base} theta first second carry_in =
+        let
+          fun chain k previous acc =
+            if k = width then Vector.fromList (List.rev (previous :: acc))
+            else chain (k + 1)
+              (gate theta bcarry (conjunct 1 xor_gates)
+                (Vector.sub (carries, k)) (first k) (second k) previous)
+              (previous :: acc)
+          val chained =
+            chain 0 (Thm.TRANS (Thm.INST theta base) carry_in) []
+        in
+          (Vector.sub (chained, width), fn k =>
+            gate theta bsum (conjunct 0 xor_gates) (Vector.sub (sums, k))
+              (first k) (second k) (Vector.sub (chained, k)))
+        end
+      val and_true = Conv.REWR_CONV (conjunct 0 and_clauses)
+      val and_false = Conv.REWR_CONV (conjunct 2 and_clauses)
+      (* |- (w << t) ' i = w ' (i - t), or F for i < t; |- (w >>> t) ' i =
+         w ' (i + t), or F for i + t at or past the width; and |- (w >> t)
+         ' i = w ' (i + t), or word_msb w there; from shifted, the
+         definition's instance |- w << t = FCP i. ... (or >>>, >>). *)
+      fun left_shift_bit shifted t i = Conv.EVERY_CONV
+        [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV shifted)),
+         Conv.REWR_CONV (beta i), Thm.BETA_CONV,
+         Conv.LAND_CONV (Conv.REWR_CONV (Drule.EQT_INTRO (bound i))),
+         and_true, Conv.LAND_CONV reduceLib.LE_CONV,
+         if t <= i
+         then Conv.THENC (and_true, Conv.RAND_CONV reduceLib.SBC_CONV)
+         else and_false]
+        (fcpSyntax.mk_fcp_index
+          (boolSyntax.lhs (Thm.concl shifted), numeral i))
+      fun right_shift_bit shifted t i = Conv.EVERY_CONV
+        [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV shifted)),
+         Conv.REWR_CONV (beta i), Thm.BETA_CONV,
+         Conv.LAND_CONV (Conv.THENC
+           (Conv.RAND_CONV (Conv.REWR_CONV (dimension width)),
+            reduceLib.REDUCE_CONV)),
+         if i + t < width
+         then Conv.THENC (and_true, Conv.RAND_CONV reduceLib.REDUCE_CONV)
+         else and_false]
+        (fcpSyntax.mk_fcp_index
+          (boolSyntax.lhs (Thm.concl shifted), numeral i))
+      fun arithmetic_shift_bit shifted t i = Conv.EVERY_CONV
+        [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV shifted)),
+         Conv.REWR_CONV (beta i), Thm.BETA_CONV,
+         Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RAND_CONV (Conv.THENC
+           (Conv.LAND_CONV (Conv.REWR_CONV (dimension width)),
+            reduceLib.REDUCE_CONV)))),
+         if width <= i + t then Conv.REWR_CONV (conjunct 0 cond_clauses)
+         else Conv.THENC (Conv.REWR_CONV (last_conjunct 1 cond_clauses),
+           Conv.RAND_CONV reduceLib.REDUCE_CONV)]
+        (fcpSyntax.mk_fcp_index
+          (boolSyntax.lhs (Thm.concl shifted), numeral i))
+      val conditional = Term.inst
+        [{redex = Type.alpha, residue = Type.bool}] boolSyntax.conditional
+      (* |- (if c then u else v) = if ~c then v else u *)
+      val negated_test = Conv.REWR_CONV (Thm.SYM HolSmtTheory.COND_NEG)
+      (* |- (if c then a else p) ' n = if c then a ' n else p ' n over
+         variables c and n *)
+      val c_var = Term.genvar Type.bool
+      val n_var = Term.genvar numSyntax.num
+      val conditional_index = Susp.delay (fn () => Conv.THENC
+        (Conv.RATOR_CONV (Conv.REWR_CONV boolTheory.COND_RAND),
+         Conv.REWR_CONV boolTheory.COND_RATOR)
+        (fcpSyntax.mk_fcp_index (boolSyntax.mk_cond (c_var, a_var, p_var),
+           n_var)))
+      fun conditional_bit test yes no i = Thm.INST
+        [{redex = c_var, residue = test}, {redex = a_var, residue = yes},
+         {redex = p_var, residue = no}, {redex = n_var, residue = numeral i}]
+        (Susp.force conditional_index)
+      (* The ceil (log2 n) stages of cvc5's barrel shifter for n bits *)
+      fun stage_count k =
+        if Word.toInt (Word.<< (0w1, Word.fromInt k)) >= width then k
+        else stage_count (k + 1)
+      fun power k = Word.toInt (Word.<< (0w1, Word.fromInt k))
+      val reduced = Conv.CONV_RULE reduceLib.REDUCE_CONV
+      (* For a shift op (<<~, >>>~ or >>~) and its stage operator op',
+         schemas over x_var, y_var for x op b, with 2 ** k
+         reduced and n the width:
+           guard   |- x op b = if b <+ n2w n then x op' (w2n b MOD 2 ** S)
+                      else x op' n
+           zero    |- x op' (w2n b MOD 1) = x
+           steps   |- x op' (w2n b MOD 2 ** (k + 1)) = if b ' k then
+                      x op' (w2n b MOD 2 ** k) op' 2 ** k
+                      else x op' (w2n b MOD 2 ** k)
+         over a_var:
+           stages  |- (a op' 2 ** k) ' i = a ' j, F or word_msb a
+         and over x_var:
+           beyond  |- (x op' n) ' i = F or word_msb x
+           top     |- word_msb x = x ' (n - 1). *)
+      fun shift_schemas shift =
+        let
+          val stages = stage_count 0
+          val (definition, shift_bit, select) =
+            case shift of
+              Left_shift =>
+                (wordsTheory.word_lsl_def, left_shift_bit, conjunct 0)
+            | Logical_right_shift =>
+                (wordsTheory.word_lsr_def, right_shift_bit, conjunct 1)
+            | Arithmetic_right_shift =>
+                (wordsTheory.word_asr_def, arithmetic_shift_bit,
+                 last_conjunct 2)
+          val stated = Drule.ISPECL [numeral stages, x_var, y_var]
+            HolSmtTheory.WORD_SHIFT_BV_STAGES
+          val side = Drule.EQT_ELIM (Conv.THENC
+            (Rewrite.PURE_REWRITE_CONV [dimension width],
+             reduceLib.REDUCE_CONV)
+            (Lib.fst (boolSyntax.dest_imp (Thm.concl stated))))
+        in
+          {stages = stages,
+           guard = reduced (Rewrite.PURE_REWRITE_RULE [dimension width]
+             (select (Thm.MP stated side))),
+           zero = reduced (select (Drule.ISPECL [x_var, y_var]
+             HolSmtTheory.WORD_SHIFT_STAGE_ZERO)),
+           steps = Vector.tabulate (stages, fn k => reduced (select
+             (Thm.MP (Drule.ISPECL [x_var, y_var, numeral k]
+                HolSmtTheory.WORD_SHIFT_STAGE) (bound k)))),
+           stage_bits = Vector.tabulate (stages, fn k =>
+             Vector.tabulate (width, shift_bit (Drule.ISPECL
+               [a_var, numSyntax.term_of_int (power k)] definition)
+               (power k))),
+           beyond = Vector.tabulate (width, shift_bit
+             (Drule.ISPECL [x_var, numeral width] definition) width),
+           top = Conv.EVERY_CONV
+             [Conv.REWR_CONV wordsTheory.word_msb_def,
+              Conv.RAND_CONV (Conv.THENC
+                (Conv.LAND_CONV (Conv.REWR_CONV (dimension width)),
+                 reduceLib.REDUCE_CONV))]
+             (wordsSyntax.mk_word_msb x_var)}
+        end
+      val left_shifts = Susp.delay (fn () => shift_schemas Left_shift)
+      val logical_right_shifts =
+        Susp.delay (fn () => shift_schemas Logical_right_shift)
+      val arithmetic_right_shifts =
+        Susp.delay (fn () => shift_schemas Arithmetic_right_shift)
+      (* Over y_var, for cvc5's b <+ n2w n with n the width:
+           chain   |- b <+ n2w n <=> w2n b MOD 2 ** n < ...
+           zero    |- w2n b MOD 1 < w2n (n2w n) MOD 1 <=> F
+           steps   |- w2n b MOD 2 ** (k + 1) < ... <=> (b ' k <=> n2w n
+                      ' k) /\ w2n b MOD 2 ** k < ... \/ ~(b ' k) /\ n2w n ' k
+         and n2w n. *)
+      val comparison_schemas = Susp.delay (fn () =>
+        let
+          val literal = wordsSyntax.mk_n2w (numeral width, dimension_type)
+        in
+          {chain = reduced (Thm.MP
+             (Drule.ISPECL [y_var, literal, numeral width]
+                HolSmtTheory.WORD_LO_STAGES)
+             (Thm.SYM (dimension width))),
+           zero = Conv.CONV_RULE (Conv.LAND_CONV reduceLib.REDUCE_CONV)
+             (Drule.ISPECL [y_var, literal] HolSmtTheory.WORD_LO_STAGE_ZERO),
+           steps = Vector.tabulate (width, fn k => reduced
+             (Thm.MP (Drule.ISPECL [y_var, literal, numeral k]
+                HolSmtTheory.WORD_LO_STAGE) (bound k))),
+           literal = literal}
+        end)
       (* |- (a @@ b) ' i = b ' i or a ' (i - m) for b of width m, over
          variables a and b, per operand and result types. *)
       val concatenations = ref ([] : ((Type.hol_type * Type.hol_type *
@@ -5892,7 +6287,8 @@ local
          names it, one theorem per bit of word: the bits of a
          concatenation of singletons if b then 1w else 0w and of a literal
          (all bits constant), an extraction's bits of its operand, the
-         circuit of a product at the target's width, a bitwise word's
+         circuit of a product, a division, a sum, a negation or a shift
+         at the target's width, a bitwise word's
          gates over its operands' bits, and word_bit i w for any other
          word w.  These match cvc5's bits only where they are w's
          selectors (mk_bbterm's name for such a word): w a variable or a
@@ -5929,6 +6325,9 @@ local
             [{redex = singleton_variable,
               residue = #1 (boolSyntax.dest_cond word)}] singleton_index]
         else if wordsSyntax.is_word_mul word then product_bits word
+        else if wordsSyntax.is_word_add word then sum_bits word
+        else if wordsSyntax.is_word_2comp word then negation_bits word
+        else if is_shift word then shift_bits word
         else if wordsSyntax.is_word_extract word then extract_bits word
         else if wordsSyntax.is_word_literal word then literal_bits word
         else if wordsSyntax.is_word_and word then bitwise_bits And_gate word
@@ -5973,8 +6372,8 @@ local
                    (Thm.REFL gate) operand_bits)
             end
         in Vector.tabulate (word_width, bit) end
-      (* |- n2w k ' i = T or F: a 1-bit 1w's or 0w's bit by a lemma, any
-         other literal's by evaluating BIT i k. *)
+      (* |- n2w k ' i = T or F: a 1-bit 1w's or any 0w's bits by a lemma,
+         any other literal's by evaluating BIT i k. *)
       and literal_bits word =
         let
           val (word_width, bound) = word_bounds word
@@ -5986,6 +6385,15 @@ local
             singleton (conjunct 1 singletons)
           else if word_width = 1 andalso value = Arbnum.zero then
             singleton (last_conjunct 2 singletons)
+          else if value = Arbnum.zero then
+            let
+              val zero = Thm.INST_TYPE
+                [{redex = Type.alpha, residue = wordsSyntax.dim_of word}]
+                wordsTheory.word_0
+            in
+              Vector.tabulate (word_width, fn i => Drule.EQF_INTRO
+                (Thm.MP (Thm.SPEC (numeral i) zero) (bound i)))
+            end
           else
             Vector.tabulate (word_width, fn i =>
               Conv.CONV_RULE (Conv.RAND_CONV bossLib.EVAL)
@@ -6007,7 +6415,7 @@ local
           val x_bits = project x
           val y_bits = project y
           val {product = product_schema, partials, sums, carries, base} =
-            get_schemas ()
+            Susp.force get_schemas
           val operands = [{redex = x_var, residue = x},
             {redex = y_var, residue = y}]
           val expanded = Thm.INST operands product_schema
@@ -6075,6 +6483,183 @@ local
             (Thm.AP_THM (Thm.AP_TERM index expanded) (numeral i)) bit)
             circuit
         end
+      (* |- (x + y) ' i = s_i and |- (-x) ' i = s_i for cvc5's
+         ripple-carry adder over the operands' bits, at the target's
+         width. *)
+      and sum_bits sum =
+        let
+          val _ = Type.compare (Term.type_of sum, word_type) = EQUAL
+            orelse raise ERR "word_circuit_equation"
+              "sum of another type than the target"
+          val (x, y) = wordsSyntax.dest_word_add sum
+          val x_bits = project x
+          val y_bits = project y
+          val (_, bit) = ripple (Susp.force sum_schemas)
+            [{redex = a_var, residue = x}, {redex = p_var, residue = y}]
+            (fn i => Vector.sub (x_bits, i)) (fn i => Vector.sub (y_bits, i))
+            (Thm.REFL boolSyntax.F)
+        in Vector.tabulate (width, bit) end
+      and negation_bits negation =
+        let
+          val _ = Type.compare (Term.type_of negation, word_type) = EQUAL
+            orelse raise ERR "word_circuit_equation"
+              "negation of another type than the target"
+          val x = wordsSyntax.dest_word_2comp negation
+          val schemas as {base, ...} = Susp.force negation_schemas
+          (* base: |- BCARRY 0 ($' (~x)) ($' 0w) T = T *)
+          val zero_word = Term.rand (Term.rand (Term.rator
+            (boolSyntax.lhs (Thm.concl base))))
+          val complement_bits = project (wordsSyntax.mk_word_1comp x)
+          val zero_bits = project zero_word
+          val (_, bit) = ripple schemas [{redex = x_var, residue = x}]
+            (fn i => Vector.sub (complement_bits, i))
+            (fn i => Vector.sub (zero_bits, i)) (Thm.REFL boolSyntax.T)
+        in Vector.tabulate (width, bit) end
+      (* |- (x <<~ b) ' i = s_i (and >>>~, >>~) for cvc5's barrel
+         shifter: stage k + 1 is stage k shifted by 2 ** k where b's bit k
+         is set (stage 0 is x), and the result is the last stage where
+         b <+ n (cvc5's comparison chain), else F or x's sign.  The stage
+         words are built by MK_COMB, each holding the one before it by
+         pointer, and every bit is an instance of a schema. *)
+      and shift_bits word =
+        let
+          val _ = Type.compare (Term.type_of word, word_type) = EQUAL
+            orelse raise ERR "word_circuit_equation"
+              "shift of another type than the target"
+          val (x, b) = (Term.rand (Term.rator word), Term.rand word)
+          val shift =
+            if wordsSyntax.is_word_lsl_bv word then Left_shift
+            else if wordsSyntax.is_word_asr_bv word then Arithmetic_right_shift
+            else Logical_right_shift
+          val {stages, guard, zero, steps, stage_bits, beyond, top} =
+            Susp.force (case shift of
+               Left_shift => left_shifts
+             | Logical_right_shift => logical_right_shifts
+             | Arithmetic_right_shift => arithmetic_right_shifts)
+          val operands =
+            [{redex = x_var, residue = x}, {redex = y_var, residue = b}]
+          val x_bits = project x
+          val b_bits = project b
+          (* |- x op' (w2n b MOD 2 ** k) = stage k for k = 0, ..., S *)
+          fun stage_theorems k previous acc =
+            if k = stages then Vector.fromList (List.rev (previous :: acc))
+            else
+              let
+                val step = Thm.INST operands (Vector.sub (steps, k))
+                val choice = boolSyntax.rhs (Thm.concl step)
+                val shifted = Lib.snd (Term.dest_comb (Term.rator choice))
+              in
+                stage_theorems (k + 1)
+                  (Thm.TRANS step (Thm.MK_COMB (Thm.MK_COMB
+                     (Thm.REFL (Term.rator (Term.rator choice)),
+                      Thm.AP_THM (Thm.AP_TERM
+                        (Term.rator (Term.rator shifted)) previous)
+                        (Term.rand shifted)),
+                     previous)))
+                  (previous :: acc)
+              end
+          val stage_words = stage_theorems 0 (Thm.INST operands zero) []
+          fun stage k =
+            boolSyntax.rhs (Thm.concl (Vector.sub (stage_words, k)))
+          (* |- word_msb (stage k) = x's top bit, for an arithmetic shift *)
+          val sign = Thm.TRANS (Thm.INST [{redex = x_var, residue = x}] top)
+            (Vector.sub (x_bits, width - 1))
+          fun signs_from k previous acc =
+            if k = stages then Vector.fromList (List.rev (previous :: acc))
+            else
+              let
+                val (test, shifted, unshifted) =
+                  boolSyntax.dest_cond (stage (k + 1))
+              in
+                signs_from (k + 1) (Thm.TRANS (Library.law_specl
+                    asr_stage_msb [test, unshifted, Term.rand shifted])
+                    previous)
+                  (previous :: acc)
+              end
+          val stage_signs =
+            if shift = Arithmetic_right_shift then signs_from 0 sign []
+            else Vector.fromList []
+          (* stage k + 1's bits from stage k's: cvc5 tests b's bit k, or,
+             for a right shift where the shifted bit is in range, its
+             negation with the unshifted bit first *)
+          fun next_bits k bits =
+            let
+              val (test, shifted, unshifted) =
+                boolSyntax.dest_cond (stage (k + 1))
+              val schemas = Vector.sub (stage_bits, k)
+              val theta = [{redex = a_var, residue = unshifted}]
+              fun bit i =
+                let
+                  val moved = Thm.INST theta (Vector.sub (schemas, i))
+                  val value = boolSyntax.rhs (Thm.concl moved)
+                  val moved_bit =
+                    if Term.aconv value boolSyntax.F then moved
+                    else if wordsSyntax.is_word_msb value then
+                      Thm.TRANS moved (Vector.sub (stage_signs, k))
+                    else
+                      Thm.TRANS moved (Vector.sub (bits,
+                        numSyntax.int_of_term (Term.rand value)))
+                  val selected = Thm.TRANS
+                    (conditional_bit test shifted unshifted i)
+                    (Thm.MK_COMB (Thm.MK_COMB (Thm.AP_TERM conditional
+                       (Vector.sub (b_bits, k)), moved_bit),
+                       Vector.sub (bits, i)))
+                in
+                  if shift <> Left_shift andalso i + power k < width then
+                    Conv.CONV_RULE (Conv.RAND_CONV negated_test) selected
+                  else selected
+                end
+            in Vector.tabulate (width, bit) end
+          fun bits_from k bits =
+            if k = stages then bits else bits_from (k + 1) (next_bits k bits)
+          val last_bits = bits_from 0 x_bits
+          (* |- b <+ n2w n = cvc5's chain: r_0 = ~b_0 /\ c_0, r_(k+1) =
+             (b_k <=> c_k) /\ r_k \/ ~b_k /\ c_k for n's bits c_k *)
+          val {chain, zero = compare_zero, steps = compare_steps, literal} =
+            Susp.force comparison_schemas
+          val literal_bits = project literal
+          val bit_operand = [{redex = y_var, residue = b}]
+          fun compared k previous =
+            if k = width then previous
+            else
+              let
+                val literal_bit = Vector.sub (literal_bits, k)
+                val b_bit = Vector.sub (b_bits, k)
+                val next = Thm.TRANS
+                  (Thm.INST bit_operand (Vector.sub (compare_steps, k)))
+                  (Thm.MK_COMB (Thm.AP_TERM boolSyntax.disjunction
+                     (Thm.MK_COMB (Thm.AP_TERM boolSyntax.conjunction
+                        (Thm.MK_COMB (Thm.AP_TERM bool_equality b_bit,
+                           literal_bit)), previous)),
+                     Thm.MK_COMB (Thm.AP_TERM boolSyntax.conjunction
+                       (Thm.AP_TERM boolSyntax.negation b_bit), literal_bit)))
+              in
+                compared (k + 1) (if k > 0 then next
+                  else Conv.CONV_RULE (Conv.RAND_CONV (Conv.THENC
+                    (Conv.LAND_CONV (Conv.REWR_CONV (conjunct 3 and_clauses)),
+                     Conv.REWR_CONV (conjunct 2 or_clauses)))) next)
+              end
+          val compare = Thm.TRANS (Thm.INST bit_operand chain)
+            (compared 0 (Thm.INST bit_operand compare_zero))
+          (* x op b's bits: the last stage's below n, else F or x's sign *)
+          val guarded = Thm.INST operands guard
+          val (below, shifted, beyond_word) =
+            boolSyntax.dest_cond (boolSyntax.rhs (Thm.concl guarded))
+          val last = Vector.sub (stage_words, stages)
+          val x_operand = [{redex = x_var, residue = x}]
+          fun bit i =
+            let
+              val outside = Thm.INST x_operand (Vector.sub (beyond, i))
+            in
+              Thm.TRANS (Thm.AP_THM (Thm.AP_TERM index guarded) (numeral i))
+                (Thm.TRANS (conditional_bit below shifted beyond_word i)
+                  (Thm.MK_COMB (Thm.MK_COMB (Thm.AP_TERM conditional compare,
+                     Thm.TRANS (Thm.AP_THM (Thm.AP_TERM index last)
+                       (numeral i)) (Vector.sub (last_bits, i))),
+                     if shift = Arithmetic_right_shift
+                     then Thm.TRANS outside sign else outside)))
+            end
+        in Vector.tabulate (width, bit) end
       (* |- ((h >< l) x) ' i = x ' (i + l), through a schema over a
          variable for x, for each bit of the extraction. *)
       and extract_bits extraction =
@@ -6128,10 +6713,7 @@ local
           val (zero_quotient, zero_remainder) = Drule.CONJ_PAIR (Drule.UNDISCH
             (Drule.ISPEC y HolSmtTheory.WORD_DIVMOD_ZERO))
           val zero_word = boolSyntax.rhs (Thm.concl zero_quotient)
-          val zero_bit = Thm.INST_TYPE
-            [{redex = Type.alpha, residue = dimension_type}] wordsTheory.word_0
-          val zero_bits = Vector.tabulate (width, fn i => Drule.EQF_INTRO
-            (Thm.MP (Thm.SPEC (numeral i) zero_bit) (bound i)))
+          val zero_bits = project zero_word
           (* |- (word = 0w) <=> (b_(n-1) <=> F) /\ ... /\ (b_0 <=> F) /\ T *)
           fun zero_bitwise word bits =
             bitwise_equation word zero_word width (fn i =>
@@ -6157,12 +6739,6 @@ local
              doubled remainder of x >>> 1 and bit 0 of x, the bits of
              x >>> 1 and of the doubled remainder, and the adder of r. *)
           val u_var = Term.genvar word_type
-          fun unfolded adder =
-            let val {bit, carry, base} = adder_unfolding adder width
-            in
-              {sums = Vector.tabulate (width, bit Conv.ALL_CONV),
-               carries = Vector.tabulate (width, carry), base = base}
-            end
           val subtraction = unfolded
             (Drule.ISPECL [u_var, y_var] blastTheory.BITWISE_SUB)
           val lower = Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV
@@ -6189,51 +6765,15 @@ local
           val adder = unfolded (Drule.ISPECL
             [doubled, zero, #1 (boolSyntax.dest_cond increment)]
             HolSmtTheory.WORD_ADD_CARRY_BSUM)
-          val and_true = Conv.REWR_CONV (conjunct 0 and_clauses)
-          val and_false = Conv.REWR_CONV (conjunct 2 and_clauses)
           (* |- (x >>> 1) ' i = x ' (i + 1), or F for the top bit *)
           val halving = Drule.ISPECL [x_var, numeral 1]
             wordsTheory.word_lsr_def
-          val halves = Vector.tabulate (width, fn i => Conv.EVERY_CONV
-            [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV halving)),
-             Conv.REWR_CONV (beta i), Thm.BETA_CONV,
-             Conv.LAND_CONV (Conv.THENC
-               (Conv.RAND_CONV (Conv.REWR_CONV (dimension width)),
-                reduceLib.REDUCE_CONV)),
-             if i + 1 < width
-             then Conv.THENC (and_true, Conv.RAND_CONV reduceLib.REDUCE_CONV)
-             else and_false]
-            (fcpSyntax.mk_fcp_index
-              (boolSyntax.lhs (Thm.concl halving), numeral i)))
+          val halves = Vector.tabulate (width, right_shift_bit halving 1)
           (* |- (m << 1) ' i = m ' (i - 1), or F for bit 0 *)
           val doubling = Drule.ISPECL
             [Term.rand (Term.rator doubled), numeral 1]
             wordsTheory.word_lsl_def
-          val doublings = Vector.tabulate (width, fn i => Conv.EVERY_CONV
-            [Conv.RATOR_CONV (Conv.RAND_CONV (Conv.REWR_CONV doubling)),
-             Conv.REWR_CONV (beta i), Thm.BETA_CONV,
-             Conv.LAND_CONV (Conv.REWR_CONV (Drule.EQT_INTRO (bound i))),
-             and_true, Conv.LAND_CONV reduceLib.LE_CONV,
-             if i = 0 then and_false
-             else Conv.THENC (and_true, Conv.RAND_CONV reduceLib.SBC_CONV)]
-            (fcpSyntax.mk_fcp_index (doubled, numeral i)))
-          (* The carry out and the sum bits of an unfolded adder under
-             theta, from its operands' and carry in's theorems. *)
-          fun ripple {sums, carries, base} theta first second carry_in =
-            let
-              fun chain k previous acc =
-                if k = width then Vector.fromList (List.rev (previous :: acc))
-                else chain (k + 1)
-                  (gate theta bcarry (conjunct 1 xor_gates)
-                    (Vector.sub (carries, k)) (first k) (second k) previous)
-                  (previous :: acc)
-              val chained =
-                chain 0 (Thm.TRANS (Thm.INST theta base) carry_in) []
-            in
-              (Vector.sub (chained, width), fn k =>
-                gate theta bsum (conjunct 0 xor_gates) (Vector.sub (sums, k))
-                  (first k) (second k) (Vector.sub (chained, k)))
-            end
+          val doublings = Vector.tabulate (width, left_shift_bit doubling 1)
           (* |- word <+ y = ~c and |- (word - y) ' i = d_i *)
           fun compare word bits =
             let
@@ -6247,8 +6787,6 @@ local
                  (Thm.AP_TERM boolSyntax.negation carry),
                difference)
             end
-          val conditional = Term.inst
-            [{redex = Type.alpha, residue = Type.bool}] boolSyntax.conditional
           fun choose test yes no =
             Thm.MK_COMB (Thm.MK_COMB (Thm.AP_TERM conditional test, yes), no)
           val false_bit = Thm.REFL boolSyntax.F
@@ -6396,9 +6934,36 @@ local
           (boolSyntax.rhs (Thm.concl blasted))) circuits)
     end
 
-  fun replay_bv_poly_norm args =
+  datatype bv_poly_norm_rungs = Whole_ladder | Operand_schematic_rungs
+
+  fun bv_poly_norm_rungs rungs target =
     let
-      val target = expect_one_arg "bv_poly_norm" args
+      (* The legacy, compact and graph methods use the same source bound
+         on this target. Save the first admission refusal for the other
+         two. A recursive call on a schematic has its own admission. *)
+      val word_input_refusal = ref (NONE : exn option)
+      fun decline_rejected_word_input () =
+        case !word_input_refusal of
+          NONE => ()
+        | SOME failure => raise failure
+      fun operands term =
+        if Term.is_comb term then #2 (boolSyntax.strip_comb term) else []
+      val sharing_start = 128
+      val unshared_nodes = sharing_start * sharing_start
+      fun shared_below term =
+        SmtPointerTable.shared_enough sharing_start operands
+          {hint = SmtReplayImport.pointer_code 16, same = Portable.pointer_eq}
+          [term]
+      val shared = Susp.delay (fn () => shared_below target)
+      val known_unshared = ref false
+      fun target_shared () = not (!known_unshared) andalso Susp.force shared
+      fun tree_nodes_within cap term =
+        let
+          fun walk ([], count) = count
+            | walk (node :: pending, count) =
+                if count > cap then count
+                else walk (operands node @ pending, count + 1)
+        in walk ([term], 0) end
       val trace_large =
         OS.Process.getEnv "HOL4_CPC_REPLAY_SHAPE" = SOME "1"
       fun shape depth term =
@@ -6434,6 +6999,25 @@ local
                  Time.toString (Timer.checkRealTimer (Option.valOf timer)))
             else ()
         in theorem end
+      fun outcome_rung name procedure () = (name, traced name procedure ())
+      fun rung name procedure =
+        outcome_rung name (SmtWordGraph.Proved o procedure)
+      fun clean_closed theorem =
+        null (Thm.hyp theorem) andalso
+        (Library.check_oracle_tags "CPC_ProofReplay" "bv_poly_norm" theorem;
+         true)
+      fun is_holsmt_xor term =
+        let
+          val (operator, arguments) = boolSyntax.strip_comb term
+          val {Thy, Name, ...} = Term.dest_thy_const operator
+        in Thy = "HolSmt" andalso Name = "xor" andalso
+           List.length arguments = 2 end
+        handle Feedback.HOL_ERR _ => false
+      (* The word graph's SAT stage reads HolSmt$xor as an atom; a node
+         conversion gives it the gate's meaning. *)
+      fun xor_conversion term =
+        if is_holsmt_xor term then Conv.REWR_CONV HolSmtTheory.xor_def term
+        else raise Conv.UNCHANGED
       fun singleton_bit word =
         let
           val (bit, then_word, else_word) = boolSyntax.dest_cond word
@@ -6446,19 +7030,59 @@ local
           else NONE
         end
         handle Feedback.HOL_ERR _ => NONE
-      fun schematic_one_bit () =
+      fun graph_proof prove =
+        (decline_rejected_word_input ();
+         prove (simpLib.SIMP_CONV
+           (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
+           [wordsTheory.word_compare_def]) target)
+      (* Count the same operand tree as [shared_below] while making the
+         one-bit template. A replaced bit contributes its original tree. *)
+      fun one_bit_abstraction stop bit_term =
         let
-          val (_, bit_equality) = boolSyntax.dest_eq target
-          val (_, bit_term) = boolSyntax.dest_eq bit_equality
           val variable = Term.genvar Type.bool
-          fun abstract term =
-            if Portable.pointer_eq (term, bit_term) orelse
-               Term.aconv term bit_term then variable
+          val covered = ref 0
+          val stopped = ref false
+          fun cover nodes =
+            let val count = !covered in
+              if count > unshared_nodes then ()
+              else
+                let val total = count + nodes in
+                  covered := total;
+                  if total > unshared_nodes then stopped := stop () else ()
+                end
+            end
+          val replace_bit =
+            if Term.is_comb bit_term then
+              let
+                val extra = Susp.delay (fn () =>
+                  tree_nodes_within unshared_nodes bit_term - 1)
+              in fn () => (cover (Susp.force extra); variable) end
+            else fn () => variable
+          fun same_bit term =
+            Portable.pointer_eq (term, bit_term) orelse
+            Term.aconv term bit_term
+          val matches_bit =
+            if Term.is_var bit_term then
+              fn term => Term.is_var term andalso same_bit term
+            else same_bit
+          fun spine term =
+            if matches_bit term then replace_bit ()
             else if Term.is_comb term then
               let val (operator, operand) = Term.dest_comb term
-              in Term.mk_comb (abstract operator, abstract operand) end
+              in Term.mk_comb (spine operator, node operand) end
             else term
-          val template = abstract target
+          and node term =
+            if !stopped then term else (cover 1; spine term)
+          val template = node target
+        in
+          if !stopped then NONE
+          else
+            (if !covered <= unshared_nodes then known_unshared := true
+             else ();
+             SOME (variable, template))
+        end
+      fun prove_one_bit_template bit_term (variable, template) =
+        let
           val template_theorem = Tactical.TAC_PROOF (([], template),
             Tactical.THEN
               (Tactic.BOOL_CASES_TAC variable, bossLib.EVAL_TAC))
@@ -6466,6 +7090,32 @@ local
           retain_producer_conclusion template [(variable,bit_term)] target
             (observed_inst [{redex = variable, residue = bit_term}]
               template_theorem)
+        end
+      fun schematic_one_bit () =
+        let
+          val (_, bit_equality) = boolSyntax.dest_eq target
+          val (_, bit_term) = boolSyntax.dest_eq bit_equality
+          fun prove template =
+            SmtWordGraph.Proved
+              (profile "CPC(rung:word/poly_norm_one_bit_template)"
+                (prove_one_bit_template bit_term) template)
+          fun graph () =
+            profile "CPC(rung:word/poly_norm_one_bit_graph)"
+              graph_proof SmtWordGraph.prove_with_node_conversion_outcome
+          fun graph_or fallback =
+            graph ()
+            handle Feedback.HOL_ERR _ => fallback ()
+                 | HolSatLib.SAT_cex _ => fallback ()
+                 | HolSatLib.SAT_satisfiable _ => fallback ()
+          fun whole_template () =
+            prove (valOf (one_bit_abstraction (fn () => false) bit_term))
+        in
+          if Term.type_of bit_term = Type.bool then
+            case one_bit_abstraction target_shared bit_term of
+              SOME template => prove template
+            | NONE => graph_or whole_template
+          else if target_shared () then graph_or whole_template
+          else whole_template ()
         end
       fun schematic_word_constructors () =
         let
@@ -6477,15 +7127,16 @@ local
              repeated object before a new id is drawn.  A node's entry also
              keeps its template once abstracted.  Both pointer tables
              (nodes, and the bits seen) take this shape. *)
-          val pointer_table = {hint = SmtReplayImport.pointer_bucket 64,
-            initial = 31, ceiling = 4093}
+          val pointer_table = {hint = SmtReplayImport.pointer_code 64,
+            initial = 31, plateau = 4093}
           val nodes = SmtPointerTable.new pointer_table
           val atom_ids = ref (Redblackmap.mkDict Term.compare)
           (* Keyed by the operator's and the operand's identities. *)
           val application_ids = SmtPointerTable.new
-            {hint = fn modulus => fn (operator, operand) =>
-               (31 * operator + operand) mod modulus,
-             initial = 31, ceiling = Array.maxLen}
+            {hint = fn (operator, operand) =>
+               Word.+ (Word.* (0w31, Word.fromInt operator),
+                       Word.fromInt operand),
+             initial = 31, plateau = Array.maxLen}
           fun same_application ((operator, operand), (operator', operand')) =
             operator = operator' andalso operand = operand'
           val next_structural_id = ref 0
@@ -6595,13 +7246,6 @@ local
           (observed_inst substitutions template_theorem) end
       fun schematic_bvite_words () =
         let
-          fun is_holsmt_xor term =
-            let
-              val (operator, arguments) = boolSyntax.strip_comb term
-              val {Thy, Name, ...} = Term.dest_thy_const operator
-            in Thy = "HolSmt" andalso Name = "xor" andalso
-               List.length arguments = 2 end
-            handle Feedback.HOL_ERR _ => false
           val boolean_template = target
           fun fp_projection_conversion term =
             (SmtFpGraph.convert_word_projection term
@@ -6633,6 +7277,11 @@ local
           val first_blast =
             SmtWordGraph.normalize_with_node_conversion
               node_conversion boolean_template
+            handle failure as Feedback.HOL_ERR error =>
+              (if SmtResource.is_limit error andalso
+                  Feedback.top_function_of error = "word-graph-input"
+               then word_input_refusal := SOME failure else ();
+               raise failure)
           val first_residue = boolSyntax.rhs (Thm.concl first_blast)
           (* Words left after the first pass get a second one.  A residue
              without them is already Boolean, and the circuit below treats
@@ -6725,33 +7374,90 @@ local
             (fn ((_, definition), body) =>
               boolSyntax.mk_imp (definition, body))
             circuit_root definitions
-          val circuit_theorem = HolSatLib.SAT_PROVE circuit_goal
-            handle HolSatLib.SAT_cex _ =>
-              raise ERR "bv_poly_norm" "Boolean circuit is not valid"
-          val instantiated_circuit = observed_inst (!circuit_substitutions)
-            circuit_theorem
-          fun discharge ((term, _), (index, theorem)) =
+          (* HolSat proves that the reported assignment falsifies the
+             circuit. A contradictory antecedent cannot supply a model. *)
+          fun exact_model witness =
             let
-              val definition_theorem =
-                if is_holsmt_xor term then
-                  Conv.REWR_CONV HolSmtTheory.xor_def term
-                else Thm.REFL term
-            in (index + 1, Thm.MP theorem definition_theorem) end
-          val (_, residue_theorem) = List.foldl discharge
-            (0, instantiated_circuit) definitions
-          val generalized_theorem = Thm.EQ_MP (Thm.SYM blasted)
-            residue_theorem
-          in generalized_theorem end
+              val conclusion = Thm.concl witness
+              fun denies denied =
+                let val goal = boolSyntax.dest_neg denied in
+                  Portable.pointer_eq (goal, circuit_goal) orelse
+                  Term.aconv goal circuit_goal
+                end
+              fun consistent [] _ = true
+                | consistent (term :: rest) signs =
+                    if boolSyntax.Teq term then consistent rest signs
+                    else if boolSyntax.is_conj term then
+                      let val (left, right) = boolSyntax.dest_conj term in
+                        consistent (left :: right :: rest) signs
+                      end
+                    else
+                      let
+                        val positive = not (boolSyntax.is_neg term)
+                        val variable = if positive then term
+                          else boolSyntax.dest_neg term
+                      in
+                        Term.is_var variable andalso
+                        (case Redblackmap.peek (signs, variable) of
+                           SOME sign => sign = positive andalso
+                             consistent rest signs
+                         | NONE => consistent rest
+                             (Redblackmap.insert (signs, variable, positive)))
+                      end
+            in
+              clean_closed witness andalso
+              (case Lib.total boolSyntax.dest_imp conclusion of
+                 SOME (assignment, denied) => denies denied andalso
+                   consistent [assignment] (Redblackmap.mkDict Term.compare)
+               | NONE => denies conclusion)
+            end
+            handle Feedback.HOL_ERR _ => false
+          (* Both lists are in reverse creation order. Each definition
+             has one substitution with the same residue object. The
+             remaining residues are the leaves, interned by Term.compare. *)
+          fun leaves [] _ collected = collected
+            | leaves ({redex = _, residue} :: rest) pending collected =
+                case pending of
+                  (term, _) :: more =>
+                    if Portable.pointer_eq (term, residue) then
+                      leaves rest more collected
+                    else leaves rest pending (residue :: collected)
+                | [] => leaves rest [] (residue :: collected)
+          val result = SmtWordGraph.Proved (HolSatLib.SAT_PROVE circuit_goal)
+            handle HolSatLib.SAT_cex witness =>
+              if clean_closed blasted andalso exact_model witness andalso
+                 SmtWordGraph.independent_leaves
+                   (leaves (!circuit_substitutions) (!circuit_definitions) [])
+              then SmtWordGraph.Refuted
+              else raise ERR "bv_poly_norm" "Boolean circuit is not valid"
+          in
+            case result of
+              SmtWordGraph.Refuted => SmtWordGraph.Refuted
+            | SmtWordGraph.Proved circuit_theorem =>
+                let
+                  val instantiated_circuit =
+                    observed_inst (!circuit_substitutions) circuit_theorem
+                  fun discharge ((term, _), (index, theorem)) =
+                    let
+                      val definition_theorem =
+                        if is_holsmt_xor term then
+                          Conv.REWR_CONV HolSmtTheory.xor_def term
+                        else Thm.REFL term
+                    in (index + 1, Thm.MP theorem definition_theorem) end
+                  val (_, residue_theorem) = List.foldl discharge
+                    (0, instantiated_circuit) definitions
+                in SmtWordGraph.Proved
+                  (Thm.EQ_MP (Thm.SYM blasted) residue_theorem) end
+          end
           fun circuit_path () =
             (profile_event "CPC(bvite_words:circuit)"; legacy ())
           fun compact_path () =
             (profile_event "CPC(bvite_words:compact)";
-             SmtWordGraph.prove_with_node_conversion
+             decline_rejected_word_input ();
+             SmtWordGraph.prove_with_node_conversion_outcome
               (fn term => fp_projection_conversion term
-                handle Conv.UNCHANGED =>
-                  if is_holsmt_xor term then
-                    Conv.REWR_CONV HolSmtTheory.xor_def term
-                  else raise Conv.UNCHANGED) boolean_template
+                handle Conv.UNCHANGED => xor_conversion term)
+              boolean_template
             handle HolSatLib.SAT_cex _ =>
               raise ERR "bv_poly_norm" "Boolean circuit is not valid"
                  | HolSatLib.SAT_satisfiable _ =>
@@ -6876,17 +7582,26 @@ local
             [HolSmtTheory.xor_def] target
             handle Conv.UNCHANGED => Thm.REFL target
           val residue = boolSyntax.rhs (Thm.concl normalized)
-          val residue_theorem = Library.replay_BBLAST_PROVE residue
+          (* The checked blastLib counterexample evaluates the residue
+             after applying the countermodel to its variables. *)
+          val result =
+            SmtWordGraph.Proved (Library.replay_BBLAST_PROVE residue)
+            handle HolSatLib.SAT_cex evaluation =>
+              if boolSyntax.Feq (boolSyntax.rhs (Thm.concl evaluation)) andalso
+                 clean_closed normalized andalso clean_closed evaluation
+              then SmtWordGraph.Refuted
+              else raise ERR "bv_poly_norm"
+                "Boolean-normalized target is not valid"
         in
-          Thm.EQ_MP (Thm.SYM normalized) residue_theorem
+          case result of
+            SmtWordGraph.Refuted => SmtWordGraph.Refuted
+          | SmtWordGraph.Proved theorem => SmtWordGraph.Proved
+              (Thm.EQ_MP (Thm.SYM normalized) theorem)
         end
         handle HolSatLib.SAT_cex _ =>
           raise ERR "bv_poly_norm" "Boolean-normalized target is not valid"
       fun graph_normalization () =
-        SmtWordGraph.prove_with_node_conversion
-          (simpLib.SIMP_CONV
-            (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
-            [wordsTheory.word_compare_def]) target
+        graph_proof SmtWordGraph.prove_with_node_conversion
         handle HolSatLib.SAT_cex _ =>
           raise ERR "bv_poly_norm" "graph-normalized residue is not valid"
              | HolSatLib.SAT_satisfiable _ =>
@@ -6921,7 +7636,7 @@ local
          non-ring subterms denote, so replace each of them by a fresh
          variable and normalise the ring skeleton algebraically.  This
          avoids bit-blasting wide multiplications. *)
-      fun schematic_word_ring () =
+      val ring_template = Susp.delay (fn () =>
         let
           val (left, right) = boolSyntax.dest_eq target
           fun is_ring_operation term =
@@ -6971,6 +7686,13 @@ local
           val _ = SmtResource.check_nodes "bv_poly_norm"
             SmtResource.dag_nodes_up_to
             SmtResource.max_skeleton_replay_dag_nodes template
+        in Portable.PASS (template, !atoms) end
+        handle error as Feedback.HOL_ERR _ => Portable.FAIL error)
+      fun schematic_word_ring () =
+        let
+          val (template, atoms) = case Susp.force ring_template of
+              Portable.PASS pair => pair
+            | Portable.FAIL error => raise error
           val normalized = SmtResource.with_resource_step_time
               "BitVector" "word-ring-schema" wordsLib.WORD_ARITH_CONV template
             handle Conv.UNCHANGED =>
@@ -6981,15 +7703,13 @@ local
             raise ERR "bv_poly_norm" "word ring sides normalise differently"
           val substitutions = List.map
             (fn (term, variable) => {redex = variable, residue = term})
-            (!atoms)
+            atoms
         in Thm.INST substitutions (Drule.EQT_ELIM normalized) end
-      fun bitblast_equality_circuit () =
+      (* Abstract the nonconstant bits of singleton word operands.
+         Index the whole target immediately for equality, but index only
+         the left operand until the operand_bits rung admits the shape. *)
+      fun abstract_operand_bits {index_target, operands} =
         let
-          val (word_equality, bits) = boolSyntax.dest_eq target
-          val (left, right) = boolSyntax.dest_eq word_equality
-          val _ = wordsSyntax.is_word_type (Term.type_of left) andalso
-                  boolSyntax.is_conj bits orelse
-            raise ERR "bv_poly_norm" "not a bitblasted word equality"
           val index = SmtResource.new_bounded_term_index
             SmtResource.max_bv_replay_term_nodes
           fun identity term =
@@ -6997,7 +7717,7 @@ local
               SOME id => id
             | NONE => raise ERR "bv_poly_norm"
                 "bitblast operand indexing exhausted its source budget"
-          val _ = identity target
+          val _ = if index_target then ignore (identity target) else ()
           val atoms = ref (Redblackmap.mkDict Int.compare :
             (int, Term.term * Term.term) Redblackmap.dict)
           val seen = ref (Redblackmap.mkDict Int.compare)
@@ -7022,39 +7742,84 @@ local
                        (collect (Term.rator term); collect (Term.rand term))
                      else ())
             end
-          val _ = collect left
-          val _ = collect right
-          val memo = ref (Redblackmap.mkDict Int.compare)
-          fun abstract term =
-            let val id = identity term in
-              case Redblackmap.peek (!atoms, id) of
-                SOME (_, variable) => variable
-              | NONE =>
-                  case Redblackmap.peek (!memo, id) of
-                    SOME result => result
+          val _ = List.app collect operands
+          val atoms = !atoms
+          fun all_variable_atoms () =
+            Redblackmap.foldl (fn (_, (term, _), all_variables) =>
+              all_variables andalso Term.is_var term) true atoms
+          fun substitutions () =
+            List.map (fn (_, (term, variable)) =>
+              {redex = variable, residue = term}) (Redblackmap.listItems atoms)
+          fun abstraction () =
+            let
+              val memo = ref (Redblackmap.mkDict Int.compare)
+              (* The gates of a word recovered by mk_bbterm may still
+                 contain HolSmt$xor outside the abstracted bits. *)
+              val has_xor = ref false
+              fun abstract term =
+                let val id = identity term in
+                  case Redblackmap.peek (atoms, id) of
+                    SOME (_, variable) => variable
                   | NONE =>
-                      let
-                        val result =
-                          if Term.is_comb term then Term.mk_comb
-                            (abstract (Term.rator term),
-                             abstract (Term.rand term))
-                          else if Term.is_abs term then
-                            raise ERR "bv_poly_norm"
-                              "binder in bitblast equality circuit"
-                          else term
-                        val _ = memo := Redblackmap.insert
-                          (!memo, id, result)
-                      in result end
-            end
+                      case Redblackmap.peek (!memo, id) of
+                        SOME result => result
+                      | NONE =>
+                          let
+                            val _ = if is_holsmt_xor term then has_xor := true
+                              else ()
+                            val result =
+                              if Term.is_comb term then Term.mk_comb
+                                (abstract (Term.rator term),
+                                 abstract (Term.rand term))
+                              else if Term.is_abs term then
+                                raise ERR "bv_poly_norm"
+                                  "binder in bitblast equality circuit"
+                              else term
+                            val _ = memo := Redblackmap.insert
+                              (!memo, id, result)
+                          in result end
+                end
+              val schematic = abstract target
+            in {schematic = schematic, xor = !has_xor} end
+        in
+          {abstraction = abstraction, substitutions = substitutions,
+           all_variable_atoms = all_variable_atoms}
+        end
+      fun bitblast_equality_circuit () =
+        let
+          val (word_equality, bits) = boolSyntax.dest_eq target
+          val (left, right) = boolSyntax.dest_eq word_equality
+          val _ = wordsSyntax.is_word_type (Term.type_of left) andalso
+                  boolSyntax.is_conj bits orelse
+            raise ERR "bv_poly_norm" "not a bitblasted word equality"
           (* The bit values are arbitrary.  Prove only their constructor
              equation, then restore the shared carry circuits by kernel INST. *)
-          val schematic = abstract target
-          val theorem = SmtWordGraph.prove schematic
-          val substitutions = List.map
-            (fn (_, (term, variable)) => {redex = variable, residue = term})
-            (Redblackmap.listItems (!atoms))
-        in Thm.INST substitutions theorem end
+          val {abstraction, substitutions, all_variable_atoms} =
+            abstract_operand_bits
+              {index_target = true, operands = [left, right]}
+          val {schematic, xor} = abstraction ()
+          val result =
+            if xor then
+              SmtWordGraph.prove_with_node_conversion_outcome xor_conversion
+                schematic
+            else SmtWordGraph.prove_outcome schematic
+        in
+          case result of
+            SmtWordGraph.Proved theorem =>
+              SmtWordGraph.Proved (Thm.INST (substitutions ()) theorem)
+          | SmtWordGraph.Refuted =>
+              (* The structural index merges equal source variables, and
+                 abstract replaces all their occurrences. Restoring such
+                 atoms is a renaming. Other residues can constrain the
+                 schematic variables' values. *)
+              if all_variable_atoms ()
+              then SmtWordGraph.Refuted
+              else raise ERR "bv_poly_norm"
+                "bitblast equality circuit is not valid"
+        end
         handle HolSatLib.SAT_cex _ =>
+          raise ERR "bv_poly_norm" "bitblast equality circuit is not valid"
+             | HolSatLib.SAT_satisfiable _ =>
           raise ERR "bv_poly_norm" "bitblast equality circuit is not valid"
       fun word_arithmetic () = wordsLib.WORD_ARITH_PROVE target
         handle HolSatLib.SAT_cex _ =>
@@ -7070,85 +7835,167 @@ local
              bossLib.EVAL_TAC))
         end
       fun diagnosed_graph () = graph_normalization ()
-      (* Products and divisions take the circuit before
-         schematic_bvite_words, which blasts each of their bits separately;
-         extractions only after it declines.  A bit-blast step's right side
-         is mk_bbterm's word: a variable, a literal, or concatenations of
-         singletons if b then 1w else 0w.  Other shapes skip the rung
-         before its profile timers. *)
+      (* Products, divisions, sums, negations and shifts take the circuit
+         before schematic_bvite_words, which blasts each of their bits
+         separately; extractions only after it declines.  A bit-blast
+         step's right side is mk_bbterm's word: a variable, a literal, or
+         concatenations of singletons if b then 1w else 0w.  cvc5 keeps
+         the constants in its gates (and b false, say), so each bit of a
+         product's, division's, sum's, negation's or shift's circuit is a
+         gate, never a bare selector or a constant, and their right side
+         is a singleton or a concatenation (is_circuit): with a variable
+         or a literal there, as in x <<~ 0w = x, they skip the rung.
+         Other shapes skip it too, all before its profile timers. *)
       fun is_blasted word =
         Term.is_var word orelse wordsSyntax.is_word_literal word orelse
         is_singleton word orelse
         (wordsSyntax.is_word_concat word andalso
          let val (high, low) = wordsSyntax.dest_word_concat word
          in is_blasted high andalso is_blasted low end)
-      fun word_circuit is_shape () =
+      fun is_circuit word =
+        is_singleton word orelse
+        (wordsSyntax.is_word_concat word andalso is_blasted word)
+      fun word_circuit is_shape is_right () =
         let val (left, right) = boolSyntax.dest_eq target
         in
-          if is_shape left andalso is_blasted right then
+          if is_shape left andalso is_right right then
             profile "CPC(rung:word/poly_norm_word_circuit)"
               word_circuit_equation target
           else raise ERR "bv_poly_norm" "not a word circuit of this shape"
         end
-    in
-      traced "bitblast_equality_circuit" bitblast_equality_circuit ()
+      fun schematic_circuit () =
+        outcome_rung "schematic_bvite_words"
+          (profile "CPC(rung:word/poly_norm_schematic_bvite_words)"
+            schematic_bvite_words) ()
+      (* Try the circuit over variables for the operand bits. These bits
+         can be dependent in the source, so a schematic countermodel
+         only declines this rung. *)
+      fun operand_bits () =
+        let
+          val (left, right) = boolSyntax.dest_eq target
+          val _ = not (boolSyntax.is_eq left) andalso
+            (Term.type_of right = Type.bool orelse is_blasted right)
+            orelse raise ERR "bv_poly_norm" "not a bit-blast step"
+          val {abstraction, substitutions, all_variable_atoms} =
+            abstract_operand_bits {index_target = false, operands = [left]}
+          val _ = not (all_variable_atoms ()) orelse
+            raise ERR "bv_poly_norm" "no operand circuit bits"
+          val {schematic, ...} = abstraction ()
+        in
+          case #2 (bv_poly_norm_rungs Operand_schematic_rungs schematic) of
+            SmtWordGraph.Proved theorem => Thm.INST (substitutions ()) theorem
+          | SmtWordGraph.Refuted =>
+              raise ERR "bv_poly_norm" "operand circuit schematic is not valid"
+        end
+      fun trailing () =
+      rung "word_circuit"
+        (word_circuit wordsSyntax.is_word_extract is_blasted) ()
       handle Feedback.HOL_ERR _ =>
-      traced "schematic_one_bit"
-        (profile "CPC(rung:word/poly_norm_schematic_one_bit)"
-          schematic_one_bit) ()
+      rung "operand_bits" (profile "CPC(rung:word/poly_norm_operand_bits)"
+        operand_bits) ()
       handle Feedback.HOL_ERR _ =>
-      traced "schematic_word_constructors"
-        (profile "CPC(rung:word/poly_norm_schematic_word_constructors)"
-          schematic_word_constructors) ()
-      handle Feedback.HOL_ERR _ =>
-      traced "schematic_bvite"
-        (profile "CPC(rung:word/poly_norm_schematic_bvite)"
-          schematic_bvite) ()
-      handle Feedback.HOL_ERR _ =>
-      traced "schematic_word_ring"
-        (profile "CPC(rung:word/poly_norm_schematic_word_ring)"
-          schematic_word_ring) ()
-      handle Feedback.HOL_ERR _ =>
-      traced "word_circuit" (word_circuit (fn word =>
-        wordsSyntax.is_word_mul word orelse is_division word)) ()
-      handle Feedback.HOL_ERR _ =>
-      traced "schematic_bvite_words"
-        (profile "CPC(rung:word/poly_norm_schematic_bvite_words)"
-          schematic_bvite_words) ()
-      handle Feedback.HOL_ERR _ =>
-      traced "word_circuit" (word_circuit wordsSyntax.is_word_extract) ()
-      handle Feedback.HOL_ERR _ =>
-      traced "schematic_bvcomp"
+      rung "schematic_bvcomp"
         (profile "CPC(rung:word/poly_norm_schematic_bvcomp)"
           schematic_bvcomp) ()
       handle Feedback.HOL_ERR _ =>
-      traced "graph" (profile "CPC(rung:word/poly_norm_graph)"
+      rung "graph" (profile "CPC(rung:word/poly_norm_graph)"
         diagnosed_graph) ()
       handle Feedback.HOL_ERR _ =>
-      traced "boolean_word"
+      outcome_rung "boolean_word"
         (profile "CPC(rung:word/poly_norm_boolean_word)"
           boolean_word_normalization) ()
       handle Feedback.HOL_ERR _ =>
-      traced "bitblast_equivalence"
+      rung "bitblast_equivalence"
         (profile "CPC(rung:word/bitblast_equivalence)"
           bitblast_equivalence) ()
       handle Feedback.HOL_ERR _ =>
-      traced "arith" (profile "CPC(rung:word/poly_norm_arith)"
+      rung "arith" (profile "CPC(rung:word/poly_norm_arith)"
         word_arithmetic) ()
       handle Feedback.HOL_ERR _ =>
-      traced "boolean_cases"
+      rung "boolean_cases"
         (profile "CPC(rung:word/poly_norm_boolean_cases)"
           boolean_cases) ()
       handle Feedback.HOL_ERR _ =>
-        profile "CPC(rung:word/poly_norm_full_simp)" Tactical.TAC_PROOF
+      ("full_simp", SmtWordGraph.Proved
+        (profile "CPC(rung:word/poly_norm_full_simp)" Tactical.TAC_PROOF
           (([], target),
-          Tactical.THEN
-            (bossLib.FULL_SIMP_TAC
-               (simpLib.++ (simpLib.++ (simpLib.++
-                 (bossLib.list_ss, boolSimps.COND_elim_ss), wordsLib.WORD_ss),
-                wordsLib.WORD_BIT_EQ_ss)) [boolTheory.EQ_SYM_EQ],
-             tautLib.TAUT_TAC))
+           Tactical.THEN
+             (bossLib.FULL_SIMP_TAC
+                (simpLib.++ (simpLib.++ (simpLib.++
+                  (bossLib.list_ss, boolSimps.COND_elim_ss), wordsLib.WORD_ss),
+                 wordsLib.WORD_BIT_EQ_ss)) [boolTheory.EQ_SYM_EQ],
+              tautLib.TAUT_TAC))))
+      fun word_bvite () =
+        rung "schematic_bvite"
+          (profile "CPC(rung:word/poly_norm_schematic_bvite)"
+            schematic_bvite) ()
+      fun word_ring () =
+        rung "schematic_word_ring"
+          (profile "CPC(rung:word/poly_norm_schematic_word_ring)"
+            schematic_word_ring) ()
+      fun circuit () =
+        rung "word_circuit" (word_circuit (fn word =>
+          wordsSyntax.is_word_mul word orelse is_division word orelse
+          wordsSyntax.is_word_add word orelse
+          wordsSyntax.is_word_2comp word orelse is_shift word) is_circuit) ()
+      fun first_word () =
+        SOME (circuit ())
+        handle Feedback.HOL_ERR _ =>
+          (SOME (schematic_circuit ()) handle Feedback.HOL_ERR _ => NONE)
+      fun retry [] fallback = fallback ()
+        | retry (rung :: rest) fallback =
+            rung () handle Feedback.HOL_ERR _ => retry rest fallback
+      (* Keep both tree methods available after the word methods decline. *)
+      fun after_tree [] =
+            (case first_word () of SOME result => result | NONE => trailing ())
+        | after_tree postponed =
+            (case (first_word () handle Conv.UNCHANGED =>
+                     SOME (retry postponed (fn () => raise Conv.UNCHANGED))) of
+               SOME result => result
+             | NONE => retry postponed trailing)
+      fun ring_case postponed =
+        case Susp.force ring_template of
+          Portable.PASS (template, _) =>
+            if shared_below template then after_tree (postponed @ [word_ring])
+            else (word_ring ()
+                  handle Feedback.HOL_ERR _ => after_tree postponed)
+        | Portable.FAIL _ =>
+            word_ring () handle Feedback.HOL_ERR _ => after_tree postponed
+      fun tree_cases () =
+        let
+          val defer =
+            case Lib.total boolSyntax.dest_eq target of
+              SOME (left, _) =>
+                if boolSyntax.is_cond left then target_shared () else false
+            | NONE => false
+        in
+          if defer then ring_case [word_bvite]
+          else (word_bvite () handle Feedback.HOL_ERR _ => ring_case [])
+        end
+      fun whole_ladder () =
+      outcome_rung "bitblast_equality_circuit" bitblast_equality_circuit ()
+      handle Feedback.HOL_ERR _ =>
+      outcome_rung "schematic_one_bit"
+        (profile "CPC(rung:word/poly_norm_schematic_one_bit)"
+          schematic_one_bit) ()
+      handle Feedback.HOL_ERR _ =>
+      rung "schematic_word_constructors"
+        (profile "CPC(rung:word/poly_norm_schematic_word_constructors)"
+          schematic_word_constructors) ()
+      handle Feedback.HOL_ERR _ =>
+      tree_cases ()
+    in
+      case rungs of
+        Operand_schematic_rungs => schematic_circuit ()
+      | Whole_ladder => whole_ladder ()
     end
+
+  fun replay_bv_poly_norm args =
+    case bv_poly_norm_rungs Whole_ladder
+        (expect_one_arg "bv_poly_norm" args) of
+      (_, SmtWordGraph.Proved theorem) => theorem
+    | (name, SmtWordGraph.Refuted) =>
+        raise ERR "bv_poly_norm" (name ^ " refuted the target")
 
   fun replay_bv_bitwise_slicing args =
     let
@@ -7208,10 +8055,11 @@ local
       (* A nullary constructor's body may itself be a conjunction. *)
       val cases = Drule.CONJ_LIST (List.length constructors)
         (Thm.ASSUME right)
+      val accept_left = Tactic.MATCH_ACCEPT_TAC (Thm.ASSUME left)
       val forward = Thm.DISCH left
         (Drule.LIST_CONJ (List.map
           (fn branch => Tactical.TAC_PROOF (([left], Thm.concl branch),
-            Tactic.MATCH_ACCEPT_TAC (Thm.ASSUME left))) cases))
+            accept_left)) cases))
       val backward = Thm.DISCH right
         (Tactical.TAC_PROOF (([right], left),
           Tactical.THEN
@@ -7622,9 +8470,12 @@ local
 
   (* Prove a shared Boolean circuit without expanding its unfolded tree.
      Every internal node receives a Tseitin variable; instantiation followed
-     by reflexivity discharges the exact defining equations. *)
-  fun prove_boolean_dag_tautology_with_leaf_conversion_using
-      chunk_depth prover stops leaf_conversion label goal =
+     by reflexivity discharges the exact defining equations.  A [Budgeted]
+     proof refuses past the direct SAT definition count and the bit-blast
+     step time, so its caller's next procedure runs; an [Unbudgeted] one is
+     a last attempt. *)
+  fun prove_boolean_dag_tautology_within
+      budget chunk_depth prover stops leaf_conversion label goal =
     let
       val bucket_count = boolean_dag_bucket_count
       fun bucket_index term = boolean_dag_term_hash 4 term
@@ -7642,9 +8493,11 @@ local
       val template =
         if List.null definitions then root
         else boolSyntax.mk_imp (definition_term, root)
-      val _ = List.length definitions <= 1200 orelse
+      val _ = budget = SmtResource.Unbudgeted orelse
+        List.length definitions <= 1200 orelse
         raise ERR "circuit" "Boolean circuit exceeds the direct SAT limit"
-      val law = SmtResource.with_bitblast_step_time label prover template
+      val law = SmtResource.with_step_budget budget "FloatingPoint" label
+        prover template
       val theorem = observed_inst substitutions law
       val result =
         if List.null definitions then theorem
@@ -7702,6 +8555,11 @@ local
       val exact = Thm.EQ_MP (align (Thm.concl result) goal) result
     in exact end
 
+  fun prove_boolean_dag_tautology_with_leaf_conversion_using
+      chunk_depth prover stops leaf_conversion label goal =
+    prove_boolean_dag_tautology_within SmtResource.Budgeted
+      chunk_depth prover stops leaf_conversion label goal
+
   fun prove_boolean_dag_tautology_with_leaf_conversion
       stops leaf_conversion label goal =
     prove_boolean_dag_tautology_with_leaf_conversion_using
@@ -7717,6 +8575,14 @@ local
 
   fun prove_boolean_dag_tautology label goal =
     prove_boolean_dag_tautology_stopping [] label goal
+
+  (* TRANS's last attempt at a logically neutral premise: the shared
+     circuit's SAT proof, unbounded.  A countermodel is a refusal. *)
+  fun propositional_circuit_proof goal =
+    prove_boolean_dag_tautology_within SmtResource.Unbudgeted NONE
+      HolSatLib.SAT_PROVE [] (fn _ => NONE) "cpc-trans-propositional" goal
+    handle HolSatLib.SAT_cex _ =>
+      raise ERR "trans" "premise is not a propositional tautology"
 
   fun xor_graph_tautology target =
     let
@@ -8855,8 +9721,7 @@ local
       val target = boolSyntax.list_mk_conj
         (case List.map Thm.concl prems of [] => [boolSyntax.T] | terms => terms)
     in
-      optional_fastpath
-        (Library.require_fastpath "CPC eq_resolve arithmetic preflight")
+      Library.optional_fastpath "CPC eq_resolve arithmetic preflight"
         target worker prems
     end
 
@@ -9556,7 +10421,7 @@ local
       val target =
         case conclusion of SOME target => target | NONE => omitted_target ()
     in
-      prove_from_prems SmtArrayProve.array_prove prems target
+      prove_from_prems SmtArrayProve.array_steered prems target
     end
 
   (* Conditional laws of the ite rewrites, specialised once *)
@@ -9686,7 +10551,7 @@ local
            (fn () => raise Conv.UNCHANGED))
     in convert end
 
-  fun normalize_fp_word_data sources node_conversion term =
+  fun normalize_fp_word_data_using retained sources node_conversion term =
     (* These CPC callbacks decline variables already. With no choice data,
        retain the original term adapter and its structural law memoization.
        A small DAG can still have an enormous unfolded word circuit: use
@@ -9701,9 +10566,11 @@ local
           SmtResource.max_bitblast_term_nodes term) then
       SmtWordGraph.normalize_with_node_conversion_stopping
         sources node_conversion term
-    else SmtWordGraph.normalize_retaining_sources_with_node_conversion
-      sources (fn node => node_conversion node
+    else retained sources (fn node => node_conversion node
         handle SmtFpGraph.Declined _ => raise Conv.UNCHANGED) term
+
+  val normalize_fp_word_data = normalize_fp_word_data_using
+    SmtWordGraph.normalize_retaining_sources_with_node_conversion
 
   fun admitted_source_alpha admitted left right =
     if admitted left andalso admitted right then
@@ -11122,7 +11989,24 @@ local
                    | Feedback.HOL_ERR _ => continuation ()
 
   exception FpBindingCounterexample
-  fun replay_trust_admitted_mode candidate_validation
+  fun bounded_fp_word_circuit replay =
+    replay SmtWordGraph.normalize_retaining_sources_with_node_conversion ()
+
+  fun steering_fp_word_circuit replay =
+    replay SmtWordGraph.normalize_retaining_sources_with_steering_import ()
+
+  (* The retry can now reach a checked counterexample or a no-progress
+     result beyond the import limit. Keep the bounded refusal in either
+     case without changing the existing small-circuit path. *)
+  fun retry_fp_word_circuit replay =
+    steering_fp_word_circuit replay
+    handle HolSatLib.SAT_satisfiable _ =>
+             raise ERR "trust" "FP word circuit is not valid"
+         | Conv.UNCHANGED =>
+             raise ERR "trust" "FP word circuit made no progress"
+
+  fun replay_trust_admitted_mode_using word_circuit native_bag
+      candidate_validation
       admit allow_defer force_fp state prems args =
     SmtSeqProve.with_admission_errors (fn () =>
     let
@@ -11184,7 +12068,7 @@ local
             profile "CPC(rung:trust/rdiv_zero_irrelevant)"
               irrelevant_zero_rewrite ()
         end
-      fun replay_set_direct () =
+      fun replay_set_direct budget =
         let
           val context =
             HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
@@ -11248,44 +12132,54 @@ local
                 Tactical.TAC_PROOF ((context, target),
                   bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) []))
               card_lower_bound
-          val thm = SmtResource.with_resource_step_time "Set" "contextual"
-            (fn () =>
-              (List.app (SmtResource.check_nodes "trust"
-                 SmtResource.term_nodes_up_to
-                 SmtResource.max_bitblast_term_nodes) (target :: context);
-               contextual ())) ()
+          val limit = SmtResource.max_bitblast_term_nodes
+          fun budgeted () =
+            if List.exists (fn term =>
+                SmtResource.term_nodes_up_to limit term > limit)
+                (target :: context) then NONE
+            else SOME (contextual ())
+          fun resumed () =
+            if List.exists (fn premise => Term.aconv premise target) context
+            then Thm.ASSUME target
+            else contextual ()
+          val proof =
+            case budget of
+              SmtResource.Unbudgeted => SOME (resumed ())
+            | SmtResource.Budgeted =>
+                Option.join (SmtResource.try_resource_step_time
+                  "Set" "contextual" budgeted ())
         in
-          List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-            thm prems
+          Option.map (fn thm =>
+            List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
+              thm prems) proof
         end
       fun replay_set () =
-        SmtResource.or_else
-          replay_set_direct
-          (fn () => SmtArrayProve.array_prove target)
+        SmtResource.budget_ladder replay_set_direct
+          [SmtArrayProve.array_rung target]
       fun unsupported_set () =
         raise ERR "trust"
           ("unsupported CPC Set step: rule=trust; theory=set; " ^
            "conclusion=" ^ Library.term_to_string target)
-      fun replay_bag () =
-        SmtBagProve.bag_prove_with_admission admit arith_prove target
-      fun prove_scoped_bag () =
-        SmtResource.or_else
-          (fn () =>
-            let
-              val context =
-                HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-                List.map Thm.concl prems
-              val thm = SmtBagProve.bag_contextual_prove_with_admission
-                admit context target
-            in
-              List.foldl
-                (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-                thm prems
-            end)
-          (fn () =>
-            raise ERR "trust"
-              ("unsupported CPC Bag step: rule=trust; theory=bag; " ^
-               "conclusion=" ^ Library.term_to_string target))
+      fun replay_bag budget =
+        SmtBagProve.bag_rung admit arith_prove target budget
+      fun prove_scoped_bag budget =
+        let
+          val context =
+              HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
+              List.map Thm.concl prems
+          val rung = if native_bag then
+              SmtBagProve.bag_contextual_rung_with_source_retry arith_prove
+            else SmtBagProve.bag_contextual_rung
+          val theorem = rung admit context target budget
+        in
+          Option.map (fn thm => List.foldl
+            (fn (premise, proved) => Drule.PROVE_HYP premise proved) thm prems)
+            theorem
+        end
+        handle Feedback.HOL_ERR _ =>
+          raise ERR "trust"
+            ("unsupported CPC Bag step: rule=trust; theory=bag; " ^
+             "conclusion=" ^ Library.term_to_string target)
       fun replay_fp () =
         SmtFpProve.fp_prove_with_decompositions_and_arith
           arith_prove [] target
@@ -11494,7 +12388,7 @@ local
           raise ERR "trust" "FP/word bridge residue is not valid"
              | Conv.UNCHANGED =>
           raise ERR "trust" "FP/word bridge made no progress"
-      fun replay_fp_word_circuit () =
+      fun replay_fp_word_circuit retained () =
         let
           fun fp_source term =
             let val {Thy, Tyop, ...} =
@@ -11559,7 +12453,7 @@ local
                 in SmtSkeletonProve.anchor_left term
                   (if Portable.pointer_eq (schema,term) then law
                    else observed_inst substitutions law) end
-          val normalized = normalize_fp_word_data (!sources)
+          val normalized = normalize_fp_word_data_using retained (!sources)
             convert_node target
           val residue = boolSyntax.rhs (Thm.concl normalized)
           fun canonical_fact source =
@@ -12453,11 +13347,10 @@ local
             HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
             List.map Thm.concl prems
           val thm =
-            SmtResource.or_else
-              (fn () => SmtSeqProve.seq_prove_with_admission admit target)
-              (fn () =>
-                SmtSeqProve.seq_contextual_prove_with_admission
-                  admit context target)
+            SmtResource.budget_ladder
+              (fn budget => SmtSeqProve.seq_rung admit budget target)
+              [fn budget =>
+                SmtSeqProve.contextual_rung admit budget context target]
         in
           List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
             thm prems
@@ -12485,11 +13378,10 @@ local
       fun bag_context () =
         List.exists SmtBagProve.has_native_bag_encoding
           (target :: context_terms ())
-      fun fp_term_dag root =
-        Lib.can (HolKernel.find_term (fn term =>
-          Term.is_const term andalso
-          let val {Thy, ...} = Term.dest_thy_const term
-          in Thy = "smtfloat" orelse Thy = "binary_ieee" end)) root
+      val fp_term_dag = SmtResource.exists_subterm (fn term =>
+        Term.is_const term andalso
+        let val {Thy, ...} = Term.dest_thy_const term
+        in Thy = "smtfloat" orelse Thy = "binary_ieee" end)
       fun fp_context () =
         List.exists fp_term_dag (target :: context_terms ())
       fun has_private_fp_marker root =
@@ -12651,7 +13543,7 @@ local
       else if force_fp andalso word_equality_target () then
         next_fp
           (fn () => profile "CPC(rung:trust/fp-word-circuit)"
-            replay_fp_word_circuit ())
+            word_circuit replay_fp_word_circuit)
           (fn () => profile "CPC(rung:trust/fp_deferred)"
             deferred_fp_trust ())
       else if force_fp orelse fp_term_dag target then
@@ -12746,10 +13638,9 @@ local
       else if string_context () then
         profile "CPC(rung:trust/string)" replay_string ()
       else if bag_context () then
-        SmtResource.or_else
-          (fn () => profile "CPC(rung:trust/bag)" replay_bag ())
-          (fn () => profile "CPC(rung:trust/bag_context)"
-            prove_scoped_bag ())
+        SmtResource.budget_ladder
+          (profile "CPC(rung:trust/bag)" replay_bag)
+          [profile "CPC(rung:trust/bag_context)" prove_scoped_bag]
       else if set_context () then
         SmtResource.or_else
           (fn () => profile "CPC(rung:trust/set)" replay_set ())
@@ -12763,10 +13654,13 @@ local
           (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
     end)
 
-  fun replay_trust_admitted admit force_fp state prems args =
-    replay_trust_admitted_mode false admit (not force_fp) force_fp
-      state prems args
-  fun replay_trust force_fp state prems args = replay_trust_admitted
+  val replay_trust_admitted_mode =
+    replay_trust_admitted_mode_using bounded_fp_word_circuit false
+
+  fun replay_trust_admitted native_bag admit force_fp state prems args =
+    replay_trust_admitted_mode_using bounded_fp_word_circuit native_bag
+      false admit (not force_fp) force_fp state prems args
+  fun replay_trust force_fp state prems args = replay_trust_admitted false
     (SmtDatatypeProve.default_admission ()) force_fp state prems args
 
   fun replay_ite_eq args =
@@ -18668,9 +19562,9 @@ local
                SmtSeqProve.seq_contextual_prove_with_admission
                  admit context target))
         else
-          (SmtResource.or_else
-             (fn () => SmtStringProve.string_rewrite_prove target)
-             (fn () => SmtStringProve.string_contextual_prove context target))
+          SmtResource.budget_ladder
+            (SmtStringProve.string_rewrite_rung target)
+            [SmtStringProve.string_contextual_rung context target]
     in
       List.foldl
         (fn (premise, proved) => Drule.PROVE_HYP premise proved)
@@ -20709,7 +21603,7 @@ local
          "; conclusion=" ^ conclusion_text)
     end
 
-  fun replay_step_admitted datatype_admit record_scope strong_canon state
+  fun replay_step_admitted native_bag datatype_admit record_scope strong_canon state
       (step : step) =
     (* Keep Seq admission failures opaque to every enclosing HOL_ERR rung.
        A graph invocation owns the outer scope when this worker is nested. *)
@@ -22089,45 +22983,51 @@ local
                        SOME result => result
                      | NONE =>
                     let
+                      (* Keep all existing fallbacks ahead of the retry. *)
+                      fun bounded_canonical direct_error =
+                        (replay_canonical_trans_using
+                           (bounded_propositional_proof
+                              SmtResource.budget_breached)
+                           strong_canon premise_steps
+                         handle Feedback.HOL_ERR canonical_error =>
+                           ((let
+                               val shared =
+                                 replay_shared_trans_result premise_steps
+                             in
+                               (result_theorem shared,
+                                result_provenance shared)
+                             end)
+                            handle Feedback.HOL_ERR shared_error =>
+                              (canonical_trans (),
+                               UnavailableProvenance
+                                 ("trans exact endpoint unavailable; " ^
+                                  "direct: " ^
+                                  Feedback.message_of direct_error ^
+                                  "; canonical: " ^
+                                  Feedback.message_of canonical_error ^
+                                  "; shared: " ^
+                                  Feedback.message_of shared_error ^
+                                  "; premises: " ^
+                                  String.concatWith "; "
+                                    (List.map (fn premise =>
+                                      Library.term_to_string
+                                        (Thm.concl
+                                          (step_theorem premise)) ^
+                                      " [" ^ provenance_shape
+                                        (step_provenance premise) ^ "]")
+                                      premise_steps)))))
                       val (theorem, provenance) =
-                        (trans_phase "direct" (fn () =>
-                           replay_trans_with_provenance premise_steps)
-                         handle Feedback.HOL_ERR direct_error =>
-                           let
-                             val canonical =
-                               replay_canonical_trans_with_provenance
-                                 strong_canon
-                                 premise_steps
-                           in
-                             canonical
-                           end
-                           handle Feedback.HOL_ERR canonical_error =>
-                             ((let
-                                 val shared =
-                                   replay_shared_trans_result premise_steps
-                               in
-                                 (result_theorem shared,
-                                  result_provenance shared)
-                               end)
-                              handle Feedback.HOL_ERR shared_error =>
-                                (canonical_trans (),
-                                 UnavailableProvenance
-                                   ("trans exact endpoint unavailable; " ^
-                                    "direct: " ^
-                                    Feedback.message_of direct_error ^
-                                    "; canonical: " ^
-                                    Feedback.message_of canonical_error ^
-                                    "; shared: " ^
-                                    Feedback.message_of shared_error ^
-                                    "; premises: " ^
-                                    String.concatWith "; "
-                                      (List.map (fn premise =>
-                                        Library.term_to_string
-                                          (Thm.concl
-                                            (step_theorem premise)) ^
-                                        " [" ^ provenance_shape
-                                          (step_provenance premise) ^ "]")
-                                        premise_steps)))))
+                        trans_phase "direct" (fn () =>
+                          replay_trans_with_provenance premise_steps)
+                        handle Feedback.HOL_ERR direct_error =>
+                          SmtResource.steering_rung_keep_error
+                            (fn () => case SmtResource.current_budget () of
+                               SmtResource.Budgeted =>
+                                 bounded_canonical direct_error
+                             | SmtResource.Unbudgeted =>
+                                 replay_canonical_trans_using
+                                   propositional_circuit_proof strong_canon
+                                   premise_steps)
                     in trans_phase "result" (fn () =>
                       exact_result provenance theorem) end)
                     )
@@ -22472,7 +23372,8 @@ local
            | HIteFalseCond => opaque ( replay_ite_false_cond args)
            | HIteNegBranch => opaque ( replay_ite_neg_branch args prems)
            | HTrust => opaque
-               (replay_trust_admitted datatype_admit false state prems args)
+               (replay_trust_admitted native_bag datatype_admit
+                  false state prems args)
            | HIteEq => opaque ( replay_ite_eq args)
            | HIteElim1 => opaque ( replay_ite_elim1 prems)
            | HIteElim2 => opaque ( replay_ite_elim2 prems)
@@ -22747,7 +23648,7 @@ local
 
   (* All legacy/default entries retain the original opaque scope result. *)
   fun replay_step_with_scope_boundary record_scope strong_canon state step =
-    replay_step_admitted (SmtDatatypeProve.default_admission ())
+    replay_step_admitted true (SmtDatatypeProve.default_admission ())
       record_scope strong_canon state step
 
   fun replay_step strong_canon state step =
@@ -23091,7 +23992,7 @@ local
      assumption while the HOL goal retains its surface form.  Discharge only
      hypotheses that follow from the original replay context; this is a
      checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps (asl, g, thm) =
+  fun remove_extra_hyps retry (asl, g, thm) =
     let
       val context = boolSyntax.mk_neg g :: asl
       val expected = HOLset.addList (Term.empty_tmset, context)
@@ -23246,14 +24147,16 @@ local
       fun remove_hyp (hyp, result) =
         Drule.PROVE_HYP (prove_hyp hyp) result
         handle Feedback.HOL_ERR holerr =>
-          raise ERR "remove_extra_hyps"
+          (case retry hyp result of
+             SOME theorem => theorem
+           | NONE => raise ERR "remove_extra_hyps"
             ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
              "bridges; hypothesis=" ^ Library.term_to_string hyp ^
              "; attempted=[canonical assumption, array-set echo, " ^
              "FP special values, " ^
              "floor/ceiling negation, datatype normalization, conditional " ^
              "arithmetic]; " ^
-             "underlying=" ^ Feedback.message_of holerr)
+             "underlying=" ^ Feedback.message_of holerr))
     in
       HOLset.foldl remove_hyp thm bad_hyps
     end
@@ -23299,7 +24202,8 @@ local
 
 in
 
-  val remove_hyps_for_test = remove_extra_hyps
+  fun no_fp_word_import_retry _ _ = NONE
+  val remove_hyps_for_test = remove_extra_hyps no_fp_word_import_retry
   val next_fp_for_test = next_fp
 
   val prove_boolean_circuit =
@@ -24148,7 +25052,7 @@ in
             SmtFpGraph.lower_atom_domain hypothesis
         | NONE => false
       val operation_costs = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_bucket 4, initial = 7, ceiling = 4093}
+        {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
       (* Cache subterms by identity, while counting each argument occurrence
          towards the unfolded cost used to order bridges. *)
       fun cost term =
@@ -24386,6 +25290,7 @@ in
       val _ = trace_checked (fn () =>
         "hypotheses=" ^ Int.toString (HOLset.numItems extra))
       val dependency_memo = ref (Redblackmap.mkDict Term.compare)
+      val limited = ref Term.empty_tmset
       fun prove_exact_hyp proof result =
         let
           val conclusion = Thm.concl proof
@@ -24445,6 +25350,23 @@ in
               val _ = dependency_memo :=
                 Redblackmap.insert (!dependency_memo, target, proof)
             in proof end
+      fun replay_checked word_circuit hypothesis =
+        let
+          val proof = replay_trust_admitted_mode_using word_circuit false false
+            (SmtDatatypeProve.default_admission ())
+            false false state [] [hypothesis]
+          val _ = HOLset.member (Thm.hypset proof, hypothesis) andalso
+            raise ERR "discharge_later_checked_steps"
+              "checked trust replay deferred the hypothesis again"
+        in proof end
+      fun record_import_limit hypothesis replay =
+        let
+          fun record error =
+            (limited := HOLset.add (!limited,hypothesis); raise error)
+        in
+          SmtResource.scoped_rung record
+            (fn () => steering_fp_word_circuit replay) SmtResource.Budgeted
+        end
       fun discharge (hypothesis, result) = (SmtResource.within_cpu_time
         SmtResource.max_hypothesis_entailment_time (fn () =>
         let
@@ -24454,15 +25376,8 @@ in
              Int.toString (SmtResource.dag_nodes_up_to 1025 hypothesis)))
           val _ = trace_checked (fn () =>
             "shape=" ^ shallow_shape 3 hypothesis)
-          fun replay_checked () =
-            let
-              val proof = replay_trust_admitted_mode false
-                (SmtDatatypeProve.default_admission ())
-                false false state [] [hypothesis]
-              val _ = HOLset.member (Thm.hypset proof, hypothesis) andalso
-                raise ERR "discharge_later_checked_steps"
-                  "checked trust replay deferred the hypothesis again"
-            in proof end
+          fun replay () =
+            replay_checked (record_import_limit hypothesis) hypothesis
           fun checked_proof () =
             let
               val large =
@@ -24470,14 +25385,14 @@ in
                 not (Option.isSome
                   (SmtReplayImport.bounded_raw_size 256 hypothesis))
             in if large then
-              replay_checked ()
+              replay ()
             else
               (SmtResource.or_else
                  (fn () => cached_thm state hypothesis)
                  (fn () =>
                    SmtResource.or_else
                      (fn () => dependency_proof Term.empty_tmset hypothesis)
-                     replay_checked))
+                     replay))
             end
           fun checked_generalization () =
             let
@@ -24512,8 +25427,26 @@ in
                  (trace_checked (fn () =>
                     "deferred: " ^ Feedback.message_of holerr);
                   result)
+      (* Give the ordinary context bridges their original chance to prove
+         this obligation before enlarging the retained word import. *)
+      fun retry hypothesis result =
+        if HOLset.member (!limited,hypothesis) then
+          (SOME (SmtResource.within_cpu_time
+            SmtResource.max_hypothesis_entailment_time (fn () =>
+              let
+                fun unbounded replay =
+                  SmtResource.scoped_rung (fn error => raise error)
+                    (fn () => retry_fp_word_circuit replay)
+                    SmtResource.Unbudgeted
+                val proof = replay_checked unbounded hypothesis
+              in prove_exact_hyp proof result end) ())
+           handle Feedback.HOL_ERR _ => NONE
+                | Timeout.TIMEOUT _ => NONE)
+        else NONE
+      val discharged = HOLset.foldl discharge theorem extra
     in
-      HOLset.foldl discharge theorem extra
+      (discharged,
+       if HOLset.isEmpty (!limited) then no_fp_word_import_retry else retry)
     end
 
   (* The legacy receiver needs the same dynamic isolation as graph workers.
@@ -24577,10 +25510,11 @@ in
       val _ = trace_check "unbound private markers reconstructed"
       val thm = profile "CPC(check:private_constants)"
         (instantiate_cpc_private_constants state allowed) thm
-      val thm = profile "CPC(check:discharge_later_checked_steps)"
+      val (thm,retry) = profile "CPC(check:discharge_later_checked_steps)"
         (discharge_later_checked_steps state allowed) thm
       val _ = trace_check "checked hypotheses discharged"
-      val thm = profile "CPC(check:remove_extra_hyps)" remove_extra_hyps
+      val thm = profile "CPC(check:remove_extra_hyps)"
+        (remove_extra_hyps retry)
         (asl, g, thm)
       val _ = trace_check "extra hypotheses removed"
       val _ = profile "CPC(check:hypotheses)" HOLset.isSubset
@@ -24649,7 +25583,7 @@ in
         (fn (id,{term,provenance},state) => cache_step state id
           "graph-local-premise" (exact_result provenance (Thm.ASSUME term)))
         initial (#premises step,premises)
-      val (state,theorem) = replay_step_admitted admit NONE
+      val (state,theorem) = replay_step_admitted false admit NONE
         (strong_cpc_canon_conv definitions) state step
     in (theorem,step_located (find_step "graph_bounded_worker" state (#id step)))
     end
@@ -24665,7 +25599,7 @@ in
           "graph-local-premise" (exact_result provenance (Thm.ASSUME term)))
         initial (#premises step,premises)
       val produced_scope = ref (NONE : replay_result option)
-      val (state,theorem) = replay_step_admitted admit
+      val (state,theorem) = replay_step_admitted false admit
         (SOME produced_scope) (strong_cpc_canon_conv definitions) state step
       val saved = find_step "graph_bounded_worker_with_clause" state (#id step)
       val actual_result = case !produced_scope of NONE => #result saved
@@ -24690,7 +25624,13 @@ in
       val _ = if #replay_handler (#rule step) = HTrust then () else
         raise ERR "graph_bounded_force_worker" "expected registered TRUST"
       val state = initial_state definitions (List.map #term premises)
-      val theorem = replay_trust true state
+      fun run replay =
+        SmtResource.steering_rung_keep_error (fn () =>
+          case SmtResource.current_budget () of
+            SmtResource.Budgeted => steering_fp_word_circuit replay
+          | SmtResource.Unbudgeted => retry_fp_word_circuit replay)
+      val theorem = replay_trust_admitted_mode_using run false false
+        (SmtDatatypeProve.default_admission ()) false true state
         (List.map (Thm.ASSUME o #term) premises) (List.map #term (#args step))
     in (theorem,{term = Thm.concl theorem,
       provenance = AtomicProvenance}) end
@@ -24728,7 +25668,9 @@ in
         cache_stats = #cache_stats initial,
         thm_cache = List.foldl (fn (proof, cache) =>
           Net.insert (Thm.concl proof, {thm = proof}) cache) Net.empty proofs}
-    in discharge_later_checked_steps state (#asserted_hyps state) theorem end
+    in
+      #1 (discharge_later_checked_steps state (#asserted_hyps state) theorem)
+    end
 
   fun replay_root_with_definitions_for_test definitions proof =
     CPC_ProofParser.with_cpc_fp_private_proof proof (fn () =>

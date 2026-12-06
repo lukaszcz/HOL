@@ -26,17 +26,106 @@ struct
 
   (* A simplification prover that deals with function (i.e., array) updates
      when the indices are integer or word literals. *)
-  val simp_prove_update =
+  val (simp_prove_update, retry_prove_update) =
   let
     val word_type = wordsSyntax.mk_word_type Type.alpha
     val x = Term.mk_var ("x", word_type)
     val y = Term.mk_var ("y", word_type)
     val pat = boolSyntax.mk_eq (x, y)
+    val simps = simpLib.&& (simpLib.++
+      (intSimps.int_ss, simpLib.std_conv_ss {name = "word_EQ_CONV",
+        pats = [pat], conv = wordsLib.word_EQ_CONV}),
+      [combinTheory.UPDATE_def, boolTheory.EQ_SYM_EQ])
+    val prove = simpLib.SIMP_PROVE simps []
+    val simplify = simpLib.SIMP_CONV simps []
+
+    (* Use the legacy simpset on each one-store read over the bare array,
+       then instantiate that checked conversion at the actual tail. The
+       keys are distinct literals and the values are opaque variables, so
+       the legacy simplifier has no additional update or value rewrites.
+       Hits and duplicate keys keep the original simplification, which
+       can use APPLY_UPDATE_THM or UPDATE_EQ. *)
+    fun has_three_stores array =
+      combinSyntax.is_update_comb array andalso
+      combinSyntax.is_update_comb (Term.rand array) andalso
+      combinSyntax.is_update_comb (Term.rand (Term.rand array))
+
+    fun canonical_literal term =
+      if not (intSyntax.is_int_literal term) then NONE
+      else
+        let val value = intSyntax.int_of_term term in
+          if Term.term_eq term (intSyntax.term_of_int value) then SOME value
+          else NONE
+        end
+
+    fun read_miss reads updates =
+      let
+        val (base, query) = Term.dest_comb reads
+        val (array, index) = Term.dest_comb updates
+      in
+        if not (Term.is_var base andalso has_three_stores array andalso
+                Term.type_of reads = intSyntax.int_ty) then NONE
+        else
+          case canonical_literal query of
+            NONE => NONE
+          | SOME key =>
+              if not (Term.term_eq index query) then NONE else
+              let
+                fun collect tail seen reversed =
+                  if not (combinSyntax.is_update_comb tail) then
+                    if Term.term_eq tail base then SOME (List.rev reversed)
+                    else NONE
+                  else
+                    let val ((index, value), rest) =
+                      combinSyntax.dest_update_comb tail
+                    in
+                      if not (Term.is_var value) then NONE
+                      else case canonical_literal index of
+                        NONE => NONE
+                      | SOME written =>
+                          if Arbint.compare (written, key) = EQUAL orelse
+                             HOLset.member (seen, written) then NONE
+                          else collect rest (HOLset.add (seen, written))
+                            ((index, value, rest) :: reversed)
+                    end
+                fun peel ((index, value, rest), theorem) =
+                  let
+                    val updated = Term.mk_comb
+                      (combinSyntax.mk_update (index, value), base)
+                    val step = simplify (Term.mk_comb (updated, query))
+                    val instance =
+                      Thm.INST [{redex = base, residue = rest}] step
+                  in Thm.TRANS theorem instance end
+              in
+                Option.map
+                  (fn chain => List.foldl peel (Thm.REFL updates) chain)
+                  (collect array (HOLset.empty Arbint.compare) [])
+              end
+      end
+
+    fun normalize target =
+      if not (boolSyntax.is_eq target) then NONE
+      else
+        let val (left,right) = boolSyntax.dest_eq target in
+          if not (Term.is_comb left andalso Term.is_comb right) then NONE
+          else case read_miss right left of
+            SOME eq => SOME (Thm.AP_THM
+              (Thm.AP_TERM (Term.rator (Term.rator target)) eq) right)
+          | NONE => Option.map (Thm.AP_TERM (Term.rator target))
+              (read_miss left right)
+        end
+    fun prove_normalized equality =
+      Thm.EQ_MP (Thm.SYM equality)
+        (prove (boolSyntax.rhs (Thm.concl equality)))
+    fun compact target =
+      Option.map prove_normalized (normalize target)
+      handle Feedback.HOL_ERR _ => NONE
+    fun retry target =
+      case compact target of
+        NONE => prove target
+      | SOME theorem => theorem
   in
-    simpLib.SIMP_PROVE (simpLib.&& (simpLib.++
-    (intSimps.int_ss, simpLib.std_conv_ss {name = "word_EQ_CONV",
-      pats = [pat], conv = wordsLib.word_EQ_CONV}),
-    [combinTheory.UPDATE_def, boolTheory.EQ_SYM_EQ])) []
+    (prove, retry)
   end
 
   (* Keep replay support indexed by the operator that occurs in the goal.
@@ -221,14 +310,16 @@ struct
     else
       unsupported t
 
-  fun array_prove_unbounded t =
+  fun array_prove_update update t =
     (* E1(c): this redundant cache keeps its pre-admission position so
        base-typed translated store conclusions remain fast and covered. *)
     array_fastpath "array(1)(update-simp)"
-      "Array UPDATE simplification" simp_prove_update t
+      "Array UPDATE simplification" update t
     handle Feedback.HOL_ERR _ => admitted_array_prove t
 
-  fun array_prove t =
+  val array_prove_unbounded = array_prove_update simp_prove_update
+
+  fun array_entry prove t =
     (* Solver preprocessing can erase every Array term from a trivial
        th-lemma conclusion.  Kernel truth/reflexivity is theory-neutral and
        bounded, so retain it before admission; only actual Array/Set work may
@@ -236,8 +327,47 @@ struct
     profile "array(0)(reflexive)" trivial_prove t
     handle Feedback.HOL_ERR _ =>
       if has_array_family t then
-        with_replay_budget "array-replay" array_prove_unbounded t
+        prove t
       else
         unsupported t
+
+
+  val array_prove =
+    array_entry (with_replay_budget "array-replay" array_prove_unbounded)
+
+  local
+    val label = "array-replay"
+    val limit = SmtResource.max_bitblast_term_nodes
+    fun budgeted t =
+      case SmtResource.try_resource_step_time "Array" label
+        (fn goal =>
+           (if SmtResource.term_nodes_up_to limit goal > limit then
+              (SmtResource.budget_breached ();
+               SmtResource.raise_limit label
+                 ("more than " ^ Int.toString limit ^ " nodes"))
+            else array_prove_unbounded goal)) t of
+        SOME theorem => theorem
+      | NONE =>
+          (SmtResource.budget_breached ();
+           SmtResource.raise_step_time_limit "Array" label
+             (SmtResource.max_step_time_for "Array"))
+    val rules = SmtSharedSimp.rules array_ss
+    (* This worker runs only in the existing unbudgeted Array retry. A
+       faster bounded attempt could displace a later checked rewrite. *)
+    val retry_update = array_prove_update retry_prove_update
+    fun compact t =
+      SmtSharedSimp.on_named_operands
+        (fn _ => profile "array(named)" retry_update)
+        (fn context => SmtSharedSimp.on_normal_form rules context
+          (fn _ => retry_update)) [] t
+    fun routed t = array_entry (fn goal =>
+      case SmtResource.current_budget () of
+        SmtResource.Budgeted => budgeted goal
+      | SmtResource.Unbudgeted => compact goal) t
+  in
+    fun array_rung t = SmtResource.budget_rung (fn () => routed t)
+    fun array_steered t =
+      SmtResource.steering_rung_keep_error (fn () => routed t)
+  end
 
 end
