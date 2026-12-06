@@ -9,6 +9,10 @@ sig
 
   val has_seq_type : Term.term -> bool
 
+  (* Checked normalization of closed solver operations to literal values. *)
+  val ground_regex_replace_conv : Conv.conv
+  val ground_last_indexof_conv : Conv.conv
+
   val concat_length_prove : Term.term -> Thm.thm
   val unit_empty_prove : Term.term -> Thm.thm
   val access_prove : Term.term -> Thm.thm

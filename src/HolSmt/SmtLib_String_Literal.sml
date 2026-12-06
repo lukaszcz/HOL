@@ -36,15 +36,6 @@ struct
         (what ^ " 0x" ^ hex_num value ^
          " is above the SMT-LIB maximum 0x2ffff")
 
-  fun escape_text text start stop =
-    String.substring (text, start, stop - start)
-
-  fun out_of_range text start stop value =
-    raise InvalidStringLiteral
-      ("Unicode escape '" ^ escape_text text start stop ^
-       "' denotes code point 0x" ^ hex_string value ^
-       ", above the SMT-LIB maximum 0x2ffff")
-
   fun invalid_utf8 pos detail =
     raise InvalidStringLiteral
       ("invalid UTF-8 at byte " ^ Int.toString pos ^ ": " ^ detail)
@@ -196,7 +187,9 @@ struct
         else
           case String.sub (text, pos) of
             #"}" =>
-              if 1 <= digits andalso digits <= 5 then
+              (* The braced escape grammar ends at U+2FFFF. A spelling
+                 outside the grammar is ordinary literal text. *)
+              if 1 <= digits andalso value <= max_code_point then
                 SOME (value, pos + 1)
               else
                 NONE
@@ -236,11 +229,7 @@ struct
       else
         case unicode_escape pos of
           NONE => loop (pos + 1) (Char.ord #"\\" :: code_points)
-        | SOME (value, next) =>
-            if value <= max_code_point then
-              loop next (value :: code_points)
-            else
-              out_of_range text pos next value
+        | SOME (value, next) => loop next (value :: code_points)
   in
     loop 0 []
   end

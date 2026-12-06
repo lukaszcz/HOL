@@ -19,6 +19,9 @@ val hol_proof_reason =
 val generated_definition_reason =
   "generated specification or recursion artifact; replay consumes its " ^
   "public definition theorem"
+val generated_seq_reglan_reason =
+  "generated representation, case, or induction theorem for the sequence " ^
+  "regex carrier; replay uses the language membership and compute equations"
 val string_semantic_reason =
   "semantic definition or specification for Z3 proof vocabulary; replay " ^
   "consumes its derived compute or transition rules"
@@ -64,6 +67,20 @@ val non_replay_exports : exemption list =
   exempt "HolSmt" generated_definition_reason [
       "smt_seq_replace_all_aux_compute",
       "smt_seq_replace_all_aux_ind"
+    ] @
+  exempt "HolSmt" generated_seq_reglan_reason [
+      "datatype_smtseq_reglan",
+      "smtseq_reglan_11",
+      "smtseq_reglan_ABSREP",
+      "smtseq_reglan_Axiom",
+      "smtseq_reglan_CONS_def",
+      "smtseq_reglan_TY_DEF",
+      "smtseq_reglan_case_cong",
+      "smtseq_reglan_case_def",
+      "smtseq_reglan_case_eq",
+      "smtseq_reglan_induction",
+      "smtseq_reglan_nchotomy",
+      "smtseq_reglan_size_def"
     ] @
   exempt "smtstringz3" string_semantic_reason [
       "aut_accept_def",

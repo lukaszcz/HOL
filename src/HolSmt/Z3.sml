@@ -401,13 +401,14 @@ structure Z3 = struct
     end
 
   (* Z3 (Linux/Unix), SMT-LIB file format, with proofs *)
-  val Z3_SMT_Prover =
+  val z3_smt_prover =
     mk_Z3_fun "Z3_SMT_Prover"
       (fn goal =>
         let
           val original_goal = goal
           val (goal, validation) = SolverSpec.simplify
-            (SmtLib.Z3_SIMP_TAC true) goal
+            (SmtLib.Z3_CHECKED_SIMP_TAC SmtSeqProve.ground_last_indexof_conv)
+            goal
           val (translation, strings) =
             goal_to_SmtLib_with_get_proof_translation_for_version
               (configured_version ()) goal
@@ -480,7 +481,42 @@ structure Z3 = struct
             SolverSpec.complete_owned close work ()
           end)
 
-  (* Explicit finite graph path; legacy Z3_SMT_Prover above is unchanged. *)
+  (* Keep the ordinary query first. On UNKNOWN, reduce executable regex
+     replacements and ask Z3 for a certificate for the resulting query.
+     SolverSpec.simplify transports its proof to the original HOL goal. *)
+  fun retry_ground_regex_replace goal original =
+    let
+      fun ground_replace tm =
+        SmtStringProve.ground_regex_replace_conv tm
+        handle Conv.UNCHANGED => SmtSeqProve.ground_regex_replace_conv tm
+      val replace = Conv.DEPTH_CONV ground_replace
+      val bounded = SmtStringProve.with_string_budget
+        "z3-ground-regex-replace" replace
+      val rewrite = Tactical.CHANGED_TAC (Tactical.THEN
+        (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE bounded),
+         Tactic.CONV_TAC bounded))
+      val normalized =
+        SOME (SolverSpec.simplify rewrite goal)
+        handle Feedback.HOL_ERR _ => NONE
+             | Conv.UNCHANGED => NONE
+    in
+      case normalized of
+        NONE => original
+      | SOME (query, validate) =>
+          case (z3_smt_prover query handle Feedback.HOL_ERR _ => original) of
+            SolverSpec.UNSAT (SOME theorem) =>
+              SolverSpec.UNSAT (SOME (check_reconstructed_theorem
+                "Z3_SMT_Prover" (goal, validate [theorem])))
+          | _ => original
+    end
+
+  fun Z3_SMT_Prover goal =
+    case z3_smt_prover goal of
+      original as SolverSpec.UNKNOWN _ =>
+        retry_ground_regex_replace goal original
+    | result => result
+
+  (* Explicit finite graph path. *)
   fun Z3_SMT_Graph_Prover limits =
     (SmtCheckedGraph.validate limits;
      mk_Z3_fun "Z3_SMT_Graph_Prover"

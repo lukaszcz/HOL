@@ -681,7 +681,8 @@ struct
     val rewrites = if has_mul then mul_rewrites else addsub_rewrites
     (* The two-operand circuit scales exponentially in the packed width.
        Refuse standard Float32 and larger formats before expanding it. *)
-    val () = if width < 32 then () else
+    val () = if width < SmtResource.max_fp_arithmetic_circuit_width then ()
+      else
       SmtResource.raise_limit case_id "packed width is 32 or more"
     val direct_mul =
       if allow_direct_mul andalso has_mul andalso is_mul_one_shape t then

@@ -2088,7 +2088,10 @@ let
     ("verbatim malformed fixed", "\\u12xz", [92, 117, 49, 50, 120, 122]),
     ("verbatim empty braces", "\\u{}", [92, 117, 123, 125]),
     ("verbatim long braces", "\\u{000001}",
-      [92, 117, 123, 48, 48, 48, 48, 48, 49, 125])
+      [92, 117, 123, 48, 48, 48, 48, 48, 49, 125]),
+    ("verbatim out-of-range braces followed by an escape",
+      "\\u{FFFFF}\\u0041",
+      [92, 117, 123, 70, 70, 70, 70, 70, 125, 65])
   ]
   val canonical =
     "\\u{0}\\u{1f} \\u{22}#\\~\\u{7f}\\u{1f600}\\u{2ffff}"
@@ -2201,22 +2204,19 @@ in
     "raw UTF-8 SMT-LIB literal was decoded as bytes")
 end
 
-fun smtlib_string_literal_out_of_range_diagnostic () =
+fun smtlib_string_literal_out_of_range_verbatim () =
 let
-  val _ = typecheck_smtlib_text
-    "(set-logic QF_UF)\n(assert (= \"\\u{30000}\" \"\"))"
+  val state = typecheck_smtlib_text
+    ("(set-logic QF_SLIA)\n" ^
+     "(assert (= \"\\u{30000}\" \"\\u005Cu{30000}\"))")
+  val assertion = case #assertions state of
+      [assertion] => assertion
+    | _ => die "expected exactly one string-literal assertion"
+  val (left, right) = boolSyntax.dest_eq assertion
 in
-  die "out-of-range SMT-LIB string escape typechecked successfully"
+  assert (Term.aconv left right,
+    "an out-of-range braced spelling must retain its literal backslash")
 end
-handle Feedback.HOL_ERR holerr =>
-  let val msg = Feedback.message_of holerr
-  in
-    assert
-      (contains "line 2, column 12" msg andalso
-       contains "Unicode escape '\\u{30000}' denotes code point 0x30000" msg
-       andalso contains "above the SMT-LIB maximum 0x2ffff" msg,
-       "out-of-range SMT-LIB string escape diagnostic mismatch: " ^ msg)
-  end
 
 fun smtlib_indexed_char_out_of_range_diagnostic () =
 let
@@ -4471,6 +4471,50 @@ in
     "well-typed array assertion did not typecheck as Bool")
   end
 
+fun smtlib_z3_array_map_rank_success () =
+let
+  fun parse solver text =
+    typecheck_smtlib_text_with_options
+      {dict_logic = NONE, solver = SOME solver, elaborate_datatypes = false}
+      text
+  val script =
+    "(set-logic ALL)\n" ^
+    "(declare-const a (Array Int Int))\n" ^
+    "(declare-const b (Array Int Int))\n" ^
+    "(declare-fun f (Int) Int)\n" ^
+    "(assert (= (select ((_ map (+ (Int Int) Int)) a b) 5) " ^
+      "(+ (select a 5) (select b 5))))\n" ^
+    "(assert (= (select ((_ map (f (Int) Int)) a) 5) (f (select a 5))))\n" ^
+    "(assert (= (select ((_ map f) a) 5) (f (select a 5))))\n"
+  fun pointwise assertion =
+    let
+      val reduced = Conv.QCONV (Conv.DEPTH_CONV Thm.BETA_CONV) assertion
+      val (left, right) =
+        boolSyntax.dest_eq (boolSyntax.rhs (Thm.concl reduced))
+    in
+      assert (Term.aconv left right, "array map did not apply pointwise")
+    end
+  fun reject a b expected =
+    expect_hol_error_contains "array map rank mismatch" expected
+      (fn () => ignore (parse "Z3"
+        ("(set-logic ALL)\n" ^ a ^
+         "(assert (= (select ((_ map " ^ b ^ ") a) 5) 0))\n")))
+in
+  List.app pointwise (#assertions (parse "Z3" script));
+  reject "(declare-const a (Array Int Int))\n" "(- (Int) Bool)"
+    "function result sort does not match rank";
+  reject "(declare-const a (Array Int Int))\n" "(- (Real) Real)"
+    "function rank does not match Array element sorts";
+  expect_hol_error_contains "empty application inside map index"
+    "function application requires at least one argument"
+    (fn () => ignore (SmtLib_Parser.parse_script_string
+      "(set-logic ALL) (assert (= (_ map (f)) 0))"));
+  List.app pointwise (#assertions (parse "cvc5"
+    ("(set-logic HO_ALL)\n" ^
+     "(declare-const map (-> Int Int))\n" ^
+     "(assert (= (_ map (+ 1 2)) (map (+ 1 2))))\n")))
+end
+
 fun smtlib_declare_sort_parametric_success () =
 let
   val script =
@@ -6487,6 +6531,66 @@ in
   assert_builder "Z3 seq.fold_left" z3_options
     "(= (seq.fold_left fold 0 xs) 0)"
     (boolSyntax.mk_eq (listSyntax.mk_foldl (fold, zero, xs), zero));
+  let
+    fun evaluates (operator, body) =
+      let
+        val term = assertion z3_options body
+        val theorem = bossLib.EVAL term
+      in
+        assert (Term.aconv (Thm.concl theorem) (boolSyntax.mk_eq
+            (term, boolSyntax.T)),
+          operator ^ " has the wrong sequence semantics")
+      end
+  in
+    List.app evaluates [
+      ("seq.mapi",
+       "(= (seq.mapi (lambda ((i Int) (x Int)) (< i x)) -2 " ^
+       "(seq.++ (seq.unit 0) (seq.unit -1))) " ^
+       "(seq.++ (seq.unit true) (seq.unit false)))"),
+      ("seq.foldli",
+       "(= (seq.foldli (lambda ((i Int) (a Int) (x Int)) " ^
+       "(- (+ i (* 2 a)) x)) -2 9 (seq.++ (seq.unit 5) (seq.unit 7))) 14)"),
+      ("seq.fold_lefti",
+       "(= (seq.fold_lefti (lambda ((i Int) (a Int) (x Int)) " ^
+       "(- (+ i (* 2 a)) x)) -2 9 (seq.++ (seq.unit 5) (seq.unit 7))) 14)"),
+      ("seq.last_indexof",
+       "(= (seq.last_indexof (seq.++ (seq.unit 1) (seq.unit 2) " ^
+       "(seq.unit 1)) (seq.unit 1)) 2)"),
+      ("seq.last_indexof with no occurrence",
+       "(= (seq.last_indexof (seq.unit true) (seq.unit false)) -1)"),
+      ("seq.last_indexof of the empty sequence",
+       "(= (seq.last_indexof (seq.++ (seq.unit 1) (seq.unit 2)) " ^
+       "(as seq.empty (Seq Int))) 2)"),
+      ("seq.in.re",
+       "(seq.in.re (seq.unit false) (seq.to.re (seq.unit false)))"),
+      ("seq.in.re does not match arbitrary sequences",
+       "(not (seq.in.re (seq.unit false) (seq.to.re (seq.unit true))))"),
+      ("str.replace_all",
+       "(= (str.replace_all (seq.++ (seq.unit 1) (seq.unit 1) (seq.unit 1)) " ^
+       "(seq.++ (seq.unit 1) (seq.unit 1)) (seq.unit 2)) " ^
+       "(seq.++ (seq.unit 2) (seq.unit 1)))"),
+      ("str.replace_re",
+       "(= (str.replace_re (seq.++ (seq.unit 1) (seq.unit 1)) " ^
+       "(seq.to.re (seq.unit 1)) (seq.unit 2)) " ^
+       "(seq.++ (seq.unit 2) (seq.unit 1)))"),
+      ("str.replace_re with an empty match",
+       "(= (str.replace_re (seq.unit 1) " ^
+       "(seq.to.re (as seq.empty (Seq Int))) (seq.unit 2)) " ^
+       "(seq.++ (seq.unit 2) (seq.unit 1)))"),
+      ("str.replace_re_all",
+       "(= (str.replace_re_all (seq.++ (seq.unit 1) (seq.unit 1)) " ^
+       "(seq.to.re (seq.unit 1)) (seq.unit 2)) " ^
+       "(seq.++ (seq.unit 2) (seq.unit 2)))"),
+      ("str.replace_re_all ignores empty matches",
+       "(= (str.replace_re_all (seq.unit 1) " ^
+       "(seq.to.re (as seq.empty (Seq Int))) (seq.unit 2)) (seq.unit 1))")]
+  end;
+  reject cvc5_options "cvc5 str.replace_re over Seq"
+    ("(set-logic ALL)\n(declare-const xs (Seq Int))\n" ^
+     "(assert (= (str.replace_re xs (str.to_re \"x\") xs) xs))\n");
+  reject cvc5_options "cvc5 str.replace_re_all over Seq"
+    ("(set-logic ALL)\n(declare-const xs (Seq Int))\n" ^
+     "(assert (= (str.replace_re_all xs (str.to_re \"x\") xs) xs))\n");
   reject z3_options "Z3 seq.update"
     ("(set-logic ALL)\n(declare-const xs (Seq Int))\n" ^
      "(assert (= (seq.update xs 0 xs) xs))\n");
@@ -36668,6 +36772,45 @@ fun z3_direct_ground_arithmetic_unsat_success () =
        "(assert (= (** 2 3) 9))\n(check-sat)\n(get-proof)\n")
   end)
 
+fun z3_direct_string_and_sequence_normalization_success () =
+  z3_direct_if_configured (fn () =>
+  let
+    val pattern = "(re.union (str.to_re \"ab\") (str.to_re \"aba\"))"
+    fun check label text =
+      let
+        val state = parse_smtlib_state text
+        val goal = boolSyntax.mk_neg (conjunction (#assertions state))
+        val thm =
+          case Z3.Z3_SMT_Prover ([], goal) of
+            SolverSpec.UNSAT (SOME thm) => thm
+          | _ => die ("FAIL: Z3 did not prove ground " ^ label)
+      in
+        assert_no_hyps (label, thm);
+        assert_concl_alpha (label, thm, goal);
+        check_oracle_tags label thm
+      end
+    fun check_string (oper, expected) =
+      check oper
+        ("(set-logic QF_SLIA)\n(declare-const s String)\n" ^
+         "(assert (= s (" ^ oper ^ " \"ababa\" " ^ pattern ^ " \"X\")))\n" ^
+         "(assert (not (= s \"" ^ expected ^ "\")))\n(check-sat)\n")
+  in
+    List.app check_string [("str.replace_re", "Xaba"),
+                           ("str.replace_re_all", "XXa")];
+    check "str.replace_re_all over Seq Int"
+      ("(set-logic ALL)\n(declare-const s (Seq Int))\n" ^
+       "(assert (= s (str.replace_re_all " ^
+       "(seq.++ (seq.unit 1) (seq.unit 2) (seq.unit 1)) " ^
+       "(seq.to.re (seq.unit 1)) (seq.unit 3))))\n" ^
+       "(assert (not (= s (seq.++ (seq.unit 3) (seq.unit 2) " ^
+       "(seq.unit 3)))))\n(check-sat)\n");
+    check "seq.last_indexof over Seq Int"
+      ("(set-logic ALL)\n(declare-const i Int)\n" ^
+       "(assert (= i (seq.last_indexof " ^
+       "(seq.++ (seq.unit 1) (seq.unit 2) (seq.unit 1)) (seq.unit 1))))\n" ^
+       "(assert (not (= i 2)))\n(check-sat)\n")
+  end)
+
 fun z3_direct_fp_ground_replay_success () =
   z3_direct_if_configured (fn () =>
   let
@@ -42774,8 +42917,8 @@ let
       smtlib_string_literal_codec_success),
     ("smtlib_string_literal_typecheck_success",
       smtlib_string_literal_typecheck_success),
-    ("smtlib_string_literal_out_of_range_diagnostic",
-      smtlib_string_literal_out_of_range_diagnostic),
+    ("smtlib_string_literal_out_of_range_verbatim",
+      smtlib_string_literal_out_of_range_verbatim),
     ("smtlib_indexed_char_out_of_range_diagnostic",
       smtlib_indexed_char_out_of_range_diagnostic),
     ("smtlib_indexed_char_hex_index_success",
@@ -42939,6 +43082,8 @@ let
       smtlib_int_only_no_spurious_coercion_success),
     ("smtlib_array_type_mismatch_diagnostics",
       smtlib_array_type_mismatch_diagnostics),
+    ("smtlib_z3_array_map_rank_success",
+      smtlib_z3_array_map_rank_success),
     ("smtlib_declare_sort_parametric_success",
       smtlib_declare_sort_parametric_success),
     ("smtlib_declare_sort_parametric_arity_diagnostics",
@@ -44074,6 +44219,8 @@ let
       z3_direct_ground_arithmetic_sat_success),
     ("z3_direct_ground_arithmetic_unsat_success",
       z3_direct_ground_arithmetic_unsat_success),
+    ("z3_direct_string_and_sequence_normalization_success",
+      z3_direct_string_and_sequence_normalization_success),
     ("z3_direct_fp_ground_replay_success",
       z3_direct_fp_ground_replay_success),
     ("holsmt_solver_result_negative_diagnostics",

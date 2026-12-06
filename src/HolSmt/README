@@ -250,8 +250,14 @@ theories.  The coverage matrix at
 supported operator, solver, and version: Z3 4.11.2--4.15.x has array-based
 Sets and Z3-only sequence higher-order operators; cvc5 1.3.4 has native
 finite `set.*`/`bag.*` and its cvc5-only sequence operations.  In particular,
-`seq.fold_left` is unavailable on Z3 4.11.2 and available from 4.12.4 (it is
-a parser-side alias only: the printer always emits `seq.foldl`).
+`seq.fold_left` and `seq.fold_lefti` are parser aliases available from
+Z3 4.12.4. The printer emits `seq.foldl` and `seq.foldli`, respectively.
+The Z3 dialect also handles `seq.mapi`, `seq.last_indexof`, sequence regex
+conversion and membership (`seq.to.re`, `seq.in.re`), and the sequence
+overloads of `str.replace_all`, `str.replace_re`, and `str.replace_re_all`.
+Checked replay validates sequence rewrites against list and language
+semantics. Z3 4.15.8 can return an incorrect last index for some
+multi-element sequences and can report UNKNOWN for regex replacements.
 
 For compatibility with older HolSmt input, the solver-neutral reader accepts
 `set.intersect` wherever `set.inter` is available.  Both spellings build
@@ -858,9 +864,12 @@ The typecheck driver accepts an SMT-LIB input path and logic name, runs the
 `TYPECHECK_FAIL` records.  The checked Z3_TAC driver accepts the same arguments,
 converts supported `check-sat` unsat scripts into a HOL goal over the parsed
 assertions, proves it through the same `Z3.Z3_SMT_Prover` checked replay path
-used by `HolSmtLib.Z3_TAC`, and rejects unexpected oracle/axiom tags.  Raw
-query shapes outside that entry point, such as `get-model`, are reported as
-explicit `Z3_TAC_UNSUPPORTED` diagnostics.  Custom drivers can still be
+used by `HolSmtLib.Z3_TAC`, and rejects unexpected oracle/axiom tags. For
+`HO_*` source logics it reads the cvc5 higher-order syntax and checks the
+lowered query with Z3, reporting `raw_result=unavailable` for the source.
+Each `echo` response is recorded as a quoted `echo=` field in script order.
+Raw query shapes outside that entry point, such as `get-model`, are reported
+as explicit `Z3_TAC_UNSUPPORTED` diagnostics. Custom drivers can still be
 supplied with `--typecheck-command` or `--z3-tac-command`:
 
   python3 $HOLSMT_VALIDATION_DIR/tools/run_conformance_suite.py \

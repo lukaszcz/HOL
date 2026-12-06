@@ -1252,6 +1252,12 @@ local
      rather than being silently reclassified as arbitrary (Seq Char) content.
      Recursive lists stay algebraic datatypes: a datatype recursing through
      Seq is nested-recursive, which cvc5 rejects. *)
+  fun seq_reglan_element ty =
+    case Lib.total Type.dest_thy_type ty of
+      SOME {Thy = "HolSmt", Tyop = "smtseq_reglan", Args = [elem]} =>
+        SOME elem
+    | _ => NONE
+
   fun is_native_sequence_type ty =
     listSyntax.is_list_type ty andalso
     Type.compare (ty, stringSyntax.string_ty) <> EQUAL andalso
@@ -1340,6 +1346,9 @@ local
        is_native_sequence_type ty then
       "(Seq " ^ smt_sort_of_type regime tydict
         (listSyntax.dest_list_type ty) ^ ")"
+    else if Option.isSome (seq_reglan_element ty) then
+      "(RegEx (Seq " ^ smt_sort_of_type regime tydict
+        (valOf (seq_reglan_element ty)) ^ "))"
     else if is_function_type ty then
       (case regime of
          HigherOrder Standard27 =>
@@ -2056,6 +2065,21 @@ local
   val smt_seq_replace_tm = holsmt_const "smt_seq_replace"
   val smt_seq_replace_all_tm = holsmt_const "smt_seq_replace_all"
   val smt_seq_update_tm = holsmt_const "smt_seq_update"
+
+  val z3_sequence_operators = List.map (Lib.apfst holsmt_const)
+    [("smt_seq_mapi", "seq.mapi"),
+     ("smt_seq_foldli", "seq.foldli"),
+     ("smt_seq_last_indexof", "seq.last_indexof"),
+     ("smt_seq_to_re", "seq.to.re"),
+     ("smt_seq_in_re", "seq.in.re"),
+     ("smt_seq_z3_replace_all", "str.replace_all"),
+     ("smt_seq_replace_re", "str.replace_re"),
+     ("smt_seq_replace_re_all", "str.replace_re_all")]
+  val smt_seq_mapi_tm = holsmt_const "smt_seq_mapi"
+  val smt_seq_foldli_tm = holsmt_const "smt_seq_foldli"
+  val z3_sequence_heads = List.map #1 z3_sequence_operators
+  val z3_sequence_names = List.map (#Name o Term.dest_thy_const)
+    z3_sequence_heads
   val smtstr_update_tm = smtstring_const "smtstr_update"
   val smtstr_rev_tm = smtstring_const "smtstr_rev"
   val z3_seq_nth_i_tm =
@@ -2067,7 +2091,7 @@ local
     seq_lupdate_tm, seq_map_tm, seq_foldl_tm, seq_contains_tm,
     seq_suffix_tm, smt_seq_nth_tm, smt_seq_extract_tm, smt_seq_at_tm,
     smt_seq_indexof_tm, smt_seq_replace_tm, smt_seq_replace_all_tm,
-    smt_seq_update_tm]
+    smt_seq_update_tm] @ z3_sequence_heads
 
   fun collection_symbol head =
     let
@@ -2415,7 +2439,8 @@ local
       val rich_list_heads = ["IS_SUBLIST", "IS_SUFFIX"]
       val holsmt_heads =
         ["smt_seq_nth", "smt_seq_extract", "smt_seq_at", "smt_seq_indexof",
-         "smt_seq_replace", "smt_seq_replace_all", "smt_seq_update"]
+         "smt_seq_replace", "smt_seq_replace_all", "smt_seq_update"] @
+        z3_sequence_names
       fun supported is_totalized_part tm =
         case constant_name tm of
           SOME ("list", _) =>
@@ -2965,7 +2990,8 @@ local
   fun datatype_translation_excluded ty =
     same_type (ty, numSyntax.num) orelse
     same_type (ty, stringSyntax.string_ty) orelse
-    type_is_binary_ieee_float ty
+    type_is_binary_ieee_float ty orelse
+    Option.isSome (seq_reglan_element ty)
 
   fun predicate_domain_type pred =
     let
@@ -3426,7 +3452,8 @@ local
           val rich_sequence_names = ["IS_SUBLIST", "IS_SUFFIX"]
           val holsmt_sequence_names =
             ["smt_seq_nth", "smt_seq_extract", "smt_seq_at", "smt_seq_indexof",
-             "smt_seq_replace", "smt_seq_replace_all", "smt_seq_update"]
+             "smt_seq_replace", "smt_seq_replace_all", "smt_seq_update"] @
+            z3_sequence_names
           val set_names =
             ["INSERT", "DELETE", "UNION", "INTER", "DIFF", "COMPL", "SUBSET",
              "EMPTY", "UNIV", "SING", "CARD"]
@@ -3442,7 +3469,8 @@ local
             thy_const_named "bool" ["IN"] tm
           fun is_native_bag_const tm = thy_const_named "bag" bag_names tm
           val sequences = (#sequence_emission state) () andalso
-            (subterm_types is_native_sequence_type orelse
+            (subterm_types (fn ty => is_native_sequence_type ty orelse
+               Option.isSome (seq_reglan_element ty)) orelse
              List.exists (fn tm =>
                let val head = head_of tm in
                  is_native_sequence_const head andalso
@@ -4334,6 +4362,13 @@ local
           translate_type regime (tydict, listSyntax.dest_list_type ty)
       in
         (tydict, (decls, "(Seq " ^ element_sort ^ ")"))
+      end
+    else if Option.isSome (seq_reglan_element ty) then
+      let
+        val (tydict, (decls, element_sort)) =
+          translate_type regime (tydict, valOf (seq_reglan_element ty))
+      in
+        (tydict, (decls, "(RegEx (Seq " ^ element_sort ^ "))"))
       end
     else if is_function_type ty then
       (case regime of
@@ -5228,6 +5263,36 @@ local
         fun emit name args =
           let val (acc, (decls, names)) = translate_args args
           in (acc, (decls, sexpr name names)) end
+        (* Z3's indexed operators expect a multi-domain array. HOL callbacks
+           can be curried values, so eta-expand whichever arguments do not
+           already have an explicit binder. *)
+        fun emit_indexed name arity args =
+          case args of
+            function :: rest =>
+              let
+                fun collect 0 vars body = (List.rev vars, body)
+                  | collect n vars body =
+                      (case carrier_strip_abs body of
+                         (v :: vs, body) =>
+                           collect (n - 1) (v :: vars)
+                             (carrier_list_mk_abs (vs, body))
+                       | _ =>
+                           let
+                             val v = carrier_genvar
+                               (#1 (metadata_dom_rng (carrier_type_of body)))
+                           in collect (n - 1) (v :: vars)
+                             (carrier_list_mk_comb (body, [v])) end)
+                val (vars, body) = collect arity [] function
+                val (acc, (function_decls, function_name)) =
+                  emit_binder {head = "lambda", nest_errors = false} acc
+                    vars body
+                val (acc, (rest_decls, rest_names)) =
+                  translate_args_from acc rest
+              in
+                (acc, (function_decls @ rest_decls,
+                  sexpr name (function_name :: rest_names)))
+              end
+          | [] => raise ERR "native_sequence_builtin" "missing callback"
         fun emit_foldl args =
           case args of
             function :: rest =>
@@ -5315,6 +5380,10 @@ local
                rands
              else if carrier_same_const rator seq_foldl_tm then emit_foldl
                rands
+             else if carrier_same_const rator smt_seq_mapi_tm then
+               emit_indexed "seq.mapi" 2 rands
+             else if carrier_same_const rator smt_seq_foldli_tm then
+               emit_indexed "seq.foldli" 3 rands
              else if carrier_same_const rator seq_contains_tm then
                emit "seq.contains" rands
              else if carrier_same_const rator smt_seq_nth_tm then emit
@@ -5331,8 +5400,11 @@ local
                emit "seq.replace_all" rands
              else if carrier_same_const rator smt_seq_update_tm then
                emit "seq.update" rands
-             else raise ERR "native_sequence_builtin"
-               "unsupported native sequence term")))
+             else case List.find (carrier_same_const rator o #1)
+                         z3_sequence_operators of
+               SOME (_, name) => emit name rands
+             | NONE => raise ERR "native_sequence_builtin"
+                 "unsupported native sequence term")))
       end
     fun native_set_builtin (rator, rands) =
       if carrier_same_const rator intSyntax.int_injection orelse
@@ -6695,7 +6767,9 @@ local
       fun sequence_ho current =
         case optional (fn () => strip_comb current) of
           SOME (head,_) => same_const head seq_map_tm orelse
-            same_const head seq_foldl_tm
+            same_const head seq_foldl_tm orelse
+            same_const head smt_seq_mapi_tm orelse
+            same_const head smt_seq_foldli_tm
         | NONE => false
       fun partial_ranked head arguments = is_const head andalso
         let val (theory,name) = constant_name head in
@@ -9054,6 +9128,12 @@ in
     versions = z3_seq_ho_versions
   }
 
+  val _ = List.app (fn (head, name) =>
+    register_operator_availability {
+      hol_head = head, operator = name, solver = "Z3",
+      versions = z3_seq_ho_versions
+    }) z3_sequence_operators
+
   val NUM_TO_INT_CONV = NUM_TO_INT_CONV
   val NUM_BINDERS_TO_INT_CONV = NUM_BINDERS_TO_INT_CONV
   val NUM_ARGS_TO_INT_CONV = NUM_ARGS_TO_INT_CONV
@@ -9629,7 +9709,7 @@ end
   (* Explicit terminating postorder/revisit traversal.  Every admitted
      expansion is checked at the same boundary, and its RHS is recursively
      normalized before the parent is retried. *)
-  fun z3_assertion_roundtrip_conv_with prove tm =
+  fun z3_assertion_conv normalize_leaf prove tm =
   let
     fun changed theorem =
       let val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
@@ -9666,7 +9746,7 @@ end
           | SOME theorem => Lib.snd (boolSyntax.dest_eq (Thm.concl theorem))
         val root =
           case recognize_z3_roundtrip_expansion current of
-            NONE => NONE
+            NONE => normalize_leaf current
           | SOME admitted =>
               let
                 val old_measure = z3_roundtrip_measure current
@@ -9705,19 +9785,72 @@ end
     case normalize tm of NONE => Thm.REFL tm | SOME theorem => theorem
   end
 
-  val z3_assertion_roundtrip_total_conv =
-    z3_assertion_roundtrip_conv_with prove_z3_roundtrip_expansion
+  local
+    val commutativity = smtfloatTheory.smtfp_add_RNE_comm
+    val (_, equation) = boolSyntax.dest_imp (Thm.concl commutativity)
+    val (source, _) = boolSyntax.dest_eq equation
+    val add = smtfloat_const "smtfp_add"
+    val rne = smtfloat_const "RNE"
+    val last_indexof = holsmt_const "smt_seq_last_indexof"
+    val width_limit =
+      Arbnum.fromInt SmtResource.max_fp_arithmetic_circuit_width
 
-  val Z3_ASSERTION_TO_SMT_TAC =
-    Tactical.THEN
-      (Tactic.RULE_ASSUM_TAC
-        (Conv.CONV_RULE z3_assertion_roundtrip_total_conv),
-       Tactic.CONV_TAC z3_assertion_roundtrip_total_conv)
+    fun wide tm =
+      case Lib.total (smtfp_format o Term.type_of) tm of
+        SOME (exponent, significand) =>
+          Arbnum.compare (Arbnum.+ (exponent, significand), width_limit)
+            <> LESS
+      | NONE => false
 
-  fun Z3_SIMP_TAC simp_let =
-    Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
-  val z3_assertion_roundtrip_conv_with_for_test =
-    z3_assertion_roundtrip_conv_with
+    (* For formats whose symbolic arithmetic is outside the replay circuit
+       bound, canonicalize RNE addition before Z3 bit-blasts it. The law
+       concerns SMT values, including NaN and signed zero. *)
+    fun normalize_checked_leaf compute_last_index tm =
+      case boolSyntax.strip_comb tm of
+        (head, [rounding, left, right]) =>
+          if Term.same_const head add andalso
+             Term.aconv rounding rne andalso
+             wide tm andalso Term.compare (left, right) = GREATER
+          then
+            let
+              val law = Drule.INST_TY_TERM
+                (Term.match_term source tm) commutativity
+              val (condition, _) = boolSyntax.dest_imp (Thm.concl law)
+            in
+              SOME (Thm.MP law
+                (Drule.EQT_ELIM (computeLib.EVAL_CONV condition)))
+            end
+          else NONE
+      | (head, [_, _]) =>
+          (* Some Z3 rewriters compute the last index incorrectly. *)
+          if Term.same_const head last_indexof then
+            (SOME (compute_last_index tm)
+             handle Conv.UNCHANGED => NONE)
+          else NONE
+      | _ => NONE
+
+    fun assertion_to_smt convert =
+      Tactical.THEN
+        (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE convert),
+         Tactic.CONV_TAC convert)
+  in
+    val z3_assertion_roundtrip_conv_with = z3_assertion_conv (Lib.K NONE)
+    val z3_assertion_roundtrip_total_conv =
+      z3_assertion_roundtrip_conv_with prove_z3_roundtrip_expansion
+    val Z3_ASSERTION_TO_SMT_TAC =
+      assertion_to_smt z3_assertion_roundtrip_total_conv
+
+    fun Z3_SIMP_TAC simp_let =
+      Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
+
+    fun Z3_CHECKED_SIMP_TAC compute_last_index =
+      Tactical.THEN (SIMP_TAC true, assertion_to_smt
+        (z3_assertion_conv (normalize_checked_leaf compute_last_index)
+          prove_z3_roundtrip_expansion))
+
+    val z3_assertion_roundtrip_conv_with_for_test =
+      z3_assertion_roundtrip_conv_with
+  end
 
   (* Z3 replay's macro rules skip definitions of SMT builtins. *)
   val builtin_encoding = builtin_encoding
