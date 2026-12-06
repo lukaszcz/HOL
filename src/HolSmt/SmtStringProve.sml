@@ -233,6 +233,25 @@ struct
   fun ground_eval_conv t =
     computeLib.CBV_CONV ground_eval_compset t
 
+  (* Ground regex replacement can be computed without asking the solver
+     to reason about its regex replacement operators. Open operands stay
+     in the query, as do terms that the executable equations cannot reduce. *)
+  fun ground_regex_replace_conv t =
+    let val (head, args) = boolSyntax.strip_comb t in
+      case args of
+        [_, _, _] =>
+          if Term.is_const head andalso
+             (case Term.dest_thy_const head of
+                {Thy = "smtstring", Name = "smtstr_replace_re", ...} => true
+              | {Thy = "smtstring", Name = "smtstr_replace_re_all", ...} =>
+                  true
+              | _ => false) andalso List.null (Term.free_vars t) then
+            Conv.QCHANGED_CONV ground_eval_conv t
+            handle Fail _ => raise Conv.UNCHANGED
+          else raise Conv.UNCHANGED
+      | _ => raise Conv.UNCHANGED
+    end
+
   fun ground_eval_prove t =
     Drule.EQT_ELIM (ground_eval_conv t)
     handle Conv.UNCHANGED =>

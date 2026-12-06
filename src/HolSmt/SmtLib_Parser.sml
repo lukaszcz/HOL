@@ -667,6 +667,7 @@ local
       ref (mk_point_span {line = 1, column = 1, offset = 0})
 
     val pending_tokens = ref ([] : located_token list)
+    val map_rank_apps = ref (NONE : source_span list ref option)
 
     fun get_next_token () =
       case !pending_tokens of
@@ -860,8 +861,11 @@ local
           in
             if symbol_first then
               let
+                val parse_index =
+                  if first_text = "map" then parse_map_index
+                  else parse_term_from_first
                 val (indices, close_tok) =
-                  parse_until_rparen "parse_term" parse_term_from_first []
+                  parse_until_rparen "parse_term" parse_index []
                 val loc = combine_span
                   (token_loc open_tok) (token_loc close_tok)
               in
@@ -1110,13 +1114,41 @@ local
               parse_until_rparen "parse_term" parse_term_from_first []
             val loc = combine_span (token_loc open_tok) (token_loc close_tok)
             val _ =
-              if List.null args then
-                syntax_error "parse_term" loc
-                  "function application requires at least one argument"
-              else ()
+              if not (List.null args) then ()
+              else
+                case !map_rank_apps of
+                  SOME apps => apps := loc :: !apps
+                | NONE => syntax_error "parse_term" loc
+                    "function application requires at least one argument"
           in
             located loc (TermApply (head, args))
           end
+      end
+
+    (* A singleton rank domain uses [(S)], which is only a list here.
+       Recognize it structurally and keep ordinary term parsing unchanged. *)
+    and parse_map_index tok =
+      let
+        val apps = ref []
+        val index = Portable.with_flag (map_rank_apps, SOME apps)
+          parse_term_from_first tok
+        fun reject span =
+          syntax_error "parse_term" span
+            "function application requires at least one argument"
+      in
+        case !apps of
+          [] => index
+        | [span] =>
+            (case node_of index of
+               TermApply (f, [domain, _]) =>
+                 if span = loc_of domain andalso
+                    (case node_of f of
+                       TermIdentifier _ => true
+                     | TermIndexed _ => true
+                     | _ => false)
+                 then index else reject span
+             | _ => reject span)
+        | spans => reject (List.last spans)
       end
 
     fun parse_sort_list () =
@@ -4525,8 +4557,12 @@ local
                   | NONE => mismatch ()))
     end
 
-  and apply_symbol fn_name context loc (tydict, tmdict, sigdict)
-      name indices args =
+  and apply_symbol fn_name context loc env name indices args =
+    apply_symbol_using t_with_term_args_raw fn_name context loc env name
+      indices args
+
+  and apply_symbol_using read_builtin fn_name context loc
+      (tydict, tmdict, sigdict) name indices args =
     let
       val builtin =
         if #solver context = NONE then
@@ -4600,6 +4636,33 @@ local
                 if List.all (dialect_sorts_equivalent surface) rest then ()
                 else type_error fn_name context loc NONE NONE
                   (operator ^ " arguments must have the same surface sort")
+          fun require_regex_for operator sequence regex =
+            case regex of
+              ConstructorSort (_, [pattern_sort]) =>
+                require_same_surfaces operator [sequence, pattern_sort]
+            | _ => ()
+          fun require_indexed_callback operator callback domains result =
+            let
+              fun matches sort [] =
+                    Option.getOpt (Option.map (dialect_sorts_equivalent sort)
+                      result, true)
+                | matches sort (expected :: rest) =
+                    (case function_components sort of
+                       SOME (domain, range) =>
+                         Option.getOpt
+                           (Option.map (dialect_sorts_equivalent domain)
+                              expected, true) andalso matches range rest
+                     | NONE => false)
+            in
+              if matches callback domains then ()
+              else type_error fn_name context loc NONE NONE
+                (operator ^ " callback sort mismatch")
+            end
+          fun sequence_element surface =
+            case surface of
+              ConstructorSort (ty, [element]) =>
+                if listSyntax.is_list_type ty then SOME element else NONE
+            | _ => NONE
           fun require_set_args surfaces =
             (List.app (require_set name) surfaces;
              require_same_surfaces name surfaces)
@@ -4649,8 +4712,29 @@ local
                (case surfaces of first :: _ :: third :: _ =>
                   require_same_surfaces "seq.update" [first, third]
                 | _ => ())
-           | "seq.replace_all" => require_same_surfaces "seq.replace_all"
-               surfaces
+           | "seq.replace_all" => require_same_surfaces builtin surfaces
+           | "str.replace_all" => require_same_surfaces builtin surfaces
+           | "seq.last_indexof" => require_same_surfaces builtin surfaces
+           | _ => ());
+          (case (builtin, surfaces) of
+             ("seq.in.re", [sequence, regex]) =>
+               require_regex_for builtin sequence regex
+           | (operator, [sequence, regex, replacement]) =>
+               if operator = "str.replace_re" orelse
+                  operator = "str.replace_re_all" then
+                 (require_same_surfaces operator [sequence, replacement];
+                  require_regex_for operator sequence regex)
+               else if operator = "seq.mapi" then
+                 require_indexed_callback operator sequence
+                   [SOME (RigidSort intSyntax.int_ty),
+                    sequence_element replacement] NONE
+               else ()
+           | (operator, [callback, _, acc, sequence]) =>
+               if operator = "seq.foldli" orelse operator = "seq.fold_lefti"
+               then require_indexed_callback operator callback
+                 [SOME (RigidSort intSyntax.int_ty), SOME acc,
+                  sequence_element sequence] (SOME acc)
+               else ()
            | _ => ());
           case (builtin, surfaces) of
             ("select", [set_surface, actual_index]) =>
@@ -4741,6 +4825,21 @@ local
         | ("seq.map", map :: _) =>
             ConstructorSort (sort, [terminal_map_surface
               (checked_surface_sort map)])
+        | ("seq.mapi", map :: _) =>
+            let
+              val result =
+                case function_components (checked_surface_sort map) of
+                  SOME (_, residual) =>
+                    (case function_components residual of
+                       SOME (_, range) => range
+                     | NONE => RigidSort (listSyntax.dest_list_type sort))
+                | NONE => RigidSort (listSyntax.dest_list_type sort)
+            in ConstructorSort (sort, [result]) end
+        | ("seq.foldli", _ :: _ :: acc :: _) => checked_surface_sort acc
+        | ("seq.fold_lefti", _ :: _ :: acc :: _) => checked_surface_sort acc
+        | ("seq.to.re", [sequence]) =>
+            if sort = SmtLib_Theories.reglan_ty then RigidSort sort
+            else ConstructorSort (sort, [checked_surface_sort sequence])
         | ("set.singleton", element :: _) =>
             collection_result_surface (checked_surface_sort element) sort
         | ("set.comprehension", _ :: value :: _) =>
@@ -4789,7 +4888,7 @@ local
           val arg_terms = List.map checked_term args
           val arg_sorts = List.map checked_sort args
           val t =
-            t_with_term_args_raw tmdict name [] arg_terms
+            read_builtin tmdict name [] arg_terms
             handle SmtLib_Theories.ParseDecline
                 (Feedback.HOL_ERR holerr) =>
               type_error fn_name context loc NONE NONE
@@ -4809,6 +4908,21 @@ local
                val arg_sorts = List.map checked_sort args
                val _ = check_array_builtin arg_sorts
                val _ = check_surface_builtin ()
+               (* Z3 also lexes a leading minus as part of a numeric atom.
+                  Use the logic's ordinary numeral and unary-minus overloads
+                  so signed literals have the same sort as their magnitudes. *)
+               fun parse_builtin () =
+                 if #solver context <> SOME "cvc5" andalso
+                    List.null arg_terms andalso String.size name > 1 andalso
+                    String.sub (name, 0) = #"-" andalso
+                    Char.isDigit (String.sub (name, 1)) then
+                   let val magnitude = String.extract (name, 1, NONE) in
+                     (read_builtin tmdict "-" []
+                        [read_builtin tmdict magnitude [] []]
+                      handle SmtLib_Theories.ParseDecline _ =>
+                        read_builtin tmdict name [] [])
+                   end
+                 else read_builtin tmdict name [] arg_terms
                val t =
                  (case (builtin, args) of
                     ("select", [set_tm, element]) =>
@@ -4817,7 +4931,7 @@ local
                         pred_setSyntax.mk_in
                           (checked_term element, checked_term set_tm)
                       else
-                        t_with_term_args_raw tmdict name [] arg_terms
+                        read_builtin tmdict name [] arg_terms
                   | ("store", [set_tm, element, value]) =>
                       if is_set_surface (checked_surface_sort set_tm) andalso
                          #solver context <> SOME "cvc5" andalso
@@ -4830,8 +4944,8 @@ local
                         pred_setSyntax.mk_delete
                           (checked_term set_tm, checked_term element)
                       else
-                        t_with_term_args_raw tmdict name [] arg_terms
-                  | _ => t_with_term_args_raw tmdict name [] arg_terms)
+                        read_builtin tmdict name [] arg_terms
+                  | _ => parse_builtin ())
                  handle SmtLib_Theories.ParseDecline
                      (Feedback.HOL_ERR holerr) =>
                    type_error fn_name context loc NONE NONE
@@ -4865,7 +4979,7 @@ local
           val arg_terms = List.map checked_term args
           val arg_sorts = List.map checked_sort args
           val t =
-            t_with_term_args_raw tmdict name indices arg_terms
+            read_builtin tmdict name indices arg_terms
             handle SmtLib_Theories.ParseDecline
                 (Feedback.HOL_ERR holerr) =>
               type_error fn_name context loc NONE NONE
@@ -5238,6 +5352,156 @@ local
               (checked_surface_sort checked) dictionary_term
           end
 
+      fun array_map loc indices args =
+        let
+          fun reject loc message =
+            type_error "typecheck_term" context loc NONE NONE
+              ("ArraysEx map " ^ message)
+          fun bad_rank term =
+            reject (loc_of term)
+              "expects a function name or a rank (f (S ...) R)"
+          fun name_of term =
+            case node_of term of
+              TermIdentifier name => located (loc_of term) name
+            | _ => bad_rank term
+          fun sort_of term =
+            located (loc_of term)
+              (case node_of term of
+                 TermIdentifier name => SortIdentifier name
+               | TermIndexed (head, indices) =>
+                   SortIndexed (head, List.map name_of indices)
+               | TermApply (head, args as _ :: _) =>
+                   SortApply (name_of head, List.map sort_of args)
+               | _ => bad_rank term)
+          fun check_sort term =
+            #2 (typecheck_sort_and_surface context tydict (sort_of term))
+          fun function_head term =
+            case node_of term of
+              TermIdentifier name => (name, [])
+            | TermIndexed (name, indices) =>
+                (located_string_node name, List.map
+                  (fn idx => index_term_from_ast (fn () => check idx) idx)
+                  indices)
+            | _ => bad_rank term
+          val ((name, function_indices), rank) =
+            case indices of
+              [index] =>
+                (case node_of index of
+                   TermIdentifier _ => (function_head index, NONE)
+                 | TermApply (f, [domain, range]) =>
+                     (case node_of domain of
+                        TermApply (first, rest) =>
+                          (function_head f,
+                           SOME (List.map check_sort (first :: rest),
+                                 check_sort range))
+                      | _ => bad_rank index)
+                 | _ => bad_rank index)
+            | _ => reject loc "expects one function index"
+          fun array_arg term =
+            let val value = check term
+            in
+              case array_index_element context (checked_surface_sort value) of
+                SOME (index, element) => (index, element, checked_term value)
+              | NONE => reject (loc_of term) "expects Array operands"
+            end
+          val arrays = List.map array_arg args
+          val (index, _, _) =
+            case arrays of
+              first :: _ => first
+            | [] => reject loc "expects at least one Array operand"
+          fun exact (left, right) =
+            same_sort (surface_sort_type left) (surface_sort_type right)
+            andalso dialect_sorts_equivalent context left right
+          val () =
+            if List.all (fn (other, _, _) => exact (index, other)) arrays
+            then ()
+            else reject loc "operand index sorts differ"
+          val elements = List.map (fn (_, element, _) => element) arrays
+          val () =
+            case rank of
+              SOME (domain, _) =>
+                if ListPair.allEq exact (domain, elements) then ()
+                else reject loc
+                  "function rank does not match Array element sorts"
+            | NONE => ()
+          val signatures =
+            if List.null function_indices then peek_signatures (sigdict, name)
+            else NONE
+          val functions =
+            case signatures of
+              SOME entries => List.map #tm entries
+            | NONE => []
+          val operands = List.map (fn (_, _, array) => array) arrays
+          val x = Term.variant (Term.free_varsl (functions @ operands))
+            (Term.mk_var ("array_map_x", surface_sort_type index))
+          val selections =
+            List.map (fn (_, _, array) => Term.mk_comb (array, x)) arrays
+          val selected_sorts = List.map surface_sort_type elements
+          fun result_matches actual =
+            case rank of
+              SOME (_, range) => exact (range, actual)
+            | NONE => true
+          val (body, range) =
+            case signatures of
+              SOME signatures =>
+                let
+                  fun resolve signature_ =
+                    case instantiate_signature context selected_sorts elements
+                        signature_ of
+                      SOME {tm, domain_surface, range_surface, ...} =>
+                        if ListPair.allEq exact (domain_surface, elements)
+                           andalso result_matches range_surface then
+                          SOME
+                            (Term.list_mk_comb (tm, selections), range_surface)
+                        else NONE
+                    | NONE => NONE
+                in
+                  case Lib.get_first resolve signatures of
+                    SOME result => result
+                  | NONE => reject loc
+                      ("no matching rank for function '" ^ name ^ "'")
+                end
+            | NONE =>
+                let
+                  val entries =
+                    Option.getOpt (Redblackmap.peek
+                      (#metadata_index context, name), [])
+                  val fixed_boolean_rank =
+                    List.exists (fn {theory, attributes, ...} =>
+                      theory = "Core" andalso not (#overloaded attributes))
+                      entries
+                  val () =
+                    if Option.isSome rank orelse fixed_boolean_rank then ()
+                    else reject loc ("built-in '" ^ name ^
+                      "' requires an explicit function rank")
+                  val binary =
+                    List.exists (fn {attributes, ...} =>
+                      #left_associative attributes orelse
+                      #right_associative attributes orelse
+                      #chainable attributes orelse #pairwise attributes)
+                      entries
+                  val arity = List.length selections
+                  val () =
+                    if binary andalso arity > 2 then
+                      reject loc "function rank takes at most two operands"
+                    else ()
+                  val operands = ListPair.mapEq
+                    (fn (surface, tm) =>
+                      checked_term_with_surface_sort surface tm)
+                    (elements, selections)
+                  val result = apply_symbol_using t_with_args_raw
+                    "typecheck_term" context loc env name function_indices
+                    operands
+                  val range = checked_surface_sort result
+                  val () =
+                    if result_matches range then ()
+                    else reject loc "function result sort does not match rank"
+                in (checked_term result, range) end
+        in
+          checked_term_with_surface_sort (ArraySort (index, range))
+            (Term.mk_abs (x, body))
+        end
+
       fun indexed_or_apply loc name indices outer_args =
         let
           val symbol = located_string_node name
@@ -5254,7 +5518,12 @@ local
                   symbol indices arguments
               end
         in
-          if symbol = "is" orelse indexed_term_family context symbol then
+          if symbol = "map" andalso #solver context <> SOME "cvc5" andalso
+             Redblackmap.inDomain (tydict, "Array") andalso
+             (#solver context = SOME "Z3" orelse
+              not (Option.isSome (peek_signatures (sigdict, symbol)))) then
+            array_map loc indices outer_args
+          else if symbol = "is" orelse indexed_term_family context symbol then
             indexed (fn () => List.map (fn term =>
               index_term_from_ast (fn () => check term) term) indices)
               (fn () => List.map check outer_args)
@@ -5490,6 +5759,9 @@ local
             as_const_array_or_set sort payload
           else type_error "typecheck_term" context (loc_of term_ast) NONE NONE
             "Z3 const Set syntax is unavailable in the cvc5 dialect"
+      | TermApply (_, []) =>
+          type_error "typecheck_term" context (loc_of term_ast) NONE NONE
+            "function application requires at least one argument"
       | TermApply (head, args) =>
           apply_head (loc_of term_ast) head args
       | TermApplyOperator (operator, head, args) =>

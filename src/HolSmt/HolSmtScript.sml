@@ -4173,3 +4173,115 @@ Proof
   strip_tac >>
   metis_tac [INT_MOD_MUL_MOD, integerTheory.INT_MUL_COMM]
 QED
+
+(* Z3's indexed sequence operations take an arbitrary integer start index. *)
+Definition smt_seq_mapi_def:
+  (smt_seq_mapi f (i : int) ([] : 'a list) = ([] : 'b list)) /\
+  (smt_seq_mapi f i (x::xs) = f i x :: smt_seq_mapi f (i + 1) xs)
+End
+
+Definition smt_seq_foldli_def:
+  (smt_seq_foldli f (i : int) (a : 'b) ([] : 'a list) = a) /\
+  (smt_seq_foldli f i a (x::xs) = smt_seq_foldli f (i + 1) (f i a x) xs)
+End
+
+Definition smt_seq_last_indexof_def:
+  smt_seq_last_indexof (s : 'a list) t =
+    case smt_seq_indexof_aux (REVERSE t) 0 (REVERSE s) of
+      NONE => (-1 : int)
+    | SOME i => &(LENGTH s) - &(LENGTH t) - &i
+End
+
+(* Equality on this carrier is equality of languages, as in SMT-LIB. *)
+Datatype:
+  smtseq_reglan = SmtSeqLanguage ('a list -> bool)
+End
+
+Definition smt_seq_to_re_def:
+  smt_seq_to_re (s : 'a list) = SmtSeqLanguage (\t. t = s)
+End
+
+Definition smt_seq_in_re_def:
+  smt_seq_in_re s (SmtSeqLanguage accepts) <=> accepts s
+End
+
+(* Inspect prefix lengths in ascending order, starting at [n]. *)
+Definition smt_seq_re_prefix_def:
+  (smt_seq_re_prefix s r n 0 =
+     if smt_seq_in_re (TAKE n s) r then SOME n else NONE) /\
+  (smt_seq_re_prefix s r n (SUC fuel) =
+     if smt_seq_in_re (TAKE n s) r then SOME n
+     else smt_seq_re_prefix s r (SUC n) fuel)
+End
+
+(* Allow a zero-length prefix for replace_re, but skip it for replace_re_all. *)
+Definition smt_seq_find_re_def:
+  smt_seq_find_re allow_empty s r =
+    let n = if allow_empty then 0 else 1 in
+      if LENGTH s < n then NONE
+      else smt_seq_re_prefix s r n (LENGTH s - n)
+End
+
+Definition smt_seq_replace_re_def:
+  (smt_seq_replace_re [] r u =
+    if smt_seq_in_re [] r then u else []) /\
+  (smt_seq_replace_re (x::xs) r u =
+    case smt_seq_find_re T (x::xs) r of
+      NONE => x::smt_seq_replace_re xs r u
+    | SOME n => u ++ DROP n (x::xs))
+End
+
+Definition smt_seq_replace_re_all_aux_def:
+  (smt_seq_replace_re_all_aux 0 s r u = s) /\
+  (smt_seq_replace_re_all_aux (SUC fuel) s r u =
+     case s of
+       [] => []
+     | x::xs =>
+         case smt_seq_find_re F s r of
+           NONE => x::smt_seq_replace_re_all_aux fuel xs r u
+         | SOME n => u ++ smt_seq_replace_re_all_aux fuel (DROP n s) r u)
+End
+
+Definition smt_seq_replace_re_all_def:
+  smt_seq_replace_re_all s r u =
+    smt_seq_replace_re_all_aux (LENGTH s) s r u
+End
+
+(* Keep the Z3 spelling separate from cvc5's seq.replace_all on emission. *)
+Definition smt_seq_z3_replace_all_def:
+  smt_seq_z3_replace_all s t u = smt_seq_replace_all s t u
+End
+
+Theorem smt_seq_mapi_append:
+  !xs i. smt_seq_mapi f i (xs ++ ys) =
+    smt_seq_mapi f i xs ++ smt_seq_mapi f (i + &(LENGTH xs)) ys
+Proof
+  Induct >> simp [smt_seq_mapi_def, integerTheory.INT,
+    AC integerTheory.INT_ADD_ASSOC integerTheory.INT_ADD_COMM]
+QED
+
+Theorem smt_seq_foldli_append:
+  !xs i a. smt_seq_foldli f i a (xs ++ ys) =
+    smt_seq_foldli f (i + &(LENGTH xs)) (smt_seq_foldli f i a xs) ys
+Proof
+  Induct >> simp [smt_seq_foldli_def, integerTheory.INT,
+    AC integerTheory.INT_ADD_ASSOC integerTheory.INT_ADD_COMM]
+QED
+
+Theorem smt_seq_last_indexof_empty:
+  smt_seq_last_indexof s [] = &(LENGTH s)
+Proof
+  simp [smt_seq_last_indexof_def, smt_seq_indexof_aux_empty]
+QED
+
+Theorem smt_seq_last_indexof_self:
+  smt_seq_last_indexof s s = 0
+Proof
+  simp [smt_seq_last_indexof_def, smt_seq_indexof_aux_self]
+QED
+
+Theorem smt_seq_in_to_re:
+  smt_seq_in_re s (smt_seq_to_re t) <=> (s = t)
+Proof
+  simp [smt_seq_in_re_def, smt_seq_to_re_def]
+QED

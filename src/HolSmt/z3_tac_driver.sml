@@ -168,11 +168,22 @@ in
   add_fields queries []
 end
 
-fun z3_tac_unsupported_command_diagnostic command =
-  case SmtLib_Parser.node_of command of
-    SmtLib_Parser.CmdEcho _ =>
-      SOME "echo is outside checked Z3_TAC command-line entry point"
-  | _ => NONE
+(* Echo does not affect the checked query. Put its responses in separate
+   fields so arbitrary echoed text cannot be read as a solver verdict. *)
+fun z3_tac_echo_fields commands =
+  let
+    fun collect [] fields = List.rev fields
+      | collect (command :: rest) fields =
+          case SmtLib_Parser.node_of command of
+            SmtLib_Parser.CmdEcho message =>
+              collect rest
+                (("echo=\"" ^ String.toString (SmtLib_Parser.node_of message) ^
+                  "\"") :: fields)
+          | SmtLib_Parser.CmdExit => List.rev fields
+          | _ => collect rest fields
+  in
+    collect commands []
+  end
 
 fun z3_tac_command_query_name command =
   case SmtLib_Parser.node_of command of
@@ -212,7 +223,7 @@ fun z3_tac_script_query_diagnostic query_names =
       SOME ("raw SMT-LIB query " ^ query ^
             " is outside checked Z3_TAC command-line entry point")
 
-fun z3_tac_term_uses_fold_left term =
+fun z3_tac_term_uses_fold_left alias term =
   let
     fun sexp_uses_fold_left sexp =
       case SmtLib_Parser.node_of sexp of
@@ -221,14 +232,15 @@ fun z3_tac_term_uses_fold_left term =
           (case sexps of
              head :: tail =>
                (case SmtLib_Parser.node_of head of
-                  SmtLib_Parser.SexpAtom "seq.fold_left" => true
+                  SmtLib_Parser.SexpAtom name =>
+                    name = alias orelse
+                    List.exists sexp_uses_fold_left tail
                 | _ => List.exists sexp_uses_fold_left sexps)
            | [] => false)
     fun any terms = List.exists scan terms
     and scan term =
       case SmtLib_Parser.node_of term of
-        SmtLib_Parser.TermIdentifier "seq.fold_left" => true
-      | SmtLib_Parser.TermIdentifier _ => false
+        SmtLib_Parser.TermIdentifier name => name = alias
       | SmtLib_Parser.TermString _ => false
       | SmtLib_Parser.TermIndexed (_, args) => any args
       | SmtLib_Parser.TermApply (head, args) => scan head orelse any args
@@ -250,17 +262,17 @@ fun z3_tac_term_uses_fold_left term =
     scan term
   end
 
-fun z3_tac_command_uses_fold_left command =
+fun z3_tac_command_uses_fold_left alias command =
   let
-    fun any terms = List.exists z3_tac_term_uses_fold_left terms
+    val uses_alias = z3_tac_term_uses_fold_left alias
+    fun any terms = List.exists uses_alias terms
   in
     case SmtLib_Parser.node_of command of
-      SmtLib_Parser.CmdDefineConst (_, _, body) => z3_tac_term_uses_fold_left body
-    | SmtLib_Parser.CmdDefineFun (_, _, _, body) => z3_tac_term_uses_fold_left body
-    | SmtLib_Parser.CmdDefineFunRec (_, _, _, body) =>
-        z3_tac_term_uses_fold_left body
+      SmtLib_Parser.CmdDefineConst (_, _, body) => uses_alias body
+    | SmtLib_Parser.CmdDefineFun (_, _, _, body) => uses_alias body
+    | SmtLib_Parser.CmdDefineFunRec (_, _, _, body) => uses_alias body
     | SmtLib_Parser.CmdDefineFunsRec (_, bodies) => any bodies
-    | SmtLib_Parser.CmdAssert body => z3_tac_term_uses_fold_left body
+    | SmtLib_Parser.CmdAssert body => uses_alias body
     | SmtLib_Parser.CmdCheckSatAssuming terms => any terms
     | SmtLib_Parser.CmdGetValue terms => any terms
     | _ => false
@@ -272,6 +284,11 @@ fun z3_tac_script_diagnostic script =
       case Z3.configured_version () of
         SOME version => Library.version_compare (version, "4.12.4") = LESS
       | NONE => false
+    fun unavailable_alias command =
+      if old_fold_left then
+        List.find (fn alias => z3_tac_command_uses_fold_left alias command)
+          ["seq.fold_left", "seq.fold_lefti"]
+      else NONE
     fun scan [] query_names =
           z3_tac_script_query_diagnostic (List.rev query_names)
       | scan (command :: rest) query_names =
@@ -279,16 +296,13 @@ fun z3_tac_script_diagnostic script =
              SmtLib_Parser.CmdExit => NONE
            | SmtLib_Parser.CmdReset => scan rest []
            | _ =>
-             if old_fold_left andalso z3_tac_command_uses_fold_left command then
-               SOME "seq.fold_left requires Z3 4.12.4 or later"
-             else
-               case z3_tac_unsupported_command_diagnostic command of
-                 SOME diagnostic => SOME diagnostic
-               | NONE =>
-                   scan rest
-                     (case z3_tac_command_query_name command of
-                        SOME name => name :: query_names
-                      | NONE => query_names))
+             case unavailable_alias command of
+               SOME alias => SOME (alias ^ " requires Z3 4.12.4 or later")
+             | NONE =>
+                 scan rest
+                   (case z3_tac_command_query_name command of
+                      SOME name => name :: query_names
+                    | NONE => query_names))
   in
     scan script []
   end
@@ -324,6 +338,7 @@ fun z3_tac_write_status_script (text, commands) stream =
         SmtLib_Parser.CmdGetProof => true
       | SmtLib_Parser.CmdGetUnsatAssumptions => true
       | SmtLib_Parser.CmdGetUnsatCore => true
+      | SmtLib_Parser.CmdEcho _ => true
       | _ => false
     fun span command =
       case SmtLib_Parser.loc_of command of
@@ -422,17 +437,37 @@ fun z3_tac_raw_result source =
     Portable.finally cleanup work ()
   end
 
-fun z3_tac_checked_result goal =
-  case Z3.Z3_SMT_Prover goal of
-    SolverSpec.UNSAT (SOME thm) =>
-      let val () = Library.check_oracle_tags "HolSmtLib" "Z3_TAC conformance driver" thm
-      in Z3_TAC_UNSAT thm end
-  | SolverSpec.UNSAT NONE =>
-      raise Feedback.mk_HOL_ERR "Z3_TAC_Driver" "z3_tac_checked_prove"
-        "Z3_TAC prover returned UNSAT without a checked theorem"
-  | SolverSpec.SAT NONE => Z3_TAC_SAT
-  | SolverSpec.SAT (SOME _) => Z3_TAC_SAT
-  | SolverSpec.UNKNOWN message => Z3_TAC_UNKNOWN message
+(* Reduce let-bound lambdas and eta-equivalent function values before
+   lowering to Z3 arrays. Validation restores the source HOL goal. *)
+fun z3_tac_ho_preprocess goal =
+  let
+    val conv = Conv.TOP_DEPTH_CONV (Conv.FIRST_CONV
+      [Conv.REWR_CONV boolTheory.LET_THM, Thm.BETA_CONV, Drule.ETA_CONV])
+    val tactic = Tactical.THEN
+      (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
+  in
+    SolverSpec.simplify tactic goal
+  end
+
+fun z3_tac_checked_result higher_order goal =
+  let
+    val (solver_goal, validate) =
+      if higher_order then z3_tac_ho_preprocess goal else (goal, List.hd)
+  in
+    case Z3.Z3_SMT_Prover solver_goal of
+      SolverSpec.UNSAT (SOME solver_thm) =>
+        let
+          val thm = validate [solver_thm]
+          val () = Library.check_oracle_tags "HolSmtLib"
+            "Z3_TAC conformance driver" thm
+        in Z3_TAC_UNSAT thm end
+    | SolverSpec.UNSAT NONE =>
+        raise Feedback.mk_HOL_ERR "Z3_TAC_Driver" "z3_tac_checked_prove"
+          "Z3_TAC prover returned UNSAT without a checked theorem"
+    | SolverSpec.SAT NONE => Z3_TAC_SAT
+    | SolverSpec.SAT (SOME _) => Z3_TAC_SAT
+    | SolverSpec.UNKNOWN message => Z3_TAC_UNKNOWN message
+  end
 
 fun z3_tac_ok_snapshot text expected_logic =
 let
@@ -446,8 +481,11 @@ let
           ["logic=" ^ expected_logic,
            "diagnostic=" ^ diagnostic]
     | NONE => ()
+  (* HO_* uses the cvc5 reader dialect. Z3 receives the translated goal. *)
+  val higher_order = String.isPrefix "HO_" expected_logic
+  val source_dialect = if higher_order then "cvc5" else "Z3"
   val (state: SmtLib_Parser.command_state_snapshot, scoped_parse_error) =
-    SmtLib_Parser.typecheck_script_for_checked_driver "Z3" script
+    SmtLib_Parser.typecheck_script_for_checked_driver source_dialect script
   val observed_logic = #logic state
   val queries = #queries state
   val assertions = z3_tac_query_assertions queries
@@ -481,7 +519,13 @@ in
           z3_tac_query_transfer_hypotheses queries
         val goal = z3_tac_goal queries assertions transfer_hypotheses
         val (raw_observation, result) =
-          (z3_tac_raw_result (text, script), z3_tac_checked_result goal)
+          let
+            val raw_observation =
+              if higher_order then Z3_Tac_Raw_Unavailable
+              else z3_tac_raw_result (text, script)
+          in
+            (raw_observation, z3_tac_checked_result higher_order goal)
+          end
           handle Z3_Tac_Raw_Timeout =>
             z3_tac_die "Z3_TAC_TIMEOUT"
               ["logic=" ^ observed_logic,
@@ -494,7 +538,8 @@ in
            "z3_version=" ^ Z3.version_string ()] @
           (case raw_observation of
              Z3_Tac_Raw_Result _ => []
-           | Z3_Tac_Raw_Unavailable => ["raw_result=unavailable"])
+           | Z3_Tac_Raw_Unavailable => ["raw_result=unavailable"]) @
+          z3_tac_echo_fields script
         (* A pass reports the same payload whether or not the raw Z3
            observation was available; only 'common_fields' records that. *)
         fun pass_unsat thm =
@@ -513,6 +558,8 @@ in
         | (Z3_Tac_Raw_Result (SolverSpec.SAT _), Z3_TAC_SAT) => pass_sat ()
         | (Z3_Tac_Raw_Unavailable, Z3_TAC_UNSAT thm) => pass_unsat thm
         | (Z3_Tac_Raw_Unavailable, Z3_TAC_SAT) => pass_sat ()
+        | (Z3_Tac_Raw_Result (SolverSpec.UNKNOWN _), Z3_TAC_UNSAT thm) =>
+            pass_unsat thm
         | (Z3_Tac_Raw_Result (SolverSpec.UNKNOWN NONE), _) =>
             z3_tac_die "Z3_TAC_UNSUPPORTED"
               (common_fields @

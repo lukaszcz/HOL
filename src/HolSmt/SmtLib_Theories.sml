@@ -1032,6 +1032,11 @@ in
          " (RegLan String) (RegLan String) (RegLan String))"]
         (K_zero_two (fn (x, y) => smtstring_app hol_name [x, y]))
 
+    (* In combined dictionaries the Z3 versions also have Seq ranks. *)
+    fun str_replacement name (s, pattern, replacement) =
+      smtstring_app name [s, pattern, replacement]
+      handle error as Feedback.HOL_ERR _ => raise ParseDecline error
+
     val tmentries = [
       official_entry "str.++" left_assoc_attributes
         ["(str.++ String String String :left-assoc)"]
@@ -1064,8 +1069,7 @@ in
           smtstring_app "smtstr_replace" [s, src, dst])),
       official_entry "str.replace_all" no_attributes
         ["(str.replace_all String String String String)"]
-        (K_zero_three (fn (s, src, dst) =>
-          smtstring_app "smtstr_replace_all" [s, src, dst])),
+        (K_zero_three (str_replacement "smtstr_replace_all")),
       official_entry "str.is_digit" no_attributes ["(str.is_digit String Bool)"]
         (K_zero_one (fn s => smtstring_app "smtstr_is_digit" [s])),
       official_entry "str.to_code" no_attributes ["(str.to_code String Int)"]
@@ -1085,12 +1089,10 @@ in
         (K_zero_two (fn (s, re) => smtstring_app "smt_in_re" [s, re])),
       official_entry "str.replace_re" no_attributes
         ["(str.replace_re String (RegLan String) String String)"]
-        (K_zero_three (fn (s, re, dst) =>
-          smtstring_app "smtstr_replace_re" [s, re, dst])),
+        (K_zero_three (str_replacement "smtstr_replace_re")),
       official_entry "str.replace_re_all" no_attributes
         ["(str.replace_re_all String (RegLan String) String String)"]
-        (K_zero_three (fn (s, re, dst) =>
-          smtstring_app "smtstr_replace_re_all" [s, re, dst])),
+        (K_zero_three (str_replacement "smtstr_replace_re_all")),
       official_entry "char" (indexed_attributes ["H"])
         ["((_ char H) String)"]
         (K_one_zero
@@ -1365,7 +1367,26 @@ in
     fun z3_term name attrs decl parse =
       extension_entry "Z3" name attrs decl parse
 
+    fun regex_sort ty =
+      if ty = UnicodeStrings.string_ty then reglan_ty
+      else if listSyntax.is_list_type ty then
+        Type.mk_thy_type {Thy = "HolSmt", Tyop = "smtseq_reglan",
+          Args = [listSyntax.dest_list_type ty]}
+      else decline "RegEx" "expected a Seq or String sort"
+
+    fun app name args =
+      Seq_Extensions.holsmt_app name args
+      handle Feedback.HOL_ERR _ =>
+        decline name "incompatible sequence or callback types"
+
+    val foldli = K_zero_list (fn args =>
+      case args of
+        [f, i, a, s] => app "smt_seq_foldli" [f, i, a, s]
+      | _ => decline "seq.foldli" "expected four arguments")
+
     val tyentries = [
+      z3_term "RegEx" (parametric_attributes ["Sequence"])
+        ["(RegEx (Seq A))"] (K_zero_one regex_sort),
       z3_term "Unicode" no_attributes ["(Unicode 0)"]
         (K_zero_zero numSyntax.num)
     ]
@@ -1384,7 +1405,39 @@ in
         (K_zero_three listSyntax.mk_foldl),
       z3_term "seq.fold_left" no_attributes
         ["(seq.fold_left (-> B A B) B (Seq A) B)"]
-        (K_zero_three listSyntax.mk_foldl)
+        (K_zero_three listSyntax.mk_foldl),
+      z3_term "seq.mapi" no_attributes
+        ["(seq.mapi (-> Int A B) Int (Seq A) (Seq B))"]
+        (K_zero_three (fn (f, i, s) => app "smt_seq_mapi" [f, i, s])),
+      z3_term "seq.foldli" no_attributes
+        ["(seq.foldli (-> Int B A B) Int B (Seq A) B)"]
+        foldli,
+      z3_term "seq.fold_lefti" no_attributes
+        ["(seq.fold_lefti (-> Int B A B) Int B (Seq A) B)"]
+        foldli,
+      z3_term "seq.last_indexof" no_attributes
+        ["(seq.last_indexof (Seq A) (Seq A) Int)"]
+        (K_zero_two (fn (s, t) => app "smt_seq_last_indexof" [s, t])),
+      z3_term "seq.to.re" no_attributes
+        ["(seq.to.re (Seq A) (RegEx (Seq A)))"]
+        (K_zero_one (Seq_Extensions.string_or_seq_one "reglan_to_re"
+          (fn s => app "smt_seq_to_re" [s]))),
+      z3_term "seq.in.re" no_attributes
+        ["(seq.in.re (Seq A) (RegEx (Seq A)) Bool)"]
+        (K_zero_two (Seq_Extensions.string_or_seq_two "smt_in_re"
+          (fn (s, r) => app "smt_seq_in_re" [s, r]))),
+      (* The UnicodeStrings callbacks already handle the String ranks.
+         Keep the extension overloads specific to sequences. *)
+      z3_term "str.replace_all" no_attributes
+        ["(str.replace_all (Seq A) (Seq A) (Seq A) (Seq A))"]
+        (K_zero_three (fn (s, t, u) =>
+          app "smt_seq_z3_replace_all" [s, t, u])),
+      z3_term "str.replace_re" no_attributes
+        ["(str.replace_re (Seq A) (RegEx (Seq A)) (Seq A) (Seq A))"]
+        (K_zero_three (fn (s, r, u) => app "smt_seq_replace_re" [s, r, u])),
+      z3_term "str.replace_re_all" no_attributes
+        ["(str.replace_re_all (Seq A) (RegEx (Seq A)) (Seq A) (Seq A))"]
+        (K_zero_three (fn (s, r, u) => app "smt_seq_replace_re_all" [s, r, u]))
     ]
 
     val tydict = dictionary_of_entries tyentries

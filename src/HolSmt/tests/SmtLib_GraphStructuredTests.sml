@@ -1014,9 +1014,26 @@ struct
       "\"ab\"" "\"a\"" "\"b\"" @
     ternary ["seq.update","str.update"] "\"ab\"" "0" "\"c\""
   val z3_sequences =
+    let
+      val indexed_mapping = "(lambda ((i Int) (x Int)) (+ i x))"
+      val indexed_fold = "(lambda ((i Int) (a Int) (x Int)) (+ i a x))"
+      val needle = "(seq.unit 2)"
+      val replacement = "(seq.unit 3)"
+      val regexp = app "seq.to.re" [needle]
+    in
     [app "seq.map" [mapping,sequence],
      app "seq.foldl" [fold,"0",sequence],
      app "seq.fold_left" [fold,"0",sequence],
+     app "seq.mapi" [indexed_mapping,"0",sequence],
+     app "seq.foldli" [indexed_fold,"0","0",sequence],
+     app "seq.fold_lefti" [indexed_fold,"0","0",sequence],
+     app "seq.last_indexof" [sequence,needle],
+     regexp,
+     app "seq.in.re" [sequence,regexp],
+     app "str.replace_all" [sequence,needle,replacement],
+     app "str.replace_re" [sequence,regexp,replacement],
+     app "str.replace_re_all" [sequence,regexp,replacement],
+     "(seq.in.re \"a\" (seq.to.re \"b\"))",
      "(_ Char 97)","(seq.unit (_ Char 97))",
      "(seq.nth \"ab\" 0)","(seq.nth \"ab\" (- 1))",
      "(seq.unit (seq.nth \"ab\" 0))",
@@ -1024,6 +1041,7 @@ struct
      "(seq.unit (ite true (seq.nth \"ab\" 0) (seq.nth \"cd\" 1)))",
      "(seq.unit (let ((s \"ab\")) (seq.nth s 0)))",
      "(let ((s \"ab\")) (seq.unit (seq.nth s 0)))"]
+    end
   val strings =
     ["\"\"","\"a\"","\"a\"\"b\"","(_ char #x61)",
      "(str.++ \"a\" \"b\" \"c\")",
@@ -1168,9 +1186,7 @@ struct
         [("cvc5",arrays),("cvc5",sequences),("cvc5",string_sequences),
          ("Z3",z3_sequences),("cvc5",strings),("cvc5",regexps),
          ("cvc5",sets),("Z3",z3_sets),("cvc5",bags),
-         (* cvc5's sequence alias shadows Unicode str.replace_all; Z3's
-            String fixture reaches that distinct registered callback. *)
-         ("Z3",strings)]
+         ("Z3",strings),("Z3",regexps)]
       val missing=List.filter (fn identity =>
         not (List.exists (same_callback identity) (!samples))) (!selected)
       val _=ensure ("uncaptured structured callbacks: "^
@@ -1622,6 +1638,7 @@ struct
          ("String sequences","cvc5",string_sequences),
          ("Z3 sequences/provenance","Z3",z3_sequences),
          ("strings","cvc5",strings),("regular languages","cvc5",regexps),
+         ("Z3 strings and regular languages","Z3",strings @ regexps),
          ("scoped sets","cvc5",sets),("Z3 sets","Z3",z3_sets),
          ("scoped bags","cvc5",bags)]
       val _=tprint "Structured ordinary @const dictionary semantics"

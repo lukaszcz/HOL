@@ -28,6 +28,7 @@ struct
   fun check_nodes function_name measure limit term =
     check_limit function_name limit (measure limit term)
 
+  val max_fp_arithmetic_circuit_width = 32
   val max_bitblast_step_time = Time.fromSeconds 10
   val max_bitblast_term_nodes = 200000
   (* TASK_17 measurement, commit 1f0a12403, Poly/ML 5.9.2: the authentic

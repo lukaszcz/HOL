@@ -25,6 +25,11 @@ struct
   (* String remains on SmtStringProve's carrier.  A list type alone is not
      Seq provenance: ArrayEx lowering can contain list-typed implementation
      artefacts.  Require a sequence operation as well. *)
+  val extension_heads =
+    ["smt_seq_mapi", "smt_seq_foldli", "smt_seq_last_indexof",
+     "smt_seq_to_re", "smt_seq_in_re", "smt_seq_replace_re",
+     "smt_seq_replace_re_all", "smt_seq_z3_replace_all"]
+
   fun has_seq_type t =
     let
       fun sequence_head tm =
@@ -37,9 +42,10 @@ struct
             List.exists (Lib.equal Name) ["IS_SUBLIST", "IS_SUFFIX"])
           orelse (Thy = "HolSmt" andalso
             List.exists (Lib.equal Name)
-              ["smt_seq_nth", "smt_seq_extract", "smt_seq_at",
+              (["smt_seq_nth", "smt_seq_extract", "smt_seq_at",
                "smt_seq_indexof", "smt_seq_replace", "smt_seq_replace_all",
-               "smt_seq_update"])
+               "smt_seq_update"] @
+               extension_heads))
         end
     in
       SmtResource.contains_with_pruning is_smtstr_value sequence_head t
@@ -76,6 +82,65 @@ struct
     Term.is_const tm andalso
     let val {Thy, Name, ...} = Term.dest_thy_const tm
     in Thy = thy andalso List.exists (Lib.equal Name) names end
+
+  (* Use the sequence regex equations explicitly. The arithmetic and list
+     operations in their right-hand sides use the existing evaluator. *)
+  val regex_compset = computeLib.add_thms
+    [HolSmtTheory.smt_seq_to_re_def,
+     HolSmtTheory.smt_seq_in_re_def,
+     HolSmtTheory.smt_seq_find_re_def,
+     HolSmtTheory.smt_seq_re_prefix_compute,
+     HolSmtTheory.smt_seq_replace_re_def,
+     HolSmtTheory.smt_seq_replace_re_all_def,
+     HolSmtTheory.smt_seq_replace_re_all_aux_compute]
+    (computeLib.copy (computeLib.the_compset ()))
+
+  fun closed_extension_conv evaluate heads arity is_value t =
+    let
+      val (head, args) = boolSyntax.strip_comb t
+      val limit = SmtResource.max_bitblast_term_nodes
+      val _ =
+        if named "HolSmt" heads head andalso List.length args = arity andalso
+           SmtResource.term_nodes_up_to limit t <= limit andalso
+           List.null (Term.free_vars t)
+        then () else raise Conv.UNCHANGED
+      val evaluation =
+        SmtResource.try_resource_step_time "Sequence" "closed-seq-extension"
+          evaluate t
+    in
+      case evaluation of
+        SOME theorem =>
+          if is_value (boolSyntax.rhs (Thm.concl theorem)) then theorem
+          else raise Conv.UNCHANGED
+      | NONE => raise Conv.UNCHANGED
+    end
+    handle Fail _ => raise Conv.UNCHANGED
+
+  fun ground_regex_replace_conv t =
+    let
+      val evaluation =
+        closed_extension_conv (computeLib.CBV_CONV regex_compset)
+          ["smt_seq_replace_re", "smt_seq_replace_re_all"]
+          3 listSyntax.is_list t
+      val value = boolSyntax.rhs (Thm.concl evaluation)
+      val (elements, element_ty) = listSyntax.dest_list value
+      fun units [] = listSyntax.mk_nil element_ty
+        | units [x] = listSyntax.mk_list ([x], element_ty)
+        | units (x :: xs) =
+            listSyntax.mk_append (listSyntax.mk_list ([x], element_ty),
+              units xs)
+      val native = units elements
+    in
+      (* The Z3 printer spells a multi-element literal as a concatenation.
+         Keep the proof parser's matching list expression at the boundary. *)
+      if Term.aconv native value then evaluation
+      else Thm.TRANS evaluation (Thm.SYM
+        (simpLib.SIMP_CONV pureSimps.pure_ss [listTheory.APPEND] native))
+    end
+
+  val ground_last_indexof_conv =
+    closed_extension_conv bossLib.EVAL ["smt_seq_last_indexof"]
+      2 intSyntax.is_int_literal
 
   val mentions = SmtResource.contains
 
@@ -1345,6 +1410,54 @@ struct
            SOME (theorem (SmtSharedSimp.on_normal_form
              seq_rules context contextual_today t)))
 
+  val extension_rewrites = [
+    HolSmtTheory.smt_seq_mapi_def,
+    HolSmtTheory.smt_seq_mapi_append,
+    HolSmtTheory.smt_seq_foldli_def,
+    HolSmtTheory.smt_seq_foldli_append,
+    HolSmtTheory.smt_seq_last_indexof_empty,
+    HolSmtTheory.smt_seq_last_indexof_self,
+    HolSmtTheory.smt_seq_in_to_re,
+    HolSmtTheory.smt_seq_z3_replace_all_def,
+    HolSmtTheory.smt_seq_replace_all_empty,
+    HolSmtTheory.smt_seq_replace_all_self,
+    HolSmtTheory.smt_seq_replace_all_absent,
+    HolSmtTheory.smt_seq_replace_all_id
+  ]
+
+  val extension_ground_rewrites = [
+    HolSmtTheory.smt_seq_last_indexof_def,
+    HolSmtTheory.smt_seq_indexof_aux_def,
+    HolSmtTheory.smt_seq_replace_re_def,
+    HolSmtTheory.smt_seq_replace_re_all_def,
+    HolSmtTheory.smt_seq_replace_re_all_aux_def,
+    HolSmtTheory.smt_seq_find_re_def,
+    HolSmtTheory.smt_seq_re_prefix_def,
+    listTheory.REVERSE_DEF, listTheory.isPREFIX_THM
+  ]
+
+  fun extension_prove t =
+    let
+      val _ = if mentions (named "HolSmt" extension_heads) t then ()
+        else raise ERR "extension_prove" "not a Z3 sequence extension"
+      fun replace_alias () =
+        let
+          val bridge = Conv.DEPTH_CONV
+            (Conv.REWR_CONV HolSmtTheory.smt_seq_z3_replace_all_def) t
+          val target = boolSyntax.rhs (Thm.concl bridge)
+        in theorem (Thm.EQ_MP (Thm.SYM bridge)
+          (ground_replace_all_prove target)) end
+      fun simplify () =
+        simp_prove_with
+          (list_rewrites @ extension_rewrites @
+           (if List.null (Term.free_vars t) then extension_ground_rewrites
+            else [])) t
+    in
+      if mentions (named "HolSmt" ["smt_seq_z3_replace_all"]) t then
+        SmtResource.or_else replace_alias simplify
+      else simplify ()
+    end
+
   fun typed_today t =
     let
       val _ = admit t
@@ -1356,6 +1469,7 @@ struct
         if mentions (named "HolSmt" ["smt_seq_replace_all"]) t then
           ground_replace_all_prove t
         else raise ERR "seq_prove" "not a replacement") (fn () =>
+      SmtResource.or_else (fn () => extension_prove t) (fn () =>
       SmtResource.or_else (fn () => nth_unit_prove t) (fn () =>
       SmtResource.or_else
         (fn () => Profile.profile_with_exn_name
@@ -1369,7 +1483,7 @@ struct
         (fn () => prefix_suffix_contains_prove t) (fn () =>
       SmtResource.or_else (fn () => indexof_replace_prove t) (fn () =>
       SmtResource.or_else (fn () => update_reverse_prove t)
-        (fn () => unsupported t))))))))))
+        (fn () => unsupported t)))))))))))
     end
 
   fun typed_seq_prove t =

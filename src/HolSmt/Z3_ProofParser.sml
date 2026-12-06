@@ -1447,6 +1447,14 @@ local
       (z3_string_tmdict z3_version)
     (* union of user-declared names and Z3's inference rule names *)
     val tmdict = Library.union_dict tmdict z3_builtin_dict
+    (* Z3 4.11.2 reads seq.foldli but prints this historical name. *)
+    val tmdict =
+      case Redblackmap.peek (tmdict, "seq.foldli") of
+        SOME parsers =>
+          if z3_version = "4.11.2" then
+            Redblackmap.insert (tmdict, "seq.fold_leftli", parsers)
+          else tmdict
+      | NONE => tmdict
     (* Proof equality on RegLan is extensional.  The source dictionary is
        deliberately unchanged, as HOL regex constructor equality is not
        language equivalence. *)
