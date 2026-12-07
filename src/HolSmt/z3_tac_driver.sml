@@ -323,10 +323,8 @@ datatype z3_tac_raw_observation =
    typechecks the script, and an UNSAT result still requires a reconstructed
    theorem with no oracle tags. *)
 
-fun z3_tac_timed_out status =
-  case Posix.Process.fromStatus status of
-    Posix.Process.W_EXITSTATUS code => Word8.toInt code = 124
-  | _ => false
+(* GNU timeout exits with 124 when it stops its command. *)
+val z3_tac_timeout_code = 124
 
 (* Raw status checking needs only the result of check-sat.  In particular,
    never ask the unbounded raw invocation to materialise a proof: that is
@@ -377,6 +375,7 @@ fun z3_tac_raw_result source =
           Z3.error_msg
     val output = OS.FileSys.tmpName ()
     val input = OS.FileSys.tmpName ()
+    val code_file = OS.FileSys.tmpName ()
     fun quote path =
       "'" ^ String.translate
         (fn #"'" => "'\\''" | character => str character) path ^ "'"
@@ -406,6 +405,16 @@ fun z3_tac_raw_result source =
       in
         Portable.finally (fn () => TextIO.closeIn stream) scan false
       end
+    fun exit_code () =
+      let val stream = TextIO.openIn code_file in
+        Portable.finally (fn () => TextIO.closeIn stream)
+          (fn () =>
+             case Int.fromString (TextIO.inputAll stream) of
+               SOME code => code
+             | NONE => raise Feedback.mk_HOL_ERR
+                 "Z3_TAC_Driver" "z3_tac_raw_result"
+                 "raw Z3 invocation recorded no exit code") ()
+      end
     fun work () =
       let
         val _ =
@@ -417,11 +426,15 @@ fun z3_tac_raw_result source =
           Z3.with_timeout_option " -smt2 -in < " ^ quote input ^
           " > " ^ quote output
         val command = "sh -c " ^ quote script
-        val status = OS.Process.system (SolverSpec.with_wall_timeout command)
+        (* SatProcess.system reports only success or failure: keep the
+           command's exit code in a file. *)
+        val _ = SatProcess.system
+          (SolverSpec.with_wall_timeout command ^ "; echo $? > " ^
+           quote code_file)
+        val code = exit_code ()
       in
-        if OS.Process.isSuccess status then
-          Z3_Tac_Raw_Result (Z3.is_sat_file output)
-        else if z3_tac_timed_out status then raise Z3_Tac_Raw_Timeout
+        if code = 0 then Z3_Tac_Raw_Result (Z3.is_sat_file output)
+        else if code = z3_tac_timeout_code then raise Z3_Tac_Raw_Timeout
         else
           case scan_raw_result output of
             SOME (true, _) => Z3_Tac_Raw_Unavailable
@@ -432,7 +445,8 @@ fun z3_tac_raw_result source =
       end
     fun cleanup () =
       (OS.FileSys.remove output handle OS.SysErr _ => ();
-       OS.FileSys.remove input handle OS.SysErr _ => ())
+       OS.FileSys.remove input handle OS.SysErr _ => ();
+       OS.FileSys.remove code_file handle OS.SysErr _ => ())
   in
     Portable.finally cleanup work ()
   end
