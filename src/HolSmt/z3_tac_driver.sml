@@ -417,7 +417,7 @@ fun z3_tac_raw_result source =
           Z3.with_timeout_option " -smt2 -in < " ^ quote input ^
           " > " ^ quote output
         val command = "sh -c " ^ quote script
-        val status = OS.Process.system (SolverSpec.with_wall_timeout command)
+        val status = SatProcess.system (SolverSpec.with_wall_timeout command)
       in
         if OS.Process.isSuccess status then
           Z3_Tac_Raw_Result (Z3.is_sat_file output)
