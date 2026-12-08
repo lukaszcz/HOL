@@ -4572,19 +4572,29 @@ local
       | SOME (rule,replace) =>
           let
             val {history,...} = simpLib.dest_simpset ss
+            val config = simpLib.traverseconfig_for_ss ss
+            val plain =
+              case config of
+                {subgoaler=NONE,solvers=[],cond_depth=NONE,term_ord=NONE} =>
+                  true
+              | _ => false
             val {rewriters,dprocs,relation,travrules,limit} =
-              simpLib.traversedata_for_ss ss
+              if plain then simpLib.traversedata_for_ss ss
+              else #1 (simpLib.xtraversedata_for_ss ss)
             val Travrules.TRAVRULES {relations,congprocs,weakenprocs} =
               travrules
             fun sources [] = []
-              | sources (simpLib.ADDFRAG fragment :: rest) =
-                  let val {congs,relsimps,...} = simpLib.dest_ssfrag fragment
+              | sources (simpLib.FRAGMENT {fragment,...} :: rest) =
+                  let val {congs,threaded_congs,relsimps,...} =
+                        simpLib.dest_ssfrag fragment
                   in
-                    if List.exists relsimp_equality relsimps then
+                    if not (null threaded_congs) then
+                      raise ERR "q3_conditional_conv" "threaded congruences"
+                    else if List.exists relsimp_equality relsimps then
                       raise ERR "q3_conditional_conv" "custom equality preorder"
                     else congs @ sources rest
                   end
-              | sources (simpLib.ADDWEAKENER (rels,_,_) :: rest) =
+              | sources (simpLib.WEAKENER (rels,_,_) :: rest) =
                   if List.exists extra_equality rels then
                     raise ERR "q3_conditional_conv" "custom equality preorder"
                   else sources rest
@@ -4598,11 +4608,18 @@ local
                   else Option.map (fn procs => proc :: procs)
                     (corresponding installed rest tail)
               | corresponding _ _ _ = NONE
-            fun traverse congprocs = Conv.TRY_CONV (Traverse.TRAVERSE
-              {rewriters=rewriters,dprocs=dprocs,relation=relation,limit=limit,
-               travrules=Travrules.TRAVRULES
-                 {relations=relations,congprocs=congprocs,
-                  weakenprocs=weakenprocs}} rules)
+            fun traverse congprocs =
+              let
+                val data =
+                  {rewriters=rewriters,dprocs=dprocs,relation=relation,
+                   limit=limit,travrules=Travrules.TRAVRULES
+                     {relations=relations,congprocs=congprocs,
+                      weakenprocs=weakenprocs}}
+              in
+                Conv.TRY_CONV
+                  (if plain then Traverse.TRAVERSE data rules
+                   else Traverse.XTRAVERSE (data,config) rules)
+              end
           in
             Option.map traverse
               (corresponding false (sources (rev history)) congprocs)

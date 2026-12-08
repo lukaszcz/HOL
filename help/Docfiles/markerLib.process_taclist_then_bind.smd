@@ -36,10 +36,10 @@ The tactic fails if a labelled assumption named by `L` is missing, if an
 
 ### Comments
 
-The extension simplifier's tactics use this, so that the goals a looper
-produces see the assumptions selected for the original goal.
+The simplifier's tactics use this to apply the original goal's
+assumption-selection policy to goals produced by a looper.
 
 ### See also
 
 [`markerLib.strip_wrappers`](#markerLib.strip_wrappers),
-[`simpExtLib.GEN_SIMP_TAC`](#simpExtLib.GEN_SIMP_TAC).
+[`simpLib.GEN_SIMP_TAC`](#simpLib.GEN_SIMP_TAC).
