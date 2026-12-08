@@ -11,6 +11,9 @@ sig
 
   (* Checked normalization of closed solver operations to literal values. *)
   val ground_regex_replace_conv : Conv.conv
+  (* A theorem of the closed query [assumptions /\ ~goal]. *)
+  val ground_seq_regex_satisfiable :
+    Term.term list * Term.term -> Thm.thm option
   val ground_last_indexof_conv : Conv.conv
 
   val concat_length_prove : Term.term -> Thm.thm

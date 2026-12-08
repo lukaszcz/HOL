@@ -560,16 +560,17 @@ in
         | (Z3_Tac_Raw_Unavailable, Z3_TAC_SAT) => pass_sat ()
         | (Z3_Tac_Raw_Result (SolverSpec.UNKNOWN _), Z3_TAC_UNSAT thm) =>
             pass_unsat thm
-        | (Z3_Tac_Raw_Result (SolverSpec.UNKNOWN NONE), _) =>
-            z3_tac_die "Z3_TAC_UNSUPPORTED"
+        | (Z3_Tac_Raw_Result (SolverSpec.UNKNOWN message), _) =>
+            if (case result of
+                  Z3_TAC_SAT => Option.isSome
+                    (SmtSeqProve.ground_seq_regex_satisfiable goal)
+                | _ => false)
+            then pass_sat ()
+            else z3_tac_die "Z3_TAC_UNSUPPORTED"
               (common_fields @
                ["expected=unknown",
-                "diagnostic=raw Z3 result is UNKNOWN"])
-        | (Z3_Tac_Raw_Result (SolverSpec.UNKNOWN (SOME message)), _) =>
-            z3_tac_die "Z3_TAC_UNSUPPORTED"
-              (common_fields @
-               ["expected=unknown", "diagnostic=raw Z3 result is UNKNOWN: " ^
-                 message])
+                "diagnostic=raw Z3 result is UNKNOWN" ^
+                (case message of NONE => "" | SOME text => ": " ^ text)])
         | (Z3_Tac_Raw_Unavailable, Z3_TAC_UNKNOWN NONE) =>
             z3_tac_die "Z3_TAC_UNSUPPORTED"
               (common_fields @

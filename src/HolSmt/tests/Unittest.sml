@@ -3630,21 +3630,39 @@ in
   ()
 end
 
-fun parse_file_datatype_match_placeholder_rejection () =
+fun parse_file_datatype_match_placeholder_success () =
 let
   val options = {dict_logic = NONE, solver = NONE, elaborate_datatypes = false}
+  val declarations =
+    "(set-logic ALL)\n" ^
+    "(declare-datatype MatchPlaceholderBox " ^
+    "(par (T) ((mkMatchPlaceholderBox (valueMatchPlaceholderBox T)) " ^
+    "(emptyMatchPlaceholderBox))))\n" ^
+    "(declare-const pMatchPlaceholder (MatchPlaceholderBox Int))\n"
+  val good = declarations ^
+    "(assert (= (match pMatchPlaceholder " ^
+    "(((mkMatchPlaceholderBox xMatchPlaceholder) xMatchPlaceholder) " ^
+    "(emptyMatchPlaceholderBox 0))) 0))\n"
+  val result = typecheck_smtlib_text_with_options options good
+  val qf_dt = typecheck_smtlib_text_with_options options
+    ("(set-logic QF_DT)\n" ^
+     "(declare-datatype Color ((red) (blue)))\n" ^
+     "(declare-const c Color)\n" ^
+     "(assert (match c ((red true) (blue false))))\n")
 in
+  assert (List.length (#assertions result) = 1,
+    "placeholder match did not typecheck");
+  assert (not (List.exists (fn tm => #1 (Term.dest_var tm) =
+      "xMatchPlaceholder") (Term.free_vars (hd (#assertions result)))),
+    "placeholder match lost the scope of its binder");
+  assert (SmtLib_Logics.fragment_violation_diagnostic (#logic qf_dt)
+      (#surface_flags qf_dt) (#assertions qf_dt) = NONE,
+    "placeholder match introduced an uninterpreted symbol in QF_DT");
   expect_smtlib_typecheck_failure
-    "placeholder match rejection" options
-    ("(set-logic ALL)\n" ^
-     "(declare-datatype MatchPlaceholderA2_16 " ^
-     "((mkMatchPlaceholderA2_16 (vMatchPlaceholderA2_16 Int))))\n" ^
-     "(declare-const pMatchPlaceholderA2_16 MatchPlaceholderA2_16)\n" ^
-     "(assert (= (match pMatchPlaceholderA2_16 " ^
-     "(((mkMatchPlaceholderA2_16 xMatchPlaceholderA2_16) " ^
-     "xMatchPlaceholderA2_16))) 0))\n" ^
-     "(exit)\n")
-    "placeholder datatype mode cannot support binding patterns soundly"
+    "placeholder match exhaustiveness" options
+    (declarations ^ "(assert (= (match pMatchPlaceholder " ^
+     "(((mkMatchPlaceholderBox xMatchPlaceholder) xMatchPlaceholder))) 0))\n")
+    "non-exhaustive match"
 end
 
 fun holsmtlib_z3_tac_datatype_flag_leakage_guard () =
@@ -29964,6 +29982,43 @@ in
         (profile_call_count "th_lemma[arith](4)(bv)_OK")))
 end
 
+fun ground_seq_regex_sat () =
+let
+  val witness = SmtSeqProve.ground_seq_regex_satisfiable
+  val holds = Parse.Term
+    [QUOTE "HolSmt$smt_seq_replace_re_all ([1;1]:int list) ",
+     QUOTE "(HolSmt$smt_seq_to_re [1]) [2] = [2;2]"]
+  val flags = Parse.Term
+    [QUOTE "HolSmt$smt_seq_replace_re [T;F] ",
+     QUOTE "(HolSmt$smt_seq_to_re [F]) [T] = [T;T]"]
+  val bytes = Parse.Term
+    [QUOTE "HolSmt$smt_seq_replace_re ([1w;2w]:word8 list) ",
+     QUOTE "(HolSmt$smt_seq_to_re [2w]) [3w] = [1w;3w]"]
+  val opaque = Parse.Term
+    [QUOTE "HolSmt$smt_seq_replace_re ([ARB]:int list) ",
+     QUOTE "(HolSmt$smt_seq_to_re [1]) [2] = [2]"]
+  val unknown = mk_var ("p", bool)
+  fun check goal expected =
+    case witness goal of
+      SOME theorem =>
+        (assert (aconv (concl theorem) expected,
+           "ground Seq regex witness changed the source query");
+         assert_no_hyps ("ground Seq regex witness", theorem);
+         check_oracle_tags "ground Seq regex witness" theorem)
+    | NONE => die "ground Seq regex query lost its witness"
+  fun reject goal =
+    assert (not (Option.isSome (witness goal)),
+      "ground Seq regex satisfiability admitted an unsupported query")
+in
+  check ([], mk_neg holds) (mk_neg (mk_neg holds));
+  check ([flags, bytes], mk_neg holds)
+    (list_mk_conj [flags, bytes, mk_neg (mk_neg holds)]);
+  reject ([], holds);
+  reject ([F, holds], F);
+  reject ([unknown, holds], F);
+  reject ([opaque, holds], F)
+end
+
 fun skeleton_ground_regex_progress () =
 let
   val atom =
@@ -43038,8 +43093,8 @@ let
       parse_file_datatype_match_source_order_success),
     ("parse_file_datatype_match_negatives",
       parse_file_datatype_match_negatives),
-    ("parse_file_datatype_match_placeholder_rejection",
-      parse_file_datatype_match_placeholder_rejection),
+    ("parse_file_datatype_match_placeholder_success",
+      parse_file_datatype_match_placeholder_success),
     ("holsmtlib_z3_tac_datatype_flag_leakage_guard",
       holsmtlib_z3_tac_datatype_flag_leakage_guard),
     ("smtlib_datatype_elaboration_core_success",
@@ -43906,6 +43961,7 @@ let
       z3_def_axiom_cache_cleanup_precedence_success),
     ("skeleton_structural_atom_cache_exact_lhs_success",
       skeleton_structural_atom_cache_exact_lhs_success),
+    ("ground_seq_regex_sat", ground_seq_regex_sat),
     ("skeleton_ground_regex_progress", skeleton_ground_regex_progress),
     ("skeleton_crowded_endpoint_pairs", skeleton_crowded_endpoint_pairs),
     ("skeleton_owned_exact_transport_success",

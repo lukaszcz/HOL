@@ -3467,7 +3467,8 @@ local
     domain: Type.hol_type list,
     domain_surface: surface_sort list,
     range: Type.hol_type,
-    range_surface: surface_sort
+    range_surface: surface_sort,
+    placeholder_constructor: bool
   }
 
   type function_signature_dict =
@@ -3497,7 +3498,8 @@ local
     description: string,
     solver: string option,
     surface_flags: surface_flags ref,
-    metadata_index: metadata_index
+    metadata_index: metadata_index,
+    record_underscore_apply: source_span -> unit
   }
 
   datatype surface_event =
@@ -3697,12 +3699,14 @@ local
       (Redblackmap.mkDict String.compare)
       dictionary_metadata
 
-  fun command_context solver surface_flags metadata_index command =
+  fun command_context solver surface_flags metadata_index
+      record_underscore_apply command =
     {
       description = "command '" ^ command ^ "'",
       solver = solver,
       surface_flags = surface_flags,
-      metadata_index = metadata_index
+      metadata_index = metadata_index,
+      record_underscore_apply = record_underscore_apply
     } : typecheck_context
 
   fun metadata_has_term
@@ -4162,22 +4166,26 @@ local
       val tmdict = Library.extend_dict ((name, parsefn), tmdict)
       val sigdict = add_signature name
         {tm = tm, domain = domain, domain_surface = domain_surface,
-         range = range, range_surface = range_surface} sigdict
+         range = range, range_surface = range_surface,
+         placeholder_constructor = false} sigdict
     in
       (tm, tmdict, sigdict)
     end
 
-  fun add_value_term_signature_with_surface name tm domain domain_surface range
-      range_surface (tmdict, sigdict) =
+  fun add_term_signature placeholder_constructor name tm domain domain_surface
+      range range_surface (tmdict, sigdict) =
     let
       val parsefn = make_decl_parsefn name tm (List.length domain)
       val tmdict = Library.extend_dict ((name, parsefn), tmdict)
       val sigdict = add_signature name
         {tm = tm, domain = domain, domain_surface = domain_surface,
-         range = range, range_surface = range_surface} sigdict
+         range = range, range_surface = range_surface,
+         placeholder_constructor = placeholder_constructor} sigdict
     in
       (tmdict, sigdict)
     end
+
+  val add_value_term_signature_with_surface = add_term_signature false
 
   datatype checked_sort_tree =
     CheckedSort of Type.hol_type * checked_sort_tree list
@@ -4381,7 +4389,7 @@ local
     end
 
   and instantiate_signature context arg_sorts arg_surface
-      ({tm, domain, domain_surface, range, range_surface}
+      ({tm, domain, domain_surface, range, range_surface, ...}
          : function_signature) =
     let
       val _ = ListPair.allEq
@@ -4997,8 +5005,29 @@ local
     | SOME (domain, range) => domain :: constructor_arg_types range
 
   and const_name tm =
-    #Name (Term.dest_thy_const tm)
-    handle Feedback.HOL_ERR _ => Lib.fst (Term.dest_const tm)
+    if Term.is_var tm then Lib.fst (Term.dest_var tm)
+    else (#Name (Term.dest_thy_const tm)
+          handle Feedback.HOL_ERR _ => Lib.fst (Term.dest_const tm))
+
+  and placeholder_match_constructors sigdict scrutinee_sort =
+    let
+      (* Placeholder datatypes carry a rigid family tag in the leftmost
+         component of their type. Only the parameters may be instantiated. *)
+      fun family ty =
+        case Lib.total pairSyntax.dest_prod ty of
+          SOME (left, _) => family left
+        | NONE => ty
+      val scrutinee_family = family scrutinee_sort
+      fun constructor ({tm, range, placeholder_constructor, ...}:
+          function_signature) =
+        if placeholder_constructor andalso family range = scrutinee_family
+        then Option.map (fn subst => Term.inst subst tm)
+          (Lib.total (Type.match_type range) scrutinee_sort)
+        else NONE
+    in
+      List.mapPartial constructor
+        (List.concat (List.map #2 (Redblackmap.listItems sigdict)))
+    end
 
   and constructors_for_match context loc scrutinee_sort =
     let
@@ -5041,7 +5070,8 @@ local
       smt_name =
     let
       fun instantiate
-          ({tm, domain, domain_surface, range, ...}: function_signature) =
+          ({tm, domain, domain_surface, range, placeholder_constructor, ...}:
+            function_signature) =
         let
           val subst = Type.match_type range scrutinee_sort
           val tm = Term.inst subst tm
@@ -5051,7 +5081,8 @@ local
           val hol_name = const_name tm
         in
           case Redblackmap.peek (constructors, hol_name) of
-            SOME ctor =>
+            SOME ctor => if Term.is_var ctor andalso
+                            not placeholder_constructor then NONE else
               SOME {smt_name = smt_name, hol_name = hol_name,
                 constructor = ctor, domain = domain,
                 domain_surface = domain_surface}
@@ -5108,12 +5139,6 @@ local
       (env as (tydict, tmdict, sigdict)) loc scrutinee branches =
     let
       val _ =
-        if elaborate_datatypes then ()
-        else
-          type_error "typecheck_match" context loc NONE NONE
-            ("SMT-LIB match requires datatype elaboration; placeholder " ^
-             "datatype mode cannot support binding patterns soundly")
-      val _ =
         if List.null branches then
           type_error "typecheck_match" context loc NONE NONE
             "match expression must have at least one branch"
@@ -5123,7 +5148,14 @@ local
       val scrutinee_term = checked_term scrutinee_checked
       val scrutinee_sort = checked_sort scrutinee_checked
       val constructors =
-        constructors_for_match context (loc_of scrutinee) scrutinee_sort
+        if elaborate_datatypes then
+          constructors_for_match context (loc_of scrutinee) scrutinee_sort
+        else
+          case placeholder_match_constructors sigdict scrutinee_sort of
+            [] => type_error "typecheck_match" context (loc_of scrutinee)
+                    NONE (SOME scrutinee_sort)
+                    "match scrutinee sort has no datatype constructors"
+          | constructors => constructors
       val constructors = List.map (fn ctor => (const_name ctor, ctor))
         constructors
       val constructors_by_name =
@@ -5289,7 +5321,11 @@ local
               (pattern, checked_term body)
           | SOME (CheckedMatchDefault {var, body, ...}) =>
               let
-                val (pattern, _) = generated_constructor_pattern ctor
+                val pattern =
+                  if elaborate_datatypes then
+                    #1 (generated_constructor_pattern ctor)
+                  else Term.list_mk_comb (ctor, List.map Term.genvar
+                    (constructor_arg_types (Term.type_of ctor)))
                 val rhs = Term.subst
                   [{redex = var, residue = pattern}]
                   (checked_term body)
@@ -5300,9 +5336,19 @@ local
               raise ERR "typecheck_match"
                 "missing constructor without a matching branch"
         end
+      val cases = List.map branch_for_constructor constructors
       val case_term =
-        TypeBase.mk_case (scrutinee_term,
-          List.map branch_for_constructor constructors)
+        if elaborate_datatypes then TypeBase.mk_case (scrutinee_term, cases)
+        else
+          (* A typechecking placeholder has no datatype eliminator. Keep the
+             typed scrutinee and abstract the binders in every branch. *)
+          let
+            fun branch_function (pattern, body) =
+              Term.list_mk_abs (#2 (boolSyntax.strip_comb pattern), body)
+            val args = scrutinee_term :: List.map branch_function cases
+            val case_fn = boolSyntax.mk_arb (boolSyntax.list_mk_fun
+              (List.map Term.type_of args, result_sort))
+          in Term.list_mk_comb (case_fn, args) end
         handle Feedback.HOL_ERR holerr =>
           type_error "typecheck_match" context loc NONE NONE
             ("could not construct datatype match case: " ^
@@ -5319,7 +5365,7 @@ local
     let
       val (tydict, tmdict, sigdict) = env
       fun check t = typecheck_term_with_options elaborate_datatypes context env t
-      fun apply_operator loc operator head args =
+      fun apply_operator loc syntax_loc operator head args =
         if not (apply_operator_available context operator) then
           type_error "typecheck_term" context loc NONE NONE
             ("apply operator '" ^ operator ^
@@ -5347,6 +5393,9 @@ local
                   (detail ^ " dictionary resolution disagreed with " ^
                    "curried application")
             val _ = note_surface_event context ApplyOperatorUsed
+            val _ = if operator = "_" then
+                #record_underscore_apply context syntax_loc
+              else ()
           in
             checked_term_with_surface_sort
               (checked_surface_sort checked) dictionary_term
@@ -5502,7 +5551,7 @@ local
             (Term.mk_abs (x, body))
         end
 
-      fun indexed_or_apply loc name indices outer_args =
+      fun indexed_or_apply loc syntax_loc name indices outer_args =
         let
           val symbol = located_string_node name
           fun indexed check_indices check_args =
@@ -5554,7 +5603,7 @@ local
                      if (case checked_surface_sort head of MapSort _ => true
                          | _ => false) then
                        let
-                         val explicit = apply_operator loc "_" head
+                         val explicit = apply_operator loc syntax_loc "_" head
                            (List.map (fn force => force ()) checked_indices)
                        in
                          apply_checked_args "typecheck_term" context loc
@@ -5674,7 +5723,7 @@ local
             apply_symbol "typecheck_term" context loc env name []
               (List.map check args)
         | TermIndexed (name, indices) =>
-            indexed_or_apply loc name indices args
+            indexed_or_apply loc (loc_of head) name indices args
         | _ =>
             let
               val head_checked = check head
@@ -5719,7 +5768,7 @@ local
              type_error "typecheck_term" context (loc_of term_ast)
                NONE NONE detail)
       | TermIndexed (name, indices) =>
-          indexed_or_apply (loc_of term_ast) name indices []
+          indexed_or_apply (loc_of term_ast) (loc_of term_ast) name indices []
       | TermApply
           (head as Located {node = TermAscribed
              (Located {node = TermIdentifier "const", ...}, sort), ...}, [payload]) =>
@@ -5765,7 +5814,8 @@ local
       | TermApply (head, args) =>
           apply_head (loc_of term_ast) head args
       | TermApplyOperator (operator, head, args) =>
-          apply_operator (loc_of term_ast) (located_string_node operator)
+          apply_operator (loc_of term_ast) (loc_of term_ast)
+            (located_string_node operator)
             (check head) (List.map check args)
       | TermAscribed
           (ascribed as Located {node = TermIdentifier name, ...}, sort) =>
@@ -6134,7 +6184,7 @@ local
               val ctor_tm = Term.mk_var (ctor_name_s,
                 boolSyntax.list_mk_fun (arg_tys, datatype_ty))
               val (tmdict, sigdict) =
-                add_value_term_signature_with_surface ctor_name_s ctor_tm
+                add_term_signature true ctor_name_s ctor_tm
                   arg_tys arg_surface datatype_ty datatype_surface
                   (tmdict, sigdict)
 
@@ -6662,7 +6712,7 @@ local
       end) terms
 
   fun typecheck_command dictionary_logic metadata_index
-      typechecked_check_sat_query
+      typechecked_check_sat_query record_underscore_apply
       ({solver, elaborate_datatypes, ...}: typecheck_options) command state =
     let
       fun parsedicts_for_solver logic =
@@ -6674,7 +6724,8 @@ local
           val {logic, surface_flags, ...} = dest_typecheck_state command state
           val index = metadata_index (dictionary_logic (visible_logic logic))
         in
-          command_context solver surface_flags index command
+          command_context solver surface_flags index
+            record_underscore_apply command
         end
       fun finish state = SOME state
       fun cvc5_set_surface surface =
@@ -7073,7 +7124,8 @@ local
     elaborate_datatypes = false
   }
 
-  fun typecheck_script_with_options (options : typecheck_options) script
+  fun typecheck_script_recording_apply record_underscore_apply
+      (options : typecheck_options) script
       : checked_script =
     let
       fun dictionary_logic logic = Option.getOpt (#dict_logic options, logic)
@@ -7091,7 +7143,7 @@ local
         | NONE => rebuild_index logic
       val (check_sat, discard_retired) = typechecked_query_snapshots ()
       val check = typecheck_command dictionary_logic metadata_index
-        check_sat options
+        check_sat record_underscore_apply options
       fun loop [] state = finalize_typecheck_state "(end-of-stream)" state
         | loop (command :: rest) state =
             (case node_of command of
@@ -7104,6 +7156,9 @@ local
     in
       loop script NONE
     end
+
+  fun typecheck_script_with_options options script =
+    typecheck_script_recording_apply (fn _ => ()) options script
 
   (* Checked drivers use the wider dictionary only to report fragment
      violations. Keep the original failure if the wider check also fails,
@@ -7265,6 +7320,54 @@ in
   in
     typecheck_script_with_options options (parse_script_file path)
   end
+
+  (* Treat only typechecked higher-order application as cvc5's @. Preserve
+     indexed identifiers and all other bytes of the input script. *)
+  fun normalize_cvc5_apply path expected_logic =
+    let
+      val text = Portable.bracket (fn () => TextIO.openIn path)
+        TextIO.closeIn TextIO.inputAll
+      val positions = ref (Redblackset.empty Int.compare)
+      fun record loc =
+        positions := Redblackset.add (!positions, #offset (span_start loc))
+      val state = typecheck_script_recording_apply record
+        {dict_logic = NONE, solver = SOME "cvc5", elaborate_datatypes = false}
+        (parse_script_string text)
+      val logic = #logic state
+      val _ =
+        if logic = expected_logic then ()
+        else raise ERR "normalize_cvc5_apply"
+          ("set-logic " ^ logic ^ " does not match " ^ expected_logic)
+      val _ =
+        case SmtLib_Logics.fragment_violation_diagnostic logic
+          (#surface_flags state) (query_fragment_terms (#queries state)) of
+          NONE => ()
+        | SOME diagnostic => raise ERR "normalize_cvc5_apply" diagnostic
+      val next = make_located_tokenizer text
+      fun offset tok = #offset (span_start (token_loc tok))
+      fun rewrite [] start pieces =
+            String.concat (List.rev (String.extract (text, start, NONE) ::
+              pieces))
+        | rewrite (pos :: rest) start pieces =
+            case next () of
+              SOME tok =>
+                if offset tok = pos then
+                  (case next () of
+                     SOME (marker as Token {text = "_", kind = AtomToken, ...}) =>
+                       let
+                         val stop = offset marker
+                         val chunk = String.substring (text, start, stop - start)
+                       in rewrite rest (stop + 1) ("@" :: chunk :: pieces) end
+                   | _ => raise ERR "normalize_cvc5_apply"
+                       "application position has no underscore")
+                else rewrite (pos :: rest) start pieces
+            | NONE => raise ERR "normalize_cvc5_apply"
+                "application position is outside the input"
+    in
+      case Redblackset.listItems (!positions) of
+        [] => NONE
+      | offsets => SOME (rewrite offsets 0 [])
+    end
 
   fun parse_file_state (path : string) : command_state_snapshot =
     parse_file_state_with_options default_typecheck_options path

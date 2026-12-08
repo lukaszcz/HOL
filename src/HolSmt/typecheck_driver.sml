@@ -2,7 +2,8 @@
 
 fun typecheck_usage () =
   "Usage: " ^ CommandLine.name () ^
-  " <input.smt2> <logic> [--placeholder-datatypes]\n"
+  " <input.smt2> <logic> " ^
+  "[--placeholder-datatypes|--normalize-cvc5-apply]\n"
 
 fun typecheck_die msg =
   (TextIO.output (TextIO.stdErr, msg ^ "\n");
@@ -17,6 +18,7 @@ fun typecheck_args () =
   case CommandLine.arguments () of
     args as [_, _] => args
   | args as [_, _, "--placeholder-datatypes"] => args
+  | args as [_, _, "--normalize-cvc5-apply"] => args
   | _ => typecheck_extra_args ()
 
 (* A build heap has no active theory.  Native SMT datatypes create HOL
@@ -90,4 +92,7 @@ val () =
   case typecheck_args () of
     [path, logic] => typecheck_ok path logic true
   | [path, logic, "--placeholder-datatypes"] => typecheck_ok path logic false
+  | [path, logic, "--normalize-cvc5-apply"] =>
+      (HOLFlags.set_flag (Library.trace_flag, 0);
+       Option.app print (SmtLib_Parser.normalize_cvc5_apply path logic))
   | _ => typecheck_die (typecheck_usage ())
