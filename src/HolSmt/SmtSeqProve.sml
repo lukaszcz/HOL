@@ -138,6 +138,84 @@ struct
         (simpLib.SIMP_CONV pureSimps.pure_ss [listTheory.APPEND] native))
     end
 
+  (* SAT on an arbitrary HOL-to-SMT abstraction is not evidence that the
+     original query has a model. Here every input operation has the same
+     total semantics on its concrete literal operands. *)
+  fun ground_seq_regex_satisfiable (assumptions, goal) =
+    let
+      val query = boolSyntax.list_mk_conj
+        (assumptions @ [boolSyntax.mk_neg goal])
+      val limit = SmtResource.max_bitblast_term_nodes
+      val replacement = ref false
+
+      fun scalar_type ty =
+        ty = Type.bool orelse ty = intSyntax.int_ty orelse
+        wordsSyntax.is_word_type ty
+
+      fun truth_value tm =
+        Term.aconv tm boolSyntax.T orelse Term.aconv tm boolSyntax.F
+
+      fun scalar tm =
+        truth_value tm orelse intSyntax.is_int_literal tm orelse
+        wordsSyntax.is_word_literal tm
+
+      fun sequence tm =
+        let val (head, args) = boolSyntax.strip_comb tm in
+          Option.getOpt (Option.map scalar_type (list_element_type tm),
+                         false) andalso
+          (case args of
+             [] => named "list" ["NIL"] head
+           | [x, xs] =>
+               (named "list" ["CONS"] head andalso
+                scalar x andalso sequence xs) orelse
+               (named "list" ["APPEND"] head andalso
+                sequence x andalso sequence xs)
+           | [xs, regex, ys] =>
+               named "HolSmt" ["smt_seq_replace_re",
+                 "smt_seq_replace_re_all"] head andalso
+               (replacement := true; sequence xs andalso language regex
+                andalso sequence ys)
+           | _ => false)
+        end
+      and language tm =
+        case boolSyntax.strip_comb tm of
+          (head, [xs]) =>
+            named "HolSmt" ["smt_seq_to_re"] head andalso sequence xs
+        | _ => false
+
+      fun boolean tm =
+        case Lib.snd (boolSyntax.strip_comb tm) of
+          [] => truth_value tm
+        | [a] => boolSyntax.is_neg tm andalso boolean a
+        | [a, b] =>
+            if boolSyntax.is_eq tm then
+              (scalar a andalso scalar b) orelse
+              (sequence a andalso sequence b) orelse
+              (boolean a andalso boolean b)
+            else (boolSyntax.is_conj tm orelse boolSyntax.is_disj tm orelse
+                  boolSyntax.is_imp tm) andalso boolean a andalso boolean b
+        | _ => false
+    in
+      if SmtResource.term_nodes_up_to limit query > limit orelse
+         not (boolean query andalso !replacement)
+      then NONE
+      else
+        case SmtResource.try_resource_step_time "Sequence"
+          "ground-seq-regex-sat" (computeLib.CBV_CONV regex_compset) query of
+          SOME equation =>
+            if Term.aconv (boolSyntax.rhs (Thm.concl equation)) boolSyntax.T
+            then
+              let
+                val witness = Drule.EQT_ELIM equation
+                val () = Library.check_oracle_tags "HolSmtLib"
+                  "ground Seq regex satisfiability" witness
+              in
+                if List.null (Thm.hyp witness) then SOME witness else NONE
+              end
+            else NONE
+        | NONE => NONE
+    end
+
   val ground_last_indexof_conv =
     closed_extension_conv bossLib.EVAL ["smt_seq_last_indexof"]
       2 intSyntax.is_int_literal

@@ -507,6 +507,10 @@ structure Z3 = struct
             SolverSpec.UNSAT (SOME theorem) =>
               SolverSpec.UNSAT (SOME (check_reconstructed_theorem
                 "Z3_SMT_Prover" (goal, validate [theorem])))
+          | result as SolverSpec.SAT _ =>
+              (case SmtSeqProve.ground_seq_regex_satisfiable goal of
+                 SOME _ => result
+               | NONE => original)
           | _ => original
     end
 

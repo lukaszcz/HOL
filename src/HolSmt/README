@@ -489,8 +489,9 @@ claim more than that generated report.
 
 The `SmtLib_Parser` library default remains placeholder datatype mode unless a
 caller sets `elaborate_datatypes = true`.  Placeholder mode installs datatype
-sorts and symbols without elaborating genuine HOL datatypes, and rejects
-binding `match` patterns with a precise diagnostic.  The command-line
+sorts and symbols without elaborating genuine HOL datatypes. It checks match
+patterns, scopes and result sorts using opaque HOL terms for match results.
+The command-line
 typecheck and checked Z3 tactic drivers use native datatype elaboration by
 default; passing `--placeholder-datatypes` as the typecheck driver's third
 argument keeps the library default available as an explicit gate.
