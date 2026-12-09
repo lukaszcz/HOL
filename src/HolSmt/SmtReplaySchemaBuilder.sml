@@ -185,4 +185,112 @@ struct
               end
         end
     in visit end
+
+  type word_program =
+    {key : term, context : term, aliases : (term * term) list,
+     inputs : (term,term) Lib.subst, memo : (int,term) Redblackmap.dict,
+     cost : int, dag : int, id : term -> int}
+
+  fun word_program {decline,word_width,worth_sharing,equation} hole source =
+    let
+      val limit = 8192
+      fun small_type ty =
+        let
+          val remaining = ref 64
+          fun walk ty =
+            (remaining := !remaining - 1;
+             if !remaining < 0 then raise decline
+             else if Type.is_vartype ty then ()
+             else List.app walk (#Args (Type.dest_thy_type ty)))
+        in walk ty; Type.uptodate_type ty orelse raise decline; () end
+      fun inspect term =
+        if Term.is_abs term then raise decline
+        else if Term.is_var term orelse Term.is_const term then
+          (small_type (Term.type_of term);
+           Term.uptodate_term term orelse raise decline; ())
+        else ()
+      val {complete,...} = SmtResource.bounded_structure_with_children
+        (fn term => if Term.is_comb term then [Term.rator term,Term.rand term]
+                    else []) inspect limit source
+      val _ = complete orelse raise decline
+      val resolve = SmtSkeletonProve.new_cache_index limit
+      val id = node_ids_for_call
+        (fn term => case resolve term of
+           SOME key => key | NONE => raise decline)
+      fun small_word ty =
+        if wordsSyntax.is_word_type ty then
+          let val width = word_width (wordsSyntax.dest_word_type ty)
+          in if width > 0 andalso width <= 32 then () else raise decline end
+        else ()
+        handle Feedback.HOL_ERR _ => raise decline | Overflow => raise decline
+      val counts = ref (Redblackmap.mkDict Int.compare)
+      val variables = ref []
+      fun scan term =
+        let
+          val key = id term
+          val count = Option.getOpt (Redblackmap.peek (!counts,key),0)
+          val _ = counts := Redblackmap.insert (!counts,key,count+1)
+        in
+          if count > 0 then ()
+          else if Term.is_var term then variables := term :: !variables
+          else if Term.is_comb term then
+            (scan (Term.rator term); scan (Term.rand term))
+          else if Term.is_abs term then raise decline else ()
+        end
+      val _ = scan source
+      val memo = ref (Redblackmap.mkDict Int.compare)
+      val definitions = ref []
+      val aliases = ref []
+      val alias_count = ref 0
+      fun abstract term =
+        let val key = id term in
+          case Redblackmap.peek (!memo,key) of
+            SOME result => result
+          | NONE =>
+              let
+                val body = if Term.is_comb term then Term.mk_comb
+                    (abstract (Term.rator term),abstract (Term.rand term))
+                  else term
+                val ty = Term.type_of term
+                val _ = small_word ty
+                val uses = Redblackmap.find (!counts,key)
+                val result =
+                  if Term.is_comb term andalso uses > 1 andalso
+                      (ty = Type.bool orelse wordsSyntax.is_word_type ty)
+                      andalso worth_sharing (uses,term,body) then
+                    let
+                      val index = !alias_count
+                      val _ = index < 5000 orelse raise decline
+                      val variable = hole (4000+index) ty
+                      val _ = alias_count := index+1
+                      val _ = aliases := (variable,term) :: !aliases
+                      val _ = definitions := equation (variable,body) ::
+                        !definitions
+                    in variable end
+                  else body
+                val _ = memo := Redblackmap.insert (!memo,key,result)
+              in result end
+        end
+      val result = abstract source
+      val context = SmtCircuitSat.balanced_conjunction_term
+        (List.rev (!definitions))
+      val program = boolSyntax.mk_imp (context,result)
+      fun check_size term =
+        Option.isSome (SmtReplayImport.bounded_raw_size limit term)
+        orelse raise decline
+      val _ = check_size program
+      val inputs = List.map (fn (i,v) => v |-> hole (10000+i) (Term.type_of v))
+        (Lib.enumerate 0 (List.rev (!variables)))
+      val source_variables =
+        HOLset.addList (HOLset.empty Term.compare,!variables)
+      fun clashes term = HOLset.member (source_variables,term)
+      val _ = not (List.exists (clashes o #1) (!aliases) orelse
+        List.exists (clashes o #residue) inputs) orelse raise decline
+      val key = Term.subst inputs program
+      val _ = check_size key
+      val cost = SmtResource.dag_nodes_up_to (limit+1) key
+    in
+      {key=key,context=context,aliases=List.rev (!aliases),inputs=inputs,
+       memo= !memo,cost=cost,dag=Redblackmap.numItems (!counts),id=id}
+    end
 end

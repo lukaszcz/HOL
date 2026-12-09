@@ -4666,6 +4666,168 @@ struct
      footprint:{raw:IntInf.int,inclusive:IntInf.int,
        leaves:IntInf.int} option ref}
 
+  (* Reserve original and promoted Source slots in actual occurrence order.
+     Both frontier planners supply their own Work accounting. *)
+  fun reserve_source_cut_slots pay valid original additional_sources receipts =
+    let
+      val prefix = List.map valid
+        (SmtReplaySource.assumption_nodes original @
+         [SmtReplaySource.denied_goal_node original])
+      val extras = List.map valid additional_sources
+      val _ = pay 1
+      val extra_owner = ref ()
+      val prefix_count = List.length prefix
+      val base_count = prefix_count + List.length extras
+      fun original_origins _ [] = []
+        | original_origins index (_::rest) =
+            (pay 3;(OriginalPrefixSlot (original,index),index)::
+              original_origins (index+1) rest)
+      fun extra_origins _ [] = []
+        | extra_origins index (_::rest) =
+            (pay 3;(ActualSourceSlot (extra_owner,index),index)::
+              extra_origins (index+1) rest)
+      val initial = original_origins 0 prefix @
+        extra_origins prefix_count extras
+      val assigned = ref initial
+      val appended = ref ([] : G.node list)
+      val next = ref base_count
+      fun equal (ActualSourceSlot (a,i),ActualSourceSlot (b,j)) =
+            Portable.pointer_eq (a,b) andalso i=j
+        | equal (OriginalPrefixSlot (a,i),OriginalPrefixSlot (b,j)) =
+            Portable.pointer_eq (a,b) andalso i=j
+        | equal _ = false
+      fun reserve key node =
+        let
+          fun seek [] = (pay 1;NONE)
+            | seek ((old,index)::rest) =
+                (pay 1;if equal (key,old) then SOME index
+                 else seek rest)
+        in case seek (!assigned) of SOME index => index
+          | NONE =>
+            let val index = !next
+                val _ = pay 5
+                val _ = next := index+1
+                val _ = assigned := (key,index):: !assigned
+                val _ = appended := node :: !appended
+            in index end
+        end
+      fun retain [] = []
+        | retain ((receipt as SourceRealization
+            {target,occurrences,origins,...})::rest) =
+          let
+            val supports = ListPair.mapEq
+              (fn ((_,node),(_,key)) => reserve key (valid node))
+              (occurrences,origins)
+            val _ = valid target
+            val index = !next
+            val _ = pay 3
+            val _ = next := index+1
+            val _ = appended := target :: !appended
+          in (receipt,index,supports)::retain rest end
+      val rows = retain receipts
+      val sources = prefix @ extras @ List.rev (!appended)
+      val slot_origins = List.map (fn (key,index) =>
+        (pay 2;(index,key))) (!assigned)
+    in
+      {prefix=prefix,extras=extras,sources=sources,
+       rows=rows,slot_origins=slot_origins}
+    end
+
+  fun source_cut_spines pay valid graph {receipts,targets,boolean,congruence} =
+    let
+      (* Derive constructor authority from the SAME actual receipt.
+         The application spine is concrete; argument holes are the
+         exact recorded nodes, not arbitrary caller cut metadata. *)
+      fun node_spine target =
+        let
+          fun walk node =
+            case G.view graph node of G.Application (a,b) =>
+              let val (operators,arguments) = walk a
+              in (node::operators,b::arguments) end
+            | G.Constant _ => ([node],[])
+            | G.Variable _ => ([node],[])
+            | _ => ([],[node])
+        in walk target end
+      fun receipt_spine (SourceRealization {target,...}) =
+        node_spine target
+      fun arguments node operands =
+        (pay 2;case G.view graph node of
+             G.Application (operator,operand) =>
+             arguments operator (operand::operands)
+           | G.Constant _ =>
+               SOME (G.representative graph node,operands)
+           | _ => NONE)
+      (* This is exactly the concrete Boolean gate grammar used by
+         the checked Boolean assembler, not semantic atom guessing. *)
+      fun gate node = case arguments node [] of NONE => NONE
+        | SOME (head,operands) =>
+          let val arity = List.length operands
+              fun constant wanted = Term.same_const head wanted
+              val connective =
+                (arity=0 andalso (constant boolSyntax.T orelse
+                  constant boolSyntax.F)) orelse
+                (arity=1 andalso constant boolSyntax.negation) orelse
+                (arity=2 andalso (constant boolSyntax.conjunction
+                  orelse constant boolSyntax.disjunction orelse
+                  constant boolSyntax.implication orelse
+                  constant boolSyntax.equality)) orelse
+                (arity=3 andalso constant boolSyntax.conditional)
+              fun boolean node =
+                (pay 1;Type.compare
+                  (G.type_of graph node,Type.bool)=EQUAL)
+          in if connective andalso List.all boolean operands
+            then SOME operands else NONE end
+      val gate_done = ref ([] : G.node list)
+      fun seen node [] = (pay 1;false)
+        | seen node (old::rest) =
+            (pay 1;node=old orelse seen node rest)
+      fun gates node =
+        let val _ = pay 2
+        in if seen node (!gate_done) then [] else
+          (pay 2;gate_done := node :: !gate_done;
+           case gate node of NONE => [([],[node])]
+           | SOME operands => node_spine node ::
+               List.concat (List.map gates operands)) end
+      val actual_targets = List.map valid targets
+      val target_anchors = if boolean then [] else
+        List.map (fn node => node_spine node) actual_targets
+      val relation_roots = actual_targets @
+        List.map (fn SourceRealization {target,...} => target) receipts
+      fun equation node = case arguments node [] of
+          SOME (head,[left,right]) =>
+            if Term.same_const head boolSyntax.equality then
+              SOME (left,right) else NONE
+        | _ => NONE
+      val known_pairs = List.mapPartial equation
+        (List.map (fn SourceRealization {target,...} => target) receipts)
+      val pairs_done = ref ([] : (G.node * G.node) list)
+      fun same_pair (left,right) (a,b) =
+        (left=a andalso right=b) orelse (left=b andalso right=a)
+      fun proved pair = List.exists (fn old =>
+        (pay 1;same_pair pair old)) known_pairs
+      fun pair (left,right) =
+        let val _ = pay 4
+        in if left=right orelse proved (left,right) orelse
+            List.exists (fn old =>
+              (pay 1;same_pair (left,right) old)) (!pairs_done) then []
+          else
+            (pay 2;pairs_done := (left,right) :: !pairs_done;
+             case (G.view graph left,G.view graph right) of
+               (G.Application (f,x),G.Application (g,y)) =>
+                 ([left,right],[f,x,g,y]) :: (pair (f,g) @ pair (x,y))
+             | _ => []) end
+      val congruence_spines = if congruence then List.concat
+        (List.map (fn node => case equation node of
+           SOME operands => pair operands | NONE => []) actual_targets)
+        else []
+      val spines = List.map receipt_spine receipts @
+        (if boolean then List.concat (List.map gates relation_roots)
+         else []) @
+        List.map node_spine (List.filter (fn node =>
+          Option.isSome (equation node)) relation_roots) @
+        target_anchors @ congruence_spines
+    in spines end
+
   fun prepare_source_cut_rule_plan_internal expected law_spines
       {frame,roots,additional_sources,closed_facts,conversions,receipts,
        targets,boolean,congruence} =
@@ -4712,156 +4874,12 @@ struct
                  then node else raise ERR
                    "prepare_source_cut_rule_block"
                    "Source operand is not Boolean")
-            val prefix = List.map valid
-              (SmtReplaySource.assumption_nodes (#sources data) @
-               [SmtReplaySource.denied_goal_node (#sources data)])
-            val extras = List.map valid additional_sources
-            val _ = pay 1
-            val extra_owner = ref ()
-            val prefix_count = List.length prefix
-            val base_count = prefix_count + List.length extras
-            fun original_origins _ [] = []
-              | original_origins index (node::rest) =
-                  (pay 3;(OriginalPrefixSlot (#sources data,index),
-                    node,index)::original_origins (index+1) rest)
-            fun extra_origins _ [] = []
-              | extra_origins index (node::rest) =
-                  (pay 3;(ActualSourceSlot (extra_owner,index),node,index)::
-                    extra_origins (index+1) rest)
-            val initial = original_origins 0 prefix @
-              extra_origins prefix_count extras
-            val assigned = ref initial
-            val appended = ref ([] : G.node list)
-            val next = ref base_count
-            fun equal (ActualSourceSlot (a,i),ActualSourceSlot (b,j)) =
-                  Portable.pointer_eq (a,b) andalso i=j
-              | equal (OriginalPrefixSlot (a,i),OriginalPrefixSlot (b,j)) =
-                  Portable.pointer_eq (a,b) andalso i=j
-              | equal _ = false
-            fun reserve key node =
-              let
-                fun seek [] = (pay 1;NONE)
-                  | seek ((old,actual,index)::rest) =
-                      (pay 1;if equal (key,old) then SOME index
-                       else seek rest)
-              in case seek (!assigned) of SOME index => index
-                | NONE =>
-                  let val index = !next
-                      val _ = pay 5
-                      val _ = next := index+1
-                      val _ = assigned := (key,node,index):: !assigned
-                      val _ = appended := node :: !appended
-                  in index end
-              end
-            fun retain [] = []
-              | retain ((receipt as SourceRealization
-                  {target,occurrences,origins,...})::rest) =
-                let
-                  val supports = ListPair.mapEq
-                    (fn ((_,node),(_,key)) => reserve key (valid node))
-                    (occurrences,origins)
-                  val _ = valid target
-                  val index = !next
-                  val _ = pay 3
-                  val _ = next := index+1
-                  val _ = appended := target :: !appended
-                in (receipt,index,supports)::retain rest end
-            val rows = retain receipts
-            val promoted = List.rev (!appended)
-            val sources = prefix @ extras @ promoted
-            val slot_origins = List.map (fn (key,_,index) =>
-              (pay 2;(index,key))) (!assigned)
-            (* Derive constructor authority from the SAME actual receipt.
-               The application spine is concrete; argument holes are the
-               exact recorded nodes, not arbitrary caller cut metadata. *)
-            fun node_spine target =
-              let
-                fun walk node =
-                  case G.view graph node of G.Application (a,b) =>
-                    let val (operators,arguments) = walk a
-                    in (node::operators,b::arguments) end
-                  | G.Constant _ => ([node],[])
-                  | G.Variable _ => ([node],[])
-                  | _ => ([],[node])
-              in walk target end
-            fun receipt_spine (receipt as SourceRealization {target,...}) =
-              (node_spine target)
-            fun arguments node operands =
-              (pay 2;case G.view graph node of
-                   G.Application (operator,operand) =>
-                   arguments operator (operand::operands)
-                 | G.Constant _ =>
-                     SOME (G.representative graph node,operands)
-                 | _ => NONE)
-            (* This is exactly the concrete Boolean gate grammar used by
-               the checked Boolean assembler, not semantic atom guessing. *)
-            fun gate node = case arguments node [] of NONE => NONE
-              | SOME (head,operands) =>
-                let val arity = List.length operands
-                    fun constant wanted = Term.same_const head wanted
-                    val connective =
-                      (arity=0 andalso (constant boolSyntax.T orelse
-                        constant boolSyntax.F)) orelse
-                      (arity=1 andalso constant boolSyntax.negation) orelse
-                      (arity=2 andalso (constant boolSyntax.conjunction
-                        orelse constant boolSyntax.disjunction orelse
-                        constant boolSyntax.implication orelse
-                        constant boolSyntax.equality)) orelse
-                      (arity=3 andalso constant boolSyntax.conditional)
-                    fun boolean node =
-                      (pay 1;Type.compare
-                        (G.type_of graph node,Type.bool)=EQUAL)
-                in if connective andalso List.all boolean operands
-                  then SOME operands else NONE end
-            val gate_done = ref ([] : G.node list)
-            fun seen node [] = (pay 1;false)
-              | seen node (old::rest) =
-                  (pay 1;node=old orelse seen node rest)
-            fun gates node =
-              let val _ = pay 2
-              in if seen node (!gate_done) then [] else
-                (pay 2;gate_done := node :: !gate_done;
-                 case gate node of NONE => [([],[node])]
-                 | SOME operands => node_spine node ::
-                     List.concat (List.map gates operands)) end
-            val actual_targets = List.map valid targets
-            val target_anchors = if boolean then [] else
-              List.map (fn node => node_spine node) actual_targets
-            val relation_roots = actual_targets @
-              List.map (fn SourceRealization {target,...} => target) receipts
-            fun equation node = case arguments node [] of
-                SOME (head,[left,right]) =>
-                  if Term.same_const head boolSyntax.equality then
-                    SOME (left,right) else NONE
-              | _ => NONE
-            val known_pairs = List.mapPartial equation
-              (List.map (fn SourceRealization {target,...} => target) receipts)
-            val pairs_done = ref ([] : (G.node * G.node) list)
-            fun same_pair (left,right) (a,b) =
-              (left=a andalso right=b) orelse (left=b andalso right=a)
-            fun proved pair = List.exists (fn old =>
-              (pay 1;same_pair pair old)) known_pairs
-            fun pair (left,right) =
-              let val _ = pay 4
-              in if left=right orelse proved (left,right) orelse
-                  List.exists (fn old =>
-                    (pay 1;same_pair (left,right) old)) (!pairs_done) then []
-                else
-                  (pay 2;pairs_done := (left,right) :: !pairs_done;
-                   case (G.view graph left,G.view graph right) of
-                     (G.Application (f,x),G.Application (g,y)) =>
-                       ([left,right],[f,x,g,y]) :: (pair (f,g) @ pair (x,y))
-                   | _ => []) end
-            val congruence_spines = if congruence then List.concat
-              (List.map (fn node => case equation node of
-                 SOME operands => pair operands | NONE => []) actual_targets)
-              else []
-            val spines = List.map receipt_spine receipts @
-              (if boolean then List.concat (List.map gates relation_roots)
-               else []) @
-              List.map node_spine (List.filter (fn node =>
-                Option.isSome (equation node)) relation_roots) @
-              target_anchors @ congruence_spines
+            val {prefix,extras,sources,rows,slot_origins} =
+              reserve_source_cut_slots pay valid (#sources data)
+                additional_sources receipts
+            val spines = source_cut_spines pay valid graph
+              {receipts=receipts,targets=targets,boolean=boolean,
+               congruence=congruence}
             val constructor_roots = List.concat (List.map #1 spines) @
               List.concat (List.map (fn ClosedLawSpine {constructors,...} =>
                 constructors) law_spines)
@@ -5998,17 +6016,6 @@ struct
       (SourceGeneralization {plan = SourceGeneralizationPlan
         {parent,target,variables,...},theorem}) =
     {source=parent,target=target,variables=variables,theorem=theorem}
-  (* The captured-term builder shared by the plain rule, the exists-argument
-     clause and the canonical clause preparers. Every preparation gets its
-     own budget, identifier, binder, policy and binder-id refs. tick is the
-     caller's payment, so each builder step is paid in the order the
-     preparer runs it. The builder keeps the lexical origin geometry and
-     numbers and names the binders in capture order. It also
-     returns the shared recorder and the instruction interpreter play. *)
-  local
-  in
-  end
-
   fun prepare_retained_source_cut_rule_block expected
       {frame,roots,additional_sources,closed_facts,conversions,receipts,
        targets,boolean,congruence} =
@@ -6025,157 +6032,12 @@ struct
                  then node else raise ERR
                    "prepare_retained_source_cut_rule_block"
                    "Source operand is not Boolean")
-            val prefix = List.map valid
-              (SmtReplaySource.assumption_nodes (#sources data) @
-               [SmtReplaySource.denied_goal_node (#sources data)])
-            val extras = List.map valid additional_sources
-            val _ = pay 1
-            val extra_owner = ref ()
-            val prefix_count = List.length prefix
-            val base_count = prefix_count + List.length extras
-            fun original_origins _ [] = []
-              | original_origins index (node::rest) =
-                  (pay 3;(OriginalPrefixSlot (#sources data,index),
-                    node,index)::original_origins (index+1) rest)
-            fun extra_origins _ [] = []
-              | extra_origins index (node::rest) =
-                  (pay 3;(ActualSourceSlot (extra_owner,index),node,index)::
-                    extra_origins (index+1) rest)
-            val initial = original_origins 0 prefix @
-              extra_origins prefix_count extras
-            val assigned = ref initial
-            val appended = ref ([] : G.node list)
-            val next = ref base_count
-            fun equal (ActualSourceSlot (a,i),ActualSourceSlot (b,j)) =
-                  Portable.pointer_eq (a,b) andalso i=j
-              | equal (OriginalPrefixSlot (a,i),OriginalPrefixSlot (b,j)) =
-                  Portable.pointer_eq (a,b) andalso i=j
-              | equal _ = false
-            fun reserve key node =
-              let
-                fun seek [] = (pay 1;NONE)
-                  | seek ((old,actual,index)::rest) =
-                      (pay 1;if equal (key,old) then SOME index
-                       else seek rest)
-              in case seek (!assigned) of SOME index => index
-                | NONE =>
-                  let val index = !next
-                      val _ = pay 5
-                      val _ = next := index+1
-                      val _ = assigned := (key,node,index):: !assigned
-                      val _ = appended := node :: !appended
-                  in index end
-              end
-            fun retain [] = []
-              | retain ((receipt as SourceRealization
-                  {target,occurrences,origins,...})::rest) =
-                let
-                  val supports = ListPair.mapEq
-                    (fn ((_,node),(_,key)) => reserve key (valid node))
-                    (occurrences,origins)
-                  val _ = valid target
-                  val index = !next
-                  val _ = pay 3
-                  val _ = next := index+1
-                  val _ = appended := target :: !appended
-                in (receipt,index,supports)::retain rest end
-            val rows = retain receipts
-            val promoted = List.rev (!appended)
-            val sources = prefix @ extras @ promoted
-            val slot_origins = List.map (fn (key,_,index) =>
-              (pay 2;(index,key))) (!assigned)
-            (* Derive constructor authority from the SAME actual receipt.
-               The application spine is concrete; argument holes are the
-               exact recorded nodes, not arbitrary caller cut metadata. *)
-            fun node_spine target =
-              let
-                fun walk node =
-                  case G.view graph node of G.Application (a,b) =>
-                    let val (operators,arguments) = walk a
-                    in (node::operators,b::arguments) end
-                  | G.Constant _ => ([node],[])
-                  | G.Variable _ => ([node],[])
-                  | _ => ([],[node])
-              in walk target end
-            fun receipt_spine (SourceRealization {target,...}) =
-              node_spine target
-            fun arguments node operands =
-              (pay 2;
-               case G.view graph node of
-                   G.Application (operator,operand) =>
-                   arguments operator (operand::operands)
-                 | G.Constant _ =>
-                     SOME (G.representative graph node,operands)
-                 | _ => NONE)
-            (* This is exactly the concrete Boolean gate grammar used by
-               the checked Boolean assembler, not semantic atom guessing. *)
-            fun gate node = case arguments node [] of NONE => NONE
-              | SOME (head,operands) =>
-                let val arity = List.length operands
-                    fun constant wanted = Term.same_const head wanted
-                    val connective =
-                      (arity=0 andalso (constant boolSyntax.T orelse
-                        constant boolSyntax.F)) orelse
-                      (arity=1 andalso constant boolSyntax.negation) orelse
-                      (arity=2 andalso (constant boolSyntax.conjunction
-                        orelse constant boolSyntax.disjunction orelse
-                        constant boolSyntax.implication orelse
-                        constant boolSyntax.equality)) orelse
-                      (arity=3 andalso constant boolSyntax.conditional)
-                    fun boolean node =
-                      (pay 1;Type.compare
-                        (G.type_of graph node,Type.bool)=EQUAL)
-                in if connective andalso List.all boolean operands
-                  then SOME operands else NONE end
-            val gate_done = ref ([] : G.node list)
-            fun seen node [] = (pay 1;false)
-              | seen node (old::rest) =
-                  (pay 1;node=old orelse seen node rest)
-            fun gates node =
-              let val _ = pay 2
-              in if seen node (!gate_done) then [] else
-                (pay 2;gate_done := node :: !gate_done;
-                 case gate node of NONE => [([],[node])]
-                 | SOME operands => node_spine node ::
-                     List.concat (List.map gates operands)) end
-            val actual_targets = List.map valid targets
-            val target_anchors = if boolean then [] else
-              List.map (fn node => node_spine node) actual_targets
-            val relation_roots = actual_targets @
-              List.map (fn SourceRealization {target,...} => target) receipts
-            fun equation node = case arguments node [] of
-                SOME (head,[left,right]) =>
-                  if Term.same_const head boolSyntax.equality then
-                    SOME (left,right) else NONE
-              | _ => NONE
-            val known_pairs = List.mapPartial equation
-              (List.map (fn SourceRealization {target,...} => target) receipts)
-            val pairs_done = ref ([] : (G.node * G.node) list)
-            fun same_pair (left,right) (a,b) =
-              (left=a andalso right=b) orelse (left=b andalso right=a)
-            fun proved pair = List.exists (fn old =>
-              (pay 1;same_pair pair old)) known_pairs
-            fun pair (left,right) =
-              let val _ = pay 4
-              in if left=right orelse proved (left,right) orelse
-                  List.exists (fn old =>
-                    (pay 1;same_pair (left,right) old)) (!pairs_done) then []
-                else
-                  (pay 2;pairs_done := (left,right) :: !pairs_done;
-                   case (G.view graph left,G.view graph right) of
-                     (G.Application (f,x),G.Application (g,y)) =>
-                       ([left,right],[f,x,g,y]) :: (pair (f,g) @ pair (x,y))
-                   | _ => []) end
-            val congruence_spines = if congruence then List.concat
-              (List.map (fn node => case equation node of
-                 SOME operands => pair operands | NONE => []) actual_targets)
-              else []
-            val spines = List.map receipt_spine receipts @
-              (if boolean then List.concat (List.map gates relation_roots)
-               else []) @
-              List.map node_spine (List.filter (fn node =>
-                Option.isSome (equation node)) relation_roots) @
-              target_anchors @ congruence_spines
+            val {prefix,extras,sources,rows,slot_origins} =
+              reserve_source_cut_slots pay valid (#sources data)
+                additional_sources receipts
+            val spines = source_cut_spines pay valid graph
+              {receipts=receipts,targets=targets,boolean=boolean,
+               congruence=congruence}
             val constructor_roots = List.concat (List.map #1 spines)
             val cut_targets = List.concat (List.map #2 spines)
             (* The original prefix and inherited supports are authentic
