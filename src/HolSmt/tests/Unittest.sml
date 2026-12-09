@@ -42827,11 +42827,9 @@ end
 
 fun shared_list_literal_normal_form () =
   let
-    fun tower 0 = boolSyntax.T
-      | tower n =
-          let val inner = tower (n - 1)
-          in listSyntax.mk_list ([inner, inner], Term.type_of inner) end
-    val literal = tower 25
+    val literal = Lib.funpow 25
+      (fn inner => listSyntax.mk_list ([inner, inner], Term.type_of inner))
+      boolSyntax.T
     val predicate = Term.mk_var
       ("p", Type.--> (Term.type_of literal, Type.bool))
     val goal = Term.mk_comb (predicate, literal)

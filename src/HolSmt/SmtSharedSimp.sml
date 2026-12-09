@@ -21,21 +21,25 @@ struct
   fun new_table () =
     SmtPointerTable.new
       {hint = SmtReplayImport.pointer_code 16, initial = 31, plateau = 4093}
-  fun value_term values term =
-    is_true term orelse is_false term orelse
-    numSyntax.is_numeral term orelse intSyntax.is_int_literal term orelse
-    stringSyntax.is_char_literal term orelse
-    (case Lib.total listSyntax.dest_cons term of
-       SOME cons =>
-         SmtPointerTable.memo values term (fn () => cons_value values cons)
-     | NONE => listSyntax.is_nil term)
-  (* Walk the spine without storing every suffix in the memo. Long
-     homogeneous lists can give all their suffixes the same hint. *)
-  and cons_value values (head, tail) =
-    value_term values head andalso
-    (case Lib.total listSyntax.dest_cons tail of
-       SOME cons => cons_value values cons
-     | NONE => listSyntax.is_nil tail)
+  fun value_term values =
+    let
+      fun is_value term =
+        is_true term orelse is_false term orelse
+        numSyntax.is_numeral term orelse intSyntax.is_int_literal term orelse
+        stringSyntax.is_char_literal term orelse
+        (case Lib.total listSyntax.dest_cons term of
+           SOME cons =>
+             SmtPointerTable.memo values term (fn () => cons_value cons)
+         | NONE => listSyntax.is_nil term)
+      (* Walk the spine without memoizing suffixes that share a hint. *)
+      and cons_value (head, tail) =
+        is_value head andalso
+        (case Lib.total listSyntax.dest_cons tail of
+           SOME cons => cons_value cons
+         | NONE => listSyntax.is_nil tail)
+    in
+      is_value
+    end
 
   (* a variable, constant or value 0 (values stay whole in an abstraction),
      an application 1 + its deepest operand *)
