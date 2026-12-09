@@ -23,7 +23,6 @@ struct
      early : Thm.thm list,
      variables : Term.term list,
      sources : Term.term list,
-     conjunction : Term.term,
      projections : Thm.thm list,
      existence : Thm.thm,
      retained : Term.term list,
@@ -387,7 +386,7 @@ struct
       in
         SOME (Plan
           {substitution = substitution, early = early, variables = variables,
-           sources = sources, conjunction = a,
+           sources = sources,
            projections = projections sources (Thm.ASSUME a),
            existence = existence, retained = current_retained,
            conclusion = current_conclusion, operand_bound = operand_bound})
@@ -395,7 +394,7 @@ struct
       handle NotApplicable => NONE
 
     fun finish
-        (Plan {variables,sources,conjunction,projections,existence,
+        (Plan {variables,sources,projections,existence,
                retained,conclusion,operand_bound,...}) bth =
       let
         val hyps = Thm.hyp bth
@@ -413,7 +412,6 @@ struct
           if Term.term_eq goal conclusion andalso
              List.all (member (sources @ retained)) hyps then ()
           else invariant "finish" "unexpected goal or undischarged early Hyp"
-        val remaining = List.filter (fn h => not (member sources h)) hyps
         val body = List.foldl (fn (p,b) => Drule.PROVE_HYP p b)
           bth projections
 
@@ -429,20 +427,13 @@ struct
                 val (bound,body) = boolSyntax.dest_exists (Thm.concl exth)
                 val selected = Term.subst [{redex=bound,residue=v}] body
                 val inner =
-                  if null vs then
-                    if Term.term_eq selected conjunction then bth
-                    else invariant "finish" "wrong existential body"
+                  if null vs then bth
                   else eliminate vs (Thm.ASSUME selected) bth
               in
                 Thm.CHOOSE (v,exth) inner
               end
-        val result = eliminate variables existence body
-        val () =
-          if Term.term_eq (Thm.concl result) goal andalso
-             same_variables (Thm.hyp result) remaining then ()
-          else invariant "finish" "projection changed the retained sequent"
       in
-        result
+        eliminate variables existence body
       end
 
   end

@@ -157,7 +157,7 @@ struct
       val (translation,_) = CVC.goal_to_SmtLib_with_get_proof_translation goal
       fun validation [theorem] = theorem
         | validation _ = raise Fail "unexpected validation input"
-      val data = ((goal,goal,validation,[]),(translation,false))
+      val data = ((goal,validation,[]),(translation,false))
       val saved = ref NONE
       val replays = ref 0
       fun replay _ _ =

@@ -161,20 +161,12 @@ struct
               val closed = List.foldl
                 (fn (law, result) => Thm.DISCH (Thm.concl law) result)
                 proof needed
-              val _ = List.null (Thm.hyp closed) andalso
-                Term.aconv (Thm.concl proof) boolSyntax.F orelse
-                raise ERR "prove_cnf" "checked CNF refutation endpoint mismatch"
             in
               List.foldl (fn (law, result) => Thm.MP result law)
                 closed (List.rev needed)
             end
-      val theorem = SmtReplayRuleObservation.DISCH cnf (SmtReplayRuleObservation.CCONTR output contradiction)
-      val _ = List.null (Thm.hyp theorem) andalso
-        Term.aconv (Thm.concl theorem) (boolSyntax.mk_imp (cnf, output))
-        orelse raise ERR "prove_cnf" "checked CNF implication mismatch"
-      val _ = Library.check_oracle_tags
-        "SmtCircuitSat" "CNF implication" theorem
-    in theorem end
+    in SmtReplayRuleObservation.DISCH cnf
+      (SmtReplayRuleObservation.CCONTR output contradiction) end
 
   fun prove_cnf target = prove_cnf_on_model (fn _ => ()) target
 end

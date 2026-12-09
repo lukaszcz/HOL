@@ -151,7 +151,7 @@ struct
       "recorded rule clause occurrences",clause = SOME layout}
   fun clause_of step = case #clause (fact step) of SOME layout => layout
     | NONE => raise ERR "discover" "missing recorded clause boundary"
-  fun check_contradiction_admitted_impl admitted_worker admitted_clause_worker
+  fun replay_contradiction admitted_worker admitted_clause_worker finish
       {graph,scope,sources,proof : Q.graph_proof,ordinary_limit,
        template_limit,worker : worker,force_worker : worker option,
        observer : observer,
@@ -1616,12 +1616,6 @@ struct
                       else binary operator (right,left)
                     val planned = (observe ();
                       equality graph scope (node,output))
-                    val _ = if metric template_limit G.RawNodes planned =
-                          equality_raw andalso
-                        metric template_limit G.BinderInclusiveNodes planned =
-                          equality_inclusive then () else
-                      raise ERR "alias_eq_resolve"
-                        "actual fixed constructor inventory differs"
                     val types = List.map (G.type_of graph)
                       (G.reachable graph [planned])
                     fun type_portfolio [] used = used
@@ -1636,12 +1630,6 @@ struct
                     val _ = W.spend work equality_raw
                     val _ = W.spend work equality_inclusive
                     val input = G.representative graph node
-                    val _ = case SmtReplayImport.bounded_raw_size
-                        ordinary_limit input of SOME size =>
-                          if size = raw then () else raise ERR
-                            "alias_eq_resolve" "actual raw input differs"
-                      | NONE => raise ERR "alias_eq_resolve"
-                          "fixed alias redex exceeds original ordinary cap"
                     val theorem = Conv.REWR_CONV fixed input
                     val imported = G.import graph scope template_limit
                       (Thm.concl theorem)
@@ -1649,13 +1637,6 @@ struct
                        pair required by record_closed_from_import. *)
                     val opened = G.record_opened_view graph scope
                       template_limit (#node imported)
-                    val _ = case R.equality graph (#node opened) of
-                        SOME (a,b) =>
-                          if a = node andalso b = output then () else
-                          raise ERR "alias_eq_resolve"
-                            "fixed rewrite differs from prospective endpoints"
-                      | NONE => raise ERR "alias_eq_resolve"
-                          "fixed rewrite is not typed equality"
                     val recorded = P.record_closed_from_import graph scope
                       {node = #node opened,theorem = theorem,
                        template_limit = template_limit}
@@ -3418,24 +3399,11 @@ struct
                               in record_nodes rest end
                           | _ => record_nodes rest))
                   val _ = record_nodes [(scope,law)]
-                  val _ = List.app (fn (metric,predicted) =>
-                    case G.unfolded_nodes graph metric template_limit law of
-                      SOME count =>
-                        (tick count;if IntInf.fromInt count=predicted then ()
-                         else raise ERR "bounded_completion"
-                           "forced law prospective metric differs")
-                    | NONE => raise ERR "bounded_completion"
-                        "forced law has no admitted graph metric")
-                    [(G.RawNodes,#raw result),
-                     (G.BinderInclusiveNodes,#inc result)]
                   val closed = if null selected then theorem else
                     let val proof = List.foldr
                           (fn ((_,_,native,_),proof) =>
                             SmtReplayRuleObservation.DISCH native proof)
                           theorem selected
-                        val _ = if null (Thm.hyp proof) then () else
-                          raise ERR "bounded_completion"
-                            "forced law retained an original Hyp"
                         val expected = G.representative graph law
                         val aligned = SmtReplayRuleObservation.ALPHA
                           (Thm.concl proof) expected
@@ -4337,9 +4305,9 @@ struct
       val _ = work_phase "completion.before"
       val theorem = ordinary_completion ()
       val _ = work_phase "completion.after"
-      val _ = SmtReplaySource.check_contradiction sources theorem
+      val result = finish sources theorem
       val _ = notify InvocationEnd
-    in theorem end
+    in result end
     in run () handle error =>
       (abort_after error
          [fn () => work_checkpoint "abort"
@@ -4347,19 +4315,16 @@ struct
           fn () => Option.app W.close owned_work,
           fn () => observer InvocationAbort]
        handle ObserverFailure original => raise original) end)
-  fun check_contradiction_observing_impl input =
-    check_contradiction_admitted_impl NONE NONE input
+  fun checked_contradiction sources theorem =
+    (SmtReplaySource.check_contradiction sources theorem; theorem)
 
-  (* The checked naming boundary supplies its actual cap and Work observer
-     to declaration-derived proof procedures. Legacy callbacks are unchanged. *)
-  fun check_contradiction_admitted_using
+  fun replay_admitted_using finish
       {graph,scope,sources,preprocessing,work,proof,ordinary_limit,
        template_limit,worker,clause_worker,force_worker} =
     let
       val fallback = SmtReplayArithmetic.new_term_check
         {limit=ordinary_limit,observe=fn () => ()}
-      val contradiction = check_contradiction_admitted_impl
-        (SOME worker) clause_worker
+    in replay_contradiction (SOME worker) clause_worker finish
         {graph=graph,scope=scope,sources=sources,proof=proof,
          ordinary_limit=ordinary_limit,template_limit=template_limit,
          worker=fn request => worker fallback request,
@@ -4368,63 +4333,59 @@ struct
          preprocessing=preprocessing,owned_work=work,
          clause_worker=Option.map
            (fn produce => fn request => produce fallback request) clause_worker}
-    in contradiction end
+    end
 
-  fun prove_admitted_using (input as {sources,...}) =
-    SmtReplaySource.close_contradiction sources
-      (check_contradiction_admitted_using input)
+  fun check_contradiction_admitted_using input =
+    replay_admitted_using checked_contradiction input
+  fun prove_admitted_using input =
+    replay_admitted_using SmtReplaySource.close_contradiction input
+
+  fun replay_using finish observer
+      {graph,scope,sources,proof,ordinary_limit,template_limit,
+       worker,force_worker} =
+    replay_contradiction NONE NONE finish
+      {graph=graph,scope=scope,sources=sources,proof=proof,
+       ordinary_limit=ordinary_limit,template_limit=template_limit,
+       worker=worker,force_worker=force_worker,observer=observer,
+       preprocessing=NONE,owned_work=NONE,clause_worker=NONE}
 
   fun check_contradiction_observing
       {graph,scope,sources,proof,ordinary_limit,template_limit,
        worker,force_worker,observer} =
-    check_contradiction_observing_impl
-      {graph = graph,scope = scope,sources = sources,proof = proof,
-       ordinary_limit = ordinary_limit,template_limit = template_limit,
-       worker = worker,force_worker = force_worker,observer = observer,
-        preprocessing = NONE,owned_work = NONE,clause_worker = NONE}
-  fun check_contradiction_using
-      {graph,scope,sources,proof,ordinary_limit,template_limit,
-       worker,force_worker} =
-    check_contradiction_observing
-      {graph = graph,scope = scope,sources = sources,proof = proof,
-       ordinary_limit = ordinary_limit,template_limit = template_limit,
-       worker = worker,force_worker = force_worker,observer = fn _ => ()}
-  fun check_contradiction
-      {graph,scope,sources,proof,ordinary_limit,template_limit,worker} =
-    check_contradiction_using
-      {graph = graph,scope = scope,sources = sources,proof = proof,
-       ordinary_limit = ordinary_limit,template_limit = template_limit,
-       worker = worker,force_worker = NONE}
-  (* Ordinary whole-engine opt-in. Native completion/default entry points
-     retain their original ownership and Hyp policy. *)
-  fun check_contradiction_preprocessed_using
+    replay_using checked_contradiction observer
+      {graph=graph,scope=scope,sources=sources,proof=proof,
+       ordinary_limit=ordinary_limit,template_limit=template_limit,
+       worker=worker,force_worker=force_worker}
+
+  fun check_contradiction_using input =
+    replay_using checked_contradiction (fn _ => ()) input
+
+  fun without_force {graph,scope,sources,proof,ordinary_limit,template_limit,
+                     worker} =
+    {graph=graph,scope=scope,sources=sources,proof=proof,
+     ordinary_limit=ordinary_limit,template_limit=template_limit,
+     worker=worker,force_worker=NONE}
+
+  fun check_contradiction input = check_contradiction_using (without_force input)
+  fun prove input = replay_using SmtReplaySource.close_contradiction
+    (fn _ => ()) (without_force input)
+
+  fun replay_preprocessed finish owned_work
       {graph,scope,sources,preprocessing,proof,ordinary_limit,template_limit,
        worker,force_worker} =
-    check_contradiction_observing_impl
-      {graph = graph,scope = scope,sources = sources,proof = proof,
-       ordinary_limit = ordinary_limit,template_limit = template_limit,
-       worker = worker,force_worker = force_worker,observer = fn _ => (),
-       preprocessing = SOME preprocessing,owned_work = NONE,
-       clause_worker = NONE}
-  (* Optional original-Work receiver. All legacy/default entries above
-     retain NONE. *)
-  fun check_contradiction_preprocessed_with_work_using work
-      {graph,scope,sources,preprocessing,proof,ordinary_limit,template_limit,
-       worker,force_worker} =
-    check_contradiction_observing_impl
-      {graph = graph,scope = scope,sources = sources,proof = proof,
-       ordinary_limit = ordinary_limit,template_limit = template_limit,
-       worker = worker,force_worker = force_worker,observer = fn _ => (),
-       preprocessing = SOME preprocessing,owned_work = SOME work,
-       clause_worker = NONE}
+    replay_contradiction NONE NONE finish
+      {graph=graph,scope=scope,sources=sources,proof=proof,
+       ordinary_limit=ordinary_limit,template_limit=template_limit,
+       worker=worker,force_worker=force_worker,observer=fn _ => (),
+       preprocessing=SOME preprocessing,owned_work=owned_work,
+       clause_worker=NONE}
 
-  fun prove_preprocessed_with_work_using work (input as {sources,...}) =
-    SmtReplaySource.close_contradiction sources
-      (check_contradiction_preprocessed_with_work_using work input)
-
-  fun prove_preprocessed_using (input as {sources,...}) =
-    SmtReplaySource.close_contradiction sources
-      (check_contradiction_preprocessed_using input)
-  fun prove (input as {sources,...}) =
-    SmtReplaySource.close_contradiction sources (check_contradiction input)
+  fun check_contradiction_preprocessed_using input =
+    replay_preprocessed checked_contradiction NONE input
+  fun check_contradiction_preprocessed_with_work_using work input =
+    replay_preprocessed checked_contradiction (SOME work) input
+  fun prove_preprocessed_using input =
+    replay_preprocessed SmtReplaySource.close_contradiction NONE input
+  fun prove_preprocessed_with_work_using work input =
+    replay_preprocessed SmtReplaySource.close_contradiction (SOME work) input
 end

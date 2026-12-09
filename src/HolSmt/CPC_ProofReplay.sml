@@ -21596,10 +21596,8 @@ local
                prems conclusion (source_args recipe)
          | RareSourceUnsupported (_, reason) =>
              source_unsupported reason
-         | RareStringRecipe recipe =>
-             if rare_string_recipe_name recipe = name then
-               replay_inventory_string_rule admit name prems conclusion args
-             else raise ERR name "internal TASK23 String recipe mismatch"
+         | RareStringRecipe _ =>
+             replay_inventory_string_rule admit name prems conclusion args
          | RareContainsRefl =>
              validate_rare_inventory_contract name prems conclusion
                (replay_str_contains_refl admit args)

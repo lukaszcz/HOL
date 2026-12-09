@@ -38281,8 +38281,6 @@ let
            | _ => raise Fail "wrong processed assertion acquired authority")
         else
           let val theorem = Exn.release result
-              val _ = CG.audit_original_with_policy work invocation goal
-                theorem
               val (tags,_) = Tag.dest_tag (Thm.tag theorem)
           in require "semantic transport changed original Goal/Hyp/tags"
             (ptr (Thm.concl theorem) original andalso

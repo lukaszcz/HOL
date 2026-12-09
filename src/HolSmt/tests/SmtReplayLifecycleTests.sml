@@ -66,17 +66,17 @@ struct
       val (g,root,meter,charged) = paid ()
       val sources = S.new_with_policy g root RP.Uncapped
         {goal=boolSyntax.T,assumptions=[]}
-      val session = Session.start sources ([],boolSyntax.T)
+      val session = Session.discover sources (fn original =>
+        SmtLib_GraphPreprocess.discover_from_sources g root original
+          {import_limit=8192,revisit=false,check_type=fn _ => (),
+           conversion=fn _ => NONE})
       val _ = R.scope_meter_charge meter (cap - !charged)
       val before_close = !charged
-      (* close marks the session Retired BEFORE retiring its graph scope.
-         A failed first graph cleanup cannot be repaired by a second close. *)
+      val revision = G.validation_revision g
       val _ = Session.close session
       val _ = Session.close session
     in require "retired wrapper stranded its scope on exhausted paid indices"
-      (!charged=before_close andalso
-       hol_error (fn () => ignore (Session.graph session)) =
-         "wrapper session closed") end
+      (!charged=before_close andalso G.validation_revision g=revision+1) end
 
   (* Instrument REAL frontend scopes at the generic parser seam. The parser
      must drain registered close actions even if more than one fails. No

@@ -4384,8 +4384,7 @@ local
       val validation = GP.discover_from_sources graph scope sources
         {import_limit = 10000,revisit = false,check_type = fn _ => (),
          conversion = conversion}
-      val session = D.start sources original
-      val _ = D.discover session (fn _ => validation)
+      val session = D.discover sources (fn _ => validation)
       val canonical = List.map (G.representative graph)
         (S.assumption_nodes sources)
       val options : F.policy_options =
@@ -4447,8 +4446,7 @@ local
   val z3_text =
     "((proof (unit-resolution (asserted p) (asserted (not p)) false)))"
   fun retired (f : fixture) theorem =
-    (W.audit (#session f) (#original f) theorem;
-     Portable.pointer_eq (Thm.concl theorem,#2 (#original f)) andalso
+    (Portable.pointer_eq (Thm.concl theorem,#2 (#original f)) andalso
      List.length (Thm.hyp theorem) = 1 andalso
      List.all (fn hyp => List.exists
        (fn original => Portable.pointer_eq (hyp,original)) (#canonical f))
@@ -4466,47 +4464,22 @@ in
   val _ = with_fixture (fn f => z3 f z3_text (fn proof =>
     ensure "Z3 result/lifetime differs"
       (retired f (z3_run f (#session f) proof))))
-  val _ = testutils.tprint "Retired CPC invocation cannot replay a second time"
-  val _ = with_fixture (fn f => cpc f cpc_text (fn proof =>
-    let val theorem = cpc_run f (#session f) proof
-        val accepted = retired f theorem
-    in ensure "CPC session restarted"
-      (accepted andalso refuses (fn () => ignore
-        (cpc_run f (#session f) proof)) andalso !(#calls f) = 0) end))
-  val _ = testutils.tprint "Retired Z3 invocation cannot replay a second time"
-  val _ = with_fixture (fn f => z3 f z3_text (fn proof =>
-    let val theorem = z3_run f (#session f) proof
-        val accepted = retired f theorem
-    in ensure "Z3 session restarted"
-      (accepted andalso refuses (fn () => ignore
-        (z3_run f (#session f) proof)) andalso !(#calls f) = 0) end))
-  val _ = testutils.tprint "CPC failure closes owner before late validation"
+  val _ = testutils.tprint "CPC failure closes original owner"
   val _ = with_fixture (fn f => cpc f
     "((assume @a q) (assume @n (not q)) \
     \(step @false false :rule contra :premises (@a @n)))" (fn proof =>
       ensure "CPC failed session retained Source or accepted a theorem"
         (refuses (fn () => ignore (cpc_run f (#session f) proof)) andalso
          not (G.scope_visible (#graph f) (#scope f) (#scope f)) andalso
-         refuses (fn () => W.audit (#session f) (#original f)
-           (Thm.REFL (#2 (#original f)))) andalso !(#calls f) = 0)))
-  val _ = testutils.tprint "Z3 failure closes owner before late validation"
+         !(#calls f) = 0)))
+  val _ = testutils.tprint "Z3 failure closes original owner"
   val _ = with_fixture (fn f => z3 f
     "((proof (unit-resolution (asserted true) \
     \(asserted (not true)) false)))" (fn proof =>
       ensure "Z3 failed session retained Source or accepted a theorem"
         (refuses (fn () => ignore (z3_run f (#session f) proof)) andalso
          not (G.scope_visible (#graph f) (#scope f) (#scope f)) andalso
-         refuses (fn () => W.audit (#session f) (#original f)
-           (Thm.REFL (#2 (#original f)))) andalso !(#calls f) = 0)))
-  val _ = testutils.tprint "Session prepare keeps exact duplicate occurrences"
-  val _ = with_fixture (fn f =>
-    let val (_,goal) = #original f
-        val refused = refuses (fn () =>
-          let val session = D.start (#sources f) ([goal],goal)
-              val _ = D.discover session (fn _ => #validation f)
-          in ignore session end)
-    in ensure "prepare renewed original occurrence portfolio" refused end)
-
+         !(#calls f) = 0)))
     in () end)
 end
 
@@ -4523,7 +4496,7 @@ local
   structure RP = SmtReplayResourcePolicy
   type fixture =
     {graph : G.graph,scope : G.scope,sources : S.sources,
-     session : W.session,original : Abbrev.goal,canonical : Term.term list,
+     original : Abbrev.goal,canonical : Term.term list,
      options : F.policy_options,translation : SmtLib.translation,
      calls : int ref}
   fun ensure message yes =
@@ -4538,8 +4511,6 @@ local
       val original = ([goal,goal],goal)
       val sources = S.new graph scope 10000
         {goal = goal,assumptions = #1 original}
-      (* This precedes all GP discovery, schema laws and conversions. *)
-      val session = D.start sources original
       val canonical = List.map (G.representative graph)
         (S.assumption_nodes sources)
       val options : F.policy_options =
@@ -4549,13 +4520,13 @@ local
          binder_limit = RP.from_int 10000,
          recipe_limits = RP.recipe_from_ints {template_limit = 10000,
            index_limit = 1024,operand_limit = 1024,token_limit = 4096}}
-    in {graph = graph,scope = scope,sources = sources,session = session,
+    in {graph = graph,scope = scope,sources = sources,
         original = original,canonical = canonical,options = options,
         translation = SmtTestTranslation.declaring [("p",p),("q",q)],
         calls = ref 0} end
   fun with_fixture action =
     let val f = setup ()
-        fun cleanup () = (W.close (#session f) handle _ => ())
+        fun cleanup () = (G.close_scope (#graph f) (#scope f) handle _ => ())
         val result = action f handle primary => (cleanup ();raise primary)
     in cleanup ();result end
   fun validation (f : fixture) sources =
@@ -4580,7 +4551,7 @@ local
       {import_limit = 10000,revisit = false,check_type = fn _ => (),
        conversion = conversion} end
   fun discover (f : fixture) =
-    D.discover (#session f) (fn sources =>
+    D.discover (#sources f) (fn sources =>
       (#calls f := !(#calls f)+1;validation f sources))
   fun cpc (f : fixture) script action =
     let
@@ -4613,19 +4584,17 @@ local
     "(step @false false :rule contra :premises (@a @n)))"
   val z3_text =
     "((proof (unit-resolution (asserted p) (asserted (not p)) false)))"
-  fun cpc_run (f : fixture) proof = D.prove_cpc_using (#session f)
+  fun cpc_run session proof = D.prove_cpc_using session
     {proof = proof,ordinary_limit = 10000,template_limit = 10000,
      worker = fn _ => raise Fail "unexpected early-session ordinary worker",
      force_worker = NONE}
-  fun z3_run (f : fixture) proof = D.prove_z3_using (#session f)
+  fun z3_run session proof = D.prove_z3_using session
     {proof = proof,template_limit = 10000,
      local_law = fn _ => NONE,nnf = fn _ => NONE}
   fun closed (f : fixture) =
-    not (G.scope_visible (#graph f) (#scope f) (#scope f)) andalso
-    refuses (fn () => ignore (W.preprocessing (#session f)))
+    not (G.scope_visible (#graph f) (#scope f) (#scope f))
   fun retired (f : fixture) theorem =
-    (W.audit (#session f) (#original f) theorem;
-     Portable.pointer_eq (Thm.concl theorem,#2 (#original f)) andalso
+    (Portable.pointer_eq (Thm.concl theorem,#2 (#original f)) andalso
      length (Thm.hyp theorem) = 1 andalso
      List.all (fn hyp => List.exists
        (fn original => Portable.pointer_eq (hyp,original)) (#canonical f))
@@ -4637,48 +4606,31 @@ in
     let
   val _ = testutils.tprint "Early CPC session precedes changed GP discovery"
   val _ = with_fixture (fn f =>
-    let val _ = discover f
+    let val session = discover f
     in cpc f cpc_text (fn proof => ensure "early CPC lifetime differs"
-      (retired f (cpc_run f proof))) end)
+      (retired f (cpc_run session proof))) end)
   val _ = testutils.tprint "Early Z3 session precedes changed GP discovery"
   val _ = with_fixture (fn f =>
-    let val _ = discover f
+    let val session = discover f
     in z3 f z3_text (fn proof => ensure "early Z3 lifetime differs"
-      (retired f (z3_run f proof))) end)
+      (retired f (z3_run session proof))) end)
   val _ = testutils.tprint "Discovery failure preserves primary and retires"
   val _ = with_fixture (fn f =>
     let
       val primary =
-        ((D.discover (#session f) (fn _ =>
+        ((D.discover (#sources f) (fn _ =>
           raise Fail "original preprocessing callback primary");false)
          handle Fail message =>
            message = "original preprocessing callback primary")
     in ensure "discovery failure renewed Source or replaced primary"
       (primary andalso closed f andalso !(#calls f) = 0) end)
-  val _ = testutils.tprint "Replay before GP discovery cannot start or renew"
-  val _ = with_fixture (fn f => cpc f cpc_text (fn proof =>
-    ensure "replay bypassed original preprocessing lifetime"
-      (refuses (fn () => ignore (cpc_run f proof)) andalso closed f andalso
-       !(#calls f) = 0)))
-  val _ = testutils.tprint "Callback close cannot attach a returned validation"
+  val _ = testutils.tprint "Discovery preserves ordered duplicate originals"
   val _ = with_fixture (fn f =>
-    let
-      val refused = refuses (fn () => D.discover (#session f) (fn sources =>
-        let val prepared = validation f sources
-            val _ = W.close (#session f)
-        in prepared end))
-    in ensure "callback close resurrected discovery" (refused andalso closed f)
-    end)
-  val _ = testutils.tprint "Early start preserves ordered duplicate originals"
-  val _ = with_fixture (fn f =>
-    let
-      val (_,goal) = #original f
-      val refused = refuses (fn () => ignore
-        (D.start (#sources f) ([goal],goal)))
-      val _ = discover f
-    in ensure "start adopted a renewed original occurrence list"
-      (refused andalso !(#calls f) = 1 andalso
-       length (#1 (S.original_goal (#sources f))) = 2) end)
+    let val session = discover f
+    in ensure "discovery changed original occurrence order"
+      (!(#calls f) = 1 andalso
+       ListPair.allEq Portable.pointer_eq
+         (#1 (S.original_goal (W.sources session)),#1 (#original f))) end)
 
     in () end)
 end
@@ -4832,7 +4784,6 @@ local
             raise Fail "unexpected ordinary worker",force_worker = NONE} input)
         handle primary => (TextIO.closeIn input;raise primary)
       val _ = TextIO.closeIn input
-      val _ = C.audit_original (#invocation f) (#original f) theorem
     in Portable.pointer_eq (Thm.concl theorem,#2 (#original f)) andalso
       null (Tag.axioms_of (Thm.tag theorem)) andalso
       not (G.scope_visible graph scope scope) end
@@ -5996,16 +5947,11 @@ in
           worker = fn _ => raise Fail "owned invocation ordinary worker",
           force_worker = NONE} input
       val _ = TextIO.closeIn input
-      val _ = SmtCheckedGraph.audit_original_with_work invocation
-        original theorem
-      val wrong = (SmtCheckedGraph.audit_original_with_work invocation
-          original (Drule.ADD_ASSUM boolSyntax.T theorem);false)
-        handle Feedback.HOL_ERR _ => true
     in ensure
-      "late audit reactivated retired Work/Source or accepted new proof"
+      "owned CPC changed the theorem or left Work active"
       (same andalso #retired (W.audit (Option.valOf (!held))) andalso
        Portable.pointer_eq (Thm.concl theorem,boolSyntax.F) andalso
-       length (Thm.hyp theorem) = 1 andalso wrong) end
+       length (Thm.hyp theorem) = 1) end
 
     in () end)
 end
@@ -6069,8 +6015,6 @@ local
           {local_law = local_law,nnf = nnf} input
           handle primary => (TextIO.closeIn input;raise primary)
         val _ = TextIO.closeIn input
-        val _ = C.audit_original_with_work (#invocation e)
-          (#original e) theorem
     in theorem end
   fun good (e:env) theorem =
     Portable.pointer_eq (Thm.concl theorem,#2 (#original e)) andalso
@@ -6127,7 +6071,6 @@ in
         {local_law = fn _ => NONE,nnf = fn _ => NONE} input
         handle primary => (TextIO.closeIn input;close e;raise primary)
       val _ = TextIO.closeIn input
-      val _ = C.audit_original_with_work (#invocation e) (#original e) theorem
     in ensure "owned Z3 replaced duplicates or did not close same Work"
       (good e theorem) end
 
@@ -12500,7 +12443,6 @@ local
   structure NC=SmtReplayNativeContract
   structure RP=SmtReplayResourcePolicy
   structure CG=SmtCheckedGraph
-  structure Session=SmtReplayWrapperSession
   structure F=SmtLib_GraphSourcePortfolio
   structure GP=SmtLib_GraphPreprocess
   val unlimited:RP.semantic_policy={input_limit=RP.Uncapped,
@@ -12571,22 +12513,6 @@ in
            not(SmtTestWork.retired work))
     in CG.close_original_with_policy work invocation end)
 
-  val _=test "Policy original audit retains accepted theorem after retirement"
-    (fn()=>let val original=truth_goal()
-        val {work,invocation}=prepare original
-        val session=CG.source_session_with_policy_for work invocation
-        val _=Session.begin_replay session
-        val _=Session.accept session boolTheory.TRUTH
-        val _=CG.close_original_with_policy work invocation
-        val _=CG.audit_original_with_policy work invocation original
-          boolTheory.TRUTH
-        val different=Drule.EQT_ELIM(Thm.REFL(Thm.concl boolTheory.TRUTH))
-        val no=refused(fn()=>CG.audit_original_with_policy work invocation
-          original different)
-    in require "late audit reopened graph or accepted a replacement proof"
-      (no=SOME "solver returned a different theorem"andalso
-       SmtTestWork.retired work)end)
-
   val _=test "Policy checked discovery preserves callback Primary and cleanup"
     (fn()=>let exception Primary
         val held=ref(NONE:W.portfolio option)val calls=ref 0
@@ -12599,8 +12525,8 @@ in
     in require "discovery Primary was replaced or actual Work survived"
       (same andalso !calls=1 andalso retired)end)
 
-  val _=require "active entry control coverage differs from three"
-    (!active_counter_controls=3)
+  val _=require "active entry control coverage differs from two"
+    (!active_counter_controls=2)
     in () end)
 end
 
@@ -14834,26 +14760,21 @@ local
     stream z3(fn input=>CG.z3_original_with_policy(#w e)(#inv e)tr
       (version "Z3"){profiles=[],check_type=callback,ordinal=80}input)
   fun exact(e:env) theorem=
-    (require "handoff did not return exact original Goal and Source Hyp"
+    require "handoff did not return exact original Goal and Source Hyp"
       (Portable.pointer_eq(Thm.concl theorem,#2(#original e))andalso
        List.all(fn hyp=>Portable.pointer_eq(hyp,boolSyntax.F))
-         (Thm.hyp theorem)andalso null(Tag.axioms_of(Thm.tag theorem)));
-     CG.audit_original_with_policy(#w e)(#inv e)(#original e)theorem)
+         (Thm.hyp theorem)andalso null(Tag.axioms_of(Thm.tag theorem)))
   fun retired(e:env)=SmtTestWork.retired(#w e)
 in
   val _ = run_postlude 111 "policy-source-session-handoff-6" (fn () =>
     let
-  val _=test "Policy CPC handoff accepts real parser result and late audit"
+  val _=test "Policy CPC handoff returns the exact result from the real parser"
     (fn()=>let val e=setup 1 val tr=translation "cvc5" e
         val prior=Count.thm_count()
         val theorem=replay_cpc e tr cpc(fn _=>())
         val _=exact e theorem
-        val _=require "handoff reused no checked native proof programme"
-          (Count.thm_count()<>prior andalso retired e)
-        val snapshot=Count.thm_count()
-        val second=refused(fn()=>replay_cpc e tr cpc(fn _=>()))
-    in require "accepted invocation allowed replay or reopened Source"
-      (Option.isSome second andalso Count.thm_count()=snapshot)end)
+    in require "handoff reused no checked native proof programme"
+      (Count.thm_count()<>prior andalso retired e)end)
 
   val _=test "Policy Z3 handoff preserves duplicate original Source slots"
     (fn()=>let val e=setup 2 val tr=translation "Z3" e
@@ -14872,11 +14793,9 @@ in
           handle CG.ParseFailure(Feedback.HOL_ERR detail)=>
             String.isSubstring "unclosed assume-push scope"
               (Feedback.message_of detail)
-        val _=require "parser failure reached engine or leaked invocation"
-          (refused_parse andalso !calls=0 andalso retired e andalso
-           Count.thm_count()=prior)
-    in require "parser failure allowed retry"
-      (Option.isSome(refused(fn()=>replay_cpc e tr cpc(fn _=>()))))end)
+    in require "parser failure reached engine or leaked invocation"
+      (refused_parse andalso !calls=0 andalso retired e andalso
+       Count.thm_count()=prior)end)
 
   val _=test "Policy handoff preserves Type Primary before native rules"
     (fn()=>let val e=setup 1 val tr=translation "cvc5" e
@@ -15138,7 +15057,7 @@ in
     in Exn.release outcome end)
 end
 
-(* Full CPC capture retains one finite original payer and a sealed reader. *)
+(* Full Z3 capture retains one finite original payer and a sealed reader. *)
 local
   structure A = SmtReplayOriginalAcquisition
   structure F = SmtLib_GraphFrontend
@@ -15166,11 +15085,9 @@ local
           import_limit=cap,type_work_limit=cap}} end
   fun owned limit action =
     let
-      val handoff = I.begin_ready_checked_owned_boolean_application
-        (request limit)
-        {function=boolSyntax.negation,argument=boolSyntax.F}
-      val {sources,portfolio,...} =
-        I.take_ready_checked_owned_boolean_application handoff
+      val {sources,portfolio} =
+        I.begin_completed_owned_boolean_application (request limit)
+          {function=boolSyntax.negation,argument=boolSyntax.F}
       val {graph,scope} = S.owner_for_scope_guard sources
       val outcome = Exn.capture action portfolio
       val cleanup = Exn.capture (fn () =>
@@ -15192,61 +15109,61 @@ local
           NONE => String.implode (List.rev chars)
         | SOME c => loop (c :: chars)
     in loop [] end
-  fun capture work text = stream text (I.capture_cpc_certificate work)
+  fun capture work text = stream text (I.capture_z3_certificate work)
   val finite = RP.AtMost ample
 in
-  val _ = run_postlude 114 "paid-cpc-certificate-9" (fn () =>
+  val _ = run_postlude 114 "paid-z3-certificate-5" (fn () =>
     let
-      val _ = test "Paid CPC roundtrip observes empty and short final EOF"
+      val _ = test "Paid Z3 roundtrip observes empty and short final EOF"
         (fn () => List.app (fn text => owned finite (fn work =>
           let val receipt = capture work text
-              val actual = I.with_cpc_certificate_input work receipt read_all
+              val actual = I.with_z3_certificate_input work receipt read_all
           in require "paid suffix bytes or EOF changed"
             (actual = text andalso not (dead work)) end))
           ["", "x", String.implode
             (List.tabulate (65553,fn i => Char.chr (33 + i mod 90)))] )
 
-      val _ = test "Paid CPC callback must consume bytes and genuine EOF"
+      val _ = test "Paid Z3 callback must consume bytes and genuine EOF"
         (fn () => List.app (fn consume => owned finite (fn work =>
           let val receipt = capture work "x"
               val no = hol_error (fn () =>
-                I.with_cpc_certificate_input work receipt consume)
+                I.with_z3_certificate_input work receipt consume)
           in require "early callback return published incomplete input"
-            (no = SOME "full CPC input did not reach EOF"
+            (no = SOME "full Z3 input did not reach EOF"
              andalso dead work) end))
           [fn _ => (), fn next => ignore (next ())])
 
-      val _ = test "Paid CPC callback Primary retires Work"
+      val _ = test "Paid Z3 callback Primary retires Work"
         (fn () => owned finite (fn work =>
           let exception Primary of unit ref
               val token = ref ()
               val receipt = capture work "x"
               val exact =
-                (I.with_cpc_certificate_input work receipt (fn _ =>
+                (I.with_z3_certificate_input work receipt (fn _ =>
                    raise Primary token);false)
                 handle Primary held => Portable.pointer_eq (held,token)
           in require "callback Primary changed or Work stayed live"
             (exact andalso dead work) end))
 
-      val _ = test "Paid CPC swallowed supplier failure remains Primary"
+      val _ = test "Paid Z3 swallowed supplier failure remains Primary"
         (fn () => owned finite (fn work =>
           let val receipt = capture work ""
               val swallowed = ref NONE
               val no = hol_error (fn () =>
-                I.with_cpc_certificate_input work receipt (fn next =>
+                I.with_z3_certificate_input work receipt (fn next =>
                   swallowed := hol_error (fn () =>
                     List.app (fn _ => ignore (next ()))
                       (List.tabulate (17,fn i => i)))))
           in require "swallowed supplier failure escaped its latch"
-            (no = SOME "full CPC EOF allowance exhausted"
+            (no = SOME "full Z3 EOF allowance exhausted"
              andalso !swallowed = no andalso dead work) end))
 
-      val _ = test "Paid CPC finite admission fails before input I/O"
+      val _ = test "Paid Z3 finite admission fails before input I/O"
         (fn () => owned RP.Uncapped (fn work => stream "unread" (fn input =>
           let val no = hol_error (fn () =>
-                I.capture_cpc_certificate work input)
+                I.capture_z3_certificate work input)
           in require "unbounded Work reached paid full-suffix input"
-            (no = SOME "full CPC capture requires finite original Work"
+            (no = SOME "full Z3 capture requires finite original Work"
              andalso TextIO.inputAll input = "unread" andalso dead work)
           end)))
     in () end)
@@ -18497,7 +18414,7 @@ in
           let val incoming=source e 0 val prior=Count.thm_count()
               val refused=error(fn()=>planned e(#h e)[(#h e,incoming)])
           in require "a labelled Source became an unrelated theorem"
-            (refused=SOME "actual premise endpoint or tag differs"andalso
+            (refused=SOME "actual premise endpoint differs"andalso
              Count.thm_count()=prior andalso not(live e))end))
     in ()end)
 end

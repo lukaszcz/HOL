@@ -392,14 +392,11 @@ struct
       | _ => raise (#error operations) "unknown equality procedure"
     in proof end
 
-  datatype named_inst_shape = NamedInstVariable of string * Type.hol_type
-    | NamedInstConstant of Term.term * Type.hol_type
-    | NamedInstApplication of named_inst_shape * named_inst_shape
   type named_inst_admission =
     {pay:IntInf.int -> unit,type_weight:Type.hol_type -> IntInf.int,
      member:Term.term -> bool,template_limit:int,type_work_limit:int,
      error:string -> string -> exn}
-  fun prepare_named_inst_using result_events
+  fun prepare_named_inst
       (admission:named_inst_admission)
       {substitution,theorem} =
     let val pay= #pay admission
@@ -501,56 +498,32 @@ struct
            future output annotation. Variable replacements preserve Type
            exactly; constants/apps are untouched. Pay future local matches
            before INST, including equal-name cloned variable comparisons. *)
-        fun derive current =
+        fun admit current =
           let val _ = spend 2
-              val ty = Term.type_of current
-              val annotation = type_work ty
-              val _ = pay (1+annotation)
+              val annotation = type_work (Term.type_of current)
+              val _ = pay (1+2*annotation)
               val _ = spend 1
           in if Term.is_var current then
               let val source = var_data current
                   val output = case replacement source substitution of
                       SOME residue => residue | NONE => current
-                  val _ = if (#member admission) output
-                    then ()
+              in if (#member admission) output then ()
                     else raise (#error admission) "guard"
                       "unowned compact variable"
-                  val (name,wanted) = var_data output
-                  val _ = pay
-                    (7+2*IntInf.fromInt (String.size name)+2*annotation)
-                  val _ = spend 1
-              in NamedInstVariable (name,wanted) end
+              end
              else if Term.is_comb current then
               let val _ = spend 2
                   val (left,right) = Term.dest_comb current
-                  val a = derive left val b = derive right
-                  val _ = pay (6+2*annotation)
-                  val _ = spend 1
-              in NamedInstApplication (a,b) end
-             else
-              let val _ = spend 1
-                  val _ = if Term.is_const current then () else
-                    raise (#error admission) "policy_closed_inst"
-                      "unknown closed schema syntax"
-                  val _ = spend 3
-                  val {Thy,Name,...} = Term.dest_thy_const current
-                  val bytes = IntInf.fromInt (String.size Thy) +
-                    IntInf.fromInt (String.size Name)
-                  val _ = pay (6+2*annotation+2*bytes)
-                  val _ = spend 1
-              in NamedInstConstant (current,ty) end
+              in admit left; admit right end
+             else ()
           end
-        val shape = derive input
+        val _ = admit input
         (* Output Raw/Inclusive equal the measured binder-free input, not
            an expanded graph coefficient. Repeated annotation debit above
            is cumulative and independent of the syntax cap. *)
-        val _ = pay (2*IntInf.fromInt raw_nodes)
         (* Future INST call and the result's empty Leaves/counter/
            Dependency/Edge events. *)
-        val _ = pay (1+result_events)
-    in {shape=shape,oracles=oracles} end
-  fun prepare_named_inst admission request=
-    prepare_named_inst_using 6 admission request
+    in pay (2*IntInf.fromInt raw_nodes + 7) end
 
   (* Successful compact syntax only: no theorem, dependency, Source or
      callback result is retained. Each block owns its own stamped table. *)

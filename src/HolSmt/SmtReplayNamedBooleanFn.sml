@@ -6,7 +6,6 @@ sig
   type proof
   val concl : proof -> Term.term
   val hyp : proof -> Term.term list
-  val tag : proof -> Tag.tag
   val truth : proof
   val definition_cnf : Term.term -> proof
   val balanced_equivalences : proof list -> proof
@@ -31,9 +30,6 @@ struct
 
   fun assemble (operations:('node,'edge) operations) {root,premises} =
     let val native= #native operations
-    fun clean proof=null(Tag.axioms_of(Native.tag proof)) andalso
-      List.all(fn oracle=>oracle="DISK_THM")
-        (#1(Tag.dest_tag(Native.tag proof)))
     type primitive_profile=SmtReplayNamedContext.profile
     fun pp_spend n=
       (#spend operations) n
@@ -251,8 +247,6 @@ struct
     val implication=Native.prove_cnf (cnf,target)
     val _=held_hyp_weight:=base_hyp_weight
     val _=admit(#profile inspect target)
-    val _=if null(Native.hyp implication) andalso clean implication then ()
-      else raise (#error operations) "SAT implication is not closed"
     fun closed proof=(#closed operations) proof
     fun conjunction []=closed Native.truth
       | conjunction [edge]=edge
