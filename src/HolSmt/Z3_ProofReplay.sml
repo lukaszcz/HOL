@@ -7868,7 +7868,8 @@ local
            not reproduce: try congruence on the original target before
            replaying the normalized equality through the full ladder. *)
         fun original_skeleton () =
-          if !pre_bblast_skeleton_attempted then NONE
+          if !pre_bblast_skeleton_attempted orelse
+             not (Term.aconv l l' orelse Term.aconv r r') then NONE
           else
             (pre_bblast_skeleton_attempted := true;
              SOME (rewrite_profile "boolean/binder-skeleton"

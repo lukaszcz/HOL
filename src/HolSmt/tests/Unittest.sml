@@ -22367,14 +22367,25 @@ val datatype_normalize_test_replay =
 
 fun z3_rewrite_datatype_normalize_success () =
 let
-  val target = datatype_normalize_target
-  val theorem = datatype_normalize_test_replay target
+  val label = "Z3 datatype-normalize rewrite"
+  fun check target =
+    let val theorem = datatype_normalize_test_replay target
+    in
+      assert_concl_alpha (label, theorem, target);
+      assert_no_hyps (label, theorem);
+      check_oracle_tags label theorem;
+      assert (profile_call_count "rewrite(21a)(datatype-normalize)_OK" > 0,
+        label ^ " was proved by another rung")
+    end
+  val two_sided = boolSyntax.mk_eq (boolSyntax.lhs datatype_normalize_target,
+    ``(f:bool -> bool)
+        (case SmtTriC (p \/ 0 = (z:int) \/ y = (x:int)) of
+           SmtTriA => F | SmtTriB _ => F | SmtTriC v => v)``)
 in
-  assert (Thm.concl theorem ~~ target andalso List.null (Thm.hyp theorem),
-    "Z3 datatype-normalize rewrite did not prove its target");
-  check_oracle_tags "Z3 datatype-normalize rewrite" theorem;
-  assert (profile_call_count "rewrite(21a)(datatype-normalize)_OK" > 0,
-    "Z3 datatype-normalize rewrite was proved by another rung")
+  check datatype_normalize_target;
+  check two_sided;
+  assert (profile_call_count "rewrite(21a)(skeleton-first)" = 0,
+    label ^ " tried original congruence after rewriting both sides")
 end
 
 fun z3_rewrite_datatype_normalize_symmetry () =
