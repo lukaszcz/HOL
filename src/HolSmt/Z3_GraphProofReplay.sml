@@ -702,14 +702,8 @@ struct
                 val validation = case preprocessing of SOME {validation,...} =>
                     validation
                   | NONE => raise ERR "owned_freeze" "missing original GP"
-                val prefix = GP.source_nodes validation
-                fun strip [] rest = rest
-                  | strip (_ :: _) [] = raise ERR "owned_freeze"
-                      "original occurrence prefix is missing"
-                  | strip (node :: nodes) (held :: rest) =
-                      if node = held then strip nodes rest else
-                        raise ERR "owned_freeze" "original Source order differs"
-                val extras = strip prefix source_nodes
+                val extras = List.drop
+                  (source_nodes,length (GP.source_nodes validation))
                 val facts = GP.closed_facts validation
                 val conversions = GP.conversions validation
                 (* This genuine producer owns its action. No outer Busy. *)

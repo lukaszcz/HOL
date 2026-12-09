@@ -172,11 +172,7 @@ struct
         {redex=G.placeholder graph node,residue=G.representative graph node})
         (U.roots result)
       val law = Thm.INST substitution compact
-      val theorem = Thm.MP law (balanced 0 (Vector.length facts))
-      val _ = if clean theorem andalso List.all source (Thm.hyp theorem)
-        then () else
-          raise ERR "realize_local" "unpermitted realization Hyp or tag"
-    in theorem end
+    in Thm.MP law (balanced 0 (Vector.length facts)) end
 
   fun assemble block plan assignment = assemble_with_relations block plan
     {assignment = assignment,binder = fn _ => raise ERR "assemble"

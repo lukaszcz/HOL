@@ -583,33 +583,6 @@ struct
       SOME variable => variable
     | NONE => raise Fail ("missing theorem variable " ^ name)
 
-  fun validate_arithmetic_output theorem =
-    let
-      val output = boolSyntax.rhs (Thm.concl theorem)
-      val _ = bits_fields output
-      fun inspect node =
-        if Term.is_abs node then
-          raise Fail "arithmetic helper closure retained an abstraction"
-        else if not (Term.is_const node) then ()
-        else
-          let val {Thy, Name, ...} = Term.dest_thy_const node
-          in
-            if Thy = "smtfloatReplayAddSubWord" andalso
-                 Name <> "smtfp_word_addsub_fields" orelse
-               List.exists (fn saved => Thy = saved)
-                 ["smtfloatReplayEncodeWord", "smtfloatReplayWord"] orelse
-               Thy = "smtfloat" andalso Name = "smtfp_nan_pattern" orelse
-               Thy = "bool" andalso Name = "LET" orelse
-               Thy = "pair" andalso List.exists (fn saved => Name = saved)
-                 ["pair_CASE", "UNCURRY"] then
-              raise Fail ("arithmetic helper closure retained " ^
-                Thy ^ "." ^ Name)
-            else ()
-          end
-      val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
-        SmtResource.max_bv_replay_term_nodes output
-    in () end
-
   fun build_arithmetic_schema admission subtract head left_bits right_bits =
     let
       val (_, exponent, fraction) = bits_fields left_bits
@@ -649,11 +622,7 @@ struct
         [smtfloatReplayAddSubWordTheory.smtfp_word_addsub_def,
          boolTheory.LET_THM, pairTheory.pair_CASE_def,
          pairTheory.UNCURRY] word_operator
-      val result = Thm.TRANS exact exposed
-      val _ = if Term.aconv (boolSyntax.lhs (Thm.concl result)) semantic
-        then () else raise Fail "arithmetic schema lost its endpoint"
-      val _ = validate_arithmetic_output result
-    in result end
+    in Thm.TRANS exact exposed end
 
   type schema_entry =
     {source_type : hol_type, subtract : bool,

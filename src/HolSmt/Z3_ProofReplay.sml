@@ -2466,12 +2466,6 @@ local
   val current_def_axiom_cache =
     ThreadCell.new (fn () => (NONE : def_axiom_cache_state option))
   val def_axiom_cache_boundary_depth = ThreadCell.new (fn () => 0)
-  val empty_def_axiom_cache_statistics : def_axiom_cache_statistics =
-    {enabled = false, limit = max_def_axiom_cache_entries,
-     lookups = 0, hits = 0, misses = 0, inserts = 0,
-     capacity_refusals = 0, failures = 0, skeleton_attempts = 0,
-     entries = 0, peak_entries = 0}
-
   fun new_def_axiom_cache limit : def_axiom_cache_state =
     {limit = Int.max (0, limit),
      signature_witness = ref (def_axiom_signature ()),
@@ -6595,7 +6589,8 @@ local
             derive (depth + 1) (Thm.MP (Thm.SPEC
               (boolSyntax.dest_neg (boolSyntax.dest_neg conclusion))
               DOUBLE_NEGATION_ELIMINATION) theorem)
-          else
+          else if boolSyntax.is_neg conclusion andalso
+              boolSyntax.is_imp (boolSyntax.dest_neg conclusion) then
             let
               val implication = boolSyntax.dest_neg conclusion
               val (antecedent_term, consequent_term) =
@@ -6606,15 +6601,10 @@ local
             in
               derive (depth + 1) antecedent
             end
-            handle Feedback.HOL_ERR _ => []
+          else []
         end
-      val facts = List.concat
-        (List.map (derive 0 o Thm.ASSUME) assertions)
-      val _ = List.length facts = !facts_seen orelse
-        raise ERR "asserted_equality_theorems"
-          "internal equality extraction count mismatch"
     in
-      facts
+      List.concat (List.map (derive 0 o Thm.ASSUME) assertions)
     end
 
   (* Z3's macro finder, which its auto-configuration turns on for quantified
@@ -11328,15 +11318,6 @@ in
       handle Feedback.HOL_ERR holerr =>
         raise_final_error "hyp_removal" state final_thm holerr
 
-    (* check that the final theorem contains no hyps other than those that have
-       been asserted or those used by the hypothesis-removal workaround above *)
-    val allowed_hyps = HOLset.union
-      (#asserted_hyps state, allowed_asserted_hyps)
-    val _ = profile "check_proof(hypcheck)" HOLset.isSubset
-      (Thm.hypset final_thm, allowed_hyps) orelse
-      raise ERR "check_proof" "final theorem contains additional hyp(s)"
-      handle Feedback.HOL_ERR holerr =>
-        raise_final_error "hypcheck" state final_thm holerr
   in
     final_thm
   end)

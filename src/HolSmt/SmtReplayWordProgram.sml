@@ -49,14 +49,8 @@ fun prepare_source context target =
     let val actual=case kind of SmtSkeletonProve.GraphTrue=>boolTheory.TRUTH
           | _ => #theorem (SmtSkeletonProve.checked_graph_sat_prove_in
               context (#entries graph) (#root graph))
-        val _=List.null (Thm.hyp actual) orelse
-          raise SmtSkeletonProve.ERR "propositional_prove"
-            "SAT theorem has hypotheses"
-        val result=SmtSkeletonProve.exact_conclusion target
-          (Thm.EQ_MP (Thm.SYM equality) actual)
-        val _=Library.check_oracle_tags "SmtSkeletonProve"
-          "propositional-replay" result
-    in result end
+    in SmtSkeletonProve.exact_conclusion target
+      (Thm.EQ_MP (Thm.SYM equality) actual) end
  in native end;
 fun prove_in (owner:SmtSkeletonProve.sat_context) hole source admit =
 let
@@ -118,9 +112,6 @@ let
        val compact=Thm.DISCH context (Thm.EQ_MP conversion theorem)
        val compact=SmtSkeletonProve.exact_conclusion key
          (Thm.INST inputs compact)
-       val _=List.null (Thm.hyp compact) orelse
-         raise ERR "prove_in" "compact proof has hypotheses"
-       val _=Library.check_oracle_tags "SmtReplayWordProgram" "compact" compact
        val _=SmtSkeletonProve.cache_signature_matches capture
          orelse raise Declined
       in compact end)

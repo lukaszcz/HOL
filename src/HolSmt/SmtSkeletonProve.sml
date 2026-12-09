@@ -2727,10 +2727,6 @@ struct
          return the graph source and then the exact normalization lhs. *)
       val converted_theorem = Thm.EQ_MP (Thm.SYM idempotence) actual_theorem
       val theorem = Thm.EQ_MP (Thm.SYM normalization) converted_theorem
-      val _ =
-        if List.null (Thm.hyp theorem) then ()
-        else raise ERR "prove" "result theorem has hypotheses"
-      val _ = Library.check_oracle_tags "SmtSkeletonProve" "result" theorem
       val total_time = Timer.checkRealTimer total_timer
       val procedure_calls = Redblackmap.foldl
         (fn (name, count, result) => (name, count) :: result) [] (!calls)

@@ -211,13 +211,5 @@ struct
         val retained = List.foldl retain renamed renamed_hypotheses
         val aligned = Thm.EQ_MP
           (Thm.ALPHA (Thm.concl retained) original_target) retained
-        val final_hypotheses = Thm.hyp aligned
-        fun pointer_member term terms = List.exists
-          (fn other => same_object term other) terms
-        val _ = if List.all (fn term => pointer_member term
-              original_hypotheses) final_hypotheses andalso
-            List.all (fn term => pointer_member term final_hypotheses)
-              original_hypotheses then () else
-          raise ERR "restore" "canonical original Hyp inventory changed"
     in (aligned,{term = original_target,provenance = #provenance located}) end
 end

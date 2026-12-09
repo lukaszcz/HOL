@@ -6178,8 +6178,8 @@ end
     SmtLib_GraphProof.proof
       (parse_graph_packet_with_version options declaration_dicts version input)
 
-  fun parse_graph_translation_packet_with_version_with_policy_token_factory
-      options translation version make_token =
+  fun parse_graph_translation_packet_with_version_with_policy
+      options translation version input =
     let
       val configured = SmtLib_GraphTranslation.configured_options_with_policy
         options translation
@@ -6187,20 +6187,8 @@ end
         SmtLib_GraphTranslation.create_session_with_policy options translation
       val dicts = SmtLib.parser_dicts_for_solver_translation "cvc5" translation
     in packet version
-      (graph_policy_reader_using_factory
-        make_session (#base configured) dicts version make_token) end
-
-  fun parse_graph_translation_packet_with_version_with_policy options translation
-      version input =
-    parse_graph_translation_packet_with_version_with_policy_token_factory
-      options translation version
-      (fn () => P.make_cpc_proof_stream_tokenizer input)
-
-  fun parse_graph_translation_packet_with_version_with_policy_from_input
-      options translation version input =
-    parse_graph_translation_packet_with_version_with_policy_token_factory
-      options translation version
-      (fn () => P.make_cpc_proof_tokenizer_from_input input)
+      (graph_policy_reader_using_factory make_session (#base configured)
+        dicts version (fn () => P.make_cpc_proof_stream_tokenizer input)) end
 
   end
 

@@ -2,24 +2,16 @@
 structure SmtReplaySourceConsumerSession :> SmtReplaySourceConsumerSession =
 struct
   structure W = SmtReplayWrapperSession
+  structure Work = SmtReplayInvocationWork
 
-  val start = W.start
   val discover = W.discover
 
+  fun complete session action =
+    SolverSpec.complete_owned (fn () => W.close session) action ()
+
   fun run session replay =
-    let
-      val graph = W.graph session
-      val scope = W.scope session
-      val sources = W.sources session
-      fun finish () =
-        let
-          val _ = W.begin_replay session
-          val theorem = replay graph scope sources (W.preprocessing session)
-          val _ = W.accept session theorem
-          val _ = W.close session
-        in theorem end
-    in finish () handle primary =>
-      ((W.close session handle _ => ());raise primary) end
+    complete session (fn () => replay (W.graph session) (W.scope session)
+      (W.sources session) (W.preprocessing session))
 
   fun prove_cpc_using session
       {proof,ordinary_limit,template_limit,worker,force_worker} =
@@ -37,74 +29,40 @@ struct
         {sources = sources,preprocessing = preprocessing,proof = proof,
          template_limit = template_limit,local_law = local_law,nnf = nnf})
   val discover_with_work = W.discover_with_work
-  val _ = CPC_GraphProofReplay.prove_preprocessed_with_work_using
+
+  fun run_with_work expected session replay =
+    run session replay handle primary => (Work.close expected;raise primary)
+
   fun prove_cpc_with_work_using expected session
       {proof,ordinary_limit,template_limit,worker,force_worker} =
-    let
-      val graph = W.graph session val scope = W.scope session
-      val sources = W.sources session
-      fun finish () =
-        let val _ = W.begin_replay session
-            val preprocessing = W.preprocessing_with_work expected session
-            val theorem =
-              CPC_GraphProofReplay.prove_preprocessed_with_work_using
-              expected {graph = graph,scope = scope,sources = sources,
-                preprocessing = preprocessing,proof = proof,
-                ordinary_limit = ordinary_limit,template_limit = template_limit,
-                worker = worker,force_worker = force_worker}
-            val _ = W.accept session theorem
-            val _ = W.close session
-        in theorem end
-    in finish () handle primary =>
-      ((W.close session handle _ => ());
-       SmtReplayInvocationWork.close expected;raise primary) end
+    run_with_work expected session
+      (fn graph => fn scope => fn sources => fn preprocessing =>
+        CPC_GraphProofReplay.prove_preprocessed_with_work_using expected
+          {graph=graph,scope=scope,sources=sources,preprocessing=preprocessing,
+           proof=proof,ordinary_limit=ordinary_limit,
+           template_limit=template_limit,
+           worker=worker,force_worker=force_worker})
 
   fun prove_cpc_admitted_with_clauses_and_work_using expected session
-      {proof,ordinary_limit,template_limit,worker,clause_worker,
-       force_worker} =
-    let
-      val graph = W.graph session val scope = W.scope session
-      val sources = W.sources session
-      fun finish () =
-        let val _ = W.begin_replay session
-            val preprocessing = W.preprocessing_with_work expected session
-            val theorem =
-              CPC_GraphProofReplay.prove_admitted_using
-                {graph = graph,scope = scope,sources = sources,
-                 preprocessing = SOME preprocessing,work = SOME expected,
-                 proof = proof,ordinary_limit = ordinary_limit,
-                 template_limit = template_limit,worker = worker,
-                 clause_worker = SOME clause_worker,
-                 force_worker = force_worker}
-            val _ = W.accept session theorem
-            val _ = W.close session
-        in theorem end
-    in finish () handle primary =>
-      ((W.close session handle _ => ());
-       SmtReplayInvocationWork.close expected;raise primary) end
+      {proof,ordinary_limit,template_limit,worker,clause_worker,force_worker} =
+    run_with_work expected session
+      (fn graph => fn scope => fn sources => fn preprocessing =>
+        CPC_GraphProofReplay.prove_admitted_using
+          {graph=graph,scope=scope,sources=sources,
+           preprocessing=SOME preprocessing,work=SOME expected,
+           proof=proof,ordinary_limit=ordinary_limit,
+           template_limit=template_limit,
+           worker=worker,clause_worker=SOME clause_worker,
+           force_worker=force_worker})
 
-  val _ =
-    Z3_GraphProofReplay.check_proof_with_preprocessed_sources_with_work_using
   fun prove_z3_with_work_using expected session
       {proof,template_limit,local_law,nnf} =
-    let
-      val graph = W.graph session val scope = W.scope session
-      val sources = W.sources session
-      fun finish () =
-        let val _ = W.begin_replay session
-            val preprocessing = W.preprocessing_with_work expected session
-            val theorem =
+    run_with_work expected session
+      (fn graph => fn scope => fn sources => fn preprocessing =>
         Z3_GraphProofReplay.check_proof_with_preprocessed_sources_with_work_using
-              expected graph scope {sources = sources,
-                preprocessing = preprocessing,proof = proof,
-                template_limit = template_limit,local_law = local_law,nnf = nnf}
-            val _ = W.accept session theorem
-            val _ = W.close session
-        in theorem end
-    in finish () handle primary =>
-      ((W.close session handle _ => ());
-       SmtReplayInvocationWork.close expected;raise primary) end
-
+          expected graph scope
+          {sources=sources,preprocessing=preprocessing,proof=proof,
+           template_limit=template_limit,local_law=local_law,nnf=nnf})
 
   (* Genuine SAME-Work discovery only. Policy replay engines are a separate
      migration boundary; the old finite prove functions are not reused. *)
@@ -112,39 +70,25 @@ struct
 
   (* A private sum chooses only these two real checked engines. No public
      callback can supply a theorem or replace the selected programme. *)
-  structure PolicyWork=SmtReplayInvocationWork
-  val _=CPC_PolicyGraphProofReplay.prove_with_policy
-  val _=Z3_PolicyGraphProofReplay.prove_with_policy
   datatype policy_packet=
       PolicyCpc of CPC_ProofParser.graph_proof SmtLib_GraphProof.packet
     | PolicyZ3 of Z3_GraphProofParser.proof SmtLib_GraphProof.packet
 
   fun prove_policy_packet expected native session
       {packet,profiles,check_type,ordinal}=
-    let
-      fun finish ()=
-        let
-          val _=W.begin_replay session
-          val preprocessing=W.preprocessing_with_policy expected session
-          (* Both engine factories and their GP queries own their actions.
-             This boundary creates no enclosing Work.with_step. *)
-          val theorem=case packet of
-              PolicyCpc actual=>
-                CPC_PolicyGraphProofReplay.prove_with_policy expected native
-                  {packet=actual,preprocessing=preprocessing,
-                   profiles=profiles,check_type=check_type,ordinal=ordinal}
-            | PolicyZ3 actual=>
-                Z3_PolicyGraphProofReplay.prove_with_policy expected native
-                  {packet=actual,preprocessing=preprocessing,
-                   profiles=profiles,check_type=check_type,ordinal=ordinal}
-          (* The engine has already performed its admitted SourceClose.
-             Acceptance checks the exact retained original result live. *)
-          val _=W.accept session theorem
-          val _=W.close session
-        in theorem end
-    in finish()handle primary=>
-      ((W.close session handle _=>());PolicyWork.close expected;raise primary)
-    end
+    complete session (fn () =>
+      let val preprocessing = W.preprocessing session
+      in case packet of
+          PolicyCpc actual =>
+            CPC_PolicyGraphProofReplay.prove_with_policy expected native
+              {packet=actual,preprocessing=preprocessing,
+               profiles=profiles,check_type=check_type,ordinal=ordinal}
+        | PolicyZ3 actual =>
+            Z3_PolicyGraphProofReplay.prove_with_policy expected native
+              {packet=actual,preprocessing=preprocessing,
+               profiles=profiles,check_type=check_type,ordinal=ordinal}
+      end)
+    handle primary => (Work.close expected;raise primary)
 
   fun prove_cpc_with_policy expected native session
       {packet,profiles,check_type,ordinal}=

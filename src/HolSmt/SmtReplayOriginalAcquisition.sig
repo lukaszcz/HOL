@@ -131,13 +131,6 @@ sig
   (* Full proof suffix from the caller-owned, status-positioned stream.
      Exact EOF and the original finite Work pay before
      an opaque one-use immutable input can be opened. No Source authority. *)
-  type paid_cpc_certificate
-  val capture_cpc_certificate : work -> TextIO.instream ->
-    paid_cpc_certificate
-  val with_cpc_certificate_input : work -> paid_cpc_certificate ->
-    ((unit -> char option) -> 'a) -> 'a
-  (* Same finite payer and caller-owned status-positioned descriptor;
-     this opaque format cannot be consumed through the CPC input API. *)
   type paid_z3_certificate
   val capture_z3_certificate : work -> TextIO.instream ->
     paid_z3_certificate

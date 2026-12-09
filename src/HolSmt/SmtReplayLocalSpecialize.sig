@@ -32,16 +32,8 @@ sig
      Hyp/Type portfolios before substitution. This helper mints no proof,
      Source right, size certificate or binder permission. Comparisons and
      callbacks retain the caller's genuine guards and actual Work charges. *)
-  val forecast : forecast_operations -> Term.term -> Term.term list ->
-    profile list -> Term.term * Term.term list
-  (* Alternate syntax-only miss classification. The old owned caller uses
-     the exact public dest_forall above. No authentication failure may be
-     caught as an ordinary syntax miss by this supplied destructor. *)
-  val forecast_using :
-    {dest_forall:Term.term -> Term.term * Term.term,
-     substitute:Term.term * Term.term * Term.term -> Term.term} ->
-    forecast_operations -> Term.term -> Term.term list ->
-    profile list -> Term.term * Term.term list
+  val forecast : forecast_operations -> Term.term ->
+    (Term.term * profile) list -> Term.term
   type closing_operations=
     {out_bound:profile -> unit,law_bound:profile -> unit,
      charge:profile -> profile list -> profile list -> unit}
@@ -54,10 +46,8 @@ sig
     Type.hol_type list -> IntInf.int
   (* The actual owned requester must first admit every native input,
      predicted intermediate/result, surviving hypothesis and Type portfolio.
-     call retains its existing guards/observation programme. This helper
-     grants neither Source ownership nor an operand/binder admission. *)
+     Rule observation applies to each kernel operation. *)
   val run :
-    {original:Term.term,arguments:Term.term list,steps:Term.term list,
-     canonical:unit -> Term.term,call:(unit -> Thm.thm) -> Thm.thm,
-     error:string -> exn} -> {proof:Thm.thm,canonical:Term.term}
+    {original:Term.term,arguments:Term.term list,canonical:unit -> Term.term} ->
+    Thm.thm
 end

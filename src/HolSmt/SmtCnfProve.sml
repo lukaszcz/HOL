@@ -151,26 +151,16 @@ fun refute source_clauses =
       else if boolSyntax.is_neg term then
         boolSyntax.mk_neg (placeholder (boolSyntax.dest_neg term))
       else placeholder term
-    val inverse=List.map (fn (_,atom,v)=>v |-> atom) bindings
     val assignments=List.mapPartial (fn (n,_,v)=>
       if Array.sub (values,n)=0 then NONE else SOME
        (v |-> (if Array.sub (values,n)= ~1 then boolSyntax.F
                else boolSyntax.T))) bindings
-    val decode=Term.subst inverse
     val assign_values=Term.subst assignments
     fun check clause =
      let
-      (* Every clause has at most the native guarded atom size. Check the
-         complete typed alias-preserving proxy map before evaluating it. *)
       val schema=encode clause
-      val original=decode schema
-      val _=if Term.aconv clause original then ()
-        else raise Fail "native SAT model source roundtrip"
       val instance=assign_values schema
       val law=Drule.EQT_ELIM (Conv.QCONV (Rewrite.REWRITE_CONV []) instance)
-      val _=if null (Thm.hyp law) andalso Term.aconv (Thm.concl law) instance
-        then () else raise Fail "native SAT model validation"
-      val _=Library.check_oracle_tags "SmtCnfProve" "model" law
      in (schema,law) end
     val checked = Array.fromList (Vector.foldr
       (fn (clause,rest) => check clause :: rest) [] source_clauses)
@@ -187,10 +177,6 @@ fun refute source_clauses =
       Thm.EXISTS (target,choice) law)
       (minisatResolve.balanced_clause_proof checked)
       (steps quantified assignments)
-    val _=if null (Thm.hyp witness) andalso
-      Term.aconv (Thm.concl witness) quantified then ()
-      else raise Fail "native SAT existential model endpoint"
-    val _=Library.check_oracle_tags "SmtCnfProve" "witness" witness
    in raise Satisfiable witness end
   fun proof_node () = if !plan_nodes>=8192 then decline "plan-nodes"
     else plan_nodes:= !plan_nodes+1

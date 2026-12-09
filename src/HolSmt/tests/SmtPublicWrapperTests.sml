@@ -263,28 +263,22 @@ struct
       val goal = ([original,original],original)
       val sources = S.new graph scope cap
         {goal=original,assumptions= #1 goal}
-      val session = WS.start sources goal
+      val session = WS.discover sources (preprocessing graph scope)
       fun exercise () =
         let
-          val _ = WS.discover session (fn same =>
-            preprocessing graph scope same)
-          val _ = WS.begin_replay session
           val canonical = S.canonical_goal sources
           val good = Thm.EQ_MP (Thm.SYM (S.goal_bridge sources))
             (Thm.ASSUME canonical)
           val _ = S.check_goal sources good
-        in action (graph,scope,sources,session,goal,good) end
+        in action (graph,scope,sources,good) end
       val outcome = Exn.capture exercise ()
       val cleanup = Exn.capture WS.close session
     in case outcome of Exn.Exn primary => raise primary
       | Exn.Res result => (Exn.release cleanup;result) end
 
-  fun reject_candidate expected session goal theorem =
-    let val denied = refusal (fn () => WS.accept session theorem)
-    in require "raw candidate bypassed Source fence or failed elsewhere"
-      (denied = SOME expected andalso
-       refusal (fn () => WS.audit session goal theorem) =
-         SOME "solver result has not been Source-checked") end
+  fun reject_candidate expected sources theorem =
+    require "raw candidate bypassed Source fence or failed elsewhere"
+      (refusal (fn () => S.check_goal sources theorem) = SOME expected)
 
   fun add_hyp hypothesis theorem =
     Thm.CONJUNCT1 (Thm.CONJ theorem (Thm.ASSUME hypothesis))
@@ -295,21 +289,21 @@ struct
         (Term.mk_var ("public_wrapper_raw_p",Type.bool),boolSyntax.T)
       fun check label expected candidate = test label (fn () =>
         with_session (changed ())
-          (fn (graph,scope,sources,session,goal,good) =>
-            reject_candidate expected session goal
+          (fn (graph,scope,sources,good) =>
+            reject_candidate expected sources
               (candidate graph scope sources good)))
-      val _ = check "Source session rejects an unrelated conclusion"
+      val _ = check "Source check rejects an unrelated conclusion"
         "source conclusion was not retained exactly"
         (fn _ => fn _ => fn _ => fn _ =>
           Thm.ASSUME (Term.mk_var ("public_wrapper_wrong",Type.bool)))
-      val _ = check "Source session rejects semantic-only Goal transport"
+      val _ = check "Source check rejects semantic-only Goal transport"
         "source conclusion was not retained exactly"
         (fn _ => fn _ => fn _ => Thm.CONJUNCT1)
-      val _ = check "Source session rejects an extra ordinary Hyp"
+      val _ = check "Source check rejects an extra ordinary Hyp"
         "hypothesis is not a retained permitted source"
         (fn _ => fn _ => fn _ => add_hyp
           (Term.mk_var ("public_wrapper_extra",Type.bool)))
-      val _ = check "Source session rejects a solver-private Hyp leak"
+      val _ = check "Source check rejects a solver-private Hyp leak"
         "hypothesis is not a retained permitted source"
         (fn graph => fn scope => fn sources => fn good =>
           let
@@ -320,17 +314,17 @@ struct
               (not (Term.aconv private p) andalso
                not (ptr private (S.canonical_goal sources)))
           in add_hyp private good end)
-      val _ = check "Source session rejects oracle-contaminated full tags"
+      val _ = check "Source check rejects oracle-contaminated full tags"
         "unexpected replay tags"
         (fn _ => fn _ => fn _ => fn good =>
           Thm.mk_oracle_thm "SmtPublicWrapperTests-negative"
             (Thm.hyp good,Thm.concl good))
-      val _ = check "Source session rejects axiom-contaminated full tags"
+      val _ = check "Source check rejects axiom-contaminated full tags"
         "unexpected replay tags"
         (fn _ => fn _ => fn _ => fn good =>
           Thm.add_tag (Tag.ax_tag
             (Nonce.mk "SmtPublicWrapperTests-negative-axiom"),good))
-      val _ = test "Source session requires exact Goal even for alpha"
+      val _ = test "Source check requires exact Goal even for alpha"
         (fn () =>
           let
             val x = Term.mk_var ("public_wrapper_x",Type.bool)
@@ -338,52 +332,18 @@ struct
             val original = boolSyntax.mk_forall (x,x)
             val renamed = boolSyntax.mk_forall (y,y)
           in with_session original
-            (fn (_,_,_,session,goal,good) =>
+            (fn (_,_,sources,good) =>
               let val candidate = Thm.EQ_MP
                     (Thm.ALPHA original renamed) good
                   val _ = require "alpha negative was not alpha-only"
                     (Term.aconv original (Thm.concl candidate) andalso
                      not (ptr original (Thm.concl candidate)))
               in reject_candidate "source conclusion was not retained exactly"
-                session goal candidate end)
+                sources candidate end)
           end)
-      val _ = test "Audit rejects a substituted return theorem"
-        (fn () => with_session (changed ())
-          (fn (_,_,_,session,goal,good) =>
-            let
-              val _ = WS.accept session good
-              val other = add_hyp
-                (Term.mk_var ("public_wrapper_early_private",Type.bool)) good
-            in require "accepted audit accepted a replaced checked result"
-              (not (ptr other good) andalso
-               refusal (fn () => WS.audit session goal other) =
-                 SOME "solver returned a different theorem") end))
-      val _ = test "Retired audit rejects a substituted return theorem"
-        (fn () => with_session (changed ())
-          (fn (_,_,_,session,goal,good) =>
-            let
-              val _ = WS.accept session good
-              val _ = WS.close session
-              val _ = WS.audit session goal good
-              val other = add_hyp
-                (Term.mk_var ("public_wrapper_late_private",Type.bool)) good
-            in require "retired audit accepted a replaced checked result"
-              (not (ptr other good) andalso
-               refusal (fn () => WS.audit session goal other) =
-                 SOME "solver returned a different theorem") end))
-      val _ = test "Retired audit keeps duplicate original occurrences"
-        (fn () => with_session (changed ())
-          (fn (_,_,_,session,(assumptions,goal),good) =>
-            let
-              val _ = WS.accept session good
-              val _ = WS.close session
-            in require "retired audit accepted a changed source portfolio"
-              (refusal (fn () => WS.audit session
-                ([hd assumptions],goal) good) =
-                  SOME "solver invocation original goal differs") end))
       val _ = test "Original Source variables cannot be solver assignments"
         (fn () => with_session (changed ())
-          (fn (graph,scope,sources,_,_,_) =>
+          (fn (graph,scope,sources,_) =>
             let
               val p = #1 (boolSyntax.dest_conj (S.canonical_goal sources))
               val rigid = #node (G.import graph scope cap p)

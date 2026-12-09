@@ -101,14 +101,10 @@ sig
     {rule:string,left:'node,right:'node,
      premises:(('node * 'node) * 'proof) list} -> 'proof
 
-  datatype named_inst_shape = NamedInstVariable of string * Type.hol_type
-    | NamedInstConstant of Term.term * Type.hol_type
-    | NamedInstApplication of named_inst_shape * named_inst_shape
   type named_inst_admission =
     {pay:IntInf.int -> unit,type_weight:Type.hol_type -> IntInf.int,
      member:Term.term -> bool,template_limit:int,type_work_limit:int,
      error:string -> string -> exn}
   val prepare_named_inst : named_inst_admission ->
-    {substitution:(Term.term,Term.term) Lib.subst,theorem:Thm.thm} ->
-    {shape:named_inst_shape,oracles:string list}
+    {substitution:(Term.term,Term.term) Lib.subst,theorem:Thm.thm} -> unit
 end

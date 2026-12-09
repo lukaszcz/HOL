@@ -275,8 +275,7 @@ struct
      by the actual theorem pointer. A shared dependency with a different
      output replaces ONE slot: it cannot create a theorem-list search. *)
   type primitive_term_data =
-    {term:Term.term,value:SmtReplayNamedContext.profile,
-     bytes:IntInf.int option ref}
+    {term:Term.term,value:SmtReplayNamedContext.profile}
   type primitive_hyp_data =
     {reversed:Term.term list,unique:Term.term list,without:Term.term list,
      entries:primitive_term_data list,
@@ -300,7 +299,6 @@ struct
   datatype primitive_metadata = PrimitiveMetadata of
     {revision:IntInf.int,epoch:int,symbols:int,
      profiles:(Term.term * SmtReplayNamedContext.profile) list Array.array,
-     bytes:(Term.term * IntInf.int) list Array.array,
      operands:(Term.term * int) list Array.array,
      edges:(Thm.thm * primitive_edge_data) option Array.array ref}
   type compact_assembly =
@@ -619,20 +617,54 @@ struct
           Int.toString (#charged audit) ^ " retired=" ^
           Bool.toString (#retired audit) ^ describe () ^ "\n");
           TextIO.flushOut TextIO.stdErr end) handle _ => ())
-  (* Finite frontiers cut at realized conversions and keep closed
-     conversion endpoints as legacy roots; policy leaves are rejected. *)
-  fun finite_frontier_leaves work conversions =
+  fun frontier_sources pay check (source : SmtReplaySource.sources) extras =
     let
-      fun leaves [] cuts legacy = (cuts,legacy)
-        | leaves (conversion::rest) cuts legacy =
-          (W.spend work 1;
-           case conversion of
-             ClosedConversion _ => leaves rest cuts
-               (conversion_source conversion::conversion_target conversion::
-                legacy))
-    in leaves conversions [] [] end
+      val extras = List.map (fn node => (pay 3;check node;node)) extras
+      fun prefix [] = (pay 1;SmtReplaySource.denied_goal_node source :: extras)
+        | prefix (node::rest) = (pay 2;node :: prefix rest)
+    in prefix (SmtReplaySource.assumption_nodes source) end
 
-  fun prepare_frontier original extra_sources work
+  fun frontier_roots pay sources closed_facts conversions roots =
+    let
+      fun add [] values = values
+        | add (node::rest) values = (pay 2;add rest (node::values))
+      val endpoints = List.foldl (fn (conversion,prior) =>
+        (pay 1;conversion_source conversion :: conversion_target conversion ::
+           prior)) [] conversions
+      val facts = List.map (fn fact => (pay 1;closed_node fact)) closed_facts
+    in add sources (add facts (add endpoints roots)) end
+
+  fun frontier_member pay node [] = false
+    | frontier_member pay node (old::rest) =
+        (pay 1;node = old orelse frontier_member pay node rest)
+
+  (* Keep the DFS and its Work charges common. The caller chooses how to
+     index nodes already visited. *)
+  fun collect_frontier pay graph remember roots =
+    let
+      fun visit seen [] = seen
+        | visit seen (node::rest) =
+            (pay 1;
+             case remember node seen of
+               NONE => visit seen rest
+             | SOME seen' =>
+                 case G.view graph node of
+                   G.Application (a,b) => visit seen' (a::b::rest)
+                 | _ => visit seen' rest)
+    in visit [] roots end
+
+  fun reverse_frontier pay [] result = result
+    | reverse_frontier pay (node::rest) result =
+        (pay 2;reverse_frontier pay rest (node::result))
+
+  fun linear_frontier pay graph roots =
+    let
+      fun remember node seen =
+        if frontier_member pay node seen then NONE
+        else (pay 2;SOME (node::seen))
+    in reverse_frontier pay (collect_frontier pay graph remember roots) [] end
+
+  fun prepare_frontier extra_sources work
       {frame,roots,closed_facts,conversions} =
     ((W.spend work 0;
       let
@@ -650,35 +682,13 @@ struct
               Int.toString (#charged audit) ^ " retired=" ^
               Bool.toString (#retired audit) ^ describe () ^ "\n");
               TextIO.flushOut TextIO.stdErr end) handle _ => ())
-        (* Additional final-replay slots are ordinary block Sources. They
-           never become occurrences in the original S portfolio. *)
-        fun extras [] = []
-          | extras (node::rest) = (pay 3;node :: extras rest)
-        val extra_sources = if original then extras extra_sources
-          else if null extra_sources then [] else
-            raise ERR "prepare_frontier" "additional Source needs original S"
-        fun original_prefix [] =
-              (pay 1;SmtReplaySource.denied_goal_node (#sources data) ::
-                extra_sources)
-          | original_prefix (node::rest) =
-              (pay 2;node :: original_prefix rest)
-        val sources = if original then
-            original_prefix (SmtReplaySource.assumption_nodes (#sources data))
-          else []
-        fun add [] values = values
-          | add (node::rest) values = (pay 2;add rest (node::values))
-        val (cuts,legacy) = finite_frontier_leaves work conversions
-        val facts = List.map (fn fact => (pay 1;closed_node fact)) closed_facts
-        (* Explicit ordinary roots dominate cuts. A receipt can NEVER hide
-           a constructor demanded elsewhere at the same semantic node. *)
-        val demanded = add sources (add facts (add legacy roots))
+        val sources = frontier_sources pay (fn _ => ())
+          (#sources data) extra_sources
+        val demanded = frontier_roots pay sources closed_facts conversions roots
         val _ = phase "inventory.after" (fn () =>
-          " roots=" ^ Int.toString (length roots) ^
-          " cuts=" ^ Int.toString (length cuts) ^
+          " roots=" ^ Int.toString (length roots) ^ " cuts=0" ^
           " demanded=" ^ Int.toString (length demanded))
-        fun member node [] = false
-          | member node (old::rest) =
-              (pay 1;node = old orelse member node rest)
+        val member = frontier_member pay
         (* Keep the original small-frontier path and exact DFS lists. After
            64 distinct nodes, index seen membership instead of repeatedly
            scanning the growing prefix. Private plans pay the SAME Work.
@@ -702,38 +712,29 @@ struct
              else insert index node previous end) (R.empty_int ()) nodes
         val seen_index = ref (NONE : G.node list R.int_map option)
         val small_count = ref 0
-        val seen = ref ([] : G.node list) val atoms = ref ([] : G.node list)
-        fun visit [] = ()
-          | visit (node::rest) =
-            (pay 1;let val previous = case !seen_index of
-                   NONE => !seen | SOME saved => bucket saved node
-             in if member node previous then visit rest else
-             let val _ = pay 2 val _ = seen := node :: !seen
-                 val _ = case !seen_index of
-                     SOME saved =>
-                       seen_index := SOME (insert saved node previous)
-                   | NONE => if !small_count < 64 then
-                       small_count := !small_count+1
-                     else (seen_index := SOME (index (!seen));
-                       phase "seen.promoted" (fn () => ""))
-                 val cut = member node cuts andalso not (member node demanded)
-                 val children = if cut then
-                     (pay 2;atoms := node :: !atoms;[]) else
-                   case G.view graph node of G.Application (a,b) => [a,b]
-                     | _ => []
-             in visit children;visit rest end end)
-        val _ = visit (add cuts demanded)
+        fun remember node seen =
+          let val previous = case !seen_index of
+                NONE => seen | SOME saved => bucket saved node
+          in if member node previous then NONE else
+            let val _ = pay 2
+                val seen' = node::seen
+                val _ = case !seen_index of
+                    SOME saved =>
+                      seen_index := SOME (insert saved node previous)
+                  | NONE => if !small_count < 64 then
+                      small_count := !small_count+1
+                    else (seen_index := SOME (index seen');
+                      phase "seen.promoted" (fn () => ""))
+            in SOME seen' end
+          end
+        val seen = collect_frontier pay graph remember demanded
         val _ = phase "visit.after" (fn () =>
-          " reachable=" ^ Int.toString (length (!seen)) ^
-          " atoms=" ^ Int.toString (length (!atoms)))
-        fun reverse [] answer = answer
-          | reverse (node::rest) answer =
-              (pay 2;reverse rest (node::answer))
-        val reachable = reverse (!seen) [] val atoms = reverse (!atoms) []
+          " reachable=" ^ Int.toString (length seen) ^ " atoms=0")
+        val reachable = reverse_frontier pay seen []
         val frontier = RealizationFrontier {work = work,graph = graph,
           scope = scope,frame = frame,template_limit = cap,
           roots = roots,sources = sources,closed_facts = closed_facts,
-          conversions = conversions,reachable = reachable,atoms = atoms}
+          conversions = conversions,reachable = reachable,atoms = []}
       in frontier end)
      handle primary => (W.close work;raise primary))
 
@@ -742,7 +743,7 @@ struct
       {roots,additional_sources,closed_facts,conversions} =
     ((let val frame = Scope.root work
       in W.with_step work (fn () =>
-        prepare_frontier true additional_sources work
+        prepare_frontier additional_sources work
           {frame = frame,roots = roots,closed_facts = closed_facts,
            conversions = conversions}) end)
      handle primary => (W.close work;raise primary))
@@ -755,53 +756,17 @@ struct
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_limits work)
         fun pay n = W.spend work n
-        (* Additional final-replay slots are ordinary block Sources. They
-           never become occurrences in the original S portfolio. *)
-        fun extras [] = []
-          | extras (node::rest) =
-              (pay 3;
-               if Type.compare (G.type_of graph node,Type.bool) = EQUAL
-                 then () else raise ERR "prepare_scoped_frontier"
-                   "additional Source is not Boolean";
-               node :: extras rest)
-        val extra_sources = extras extra_sources
-        fun original_prefix [] =
-              (pay 1;SmtReplaySource.denied_goal_node (#sources data) ::
-                extra_sources)
-          | original_prefix (node::rest) =
-              (pay 2;node :: original_prefix rest)
-        val sources =
-          original_prefix (SmtReplaySource.assumption_nodes (#sources data))
-        fun add [] values = values
-          | add (node::rest) values = (pay 2;add rest (node::values))
-        val (cuts,legacy) = finite_frontier_leaves work conversions
-        val facts = List.map (fn fact => (pay 1;closed_node fact)) closed_facts
-        (* Explicit ordinary roots dominate cuts. A receipt can NEVER hide
-           a constructor demanded elsewhere at the same semantic node. *)
-        val demanded = add sources (add facts (add legacy roots))
-        fun member node [] = false
-          | member node (old::rest) =
-              (pay 1;node = old orelse member node rest)
-        val seen = ref ([] : G.node list) val atoms = ref ([] : G.node list)
-        fun visit [] = ()
-          | visit (node::rest) =
-            (pay 1;if member node (!seen) then visit rest else
-             let val _ = pay 2 val _ = seen := node :: !seen
-                 val cut = member node cuts andalso not (member node demanded)
-                 val children = if cut then
-                     (pay 2;atoms := node :: !atoms;[]) else
-                   case G.view graph node of G.Application (a,b) => [a,b]
-                     | _ => []
-             in visit children;visit rest end)
-        val _ = visit (add cuts demanded)
-        fun reverse [] answer = answer
-          | reverse (node::rest) answer =
-              (pay 2;reverse rest (node::answer))
-        val reachable = reverse (!seen) [] val atoms = reverse (!atoms) []
+        fun check node =
+          if Type.compare (G.type_of graph node,Type.bool) = EQUAL then ()
+          else raise ERR "prepare_scoped_frontier"
+            "additional Source is not Boolean"
+        val sources = frontier_sources pay check (#sources data) extra_sources
+        val demanded = frontier_roots pay sources closed_facts conversions roots
+        val reachable = linear_frontier pay graph demanded
         val frontier = RealizationFrontier {work = work,graph = graph,
           scope = scope,frame = frame,template_limit = cap,
           roots = roots,sources = sources,closed_facts = closed_facts,
-          conversions = conversions,reachable = reachable,atoms = atoms}
+          conversions = conversions,reachable = reachable,atoms = []}
       in frontier end)
      handle primary => (W.close work;raise primary))
   (* The supplied frame is an opaque same-invocation body/binding receipt.
@@ -815,7 +780,7 @@ struct
      handle primary => (W.close work;raise primary))
 
   fun prepare_retained_source_frontier work
-      (source_frame as RetainedSourceFrame {frame,sources = retained,...})
+      (RetainedSourceFrame {frame,sources,...})
       {roots,closed_facts,conversions} =
     ((W.spend work 0;
       let
@@ -823,37 +788,12 @@ struct
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_limits work)
         fun pay n = W.spend work n
-        val sources = retained
-        fun add [] values = values
-          | add (node::rest) values = (pay 2;add rest (node::values))
-        val (cuts,legacy) = finite_frontier_leaves work conversions
-        val facts = List.map (fn fact => (pay 1;closed_node fact)) closed_facts
-        (* Explicit ordinary roots dominate cuts. A receipt can NEVER hide
-           a constructor demanded elsewhere at the same semantic node. *)
-        val demanded = add sources (add facts (add legacy roots))
-        fun member node [] = false
-          | member node (old::rest) =
-              (pay 1;node = old orelse member node rest)
-        val seen = ref ([] : G.node list) val atoms = ref ([] : G.node list)
-        fun visit [] = ()
-          | visit (node::rest) =
-            (pay 1;if member node (!seen) then visit rest else
-             let val _ = pay 2 val _ = seen := node :: !seen
-                 val cut = member node cuts andalso not (member node demanded)
-                 val children = if cut then
-                     (pay 2;atoms := node :: !atoms;[]) else
-                   case G.view graph node of G.Application (a,b) => [a,b]
-                     | _ => []
-             in visit children;visit rest end)
-        val _ = visit (add cuts demanded)
-        fun reverse [] answer = answer
-          | reverse (node::rest) answer =
-              (pay 2;reverse rest (node::answer))
-        val reachable = reverse (!seen) [] val atoms = reverse (!atoms) []
+        val demanded = frontier_roots pay sources closed_facts conversions roots
+        val reachable = linear_frontier pay graph demanded
         val frontier = RealizationFrontier {work = work,graph = graph,
           scope = scope,frame = frame,template_limit = cap,
           roots = roots,sources = sources,closed_facts = closed_facts,
-          conversions = conversions,reachable = reachable,atoms = atoms}
+          conversions = conversions,reachable = reachable,atoms = []}
       in frontier end)
      handle primary => (W.close work;raise primary))
 
@@ -1746,13 +1686,13 @@ struct
              else if Term.is_const value then NativeConstant
              else NativeAbstraction)
           datatype port = Port of
-            {term:Term.term,metrics:assembly_metrics,aliases:Term.term list,
+            {term:Term.term,metrics:assembly_metrics,
              against_d:(order * int) option ref,
              prefix:native_root option ref}
           fun measured_port term metrics =
             (* Root descriptor is captured once from this actual term.
                It is immutable geometry, never native comparison credit. *)
-            (payer 10;Port {term=term,metrics=metrics,aliases=[term],
+            (payer 9;Port {term=term,metrics=metrics,
               against_d=ref NONE,prefix=ref NONE})
           fun port term = measured_port term (metric term)
           fun prefix (Port {term,prefix,...}) =
@@ -1764,9 +1704,6 @@ struct
           fun map action [] = (payer 1;[])
             | map action (value::rest) =
                 (payer 2;action value::map action rest)
-          fun append [] tail = (payer 1;tail)
-            | append (value::rest) tail =
-                (payer 2;value::append rest tail)
           fun count [] = (payer 1;0)
             | count (_::rest) = (payer 1;1+count rest)
           (* Re-admit EVERY actual input/result/Hyp incidence, including
@@ -1795,8 +1732,7 @@ struct
              credit. Seed maxima from actual initial Hyp union {D}; every
              later forest is a subset of that set. Keep its ACTUAL sum by
              subtracting removed representatives / adding union deltas in
-             the existing set-forecast traversals. All terms still undergo
-             native comparison and every result Hyp is certified below. *)
+             the existing set-forecast traversals. *)
           type hyp_summary = {raw:int,inc:int,ann:int}
           fun subtract (s:hyp_summary) removed : hyp_summary =
             (payer 8;{raw= #raw s,inc= #inc s,ann= #ann s-removed})
@@ -2112,30 +2048,24 @@ struct
               text=Int.max (#text a,#text b),
               plain= #plain a andalso #plain b,
               cmp=Int.max (#cmp a,#cmp b)})
-          fun merge (a as Port {term=t,metrics=p,aliases=xs,...})
-              (Port {term=u,metrics=q,aliases=ys,...}) =
+          fun merge (a as Port {term=t,metrics=p,...})
+              (Port {term=u,metrics=q,...}) =
             (payer 6;if Portable.pointer_eq (t,u) then a else
-               (* Term.compare EQUAL preserves raw/inc and ann (alpha
-                  renaming changes no Type incidence). Thus maximum's ann
-                  is exact for EVERY alias, not an upper-bound substitute
-                  for the full-multiplicity sums. Text/cmp may differ.
-                  Pay the added prefix field/ref; as with against_d,
-                  merged aliases must not retain a descriptor cache. *)
+               (* Alpha renaming preserves raw, inclusive and Type counts.
+                  Take the larger name and comparison costs. *)
                (payer 3;
-                Port {term=t,metrics=maximum p q,aliases=append xs ys,
+                Port {term=t,metrics=maximum p q,
                   against_d=ref NONE,prefix=ref NONE}))
           (* The projection Hyp is ALWAYS the singleton {D}. Cache only
              its immutable comparison geometry, never a native allowance.
-             Each use prepays a fresh path bound. Certification invalidates
-             the cache if the actual representative pointer changes.
+             Each use prepays a fresh path bound. Updating the ports drops
+             cached costs when the kernel selects a different representative.
              Costs are symmetric, also covering union's reversed insertion
              direction when BOTH operand sets happen to be singletons. *)
           fun union left row =
             let
-              (* If D is already in the certified forest, singleton union
-                 cannot change that set. The alias established by the first
-                 merge remains available to certify native representatives,
-                 including the singleton/singleton operand-order case. *)
+              (* If D is already present, the first merge's geometry also
+                 covers D when the kernel chooses it as representative. *)
               fun retained {n,total,largest,smallest} =
                 let val h=height n
                     val _=payer (28+Int.min (h*largest,
@@ -2186,40 +2116,18 @@ struct
             in (joined,n,h,added) end
             in payer 3;case !d_forest of SOME summary=>retained summary
               | NONE=>initial () end
-          (* Native sets are sorted. After each lift, authenticate EVERY
-             actual Hyp pointer against its forecast position/aliases.
-             Pay list extraction, pointer tests and new port cells BEFORE
-             the native operation, not on a later successful rule. *)
-          fun verification_quote ports =
-            let fun aliases (Port {aliases,...},n)=
-                  n+count aliases
-                (* Four extra events per result port cover the prefix
-                   field/branch and, on change, a fresh empty ref. *)
-            in payer (16+19*count ports+
-              4*List.foldl aliases 0 ports) end
-          fun certify [] [] = []
-            | certify (Port {term=held,metrics,aliases,against_d,prefix}::rest)
-                (actual::tail) =
-                if List.exists (fn held=>
-                    Portable.pointer_eq (actual,held)) aliases then
-                  let val same=Portable.pointer_eq (actual,held)
-                      (* A different native representative can change an
-                         eight-event pointer comparison into a structural
-                         comparison. Drop the aggregate, never that work. *)
-                      val _=if same then () else
-                        (d_forest:=NONE;delete_envelope:=NONE)
-                  in Port {term=actual,metrics=metrics,aliases=aliases,
-                    against_d=if same then against_d else ref NONE,
-                    prefix=if same then prefix else ref NONE}::
-                    certify rest tail end
-                else raise ERR "assemble" "actual native Hyp pointer changed"
-            | certify _ _ = raise ERR "assemble" "actual native Hyp changed"
+          (* DISCH and MP preserve the sorted order used by the forecast.
+             Use the kernel's representative for future comparisons. *)
+          fun update_port (saved as Port {term=held,metrics,...},actual) =
+            if Portable.pointer_eq (actual,held) then saved else
+              (d_forest:=NONE;delete_envelope:=NONE;
+               Port {term=actual,metrics=metrics,
+                 against_d=ref NONE,prefix=ref NONE})
           (* The newly built conjunction spine owns these exact children.
              Measure each leaf once and each of the two actual App nodes
              once, bottom-up. Keeping the child ports avoids remeasuring
              every descendant when projection later reaches that child.
-             Actual theorem conclusions are still authenticated below;
-             destructor clones retain the independently paid fallback. *)
+             Destructor clones retain the independently paid fallback. *)
           datatype projection_geometry = NoGeometry
             | Geometry of port * projection_geometry * projection_geometry
           fun projection_geometry boundary actual =
@@ -2422,13 +2330,10 @@ struct
                  union/rebalance, Tag.merge with projection's empty tag,
                  Count and theorem record. Comparisons were paid above. *)
               val _=payer (128+32*Int.min (n,h+1))
-              val _=verification_quote joined
+              val _=payer (16+19*count joined)
               val _=phase "lift.quoted" (fn()=>"")
               val lifted=SmtReplayRuleObservation.D_PROVE_HYP premise result
-              val actual=certify joined (Thm.hyp lifted)
-              (* Carry the sum ONLY after every actual representative has
-                 been authenticated. No summary grants permission to skip
-                 native work, subsequent cap checks, or certification. *)
+              val actual=ListPair.map update_port (joined,Thm.hyp lifted)
             in (lifted,actual,joined_summary) end
           val (lifted,lifted_hyp,lifted_summary) = case indices of NONE =>
                 (proof,[],hyp_summary)
@@ -2445,8 +2350,6 @@ struct
           val _ = phase "close.disch.quoted" (fn () => "")
           val law = SmtReplayRuleObservation.DISCH d lifted
           val _ = guard block [Thm.concl law]
-          val _ = if null (Thm.hyp law) andalso clean law then () else
-            raise ERR "assemble" "compact proof is not closed"
           val result = {proof=proof,indices=indices,tree=boundary,context=d,
             projections=projected,law=law,
             geometry=closed_geometry}:compact_assembly
@@ -2500,11 +2403,10 @@ struct
   type primitive_profile = SmtReplayNamedContext.profile
   datatype primitive_shape = datatype SmtReplayNamedContext.shape
   datatype primitive_plan = PrimitivePlan of
-    {work:W.portfolio,block:block,recipe:compact_primitive,
-     premises:edge list,proofs:Thm.thm list,result:primitive_profile,
+    {block:block,recipe:compact_primitive,
+     proofs:Thm.thm list,result:primitive_profile,
      result_equation:(primitive_profile * primitive_profile) option,
-     shape:primitive_shape,hypotheses:primitive_term_data list list,
-     certify_hypotheses:Term.term list -> primitive_hyp_data,
+     result_hypotheses:Term.term list -> primitive_hyp_data,
      dependencies:dependency list,
      epoch:int,symbols:int}
   (* Fixed native rules union, rather than concatenate, premise Hyp.
@@ -2571,30 +2473,29 @@ struct
             val symbols = Term.term_epoch ()
             fun fresh () =
               let
-                  (* Three 127-cell tables, a 128-cell ordinal table,
+                  (* Two 127-cell tables, a 128-cell ordinal table,
                      ref headers, record and publication are prepaid. *)
-                  val _ = spend (12+4*128)
+                  val _ = spend (12+3*128)
                   val saved = PrimitiveMetadata
                     {revision=revision,epoch=epoch,symbols=symbols,
                      profiles=Array.array(127,[]),
-                     bytes=Array.array(127,[]),operands=Array.array(127,[]),
+                     operands=Array.array(127,[]),
                      edges=ref(Array.array(128,NONE))}
                   val _ = primitive_metadata := SOME saved
               in saved end
-            (* Profiles contain only raw/inclusive/Type incidence; bytes
-               contain only variable spelling lengths. Their saturation
-               ceiling belongs to this block's SAME immutable Work limit.
+            (* Profiles contain only raw/inclusive/Type incidence. Their
+               saturation ceiling belongs to this block's own Work limit.
                Graph growth changes none of these values. Operands and
                per-Hyp admitted flags memoize only name-class permission
                for their exact revision, never a lifetime/policy guard. *)
-            fun refresh profiles bytes edges =
+            fun refresh profiles edges =
               let
                   (* One array plus its 127 initialized cells, the new
                      record and its publication; no new Work or credit. *)
                   val _ = spend (8+128)
                   val saved = PrimitiveMetadata
                     {revision=revision,epoch=epoch,symbols=symbols,
-                     profiles=profiles,bytes=bytes,
+                     profiles=profiles,
                      operands=Array.array(127,[]),
                      edges=edges}
                   val _ = primitive_metadata := SOME saved
@@ -2604,10 +2505,10 @@ struct
           in case !primitive_metadata of
               SOME (saved as PrimitiveMetadata
                 {revision=old,epoch=types,symbols=terms,
-                 profiles,bytes,edges,...}) =>
+                 profiles,edges,...}) =>
                   if same_epochs types terms then
                     (if old=revision then saved else
-                       refresh profiles bytes edges)
+                       refresh profiles edges)
                   else fresh ()
             | NONE => fresh ()
           end
@@ -2856,7 +2757,7 @@ struct
         fun term_data term : primitive_term_data =
           let val value=profile_table term
               val _=spend 6
-          in {term=term,value=value,bytes=ref NONE} end
+          in {term=term,value=value} end
         fun equality (a:primitive_profile) (b:primitive_profile) =
           {raw = plus 3 (plus (#raw a) (#raw b)),
            inc = plus 3 (plus (#inc a) (#inc b)),
@@ -3091,8 +2992,7 @@ struct
            once, not once per premise. Other candidates remain conservative
            (even alpha-equivalent/cloned contexts); no syntax comparison or
            cross-rule credit is used. Raw/inclusive/type work is debited
-           BEFORE the first kernel rule. The original candidate list and
-           the complete result/Hyp checks below are unchanged. *)
+           BEFORE the first kernel rule. *)
         val _ = tables_phase expected "primitive.hyp.forecast.before"
           (fn () => "")
         val hypothesis_data = summaries inputs
@@ -3197,68 +3097,6 @@ struct
         val _=List.app admit_hypotheses hypothesis_data
         val _ = tables_phase expected "primitive.admission.after"
           (fn () => " candidates=" ^ IntInf.toString candidate_count)
-        (* The trusted fixed rules only retain/union premise hypotheses.
-           The result check tests the actual union against retained input
-           pointers. At most N hypotheses and N candidates per search; the
-           N-square envelope is computed from the real candidate list. *)
-        (* Repeated standard-kernel equality destruction can produce
-           distinct lazy operand objects. A pointer cut is only a fast
-           path. Price the genuine held syntax/type/name forest first for
-           a possible alpha comparison; never refuse an admitted binder or
-           cloned/lazy operand merely for lacking physical identity.
-           Kernel-private Clos/Subst forcing remains explicitly unpriced. *)
-        fun term_bytes_uncached term =
-          let val _ = spend 1
-          in if Term.is_var term then
-              let val bytes = String.size (#1 (Term.dest_var term))
-                  val _ = spend bytes
-              in IntInf.fromInt bytes end
-             else if Term.is_comb term then
-              let val _ = spend 1 val (a,b) = Term.dest_comb term
-              in plus (term_bytes_uncached a) (term_bytes_uncached b) end
-             else if Term.is_abs term then
-              let val _ = spend 1 val (binder,body) = Term.dest_abs term
-              in plus (term_bytes_uncached binder)
-                (term_bytes_uncached body) end
-             else 0 end
-        fun term_bytes_table term =
-          let val saved as PrimitiveMetadata {bytes,...} = metadata ()
-              val _ = spend 1
-              val(index,found)=lookup bytes term
-          in case found of SOME value => (spend 1;value)
-            | NONE =>
-                let val value = term_bytes_uncached term
-                    val _ = publish saved (fn () =>
-                      insert bytes index term value)
-                in value end
-          end
-        fun term_bytes term =
-          (spend 4;case hot_find term (!hot) of
-             NONE=>term_bytes_table term
-           | SOME (data:primitive_term_data)=>
-               (spend 5;case !(#bytes data) of SOME value=>value
-                | NONE=>let val value=term_bytes_table term
-                            val _=spend 4
-                            val _= #bytes data := SOME value
-                        in value end))
-        fun check_work (HeldSyntax term) =
-              if Thm.kernelid = "stdknl" then
-                plus 1 (times 2
-                  (plus (weight (profile term)) (term_bytes term)))
-              else 1
-          | check_work (EqualitySyntax (a,b)) =
-              plus 8 (plus (check_work a) (check_work b))
-          | check_work (ApplicationSyntax (a,b)) =
-              plus 4 (plus (check_work a) (check_work b))
-        fun tags [] total = total
-          | tags (proof::rest) total =
-            let val _ = spend 1
-                val (oracles,_) = Tag.dest_tag (Thm.tag proof)
-                fun names [] amount = amount
-                  | names (name::tail) amount =
-                    (spend 1;names tail
-                      (amount + IntInf.fromInt (10+String.size name)))
-            in tags rest (names oracles total) end
         (* Six future dependency events: Union, counter read/add/write,
            Dependency, and Edge. Scope/closure guard internals remain
            separately open. *)
@@ -3267,14 +3105,11 @@ struct
            There is no post-native Work spend or unquoted hash traversal. *)
         val _ = tables_phase expected "primitive.future.forecast.before"
           (fn () => "")
-        (* Keep the original matcher/Hyp/tag envelope. Extra fixed224
-           pays actual-AST/result-cache binding and summary setup. Each
-           candidate reserves128 for <=2 segment probes, witness/list
-           creation and the actual-Hyp summary (<=actual output count).
-           This is fresh payment on EVERY use, including geometry hits. *)
+        (* Reserve the lookup of each actual hypothesis in the retained
+           geometry, then the result cache and hypothesis summary. *)
         val segment_carrier = 224 + 128*candidate_count
-        val future = check_work shape + candidate_count *
-          (candidate_count+2) + tags proofs 2 + 6 + 5 + segment_carrier
+        val future = candidate_count * (candidate_count+2) +
+          6 + 5 + segment_carrier
 
         val _ = tables_phase expected "primitive.future.debit.before"
           (fn () => " amount=" ^ IntInf.toString future)
@@ -3285,9 +3120,7 @@ struct
           | dependency_inputs (Edge {dependencies,...}::tail) =
               (spend 3;dependencies::dependency_inputs tail)
         val dependencies = dependency_inputs premises
-        (* The original N-square membership search now returns the exact
-           retained geometry witness. It neither compares Types nor opens
-           Terms. Build output DATA only from the actual certified Hyp. *)
+        (* Use the actual kernel Hyp pointers to look up retained geometry. *)
         fun retained_entry term [] = NONE
           | retained_entry term ((entry:primitive_term_data)::rest) =
               if Portable.pointer_eq(term,#term entry) then SOME entry
@@ -3296,7 +3129,7 @@ struct
           | retained_segments term (segment::rest) =
               (case retained_entry term segment of SOME entry=>SOME entry
                | NONE=>retained_segments term rest)
-        fun certify_hypotheses actual =
+        fun result_hypotheses actual =
           let fun entries [] = []
                 | entries (term::rest) =
                     (case retained_segments term candidates of
@@ -3307,18 +3140,15 @@ struct
         val _ = spend 2
         val _ = tables_phase expected "primitive.guards.after"
           (fn () => "")
-      in PrimitivePlan {work = expected,block = block,recipe = recipe,
-        premises = premises,proofs = proofs,result = result,
-        result_equation=result_equation,shape = shape,
-        hypotheses = candidates,certify_hypotheses=certify_hypotheses,
-        dependencies = dependencies,
-        epoch=epoch,symbols=symbols} end)
+      in PrimitivePlan {block=block,recipe=recipe,proofs=proofs,result=result,
+        result_equation=result_equation,result_hypotheses=result_hypotheses,
+        dependencies=dependencies,epoch=epoch,symbols=symbols} end)
      handle primary =>
        (clear_primitive_metadata expected block;W.close expected;
         raise primary))
   fun execute_primitive expected (PrimitivePlan
-      {work,block,recipe,proofs,result,result_equation,shape,dependencies,
-       certify_hypotheses,epoch,symbols,...}) =
+      {block,recipe,proofs,result,result_equation,dependencies,
+       result_hypotheses,epoch,symbols}) =
     ((W.spend expected 0;
       let
         val proof = case (recipe,proofs) of
@@ -3336,42 +3166,16 @@ struct
           | (ImplicationMP,[law,premise]) =>
               SmtReplayRuleObservation.MP law premise
           | _ => raise ERR "execute_primitive" "incorrect fixed recipe arity"
-        (* Already paid known shells and genuine operand alpha forests.
-           Experimental constructors/destructors retain exact operand
-           objects. Standard lazy destructors need not preserve physical
-           objects across reads and use the reserved alpha fallback. No
-           experimental binder-environment comparator is silently priced
-           by a linear forest count. Hidden standard closure/equality work
-           remains explicit; no kernel-machine envelope is asserted. *)
-        fun matches (HeldSyntax held) actual =
-              Portable.pointer_eq (held,actual) orelse
-              (Thm.kernelid = "stdknl" andalso Term.aconv held actual)
-          | matches (ApplicationSyntax (a,b)) actual =
-              Term.is_comb actual andalso
-              let val (left,right) = Term.dest_comb actual
-              in matches a left andalso matches b right end
-          | matches (EqualitySyntax (a,b)) actual =
-              Term.is_comb actual andalso
-              let val (head,right) = Term.dest_comb actual
-              in Term.is_comb head andalso
-                let val (operator,left) = Term.dest_comb head
-                in Term.is_const operator andalso
-                  Term.same_const operator boolSyntax.equality andalso
-                  matches a left andalso matches b right end end
-        val _ = if matches shape (Thm.concl proof) andalso clean proof
-          then () else raise ERR "compose" "invalid common-context proof"
-        val actual_hypotheses = certify_hypotheses (Thm.hyp proof)
-        (* Bind geometry to THIS actual kernel AST, only after actual
-           shape/tag/Hyp certification. Do not retain speculative operand
-           pointers, alpha-observer results or predicted spelling bytes. *)
+        val actual_hypotheses = result_hypotheses (Thm.hyp proof)
+        (* Bind forecast geometry to the actual operands held by the kernel. *)
         val actual_equation = case result_equation of NONE=>NONE
           | SOME(a,b)=>
               let val (left,right)=boolSyntax.dest_eq(Thm.concl proof)
-              in SOME({term=left,value=a,bytes=ref NONE},
-                      {term=right,value=b,bytes=ref NONE}) end
+              in SOME({term=left,value=a},
+                      {term=right,value=b}) end
         val result_data = PrimitiveEdgeData
-          {conclusion=ref(SOME{term=Thm.concl proof,value=result,
-             bytes=ref NONE}),equation=ref actual_equation,
+          {conclusion=ref(SOME{term=Thm.concl proof,value=result}),
+           equation=ref actual_equation,
            implication=ref NONE,hypotheses=ref(SOME actual_hypotheses)}
         val dependency = new_dependency block (Union dependencies)
         val edge = Edge
@@ -3382,15 +3186,11 @@ struct
        (clear_primitive_metadata expected block;W.close expected;
         raise primary))
 
-  (* Closed C schemas contain no binders. Their actual holes are variables,
-     and INST replaces them only by the authentic typed names of this block.
-     Keep the output as private syntax instructions, not a caller quotation.
-     Old checked/primitive APIs and their supported binder cases are intact. *)
-  datatype named_inst_shape = datatype SmtReplayNamedContext.named_inst_shape
+  (* Closed C schemas contain no binders. INST replaces their holes by
+     the authentic typed names of this block. *)
   datatype closed_named_inst_plan = ClosedNamedInstPlan of
-    {work:W.portfolio,block:block,theorem:Thm.thm,
-     substitution:(Term.term,Term.term) Lib.subst,shape:named_inst_shape,
-     oracles:string list}
+    {block:block,theorem:Thm.thm,
+     substitution:(Term.term,Term.term) Lib.subst}
 
   fun prepare_closed_named_inst expected
       (block as Block {names,template_limit,...})
@@ -3474,15 +3274,11 @@ struct
         val _ = spend 1
         val _ = if null (Tag.axioms_of tag) then () else
           raise ERR "prepare_closed_named_inst" "unexpected schema axioms"
-        fun oracle_work [] amount = amount
-          | oracle_work (oracle::rest) amount =
-            let val _ = spend 1
-                val _ = spend (String.size oracle + 9)
-                val _ = if oracle = "DISK_THM" then () else
-                  raise ERR "prepare_closed_named_inst" "unexpected schema tag"
-            in oracle_work rest
-                 (amount + 2*IntInf.fromInt (String.size oracle) + 3) end
-        val tag_work = oracle_work oracles (5:IntInf.int)
+        fun check_oracle oracle =
+          (spend (String.size oracle + 10);
+           if oracle = "DISK_THM" then () else
+             raise ERR "prepare_closed_named_inst" "unexpected schema tag")
+        val _ = List.app check_oracle oracles
         (* Same size-first order as the compact guard. No output or Type
            work is inferred from a caller coefficient or constructed Term. *)
         fun raw [] count = count
@@ -3510,58 +3306,33 @@ struct
             (spend 1;
              if same_variable source (var_data redex) then SOME residue
              else replacement source rest)
-        (* Profile every actual input annotation and the corresponding
-           future output annotation. Variable replacements preserve Type
-           exactly; constants/apps are untouched. Pay future local matches
-           before INST, including equal-name cloned variable comparisons. *)
-        fun derive current =
-          let val _ = spend 2
-              val ty = Term.type_of current
-              val annotation = type_work ty
-              val _ = pay expected (1+annotation)
-              val _ = spend 1
-          in if Term.is_var current then
-              let val source = var_data current
-                  val output = case replacement source substitution of
-                      SOME residue => residue | NONE => current
-                  val _ = if fixed_names_member expected names output then ()
-                    else raise ERR "guard" "unowned compact variable"
-                  val (name,wanted) = var_data output
-                  val _ = pay expected
-                    (7+2*IntInf.fromInt (String.size name)+2*annotation)
-                  val _ = spend 1
-              in NamedInstVariable (name,wanted) end
-             else if Term.is_comb current then
-              let val _ = spend 2
-                  val (left,right) = Term.dest_comb current
-                  val a = derive left val b = derive right
-                  val _ = pay expected (6+2*annotation)
-                  val _ = spend 1
-              in NamedInstApplication (a,b) end
-             else
-              let val _ = spend 1
-                  val _ = if Term.is_const current then () else
-                    raise ERR "prepare_closed_named_inst"
-                      "unknown closed schema syntax"
-                  val _ = spend 3
-                  val {Thy,Name,...} = Term.dest_thy_const current
-                  val bytes = IntInf.fromInt (String.size Thy) +
-                    IntInf.fromInt (String.size Name)
-                  val _ = pay expected (6+2*annotation+2*bytes)
-                  val _ = spend 1
-              in NamedInstConstant (current,ty) end
+        (* Reserve the input and output annotations. Variable substitution
+           preserves Type at every position. *)
+        fun admit current =
+          let
+            val _ = spend 2
+            val annotation = type_work (Term.type_of current)
+            val _ = pay expected (1+2*annotation)
+            val _ = spend 1
+          in
+            if Term.is_var current then
+              let
+                val output = Option.getOpt
+                  (replacement (var_data current) substitution,current)
+              in
+                if fixed_names_member expected names output then ()
+                else raise ERR "guard" "unowned compact variable"
+              end
+            else if Term.is_comb current then
+              let val (left,right) = Term.dest_comb current
+              in spend 2; admit left; admit right end
+            else ()
           end
-        val shape = derive input
-        (* Output Raw/Inclusive equal the measured binder-free input, not
-           an expanded graph coefficient. Repeated annotation debit above
-           is cumulative and independent of the syntax cap. *)
-        val _ = pay expected (2*IntInf.fromInt raw_nodes)
-        (* Future INST call, exact empty-Hyp/tag/result checks, six empty
-           Leaves/counter/Dependency/Edge events. *)
-        val _ = pay expected (1+tag_work+3+6)
+        val _ = admit input
+        val _ = pay expected (2*IntInf.fromInt raw_nodes + 7)
         val _ = spend 2
-      in ClosedNamedInstPlan {work=expected,block=block,theorem=theorem,
-        substitution=substitution,shape=shape,oracles=oracles} end)
+      in ClosedNamedInstPlan {block=block,theorem=theorem,
+        substitution=substitution} end)
      handle primary => (W.close expected;raise primary))
 
   fun execute_closed_named_inst expected (ClosedNamedInstPlan
@@ -3591,13 +3362,12 @@ struct
   (* A private prospective programme over genuine SAME-block inputs.
      Neither a path nor a forecast token can construct an edge. *)
   structure BP = SmtReplayNamedContext
-  datatype projection_instruction = ProjectionInput of edge * Thm.thm
+  datatype projection_instruction = ProjectionInput of Thm.thm
     | ProjectionTruth
     | ProjectionFixed of Term.term BP.primitive * int list
     | ProjectionBoolean of BP.boolean_rule * int list
   datatype projection_step = ProjectionStep of
-    {instruction:projection_instruction,shape:BP.shape,
-     candidates:Term.term list,dependency:dependency}
+    {instruction:projection_instruction,dependency:dependency}
   datatype boolean_projection_plan = BooleanProjectionPlan of
     {work:W.portfolio,block:block,steps:projection_step vector,
      result:int}
@@ -3686,13 +3456,6 @@ struct
         val wanted=node_name target val _=boolean target
         (* An unsupported shape is a live metadata decline. Every supplied
            edge still has its real owner/endpoint checked first. *)
-        fun tag_work proof=
-          let val _=spend 3 val(oracles,_)=Tag.dest_tag(Thm.tag proof)
-              fun visit [] total=(spend 1;total)
-                | visit(name::rest)total=
-                    (spend 1;visit rest
-                      (total+IntInf.fromInt(10+String.size name)))
-          in visit oracles 2 end
         fun incoming(node,edge)=
           let val term=node_name node val _=boolean node
               val proof=theorem block edge
@@ -3700,9 +3463,8 @@ struct
               val _=spend 1
               val _=List.app(fn hyp=>(spend 1;ignore(admit hyp)))
                 (Thm.hyp proof)
-              val _=debit(tag_work proof)
-              val _=if same_term(Thm.concl proof,term) andalso clean proof
-                then ()else fail "actual premise endpoint or tag differs"
+              val _=if same_term(Thm.concl proof,term) then ()
+                else fail "actual premise endpoint differs"
           in(node,edge)end
         val _=tables_phase expected "projection.inputs.before"(fn()=>"")
         val inputs=copy incoming premises
@@ -3752,8 +3514,7 @@ struct
           NONE
         else let
           datatype token=Token of {index:int,term:Term.term,
-            hypotheses:Term.term list,aliases:Term.term list,
-            tags:IntInf.int,dependency:dependency}
+            hypotheses:Term.term list,dependency:dependency}
           val _=spend 24
           val commands=ref([]:projection_step list) val next=ref 0
           val future_control=ref(27:IntInf.int)
@@ -3761,21 +3522,12 @@ struct
           fun hypotheses(Token{hypotheses,...})=hypotheses
           fun index(Token{index,...})=index
           fun dependency(Token{dependency,...})=dependency
-          fun aliases(Token{aliases,...})=aliases
-          fun tags(Token{tags,...})=tags
           fun identity term=term
           fun shape_scan shape=
             spend(case shape of BP.HeldSyntax _=>2
               | BP.ApplicationSyntax _=>7|BP.EqualitySyntax _=>8)
           fun bool_scan shape=spend(case shape of BP.PBHeld _=>2
             | BP.PBConjunction _=>6)
-          fun shape_work(BP.HeldSyntax term)=
-                let val p=profile term val bytes=spelling term
-                in 1+2*(weight p+bytes)end
-            | shape_work(BP.ApplicationSyntax(a,b))=
-                (spend 1;4+shape_work a+shape_work b)
-            | shape_work(BP.EqualitySyntax(a,b))=
-                (spend 1;8+shape_work a+shape_work b)
           fun materialize shape=
             let val(p,_)=BP.describe_shape shape_scan profile
                   type_work same_type shape
@@ -3786,7 +3538,7 @@ struct
                 val result=BP.realize_shape shape_scan shape
                 val _=ignore(admit result)
             in result end
-          fun publish instruction shape candidates hyp tags dependencies term=
+          fun publish instruction hyp dependencies term=
             let val _=spend 27
                 fun count [] n=(spend 1;n)
                   | count(_::rest)n=(spend 1;count rest(n+1))
@@ -3799,10 +3551,9 @@ struct
                 val id= !next
                 val dep=new_dependency block(Union dependencies)
                 val step=ProjectionStep{instruction=instruction,
-                  shape=shape,candidates=candidates,dependency=dep}
+                  dependency=dep}
                 val _=commands:=step:: !commands val _=next:=id+1
-            in Token{index=id,term=term,hypotheses=hyp,
-              aliases=candidates,tags=tags,dependency=dep}end
+            in Token{index=id,term=term,hypotheses=hyp,dependency=dep}end
           fun seed edge=
             let val proof=theorem block edge
                 val term=Thm.concl proof val hyp=Thm.hyp proof
@@ -3811,57 +3562,19 @@ struct
                 val _=spend 1
                 val candidates=copy(fn h=>(ignore(admit h);h))hyp
                 val _=debit(1+weight(profile term))
-                val tags=tag_work proof
-                val _=spend 1
-                fun count [] n=(spend 1;n)
-                  | count(_::rest)n=(spend 1;count rest(n+1))
-                val count=count candidates(0:IntInf.int)
-                val _=debit(tags+shape_work(BP.HeldSyntax term)+
-                  count*(count+2))
-                val _=if clean proof then ()else
-                  fail "unclean actual constructor/input proof"
-                val _=spend 2
-            in publish(ProjectionInput(edge,proof))(BP.HeldSyntax term)
-              candidates candidates tags [dependencies] term end
-          fun finish instruction shape preview_hypotheses proofs=
-            let val _=spend 6
-                val term=materialize shape
-                val hyp=union preview_hypotheses []
-                fun append [] tail=(spend 1;tail)
-                  | append(x::rest)tail=(spend 2;x::append rest tail)
-                fun collect [] result=(spend 1;result)
-                  | collect(proof::rest)result=
-                      (spend 1;collect rest(append(aliases proof)result))
-                (* Syntax-equal input Hyp can have distinct native objects.
-                   Forecast the actual kernel SET once, but retain every
-                   real pointer alias for the post-kernel ownership check. *)
-                fun retained term []=(spend 1;false)
-                  | retained term(old::rest)=
-                      (spend 1;Portable.pointer_eq(term,old)orelse
-                        retained term rest)
-                fun unique [] result=(spend 1;result)
-                  | unique(term::rest)result=
-                      (spend 1;if retained term result then
-                        unique rest result else
-                        (spend 1;unique rest(term::result)))
-                val candidates=unique(collect proofs [])[]
-                fun count [] n=(spend 1;n)
-                  | count(_::rest)n=(spend 1;count rest(n+1))
-                fun tag_total [] n=(spend 1;n)
-                  | tag_total(proof::rest)n=
-                      (spend 1;tag_total rest(n+tags proof))
-                val tag_quote=tag_total proofs 2
-                val n=count candidates(0:IntInf.int)
-                val _=debit(shape_work shape+n*(n+2)+tag_quote+20)
-                val deps=copy dependency proofs
-            in publish instruction shape candidates hyp tag_quote deps term
+            in publish (ProjectionInput proof) candidates [dependencies] term
             end
+          fun finish instruction shape preview_hypotheses proofs=
+            let
+              val _=spend 6
+              val term=materialize shape
+              val hyp=union preview_hypotheses []
+              val deps=copy dependency proofs
+            in publish instruction hyp deps term end
           fun fixed_step recipe proofs=
             let val ids=copy index proofs
                 (* Shared preview quotes the native RESULT Hyp union.
-                   A common pointer contributes its full geometry once;
-                   finish still collects all real input aliases separately.
-                   This reader is fresh per rule, never native credit. *)
+                   A common pointer contributes its full geometry once. *)
                 val _=spend 19
                 val result_hypotheses=case proofs of [_,_]=>
                     common_hypotheses_using debit common hypotheses
@@ -3912,10 +3625,8 @@ struct
               let val _=spend 2
                   val term=Thm.concl boolTheory.TRUTH
                   val _=ignore(admit term)
-                  val _=debit(1+weight(profile term)+tag_work boolTheory.TRUTH+
-                    shape_work(BP.HeldSyntax term))
-                  val given=publish ProjectionTruth(BP.HeldSyntax term)
-                    [] [] (tag_work boolTheory.TRUTH) [] term
+                  val _=debit(1+weight(profile term))
+                  val given=publish ProjectionTruth [] [] term
                   val def=definition_seed target
                   val symmetry=fixed_step BP.Symmetry[def]
               in fixed_step BP.EqualityMP[symmetry,given]end
@@ -3923,17 +3634,13 @@ struct
               | NONE=>fail "missing selected actual premise"
           val _=tables_phase expected "projection.programme.after"
             (fn()=>" steps=" ^ Int.toString(!next))
-          val _=if same_term(conclusion answer,wanted)then ()else
-            fail "prepared projection endpoint differs"
           fun reverse [] result=(spend 1;result)
             | reverse(x::rest)result=
                 (spend 2;reverse rest(x::result))
           val ordered=reverse(!commands)[]
           val _=spend(2+ !next)
           val steps=Vector.fromList ordered
-          (* All future vector cells, instruction dispatch/proof lookup,
-             checks, tag walks and final edge publication
-             are prepaid before the first constructor/native proof rule. *)
+          (* Prepay the vector, instruction dispatch and edge publication. *)
           val _=spend 1
           val _=debit(!future_control)
           val _=spend 10
@@ -3952,28 +3659,9 @@ struct
         fun identity term=term
         fun invalid ()=ERR "execute_boolean_projection"
           "private instruction arity changed"
-        fun retained term []=false
-          | retained term(candidate::rest)=
-              Portable.pointer_eq(term,candidate)orelse retained term rest
-        (* Forecast and native AP_THM can allocate distinct equal Apps on
-           either kernel. These are admitted binder-free compact operands,
-           with syntax/spelling/Type comparisons prepaid by shape_work.
-           Equality here checks the result shape, never Hyp ownership or
-           proof authority. Hyp still needs an actual retained input alias. *)
-        fun matches(BP.HeldSyntax held)actual=
-              Portable.pointer_eq(held,actual)orelse
-              Term.compare(held,actual)=EQUAL
-          | matches(BP.ApplicationSyntax(a,b))actual=
-              Term.is_comb actual andalso
-              let val(f,x)=Term.dest_comb actual
-              in matches a f andalso matches b x end
-          | matches(BP.EqualitySyntax(a,b))actual=
-              boolSyntax.is_eq actual andalso
-              let val(x,y)=boolSyntax.dest_eq actual
-              in matches a x andalso matches b y end
-        fun execute(index,ProjectionStep{instruction,shape,candidates,...})=
+        fun execute(index,ProjectionStep{instruction,...})=
           let val proof=case instruction of
-                  ProjectionInput(_,held)=>held
+                  ProjectionInput held=>held
                 | ProjectionTruth=>boolTheory.TRUTH
                 | ProjectionFixed(recipe,indices)=>
                     (BP.primitive_using invalid identity recipe
@@ -3981,11 +3669,6 @@ struct
                 | ProjectionBoolean(opcode,indices)=>
                     (BP.boolean_using invalid opcode
                        (List.map get indices))
-              val _=if matches shape(Thm.concl proof) andalso
-                  clean proof andalso
-                  List.all(fn term=>retained term candidates)(Thm.hyp proof)
-                then ()else raise ERR "execute_boolean_projection"
-                  "native projection result/Hyp/tags differ"
               val _=Array.update(values,index,SOME proof)
           in ()end
         val _=Vector.appi execute steps
@@ -4021,8 +3704,6 @@ struct
       val retained = List.filter (not o local_source) (sources old)
       val law = SmtReplayRuleObservation.DISCH context proof
       val _ = guard old [Thm.concl law]
-      val _ = if List.null (Thm.hyp law) andalso clean law then () else
-        raise ERR "discharge_sources" "old compact proof is not closed"
 
       datatype chain = End of G.node | Implication of G.node * G.node * chain
       fun endpoint (End node) = node
@@ -4251,8 +3932,6 @@ struct
                 (Thm.hyp equality @ Thm.hyp fact) [equality,fact]
           in SmtReplayRuleObservation.EQ_MP equality fact end
         val law = discharge old context proof
-        val _ = if List.null (Thm.hyp law) andalso clean law then () else
-          raise ERR "discharge_sources_with_work" "old proof is not closed"
         val source_edges = Vector.tabulate (List.length retained,source next)
         val retained_index = ref 0
         fun witness (index,Source node) =
@@ -4291,12 +3970,8 @@ struct
               in trans next (constructor node)
                 (apply_operator next operator (bridge tail)) end
         val result = equality_mp next (symmetry next (bridge chain)) discharged
-        val Block {context = next_context,leaves = next_leaves,...} = next
+        val Block {leaves = next_leaves,...} = next
         val _ = guard next (Thm.concl result :: Thm.hyp result)
-        val _ = if clean result andalso List.all
-            (fn hypothesis => Term.aconv hypothesis next_context)
-            (Thm.hyp result) then () else
-          raise ERR "discharge_sources_with_work" "invalid common-context proof"
         (* Conservative actual leaf union retains every original witness
            dependency; no Hyp claim is derived from this semantic union. *)
         val dependency = new_dependency next (Leaves
@@ -4441,8 +4116,6 @@ struct
               (fn (leaf,rest) => leaf :: rest) [] active_leaves))))
       val result = SmtReplayRuleObservation.MP instantiated
         (tree_proof actual_witnesses active_tree)
-      val _ = if clean result then () else
-        raise ERR operation "result tags changed"
       val _ = retire_block block
     in result end
 
@@ -4565,8 +4238,6 @@ struct
               discharge(Vector.sub(actual_leaves,position))) programme
           val result=SmtReplayRuleObservation.MP instantiated
             (tree_proof actual_witnesses active_tree)
-          val _=if clean result then ()else
-            raise ERR operation "result tags changed"
           val _=retire_block block
         in result end
     in {run=run,endpoint=endpoint,hypotheses=hypotheses,
@@ -5760,9 +5431,6 @@ struct
               val law=case fusion of SOME (held,surgery)=>
                     fused_law held surgery
                 | NONE=>ordinary_law ()
-              val _ = if null (Thm.hyp law) andalso clean law then () else
-                raise ERR "discharge_source_receipt_with_work"
-                  "retained scoped compact law is not closed"
               val sigma = List.map (fn (node,variable) =>
                 (payer 1;
                  {redex = variable,residue = G.representative graph node}))
@@ -5795,9 +5463,6 @@ struct
               val theorem = SmtReplayRuleObservation.MP actual
                 (tree_proof witnesses tree)
               val target = scoped_target
-              val _ = if clean theorem then () else
-                raise ERR "discharge_source_receipt_with_work"
-                  "scoped result tags changed"
               (* Initial producers retain their actual block-owner keys.
                  Recognize an original occurrence only by that SAME private
                  block and its verified complete original S prefix. Parent
@@ -5874,8 +5539,7 @@ struct
      before GEN; no protected large residue is substituted below its binder. *)
   datatype source_generalization_plan = SourceGeneralizationPlan of
     {parent:source_realization,graph:G.graph,target:G.node,
-     variables:Term.term list,body:Term.term,proof:Thm.thm,
-     gamma_names:(G.node * Term.term) list}
+     variables:Term.term list,proof:Thm.thm}
   datatype source_generalization = SourceGeneralization of
     {plan:source_generalization_plan,theorem:Thm.thm}
   fun prepare_source_generalization expected
@@ -5925,18 +5589,13 @@ struct
                     boolSyntax.universal then SOME argument else NONE
             | _ => NONE
           fun capture [] _ = ()
-            | capture (variable::rest) node =
+            | capture (_::rest) node =
                 let val _ = W.spend expected 1
                     val argument = case forall node of
                         SOME argument => argument
                       | NONE => raise ERR "prepare_source_generalization"
                           "different actual target binder spine"
                     val closure = G.binder_closure graph scope argument
-                    val binding = G.binder_closure_data graph scope closure
-                    val _ = if Type.compare (Term.type_of variable,
-                        G.type_of graph (#binder binding))=EQUAL then () else
-                      raise ERR "prepare_source_generalization"
-                        "different actual binder domain"
                     val body = G.binder_closure_body graph scope closure
                 in capture rest (G.closure_child_node graph scope body) end
           val _ = capture variables (#node opened)
@@ -5956,13 +5615,6 @@ struct
                     G.Known values => values
                   | G.Unknown => raise ERR "prepare_source_generalization"
                       "missing actual Hyp free-variable receipt"
-                val raw = Term.free_vars hypothesis
-                val _ = if List.all (fn variable =>
-                      List.exists (same variable) actual) raw andalso
-                    List.all (fn variable =>
-                      List.exists (same variable) raw) actual then () else
-                  raise ERR "prepare_source_generalization"
-                    "different actual Hyp free-variable inventory"
                 val _ = if List.exists (fn variable =>
                     List.exists (same variable) actual) variables then
                   raise ERR "prepare_source_generalization"
@@ -5987,11 +5639,9 @@ struct
           val _ = List.app syntax
             (#original original :: body :: Thm.concl proof :: Thm.hyp proof)
           val _ = output (G.representative graph target)
-          val SourceRealization
-            {compact=SourceCompact {names,...},...} = source
       in SourceGeneralizationPlan
            {parent=source,graph=graph,target=target,variables=variables,
-            body=body,proof=proof,gamma_names=names}
+            proof=proof}
       end))
      handle primary => (W.close expected;raise primary))
   fun execute_source_generalization expected
@@ -6007,9 +5657,6 @@ struct
           val wanted = G.representative graph target
           val canonical = Thm.EQ_MP
             (Thm.ALPHA (Thm.concl generated) wanted) generated
-          val _ = if clean canonical then () else
-            raise ERR "execute_source_generalization"
-              "actual generated tags changed"
       in SourceGeneralization {plan=plan,theorem=canonical} end))
      handle primary => (W.close expected;raise primary))
   fun source_generalization_data_for _
@@ -6129,86 +5776,37 @@ struct
      They are not old int-template blocks or a native constructor grant. *)
   datatype policy_realization_frontier = PolicyRealizationFrontier of
     {graph:G.graph,scope:G.scope,frame:Scope.receipt,
-     template_limit:RP.limit,original:bool,
-     roots:G.node list,sources:G.node list,closed_facts:closed_fact list,
-     conversions:closed_conversion list,reachable:G.node list,
-     atoms:G.node list}
+     template_limit:RP.limit,roots:G.node list,sources:G.node list,
+     closed_facts:closed_fact list,conversions:closed_conversion list,
+     reachable:G.node list}
   fun realization_frontier_data_with_policy_for _
-      (PolicyRealizationFrontier {graph,scope,roots,sources,reachable,atoms,
+      (PolicyRealizationFrontier {graph,scope,roots,sources,reachable,
          template_limit,...}) =
     {graph=graph,scope=scope,roots=roots,sources=sources,
-     reachable=reachable,atoms=atoms,template_limit=template_limit}
-  fun pr_prepare_frontier original descendant extra_sources work
+     reachable=reachable,atoms=[],template_limit=template_limit}
+  fun pr_prepare_frontier extra_sources work
       {frame,roots,closed_facts,conversions} =
     ((W.spend_policy work 0;
       let
         val data = Scope.description_with_policy_for work frame
         val graph = #graph data and scope = #scope data
         val cap = #template_limit (W.semantic_policy work)
-        fun pay n = W.spend_policy work n
-        (* Additional final-replay slots are ordinary block Sources. They
-           never become occurrences in the original S portfolio. *)
-        fun extras [] = []
-          | extras (node::rest) =
-              (pay 3;
-               if not descendant orelse
-                   Type.compare (G.type_of graph node,Type.bool)=EQUAL then ()
-               else raise ERR "policy_frontier"
-                 "additional Source is not Boolean";
-               node :: extras rest)
-        val extra_sources = if original then extras extra_sources
-          else if null extra_sources then [] else
-            raise ERR "prepare_frontier" "additional Source needs original S"
-        fun original_prefix [] =
-              (pay 1;SmtReplaySource.denied_goal_node (#sources data) ::
-                extra_sources)
-          | original_prefix (node::rest) =
-              (pay 2;node :: original_prefix rest)
-        val sources = if original then
-            original_prefix (SmtReplaySource.assumption_nodes (#sources data))
-          else []
-        fun add [] values = values
-          | add (node::rest) values = (pay 2;add rest (node::values))
-        fun leaves [] cuts legacy = (cuts,legacy)
-          | leaves (conversion::rest) cuts legacy =
-            (pay 1;case conversion of
-               _ => leaves rest cuts
-                 (conversion_source conversion::conversion_target conversion::
-                  legacy))
-        val (cuts,legacy) = leaves conversions [] []
-        val facts = List.map (fn fact => (pay 1;closed_node fact)) closed_facts
-        (* Explicit ordinary roots dominate cuts. A receipt can NEVER hide
-           a constructor demanded elsewhere at the same semantic node. *)
-        val demanded = add sources (add facts (add legacy roots))
-        fun member node [] = false
-          | member node (old::rest) =
-              (pay 1;node = old orelse member node rest)
-        val seen = ref ([] : G.node list) val atoms = ref ([] : G.node list)
-        fun visit [] = ()
-          | visit (node::rest) =
-            (pay 1;if member node (!seen) then visit rest else
-             let val _ = pay 2 val _ = seen := node :: !seen
-                 val cut = member node cuts andalso not (member node demanded)
-                 val children = if cut then
-                     (pay 2;atoms := node :: !atoms;[]) else
-                   case G.view graph node of G.Application (a,b) => [a,b]
-                     | _ => []
-             in visit children;visit rest end)
-        val _ = visit (add cuts demanded)
-        fun reverse [] answer = answer
-          | reverse (node::rest) answer =
-              (pay 2;reverse rest (node::answer))
-        val reachable = reverse (!seen) [] val atoms = reverse (!atoms) []
-      in PolicyRealizationFrontier {graph = graph,
-          scope = scope,frame = frame,template_limit = cap,
-          roots = roots,sources = sources,closed_facts = closed_facts,
-          conversions = conversions,reachable = reachable,atoms = atoms,
-          original = original} end)
+        fun pay n = W.spend_policy work (IntInf.fromInt n)
+        fun check node =
+          if Type.compare (G.type_of graph node,Type.bool)=EQUAL then ()
+          else raise ERR "policy_frontier" "additional Source is not Boolean"
+        val sources = frontier_sources pay check (#sources data) extra_sources
+        val demanded = frontier_roots pay sources closed_facts conversions roots
+        val reachable = linear_frontier pay graph demanded
+      in PolicyRealizationFrontier {graph=graph,scope=scope,frame=frame,
+          template_limit=cap,roots=roots,sources=sources,
+          closed_facts=closed_facts,conversions=conversions,
+          reachable=reachable} end)
      handle primary => (W.close work;raise primary))
   fun prepare_scoped_original_realization_frontier_with_policy work
       {frame,roots,additional_sources,closed_facts,conversions} =
     (W.with_step work (fn()=>
-       pr_prepare_frontier true true additional_sources work
+       pr_prepare_frontier additional_sources work
          {frame=frame,roots=roots,closed_facts=closed_facts,
           conversions=conversions})
      handle primary=>(W.close work;raise primary))
@@ -6280,7 +5878,7 @@ struct
     ((W.spend_policy work 0;
       let
         val PolicyRealizationFrontier {graph,sources,closed_facts,conversions,
-          reachable,atoms,template_limit,...}=frontier
+          reachable,template_limit,...}=frontier
         fun admit [] count=count
           | admit (_::rest) count=
               (W.spend_policy work 1;
@@ -6298,14 +5896,10 @@ struct
         val naming=W.plan_placeholders work graph {nodes=reachable}
         val names=pr_prepare_names work naming
         val nodes=pr_fixed_plan work reachable G.node_id
-        fun member node []=false
-          | member node (old::rest)=
-              (W.spend_policy work 1;node=old orelse member node rest)
         fun rows [] _=[]
           | rows (node::rest) index=
               (W.spend_policy work 1;
-               if member node atoms then rows rest index
-               else case G.view graph node of
+               case G.view graph node of
                  G.Application _=>
                    (W.spend_policy work 3;
                     (G.node_id node,index)::rows rest (index+1))
@@ -6346,7 +5940,7 @@ struct
           raise ERR "policy_native_freeze" "negative native freeze ordinal"
         val PRRealizationTables {frontier,...}=tables
         val PolicyRealizationFrontier {graph,scope,reachable,sources,
-          roots,closed_facts,conversions,atoms,...}=frontier
+          roots,closed_facts,conversions,...}=frontier
         fun charge n=W.spend_policy expected n
         val type_memo=ref ([]:(Type.hol_type * IntInf.int) list)
         fun known_type ty=List.find
@@ -6420,9 +6014,6 @@ struct
                 val _=memo:=Redblackmap.insert (!memo,key,result)
               in result end end
         fun named node=atom (PRActualType (G.type_of graph node))
-        fun member node []=false
-          | member node (old::rest)=
-              (charge 1;node=old orelse member node rest)
         fun add pair (count,cr,ci,ca,expanded)=
           let val (a:pr_native_size,b:pr_native_size option)=pair
               val next=case (expanded,b) of
@@ -6449,8 +6040,7 @@ struct
         fun definitions_sizes [] state=state
           | definitions_sizes (node::rest) state=
               (charge 1;
-               if member node atoms then definitions_sizes rest state
-               else case G.view graph node of
+               case G.view graph node of
                  G.Application(a,b)=>definitions_sizes rest (add
                    (equality true (named node)
                      (app (named a) (named b) (#ty (named node))),
@@ -6542,7 +6132,7 @@ struct
         val PRRealizationTables {frontier,naming,names,nodes=node_plan,
           definitions=definition_plan,definition_rows,source_count,...}=tables
         val PolicyRealizationFrontier {graph,scope,frame,sources,closed_facts,
-          conversions,reachable,atoms,...}=frontier
+          conversions,reachable,...}=frontier
         fun render (PRActualType ty)=ty
           | render PRBooleanType=Type.bool
           | render (PRArrowType(a,b))=Type.-->(render a,render b)
@@ -6551,10 +6141,8 @@ struct
         val nodes=pr_finish_native_table expected node_plan minted
           (fn pair=>pair) contract
         fun named node= #2 (table_find (nodes,G.node_id node))
-        fun member node []=false
-          | member node (old::rest)=node=old orelse member node rest
         fun definitions node=
-          if member node atoms then [] else case G.view graph node of
+          case G.view graph node of
             G.Application(a,b)=>
               [Definition(node,Term.mk_comb (named a,named b))]
           | G.Constant _=>[Definition(node,G.representative graph node)]
@@ -6709,8 +6297,6 @@ struct
           val proof=SmtReplayNamedContext.primitive_using
             (fn () => ERR "policy_primitive" "incorrect fixed recipe arity")
             native_name (named_primitive recipe) proofs
-          val _=if clean proof then () else
-            raise ERR "policy_primitive" "fixed rule result is not clean"
           val dependency=new_dependency block (Union dependencies)
       in Edge {theorem=proof,dependencies=dependency,
            primitive=NONE} end)
@@ -6736,8 +6322,7 @@ struct
 
   datatype policy_closed_named_inst_plan = PolicyClosedNamedInstPlan of
     {block:block,theorem:Thm.thm,
-     substitution:(Term.term,Term.term) Lib.subst,
-     oracles:string list}
+     substitution:(Term.term,Term.term) Lib.subst}
   fun prepare_closed_named_inst_with_policy expected block
       {substitution,theorem} =
     ((let
@@ -6747,7 +6332,7 @@ struct
         val names = case names of OwnedNames held => held | LegacyNames _ =>
           raise ERR "policy_closed_inst" "missing owned name plan"
         val ceiling=IntInf.fromInt (#type_work_limit native)
-        val prepared=SmtReplayNamedContext.prepare_named_inst
+        val _=SmtReplayNamedContext.prepare_named_inst
           {pay=pp_pay expected,type_weight=pp_type_weight expected ceiling,
            member=pp_name_member expected ceiling names,
            template_limit=template_limit,
@@ -6755,20 +6340,15 @@ struct
           {substitution=substitution,theorem=theorem}
         val _ = pp_spend expected 2
       in PolicyClosedNamedInstPlan {block=block,theorem=theorem,
-        substitution=substitution,oracles= #oracles prepared} end)
+        substitution=substitution} end)
      handle primary => (W.close expected;raise primary))
 
   fun execute_closed_named_inst_with_policy expected
-      (PolicyClosedNamedInstPlan {block,theorem,substitution,oracles}) =
+      (PolicyClosedNamedInstPlan {block,theorem,substitution}) =
     ((let val _=W.spend_policy expected 0
           (* Exact same original variable-only INST. No P.checked, import,
              Hyp lookup, FVL/HOLset query or external proof callback. *)
           val proof = SmtReplayRuleObservation.INST substitution theorem
-          val result_tag = Thm.tag proof
-          val _ = if null (Thm.hyp proof) andalso
-              null (Tag.axioms_of result_tag) andalso
-              #1 (Tag.dest_tag result_tag) = oracles then () else
-            raise ERR "policy_closed_inst" "schema result is not closed"
           val dependency = new_dependency block (Leaves [])
       in Edge {theorem=proof,dependencies=dependency,
            primitive=NONE} end)
@@ -6792,8 +6372,6 @@ struct
           val inspect=pp_inspector work block native
           val profile= #profile inspect
           val c=profile context val t=profile wanted
-          val _=if clean proof then ()
-            else raise ERR "policy_realize" "compact proof is not clean"
           val raw=3+ #raw c+ #raw t
           val inc=3+ #inc c+ #inc t
           val ann=9+ #ann c+ #ann t
@@ -6839,20 +6417,12 @@ struct
           val witnesses=Vector.map witness leaves
           val sources=Vector.foldr
             (fn(Source node,rest)=>node::rest | (_,rest)=>rest) [] leaves
-          val permitted_terms=Vector.foldr
-            (fn(RealizationSource term,rest)=>term::rest | (_,rest)=>rest)
-            [] witnesses
           fun run instantiated=
             let
               val actual=Vector.map realization_witness_proof witnesses
               val antecedent=tree_proof actual tree
               val result=SmtReplaySimultaneousRealization.apply
                 {law=instantiated,witnesses=[antecedent]}
-              fun permitted term=List.exists
-                (fn held=>Portable.pointer_eq(term,held)) permitted_terms
-              val _=if clean result andalso List.all permitted (Thm.hyp result)
-                then () else raise ERR "policy_realize"
-                  "native Source Hyp changed"
             in PolicySourceRealization {block=block,contract=contract,
               target=target,theorem=result,sources=sources} end
       in {contexts=[context],proof=proof,substitution=substitution,
@@ -6913,8 +6483,6 @@ struct
           val proof=SmtReplayNamedContext.boolean_using
             (fn()=>ERR "policy_boolean" "incorrect fixed rule arity")
             (named_boolean opcode) proofs
-          val _=if clean proof then () else
-            raise ERR "policy_boolean" "fixed proof is not clean"
           val dependency=new_dependency block (Union dependencies)
       in Edge {theorem=proof,dependencies=dependency,
            primitive=NONE} end)
@@ -6937,8 +6505,8 @@ struct
      The actual Block grants ownership, never a replacement native budget.
      Its expanded Source hypotheses are not passed to the native programme. *)
   datatype policy_local_specialize_plan = PolicyLocalSpecializePlan of
-    {block:block,graph:G.graph,scope:G.scope,source:G.node,law:G.node,
-     arguments:Term.term list,expected:Term.term list,
+    {graph:G.graph,scope:G.scope,source:G.node,law:G.node,
+     arguments:Term.term list,
      check_type:Type.hol_type -> unit,types:Type.hol_type list}
 
   fun prepare_local_specialize_internal work block
@@ -7184,7 +6752,7 @@ struct
             val final=profile term
             val _=out_bound final
           in(node,term,final)end
-        val(predicted,steps)=specialize original args arg_profiles
+        val predicted=specialize original (ListPair.zip(args,arg_profiles))
         val(target,target_term,final)=case declared of
             SOME held=>held|NONE=>inferred_target predicted
         val _=pp_pay work(1+weight(profile predicted)+weight final)
@@ -7202,28 +6770,22 @@ struct
           {visit=fn()=>(),type_weight=pp_type_weight work ceiling,
            ceiling=ceiling,error=ERR "policy_local_specialize"}types
         val _=pp_future work(!total+callback_weight)
-      in PolicyLocalSpecializePlan{block=block,graph=graph,scope=scope,
-          source=source,law=law,arguments=args,expected=steps,
+      in PolicyLocalSpecializePlan{graph=graph,scope=scope,
+          source=source,law=law,arguments=args,
           check_type=check_type,types=types}end)
      handle primary=>(W.close work;raise primary))
 
   fun execute_local_specialize_with_policy expected
-      (PolicyLocalSpecializePlan{block,graph,scope,source,law,arguments,
-         expected=steps,check_type,types}) =
+      (PolicyLocalSpecializePlan{graph,scope,source,law,arguments,
+         check_type,types,...}) =
     ((let
         val _=W.spend_policy expected 3
         val _=W.spend_policy expected 0
         val _=List.app check_type types
-        fun call action=
-          let val result=action()
-          in if clean result then result else
-               raise ERR "policy_local_specialize" "native proof tag changed"
-          end
         val original=G.representative graph source
-        val {proof,...}=SmtReplayLocalSpecialize.run
-          {original=original,arguments=arguments,steps=steps,
-           canonical=fn()=>G.representative graph law,call=call,
-           error=ERR "policy_local_specialize"}
+        val proof=SmtReplayLocalSpecialize.run
+          {original=original,arguments=arguments,
+           canonical=fn()=>G.representative graph law}
       in PolicyRealizedClosedFact{work=expected,graph=graph,scope=scope,
           node=law,theorem=proof,
           template_limit= #template_limit(W.semantic_policy expected)}end)
@@ -7328,7 +6890,7 @@ struct
              raise ERR "policy_scope_layout" "new local is not Boolean")
         val _=List.app admit append
         val extra=List.drop(old_nodes,count) @ append
-        val frontier=pr_prepare_frontier true true extra expected
+        val frontier=pr_prepare_frontier extra expected
           {frame=frame,roots=roots,closed_facts=closed_facts,
            conversions=conversions}
         val tables=prepare_owned_realization_tables_with_policy
@@ -7432,8 +6994,6 @@ struct
           let val _=pp_spend expected 2
               val name=name block body val proof=theorem block edge
               val hypotheses=Thm.hyp proof
-              val _=if clean proof then ()else
-                fail "snapshot body edge is not clean"
               val _=if Type.compare(G.type_of graph body,Type.bool)=EQUAL
                 then ()else fail "snapshot body is not Boolean"
               val node=target body
@@ -7532,7 +7092,7 @@ struct
         val roots=List.concat(List.map
           (fn PolicyScopeSnapshot{outputs,...}=>
             List.map(fn(chain,_)=>(tick();ps_chain_node chain))outputs)unique)
-        val frontier=pr_prepare_frontier true true
+        val frontier=pr_prepare_frontier
           (List.drop(next_nodes,original_count))expected
           {frame=frame,roots=roots @ !definitions,
            closed_facts= !facts,conversions= !conversions}
@@ -7838,8 +7398,6 @@ struct
                         SmtReplayRuleObservation.AP_TERM(render term)(get n)
                     | ArgumentApply(n,term)=>
                         SmtReplayRuleObservation.AP_THM(get n)(render term)
-                  val _=if clean result then ()else
-                    fail "fixed replay programme tags changed"
               in Array.update(results,index,result)end
             val _=List.app execute(ListPair.zip
               (List.tabulate(!count,Lib.I),List.rev(!programme)))

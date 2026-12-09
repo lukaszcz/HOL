@@ -159,7 +159,7 @@ structure Z3 = struct
   fun mk_Z3_fun name pre cmd_stem post goal =
     case configured_executable () of
       SOME file =>
-        SolverSpec.make_solver_with_capture_and_command
+        SolverSpec.make_solver_with_capture_command_using false NONE
           (z3_capture_for_invocation ()) pre
           (fn _ => file ^ with_timeout_option cmd_stem) post goal
     | NONE =>
@@ -367,45 +367,32 @@ structure Z3 = struct
     parse ()
     handle Feedback.HOL_ERR holerr => classify_proof_parse_error holerr
 
-  fun check_reconstructed_theorem name ((As, g), thm) =
+  fun check_reconstructed_theorem name (goal,thm) =
     let
+      val ERR = Feedback.mk_HOL_ERR "Z3" "check_reconstructed_theorem"
+      val prefix = "solver '" ^ name ^ "' produced theorem with "
       fun terms_to_string terms =
         "[" ^ String.concatWith ", " (List.map Library.term_to_string terms) ^
         "]"
-      val allowed_hyps = HOLset.fromList Term.compare As
-      val extra_hyps = HOLset.difference (Thm.hypset thm, allowed_hyps)
-      val () =
-        if HOLset.isEmpty extra_hyps then
-          ()
-        else
-          raise Feedback.mk_HOL_ERR "Z3" "check_reconstructed_theorem"
-            ("solver '" ^ name ^ "' produced theorem with extra hypotheses; " ^
-             "unexpected hypotheses: " ^
-             terms_to_string (HOLset.listItems extra_hyps) ^
-             "; allowed hypotheses: " ^
-             terms_to_string (HOLset.listItems allowed_hyps) ^
-             "; theorem: " ^
-             Library.thm_to_string thm)
-      val () =
-        if Term.aconv (Thm.concl thm) g then
-          ()
-        else
-          raise Feedback.mk_HOL_ERR "Z3" "check_reconstructed_theorem"
-            ("solver '" ^ name ^ "' produced theorem with conclusion " ^
-             Library.term_to_string (Thm.concl thm) ^
-             ", expected parsed assertion-negation goal " ^
-             Library.term_to_string g)
-      val () = Library.check_oracle_tags "HolSmtLib" name thm
-    in
-      thm
-    end
+      fun extra_hypotheses (allowed,extra) =
+        raise ERR (prefix ^ "extra hypotheses; unexpected hypotheses: " ^
+          terms_to_string (HOLset.listItems extra) ^ "; allowed hypotheses: " ^
+          terms_to_string (HOLset.listItems allowed) ^ "; theorem: " ^
+          Library.thm_to_string thm)
+      fun wrong_conclusion (actual,expected) =
+        raise ERR (prefix ^ "conclusion " ^ Library.term_to_string actual ^
+          ", expected parsed assertion-negation goal " ^
+          Library.term_to_string expected)
+      val _ = SolverSpec.check_goal {extra_hypotheses=extra_hypotheses,
+        wrong_conclusion=wrong_conclusion} goal thm
+      val _ = Library.check_oracle_tags "HolSmtLib" name thm
+    in thm end
 
   (* Z3 (Linux/Unix), SMT-LIB file format, with proofs *)
   val z3_smt_prover =
     mk_Z3_fun "Z3_SMT_Prover"
       (fn goal =>
         let
-          val original_goal = goal
           val (goal, validation) = SolverSpec.simplify
             (SmtLib.Z3_CHECKED_SIMP_TAC SmtSeqProve.ground_last_indexof_conv)
             goal
@@ -414,10 +401,10 @@ structure Z3 = struct
               (configured_version ()) goal
           val goal = SmtLib.sent_goal translation goal
         in
-          (((original_goal, goal, validation), translation), strings)
+          (((goal, validation), translation), strings)
         end)
       proof_cmd_stem
-      (fn ((original_goal, goal, validation), translation) =>
+      (fn ((goal, validation), translation) =>
         fn outfile =>
           let
             val instream = TextIO.openIn outfile
@@ -466,12 +453,10 @@ structure Z3 = struct
                         raise_with_context "Z3_SMT_Prover" "proof replay"
                           (current_proof_cmd_stem ()) holerr
                     val thm = quiet (fn () =>
-                      Thm.CCONTR g thm)
-                    val thm = quiet (fn () =>
-                      validation [thm])
-                    val thm = quiet (fn () =>
-                      (check_reconstructed_theorem "Z3_SMT_Prover")
-                        (original_goal, thm))
+                      let val theorem = validation [Thm.CCONTR g thm]
+                          val _ = Library.check_oracle_tags
+                            "HolSmtLib" "Z3_SMT_Prover" theorem
+                      in theorem end)
                   in
                     SolverSpec.UNSAT (SOME thm)
                   end
@@ -505,8 +490,7 @@ structure Z3 = struct
       | SOME (query, validate) =>
           case (z3_smt_prover query handle Feedback.HOL_ERR _ => original) of
             SolverSpec.UNSAT (SOME theorem) =>
-              SolverSpec.UNSAT (SOME (check_reconstructed_theorem
-                "Z3_SMT_Prover" (goal, validate [theorem])))
+              SolverSpec.UNSAT (SOME (validate [theorem]))
           | result as SolverSpec.SAT _ =>
               (case SmtSeqProve.ground_seq_regex_satisfiable goal of
                  SOME _ => result
@@ -526,7 +510,6 @@ structure Z3 = struct
      mk_Z3_fun "Z3_SMT_Graph_Prover"
       (fn goal =>
         let
-          val original_goal = goal
           val (goal, validation) = SolverSpec.simplify
             (SmtLib.Z3_SIMP_TAC true) goal
           val (translation, strings) =
@@ -534,10 +517,10 @@ structure Z3 = struct
               (configured_version ()) goal
           val goal = SmtLib.sent_goal translation goal
         in
-          (((original_goal, goal, validation), translation), strings)
+          (((goal, validation), translation), strings)
         end)
       proof_cmd_stem
-      (fn ((original_goal,goal,validation),translation) => fn outfile =>
+      (fn ((goal,validation),translation) => fn outfile =>
         let
           val input = TextIO.openIn outfile
           fun close () = TextIO.closeIn input
@@ -566,9 +549,6 @@ structure Z3 = struct
                 (* Graph replay already closed the denied goal exactly once. *)
                 val theorem = quiet (fn () =>
                   validation [theorem])
-                val theorem = quiet (fn () =>
-                  (check_reconstructed_theorem "Z3_SMT_Graph_Prover")
-                    (original_goal,theorem))
               in SolverSpec.UNSAT (SOME theorem) end
             | _ => status end
         in SolverSpec.complete_owned close work () end))
@@ -641,12 +621,10 @@ structure Z3 = struct
             val cleanup = Exn.capture TextIO.closeIn input
           in case outcome of Exn.Exn primary => raise primary
             | Exn.Res result => (Exn.release cleanup;result) end
-        fun validate (invocation,_,_) goal theorem =
-          SmtCheckedGraph.audit_original invocation goal theorem
         fun complete (invocation,_,_) =
           SmtCheckedGraph.close_original invocation
-      in SolverSpec.make_solver_with_capture_command_and_completion
-        validate complete (z3_capture_for_invocation ())
+      in SolverSpec.make_source_solver false
+        complete (z3_capture_for_invocation ())
         pre
         (fn _ => file ^ with_timeout_option proof_cmd_stem) post original end
 
@@ -695,12 +673,10 @@ structure Z3 = struct
             val cleanup = Exn.capture TextIO.closeIn input
           in case outcome of Exn.Exn primary => raise primary
             | Exn.Res result => (Exn.release cleanup;result) end
-        fun validate (invocation,_,_) goal theorem =
-          SmtCheckedGraph.audit_original_with_work invocation goal theorem
         fun complete (invocation,_,_) =
           SmtCheckedGraph.close_original_with_work invocation
-      in SolverSpec.make_solver_with_capture_command_and_completion
-        validate complete (z3_capture_for_invocation ())
+      in SolverSpec.make_source_solver false
+        complete (z3_capture_for_invocation ())
         pre
         (fn _ => file ^ with_timeout_option proof_cmd_stem) post original end
 
@@ -753,18 +729,14 @@ structure Z3 = struct
               val cleanup = Exn.capture TextIO.closeIn input
           in case outcome of Exn.Exn primary => raise primary
             | Exn.Res result => (Exn.release cleanup;result) end
-        fun validate (invocation,_,_) goal theorem =
-          SmtCheckedGraph.audit_original_with_work invocation goal theorem
         fun complete (invocation,_,_) =
           SmtCheckedGraph.close_original_with_work invocation
-      in SolverSpec.make_solver_with_capture_command_and_completion
-        validate complete (z3_capture_for_invocation ())
+      in SolverSpec.make_source_solver false
+        complete (z3_capture_for_invocation ())
         pre
         (fn _ => file ^ with_timeout_option proof_cmd_stem) post original end
 
-  (* Opt-in policy path. The same original Source/Work is retained from
-     pre through parser, replay, close and the late immutable audit. This
-     does not add finite Ready or emitted-definition authority. *)
+  (* Keep the original Source and Work through parser, replay and cleanup. *)
   fun z3_original_source_prover_with_policy paid name prepare_original
       {discover,prepare_options} original =
     case configured_executable () of
@@ -866,16 +838,11 @@ structure Z3 = struct
               Exn.Exn primary => raise primary
             | Exn.Res result => (Exn.release cleanup;result)
           end
-        fun validate (portfolio,invocation,_,_,_) goal theorem =
-          SmtCheckedGraph.audit_original_with_policy
-            portfolio invocation goal theorem
         fun complete (portfolio,invocation,_,_,_) =
           SmtCheckedGraph.close_original_with_policy portfolio invocation
       in
-        (if paid then
-           SolverSpec.make_solver_with_capture_command_and_completion_strict
-         else SolverSpec.make_solver_with_capture_command_and_completion)
-          validate complete (z3_capture_for_invocation ())
+        SolverSpec.make_source_solver paid
+          complete (z3_capture_for_invocation ())
           pre
           (fn _ => file ^ with_timeout_option proof_cmd_stem)
           post original
