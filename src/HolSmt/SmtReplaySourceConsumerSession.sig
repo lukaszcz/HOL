@@ -1,15 +1,11 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 signature SmtReplaySourceConsumerSession =
 sig
-  (* Retain the exact scope that originally admitted the Source portfolio. *)
-  val start : SmtReplaySource.sources -> Abbrev.goal ->
+  val discover : SmtReplaySource.sources ->
+    (SmtReplaySource.sources -> SmtLib_GraphPreprocess.validation) ->
     SmtReplayWrapperSession.session
-  val discover : SmtReplayWrapperSession.session ->
-    (SmtReplaySource.sources -> SmtLib_GraphPreprocess.validation) -> unit
 
-  (* Replay, check the original result while its scope is live, then retire
-     that exact scope. The caller retains the session for late immutable
-     W.audit with the same original goal and returned theorem. *)
+  (* Replay closes the original scope on success and failure. *)
   val prove_cpc_using : SmtReplayWrapperSession.session ->
     {proof : CPC_ProofParser.graph_proof,ordinary_limit : int,
      template_limit : int,worker : CPC_GraphProofReplay.worker,
@@ -18,11 +14,11 @@ sig
     {proof : Z3_GraphProofParser.proof,template_limit : int,
      local_law : Z3_GraphProofReplay.local_request -> Thm.thm option,
      nnf : Z3_GraphProofReplay.nnf_request -> Thm.thm option} -> Thm.thm
-  val discover_with_work : SmtReplayWrapperSession.session ->
+  val discover_with_work : SmtReplaySource.sources ->
     (SmtReplaySource.sources ->
       {work : SmtReplayInvocationWork.portfolio,
        preprocessing : SmtLib_GraphPreprocess.validation}) ->
-    SmtReplayInvocationWork.portfolio
+    SmtReplayWrapperSession.session * SmtReplayInvocationWork.portfolio
   val prove_cpc_with_work_using : SmtReplayInvocationWork.portfolio ->
     SmtReplayWrapperSession.session ->
     {proof : CPC_ProofParser.graph_proof,ordinary_limit : int,
@@ -41,12 +37,11 @@ sig
      clause_worker:(Term.term -> unit) -> CPC_GraphProofReplay.clause_worker,
      force_worker:CPC_GraphProofReplay.worker option} -> Thm.thm
   val discover_with_policy : SmtReplayInvocationWork.portfolio ->
-    SmtReplayWrapperSession.session ->
-    (SmtReplaySource.sources -> SmtLib_GraphPreprocess.validation) -> unit
+    SmtReplaySource.sources ->
+    (SmtReplaySource.sources -> SmtLib_GraphPreprocess.validation) ->
+    SmtReplayWrapperSession.session
 
-  (* Packet cleanup stays with the parser owner. These calls perform live
-     original Source acceptance and close this exact session on success.
-     They do not run inside a caller-owned Work action. *)
+  (* The parser owns packet cleanup. Replay owns the Source scope. *)
   val prove_cpc_with_policy : SmtReplayInvocationWork.portfolio ->
     SmtReplayNativeContract.contract -> SmtReplayWrapperSession.session ->
     {packet:CPC_ProofParser.graph_proof SmtLib_GraphProof.packet,

@@ -28,6 +28,10 @@ sig
   val definitions : environment -> definition list
   val selection : environment -> selection
 
+  (* Index each variable ID by the members of its dependency component. *)
+  val dependency_components : int list -> (int,int list) Redblackmap.dict ->
+    (int,int Redblackset.set) Redblackmap.dict
+
   (* Explicit checked variable-only cycle/reflexivity route. The returned
      original closed REFL witnesses do NOT become assignment sources. All
      non-leaf non-variable/packed/ground cycles still require a witness.

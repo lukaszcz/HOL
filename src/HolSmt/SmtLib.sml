@@ -9498,23 +9498,6 @@ end
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
      so that SMT solvers can reason about some symbols defined in HOL4 theories. *)
-  (* Every preprocessing stage must keep the goal in at most one subgoal
-     (SolverSpec.simplify consumes a single goal); name the stage that
-     splits, instead of failing opaquely far from the cause. *)
-  fun one_subgoal_stage name (tac : Tactical.tactic) : Tactical.tactic =
-    fn g =>
-      fn c =>
-        let
-          val (goals, validation) = tac g c
-        in
-          if List.length goals > 1 then
-            raise Feedback.mk_HOL_ERR "SmtLib" "SIMP_TAC"
-              ("preprocessing stage '" ^ name ^ "' produced " ^
-               Int.toString (List.length goals) ^ " subgoals")
-          else
-            (goals, validation)
-        end
-
   fun SIMP_TAC_WITH_NATIVE_BAGS preserve_native_bags simp_let =
   let
     open Tactical simpLib
@@ -9522,26 +9505,24 @@ end
       if preserve_native_bags andalso cvc_native_bag_goal g then
         NUM_TO_INT_TAC_EXCEPT is_bag_type g
       else NUM_TO_INT_TAC g
-    val stage = one_subgoal_stage
   in
-    stage "hol-string" HOL_STRING_TO_SMT_TAC THEN
-    stage "native-float" NATIVE_FLOAT_TO_SMT_TAC THEN
+    HOL_STRING_TO_SMT_TAC THEN
+    NATIVE_FLOAT_TO_SMT_TAC THEN
     (* This must precede num transfer: the native real numeral form lets the
        closed positivity proof erase the whole pow term, including its nat
        exponent. *)
     Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_POS_LITERAL_CONV) THEN
     (* Close algebraic natural identities while their saturated subtraction
        is still in its native form, before lowering introduces nested ites. *)
-    stage "num-algebra" (SIMP_TAC pureSimps.pure_ss
+    (SIMP_TAC pureSimps.pure_ss
       [HolSmtTheory.num_sub_assoc, HolSmtTheory.num_floor_zero,
        HolSmtTheory.num_ceiling_zero, arithmeticTheory.MAX_0,
        arithmeticTheory.MIN_0, boolTheory.REFL_CLAUSE]) THEN
-    stage "num-to-int" num_to_int THEN
-    stage "hol-string" HOL_STRING_TO_SMT_TAC THEN
-    stage "let-simp"
-      (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
+    num_to_int THEN
+    HOL_STRING_TO_SMT_TAC THEN
+    (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_NUMERAL_CONV) THEN
-    stage "polymorphic-simp" (SIMP_TAC pureSimps.pure_ss [
+    (SIMP_TAC pureSimps.pure_ss [
       (* FIXME: polymorphic functions seem to be highly problematic at the
          moment because after HolSmt's translation, the symbols in these
          theorems (e.g. ``FST``, ``SND``, ``$,``, etc) won't be the same as the
@@ -9559,18 +9540,17 @@ end
       integerTheory.INT_MAX, integerTheory.INT_MIN,
       HolSmtTheory.real_div_smt_rdiv, HolSmtTheory.smt_rdiv_zero
     ]) THEN
-    stage "real-div-simp" (SIMP_TAC realSimps.real_ss
+    (SIMP_TAC realSimps.real_ss
       [HolSmtTheory.smt_rdiv_zero, HolSmtTheory.smt_rdiv_refl,
        HolSmtTheory.smt_rdiv_one, HolSmtTheory.smt_rdiv_neg_refl,
        HolSmtTheory.smt_rdiv_neg_one]) THEN
-    stage "refl-simp" (SIMP_TAC pureSimps.pure_ss [boolTheory.REFL_CLAUSE])
-      THEN
+    SIMP_TAC pureSimps.pure_ss [boolTheory.REFL_CLAUSE] THEN
     Tactic.CONV_TAC
       (Conv.DEPTH_CONV (fun_eq_preprocess_conv preserve_native_bags)) THEN
-    stage "word-simp" Library.WORD_SIMP_TAC THEN
+    Library.WORD_SIMP_TAC THEN
     (* Word simplification still needs literal shift amounts and bit indices.
        Normalize retained numerals only after it has lowered those forms. *)
-    stage "num-literals" (fn g =>
+    (fn g =>
       if goal_entangles_num_and_word g then
         (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE NUMERAL_TO_INT_CONV) THEN
          Tactic.CONV_TAC NUMERAL_TO_INT_CONV) g
@@ -9578,24 +9558,23 @@ end
     (* Checked set simplification normally uses the predicate encoding, but
        must retain complements: SET_SIMP_TAC lowers their membership to NOTIN,
        which does not have a native SMT Set translation. *)
-    stage "set-simp"
-      (if simp_let then CHECKED_SET_SIMP_TAC preserve_native_bags
+    (if simp_let then CHECKED_SET_SIMP_TAC preserve_native_bags
        else NATIVE_SET_SIMP_TAC) THEN
     Tactic.RULE_ASSUM_TAC
       (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV)) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV) THEN
     Tactic.BETA_TAC THEN
-    stage "num-to-int" num_to_int THEN
-    stage "hol-string" HOL_STRING_TO_SMT_TAC THEN
-    stage "add-theorems" ADD_THEOREMS_TAC THEN
-    stage "cleanup-assumptions" CLEANUP_ASSUMPTIONS_TAC THEN
+    num_to_int THEN
+    HOL_STRING_TO_SMT_TAC THEN
+    ADD_THEOREMS_TAC THEN
+    CLEANUP_ASSUMPTIONS_TAC THEN
     (* The theorem-discovery pass may expose a fresh num-valued occurrence.
        Run the semantic transfer last, then simplify its newly-added
        assumptions even when they no longer mention num themselves. *)
-    stage "num-to-int" num_to_int THEN
-    stage "cleanup-assumptions" CLEANUP_ASSUMPTIONS_TAC THEN
-    stage "hol-string" HOL_STRING_TO_SMT_TAC THEN
-    stage "datatype-to-smt" DATATYPE_TO_SMT_TAC
+    num_to_int THEN
+    CLEANUP_ASSUMPTIONS_TAC THEN
+    HOL_STRING_TO_SMT_TAC THEN
+    DATATYPE_TO_SMT_TAC
   end
 
   fun SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS false simp_let

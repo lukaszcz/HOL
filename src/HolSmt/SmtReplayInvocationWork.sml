@@ -321,18 +321,12 @@ struct
         fail p "owned_application_denial" "not an original portfolio"
 
 
-  (* This token is minted only by the I factory. The CVC caller initiates
-     birth; CheckedGraph takes ownership, after which close is a no-op. *)
-  datatype checked_owned_handoff = CheckedOwnedHandoff of
-    {sources:S.sources,portfolio:portfolio,goal:Abbrev.goal,
-     owned:A.request,graph:G.graph,scope:G.scope,used:bool ref}
-  fun begin_ready_checked_owned_boolean_application request children =
+  fun begin_completed_owned_boolean_application request children =
     let
       val {sources,portfolio,application} =
         begin_owned_boolean_application request children
       fun ready () =
         let
-          val {graph,scope} = S.owner_for_scope_guard sources
           val context = prepare_owned_application_context
             portfolio application
           val _ = complete_owned_application_source
@@ -341,54 +335,25 @@ struct
             portfolio application context
           val _ = prepare_ordered_original_sources portfolio context
           val _ = complete_ordered_original_acquisition portfolio context
-          val goal = S.original_goal sources
-        in CheckedOwnedHandoff
-          {sources=sources,portfolio=portfolio,goal=goal,
-           owned=request,graph=graph,scope=scope,used=ref false} end
+        in {sources=sources,portfolio=portfolio} end
     in ready () handle primary =>
       ((close portfolio handle _ => ());
        (let val {graph,scope}=S.owner_for_scope_guard sources
         in G.close_scope graph scope end handle _ => ());
        raise primary) end
-  fun take_ready_checked_owned_boolean_application
-      (CheckedOwnedHandoff {sources,portfolio,goal,owned,used,...}) =
-    (used := true;
-     {sources=sources,portfolio=portfolio,goal=goal,owned=owned})
-  fun close_ready_checked_owned_boolean_application
-      (CheckedOwnedHandoff {portfolio,graph,scope,used,...}) =
-    if !used then () else
-      (used := true;close portfolio;G.close_scope graph scope)
 
-  (* A owns immutable paid chunks; distinct formats retain distinct types. *)
-  datatype paid_cpc_certificate = PaidCpcCertificate of
-    A.paid_cpc_certificate
-  datatype paid_z3_certificate = PaidZ3Certificate of
-    A.paid_z3_certificate
+  datatype paid_z3_certificate = PaidZ3Certificate of A.paid_z3_certificate
 
-  fun capture_certificate operation capture make_receipt
-      (p as OriginalPortfolio {work,...}) input =
-    (make_receipt (capture work input)
+  fun capture_z3_certificate (p as OriginalPortfolio {work,...}) input =
+    (PaidZ3Certificate (A.capture_z3_certificate work input)
      handle primary => (close p;raise primary))
-    | capture_certificate operation _ _ p _ =
-        fail p operation "not an original portfolio"
+    | capture_z3_certificate p _ =
+        fail p "capture_z3_certificate" "not an original portfolio"
 
-  fun with_certificate_input operation open_input
-      (p as OriginalPortfolio {work,...}) held consume =
-    (open_input work held consume
+  fun with_z3_certificate_input
+      (p as OriginalPortfolio {work,...}) (PaidZ3Certificate held) consume =
+    (A.with_z3_certificate_input work held consume
      handle primary => (close p;raise primary))
-    | with_certificate_input operation _ p _ _ =
-        fail p operation "not an original portfolio"
-
-  fun capture_cpc_certificate work input =
-    capture_certificate "capture_cpc_certificate" A.capture_cpc_certificate
-      PaidCpcCertificate work input
-  fun capture_z3_certificate work input =
-    capture_certificate "capture_z3_certificate" A.capture_z3_certificate
-      PaidZ3Certificate work input
-  fun with_cpc_certificate_input work (PaidCpcCertificate held) consume =
-    with_certificate_input "with_cpc_certificate_input"
-      A.with_cpc_certificate_input work held consume
-  fun with_z3_certificate_input work (PaidZ3Certificate held) consume =
-    with_certificate_input "with_z3_certificate_input"
-      A.with_z3_certificate_input work held consume
+    | with_z3_certificate_input p _ _ =
+        fail p "with_z3_certificate_input" "not an original portfolio"
 end

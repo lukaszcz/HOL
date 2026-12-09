@@ -112,100 +112,20 @@ fun bounded_source source =
 
 fun eligible source=bounded_source source andalso finite_domain source;
 
-fun prepare_program hole source =
-let
- fun small_type ty =
-   let val remaining=ref 64
-       fun walk ty=(remaining:= !remaining-1;
-         if !remaining<0 then raise Declined
-         else if Type.is_vartype ty then ()
-         else List.app walk (#Args (Type.dest_thy_type ty)))
-   in walk ty;if Type.uptodate_type ty then () else raise Declined end
- fun inspect term=if Term.is_abs term then raise Declined
-   else if Term.is_var term orelse Term.is_const term then
-     (small_type (Term.type_of term);
-      if Term.uptodate_term term then () else raise Declined)
-   else ()
- val {complete,...}=SmtResource.bounded_structure_with_children
-   (fn term=>if Term.is_comb term then [Term.rator term,Term.rand term]
-     else []) inspect 8192 source
- val _=complete orelse raise Declined
- val resolve=SmtSkeletonProve.new_cache_index 8192
- val id=SmtReplaySchemaBuilder.node_ids_for_call
-   (fn t=>case resolve t of SOME key=>key | NONE=>raise Declined)
- (* This optional producer accepts only the actual finite numeric Type
-    constructors. Other dimensions retain the original replay route. *)
- fun numeric_width ty=bounded_width ty
-   handle DomainDecline=>raise Declined
- fun small_word ty = if not (wordsSyntax.is_word_type ty) then () else
-   let val width=numeric_width (wordsSyntax.dest_word_type ty)
-   in if width>0 andalso width<=32 then () else raise Declined end
-   handle Feedback.HOL_ERR _=>raise Declined
-        | Overflow=>raise Declined
- val counts=ref (Redblackmap.mkDict Int.compare)
- val visited=ref (HOLset.empty Int.compare)
- val variables=ref ([]:term list)
- fun scan t =
-   let val key=id t
-       val _=counts:=Redblackmap.insert (!counts,key,
-         1+Option.getOpt (Redblackmap.peek (!counts,key),0))
-   in if HOLset.member (!visited,key) then () else
-      (visited:=HOLset.add (!visited,key);
-       if Term.is_var t then variables:=t:: !variables
-       else if Term.is_comb t then (scan (Term.rator t);scan (Term.rand t))
-       else if Term.is_abs t then raise Declined else ()) end
- val _=scan source
- val memo=ref (Redblackmap.mkDict Int.compare)
- val definitions=ref ([]:term list)
- val aliases=ref ([]:(term*term) list)
- val alias_count=ref 0
- fun abstract t=case Redblackmap.peek (!memo,id t) of SOME result=>result
-   | NONE=>let
-       val body=if Term.is_comb t then
-           Term.mk_comb (abstract (Term.rator t),abstract (Term.rand t))
-         else t
-       val ty=Term.type_of t
-       val _=small_word ty
-       val uses=Redblackmap.find (!counts,id t)
-       val size=if uses<=1 then SOME 1 else
-         SmtReplayImport.bounded_raw_size 8192 body
-       val profitable=case size of NONE=>true
-         | SOME n=>(uses-1)*(n-1)>8
-       val chosen=Term.is_comb t andalso uses>1 andalso profitable andalso
-         (ty=Type.bool orelse wordsSyntax.is_word_type ty) andalso
-         not (wordsSyntax.is_word_literal t)
-       val result=if not chosen then body else
-         let val index= !alias_count
-             val _=index<5000 orelse raise Declined
-             val variable=hole (4000+index) ty
-             val _=alias_count:=index+1
-             val _=aliases:=(variable,t):: !aliases
-             val _=definitions:=boolSyntax.mk_eq (body,variable):: !definitions
-         in variable end
-       val _=memo:=Redblackmap.insert (!memo,id t,result)
-     in result end
- val result=abstract source
- val context=SmtCircuitSat.balanced_conjunction_term (List.rev (!definitions))
- val program=boolSyntax.mk_imp (context,result)
- val size=case SmtReplayImport.bounded_raw_size 8192 program of
-     SOME n=>n | NONE=>raise Declined
- val input_substitutions=ListPair.map (fn (i,v)=>
-     v |-> hole (10000+i) (Term.type_of v))
-   (List.tabulate (length (!variables),fn i=>i),List.rev (!variables))
- val source_variables=HOLset.addList (HOLset.empty Term.compare,!variables)
- fun clashes term=HOLset.member (source_variables,term)
- val _=not (List.exists (clashes o #1) (!aliases) orelse
-            List.exists (clashes o #residue) input_substitutions)
-       orelse raise Declined
- val key=Term.subst input_substitutions program
- val raw=SmtReplayImport.bounded_raw_size 8192 key
- val _=Option.isSome raw orelse raise Declined
- val cost=SmtResource.dag_nodes_up_to 8193 key
-in {key=key,context=context,result=result,aliases=List.rev (!aliases),
-    inputs=input_substitutions,memo= !memo,cost=cost,
-    dag=HOLset.numItems (!visited),id=id} end;
-
-
+fun prepare_program hole =
+  let
+    fun width ty = bounded_width ty handle DomainDecline => raise Declined
+    fun worth_sharing (uses,term,body) =
+      let
+        val profitable = case SmtReplayImport.bounded_raw_size 8192 body of
+            NONE => true
+          | SOME size => (uses - 1) * (size - 1) > 8
+      in profitable andalso not (wordsSyntax.is_word_literal term) end
+  in
+    SmtReplaySchemaBuilder.word_program
+      {decline = Declined, word_width = width, worth_sharing = worth_sharing,
+       equation = fn (variable,body) => boolSyntax.mk_eq (body,variable)} hole
+  end;
 
 exception GeneralMeasure
 fun measure_normalized input =

@@ -539,9 +539,8 @@ struct
       val _ = R.scope_meter_charge meter 32
       val ReadyPayload {ordered_owner,...} = payload
     in case ordered_owner of SOME owner =>
-        (let val result=finalise_ordered_owner_inside work owner theorem
-             val _=source_binding_check_goal binding result
-         in result end handle primary => (retire_seed seed;raise primary))
+        (finalise_ordered_owner_inside work owner theorem
+         handle primary => (retire_seed seed;raise primary))
       | NONE =>
         (* Literal legacy native semantics: this payload can only be made
            by the existing all-Uncapped producer. No finite path adopts it. *)
@@ -550,9 +549,7 @@ struct
           val canonical=Thm.CCONTR
             (source_binding_canonical_goal binding) theorem
           val bridge= #bridge (#goal (source_binding_sources binding))
-          val result=Thm.EQ_MP (Thm.SYM bridge) canonical
-          val _=source_binding_check_goal binding result
-        in result end
+        in Thm.EQ_MP (Thm.SYM bridge) canonical end
     end handle R.Limit => (retire_seed seed;raise R.Limit)
   datatype owned_application_metadata = OwnedApplicationMetadata of
     {seed:seed,birth:G.owned_application_birth}
@@ -633,22 +630,21 @@ struct
          (#graph_context saved) (#birth retained)))
     end handle primary => (retire_seed expected;raise primary)
 
-  (* Both formats capture the exact suffix of the caller's one
+  (* Capture the exact suffix of the caller's one
      status-positioned stream. The stream remains owned by that caller;
      A does not reopen a path.  All requested bytes and the EOF probe are
      prepaid on the original finite Work meter. *)
   val certificate_chunk_bytes = 64 * 1024
   type certificate_contents = {chunks:string vector,bytes:int}
-  datatype paid_cpc_certificate = PaidCpcCertificate of certificate_contents
   datatype paid_z3_certificate = PaidZ3Certificate of certificate_contents
 
-  fun capture_certificate operation format make_receipt
-      (work as Work expected) input =
+  fun capture_z3_certificate (work as Work expected) input =
     let
+      val operation = "capture_z3_certificate"
       val Seed {request,meter,...} = expected
       val _ = (case #work_limit request of RP.AtMost _ => ()
         | RP.Uncapped => fail expected operation
-            ("full " ^ format ^ " capture requires finite original Work"))
+            "full Z3 capture requires finite original Work")
     in with_action work (fn () =>
       let
         (* 8192 setup, 128 per inputN attempt, 16 per byte prepaid into
@@ -706,15 +702,16 @@ struct
         val _ = seal ()
         val _ = R.scope_meter_charge meter 1024
         val chunks = Vector.fromList (List.rev (!blocks))
-      in make_receipt {chunks=chunks,bytes= !count} end)
+      in PaidZ3Certificate {chunks=chunks,bytes= !count} end)
     end handle primary => (retire_seed expected;raise primary)
 
   (* Parsing reads immutable, prepaid chunks outside the capture action.
      The only supplier is a one-pass data view; it cannot mint Source or
      Work. *)
-  fun with_certificate_input operation format (Work expected)
-      (receipt : certificate_contents) consume =
+  fun with_z3_certificate_input (Work expected)
+      (PaidZ3Certificate receipt) consume =
     let
+      val operation = "with_z3_certificate_input"
       val Seed {publication,...} = expected
       val _ = active expected
       val failed = ref (NONE:exn option)
@@ -730,7 +727,7 @@ struct
             if !eof_reads < 16 then
               (eof_reads := !eof_reads + 1;NONE)
             else fail expected operation
-              ("full " ^ format ^ " EOF allowance exhausted")
+              "full Z3 EOF allowance exhausted"
           else
             let
               val block = Vector.sub (#chunks receipt,!block_index)
@@ -754,23 +751,9 @@ struct
                (if !delivered = #bytes receipt andalso
                    !eof_reads > 0 then () else
                   fail expected operation
-                    ("full " ^ format ^ " input did not reach EOF");
+                    "full Z3 input did not reach EOF";
                 active expected;result))
     end handle primary => (retire_seed expected;raise primary)
 
-  (* Distinct public constructors prevent cross-format receipt adoption.
-     Only these private calls choose the data constructor and format. *)
-  fun capture_cpc_certificate work input =
-    capture_certificate "capture_cpc_certificate" "CPC"
-      PaidCpcCertificate work input
-  fun capture_z3_certificate work input =
-    capture_certificate "capture_z3_certificate" "Z3"
-      PaidZ3Certificate work input
-  fun with_cpc_certificate_input work (PaidCpcCertificate receipt) consume =
-    with_certificate_input "with_cpc_certificate_input" "CPC"
-      work receipt consume
-  fun with_z3_certificate_input work (PaidZ3Certificate receipt) consume =
-    with_certificate_input "with_z3_certificate_input" "Z3"
-      work receipt consume
 
 end

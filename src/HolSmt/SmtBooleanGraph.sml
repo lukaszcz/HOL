@@ -200,7 +200,13 @@ struct
           (SmtCircuitSat.definition_cnf o #2) definitions))
       val (definition_term, cnf) = boolSyntax.dest_eq (Thm.concl equivalence)
       val law = profile "sat" (fn () =>
-        if List.null definitions then HolSatLib.SAT_PROVE_ONLY root
+        if List.null definitions then
+          let val theorem = HolSatLib.SAT_PROVE_ONLY root
+              val _ = if null (Thm.hyp theorem) then () else
+                raise ERR "prove_cnf_using" "SAT proof retained assumptions"
+              val _ = Library.check_oracle_tags
+                "SmtBooleanGraph" "SAT proof" theorem
+          in theorem end
         else
           let val implication = SmtCircuitSat.prove_cnf (cnf, root) in
             SmtReplayRuleObservation.DISCH definition_term
@@ -210,7 +216,8 @@ struct
           end)
       val instantiated = profile "instantiate"
         (fn () => SmtReplayRuleObservation.INST substitutions law)
-      val result = if List.null definitions then instantiated else
+    in
+      if List.null definitions then instantiated else
         profile "discharge" (fn () =>
           let
             val antecedent = #1
@@ -231,10 +238,7 @@ struct
               (definitions, equations)
             val conjunction = SmtCircuitSat.balanced_conjunction proofs
           in SmtReplayRuleObservation.MP instantiated conjunction end)
-      val _ = List.null (Thm.hyp result) orelse
-        raise ERR "prove_cnf_using" "graph proof retained assumptions"
-      val _ = Library.check_oracle_tags "SmtBooleanGraph" "CNF proof" result
-    in result end
+    end
 
   (* The owned graph route retains operator structure until the compact
      Boolean schemas have been checked. It uses the same direct CNF/SAT

@@ -1476,17 +1476,10 @@ struct
                    (maximum + 1); 0)
           val ty = Term.type_of occurrence
           val _ = admit_abstraction "skeleton-graph-abstraction" occurrence
-          fun find [] = NONE
-            | find (saved :: rest) =
-                let val representative = raw_representative saved
-                in
-                  admit_abstraction
-                    "skeleton-graph-abstraction" representative;
-                  if Term.aconv occurrence representative then SOME saved
-                  else find rest
-                end
         in
-          case find (!abstractions) of
+          case List.find
+            (fn saved => Term.aconv occurrence (raw_representative saved))
+            (!abstractions) of
             SOME saved =>
               RawNode
                 {id = raw_id saved,
@@ -2727,10 +2720,6 @@ struct
          return the graph source and then the exact normalization lhs. *)
       val converted_theorem = Thm.EQ_MP (Thm.SYM idempotence) actual_theorem
       val theorem = Thm.EQ_MP (Thm.SYM normalization) converted_theorem
-      val _ =
-        if List.null (Thm.hyp theorem) then ()
-        else raise ERR "prove" "result theorem has hypotheses"
-      val _ = Library.check_oracle_tags "SmtSkeletonProve" "result" theorem
       val total_time = Timer.checkRealTimer total_timer
       val procedure_calls = Redblackmap.foldl
         (fn (name, count, result) => (name, count) :: result) [] (!calls)
