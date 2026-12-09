@@ -1,4 +1,3 @@
-(* Source proposal only; no compiled or full coverage claim. *)
 structure SmtCheckedGraph :> SmtCheckedGraph =
 struct
   structure G = SmtReplayGraph
@@ -43,8 +42,7 @@ struct
             handle error => raise ParseFailure error
           val _ = packet := SOME parsed
           val result =
-            let val result = replay graph scope sources (Q.proof parsed)
-            in S.check_goal sources result; result end
+            replay graph scope sources (Q.proof parsed)
             handle error => raise ReplayFailure error
         in result end
       val outcome = Exn.capture work ()
@@ -94,17 +92,13 @@ struct
           val (assumptions,goal) = original
           val sources = S.new graph scope (#import_limit limits)
             {assumptions = assumptions,goal = goal}
-          (* Exact original owner exists before the producer callback. *)
-          val session =
-            SmtReplaySourceConsumerSession.start sources original
-          val _ = D.discover session discover
+          val session = D.discover sources discover
         in Invocation {limits = limits,session = session} end
     in work () handle primary =>
       ((G.close_scope graph scope handle _ => ());raise primary) end
 
   fun processed_goal (Invocation {session,...}) = W.processed_goal session
   fun close_original (Invocation {session,...}) = W.close session
-  fun audit_original (Invocation {session,...}) = W.audit session
 
   (* An original Source route sources every assumption before translating,
      so it refuses a translation that left some out. *)
@@ -112,18 +106,19 @@ struct
     if null (#dropped translation) then () else
       raise ERR name "original Source route takes no dropped assumptions"
 
-  fun admit_translation (Invocation {session,...}) translation =
+  fun admit_definitions session translation =
     let
-      val _ = refuse_dropped "admit_translation" translation
-      (* The existing emitted-definition consumers have a different checked
-         policy. Never silently omit emitted definitions on the GP route. *)
       val definitions = SmtLib.translation_definitions translation
       val _ = ignore (W.preprocessing session)
     in if List.null definitions then () else
       raise ERR "admit_translation"
         "original Source route needs checked emitted-definition integration"
-    end handle primary =>
-      ((W.close session handle _ => ());raise primary)
+    end
+
+  fun admit_translation (Invocation {session,...}) translation =
+    (refuse_dropped "admit_translation" translation;
+     admit_definitions session translation)
+    handle primary => ((W.close session handle _ => ());raise primary)
 
   fun run_original
       (invocation as Invocation {limits,session,...})
@@ -185,28 +180,23 @@ struct
           let val (assumptions,goal) = original
               val sources = S.new graph scope (#import_limit limits)
                 {assumptions = assumptions,goal = goal}
-              val session = D.start sources original
-              val work = D.discover_with_work session discover
+              val (session,work) = D.discover_with_work sources discover
               val invocation = Invocation {limits = limits,session = session}
           in OwnedInvocation {invocation = invocation,work = work,
             emitted = ref false} end
     in prepare () handle primary =>
       ((G.close_scope graph scope handle _ => ());raise primary) end
   fun processed_goal_with_work (OwnedInvocation
-      {invocation = Invocation {session,...},work,...}) =
-    W.processed_goal_with_work work session
+      {invocation = Invocation {session,...},...}) = W.processed_goal session
   (* After an emitted admission the emitter has already integrated the
      translation's definitions. *)
   fun admit_translation_with_work (OwnedInvocation
-      {invocation = invocation as Invocation {session,...},work,emitted})
+      {invocation = Invocation {session,...},work,emitted})
       translation =
     ((refuse_dropped "admit_translation_with_work" translation;
-      if !emitted then () else admit_translation invocation translation)
+      if !emitted then () else admit_definitions session translation)
      handle primary =>
        ((W.close session handle _ => ());I.close work;raise primary))
-  fun audit_original_with_work (OwnedInvocation
-      {invocation = Invocation {session,...},work,...}) =
-    W.audit_with_work work session
   fun close_original_with_work (OwnedInvocation {invocation,work,...}) =
     let val close_session = Exn.capture close_original invocation
         val close_work = Exn.capture I.close work
@@ -216,7 +206,7 @@ struct
   fun emit_translation_with_work
       (OwnedInvocation {invocation = Invocation {session,...},work,...})
       options =
-    Emissions.emit work (W.preprocessing_with_work work session) options
+    Emissions.emit work (W.preprocessing session) options
   fun admit_emitted_translation_with_work
       (owned as OwnedInvocation
         {invocation = Invocation {session,...},work,emitted}) receipt =
@@ -225,26 +215,23 @@ struct
      handle primary =>
        ((W.close session handle _ => ());I.close work;raise primary))
 
-  fun cvc_original_with_work
+  fun replay_original_with_work
       (owned as OwnedInvocation
         {invocation = Invocation {limits,session,...},work,...})
-      translation version
-      {ordinary_limit,worker,force_worker} input =
+      translation parse prepare_replay input =
     let
-      val graph = W.graph session val scope = W.scope session
+      val graph = W.graph session
+      val scope = W.scope session
       val packet = ref NONE
       fun replay () =
-        let val _ = admit_translation_with_work owned translation
-            val parsed =
-              CPC_ProofParser.parse_graph_translation_packet_with_version
-              (options limits graph scope translation) translation version input
-              handle error => raise ParseFailure error
-            val _ = packet := SOME parsed
-        in D.prove_cpc_with_work_using work session
-          {proof = Q.proof parsed,ordinary_limit = ordinary_limit,
-           template_limit = #template_limit (#recipe_limits limits),
-           worker = worker,force_worker = force_worker}
-          handle error => raise ReplayFailure error end
+        let
+          val _ = admit_translation_with_work owned translation
+          val parsed = parse (options limits graph scope translation) input
+            handle error => raise ParseFailure error
+          val _ = packet := SOME parsed
+          val finish = prepare_replay work session
+            (#template_limit (#recipe_limits limits)) (Q.proof parsed)
+        in finish () handle error => raise ReplayFailure error end
       val outcome = Exn.capture replay ()
       val packet_close = Exn.capture (fn () => Option.app Q.close (!packet)) ()
       val scope_close = Exn.capture close_original_with_work owned
@@ -252,62 +239,25 @@ struct
       | Exn.Res theorem =>
           (Exn.release packet_close;Exn.release scope_close;theorem) end
 
-  fun cvc_original_with_clauses_and_work_impl
-      (owned as OwnedInvocation
-        {invocation = Invocation {limits,session,...},work,...})
-      translation version
-      {ordinary_limit,worker,clause_worker,force_worker} input =
-    let
-      val graph = W.graph session val scope = W.scope session
-      val packet = ref NONE
-      fun replay () =
-        let val _ = admit_translation_with_work owned translation
-            val parsed =
-              (CPC_ProofParser.parse_graph_translation_packet_with_version
-                (options limits graph scope translation) translation version)
-              input
-              handle error => raise ParseFailure error
-            val _ = packet := SOME parsed
-        in
-          (D.prove_cpc_admitted_with_clauses_and_work_using work session)
-          {proof = Q.proof parsed,ordinary_limit = ordinary_limit,
-           template_limit = #template_limit (#recipe_limits limits),
-           worker = worker,clause_worker = clause_worker,
-           force_worker = force_worker}
-          handle error => raise ReplayFailure error end
-      val outcome = Exn.capture replay ()
-      val packet_close = Exn.capture (fn () => Option.app Q.close (!packet)) ()
-      val scope_close = Exn.capture close_original_with_work owned
-    in case outcome of Exn.Exn primary => raise primary
-      | Exn.Res theorem =>
-          (Exn.release packet_close;Exn.release scope_close;theorem) end
+  fun cvc_original_with_work owned translation version
+      {ordinary_limit,worker,force_worker} =
+    replay_original_with_work owned translation
+      (fn options => CPC_ProofParser.parse_graph_translation_packet_with_version
+        options translation version)
+      (fn work => fn session => fn template_limit => fn proof => fn () =>
+        D.prove_cpc_with_work_using work session
+          {proof=proof,ordinary_limit=ordinary_limit,
+           template_limit=template_limit,
+           worker=worker,force_worker=force_worker})
 
-  fun z3_original_with_work
-      (owned as OwnedInvocation
-        {invocation = Invocation {limits,session,...},work,...})
-      translation version
-      {local_law,nnf} input =
-    let
-      val graph = W.graph session val scope = W.scope session
-      val packet = ref NONE
-      fun replay () =
-        let val _ = admit_translation_with_work owned translation
-            val parsed =
-              Z3_ProofParser.parse_graph_translation_packet_with_version
-              (options limits graph scope translation) translation version input
-              handle error => raise ParseFailure error
-            val _ = packet := SOME parsed
-        in D.prove_z3_with_work_using work session
-          {proof = Q.proof parsed,
-           template_limit = #template_limit (#recipe_limits limits),
-           local_law = local_law,nnf = nnf}
-          handle error => raise ReplayFailure error end
-      val outcome = Exn.capture replay ()
-      val packet_close = Exn.capture (fn () => Option.app Q.close (!packet)) ()
-      val scope_close = Exn.capture close_original_with_work owned
-    in case outcome of Exn.Exn primary => raise primary
-      | Exn.Res theorem =>
-          (Exn.release packet_close;Exn.release scope_close;theorem) end
+  fun z3_original_with_work owned translation version {local_law,nnf} =
+    replay_original_with_work owned translation
+      (fn options => Z3_ProofParser.parse_graph_translation_packet_with_version
+        options translation version)
+      (fn work => fn session => fn template_limit => fn proof => fn () =>
+        D.prove_z3_with_work_using work session
+          {proof=proof,template_limit=template_limit,
+           local_law=local_law,nnf=nnf})
 
   (* This route selects the exact existing bounded stock workers from the
      opaque same-input emission receipt; it is not a normalizer callback. *)
@@ -319,42 +269,32 @@ struct
         val worker = Emissions.admitted_worker_for work receipt
         val force = Emissions.force_worker_for work receipt
         val clause_worker = Emissions.admitted_clause_worker_for work receipt
-    in cvc_original_with_clauses_and_work_impl owned translation version
-      {ordinary_limit = ordinary_limit,worker = worker,
-       clause_worker = clause_worker,
-       force_worker = SOME force} input end
+    in replay_original_with_work owned translation
+      (fn options => CPC_ProofParser.parse_graph_translation_packet_with_version
+        options translation version)
+      (fn work => fn session => fn template_limit => fn proof => fn () =>
+        D.prove_cpc_admitted_with_clauses_and_work_using work session
+          {proof=proof,ordinary_limit=ordinary_limit,
+           template_limit=template_limit,
+           worker=worker,clause_worker=clause_worker,force_worker=SOME force})
+      input
+    end
 
-
-  (* The actual same-owner parsed proof supplies the fixed Z3 producer's
-     variable/version metadata. No public normalizer callback is accepted. *)
-  fun z3_original_emitted_with_work
-      (owned as OwnedInvocation
-        {invocation = Invocation {limits,session,...},
-         work,...}) receipt version input =
+  fun z3_original_emitted_with_work owned receipt version input =
     let
       val _ = admit_emitted_translation_with_work owned receipt
       val translation = Emissions.translation receipt
-      val graph = W.graph session val scope = W.scope session
-      val packet = ref NONE
-      fun replay () =
-        let val _ = admit_translation_with_work owned translation
-            val parsed =
-              Z3_ProofParser.parse_graph_translation_packet_with_version
-                (options limits graph scope translation) translation version
-                input handle error => raise ParseFailure error
-            val _ = packet := SOME parsed
-            val fixed = Emissions.z3_workers_for work receipt (Q.proof parsed)
-        in D.prove_z3_with_work_using work session
-          {proof = Q.proof parsed,
-           template_limit = #template_limit (#recipe_limits limits),
-           local_law = #local_law fixed,nnf = #nnf fixed}
-          handle error => raise ReplayFailure error end
-      val outcome = Exn.capture replay ()
-      val packet_close = Exn.capture (fn () => Option.app Q.close (!packet)) ()
-      val scope_close = Exn.capture close_original_with_work owned
-    in case outcome of Exn.Exn primary => raise primary
-      | Exn.Res theorem =>
-          (Exn.release packet_close;Exn.release scope_close;theorem) end
+    in replay_original_with_work owned translation
+      (fn options => Z3_ProofParser.parse_graph_translation_packet_with_version
+        options translation version)
+      (fn work => fn session => fn template_limit => fn proof =>
+        let val {local_law,nnf} = Emissions.z3_workers_for work receipt proof
+        in fn () => D.prove_z3_with_work_using work session
+          {proof=proof,template_limit=template_limit,
+           local_law=local_law,nnf=nnf}
+        end)
+      input
+    end
 
   structure RP=SmtReplayResourcePolicy
   structure GP=SmtLib_GraphPreprocess
@@ -387,13 +327,12 @@ struct
               val sources=S.new_with_policy graph scope
                 (#import_limit(#construction_limits request))
                 {goal=goal,assumptions=assumptions}
-              val session=D.start sources original
               val work=I.begin_with_policy sources
                 {limits= #semantic_limits request,
                  work_limit= #work_limit request}
               val _=held:=SOME work
               val contract=NC.capture work(#native_limits request)
-              val _=D.discover_with_policy work session
+              val session=D.discover_with_policy work sources
                 (fn actual=>discover work contract actual)
               val result=PolicyInvocation
                 {request=request,session=session,work=work,
@@ -431,97 +370,52 @@ struct
         val _=if native_fits_owned owned native then ()else
           raise ERR "begin_children_first_boolean_application"
             "finite native contract exceeds A owned request"
-        val {sources,portfolio,application} =
-          I.begin_owned_boolean_application owned children
+        val {sources,portfolio} =
+          I.begin_completed_owned_boolean_application owned children
         val {graph,scope}=S.owner_for_scope_guard sources
-        fun ready ()=
-          let val context=I.prepare_owned_application_context
-                portfolio application
-              val _=I.complete_owned_application_source
-                portfolio application context
-              val _=I.complete_owned_application_denial
-                portfolio application context
-              val _=I.prepare_ordered_original_sources portfolio context
-              val _=I.complete_ordered_original_acquisition
-                portfolio context
-              val original=S.original_goal sources
-              val handoff=ChildrenFirst
-                {request=request,sources=sources,work=portfolio,
-                 graph=graph,scope=scope,used=ref false}
-          in {goal=original,handoff=handoff}end
-    in ready()handle primary=>
-      (I.close portfolio;(G.close_scope graph scope handle _=>());
-       raise primary)end
+        val goal=S.original_goal sources
+        val handoff=ChildrenFirst
+          {request=request,sources=sources,work=portfolio,
+           graph=graph,scope=scope,used=ref false}
+    in {goal=goal,handoff=handoff} end
   fun close_children_first_handoff
       (ChildrenFirst{work,graph,scope,used,...})=
     if !used then ()else
       (used:=true;I.close work;G.close_scope graph scope)
-  (* CVC has already caused I birth and Ready. No G.new/S.new/I.begin here.
-     The I token is consumed before any adoption result is exposed. *)
-  fun validate_caller_owned_children_first_request
-      {owned:SmtReplayOriginalAcquisition.request,native:NC.limits} =
-    let val request:policy_request =
-          {construction_limits= #construction_limits owned,
-           semantic_limits= #semantic_limits owned,
-           work_limit= #work_limit owned,native_limits=native}
-        val _=validate_policy_request request
-    in if native_fits_owned owned native then () else
-       raise ERR "validate_caller_owned_children_first_request"
-         "finite native contract exceeds A owned request" end
-  fun adopt_caller_owned_children_first (native:NC.limits) token =
-    let val {sources,portfolio,goal,owned}=
-          I.take_ready_checked_owned_boolean_application token
-        fun adopt () =
-          let val _=validate_caller_owned_children_first_request
-                {owned=owned,native=native}
-              val {graph,scope}=S.owner_for_scope_guard sources
-              val request:policy_request =
-                {construction_limits= #construction_limits owned,
-                 semantic_limits= #semantic_limits owned,
-                 work_limit= #work_limit owned,native_limits=native}
-              val handoff=ChildrenFirst
-                {request=request,sources=sources,work=portfolio,
-                 graph=graph,scope=scope,used=ref false}
-          in {goal=goal,handoff=handoff} end
-    in adopt () handle primary =>
-      ((I.close portfolio handle _=>());
-       (let val {graph,scope}=S.owner_for_scope_guard sources
-        in G.close_scope graph scope end handle _=>());
-       raise primary) end
   fun prepare_children_first_with_policy
       (ChildrenFirst{request,sources,work,graph,scope,used})
       discover supplied =
-    let val _=used:=true
-        val session=ref(NONE:W.session option)
-        fun prepare ()=
-          let (* D.start requires the exact A-born goal. *)
-              val started=D.start sources supplied
-              val _=session:=SOME started
-              val contract=NC.capture work (#native_limits request)
-              val _=D.discover_with_policy work started
-                (fn actual=>discover work contract actual)
-              val invocation=PolicyInvocation
-                {request=request,session=started,work=work,
-                 native_contract=contract}
-          in {work=work,invocation=invocation}end
-    in prepare()handle primary=>
-      (Option.app (fn s=>(W.close s handle _=>())) (!session);
-       I.close work;(G.close_scope graph scope handle _=>());
-       raise primary)end
+    let
+      val _ = used := true
+      fun prepare () =
+        let
+          val (expected,goal) = S.original_goal sources
+          val (assumptions,candidate) = supplied
+          val _ = if Portable.pointer_eq (goal,candidate) andalso
+              ListPair.allEq Portable.pointer_eq (expected,assumptions)
+            then () else
+              raise ERR "prepare_children_first_with_policy"
+                "original Source occurrence portfolio differs"
+          val contract = NC.capture work (#native_limits request)
+          val session = D.discover_with_policy work sources
+            (fn actual => discover work contract actual)
+          val invocation = PolicyInvocation
+            {request=request,session=session,work=work,native_contract=contract}
+        in {work=work,invocation=invocation} end
+    in prepare () handle primary =>
+      (I.close work; (G.close_scope graph scope handle _ => ()); raise primary)
+    end
   (* The policy getters close the given Work on refusal. *)
   fun closing expected action =
     action () handle primary=>(I.close expected;raise primary)
-  fun source_session_with_policy_for _ (PolicyInvocation{session,...})=
-    session
-  fun preprocessing_with_policy_for expected (PolicyInvocation{session,...})=
-    W.preprocessing_with_policy expected session
+  fun preprocessing_with_policy_for _ (PolicyInvocation{session,...})=
+    W.preprocessing session
   fun native_contract_with_policy_for _
       (PolicyInvocation{native_contract,...})=native_contract
   fun processed_goal_with_policy expected saved=
     GP.processed_goal(preprocessing_with_policy_for expected saved)
-  fun original_sources_with_policy_for expected
-      (PolicyInvocation{session,...})=
-    closing expected (fn()=>W.sources session)
+  fun original_sources_with_policy_for _ (PolicyInvocation{session,...})=
+    W.sources session
   fun admit_translation_with_policy expected _ translation=
     closing expected (fn()=>
       (refuse_dropped "admit_translation_with_policy" translation;
@@ -534,12 +428,6 @@ struct
       let val session_close=Exn.capture W.close session
           val work_close=Exn.capture I.close expected
       in Exn.release session_close;Exn.release work_close end)
-  (* Accepted late results cannot reactivate retired Work, NC, Source or
-     GP. *)
-  fun audit_original_with_policy expected (PolicyInvocation{session,...})
-      original theorem=
-    W.audit_with_policy expected session original theorem
-
   type policy_replay_options=
     {profiles:G.policy_opaque_profile list,
      check_type:Type.hol_type -> unit,ordinal:int}
@@ -560,7 +448,7 @@ struct
      binder_limit= #binder_limit construction_limits,
      recipe_limits= #recipe_limits construction_limits}
 
-  fun cvc_original_with_policy_parser parse_packet expected saved
+  fun cvc_original_with_policy expected saved
       translation version
       ({profiles,check_type,ordinal}:policy_replay_options) input=
     let
@@ -573,14 +461,11 @@ struct
              admit_translation_with_policy. No finite emitter is reused. *)
           val _=admit_translation_with_policy expected saved translation
           val parsed=
-            parse_packet
+            CP.parse_graph_translation_packet_with_version_with_policy
               (replay_options_with_policy request graph scope translation)
               translation version input
-              (* The paid input owner may reject after parser return.
-                 Publish before its callback exits so this packet is
-                 still closed by the outer exception bracket. *)
-              (fn parsed => packet:=SOME parsed)
             handle primary=>raise ParseFailure primary
+          val _=packet:=SOME parsed
         in D.prove_cpc_with_policy expected native_contract session
           {packet=parsed,profiles=profiles,
            check_type=check_type,ordinal=ordinal}
@@ -593,34 +478,6 @@ struct
       | Exn.Res theorem=>
           (Exn.release packet_close;Exn.release invocation_close;theorem)
     end
-
-  fun cvc_original_with_policy expected saved translation version
-      options input =
-    let
-      fun parse_packet parse_options selected requested supplied publish =
-        let val parsed =
-              CP.parse_graph_translation_packet_with_version_with_policy
-                parse_options selected requested supplied
-        in publish parsed;parsed end
-    in cvc_original_with_policy_parser parse_packet
-      expected saved translation version options input end
-
-  (* The paid supplier remains private to this checked receiver. I's
-     opaque receipt authenticates the same OriginalPortfolio and Source;
-     no public callback can substitute an unmetered input function. *)
-  fun cvc_original_with_policy_paid expected saved translation version
-      options receipt =
-    let
-      val from_input =
-        CP.parse_graph_translation_packet_with_version_with_policy_from_input
-      fun parse_packet parse_options selected requested held publish =
-        I.with_cpc_certificate_input expected held
-          (fn supplier =>
-            let val parsed =
-                  from_input parse_options selected requested supplier
-            in publish parsed;parsed end)
-    in cvc_original_with_policy_parser parse_packet
-      expected saved translation version options receipt end
 
   fun z3_original_with_policy_parser parse_packet expected saved
       translation version

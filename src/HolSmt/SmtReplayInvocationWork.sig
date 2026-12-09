@@ -95,18 +95,11 @@ sig
     {function:Term.term,argument:Term.term} ->
     {sources:SmtReplaySource.sources,portfolio:portfolio,
      application:owned_application}
-  (* I issues exactly one opaque caller-to-CheckedGraph adoption token.
-     Its Ready goal and OriginalPortfolio share the birth Work meter. *)
-  type checked_owned_handoff
-  val begin_ready_checked_owned_boolean_application :
+  val begin_completed_owned_boolean_application :
     SmtReplayOriginalAcquisition.request ->
-    {function:Term.term,argument:Term.term} -> checked_owned_handoff
-  val take_ready_checked_owned_boolean_application :
-    checked_owned_handoff ->
-    {sources:SmtReplaySource.sources,portfolio:portfolio,goal:Abbrev.goal,
-     owned:SmtReplayOriginalAcquisition.request}
-  val close_ready_checked_owned_boolean_application :
-    checked_owned_handoff -> unit
+    {function:Term.term,argument:Term.term} ->
+    {sources:SmtReplaySource.sources,portfolio:portfolio}
+
 
   val prepare_owned_application_context : portfolio -> owned_application ->
     original_context
@@ -117,13 +110,6 @@ sig
 
   (* Retains this exact OriginalPortfolio and Source binding around A's
      immutable paid full-proof receipt. The callback sees data only. *)
-  type paid_cpc_certificate
-  val capture_cpc_certificate : portfolio -> TextIO.instream ->
-    paid_cpc_certificate
-  val with_cpc_certificate_input : portfolio -> paid_cpc_certificate ->
-    ((unit -> char option) -> 'a) -> 'a
-  (* Same finite payer and caller-owned status-positioned descriptor;
-     this opaque format cannot be consumed through the CPC input API. *)
   type paid_z3_certificate
   val capture_z3_certificate : portfolio -> TextIO.instream ->
     paid_z3_certificate

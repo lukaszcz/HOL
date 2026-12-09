@@ -46,7 +46,7 @@ struct
         if Redblackset.member (seen,id) then visit rest adjacency seen order
         else visit (List.map Enter (get adjacency id) @ Leave id :: rest)
           adjacency (Redblackset.add (seen,id)) order
-  fun components names adjacency =
+  fun dependency_components names adjacency =
     let
       val (_,order) = List.foldl
         (fn (id,(seen,order)) => visit [Enter id] adjacency seen order)
@@ -141,7 +141,7 @@ struct
           {variable = Redblackmap.find (variables,id),
            anchor = List.hd (definitions id),definitions = definitions id}
         | [] => let
-            val parts = components names adjacency
+            val parts = dependency_components names adjacency
             fun self id = List.exists (fn dependency => dependency = id)
               (get adjacency id)
             fun multiple_definitions [] = false

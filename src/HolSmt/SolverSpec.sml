@@ -143,19 +143,25 @@ structure SolverSpec = struct
           Int.toString (wall_timeout_seconds ()) ^ " " ^ cmd
     | NONE => cmd
 
-  fun ordinary_validation _ (As, g) thm =
+  fun check_goal {extra_hypotheses,wrong_conclusion} (As,g) thm =
     let
-      val allowed_hyps = HOLset.fromList Term.compare As
-      val extra_hyps = HOLset.difference (Thm.hypset thm, allowed_hyps)
+      val allowed = HOLset.fromList Term.compare As
+      val extra = HOLset.difference (Thm.hypset thm,allowed)
+      val _ = if HOLset.isEmpty extra then ()
+              else extra_hypotheses (allowed,extra)
+      val actual = Thm.concl thm
     in
-      if not (HOLset.isEmpty extra_hyps) then
-        raise Feedback.mk_HOL_ERR "SolverSpec" "make_solver"
-          "solver proof theorem contains additional hyp(s)"
-      else ();
-      if not (Term.aconv (Thm.concl thm) g) then
-        raise Feedback.mk_HOL_ERR "SolverSpec" "make_solver"
-          "solver proof theorem conclusion does not match goal"
-      else ()
+      if Term.aconv actual g then () else wrong_conclusion (actual,g)
+    end
+
+  fun ordinary_validation _ goal thm =
+    let val ERR = Feedback.mk_HOL_ERR "SolverSpec" "make_solver"
+    in check_goal
+      {extra_hypotheses = fn _ =>
+         raise ERR "solver proof theorem contains additional hyp(s)",
+       wrong_conclusion = fn _ =>
+         raise ERR "solver proof theorem conclusion does not match goal"}
+      goal thm
     end
 
   (* calls 'pre' (which is supposed to translate a HOL goal into a list of
@@ -187,7 +193,7 @@ structure SolverSpec = struct
 
   fun make_solver_with_capture_command_and_validation_writer_internal
       strict_capture
-      (validate : 'a -> Abbrev.goal -> Thm.thm -> unit)
+      (validate : ('a -> Abbrev.goal -> Thm.thm -> unit) option)
       (capture : (string -> string -> string -> string -> unit) option)
       (pre : Abbrev.goal -> 'a * input_writer)
       (command_stem : 'a -> string)
@@ -220,6 +226,13 @@ structure SolverSpec = struct
       val _ = observe "output" outfile
       (* call 'post' to determine the result *)
       val result = post x outfile
+      (* if the SMT solver returned a theorem 'thm', then this should be of the
+         form "A' |- g" with A' \subseteq A, where (A, g) is the input goal *)
+      val _ =
+        case result of
+          UNSAT (SOME thm) =>
+            Option.app (fn check => check x goal thm) validate
+        | _ => ()
       val _ =
           if Library.trace() > 1 then
             Feedback.HOL_MESG(
@@ -236,13 +249,6 @@ structure SolverSpec = struct
                  | UNKNOWN NONE => "unknown' (no reason given)"
                  | UNKNOWN (SOME _) => "unknown' (reason given)"))
           else ()
-      (* if the SMT solver returned a theorem 'thm', then this should be of the
-         form "A' |- g" with A' \subseteq A, where (A, g) is the input goal *)
-      val _ =
-        case result of
-          UNSAT (SOME thm) =>
-            validate x goal thm
-        | _ => ()
     in
       result
     end
@@ -258,7 +264,7 @@ structure SolverSpec = struct
 
   (* Retain the list API and its exact fragment order. Both forms use the
      same external invocation, capture, timeout and validation boundary. *)
-  fun make_solver_with_capture_command_and_validation_internal
+  fun make_solver_with_capture_command_using
       strict_capture validate capture pre command_stem post =
     let
       fun writer_pre goal =
@@ -269,8 +275,8 @@ structure SolverSpec = struct
 
   fun make_solver_with_capture_command_and_validation
       validate capture pre command_stem post =
-    make_solver_with_capture_command_and_validation_internal false
-      validate capture pre command_stem post
+    make_solver_with_capture_command_using false
+      (SOME validate) capture pre command_stem post
 
   fun make_solver_with_capture_and_command capture pre command_stem post =
     make_solver_with_capture_command_and_validation ordinary_validation
@@ -320,7 +326,7 @@ structure SolverSpec = struct
      status and temporary-file behavior is delegated to the original API.
      Retire a retained artifact on every outcome, including SAT/UNKNOWN and
      errors between preprocessing and post. Cleanup cannot replace primary. *)
-  fun make_solver_with_capture_command_and_completion
+  fun make_solver_with_completion strict_capture
       validate complete capture pre command_stem post goal =
     let
       val pending = ref NONE
@@ -329,21 +335,22 @@ structure SolverSpec = struct
             val _ = pending := SOME artifact
         in result end
     in complete_owned (fn () => Option.app complete (!pending))
-      (make_solver_with_capture_command_and_validation validate capture
-        retain command_stem post) goal end
-
-  (* Opt-in strict observer: an input-capture cancellation stops before
-     Systeml.system_ps; output-capture cancellation stops before post. *)
-  fun make_solver_with_capture_command_and_completion_strict
-      validate complete capture pre command_stem post goal =
-    let
-      val pending = ref NONE
-      fun retain goal =
-        let val result as (artifact,_) = pre goal
-            val _ = pending := SOME artifact
-        in result end
-    in complete_owned (fn () => Option.app complete (!pending))
-      (make_solver_with_capture_command_and_validation_internal true
+      (make_solver_with_capture_command_using strict_capture
         validate capture retain command_stem post) goal end
 
+  fun make_solver_with_capture_command_and_completion
+      validate complete capture pre command_stem post goal =
+    make_solver_with_completion false
+      (SOME validate) complete capture pre command_stem post goal
+
+  (* Strict observers propagate cancellation and timeout from capture. *)
+  fun make_solver_with_capture_command_and_completion_strict
+      validate complete capture pre command_stem post goal =
+    make_solver_with_completion true
+      (SOME validate) complete capture pre command_stem post goal
+
+  (* Source replay closes the validated contradiction in the kernel. *)
+  fun make_source_solver strict_capture complete capture pre command_stem post =
+    make_solver_with_completion strict_capture NONE
+      complete capture pre command_stem post
 end

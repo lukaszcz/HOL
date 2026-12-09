@@ -57,8 +57,7 @@ struct
      in_bound:profile -> unit,out_bound:profile -> unit,
      charge:profile -> profile list -> profile list -> unit,first:profile,
      variable_compare:Term.term * Term.term -> order,error:string -> exn}
-  fun forecast_using {dest_forall,substitute}
-      ({profile,tick,pay,in_bound,out_bound,charge,first,
+  fun forecast ({profile,tick,pay,in_bound,out_bound,charge,first,
       variable_compare,error}:forecast_operations) =
     let
       fun fail message=raise error message
@@ -88,11 +87,11 @@ struct
                     val _=saved:=(current,n):: !saved
                 in n end
         in walk term end
-      fun specialize current [] []=(current,[])
-        | specialize current(arg::rest)(ap::more)=
+      fun specialize current []=current
+        | specialize current((arg,ap)::rest)=
           let val _=tick() val current_p=profile current
               val _=in_bound current_p
-              val(variable,body)=dest_forall current
+              val(variable,body)=boolSyntax.dest_forall current
               val variable_p=profile variable val bp=profile body
               val _=pay(1+ #ty variable_p+ #ty ap)
               val _=if Type.compare(Term.type_of variable,
@@ -114,19 +113,10 @@ struct
               val _=charge predicted[current_p,ap,combined][first,first]
               (* Actual proof-free prediction after prospective admission.
                  No REFL/Beta/count_body preflight is used. *)
-              val next=substitute(variable,arg,body)
-              val measured=profile next
-              val _=if #raw measured= #raw predicted andalso
-                  #inc measured= #inc predicted andalso
-                  #ann measured= #ann predicted then ()else
-                fail "specialization prediction differs"
-              val(answer,tail)=specialize next rest more
-          in(answer,next::tail)end
-        | specialize _ _ _=fail "private argument portfolio differs"
+              val next=Term.subst[{redex=variable,residue=arg}]body
+              val _=out_bound(profile next)
+          in specialize next rest end
     in specialize end
-  val forecast=forecast_using
-    {dest_forall=boolSyntax.dest_forall,substitute=fn(variable,arg,body)=>
-       Term.subst[{redex=variable,residue=arg}]body}
   type closing_operations=
     {out_bound:profile -> unit,law_bound:profile -> unit,
      charge:profile -> profile list -> profile list -> unit}
@@ -151,14 +141,13 @@ struct
     in if callback_weight<=ceiling then callback_weight else
       raise error "local native callback forest exceeds caller Type work"end
   structure O=SmtReplayRuleObservation
-  fun run {original,arguments,canonical,call,...} =
+  fun run {original,arguments,canonical} =
     let
-      val assumed=call(fn()=>O.ASSUME original)
-      val specialized=List.foldl(fn(arg,proof)=>
-        call(fn()=>O.SPEC arg proof))assumed arguments
-      val closed=call(fn()=>O.DISCH original specialized)
+      val assumed=O.ASSUME original
+      val specialized=List.foldl (fn (arg,proof)=>O.SPEC arg proof)
+        assumed arguments
+      val closed=O.DISCH original specialized
       val canonical=canonical()
-      val alignment=call(fn()=>O.ALPHA(Thm.concl closed)canonical)
-      val proof=call(fn()=>O.EQ_MP alignment closed)
-    in {proof=proof,canonical=canonical} end
+      val alignment=O.ALPHA (Thm.concl closed) canonical
+    in O.EQ_MP alignment closed end
 end

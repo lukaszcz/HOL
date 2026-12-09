@@ -21,7 +21,6 @@ sig
   val processed_goal : invocation -> Abbrev.goal
   val admit_translation : invocation -> SmtLib.translation -> unit
   val close_original : invocation -> unit
-  val audit_original : invocation -> Abbrev.goal -> Thm.thm -> unit
   val z3_original : invocation -> SmtLib.translation -> string ->
     {local_law : Z3_GraphProofReplay.local_request -> Thm.thm option,
      nnf : Z3_GraphProofReplay.nnf_request -> Thm.thm option} ->
@@ -40,8 +39,6 @@ sig
   val processed_goal_with_work : owned_invocation -> Abbrev.goal
   val admit_translation_with_work : owned_invocation ->
     SmtLib.translation -> unit
-  val audit_original_with_work : owned_invocation ->
-    Abbrev.goal -> Thm.thm -> unit
   val close_original_with_work : owned_invocation -> unit
   val cvc_original_with_work : owned_invocation ->
     SmtLib.translation -> string ->
@@ -91,18 +88,8 @@ sig
       SmtReplaySource.sources -> SmtLib_GraphPreprocess.validation) ->
     Abbrev.goal ->
     {work:SmtReplayInvocationWork.portfolio,invocation:policy_invocation}
-  (* Nonselected CVC-owned birth: consume one authentic I Ready token. *)
-  val validate_caller_owned_children_first_request :
-    {owned:SmtReplayOriginalAcquisition.request,
-     native:SmtReplayNativeContract.limits} -> unit
-  val adopt_caller_owned_children_first :
-    SmtReplayNativeContract.limits ->
-    SmtReplayInvocationWork.checked_owned_handoff ->
-    {goal:Abbrev.goal,handoff:children_first_handoff}
   val close_children_first_handoff : children_first_handoff -> unit
   (* The policy getters close the given Work on refusal. *)
-  val source_session_with_policy_for : SmtReplayInvocationWork.portfolio ->
-    policy_invocation -> SmtReplayWrapperSession.session
   val preprocessing_with_policy_for : SmtReplayInvocationWork.portfolio ->
     policy_invocation -> SmtLib_GraphPreprocess.validation
   val native_contract_with_policy_for : SmtReplayInvocationWork.portfolio ->
@@ -115,25 +102,16 @@ sig
     policy_invocation -> SmtLib.translation -> unit
   val close_original_with_policy : SmtReplayInvocationWork.portfolio ->
     policy_invocation -> unit
-  val audit_original_with_policy : SmtReplayInvocationWork.portfolio ->
-    policy_invocation -> Abbrev.goal -> Thm.thm -> unit
 
   type policy_replay_options=
     {profiles:SmtReplayGraph.policy_opaque_profile list,
      check_type:Type.hol_type -> unit,ordinal:int}
   (* Fixed checked engines, actual translation-aware parsers and this
      invocation's retained NC. No worker/proof callback is accepted.
-     The returned theorem has passed live original Source acceptance;
-     audit_original_with_policy remains its later immutable audit. *)
+     The engine returns the original Source theorem. *)
   val cvc_original_with_policy : SmtReplayInvocationWork.portfolio ->
     policy_invocation -> SmtLib.translation -> string ->
     policy_replay_options -> TextIO.instream -> Thm.thm
-  (* Only an I-issued same-Work full-certificate receipt may enter here.
-     The raw supplier and parser adapter remain private to CheckedGraph. *)
-  val cvc_original_with_policy_paid :
-    SmtReplayInvocationWork.portfolio -> policy_invocation ->
-    SmtLib.translation -> string -> policy_replay_options ->
-    SmtReplayInvocationWork.paid_cpc_certificate -> Thm.thm
   val z3_original_with_policy : SmtReplayInvocationWork.portfolio ->
     policy_invocation -> SmtLib.translation -> string ->
     policy_replay_options -> TextIO.instream -> Thm.thm

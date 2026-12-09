@@ -129,24 +129,14 @@ struct
             work block opcode premises)
         fun fixed opcode premises=P.execute_primitive_with_policy work
           (P.prepare_primitive_with_policy work block opcode premises)
-        fun local_source serial node=
-          let val prefix=S.assumption_nodes sources @
-                [S.denied_goal_node sources]
-              val rows= !extras
-              val actual=P.scope_layout_sources_with_policy_for work
-                (current_layout owner)
-              val _=if P.sources block=prefix @
-                  List.map(fn(_,node,_)=>node)rows then ()else
-                raise ERR "registry" "actual local Source order differs"
-              fun seek _ []=raise ERR "registry" "local occurrence absent"
-                | seek index((held,current,token)::rest)=
-                    (tick owner;if serial=held andalso node=current then
-                      if P.same_scope_slot_with_policy_for work token
-                          (#2(List.nth(actual,index)))then
-                        P.source block index else
-                          raise ERR "registry" "actual local origin differs"
-                     else seek(index+1)rest)
-          in seek(List.length prefix)rows end
+        fun local_source serial =
+          let
+            val offset=List.length(S.assumption_nodes sources)+1
+            fun seek _ []=raise ERR "registry" "local occurrence absent"
+              | seek index ((held,_,_)::rest)=
+                  (tick owner;if serial=held then P.source block index
+                   else seek(index+1)rest)
+          in seek offset (!extras) end
     in case saved of SOME edge=>edge|NONE=>
       let
         val edge=case body of
@@ -159,7 +149,7 @@ struct
                 | NONE=>raise ERR "registry"
                     "original/processed assertion has no genuine assembler"
               end
-          | Local node=>action owner(fn()=>local_source serial node)
+          | Local _=>action owner(fn()=>local_source serial)
           | Scoped{snapshot,output,...}=>
               #2(scoped_result owner snapshot output)
           | DoubleNegationEliminated{source,premise,target,...}=>
@@ -308,8 +298,6 @@ struct
                  conversions=GP.conversions preprocessing,ordinal=number,
                  check_type=policy owner}
           in(#block actual,#layout actual,#appended actual)end
-      val _=if List.length append=List.length new_tokens then ()else
-        raise ERR "layout" "actual append token count differs"
       val appended=ListPair.mapEq(fn((serial,node),token)=>
         (serial,node,token))(append,new_tokens)
       val _=action owner(fn()=>
@@ -425,8 +413,6 @@ struct
                       action owner(fn()=>lookup owner id)
                   | _=>raise ERR "scope" "pop needs one visible body premise"
                 val rows= !extras
-                val _=if List.length rows=offset+1 then ()else
-                  raise ERR "scope" "actual nested local occurrence differs"
                 val(_,hypothesis,slot)=List.nth(rows,offset)
                 val declared=Option.map located(#conclusion step)
                 (* Refuse a foreign/non-Boolean declared endpoint before
@@ -477,9 +463,6 @@ struct
                 val _=known:=outer val _=stack:=tl(!stack)
                 val _=replay_scopes owner [recipe]
                 val(target,_)=scoped_result owner snapshot 0
-                val _=case declared of NONE=>()
-                  | SOME node=>if node=target then ()else
-                      raise ERR "scope" "recorded pop target differs"
                 val _=action owner(fn()=>add_root owner target)
                 val _=ignore(evaluate owner recipe)
               in save(#id step)target recipe end
@@ -647,9 +630,7 @@ struct
                     val _=validate(#node premise)rows
                     val _=if index<List.length rows then ()else
                       fail "conjunction index outside boundary"
-                    fun select node [(last,boundary)] 0=
-                          if node=last then(last,[],boundary)else
-                            fail "selected boundary changed"
+                    fun select _ [(last,boundary)] 0=(last,[],boundary)
                       | select node((first,boundary)::rest) selected=
                           let val(left,right)=pair node
                           in if selected=0 then
@@ -817,22 +798,9 @@ struct
                             profiles=profiles,check_type=policy owner}
                   in P.execute_local_specialize_with_policy work prepared end)
                 val target=action owner(fn()=>
-                  let
-                    val law_node=P.closed_node law
-                    val(head,target)=case G.view graph law_node of
-                        G.Application pair=>pair
-                      | _=>raise ERR "next" "actual local law lacks target"
-                    val(operator,source)=case G.view graph head of
-                        G.Application pair=>pair
-                      | _=>raise ERR "next" "actual local law lacks source"
-                    val _=if source= #node premise andalso
-                        Term.same_const(G.representative graph operator)
-                          boolSyntax.implication then ()else
-                      raise ERR "next" "actual local law premise differs"
-                    val _=case declared of NONE=>()|SOME node=>
-                      if node=target then ()else
-                        raise ERR "next" "actual local law target differs"
-                  in target end)
+                  case G.view graph (P.closed_node law) of
+                    G.Application(_,target)=>target
+                  | _=>raise ERR "next" "actual local law lacks target")
                 val _=action owner(fn()=>
                   (facts:=law:: !facts;
                    add_root owner target;

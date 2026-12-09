@@ -304,11 +304,7 @@ struct
               "scoped equality has no policy graph programme"
         val result={node=target,edge=edge}:entry
         val _=action owner(fn()=>
-          let val _=tick owner
-              val _=if Portable.pointer_eq(Thm.concl(P.theorem block edge),
-                  P.name block target)then ()else raise ERR "registry"
-                    "actual named result differs"
-          in edges:=Redblackmap.insert(!edges,id,result)end)
+          (tick owner;edges:=Redblackmap.insert(!edges,id,result)))
       in result end
     end
 

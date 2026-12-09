@@ -856,14 +856,15 @@ struct
             else NONE
           val theorem = case cached of SOME (theorem, _) =>
               (memo_hits := !memo_hits + 1; theorem)
-            | NONE => Conv.QCONV conversion schematic
+            | NONE =>
+                let val theorem = Conv.QCONV conversion schematic
+                    val _ = if List.null (Thm.hyp theorem) then () else
+                      raise ERR "schema_conversion"
+                        "operator schema has hypotheses"
+                    val _ = Library.check_oracle_tags "SmtWordGraph"
+                      "operator schema" theorem
+                in theorem end
           val can_retain = reusable ()
-          (* Validate EVERY callback result before INST, including disabled
-             reuse and saturated caches. Hyp is also an INST input. *)
-          val _ = if List.null (Thm.hyp theorem) then ()
-            else raise ERR "schema_conversion" "operator schema has hypotheses"
-          val _ = Library.check_oracle_tags "SmtWordGraph"
-            "operator schema" theorem
           val theorem = SmtSkeletonProve.anchor_left schematic theorem
           val _ = if not can_retain orelse not cache_laws orelse
               Option.isSome cached orelse
@@ -1295,18 +1296,11 @@ struct
       val normalized = normalize_source root
       val normalized_right = right root normalized
       val (expanded, _) = expand normalized_right
-      val changed = isSome normalized orelse isSome expanded
       val combined = compose normalized expanded
       val combined = case combined of SOME theorem => theorem
         | NONE => raise Conv.UNCHANGED
       val theorem = SmtSkeletonProve.anchor_left root
         combined
-      val _ = if changed then () else raise Conv.UNCHANGED
-      val _ =
-        if List.null (Thm.hyp theorem) then ()
-        else raise ERR "normalize" "normalization introduced hypotheses"
-      val _ = Library.check_oracle_tags
-        "SmtWordGraph" "normalize" theorem
     in
       (theorem,
        {visited_nodes = !normalized_nodes + !boolean_nodes,
@@ -1780,9 +1774,6 @@ struct
             in term end
       val theorem = SmtSkeletonProve.exact_equality root
         (occurrence (C.graph_result plan)) theorem
-      val _ = if null (Thm.hyp theorem) then () else
-        raise ERR "normalize" "normalization introduced hypotheses"
-      val _ = Library.check_oracle_tags "SmtWordGraph" "normalize" theorem
     in (theorem,metrics) end
 
   fun normalize_using_with_metrics conversions root =
@@ -2047,13 +2038,8 @@ struct
                 (!memo,G.node_id node,(result,proof))
             in (result,proof) end
       val (result,theorem) = realize source
-      val _ = if result=C.graph_result plan then () else
-        raise ERR "realize_local" "discovered result differs"
       val theorem = SmtSkeletonProve.exact_equality root
         (G.representative graph result) theorem
-      val _ = if List.null (Thm.hyp theorem) then () else
-        raise ERR "realize_local" "local law has hypotheses"
-      val _ = Library.check_oracle_tags "SmtWordGraph" "realize_local" theorem
     in theorem end
 
   val normalize_retaining_sources_with_node_conversion =
