@@ -7855,7 +7855,6 @@ local
                         boolSyntax.rhs (Thm.concl r_thm))
         val _ = not (Term.aconv l l' andalso Term.aconv r r') orelse
           raise ERR "z3_rewrite" "datatype rewrites leave the target unchanged"
-        val target = boolSyntax.mk_eq (l', r')
         fun transport (state', normalized) =
           let
             val thm = Thm.TRANS l_thm (Thm.TRANS normalized (Thm.SYM r_thm))
@@ -7878,13 +7877,16 @@ local
       in
         if Term.aconv l' r' then transport (state, Thm.REFL l')
         else
-          case (SOME (z3_commutativity (state, target))
-                handle Feedback.HOL_ERR _ => NONE) of
-            SOME result => transport result
-          | NONE =>
-              case original_skeleton () of
-                SOME result => result
-              | NONE => transport (z3_rewrite (state, target))
+          let val target = boolSyntax.mk_eq (l', r')
+          in
+            case (SOME (z3_commutativity (state, target))
+                  handle Feedback.HOL_ERR _ => NONE) of
+              SOME result => transport result
+            | NONE =>
+                case original_skeleton () of
+                  SOME result => result
+                | NONE => transport (z3_rewrite (state, target))
+          end
       end) ()
     handle Feedback.HOL_ERR _ =>
 
