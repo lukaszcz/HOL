@@ -42825,6 +42825,32 @@ in
     "printing changed max_print_depth")
 end
 
+fun shared_list_literal_normal_form () =
+  let
+    fun tower 0 = boolSyntax.T
+      | tower n =
+          let val inner = tower (n - 1)
+          in listSyntax.mk_list ([inner, inner], Term.type_of inner) end
+    val literal = tower 25
+    val predicate = Term.mk_var
+      ("p", Type.--> (Term.type_of literal, Type.bool))
+    val goal = Term.mk_comb (predicate, literal)
+    fun same_goal term = Portable.pointer_eq (term, goal)
+    fun has_goal [term] = same_goal term
+      | has_goal _ = false
+    fun prove context target =
+      (assert (has_goal context andalso same_goal target,
+        "shared list literal changed before the prover");
+       Thm.ASSUME target)
+    val rules = SmtSharedSimp.rules simpLib.empty_ss
+    val theorem = within_mutator_seconds 3
+      (SmtSharedSimp.after_budget_refusal rules [goal] prove) goal
+  in
+    assert (same_goal (Thm.concl theorem) andalso has_goal (Thm.hyp theorem),
+      "shared list literal replay changed the conclusion or hypotheses");
+    check_oracle_tags "shared list literal replay" theorem
+  end
+
 fun run_unittests () =
 let
   val () = print "Running unit tests...\n\n"
@@ -42845,6 +42871,7 @@ let
     ("string_definition_ground_values", SmtReplayStringTests.ground_values),
     ("bag_named_obligations", bag_named_obligations),
     ("library_shared_term_walks", library_shared_term_walks),
+    ("shared_list_literal_normal_form", shared_list_literal_normal_form),
     ("smt_pointer_table", smt_pointer_table),
     ("z3_shared_operand_steps", z3_shared_operand_steps),
     ("library_definition_rewrite_keeps_sharing",
