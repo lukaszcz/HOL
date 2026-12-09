@@ -107,18 +107,16 @@ struct
       SOME table => table
     | NONE =>
         let
-          fun fragment (simpLib.ADDFRAG fragment, table) =
-                let
-                  val {rewrs, convs, ac, ...} = simpLib.dest_ssfrag fragment
-                  val keys = List.mapPartial
-                    (fn {cd = {key, ...}, ...} => Option.map #2 key) convs
-                  val lefts = List.concat (List.map (sides o #2) rewrs) @
-                    List.concat (List.map (fn (a, c) => sides a @ sides c)
-                      ac) @ keys
-                in List.foldl (record is_value) table lefts end
-            | fragment (_, table) = table
-          val result = List.foldl fragment empty
-            (#history (simpLib.dest_simpset simpset))
+          fun fragment (fragment, table) =
+            let
+              val {rewrs, convs, ac, ...} = simpLib.dest_ssfrag fragment
+              val keys = List.mapPartial
+                (fn {cd = {key, ...}, ...} => Option.map #2 key) convs
+              val lefts = List.concat (List.map (sides o #2) rewrs) @
+                List.concat (List.map (fn (a, c) => sides a @ sides c)
+                  ac) @ keys
+            in List.foldl (record is_value) table lefts end
+          val result = List.foldl fragment empty (simpLib.ssfrags_of simpset)
         in table := SOME result; result end
 
   val cond_cong = Library.specialised_law boolTheory.COND_CONG

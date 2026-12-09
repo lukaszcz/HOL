@@ -146,9 +146,8 @@ struct
     fun replay_simpset original =
       let
         val {history,limit,excluded} = simpLib.dest_simpset original
-        val pure_fragments = List.mapPartial
-          (fn simpLib.ADDFRAG frag => SOME (simpLib.dest_ssfrag frag)
-            | _ => NONE) (#history (simpLib.dest_simpset bossLib.pure_ss))
+        val pure_fragments =
+          map simpLib.dest_ssfrag (simpLib.ssfrags_of bossLib.pure_ss)
         val pure_filters = List.mapPartial #filter pure_fragments
         val pattern_procedures =
           #dprocs (simpLib.dest_ssfrag patternMatchesLib.PMATCH_SIMP_ss)
@@ -159,9 +158,12 @@ struct
             (Thm.hypset thm))
         (* Keep simpsets with bounded rewrites or unknown stateful hooks
            intact when replacing the stock conversion in its original slot. *)
-        fun replayable (simpLib.ADDFRAG fragment) =
-              let val {filter,dprocs,rewrs,...} = simpLib.dest_ssfrag fragment
-              in (case filter of NONE => true | SOME f =>
+        fun replayable (simpLib.FRAGMENT {fragment,has_prepared_rules}) =
+              let
+                val {filter,dprocs,rewrs,has_extensions,...} =
+                  simpLib.dest_ssfrag fragment
+              in not has_prepared_rules andalso not has_extensions andalso
+                 (case filter of NONE => true | SOME f =>
                     List.exists (fn known => Portable.pointer_eq (f,known))
                       pure_filters) andalso
                  List.all (fn dp =>
@@ -170,8 +172,9 @@ struct
                      dprocs andalso
                  not (List.exists bounded_rewrite rewrs)
               end
-          | replayable (simpLib.DELETE_EVENT _) = true
-          | replayable (simpLib.ADDWEAKENER _) = false
+          | replayable (simpLib.RULE_EXCLUSIONS removed) =
+              List.all #strict removed
+          | replayable _ = false
         fun stock ({cd,...}: {thypart : string option, cd : simpLib.convdata}) =
           #name cd = "WORD_ADD_CANON_CONV" andalso
           List.exists (fn known => Portable.pointer_eq (#conv cd,known))
@@ -185,11 +188,12 @@ struct
                     handle Feedback.HOL_ERR _ => conv solver stack term)}
         fun prepare fragment =
           let
-            val {name,convs,rewrs,ac,filter,dprocs,congs,relsimps} =
+            val {name,convs,rewrs,ac,filter,dprocs,congs,threaded_congs,
+                 relsimps,...} =
               simpLib.dest_ssfrag fragment
           in
             if List.exists stock convs andalso null congs andalso
-               null relsimps andalso
+               null threaded_congs andalso null relsimps andalso
                List.all (not o Option.isSome o #thypart) convs
             then simpLib.SSFRAG
               {name=name,rewrs=rewrs,ac=ac,filter=filter,dprocs=dprocs,congs=[],
@@ -197,12 +201,11 @@ struct
                  then rewrite (#cd entry) else #cd entry) convs}
             else fragment
           end
-        fun replay (simpLib.ADDFRAG fragment,ss) =
+        fun replay (simpLib.FRAGMENT {fragment,...},ss) =
               simpLib.++ (ss,prepare fragment)
-          | replay (simpLib.DELETE_EVENT removed,ss) =
-              simpLib.remove_simps removed ss
-          | replay (simpLib.ADDWEAKENER data,ss) =
-              simpLib.add_weakener data ss
+          | replay (simpLib.RULE_EXCLUSIONS removed,ss) =
+              simpLib.remove_simps (map #original removed) ss
+          | replay (_,ss) = ss
       in
         if Option.isSome limit orelse not (null excluded) orelse
            not (List.all replayable history) then original

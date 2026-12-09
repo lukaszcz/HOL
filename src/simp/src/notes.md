@@ -5,7 +5,7 @@
 **simpset**
 
 :   (From `simpLib`.)
-    Typically built by bundling *fragments* together, but is actually a collection of four important components:
+    Typically built by bundling *fragments* together, but is actually a collection of these important components:
 
     -   `mk_rewrs` function.
         This processes “arbitrary” user-provided theorems to turn them into proper rewrites.
@@ -16,11 +16,14 @@
 
     -   `travrules`, a *travrules* value
 
+    -   `strategy`, the settings: loopers and safe solvers, used only by the tactics (`GEN_SIMP_TAC`), and unsafe solvers, a subgoaler, a side-condition depth limit and a term order, which also change how terms are simplified.
+        All are empty in the standard simpsets.
+
 **ssfrag** (a ‘simpset fragment’)
 
 :   (From `simpLib`.)
     A collection of user-provided data that gets pushed into *simpset*s.
-    Includes rewrites, conversions, congruences, AC rewrites, decision procedures, relation-simplification data and an optional `filter`, which is used to adjust the simpset `mk_rewrs` function.
+    Includes rewrites, conversions, congruences, AC rewrites, decision procedures, relation-simplification data, loopers, solvers and an optional `filter`, which is used to adjust the simpset `mk_rewrs` function.
 
 **reducer**
 
@@ -41,6 +44,8 @@
     Their context is the list of theorems that they believe to be relevant (*i.e.*, Presburger terms), and they ignore all of the information provided by `apply` except the context.
 
     Reducers don’t depend on anything else in the simplification code base (though their `conv` and `solver`  continuations will call back into simplifier code).
+
+    Besides `REDUCER`, the constructors `CONTEXT_REDUCER` and `CONFIG_REDUCER` make reducers whose `apply` is also passed the side-condition depth limit and term order (the conditional rewriter is one).
 
 **preorder**
 
@@ -81,7 +86,8 @@
 `SIMP_QCONV`
 
 :   (From `simpLib`.)
-    Calls `TRAVERSE` after building initial context values for all of the embedded reducers (giving a trav_state)
+    Calls `TRAVERSE` after building initial context values for all of the embedded reducers (giving a trav_state).
+    If the simpset has a subgoaler, unsafe solvers, a side-condition depth limit or a term order, it calls `XTRAVERSE` instead.
 
 `TRAVERSE`
 
@@ -95,6 +101,12 @@
     Descent is then the recursive simplification of sub-terms.
     The `...` portion is where decision procedures get to fire, and where weakenprocs get a chance to fire.
     These effectively see the term in bottom-up fashion as a result.
+
+`XTRAVERSE`, `TRAVERSE_WITH_CONTEXT`
+
+:   (From `Traverse`.)
+    The same traversal, also taking a simpset's settings: side conditions go to the subgoaler and then the unsafe solvers, and reducers get the depth limit and term order.
+    With a `ChildFirst` policy, `TRAVERSE_WITH_CONTEXT` simplifies the subterms of a term before rewriting the term itself.
 
 `CONGPROC`
 
@@ -110,47 +122,3 @@
 
     and the reprocess flag will be set to true for the `~p’` assumption (it’s not just a variable).
     Sure, if negation descends over a disjunction or similar, this is an important thing to do (though the `mk_cond_rewr` could presumably do it too), but if nothing simplifies at the top level, it’s painful to have to descend into `p’` again.
-
-# The extension engine
-
-`simpExtLib` is a second, opt-in simplifier alongside `simpLib`.
-It adds loopers, safe and unsafe solvers, a subgoaler, a configurable side-condition depth and term order, split rules, extended exclusions (`ExclX`), threaded congruences and child-first traversal; its reference documentation is in `help/Docfiles/simpExtLib.*`.
-Loading `simpLib` or `congLib` does not load any of it.
-
-| Module | Role |
-| --- | --- |
-| `simpExtLib` | Extension `ssfrag`/`simpset` types, their strategy settings and tactics. |
-| `TraverseExt` | Extension `reducer` type, solvers/subgoalers (`simp_prover_ctxt`), `XTRAVERSE` and root/child-first traversal. |
-| `Cond_rewrExt` | Conditional rewriting with configurable depth and term order. |
-| `congExtLib` | `congLib` over extension simpsets. |
-| `splitLib`, `SplitData`, `splitPersistLib` | Case splitting, and the persistent `[split]` attribute. |
-
-Its `Split` and `ExclX` directives are markers in `src/marker` (`markerLib`), so that code built before `src/simp` can recognise them; the ordinary simplifier rejects them.
-
-The extension types are distinct from the ordinary ones, and conversion is one-way: `simpExtLib.lift_ssfrag` and `simpExtLib.lift_simpset` (which replays the ordinary simpset's history) bring ordinary fragments and simpsets into the extension engine, and `TraverseExt.lift` an ordinary `reducer`.
-There is no conversion back.
-`simpExtLib.SF` falls back to fragments registered with `simpLib`, lifting them; `simpLib` never sees extension fragments.
-
-To avoid duplication, the two engines share their implementation:
-
-- `Traverse` implements ordinary parent-first traversal.
-  `TraverseExt` uses `TraverseCore` for both its default and configured
-  entry points.
-- `congLibFn` is the functor behind both `congLib` and `congExtLib`.
-- `simpCommon` holds the code shared by `simpLib` and `simpExtLib`.
-- `Cond_rewr.COND_REWR_CONVS` prepares a conditional rewrite once for both the ordinary and the configurable runner.
-- `Opening.THREADED_CONGPROC` and `Travrules.mk_threaded_travrules` share the code of `CONGPROC` and `mk_travrules`.
-
-Both engines use the same `Cond_rewr.stack_limit`, `Trace` settings and rewrite tracking (`Cond_rewr.with_tracking`, which `simpExtLib.track` is), so `simpLib.track` reports the rewrites of both engines.
-
-## Tracked rewrites
-
-An extension simpset records, for each rewrite made from a theorem, a `rewrite_source` handle identifying it.
-Handles survive rebuilding the simpset from its history, so bounded rewrites (`Once`, `Ntimes`) can keep their remaining uses when a simpset is rebuilt (the `_preserving_controls` operations), and aliases ("views") of a rewrite can share its bound and disappear with it.
-A rewrite bundle (`prepare_rewrite_bundle`) is a theorem-list argument turned into rewrites once, so that every use of it shares one count of remaining uses.
-
-## Persistent split rules
-
-The `[split]` attribute is not registered until `splitLib.enable_split_attribute` is called, so that the ordinary simplifier is unaffected by it.
-Its rules are stored as theory data by `SplitData`, which installs the attribute and a theory-load listener that replays ancestors' additions and removals.
-A theory declaring `[split]` rules must record an ML dependency on `splitPersistLib`, whose loading enables the attribute, so that the attribute exists before the theory's data is loaded.

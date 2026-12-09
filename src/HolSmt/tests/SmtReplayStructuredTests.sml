@@ -313,6 +313,13 @@ struct
            current_theory () ^ ".history_bundle.2"]
           (simpLib.++ (base,named "history_bundle" bundle))
         val _ = BasicProvers.with_simpset_updates (fn _ => qualified) check ()
+        val qualified_extended = simpLib.&&
+          (simpLib.++ (base,named "history_bundle" bundle),
+           map (fn suffix => simpLib.ExclX
+             ("rule:" ^ current_theory () ^ "$history_bundle." ^ suffix))
+             ["1","2"])
+        val _ = BasicProvers.with_simpset_updates
+          (fn _ => qualified_extended) check ()
         (* An unadmitted sibling still occupies its original generated
            suffixes; counting it must not run a generic canonicalizer. *)
         val large = listSyntax.mk_list
