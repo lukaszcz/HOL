@@ -92,6 +92,9 @@ New features
     lemmas need not check each one first.  The conclusion is never left
     out.
 
+-   `sptree$size_upto t k` counts entries in a sparse tree up to a cutoff.
+    It returns the exact size if it is at most `k`, or a value above `k`.
+
 -   Proof traces can be converted to version 0.1.0 binary PFT files and replayed in HOL4 or Candle.
     `src/postkernel/prooftrace/pft.sh` converts a theory's proof dump, and `pft.sh merge` combines selected exports and their dependencies into one file; see `src/postkernel/prooftrace/README.md`.
     Raw traces from earlier versions must be regenerated.
@@ -221,12 +224,16 @@ New features
 -   `listTheory.SUM_less_EVERY_less` bounds every element of a natural-number
     list by a strict upper bound on its sum.
 
--   A new, opt-in simplifier library, `simpExtLib`, extends the simplifier with solvers, loopers and case splitting, in the style of Isabelle's simplifier, and with control over side conditions (depth limit, term order and subgoaler).
-    It also provides child-first simplification (`SIMP_CONV_CHILD_FIRST`), simplification of assumptions and conclusion to a joint fixpoint (`GEN_GLOBAL_SIMP_TAC`), exclusion of loopers, solvers and split rules from one call (`ExclX`), and rewrites prepared once for use in several calls (`prepare_rewrite_bundle`).
-    Ordinary fragments and simpsets are converted for it with `lift_ssfrag` and `lift_simpset`.
-    The splitter is also available on its own, as `splitLib`, which can also enable a persistent `[split]` theorem attribute (`splitLib.enable_split_attribute`).
-    Its theorem-list directives `Split` and `ExclX` are also in `markerLib`, whose `directive` type gains `DSplit` and `DExclX`; the ordinary simplifier rejects them.
-    The help entry for `simpExtLib.mk_simpset` is the place to start.
+-   Simpsets can carry solvers, loopers and case splitting, in the style
+    of Isabelle's simplifier, and settings for side conditions and
+    permutative rewrites; see `simpLib.GEN_SIMP_TAC`,
+    `simpLib.add_unsafe_solver`, `simpLib.add_looper` and
+    `simpLib.split_ss`.  A simpset without them simplifies as before.
+    Also new: `simpLib.GEN_GLOBAL_SIMP_TAC` (assumptions simplified with
+    each other to a fixpoint), `simpLib.SIMP_CONV_CHILD_FIRST`
+    (subterms first), the markers `simpLib.Split` and `simpLib.ExclX`
+    (split rules and exclusions for one call), and `splitLib` (the
+    splitter on its own, and an optional `[split]` theorem attribute).
 
 -   Under Poly/ML, `Holmake` can keep a project's standard build
     products in a separate *artifact root*.  Set `objroot` in
@@ -246,6 +253,14 @@ New features
     to the project root; use `--srcroot` to set it explicitly.
     The default artifact layout is unchanged.
     See *Artifact layout* in the Description manual.
+
+-   A `Definition`'s `Termination` proof can `suspend` goals: `Resume`
+    them, then `Finalise` the definition to store its equations and
+    induction theorem.
+    `TotalDefn.prepare_qDefine` returns a definition's termination goal,
+    and `TotalDefn.complete_definition` completes the definition from a
+    proof of it, so the proof can be done elsewhere, such as after
+    saving a heap.
 
 Bugs fixed
 ----------
@@ -346,6 +361,9 @@ Bugs fixed
 
     An uncaught exception is deliberately not treated the same way: the declarations after it still run and the run still succeeds, because the script did reach its end.
 
+-   `COOPER_TAC` failed on some true goals whose normalised form has two existentials with the same bound variable name, *e.g.*, `n MOD 3 + 1 - 1 + k = n ==> n DIV 3 <= n`.
+    It now proves them.
+
 -   `Holmake -r` now overrides `--no_prereqs`, as the documentation has always said it does.
 
 -   `BBLAST_TAC` and `BBLAST_PROVE` called from several threads at once could leave a provable goal unsolved when the threads first met the same word size.
@@ -373,6 +391,9 @@ Bugs fixed
     The cache now uses LRU eviction on the keyspace and a per-key list cap, with both bounds set at cache-creation time.
     See the `Cache.sig` header for the new `{capacity, per_key_cap}` constructor argument.
 
+-   Removing many theory-qualified rewrite rules from a simpset with `-*`
+    is now faster.
+
 -   `goalFrag.close_paren`, which `goalFrag.finish` uses to close any frames left open, closed a `REPEAT` frame by applying its body to the whole goal list until that failed.
     Over an empty list nothing fails, so finishing a state where a repeat had solved every goal looped for ever; this hung the language server's try-tactic request with the cursor inside `rpt`'s argument.
     It also stopped at the first goal the body failed on, where `REPEAT` carries on with the others.
@@ -393,6 +414,10 @@ Bugs fixed
 -   The language server's 30-second backstop on a goal-state or try-tactic answer could fail to fire, leaving the server unresponsive to every later request.
     Its single interrupt was caught by the pretty-printing of the answer, which renders as empty on any error, so a rendering that looped ran on unbounded.
     The pretty-printer now lets the interrupt through, and the request answers with a timeout instead.
+
+-   The language server's goal state treated `FIRST_PROVE` like `FIRST`, keeping the first alternative that did not fail even when it left goals.
+    `FIRST_PROVE` runs each alternative as `t THEN NO_TAC`, so on `T /\ T` the goal state after `FIRST_PROVE [conj_tac, simp[]]` showed `conj_tac`'s two goals where HOL proves the theorem, and `FIRST_PROVE [conj_tac]` was not reported as failing.
+    An alternative now counts only if it proves its goal.
     
 -   Loading a theory merged its parents' simpsets, grammars and other ancestry-based data by walking each parent's whole ancestry again and decoding every parent list on the way, once per kind of data.
     Each theory's ancestry is now computed once, from its parents', and kept; loading a theory with 945 ancestors now takes about half the CPU time it did.
@@ -420,9 +445,12 @@ Bugs fixed
     With `Timeout.apply`, a tactic that returned just before its deadline could leave a slow restore half done.
     The restores (and the matching ones in `Context.with_context`, `Context.in_proof` and `Context.Data.with_slot_value`) now run with interrupts deferred, on the new `Portable.bracket`; an interrupt that arrives meanwhile is delivered once the restore is done.
 
--   The arithmetic decision procedure (`ARITH_CONV`, `ARITH_ss`) and `congLib` caught `Interrupt` in their catch-all failure handlers.
-    Under `Timeout.apply`, whose timer interrupts once, the interrupt became an ordinary `HOL_ERR`, or the search carried on past the deadline.
-    The handlers now catch only the exceptions they expect (mostly `HOL_ERR`), so `Interrupt` passes through.
+-   In related work, a number of `handle _ => ...` occurrences (*e.g.*, in `ARITH_CONV`, `congLib`, and the dependent rewriting tactics in `dep_rewrite`)
+    were replaced with `handle HOL_ERR _ => ...`, making sure that `Interrupt` exceptions would not get caught inappropriately.
+
+-   An interrupt could leave the reader-writer lock that guards the shared logical context (`RWLock`) blocked for good, so that every later update of the context through the lock (`Context.restore`, `update`, `gen_update`, `Data.write` and `Data.modify`) waited forever.
+    This happened when the interrupt reached a thread waiting to write (for example in `Context.restore`) while another thread was reading, or when it arrived just as a thread took or released the lock.
+    Taking and releasing the lock now run with interrupts deferred, on `Portable.bracket`; waiting for it can still be interrupted, and a writer interrupted while it waits no longer holds back the readers behind it.
 
 New theories
 ------------
@@ -439,6 +467,13 @@ New theories
     correctness equation. AKS numeric computations and elliptic prime-field
     computations now share this implementation.
 
+-   `diagdom` (in `src/real`): a symmetric real matrix whose rows are
+    (weighted) diagonally dominant has a non-negative quadratic form,
+    and a positive one when the dominance is strict
+    (`DIAGONALLY_DOMINANT_PSD`, `DIAGONALLY_DOMINANT_PD`).  Matrices are
+    functions `num -> num -> real` and sums are `real_sigma`'s `sum`
+    over `count n`.
+
 -  `lebesgue_measure`: The equivalence of Lebesgue and Gauge integration.
    A (measurable) function is Lebesgue integrable iff it is Gauge absolutely integrable.
    Theorems in this theory (*e.g.*, `lebesgue_eq_gauge_integral`, `lebesgue_eq_gauge_integral_alt`, *etc.*) can be used to calculate concrete Lebesgue integrals found in Probability applications, etc. (in form of `integral lborel (Normal o f)` where `f IN borel_measurable borel`) by Fundamental Theorem of Calculus (FTC) from `integration` theory, if the anti-derivative of `f` is known (or computable by external CAS software).
@@ -452,8 +487,10 @@ New tools
     printer annotations for highlighting, types and links. Optional prose
     sections are checked against the theorem's hypotheses and database.
     The Poly/ML `statement-dossier` command reads a TOML configuration
-    and loads the selected theories. See `src/statementdossier/README.md`
-    for examples.
+    and loads the selected theories. A `case` whose arms pattern completion
+    made of a wildcard prints with the wildcard arm where that reads back
+    as the stored term; the flag `statementdossier.case_wildcards` turns
+    this off. See `src/statementdossier/README.md` for examples.
 
 -   A Neovim plugin for HOL's language server (`hol lsp`), in
     `tools/editor-modes/vim/neovim`. Besides the server's diagnostics,

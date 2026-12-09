@@ -74,7 +74,15 @@ fun unAC th = let val th1 = PURE_REWRITE_RULE [AC_DEF] th
               in (CONJUNCT1 th1, CONJUNCT2 th1)
               end;
 
-fun Cong th = EQ_MP (SYM(SPEC (concl th) markerTheory.Cong_def)) th;
+fun genCong def th = EQ_MP (SYM (SPEC (concl th) def)) th
+
+fun genUnCong marker def th =
+  (if same_const marker (rator (concl th)) then
+     SOME (PURE_REWRITE_RULE [def] th)
+   else NONE)
+  handle HOL_ERR _ => NONE
+
+fun Cong th = genCong markerTheory.Cong_def th;
 
 fun unCong th = PURE_REWRITE_RULE [Cong_def] th;
 
@@ -168,9 +176,23 @@ fun collect_requirements tac (acc,checked) [] = checked (List.rev acc)
 
 fun mk_require_tac tac = collect_requirements tac ([],tac)
 
+fun add_requirement ({req0=NONE, reqD=NONE, plain=_}, acc) = acc
+  | add_requirement (req, acc) = require_check req o acc
+
 (* Every theorem's checks *)
 fun require_all thl =
-    List.foldl (fn (th,acc) => require_check (requirement th) o acc) I thl
+    List.foldl (fn (th,acc) => add_requirement (requirement th,acc)) I thl
+
+fun mk_require_all_tac tac thl =
+    let
+      fun collect (th, (plain,checks)) =
+        let val req = requirement th
+        in (#plain req :: plain, add_requirement (req,checks))
+        end
+      val (plain,checks) = List.foldl collect ([],I) thl
+    in
+      checks (tac (List.rev plain))
+    end
 
 (*---------------------------------------------------------------------------*)
 (* Support for abbreviations.                                                *)
@@ -706,47 +728,49 @@ fun marker_head tm = if is_comb tm then marker_head (rator tm) else tm
 
 fun has_marker_head marker th = same_const marker (marker_head (concl th))
 
-fun dest_directive th =
+fun dest_wrapper th =
+    if HOLset.isEmpty (hypset th) then NONE
+    else case dest_Req0 th of
+        SOME p => SOME (DReq0 p)
+      | NONE =>
+        case dest_ReqD th of
+            SOME p => SOME (DReqD p)
+          | NONE => Option.map DBounded (total BoundedRewrites.DEST_BOUNDED th)
+
+fun dest_concl_directive th =
     let
-      fun wrapper () =
-          case dest_Req0 th of
-              SOME p => SOME (DReq0 p)
-            | NONE =>
-              case dest_ReqD th of
-                  SOME p => SOME (DReqD p)
-                | NONE => Option.map DBounded
-                                     (total BoundedRewrites.DEST_BOUNDED th)
+      val c = concl th
+      val head = marker_head c
     in
-      case wrapper () of
-          SOME d => SOME d
-        | NONE =>
-          let
-            val c = concl th
-            val head = marker_head c
-          in
-            if same_const AC_tm head then SOME (DAC (unAC th))
-            else if same_const Cong_tm head then SOME (DCong (unCong th))
-            else if same_const Split_tm head then SOME (DSplit (destSplit th))
-            else if aconv c NoAsms_t then SOME DNoAsms
-            else if same_const IgnAsm_t head then
-              SOME (DIgnAsm (#1 (dest_var (rand c))))
-            else if same_const boolSyntax.equality head then
-              if is_abbr th then SOME (DAbbr (dest_abbr th))
-              else Option.map DLabel (total dest_label_ref th)
-            else if same_const Excl_t head then Option.map DExcl (destExcl th)
-            else if same_const ExclSF_t head then
-              Option.map DExclSF (destExclSF th)
-            else if same_const FRAG_t head then Option.map DFRAG (destFRAG th)
-            else if same_const ExclX_t head then
-              Option.map DExclX (destExclX th)
-            else NONE
-          end
+      if same_const boolSyntax.equality head then
+        if is_abbr th then SOME (DAbbr (dest_abbr th))
+        else Option.map DLabel (total dest_label_ref th)
+      else if not (is_const head) orelse
+              #Thy (dest_thy_const head) <> "marker" then NONE
+      else if same_const AC_tm head then SOME (DAC (unAC th))
+      else if same_const Cong_tm head then SOME (DCong (unCong th))
+      else if same_const Split_tm head then SOME (DSplit (destSplit th))
+      else if aconv c NoAsms_t then SOME DNoAsms
+      else if same_const IgnAsm_t head then
+        SOME (DIgnAsm (#1 (dest_var (rand c))))
+      else if same_const Excl_t head then Option.map DExcl (destExcl th)
+      else if same_const ExclSF_t head then
+        Option.map DExclSF (destExclSF th)
+      else if same_const FRAG_t head then Option.map DFRAG (destFRAG th)
+      else if same_const ExclX_t head then
+        Option.map DExclX (destExclX th)
+      else NONE
     end
+
+fun dest_directive th =
+    case dest_wrapper th of
+        SOME d => SOME d
+      | NONE => dest_concl_directive th
 
 val is_directive = Option.isSome o dest_directive
 
 fun strip_wrappers th =
-    case dest_directive th of
+    case dest_wrapper th of
         SOME (DReq0 p) => strip_wrappers p
       | SOME (DReqD p) => strip_wrappers p
       | SOME (DBounded (p,_)) => strip_wrappers p
@@ -757,13 +781,15 @@ datatype tacoptions = TO_NoAsms | TO_IgnAsm of string |
                       TO_thm of thm
 datatype aslP = AP_NoAsms | AP_Ign of string
 
-fun dest_tacmarked th =
-    case dest_directive th of
+fun directive_tacoption th d =
+    case d of
         SOME DNoAsms => TO_NoAsms
       | SOME (DIgnAsm s) => TO_IgnAsm s
       | SOME (DAbbr s) => TO_Abbr s
       | SOME (DLabel s) => TO_Label s
       | _ => TO_thm th
+
+fun dest_tacmarked th = directive_tacoption th (dest_directive th)
 
 fun optcons NONE l = l
   | optcons (SOME x) xs = x::xs
@@ -820,8 +846,12 @@ fun process_tacoptions tos asl pretacs aslPs asms =
 
 fun filter_then asms aslPs thltac (gl as (asl0,g)) =
     let
-      val asl = apply_aslPs (free_varsl (g::asl0)) aslPs
-                            (filter (not o is_label) asl0)
+      val asl =
+        case aslPs of
+            AP_NoAsms :: _ => []
+          | [] => filter (not o is_label) asl0
+          | _ => apply_aslPs (free_varsl (g::asl0)) aslPs
+                             (filter (not o is_label) asl0)
     in
       thltac (map ASSUME asl @ asms) gl
     end
@@ -835,18 +865,18 @@ fun process_taclist_then {arg} thltac (gl as (asl,g)) =
       Tactical.THEN(pre, filter_then asms aslPs (mk_require_tac thltac)) gl
     end
 
-(* As dest_tacmarked, but also recognising an assumption-policy directive
-   under hypothesis-carried wrappers (Req0, ReqD, bounds) *)
+(* Only assumption-policy directives are recognised under wrappers.
+   Without a wrapper, classify the conclusion once as in dest_tacmarked. *)
 fun dest_bound_tacmarked th =
-    case dest_tacmarked th of
-        TO_thm _ =>
+    case dest_wrapper th of
+        NONE => directive_tacoption th (dest_concl_directive th)
+      | SOME _ =>
           if aconv (concl th) NoAsms_t then TO_NoAsms
           else if has_marker_head IgnAsm_t th then
             TO_IgnAsm (#1 (dest_var (rand (concl th))))
           else if is_abbr th then TO_Abbr (dest_abbr th)
           else (case total dest_label_ref th of
                     SOME s => TO_Label s | NONE => TO_thm th)
-      | option => option
 
 (* Bounds on an assumption-policy directive qualify the directive, not a
    rewrite.  Every argument's requirement checks are kept, including those
@@ -1282,14 +1312,10 @@ fun lookup_suspension_unqualified nm =
                 if n = nm then (t, th) :: acc else acc)
             tab []
     in
-      case matches of
-          [] => NONE
-        | [(thy, th)] => SOME (thy, th)
-        | _ =>
-            (* Multiple matches - ambiguous. For now, just pick the first.
-               A future enhancement could raise an error and require
-               qualified syntax. *)
-            SOME (hd matches)
+      (* Several theories may hold one; the current theory's comes first *)
+      case List.find (fn (t, _) => t = Theory.current_theory ()) matches of
+          SOME m => SOME m
+        | NONE => (case matches of [] => NONE | m :: _ => SOME m)
     end
 
 (* Main entry point: supports both "foo" and "thyname.foo" forms *)
@@ -1327,6 +1353,51 @@ fun slab_owner_lookup slab =
 
 val _ = boolLib.slab_owner_lookup := slab_owner_lookup
 
+(* Finalisers of the current theory's names, such as a definition still
+   to be completed: what finalising the suspended theorem of that name
+   does in place of saving it.  Resume and Finalise of such a name look
+   only in the current theory. *)
+val finaliser_slot : (string * (thm -> thm)) list Context.Data.slot =
+    Context.Data.new {name = "markerLib.finalisers", empty = [],
+                      pp = String.concatWith ", " o map #1}
+
+fun finalisers () = Context.Data.get finaliser_slot (Context.snapshot ())
+
+fun set_finaliser name f =
+    Context.Data.modify finaliser_slot
+      (fn fs => (case f of NONE => [] | SOME f => [(name, f)]) @
+                List.filter (fn (n, _) => n <> name) fs)
+
+fun has_finaliser name = List.exists (fn (n, _) => n = name) (finalisers ())
+
+(* A theory is exported only once its finalisers have run; a new theory
+   drops those of the previous one *)
+val _ = Theory.register_hook
+  ("markerLib.finalisers",
+   fn TheoryDelta.ExportTheory _ =>
+        (case finalisers () of
+             [] => ()
+           | fs => raise ERR "export_theory"
+                     ("These must be completed and finalised in their own \
+                      \theory: " ^
+                      String.concatWith ", " (map #1 fs)))
+    | TheoryDelta.NewTheory {newseg, ...} =>
+        (Context.Data.write finaliser_slot [];
+         (* A restarted theory starts again without its suspensions *)
+         update_susp_global
+           (fn tab => KNametab.fold
+                        (fn (k, th) => fn acc =>
+                            if #Thy k = newseg then acc
+                            else KNametab.update (k, th) acc)
+                        tab empty_susp_table);
+         update_res_global
+           (fn dict => ResTab.fold
+                         (fn (k as (t, _, _), v) => fn acc =>
+                             if t = newseg then acc
+                             else ResTab.update (k, v) acc)
+                         dict empty_res_dict))
+    | _ => ())
+
 (* ----------------------------------------------------------------------
     Finding the parent theorem for a Resume / Finalise.
 
@@ -1345,24 +1416,30 @@ datatype parent_source =
     FromStore  (* normal suspended theorem *)
   | FromDB     (* fallback: likely --fast, possibly already-finalised *)
 
-(* Returns (source, parent_thy, thm) *)
+(* Returns (source, parent_thy, thm).  A theorem of the current theory
+   comes before an ancestor's suspended one if it is suspended, or was
+   proved by the fast prover (--fast), which completes it at once. *)
 fun find_parent nm : (parent_source * string * thm) option =
-    case lookup_suspension nm of
-        SOME (thy, th) => SOME (FromStore, thy, th)
-      | NONE =>
-          let
-            val cur = Theory.current_theory ()
-            val thys = cur :: Theory.ancestry cur
-            fun search [] = NONE
-              | search (t::rest) =
-                (case Lib.total (DB.fetch t) nm of
-                     SOME th => SOME (t, th)
-                   | NONE => search rest)
-          in
-            case search thys of
-                NONE => NONE
-              | SOME (t, th) => SOME (FromDB, t, th)
-          end
+    let
+      val cur = Theory.current_theory ()
+      fun in_db t =
+          Option.map (fn th => (FromDB, t, th)) (Lib.total (DB.fetch t) nm)
+      fun fast (_, _, th) =
+          Lib.mem "fast_proof" (#1 (Tag.dest_tag (Thm.tag th)))
+      fun search [] = NONE
+        | search (t::rest) =
+          case in_db t of NONE => search rest | found => found
+      val own = has_finaliser nm
+    in
+      case if own then lookup_suspension_qualified (cur, nm)
+           else lookup_suspension nm of
+          SOME (thy, th) =>
+          (case if thy = cur then NONE
+                else Option.mapPartial (Option.filter fast) (in_db cur) of
+               NONE => SOME (FromStore, thy, th)
+             | found => found)
+        | NONE => if own then NONE else search (cur :: Theory.ancestry cur)
+    end
 
 (* ----------------------------------------------------------------------
     resume : save one (or more) resumption proofs
@@ -1601,14 +1678,26 @@ fun finalise_suspended_thm loc nm0 =
                     raise ERR "finalise_suspended_thm"
                        ("Theorem retains unproved subgoals: " ^
                         String.concatWith ", " remaining)
+            val own =
+                if parent_thy <> Theory.current_theory () then NONE
+                else Option.map #2 (List.find (fn (n, _) => n = name)
+                                              (finalisers ()))
+            val _ = not (Option.isSome own) orelse
+                    null (#attrs attrblock) andalso
+                    null (#reserved attrblock) andalso
+                    null (#unknown attrblock) orelse
+                    raise ERR "finalise_suspended_thm"
+                      ("Give the attributes of " ^ name ^
+                       " where its proof started, not here")
             (* Save under the user name.  For FromStore this is the
                first time the name hits the DB; for FromDB (--fast or
                re-finalise) it's already there and we need rebind. *)
             val saved =
-                case src of
-                    FromStore =>
+                case (src, own) of
+                    (FromStore, SOME f) => f clean_th
+                  | (FromStore, NONE) =>
                       boolLib.save_thm_attrs loc (attrblock, clean_th)
-                  | FromDB =>
+                  | (FromDB, _) =>
                       HOLFlags.with_bflags [(Theory.allow_rebinds, true)]
                         (fn () =>
                             boolLib.save_thm_attrs loc (attrblock, clean_th)) ()
@@ -1619,6 +1708,8 @@ fun finalise_suspended_thm loc nm0 =
                       (RemoveSuspended {Thy = parent_thy, Name = name})
             (* Also clean up the resumption proofs for this theorem. *)
             val _ = record_resumption_delta (RemoveResumptions (parent_thy, name))
+            val _ = if Option.isSome own then set_finaliser name NONE
+                    else ()
           in
             saved
           end

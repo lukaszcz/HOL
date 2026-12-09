@@ -2037,6 +2037,7 @@ local
           Traverse.REDUCER {name=name,initial=Context
             {underlying=initial,assumptions=false},addcontext=add,apply=reduce}
         end
+        | omit_unconditional_failure reducer = reducer
       fun inequality t =
         if intSyntax.is_less t then SOME (intSyntax.dest_less t, true)
         else if intSyntax.is_leq t then SOME (intSyntax.dest_leq t, false)
@@ -2191,6 +2192,7 @@ local
             {underlying=initial,variables=SOME (Term.empty_tmset,[])},
             addcontext=add,apply=reduce}
         end
+        | omit_failed_search reducer = reducer
       fun guarded_arithmetic reduce =
         let
           val {name,rewrs,congs,ac,filter,dprocs,...} =

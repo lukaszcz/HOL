@@ -263,28 +263,21 @@ struct
      all suffixes survive. Read-only: no canonicalization is performed. *)
   fun rewrite_sources ss =
     let
-      (* Decode each successful deletion event once. The event was already
-         validated by simpLib.-*; its theory qualification must not depend
-         on a later ancestry change. *)
-      fun pattern key =
-          case String.fields (Lib.equal #".") key of
-              [_] => (NONE,key)
-            | [a,b] => if CharVector.all Char.isDigit b then (NONE,key)
-                       else (SOME a,b)
-            | [a,b,c] => (SOME a,b ^ "." ^ c)
-            | _ => raise ERR "rewrite_sources" "invalid deletion event"
-      fun tail key =
-          let val last = List.last (String.fields (Lib.equal #".") key)
+      fun tail (_,base) =
+          let val last = List.last (String.fields (Lib.equal #".") base)
           in if size last > 0 andalso CharVector.all Char.isDigit last
              then SOME last else NONE end
       fun sources [] _ _ = []
-        | sources (simpLib.DELETE_EVENT names :: rest) deleted suffixes =
-            sources rest (map pattern names @ deleted)
-              (List.mapPartial tail names @ suffixes)
-        | sources (simpLib.ADDWEAKENER _ :: rest) deleted suffixes =
-            sources rest deleted suffixes
-        | sources (simpLib.ADDFRAG frag :: rest) deleted suffixes =
+        | sources (simpLib.RULE_EXCLUSIONS exclusions :: rest)
+                  deleted suffixes =
+            let val patterns = map #pattern exclusions
+            in sources rest (patterns @ deleted)
+                 (List.mapPartial tail patterns @ suffixes)
+            end
+        | sources (simpLib.FRAGMENT {fragment=frag,...} :: rest)
+                  deleted suffixes =
             let
+              val matches = simpLib.prepare_entry_name_match deleted
               fun source (rank,(name,th)) =
                   let
                     fun active suffix = null deleted orelse
@@ -292,8 +285,7 @@ struct
                           val (thypart,base) = case name of
                               NONE => (NONE,"<anonymous>")
                             | SOME {Thy,Name} => (SOME Thy,Name ^ suffix)
-                        in not (simpCommon.entry_name_match
-                                  (thypart,"rewrite:" ^ base) deleted) end
+                        in not (matches thypart ("rewrite:" ^ base)) end
                     (* Named entries ALWAYS have a generated suffix. Only
                        a prefix covering every child can remove the source
                        before canonicalization. In particular, the accepted
@@ -316,6 +308,7 @@ struct
                 (List.tabulate (length rewrs,Lib.I),rewrs)
             in (frag,List.mapPartial source numbered) ::
                sources rest deleted suffixes end
+        | sources (_ :: rest) deleted suffixes = sources rest deleted suffixes
       (* dest_simpset lists oldest first; walk newest first so each
          addition sees only the deletions made after it *)
     in sources (rev (#history (simpLib.dest_simpset ss))) [] [] end
