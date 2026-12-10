@@ -22365,16 +22365,46 @@ end
 val datatype_normalize_test_replay =
   datatype_normalize_replay Z3_ProofReplay.replay_root_for_test
 
-fun z3_rewrite_datatype_normalize_success () =
+fun check_datatype_normalize_replay label target =
 let
-  val target = datatype_normalize_target
   val theorem = datatype_normalize_test_replay target
 in
-  assert (Thm.concl theorem ~~ target andalso List.null (Thm.hyp theorem),
-    "Z3 datatype-normalize rewrite did not prove its target");
-  check_oracle_tags "Z3 datatype-normalize rewrite" theorem;
-  assert (profile_call_count "rewrite(21a)(datatype-normalize)_OK" > 0,
-    "Z3 datatype-normalize rewrite was proved by another rung")
+  assert_concl_alpha (label, theorem, target);
+  assert_no_hyps (label, theorem);
+  check_oracle_tags label theorem
+end
+
+fun z3_rewrite_datatype_normalize_success () =
+let
+  val label = "Z3 datatype-normalize rewrite"
+  fun check target =
+    (check_datatype_normalize_replay label target;
+     assert (profile_call_count "rewrite(21a)(datatype-normalize)_OK" > 0,
+       label ^ " was proved by another rung"))
+  val two_sided = boolSyntax.mk_eq (boolSyntax.lhs datatype_normalize_target,
+    ``(f:bool -> bool)
+        (case SmtTriC (p \/ 0 = (z:int) \/ y = (x:int)) of
+           SmtTriA => F | SmtTriB _ => F | SmtTriC v => v)``)
+in
+  check datatype_normalize_target;
+  check two_sided;
+  assert (profile_call_count "rewrite(21a)(skeleton-first)" = 0,
+    label ^ " tried original congruence after rewriting both sides")
+end
+
+fun z3_rewrite_datatype_normalize_symmetry () =
+let
+  val label = "Z3 datatype-normalize equality symmetry"
+  val target =
+    ``((case SmtTriC p of
+          SmtTriA => F | SmtTriB _ => F | SmtTriC v => v) = q) <=> (q = p)``
+in
+  check_datatype_normalize_replay label target;
+  assert (profile_call_count "rewrite(21a)(datatype-normalize)_OK" = 1,
+    label ^ ": did not prove the rewrite in datatype normalization");
+  assert (profile_call_count "rewrite(21a)(skeleton-first)" = 0 andalso
+          profile_call_count "rewrite(1)(conj/disj)" = 1,
+    label ^ ": replay entered skeleton congruence or the rewrite ladder again")
 end
 
 (* The redex may be on either side: the same equation with its sides swapped
@@ -43380,6 +43410,8 @@ let
       cpc_quant_miniscope_or_replay_success),
     ("z3_rewrite_datatype_normalize_success",
       z3_rewrite_datatype_normalize_success),
+    ("z3_rewrite_datatype_normalize_symmetry",
+      z3_rewrite_datatype_normalize_symmetry),
     ("z3_rewrite_datatype_normalize_one_sided",
       z3_rewrite_datatype_normalize_one_sided),
     ("z3_rewrite_datatype_normalize_declines",
