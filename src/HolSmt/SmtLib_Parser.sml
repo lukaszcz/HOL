@@ -4916,6 +4916,14 @@ local
                val arg_sorts = List.map checked_sort args
                val _ = check_array_builtin arg_sorts
                val _ = check_surface_builtin ()
+               fun set_index set_arg index_arg =
+                 let val index = checked_term index_arg in
+                   if #solver context = SOME "Z3" then
+                     coerce_arg_to_expected
+                       (pred_setSyntax.dest_set_type (checked_sort set_arg))
+                       index
+                   else index
+                 end
                (* Z3 also lexes a leading minus as part of a numeric atom.
                   Use the logic's ordinary numeral and unary-minus overloads
                   so signed literals have the same sort as their magnitudes. *)
@@ -4937,20 +4945,24 @@ local
                       if is_set_surface (checked_surface_sort set_tm) andalso
                          #solver context <> SOME "cvc5" then
                         pred_setSyntax.mk_in
-                          (checked_term element, checked_term set_tm)
+                          (set_index set_tm element, checked_term set_tm)
                       else
                         read_builtin tmdict name [] arg_terms
-                  | ("store", [set_tm, element, value]) =>
-                      if is_set_surface (checked_surface_sort set_tm) andalso
-                         #solver context <> SOME "cvc5" andalso
-                         Term.aconv (checked_term value) boolSyntax.T then
-                        pred_setSyntax.mk_insert
-                          (checked_term element, checked_term set_tm)
-                      else if is_set_surface (checked_surface_sort set_tm) andalso
-                              #solver context <> SOME "cvc5" andalso
-                              Term.aconv (checked_term value) boolSyntax.F then
-                        pred_setSyntax.mk_delete
-                          (checked_term set_tm, checked_term element)
+                  | ("store", [set_arg, index_arg, value_arg]) =>
+                      if is_set_surface (checked_surface_sort set_arg) andalso
+                         #solver context <> SOME "cvc5" then
+                        let
+                          val set = checked_term set_arg
+                          val index = set_index set_arg index_arg
+                          val value = checked_term value_arg
+                        in
+                          if Term.aconv value boolSyntax.T then
+                            pred_setSyntax.mk_insert (index, set)
+                          else if Term.aconv value boolSyntax.F then
+                            pred_setSyntax.mk_delete (set, index)
+                          else
+                            read_builtin tmdict name [] [set, index, value]
+                        end
                       else
                         read_builtin tmdict name [] arg_terms
                   | _ => parse_builtin ())
