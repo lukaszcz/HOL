@@ -3917,6 +3917,54 @@ fun smtlib_elaborated_selector_surface_sort_diagnostic () =
       "elaborated selector surface-sort diagnostic changed: " ^
       Feedback.message_of holerr)
 
+fun smtlib_elaborated_selector_array_surface_success () =
+let
+  val options = {dict_logic = NONE, solver = SOME "Z3",
+    elaborate_datatypes = true}
+  fun read body =
+    typecheck_smtlib_text_with_options options ("(set-logic ALL)\n" ^ body)
+  val nested =
+    "(declare-datatypes ((LeftBox 0) (RightBox 0))\n\
+    \ (((left (rightOf RightBox)))\n\
+    \  ((stop) (right (leftOf LeftBox)\n\
+    \               (nestedOf (Array Int (Array Int Bool)))\n\
+    \               (flatOf (-> Int Int Bool))))))\n\
+    \(declare-const r RightBox)\n"
+  fun indexed callback =
+    "(seq.nth (seq.mapi " ^ callback ^ " 0 (seq.unit 2)) 0)"
+  val assertions = [
+    "(select (field b) 1)",
+    "(seq.nth (seq.map (field b) (seq.unit 1)) 0)",
+    "(select (seq.nth (seq.map (nestedOf r) (seq.unit 1)) 0) 2)",
+    indexed "(flatOf r)",
+    indexed "(select (paramOf p) 1)",
+    indexed "(select (paramOf (param callbacks)) 1)",
+    "(match (param callbacks) (((param f) " ^ indexed "(select f 1)" ^ ")))",
+    "(select (select ((as const (Array Int (Array Int Bool))) " ^
+    "(field b)) 0) 1)"
+  ]
+  fun assertion body = "(assert " ^ body ^ ")\n"
+  val state = read
+    ("(declare-datatype SelectBox ((box (field (Array Int Bool)))))\n\
+     \(declare-const b SelectBox)\n\
+     \(declare-datatype ParamBox (par (A) ((param (paramOf A)))))\n\
+     \(declare-const p (ParamBox (Array Int (-> Int Int Bool))))\n\
+     \(declare-const callbacks (Array Int (-> Int Int Bool)))\n" ^
+     nested ^ String.concat (List.map assertion assertions))
+in
+  assert (List.length (#assertions state) = List.length assertions andalso
+    List.all (term_has_subterm TypeBase.is_case) (#assertions state),
+    "array selectors should elaborate to HOL datatype case expressions");
+  expect_hol_error_contains "nested selector used as a flat callback"
+    "seq.mapi callback sort mismatch" (fn () => ignore (read
+      (nested ^ assertion (indexed "(nestedOf r)"))));
+  expect_hol_error_contains "constant array with a forged flat callback"
+    "constant array payload has the wrong range sort" (fn () =>
+      ignore (read (nested ^ assertion (indexed
+        ("(select ((as const (Array Int (-> Int Int Bool))) " ^
+         "(nestedOf r)) 0)")))))
+end
+
 fun parse_file_echo_success () =
 let
   val assertions =
@@ -43389,6 +43437,8 @@ let
       smtlib_datatype_elaboration_wellfounded_diagnostic),
     ("smtlib_elaborated_selector_surface_sort_diagnostic",
       smtlib_elaborated_selector_surface_sort_diagnostic),
+    ("smtlib_elaborated_selector_array_surface_success",
+      smtlib_elaborated_selector_array_surface_success),
     ("parse_file_echo_success", parse_file_echo_success),
     ("parse_file_push_pop_assertion_scoping",
       parse_file_push_pop_assertion_scoping),

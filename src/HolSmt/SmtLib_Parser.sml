@@ -128,21 +128,14 @@ struct
 
   type datatype_constructor_entry = {
     smt_name : string,
-    hol_name : string,
-    term : Term.term
-  }
-
-  type datatype_selector_entry = {
-    smt_name : string,
-    constructor : string,
-    domain : Type.hol_type,
-    range : Type.hol_type
+    term : Term.term,
+    params : (string * Type.hol_type) list,
+    fields : (string * sort_ast located) list
   }
 
   type datatype_elaboration_result = {
     types : datatype_type_entry list,
     constructors : datatype_constructor_entry list,
-    selectors : datatype_selector_entry list,
     mk_selector_case : {
       selector : string,
       constructor : string,
@@ -3477,6 +3470,7 @@ local
 
   datatype signature_origin =
     DeclaredSymbol | LocalBinding | PlaceholderConstructor
+    | ElaboratedSelector
 
   datatype application_form =
     MapApplication | LocalApplication | GroupedSelect
@@ -4180,6 +4174,14 @@ local
     else
       SmtLib_Theories.decline ("<" ^ name ^ ">") "wrong number of arguments"
 
+  fun instantiate_application origin tm domain args =
+    let val app = list_mk_comb_coerce_int_to_real tm domain args
+    in
+      case origin of
+        ElaboratedSelector => Term.beta_conv app
+      | _ => app
+    end
+
   fun add_value_signature_with_surface name domain domain_surface range
       range_surface (tmdict, sigdict) =
     let
@@ -4416,7 +4418,7 @@ local
     end
 
   and instantiate_signature context arg_sorts arg_surface
-      ({tm, domain, domain_surface, range, range_surface, ...}
+      ({tm, domain, domain_surface, range, range_surface, origin}
          : function_signature) =
     let
       val _ = ListPair.allEq
@@ -4447,7 +4449,7 @@ local
         end
       val subst = List.foldl match_one [] (ListPair.zip (domain, arg_sorts))
     in
-      SOME {tm = Term.inst subst tm,
+      SOME {tm = Term.inst subst tm, origin = origin,
         domain = List.map (Type.type_subst subst) domain,
         domain_surface = List.map
           (instantiate_surface_sort_with surface_subst subst) domain_surface,
@@ -4589,9 +4591,9 @@ local
         end
     in
       case exact of
-        SOME {tm, domain, range, range_surface, ...} =>
+        SOME {tm, domain, range, range_surface, origin, ...} =>
           CheckedTerm {
-            term = list_mk_comb_coerce_int_to_real tm domain arg_terms,
+            term = instantiate_application origin tm domain arg_terms,
             sort = range,
             surface_sort = range_surface
           }
@@ -5176,18 +5178,21 @@ local
       constructor_pattern_with_names ctor names
     end
 
-  and constructor_for_pattern context loc sigdict scrutinee_sort constructors
+  and constructor_for_pattern context loc sigdict scrutinee constructors
       smt_name =
     let
+      val scrutinee_sort = checked_sort scrutinee
       fun instantiate
-          ({tm, domain, domain_surface, range, origin, ...}:
+          ({tm, domain, domain_surface, range, range_surface, origin}:
             function_signature) =
         let
           val subst = Type.match_type range scrutinee_sort
           val tm = Term.inst subst tm
           val domain = List.map (Type.type_subst subst) domain
-          val domain_surface =
-            List.map (instantiate_surface_sort subst) domain_surface
+          val bindings = surface_bindings (#solver context = SOME "Z3")
+            (range_surface, checked_surface_sort scrutinee)
+          val domain_surface = List.map
+            (instantiate_surface_sort_with bindings subst) domain_surface
           val hol_name = const_name tm
         in
           case Redblackmap.peek (constructors, hol_name) of
@@ -5284,7 +5289,7 @@ local
           val _ = reject_duplicate_pattern_binders context pattern_loc binders
           val {hol_name, constructor, domain, domain_surface, ...} =
             constructor_for_pattern context (loc_of ctor_name) sigdict
-              scrutinee_sort constructors_by_name ctor_s
+              scrutinee_checked constructors_by_name ctor_s
           val _ =
             if List.length binders = List.length domain then ()
             else
@@ -5331,7 +5336,7 @@ local
              | MatchPatternAtom name =>
                  (case Lib.total
                     (constructor_for_pattern context (loc_of name) sigdict
-                      scrutinee_sort constructors_by_name)
+                      scrutinee_checked constructors_by_name)
                     (located_string_node name) of
                     SOME {constructor, domain = [], hol_name, ...} =>
                       let
@@ -5609,11 +5614,13 @@ local
                   fun resolve signature_ =
                     case instantiate_signature context selected_sorts elements
                         signature_ of
-                      SOME {tm, domain_surface, range_surface, ...} =>
+                      SOME {tm, domain, domain_surface, range_surface,
+                            origin, ...} =>
                         if ListPair.allEq exact (domain_surface, elements)
                            andalso result_matches range_surface then
                           SOME
-                            (Term.list_mk_comb (tm, selections), range_surface)
+                            (instantiate_application origin tm domain
+                               selections, range_surface)
                         else NONE
                     | NONE => NONE
                 in
@@ -6279,10 +6286,8 @@ local
 
   fun add_datatype_params params tydict =
     List.foldl
-      (fn (param, tydict) =>
+      (fn ((pname, ty), tydict) =>
         let
-          val pname = located_string_node param
-          val ty = Type.mk_vartype ("'" ^ pname)
           fun parsefn token indices args =
             if List.null indices andalso List.null args then ty
             else SmtLib_Theories.decline ("<" ^ pname ^ ">") "wrong number of arguments"
@@ -6290,6 +6295,23 @@ local
           Library.extend_dict ((pname, parsefn), tydict)
         end)
       tydict params
+
+  fun polymorphic_datatype_surface params surface =
+    let val recurse = polymorphic_datatype_surface params in
+      case surface of
+        RigidSort ty =>
+          if List.exists (same_sort ty) params then PolySort ty else surface
+      | ConstructorSort (ty, args) =>
+          ConstructorSort (ty, List.map recurse args)
+      | MapSort (rank, domain, range) =>
+          MapSort (rank, recurse domain, recurse range)
+      | ArraySort (index, element) => ArraySort (recurse index, recurse element)
+      | PolySort _ => surface
+    end
+
+  fun datatype_surface ty params =
+    if List.null params then RigidSort ty
+    else ConstructorSort (ty, List.map PolySort params)
 
   fun typecheck_datatype_body context datatype_name decl
       (tydict, tmdict, sigdict) =
@@ -6310,21 +6332,6 @@ local
               val param_tys =
                 case node_of decl of
                   DatatypeDecl (params, _) => List.map param_type params
-              fun polymorphic_surface surface_sort =
-                case surface_sort of
-                  RigidSort ty =>
-                    if List.exists (fn param => same_sort param ty) param_tys then
-                      PolySort ty
-                    else RigidSort ty
-                | ConstructorSort (ty, args) =>
-                    ConstructorSort (ty, List.map polymorphic_surface args)
-                | MapSort (rank, domain, range) =>
-                    MapSort (rank, polymorphic_surface domain,
-                      polymorphic_surface range)
-                | ArraySort (index, element) =>
-                    ArraySort (polymorphic_surface index,
-                      polymorphic_surface element)
-                | PolySort ty => PolySort ty
               fun selector_info selector =
                 case node_of selector of
                   DatatypeSelector (selector_name, selector_sort) =>
@@ -6333,14 +6340,12 @@ local
                         typecheck_sort_and_surface context tydict selector_sort
                     in
                       (located_string_node selector_name, selector_ty,
-                       polymorphic_surface selector_surface)
+                       polymorphic_datatype_surface param_tys selector_surface)
                     end
               val selectors = List.map selector_info selectors
               val arg_tys = List.map #2 selectors
               val arg_surface = List.map #3 selectors
-              val datatype_surface =
-                if List.null param_tys then RigidSort datatype_ty
-                else ConstructorSort (datatype_ty, List.map PolySort param_tys)
+              val datatype_surface = datatype_surface datatype_ty param_tys
               val ctor_tm = Term.mk_var (ctor_name_s,
                 boolSyntax.list_mk_fun (arg_tys, datatype_ty))
               val (tmdict, sigdict) =
@@ -6389,7 +6394,9 @@ local
       case node_of decl of
         DatatypeDecl (params, constructors) =>
           let
-            val constructor_tydict = add_datatype_params params tydict
+            val constructor_tydict = add_datatype_params
+              (List.map (fn param => (located_string_node param,
+                param_type param)) params) tydict
             val shadowed_names = List.map located_string_node params
             val (tmdict, sigdict) =
               with_shadowed_surface_aliases shadowed_names (fn () =>
@@ -6424,36 +6431,43 @@ local
     Library.extend_dict
       ((smt_name, real_datatype_sort_parsefn smt_name hol_type), tydict)
 
-  fun add_real_datatype_constructor
-      ({smt_name, term, ...}: datatype_constructor_entry,
-       (tmdict, sigdict)) =
+  fun add_real_datatype_selector mk_selector_case constructor domain
+      domain_surface ((smt_name, range, range_surface), (tmdict, sigdict)) =
     let
-      val (domain, range) = boolSyntax.strip_fun (Term.type_of term)
-    in
-      add_value_term_signature_with_surface smt_name term domain
-        (List.map PolySort domain) range (PolySort range) (tmdict, sigdict)
-    end
-
-  fun add_real_datatype_selector mk_selector_case
-      ({smt_name, constructor, domain, range}: datatype_selector_entry,
-       tmdict) =
-    let
+      fun build arg = mk_selector_case {
+        selector = smt_name, constructor = constructor, scrutinee = arg}
       fun parsefn token indices args =
         case (indices, args) of
           ([], [arg]) =>
-            let
-              val _ = Type.match_type domain (Term.type_of arg)
-            in
-              mk_selector_case {
-                selector = smt_name,
-                constructor = constructor,
-                scrutinee = arg
-              }
-            end
+            (ignore (Type.match_type domain (Term.type_of arg)); build arg)
         | _ => SmtLib_Theories.decline ("<" ^ smt_name ^ ">")
             "one datatype selector argument expected"
+      val x = Term.mk_var ("scrutinee", domain)
+      val sigdict = add_signature smt_name
+        {tm = Term.mk_abs (x, build x), domain = [domain],
+         domain_surface = [domain_surface], range = range,
+         range_surface = range_surface, origin = ElaboratedSelector} sigdict
     in
-      Library.extend_dict ((smt_name, parsefn), tmdict)
+      (Library.extend_dict ((smt_name, parsefn), tmdict), sigdict)
+    end
+
+  fun add_real_datatype_constructor context tydict mk_selector_case
+      ({smt_name, term, params, fields}: datatype_constructor_entry, dicts) =
+    let
+      val (arg_types, range) = boolSyntax.strip_fun (Term.type_of term)
+      val param_tys = List.map #2 params
+      val range_surface = datatype_surface range param_tys
+      val field_tydict = add_datatype_params params tydict
+      fun field ((name, sort), ty) =
+        (name, ty, polymorphic_datatype_surface param_tys
+          (#2 (typecheck_sort_and_surface context field_tydict sort)))
+      val fields = with_shadowed_surface_aliases (List.map #1 params)
+        (fn () => ListPair.mapEq field (fields, arg_types))
+      val dicts = add_value_term_signature_with_surface smt_name term arg_types
+        (List.map #3 fields) range range_surface dicts
+    in
+      List.foldl (add_real_datatype_selector mk_selector_case smt_name
+        range range_surface) dicts fields
     end
 
   fun add_real_datatype_tester mk_tester_case tmdict =
@@ -6474,18 +6488,15 @@ local
       Library.extend_dict (("is", parsefn), tmdict)
     end
 
-  fun install_real_datatype_elaboration
-      ({types, constructors, selectors, mk_selector_case, mk_tester_case}:
+  fun install_real_datatype_elaboration context
+      ({types, constructors, mk_selector_case, mk_tester_case}:
          datatype_elaboration_result)
       (tydict, tmdict, sigdict) =
     let
       val tydict = List.foldl add_real_datatype_type tydict types
-      val (tmdict, sigdict) =
-        List.foldl add_real_datatype_constructor
-          (tmdict, sigdict) constructors
-      val tmdict =
-        List.foldl (add_real_datatype_selector mk_selector_case)
-          tmdict selectors
+      val (tmdict, sigdict) = List.foldl
+        (add_real_datatype_constructor context tydict mk_selector_case)
+        (tmdict, sigdict) constructors
       val tmdict = add_real_datatype_tester mk_tester_case tmdict
     in
       (tydict, tmdict, sigdict)
@@ -6577,7 +6588,7 @@ local
     in
       case result of
         SOME elaboration =>
-          install_real_datatype_elaboration elaboration
+          install_real_datatype_elaboration context elaboration
             (tydict, tmdict, sigdict)
       | NONE =>
           typecheck_datatype_body context name decl (tydict, tmdict, sigdict)
@@ -6638,7 +6649,8 @@ local
                             "empty declare-datatypes command"))
           val result = #define_datatypes hooks (bindings, decls)
         in
-          install_real_datatype_elaboration result (tydict, tmdict, sigdict)
+          install_real_datatype_elaboration context result
+            (tydict, tmdict, sigdict)
         end
       else
         ListPair.foldl add_one (tydict, tmdict, sigdict) (infos, decls)
