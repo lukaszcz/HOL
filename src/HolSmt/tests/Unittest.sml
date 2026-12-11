@@ -22352,15 +22352,17 @@ val datatype_normalize_target =
          SmtTriA => F | SmtTriB _ => F | SmtTriC v => v) <=>
     f (p \/ 0 = z \/ y = x)``
 
-fun datatype_normalize_replay replay target =
+fun replay_profiled_z3_rewrite version replay target =
 let
-  val initial = Z3_Proof.empty_proof "4.15.3"
+  val initial = Z3_Proof.empty_proof version
   val steps = Redblackmap.insert
     (Z3_Proof.proof_steps initial, 0, Z3_Proof.REWRITE target)
   val _ = Profile.reset_all ()
 in
   replay (Z3_Proof.update_proof_steps initial steps)
 end
+
+val datatype_normalize_replay = replay_profiled_z3_rewrite "4.15.3"
 
 val datatype_normalize_test_replay =
   datatype_normalize_replay Z3_ProofReplay.replay_root_for_test
@@ -23323,32 +23325,24 @@ let
       [skeleton_b; skeleton_a]``
   fun word_atom variable =
     Term.subst [x |-> variable] word_atom_template
-  fun replay target =
+  fun replay name target =
     let
-      val initial = Z3_Proof.empty_proof "4.11.2"
-      val steps = Redblackmap.insert
-        (Z3_Proof.proof_steps initial, 0, Z3_Proof.REWRITE target)
-    in
-      Z3_ProofReplay.replay_root_for_test
-        (Z3_Proof.update_proof_steps initial steps)
-    end
-  fun check name expected_skeleton (left, right) =
-    let
-      val target = boolSyntax.mk_eq (left, right)
-      val () = Profile.reset_all ()
-      val theorem = replay target
+      val theorem = replay_profiled_z3_rewrite "4.11.2"
+        Z3_ProofReplay.replay_root_for_test target
     in
       assert_no_hyps (name, theorem);
       assert_concl_alpha (name, theorem, target);
-      check_oracle_tags name theorem;
+      check_oracle_tags name theorem
+    end
+  fun check name expected_skeleton (left, right) =
+    (replay name (boolSyntax.mk_eq (left, right));
       assert (profile_call_count skeleton = expected_skeleton,
         name ^ " consumed " ^ Int.toString (profile_call_count skeleton) ^
         " skeleton residues, expected " ^ Int.toString expected_skeleton);
       assert (profile_call_count word_rung = 1,
         name ^ " did not consume exactly one word residue");
       assert (profile_call_count seq_rung = 1,
-        name ^ " did not consume exactly one Sequence residue")
-    end
+        name ^ " did not consume exactly one Sequence residue"))
   val left_conj = boolSyntax.mk_conj (word_atom x, seq_atom)
   val right_conj = boolSyntax.mk_conj (boolSyntax.T, boolSyntax.T)
   val wide_guards = List.tabulate (12, fn i =>
@@ -23385,7 +23379,23 @@ in
     (boolSyntax.mk_eq (word_atom x, false_seq_atom),
      boolSyntax.mk_eq (boolSyntax.T, boolSyntax.F));
   check "rewrite skeleton forall" 2 (forall_left, forall_right);
-  check "rewrite skeleton exists" 2 (exists_left, exists_right)
+  check "rewrite skeleton exists" 2 (exists_left, exists_right);
+  replay "rewrite quantified conjunct before arrays"
+    ``((!x:num. p x /\ (~q x ==> r x)) /\ a) <=>
+      ((!x:num. (q x \/ r x) /\ p x) /\ a)``;
+  assert (profile_call_count "rewrite(10)(array-set)" = 0 andalso
+      profile_call_count "rewrite(25b)(deferred-array-set)" = 0,
+    "quantified rewrite invoked Array replay");
+  replay "rewrite set extensionality under implication"
+    ``((!i:num. i IN s <=> i IN t) ==> s = t) <=>
+      ((!i:num. i IN s <=> i IN t) ==> T)``;
+  assert (profile_call_count "rewrite(10)(array-set)_OK" = 1,
+    "unquantified Set extensionality did not reach Array first");
+  replay "rewrite set extensionality under a binder"
+    ``(!s:num set. ((!i:num. i IN s <=> i IN t) ==> s = t)) <=>
+      (!s:num set. ((!i:num. i IN s <=> i IN t) ==> T))``;
+  assert (profile_call_count "rewrite(25b)(deferred-array-set)_OK" = 1,
+    "quantified Set extensionality did not reach deferred Array replay")
 end
 
 fun z3_rewrite_skeleton_congruence_boundaries () =
