@@ -5979,6 +5979,26 @@ in
     "arithmetic/array signature assertion did not parse as Bool")
 end
 
+fun smtlib_z3_array_store_coercion_success () =
+let
+  val options = {dict_logic = NONE, solver = SOME "Z3",
+    elaborate_datatypes = false}
+  val state = typecheck_smtlib_text_with_options options
+    ("(set-logic ALL)\n" ^
+     "(declare-const a (Array Real Real))\n" ^
+     "(declare-const i Int)\n" ^
+     "(declare-const v Int)\n" ^
+     "(assert (= (store a i v) (store a (to_real i) (to_real v))))\n")
+in
+  case #assertions state of
+    [tm] =>
+      let val (actual, expected) = boolSyntax.dest_eq tm in
+        assert (Term.aconv actual expected,
+          "Z3 Array store did not coerce its Int index and value to Real")
+      end
+  | _ => die "Z3 Array store script did not produce one assertion"
+end
+
 fun smtlib_bitvector_parse_signatures_success () =
 let
   val assertions =
@@ -43251,6 +43271,8 @@ let
       smtlib_first_order_dictionary_guard),
     ("smtlib_arith_array_parse_signatures_success",
       smtlib_arith_array_parse_signatures_success),
+    ("smtlib_z3_array_store_coercion_success",
+      smtlib_z3_array_store_coercion_success),
     ("smtlib_bitvector_parse_signatures_success",
       smtlib_bitvector_parse_signatures_success),
     ("smtlib_floatingpoint_parse_signatures_success",

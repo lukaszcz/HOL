@@ -4951,6 +4951,20 @@ local
                               Term.aconv (checked_term value) boolSyntax.F then
                         pred_setSyntax.mk_delete
                           (checked_term set_tm, checked_term element)
+                      else if #solver context = SOME "Z3" andalso
+                              not (is_set_surface
+                                (checked_surface_sort set_tm)) then
+                        let
+                          val (index_ty, value_ty) =
+                            Type.dom_rng (checked_sort set_tm)
+                        in
+                          read_builtin tmdict name []
+                            [checked_term set_tm,
+                             coerce_arg_to_expected index_ty
+                               (checked_term element),
+                             coerce_arg_to_expected value_ty
+                               (checked_term value)]
+                        end
                       else
                         read_builtin tmdict name [] arg_terms
                   | _ => parse_builtin ())
