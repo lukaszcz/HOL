@@ -3970,7 +3970,14 @@ in
     "constant array payload has the wrong range sort" (fn () =>
       ignore (read (nested ^ assertion (indexed
         ("(select ((as const (Array Int (-> Int Int Bool))) " ^
-         "(nestedOf r)) 0)")))))
+         "(nestedOf r)) 0)")))));
+  expect_hol_error_contains "sequence selector with a forged flat callback"
+    "seq.map callback sort mismatch" (fn () => ignore (read
+      ("(declare-datatype SeqBox ((seqBox " ^
+       "(seqOf (Seq (Array Int (Array Int Bool)))))))\n" ^
+       "(declare-const s SeqBox)\n" ^
+       assertion (indexed
+         "(seq.nth (seq.map (lambda ((x (-> Int Int Bool))) x) (seqOf s)) 0)"))))
 end
 
 fun parse_file_echo_success () =
@@ -6690,14 +6697,25 @@ in
           assert (Term.aconv actual expected, left ^ " changed meaning")
         end
       val ranked = "(declare-fun g (Int) Bool)\n"
+      val ascription_mismatch = "qualified identifier sort ascription mismatch"
     in
       same_application array "(let ((b a)) ((as b Bool) 1))" "(select a 1)";
       same_application array "(let ((const a)) ((as const Bool) 1))"
         "(select a 1)";
+      same_application array "(select (as a (Array Int Bool)) 1)" "(select a 1)";
+      reject ascription_mismatch array "(select (as a (Set Int)) 1)";
+      reject ascription_mismatch array "(select (as a (-> Int Bool)) 1)";
+      reject ascription_mismatch "(declare-const a (-> Int Bool))\n"
+        "(select (as a (Array Int Bool)) 1)";
+      reject ascription_mismatch ""
+        ("(let ((f (lambda ((i Int)) (lambda ((x Int)) true)))) " ^
+         "(= (seq.mapi (as f (-> Int Int Bool)) 0 (seq.unit 1)) (seq.unit true)))");
       same_application ranked "((as g Bool) 1)" "(g 1)";
       let
         val set = "(declare-const s (Set Int))\n"
       in
+        same_application set "(select (as s (Set Int)) 1)" "(select s 1)";
+        reject ascription_mismatch set "(select (as s (Array Int Bool)) 1)";
         same_application set "(let ((b s)) (b 1))" "(select s 1)";
         same_application "(declare-const s (Array Int (Set Int)))\n"
           "(let ((b s)) (b 0 1))" "(select (select s 0) 1)";

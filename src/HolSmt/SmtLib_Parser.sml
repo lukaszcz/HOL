@@ -3581,13 +3581,14 @@ local
         Type.compare (right_ty, smtstr_ty) = EQUAL
     | _ => false
 
-  fun surface_sort_matches {z3, string_alias} left right =
+  fun surface_sort_matches {ranked, array_alias, string_alias} left right =
     let
       fun pairs (d, r) (d', r') =
         matches (d, d') andalso matches (r, r')
       and matches (expected, actual) =
         (string_alias andalso string_seq_unicode_alias expected actual) orelse
-        (case (z3_array_surface z3 expected, z3_array_surface z3 actual) of
+        (case (z3_array_surface array_alias expected,
+               z3_array_surface array_alias actual) of
            (PolySort _, _) => true
          | (RigidSort expected_ty, RigidSort actual_ty) =>
              same_sort expected_ty actual_ty orelse
@@ -3597,7 +3598,7 @@ local
              Lib.can (Type.match_type expected_ty) actual_ty andalso
              ListPair.allEq matches (expected_args, actual_args)
          | (MapSort (k, d, r), MapSort (k', d', r')) =>
-             (not z3 orelse k = k') andalso pairs (d, r) (d', r')
+             (not ranked orelse k = k') andalso pairs (d, r) (d', r')
          | (ArraySort left, ArraySort right) => pairs left right
          | _ => false)
     in
@@ -3605,12 +3606,16 @@ local
     end
 
   fun surface_sort_compatible (context : typecheck_context) =
-    surface_sort_matches {z3 = #solver context = SOME "Z3", string_alias = false}
+    let val z3 = #solver context = SOME "Z3" in
+      surface_sort_matches
+        {ranked = z3, array_alias = z3, string_alias = false}
+    end
 
   fun dialect_sorts_equivalent (context : typecheck_context) left right =
     let
       val z3 = #solver context = SOME "Z3"
-      val matches = surface_sort_matches {z3 = z3, string_alias = z3}
+      val matches = surface_sort_matches
+        {ranked = z3, array_alias = z3, string_alias = z3}
     in
       (not z3 andalso string_seq_unicode_alias left right) orelse
       matches left right orelse matches right left
@@ -5927,6 +5932,23 @@ local
               in
                 result
               end
+      fun ascribe term sort =
+        let
+          val checked = check term
+          val (expected, expected_surface) =
+            typecheck_sort_and_surface context tydict sort
+        in
+          if checked_sort checked = expected andalso
+             surface_sort_matches
+               {ranked = z3, array_alias = false, string_alias = false}
+               expected_surface (checked_surface_sort checked) then
+            checked_term_with_surface_sort expected_surface
+              (checked_term checked)
+          else
+            type_error "typecheck_term" context (loc_of term_ast)
+              (SOME expected) (SOME (checked_sort checked))
+              "qualified identifier sort ascription mismatch"
+        end
     in
       case node_of term_ast of
         TermIdentifier "seq.empty" =>
@@ -6005,40 +6027,8 @@ local
           else if name = "bag.empty" andalso not (shadowed name) andalso
                   cvc5_or_neutral () then
             as_cvc5_bag_empty sort
-          else
-          let
-            val checked = check ascribed
-            val (expected, expected_surface) =
-              typecheck_sort_and_surface context tydict sort
-            val _ =
-              if checked_sort checked = expected andalso
-                 surface_sort_compatible context expected_surface
-                   (checked_surface_sort checked) then ()
-              else
-                type_error "typecheck_term" context (loc_of term_ast)
-                  (SOME expected) (SOME (checked_sort checked))
-                  "qualified identifier sort ascription mismatch"
-          in
-            checked_term_with_surface_sort expected_surface
-              (checked_term checked)
-          end
-      | TermAscribed (term, sort) =>
-          let
-            val checked = check term
-            val (expected, expected_surface) =
-              typecheck_sort_and_surface context tydict sort
-            val _ =
-              if checked_sort checked = expected andalso
-                 surface_sort_compatible context expected_surface
-                   (checked_surface_sort checked) then ()
-              else
-                type_error "typecheck_term" context (loc_of term_ast)
-                  (SOME expected) (SOME (checked_sort checked))
-                  "qualified identifier sort ascription mismatch"
-          in
-            checked_term_with_surface_sort expected_surface
-              (checked_term checked)
-          end
+          else ascribe ascribed sort
+      | TermAscribed (term, sort) => ascribe term sort
       | TermLet (bindings, body) =>
           let
             val checked_bindings =
