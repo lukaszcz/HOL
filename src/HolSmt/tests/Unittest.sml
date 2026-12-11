@@ -22352,15 +22352,17 @@ val datatype_normalize_target =
          SmtTriA => F | SmtTriB _ => F | SmtTriC v => v) <=>
     f (p \/ 0 = z \/ y = x)``
 
-fun datatype_normalize_replay replay target =
+fun replay_profiled_z3_rewrite version replay target =
 let
-  val initial = Z3_Proof.empty_proof "4.15.3"
+  val initial = Z3_Proof.empty_proof version
   val steps = Redblackmap.insert
     (Z3_Proof.proof_steps initial, 0, Z3_Proof.REWRITE target)
   val _ = Profile.reset_all ()
 in
   replay (Z3_Proof.update_proof_steps initial steps)
 end
+
+val datatype_normalize_replay = replay_profiled_z3_rewrite "4.15.3"
 
 val datatype_normalize_test_replay =
   datatype_normalize_replay Z3_ProofReplay.replay_root_for_test
@@ -23325,12 +23327,8 @@ let
     Term.subst [x |-> variable] word_atom_template
   fun replay name target =
     let
-      val initial = Z3_Proof.empty_proof "4.11.2"
-      val steps = Redblackmap.insert
-        (Z3_Proof.proof_steps initial, 0, Z3_Proof.REWRITE target)
-      val () = Profile.reset_all ()
-      val theorem = Z3_ProofReplay.replay_root_for_test
-        (Z3_Proof.update_proof_steps initial steps)
+      val theorem = replay_profiled_z3_rewrite "4.11.2"
+        Z3_ProofReplay.replay_root_for_test target
     in
       assert_no_hyps (name, theorem);
       assert_concl_alpha (name, theorem, target);

@@ -7097,8 +7097,7 @@ local
       end
     fun deferred_array_rewrite () =
       if !deferred_array then
-        (deferred_array := false;
-         array_rewrite "rewrite(25b)(deferred-array-set)")
+        array_rewrite "rewrite(25b)(deferred-array-set)"
       else raise ERR "z3_rewrite" "Array replay was not deferred"
     fun skeleton_congruence () =
       let
@@ -7653,8 +7652,8 @@ local
                   (* Check quantified Boolean structure before Array
                      extensionality, keeping the complete Array fallback. *)
                   (if quantified_context () andalso
-                      SmtArrayProve.has_array_family t andalso
-                      not (SmtArrayProve.has_update_comb t)
+                      not (SmtArrayProve.has_update_comb t) andalso
+                      SmtArrayProve.has_array_family t
                    then (deferred_array := true;
                      raise ERR "z3_rewrite" "deferred Array replay")
                    else array_rewrite "rewrite(10)(array-set)")))))
