@@ -7063,6 +7063,7 @@ local
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
       ref (NONE : (thm * term) option)
+    val deferred_array = ref false
     val pre_bblast_skeleton_attempted = ref false
     val pre_bblast_state = ref (NONE : state option)
     fun retry_slot () =
@@ -7075,6 +7076,17 @@ local
       else attempts := !attempts @ [fragment]
     fun rewrite_profile fragment name prove input =
       (record_attempt fragment; profile name prove input)
+    fun array_rewrite name =
+      let
+        val thm = rewrite_profile "arrays/set" name SmtArrayProve.array_prove t
+      in
+        (state_cache_thm state thm, thm)
+      end
+    fun deferred_array_rewrite () =
+      if !deferred_array then
+        (deferred_array := false;
+         array_rewrite "rewrite(25b)(deferred-array-set)")
+      else raise ERR "z3_rewrite" "Array replay was not deferred"
     fun skeleton_congruence () =
       let
         fun same_head (left, right) =
@@ -7460,7 +7472,7 @@ local
       end
   in
     (* E1(a): kernel reflexivity decides the reflexive-equality fragment. *)
-    if l ~~ r then
+    (if l ~~ r then
       (state, Thm.REFL l)
     else
       case Lib.total rewrite_boolean_constant_schema t of
@@ -7622,16 +7634,18 @@ local
                    else raise ERR "z3_rewrite"
                      "no function-valued application congruence")
                   handle Feedback.HOL_ERR _ =>
-                    let
-                    (* E1(b): the budgeted array/set procedure covers selected
-                       beta, update, symbolic-index and extensional shapes and
-                       fails loudly outside them or at its D4 boundary. *)
-                    val thm = rewrite_profile "arrays/set"
-                      "rewrite(10)(array-set)"
-                      SmtArrayProve.array_prove t
-                  in
-                    (state_cache_thm state thm, thm)
-                  end))))
+                  (* Function-typed variables can admit Boolean logic to
+                     Array replay. Let the ordinary rewrite ladder check
+                     their logical structure before extensionality search. *)
+                  (if List.exists (fn is_op => is_op l andalso is_op r)
+                        [boolSyntax.is_neg, boolSyntax.is_conj,
+                         boolSyntax.is_disj, boolSyntax.is_imp,
+                         boolSyntax.is_forall, boolSyntax.is_exists] andalso
+                      SmtArrayProve.has_array_family t andalso
+                      not (SmtArrayProve.has_update_comb t)
+                   then (deferred_array := true;
+                     raise ERR "z3_rewrite" "deferred Array replay")
+                   else array_rewrite "rewrite(10)(array-set)")))))
         (fn () =>
     (* E1(c): theorem reuse is a redundant performance cache. *)
       (state, rewrite_profile "cached-checked-theorems"
@@ -7961,6 +7975,9 @@ local
          "rewrite(25a)(skeleton-congruence)" skeleton_congruence ())
     handle Feedback.HOL_ERR _ =>
 
+    deferred_array_rewrite ()
+    handle Feedback.HOL_ERR _ =>
+
     (* Proof-local terms have already reached the general unifier before the
        theory-specific procedures above.  The examples below document why
        that semantic path exists.
@@ -8037,9 +8054,10 @@ local
        retry word_arith_retry
          (fn theorem => (state_cache_thm state theorem, theorem))
          retry_proforma
-     end))
+     end)))
+    handle REWRITE_BOUNDARY error =>
+      (deferred_array_rewrite () handle Feedback.HOL_ERR _ => raise error)
   end
-  handle REWRITE_BOUNDARY error => raise error
 
   val z3_rewrite = z3_rewrite_in_step true
 

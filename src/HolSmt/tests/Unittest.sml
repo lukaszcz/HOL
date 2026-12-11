@@ -23323,32 +23323,28 @@ let
       [skeleton_b; skeleton_a]``
   fun word_atom variable =
     Term.subst [x |-> variable] word_atom_template
-  fun replay target =
+  fun replay name target =
     let
       val initial = Z3_Proof.empty_proof "4.11.2"
       val steps = Redblackmap.insert
         (Z3_Proof.proof_steps initial, 0, Z3_Proof.REWRITE target)
-    in
-      Z3_ProofReplay.replay_root_for_test
-        (Z3_Proof.update_proof_steps initial steps)
-    end
-  fun check name expected_skeleton (left, right) =
-    let
-      val target = boolSyntax.mk_eq (left, right)
       val () = Profile.reset_all ()
-      val theorem = replay target
+      val theorem = Z3_ProofReplay.replay_root_for_test
+        (Z3_Proof.update_proof_steps initial steps)
     in
       assert_no_hyps (name, theorem);
       assert_concl_alpha (name, theorem, target);
-      check_oracle_tags name theorem;
+      check_oracle_tags name theorem
+    end
+  fun check name expected_skeleton (left, right) =
+    (replay name (boolSyntax.mk_eq (left, right));
       assert (profile_call_count skeleton = expected_skeleton,
         name ^ " consumed " ^ Int.toString (profile_call_count skeleton) ^
         " skeleton residues, expected " ^ Int.toString expected_skeleton);
       assert (profile_call_count word_rung = 1,
         name ^ " did not consume exactly one word residue");
       assert (profile_call_count seq_rung = 1,
-        name ^ " did not consume exactly one Sequence residue")
-    end
+        name ^ " did not consume exactly one Sequence residue"))
   val left_conj = boolSyntax.mk_conj (word_atom x, seq_atom)
   val right_conj = boolSyntax.mk_conj (boolSyntax.T, boolSyntax.T)
   val wide_guards = List.tabulate (12, fn i =>
@@ -23385,7 +23381,20 @@ in
     (boolSyntax.mk_eq (word_atom x, false_seq_atom),
      boolSyntax.mk_eq (boolSyntax.T, boolSyntax.F));
   check "rewrite skeleton forall" 2 (forall_left, forall_right);
-  check "rewrite skeleton exists" 2 (exists_left, exists_right)
+  check "rewrite skeleton exists" 2 (exists_left, exists_right);
+  replay "rewrite quantified congruence before arrays"
+    ``(!x:num. p x /\ (~q x ==> r x)) <=>
+      (!x:num. (q x \/ r x) /\ p x)``;
+  assert (profile_call_count skeleton = 1,
+    "quantified rewrite did not use binder congruence");
+  assert (profile_call_count "array(5)(general)" = 0 andalso
+      profile_call_count "array(4)(set-extensional)" = 0,
+    "quantified rewrite invoked array or set extensionality");
+  replay "rewrite set extensionality under implication"
+    ``((!i:num. i IN s <=> i IN t) ==> s = t) <=>
+      ((!i:num. i IN s <=> i IN t) ==> T)``;
+  assert (profile_call_count "rewrite(25b)(deferred-array-set)_OK" = 1,
+    "set extensionality did not reach the deferred Array prover")
 end
 
 fun z3_rewrite_skeleton_congruence_boundaries () =
