@@ -3949,11 +3949,19 @@ let
      \(declare-const b SelectBox)\n\
      \(declare-datatype ParamBox (par (A) ((param (paramOf A)))))\n\
      \(declare-const p (ParamBox (Array Int (-> Int Int Bool))))\n\
+     \(declare-const s (ParamBox (Set Int)))\n\
      \(declare-const callbacks (Array Int (-> Int Int Bool)))\n" ^
-     nested ^ String.concat (List.map assertion assertions))
+     nested ^ String.concat (List.map assertion
+       ("(select (paramOf s) 1)" :: assertions)))
+  val (set_selection, array_selections) =
+    case #assertions state of
+      first :: rest => (first, rest)
+    | [] => die "expected a datatype selector assertion"
 in
-  assert (List.length (#assertions state) = List.length assertions andalso
-    List.all (term_has_subterm TypeBase.is_case) (#assertions state),
+  assert (pred_setSyntax.is_in set_selection,
+    "a parametric selector of Set sort should use HOL membership");
+  assert (List.length array_selections = List.length assertions andalso
+    List.all (term_has_subterm TypeBase.is_case) array_selections,
     "array selectors should elaborate to HOL datatype case expressions");
   expect_hol_error_contains "nested selector used as a flat callback"
     "seq.mapi callback sort mismatch" (fn () => ignore (read
