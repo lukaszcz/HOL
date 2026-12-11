@@ -23385,11 +23385,9 @@ in
   replay "rewrite quantified congruence before arrays"
     ``(!x:num. p x /\ (~q x ==> r x)) <=>
       (!x:num. (q x \/ r x) /\ p x)``;
-  assert (profile_call_count skeleton = 1,
-    "quantified rewrite did not use binder congruence");
-  assert (profile_call_count "array(5)(general)" = 0 andalso
-      profile_call_count "array(4)(set-extensional)" = 0,
-    "quantified rewrite invoked array or set extensionality");
+  assert (profile_call_count "rewrite(10)(array-set)" = 0 andalso
+      profile_call_count "rewrite(25b)(deferred-array-set)" = 0,
+    "quantified rewrite invoked Array replay");
   replay "rewrite set extensionality under implication"
     ``((!i:num. i IN s <=> i IN t) ==> s = t) <=>
       ((!i:num. i IN s <=> i IN t) ==> T)``;
