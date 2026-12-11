@@ -23382,9 +23382,9 @@ in
      boolSyntax.mk_eq (boolSyntax.T, boolSyntax.F));
   check "rewrite skeleton forall" 2 (forall_left, forall_right);
   check "rewrite skeleton exists" 2 (exists_left, exists_right);
-  replay "rewrite quantified congruence before arrays"
-    ``(!x:num. p x /\ (~q x ==> r x)) <=>
-      (!x:num. (q x \/ r x) /\ p x)``;
+  replay "rewrite quantified conjunct before arrays"
+    ``((!x:num. p x /\ (~q x ==> r x)) /\ a) <=>
+      ((!x:num. (q x \/ r x) /\ p x) /\ a)``;
   assert (profile_call_count "rewrite(10)(array-set)" = 0 andalso
       profile_call_count "rewrite(25b)(deferred-array-set)" = 0,
     "quantified rewrite invoked Array replay");

@@ -7060,8 +7060,18 @@ local
     fun z3_rewrite input = z3_rewrite_in_step false under_binder input
     val (l, r) = boolSyntax.dest_eq t
     fun paired is_op = is_op l andalso is_op r
-    val paired_binder = paired boolSyntax.is_forall orelse
-      paired boolSyntax.is_exists
+    fun is_quantifier term =
+      boolSyntax.is_forall term orelse boolSyntax.is_exists term
+    fun paired_quantifier_operands dest =
+      paired (fn term =>
+        case Lib.total dest term of
+          SOME (left, right) => is_quantifier left orelse is_quantifier right
+        | NONE => false)
+    fun quantified_context () =
+      (under_binder andalso Term.type_of l = Type.bool) orelse
+      paired boolSyntax.is_forall orelse paired boolSyntax.is_exists orelse
+      paired_quantifier_operands boolSyntax.dest_conj orelse
+      paired_quantifier_operands boolSyntax.dest_disj
     val attempts = ref ([] : string list)
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
@@ -7640,12 +7650,9 @@ local
                    else raise ERR "z3_rewrite"
                      "no function-valued application congruence")
                   handle Feedback.HOL_ERR _ =>
-                  (* A shared binder and its logical body are usually
-                     congruence obligations despite their function variables. *)
-                  (if (paired_binder orelse (under_binder andalso
-                        List.exists paired [boolSyntax.is_neg,
-                          boolSyntax.is_conj, boolSyntax.is_disj,
-                          boolSyntax.is_imp])) andalso
+                  (* Check quantified Boolean structure before Array
+                     extensionality, keeping the complete Array fallback. *)
+                  (if quantified_context () andalso
                       SmtArrayProve.has_array_family t andalso
                       not (SmtArrayProve.has_update_comb t)
                    then (deferred_array := true;
