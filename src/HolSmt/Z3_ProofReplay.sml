@@ -7054,11 +7054,14 @@ local
       [if_f_and, if_and_f, Drule.SPEC_ALL boolTheory.NOT_IMP, not_or,
        double_negation]
 
-    fun z3_rewrite_in_step retry_required_rungs (state, t) =
+    fun z3_rewrite_in_step retry_required_rungs under_binder (state, t) =
   let
     (* Recursive obligations are still part of the caller's first pass. *)
-    fun z3_rewrite input = z3_rewrite_in_step false input
+    fun z3_rewrite input = z3_rewrite_in_step false under_binder input
     val (l, r) = boolSyntax.dest_eq t
+    fun paired is_op = is_op l andalso is_op r
+    val paired_binder = paired boolSyntax.is_forall orelse
+      paired boolSyntax.is_exists
     val attempts = ref ([] : string list)
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
@@ -7097,7 +7100,8 @@ local
             Term.aconv left_head right_head orelse
               raise ERR "skeleton_congruence" "skeleton heads differ"
           end
-        fun child (state, left_parent, right_parent) (left, right) =
+        fun prove_child rewrite (state, left_parent, right_parent)
+            (left, right) =
           if Term.term_eq left right then
             (state, Thm.REFL left)
           else if Term.aconv left right then
@@ -7108,7 +7112,7 @@ local
                  The recursive obligations are its proper children; counting
                  their unfolded trees would destroy circuit sharing. *)
               val target = boolSyntax.mk_eq (left, right)
-              val (state', theorem) = z3_rewrite (state, target)
+              val (state', theorem) = rewrite (state, target)
               (* Reject a circular use when this residue is itself one of the
                  original assertions.  Checked definition hypotheses stay. *)
               val _ = List.exists (fn hypothesis =>
@@ -7120,6 +7124,7 @@ local
             in
               (state', exact)
             end
+        val child = prove_child z3_rewrite
         fun unary dest (state, left, right) =
           let
             val _ = same_head (left, right)
@@ -7154,7 +7159,8 @@ local
               (fn (left_body, right_body) =>
                 let
                   val (state', body_theorem) =
-                    child (!state_ref, left, right)
+                    prove_child (z3_rewrite_in_step false true)
+                      (!state_ref, left, right)
                       (left_body, right_body)
                 in
                   state_ref := state'; body_theorem
@@ -7634,13 +7640,12 @@ local
                    else raise ERR "z3_rewrite"
                      "no function-valued application congruence")
                   handle Feedback.HOL_ERR _ =>
-                  (* Function-typed variables can admit Boolean logic to
-                     Array replay. Let the ordinary rewrite ladder check
-                     their logical structure before extensionality search. *)
-                  (if List.exists (fn is_op => is_op l andalso is_op r)
-                        [boolSyntax.is_neg, boolSyntax.is_conj,
-                         boolSyntax.is_disj, boolSyntax.is_imp,
-                         boolSyntax.is_forall, boolSyntax.is_exists] andalso
+                  (* A shared binder and its logical body are usually
+                     congruence obligations despite their function variables. *)
+                  (if (paired_binder orelse (under_binder andalso
+                        List.exists paired [boolSyntax.is_neg,
+                          boolSyntax.is_conj, boolSyntax.is_disj,
+                          boolSyntax.is_imp])) andalso
                       SmtArrayProve.has_array_family t andalso
                       not (SmtArrayProve.has_update_comb t)
                    then (deferred_array := true;
@@ -8059,7 +8064,7 @@ local
       (deferred_array_rewrite () handle Feedback.HOL_ERR _ => raise error)
   end
 
-  val z3_rewrite = z3_rewrite_in_step true
+  val z3_rewrite = z3_rewrite_in_step true false
 
   (* A Boolean circuit can close before orientation, whose normal form is
      useful for theory rewrites but irrelevant to propositional validity.

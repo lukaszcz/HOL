@@ -23391,8 +23391,13 @@ in
   replay "rewrite set extensionality under implication"
     ``((!i:num. i IN s <=> i IN t) ==> s = t) <=>
       ((!i:num. i IN s <=> i IN t) ==> T)``;
+  assert (profile_call_count "rewrite(10)(array-set)_OK" = 1,
+    "unquantified Set extensionality did not reach Array first");
+  replay "rewrite set extensionality under a binder"
+    ``(!s:num set. ((!i:num. i IN s <=> i IN t) ==> s = t)) <=>
+      (!s:num set. ((!i:num. i IN s <=> i IN t) ==> T))``;
   assert (profile_call_count "rewrite(25b)(deferred-array-set)_OK" = 1,
-    "set extensionality did not reach the deferred Array prover")
+    "quantified Set extensionality did not reach deferred Array replay")
 end
 
 fun z3_rewrite_skeleton_congruence_boundaries () =
