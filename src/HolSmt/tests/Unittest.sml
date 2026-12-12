@@ -4011,10 +4011,9 @@ let
     "(declare-datatype WrappedPair\n\
     \  ((wrap (unwrap (FieldPair (Array Int Bool) Bool)))))\n\
     \(declare-const p WrappedPair)\n\
-    \(declare-const a (Array Int Bool))\n\
-    \(assert (and (select (firstField (fields a true)) 1)\n\
-    \  (secondField (unwrap p))\n\
-    \  (match (unwrap p) (((fields x y) (and (select x 1) y))))))\n"
+    \(declare-const a (Array Int Bool))\n"
+  val array_match =
+    "(assert (match (unwrap p) (((fields x y) (and (select x 1) y)))))\n"
   val reversed_scalars = reversed_parameters ^
     "(declare-const p (FieldPair Int Bool))\n\
     \(assert (and (= (firstField p) 1) (secondField p)\n\
@@ -4025,21 +4024,42 @@ let
   val placeholder = parametric ^
     "(declare-const a (FieldBox (Array Int Bool)))\n\
     \(assert (match a (((box x) (select x 1)))))\n"
+  val mixed_fields =
+    "(declare-datatype MixedBox\n\
+    \  ((mix (arr (Array Int Bool)) (fnField (-> Int Bool)))))\n\
+    \(declare-const a (Array Int Bool))\n\
+    \(declare-const f (-> Int Bool))\n\
+    \(assert (= (mix a f) (mix a f)))\n"
+  val nested_opaque =
+    "(declare-datatype SeqBox (par (A) ((box (field (Seq A))))))\n\
+    \(declare-const xs (Seq (Seq Int)))\n\
+    \(define-const w (SeqBox Int) (box (seq.nth xs 0)))\n"
+  val indexed_map = array_field ^
+    "(declare-const a (Array Int (-> Int Bool)))\n\
+    \(assert (= ((_ map wrap) a) ((_ map wrap) a)))\n"
+  fun reject solver label detail script =
+    expect_hol_error_contains label detail (fn () =>
+      ignore (read solver true "ALL" script))
   fun check_non_z3 solver =
     let
-      fun reject detail term =
-        expect_hol_error_contains term detail (fn () => ignore
-          (read solver true "ALL" (array_field ^ "(assert " ^ term ^ ")\n")))
+      fun reject_array detail term =
+        reject solver term detail (array_field ^ "(assert " ^ term ^ ")\n")
       val no_array = "ArraysEx select requires an Array sort"
     in
       ignore (read solver true "ALL" opaque_selector);
       ignore (read solver true "ALL"
         (array_field ^ "(assert (= (wrap f) (wrap f)))"));
-      reject no_array "(select (value (wrap f)) 1)";
-      reject no_array "(select (value (wrap s)) 1)";
-      reject no_array "(match (wrap f) (((wrap x) (select x 1))))";
-      reject "qualified identifier sort ascription mismatch"
+      reject_array no_array "(select (value (wrap f)) 1)";
+      reject_array no_array "(select (value (wrap s)) 1)";
+      reject_array no_array "(match (wrap f) (((wrap x) (select x 1))))";
+      reject_array "qualified identifier sort ascription mismatch"
         "(let ((x (value (wrap f)))) (select (as x (Array Int Bool)) 1))";
+      reject solver "array match after reversed parameters" no_array
+        (reversed_arrays ^ array_match);
+      reject solver "mixed Array and arrow constructor arguments"
+        "argument sort mismatch for 'mix'" mixed_fields;
+      reject solver "typed constructor result from an opaque sequence"
+        "surface sort mismatch" nested_opaque;
       expect_hol_error_contains "opaque placeholder match field" no_array
         (fn () => ignore (read solver false "ALL" placeholder))
     end
@@ -4057,11 +4077,75 @@ in
     "invalid field sort should fail before defining the datatype");
   List.app check_non_z3 [NONE, SOME "cvc5"];
   List.app check_real [NONE, SOME "cvc5", SOME "Z3"];
-  ignore (read NONE true "ALL"
-    (array_field ^ "(declare-const a (Array Int (-> Int Bool)))\n" ^
-     "(assert (= ((_ map wrap) a) ((_ map wrap) a)))"));
-  ignore (read (SOME "Z3") true "ALL" reversed_arrays);
+  ignore (read NONE true "ALL" indexed_map);
+  reject (SOME "cvc5") "indexed map on a datatype constructor"
+    "could not resolve indexed symbol 'map'" indexed_map;
+  ignore (read (SOME "Z3") true "ALL" (reversed_arrays ^
+    "(assert (and (select (firstField (fields a true)) 1)\n\
+    \  (secondField (unwrap p))))\n" ^ array_match));
   ignore (read (SOME "Z3") false "ALL" placeholder)
+end
+
+fun smtlib_elaborated_selector_precedence () =
+let
+  fun read solver body =
+    typecheck_smtlib_text_with_options
+      {dict_logic = NONE, solver = solver, elaborate_datatypes = true}
+      ("(set-logic ALL)\n" ^ body)
+  val overloaded =
+    "(declare-datatypes ((D 0) (E 0))\n\
+    \  (((mkD (v Int) (e E))) ((stopE) (mkE (v Bool) (d D)))))\n"
+  val use_first = overloaded ^
+    "(declare-const x D)\n(assert (= (v x) 1))\n"
+  val use_second = overloaded ^
+    "(declare-const x E)\n(assert (v x))\n"
+  fun check_legacy solver =
+    (ignore (read solver use_first);
+     expect_hol_error_contains "second selector with an overloaded name"
+       "attempt to match different tyops"
+       (fn () => ignore (read solver use_second)))
+  fun check_projection solver =
+    let
+      val {assertions, ...} = read solver
+        "(declare-datatype Shared ((first (v Int)) (second (v Int))))\n\
+        \(assert (= (v (first 1)) 1))\n"
+    in
+      case assertions of
+        [tm] =>
+          assert (Term.aconv boolSyntax.T
+            (boolSyntax.rhs (Thm.concl (bossLib.EVAL tm))),
+            "the first declared selector should project its own field")
+      | _ => die "expected a datatype selector assertion"
+    end
+in
+  List.app check_legacy [NONE, SOME "cvc5"];
+  List.app check_projection [NONE, SOME "cvc5", SOME "Z3"];
+  ignore (read (SOME "Z3") use_first);
+  ignore (read (SOME "Z3") use_second)
+end
+
+fun smtlib_elaborated_constructor_rank () =
+let
+  fun read body =
+    typecheck_smtlib_text_with_options
+      {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = true}
+      ("(set-logic ALL)\n\
+       \(declare-datatype Ranked ((mk (field (-> Int Int Bool)))))\n" ^
+       body)
+  fun direct sort =
+    "(declare-const f " ^ sort ^ ")\n(assert (= (mk f) (mk f)))\n"
+  fun mapped sort =
+    "(declare-const a (Array Int " ^ sort ^ "))\n\
+    \(assert (= ((_ map mk) a) ((_ map mk) a)))\n"
+  val flat = "(-> Int Int Bool)"
+  val nested = "(Array Int (Array Int Bool))"
+  fun check (apply, detail) =
+    (ignore (read (apply flat));
+     expect_hol_error_contains "nested array for a flat constructor field"
+       detail (fn () => ignore (read (apply nested))))
+in
+  check (direct, "argument sort mismatch for 'mk'");
+  check (mapped, "ArraysEx map no matching rank for function 'mk'")
 end
 
 fun parse_file_echo_success () =
@@ -6858,12 +6942,16 @@ in
         ("(= (seq.mapi (lambda ((i Int) (x Int) (k Int)) true) 0 xs) " ^
          "(seq.unit (lambda ((k Int)) true)))")));
   List.app (fn operator =>
-    expect_hol_error_contains (operator ^ " with nested lambdas")
-      (operator ^ " callback sort mismatch") (fn () =>
-        ignore (assertion z3_options
-          ("(= (" ^ operator ^
-           " (lambda ((i Int)) (lambda ((a Int) (x Int)) (+ i a x))) " ^
-           "0 0 xs) 0)")))) ["seq.foldli", "seq.fold_lefti"];
+    let
+      val body = "(= (" ^ operator ^
+        " (lambda ((i Int)) (lambda ((a Int) (x Int)) (+ i a x))) " ^
+        "0 0 xs) 0)"
+    in
+      expect_hol_error_contains (operator ^ " with nested lambdas")
+        (operator ^ " callback sort mismatch")
+        (fn () => ignore (assertion z3_options body));
+      ignore (assertion neutral_options body)
+    end) ["seq.foldli", "seq.fold_lefti"];
   ignore (assertion z3_options
     ("(= (seq.mapi (lambda ((i Int) (x Int)) (lambda ((k Int)) true)) 0 xs) " ^
      "(seq.unit ((as const (Array Int Bool)) true)))"));
@@ -43589,6 +43677,9 @@ let
       smtlib_elaborated_selector_array_surface_success),
     ("smtlib_elaborated_datatype_sort_compatibility",
       smtlib_elaborated_datatype_sort_compatibility),
+    ("smtlib_elaborated_selector_precedence",
+      smtlib_elaborated_selector_precedence),
+    ("smtlib_elaborated_constructor_rank", smtlib_elaborated_constructor_rank),
     ("parse_file_echo_success", parse_file_echo_success),
     ("parse_file_push_pop_assertion_scoping",
       parse_file_push_pop_assertion_scoping),

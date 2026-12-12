@@ -6419,8 +6419,9 @@ local
     Library.extend_dict
       ((smt_name, real_datatype_sort_parsefn smt_name hol_type), tydict)
 
-  fun add_real_datatype_selector z3 mk_selector_case constructor domain
-      domain_surface ((smt_name, range, range_surface), (tmdict, sigdict)) =
+  fun add_real_datatype_selector z3 mk_selector_case
+      ({constructor, domain, domain_surface,
+        field = (smt_name, range, range_surface)}, (tmdict, sigdict)) =
     let
       fun build arg = mk_selector_case {
         selector = smt_name, constructor = constructor, scrutinee = arg}
@@ -6474,8 +6475,9 @@ local
       | _ => RigidSort ty
     end
 
-  fun add_real_datatype_constructor z3 mk_selector_case
-      ({smt_name, term, params, fields}: datatype_constructor_entry, dicts) =
+  fun add_real_datatype_constructor z3
+      ({smt_name, term, params, fields}: datatype_constructor_entry,
+       (dicts, selectors)) =
     let
       val (arg_types, range) = boolSyntax.strip_fun (Term.type_of term)
       val range_surface =
@@ -6488,9 +6490,11 @@ local
       val fields = ListPair.mapEq field (fields, arg_types)
       val dicts = add_value_term_signature_with_surface smt_name term
         arg_types (List.map #3 fields) range range_surface dicts
+      val entries = List.map (fn field =>
+        {constructor = smt_name, domain = range,
+         domain_surface = range_surface, field = field}) fields
     in
-      List.foldl (add_real_datatype_selector z3 mk_selector_case smt_name
-        range range_surface) dicts fields
+      (dicts, List.revAppend (entries, selectors))
     end
 
   fun add_real_datatype_tester mk_tester_case tmdict =
@@ -6517,10 +6521,13 @@ local
       (tydict, tmdict, sigdict) =
     let
       val tydict = List.foldl add_real_datatype_type tydict types
+      val z3 = #solver context = SOME "Z3"
+      val (dicts, selectors) =
+        List.foldl (add_real_datatype_constructor z3)
+          ((tmdict, sigdict), []) constructors
+      (* Dictionary insertion prepends, so the first selector wins. *)
       val (tmdict, sigdict) = List.foldl
-        (add_real_datatype_constructor (#solver context = SOME "Z3")
-           mk_selector_case)
-        (tmdict, sigdict) constructors
+        (add_real_datatype_selector z3 mk_selector_case) dicts selectors
       val tmdict = add_real_datatype_tester mk_tester_case tmdict
     in
       (tydict, tmdict, sigdict)
