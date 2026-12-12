@@ -566,38 +566,23 @@ struct
         decls))
     end
 
-  fun selector_case_with lookup
+  fun mk_selector_case
       ({selector, constructor, scrutinee} : selector_case) =
     let
       val info = option_get
         ("unknown datatype selector '" ^ selector ^ "' for constructor '" ^
          constructor ^ "'")
-        (lookup selector constructor)
+        (lookup_selector selector constructor)
       val ty = Term.type_of scrutinee
-      val result_ty =
-        (case find_constructor ty (#constructor_hol info) of
-           SOME ctor =>
-             List.nth (constructor_args (Term.type_of ctor),
-               #field_index info)
-         | NONE => raise ERR "mk_selector_case"
-             ("constructor '" ^ constructor ^
-              "' is not a constructor for the scrutinee type"))
-      fun branch ctor =
-        let
-          val (pat, vars) = mk_constructor_pattern ctor
-          val rhs =
-            if const_name ctor = #constructor_hol info then
-              List.nth (vars, #field_index info)
-            else boolSyntax.mk_arb result_ty
-        in
-          (pat, rhs)
-        end
+      val ctor =
+        case find_constructor ty (#constructor_hol info) of
+          SOME ctor => ctor
+        | NONE => raise ERR "mk_selector_case"
+            ("constructor '" ^ constructor ^
+             "' is not a constructor for the scrutinee type")
     in
-      TypeBase.mk_case (scrutinee,
-        List.map branch (constructors_of_type ty))
+      P.canonical_datatype_selector_case ctor (#field_index info) scrutinee
     end
-
-  val mk_selector_case = selector_case_with lookup_selector
 
   fun mk_tester_case ({constructor, scrutinee} : tester_case) =
     let
@@ -625,7 +610,7 @@ struct
     end
 
   fun parser_result_of_group group
-      ({hol_types, selectors, constructors, ...} : elaboration) =
+      ({hol_types, constructors, ...} : elaboration) =
     let
       fun type_entry ((name, _), hol_type) =
         {smt_name = node name, hol_type = hol_type}
@@ -661,10 +646,6 @@ struct
       {types = ListPair.map type_entry (group, hol_types),
        constructors = List.concat
          (ListPair.map constructor_entries (group, hol_types)),
-       (* The group's own selectors: another thread may since have made a
-          newer group with the same SMT names active. *)
-       mk_selector_case = selector_case_with (fn selector => fn constructor =>
-         List.find (selector_matches selector constructor) selectors),
        mk_tester_case = mk_tester_case}
     end
 

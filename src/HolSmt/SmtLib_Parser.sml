@@ -136,11 +136,6 @@ struct
   type datatype_elaboration_result = {
     types : datatype_type_entry list,
     constructors : datatype_constructor_entry list,
-    mk_selector_case : {
-      selector : string,
-      constructor : string,
-      scrutinee : Term.term
-    } -> Term.term,
     mk_tester_case : {
       constructor : string,
       scrutinee : Term.term
@@ -4154,20 +4149,32 @@ local
     SOME (Redblackmap.find (sigdict, name))
     handle Redblackmap.NotFound => NONE
 
-  fun reject_duplicate_signature context loc name domain range sigdict =
-    case peek_signatures (sigdict, name) of
-      NONE => ()
-    | SOME _ =>
-        type_error "reject_duplicate_signature" context loc NONE NONE
-          ("duplicate declaration for symbol '" ^ name ^ "'")
+  fun has_duplicate_signature name domain sigdict =
+    let
+      fun conflicts ({origin, domain = previous, ...}: function_signature) =
+        case (origin, previous, domain) of
+          (ElaboratedSelector, [selector_ty], SOME [arg_ty]) =>
+            ((ignore (Type.match_type selector_ty arg_ty); true)
+             handle Feedback.HOL_ERR _ => false)
+        | (ElaboratedSelector, _, _) => false
+        | _ => true
+    in
+      List.exists conflicts
+        (Option.getOpt (peek_signatures (sigdict, name), []))
+    end
 
-  fun reject_duplicate_definition context loc name sigdict =
-    case peek_signatures (sigdict, name) of
-      NONE => ()
-    | SOME _ =>
-        type_error "reject_duplicate_definition" context loc NONE NONE
-          ("duplicate define-const/define-fun declaration for symbol '" ^
-           name ^ "'")
+  fun reject_duplicate_signature context loc name domain sigdict =
+    if has_duplicate_signature name (SOME domain) sigdict then
+      type_error "reject_duplicate_signature" context loc NONE NONE
+        ("duplicate declaration for symbol '" ^ name ^ "'")
+    else ()
+
+  fun reject_duplicate_definition context loc name domain sigdict =
+    if has_duplicate_signature name domain sigdict then
+      type_error "reject_duplicate_definition" context loc NONE NONE
+        ("duplicate define-const/define-fun declaration for symbol '" ^
+         name ^ "'")
+    else ()
 
   fun make_decl_parsefn name tm args_count token indices args =
     if List.null indices andalso List.length args = args_count then
@@ -6419,12 +6426,62 @@ local
     Library.extend_dict
       ((smt_name, real_datatype_sort_parsefn smt_name hol_type), tydict)
 
-  fun add_real_datatype_selector z3 mk_selector_case
-      ({constructor, domain, domain_surface,
+  (* Build the exact selector interpretation installed by datatype
+     elaboration for one TypeBase constructor field.  Parser clients that
+     validate an already-installed datatype use this to distinguish
+     same-typed selectors belonging to different constructors or positions. *)
+  fun canonical_datatype_selector_case constructor field_index scrutinee =
+    let
+      val datatype_ty = Term.type_of scrutinee
+      fun constructor_domains ty =
+        case Lib.total Type.dom_rng ty of
+          NONE => []
+        | SOME (domain, range) =>
+            domain :: constructor_domains range
+      val constructors =
+        List.map (TypeBasePure.cinst datatype_ty)
+          (TypeBase.constructors_of datatype_ty)
+        handle Feedback.HOL_ERR holerr =>
+          raise ERR "canonical_datatype_selector_case"
+            ("scrutinee has no TypeBase datatype mapping: " ^
+             Feedback.message_of holerr)
+      val target =
+        case List.find (fn candidate =>
+            Term.same_const candidate constructor) constructors of
+          SOME candidate => candidate
+        | NONE => raise ERR "canonical_datatype_selector_case"
+            "constructor does not belong to the scrutinee datatype"
+      val target_domains = constructor_domains (Term.type_of target)
+      val result_ty =
+        List.nth (target_domains, field_index)
+        handle Subscript =>
+          raise ERR "canonical_datatype_selector_case"
+            "selector field index is outside the constructor"
+      fun pattern candidate =
+        let
+          val domains = constructor_domains (Term.type_of candidate)
+          val variables = Lib.mapi (fn index => fn domain =>
+            Term.mk_var ("datatype_selector" ^ Int.toString index, domain))
+            domains
+        in
+          (Term.list_mk_comb (candidate, variables), variables)
+        end
+      fun branch candidate =
+        let val (lhs, variables) = pattern candidate in
+          (lhs,
+           if Term.same_const candidate target then
+             List.nth (variables, field_index)
+           else boolSyntax.mk_arb result_ty)
+        end
+    in
+      TypeBase.mk_case (scrutinee, List.map branch constructors)
+    end
+
+  fun add_real_datatype_selector z3
+      ({constructor, field_index, domain, domain_surface,
         field = (smt_name, range, range_surface)}, (tmdict, sigdict)) =
     let
-      fun build arg = mk_selector_case {
-        selector = smt_name, constructor = constructor, scrutinee = arg}
+      val build = canonical_datatype_selector_case constructor field_index
       fun parsefn token indices args =
         case (indices, args) of
           ([], [arg]) =>
@@ -6490,8 +6547,8 @@ local
       val fields = ListPair.mapEq field (fields, arg_types)
       val dicts = add_value_term_signature_with_surface smt_name term
         arg_types (List.map #3 fields) range range_surface dicts
-      val entries = List.map (fn field =>
-        {constructor = smt_name, domain = range,
+      val entries = Lib.mapi (fn i => fn field =>
+        {constructor = term, field_index = i, domain = range,
          domain_surface = range_surface, field = field}) fields
     in
       (dicts, List.revAppend (entries, selectors))
@@ -6516,7 +6573,7 @@ local
     end
 
   fun install_real_datatype_elaboration context
-      ({types, constructors, mk_selector_case, mk_tester_case}:
+      ({types, constructors, mk_tester_case}:
          datatype_elaboration_result)
       (tydict, tmdict, sigdict) =
     let
@@ -6527,7 +6584,7 @@ local
           ((tmdict, sigdict), []) constructors
       (* Dictionary insertion prepends, so the first selector wins. *)
       val (tmdict, sigdict) = List.foldl
-        (add_real_datatype_selector z3 mk_selector_case) dicts selectors
+        (add_real_datatype_selector z3) dicts selectors
       val tmdict = add_real_datatype_tester mk_tester_case tmdict
     in
       (tydict, tmdict, sigdict)
@@ -6696,10 +6753,9 @@ local
       boolSyntax.list_mk_forall (vars, equation)
     end
 
-  fun define_typechecked_fun context loc name vars range_type range_surface
+  fun define_typechecked_fun name vars range_type range_surface
       definiens (tmdict, sigdict) =
     let
-      val _ = reject_duplicate_definition context loc name sigdict
       val domain_types = List.map (Term.type_of o #2) vars
       val domain_surface = List.map #3 vars
       val (tm, tmdict, sigdict) =
@@ -6731,7 +6787,8 @@ local
     let
       val name_loc = loc_of name
       val name = located_string_node name
-      val _ = reject_duplicate_definition context name_loc name sigdict
+      val _ = reject_duplicate_definition context name_loc name
+        (SOME []) sigdict
       val (range_type, range_surface) =
         typecheck_sort_and_surface context tydict sort
       val _ = reject_nested_cvc5_collection context (loc_of sort) range_surface
@@ -6741,7 +6798,7 @@ local
       val body_term = expect_checked_surface_sort "typecheck_define_const"
         context (loc_of body) range_type range_surface body_checked
       val (tmdict, sigdict, definition) =
-        define_typechecked_fun context name_loc name [] range_type
+        define_typechecked_fun name [] range_type
           range_surface body_term
           (tmdict, sigdict)
     in
@@ -6753,7 +6810,7 @@ local
     let
       val name_loc = loc_of name
       val name = located_string_node name
-      val _ = reject_duplicate_definition context name_loc name sigdict
+      val _ = reject_duplicate_definition context name_loc name NONE sigdict
       fun term_mentions_name term =
         case node_of term of
           TermIdentifier n => n = name
@@ -6791,11 +6848,14 @@ local
         typecheck_sort_and_surface context tydict range
       val _ = reject_nested_cvc5_collection context (loc_of range) range_surface
       val vars = List.map (checked_sorted_var context tydict) sorted_vars
+      val domain_types = List.map (Term.type_of o #2) vars
+      val _ = reject_duplicate_definition context name_loc name
+        (SOME domain_types) sigdict
       val body_term =
         typecheck_definition_body elaborate_datatypes context (loc_of body)
           body (tydict, tmdict, sigdict) vars range_type range_surface
       val (tmdict, sigdict, definition) =
-        define_typechecked_fun context name_loc name vars range_type
+        define_typechecked_fun name vars range_type
           range_surface body_term
           (tmdict, sigdict)
     in
@@ -6808,12 +6868,14 @@ local
     let
       val name_loc = loc_of name
       val name = located_string_node name
-      val _ = reject_duplicate_definition context name_loc name sigdict
+      val _ = reject_duplicate_definition context name_loc name NONE sigdict
       val (range_type, range_surface) =
         typecheck_sort_and_surface context tydict range
       val _ = reject_nested_cvc5_collection context (loc_of range) range_surface
       val vars = List.map (checked_sorted_var context tydict) sorted_vars
       val domain_types = List.map (Term.type_of o #2) vars
+      val _ = reject_duplicate_definition context name_loc name
+        (SOME domain_types) sigdict
       val domain_surface = List.map #3 vars
       val (tm, tmdict, sigdict) =
         add_value_signature_with_surface name domain_types domain_surface
@@ -6840,7 +6902,8 @@ local
             let
               val name_loc = loc_of name
               val name = located_string_node name
-              val _ = reject_duplicate_definition context name_loc name sigdict
+              val _ = reject_duplicate_definition context name_loc
+                name NONE sigdict
               val (range_type, range_surface) =
                 typecheck_sort_and_surface context tydict range
               val _ = reject_nested_cvc5_collection context (loc_of range)
@@ -6848,6 +6911,8 @@ local
               val vars =
                 List.map (checked_sorted_var context tydict) sorted_vars
               val domain_types = List.map (Term.type_of o #2) vars
+              val _ = reject_duplicate_definition context name_loc name
+                (SOME domain_types) sigdict
               val domain_surface = List.map #3 vars
               val (tm, tmdict, sigdict) =
                 add_value_signature_with_surface name domain_types
@@ -7042,7 +7107,7 @@ local
             val range = typecheck_sort (context "declare-const") tydict sort
             val name_text = located_string_node name
             val _ = reject_duplicate_signature (context "declare-const")
-              (loc_of name) name_text [] range sigdict
+              (loc_of name) name_text [] sigdict
             val range_surface =
               surface_sort_of_ast (context "declare-const") tydict sort
             val _ = reject_nested_cvc5_collection "declare-const" sort
@@ -7083,7 +7148,7 @@ local
               range_surface
             val name_text = located_string_node name
             val _ = reject_duplicate_signature (context "declare-fun")
-              (loc_of name) name_text domain range_ty sigdict
+              (loc_of name) name_text domain sigdict
             val (set_tm, tmdict, sigdict) =
               add_value_signature_with_surface name_text domain domain_surface
                 range_ty range_surface (tmdict, sigdict)
@@ -7382,57 +7447,6 @@ local
         else
           ((check (SOME "ALL"), SOME holerr)
            handle Feedback.HOL_ERR _ => raise primary)
-    end
-
-  (* Build the exact selector interpretation installed by datatype
-     elaboration for one TypeBase constructor field.  Parser clients that
-     validate an already-installed datatype use this to distinguish
-     same-typed selectors belonging to different constructors or positions. *)
-  fun canonical_datatype_selector_case constructor field_index scrutinee =
-    let
-      val datatype_ty = Term.type_of scrutinee
-      fun constructor_domains ty =
-        case Lib.total Type.dom_rng ty of
-          NONE => []
-        | SOME (domain, range) =>
-            domain :: constructor_domains range
-      val constructors =
-        List.map (TypeBasePure.cinst datatype_ty)
-          (TypeBase.constructors_of datatype_ty)
-        handle Feedback.HOL_ERR holerr =>
-          raise ERR "canonical_datatype_selector_case"
-            ("scrutinee has no TypeBase datatype mapping: " ^
-             Feedback.message_of holerr)
-      val target =
-        case List.find (fn candidate =>
-            Term.same_const candidate constructor) constructors of
-          SOME candidate => candidate
-        | NONE => raise ERR "canonical_datatype_selector_case"
-            "constructor does not belong to the scrutinee datatype"
-      val target_domains = constructor_domains (Term.type_of target)
-      val result_ty =
-        List.nth (target_domains, field_index)
-        handle Subscript =>
-          raise ERR "canonical_datatype_selector_case"
-            "selector field index is outside the constructor"
-      fun pattern candidate =
-        let
-          val domains = constructor_domains (Term.type_of candidate)
-          val variables = Lib.mapi (fn index => fn domain =>
-            Term.mk_var ("datatype_selector" ^ Int.toString index, domain))
-            domains
-        in
-          (Term.list_mk_comb (candidate, variables), variables)
-        end
-      fun branch candidate =
-        let val (lhs, variables) = pattern candidate in
-          (lhs,
-           if Term.same_const candidate target then
-             List.nth (variables, field_index)
-           else boolSyntax.mk_arb result_ty)
-        end
-    in
-      TypeBase.mk_case (scrutinee, List.map branch constructors)
     end
 
 in

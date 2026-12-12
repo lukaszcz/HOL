@@ -3818,9 +3818,9 @@ let
      with the same SMT names has become the newest. *)
   val same1_parser = SmtLib_Datatypes.define_datatype_for_parser same1_decl
   val _ = SmtLib_Datatypes.define_datatype same2_decl
-  val same1_selector = #mk_selector_case same1_parser
-    {selector = "x", constructor = "sameMk",
-     scrutinee = Term.mk_var ("same", hd (#hol_types same1))}
+  val same1_ctor = #term (hd (#constructors same1_parser))
+  val same1_selector = SmtLib_Parser.canonical_datatype_selector_case
+    same1_ctor 0 (Term.mk_var ("same", hd (#hol_types same1)))
   val _ = assert (Term.type_of same1_selector = intSyntax.int_ty,
     "an older group's selector builder used a newer group's selector")
   (* A group defined inside a pin, since released, is not in the live
@@ -4108,14 +4108,17 @@ let
     let
       val {assertions, ...} = read solver
         "(declare-datatype Shared ((first (v Int)) (second (v Int))))\n\
-        \(assert (= (v (first 1)) 1))\n"
+        \(assert (= (v (first 1)) 1))\n\
+        \(declare-datatype AliasBox\n\
+        \  ((aliasMk (smtlib_dt_sel_a Int) (a Int))))\n\
+        \(assert (= (smtlib_dt_sel_a (aliasMk 1 2)) 1))\n"
+      fun projects_field tm =
+        Term.aconv (boolSyntax.rhs (Thm.concl (bossLib.EVAL tm)))
+          boolSyntax.T
     in
-      case assertions of
-        [tm] =>
-          assert (Term.aconv boolSyntax.T
-            (boolSyntax.rhs (Thm.concl (bossLib.EVAL tm))),
-            "the first declared selector should project its own field")
-      | _ => die "expected a datatype selector assertion"
+      assert (List.length assertions = 2 andalso
+        List.all projects_field assertions,
+        "an SMT selector should project its declared field")
     end
 in
   List.app check_legacy [NONE, SOME "cvc5"];
@@ -4129,9 +4132,9 @@ let
   fun read body =
     typecheck_smtlib_text_with_options
       {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = true}
-      ("(set-logic ALL)\n\
-       \(declare-datatype Ranked ((mk (field (-> Int Int Bool)))))\n" ^
-       body)
+      ("(set-logic ALL)\n" ^ body)
+  val ranked =
+    "(declare-datatype Ranked ((mk (field (-> Int Int Bool)))))\n"
   fun direct sort =
     "(declare-const f " ^ sort ^ ")\n(assert (= (mk f) (mk f)))\n"
   fun mapped sort =
@@ -4140,12 +4143,68 @@ let
   val flat = "(-> Int Int Bool)"
   val nested = "(Array Int (Array Int Bool))"
   fun check (apply, detail) =
-    (ignore (read (apply flat));
+    (ignore (read (ranked ^ apply flat));
      expect_hol_error_contains "nested array for a flat constructor field"
-       detail (fn () => ignore (read (apply nested))))
+       detail (fn () => ignore (read (ranked ^ apply nested))))
+  val fields =
+    "(declare-datatype CallbackBox ((callbacks\n\
+    \  (smtlib_dt_sel_x (-> Int Int Bool))\n\
+    \  (x (Array Int (Array Int Bool))))))\n\
+    \(declare-const d CallbackBox)\n"
+  fun indexed selector =
+    "(assert (= (seq.mapi (" ^ selector ^ " d) 0 (seq.unit 1))\n\
+    \  (seq.unit true)))\n"
+  val {assertions, ...} = read (fields ^
+    "(assert (select (smtlib_dt_sel_x\n\
+    \  (callbacks (lambda ((i Int) (j Int)) true)\n\
+    \    (lambda ((i Int)) (lambda ((j Int)) false)))) 0 0))\n")
 in
   check (direct, "argument sort mismatch for 'mk'");
-  check (mapped, "ArraysEx map no matching rank for function 'mk'")
+  check (mapped, "ArraysEx map no matching rank for function 'mk'");
+  (case assertions of
+     [tm] =>
+       assert (Term.aconv (boolSyntax.rhs (Thm.concl (bossLib.EVAL tm)))
+         boolSyntax.T, "the ranked selector should project its own field")
+   | _ => die "expected one ranked selector assertion");
+  ignore (read (fields ^ indexed "smtlib_dt_sel_x"));
+  expect_hol_error_contains "nested selector with a flat callback name"
+    "seq.mapi callback sort mismatch"
+    (fn () => ignore (read (fields ^ indexed "x")))
+end
+
+fun smtlib_elaborated_selector_overloads () =
+let
+  fun read body =
+    typecheck_smtlib_text_with_options
+      {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = true}
+      ("(set-logic ALL)\n" ^ body)
+  val datatype_decl = "(declare-datatype D ((mk (v Int))))\n"
+  fun check (declaration, use) =
+    ignore (read (datatype_decl ^ declaration ^
+      "(assert (and " ^ use ^ " (= (v (mk 1)) 1)))\n"))
+  fun reject detail body =
+    expect_hol_error_contains "overlapping selector declaration" detail
+      (fn () => ignore (read body))
+in
+  List.app check
+    [("(declare-fun v (Bool Bool) Bool)\n", "(v true false)"),
+     ("(declare-const v Bool)\n", "(as v Bool)"),
+     ("(declare-fun v (Bool) Bool)\n", "(v true)"),
+     ("(define-const v Bool true)\n", "v"),
+     ("(define-fun v ((a Bool) (b Bool)) Bool (or a b))\n",
+      "(v true false)"),
+     ("(define-fun-rec v ((a Bool) (b Bool)) Bool (or a b))\n",
+      "(v true false)"),
+     ("(define-funs-rec ((v ((a Bool) (b Bool)) Bool)\n\
+      \  (u ((a Bool)) Bool)) ((u a) a))\n", "(v true false)")];
+  reject "duplicate declaration"
+    ("(declare-datatype D (par (A) ((mk (v A)))))\n\
+     \(declare-fun v ((D Int)) Int)\n");
+  reject "duplicate define-const/define-fun declaration"
+    (datatype_decl ^ "(define-fun v ((d D)) Int 1)\n");
+  reject "duplicate declaration"
+    ("(declare-const v Bool)\n" ^ datatype_decl ^
+     "(declare-fun v (Bool Bool) Bool)\n")
 end
 
 fun parse_file_echo_success () =
@@ -43680,6 +43739,8 @@ let
     ("smtlib_elaborated_selector_precedence",
       smtlib_elaborated_selector_precedence),
     ("smtlib_elaborated_constructor_rank", smtlib_elaborated_constructor_rank),
+    ("smtlib_elaborated_selector_overloads",
+      smtlib_elaborated_selector_overloads),
     ("parse_file_echo_success", parse_file_echo_success),
     ("parse_file_push_pop_assertion_scoping",
       parse_file_push_pop_assertion_scoping),
