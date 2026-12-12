@@ -1999,7 +1999,7 @@ local
             else intLib.ARITH_PROVE abstract
         in
           case atoms of
-            [] => Tactical.NO_TAC goal ctxt
+            [] => Tactical.ALL_TAC goal ctxt
           | _ =>
               Tactic.ACCEPT_TAC
                 (profile "arith-linear(opaque-conditionals)"

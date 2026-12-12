@@ -22352,15 +22352,17 @@ val datatype_normalize_target =
          SmtTriA => F | SmtTriB _ => F | SmtTriC v => v) <=>
     f (p \/ 0 = z \/ y = x)``
 
-fun replay_profiled_z3_rewrite version replay target =
+fun replay_profiled_z3_step initial replay step =
 let
-  val initial = Z3_Proof.empty_proof version
-  val steps = Redblackmap.insert
-    (Z3_Proof.proof_steps initial, 0, Z3_Proof.REWRITE target)
+  val steps = Redblackmap.insert (Z3_Proof.proof_steps initial, 0, step)
   val _ = Profile.reset_all ()
 in
   replay (Z3_Proof.update_proof_steps initial steps)
 end
+
+fun replay_profiled_z3_rewrite version replay target =
+  replay_profiled_z3_step (Z3_Proof.empty_proof version) replay
+    (Z3_Proof.REWRITE target)
 
 val datatype_normalize_replay = replay_profiled_z3_rewrite "4.15.3"
 
@@ -32352,11 +32354,9 @@ let
   val target = ``^sum <= (y:int) ==> x + y <= ^sum ==> 0 < x ==> F``
   val proof = Z3_Proof.empty_proof "4.15.3"
   val metadata = Z3_Proof.mk_th_lemma_metadata ("arith",NONE,[])
-  val steps = Redblackmap.insert (Z3_Proof.proof_steps proof, 0,
-    Z3_Proof.TH_LEMMA_ARITH (metadata,[],target))
-  val () = Profile.reset_all ()
-  val theorem = Z3_ProofReplay.replay_root_for_test
-    (Z3_Proof.update_proof_steps proof steps)
+  val theorem = replay_profiled_z3_step proof
+    Z3_ProofReplay.replay_root_for_test
+    (Z3_Proof.TH_LEMMA_ARITH (metadata,[],target))
 in
   assert_concl_alpha ("nonlinear conditional arithmetic", theorem, target);
   assert_no_hyps ("nonlinear conditional arithmetic", theorem);
