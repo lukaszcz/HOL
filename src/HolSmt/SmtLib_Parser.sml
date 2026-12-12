@@ -3470,10 +3470,7 @@ local
 
   datatype signature_origin =
     DeclaredSymbol | LocalBinding | PlaceholderConstructor
-    | ElaboratedConstructor | ElaboratedSelector
-
-  fun elaborated_datatype_signature origin =
-    origin = ElaboratedConstructor orelse origin = ElaboratedSelector
+    | ElaboratedSelector
 
   datatype application_form =
     MapApplication | LocalApplication | GroupedSelect
@@ -4425,34 +4422,26 @@ local
       (name, Term.mk_var (name, ty), surface_sort)
     end
 
-  and instantiate_signature relaxed context arg_sorts arg_surface
+  and instantiate_signature context arg_sorts arg_surface
       ({tm, domain, domain_surface, range, range_surface, origin}
          : function_signature) =
     let
-      val z3 = #solver context = SOME "Z3"
-      fun bindings expected = List.concat
-        (ListPair.map (surface_bindings z3) (expected, arg_surface))
-      fun consistent bindings =
+      val _ = ListPair.allEq
+        (fn (expected, actual) =>
+          dialect_sorts_equivalent context expected actual)
+        (domain_surface, arg_surface) orelse raise Match
+      val surface_subst = List.concat
+        (ListPair.map (surface_bindings (#solver context = SOME "Z3"))
+          (domain_surface, arg_surface))
+      val _ =
         List.all
           (fn (template, actual) =>
             List.all
               (fn (other_template, other_actual) =>
                 not (same_sort template other_template) orelse
                 dialect_sorts_equivalent context actual other_actual)
-              bindings)
-          bindings
-      val declared = bindings domain_surface
-      val surface_subst =
-        if relaxed then
-          if consistent (bindings (List.map PolySort domain)) then
-            if consistent declared then declared else []
-          else raise Match
-        else if ListPair.allEq
-            (fn (expected, actual) =>
-              dialect_sorts_equivalent context expected actual)
-            (domain_surface, arg_surface) andalso consistent declared
-        then declared
-        else raise Match
+              surface_subst)
+          surface_subst orelse raise Match
       fun match_one ((expected, actual), subst) =
         let
           val expected = Type.type_subst subst expected
@@ -4464,13 +4453,6 @@ local
           more @ subst
         end
       val subst = List.foldl match_one [] (ListPair.zip (domain, arg_sorts))
-      val surface_subst =
-        if not z3 andalso elaborated_datatype_signature origin then
-          surface_subst @ List.mapPartial
-            (fn {redex, residue} =>
-              if Type.is_vartype residue then NONE
-              else SOME (redex, RigidSort residue)) subst
-        else surface_subst
     in
       SOME {tm = Term.inst subst tm, origin = origin,
         domain = List.map (Type.type_subst subst) domain,
@@ -4587,22 +4569,16 @@ local
           (binding as {origin = LocalBinding, ...}) :: _ =>
             if z3 then [binding] else signatures
         | _ => signatures
-      fun search _ [] matching_arity = (NONE, matching_arity)
-        | search relaxed ((candidate : function_signature) :: rest)
-            matching_arity =
+      fun search [] matching_arity = (NONE, matching_arity)
+        | search ((candidate : function_signature) :: rest) matching_arity =
             if List.length (#domain candidate) <> arity then
-              search relaxed rest matching_arity
+              search rest matching_arity
             else
-              case instantiate_signature relaxed context arg_sorts arg_surface
+              case instantiate_signature context arg_sorts arg_surface
                   candidate of
-                NONE => search relaxed rest true
+                NONE => search rest true
               | some => (some, true)
-      val (exact, matching_arity) = search false signatures false
-      val application =
-        if z3 orelse Option.isSome exact then exact
-        else #1 (search true
-          (List.filter (elaborated_datatype_signature o #origin) signatures)
-          false)
+      val (exact, matching_arity) = search signatures false
       fun ranked_underapplication ({domain, ...}: function_signature) =
         arity < List.length domain
       fun mismatch () =
@@ -4619,7 +4595,7 @@ local
             (function_signature_mismatch_detail name arg_sorts signatures)
         end
     in
-      case application of
+      case exact of
         SOME {tm, domain, range, range_surface, origin, ...} =>
           CheckedTerm {
             term = instantiate_application origin tm domain arg_terms,
@@ -5220,7 +5196,7 @@ local
           val domain = List.map (Type.type_subst subst) domain
           val z3 = #solver context = SOME "Z3"
           val bindings =
-            if origin = PlaceholderConstructor andalso not z3 then []
+            if not z3 then []
             else surface_bindings z3
               (range_surface, checked_surface_sort scrutinee)
           val domain_surface = List.map
@@ -5644,8 +5620,8 @@ local
               SOME signatures =>
                 let
                   fun resolve signature_ =
-                    case instantiate_signature false context selected_sorts
-                        elements signature_ of
+                    case instantiate_signature context selected_sorts elements
+                        signature_ of
                       SOME {tm, domain, domain_surface, range_surface,
                             origin, ...} =>
                         if ListPair.allEq exact (domain_surface, elements)
@@ -6451,7 +6427,7 @@ local
     Library.extend_dict
       ((smt_name, real_datatype_sort_parsefn smt_name hol_type), tydict)
 
-  fun add_real_datatype_selector mk_selector_case constructor domain
+  fun add_real_datatype_selector z3 mk_selector_case constructor domain
       domain_surface ((smt_name, range, range_surface), (tmdict, sigdict)) =
     let
       fun build arg = mk_selector_case {
@@ -6462,11 +6438,16 @@ local
             (ignore (Type.match_type domain (Term.type_of arg)); build arg)
         | _ => SmtLib_Theories.decline ("<" ^ smt_name ^ ">")
             "one datatype selector argument expected"
-      val x = Term.mk_var ("scrutinee", domain)
-      val sigdict = add_signature smt_name
-        {tm = Term.mk_abs (x, build x), domain = [domain],
-         domain_surface = [domain_surface], range = range,
-         range_surface = range_surface, origin = ElaboratedSelector} sigdict
+      val sigdict =
+        if z3 then
+          let val x = Term.mk_var ("scrutinee", domain) in
+            add_signature smt_name
+              {tm = Term.mk_abs (x, build x), domain = [domain],
+               domain_surface = [domain_surface], range = range,
+               range_surface = range_surface, origin = ElaboratedSelector}
+              sigdict
+          end
+        else sigdict
     in
       (Library.extend_dict ((smt_name, parsefn), tmdict), sigdict)
     end
@@ -6501,19 +6482,22 @@ local
       | _ => RigidSort ty
     end
 
-  fun add_real_datatype_constructor mk_selector_case
+  fun add_real_datatype_constructor z3 mk_selector_case
       ({smt_name, term, params, fields}: datatype_constructor_entry, dicts) =
     let
       val (arg_types, range) = boolSyntax.strip_fun (Term.type_of term)
-      val range_surface = datatype_surface range params
+      val range_surface =
+        if z3 then datatype_surface range params else PolySort range
       fun field ((name, sort), ty) =
-        (name, ty, polymorphic_datatype_surface params
-          (real_datatype_field_surface sort ty))
+        (name, ty,
+          if z3 then polymorphic_datatype_surface params
+            (real_datatype_field_surface sort ty)
+          else PolySort ty)
       val fields = ListPair.mapEq field (fields, arg_types)
-      val dicts = add_term_signature ElaboratedConstructor smt_name term
+      val dicts = add_value_term_signature_with_surface smt_name term
         arg_types (List.map #3 fields) range range_surface dicts
     in
-      List.foldl (add_real_datatype_selector mk_selector_case smt_name
+      List.foldl (add_real_datatype_selector z3 mk_selector_case smt_name
         range range_surface) dicts fields
     end
 
@@ -6535,14 +6519,15 @@ local
       Library.extend_dict (("is", parsefn), tmdict)
     end
 
-  fun install_real_datatype_elaboration
+  fun install_real_datatype_elaboration context
       ({types, constructors, mk_selector_case, mk_tester_case}:
          datatype_elaboration_result)
       (tydict, tmdict, sigdict) =
     let
       val tydict = List.foldl add_real_datatype_type tydict types
       val (tmdict, sigdict) = List.foldl
-        (add_real_datatype_constructor mk_selector_case)
+        (add_real_datatype_constructor (#solver context = SOME "Z3")
+           mk_selector_case)
         (tmdict, sigdict) constructors
       val tmdict = add_real_datatype_tester mk_tester_case tmdict
     in
@@ -6635,7 +6620,7 @@ local
     in
       case result of
         SOME elaboration =>
-          install_real_datatype_elaboration elaboration
+          install_real_datatype_elaboration context elaboration
             (tydict, tmdict, sigdict)
       | NONE =>
           typecheck_datatype_body context name decl (tydict, tmdict, sigdict)
@@ -6696,7 +6681,7 @@ local
                             "empty declare-datatypes command"))
           val result = #define_datatypes hooks (bindings, decls)
         in
-          install_real_datatype_elaboration result
+          install_real_datatype_elaboration context result
             (tydict, tmdict, sigdict)
         end
       else

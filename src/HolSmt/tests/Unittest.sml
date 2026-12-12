@@ -3996,23 +3996,29 @@ let
     \(define-const i Int (field (seq.nth xs 0)))\n\
     \(assert (and (select a i)\n\
     \  (let ((j (field (seq.nth xs 0))))\n\
-    \    (select (store a j true) (as j Int)))))\n"
-  val mixed_fields =
-    "(declare-datatype MixedBox\n\
-    \  ((mix (arrayField (Array Int Bool)) (arrowField (-> Int Bool)))))\n\
+    \    (select (store a j true) (as j Int)))))\n\
+    \(assert (and (= (seq.nth xs 0) (box 1))\n\
+    \  (= (ite true (seq.nth xs 0) (box 1)) (box 1))\n\
+    \  (distinct (seq.nth xs 0) (box 1))))\n"
+  val array_field =
+    "(declare-datatype ArrayBox ((wrap (value (Array Int Bool)))))\n\
     \(declare-const f (-> Int Bool))\n\
-    \(declare-const a (Array Int Bool))\n\
-    \(assert (= (mix a f) (mix f f)))\n"
+    \(declare-const s (Set Int))\n"
   val reversed_parameters =
     "(declare-datatype FieldPair (par (Z A)\n\
-    \  ((fields (firstField Z) (secondField A)))))\n\
-    \(declare-datatype WrappedPair\n\
+    \  ((fields (firstField Z) (secondField A)))))\n"
+  val reversed_arrays = reversed_parameters ^
+    "(declare-datatype WrappedPair\n\
     \  ((wrap (unwrap (FieldPair (Array Int Bool) Bool)))))\n\
     \(declare-const p WrappedPair)\n\
     \(declare-const a (Array Int Bool))\n\
     \(assert (and (select (firstField (fields a true)) 1)\n\
     \  (secondField (unwrap p))\n\
     \  (match (unwrap p) (((fields x y) (and (select x 1) y))))))\n"
+  val reversed_scalars = reversed_parameters ^
+    "(declare-const p (FieldPair Int Bool))\n\
+    \(assert (and (= (firstField p) 1) (secondField p)\n\
+    \  (match p (((fields n flag) (and (= n 1) flag))))))\n"
   val restricted_logic =
     "(declare-datatype RestrictedBox\n\
     \  ((restricted (restrictedField (Array Bool Bool)))))\n"
@@ -4020,13 +4026,25 @@ let
     "(declare-const a (FieldBox (Array Int Bool)))\n\
     \(assert (match a (((box x) (select x 1)))))\n"
   fun check_non_z3 solver =
-    (ignore (read solver true "ALL" opaque_selector);
-     ignore (read solver true "ALL" mixed_fields);
-     expect_hol_error_contains "opaque placeholder match field"
-       "ArraysEx select requires an Array sort"
-       (fn () => ignore (read solver false "ALL" placeholder)))
+    let
+      fun reject detail term =
+        expect_hol_error_contains term detail (fn () => ignore
+          (read solver true "ALL" (array_field ^ "(assert " ^ term ^ ")\n")))
+      val no_array = "ArraysEx select requires an Array sort"
+    in
+      ignore (read solver true "ALL" opaque_selector);
+      ignore (read solver true "ALL"
+        (array_field ^ "(assert (= (wrap f) (wrap f)))"));
+      reject no_array "(select (value (wrap f)) 1)";
+      reject no_array "(select (value (wrap s)) 1)";
+      reject no_array "(match (wrap f) (((wrap x) (select x 1))))";
+      reject "qualified identifier sort ascription mismatch"
+        "(let ((x (value (wrap f)))) (select (as x (Array Int Bool)) 1))";
+      expect_hol_error_contains "opaque placeholder match field" no_array
+        (fn () => ignore (read solver false "ALL" placeholder))
+    end
   fun check_real solver =
-    (ignore (read solver true "ALL" reversed_parameters);
+    (ignore (read solver true "ALL" reversed_scalars);
      ignore (read solver true "QF_DT" restricted_logic))
   fun theory_types () = Theory.types (Theory.current_theory ())
   val before_types = theory_types ()
@@ -4039,6 +4057,10 @@ in
     "invalid field sort should fail before defining the datatype");
   List.app check_non_z3 [NONE, SOME "cvc5"];
   List.app check_real [NONE, SOME "cvc5", SOME "Z3"];
+  ignore (read NONE true "ALL"
+    (array_field ^ "(declare-const a (Array Int (-> Int Bool)))\n" ^
+     "(assert (= ((_ map wrap) a) ((_ map wrap) a)))"));
+  ignore (read (SOME "Z3") true "ALL" reversed_arrays);
   ignore (read (SOME "Z3") false "ALL" placeholder)
 end
 
