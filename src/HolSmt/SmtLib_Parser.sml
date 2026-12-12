@@ -3419,13 +3419,9 @@ local
   (* The HOL Set bridge represents cvc5 sets by finite HOL predicates. *)
   fun nested_collection_surface surface =
     let
-      fun contains surface =
-        is_set_surface surface orelse is_bag_surface surface orelse
-        (case surface of
-           ConstructorSort (_, args) => List.exists contains args
-         | ArraySort (index, element) => contains index orelse contains element
-         | MapSort (_, domain, range) => contains domain orelse contains range
-         | _ => false)
+      fun contains child =
+        is_set_surface child orelse is_bag_surface child orelse
+        nested_collection_surface child
     in
       case surface of
         ConstructorSort (_, args) => List.exists contains args
@@ -4187,20 +4183,6 @@ local
       | _ => app
     end
 
-  fun add_value_signature_with_surface name domain domain_surface range
-      range_surface (tmdict, sigdict) =
-    let
-      val tm = Term.mk_var (name, boolSyntax.list_mk_fun (domain, range))
-      val parsefn = make_decl_parsefn name tm (List.length domain)
-      val tmdict = Library.extend_dict ((name, parsefn), tmdict)
-      val sigdict = add_signature name
-        {tm = tm, domain = domain, domain_surface = domain_surface,
-         range = range, range_surface = range_surface,
-         origin = DeclaredSymbol} sigdict
-    in
-      (tm, tmdict, sigdict)
-    end
-
   fun add_term_signature origin name tm domain domain_surface range
       range_surface (tmdict, sigdict) =
     let
@@ -4215,6 +4197,16 @@ local
     end
 
   val add_value_term_signature_with_surface = add_term_signature DeclaredSymbol
+
+  fun add_value_signature_with_surface name domain domain_surface range
+      range_surface env =
+    let
+      val tm = Term.mk_var (name, boolSyntax.list_mk_fun (domain, range))
+      val (tmdict, sigdict) = add_value_term_signature_with_surface
+        name tm domain domain_surface range range_surface env
+    in
+      (tm, tmdict, sigdict)
+    end
 
   fun add_local_signature ((name, var, surface), env) =
     add_term_signature LocalBinding name var [] [] (Term.type_of var)

@@ -327,15 +327,14 @@ struct
     let
       fun alloc (param, (avoid, names)) =
         let
-          val smt = node param
-          val base = "'smtlib_dt_" ^ sanitize smt
+          val base = "'smtlib_dt_" ^ sanitize (node param)
           val hol = fresh_indexed_name (Lib.K false) avoid base
         in
-          (Redblackset.add (avoid, hol), {smt = smt, hol = hol} :: names)
+          (Redblackset.add (avoid, hol), hol :: names)
         end
       val (_, names) = List.foldl alloc (empty_avoid, []) params
       (* HOL orders a datatype's parameters by their HOL variable names. *)
-      val hol_names = Listsort.sort String.compare (List.map #hol names)
+      val hol_names = Listsort.sort String.compare names
     in
       ListPair.mapEq (fn (param, hol) => {smt = node param, hol = hol})
         (params, hol_names)
