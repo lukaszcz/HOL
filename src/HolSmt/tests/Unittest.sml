@@ -3778,7 +3778,7 @@ let
     "constructor name collision was not freshened")
 
   val same1_decl = datatype_command
-    "(declare-datatype SameA1 ((sameMk (x Int))))"
+    "(declare-datatype SameA1 ((sameMk (x Int) (y Int))))"
   val same2_decl = datatype_command
     "(declare-datatype SameA1 ((sameMk (x Bool))))"
   val same1 = SmtLib_Datatypes.define_datatype same1_decl
@@ -3804,7 +3804,8 @@ let
       assert (#hol_types actual = #hol_types expected,
         "an alternating datatype declaration missed the cache");
       assert (SmtLib_Datatypes.lookup_selector "x" "sameMk" =
-        SOME (hd (#selectors expected)),
+        List.find (fn {selector_smt, ...} => selector_smt = "x")
+          (#selectors expected),
         "the most recent cached datatype lost selector precedence");
       List.app check_alias [same1, same2]
     end
@@ -3819,10 +3820,14 @@ let
   val same1_parser = SmtLib_Datatypes.define_datatype_for_parser same1_decl
   val _ = SmtLib_Datatypes.define_datatype same2_decl
   val same1_ctor = #term (hd (#constructors same1_parser))
+  val first = intSyntax.term_of_int (Arbint.fromInt 1)
+  val second = intSyntax.term_of_int (Arbint.fromInt 2)
+  val same1_value = Term.list_mk_comb (same1_ctor, [first, second])
   val same1_selector = SmtLib_Parser.canonical_datatype_selector_case
-    same1_ctor 0 (Term.mk_var ("same", hd (#hol_types same1)))
-  val _ = assert (Term.type_of same1_selector = intSyntax.int_ty,
-    "an older group's selector builder used a newer group's selector")
+    same1_ctor 0 same1_value
+  val selected = boolSyntax.rhs (Thm.concl (bossLib.EVAL same1_selector))
+  val _ = assert (Term.aconv selected first,
+    "an older group's selector did not project its first field")
   (* A group defined inside a pin, since released, is not in the live
      context: defining it again outside the pin defines it here. *)
   val pinned_decl = datatype_command
@@ -4174,10 +4179,11 @@ end
 
 fun smtlib_elaborated_selector_overloads () =
 let
-  fun read body =
+  fun read_in logic body =
     typecheck_smtlib_text_with_options
       {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = true}
-      ("(set-logic ALL)\n" ^ body)
+      ("(set-logic " ^ logic ^ ")\n" ^ body)
+  val read = read_in "ALL"
   val datatype_decl = "(declare-datatype D ((mk (v Int))))\n"
   fun check (declaration, use) =
     ignore (read (datatype_decl ^ declaration ^
@@ -4197,11 +4203,53 @@ in
       "(v true false)"),
      ("(define-funs-rec ((v ((a Bool) (b Bool)) Bool)\n\
       \  (u ((a Bool)) Bool)) ((u a) a))\n", "(v true false)")];
+  ignore (read
+    ("(declare-datatype SelectBox ((selectBox (select Int))))\n" ^
+     "(declare-const a (Array Int Bool))\n" ^
+     "(assert (select a 0))\n" ^
+     "(assert (= (select (selectBox 1)) 1))\n" ^
+     "(assert (select (lambda ((i Int) (j Int)) true) 0 0))\n" ^
+     "(assert (let ((select (lambda ((i Int)) (= i 0)))) (select 0)))\n"));
+  expect_hol_error_contains "selector does not enable array selection"
+    "select is unavailable" (fn () => ignore (read_in "QF_DT"
+      ("(declare-datatype BoolBox ((boolBox (select Bool))))\n" ^
+       "(assert (select (lambda ((i Bool) (j Bool)) true) false false))\n")));
+  ignore (read
+    ("(declare-datatype ModBox ((modBox (mod Int))))\n" ^
+     "(declare-const b (Array Int Int))\n" ^
+     "(assert (= (mod (modBox 3)) (mod 11 4)))\n" ^
+     "(assert (= (select ((_ map (mod (Int Int) Int)) b b) 0) 0))\n"));
+  ignore (read
+    ("(declare-datatype ConstBox ((constBox (const Int))))\n" ^
+     "(assert (= (select ((as const (Array Int Int)) 7) 0) 7))\n" ^
+     "(assert (= ((as const Int) (constBox 7)) 7))\n" ^
+     "(assert (= (select ((as const (Array Int ConstBox)) (constBox 7)) 0) " ^
+       "(constBox 7)))\n"));
+  ignore (read
+    ("(declare-datatype ArrayBox ((arrayBox (const (Array Int Int)))))\n" ^
+     "(declare-const b (Array Int Int))\n" ^
+     "(assert (= ((as const (Array Int Int)) (arrayBox b)) b))\n"));
+  let val decl = "(declare-datatype SeqBox ((seqBox (seq.empty Int))))\n"
+  in
+    ignore (read (decl ^
+      "(assert (= (as seq.empty (Seq Int)) (as seq.empty (Seq Int))))\n" ^
+      "(assert (= (seq.empty (seqBox 7)) 7))\n"));
+    expect_hol_error_contains "bare seq.empty with a selector"
+      "seq.empty requires an explicit Seq sort ascription"
+      (fn () => ignore (read (decl ^ "(assert (= seq.empty seq.empty))\n")))
+  end;
+  List.app (fn (parameters, call) =>
+    ignore (read (datatype_decl ^ "(define-fun v " ^ parameters ^
+      " Int (v (mk a)))\n(assert (= " ^ call ^ " (v (mk 1))))\n")))
+    [("((a Int) (b Int))", "(v 1 2)"), ("((a Int))", "(v 1)")];
+  expect_hol_error_contains "disjoint definition cannot call itself"
+    "could not resolve symbol 'v'" (fn () => ignore (read (datatype_decl ^
+      "(define-fun v ((a Int) (b Int)) Int (v a b))\n")));
   reject "duplicate declaration"
     ("(declare-datatype D (par (A) ((mk (v A)))))\n\
      \(declare-fun v ((D Int)) Int)\n");
   reject "duplicate define-const/define-fun declaration"
-    (datatype_decl ^ "(define-fun v ((d D)) Int 1)\n");
+    (datatype_decl ^ "(define-fun v ((d D)) Int (v d))\n");
   reject "duplicate declaration"
     ("(declare-const v Bool)\n" ^ datatype_decl ^
      "(declare-fun v (Bool Bool) Bool)\n")

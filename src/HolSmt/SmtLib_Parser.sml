@@ -4149,6 +4149,18 @@ local
     SOME (Redblackmap.find (sigdict, name))
     handle Redblackmap.NotFound => NONE
 
+  fun signatures_shadowing_builtin matches signatures =
+    case signatures of
+      NONE => NONE
+    | SOME entries =>
+        if List.exists (fn (entry : function_signature) =>
+            #origin entry <> ElaboratedSelector orelse matches entry) entries
+        then signatures else NONE
+
+  fun signatures_at_arity arity =
+    signatures_shadowing_builtin
+      (fn {domain, ...} => List.length domain = arity)
+
   fun has_duplicate_signature name domain sigdict =
     let
       fun conflicts ({origin, domain = previous, ...}: function_signature) =
@@ -4635,6 +4647,7 @@ local
   and apply_symbol_using read_builtin fn_name context loc
       (tmdict, signatures) name indices args =
     let
+      val signatures = signatures_at_arity (List.length args) signatures
       val builtin =
         if #solver context = NONE then
           SmtLib_Logics.neutral_term_spelling tmdict name
@@ -4899,8 +4912,6 @@ local
                    else type_error fn_name context loc NONE NONE
                      "ArraysEx store surface sort mismatch"
                | NONE =>
-                 (* A Set or Bag surface is a ConstructorSort, so it can
-                    never be the array surface matched above. *)
                  if is_bag_surface set_surface then
                    type_error fn_name context loc NONE NONE
                      "ArraysEx store requires an Array sort, not a Bag"
@@ -5596,7 +5607,9 @@ local
                   "function rank does not match Array element sorts"
             | NONE => ()
           val signatures =
-            if List.null function_indices then peek_signatures (sigdict, name)
+            if List.null function_indices then
+              signatures_at_arity (List.length elements)
+                (peek_signatures (sigdict, name))
             else NONE
           val functions =
             case signatures of
@@ -5748,11 +5761,11 @@ local
       fun cvc5_or_neutral () =
         case #solver context of SOME "Z3" => false | _ => true
       fun shadowed name = Option.isSome (peek_signatures (sigdict, name))
-      fun as_const_array_or_set sort payload =
+      fun seq_empty_shadowed () =
+        Option.isSome (signatures_at_arity 0
+          (peek_signatures (sigdict, "seq.empty")))
+      fun as_const_array_or_set (expected, expected_surface) payload =
         let
-          val (expected, expected_surface) =
-            typecheck_sort_and_surface context tydict sort
-          val payload = check payload
           val _ =
             case expected_surface of
               ArraySort _ => ()
@@ -5853,11 +5866,11 @@ local
         in
           checked_term_with_surface_sort expected_surface bag_tm
         end
-      fun apply_z3_name loc name qualifier args =
+      fun matches_qualifier (expected, expected_surface) (sort, surface) =
+        expected = sort andalso
+        surface_sort_compatible context expected_surface surface
+      fun apply_z3_name loc name expected checked_args =
         let
-          val expected =
-            Option.map (typecheck_sort_and_surface context tydict) qualifier
-          val checked_args = List.map check args
           val signatures = peek_signatures (sigdict, name)
           val local_head =
             case signatures of
@@ -5879,26 +5892,42 @@ local
         in
           case expected of
             NONE => result
-          | SOME (sort, surface) =>
+          | SOME (expected_sort, expected_surface) =>
               let
                 fun matches term =
-                  sort = checked_sort term andalso
-                  surface_sort_compatible context surface
-                    (checked_surface_sort term)
+                  matches_qualifier (expected_sort, expected_surface)
+                    (checked_sort term, checked_surface_sort term)
               in
                 if matches result orelse
                    Option.getOpt (Option.map matches local_head, false) then
                   result
                 else
-                  type_error "typecheck_term" context loc (SOME sort)
+                  type_error "typecheck_term" context loc (SOME expected_sort)
                     (SOME (checked_sort result))
                     "qualified identifier sort ascription mismatch"
               end
         end
+      fun apply_z3_const sort payload =
+        let
+          val expected = typecheck_sort_and_surface context tydict sort
+          val arg = check payload
+          fun matches signature_ =
+            case instantiate_signature context [checked_sort arg]
+                [checked_surface_sort arg] signature_ of
+              SOME {range, range_surface, ...} =>
+                matches_qualifier expected (range, range_surface)
+            | NONE => false
+          val shadowing = signatures_shadowing_builtin matches
+            (peek_signatures (sigdict, "const"))
+        in
+          if Option.isSome shadowing then
+            apply_z3_name (loc_of term_ast) "const" (SOME expected) [arg]
+          else as_const_array_or_set expected arg
+        end
       fun apply_head loc head args =
         case node_of head of
           TermIdentifier name =>
-            if z3 then apply_z3_name loc name NONE args
+            if z3 then apply_z3_name loc name NONE (List.map check args)
             else apply_symbol "typecheck_term" context loc env name []
               (List.map check args)
         | TermIndexed (name, indices) =>
@@ -5908,7 +5937,13 @@ local
               (case head_node of
                  TermAscribed
                    (Located {node = TermIdentifier name, ...}, sort) =>
-                   apply_z3_name loc name (SOME sort) args
+                   let
+                     val expected = typecheck_sort_and_surface
+                       context tydict sort
+                   in
+                     apply_z3_name loc name (SOME expected)
+                       (List.map check args)
+                   end
                | _ =>
                    type_error "typecheck_term" context loc NONE NONE
                      ("Z3 application head must be a named symbol " ^
@@ -5956,7 +5991,7 @@ local
     in
       case node_of term_ast of
         TermIdentifier "seq.empty" =>
-          if shadowed "seq.empty" then
+          if seq_empty_shadowed () then
             apply_symbol "typecheck_term" context (loc_of term_ast) env
               "seq.empty" [] []
           else
@@ -5972,11 +6007,12 @@ local
       | TermIndexed (name, indices) =>
           indexed_or_apply (loc_of term_ast) (loc_of term_ast) name indices []
       | TermApply
-          (head as Located {node = TermAscribed
-             (Located {node = TermIdentifier "const", ...}, sort), ...}, [payload]) =>
-          if shadowed "const" then
-            if z3 then apply_head (loc_of term_ast) head [payload]
-            else let
+          (Located {node = TermAscribed
+             (Located {node = TermIdentifier "const", ...}, sort), ...},
+           [payload]) =>
+          if z3 then apply_z3_const sort payload
+          else if shadowed "const" then
+            let
               val expected = typecheck_sort context tydict sort
               val (_, range) = Type.dom_rng expected
                 handle Feedback.HOL_ERR _ =>
@@ -6008,7 +6044,8 @@ local
           else if z3_or_neutral () orelse
                   not (is_set_surface
                     (surface_sort_of_ast context tydict sort)) then
-            as_const_array_or_set sort payload
+            let val expected = typecheck_sort_and_surface context tydict sort
+            in as_const_array_or_set expected (check payload) end
           else type_error "typecheck_term" context (loc_of term_ast) NONE NONE
             "Z3 const Set syntax is unavailable in the cvc5 dialect"
       | TermApply (_, []) =>
@@ -6026,7 +6063,7 @@ local
              (name = "set.empty" orelse name = "set.universe") andalso
              cvc5_or_neutral () then
             as_cvc5_set_constant name sort
-          else if name = "seq.empty" andalso not (shadowed name) then
+          else if name = "seq.empty" andalso not (seq_empty_shadowed ()) then
             as_seq_empty sort
           else if name = "bag.empty" andalso not (shadowed name) andalso
                   cvc5_or_neutral () then
@@ -6811,6 +6848,10 @@ local
       val name_loc = loc_of name
       val name = located_string_node name
       val _ = reject_duplicate_definition context name_loc name NONE sigdict
+      val vars = List.map (checked_sorted_var context tydict) sorted_vars
+      val domain_types = List.map (Term.type_of o #2) vars
+      val _ = reject_duplicate_definition context name_loc name
+        (SOME domain_types) sigdict
       fun term_mentions_name term =
         case node_of term of
           TermIdentifier n => n = name
@@ -6840,17 +6881,14 @@ local
         | TermLambda (_, body) => term_mentions_name body
         | TermAnnotated (term, _) => term_mentions_name term
       val _ =
-        if term_mentions_name body then
+        if not (Redblackmap.inDomain (sigdict, name)) andalso
+           term_mentions_name body then
           type_error "typecheck_define_fun" context (loc_of body) NONE NONE
             "recursive self-reference"
         else ()
       val (range_type, range_surface) =
         typecheck_sort_and_surface context tydict range
       val _ = reject_nested_cvc5_collection context (loc_of range) range_surface
-      val vars = List.map (checked_sorted_var context tydict) sorted_vars
-      val domain_types = List.map (Term.type_of o #2) vars
-      val _ = reject_duplicate_definition context name_loc name
-        (SOME domain_types) sigdict
       val body_term =
         typecheck_definition_body elaborate_datatypes context (loc_of body)
           body (tydict, tmdict, sigdict) vars range_type range_surface
