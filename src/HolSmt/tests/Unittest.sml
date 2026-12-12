@@ -3977,7 +3977,69 @@ in
        "(seqOf (Seq (Array Int (Array Int Bool)))))))\n" ^
        "(declare-const s SeqBox)\n" ^
        assertion (indexed
-         "(seq.nth (seq.map (lambda ((x (-> Int Int Bool))) x) (seqOf s)) 0)"))))
+         ("(seq.nth (seq.map (lambda ((x (-> Int Int Bool))) x) " ^
+          "(seqOf s)) 0)")))))
+end
+
+fun smtlib_elaborated_datatype_sort_compatibility () =
+let
+  fun read solver elaborate_datatypes logic body =
+    typecheck_smtlib_text_with_options
+      {dict_logic = NONE, solver = solver,
+       elaborate_datatypes = elaborate_datatypes}
+      ("(set-logic " ^ logic ^ ")\n" ^ body)
+  val parametric =
+    "(declare-datatype FieldBox (par (A) ((box (field A)))))\n"
+  val opaque_selector = parametric ^
+    "(declare-const xs (Seq (FieldBox Int)))\n\
+    \(declare-const a (Array Int Bool))\n\
+    \(define-const i Int (field (seq.nth xs 0)))\n\
+    \(assert (and (select a i)\n\
+    \  (let ((j (field (seq.nth xs 0))))\n\
+    \    (select (store a j true) (as j Int)))))\n"
+  val mixed_fields =
+    "(declare-datatype MixedBox\n\
+    \  ((mix (arrayField (Array Int Bool)) (arrowField (-> Int Bool)))))\n\
+    \(declare-const f (-> Int Bool))\n\
+    \(declare-const a (Array Int Bool))\n\
+    \(assert (= (mix a f) (mix f f)))\n"
+  val reversed_parameters =
+    "(declare-datatype FieldPair (par (Z A)\n\
+    \  ((fields (firstField Z) (secondField A)))))\n\
+    \(declare-datatype WrappedPair\n\
+    \  ((wrap (unwrap (FieldPair (Array Int Bool) Bool)))))\n\
+    \(declare-const p WrappedPair)\n\
+    \(declare-const a (Array Int Bool))\n\
+    \(assert (and (select (firstField (fields a true)) 1)\n\
+    \  (secondField (unwrap p))\n\
+    \  (match (unwrap p) (((fields x y) (and (select x 1) y))))))\n"
+  val restricted_logic =
+    "(declare-datatype RestrictedBox\n\
+    \  ((restricted (restrictedField (Array Bool Bool)))))\n"
+  val placeholder = parametric ^
+    "(declare-const a (FieldBox (Array Int Bool)))\n\
+    \(assert (match a (((box x) (select x 1)))))\n"
+  fun check_non_z3 solver =
+    (ignore (read solver true "ALL" opaque_selector);
+     ignore (read solver true "ALL" mixed_fields);
+     expect_hol_error_contains "opaque placeholder match field"
+       "ArraysEx select requires an Array sort"
+       (fn () => ignore (read solver false "ALL" placeholder)))
+  fun check_real solver =
+    (ignore (read solver true "ALL" reversed_parameters);
+     ignore (read solver true "QF_DT" restricted_logic))
+  fun theory_types () = Theory.types (Theory.current_theory ())
+  val before_types = theory_types ()
+in
+  expect_hol_error_contains "unknown real datatype field sort"
+    "unknown datatype selector sort 'MissingSort'" (fn () => ignore
+      (read NONE true "ALL"
+        "(declare-datatype InvalidBox ((invalid (bad MissingSort))))"));
+  assert (theory_types () = before_types,
+    "invalid field sort should fail before defining the datatype");
+  List.app check_non_z3 [NONE, SOME "cvc5"];
+  List.app check_real [NONE, SOME "cvc5", SOME "Z3"];
+  ignore (read (SOME "Z3") false "ALL" placeholder)
 end
 
 fun parse_file_echo_success () =
@@ -6702,14 +6764,16 @@ in
       same_application array "(let ((b a)) ((as b Bool) 1))" "(select a 1)";
       same_application array "(let ((const a)) ((as const Bool) 1))"
         "(select a 1)";
-      same_application array "(select (as a (Array Int Bool)) 1)" "(select a 1)";
+      same_application array "(select (as a (Array Int Bool)) 1)"
+        "(select a 1)";
       reject ascription_mismatch array "(select (as a (Set Int)) 1)";
       reject ascription_mismatch array "(select (as a (-> Int Bool)) 1)";
       reject ascription_mismatch "(declare-const a (-> Int Bool))\n"
         "(select (as a (Array Int Bool)) 1)";
       reject ascription_mismatch ""
         ("(let ((f (lambda ((i Int)) (lambda ((x Int)) true)))) " ^
-         "(= (seq.mapi (as f (-> Int Int Bool)) 0 (seq.unit 1)) (seq.unit true)))");
+         "(= (seq.mapi (as f (-> Int Int Bool)) 0 (seq.unit 1)) " ^
+         "(seq.unit true)))");
       same_application ranked "((as g Bool) 1)" "(g 1)";
       let
         val set = "(declare-const s (Set Int))\n"
@@ -6823,7 +6887,8 @@ in
     val nth_array = "(set-logic ALL)\n" ^
       "(declare-const xs (Seq (Array Int Int)))\n" ^
       "(assert (= (select (seq.nth xs 0) 1) 0))\n"
-    val map_curried = "(= (seq.map (lambda ((x Int)) (lambda ((y Int)) true)) xs) " ^
+    val map_curried =
+      "(= (seq.map (lambda ((x Int)) (lambda ((y Int)) true)) xs) " ^
       "(seq.unit (lambda ((y Int)) true)))"
   in
     ignore (typecheck z3_options nth_array);
@@ -43500,6 +43565,8 @@ let
       smtlib_elaborated_selector_surface_sort_diagnostic),
     ("smtlib_elaborated_selector_array_surface_success",
       smtlib_elaborated_selector_array_surface_success),
+    ("smtlib_elaborated_datatype_sort_compatibility",
+      smtlib_elaborated_datatype_sort_compatibility),
     ("parse_file_echo_success", parse_file_echo_success),
     ("parse_file_push_pop_assertion_scoping",
       parse_file_push_pop_assertion_scoping),

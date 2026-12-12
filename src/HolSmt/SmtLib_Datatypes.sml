@@ -334,8 +334,11 @@ struct
           (Redblackset.add (avoid, hol), {smt = smt, hol = hol} :: names)
         end
       val (_, names) = List.foldl alloc (empty_avoid, []) params
+      (* HOL orders a datatype's parameters by their HOL variable names. *)
+      val hol_names = Listsort.sort String.compare (List.map #hol names)
     in
-      List.rev names
+      ListPair.mapEq (fn (param, hol) => {smt = node param, hol = hol})
+        (params, hol_names)
     end
 
   fun allocate_constructors group =
@@ -633,8 +636,8 @@ struct
       fun constructor_entries ((_, decl), hol_type) =
         let
           val P.DatatypeDecl (params, declarations) = node decl
-          val params = List.map (fn {smt, hol} =>
-            (smt, Type.mk_vartype hol)) (allocate_params params)
+          val params = List.map (Type.mk_vartype o #hol)
+            (allocate_params params)
           val terms = List.map (fn tm => (const_name tm, tm))
             (constructors_of_type hol_type)
           fun field selector =

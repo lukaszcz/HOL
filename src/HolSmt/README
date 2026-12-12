@@ -259,8 +259,10 @@ Sequence callbacks in the Z3 reader take one binder group: one argument for
 `seq.map`, two for `seq.mapi` and the unindexed folds, or three for the indexed
 folds. Nested unary lambdas or arrays do not count as one group. Z3 treats
 sets as unary Boolean-valued arrays. A fold's callback must return the
-accumulator's sort. Use `select` with all the indices to apply a multi-binder
-Z3 group in a logic with arrays. Bare array application must start with
+accumulator's sort. A flat arrow sort such as `(-> Int Int Bool)` or a
+multi-binder lambda declares one group. `Array` takes one index and one
+element sort. Use `select` with all the indices to apply a multi-binder
+group in a logic with arrays. Bare array application must start with
 a locally bound name and select one unary group per argument. Use explicit
 `select` for declared array constants and computed array values. The
 solver-neutral reader still accepts curried callbacks. In the Z3 reader,
