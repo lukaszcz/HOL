@@ -5100,6 +5100,16 @@ local
                           else
                             read_builtin tmdict name [] [set, index, value]
                         end
+                      else if #solver context = SOME "Z3" then
+                        let
+                          val (index_ty, value_ty) =
+                            Type.dom_rng (checked_sort set_arg)
+                        in
+                          read_builtin tmdict name []
+                            (checked_term set_arg ::
+                             coerce_args_to_expected [index_ty, value_ty]
+                               [checked_term index_arg, checked_term value_arg])
+                        end
                       else
                         read_builtin tmdict name [] arg_terms
                   | _ => parse_builtin ())
