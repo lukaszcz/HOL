@@ -7296,6 +7296,8 @@ let
          "(declare-const s (Set Int))\n" ^
          "(declare-const t (Set Int))\n" ^
          "(declare-const bs (Set Bool))\n" ^
+         "(declare-const rs (Set Real))\n" ^
+         "(declare-const present Bool)\n" ^
          "(declare-const x Int)\n" ^
          "(declare-const y Int)\n" ^
          "(declare-const p (-> Int Bool))\n" ^
@@ -7535,6 +7537,16 @@ in
     (boolSyntax.mk_eq (pred_setSyntax.mk_insert (x, s), t));
   assert_builder "Z3 store[Set] false" z3_options "(= (store s x false) t)"
     (boolSyntax.mk_eq (pred_setSyntax.mk_delete (s, x), t));
+  List.app (fn (label, implicit, explicit) =>
+    assert_builder label z3_options implicit (assertion z3_options explicit))
+    [("Z3 select[Set Real]", "(select rs 1)", "(select rs (to_real 1))"),
+     ("Z3 store[Set Real] true", "(select (store rs 1 true) 1.0)",
+      "(select (store rs (to_real 1) true) 1.0)"),
+     ("Z3 store[Set Real] false", "(select (store rs 1 false) 1.0)",
+      "(select (store rs (to_real 1) false) 1.0)"),
+     ("Z3 store[Set Real] with a Boolean variable",
+      "(select (store rs 1 present) 1.0)",
+      "(select (store rs (to_real 1) present) 1.0)")];
   assert_builder "Z3 union" z3_options "(= (union s t) s)"
     (boolSyntax.mk_eq (pred_setSyntax.mk_union (s, t), s));
   assert_builder "Z3 intersection" z3_options "(= (intersection s t) s)"

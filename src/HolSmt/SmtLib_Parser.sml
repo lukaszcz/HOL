@@ -4147,10 +4147,16 @@ local
         "ArraysEx select is unavailable in the selected logic"
     else ()
 
+  fun set_index (context : typecheck_context) set index =
+    if #solver context = SOME "Z3" then
+      coerce_arg_to_expected
+        (pred_setSyntax.dest_set_type (Term.type_of set)) index
+    else index
+
   fun select_term (context : typecheck_context) surface (array, index)
       array_select =
     if #solver context <> SOME "cvc5" andalso is_set_surface surface then
-      pred_setSyntax.mk_in (index, array)
+      pred_setSyntax.mk_in (set_index context array index, array)
     else array_select (array, index)
 
   fun add_signature name sig_entry sigdict =
@@ -5078,17 +5084,22 @@ local
                       select_term context (checked_surface_sort array)
                         (checked_term array, checked_term index)
                         (fn _ => read_builtin tmdict name [] arg_terms)
-                  | ("store", [set_tm, element, value]) =>
-                      if is_set_surface (checked_surface_sort set_tm) andalso
-                         #solver context <> SOME "cvc5" andalso
-                         Term.aconv (checked_term value) boolSyntax.T then
-                        pred_setSyntax.mk_insert
-                          (checked_term element, checked_term set_tm)
-                      else if is_set_surface (checked_surface_sort set_tm) andalso
-                              #solver context <> SOME "cvc5" andalso
-                              Term.aconv (checked_term value) boolSyntax.F then
-                        pred_setSyntax.mk_delete
-                          (checked_term set_tm, checked_term element)
+                  | ("store", [set_arg, index_arg, value_arg]) =>
+                      if is_set_surface (checked_surface_sort set_arg) andalso
+                         #solver context <> SOME "cvc5" then
+                        let
+                          val set = checked_term set_arg
+                          val index = set_index context set
+                            (checked_term index_arg)
+                          val value = checked_term value_arg
+                        in
+                          if Term.aconv value boolSyntax.T then
+                            pred_setSyntax.mk_insert (index, set)
+                          else if Term.aconv value boolSyntax.F then
+                            pred_setSyntax.mk_delete (set, index)
+                          else
+                            read_builtin tmdict name [] [set, index, value]
+                        end
                       else
                         read_builtin tmdict name [] arg_terms
                   | _ => parse_builtin ())
