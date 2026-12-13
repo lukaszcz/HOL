@@ -7197,11 +7197,11 @@ in
       "(set-logic ALL)\n(declare-const r " ^ sort ^ ")\n" ^
       "(assert (= r (seq.to.re " ^ term ^ ")))\n(check-sat)\n"
   in
-    List.app (fn sort =>
-      ignore (typecheck z3_options (regex_query sort "\"a\"")))
-      ["(RegEx String)", "(RegLan String)"];
-    ignore (typecheck z3_options
-      (regex_query "(RegEx (Seq Int))" "(seq.unit 1)"));
+    List.app (fn (sort, term) =>
+      ignore (typecheck z3_options (regex_query sort term)))
+      [("(RegEx String)", "\"a\""),
+       ("(RegLan String)", "\"a\""),
+       ("(RegEx (Seq Int))", "(seq.unit 1)")];
     reject z3_options "equality of sequence and string regexes"
       (regex_query "(RegEx (Seq Int))" "\"a\"")
   end;
