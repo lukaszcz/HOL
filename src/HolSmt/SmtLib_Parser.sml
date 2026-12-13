@@ -4397,7 +4397,11 @@ local
                           case checked of
                             NONE => typecheck_sort_tree context tydict ast
                           | SOME tree => tree
-                      in ConstructorSort (ty, surfaces (SOME tree) args) end
+                      in
+                        if (name = "RegEx" orelse name = "RegLan") andalso
+                           ty = SmtLib_Theories.reglan_ty then RigidSort ty
+                        else ConstructorSort (ty, surfaces (SOME tree) args)
+                      end
               end
           | _ => RigidSort (checked_type checked ast)
         end

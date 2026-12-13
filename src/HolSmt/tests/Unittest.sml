@@ -7192,6 +7192,19 @@ in
        "(= (str.replace_re_all (seq.unit 1) " ^
        "(seq.to.re (as seq.empty (Seq Int))) (seq.unit 2)) (seq.unit 1))")]
   end;
+  let
+    fun regex_query sort term =
+      "(set-logic ALL)\n(declare-const r " ^ sort ^ ")\n" ^
+      "(assert (= r (seq.to.re " ^ term ^ ")))\n(check-sat)\n"
+  in
+    List.app (fn (sort, term) =>
+      ignore (typecheck z3_options (regex_query sort term)))
+      [("(RegEx String)", "\"a\""),
+       ("(RegLan String)", "\"a\""),
+       ("(RegEx (Seq Int))", "(seq.unit 1)")];
+    reject z3_options "equality of sequence and string regexes"
+      (regex_query "(RegEx (Seq Int))" "\"a\"")
+  end;
   reject cvc5_options "cvc5 str.replace_re over Seq"
     ("(set-logic ALL)\n(declare-const xs (Seq Int))\n" ^
      "(assert (= (str.replace_re xs (str.to_re \"x\") xs) xs))\n");
