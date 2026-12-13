@@ -3137,6 +3137,27 @@ fun script_ast_command_syntax_error () =
         "syntax error did not include the source location: " ^ msg)
     end
 
+fun script_ast_echo_strings () =
+let
+  open SmtLib_Parser
+  val commands = parse_script_string
+    "(echo \"(\")(echo \")\")(echo \"a\"\"b\")(|echo| \"hello\")"
+  fun message command =
+    case node_of command of
+      CmdEcho text => node_of text
+    | _ => die "expected an echo command"
+  fun rejects script =
+    (ignore (parse_script_string script); die ("accepted " ^ script))
+    handle Feedback.HOL_ERR error =>
+      assert (contains "echo:" (Feedback.message_of error),
+        "expected an echo syntax error")
+in
+  assert (List.map message commands = ["(", ")", "a\"b", "hello"],
+    "echo did not preserve the decoded strings");
+  List.app rejects ["(echo hello)", "(echo |hello|)", "(echo \"x\" \")\"",
+    "(\"echo\" \"x\")"]
+end
+
 fun script_ast_empty_application_syntax_error () =
 let
   fun expect_rejection label script =
@@ -3778,7 +3799,7 @@ let
     "constructor name collision was not freshened")
 
   val same1_decl = datatype_command
-    "(declare-datatype SameA1 ((sameMk (x Int))))"
+    "(declare-datatype SameA1 ((sameMk (x Int) (y Int))))"
   val same2_decl = datatype_command
     "(declare-datatype SameA1 ((sameMk (x Bool))))"
   val same1 = SmtLib_Datatypes.define_datatype same1_decl
@@ -3804,7 +3825,8 @@ let
       assert (#hol_types actual = #hol_types expected,
         "an alternating datatype declaration missed the cache");
       assert (SmtLib_Datatypes.lookup_selector "x" "sameMk" =
-        SOME (hd (#selectors expected)),
+        List.find (fn {selector_smt, ...} => selector_smt = "x")
+          (#selectors expected),
         "the most recent cached datatype lost selector precedence");
       List.app check_alias [same1, same2]
     end
@@ -3818,11 +3840,15 @@ let
      with the same SMT names has become the newest. *)
   val same1_parser = SmtLib_Datatypes.define_datatype_for_parser same1_decl
   val _ = SmtLib_Datatypes.define_datatype same2_decl
-  val same1_selector = #mk_selector_case same1_parser
-    {selector = "x", constructor = "sameMk",
-     scrutinee = Term.mk_var ("same", hd (#hol_types same1))}
-  val _ = assert (Term.type_of same1_selector = intSyntax.int_ty,
-    "an older group's selector builder used a newer group's selector")
+  val same1_ctor = #term (hd (#constructors same1_parser))
+  val first = intSyntax.term_of_int (Arbint.fromInt 1)
+  val second = intSyntax.term_of_int (Arbint.fromInt 2)
+  val same1_value = Term.list_mk_comb (same1_ctor, [first, second])
+  val same1_selector = SmtLib_Parser.canonical_datatype_selector_case
+    same1_ctor 0 same1_value
+  val selected = boolSyntax.rhs (Thm.concl (bossLib.EVAL same1_selector))
+  val _ = assert (Term.aconv selected first,
+    "an older group's selector did not project its first field")
   (* A group defined inside a pin, since released, is not in the live
      context: defining it again outside the pin defines it here. *)
   val pinned_decl = datatype_command
@@ -3916,6 +3942,339 @@ fun smtlib_elaborated_selector_surface_sort_diagnostic () =
     assert (contains "surface sort mismatch" (Feedback.message_of holerr),
       "elaborated selector surface-sort diagnostic changed: " ^
       Feedback.message_of holerr)
+
+fun smtlib_elaborated_selector_array_surface_success () =
+let
+  val options = {dict_logic = NONE, solver = SOME "Z3",
+    elaborate_datatypes = true}
+  fun read body =
+    typecheck_smtlib_text_with_options options ("(set-logic ALL)\n" ^ body)
+  val nested =
+    "(declare-datatypes ((LeftBox 0) (RightBox 0))\n\
+    \ (((left (rightOf RightBox)))\n\
+    \  ((stop) (right (leftOf LeftBox)\n\
+    \               (nestedOf (Array Int (Array Int Bool)))\n\
+    \               (flatOf (-> Int Int Bool))))))\n\
+    \(declare-const r RightBox)\n"
+  fun indexed callback =
+    "(seq.nth (seq.mapi " ^ callback ^ " 0 (seq.unit 2)) 0)"
+  val assertions = [
+    "(select (field b) 1)",
+    "(seq.nth (seq.map (field b) (seq.unit 1)) 0)",
+    "(select (seq.nth (seq.map (nestedOf r) (seq.unit 1)) 0) 2)",
+    indexed "(flatOf r)",
+    indexed "(select (paramOf p) 1)",
+    indexed "(select (paramOf (param callbacks)) 1)",
+    "(match (param callbacks) (((param f) " ^ indexed "(select f 1)" ^ ")))",
+    "(select (select ((as const (Array Int (Array Int Bool))) " ^
+    "(field b)) 0) 1)"
+  ]
+  fun assertion body = "(assert " ^ body ^ ")\n"
+  val state = read
+    ("(declare-datatype SelectBox ((box (field (Array Int Bool)))))\n\
+     \(declare-const b SelectBox)\n\
+     \(declare-datatype ParamBox (par (A) ((param (paramOf A)))))\n\
+     \(declare-const p (ParamBox (Array Int (-> Int Int Bool))))\n\
+     \(declare-const s (ParamBox (Set Int)))\n\
+     \(declare-const callbacks (Array Int (-> Int Int Bool)))\n" ^
+     nested ^ String.concat (List.map assertion
+       ("(select (paramOf s) 1)" :: assertions)))
+  val (set_selection, array_selections) =
+    case #assertions state of
+      first :: rest => (first, rest)
+    | [] => die "expected a datatype selector assertion"
+in
+  assert (pred_setSyntax.is_in set_selection,
+    "a parametric selector of Set sort should use HOL membership");
+  assert (List.length array_selections = List.length assertions andalso
+    List.all (term_has_subterm TypeBase.is_case) array_selections,
+    "array selectors should elaborate to HOL datatype case expressions");
+  expect_hol_error_contains "nested selector used as a flat callback"
+    "seq.mapi callback sort mismatch" (fn () => ignore (read
+      (nested ^ assertion (indexed "(nestedOf r)"))));
+  expect_hol_error_contains "constant array with a forged flat callback"
+    "constant array payload has the wrong range sort" (fn () =>
+      ignore (read (nested ^ assertion (indexed
+        ("(select ((as const (Array Int (-> Int Int Bool))) " ^
+         "(nestedOf r)) 0)")))));
+  expect_hol_error_contains "sequence selector with a forged flat callback"
+    "seq.map callback sort mismatch" (fn () => ignore (read
+      ("(declare-datatype SeqBox ((seqBox " ^
+       "(seqOf (Seq (Array Int (Array Int Bool)))))))\n" ^
+       "(declare-const s SeqBox)\n" ^
+       assertion (indexed
+         ("(seq.nth (seq.map (lambda ((x (-> Int Int Bool))) x) " ^
+          "(seqOf s)) 0)")))))
+end
+
+fun smtlib_elaborated_datatype_sort_compatibility () =
+let
+  fun read solver elaborate_datatypes logic body =
+    typecheck_smtlib_text_with_options
+      {dict_logic = NONE, solver = solver,
+       elaborate_datatypes = elaborate_datatypes}
+      ("(set-logic " ^ logic ^ ")\n" ^ body)
+  val parametric =
+    "(declare-datatype FieldBox (par (A) ((box (field A)))))\n"
+  val opaque_selector = parametric ^
+    "(declare-const xs (Seq (FieldBox Int)))\n\
+    \(declare-const a (Array Int Bool))\n\
+    \(define-const i Int (field (seq.nth xs 0)))\n\
+    \(assert (and (select a i)\n\
+    \  (let ((j (field (seq.nth xs 0))))\n\
+    \    (select (store a j true) (as j Int)))))\n\
+    \(assert (and (= (seq.nth xs 0) (box 1))\n\
+    \  (= (ite true (seq.nth xs 0) (box 1)) (box 1))\n\
+    \  (distinct (seq.nth xs 0) (box 1))))\n"
+  val array_field =
+    "(declare-datatype ArrayBox ((wrap (value (Array Int Bool)))))\n\
+    \(declare-const f (-> Int Bool))\n\
+    \(declare-const s (Set Int))\n"
+  val reversed_parameters =
+    "(declare-datatype FieldPair (par (Z A)\n\
+    \  ((fields (firstField Z) (secondField A)))))\n"
+  val reversed_arrays = reversed_parameters ^
+    "(declare-datatype WrappedPair\n\
+    \  ((wrap (unwrap (FieldPair (Array Int Bool) Bool)))))\n\
+    \(declare-const p WrappedPair)\n\
+    \(declare-const a (Array Int Bool))\n"
+  val array_match =
+    "(assert (match (unwrap p) (((fields x y) (and (select x 1) y)))))\n"
+  val reversed_scalars = reversed_parameters ^
+    "(declare-const p (FieldPair Int Bool))\n\
+    \(assert (and (= (firstField p) 1) (secondField p)\n\
+    \  (match p (((fields n flag) (and (= n 1) flag))))))\n"
+  val restricted_logic =
+    "(declare-datatype RestrictedBox\n\
+    \  ((restricted (restrictedField (Array Bool Bool)))))\n"
+  val placeholder = parametric ^
+    "(declare-const a (FieldBox (Array Int Bool)))\n\
+    \(assert (match a (((box x) (select x 1)))))\n"
+  val mixed_fields =
+    "(declare-datatype MixedBox\n\
+    \  ((mix (arr (Array Int Bool)) (fnField (-> Int Bool)))))\n\
+    \(declare-const a (Array Int Bool))\n\
+    \(declare-const f (-> Int Bool))\n\
+    \(assert (= (mix a f) (mix a f)))\n"
+  val nested_opaque =
+    "(declare-datatype SeqBox (par (A) ((box (field (Seq A))))))\n\
+    \(declare-const xs (Seq (Seq Int)))\n\
+    \(define-const w (SeqBox Int) (box (seq.nth xs 0)))\n"
+  val indexed_map = array_field ^
+    "(declare-const a (Array Int (-> Int Bool)))\n\
+    \(assert (= ((_ map wrap) a) ((_ map wrap) a)))\n"
+  fun reject solver label detail script =
+    expect_hol_error_contains label detail (fn () =>
+      ignore (read solver true "ALL" script))
+  fun check_non_z3 solver =
+    let
+      fun reject_array detail term =
+        reject solver term detail (array_field ^ "(assert " ^ term ^ ")\n")
+      val no_array = "ArraysEx select requires an Array sort"
+    in
+      ignore (read solver true "ALL" opaque_selector);
+      ignore (read solver true "ALL"
+        (array_field ^ "(assert (= (wrap f) (wrap f)))"));
+      reject_array no_array "(select (value (wrap f)) 1)";
+      reject_array no_array "(select (value (wrap s)) 1)";
+      reject_array no_array "(match (wrap f) (((wrap x) (select x 1))))";
+      reject_array "qualified identifier sort ascription mismatch"
+        "(let ((x (value (wrap f)))) (select (as x (Array Int Bool)) 1))";
+      reject solver "array match after reversed parameters" no_array
+        (reversed_arrays ^ array_match);
+      reject solver "mixed Array and arrow constructor arguments"
+        "argument sort mismatch for 'mix'" mixed_fields;
+      reject solver "typed constructor result from an opaque sequence"
+        "surface sort mismatch" nested_opaque;
+      expect_hol_error_contains "opaque placeholder match field" no_array
+        (fn () => ignore (read solver false "ALL" placeholder))
+    end
+  fun check_real solver =
+    (ignore (read solver true "ALL" reversed_scalars);
+     ignore (read solver true "QF_DT" restricted_logic))
+  fun theory_types () = Theory.types (Theory.current_theory ())
+  val before_types = theory_types ()
+in
+  expect_hol_error_contains "unknown real datatype field sort"
+    "unknown datatype selector sort 'MissingSort'" (fn () => ignore
+      (read NONE true "ALL"
+        "(declare-datatype InvalidBox ((invalid (bad MissingSort))))"));
+  assert (theory_types () = before_types,
+    "invalid field sort should fail before defining the datatype");
+  List.app check_non_z3 [NONE, SOME "cvc5"];
+  List.app check_real [NONE, SOME "cvc5", SOME "Z3"];
+  ignore (read NONE true "ALL" indexed_map);
+  reject (SOME "cvc5") "indexed map on a datatype constructor"
+    "could not resolve indexed symbol 'map'" indexed_map;
+  ignore (read (SOME "Z3") true "ALL" (reversed_arrays ^
+    "(assert (and (select (firstField (fields a true)) 1)\n\
+    \  (secondField (unwrap p))))\n" ^ array_match));
+  ignore (read (SOME "Z3") false "ALL" placeholder)
+end
+
+fun smtlib_elaborated_selector_precedence () =
+let
+  fun read solver body =
+    typecheck_smtlib_text_with_options
+      {dict_logic = NONE, solver = solver, elaborate_datatypes = true}
+      ("(set-logic ALL)\n" ^ body)
+  val overloaded =
+    "(declare-datatypes ((D 0) (E 0))\n\
+    \  (((mkD (v Int) (e E))) ((stopE) (mkE (v Bool) (d D)))))\n"
+  val use_first = overloaded ^
+    "(declare-const x D)\n(assert (= (v x) 1))\n"
+  val use_second = overloaded ^
+    "(declare-const x E)\n(assert (v x))\n"
+  fun check_legacy solver =
+    (ignore (read solver use_first);
+     expect_hol_error_contains "second selector with an overloaded name"
+       "attempt to match different tyops"
+       (fn () => ignore (read solver use_second)))
+  fun check_projection solver =
+    let
+      val {assertions, ...} = read solver
+        "(declare-datatype Shared ((first (v Int)) (second (v Int))))\n\
+        \(assert (= (v (first 1)) 1))\n\
+        \(declare-datatype AliasBox\n\
+        \  ((aliasMk (smtlib_dt_sel_a Int) (a Int))))\n\
+        \(assert (= (smtlib_dt_sel_a (aliasMk 1 2)) 1))\n"
+      fun projects_field tm =
+        Term.aconv (boolSyntax.rhs (Thm.concl (bossLib.EVAL tm)))
+          boolSyntax.T
+    in
+      assert (List.length assertions = 2 andalso
+        List.all projects_field assertions,
+        "an SMT selector should project its declared field")
+    end
+in
+  List.app check_legacy [NONE, SOME "cvc5"];
+  List.app check_projection [NONE, SOME "cvc5", SOME "Z3"];
+  ignore (read (SOME "Z3") use_first);
+  ignore (read (SOME "Z3") use_second)
+end
+
+fun smtlib_elaborated_constructor_rank () =
+let
+  fun read body =
+    typecheck_smtlib_text_with_options
+      {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = true}
+      ("(set-logic ALL)\n" ^ body)
+  val ranked =
+    "(declare-datatype Ranked ((mk (field (-> Int Int Bool)))))\n"
+  fun direct sort =
+    "(declare-const f " ^ sort ^ ")\n(assert (= (mk f) (mk f)))\n"
+  fun mapped sort =
+    "(declare-const a (Array Int " ^ sort ^ "))\n\
+    \(assert (= ((_ map mk) a) ((_ map mk) a)))\n"
+  val flat = "(-> Int Int Bool)"
+  val nested = "(Array Int (Array Int Bool))"
+  fun check (apply, detail) =
+    (ignore (read (ranked ^ apply flat));
+     expect_hol_error_contains "nested array for a flat constructor field"
+       detail (fn () => ignore (read (ranked ^ apply nested))))
+  val fields =
+    "(declare-datatype CallbackBox ((callbacks\n\
+    \  (smtlib_dt_sel_x (-> Int Int Bool))\n\
+    \  (x (Array Int (Array Int Bool))))))\n\
+    \(declare-const d CallbackBox)\n"
+  fun indexed selector =
+    "(assert (= (seq.mapi (" ^ selector ^ " d) 0 (seq.unit 1))\n\
+    \  (seq.unit true)))\n"
+  val {assertions, ...} = read (fields ^
+    "(assert (select (smtlib_dt_sel_x\n\
+    \  (callbacks (lambda ((i Int) (j Int)) true)\n\
+    \    (lambda ((i Int)) (lambda ((j Int)) false)))) 0 0))\n")
+in
+  check (direct, "argument sort mismatch for 'mk'");
+  check (mapped, "ArraysEx map no matching rank for function 'mk'");
+  (case assertions of
+     [tm] =>
+       assert (Term.aconv (boolSyntax.rhs (Thm.concl (bossLib.EVAL tm)))
+         boolSyntax.T, "the ranked selector should project its own field")
+   | _ => die "expected one ranked selector assertion");
+  ignore (read (fields ^ indexed "smtlib_dt_sel_x"));
+  expect_hol_error_contains "nested selector with a flat callback name"
+    "seq.mapi callback sort mismatch"
+    (fn () => ignore (read (fields ^ indexed "x")))
+end
+
+fun smtlib_elaborated_selector_overloads () =
+let
+  fun read_in logic body =
+    typecheck_smtlib_text_with_options
+      {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = true}
+      ("(set-logic " ^ logic ^ ")\n" ^ body)
+  val read = read_in "ALL"
+  val datatype_decl = "(declare-datatype D ((mk (v Int))))\n"
+  fun check (declaration, use) =
+    ignore (read (datatype_decl ^ declaration ^
+      "(assert (and " ^ use ^ " (= (v (mk 1)) 1)))\n"))
+  fun reject detail body =
+    expect_hol_error_contains "overlapping selector declaration" detail
+      (fn () => ignore (read body))
+in
+  List.app check
+    [("(declare-fun v (Bool Bool) Bool)\n", "(v true false)"),
+     ("(declare-const v Bool)\n", "(as v Bool)"),
+     ("(declare-fun v (Bool) Bool)\n", "(v true)"),
+     ("(define-const v Bool true)\n", "v"),
+     ("(define-fun v ((a Bool) (b Bool)) Bool (or a b))\n",
+      "(v true false)"),
+     ("(define-fun-rec v ((a Bool) (b Bool)) Bool (or a b))\n",
+      "(v true false)"),
+     ("(define-funs-rec ((v ((a Bool) (b Bool)) Bool)\n\
+      \  (u ((a Bool)) Bool)) ((u a) a))\n", "(v true false)")];
+  ignore (read
+    ("(declare-datatype SelectBox ((selectBox (select Int))))\n" ^
+     "(declare-const a (Array Int Bool))\n" ^
+     "(assert (select a 0))\n" ^
+     "(assert (= (select (selectBox 1)) 1))\n" ^
+     "(assert (select (lambda ((i Int) (j Int)) true) 0 0))\n" ^
+     "(assert (let ((select (lambda ((i Int)) (= i 0)))) (select 0)))\n"));
+  expect_hol_error_contains "selector does not enable array selection"
+    "select is unavailable" (fn () => ignore (read_in "QF_DT"
+      ("(declare-datatype BoolBox ((boolBox (select Bool))))\n" ^
+       "(assert (select (lambda ((i Bool) (j Bool)) true) false false))\n")));
+  ignore (read
+    ("(declare-datatype ModBox ((modBox (mod Int))))\n" ^
+     "(declare-const b (Array Int Int))\n" ^
+     "(assert (= (mod (modBox 3)) (mod 11 4)))\n" ^
+     "(assert (= (select ((_ map (mod (Int Int) Int)) b b) 0) 0))\n"));
+  ignore (read
+    ("(declare-datatype ConstBox ((constBox (const Int))))\n" ^
+     "(assert (= (select ((as const (Array Int Int)) 7) 0) 7))\n" ^
+     "(assert (= ((as const Int) (constBox 7)) 7))\n" ^
+     "(assert (= (select ((as const (Array Int ConstBox)) (constBox 7)) 0) " ^
+       "(constBox 7)))\n"));
+  ignore (read
+    ("(declare-datatype ArrayBox ((arrayBox (const (Array Int Int)))))\n" ^
+     "(declare-const b (Array Int Int))\n" ^
+     "(assert (= ((as const (Array Int Int)) (arrayBox b)) b))\n"));
+  let val decl = "(declare-datatype SeqBox ((seqBox (seq.empty Int))))\n"
+  in
+    ignore (read (decl ^
+      "(assert (= (as seq.empty (Seq Int)) (as seq.empty (Seq Int))))\n" ^
+      "(assert (= (seq.empty (seqBox 7)) 7))\n"));
+    expect_hol_error_contains "bare seq.empty with a selector"
+      "seq.empty requires an explicit Seq sort ascription"
+      (fn () => ignore (read (decl ^ "(assert (= seq.empty seq.empty))\n")))
+  end;
+  List.app (fn (parameters, call) =>
+    ignore (read (datatype_decl ^ "(define-fun v " ^ parameters ^
+      " Int (v (mk a)))\n(assert (= " ^ call ^ " (v (mk 1))))\n")))
+    [("((a Int) (b Int))", "(v 1 2)"), ("((a Int))", "(v 1)")];
+  expect_hol_error_contains "disjoint definition cannot call itself"
+    "could not resolve symbol 'v'" (fn () => ignore (read (datatype_decl ^
+      "(define-fun v ((a Int) (b Int)) Int (v a b))\n")));
+  reject "duplicate declaration"
+    ("(declare-datatype D (par (A) ((mk (v A)))))\n\
+     \(declare-fun v ((D Int)) Int)\n");
+  reject "duplicate define-const/define-fun declaration"
+    (datatype_decl ^ "(define-fun v ((d D)) Int (v d))\n");
+  reject "duplicate declaration"
+    ("(declare-const v Bool)\n" ^ datatype_decl ^
+     "(declare-fun v (Bool Bool) Bool)\n")
+end
 
 fun parse_file_echo_success () =
 let
@@ -6316,6 +6675,11 @@ end
 
 fun smtlib_seq_dialect_builders_success () =
 let
+  val neutral_options = {
+    dict_logic = NONE,
+    solver = NONE,
+    elaborate_datatypes = false
+  }
   val z3_options = {
     dict_logic = NONE,
     solver = SOME "Z3",
@@ -6343,6 +6707,16 @@ let
   val minus_one = intSyntax.term_of_int (Arbint.fromInt ~1)
   val ninety_nine = intSyntax.term_of_int (Arbint.fromInt 99)
   val three = intSyntax.term_of_int (Arbint.fromInt 3)
+  val nested_array_callback =
+    "(set-logic ALL)\n" ^
+    "(declare-const cb (Array Int (Array Int Bool)))\n" ^
+    "(assert (= (seq.mapi cb 0 (seq.unit 1)) (seq.unit true)))\n"
+  val partial_callback =
+    "(let ((cb (lambda ((k Int) (i Int) (x Int)) true))) " ^
+    "(= (seq.mapi (cb 0) 0 xs) (seq.unit true)))"
+  fun constant_callback callback =
+    "(= (seq.mapi (select ((as const (Array Int (-> Int Int Bool))) " ^
+    callback ^ ") 0) 0 xs) (seq.unit true))"
   fun holsmt_app name args =
     let
       val const = Term.prim_mk_const {Thy = "HolSmt", Name = name}
@@ -6380,7 +6754,7 @@ let
          "(declare-const zs (Seq Int))\n" ^
          "(declare-const x Int)\n" ^
          "(declare-const f (-> Int Int))\n" ^
-         "(declare-const fold (-> Int (-> Int Int)))\n" ^
+         "(declare-const fold (-> Int Int Int))\n" ^
          "(assert " ^ body ^ ")\n")
     in
       case #assertions state of
@@ -6549,6 +6923,242 @@ in
   assert_builder "Z3 seq.fold_left" z3_options
     "(= (seq.fold_left fold 0 xs) 0)"
     (boolSyntax.mk_eq (listSyntax.mk_foldl (fold, zero, xs), zero));
+  expect_hol_error_contains "seq.mapi with nested unary arrays"
+    "seq.mapi callback sort mismatch" (fn () =>
+      ignore (typecheck z3_options nested_array_callback));
+  ignore (typecheck neutral_options nested_array_callback);
+  expect_hol_error_contains "seq.mapi with partially applied lambda"
+    "cannot partially apply a Z3 binder group" (fn () =>
+      ignore (assertion z3_options partial_callback));
+  ignore (assertion neutral_options partial_callback);
+  ignore (assertion neutral_options
+    ("(= (seq.mapi (lambda ((i Int)) (lambda ((x Int)) true)) 0 xs) " ^
+     "(seq.unit true))"));
+  ignore (assertion z3_options
+    ("(let ((f (lambda ((a (Array Int Bool))) " ^
+     "(lambda ((i Int) (x Int)) (select a x))))) " ^
+     "(= (seq.mapi (f (lambda ((k Int)) true)) 0 xs) (seq.unit true)))"));
+  List.app (fn (factory, selected) =>
+    let
+      fun body applied =
+        "(let ((f " ^ factory ^ ")) " ^
+        "(= (seq.mapi " ^ applied ^ " 0 xs) (seq.unit true)))"
+    in
+      expect_hol_error_contains "mixed groups in bare Z3 application"
+        "requires select for a multi-binder Z3 group"
+        (fn () => ignore (assertion z3_options (body "(f 1 2 3)")));
+      ignore (assertion z3_options (body selected))
+    end)
+    [("(lambda ((a Int) (b Int)) (lambda ((c Int)) " ^
+      "(lambda ((i Int) (x Int)) true)))", "(select (select f 1 2) 3)"),
+     ("(lambda ((a Int)) (lambda ((b Int) (c Int)) " ^
+      "(lambda ((i Int) (x Int)) true)))", "(select (select f 1) 2 3)")];
+  expect_hol_error_contains "bare application of a full Z3 binder group"
+    "requires select for a multi-binder Z3 group" (fn () =>
+      ignore (assertion z3_options
+        "(let ((f (lambda ((a Int) (b Int)) true))) (f 1 2))"));
+  ignore (assertion z3_options
+    ("(let ((f (lambda ((x Int)) ((as const (Array Int Int)) 0)))) " ^
+     "(= (f 1 2) 0))"));
+  let
+    fun script logic declarations body =
+      "(set-logic " ^ logic ^ ")\n" ^ declarations ^ "(assert " ^ body ^ ")\n"
+    fun check logic declarations body =
+      ignore (typecheck z3_options (script logic declarations body))
+    val array = "(declare-const a (Array Int Bool))\n"
+    val factory = "(declare-fun factory (Int) (Array Int Bool))\n"
+    val grouped = "(select (lambda ((i Int) (j Int)) (> i j)) 1 0)"
+  in
+    check "ALL" factory "(let ((b (factory 0))) (b 1))";
+    List.app (check "ALL" array)
+      ["(let ((b a)) (b 1))", "(let ((b a)) ((as b (Array Int Bool)) 1))"];
+    check "ALL" factory
+      ("(let ((factory ((as const (Array Bool Bool)) true))) " ^
+       "(factory true))");
+    check "ALL" "" "(forall ((a (Array Int Bool))) (a 1))";
+    let
+      fun reject detail declarations body =
+        expect_hol_error_contains body detail
+          (fn () => check "ALL" declarations body)
+      fun same_application declarations left right =
+        let
+          val {assertions, ...} = typecheck z3_options
+            (script "ALL" declarations ("(= " ^ left ^ " " ^ right ^ ")"))
+          val reduce = Conv.REDEPTH_CONV
+            (Conv.ORELSEC (Conv.REWR_CONV boolTheory.LET_THM, Thm.BETA_CONV))
+          val reduced = Conv.QCONV reduce (hd assertions)
+          val (actual, expected) =
+            boolSyntax.dest_eq (boolSyntax.rhs (Thm.concl reduced))
+        in
+          assert (Term.aconv actual expected, left ^ " changed meaning")
+        end
+      val ranked = "(declare-fun g (Int) Bool)\n"
+      val ascription_mismatch = "qualified identifier sort ascription mismatch"
+    in
+      same_application array "(let ((b a)) ((as b Bool) 1))" "(select a 1)";
+      same_application array "(let ((const a)) ((as const Bool) 1))"
+        "(select a 1)";
+      same_application array "(select (as a (Array Int Bool)) 1)"
+        "(select a 1)";
+      reject ascription_mismatch array "(select (as a (Set Int)) 1)";
+      reject ascription_mismatch array "(select (as a (-> Int Bool)) 1)";
+      reject ascription_mismatch "(declare-const a (-> Int Bool))\n"
+        "(select (as a (Array Int Bool)) 1)";
+      reject ascription_mismatch ""
+        ("(let ((f (lambda ((i Int)) (lambda ((x Int)) true)))) " ^
+         "(= (seq.mapi (as f (-> Int Int Bool)) 0 (seq.unit 1)) " ^
+         "(seq.unit true)))");
+      same_application ranked "((as g Bool) 1)" "(g 1)";
+      let
+        val set = "(declare-const s (Set Int))\n"
+      in
+        same_application set "(select (as s (Set Int)) 1)" "(select s 1)";
+        reject ascription_mismatch set "(select (as s (Array Int Bool)) 1)";
+        same_application set "(let ((b s)) (b 1))" "(select s 1)";
+        same_application "(declare-const s (Array Int (Set Int)))\n"
+          "(let ((b s)) (b 0 1))" "(select (select s 0) 1)";
+        same_application set "(let ((b (store s 2 true))) (b 1))"
+          "(select (store s 2 true) 1)";
+        same_application (set ^ "(declare-fun g (Bool) Bool)\n")
+          "(select ((_ map g) s) 1)" "(g (select s 1))"
+      end;
+      List.app (fn declaration =>
+        List.app (reject "function arity mismatch" declaration)
+          ["(a 1)", "((as a (-> Int Bool)) 1)"])
+        [array, "(declare-const a (-> Int Bool))\n",
+         "(define-fun a () (-> Int Bool) (lambda ((x Int)) true))\n"];
+      reject "Z3 application head" "" "((lambda ((x Int)) true) 1)";
+      reject "Z3 application head" factory "((factory 0) 1)";
+      reject "Z3 application head"
+        "(declare-fun factory (Int) (Array Int (-> Int Int Bool)))\n"
+        "((factory 0) 1 2 3)";
+      reject "apply operator '_' is unavailable" ""
+        "(_ (lambda ((x Int)) true) 1)";
+      reject "could not resolve indexed symbol" ranked "((_ g 5) 1)";
+      reject "could not resolve indexed symbol" array
+        "(let ((b a)) ((_ b 0) 1))";
+      reject "sort ascription mismatch" array "(let ((b a)) ((as b Int) 1))";
+      reject "unknown symbol" array "(let ((b a)) ((as b MissingSort) 1))"
+    end;
+    check "ALL" "" grouped;
+    expect_hol_error_contains "grouped select without ArraysEx"
+      "select is unavailable" (fn () => check "QF_LIA" "" grouped);
+    expect_hol_error_contains "implicit select without ArraysEx"
+      "select is unavailable" (fn () => check "QF_LIA" ""
+        "(let ((f (lambda ((i Int)) true))) (f 1))")
+  end;
+  let val {surface_flags, ...} = typecheck z3_options
+    ("(set-logic ALL)\n(assert (let ((f (lambda ((x Int)) " ^
+     "(lambda ((i Int) (j Int)) true)))) (select (f 1) 2 3)))\n")
+  in
+    assert (not (#partial_application_used surface_flags),
+      "a fully applied Z3 factory returning a function is not partial")
+  end;
+  let val curried = constant_callback
+      "(lambda ((i Int)) (lambda ((x Int)) true))"
+  in
+    expect_hol_error_contains "constant array ascribing callback rank"
+      "constant array payload has the wrong range sort"
+      (fn () => ignore (assertion z3_options curried));
+    ignore (assertion neutral_options curried)
+  end;
+  ignore (assertion z3_options
+    (constant_callback "(lambda ((i Int) (x Int)) true)"));
+  expect_hol_error_contains "seq.mapi with an extra binder"
+    "seq.mapi callback sort mismatch" (fn () =>
+      ignore (assertion z3_options
+        ("(= (seq.mapi (lambda ((i Int) (x Int) (k Int)) true) 0 xs) " ^
+         "(seq.unit (lambda ((k Int)) true)))")));
+  List.app (fn operator =>
+    let
+      val body = "(= (" ^ operator ^
+        " (lambda ((i Int)) (lambda ((a Int) (x Int)) (+ i a x))) " ^
+        "0 0 xs) 0)"
+    in
+      expect_hol_error_contains (operator ^ " with nested lambdas")
+        (operator ^ " callback sort mismatch")
+        (fn () => ignore (assertion z3_options body));
+      ignore (assertion neutral_options body)
+    end) ["seq.foldli", "seq.fold_lefti"];
+  ignore (assertion z3_options
+    ("(= (seq.mapi (lambda ((i Int) (x Int)) (lambda ((k Int)) true)) 0 xs) " ^
+     "(seq.unit ((as const (Array Int Bool)) true)))"));
+  ignore (assertion z3_options
+    ("(= (select (seq.nth (seq.mapi (lambda ((i Int) (x Int)) " ^
+     "(lambda ((k Int)) k)) 0 xs) 0) 0) 0)"));
+  ignore (assertion z3_options
+    ("(= (seq.mapi (seq.nth (seq.map (lambda ((x Int)) " ^
+     "(lambda ((i Int) (y Int)) (= x (+ i y)))) xs) 0) 0 xs) " ^
+     "(seq.unit true))"));
+  ignore (assertion z3_options
+    "(= (seq.map ((as const (Array Int Bool)) true) xs) (seq.unit true))");
+  let
+    fun with_set body = typecheck z3_options
+      ("(set-logic ALL)\n(declare-const s (Set Int))\n(assert " ^ body ^ ")\n")
+  in
+    ignore (with_set "(= (seq.map s (seq.unit 1)) (seq.unit (select s 1)))");
+    expect_hol_error_contains "Set is not a rank-two callback"
+      "seq.mapi callback sort mismatch" (fn () =>
+        ignore (with_set "(= (seq.mapi s 0 (seq.unit 1)) (seq.unit true))"))
+  end;
+  let
+    fun select index = #assertions (typecheck z3_options
+      ("(set-logic ALL)\n(declare-const s (Set (-> Int Int Bool)))\n" ^
+       "(assert (select s " ^ index ^ "))\n"))
+  in
+    assert (List.exists pred_setSyntax.is_in
+      (select "(lambda ((i Int) (j Int)) true)"),
+      "Z3 Set select should construct a membership term");
+    expect_hol_error_contains "Z3 Set select index has the wrong rank"
+      "ArraysEx select surface sort mismatch" (fn () =>
+        ignore (select "(lambda ((i Int)) (lambda ((j Int)) true))"))
+  end;
+  ignore (assertion z3_options
+    ("(select (select ((as const (Array Int (Set Int))) " ^
+     "(lambda ((x Int)) true)) 0) 0)"));
+  ignore (assertion z3_options
+    ("(= (seq.foldl (lambda ((a (Set Int)) (x Int)) " ^
+     "(lambda ((k Int)) (= k x))) " ^
+     "((as const (Set Int)) false) (seq.unit 1)) " ^
+     "(lambda ((k Int)) (= k 1)))"));
+  let
+    val nth_array = "(set-logic ALL)\n" ^
+      "(declare-const xs (Seq (Array Int Int)))\n" ^
+      "(assert (= (select (seq.nth xs 0) 1) 0))\n"
+    val map_curried =
+      "(= (seq.map (lambda ((x Int)) (lambda ((y Int)) true)) xs) " ^
+      "(seq.unit (lambda ((y Int)) true)))"
+  in
+    ignore (typecheck z3_options nth_array);
+    List.app (fn options =>
+      expect_hol_error_contains "non-Z3 seq.nth exposes no Array surface"
+        "ArraysEx select requires an Array sort"
+        (fn () => ignore (typecheck options nth_array)))
+      [neutral_options, cvc5_options];
+    ignore (assertion z3_options map_curried);
+    expect_hol_error_contains "neutral seq.map keeps the terminal range"
+      "arguments must have the same surface sort"
+      (fn () => ignore (assertion neutral_options map_curried))
+  end;
+  expect_hol_error_contains "seq.map with a two-binder group"
+    "seq.map callback sort mismatch" (fn () =>
+      ignore (assertion z3_options
+        ("(= (seq.map (lambda ((x Int) (y Int)) true) xs) " ^
+         "(seq.unit (lambda ((y Int)) true)))")));
+  List.app (fn operator =>
+    let
+      fun body result =
+        "(= (seq.mapi (" ^ operator ^
+        " (lambda ((a (-> Int Int Bool)) (x Int)) " ^ result ^
+        ") (lambda ((i Int) (y Int)) true) xs) 0 xs) (seq.unit true))"
+      val curried = body "(lambda ((i Int)) (lambda ((y Int)) true))"
+    in
+      expect_hol_error_contains (operator ^ " with a curried result")
+        (operator ^ " callback sort mismatch")
+        (fn () => ignore (assertion z3_options curried));
+      ignore (assertion neutral_options curried);
+      ignore (assertion z3_options (body "(lambda ((i Int) (y Int)) true)"))
+    end) ["seq.foldl", "seq.fold_left"];
   let
     fun evaluates (operator, body) =
       let
@@ -6579,6 +7189,8 @@ in
       ("seq.last_indexof of the empty sequence",
        "(= (seq.last_indexof (seq.++ (seq.unit 1) (seq.unit 2)) " ^
        "(as seq.empty (Seq Int))) 2)"),
+      ("seq.last_indexof uses Unicode code-point offsets",
+       "(= (seq.last_indexof \"\\u{1F642}a\" \"a\") 1)"),
       ("seq.in.re",
        "(seq.in.re (seq.unit false) (seq.to.re (seq.unit false)))"),
       ("seq.in.re does not match arbitrary sequences",
@@ -6602,6 +7214,19 @@ in
       ("str.replace_re_all ignores empty matches",
        "(= (str.replace_re_all (seq.unit 1) " ^
        "(seq.to.re (as seq.empty (Seq Int))) (seq.unit 2)) (seq.unit 1))")]
+  end;
+  let
+    fun regex_query sort term =
+      "(set-logic ALL)\n(declare-const r " ^ sort ^ ")\n" ^
+      "(assert (= r (seq.to.re " ^ term ^ ")))\n(check-sat)\n"
+  in
+    List.app (fn (sort, term) =>
+      ignore (typecheck z3_options (regex_query sort term)))
+      [("(RegEx String)", "\"a\""),
+       ("(RegLan String)", "\"a\""),
+       ("(RegEx (Seq Int))", "(seq.unit 1)")];
+    reject z3_options "equality of sequence and string regexes"
+      (regex_query "(RegEx (Seq Int))" "\"a\"")
   end;
   reject cvc5_options "cvc5 str.replace_re over Seq"
     ("(set-logic ALL)\n(declare-const xs (Seq Int))\n" ^
@@ -22364,15 +22989,19 @@ val datatype_normalize_target =
          SmtTriA => F | SmtTriB _ => F | SmtTriC v => v) <=>
     f (p \/ 0 = z \/ y = x)``
 
-fun datatype_normalize_replay replay target =
+fun replay_profiled_z3_step initial replay step =
 let
-  val initial = Z3_Proof.empty_proof "4.15.3"
-  val steps = Redblackmap.insert
-    (Z3_Proof.proof_steps initial, 0, Z3_Proof.REWRITE target)
+  val steps = Redblackmap.insert (Z3_Proof.proof_steps initial, 0, step)
   val _ = Profile.reset_all ()
 in
   replay (Z3_Proof.update_proof_steps initial steps)
 end
+
+fun replay_profiled_z3_rewrite version replay target =
+  replay_profiled_z3_step (Z3_Proof.empty_proof version) replay
+    (Z3_Proof.REWRITE target)
+
+val datatype_normalize_replay = replay_profiled_z3_rewrite "4.15.3"
 
 val datatype_normalize_test_replay =
   datatype_normalize_replay Z3_ProofReplay.replay_root_for_test
@@ -23335,32 +23964,24 @@ let
       [skeleton_b; skeleton_a]``
   fun word_atom variable =
     Term.subst [x |-> variable] word_atom_template
-  fun replay target =
+  fun replay name target =
     let
-      val initial = Z3_Proof.empty_proof "4.11.2"
-      val steps = Redblackmap.insert
-        (Z3_Proof.proof_steps initial, 0, Z3_Proof.REWRITE target)
-    in
-      Z3_ProofReplay.replay_root_for_test
-        (Z3_Proof.update_proof_steps initial steps)
-    end
-  fun check name expected_skeleton (left, right) =
-    let
-      val target = boolSyntax.mk_eq (left, right)
-      val () = Profile.reset_all ()
-      val theorem = replay target
+      val theorem = replay_profiled_z3_rewrite "4.11.2"
+        Z3_ProofReplay.replay_root_for_test target
     in
       assert_no_hyps (name, theorem);
       assert_concl_alpha (name, theorem, target);
-      check_oracle_tags name theorem;
+      check_oracle_tags name theorem
+    end
+  fun check name expected_skeleton (left, right) =
+    (replay name (boolSyntax.mk_eq (left, right));
       assert (profile_call_count skeleton = expected_skeleton,
         name ^ " consumed " ^ Int.toString (profile_call_count skeleton) ^
         " skeleton residues, expected " ^ Int.toString expected_skeleton);
       assert (profile_call_count word_rung = 1,
         name ^ " did not consume exactly one word residue");
       assert (profile_call_count seq_rung = 1,
-        name ^ " did not consume exactly one Sequence residue")
-    end
+        name ^ " did not consume exactly one Sequence residue"))
   val left_conj = boolSyntax.mk_conj (word_atom x, seq_atom)
   val right_conj = boolSyntax.mk_conj (boolSyntax.T, boolSyntax.T)
   val wide_guards = List.tabulate (12, fn i =>
@@ -23397,7 +24018,23 @@ in
     (boolSyntax.mk_eq (word_atom x, false_seq_atom),
      boolSyntax.mk_eq (boolSyntax.T, boolSyntax.F));
   check "rewrite skeleton forall" 2 (forall_left, forall_right);
-  check "rewrite skeleton exists" 2 (exists_left, exists_right)
+  check "rewrite skeleton exists" 2 (exists_left, exists_right);
+  replay "rewrite quantified conjunct before arrays"
+    ``((!x:num. p x /\ (~q x ==> r x)) /\ a) <=>
+      ((!x:num. (q x \/ r x) /\ p x) /\ a)``;
+  assert (profile_call_count "rewrite(10)(array-set)" = 0 andalso
+      profile_call_count "rewrite(25b)(deferred-array-set)" = 0,
+    "quantified rewrite invoked Array replay");
+  replay "rewrite set extensionality under implication"
+    ``((!i:num. i IN s <=> i IN t) ==> s = t) <=>
+      ((!i:num. i IN s <=> i IN t) ==> T)``;
+  assert (profile_call_count "rewrite(10)(array-set)_OK" = 1,
+    "unquantified Set extensionality did not reach Array first");
+  replay "rewrite set extensionality under a binder"
+    ``(!s:num set. ((!i:num. i IN s <=> i IN t) ==> s = t)) <=>
+      (!s:num set. ((!i:num. i IN s <=> i IN t) ==> T))``;
+  assert (profile_call_count "rewrite(25b)(deferred-array-set)_OK" = 1,
+    "quantified Set extensionality did not reach deferred Array replay")
 end
 
 fun z3_rewrite_skeleton_congruence_boundaries () =
@@ -32340,6 +32977,29 @@ in
   assert (dependencies theorem = dependencies reference,
     "arithmetic with independent premises changed the proof dependencies");
   check_oracle_tags "arithmetic with many premises" theorem
+end
+
+fun z3_nonlinear_conditional_arith_success () =
+let
+  fun product n =
+    let
+      val x = Term.mk_var ("x" ^ Int.toString n, intSyntax.int_ty)
+      val y = Term.mk_var ("y" ^ Int.toString n, intSyntax.int_ty)
+    in intSyntax.mk_mult (x, ``if 0 <= ^x then ^x else ^y``) end
+  val sum = List.foldr intSyntax.mk_plus intSyntax.zero_tm
+    (List.tabulate (8, product))
+  val target = ``^sum <= (y:int) ==> x + y <= ^sum ==> 0 < x ==> F``
+  val proof = Z3_Proof.empty_proof "4.15.3"
+  val metadata = Z3_Proof.mk_th_lemma_metadata ("arith",NONE,[])
+  val theorem = replay_profiled_z3_step proof
+    Z3_ProofReplay.replay_root_for_test
+    (Z3_Proof.TH_LEMMA_ARITH (metadata,[],target))
+in
+  assert_concl_alpha ("nonlinear conditional arithmetic", theorem, target);
+  assert_no_hyps ("nonlinear conditional arithmetic", theorem);
+  check_oracle_tags "nonlinear conditional arithmetic" theorem;
+  assert (profile_call_count "arith-linear(opaque-conditionals)_OK" = 1,
+    "arithmetic replay did not prove the lemma with opaque conditionals")
 end
 
 fun z3_shared_unconstrained_arithmetic_success () =
@@ -43131,6 +43791,7 @@ let
     ("script_ast_locations_syntax_error", script_ast_locations_syntax_error),
     ("script_ast_metadata_decls_success", script_ast_metadata_decls_success),
     ("script_ast_command_syntax_error", script_ast_command_syntax_error),
+    ("script_ast_echo_strings", script_ast_echo_strings),
     ("script_ast_empty_application_syntax_error",
       script_ast_empty_application_syntax_error),
     ("script_ast_stack_and_query_success", script_ast_stack_and_query_success),
@@ -43168,6 +43829,15 @@ let
       smtlib_datatype_elaboration_wellfounded_diagnostic),
     ("smtlib_elaborated_selector_surface_sort_diagnostic",
       smtlib_elaborated_selector_surface_sort_diagnostic),
+    ("smtlib_elaborated_selector_array_surface_success",
+      smtlib_elaborated_selector_array_surface_success),
+    ("smtlib_elaborated_datatype_sort_compatibility",
+      smtlib_elaborated_datatype_sort_compatibility),
+    ("smtlib_elaborated_selector_precedence",
+      smtlib_elaborated_selector_precedence),
+    ("smtlib_elaborated_constructor_rank", smtlib_elaborated_constructor_rank),
+    ("smtlib_elaborated_selector_overloads",
+      smtlib_elaborated_selector_overloads),
     ("parse_file_echo_success", parse_file_echo_success),
     ("parse_file_push_pop_assertion_scoping",
       parse_file_push_pop_assertion_scoping),
@@ -44142,6 +44812,8 @@ let
       symbolic_power_avoids_nla_route_success),
     ("z3_many_inequality_premises_success",
       z3_many_inequality_premises_success),
+    ("z3_nonlinear_conditional_arith_success",
+      z3_nonlinear_conditional_arith_success),
     ("z3_shared_unconstrained_arithmetic_success",
       z3_shared_unconstrained_arithmetic_success),
     ("arith_linear_splits_small_targets_only_success",

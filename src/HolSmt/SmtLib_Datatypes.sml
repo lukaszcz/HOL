@@ -327,15 +327,17 @@ struct
     let
       fun alloc (param, (avoid, names)) =
         let
-          val smt = node param
-          val base = "'smtlib_dt_" ^ sanitize smt
+          val base = "'smtlib_dt_" ^ sanitize (node param)
           val hol = fresh_indexed_name (Lib.K false) avoid base
         in
-          (Redblackset.add (avoid, hol), {smt = smt, hol = hol} :: names)
+          (Redblackset.add (avoid, hol), hol :: names)
         end
       val (_, names) = List.foldl alloc (empty_avoid, []) params
+      (* HOL orders a datatype's parameters by their HOL variable names. *)
+      val hol_names = Listsort.sort String.compare names
     in
-      List.rev names
+      ListPair.mapEq (fn (param, hol) => {smt = node param, hol = hol})
+        (params, hol_names)
     end
 
   fun allocate_constructors group =
@@ -564,38 +566,23 @@ struct
         decls))
     end
 
-  fun selector_case_with lookup
+  fun mk_selector_case
       ({selector, constructor, scrutinee} : selector_case) =
     let
       val info = option_get
         ("unknown datatype selector '" ^ selector ^ "' for constructor '" ^
          constructor ^ "'")
-        (lookup selector constructor)
+        (lookup_selector selector constructor)
       val ty = Term.type_of scrutinee
-      val result_ty =
-        (case find_constructor ty (#constructor_hol info) of
-           SOME ctor =>
-             List.nth (constructor_args (Term.type_of ctor),
-               #field_index info)
-         | NONE => raise ERR "mk_selector_case"
-             ("constructor '" ^ constructor ^
-              "' is not a constructor for the scrutinee type"))
-      fun branch ctor =
-        let
-          val (pat, vars) = mk_constructor_pattern ctor
-          val rhs =
-            if const_name ctor = #constructor_hol info then
-              List.nth (vars, #field_index info)
-            else boolSyntax.mk_arb result_ty
-        in
-          (pat, rhs)
-        end
+      val ctor =
+        case find_constructor ty (#constructor_hol info) of
+          SOME ctor => ctor
+        | NONE => raise ERR "mk_selector_case"
+            ("constructor '" ^ constructor ^
+             "' is not a constructor for the scrutinee type")
     in
-      TypeBase.mk_case (scrutinee,
-        List.map branch (constructors_of_type ty))
+      P.canonical_datatype_selector_case ctor (#field_index info) scrutinee
     end
-
-  val mk_selector_case = selector_case_with lookup_selector
 
   fun mk_tester_case ({constructor, scrutinee} : tester_case) =
     let
@@ -623,63 +610,42 @@ struct
     end
 
   fun parser_result_of_group group
-      ({hol_types, selectors, constructors, ...} : elaboration) =
+      ({hol_types, constructors, ...} : elaboration) =
     let
       fun type_entry ((name, _), hol_type) =
         {smt_name = node name, hol_type = hol_type}
 
-      val lookup_name = name_lookup #hol #smt constructors
+      val lookup_name = name_lookup #smt #hol constructors
 
-      fun constructor_entry hol_type ctor =
+      fun constructor_entries ((_, decl), hol_type) =
         let
-          val tm = TypeBasePure.cinst hol_type ctor
-          val hol_name = const_name tm
-          val smt_name =
-            option_get ("missing SMT constructor name for " ^ hol_name)
-              (lookup_name hol_name)
-        in
-          {smt_name = smt_name, hol_name = hol_name, term = tm}
-        end
-
-      fun constructor_entries hol_type =
-        List.map (constructor_entry hol_type)
-          (TypeBase.constructors_of hol_type)
-
-      val entries = List.concat (List.map constructor_entries hol_types)
-
-      fun selector_entries [] = []
-        | selector_entries selectors =
-            let
-              fun add ({hol_name, term, ...}, table) =
-                let val (ranges, domain) =
-                      boolSyntax.strip_fun (Term.type_of term)
-                in Redblackmap.insert
-                  (table, hol_name, (domain, Vector.fromList ranges)) end
-              (* Keep the first constructor in declaration order. *)
-              val fields =
-                List.foldr add (Redblackmap.mkDict String.compare) entries
-              fun selector_entry
-                  ({selector_smt, constructor_smt, constructor_hol,
-                    field_index, ...} : selector_info) =
+          val P.DatatypeDecl (params, declarations) = node decl
+          val params = List.map (Type.mk_vartype o #hol)
+            (allocate_params params)
+          val terms = List.map (fn tm => (const_name tm, tm))
+            (constructors_of_type hol_type)
+          fun field selector =
+            case node selector of
+              P.DatatypeSelector (name, sort) => (node name, sort)
+          fun entry declaration =
+            case node declaration of
+              P.DatatypeConstructor (name, _, fields) =>
                 let
-                  val (domain, ranges) =
-                    option_get
-                      ("missing constructor type for selector " ^
-                       selector_smt)
-                      (Redblackmap.peek (fields, constructor_hol))
+                  val smt_name = node name
+                  val hol_name = option_get
+                    ("missing HOL constructor name for " ^ smt_name)
+                    (lookup_name smt_name)
                 in
-                  {smt_name = selector_smt, constructor = constructor_smt,
-                   domain = domain, range = Vector.sub (ranges, field_index)}
+                  {smt_name = smt_name, term = Lib.assoc hol_name terms,
+                   params = params, fields = List.map field fields}
                 end
-            in List.map selector_entry selectors end
+        in
+          List.map entry declarations
+        end
     in
       {types = ListPair.map type_entry (group, hol_types),
-       constructors = entries,
-       selectors = selector_entries selectors,
-       (* The group's own selectors: another thread may since have made a
-          newer group with the same SMT names active. *)
-       mk_selector_case = selector_case_with (fn selector => fn constructor =>
-         List.find (selector_matches selector constructor) selectors),
+       constructors = List.concat
+         (ListPair.map constructor_entries (group, hol_types)),
        mk_tester_case = mk_tester_case}
     end
 

@@ -1987,6 +1987,33 @@ local
             RealField.REAL_ARITH_TAC goal
         else
           profile ("arith-linear(" ^ rung ^ ")(int)") intLib.ARITH_TAC goal
+      fun arith_opaque_conditionals (goal as (_, term)) ctxt =
+        let
+          fun prove abstract =
+            if Library.term_contains_real_ty abstract
+            then RealField.REAL_ARITH abstract
+            else intLib.ARITH_PROVE abstract
+          fun attempt target =
+            let
+              val atoms =
+                if Library.is_nonlinear target
+                then Library.arith_conditional_atoms target else []
+            in
+              case atoms of
+                [] => NONE
+              | _ => SOME (profile "arith-linear(opaque-conditionals)"
+                  (Library.prove_abstracting_atoms prove atoms) target)
+            end
+          val result =
+            if SmtResource.contains boolSyntax.is_cond term then
+              SmtResource.with_resource_step_time "Arithmetic"
+                "z3-opaque-conditionals" attempt term
+            else NONE
+        in
+          case result of
+            NONE => Tactical.ALL_TAC goal ctxt
+          | SOME theorem => Tactic.ACCEPT_TAC theorem goal ctxt
+        end
       (* With no arithmetic assumptions, either sign of an inequality
          can be made false by varying a free variable absent from the
          other side. The original Omega reducer tries both signs. *)
@@ -2232,6 +2259,7 @@ local
         >> profile "arith-linear(2)(normalize-aliases)"
           (PURE_REWRITE_TAC
             [integerTheory.INT_ABS, integerTheory.NUM_OF_INT])
+        >> TRY arith_opaque_conditionals
         (* E1(a): ARITH decides the normalized linear int/real fragment. *)
         >> TRY (arith_tactic "3")
         (* E1(a): the arithmetic simpsets decide polynomial normalization,
@@ -7054,15 +7082,29 @@ local
       [if_f_and, if_and_f, Drule.SPEC_ALL boolTheory.NOT_IMP, not_or,
        double_negation]
 
-    fun z3_rewrite_in_step retry_required_rungs (state, t) =
+    fun z3_rewrite_in_step retry_required_rungs under_binder (state, t) =
   let
     (* Recursive obligations are still part of the caller's first pass. *)
-    fun z3_rewrite input = z3_rewrite_in_step false input
+    fun z3_rewrite input = z3_rewrite_in_step false under_binder input
     val (l, r) = boolSyntax.dest_eq t
+    fun paired is_op = is_op l andalso is_op r
+    fun is_quantifier term =
+      boolSyntax.is_forall term orelse boolSyntax.is_exists term
+    fun paired_quantifier_operands dest =
+      paired (fn term =>
+        case Lib.total dest term of
+          SOME (left, right) => is_quantifier left orelse is_quantifier right
+        | NONE => false)
+    fun quantified_context () =
+      (under_binder andalso Term.type_of l = Type.bool) orelse
+      paired boolSyntax.is_forall orelse paired boolSyntax.is_exists orelse
+      paired_quantifier_operands boolSyntax.dest_conj orelse
+      paired_quantifier_operands boolSyntax.dest_disj
     val attempts = ref ([] : string list)
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
       ref (NONE : (thm * term) option)
+    val deferred_array = ref false
     val pre_bblast_skeleton_attempted = ref false
     val pre_bblast_state = ref (NONE : state option)
     fun retry_slot () =
@@ -7075,6 +7117,16 @@ local
       else attempts := !attempts @ [fragment]
     fun rewrite_profile fragment name prove input =
       (record_attempt fragment; profile name prove input)
+    fun array_rewrite name =
+      let
+        val thm = rewrite_profile "arrays/set" name SmtArrayProve.array_prove t
+      in
+        (state_cache_thm state thm, thm)
+      end
+    fun deferred_array_rewrite () =
+      if !deferred_array then
+        array_rewrite "rewrite(25b)(deferred-array-set)"
+      else raise ERR "z3_rewrite" "Array replay was not deferred"
     fun skeleton_congruence () =
       let
         fun same_head (left, right) =
@@ -7085,7 +7137,8 @@ local
             Term.aconv left_head right_head orelse
               raise ERR "skeleton_congruence" "skeleton heads differ"
           end
-        fun child (state, left_parent, right_parent) (left, right) =
+        fun prove_child rewrite (state, left_parent, right_parent)
+            (left, right) =
           if Term.term_eq left right then
             (state, Thm.REFL left)
           else if Term.aconv left right then
@@ -7096,7 +7149,7 @@ local
                  The recursive obligations are its proper children; counting
                  their unfolded trees would destroy circuit sharing. *)
               val target = boolSyntax.mk_eq (left, right)
-              val (state', theorem) = z3_rewrite (state, target)
+              val (state', theorem) = rewrite (state, target)
               (* Reject a circular use when this residue is itself one of the
                  original assertions.  Checked definition hypotheses stay. *)
               val _ = List.exists (fn hypothesis =>
@@ -7108,6 +7161,7 @@ local
             in
               (state', exact)
             end
+        val child = prove_child z3_rewrite
         fun unary dest (state, left, right) =
           let
             val _ = same_head (left, right)
@@ -7142,7 +7196,8 @@ local
               (fn (left_body, right_body) =>
                 let
                   val (state', body_theorem) =
-                    child (!state_ref, left, right)
+                    prove_child (z3_rewrite_in_step false true)
+                      (!state_ref, left, right)
                       (left_body, right_body)
                 in
                   state_ref := state'; body_theorem
@@ -7460,7 +7515,7 @@ local
       end
   in
     (* E1(a): kernel reflexivity decides the reflexive-equality fragment. *)
-    if l ~~ r then
+    (if l ~~ r then
       (state, Thm.REFL l)
     else
       case Lib.total rewrite_boolean_constant_schema t of
@@ -7622,16 +7677,14 @@ local
                    else raise ERR "z3_rewrite"
                      "no function-valued application congruence")
                   handle Feedback.HOL_ERR _ =>
-                    let
-                    (* E1(b): the budgeted array/set procedure covers selected
-                       beta, update, symbolic-index and extensional shapes and
-                       fails loudly outside them or at its D4 boundary. *)
-                    val thm = rewrite_profile "arrays/set"
-                      "rewrite(10)(array-set)"
-                      SmtArrayProve.array_prove t
-                  in
-                    (state_cache_thm state thm, thm)
-                  end))))
+                  (* Check quantified Boolean structure before Array
+                     extensionality, keeping the complete Array fallback. *)
+                  (if quantified_context () andalso
+                      not (SmtArrayProve.has_update_comb t) andalso
+                      SmtArrayProve.has_array_family t
+                   then (deferred_array := true;
+                     raise ERR "z3_rewrite" "deferred Array replay")
+                   else array_rewrite "rewrite(10)(array-set)")))))
         (fn () =>
     (* E1(c): theorem reuse is a redundant performance cache. *)
       (state, rewrite_profile "cached-checked-theorems"
@@ -7961,6 +8014,9 @@ local
          "rewrite(25a)(skeleton-congruence)" skeleton_congruence ())
     handle Feedback.HOL_ERR _ =>
 
+    deferred_array_rewrite ()
+    handle Feedback.HOL_ERR _ =>
+
     (* Proof-local terms have already reached the general unifier before the
        theory-specific procedures above.  The examples below document why
        that semantic path exists.
@@ -8037,11 +8093,12 @@ local
        retry word_arith_retry
          (fn theorem => (state_cache_thm state theorem, theorem))
          retry_proforma
-     end))
+     end)))
+    handle REWRITE_BOUNDARY error =>
+      (deferred_array_rewrite () handle Feedback.HOL_ERR _ => raise error)
   end
-  handle REWRITE_BOUNDARY error => raise error
 
-  val z3_rewrite = z3_rewrite_in_step true
+  val z3_rewrite = z3_rewrite_in_step true false
 
   (* A Boolean circuit can close before orientation, whose normal form is
      useful for theory rewrites but irrelevant to propositional validity.
