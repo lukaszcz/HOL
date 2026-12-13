@@ -3137,6 +3137,27 @@ fun script_ast_command_syntax_error () =
         "syntax error did not include the source location: " ^ msg)
     end
 
+fun script_ast_echo_strings () =
+let
+  open SmtLib_Parser
+  val commands = parse_script_string
+    "(echo \"(\")(echo \")\")(echo \"a\"\"b\")(|echo| \"hello\")"
+  fun message command =
+    case node_of command of
+      CmdEcho text => node_of text
+    | _ => die "expected an echo command"
+  fun rejects script =
+    (ignore (parse_script_string script); die ("accepted " ^ script))
+    handle Feedback.HOL_ERR error =>
+      assert (contains "echo:" (Feedback.message_of error),
+        "expected an echo syntax error")
+in
+  assert (List.map message commands = ["(", ")", "a\"b", "hello"],
+    "echo did not preserve the decoded strings");
+  List.app rejects ["(echo hello)", "(echo |hello|)", "(echo \"x\" \")\"",
+    "(\"echo\" \"x\")"]
+end
+
 fun script_ast_empty_application_syntax_error () =
 let
   fun expect_rejection label script =
@@ -7168,6 +7189,8 @@ in
       ("seq.last_indexof of the empty sequence",
        "(= (seq.last_indexof (seq.++ (seq.unit 1) (seq.unit 2)) " ^
        "(as seq.empty (Seq Int))) 2)"),
+      ("seq.last_indexof uses Unicode code-point offsets",
+       "(= (seq.last_indexof \"\\u{1F642}a\" \"a\") 1)"),
       ("seq.in.re",
        "(seq.in.re (seq.unit false) (seq.to.re (seq.unit false)))"),
       ("seq.in.re does not match arbitrary sequences",
@@ -43756,6 +43779,7 @@ let
     ("script_ast_locations_syntax_error", script_ast_locations_syntax_error),
     ("script_ast_metadata_decls_success", script_ast_metadata_decls_success),
     ("script_ast_command_syntax_error", script_ast_command_syntax_error),
+    ("script_ast_echo_strings", script_ast_echo_strings),
     ("script_ast_empty_application_syntax_error",
       script_ast_empty_application_syntax_error),
     ("script_ast_stack_and_query_success", script_ast_stack_and_query_success),
