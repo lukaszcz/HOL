@@ -75,19 +75,18 @@ fun move_to_head (st : state, n as N {prev, next, ...} : node) : state =
       with_state {store = #store st, head = SOME n, tail = tail'} st
     end
 
-(* Splice a *detached* node into the list at head (MRU).  Used only by
-   c_insert when inserting a fresh node. *)
-fun link_fresh_at_head (st : state, n as N {prev, next, ...} : node) : state =
+(* Splice a fresh node (prev = NONE) into the list at head (MRU).
+   The store already contains the new node. *)
+fun link_fresh_at_head (st : state, store, n as N {next, ...}) =
     let
       val old_head = #head st
-      val () = prev := NONE
       val () = next := old_head
       val () = case old_head of NONE   => ()
                               | SOME (N {prev = hp, ...}) => hp := SOME n
       val tail' = case #tail st of NONE => SOME n   (* list was empty *)
                                  | t    => t
     in
-      with_state {store = #store st, head = SOME n, tail = tail'} st
+      with_state {store = store, head = SOME n, tail = tail'} st
     end
 
 (* Drop the LRU tail node, returning the new state. *)
@@ -165,7 +164,7 @@ fun c_insert (c : cache) (k, v) : unit =
       let
         val v' = take_at_most (#per_key_cap st) v
       in
-        case Termtab.lookup (#store st) k of
+        case lookup_node st k of
           SOME (n as N {data, prev, ...}) =>
             (data := v';
              case !prev of
@@ -176,10 +175,7 @@ fun c_insert (c : cache) (k, v) : unit =
               val n = N {key  = k,         data = ref v',
                          prev = ref NONE,  next = ref NONE}
               val store' = Termtab.update (k, n) (#store st)
-              val st1 = link_fresh_at_head
-                          (with_state {store = store', head = #head st,
-                                       tail = #tail st} st,
-                           n)
+              val st1 = link_fresh_at_head (st, store', n)
             in
               evict_to_fit st1
             end
@@ -222,14 +218,30 @@ fun hypinfo_addth (th, {hyps, thms, bloom} : hypinfo) : hypinfo =
     let
       val newhyps = hypset th
       val c       = concl th
-      val newbits =
-          HOLset.foldl
-            (fn (h, acc) =>
-              if Portable.pointer_eq (h,c) then acc
-              else BloomApprox.union (acc, BloomApprox.from_term h))
-            (BloomApprox.from_term c) newhyps
+      val cbits = BloomApprox.from_term c
+      fun add_bit (h, acc) =
+        if Portable.pointer_eq (h,c) then acc
+        else BloomApprox.union (acc, BloomApprox.from_term h)
+      val (union_hyps, newbits) =
+        case HOLset.numItems newhyps of
+          0 => (hyps, cbits)
+        | 1 =>
+            (* Union always inserts the new singleton into the old set
+               when the old set is nonempty. Fold the singleton once. *)
+            HOLset.foldl
+              (fn (h, _) =>
+                let val bits = add_bit (h, cbits)
+                in
+                  (if HOLset.isEmpty hyps then newhyps
+                   else HOLset.add (hyps,h),
+                   bits)
+                end)
+              (hyps, cbits) newhyps
+        | _ =>
+            let val bits = HOLset.foldl add_bit cbits newhyps
+            in (HOLset.union (hyps, newhyps), bits) end
     in
-      {hyps  = HOLset.union (hyps, newhyps),
+      {hyps  = union_hyps,
        thms  = HOLset.add (thms, c),
        bloom = BloomApprox.union (bloom, newbits)}
     end
@@ -346,33 +358,6 @@ end
 
    ---------------------------------------------------------------------- *)
 
-fun ccs G vs = let
-  (* G is a Termtab from terms to term sets, with the set representing
-     the adjacent nodes in the graph.  The graph is undirected so
-     there will be two entries for each link.
-     vs is a list of all the terms in G. *)
-  fun recurse acc visited v = let
-    (* v is already in acc and visited *)
-    val neighbours = Option.getOpt (Termtab.lookup G v, empty_tmset)
-    fun visit_neighbour(n, (acc, visited)) =
-        if HOLset.member(visited, n) then (acc, visited)
-        else recurse (n::acc) (HOLset.add(visited, n)) n
-  in
-    HOLset.foldl visit_neighbour (acc, visited) neighbours
-  end
-  fun find_component visited v = (* v is not in visited *)
-    recurse [v] (HOLset.add(visited, v)) v
-  fun find_component_acc(v, (acc,visited)) =
-      if HOLset.member (visited, v) then (acc,visited)
-      else let
-          val (vcomp, visited') = find_component visited v
-        in
-          (vcomp::acc, visited')
-        end
-in
-  List.foldl find_component_acc ([], empty_tmset) vs
-end
-
 fun make_links fvs_of (t, G) = let
   val fvs = fvs_of t
   fun mk_link1 t1 t2 =
@@ -409,18 +394,31 @@ fun build_graph fvs_of tmlist =
 
 type context = hypinfo * thm list
 
-(* All the variables of a component share its context and visited flag. *)
-val build_var_to_group_map = let
-  fun foldthis (tlist, acc) = let
-    val group = {context = ref ((empty_hypinfo, []) : context),
-                 seen = ref false}
+(* The group map doubles as the visited set during graph traversal.
+   All variables in a component share its context and seen flag. *)
+fun build_var_to_group_map graph =
+  let
+    fun visit group (v, neighbours) groups =
+      HOLset.foldl
+        (fn (next, acc) =>
+          if Termtab.defined acc next then acc
+          else
+            visit group
+              (next, Option.getOpt (Termtab.lookup graph next, empty_tmset))
+              acc)
+        (Termtab.update (v, group) groups) neighbours
+    fun start (v, neighbours) groups =
+      if Termtab.defined groups v then groups
+      else
+        let
+          val group = {context = ref ((empty_hypinfo, []) : context),
+                       seen = ref false}
+        in
+          visit group (v, neighbours) groups
+        end
   in
-    List.foldl (fn (t, acc) => Termtab.update (t, group) acc) acc tlist
+    Termtab.fold_rev start graph Termtab.empty
   end
-in
-  List.foldl foldthis Termtab.empty
-end
-
 
 fun thmlistrefcmp(r1, r2) =
     if r1 = r2 then EQUAL
@@ -551,9 +549,7 @@ fun RCACHE (spec : {capacity:int, per_key_cap:int}) (dpfvs, check, conv) = let
             end
         val (ctxt_ts, ground_ctxt_ths) = List.foldl split ([], []) ctxt
         val G = build_graph dpfvs (t::ctxt_ts)
-        val vs = Termtab.fold (fn (k,_) => fn acc => k::acc) G []
-        val (comps, _) = ccs G vs
-        val group_map = build_var_to_group_map comps
+        val group_map = build_var_to_group_map G
         val _ = app (build_up_ctxt group_map) ctxt
 
         (* Mark the goal-relevant component so the contradiction pass

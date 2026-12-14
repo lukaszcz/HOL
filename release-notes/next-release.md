@@ -21,6 +21,9 @@ Contents
 New features
 ------------
 
+-   `sptree$size_upto t k` counts entries in a sparse tree up to a cutoff.
+    It returns the exact size if it is at most `k`, or a value above `k`.
+
 -   Proof traces can be converted to version 0.1.0 binary PFT files and replayed in HOL4 or Candle.
     `src/postkernel/prooftrace/pft.sh` converts a theory's proof dump, and `pft.sh merge` combines selected exports and their dependencies into one file; see `src/postkernel/prooftrace/README.md`.
     Raw traces from earlier versions must be regenerated.
@@ -246,6 +249,9 @@ Bugs fixed
     The cache now uses LRU eviction on the keyspace and a per-key list cap, with both bounds set at cache-creation time.
     See the `Cache.sig` header for the new `{capacity, per_key_cap}` constructor argument.
 
+-   Removing many theory-qualified rewrite rules from a simpset with `-*`
+    is now faster.
+
 -   `goalFrag.close_paren`, which `goalFrag.finish` uses to close any frames left open, closed a `REPEAT` frame by applying its body to the whole goal list until that failed.
     Over an empty list nothing fails, so finishing a state where a repeat had solved every goal looped for ever; this hung the language server's try-tactic request with the cursor inside `rpt`'s argument.
     It also stopped at the first goal the body failed on, where `REPEAT` carries on with the others.
@@ -300,12 +306,23 @@ Bugs fixed
 -   In related work, a number of `handle _ => ...` occurrences (*e.g.*, in `ARITH_CONV`, `congLib`, and the dependent rewriting tactics in `dep_rewrite`) 
     were replaced with `handle HOL_ERR _ => ...`, making sure that `Interrupt` exceptions would not get caught inappropriately. 
 
+-   An interrupt could leave the reader-writer lock that guards the shared logical context (`RWLock`) blocked for good, so that every later update of the context through the lock (`Context.restore`, `update`, `gen_update`, `Data.write` and `Data.modify`) waited forever.
+    This happened when the interrupt reached a thread waiting to write (for example in `Context.restore`) while another thread was reading, or when it arrived just as a thread took or released the lock.
+    Taking and releasing the lock now run with interrupts deferred, on `Portable.bracket`; waiting for it can still be interrupted, and a writer interrupted while it waits no longer holds back the readers behind it.
+
 New theories
 ------------
 
 -   `expMod` provides binary modular exponentiation and its accumulator
     correctness equation. AKS numeric computations and elliptic prime-field
     computations now share this implementation.
+
+-   `diagdom` (in `src/real`): a symmetric real matrix whose rows are
+    (weighted) diagonally dominant has a non-negative quadratic form,
+    and a positive one when the dominance is strict
+    (`DIAGONALLY_DOMINANT_PSD`, `DIAGONALLY_DOMINANT_PD`).  Matrices are
+    functions `num -> num -> real` and sums are `real_sigma`'s `sum`
+    over `count n`.
 
 -  `lebesgue_measure`: The equivalence of Lebesgue and Gauge integration.
    A (measurable) function is Lebesgue integrable iff it is Gauge absolutely integrable.

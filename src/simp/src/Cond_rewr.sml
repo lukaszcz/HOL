@@ -209,41 +209,42 @@ fun ac_term_ord(tm1,tm2) =
 
    (* Construction validates a chain of implications ending in an
       equality. Instantiation preserves the operators on that chain. *)
-   fun rewrite_lhs tm =
-     let val (f,r) = dest_comb tm
-         val (c,l) = dest_comb f
-     in if same_const c boolSyntax.equality then l else rewrite_lhs r end
+   fun rewrite_lhs 0 tm = rand (rator tm)
+     | rewrite_lhs n tm = rewrite_lhs (n - 1) (rand tm)
 
-   fun rewrite_parts tm =
-     let val (f,r) = dest_comb tm
-         val (c,l) = dest_comb f
+   fun rewrite_parts n tm =
+     let
+       val (f,r) = dest_comb tm
+       val l = rand f
      in
-       if same_const c boolSyntax.equality then ([],(l,r))
-       else let val (conditions,eqn) = rewrite_parts r
+       if n = 0 then ([],(l,r))
+       else let val (conditions,eqn) = rewrite_parts (n - 1) r
             in (l::conditions,eqn) end
      end
 
-   (* Find the equation without collecting antecedents. Use dest_eq on
-      unsupported shapes to keep the construction diagnostic. *)
-   fun checked_equation tm =
+   (* The matcher preserves the implication spine. Count its antecedents
+      here, and keep the dest_eq diagnostic for unsupported conclusions. *)
+   fun checked_equation n tm =
      if is_comb tm then
        let val (f,r) = dest_comb tm in
          if is_comb f then
            let val (c,l) = dest_comb f in
-             if same_const c boolSyntax.equality then (l,r)
-             else if same_const c boolSyntax.implication then checked_equation r
-             else dest_eq tm
+             if same_const c boolSyntax.equality then (n,(l,r))
+             else if same_const c boolSyntax.implication then
+               checked_equation (n + 1) r
+             else (n,dest_eq tm)
            end
-         else dest_eq tm
+         else (n,dest_eq tm)
        end
-     else dest_eq tm
+     else (n,dest_eq tm)
 
    fun prepare th =
-      let val isperm = is_var_perm (checked_equation (concl th))
-          val instth = HO_PART_MATCH rewrite_lhs th
+      let val (nconds,eqn) = checked_equation 0 (concl th)
+          val isperm = is_var_perm eqn
+          val instth = HO_PART_MATCH (rewrite_lhs nconds) th
                        handle HOL_ERR _ => ERR("COND_REWR_CONV",
                          "bad theorem argument (not a conditional equation)")
-      in (isperm,instth) end
+      in (nconds,isperm,instth) end
 
    fun solve_conditions (nm,th,isperm) solver stack tm conditions eqn =
      let
@@ -264,13 +265,16 @@ fun ac_term_ord(tm1,tm2) =
        rev_itlist (C MP) (map solve conditions) eqn
      end
 
-   fun apply (nm,th,bounded,isperm,instth) depth term_ord solver stack tm =
+   fun apply (nm,th,bounded,nconds,isperm,instth)
+         depth term_ord solver stack tm =
        (let val conditional_eqn = instth tm
-            val (conditions,(l,r)) = rewrite_parts (concl conditional_eqn)
-            val _ = if exists (C (op_mem aconv) stack) conditions
+            val (conditions,(l,r)) =
+                rewrite_parts nconds (concl conditional_eqn)
+            val _ = if not (null stack) andalso
+                       exists (C (op_mem aconv) stack) conditions
                         then (trace(1, TEXT "looping - cut");
                               failwith "looping!") else ()
-            val _ = if length stack + length conditions > depth
+            val _ = if length stack + nconds > depth
                     then (trace(1, TEXT "looping - stack limit reached");
                           failwith "stack limit") else ()
             val _ =
@@ -304,15 +308,17 @@ fun ac_term_ord(tm1,tm2) =
 
    (* Keep the ordinary runner's depth check and term order inline. *)
    fun COND_REWR_CONV (nm,th) bounded =
-      let val (isperm,instth) = prepare th
+      let val (nconds,isperm,instth) = prepare th
       in
       fn solver => fn stack => fn tm =>
        (let val conditional_eqn = instth tm
-            val (conditions,(l,r)) = rewrite_parts (concl conditional_eqn)
-            val _ = if exists (C (op_mem aconv) stack) conditions
+            val (conditions,(l,r)) =
+                rewrite_parts nconds (concl conditional_eqn)
+            val _ = if not (null stack) andalso
+                       exists (C (op_mem aconv) stack) conditions
                         then (trace(1, TEXT "looping - cut");
                               failwith "looping!") else ()
-            val _ = if length stack + length conditions > (!stack_limit)
+            val _ = if length stack + nconds > (!stack_limit)
                     then (trace(1, TEXT "looping - stack limit reached");
                           failwith "stack limit") else ()
             val _ =
@@ -347,12 +353,12 @@ fun ac_term_ord(tm1,tm2) =
       handle e  => WRAP_ERR("COND_REWR_CONV (construction) ",e);
 
    fun COND_REWR_CONVS (nm,th) bounded =
-     let val (isperm,instth) = prepare th
+     let val (nconds,isperm,instth) = prepare th
      in
        (* The paired runners sample the default on entry to the conversion.
           The ordinary runner above reads it only at the depth check. *)
        {legacy = fn solver => fn stack => fn tm =>
-          apply (nm,th,bounded,isperm,instth)
+          apply (nm,th,bounded,nconds,isperm,instth)
             (!stack_limit) ac_term_ord solver stack tm,
         configured = fn {solver,stack,cond_depth,term_ord} => fn tm =>
           let
@@ -360,7 +366,8 @@ fun ac_term_ord(tm1,tm2) =
                 NONE => !stack_limit
               | SOME n => n
           in
-            apply (nm,th,bounded,isperm,instth) depth term_ord solver stack tm
+            apply (nm,th,bounded,nconds,isperm,instth)
+              depth term_ord solver stack tm
           end}
      end
      handle e => WRAP_ERR("COND_REWR_CONV (construction) ",e)
@@ -368,8 +375,7 @@ fun ac_term_ord(tm1,tm2) =
 
 val BOUNDED_t = mk_thy_const {Thy = "bool", Name = "BOUNDED",
                               Ty = bool --> bool}
-fun loops th = let
-  val (l,r) = dest_eq (concl th)
+fun loops (l,r) = let
   (* Follow find_term's traversal, opening binders with body. *)
   fun contains t =
     aconv l t orelse
@@ -472,68 +478,77 @@ val TF_EQ_F = PROVE_HYP (UNDISCH_ALL (NOT_ELIM (CONJUNCT1 BOOL_EQ_DISTINCT)))
 val FT_EQ_F = PROVE_HYP (UNDISCH_ALL (NOT_ELIM (CONJUNCT2 BOOL_EQ_DISTINCT)))
                         (UNDISCH_ALL x_eq_false)
 
+fun in_hypotheses th v =
+  isSome (HOLset.find (Term.var_occurs v) (hypset th))
+
+fun in_term_or_hypotheses th tm v =
+  Term.var_occurs v tm orelse in_hypotheses th v
+
 fun IMP_EQ_CANON (thm,bnd) = let
   val (conditions, undisch_thm) = undisch_conditions thm []
   val conc = concl undisch_thm
-  fun in_hypotheses v =
-    isSome (HOLset.find (Term.var_occurs v) (hypset thm))
   fun IMP_EQ_CANONb th = IMP_EQ_CANON (th, bnd)
   val undisch_rewrites =
-      if (is_eq conc) then
-        if bnd = BoundedRewrites.UNBOUNDED andalso loops undisch_thm then
-          (trace(1,IGNORE("looping rewrite (but adding EQT versions)",thm));
-           [(EQT_INTRO undisch_thm, bnd), (EQT_INTRO (SYM undisch_thm), bnd)])
-        else
-          let
-            val (l,r) = dest_eq conc
-          in
-            if aconv l truth_tm then
-              if aconv r false_tm then [(PROVE_HYP undisch_thm TF_EQ_F, bnd)]
-              else [(CONV_RULE (REWR_CONV EQ_SYM_EQ) undisch_thm, bnd)]
-            else if aconv l false_tm then
-              if aconv r truth_tm then [(PROVE_HYP undisch_thm FT_EQ_F,bnd)]
-              else [(CONV_RULE (REWR_CONV EQ_SYM_EQ) undisch_thm, bnd)]
-            else
-              let
-                fun safelhs t =
-                  not (is_var t) orelse type_of t <> bool orelse
-                  bnd <> BoundedRewrites.UNBOUNDED orelse in_hypotheses t
-                val rhs_fvs = FVL [r] empty_tmset
-                val base =
-                    if (HOLset.isEmpty rhs_fvs orelse
-                        HOLset.isSubset (rhs_fvs, FVL [l] (hyp_frees thm)))
-                       andalso safelhs l
-                    then undisch_thm
-                    else
-                      (trace(1,IGNORE("rewrite with existential vars (adding \
-                                      \EQT version(s))",thm));
-                       EQT_INTRO undisch_thm)
-                fun simple_rhs t =
-                    (if is_eq t then
-                      let
-                        val (l,r) = dest_eq t
-                      in
-                        (is_var l andalso is_const r) orelse (is_const l andalso is_var r)
-                      end
-                    else true)
-                val flip_eqp = let val (l,r) = dest_eq (concl base)
-                               in
-                                 is_eq l andalso (simple_rhs r)
-                               end
-              in
-                if flip_eqp then
-                  [(base, bnd),
-                   (CONV_RULE (LAND_CONV (REWR_CONV EQ_SYM_EQ)) base, bnd)]
-                else [(base,bnd)]
-              end
-          end
-      else if is_neg conc then
+      case total dest_eq conc of
+        SOME (l,r) =>
+          if bnd = BoundedRewrites.UNBOUNDED andalso loops (l,r) then
+            (trace(1,IGNORE("looping rewrite (but adding EQT versions)",thm));
+             [(EQT_INTRO undisch_thm, bnd), (EQT_INTRO (SYM undisch_thm), bnd)])
+          else if aconv l truth_tm then
+            if aconv r false_tm then [(PROVE_HYP undisch_thm TF_EQ_F, bnd)]
+            else [(CONV_RULE (REWR_CONV EQ_SYM_EQ) undisch_thm, bnd)]
+          else if aconv l false_tm then
+            if aconv r truth_tm then [(PROVE_HYP undisch_thm FT_EQ_F,bnd)]
+            else [(CONV_RULE (REWR_CONV EQ_SYM_EQ) undisch_thm, bnd)]
+          else
+            let
+              fun safelhs t =
+                not (is_var t) orelse type_of t <> bool orelse
+                bnd <> BoundedRewrites.UNBOUNDED orelse in_hypotheses thm t
+              fun available v = in_term_or_hypotheses thm l v
+              val rhs_bound =
+                if is_var r then available r
+                else
+                  let val rhs_fvs = FVL [r] empty_tmset
+                  in
+                    case HOLset.numItems rhs_fvs of
+                        0 => true
+                      | 1 => HOLset.foldl (fn (v,_) => available v) true rhs_fvs
+                      | _ =>
+                          HOLset.isSubset (rhs_fvs, FVL [l] (hyp_frees thm))
+                  end
+              val base =
+                  if rhs_bound andalso safelhs l
+                  then undisch_thm
+                  else
+                    (trace(1,IGNORE("rewrite with existential vars (adding \
+                                    \EQT version(s))",thm));
+                     EQT_INTRO undisch_thm)
+              fun simple_rhs t =
+                  (if is_eq t then
+                    let
+                      val (l,r) = dest_eq t
+                    in
+                      (is_var l andalso is_const r) orelse (is_const l andalso is_var r)
+                    end
+                  else true)
+              val flip_eqp = let val (l,r) = dest_eq (concl base)
+                             in
+                               is_eq l andalso (simple_rhs r)
+                             end
+            in
+              if flip_eqp then
+                [(base, bnd),
+                 (CONV_RULE (LAND_CONV (REWR_CONV EQ_SYM_EQ)) base, bnd)]
+              else [(base,bnd)]
+            end
+      | NONE => if is_neg conc then
         let
           val n = dest_neg conc
         in
           if is_eq n then
             [(EQF_INTRO undisch_thm, bnd), (EQF_INTRO (GSYM undisch_thm), bnd)]
-          else if is_var n andalso not (in_hypotheses n) then
+          else if is_var n andalso not (in_hypotheses thm n) then
             (trace(1, IGNORE ("boolean variable conclusion", thm)); [])
           else
             [(EQF_INTRO undisch_thm, bnd)]
@@ -562,7 +577,7 @@ fun IMP_EQ_CANON (thm,bnd) = let
             end
           else []
         end
-      else if is_var conc andalso not (in_hypotheses conc) then
+      else if is_var conc andalso not (in_hypotheses thm conc) then
         (trace(1, IGNORE ("boolean variable conclusion", thm)); [])
       else
         [(EQT_INTRO undisch_thm, bnd)]
@@ -576,14 +591,25 @@ fun QUANTIFY_CONDITIONS (thm, bnd) =
       SOME (condition, consequent) =>
       let
         val condition_fvs = FVL [condition] empty_tmset
-        val candidates =
-            if HOLset.isEmpty condition_fvs then condition_fvs
-            else HOLset.difference
-                     (condition_fvs, FVL [consequent] empty_tmset)
         val free_in_conditions =
-            if HOLset.isEmpty candidates then []
-            else HOLset.listItems
-                     (HOLset.difference (candidates, hyp_frees thm))
+            case HOLset.numItems condition_fvs of
+                0 => []
+              | 1 =>
+                  (* A single occurrence test can stop at the first hit. *)
+                  HOLset.foldl
+                    (fn (v,_) =>
+                       if in_term_or_hypotheses thm consequent v
+                       then [] else [v])
+                    [] condition_fvs
+              | _ =>
+                  let
+                    val candidates = HOLset.difference
+                          (condition_fvs, FVL [consequent] empty_tmset)
+                  in
+                    if HOLset.isEmpty candidates then []
+                    else HOLset.listItems
+                           (HOLset.difference (candidates, hyp_frees thm))
+                  end
         fun quantify fv = CONV_RULE (HO_REWR_CONV LEFT_FORALL_IMP_THM) o GEN fv
         val quan_thm = itlist quantify free_in_conditions thm
       in
@@ -673,7 +699,7 @@ fun mk_cond_rewrs l =
 
 (* Binding happens at tracked construction, not at projection. No shadow
    allowance: aliases/conjuncts may deliberately supply the same reference.
-   As in the baseline bound wrapper, failures do not spend an allowance. *)
+   Only a successful application spends an allowance. *)
 datatype prepared = Prepared of
   {shape : runners, bounded : bool, bound : runners}
 fun is_bounded BoundedRewrites.UNBOUNDED = false
