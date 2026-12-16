@@ -2,14 +2,7 @@
    checked CPC replay by default; with --oracle, the verdict of
    CVC_ORACLE_TAC's solver call on HolSmt's translation. *)
 
-fun cvc_cpc_args () =
-  case CommandLine.arguments () of
-    args as [_, _] => args
-  | args as [_, _, "--oracle"] => args
-  | _ =>
-      (case !BuildHeap_CLINE.buildheap_extra_data of
-         SOME payload => String.fields (fn c => c = #"\n") payload
-       | NONE => [])
+fun cvc_cpc_args () = SmtLib_Driver.arguments ["--oracle"]
 
 val cvc_cpc_oracle =
   case cvc_cpc_args () of [_, _, "--oracle"] => true | _ => false
@@ -25,14 +18,7 @@ fun cvc_cpc_die outcome fields =
 
 val _ = SmtLib_Datatypes.empty_name_map
 
-val _ =
-  case Thm.getCT () of
-    NONE => Feedback.quiet_messages Theory.new_theory "HolSmtDriver"
-  | SOME _ => ()
-
-fun cvc_cpc_conjunction [] = boolSyntax.T
-  | cvc_cpc_conjunction (tm :: tms) =
-      List.foldl (fn (next, acc) => boolSyntax.mk_conj (acc, next)) tm tms
+val _ = SmtLib_Driver.ensure_theory ()
 
 fun cvc_cpc_goal queries =
   let
@@ -47,7 +33,7 @@ fun cvc_cpc_goal queries =
     case check_sat of
       {assumptions = [], assertions, local_definitions, transfer_hypotheses} =>
       (transfer_hypotheses, boolSyntax.mk_neg
-        (cvc_cpc_conjunction (local_definitions @ assertions)))
+        (SmtLib_Driver.conjunction (local_definitions @ assertions)))
     | {assertions, assumptions, local_definitions, transfer_hypotheses, ...} =>
       (transfer_hypotheses @ local_definitions @ assertions @ assumptions,
        boolSyntax.F)
