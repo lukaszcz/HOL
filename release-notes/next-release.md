@@ -325,6 +325,9 @@ Bugs fixed
     and misreported as a later `sat` verdict.  The checked support matrix now
     passes Z3 4.11.2, 4.12.4, 4.13.0, 4.14.1, and 4.15.3.
 
+-   Theory export now rejects out-of-date theorems stored in theory data
+    and reports which kind of theory data contains them.
+
 -   `hol buildheap --exe` exited with status 0 when linking the executable failed, so callers took a missing or broken executable for a built one.
     It now exits with a failure status.
 
