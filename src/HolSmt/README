@@ -32,10 +32,10 @@ SmtStringProve.sml      Checked proofs for SMT-LIB String and RegLan operations.
 SmtResource.sml         Budgets of ordered replay alternatives; term measures.
 SolverSpec.sml          Definition of SMT solvers.
 TRUSTED_CODE_BASE.md    Higher-order trusted-translation note.
-tests/                  The test suite: selftest.sml, Unittest.{sig,sml},
-                        *Tests.sml, fixtures and the modules only tests
-                        reach.  Its Holmakefile builds selftest.exe and
-                        the selftest shard logs.
+tests/                  The test suite (selftest.sml): user-visible
+                        behaviour through the public tactics, provers and
+                        the SMT-LIB parser.  Its Holmakefile builds
+                        selftest.exe and the selftest shard logs.
 Yices.sml               Functions to invoke the Yices SMT solver.
 Z3.sml                  Functions to invoke the Z3 SMT solver.
 Z3_ProformaThms.sml     Proforma theorems, used for Z3 proof reconstruction.
@@ -625,8 +625,7 @@ For a theorem-producing result, the trusted path is:
 - `SmtLib_String_Literal.sml` decodes input literals to code-point payloads,
   wraps them with `SmtStr`, and encodes native string literals for the
   printer.  The decoder/encoder and their choice of SMT-LIB escape
-  representation are trusted translation code, with deterministic round-trip
-  and range checks in `tests/Unittest.sml`.
+  representation are trusted translation code.
 - Native HOL strings are first rewritten through the proved `str_inj`
   injectivity and operator-transfer theorems, including `STRLEN` after
   natural-to-integer transfer.  Injected HOL string literals retain their
@@ -702,8 +701,8 @@ The HolSmt selftest target is the CI gate for this boundary:
 - `tests/selftest.sml` checks that theorem-producing Z3 proof tests return the
   requested theorem and have no unexpected oracle or axiom tags.
 - `Z3.sml` checks tags immediately after `Z3_SMT_Prover` replay.
-- `tests/Unittest.sml` contains deterministic regressions for the tag gate,
-  parser/typechecker audit edges, and `sat`/`unknown` negative outcomes.
+- `tests/selftest.sml` also checks the user-visible failures of the
+  checked tactics (`sat`/`unknown` outcomes, UNSAT without a theorem).
 
 Any accepted `Z3_TAC` theorem with an unexpected oracle tag is a test failure.
 
@@ -1081,8 +1080,8 @@ Adding support for a new Z3 proof rule:
   4. Add the checked replay handler in `src/HolSmt/Z3_ProofReplay.sml`, or add
      an explicit unsupported diagnostic if the proof certificate does not yet
      expose enough evidence for sound replay.
-  5. Add deterministic coverage in `src/HolSmt/tests/Unittest.sml` and, when
-     the raw proof extraction rules change, in
+  5. Add a goal exercising the rule to `src/HolSmt/tests/selftest.sml` and,
+     when the raw proof extraction rules change, coverage in
      `$HOLSMT_VALIDATION_DIR/tools/tests/test_record_z3_proof_corpus.py`.
   6. Update the expected proof-rule manifest or corpus fixture only after the
      parser/replay status is intentional.

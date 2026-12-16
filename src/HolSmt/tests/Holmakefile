@@ -1,5 +1,4 @@
-# The HolSmt test suite: selftest, unit tests, fixtures and the modules
-# that only tests reach.  Nothing here is part of the library, and
+# The HolSmt test suite.  Nothing here is part of the library, and
 # nothing here is linked into sigobj.
 #
 # INCLUDES reaches the library, never the other way round: Holmake
@@ -58,9 +57,3 @@ holsmt-selftest-%.log: selftest.exe
 	$(tee HOL4_SELFTEST_SHARD=$(subst -,/,$*) ./selftest.exe 2>&1,$@)
 endif
 endif
-
-# Holdep misses unqualified functor applications and alias-only module
-# references; these prerequisites keep every module here loadable.
-SmtReplayBagTests.uo: SmtReplayArithmeticTests.uo
-SmtReplayStringTests.uo: SmtReplayArithmeticTests.uo
-SmtReplayStructuredTests.uo: SmtReplayArithmeticTests.uo

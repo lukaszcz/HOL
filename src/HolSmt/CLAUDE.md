@@ -56,9 +56,11 @@ Validation assets (corpora, coverage, runner scripts) live in the separate
 - **G1** any runtime-behaviour change (translation, preprocessing, replay):
   `$HOLSMT_VALIDATION_DIR/tools/run_selftest.sh --keep-going` — the sharded
   functional selftest.  **Never run `selftest.exe` directly/unsharded**: a
-  single process exceeds 200 GB RSS and gets OOM-killed.  Deterministic
-  no-solver regressions go in `tests/Unittest.sml`; solver-backed goals in
-  `tests/selftest.sml` (testutils conventions).
+  single process can exhaust memory.  Tests go in `tests/selftest.sml` and
+  check only user-visible behaviour: goals through the public tactics and
+  provers, their theorems, oracle tags and failure messages, and SMT-LIB
+  scripts through the parser entry points the drivers use.  No tests of
+  internal functions.
 - **G2** when the *emitted SMT-LIB* changes:
   `run_conformance_suite.py` with the relevant `--mode` flags.
 - **G3** closing a large piece of work: full selftest with both solvers +
@@ -145,8 +147,8 @@ theorems.
 
 Adding a Z3 proof rule touches, in order: corpus evidence
 (`record_z3_proof_corpus.py`), `Z3_Proof.sml` registry, `Z3_ProofParser.sml`
-(only for new premise shapes), `Z3_ProofReplay.sml` handler,
-`tests/Unittest.sml` coverage, then the coverage manifest — the full
+(only for new premise shapes), `Z3_ProofReplay.sml` handler, a goal in
+`tests/selftest.sml`, then the coverage manifest — the full
 checklist is in `README`.
 
 ## Support contract
