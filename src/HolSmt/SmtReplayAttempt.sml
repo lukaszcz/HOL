@@ -23,9 +23,6 @@ struct
   type request =
     {procedure : string, source : Term.term, target : Term.term,
      prove : unit -> Thm.thm}
-  type cache =
-    {run : request -> Thm.thm,
-     statistics : unit -> {hits : int, misses : int, retained : int}}
   fun new {enabled, capacity, hash} =
     let
       val _ = capacity >= 0 orelse raise ERR "new" "negative cache capacity"

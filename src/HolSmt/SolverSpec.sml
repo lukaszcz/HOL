@@ -322,35 +322,4 @@ structure SolverSpec = struct
   end
 
 
-  (* New owned-artifact path. Existing invocation, command, capture, timeout,
-     status and temporary-file behavior is delegated to the original API.
-     Retire a retained artifact on every outcome, including SAT/UNKNOWN and
-     errors between preprocessing and post. Cleanup cannot replace primary. *)
-  fun make_solver_with_completion strict_capture
-      validate complete capture pre command_stem post goal =
-    let
-      val pending = ref NONE
-      fun retain goal =
-        let val result as (artifact,_) = pre goal
-            val _ = pending := SOME artifact
-        in result end
-    in complete_owned (fn () => Option.app complete (!pending))
-      (make_solver_with_capture_command_using strict_capture
-        validate capture retain command_stem post) goal end
-
-  fun make_solver_with_capture_command_and_completion
-      validate complete capture pre command_stem post goal =
-    make_solver_with_completion false
-      (SOME validate) complete capture pre command_stem post goal
-
-  (* Strict observers propagate cancellation and timeout from capture. *)
-  fun make_solver_with_capture_command_and_completion_strict
-      validate complete capture pre command_stem post goal =
-    make_solver_with_completion true
-      (SOME validate) complete capture pre command_stem post goal
-
-  (* Source replay closes the validated contradiction in the kernel. *)
-  fun make_source_solver strict_capture complete capture pre command_stem post =
-    make_solver_with_completion strict_capture NONE
-      complete capture pre command_stem post
 end

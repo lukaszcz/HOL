@@ -490,9 +490,6 @@ struct
   fun resolve graph request =
     resolve_using (SOME reject) false graph request
 
-  fun resolve_with_fresh_bits graph request =
-    resolve_using (SOME reject) true graph request
-
   fun resolve_replay graph request =
     let
       (* A witness's actual operands stay shared. If only their unfolded

@@ -1,5 +1,5 @@
 (* No conversion, Source or invocation permission is issued here. *)
-signature SmtLib_GraphNumericStock =
+signature SmtLib_NumericStock =
 sig
   (* Retain the natural arithmetic bridge when semantic transfer is skipped. *)
   val for_head_preserving_num : bool -> Term.term -> Thm.thm list

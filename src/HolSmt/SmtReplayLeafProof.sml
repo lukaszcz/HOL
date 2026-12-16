@@ -85,12 +85,12 @@ struct
      for the same hard comparison class; mk_comb still checks the Types.
      Its separately compiled public constructor rereads the native fields
      after sharing, rather than a caller's retained annotation roots. *)
-  fun application debit operator operand =
+  fun application operator operand =
     let
       val (domain,_) = Type.dom_rng (Term.type_of operator)
       val argument_type = Term.type_of operand
       val _ = if not (Portable.pointer_eq (domain,argument_type)) andalso
-          large_type_pair debit domain argument_type then
+          large_type_pair (fn _ => ()) domain argument_type then
         PolyML.shareCommonData (operator,operand) else ()
     in Term.mk_comb (operator,operand) end
 

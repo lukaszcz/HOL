@@ -25,11 +25,6 @@ sig
      SCC and every original per-bit equation. No metadata is a theorem. *)
   val resolve : SmtReplayGraph.graph ->
     request -> outcome
-  (* Explicit checked fresh-bit portfolio. Local abstract equations are
-     DISCHarged before INST and proved by exact current REFL/MP afterward;
-     no original Source occurrence or authority is added. *)
-  val resolve_with_fresh_bits : SmtReplayGraph.graph ->
-    request -> outcome
   (* Required Z3 discharge. Recover only a certified unfolded-size refusal.
      The caller retains that refusal until native discharge succeeds. *)
   val resolve_replay : SmtReplayGraph.graph -> request -> outcome * exn option

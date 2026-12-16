@@ -299,10 +299,6 @@ struct
   fun rare_entry family replay_kind name : rare_inventory_entry =
     {name = name, family = family, replay_kind = replay_kind}
 
-  fun unsupported name reason =
-    RareUnsupported
-      ("unsupported cvc5-1.3.4 RARE rule " ^ name ^ ": " ^ reason)
-
   fun unsupported_source_entry family recipe name reason =
     rare_entry family (RareSourceUnsupported (recipe, reason)) name
 

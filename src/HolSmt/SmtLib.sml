@@ -6879,11 +6879,6 @@ local
         end
     in term_regime_operations_with memoize end
 
-  fun goal_ho_reason goal =
-    goal_ho_reason_with (native_regime_operations ()) goal
-
-  fun goal_requires_ho_aux goal = Option.isSome (goal_ho_reason goal)
-
   datatype regime_request =
       AutomaticRegime of ho_dialect
 
@@ -7506,7 +7501,7 @@ local
        ]) tm
   end
 
-  val num_transfer_rewrites = SmtLib_GraphNumericStock.rewrites
+  val num_transfer_rewrites = SmtLib_NumericStock.rewrites
 
   (* 0 <= i ==> body  or  0 <= i /\ body: an argument &Num i of a function
      variable in body becomes i by NUM_TO_INT_GUARDED under the guard,
@@ -7651,9 +7646,6 @@ local
     {surface = ["float_round_to_integral with nonzero result"],
      theorem = smtfloatTheory.native_float_round_to_integral_transfer}
   ]
-
-  val native_float_transfer_surface =
-    List.concat (List.map #surface native_float_transfer_infos)
 
   val native_float_transfer_theorems =
     List.map #theorem native_float_transfer_infos
@@ -8606,7 +8598,7 @@ local
   end
 
   val thms_per_const =
-    SmtLib_GraphNumericStock.for_head_preserving_num
+    SmtLib_NumericStock.for_head_preserving_num
 
   (* Prepends the conclusion of a theorem to the list of its hypothesis and
      returns the resulting list of terms *)
@@ -8701,42 +8693,16 @@ in
 
   (* The immutable Task06 view, also used by bounded checked adapters. *)
   val replay_datatype_destructor_theorems = datatype_destructor_theorems
-  val outbound_term_declaration_text = term_declaration_text
-  val outbound_term_declaration_metadata = term_declaration_metadata_with
 
-  (* Graph query analysis supplies an actual constant leaf here. Use the
-     same generic declaration rank as emission: an instantiated result type
-     can itself be a function without increasing that constant's rank. *)
-  val outbound_constant_arity = declared_const_arity
   val outbound_query_tail = outbound_query_tail
 
   type 'term outbound_builtin_operations = 'term builtin_operations
-  val outbound_term_builtin_operations = term_builtin_operations
-  val outbound_builtin_symbol_encodings = builtin_symbol_encodings_with
   type 'term outbound_collection_recognizers = 'term collection_recognizers
   val outbound_collection_recognizers = collection_recognizers_with
-  type outbound_feature_state = feature_state
-  val outbound_infer_features_with_state = infer_features_with_state
-  val outbound_term_collection_recognition_operations =
-    term_collection_recognition_operations
-  datatype outbound_native_candidate = datatype native_candidate
-  val outbound_native_dispatch = native_dispatch_with
 
   (* Carrier callbacks preserve the existing ordered native head registry.
      Only the caller's syntax and type observations vary with the carrier. *)
   val outbound_collection_symbol = collection_symbol
-
-  (* Solver command policies consume the feature scan recorded for this exact
-     HOL translation, rather than trying to recognize syntax in printed
-     SMT-LIB. *)
-  fun translation_has_quantifiers translation =
-    case List.find
-      (fn LogicSelection _ => true | _ => false)
-      (translation_records translation) of
-      SOME (LogicSelection {
-        features = LogicFeatures {quantifiers, ...}, ...}) => quantifiers
-    | _ => raise ERR "translation_has_quantifiers"
-        "translation has no LogicSelection record"
 
   (* This is the closed registry of unconditional definitions for HOL heads
      that checked proof parsers use to represent emitted SMT operators.  An
@@ -8817,40 +8783,9 @@ in
   fun all_emitted_definition_specs () = emitted_definition_specs
 
   fun translation_dicts ({tydict, tmdict, ...} : translation) = (tydict, tmdict)
-  val parser_dicts_for_translation = parser_dicts_for_translation_aux NONE
 
-  (* Graph parsers retain these exact TypeBase declarations and emitted
-     spellings. Testers/selectors may only be called with admitted schematic
-     operands by a graph adapter; their case branches contain local binders. *)
-  type parser_datatype_constructor =
-    {constructor : Term.term, token : string,
-     selectors : (string * Type.hol_type) list}
-  type parser_datatype_declaration =
-    {hol_type : Type.hol_type,
-     constructors : parser_datatype_constructor list}
-  fun parser_datatype_declarations_from_types tydict
-      : parser_datatype_declaration list =
-    Redblackmap.foldl (fn (ty, name, declarations) =>
-      case datatype_family ty of NONE => declarations
-      | SOME _ =>
-          {hol_type = ty, constructors = List.map
-            (fn (constructor, token, selectors) =>
-              {constructor = constructor, token = token,
-               selectors = selectors})
-            (datatype_constructor_infos ty name)} :: declarations)
-      [] tydict
-  fun parser_datatype_declarations ({tydict,...}:translation) =
-    parser_datatype_declarations_from_types tydict
-  val parser_datatype_tester_template = datatype_tester_term
-  val parser_datatype_selector_template = datatype_selector_term
   fun parser_dicts_for_solver_translation solver =
     parser_dicts_for_translation_aux (SOME solver)
-  fun infer_logic_from_features_with_regime regime
-      (features as LogicFeatures {uninterpreted,...}) =
-    infer_logic_from_features_for_regime regime uninterpreted features
-  val goal_requires_ho = goal_requires_ho_aux
-  fun regime_for_goal dialect goal =
-    select_regime (AutomaticRegime dialect) goal
 
   local
     fun ignore sequence_emission head = not sequence_emission andalso
@@ -9056,10 +8991,6 @@ in
                          with_target target]) goal
       end
 
-    fun goal_to_SmtLib_translation logic =
-      goal_to_SmtLib_translation_gen
-        (emit_options [with_policy (option_logic_policy logic)])
-
     fun goal_to_SmtLib logic =
       goal_to_SmtLib_gen
         (emit_options [with_policy (option_logic_policy logic)])
@@ -9170,7 +9101,6 @@ in
     native_float_guarded_context_match_conv_with
   val native_float_guarded_postorder_conv_for_test =
     native_float_guarded_postorder_conv
-  val native_float_transfer_surface = native_float_transfer_surface
   val native_float_transfer_theorems = native_float_transfer_theorems
 
   fun type_mentions_num ty =

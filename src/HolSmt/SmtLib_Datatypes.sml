@@ -47,12 +47,6 @@ struct
     constructors : name_pair list
   }
 
-  type selector_case = {
-    selector : string,
-    constructor : string,
-    scrutinee : Term.term
-  }
-
   type tester_case = {
     constructor : string,
     scrutinee : Term.term
@@ -277,9 +271,6 @@ struct
   fun constructors_of_type ty =
     List.map (TypeBasePure.cinst ty) (TypeBase.constructors_of ty)
 
-  fun find_constructor ty name =
-    List.find (fn ctor => const_name ctor = name) (constructors_of_type ty)
-
   fun mk_constructor_pattern ctor =
     let
       val arg_tys = constructor_args (Term.type_of ctor)
@@ -288,18 +279,6 @@ struct
     in
       (Term.list_mk_comb (ctor, vars), vars)
     end
-
-  fun selector_matches selector constructor
-      ({selector_smt, selector_hol, constructor_smt, constructor_hol, ...}
-        : selector_info) =
-    (selector = selector_smt orelse selector = selector_hol) andalso
-    (constructor = constructor_smt orelse constructor = constructor_hol)
-
-  fun lookup_selector selector constructor =
-    Lib.get_first
-      (fn {selectors, ...} =>
-         List.find (selector_matches selector constructor) selectors)
-      (#active (cache ()))
 
   fun entries TypeName ({types, ...} : name_map) = types
     | entries ConstructorName {constructors, ...} = constructors
@@ -564,24 +543,6 @@ struct
     in
       define_datatype_group (ListPair.zip (List.map binding_name bindings,
         decls))
-    end
-
-  fun mk_selector_case
-      ({selector, constructor, scrutinee} : selector_case) =
-    let
-      val info = option_get
-        ("unknown datatype selector '" ^ selector ^ "' for constructor '" ^
-         constructor ^ "'")
-        (lookup_selector selector constructor)
-      val ty = Term.type_of scrutinee
-      val ctor =
-        case find_constructor ty (#constructor_hol info) of
-          SOME ctor => ctor
-        | NONE => raise ERR "mk_selector_case"
-            ("constructor '" ^ constructor ^
-             "' is not a constructor for the scrutinee type")
-    in
-      P.canonical_datatype_selector_case ctor (#field_index info) scrutinee
     end
 
   fun mk_tester_case ({constructor, scrutinee} : tester_case) =

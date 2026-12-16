@@ -4065,7 +4065,7 @@ Proof
   srw_tac [] [wordsTheory.word_index, wordsTheory.DIMINDEX_GT_0]
 QED
 
-(* Numeral exponent unfoldings (SmtLib, SmtLib_GraphNumericStock) *)
+(* Numeral exponent unfoldings (SmtLib, SmtLib_NumericStock) *)
 Theorem INT_EXP_1 =
   Drule.GEN_ALL
     (simpLib.SIMP_RULE pureSimps.pure_ss

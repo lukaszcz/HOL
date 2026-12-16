@@ -1471,12 +1471,8 @@ struct
      encoded=fn arith => protect (encoded_bag_prove arith),
      contextual=protect contextual}
   end
-  fun bag_prove_with_admission admit arith =
-    #prove (checked_procedures admit) arith
   fun encoded_bag_prove_with_admission admit arith =
     #encoded (checked_procedures admit) arith
-  fun bag_contextual_prove_with_admission admit context t =
-    #contextual (checked_procedures admit) (context,t)
 
   fun bag_rung admit arith t budget =
     SOME (#routed (checked_procedures admit) budget arith t)

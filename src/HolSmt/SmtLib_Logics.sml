@@ -764,9 +764,6 @@ in
       (walk_terms descend assertions; false) handle Found => true
     end
 
-  fun assertion_mentions_datatype_sort ignore_native_sequences tm =
-    assertions_mention_datatype_sort ignore_native_sequences [tm]
-
   fun term_mentions_string_theory tm =
     (type_contains_string o Term.type_of) tm
     orelse term_mentions_reglan tm

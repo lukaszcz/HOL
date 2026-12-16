@@ -3,9 +3,6 @@
 structure CPC_ProofReplay =
 struct
 
-  open CPC_GraphClosedPrivateComponent
-  open CPC_GraphProofReplay CPC_GraphLexicalTransport
-
   (* HOL4_CPC_REPLAY_TRACE: "1" traces replay, "full" also each detail. *)
   datatype trace_level = TraceOff | TraceOn | TraceFull
   fun cpc_trace_level () =
@@ -25586,81 +25583,6 @@ in
   fun check_proof_with_definitions definitions (args as (_, _, proof)) =
     CPC_ProofParser.with_cpc_fp_private_proof proof
       (profile "CPC(check_proof:total)" (check_proof_impl definitions)) args
-
-  (* Ordinary reconstruction is restricted to independently admitted local
-     operands. The graph caller closes the resulting conditional law before
-     freezing its enclosing compact proof block. *)
-  fun graph_bounded_worker_with_admission admit definitions
-      (step : CPC_Proof.step,premises : CPC_Proof.located_term list) =
-    let
-      val initial = initial_state definitions (List.map #term premises)
-      val state = ListPair.foldlEq
-        (fn (id,{term,provenance},state) => cache_step state id
-          "graph-local-premise" (exact_result provenance (Thm.ASSUME term)))
-        initial (#premises step,premises)
-      val (state,theorem) = replay_step_admitted false admit NONE
-        (strong_cpc_canon_conv definitions) state step
-    in (theorem,step_located (find_step "graph_bounded_worker" state (#id step)))
-    end
-
-  (* Additive fixed producer receipt. The actual replayed result owns the
-     clause; no theorem/node or reconstructed literal table is supplied. *)
-  fun graph_bounded_worker_with_clause_admitted admit work definitions
-      (step : CPC_Proof.step,premises : CPC_Proof.located_term list) =
-    (let
-      val initial = initial_state definitions (List.map #term premises)
-      val state = ListPair.foldlEq
-        (fn (id,{term,provenance},state) => cache_step state id
-          "graph-local-premise" (exact_result provenance (Thm.ASSUME term)))
-        initial (#premises step,premises)
-      val produced_scope = ref (NONE : replay_result option)
-      val (state,theorem) = replay_step_admitted false admit
-        (SOME produced_scope) (strong_cpc_canon_conv definitions) state step
-      val saved = find_step "graph_bounded_worker_with_clause" state (#id step)
-      val actual_result = case !produced_scope of NONE => #result saved
-        | SOME actual =>
-            if Portable.pointer_eq (result_theorem actual,theorem) then actual
-            else raise ERR "graph_bounded_worker_with_clause"
-              "scope producer and returned theorem differ"
-      val clause = case #clause actual_result of NONE => NONE
-        | SOME actual =>
-            if Portable.pointer_eq (SmtClause.theorem actual,theorem) then
-              SOME (SmtClause.retain_with_work actual)
-            else raise ERR "graph_bounded_worker_with_clause"
-              "actual clause and returned worker theorem differ"
-    in {theorem = theorem,located = result_located actual_result,
-        clause = clause} end
-     handle primary =>
-       (SmtReplayInvocationWork.close work;raise primary))
-
-  fun graph_bounded_force_worker definitions
-      (step : CPC_Proof.step,premises : CPC_Proof.located_term list) =
-    let
-      val _ = if #replay_handler (#rule step) = HTrust then () else
-        raise ERR "graph_bounded_force_worker" "expected registered TRUST"
-      val state = initial_state definitions (List.map #term premises)
-      fun run replay =
-        SmtResource.steering_rung_keep_error (fn () =>
-          case SmtResource.current_budget () of
-            SmtResource.Budgeted => steering_fp_word_circuit replay
-          | SmtResource.Unbudgeted => retry_fp_word_circuit replay)
-      val theorem = replay_trust_admitted_mode_using run false false
-        (SmtDatatypeProve.default_admission ()) false true state
-        (List.map (Thm.ASSUME o #term) premises) (List.map #term (#args step))
-    in (theorem,{term = Thm.concl theorem,
-      provenance = AtomicProvenance}) end
-
-  fun prove_graph_proof_with_definitions definitions
-      {graph,scope,sources,proof} =
-    with_replay_memos_for max_word_graph_tautology_entries
-      CPC_GraphProofReplay.prove_admitted_using
-      {graph = graph,scope = scope,sources = sources,proof = proof,
-       preprocessing=NONE,work=NONE,clause_worker=NONE,
-       ordinary_limit = SmtResource.max_bv_replay_term_nodes,
-       template_limit = SmtResource.max_bv_replay_term_nodes,
-       worker = fn admit => graph_bounded_worker_with_admission
-         admit definitions,
-       force_worker = SOME (graph_bounded_force_worker definitions)}
 
   fun replay_trust_for_test target =
     replay_trust true (initial_state [] []) [] [target]

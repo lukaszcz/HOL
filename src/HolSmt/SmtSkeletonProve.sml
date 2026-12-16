@@ -82,21 +82,6 @@ struct
       NONE => ()
     | SOME observer => observer target
 
-  fun with_sat_observers target_observer completion_observer action input =
-    let
-      val previous_target = !(sat_target_observer ())
-      val previous_completion = !(sat_completion_observer ())
-      fun restore () =
-        (sat_target_observer () := previous_target;
-         sat_completion_observer () := previous_completion)
-      fun run () =
-        (sat_target_observer () := target_observer;
-         sat_completion_observer () := completion_observer;
-         action input)
-    in
-      Portable.finally restore run ()
-    end
-
   (* Immutable signature-table witnesses also detect Context.restore, which
      need not advance retirement epochs. This only invalidates optional
      hints; it is neither term validation nor proof admission. *)
@@ -2224,8 +2209,6 @@ struct
   val clause_frontier_prove = clause_frontier_prove_using NONE
   val clause_frontier_prove_initial =
     clause_frontier_prove_using_order false new_semantic_order NONE
-  fun clause_frontier_prove_in context =
-    clause_frontier_prove_using (SOME context)
 
   (* Every key is an actual source subterm, never an arbitrary cache ID.
      Index only operands compared by the frontier. Any declined key or

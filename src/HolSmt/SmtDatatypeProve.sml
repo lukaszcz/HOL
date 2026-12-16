@@ -63,7 +63,6 @@ struct
           end
       in visit end
   in
-  fun type_closure ty tys = closure_for tys (ty, tys)
 
   fun subterms t = HolKernel.find_terms (fn _ => true) t
 

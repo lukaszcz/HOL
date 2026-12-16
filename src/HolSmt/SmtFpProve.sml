@@ -456,9 +456,6 @@ struct
              SmtResource.max_bitblast_term_nodes t;
            tier2_bitblast_uncapped decompositions t)) t
 
-  val tier2_bitblast_prove_with_decompositions =
-    tier2_bitblast_attempt SmtResource.with_bitblast_step_time
-
   fun tier2_retained_prove word_prover decompositions target =
     let
       val facts = List.map (fn ({equation, ...} : bit_decomposition) =>

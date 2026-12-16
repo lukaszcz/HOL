@@ -1750,7 +1750,7 @@ struct
           SmtResource.max_bv_replay_term_nodes plan of SOME theorem => theorem
         | NONE =>
             let val block = P.prepare_needed_sources_with_conversions graph
-              {scope=scope,roots=C.graph_roots plan,sources=[],closed_facts=[],
+              {scope=scope,roots=C.graph_roots plan,sources=[],
                conversions=C.graph_conversions plan,
                template_limit=SmtResource.max_bv_replay_term_nodes}
             in P.realize block (C.graph_equality plan)
@@ -1775,11 +1775,6 @@ struct
       val theorem = SmtSkeletonProve.exact_equality root
         (occurrence (C.graph_result plan)) theorem
     in (theorem,metrics) end
-
-  fun normalize_using_with_metrics conversions root =
-    let val admission = new_type_admission ()
-    in normalize_using_in (new_context ()) false admission
-      (guarded_conversions conversions) root end
 
   (* Arithmetic normalization expands negated bitwise operations into adders.
      Keep their one-bit laws available until projection expansion instead. *)
@@ -2170,7 +2165,7 @@ struct
           (G.reachable graph [result])) ()
       val block = phase "prepare" (fn () =>
         freeze graph
-          {scope=scope,roots=C.graph_roots plan,sources=[],closed_facts=[],
+          {scope=scope,roots=C.graph_roots plan,sources=[],
            conversions=C.graph_conversions plan,
            template_limit=SmtResource.max_bv_replay_term_nodes}) ()
       val definitions = phase "constructors"

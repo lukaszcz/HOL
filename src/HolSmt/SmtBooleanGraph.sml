@@ -248,7 +248,6 @@ struct
   local
     open SmtReplayGraph SmtReplayProof
     structure G = SmtReplayGraph
-    structure P = SmtReplayProof
   in
   (* Supported gates take at most three operands. A longer application
      cannot be a gate, regardless of the head at the end of its spine. *)
@@ -262,95 +261,6 @@ struct
         | G.Constant _ => SOME (G.representative graph node, arguments)
         | _ => NONE
     in spine 3 node [] end
-
-  fun graph_gates graph roots =
-    let
-      val _ = List.app (fn root =>
-        if Type.compare (G.type_of graph root, Type.bool) = EQUAL then ()
-        else raise ERR "graph_gates" "non-Boolean graph root") roots
-
-      fun boolean node =
-        Type.compare (G.type_of graph node, Type.bool) = EQUAL
-
-      fun gate node =
-        case bounded_gate_application graph node of
-          NONE => NONE
-        | SOME (term, arguments) =>
-            let
-              fun constant expected = Term.same_const term expected
-              val arity = List.length arguments
-              val connective =
-                (arity = 0 andalso
-                 (constant boolSyntax.T orelse constant boolSyntax.F)) orelse
-                (arity = 1 andalso constant boolSyntax.negation) orelse
-                (arity = 2 andalso
-                 (constant boolSyntax.conjunction orelse
-                  constant boolSyntax.disjunction orelse
-                  constant boolSyntax.implication orelse
-                  constant boolSyntax.equality)) orelse
-                (arity = 3 andalso constant boolSyntax.conditional)
-            in
-              if connective andalso List.all boolean arguments then
-                SOME arguments
-              else NONE
-            end
-
-      (* Discovery visits only Boolean operands; theory atoms retain their
-         identity even when their representative is a large compound term. *)
-      fun discover [] _ result = List.rev result
-        | discover (node :: pending) seen result =
-            if Redblackset.member (seen, G.node_id node) then
-              discover pending seen result
-            else
-              let val seen = Redblackset.add (seen, G.node_id node)
-              in
-                case gate node of
-                  NONE => discover pending seen result
-                | SOME operands =>
-                    discover (operands @ pending) seen (node :: result)
-              end
-    in discover roots (Redblackset.empty Int.compare) [] end
-
-  (* Assemble a checked Boolean step under an existing compact context.
-     Premises are named facts, rather than expanded source theorems. This
-     permits a whole replay block to share definitions and realize once. *)
-  fun assemble_graph_using profile {graph, block, root, premises} =
-    let
-      val target = P.name block root
-      fun premise (node, edge) =
-        if Term.aconv (Thm.concl (P.theorem block edge)) (P.name block node)
-        then edge else raise ERR "assemble_graph_using"
-          "incorrect named Boolean premise endpoint"
-      val facts = List.map premise premises
-      val gates = graph_gates graph (root :: List.map #1 premises)
-
-      (* Expand a bounded curried Boolean operator using constructor
-         projections. Operands remain compact names throughout this proof. *)
-      val definitions = List.map (P.constructor block) gates
-      val equivalence = profile "cnf" (fn () =>
-        SmtCircuitSat.balanced_equivalences (List.map
-          (SmtCircuitSat.definition_cnf o Thm.concl o P.theorem block)
-          definitions))
-      val definition_cnf = boolSyntax.rhs (Thm.concl equivalence)
-      val fact_conjunction = SmtCircuitSat.balanced_conjunction_term
-        (List.map (P.name block o #1) premises)
-      val cnf = if List.null facts then definition_cnf
-        else boolSyntax.mk_conj (definition_cnf,fact_conjunction)
-      val implication = profile "sat" (fn () =>
-        SmtCircuitSat.prove_cnf (cnf, target))
-      val definition_count = List.length definitions
-    in P.compose block (fn proofs =>
-      let
-        val definitions = List.take (proofs,definition_count)
-        val facts = List.drop (proofs,definition_count)
-        val definition_proof = SmtReplayRuleObservation.EQ_MP equivalence
-          (SmtCircuitSat.balanced_conjunction definitions)
-        val antecedent = if List.null facts then definition_proof
-          else SmtReplayRuleObservation.CONJ definition_proof
-            (SmtCircuitSat.balanced_conjunction facts)
-      in SmtReplayRuleObservation.MP implication antecedent end)
-      (definitions @ facts)
-    end
 
   end
 end

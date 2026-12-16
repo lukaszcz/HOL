@@ -9,7 +9,6 @@ struct
   fun MP a b = Thm.MP a b
   fun DISCH a b = Thm.DISCH a b
   fun SPEC a b = Thm.SPEC a b
-  fun AP_TERM a b = Thm.AP_TERM a b
   fun AP_THM a b = Thm.AP_THM a b
   fun MK_COMB pair = Thm.MK_COMB pair
   fun CONJ a b = Thm.CONJ a b

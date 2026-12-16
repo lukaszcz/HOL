@@ -3,11 +3,9 @@
 (* Discovery and compact checked normalization of typed replay graphs. *)
 structure SmtReplayCanonGraph :> SmtReplayCanonGraph =
 struct
-  val _ = SmtReplayProof.prepare_primitive
-  open SmtReplayGraph SmtReplayProof SmtLib_GraphBackend
+  open SmtReplayGraph SmtReplayProof
   structure G = SmtReplayGraph
   structure P = SmtReplayProof
-  structure W = SmtReplayInvocationWork
   val ERR = Feedback.mk_HOL_ERR "SmtReplayCanonGraph"
 
   (* Graph canonicalization discovers syntax and checked small operator
@@ -26,7 +24,7 @@ struct
   datatype graph_step = GraphStep of
     {source : G.node, current : G.node, result : G.node,
      children : (G.node * G.node) option,
-     schema : graph_schema option, closed : P.closed_fact option,
+     schema : graph_schema option,
      conversion : P.closed_conversion option,continuation : G.node option}
   datatype graph_conversion = GraphConversion of
     {source : G.node, result : G.node, equality : G.node,
@@ -190,26 +188,8 @@ struct
   fun graph_schema_source (GraphSchema {left,...}) = template_node left
   fun graph_schema_result (GraphSchema {right,...}) = template_node right
 
-  fun closed_endpoints graph fact =
-    let
-      val equality = P.closed_node fact
-      val (partial,right) = case G.view graph equality of
-          G.Application pair => pair
-        | _ => raise ERR "graph_conversion" "closed leaf is not equality"
-      val (head,left) = case G.view graph partial of
-          G.Application pair => pair
-        | _ => raise ERR "graph_conversion" "closed leaf is not equality"
-      (* Inspect only the cached typed operator, never either expanded
-         operand. Matching graph application shape alone is insufficient. *)
-      val constant = G.representative graph head
-      val _ = if Term.is_const constant andalso
-          Term.same_const constant boolSyntax.equality andalso
-          G.type_id graph left = G.type_id graph right then () else
-        raise ERR "graph_conversion" "closed leaf is not typed equality"
-    in (left,right) end
-
   fun graph_conversion_internal graph scope revisit propose
-      propose_closed propose_conversion observe pre_propose source =
+      propose_conversion observe pre_propose source =
     let
       val steps = ref (Redblackmap.mkDict Int.compare)
       val active = ref (Redblackset.empty Int.compare)
@@ -230,36 +210,28 @@ struct
                   in (observe (); (G.application graph scope (left,right),
                       SOME (operator,operand))) end
               | _ => (node,NONE)
-            val closed = if Option.isSome early then NONE
-              else propose_closed current
-            val conversion = if Option.isSome early then NONE else
-              case closed of NONE => propose_conversion current
-                | SOME _ => NONE
+            val conversion = if Option.isSome early then NONE
+              else propose_conversion current
             val schema = case early of SOME schema => SOME schema
-              | NONE => (case (closed,conversion) of
-                  (NONE,NONE) => propose current | _ => NONE)
+              | NONE => (case conversion of
+                  NONE => propose current | _ => NONE)
             val next = case conversion of SOME plan =>
                 if P.conversion_source plan = current then
                   P.conversion_target plan else
                   raise ERR "graph_conversion" "wrong typed leaf endpoint"
-              | NONE => (case closed of SOME fact =>
-                let val (left,right) = closed_endpoints graph fact
-                in if left = current then right else
-                  raise ERR "graph_conversion" "wrong closed leaf endpoint"
-                end
               | NONE => (case schema of NONE => current
               | SOME schema =>
                 if graph_schema_source schema = current then
                   graph_schema_result schema
                 else raise ERR "graph_conversion"
-                  "wrong checked schema endpoint"))
+                  "wrong checked schema endpoint")
             val continuation = if revisit andalso next <> current then
                 SOME next else NONE
             val result = case continuation of NONE => next
               | SOME next => normalize next
             val step = GraphStep {source = node,current = current,
               result = result,children = children,schema = schema,
-              closed = closed,conversion = conversion,
+              conversion = conversion,
               continuation = continuation}
             val _ = steps := Redblackmap.insert (!steps,G.node_id node,step)
             val _ = active := Redblackset.delete (!active,G.node_id node)
@@ -281,22 +253,15 @@ struct
     end
 
   fun graph_conversion graph scope revisit propose source =
-    graph_conversion_internal graph scope revisit propose (fn _ => NONE)
+    graph_conversion_internal graph scope revisit propose
       (fn _ => NONE) (fn () => ()) (fn _ => NONE) source
 
   fun graph_conversion_with_schema_leaves graph scope
       {revisit,template_limit,propose,pre_propose,local_conversion,observe} =
     if template_limit <= 0 then
       raise ERR "graph_conversion" "nonpositive original template cap"
-    else graph_conversion_internal graph scope revisit propose (fn _ => NONE)
+    else graph_conversion_internal graph scope revisit propose
       local_conversion observe pre_propose
-
-  fun graph_conversion_with_closed graph scope
-      {template_limit,revisit,propose,observe} source =
-    if template_limit <= 0 then
-      raise ERR "graph_conversion" "nonpositive original template cap"
-    else graph_conversion_internal graph scope revisit (fn _ => NONE)
-      propose (fn _ => NONE) observe (fn _ => NONE) source
 
   (* The ordinary step-map conversion behind every legacy operation. *)
   fun legacy_fields _ (GraphConversion fields) = fields
@@ -307,12 +272,6 @@ struct
       (fn (_,GraphStep {conversion,...},rest) => case conversion of
           NONE => rest | SOME plan => plan :: rest) []
       (#steps (legacy_fields "legacy_graph_conversions" conversion))
-
-  fun legacy_graph_closed_facts conversion =
-    Redblackmap.foldl
-      (fn (_,GraphStep {closed,...},rest) => case closed of NONE => rest
-        | SOME fact => fact :: rest) []
-      (#steps (legacy_fields "legacy_graph_closed_facts" conversion))
 
   fun graph_source (GraphConversion {source,...}) = source
     | graph_source (SequenceGraphConversion {source,...}) = source
@@ -328,90 +287,39 @@ struct
           legacy_fields "legacy_graph_roots" conversion
     in
       equality :: source :: result :: Redblackmap.foldl
-        (fn (_,GraphStep {current,schema,closed,conversion,...},roots) =>
-          current :: (case closed of NONE => []
-            | SOME fact => [P.closed_node fact]) @
-          (case conversion of NONE => [] | SOME plan =>
+        (fn (_,GraphStep {current,schema,conversion,...},roots) =>
+          current :: (case conversion of NONE => [] | SOME plan =>
             [P.conversion_source plan,P.conversion_target plan]) @
           (case schema of NONE => roots
             | SOME schema => graph_schema_source schema ::
                 graph_schema_result schema :: roots)) [] steps
     end
 
-  (* Inventory traversal also copies lists and probes physical memos.
-     Pay before every link/terminal dispatch, not merely emitted witnesses.
-     Map size is retained O(1) metadata; this quote covers the complete
-     tree walk, empty branches and bounded per-row projection/list copies. *)
-  fun inventory_step_map pay steps =
-    pay (4+16*IntInf.fromInt (Redblackmap.numItems steps))
-  fun inventory_legacy pay project current =
-    (inventory_step_map pay
-       (#steps (legacy_fields "inventory_legacy" current));
-     project current)
-  fun inventory_append (pay : IntInf.int -> unit) [] right =
-        (pay 1;right)
-    | inventory_append pay (item::rest) right =
-        (pay 1;item::inventory_append pay rest right)
-  fun inventory_map (pay : IntInf.int -> unit) project [] = (pay 1;[])
-    | inventory_map pay project (item::rest) =
-        (pay 1;project item::inventory_map pay project rest)
-  fun inventory_concat pay [] = (pay 1;[])
-    | inventory_concat pay (items::rest) =
-        (pay 1;inventory_append pay items (inventory_concat pay rest))
-
-  (* Identity memoization concerns proof recipes, not semantic Work credit.
-     Every new call builds its own cache; legacy projection order is intact. *)
-  fun recipe_nodes_using pay roots conversion =
+  (* Identity memoization concerns proof recipes; every call builds its own
+     cache and legacy projection order is intact. *)
+  fun recipe_nodes conversion =
     let val seen = ref ([] : graph_conversion list)
-        fun member _ []=(pay 1;false)
-          | member current (old::rest)=
-              (pay 1;Portable.pointer_eq(current,old) orelse
-                member current rest)
         fun visit current =
-          (pay 8;
-           if member current (!seen) then []
-           else (pay 1;seen := current :: !seen;
-             current :: (case current of GraphConversion _ => []
-               | SequenceGraphConversion {first,second,...} =>
-                   children first second
-               | ApplicationGraphConversion {left,right,...} =>
-                   children left right)))
-        and children first second =
-          inventory_append pay (visit first) (visit second)
+          if List.exists (fn old => Portable.pointer_eq (current,old))
+               (!seen) then []
+          else (seen := current :: !seen;
+            current :: (case current of GraphConversion _ => []
+              | SequenceGraphConversion {first,second,...} =>
+                  visit first @ visit second
+              | ApplicationGraphConversion {left,right,...} =>
+                  visit left @ visit right))
     in visit conversion end
-  fun graph_conversions_using pay conversion =
-    inventory_concat pay (inventory_map pay
-      (fn current as GraphConversion _ =>
-            inventory_legacy pay legacy_graph_conversions current
-        | _ => []) (recipe_nodes_using pay false conversion))
   fun graph_conversions conversion =
-    graph_conversions_using (fn _ => ()) conversion
+    List.concat (List.map
+      (fn current as GraphConversion _ => legacy_graph_conversions current
+        | _ => []) (recipe_nodes conversion))
 
-  fun graph_closed_facts_using pay conversion =
-    inventory_concat pay (inventory_map pay
-      (fn current as GraphConversion {steps,...} =>
-          (inventory_step_map pay steps;legacy_graph_closed_facts current)
-        | _ => []) (recipe_nodes_using pay false conversion))
-  fun graph_closed_facts conversion =
-    graph_closed_facts_using (fn _ => ()) conversion
-  fun graph_roots_using pay conversion =
-    inventory_concat pay (inventory_map pay
-    (fn current as GraphConversion {steps,...} =>
-          (inventory_step_map pay steps;legacy_graph_roots current)
-      | current => [graph_equality current,graph_source current,
-                    graph_result current])
-      (recipe_nodes_using pay true conversion))
   fun graph_roots conversion =
-    graph_roots_using (fn _ => ()) conversion
-
-  (* Selected replay owners pass their original Work, which pays for these
-     callback-free DATA walks. They are legal in Idle as well as Busy. *)
-  fun inventory_for inventory expected conversion =
-    (inventory (W.spend_guard_policy expected) conversion
-     handle primary => (W.close expected;raise primary))
-  val graph_conversions_for = inventory_for graph_conversions_using
-  val graph_closed_facts_for = inventory_for graph_closed_facts_using
-  val graph_roots_for = inventory_for graph_roots_using
+    List.concat (List.map
+      (fn current as GraphConversion _ => legacy_graph_roots current
+        | current => [graph_equality current,graph_source current,
+                      graph_result current])
+      (recipe_nodes conversion))
 
   fun legacy_assemble graph block
       (conversion as GraphConversion {source,equality,steps,...}) =
@@ -454,7 +362,7 @@ struct
         | NONE =>
           let
             val GraphStep
-              {current,children,schema,closed,conversion,continuation,...} =
+              {current,children,schema,conversion,continuation,...} =
               Redblackmap.find (steps,G.node_id node)
             val initial = case children of NONE => reflexive node
               | SOME (operator,operand) =>
@@ -473,16 +381,8 @@ struct
                   (trans combined backwards) end
             val oriented = case conversion of SOME plan =>
                 trans initial (P.conversion block plan)
-              | NONE => (case closed of SOME fact =>
-                let val equality = P.closed_node fact
-                    val named = P.compose block
-                      (fn [proof,constructor] => SmtReplayRuleObservation.EQ_MP
-                        constructor proof
-                        | _ => raise Fail "graph closed leaf premises")
-                      [P.closed block fact,P.constructor block equality]
-                in trans initial named end
               | NONE => (case schema of NONE => initial
-                | SOME schema => trans initial (schema_proof schema)))
+                | SOME schema => trans initial (schema_proof schema))
             val result = case continuation of NONE => oriented
               | SOME next => trans oriented (assemble next)
             val _ = memo := Redblackmap.insert (!memo,G.node_id node,result)
@@ -512,9 +412,6 @@ struct
   fun assemble_finite_named graph block
       (converted as GraphConversion {source,equality,steps,...}) =
     let
-      (* Reject owned blocks before ANY native rule. This is the existing
-         unowned checked-edge gate, not a second Work/native permission. *)
-      val _ = P.checked block boolTheory.TRUTH
       val memo = ref (Redblackmap.mkDict Int.compare)
       val definitions = ref (Redblackmap.mkDict Int.compare)
       val premises = ref []
@@ -549,7 +446,7 @@ struct
         | NONE =>
           let
             val GraphStep
-              {current,children,schema,closed,conversion,continuation,...} =
+              {current,children,schema,conversion,continuation,...} =
               Redblackmap.find (steps,G.node_id node)
             val initial = case children of NONE => refl node
               | SOME (operator,operand) => if current=node then refl node else
@@ -558,13 +455,8 @@ struct
                       (sym (definition current)))
             val oriented = case conversion of SOME plan =>
                 trans initial (theorem (P.conversion block plan))
-              | NONE => (case closed of SOME fact =>
-                  trans initial (SmtReplayRuleObservation.EQ_MP
-                    (theorem
-                      (P.constructor block (P.closed_node fact)))
-                    (theorem (P.closed block fact)))
-                | NONE => (case schema of NONE => initial
-                  | SOME schema => trans initial (schema_proof schema)))
+              | NONE => (case schema of NONE => initial
+                | SOME schema => trans initial (schema_proof schema))
             val result = case continuation of NONE => oriented
               | SOME next => trans oriented (assemble next)
             val _ = memo := Redblackmap.insert (!memo,G.node_id node,result)
@@ -607,7 +499,7 @@ struct
          The existing assembler still prepares/executes its named INST. *)
       val _ = observe ()
       val item = GraphStep {source=source,current=source,result=target,
-        children=NONE,schema=SOME schema,closed=NONE,conversion=NONE,
+        children=NONE,schema=SOME schema,conversion=NONE,
         continuation=NONE}
     in GraphConversion {source=source,result=target,equality=equality,
       steps=Redblackmap.insert
@@ -615,7 +507,7 @@ struct
 
   fun graph_identity graph scope {observe} node =
     graph_conversion_internal graph scope false (fn _ => NONE)
-      (fn _ => NONE) (fn _ => NONE) observe (fn _ => NONE) node
+      (fn _ => NONE) observe (fn _ => NONE) node
   fun graph_application graph scope {source,left,right,observe} =
     let val _ = observe ()
         val (f,x) = case G.view graph source of G.Application pair => pair
@@ -638,88 +530,34 @@ struct
     in SequenceGraphConversion {source = source,result = target,
       equality = equality,first = first,second = second} end
 
-  type recipe_step =
-    {id : int,source : G.node,current : G.node,result : G.node,
-     children : (int * int) option,equality : G.node option,
-     closed : P.closed_fact option,conversion : P.closed_conversion option,
-     continuation : int option}
   (* Endpoints narrow the search. Distinct recipes with the same endpoints
      still require exact object identity. *)
-  fun recipe_key current = SOME (G.node_id (graph_equality current))
+  fun recipe_key current = G.node_id (graph_equality current)
 
-  fun recipe_memo observe =
+  fun recipe_memo () =
     let
-      val memo = ref (Redblackmap.mkDict
-        (fn (a,b) => (observe ();Int.compare (a,b))))
+      val memo = ref (Redblackmap.mkDict Int.compare)
       fun cached current [] = NONE
         | cached current ((old,value)::rest) =
-            (observe ();if Portable.pointer_eq (current,old) then SOME value
-             else cached current rest)
-      fun apply current fresh = (observe ();case recipe_key current of
-          NONE => fresh current
-        | SOME key =>
-            let val entries = Option.getOpt (Redblackmap.peek (!memo,key),[])
-            in case cached current entries of
-                SOME value => value
-              | NONE =>
-                  let val value = fresh current
-                      val _ = observe ()
-                      val _ = memo := Redblackmap.update (!memo,key,fn saved =>
-                        (current,value) :: Option.getOpt (saved,[]))
-                  in value end
-            end)
+            if Portable.pointer_eq (current,old) then SOME value
+            else cached current rest
+      fun apply current fresh =
+        let val key = recipe_key current
+            val entries = Option.getOpt (Redblackmap.peek (!memo,key),[])
+        in case cached current entries of
+            SOME value => value
+          | NONE =>
+              let val value = fresh current
+                  val _ = memo := Redblackmap.update (!memo,key,fn saved =>
+                    (current,value) :: Option.getOpt (saved,[]))
+              in value end
+        end
     in apply end
-
-  fun graph_recipe_steps {observe} conversion =
-    let val next = ref 0 val rows = ref ([] : recipe_step list)
-        fun fresh () = (observe ();let val id = !next
-          in next := id+1;id end)
-        fun save (row : recipe_step) =
-          (observe ();rows := row :: !rows;#id row)
-        val objects = recipe_memo observe
-        fun collect_fresh current =
-              let val {source = root_source,equality,steps,...} =
-                    legacy_fields "graph_recipe_steps" current
-                  val memo = ref (Redblackmap.mkDict Int.compare)
-                  val pending = ref (Redblackset.empty Int.compare)
-                  fun visit node =
-                    (observe ();case Redblackmap.peek (!memo,G.node_id node) of
-                      SOME id => id | NONE =>
-                      let val _ = if Redblackset.member
-                            (!pending,G.node_id node) then
-                              raise ERR "recipe" "cyclic conversion recipe"
-                            else pending := Redblackset.add
-                              (!pending,G.node_id node)
-                          val GraphStep {source,current,result,children,
-                            schema,closed,conversion,continuation} =
-                            Redblackmap.find (steps,G.node_id node)
-                          val _ = case schema of NONE => () | SOME _ =>
-                            raise ERR "recipe" "schema quote unavailable"
-                          val children = Option.map
-                            (fn (a,b) => (visit a,visit b)) children
-                          val continuation = Option.map visit continuation
-                          val id = fresh ()
-                          val _ = save {id = id,source = source,
-                            current = current,result = result,
-                            children = children,equality = if
-                              source = root_source then
-                              SOME equality else NONE,closed = closed,
-                            conversion = conversion,continuation =
-                              continuation}
-                          val _ = memo := Redblackmap.insert
-                            (!memo,G.node_id node,id)
-                          val _ = pending := Redblackset.delete
-                            (!pending,G.node_id node)
-                      in id end)
-              in visit root_source end
-        val root = objects conversion collect_fresh
-        (* Each fresh ID is saved immediately. Consumers index by position. *)
-    in {root = root,steps = List.rev (!rows)} end
 
   fun graph_assemble graph block (conversion as GraphConversion _) =
         legacy_assemble graph block conversion
     | graph_assemble graph block conversion =
-    let val memo = recipe_memo (fn () => ())
+    let val memo = recipe_memo ()
         fun trans a b = P.compose block
               (fn [a,b] => SmtReplayRuleObservation.TRANS a b
                 | _ => raise Fail "recipe TRANS premises") [a,b]
@@ -776,289 +614,6 @@ struct
   fun graph_assemble_named graph block (converted as GraphConversion _) =
         assemble_finite_named graph block converted
     | graph_assemble_named graph block converted =
-    let
-      val memo = recipe_memo (fn () => ())
-      fun inspect current = memo current inspect_fresh
-      and inspect_fresh (GraphConversion _) = ()
-        | inspect_fresh (ApplicationGraphConversion {left,right,...}) =
-            (inspect left;inspect right)
-        | inspect_fresh (SequenceGraphConversion {first,second,...}) =
-            (inspect first;inspect second)
-      val _ = inspect converted
-    in ignore (P.checked block boolTheory.TRUTH);
-       graph_assemble graph block converted
-    end
-
-  (* The owned entry consumes only the SAME private recipe descriptor. The
-     default graph_assemble and schema route above remain unchanged. *)
-  fun graph_assemble_for expected graph block conversion =
-    let
-      fun spend amount = SmtReplayInvocationWork.spend expected amount
-      val {root,steps} = graph_recipe_steps
-        {observe = fn () => spend 1} conversion
-      (* Recipe IDs start at zero and rows are returned in ID order.
-         Count with a debit per cell before allocating the indexed tables. *)
-      val count = List.foldl (fn (_,n) => (spend 1;n+1)) 0 steps
-      val _ = spend count
-      val rows = Vector.fromList steps
-      val _ = spend count
-      val memo = Array.array (count,NONE : P.edge option)
-      fun primitive recipe edges = P.execute_primitive expected
-        (P.prepare_primitive expected block recipe edges)
-      fun reflexive node = primitive (P.ReflexiveName node) []
-      fun trans a b = primitive P.Transitivity [a,b]
-      fun symmetry edge = primitive P.Symmetry [edge]
-      fun equality_mp equation proof = primitive P.EqualityMP [equation,proof]
-      fun step id = (spend 1;Vector.sub (rows,id))
-      fun constructor node = case G.view graph node of
-          G.Constant _ => P.definition block node
-        | G.Application (operator,operand) =>
-            trans (P.definition block node)
-              (primitive (P.ApplyNamedArgument operand) [constructor operator])
-        | _ => reflexive node
-      fun named equality proof =
-        let val (partial,right) = case G.view graph equality of
-                G.Application pair => pair
-              | _ => raise ERR "graph_assemble_for" "equality application"
-            val (head,left) = case G.view graph partial of
-                G.Application pair => pair
-              | _ => raise ERR "graph_assemble_for" "equality head"
-            val inner = trans (P.definition block partial)
-              (primitive (P.ApplyNamedArgument left) [P.definition block head])
-            val outer = trans (P.definition block equality)
-              (primitive (P.ApplyNamedArgument right) [inner])
-        in equality_mp (symmetry outer) proof end
-      fun assemble id = case (spend 1;Array.sub (memo,id)) of SOME edge => edge
-        | NONE =>
-          let val row = step id
-              val source = #source row val current = #current row
-              val initial = case #children row of NONE => reflexive source
-                  | SOME (left,right) =>
-                    if current = source then reflexive source else
-                    let val a = assemble left
-                        val b = assemble right
-                        val combined = primitive P.Congruence [a,b]
-                    in trans (P.definition block source)
-                      (trans combined (symmetry (P.definition block current)))
-                    end
-              val oriented = case (#closed row,#conversion row) of
-                  (NONE,NONE) => initial
-                | (SOME fact,NONE) =>
-                    trans initial (equality_mp
-                      (constructor (P.closed_node fact)) (P.closed block fact))
-                | (NONE,SOME leaf) =>
-                    trans initial (P.conversion block leaf)
-                | _ => raise ERR "graph_assemble_for" "two witness slots"
-              val equation = case #continuation row of NONE => oriented
-                | SOME next => trans oriented (assemble next)
-              val result = case #equality row of NONE => equation
-                | SOME equality => named equality equation
-              val _ = spend 2
-              val _ = Array.update (memo,id,SOME result)
-          in result end
-    in assemble root end
-
-  (* Separate authentic legacy-schema grammar. Existing application-only
-     descriptors and owned assembler keep their explicit schema refusal. *)
-  fun graph_assemble_with_schemas_for expected graph block conversion =
-    ((let
-      val (source,equality,steps) = case conversion of
-          GraphConversion {source,equality,steps,...} =>
-            (source,equality,steps)
-        | _ => raise ERR "graph_assemble_with_schemas_for"
-            "schema producer requires authentic legacy graph recipe"
-      val cap = IntInf.fromInt (P.template_limit block)
-      val ceiling = IntInf.fromInt
-        (SmtReplayInvocationWork.work_limit expected)
-      fun spend n = SmtReplayInvocationWork.spend expected n
-      fun plus a b = IntInf.min (ceiling+1,a+b)
-      fun times a b = IntInf.min (ceiling+1,a*b)
-      fun admit amount = if amount > ceiling then
-          raise ERR "graph_assemble_with_schemas_for" "schema work ceiling"
-        else spend (IntInf.toInt amount)
-      fun type_weight ty =
-        let val _ = spend 1
-        in if Type.is_vartype ty then
-            let val name = Type.dest_vartype ty
-                val _ = spend (String.size name)
-            in plus 1 (IntInf.fromInt (String.size name)) end
-           else let val {Thy,Tyop,Args} = Type.dest_thy_type ty
-                val _ = spend (String.size Thy + String.size Tyop)
-            in List.foldl (fn (arg,total) =>
-                 (spend 1;plus total (type_weight arg))) 1 Args end
-        end
-      fun profile term =
-        let val _ = spend 1 val own = type_weight (Term.type_of term)
-        in if Term.is_comb term then
-            let val _ = spend 1 val (a,b) = Term.dest_comb term
-                val (ar,ai,aa) = profile a val (br,bi,ba) = profile b
-            in (plus 1 (plus ar br),plus 1 (plus ai bi),
-                plus own (plus aa ba)) end
-           else if Term.is_abs term then
-            let val _ = spend 1 val (binder,body) = Term.dest_abs term
-                val domain = type_weight (Term.type_of binder)
-                val (raw,inc,ann) = profile body
-            in (plus 1 raw,plus 2 inc,plus own (plus domain ann)) end
-           else (1,1,own)
-        end
-      fun amount (raw,inc,ann) = plus raw (plus inc ann)
-      fun bound (raw,inc,_) = if raw <= cap andalso inc <= cap then ()
-        else raise ERR "graph_assemble_with_schemas_for"
-          "instantiated compact schema exceeds original template cap"
-      fun template (Operand node) = (spend 1;profile (P.name block node))
-        | template (Literal (node,term)) = (spend 1;profile term)
-        | template (Constructor (node,left,right)) =
-            let val _ = spend 1
-                val own = type_weight (G.type_of graph node)
-                val (ar,ai,aa) = template left
-                val (br,bi,ba) = template right
-            in (plus 1 (plus ar br),plus 1 (plus ai bi),
-                plus own (plus aa ba)) end
-      val plans = ref ([] :
-        (graph_schema * P.closed_named_inst_plan) list)
-      fun find schema [] = NONE
-        | find schema ((held,data)::rest) =
-            (spend 1;if Portable.pointer_eq (schema,held) then SOME data
-             else find schema rest)
-      fun prepare (schema as GraphSchema
-          {left,right,holes,operands,theorem,...}) =
-        let val _ = spend 1
-        in case find schema (!plans) of SOME _ => () | NONE =>
-          let
-            val input = profile (Thm.concl theorem)
-            val hypotheses = Thm.hyp theorem
-            val _ = List.app (fn term =>
-              let val value = profile term
-              in bound value;admit (amount value) end) hypotheses
-            val _ = if null hypotheses andalso clean_schema theorem then ()
-              else raise ERR "graph_assemble_with_schemas_for"
-                "schema is not a clean closed original law"
-            val substitution = ListPair.mapEq
-              (fn (hole,node) =>
-                (spend 1;{redex = hole,residue = P.name block node}))
-              (holes,operands)
-            val _ = List.app (fn {redex,residue} =>
-              (admit (amount (profile redex));
-               admit (amount (profile residue)))) substitution
-            val (ar,ai,aa) = template left
-            val (br,bi,ba) = template right
-            val ty = type_weight (G.type_of graph (template_node left))
-            (* Equality constant + two applications; every repeated type
-               annotation occurs in this authentic virtual output spine. *)
-            val output = (plus 3 (plus ar br),plus 3 (plus ai bi),
-              plus (plus 6 (times 3 ty)) (plus aa ba))
-            val _ = bound input val _ = bound output
-            val _ = admit (plus (amount input) (amount output))
-            val plan = P.prepare_closed_named_inst expected block
-              {substitution=substitution,theorem=theorem}
-            val _ = spend 3
-            val _ = plans := (schema,plan) :: !plans
-          in () end
-        end
-      (* Every real INST portfolio is admitted before ANY assembly rule. *)
-      val _ = Redblackmap.app (fn (_,GraphStep {schema,...}) =>
-        (spend 1;Option.app prepare schema)) steps
-      fun primitive recipe edges = P.execute_primitive expected
-        (P.prepare_primitive expected block recipe edges)
-      fun reflexive node = primitive (P.ReflexiveName node) []
-      fun trans a b = primitive P.Transitivity [a,b]
-      fun symmetry edge = primitive P.Symmetry [edge]
-      fun equality_mp equation proof = primitive P.EqualityMP [equation,proof]
-      fun expansion (Operand node) = reflexive node
-        | expansion (Literal (node,_)) = P.definition block node
-        | expansion (Constructor (node,left,right)) =
-            trans (P.definition block node)
-              (primitive P.Congruence [expansion left,expansion right])
-      val schema_proofs = ref ([] : (graph_schema * P.edge) list)
-      fun schema_proof (schema as GraphSchema
-          {left,right,theorem,admitted_size,...}) =
-        case find schema (!schema_proofs) of SOME proof => proof | NONE =>
-          let val plan = case find schema (!plans) of
-                  SOME actual => actual | NONE =>
-                    raise ERR "graph_assemble_with_schemas_for"
-                      "unprepared private schema"
-              val instantiated = P.execute_closed_named_inst expected plan
-              val proof = trans (expansion left)
-                (trans instantiated (symmetry (expansion right)))
-              val _ = spend 3
-              val _ = schema_proofs := (schema,proof) :: !schema_proofs
-          in proof end
-      val memo = ref ([] : (G.node * P.edge) list)
-      fun lookup node [] = NONE
-        | lookup node ((saved,edge)::rest) =
-            (spend 1;if node = saved then SOME edge else lookup node rest)
-      fun constructor node = case G.view graph node of
-          G.Constant _ => P.definition block node
-        | G.Application (operator,operand) =>
-            trans (P.definition block node)
-              (primitive (P.ApplyNamedArgument operand) [constructor operator])
-        | _ => reflexive node
-      fun assemble node =
-        (case lookup node (!memo) of
-          SOME edge => edge | NONE =>
-          let val _ = spend 1
-              val GraphStep {current,children,schema,closed,conversion,
-                continuation,...} = Redblackmap.find (steps,G.node_id node)
-              val initial = case children of NONE => reflexive node
-                | SOME (a,b) => if current = node then reflexive node else
-                    trans (P.definition block node)
-                      (trans (primitive P.Congruence [assemble a,assemble b])
-                        (symmetry (P.definition block current)))
-              val oriented = case (schema,closed,conversion) of
-                  (NONE,NONE,NONE) => initial
-                | (SOME actual,NONE,NONE) => trans initial (schema_proof
-                  actual)
-                | (NONE,SOME fact,NONE) => trans initial
-                    (equality_mp (constructor (P.closed_node fact))
-                      (P.closed block fact))
-                | (NONE,NONE,SOME leaf) =>
-                    trans initial (P.conversion block leaf)
-                | _ => raise ERR "graph_assemble_with_schemas_for"
-                    "multiple semantic witness slots"
-              val result = case continuation of NONE => oriented
-                | SOME next => trans oriented (assemble next)
-              val _ = spend 3 val _ = memo := (node,result) :: !memo
-          in result end)
-      val proof = assemble source
-      val (partial,right) = case G.view graph equality of
-          G.Application pair => pair | _ =>
-            raise ERR "graph_assemble_with_schemas_for" "equality application"
-      val (head,left) = case G.view graph partial of
-          G.Application pair => pair | _ =>
-            raise ERR "graph_assemble_with_schemas_for" "equality head"
-      val inner = trans (P.definition block partial)
-        (primitive (P.ApplyNamedArgument left) [P.definition block head])
-      val outer = trans (P.definition block equality)
-        (primitive (P.ApplyNamedArgument right) [inner])
-    in equality_mp (symmetry outer) proof end)
-      handle primary =>
-        (SmtReplayInvocationWork.close expected;raise primary))
-
-  (* Called inside the caller's SAME Work action. All proof effects use
-     fixed policy recipes and the actual contract retained by this block. *)
-  structure OrdinaryPolicyAssembly=SmtReplayCanonAssemblyFn
-    (struct
-       type block=P.block
-       type edge=P.edge
-       type inst_plan=P.policy_closed_named_inst_plan
-       datatype graph_template = datatype graph_template
-       datatype graph_schema = datatype graph_schema
-       datatype graph_step = datatype graph_step
-       datatype graph_conversion = datatype graph_conversion
-       val graph_equality=graph_equality
-       val error=ERR
-       fun name _ block node=P.name block node
-       fun definition _ block node=P.definition block node
-       val constructor=P.constructor_with_policy
-       fun closed _ block fact=P.closed block fact
-       fun conversion _ block fact=P.conversion block fact
-       fun derive expected block recipe edges=
-         P.execute_primitive_with_policy expected
-           (P.prepare_primitive_with_policy expected block recipe edges)
-       val prepare_inst=P.prepare_closed_named_inst_with_policy
-       val execute_inst=P.execute_closed_named_inst_with_policy
-     end)
-  val graph_assemble_with_policy=
-    OrdinaryPolicyAssembly.graph_assemble_with_policy
+        graph_assemble graph block converted
 
 end

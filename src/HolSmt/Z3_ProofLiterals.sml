@@ -4,7 +4,6 @@
    literal construction; ordinary parsing retains its original behavior. *)
 structure Z3_ProofLiterals =
 struct
-  val ERR = Feedback.mk_HOL_ERR "Z3_ProofLiterals"
   fun numeric token =
       let
         fun digits text = String.size text > 0 andalso
@@ -67,60 +66,5 @@ struct
       else
         SmtLib_Theories.decline "<z3_builtin_dict._>"
           "not a bit-vector constant"
-
-  fun bounded_word width_limit token =
-    let
-      val _ = if width_limit > 0 then () else
-        raise ERR "word" "nonpositive word-width contract"
-      val candidate = String.size token > 2 andalso
-        String.isPrefix "bv" token andalso
-        Char.isDigit (String.sub (token, 2)) andalso
-        String.isSubstring "[" token
-      val _ = if candidate then
-        let
-          val fields = String.fields (fn c => c = #"[")
-            (String.extract (token, 2, NONE))
-          val size = case fields of [_, suffix] =>
-              (case String.fields (fn c => c = #"]") suffix of
-                [size, ""] => SOME size | _ => NONE)
-            | _ => NONE
-          val _ = case size of SOME text =>
-              if Arbnum.<= (Library.parse_arbnum text,
-                  Arbnum.fromInt width_limit) then () else
-                raise ERR "word" "word width exceeds admitted contract"
-            | NONE => ()
-        in () end
-      else ()
-    in word token end
-
-  fun word_with_policy width_limit token =
-    let
-      val _ = if SmtReplayResourcePolicy.positive width_limit then () else
-        raise ERR "word" "nonpositive word-width contract"
-      val candidate = String.size token > 2 andalso
-        String.isPrefix "bv" token andalso
-        Char.isDigit (String.sub (token, 2)) andalso
-        String.isSubstring "[" token
-      val _ = if candidate then
-        let
-          val fields = String.fields (fn c => c = #"[")
-            (String.extract (token, 2, NONE))
-          val size = case fields of [_, suffix] =>
-              (case String.fields (fn c => c = #"]") suffix of
-                [size, ""] => SOME size | _ => NONE)
-            | _ => NONE
-          val _ = case size of SOME text =>
-              if (case width_limit of
-                  SmtReplayResourcePolicy.Uncapped =>
-                    (ignore (Library.parse_arbnum text);true)
-                | SmtReplayResourcePolicy.AtMost maximum =>
-                    Arbnum.<= (Library.parse_arbnum text,
-                      Arbnum.fromString (IntInf.toString maximum)))
-              then () else
-                raise ERR "word" "word width exceeds admitted contract"
-            | NONE => ()
-        in () end
-      else ()
-    in word token end
 
 end

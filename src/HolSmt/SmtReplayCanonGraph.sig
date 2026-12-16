@@ -34,7 +34,6 @@ sig
   val graph_conversion : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
     bool -> (SmtReplayGraph.node -> graph_schema option) ->
     SmtReplayGraph.node -> graph_conversion
-  (* Same memoized schema traversal with the caller's nominal Work hook. *)
   (* Schemas and bounded local binder conversions share one discovery.
      All successful leaves and their dependencies survive until freeze. *)
   val graph_conversion_with_schema_leaves : SmtReplayGraph.graph ->
@@ -45,17 +44,6 @@ sig
      local_conversion : SmtReplayGraph.node ->
        SmtReplayProof.closed_conversion option,
      observe : unit -> unit} -> SmtReplayGraph.node -> graph_conversion
-  (* Local equalities are genuine bounded closed facts, including typed
-     non-Boolean endpoints. Reserve graph_closed_facts before freeze.
-     Applications reuse the ordinary compact constructor assembler.
-     observe precedes each normalization visit and constructor operation;
-     it is a nominal Work hook, never proof or resource authority. *)
-  val graph_conversion_with_closed : SmtReplayGraph.graph ->
-    SmtReplayGraph.scope ->
-    {template_limit : int, revisit : bool,
-     propose : SmtReplayGraph.node -> SmtReplayProof.closed_fact option,
-     observe : unit -> unit} ->
-    SmtReplayGraph.node -> graph_conversion
   val graph_conversions : graph_conversion ->
     SmtReplayProof.closed_conversion list
   (* Opaque checked recipe composition: no expanded parent theorem. *)
@@ -67,60 +55,18 @@ sig
   val graph_sequence : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
     {first : graph_conversion,second : graph_conversion,
      observe : unit -> unit} -> graph_conversion
-  type recipe_step =
-    {id : int,source : SmtReplayGraph.node,
-     current : SmtReplayGraph.node,
-     result : SmtReplayGraph.node,children : (int * int) option,
-     equality : SmtReplayGraph.node option,
-     closed : SmtReplayProof.closed_fact option,
-     conversion : SmtReplayProof.closed_conversion option,
-     continuation : int option}
-  (* IDs identify proof occurrences, never just semantic source nodes.
-     This preserves different conversions on a node in successive phases. *)
-  val graph_recipe_steps : {observe : unit -> unit} -> graph_conversion ->
-    {root : int,steps : recipe_step list}
-  val graph_closed_facts : graph_conversion -> SmtReplayProof.closed_fact list
   val graph_source : graph_conversion -> SmtReplayGraph.node
   val graph_result : graph_conversion -> SmtReplayGraph.node
   val graph_equality : graph_conversion -> SmtReplayGraph.node
   val graph_roots : graph_conversion -> SmtReplayGraph.node list
 
-  (* Selected owner inventories: pass the SAME original Work even for
-     legacy recipes with no policy leaves. Pay actual recursive visits,
-     memo probes, complete map walks (including NONE rows) and list copies.
-     Callback-free, legal in Idle/Busy; no action/native permission.
-     Preserve inventory order; failure closes the Work. *)
-  val graph_closed_facts_for : SmtReplayInvocationWork.portfolio ->
-    graph_conversion -> SmtReplayProof.closed_fact list
-  val graph_conversions_for : SmtReplayInvocationWork.portfolio ->
-    graph_conversion -> SmtReplayProof.closed_conversion list
-  val graph_roots_for : SmtReplayInvocationWork.portfolio ->
-    graph_conversion -> SmtReplayGraph.node list
-
   (* Freeze all graph_roots before assembly. The result proves the compact
      named equality node, ready for the block's one closed realization. *)
-  (* Unowned word adapter: finite recipes compose the complete named Hyp
-     once; composed recipes reuse the existing named composer. Policy/realized
-     leaves, including nested ones, reject before any native rule. *)
+  (* Word adapter: finite recipes compose the complete named Hyp once;
+     composed recipes reuse the existing named composer. *)
   val graph_assemble_named : SmtReplayGraph.graph -> SmtReplayProof.block ->
     graph_conversion -> SmtReplayProof.edge
   val graph_assemble : SmtReplayGraph.graph -> SmtReplayProof.block ->
     graph_conversion -> SmtReplayProof.edge
-  val graph_assemble_for : SmtReplayInvocationWork.portfolio ->
-    SmtReplayGraph.graph -> SmtReplayProof.block ->
-    graph_conversion -> SmtReplayProof.edge
-
-  (* Authentic checked schema INST is quoted before kernel assembly.
-     Uses compact block names; old descriptor refusals remain unchanged. *)
-  val graph_assemble_with_schemas_for : SmtReplayInvocationWork.portfolio ->
-    SmtReplayGraph.graph -> SmtReplayProof.block ->
-    graph_conversion -> SmtReplayProof.edge
-
-  (* Existing genuine conversion grammar; call inside SAME Work action.
-     Fixed rules and closed named-schema INST derive native limits from
-     the original block. No expanded graph is handed to a proof callback. *)
-  val graph_assemble_with_policy : SmtReplayInvocationWork.portfolio ->
-    SmtReplayGraph.graph -> SmtReplayProof.block -> graph_conversion ->
-    SmtReplayProof.edge
 
 end

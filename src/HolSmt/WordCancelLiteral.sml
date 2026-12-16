@@ -54,7 +54,6 @@ struct
     in SOME {negative=Arbnum.compare (number,half)<>LESS,
       minimum=number=half} end
     handle Decline => NONE
-  val WORD_CANCEL_CONV = wordsLib.WORD_CANCEL_CONV_WITH classify
   val WORD_CANCEL_ss = wordsLib.WORD_CANCEL_ss_WITH classify
   val WORD_SIMP_CONV = blastLib.WORD_SIMP_CONV_WITH_CANCEL WORD_CANCEL_ss
 end

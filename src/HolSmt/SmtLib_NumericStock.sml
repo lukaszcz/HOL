@@ -1,5 +1,5 @@
 (* Exact fixed legacy provider; no arbitrary theorem catalogue. *)
-structure SmtLib_GraphNumericStock :> SmtLib_GraphNumericStock =
+structure SmtLib_NumericStock :> SmtLib_NumericStock =
 struct
   val exp_one_rewrites =
   let
@@ -161,6 +161,4 @@ struct
 
   val rewrites = num_transfer_rewrites
   val for_head_preserving_num = thms_per_const
-  val _=SmtReplayNativeContract.for_work
-  val _=SmtReplayInvocationWork.spend_policy
 end

@@ -1508,29 +1508,11 @@ local
 
   fun parse_file dicts path =
     parse_file_with_version dicts unknown_z3_version path
-  fun parse_graph_translation_packet_with_version options translation
-      version input =
-    Z3_GraphProofParser.create_translation_packet
-      options translation version input
-  fun parse_graph_translation_packet_with_version_with_policy options translation
-      version input =
-    Z3_GraphProofParser.create_translation_packet_with_policy
-      options translation version input
-  fun parse_graph_translation_packet_with_version_with_policy_from_input
-      options translation version input =
-    Z3_GraphProofParser.create_translation_packet_with_policy_from_input
-      options translation version input
 
 in
   val parse_stream_with_version = parse_stream_with_version
   val parse_stream = parse_stream
   val parse_file = parse_file
-  val parse_graph_translation_packet_with_version =
-    parse_graph_translation_packet_with_version
-  val parse_graph_translation_packet_with_version_with_policy =
-    parse_graph_translation_packet_with_version_with_policy
-  val parse_graph_translation_packet_with_version_with_policy_from_input =
-    parse_graph_translation_packet_with_version_with_policy_from_input
 end  (* local *)
 
 end

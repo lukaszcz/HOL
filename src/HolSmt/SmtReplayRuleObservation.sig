@@ -10,7 +10,6 @@ sig
   val MP : Thm.thm -> Thm.thm -> Thm.thm
   val DISCH : Term.term -> Thm.thm -> Thm.thm
   val SPEC : Term.term -> Thm.thm -> Thm.thm
-  val AP_TERM : Term.term -> Thm.thm -> Thm.thm
   val AP_THM : Thm.thm -> Term.term -> Thm.thm
   val MK_COMB : Thm.thm * Thm.thm -> Thm.thm
   val CONJ : Thm.thm -> Thm.thm -> Thm.thm

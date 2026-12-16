@@ -43,15 +43,14 @@ Z3_Proof.sml            Proof reconstruction for Z3: SML type of Z3 proofs.
 Z3_ProofParser.sml      Proof reconstruction for Z3: parsing of Z3's proofs.
 Z3_ProofReplay.sml      Proof reconstruction for Z3: replaying Z3's proofs in
                         HOL.
-SmtCheckedGraph.{sig,sml} Typed-graph entry points for checked Z3 and cvc5
-                        CPC replay.
-SmtReplay*.{sig,sml}    HolSmt-owned typed semantic graphs: source import,
-                        occurrences, compact proof assembly, one-shot
-                        realization, scoped caches and work accounting.
-SmtLib_Graph*, SmtLib_Carrier*
-                        Graph-native parsing, preprocessing and theory-law
-                        support for checked replay.
-Z3_Graph*, CPC_Graph*   Graph-based Z3 and cvc5 CPC proof replay.
+SmtReplay*.{sig,sml}    HolSmt-owned typed semantic graphs used by both
+                        replay engines for large or shared sub-terms:
+                        source import, compact proof assembly and one-shot
+                        realization.  SmtWordGraph, SmtBooleanGraph and
+                        SmtFpGraph apply them to bit-vector circuits,
+                        Boolean skeletons and floating-point steps.
+SmtLib_CarrierLetBindings.{sig,sml}
+                        Let-binding destructuring for the translation.
 cvc_cpc_tac_driver.sml  cvc5 CPC conformance driver.
 smtfloatLib.{sig,sml}   Floating-point syntax and evaluation support.
 smtfloatScript.sml      Floating-point theory (smtfloatTheory).
@@ -117,9 +116,7 @@ goal.  Encoding choices are still made from the whole goal, and the
 conclusion is never dropped.  The translation records the assumptions it
 left out, and replay is given only the translated assumptions the solver
 was sent (cvc5 replay also keeps the goal's `FINITE` assumptions, which
-preprocessing removes before translation, as context).  The original-source
-graph routes, which take their sources before translating, refuse a
-translation that left one out.
+preprocessing removes before translation, as context).
 
 HolSmt calls may run on several threads at once.  Each thread keeps its own
 per-call state (HolSat's `ThreadCell`), and the feedback, Metis limit,
@@ -185,9 +182,7 @@ constants remain exact proof obligations across scope pops. Replay instantiates
 fresh constants with kernel `INST` and removes reflexive obligations with
 `REFL`; any remaining obligation still needs a checked proof before the final
 hypothesis audit accepts the result. Variables in the original goal or
-assumptions are never instantiated by this closure. This purification closure
-is native-only: graph replay (`prove_graph_proof_with_definitions`) does not
-support applied fresh-function purification.
+assumptions are never instantiated by this closure.
 
 CPC higher-order `(_ f x)` applications are accepted recursively in proof
 conclusions and arguments, including congruence sources. Indexed sort markers,
@@ -204,7 +199,7 @@ scope, and post-pop ID reuse only for normalized-identical step signatures,
 as well as unique `:premises`/`:args` attributes, subsequent declarations and
 datatype syntax,
 the wrapper close, and true EOF.  The first exact unsupported diagnostic is
-retained until all of those parser/graph checks finish, so a later failure
+retained until all of those parser checks finish, so a later failure
 wins.  Theorem replay is not attempted after a semantic unsupported step;
 the deferred guarantee does not claim validation of later theorem semantics.
 Datatype commands are accepted only when their complete constructor families
@@ -545,23 +540,26 @@ proofs, but a `sat` verdict need not be a countermodel to the HOL goal.
 
 Checked replay architecture and kernel boundary:
 
-Both checked engines replay solver proofs over HolSmt-owned typed semantic
-graphs rather than over expanded HOL terms.  Distinct HOL variables name
-graph nodes.  Rigid source variables, solver-flexible variables, typed
+Both checked engines replay solver proofs step by step over HOL terms.
+Steps over large or heavily shared terms (bit-vector circuits, Boolean
+skeletons, floating-point steps, canonicalization and unification of
+sub-terms) are replayed over HolSmt-owned typed semantic graphs
+(`SmtReplay*`) rather than over expanded HOL terms.  Distinct HOL variables
+name graph nodes.  Rigid source variables, solver-flexible variables, typed
 constant declarations and source occurrence roles stay explicit, and every
 connection between a graph node and an original source term is a checked
 bridge theorem.  Graph IDs, hashes, pointer equality, metadata and provenance
 select and share work; they never justify a semantic rewrite.
 
-Replay first discovers and assembles a compact checked proof over the graph
-variables, then realizes the result once on the source terms.  No general
-substitution, type instantiation, matching or simplification is applied to
-a realized large graph: binder operands are bounded before native binder
-operations, and local definitions are closed before the final theorem is
-produced.  That theorem is checked against the exact original goal, its
-hypotheses and its tags, as described below.  Optional caches only reuse
-already checked results; a cache miss, collision, eviction or disabled
-cache falls back to the complete checked procedure.
+Graph replay first discovers and assembles a compact checked proof over the
+graph variables, then realizes the result once on the source terms.  No
+general substitution, type instantiation, matching or simplification is
+applied to a realized large graph: binder operands are bounded before native
+binder operations, and local definitions are closed before the step's
+theorem is produced.  The final replayed theorem is checked against the
+exact original goal, its hypotheses and its tags, as described below.
+Optional caches only reuse already checked results; a cache miss, collision,
+eviction or disabled cache falls back to the complete checked procedure.
 
 The graph layer is library code over the public interface of the unchanged
 HOL kernels.  HolSmt adds no kernel operation, private kernel access, shadow

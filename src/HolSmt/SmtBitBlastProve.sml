@@ -171,7 +171,6 @@ fun exact_rewrite laws source =
      convert=convert,atomic=(fn source=>cached_conversion 1
        (bit_eligible source) (convert_with false) source),
      boolean=with_fallback SmtSkeletonProve.checked_sat_prove} end;
-fun new_context () = build Lib.I Lib.I;
 fun new_context_with_bit_conversion bit = build bit Lib.I;
 fun new_context_with_for_test {bit,boolean} = build bit boolean;
 fun convert (context:context) = #convert context;

@@ -299,10 +299,6 @@ struct
   fun rule_names_observed (observer:registry_observer) (rule:proof_rule) =
     (#copy observer ();#name rule :: #aliases rule)
   fun rule_names rule=rule_names_observed silent_registry_observer rule
-  fun rule_matches_observed (observer:registry_observer) name rule =
-    List.exists (fn wanted=>
-      (#visit observer ();#string_comparison observer (name,wanted);
-       Lib.equal name wanted)) (rule_names_observed observer rule)
 
   (* Resolves a discovered Z3 version to the tested anchor whose proof dialect
      the registry replays under; see `Library`.  Callers resolve once, at the
@@ -323,14 +319,6 @@ struct
   fun version_supported version rule=
     version_supported_observed silent_registry_observer version rule
 
-  fun lookup_rule_observed (observer:registry_observer)
-      (version:string) (name:string) =
-    case List.find (fn rule=>
-        (#visit observer ();rule_matches_observed observer name rule))
-        proof_rule_registry of
-      SOME rule => if version_supported_observed observer version rule
-        then SOME rule else NONE
-    | NONE => NONE
   local
     (* Preserve the first match across canonical names and aliases. *)
     fun index_rule (rule, index) =

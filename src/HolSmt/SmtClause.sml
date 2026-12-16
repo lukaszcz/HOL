@@ -381,10 +381,4 @@ struct
     in normalize end
   fun new_normalizer conversion = new_normalizer_using
     {reuse = true, capacity = bucket_count, conversion = conversion}
-  datatype owned_witness = OwnedWitness of
-    {thm:Thm.thm,occurrences:occurrence list}
-  fun retain_with_work (Clause {literals,thm,...}) =
-    OwnedWitness {thm = thm,occurrences = List.map occurrence literals}
-  fun description_for (OwnedWitness {thm,occurrences}) =
-    {theorem = thm,occurrences = occurrences}
 end

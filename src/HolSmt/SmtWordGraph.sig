@@ -76,9 +76,6 @@ sig
     Term.term list -> Conv.conv -> Conv.conv
   val normalize_retaining_sources_with_node_conversion :
     Term.term list -> Conv.conv -> Conv.conv
-  val normalize_using_with_metrics :
-    {word_conversion : Conv.conv, bit_conversion : Conv.conv,
-     node_conversion : Conv.conv} -> Term.term -> Thm.thm * metrics
   (* Operation-local numeric admission shared by word-bearing converters.
      Unknown dimensions decline (Conv.UNCHANGED) before an eager evaluator
      is called. *)

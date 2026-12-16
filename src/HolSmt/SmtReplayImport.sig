@@ -44,30 +44,5 @@ sig
     {check_type:Type.hol_type -> unit,observe:unit -> unit,limit:int} ->
     Term.term -> int option
 
-  (* Sealed success from the SAME genuine bounded raw-size programme.
-     This is a syntax upper bound, not a theorem, Scope or Source receipt. *)
-  type raw_bound
-  val bounded_raw_size_with_bound :
-    {limit:int,observe:unit -> unit} -> Term.term -> raw_bound option
-  val bounded_raw_size_with_bound_observed :
-    {limit:int,observe:unit -> unit} -> Term.term -> raw_bound option
-  val raw_bound_data : raw_bound -> Term.term ->
-    {raw_upper:IntInf.int,inc_upper:IntInf.int}
-  (* App-only actual-pointer descent from an already bounded native root.
-     A derived child's upper bound is inherited, not its exact raw count.
-     The observer pays actual visits/comparisons/copies before each step. *)
-  val raw_bound_subterm : raw_bound ->
-    {target:Term.term,observe:unit -> unit} -> raw_bound option
-  (* SmtResource's unfolded metric includes the binder variable slot. *)
-  val bounded_binder_size : int -> Term.term -> int option
-  (* Inclusive metric, with prospective function/range-Type admission at
-     EVERY binder and observations of actual visits, including rejection. *)
-  val bounded_binder_size_with_type_check_observed :
-    {check_type:Type.hol_type -> unit,observe:unit -> unit,limit:int} ->
-    Term.term -> int option
-  (* Exact IntInf size under an explicit optional ceiling. NONE denotes
-     finite excess, never absence of syntax. No default or raw-child grant. *)
-  val raw_size_with_policy : SmtReplayResourcePolicy.limit ->
-    Term.term -> IntInf.int option
 
 end

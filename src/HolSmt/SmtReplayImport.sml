@@ -18,7 +18,7 @@ struct
         let
           (* The pure fold has no callback or native mutation. Pay each
              byte's six metadata operations together, before traversing it.
-             IntInf prevents machine overflow; Work admits before narrowing. *)
+             IntInf prevents machine overflow. *)
           val _ = observe 3
           val _ = observe (6*IntInf.fromInt (String.size name))
         in CharVector.foldl
@@ -343,92 +343,5 @@ struct
       {check_type,observe,limit} root =
     bounded_size_observed_program (check_type o Term.type_of)
       observe false (fn () => ()) limit root
-  val bounded_binder_size = bounded_size true
-  fun bounded_binder_size_with_type_check_observed
-      {check_type,observe,limit} root =
-    bounded_size_observed_program (check_type o Term.type_of)
-      observe true (fn () => ()) limit root
-  datatype raw_bound = RawBound of
-    {original:Term.term,raw_upper:IntInf.int,inc_upper:IntInf.int}
-  fun bounded_raw_size_bound_program observed {limit,observe} original =
-    let val _ = observe ()
-        val binders = ref 0
-        fun binder_seen () =
-          (observe ();binders := !binders+1)
-        fun visit_seen () = if observed then observe () else ()
-    in case bounded_size_observed_program (fn _ => ()) visit_seen false
-        binder_seen limit original of
-        NONE => NONE
-      | SOME count =>
-          let val _ = observe ()
-              val raw = IntInf.fromInt count
-              val inclusive = raw+IntInf.fromInt (!binders)
-              val _ = observe ()
-          in SOME (RawBound {original=original,
-            raw_upper=raw,inc_upper=inclusive}) end
-    end
-  fun bounded_raw_size_with_bound request original =
-    bounded_raw_size_bound_program false request original
-  (* Same bounded native visitor and sealed result; additionally observes
-     every actual App/leaf visit and exposed worklist operation. *)
-  fun bounded_raw_size_with_bound_observed request original =
-    bounded_raw_size_bound_program true request original
-  fun raw_bound_data (RawBound {original,raw_upper,inc_upper}) expected =
-    if Portable.pointer_eq (original,expected) then
-      {raw_upper=raw_upper,inc_upper=inc_upper}
-    else raise Feedback.mk_HOL_ERR "SmtReplayImport" "raw_bound"
-      "different actual native pointer"
-  fun raw_bound_subterm (RawBound {original,raw_upper,inc_upper})
-      {target,observe} =
-    let
-      fun visit [] = (observe ();NONE)
-        | visit (current::rest) =
-          (observe ();
-           if Portable.pointer_eq (current,target) then
-             (observe ();SOME (RawBound {original=target,
-               raw_upper=raw_upper,inc_upper=inc_upper}))
-           else (observe ();
-             if Term.is_comb current then
-               let val _ = observe ()
-                   val (left,right) = Term.dest_comb current
-                   val _ = observe () val _ = observe ()
-               in visit (left::right::rest) end
-             else visit rest))
-    in visit [original] end
-  val recipe_policy_int_limit = SmtReplayResourcePolicy.to_int_limit
-  (* Same unfolded public-constructor metric, with exact IntInf result.
-     Keep opening lazy so a finite ceiling rejects before expanding an
-     unadmitted body. Neither marker identity nor this count grants FV or
-     Source authority. *)
-  fun exact_size_program open_body binder_slot limit root =
-    if not (SmtReplayResourcePolicy.allows limit 0) then NONE
-    else
-      let
-        fun walk ([], count) = SOME count
-          | walk (term :: rest, count : IntInf.int) =
-              if not (SmtReplayResourcePolicy.allows limit (count+1)) then NONE
-              else if Term.is_comb term then
-                let val (operator, operand) = Term.dest_comb term in
-                  walk (operator :: operand :: rest, count + 1)
-                end
-              else if Term.is_abs term then
-                if binder_slot andalso
-                    not (SmtReplayResourcePolicy.allows limit (count+2))
-                then NONE
-                else walk (open_body term :: rest,
-                  count + (if binder_slot then 2 else 1))
-              else walk (rest, count + 1)
-      in walk ([root], 0) end
-  val exact_size_with_policy = exact_size_program count_body
-  fun size_with_policy binder_slot limit root =
-    case recipe_policy_int_limit limit of
-        SOME finite => Option.map IntInf.fromInt
-          (bounded_size binder_slot finite root)
-      | NONE => exact_size_with_policy binder_slot limit root
-  (* A genuinely cold binder must retain the lazy bounded visitor.
-     Standard dest_abs rebuilds even a rejected, shared body in full.
-     Completed admissions can supply raw DATA through Graph's observed
-     getter; a miss here still uses the original count-only programme. *)
-  val raw_size_with_policy = size_with_policy false
 
 end
