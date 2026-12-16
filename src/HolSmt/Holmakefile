@@ -41,7 +41,8 @@ $(HOLHEAP): $(DEPS) $(dprot $(HOLDIR)/src/real/analysis/realheap)
 # Keep solver entry points out: executable/version detection must happen in
 # the calling process, not when this reusable heap is built.
 REPLAY_DEPS = Z3_ProofReplay CPC_ProofReplay SmtReplayDefinitionEnvironment \
-              SmtLib SmtReplayPackedSCC SmtLib_Parser
+              SmtLib SmtReplayPackedSCC SmtLib_Parser Z3_ProofParser \
+              SolverSpec
 REPLAY_OBJECTS = $(patsubst %,%.uo,$(REPLAY_DEPS))
 EXTRA_CLEANS += smtreplayheap
 smtreplayheap: $(HOLHEAP) $(REPLAY_OBJECTS)
