@@ -85,10 +85,10 @@ struct
     val (lhs, rhs) = boolSyntax.dest_eq t
     val (head, args) = boolSyntax.strip_comb lhs
     val {Thy, Name, ...} = Term.dest_thy_const head
-    val operand =
+    val _ =
       case args of
         [left, right] =>
-          if Term.aconv left right then left
+          if Term.aconv left right then ()
           else raise ERR "reflexive_lt_prove" "different operands"
       | _ => raise ERR "reflexive_lt_prove" "binary comparison expected"
     val _ = Thy = "smtfloat" andalso Name = "smtfp_lt" orelse
@@ -736,12 +736,7 @@ struct
   fun next_named_rung name prover t continuation =
     let
       val _ = trace_rung ("begin=" ^ name)
-      val result = SmtReplayObserve.run
-        (fn () =>
-          {domain = "fp/" ^ name, identifier = "",
-           premises = [], terms = [("goal", t)], scope = [],
-           definitions = [], metadata = []}) (fn theorem => theorem)
-        (fn () => prover t)
+      val result = prover t
       val _ = trace_rung ("done=" ^ name)
     in result end
     handle Feedback.HOL_ERR _ =>

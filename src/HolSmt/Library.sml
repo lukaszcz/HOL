@@ -2059,7 +2059,7 @@ struct
             | _ => ()) reachable
           val initial = List.map (fn atom =>
             let
-              val source = ReplayG.import graph root maximum atom
+              val _ = ReplayG.import graph root maximum atom
               val variable = ReplayG.fresh_flexible_variable graph root
                 (Term.genvar (Term.type_of atom))
             in (atom,variable) end) atoms

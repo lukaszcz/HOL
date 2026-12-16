@@ -159,9 +159,6 @@ struct
        pred_setTheory.FINITE_UNION, pred_setTheory.FINITE_DELETE])
   ]
 
-  val supported_set_operator_names_for_test =
-    List.map (fn (name, _, _) => name) set_fact_table
-
   fun set_rewrites_for t =
     [pred_setTheory.EXTENSION,
      pred_setTheory.SPECIFICATION,

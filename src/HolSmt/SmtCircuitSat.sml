@@ -12,9 +12,8 @@ struct
 
   (* Each result is a kernel theorem equating a gate definition with its
      CNF clauses.  Non-connective right sides remain propositional atoms. *)
-  fun definition_cnf_observed visit before_match instantiate definition =
+  fun definition_cnf_using instantiate definition =
     let
-      val _ = visit definition
       val (_, body) = boolSyntax.dest_eq definition
       val _ = Term.type_of body = Type.bool orelse
         raise ERR "definition_cnf" "gate definition is not Boolean"
@@ -30,17 +29,10 @@ struct
         else if Term.aconv body boolSyntax.T then true_cnf
         else if Term.aconv body boolSyntax.F then false_cnf
         else atom_cnf
-      val _ = before_match law definition
     in
       instantiate
         (Term.match_term (boolSyntax.lhs (Thm.concl law)) definition) law
     end
-
-  fun silent_definition _ = ()
-  fun silent_match _ _ = ()
-  fun definition_cnf_using instantiate definition =
-    definition_cnf_observed silent_definition silent_match
-      instantiate definition
 
   fun definition_cnf definition =
     definition_cnf_using SmtReplayRuleObservation.inst_ty_term definition

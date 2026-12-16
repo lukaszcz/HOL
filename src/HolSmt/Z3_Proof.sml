@@ -289,16 +289,7 @@ struct
     mk_rule ("unit-resolution", [], ListPremises, "unit_resolution")
   ]
 
-  type registry_observer =
-    {visit:unit -> unit,copy:unit -> unit,
-     string_comparison:string * string -> unit,
-     prefix_comparison:string * string -> unit}
-  val silent_registry_observer:registry_observer =
-    {visit=fn()=>(),copy=fn()=>(),string_comparison=fn _=>(),
-     prefix_comparison=fn _=>()}
-  fun rule_names_observed (observer:registry_observer) (rule:proof_rule) =
-    (#copy observer ();#name rule :: #aliases rule)
-  fun rule_names rule=rule_names_observed silent_registry_observer rule
+  fun rule_names (rule:proof_rule) = #name rule :: #aliases rule
 
   (* Resolves a discovered Z3 version to the tested anchor whose proof dialect
      the registry replays under; see `Library`.  Callers resolve once, at the
@@ -309,15 +300,11 @@ struct
     Library.resolve_solver_version
       {solver = "Z3", supported = supported_z3_versions, version = version}
 
-  fun version_supported_observed (observer:registry_observer)
-      version (rule:proof_rule) =
+  fun version_supported version (rule:proof_rule) =
     case #version_support rule of
       AllZ3Versions => true
-    | Z3VersionPrefixes prefixes => List.exists (fn prefix=>
-        (#visit observer ();#prefix_comparison observer (prefix,version);
-         String.isPrefix prefix version)) prefixes
-  fun version_supported version rule=
-    version_supported_observed silent_registry_observer version rule
+    | Z3VersionPrefixes prefixes =>
+        List.exists (fn prefix => String.isPrefix prefix version) prefixes
 
   local
     (* Preserve the first match across canonical names and aliases. *)

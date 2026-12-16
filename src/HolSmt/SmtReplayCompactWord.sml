@@ -194,8 +194,6 @@ fun measure_normalized input =
     handle GeneralMeasure=>(Profile.profile_with_exn_name
       "program/measure-legacy" legacy input,NONE) end
 
-fun measure_normalized_for_test input= #1 (measure_normalized input)
-
 fun prove_schema bit field_law word_law source =
  let
   val resolve=SmtSkeletonProve.new_cache_index
@@ -302,13 +300,7 @@ fun prove_schema bit field_law word_law source =
   fun reusable ()=if Option.isSome
       (SmtReplayImport.bounded_raw_size 8192 target) then
     word_law target native else native ()
-  val _=Profile.profile_with_exn_name "program/sat-observer"
-    SmtSkeletonProve.observe_sat_target target
-  val started=Time.now ()
   val generic=Profile.profile_with_exn_name "program/boolean-sat" reusable ()
-  val _=Option.app (fn observe=>observe
-    (target,Time.- (Time.now (),started)))
-    (!(SmtSkeletonProve.sat_completion_observer ()))
   val theorem=Profile.profile_with_exn_name "program/sat-instantiation"
     (Thm.INST (!reverse)) generic
 

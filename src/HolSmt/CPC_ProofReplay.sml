@@ -4673,12 +4673,8 @@ local
 
   fun replay_rare_rewrite name args =
     let
-      val smt_ediv_total_tm = Term.prim_mk_const
-        {Thy = "HolSmt", Name = "smt_ediv_total"}
       val smt_emod_total_tm = Term.prim_mk_const
         {Thy = "HolSmt", Name = "smt_emod_total"}
-      fun smt_ediv_total (a, b) = Term.list_mk_comb
-        (smt_ediv_total_tm, [a, b])
       fun smt_emod_total (a, b) = Term.list_mk_comb
         (smt_emod_total_tm, [a, b])
       fun bool_xor (left, right) = Term.list_mk_comb
@@ -8288,12 +8284,146 @@ local
     | mk_disj_terms (tm :: rest) = boolSyntax.mk_disj (tm, mk_disj_terms rest)
     | mk_disj_terms [] = boolSyntax.F
 
+  (* Operand selection of the eleven clausal-elimination rules
+       ~(a ==> b)  NotImpliesElim1 / 2   a (current) / ~b (finished)
+       a ==> b     ImpliesElim           ~a \/ b
+       a = b       EquivElim1 / 2        ~a \/ b / a \/ ~b
+       ~(a = b)    NotEquivElim1 / 2     a \/ b / ~a \/ ~b
+       if c then a else b      IteElim1 / 2       ~c \/ a / c \/ b
+       ~(if c then a else b)   NotIteElim1 / 2    ~c \/ ~a / c \/ ~b
+     The descriptor's constructor is the reader of the premise: an
+     implication or an equation with two operands, or a conditional with
+     three.  Each carries [negated] (the premise is read below a negation)
+     and a result whose operands are named for that reader, so a literal
+     cannot name an operand its reader lacks.  The conditional rules keep a
+     premise that has reduced to T (see [clausal_keeps_reduced_true]). *)
+  structure ClausalPlan =
+  struct
+    structure P=CPC_Proof
+    datatype clausal_rule = NotImpliesElim1 | NotImpliesElim2 | ImpliesElim
+      | EquivElim1 | EquivElim2 | NotEquivElim1 | NotEquivElim2
+      | IteElim1 | IteElim2 | NotIteElim1 | NotIteElim2
+    fun clausal_handler rule =
+      case rule of
+        NotImpliesElim1 => P.HNotImpliesElim1
+      | NotImpliesElim2 => P.HNotImpliesElim2
+      | ImpliesElim => P.HImpliesElim
+      | EquivElim1 => P.HEquivElim1
+      | EquivElim2 => P.HEquivElim2
+      | NotEquivElim1 => P.HNotEquivElim1
+      | NotEquivElim2 => P.HNotEquivElim2
+      | IteElim1 => P.HIteElim1
+      | IteElim2 => P.HIteElim2
+      | NotIteElim1 => P.HNotIteElim1
+      | NotIteElim2 => P.HNotIteElim2
+    datatype clausal_polarity = ClausalPositive | ClausalNegative
+    datatype binary_operand = ClausalLeft | ClausalRight
+    datatype ternary_operand = ClausalCondition | ClausalThen | ClausalElse
+    type 'operand clausal_literal = 'operand * clausal_polarity
+    datatype implication_result = ClausalCurrent of binary_operand
+      | ClausalFinished of binary_operand
+      | ClausalClause of binary_operand clausal_literal *
+          binary_operand clausal_literal
+    datatype clausal_descriptor =
+        ClausalImplication of {negated:bool,result:implication_result}
+      | ClausalEquivalence of {negated:bool,
+          literals:binary_operand clausal_literal *
+                   binary_operand clausal_literal}
+      | ClausalConditional of {negated:bool,
+          literals:ternary_operand clausal_literal *
+                   ternary_operand clausal_literal}
+    datatype 'item clausal_selection = SelectedCurrent of 'item
+      | SelectedFinished of 'item
+      | SelectedClause of 'item clausal_literal * 'item clausal_literal
+    local
+      val left_negative = (ClausalLeft,ClausalNegative)
+      val left_positive = (ClausalLeft,ClausalPositive)
+      val right_negative = (ClausalRight,ClausalNegative)
+      val right_positive = (ClausalRight,ClausalPositive)
+      val condition_negative = (ClausalCondition,ClausalNegative)
+      val condition_positive = (ClausalCondition,ClausalPositive)
+      val then_positive = (ClausalThen,ClausalPositive)
+      val then_negative = (ClausalThen,ClausalNegative)
+      val else_positive = (ClausalElse,ClausalPositive)
+      val else_negative = (ClausalElse,ClausalNegative)
+      fun implication negated result =
+        ClausalImplication {negated=negated,result=result}
+      fun equivalence negated literals =
+        ClausalEquivalence {negated=negated,literals=literals}
+      fun conditional negated literals =
+        ClausalConditional {negated=negated,literals=literals}
+    in
+      fun clausal_descriptor rule =
+        case rule of
+          NotImpliesElim1 => implication true (ClausalCurrent ClausalLeft)
+        | NotImpliesElim2 => implication true (ClausalFinished ClausalRight)
+        | ImpliesElim => implication false
+            (ClausalClause (left_negative,right_positive))
+        | EquivElim1 => equivalence false (left_negative,right_positive)
+        | EquivElim2 => equivalence false (left_positive,right_negative)
+        | NotEquivElim1 => equivalence true (left_positive,right_positive)
+        | NotEquivElim2 => equivalence true (left_negative,right_negative)
+        | IteElim1 => conditional false (condition_negative,then_positive)
+        | IteElim2 => conditional false (condition_positive,else_positive)
+        | NotIteElim1 => conditional true (condition_negative,then_negative)
+        | NotIteElim2 => conditional true (condition_positive,else_negative)
+    end
+    (* Whether a premise that has reduced to T is kept as it is (the
+       conditional rules) rather than read for operands. *)
+    fun clausal_keeps_reduced_true descriptor =
+      case descriptor of
+        ClausalImplication _ => false
+      | ClausalEquivalence _ => false
+      | ClausalConditional _ => true
+    (* The one selection of a descriptor's literals.  Each reader reads its
+       operands, below a negation when its argument says so; the descriptor
+       picks the literals out of what its own reader returned. *)
+    fun clausal_select descriptor {implication,equivalence,conditional} =
+      let
+        fun binary (left,_) ClausalLeft = left
+          | binary (_,right) ClausalRight = right
+        fun ternary (condition,_,_) ClausalCondition = condition
+          | ternary (_,then_item,_) ClausalThen = then_item
+          | ternary (_,_,else_item) ClausalElse = else_item
+        fun pick lookup (operand,polarity) = (lookup operand,polarity)
+      in
+        case descriptor of
+          ClausalImplication {negated,result} =>
+            let val lookup = binary (implication negated)
+            in case result of
+                ClausalCurrent operand => SelectedCurrent (lookup operand)
+              | ClausalFinished operand => SelectedFinished (lookup operand)
+              | ClausalClause (first,second) =>
+                  SelectedClause (pick lookup first,pick lookup second)
+            end
+        | ClausalEquivalence {negated,literals=(first,second)} =>
+            let val lookup = binary (equivalence negated)
+            in SelectedClause (pick lookup first,pick lookup second) end
+        | ClausalConditional {negated,literals=(first,second)} =>
+            let val lookup = ternary (conditional negated)
+            in SelectedClause (pick lookup first,pick lookup second) end
+      end
+    fun clausal_literals descriptor {positive,negative} readers =
+      let
+        fun literal (item,ClausalPositive) = positive item
+          | literal (item,ClausalNegative) = negative item
+      in
+        case clausal_select descriptor readers of
+          SelectedCurrent item => [positive item]
+        | SelectedFinished item => [negative item]
+        | SelectedClause (first,second) =>
+            let val first_literal = literal first
+                val second_literal = literal second
+            in [first_literal,second_literal] end
+      end
+  end
+
   (* The clause a clausal-elimination rule derives, from the descriptor
-     CPC_SharedReplayPlan gives it: the descriptor's literals, as a
+     ClausalPlan gives it: the descriptor's literals, as a
      disjunction, over operands read from the premise (below a negation
      when the descriptor says so). *)
   local
-    structure Plan = CPC_SharedReplayPlan
+    structure Plan = ClausalPlan
   in
     fun clausal_clause rule premise_term =
       let
@@ -8369,10 +8499,10 @@ local
   end
 
   fun replay_not_implies_elim1 prems = replay_clausal_elimination
-    CPC_SharedReplayPlan.NotImpliesElim1 prems
+    ClausalPlan.NotImpliesElim1 prems
 
   fun replay_not_implies_elim2 prems = replay_clausal_elimination
-    CPC_SharedReplayPlan.NotImpliesElim2 prems
+    ClausalPlan.NotImpliesElim2 prems
 
   (* |- (t1 ==> t2) = ~t1 \/ t2, instantiated at the premise's operands *)
   local
@@ -8492,7 +8622,6 @@ local
       budget chunk_depth prover stops leaf_conversion label goal =
     let
       val bucket_count = boolean_dag_bucket_count
-      fun bucket_index term = boolean_dag_term_hash 4 term
       val graph = SmtBooleanGraph.new
         {chunk_depth = chunk_depth, stops = stops,
          stop_conversion = leaf_conversion, leaf = fn term => term,
@@ -9605,13 +9734,11 @@ local
         end
     in (theorem, literals) end
 
-  fun replay_cnf name args = #1 (replay_cnf_with_literals name args)
-
   fun replay_not_equiv_elim1 prems = replay_clausal_elimination
-    CPC_SharedReplayPlan.NotEquivElim1 prems
+    ClausalPlan.NotEquivElim1 prems
 
   fun replay_not_equiv_elim2 prems = replay_clausal_elimination
-    CPC_SharedReplayPlan.NotEquivElim2 prems
+    ClausalPlan.NotEquivElim2 prems
 
   (* The kernel derivations of the two equivalence rules, from the
      premise [left = right] and the contradiction [contradict] of the
@@ -9639,11 +9766,11 @@ local
     in Thm.MP (Thm.NOT_ELIM not_left) left_proof end
 
   fun replay_equiv_elim2 conclusion prems =
-    replay_equiv_elim CPC_SharedReplayPlan.EquivElim2
+    replay_equiv_elim ClausalPlan.EquivElim2
       equiv_elim2_contradiction conclusion prems
 
   fun replay_equiv_elim1 conclusion prems =
-    replay_equiv_elim CPC_SharedReplayPlan.EquivElim1
+    replay_equiv_elim ClausalPlan.EquivElim1
       equiv_elim1_contradiction conclusion prems
 
   fun arith_prove target =
@@ -9730,18 +9857,14 @@ local
       EqResolveCanonicalReal
     else EqResolveArithmetic
 
-  fun enabled_eq_resolve_preflight_route_with_worker worker prems =
+  fun enabled_eq_resolve_preflight_route prems =
     let
       val target = boolSyntax.list_mk_conj
         (case List.map Thm.concl prems of [] => [boolSyntax.T] | terms => terms)
     in
       Library.optional_fastpath "CPC eq_resolve arithmetic preflight"
-        target worker prems
+        target eq_resolve_preflight_route prems
     end
-
-  fun enabled_eq_resolve_preflight_route prems =
-    enabled_eq_resolve_preflight_route_with_worker
-      eq_resolve_preflight_route prems
 
   fun eq_resolve_preflight_name route =
     case route of
@@ -10204,7 +10327,6 @@ local
       val left = realSyntax.mk_geq
         (intrealSyntax.mk_real_of_int integer, real_bound)
       val right = intSyntax.mk_geq (integer, rounded)
-      val target = boolSyntax.mk_eq (left, right)
       val not_right = boolSyntax.mk_neg right
       val predecessor = intSyntax.mk_minus (rounded, intSyntax.one_tm)
       val integer_at_most_predecessor = Tactical.TAC_PROOF
@@ -13674,8 +13796,6 @@ local
   fun replay_trust_admitted native_bag admit force_fp state prems args =
     replay_trust_admitted_mode_using bounded_fp_word_circuit native_bag
       false admit (not force_fp) force_fp state prems args
-  fun replay_trust force_fp state prems args = replay_trust_admitted false
-    (SmtDatatypeProve.default_admission ()) force_fp state prems args
 
   fun replay_ite_eq args =
     let
@@ -13690,18 +13810,18 @@ local
     in schematic prove [condition, then_tm, else_tm] target end
 
   fun replay_ite_elim1 prems = replay_clausal_elimination
-    CPC_SharedReplayPlan.IteElim1 prems
+    ClausalPlan.IteElim1 prems
 
   fun replay_ite_elim2 prems = replay_clausal_elimination
-    CPC_SharedReplayPlan.IteElim2 prems
+    ClausalPlan.IteElim2 prems
 
   (* cvc5's NOT_ITE_ELIM1/2: from ~(ite C F1 F2), ~C \/ ~F1 and C \/ ~F2.
      A premise canonical replay reduced to T is kept, as for ite_elim. *)
   fun replay_not_ite_elim1 prems = replay_clausal_elimination
-    CPC_SharedReplayPlan.NotIteElim1 prems
+    ClausalPlan.NotIteElim1 prems
 
   fun replay_not_ite_elim2 prems = replay_clausal_elimination
-    CPC_SharedReplayPlan.NotIteElim2 prems
+    ClausalPlan.NotIteElim2 prems
 
   fun replay_scope state prems =
     let
@@ -14581,8 +14701,6 @@ local
         {Thy = "HolSmt", Name = "smt_emod_total"}
       val smt_rdiv_tm = Term.prim_mk_const
         {Thy = "HolSmt", Name = "smt_rdiv"}
-      fun total (constant, a, b) = Term.list_mk_comb
-        (constant, [a, b])
       fun exact_nonconjunction detail term =
         conjunction_free_semantic_provenance
           ("arith_reduction " ^ detail ^ " unexpectedly contains a conjunction")
@@ -14638,11 +14756,6 @@ local
              let
                val equality = Library.law_specl emod_total_ediv_law [a, b]
                val bounds = Library.law_specl ediv_total_bounds_law [a, b]
-               val target = boolSyntax.mk_eq (reduction,
-                 intSyntax.mk_plus
-                   (a, intSyntax.mk_negated
-                     (intSyntax.mk_mult
-                       (b, total (smt_ediv_total_tm, a, b)))))
              in
                (Thm.CONJ equality bounds,
                 ConjunctionProvenance (ArithReductionConjunction,
@@ -15561,7 +15674,6 @@ local
               end
           fun reorder_clause theorem pivot tail =
             let
-              val target = boolSyntax.mk_disj (pivot, tail)
               fun branch theorem =
                 if equal (Thm.concl theorem) pivot then
                   Thm.DISJ1 (convert_literal theorem pivot) tail
@@ -16098,13 +16210,8 @@ local
                         val _ = circuit_definitions :=
                           (term, definition) :: !circuit_definitions
                       in variable end
-              val source_root = circuit source_schema
-              val target_root = circuit target_schema
-              val definitions = List.rev (!circuit_definitions)
-              val circuit_goal = List.foldr
-                (fn ((_, definition), body) =>
-                  boolSyntax.mk_imp (definition, body))
-                (boolSyntax.mk_imp (source_root, target_root)) definitions
+              val _ = circuit source_schema
+              val _ = circuit target_schema
               val schema_memo = ref
                 ([] : (Term.term * Thm.thm) list)
               fun schema_lemma source =
@@ -16356,63 +16463,6 @@ local
                     in result end
               val simplified = simplify template
               val residue = boolSyntax.rhs (Thm.concl simplified)
-              val variables = List.map #2 (!leaves)
-              fun evaluate assignments root =
-                let
-                  val memo = ref ([] : (Term.term * Thm.thm) list)
-                  fun visit term =
-                    case List.find (fn (saved, _) =>
-                        Portable.pointer_eq (saved, term)) (!memo) of
-                      SOME (_, theorem) => theorem
-                    | NONE =>
-                        let
-                          val result =
-                            case List.find (fn (variable, _) =>
-                                Portable.pointer_eq (variable, term))
-                                assignments of
-                              SOME (_, theorem) => theorem
-                            | NONE =>
-                                let
-                                  val congruence =
-                                    if Term.is_comb term then
-                                      let
-                                        val (operator, operand) =
-                                          Term.dest_comb term
-                                      in Thm.MK_COMB
-                                        (visit operator, visit operand) end
-                                    else Thm.REFL term
-                                  val current = boolSyntax.rhs
-                                    (Thm.concl congruence)
-                                  val reduced = bossLib.SIMP_CONV
-                                    (bossLib.srw_ss ()) [] current
-                                    handle Conv.UNCHANGED =>
-                                      Thm.REFL current
-                                in Thm.TRANS congruence reduced end
-                          val _ = memo := (term, result) :: !memo
-                        in result end
-                in visit root end
-              fun truth_table [] assignments =
-                    let
-                      val evaluation = evaluate assignments residue
-                      val evaluated = boolSyntax.rhs
-                        (Thm.concl evaluation)
-                      val _ = Term.aconv evaluated boolSyntax.T orelse
-                        raise ERR "resolution"
-                          "truth-table branch is false"
-                    in Drule.EQT_ELIM evaluation end
-                | truth_table (variable :: rest) assignments =
-                    let
-                      val true_case = boolSyntax.mk_eq
-                        (variable, boolSyntax.T)
-                      val false_case = boolSyntax.mk_eq
-                        (variable, boolSyntax.F)
-                      val true_theorem = truth_table rest
-                        ((variable, Thm.ASSUME true_case) :: assignments)
-                      val false_theorem = truth_table rest
-                        ((variable, Thm.ASSUME false_case) :: assignments)
-                    in Thm.DISJ_CASES
-                      (Drule.ISPEC variable boolTheory.BOOL_CASES_AX)
-                      true_theorem false_theorem end
               (* Use the checked SAT replay for nontrivial Boolean DAGs.
                  Enumerating all valuations is complete but exponential and
                  made medium-sized resolution alignments impractical. *)
@@ -17732,10 +17782,6 @@ local
                       val _ = substitutions :=
                         {redex = variable, residue = term} :: !substitutions
                     in variable end
-              fun literal term =
-                case Lib.total boolSyntax.dest_neg term of
-                  SOME base => boolSyntax.mk_neg (atom base)
-                | NONE => atom term
               val normalize_memo = ref
                 ([] : (Term.term * Thm.thm) list)
               fun direct_fp_atom term =
@@ -22203,48 +22249,6 @@ local
                 "; arguments=" ^ String.concatWith "; "
                   (List.map Library.term_to_string args)))
         end
-      fun resolution_observation_inputs () =
-        let
-          val clauses = List.map (#clause o #result) premise_steps
-          fun named_terms label terms = Lib.mapi
-            (fn index => fn term =>
-              (label ^ Int.toString index, term)) terms
-          val occurrence_terms = List.concat (Lib.mapi
-            (fn index => fn clause => case clause of NONE => []
-              | SOME clause => named_terms
-                  ("premise-literal/" ^ Int.toString index ^ "/")
-                  (SmtClause.literals clause)) clauses)
-          val premise_metadata = List.concat (Lib.mapi
-            (fn index => fn (name, clause) =>
-              [("premise-id/" ^ Int.toString index, name),
-               ("clause-arity/" ^ Int.toString index,
-                case clause of NONE => "unknown"
-                  | SOME clause => Int.toString
-                      (List.length (SmtClause.literals clause)))])
-            (ListPair.zip (premises, clauses)))
-          fun definition index
-              (SmtLib.EmittedDefinition
-                {emitted_symbol, replay_head, unfolding}) =
-            case emitted_symbol of
-              SmtLib.EncodedSymbol {hol_term, smt_symbol, arity} =>
-                ((smt_symbol, replay_head, unfolding),
-                 ("emitted-hol-term/" ^ Int.toString index, hol_term),
-                 ("emitted-arity/" ^ Int.toString index, Int.toString arity))
-            | _ => raise ERR "resolution_observation_inputs"
-                "emitted definition lacks its exact encoded-symbol record"
-          val emitted = Lib.mapi definition (#translation_definitions state)
-        in
-          {domain = "cpc/resolution", identifier = id,
-           premises = Lib.mapi (fn index => fn theorem =>
-             (Int.toString index, theorem)) prems,
-           terms = (case conclusion of NONE => []
-              | SOME target => [("target", target)]) @
-             named_terms "argument/" args @ occurrence_terms @
-             List.map #2 emitted,
-           scope = HOLset.listItems (#asserted_hyps state) @ #scope_hyps state,
-           definitions = List.map #1 emitted,
-           metadata = premise_metadata @ List.map #3 emitted}
-        end
       fun occurrence_resolution_result () =
         let
           val normalized = ref false
@@ -23590,10 +23594,7 @@ local
                    | _ => UnavailableProvenance
                        "datatype equality lacks its exact result argument"
                in exact_result provenance theorem end
-           | HResolution => SmtReplayObserve.run
-               resolution_observation_inputs
-               (fn (result : replay_result) => #thm result)
-               occurrence_resolution_or_fallback
+           | HResolution => occurrence_resolution_or_fallback ()
            | HBool => opaque ( replay_bool prems conclusion)
            | HArith => opaque ( replay_arith prems conclusion)
            | HString => opaque (
@@ -24215,375 +24216,12 @@ local
 in
 
   fun no_fp_word_import_retry _ _ = NONE
-  val remove_hyps_for_test = remove_extra_hyps no_fp_word_import_retry
-  val next_fp_for_test = next_fp
 
   val prove_boolean_circuit =
     prove_boolean_circuit_tautology
-  val prove_boolean_circuit_stopping_for_test =
-    prove_boolean_circuit_tautology_stopping
-  val admitted_source_alpha_for_test = admitted_source_alpha
   val sharing_aware_aconv = shared_aconv
   val compact_word_target = compact_word_target
   val word_circuit_node_conversion = word_circuit_node_conversion
-  val resolution_word_graph_for_test = new_resolution_word_graph
-  val quantified_boolean_equality_for_test = quantified_boolean_equality
-  val replay_bv_poly_norm_for_test = replay_bv_poly_norm
-  val replay_symm_for_test = replay_symm
-  val retain_producer_conclusion_for_test = retain_producer_conclusion
-  val replay_cong_for_test = replay_cong
-  val replay_nary_cong_for_test = replay_nary_cong
-  val replay_direct_nary_cong_for_test = replay_direct_nary_cong
-  fun replay_shared_trans_for_test theorems =
-    result_theorem (replay_shared_trans_result (List.map
-      (fn theorem => {rule_name = "test",
-        result = raw_unavailable_result "test premise" theorem})
-      theorems))
-  val disjunction_alignment_plan_for_test = disjunction_alignment_plan
-  val boolean_dag_using_for_test =
-    prove_boolean_dag_tautology_with_leaf_conversion_using
-
-  val theorem_cache_enabled_for_test = theorem_cache_enabled
-
-  val eq_resolve_preflight_with_worker_for_test =
-    enabled_eq_resolve_preflight_route_with_worker
-
-  val strong_cpc_canon_conv_for_test = strong_cpc_canon_conv
-  val canonical_term_conv_for_test = canonical_term_conv
-
-  fun replay_process_scope_for_test args prems =
-    replay_process_scope (strong_cpc_canon_conv []) args prems
-
-  fun replay_process_scope_with_boundary_for_test located_args steps =
-    replay_process_scope_with_boundary (strong_cpc_canon_conv [])
-      located_args steps
-
-  fun replay_rare_rewrite_for_test name args =
-    replay_rare_rewrite name args
-
-  fun replay_rare_inventory_string_for_test name args =
-    let
-      fun prove proposition =
-        Drule.EQT_ELIM (bossLib.EVAL proposition)
-      val premises = List.map prove
-        (rare_string_expected_premises name args)
-      val target = rare_string_expected_target name args
-    in
-      replay_inventory_string_rule (SmtDatatypeProve.default_admission ())
-        name premises (SOME target) args
-    end
-
-  (* Build a complete public CPC step from the declarative source recipe.
-     Unlike the direct theorem helper below, this returns cvc5 syntax: every
-     :list argument is a bare identity or a native variadic aggregate.  Tests
-     feed the result back through CPC_ProofParser before replay. *)
-  fun rare_source_native_cpc_for_test use_seq list_width name =
-    case rare_inventory_lookup name of
-      SOME {replay_kind = RareSourceRecipe recipe, ...} =>
-        let
-          val formals = #formals recipe
-          fun safe formal suffix = "task24_" ^ formal ^ suffix
-          fun source_sort source =
-            case source of
-              RareSourceSeq => if use_seq then "(Seq Int)" else "String"
-            | RareSourceString => "String"
-            | RareSourceRegex => "RegLan"
-            | RareSourceInt => "Int"
-            | RareSourceElement => "Int"
-          fun atom_for source symbol =
-            case source of
-              RareSourceRegex => RareList
-                [RareAtom "str.to_re", RareAtom ("\"" ^ symbol ^ "\"")]
-            | _ => RareAtom symbol
-          fun declaration source symbol =
-            case source of
-              RareSourceRegex => []
-            | _ => ["(declare-const " ^ symbol ^ " " ^
-                source_sort source ^ ")"]
-          fun aggregate_name aggregate source =
-            case aggregate of
-              RareSourceSeqConcat =>
-                if use_seq andalso source = RareSourceSeq then "seq.++"
-                else "str.++"
-            | RareSourceRegexConcat => "re.++"
-            | RareSourceRegexUnion => "re.union"
-            | RareSourceRegexInter => "re.inter"
-          fun identity aggregate source =
-            case aggregate of
-              RareSourceSeqConcat =>
-                if use_seq andalso source = RareSourceSeq then
-                  RareList [RareAtom "as", RareAtom "seq.empty",
-                    RareList [RareAtom "Seq", RareAtom "Int"]]
-                else RareAtom "\"\""
-            | RareSourceRegexConcat => RareList
-                [RareAtom "str.to_re", RareAtom "\"\""]
-            | RareSourceRegexUnion => RareAtom "re.none"
-            | RareSourceRegexInter => RareAtom "re.all"
-          fun make_binding (formal, kind, source) =
-            case kind of
-              RareSourceIndex =>
-                (formal, kind, source, RareAtom "1", [], [])
-            | RareSourceTerm =>
-                let val symbol = safe formal ""
-                in
-                  (formal, kind, source, atom_for source symbol, [],
-                   declaration source symbol)
-                end
-            | RareSourceList aggregate =>
-                let
-                  fun part index =
-                    let val symbol = safe formal
-                      ("_part" ^ Int.toString index)
-                    in
-                      (atom_for source symbol, declaration source symbol)
-                    end
-                  val made = List.tabulate (list_width, part)
-                  val parts = List.map #1 made
-                  val declarations = List.concat (List.map #2 made)
-                  val argument =
-                    case parts of
-                      [] => identity aggregate source
-                    | _ => RareList
-                        (RareAtom (aggregate_name aggregate source) :: parts)
-                in
-                  (formal, kind, source, argument, parts, declarations)
-                end
-          val environment = List.map make_binding formals
-          fun lookup formal =
-            case List.find (fn (candidate, _, _, _, _, _) =>
-                candidate = formal) environment of
-              SOME binding => binding
-            | NONE => raise ERR "rare_source_native_cpc_for_test"
-                (name ^ " has an unknown declarative formal " ^ formal)
-          fun sequence_expression expression =
-            case expression of
-              RareAtom formal =>
-                (case List.find (fn (candidate, _, source, _, _, _) =>
-                    candidate = formal andalso source = RareSourceSeq)
-                    environment of
-                   SOME _ => use_seq
-                 | NONE => false)
-            | RareList expressions => List.exists sequence_expression
-                expressions
-          fun mapped_operator operator expression =
-            if not (sequence_expression expression) then operator
-            else case operator of
-              "str.++" => "seq.++"
-            | "str.len" => "seq.len"
-            | "str.contains" => "seq.contains"
-            | "str.substr" => "seq.extract"
-            | "str.at" => "seq.at"
-            | "str.indexof" => "seq.indexof"
-            | "str.replace" => "seq.replace"
-            | "str.replace_all" => "seq.replace_all"
-            | "str.update" => "seq.update"
-            | "str.prefixof" => "seq.prefixof"
-            | "str.suffixof" => "seq.suffixof"
-            | "str.rev" => "seq.rev"
-            | other => other
-          fun application operator source_expression operands =
-            case (operator, operands) of
-              ("str.++", []) =>
-                if sequence_expression source_expression andalso use_seq then
-                  RareList [RareAtom "as", RareAtom "seq.empty",
-                    RareList [RareAtom "Seq", RareAtom "Int"]]
-                else RareAtom "\"\""
-            | ("seq.++", []) => RareList
-                [RareAtom "as", RareAtom "seq.empty",
-                 RareList [RareAtom "Seq", RareAtom "Int"]]
-            | ("re.++", []) => RareList
-                [RareAtom "str.to_re", RareAtom "\"\""]
-            | ("re.union", []) => RareAtom "re.none"
-            | ("re.inter", []) => RareAtom "re.all"
-            | ("and", []) => RareAtom "true"
-            | ("or", []) => RareAtom "false"
-            | ("str.++", [operand]) => operand
-            | ("seq.++", [operand]) => operand
-            | ("re.++", [operand]) => operand
-            | ("re.union", [operand]) => operand
-            | ("re.inter", [operand]) => operand
-            | ("and", [operand]) => operand
-            | ("or", [operand]) => operand
-            | _ => RareList (RareAtom operator :: operands)
-          fun instantiate expression =
-            case expression of
-              RareAtom formal =>
-                (case List.find (fn (candidate, _, _, _, _, _) =>
-                    candidate = formal) environment of
-                   SOME (_, RareSourceList _, _, _, _, _) =>
-                     raise ERR "rare_source_native_cpc_for_test"
-                       (name ^ " uses list formal " ^ formal ^
-                        " outside its aggregate")
-                 | SOME (_, _, _, argument, _, _) => argument
-                 | NONE => RareAtom formal)
-            | RareList
-                [RareAtom "@seq.empty_of_type",
-                 RareList [RareAtom "@type_of", RareAtom formal]] =>
-                let val (_, _, source, _, _, _) = lookup formal
-                in identity RareSourceSeqConcat source end
-            | RareList (RareAtom operator :: expressions) =>
-                let
-                  fun operands [] = []
-                    | operands (RareAtom formal :: rest) =
-                        (case List.find (fn (candidate, _, _, _, _, _) =>
-                            candidate = formal) environment of
-                           SOME (_, RareSourceList _, _, _, parts, _) =>
-                             parts @ operands rest
-                         | _ => instantiate (RareAtom formal) ::
-                             operands rest)
-                    | operands (expression :: rest) =
-                        instantiate expression :: operands rest
-                  val operator = mapped_operator operator expression
-                in
-                  application operator expression (operands expressions)
-                end
-            | RareList [] => raise ERR "rare_source_native_cpc_for_test"
-                (name ^ " has an empty declarative application")
-            | RareList _ => raise ERR "rare_source_native_cpc_for_test"
-                (name ^ " has a non-atomic declarative application head")
-          fun render expression =
-            case expression of
-              RareAtom atom => atom
-            | RareList expressions =>
-                "(" ^ String.concatWith " " (List.map render expressions) ^
-                ")"
-          val premises = List.map
-            (instantiate o parse_rare_source_sexp) (#premises recipe)
-          val target = instantiate (parse_rare_source_sexp (#target recipe))
-          val premise_ids = List.tabulate (List.length premises,
-            fn index => "@task24_a" ^ Int.toString index)
-          val assumptions = ListPair.map
-            (fn (premise_id, premise) =>
-              "(assume " ^ premise_id ^ " " ^ render premise ^ ")")
-            (premise_ids, premises)
-          val args = List.map
-            (fn (_, _, _, argument, _, _) => render argument) environment
-          val declarations = List.concat (List.map
-            (fn (_, _, _, _, _, commands) => commands) environment)
-          val premise_attribute =
-            if List.null premise_ids then ""
-            else " :premises (" ^ String.concatWith " " premise_ids ^ ")"
-          val step = "(step @task24_result " ^ render target ^ " :rule " ^
-            name ^ premise_attribute ^ " :args (" ^
-            String.concatWith " " args ^ "))"
-        in
-          {proof = "(" ^ String.concatWith " "
-             (declarations @ assumptions @ [step]) ^ ")",
-           premise_count = List.length premises}
-        end
-    | SOME _ => raise ERR "rare_source_native_cpc_for_test"
-        (name ^ " is not a proved declarative TASK24 recipe")
-    | NONE => raise ERR "rare_source_native_cpc_for_test"
-        (name ^ " is absent from the cvc5-1.3.4 RARE inventory")
-
-  fun replay_rare_source_for_test_with_seq_type_and_list_width
-      seq_type list_width name =
-    case rare_inventory_lookup name of
-      SOME {family, replay_kind = RareSourceRecipe recipe, ...} =>
-        let
-          fun source_type RareSourceSeq = seq_type
-            | source_type RareSourceString =
-                Type.mk_thy_type
-                  {Thy = "smtstring", Tyop = "smtstr", Args = []}
-            | source_type RareSourceRegex = reglan_ty
-            | source_type RareSourceInt = intSyntax.int_ty
-            | source_type RareSourceElement = intSyntax.int_ty
-          fun argument (_, RareSourceIndex, _) =
-                intSyntax.mk_injected (numSyntax.mk_numeral Arbnum.one)
-            | argument (formal, RareSourceList _, source) =
-                let
-                  val ty = source_type source
-                  val elements = List.tabulate (list_width, fn index =>
-                    Term.mk_var
-                      ("rare_" ^ formal ^ "_part" ^ Int.toString index, ty))
-                in
-                  listSyntax.mk_list (elements, ty)
-                end
-            | argument (formal, _, source) =
-                Term.mk_var ("rare_" ^ formal, source_type source)
-          val args = List.map argument (#formals recipe)
-          val premises = List.map
-            (eval_rare_source_recipe name (#formals recipe) args)
-            (#premises recipe)
-          val target = eval_rare_source_recipe name
-            (#formals recipe) args (#target recipe)
-          val theorem = replay_rare_source_recipe
-            (SmtDatatypeProve.default_admission ()) family name recipe
-            (List.map Thm.ASSUME premises) (SOME target) args
-          val closed = List.foldl
-            (fn (premise, theorem) => Thm.DISCH premise theorem)
-            theorem premises
-        in
-          {args = args, premises = premises, target = target,
-           theorem = theorem, closed = closed}
-        end
-    | SOME _ => raise ERR "replay_rare_source_for_test"
-        (name ^ " is not a declarative TASK24 recipe")
-    | NONE => raise ERR "replay_rare_source_for_test"
-        (name ^ " is absent from the cvc5-1.3.4 RARE inventory")
-
-  fun replay_rare_source_for_test_with_seq_type seq_type name =
-    replay_rare_source_for_test_with_seq_type_and_list_width seq_type 2 name
-
-  fun replay_rare_source_for_test name =
-    replay_rare_source_for_test_with_seq_type
-      (Type.mk_thy_type
-        {Thy = "smtstring", Tyop = "smtstr", Args = []}) name
-
-  fun replay_rare_source_seq_for_test name =
-    replay_rare_source_for_test_with_seq_type
-      (listSyntax.mk_list_type intSyntax.int_ty) name
-
-  fun replay_rare_source_unsupported_for_test name =
-    case rare_inventory_lookup name of
-      SOME {replay_kind = RareSourceUnsupported (_, reason), ...} =>
-        raise ERR name
-          ("unsupported cvc5-1.3.4 RARE rule " ^ name ^ ": " ^ reason)
-    | SOME _ => raise ERR "replay_rare_source_unsupported_for_test"
-        (name ^ " is not an unsupported TASK24 source recipe")
-    | NONE => raise ERR "replay_rare_source_unsupported_for_test"
-        (name ^ " is absent from the cvc5-1.3.4 RARE inventory")
-
-  fun replay_arith_reduction_for_test args =
-    #1 (replay_arith_reduction args)
-
-  fun replay_and_elim_provenance_for_test premise provenance index
-      conclusion =
-    let
-      val index_term = intSyntax.mk_injected
-        (numSyntax.mk_numeral (Arbnum.fromInt index))
-      val step : replayed_step =
-        {rule_name = "test", result = exact_result provenance premise}
-    in
-      #1 (replay_and_elim conclusion [index_term] step)
-    end
-
-  fun replay_result_alignment_for_test theorem located =
-    ignore (located_result "test result alignment" theorem located)
-
-  fun replay_cnf_for_test name args =
-    replay_cnf name args
-
-  fun replay_arith_abs_eq_for_test args =
-    replay_arith_abs_eq args
-
-  fun replay_arith_abs_int_gt_for_test args =
-    replay_arith_abs_int_gt args
-
-  fun replay_arith_mult_abs_comparison_for_test prems conclusion =
-    replay_arith_mult_abs_comparison prems (SOME conclusion)
-
-  fun replay_arith_mult_neg_for_test args =
-    replay_arith_mult_neg args
-
-  fun replay_arith_mult_pos_for_test args =
-    replay_arith_mult_pos args
-
-  fun replay_arith_mult_sign_for_test args =
-    replay_arith_mult_sign args
-
-  fun derive_arith_mult_sign_for_test args =
-    derive_arith_mult_sign args
 
   (* The repaired CPC producer supplies the FP operand at every
      private-component occurrence.  Parsing keeps a small variable as an
@@ -25254,17 +24892,6 @@ in
          the final hypothesis guard remains in force. *)
     in close (!obligations) theorem end
 
-  fun instantiate_private_constants_for_test obligations allowed theorem =
-    let
-      val initial = initial_state [] []
-      val state = {asserted_hyps = #asserted_hyps initial,
-        scope_hyps = [],private_const_hyps = SOME (ref
-          (HOLset.addList (Term.empty_tmset,obligations))),
-        translation_definitions = [],steps = #steps initial,
-        thm_cache = #thm_cache initial,cache_stats = #cache_stats initial}
-    in instantiate_cpc_private_constants state
-      (HOLset.addList (Term.empty_tmset, allowed)) theorem end
-
   fun discharge_later_checked_steps state allowed theorem =
     let
       val extra = HOLset.difference (Thm.hypset theorem, allowed)
@@ -25486,8 +25113,6 @@ in
       (run () before restore ())
       handle error => (restore (); raise error)
     end
-  val reset_replay_memos_for_test = reset_replay_memos
-  val word_graph_tautology_using_for_test = prove_word_graph_tautology_using
 
   local
     fun trace_proof_closure enabled message =
@@ -25583,42 +25208,6 @@ in
   fun check_proof_with_definitions definitions (args as (_, _, proof)) =
     CPC_ProofParser.with_cpc_fp_private_proof proof
       (profile "CPC(check_proof:total)" (check_proof_impl definitions)) args
-
-  fun replay_trust_for_test target =
-    replay_trust true (initial_state [] []) [] [target]
-
-  fun try_private_fp_bridge_for_test target =
-    SOME (replay_trust_admitted_mode true
-      (SmtDatatypeProve.default_admission ())
-      false true (initial_state [] []) [] [target])
-    handle FpBindingCounterexample => NONE
-
-  val instantiate_cpc_fp_bridge_instances_for_test =
-    instantiate_cpc_fp_bridge_instances
-
-  fun discharge_deferred_for_test hypotheses proofs theorem =
-    let
-      val initial = initial_state [] hypotheses
-      val state = {asserted_hyps = #asserted_hyps initial,scope_hyps = [],
-        private_const_hyps = NONE,
-        translation_definitions = [],steps = #steps initial,
-        cache_stats = #cache_stats initial,
-        thm_cache = List.foldl (fn (proof, cache) =>
-          Net.insert (Thm.concl proof, {thm = proof}) cache) Net.empty proofs}
-    in
-      #1 (discharge_later_checked_steps state (#asserted_hyps state) theorem)
-    end
-
-  fun replay_root_with_definitions_for_test definitions proof =
-    CPC_ProofParser.with_cpc_fp_private_proof proof (fn () =>
-      let
-        val (state, thm) = replay_commands (initial_state definitions [])
-          (proof_commands proof)
-        val _ = profile_cardinalities state
-      in thm end) ()
-
-  fun replay_root_for_test proof =
-    replay_root_with_definitions_for_test [] proof
 
 end
 

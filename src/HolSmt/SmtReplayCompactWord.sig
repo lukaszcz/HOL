@@ -11,6 +11,4 @@ sig
   val prove_in : SmtSkeletonProve.sat_context ->
     (Term.term -> Thm.thm) -> (int -> Type.hol_type -> Term.term) ->
     Term.term -> (Term.term,Term.term) Lib.subst -> Term.term -> Thm.thm
-  val measure_normalized_for_test : Term.term ->
-    {tree_nodes:int,dag_nodes:int}
 end

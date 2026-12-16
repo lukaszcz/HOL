@@ -3169,11 +3169,10 @@ local
                   val signature_witness = def_axiom_signature ()
                 in
                   case profile "def-axiom(1)(skeleton-worker)"
-                      (SmtSkeletonProve.with_node_cache_observer NONE
-                        (fn () => SmtSkeletonProve.attempt_with_owners
-                          (def_axiom_skeleton_context state)
-                          def_axiom_skeleton_owners
-                          (SmtSkeletonProve.term_measure target) target)) () of
+                      (fn () => SmtSkeletonProve.attempt_with_owners
+                        (def_axiom_skeleton_context state)
+                        def_axiom_skeleton_owners
+                        (SmtSkeletonProve.term_measure target) target) () of
                     SmtSkeletonProve.Proved result =>
                       let
                         val theorem = #theorem result
@@ -3538,9 +3537,6 @@ local
         raise ERR "rewrite_fp_pack_roundtrip"
           "packed reconstruction does not match the target"
     in theorem end
-
-  val packed_atom_residue_observer = ThreadCell.new (fn () =>
-    (NONE : (Term.term -> unit) option))
 
   fun rewrite_fp_packed_atom_internal field_schema
       (context : fp_context) target =
@@ -4396,8 +4392,6 @@ local
                       (List.map Thm.concl facts,goal)
                     val conversion=reduce complete
                     val final=boolSyntax.rhs (Thm.concl conversion)
-                    val _=Option.app (fn observe=>observe final)
-                      (!(packed_atom_residue_observer ()))
                     val proved=
                       (fn () => SmtReplayWordProgram.prove_in (#sat context)
                         (#hole context) complete (fn () =>
@@ -5993,9 +5987,6 @@ local
         (HOLFlags.with_bflags [(blastLib.print_counterexamples, false)]
           Library.replay_bblast_prove)) target
 
-  fun word_decide target =
-    bv_resource_prove "word-decide" word_decide_raw target
-
   fun occurring_translation_definitions definitions target =
     List.filter
       (fn definition =>
@@ -6202,17 +6193,6 @@ local
       | OutsideBV =>
           raise ERR "bv_rewrite_prove" "goal is outside the BV rewrite family"
     end
-
-  val bv_rewrite_prove_with_pre_bblast =
-    bv_rewrite_prove_with_word_prover SmtWordGraph.prove rewrite16
-
-  fun no_pre_bblast _ =
-    raise ERR "bv_rewrite_prove" "no pre-BBLAST decomposition"
-
-  fun bv_rewrite_prove_with_context rewrite_profile direct_bv lowered_bv
-      definitions target =
-    bv_rewrite_prove_with_pre_bblast rewrite_profile direct_bv lowered_bv
-      no_pre_bblast definitions target
 
   (* Preserve contiguous slices as one extraction instead of expanding a
      separate word-width schema for every node in a long concat spine. *)
@@ -6536,9 +6516,6 @@ local
     in
       Thm.EQ_MP (Thm.SYM normalization) decision
     end
-
-  fun definition_normalization_prove var_set definitions =
-    definition_normalization_prove_with ignore var_set definitions
 
   val NEGATED_IMPLICATION_ANTECEDENT =
     HolSmtTheory.NEGATED_IMPLICATION_ANTECEDENT
@@ -8630,7 +8607,6 @@ local
           in phase "anchor" (SmtSkeletonProve.exact_conclusion target)
             theorem end
         fun conditional_schematic target =
-          let val keep_boolean=true in
           let
             fun phase name action = profile
               ("th_lemma[bv](schema-" ^ name ^ ")") action
@@ -8712,7 +8688,7 @@ local
           in SmtReplayCompactWord.prove_in (#sat context)
             (SmtReplayCompactWord.prove_schema (#bitblast context)
                (#atomic_law context) (#word_law context))
-            (#hole context) target (!substitutions) schema end end
+            (#hole context) target (!substitutions) schema end
         (* This rung bit-blasts words over 32 bits whole, where the
            skeleton route is cheaper, so there that route goes first. *)
         val wide_word = SmtResource.contains (fn t =>
@@ -9024,7 +9000,6 @@ local
          conditional split. *)
       fun weighted_sum_arith_prove target =
         let
-          val conditionals = HolKernel.find_terms boolSyntax.is_cond target
           fun strip_clause term antecedents =
             if boolSyntax.is_neg term then
               (List.rev antecedents, term)
@@ -10939,125 +10914,12 @@ local
     HOLset.foldl remove_hyp thm extra_hyps
   end
 in
-  (* For unit tests *)
-  val rewrite_conj_for_test = rewrite_conj
-  val rewrite_disj_for_test = rewrite_disj
-  val hypothesis_theorem_for_test = z3_hypothesis_theorem
-  val hypothesis_theorem_with_for_test = z3_hypothesis_theorem_with
-  val hypothesis_has_free_variables_for_test = replay_has_free_variables
   val asserted_membership_diagnostic = asserted_membership_diagnostic
   val unsupported_rewrite_diagnostic = unsupported_rewrite_diagnostic
   val unsupported_hyp_removal_diagnostic =
     unsupported_hyp_removal_diagnostic
   val remove_definitions = remove_definitions
-  fun prove_self_word_identity_for_test
-      (definition, lhs, rhs, self_dependent) =
-    prove_self_word_identity
-      (definition, lhs, rhs, self_dependent, true)
-  fun definition_dependency_summary_for_test definition =
-    let
-      val variables = replay_free_variables definition
-    in
-    with_definition_dependency variables definition
-      (fn ((_, _, _, self_dependent, _), dependencies) =>
-        {self_dependent = self_dependent,
-         free_variables = HOLset.numItems dependencies})
-    end
-  val with_expected_instantiation_fallback_for_test =
-    with_expected_instantiation_fallback
   val remove_extra_hyps = remove_extra_hyps
-  fun remove_hyps_for_test (asl, g, thm) =
-    let val expected = boolSyntax.mk_neg g :: asl
-    in remove_hyps expected (HOLset.addList (Term.empty_tmset, expected)) thm
-    end
-  val quantified_boolean_rewrite_prove_for_test =
-    quantified_boolean_rewrite_prove
-  val beta_equal_for_test = beta_equal
-  val eta_equal_for_test = eta_equal
-  val monotonicity_prove_for_test = monotonicity_prove
-  val arith_prove_for_test = arith_prove
-  val arith_prove_ediv_emod_for_test = arith_prove_ediv_emod
-  val definition_normalization_prove_for_test =
-    definition_normalization_prove
-  fun asserted_equality_substitution_prove_for_test assertions =
-    asserted_equality_substitution_prove
-      (SmtDatatypeProve.default_admission ()) assertions
-  val ground_subterm_eval_conv_for_test =
-    profiled_ground_subterm_eval_conv
-  val ground_subterm_eval_max_nodes_for_test =
-    ground_subterm_eval_max_nodes
-  val ground_subterm_eval_max_calls_for_test =
-    ground_subterm_eval_max_calls
-  val with_eval_steps_for_test = with_eval_steps
-  fun new_fp_field_cache_for_test () = #field_law (new_fp_context ())
-  fun new_fp_node_index_for_test () = #node_id (new_fp_context ())
-  fun new_compact_word_prover_for_test () =
-    let val context=new_fp_context ()
-    in SmtReplayCompactWord.prove_schema (#bitblast context)
-      (#atomic_law context) (#word_law context) end
-
-  fun new_fp_alignment_rewriter_for_test () =
-    rewrite_fp_alignment_in (new_fp_context ())
-  fun new_fp_self_add_rewriter_for_test () =
-    rewrite_fp_self_add_in (new_fp_context ())
-  fun new_fp_grs_rewriter_for_test () =
-    rewrite_fp_grs_in (new_fp_context ())
-  val word_decide_for_test = word_decide
-  val admitted_def_axiom_measure_for_test = admitted_def_axiom_measure
-  fun def_axiom_candidate_exception_for_test raised =
-    try_def_axiom_candidates (fn (_ : unit) => raise raised) [()]
-  fun def_axiom_candidate_decline_for_test () =
-    try_def_axiom_candidates
-      (fn first =>
-        if first then def_axiom_decline
-          "def_axiom_conjunction_clause" "injected ordinary decline"
-        else 17) [true, false]
-  val with_def_axiom_cache_boundary_for_test =
-    with_def_axiom_cache_boundary_for
-  fun def_axiom_cache_retained_entries_for_test () =
-    case !(current_def_axiom_cache ()) of
-      NONE => 0
-    | SOME cache => !(#cardinality cache)
-  fun bv_family_measure_for_test target =
-    term_contains_type_measure wordsSyntax.is_word_type target
-  fun bv_rewrite_prove_for_test target =
-    bv_rewrite_prove_with_context profile has_word_atom (fn _ => false)
-      [] target
-  val bv_rewrite16_for_test = rewrite16 profile
-  fun bv_rewrite_prove_with_definitions_for_test definitions target =
-    bv_rewrite_prove_with_context profile has_word_atom (fn _ => false)
-      definitions target
-  fun bv_rewrite_lowered_with_pre_bblast_for_test pre_bblast target =
-    bv_rewrite_prove_with_pre_bblast profile (fn _ => false) (fn _ => true)
-      pre_bblast [] target
-  fun bv_rewrite_lowered_for_test version packed registered target =
-    bv_rewrite_prove_with_context profile (fn _ => false)
-      (has_allocated_fp_bv_atom_in version packed registered) [] target
-  fun bv_rewrite_inferred_lowered_for_test version registered assertions
-      target =
-    let val packed = fp_inferred_packed_vars_with_provenance
-      version registered assertions
-    in
-      bv_rewrite_lowered_for_test version packed registered target
-    end
-  fun bv_rewrite17_with_workers_for_test normalize decide definitions target =
-    rewrite17 normalize decide definitions target
-  val bv_next_rung_for_test = bv_next_rung
-  val bv_th_lemma_prove_for_test = bv_th_lemma_prove
-  val bv_th_lemma_basic_branch_for_test = bv_th_lemma_basic_branch
-  val arith_bv_fallback_for_test = arith_bv_fallback
-
-  fun skeleton_general_admits_for_test target =
-    case SmtSkeletonDispatch.attempt
-        (SmtSkeletonDispatch.new_context arith_prove) target of
-      SmtSkeletonDispatch.Proved _ => true
-    | SmtSkeletonDispatch.Declined => false
-
-  fun skeleton_general_branch_for_test fallback target =
-    case SmtSkeletonDispatch.attempt
-        (SmtSkeletonDispatch.new_context arith_prove) target of
-      SmtSkeletonDispatch.Proved result => #theorem result
-    | SmtSkeletonDispatch.Declined => fallback target
 
   val concat_bit_type = wordsSyntax.mk_int_word_type 1
 
@@ -11152,170 +11014,10 @@ in
     discover_concat_bits proof
       (new_replay_state_using services allowed definitions proof)
 
-  fun initial_replay_state_admitted admit =
-    initial_replay_state_using {admit=admit,
-      prove=SmtDatatypeProve.datatype_prove_generalizing_with_admission admit}
-
   fun initial_replay_state allowed definitions proof =
     initial_replay_state_using (SmtDatatypeProve.native_datatype_services ())
       allowed definitions proof
 
-  fun new_compact_source_prover_for_test implementation =
-    let val proof=Z3_Proof.empty_proof "4.11.2"
-        val state=initial_replay_state Term.empty_tmset [] proof
-    in fn source=> #2 (th_lemma_wrapper D1PerformanceCache "bv"
-      (fn (state,term)=>(state,implementation term))
-      (state,[],source)) end
-
-
-  (* Unit replay helpers do not have an original goal.  Derive their allowed
-     set from the complete synthetic proof value so they continue to exercise
-     individual rules.  Production replay never uses this helper: it supplies
-     the original goal's assertions explicitly below. *)
-  fun proof_asserted_hyps_with_work proof =
-  let
-    val work = ref 0
-    fun add_list pts set = List.foldl (fn (pt, set) => add pt set) set pts
-    and add pt set =
-      (work := !work + 1;
-      case pt of
-        AND_ELIM (p, _) => add p set
-      | APPLY_DEF (p, _) => add p set
-      | ASSERTED t => HOLset.add (set, t)
-      | COMMUTATIVITY _ => set
-      | DEF_AXIOM _ => set
-      | ELIM_UNUSED _ => set
-      | HYPOTHESIS _ => set
-      | IFF_FALSE (p, _) => add p set
-      | IFF_TRUE (p, _) => add p set
-      | INTRO_DEF _ => set
-      | LEMMA (p, _) => add p set
-      | MONOTONICITY (ps, _) => add_list ps set
-      | MP (p, q, _) => add q (add p set)
-      | MP_EQ (p, q, _) => add q (add p set)
-      | NNF_NEG (ps, _) => add_list ps set
-      | NNF_POS (ps, _) => add_list ps set
-      | NOT_OR_ELIM (p, _) => add p set
-      | PROOF_BIND (_, p) => add p set
-      | QUANT_INST _ => set
-      | QUANT_INTRO (p, _) => add p set
-      | REFL _ => set
-      | REWRITE _ => set
-      | SKOLEM _ => set
-      | SYMM (p, _) => add p set
-      | TH_LEMMA_ARITH (_, ps, _) => add_list ps set
-      | TH_LEMMA_ARRAY (_, ps, _) => add_list ps set
-      | TH_LEMMA_BASIC (_, ps, _) => add_list ps set
-      | TH_LEMMA_BV (_, ps, _) => add_list ps set
-      | TH_LEMMA_DATATYPE (_, ps, _) => add_list ps set
-      | TH_LEMMA_SEQ (_, ps, _) => add_list ps set
-      | TH_LEMMA_CHAR (_, ps, _) => add_list ps set
-      | TH_LEMMA_ADVANCED (_, ps, _) => add_list ps set
-      | TRANS (p, q, _) => add q (add p set)
-      | TRANS_STAR (ps, _) => add_list ps set
-      | TRUE_AXIOM _ => set
-      | UNIT_RESOLUTION (ps, _) => add_list ps set
-      | ID _ => set
-      | THEOREM _ => set)
-  in
-    (Redblackmap.foldl (fn (_, pt, set) => add pt set)
-       Term.empty_tmset (proof_steps proof), !work)
-  end
-
-  fun proof_asserted_hyps proof = Lib.fst (proof_asserted_hyps_with_work proof)
-
-  (* Exercise the semantic advanced-family cache policy without manufacturing
-     an otherwise unsupported Z3 proof node.  The same finite checked-state
-     lookup must remain available when D-mode disables performance caches. *)
-  fun replay_advanced_with_cached_for_test cached target =
-  let
-    val metadata = mk_th_lemma_metadata
-      ("nonlinear-arith", SOME "lemma", ["1"])
-    val state = state_cache_thm
-      (initial_replay_state Term.empty_tmset []
-        (empty_proof "4.12.4")) cached
-    val (_, thm) = z3_th_lemma_advanced metadata (state, [], target)
-  in
-    thm
-  end
-
-  fun replay_root_admitted admit definitions proof : Thm.thm =
-  (* Includes rewrite/th-lemma fallback and replay-error decoration. Nested
-     graph consumers defer restoration to their enclosing graph scope. *)
-  SmtSeqProve.with_admission_errors (fn () =>
-  let
-    val state = initial_replay_state_admitted admit (proof_asserted_hyps proof)
-      definitions proof
-    val ((_, _), thm) = thm_of_proofterm ((state, proof), ID 0) Lib.I
-  in
-    thm
-  end)
-
-  fun replay_root_with_definitions_for_test definitions proof =
-    replay_root_admitted (SmtDatatypeProve.default_admission ()) definitions proof
-
-  fun replay_root_for_test proof : Thm.thm =
-    replay_root_with_definitions_for_test [] proof
-
-  fun rewrite_with_checked_definitions_for_test
-      variables definitions target =
-    let
-      val proof = update_proof_vars (empty_proof "4.12.4") variables
-      val state = state_define
-        (initial_replay_state Term.empty_tmset [] proof) definitions
-      val (state, theorem) = z3_rewrite (state, target)
-    in
-      {theorem = theorem,
-       definitions = HOLset.listItems (#definition_hyps state)}
-    end
-
-  fun flexible_rewrite_variables_for_test variables definitions =
-    let
-      val proof = update_proof_vars (empty_proof "4.12.4") variables
-      val state = state_define
-        (initial_replay_state Term.empty_tmset [] proof) definitions
-    in
-      #flexible_vars state
-    end
-
-  fun incremental_definition_state_for_test variables batches =
-    let
-      val proof = update_proof_vars (empty_proof "4.12.4") variables
-      val initial = initial_replay_state Term.empty_tmset [] proof
-      val state = List.foldl
-        (fn (definitions, state) => state_define state definitions)
-        initial batches
-    in
-      {flexible = #flexible_vars state,
-       definitions = #definition_hyps state}
-    end
-
-  fun def_axiom_for_test target : Thm.thm =
-  let
-    val proof = empty_proof "4.11.2"
-    val state = initial_replay_state Term.empty_tmset [] proof
-  in
-    Lib.snd (z3_def_axiom (state, target))
-  end
-
-  fun def_axiom_bounded_for_test target : Thm.thm =
-    let
-      val proof = empty_proof "4.11.2"
-      val state = initial_replay_state Term.empty_tmset [] proof
-    in
-      def_axiom_skeleton_prove state target
-    end
-
-  fun replay_root_with_state_for_test proof =
-  SmtSeqProve.with_admission_errors (fn () =>
-  let
-    val state = initial_replay_state (proof_asserted_hyps proof) [] proof
-    val ((state, _), thm) = thm_of_proofterm ((state, proof), ID 0) Lib.I
-  in
-    {asserted_hyps = HOLset.listItems (#asserted_hyps state),
-     definition_hyps = HOLset.listItems (#definition_hyps state),
-     thm = thm}
-  end)
 
   (* returns a theorem that concludes ``F``, with its hypotheses (a
      subset of) those asserted in the proof *)

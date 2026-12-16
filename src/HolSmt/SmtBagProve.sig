@@ -7,7 +7,6 @@ sig
 
   val has_bag_encoding : Term.term -> bool
   val has_native_bag_encoding : Term.term -> bool
-  val supported_bag_operator_names_for_test : string list
 
   (* bag_prove_with_admission on a term that has_bag_encoding holds of *)
   val encoded_bag_prove_with_admission : (Term.term -> unit) ->

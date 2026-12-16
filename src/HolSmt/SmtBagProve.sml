@@ -124,9 +124,6 @@ struct
     ("BAG_OF_SET", bag_const "BAG_OF_SET", [bagTheory.BAG_OF_SET])
   ]
 
-  val supported_bag_operator_names_for_test =
-    List.map (fn (name, _, _) => name) bag_fact_table
-
   fun bag_rewrites_for t =
     Library.goal_directed_rewrites bag_fact_table t @
     [integerTheory.INT_GE,

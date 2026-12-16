@@ -1318,9 +1318,6 @@ local
           ("(forall (" ^ String.concatWith " " declarations ^ ") "),
         body, (#text output) ")"])
 
-  fun generated_forall declarations body =
-    generated_forall_with string_output_operations declarations body
-
   (* Snapshot a translation-context cell now; the returned thunk puts it
      back.  Each cell then costs one list entry rather than a declaration,
      a save and a restore that must be kept in step. *)
@@ -1400,21 +1397,43 @@ local
 
   val same_const = Library.same_const
 
-  (* Use the same let grammar for Term and graph carriers. The Term
-     callbacks retain the stock paired-abstraction and error policies. *)
-  val let_binding_operations :
-      Term.term SmtLib_CarrierLetBindings.operations =
-    {dest_abs = Term.dest_abs,
-     dest_let = boolSyntax.dest_let,
-     dest_plet = pairSyntax.dest_plet,
-     strip_pabs = pairSyntax.strip_pabs,
-     list_mk_comb = Term.list_mk_comb,
-     is_let = boolSyntax.is_let,
-     is_syntax_error = fn Feedback.HOL_ERR _ => true | _ => false,
-     not_a_let = fn () => Feedback.mk_HOL_ERR "pairSyntax" "dest_anylet"
-       "not a \"let\"-term"}
-  val dest_carrier_let =
-    SmtLib_CarrierLetBindings.dest_anylet let_binding_operations
+  (* Simple, paired and parallel lets, with function bindings fixed up.
+     Only HOL_ERR triggers a fallback; any other exception propagates. *)
+  fun dest_carrier_let term =
+    let
+      fun not_a_let () = Feedback.mk_HOL_ERR "pairSyntax" "dest_anylet"
+        "not a \"let\"-term"
+      fun fallback action next = action () handle Feedback.HOL_ERR _ => next ()
+      fun zip [] [] = []
+        | zip (left :: lefts) (right :: rights) =
+            (left,right) :: zip lefts rights
+        | zip _ _ = raise not_a_let ()
+      fun simple current =
+        let val (function,value) = boolSyntax.dest_let current
+            val (variable,body) = Term.dest_abs function
+        in ([(variable,value)],body) end
+      fun paired current =
+        let val (variable,value,body) = pairSyntax.dest_plet current
+        in ([(variable,value)],body) end
+      fun parallel current values =
+        let val (function,value) = boolSyntax.dest_let current
+        in if boolSyntax.is_let function then
+            parallel function (value :: values)
+          else
+            let val (variables,body) = pairSyntax.strip_pabs function
+            in (zip variables (value :: values),body) end
+        end
+      fun fixup (variable,value) =
+        let val (variables,body) = pairSyntax.strip_pabs value
+        in (Term.list_mk_comb (variable,variables),body) end
+    in
+      (let
+         val (bindings,body) = fallback (fn () => simple term)
+           (fn () => fallback (fn () => paired term)
+             (fn () => parallel term []))
+       in (List.map fixup bindings,body) end)
+      handle Feedback.HOL_ERR _ => raise not_a_let ()
+    end
 
   (* HOL represents a set as an ordinary predicate, so the outbound boundary
      records set *terms*, rather than treating every `a -> bool` as a Set.
@@ -1463,12 +1482,6 @@ local
     pred_setSyntax.compl_tm, pred_setSyntax.subset_tm, pred_setSyntax.empty_tm,
     pred_setSyntax.univ_tm, pred_setSyntax.card_tm
   ]
-
-  (* SmtArrayProve's goal-directed fact table mirrors these emitted heads.
-     Derive the audit input from the heads themselves, so extending the
-     printer necessarily extends the replay-completeness check. *)
-  val native_set_operator_names = List.map
-    (fn head => #Name (Term.dest_thy_const head)) native_set_heads
 
   fun is_native_set_head tm =
     List.exists (fn head => same_const head tm) native_set_heads
@@ -1579,9 +1592,6 @@ local
     bagSyntax.BAG_DIFF_tm, bag_merge_tm, bag_inter_tm,
     bagSyntax.SUB_BAG_tm, bagSyntax.BAG_CARD_tm, bagSyntax.EMPTY_BAG_tm
   ]
-
-  val native_bag_operator_names = List.map
-    (fn head => #Name (Term.dest_thy_const head)) native_bag_heads
 
   fun is_native_bag_head tm =
     List.exists (fn head => same_const head tm) native_bag_heads
@@ -2599,10 +2609,6 @@ local
       false
 
   val native_string_literal = #native_string_literal term_literal_recognizers
-
-  val subterms = Library.subterms
-
-  val has_quantifier = Library.has_quantifier
 
   fun builtin_encoding_at tm (rator, rands) =
     let
@@ -9073,34 +9079,6 @@ in
   val DATATYPE_TO_SMT_CONV = DATATYPE_TO_SMT_CONV
   val unsupported_smtfloat_constant_diagnostic =
     unsupported_smtfloat_constant_diagnostic
-  val smtfloat_opaque_replay_constants_for_test =
-    Redblackset.listItems smtfloat_opaque_replay_constants
-  val reject_unsupported_smtfloat_constant_for_test =
-    reject_unsupported_smtfloat_constant
-  fun datatype_destructor_theorems_for_test ty =
-    case TypeBase.fetch ty of
-      SOME tyinfo => datatype_destructor_theorems tyinfo
-    | NONE => []
-  val datatype_destructor_head_for_test = datatype_destructor_head
-  val datatype_destructor_case_for_test = datatype_destructor_case
-  val recognize_datatype_destructor_for_test = recognize_datatype_destructor
-  val datatype_destructor_normalize_conv_for_test =
-    datatype_destructor_normalize_conv
-  val datatype_destructor_normalize_conv_with_for_test =
-    datatype_destructor_normalize_conv_with
-  val datatype_constructors_for_test = datatype_constructors
-  val datatype_selector_term_for_test = datatype_selector_term
-  val datatype_case_normal_form_for_test = datatype_case_normal_form
-  val datatype_constructor_case_reduce_conv_with_for_test =
-    datatype_constructor_case_reduce_conv_with
-  val datatype_case_branch_eta_conv_with_for_test =
-    datatype_case_branch_eta_conv_with
-  val datatype_case_branch_eta_conv_for_test =
-    datatype_case_branch_eta_conv
-  val native_float_guarded_context_match_conv_with_for_test =
-    native_float_guarded_context_match_conv_with
-  val native_float_guarded_postorder_conv_for_test =
-    native_float_guarded_postorder_conv
   val native_float_transfer_theorems = native_float_transfer_theorems
 
   fun type_mentions_num ty =
@@ -9757,19 +9735,11 @@ end
         (z3_assertion_conv (normalize_checked_leaf compute_last_index)
           prove_z3_roundtrip_expansion))
 
-    val z3_assertion_roundtrip_conv_with_for_test =
-      z3_assertion_roundtrip_conv_with
   end
 
   (* Z3 replay's macro rules skip definitions of SMT builtins. *)
   val builtin_encoding = builtin_encoding
 
-  (* Kept public for Unittest's outbound-scope audit. *)
-  val builtin_encoding_for_test = builtin_encoding
-
-  (* Kept public for Unittest's replay-table completeness audit. *)
-  val native_set_operator_names_for_test = native_set_operator_names
-  val native_bag_operator_names_for_test = native_bag_operator_names
 end  (* local *)
 
 end

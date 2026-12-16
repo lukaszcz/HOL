@@ -49,8 +49,6 @@ SmtReplay*.{sig,sml}    HolSmt-owned typed semantic graphs used by both
                         realization.  SmtWordGraph, SmtBooleanGraph and
                         SmtFpGraph apply them to bit-vector circuits,
                         Boolean skeletons and floating-point steps.
-SmtLib_CarrierLetBindings.{sig,sml}
-                        Let-binding destructuring for the translation.
 cvc_cpc_tac_driver.sml  cvc5 CPC conformance driver.
 smtfloatLib.{sig,sml}   Floating-point syntax and evaluation support.
 smtfloatScript.sml      Floating-point theory (smtfloatTheory).

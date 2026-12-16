@@ -360,10 +360,6 @@ structure Z3 = struct
     else
       raise Feedback.HOL_ERR holerr
 
-  fun classify_proof_parse_error_for_test parse =
-    parse ()
-    handle Feedback.HOL_ERR holerr => classify_proof_parse_error holerr
-
   (* Z3 (Linux/Unix), SMT-LIB file format, with proofs *)
   val z3_smt_prover =
     mk_Z3_fun "Z3_SMT_Prover"

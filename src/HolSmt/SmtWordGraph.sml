@@ -2208,15 +2208,7 @@ struct
               in fn () => SmtSkeletonProve.cached_sat_proof
                 (#sat_context context) target (#dag_nodes measure) replay end
             else replay
-          val _ = SmtSkeletonProve.observe_sat_target target
-          val law = phase "sat" (fn () =>
-            case !(SmtSkeletonProve.sat_completion_observer ()) of
-              NONE => prove ()
-            | SOME observer =>
-                let val started = Time.now ()
-                    val theorem = prove ()
-                    val _ = observer (target,Time.- (Time.now (),started))
-                in theorem end) ()
+          val law = phase "sat" prove ()
         in phase "assemble-sat" (fn () => P.compose block
           (fn proofs => Thm.MP law (Thm.EQ_MP equivalence
             (SmtCircuitSat.balanced_conjunction proofs))) definitions) () end

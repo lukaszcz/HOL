@@ -49,39 +49,6 @@ struct
      total_seconds : Time.time,
      procedure_calls : (string * int) list}
 
-  datatype node_cache_event =
-      NodeCachePointerHit
-    | NodeCacheStructuralReanchorAttempt
-    | NodeCacheStructuralReanchorSuccess
-    | NodeCacheStructuralReanchorFallback
-
-  val node_cache_observer =
-    ThreadCell.new (fn () => (NONE : (node_cache_event -> unit) option))
-
-  val sat_target_observer =
-    ThreadCell.new (fn () => (NONE : (term -> unit) option))
-  val sat_completion_observer =
-    ThreadCell.new (fn () => (NONE : ((term * Time.time) -> unit) option))
-
-  fun with_node_cache_observer observer action input =
-    let
-      val previous = !(node_cache_observer ())
-      fun restore () = node_cache_observer () := previous
-      fun run () = (node_cache_observer () := observer; action input)
-    in
-      Portable.finally restore run ()
-    end
-
-  fun observe_node_cache event =
-    case !(node_cache_observer ()) of
-      NONE => ()
-    | SOME observer => observer event
-
-  fun observe_sat_target target =
-    case !(sat_target_observer ()) of
-      NONE => ()
-    | SOME observer => observer target
-
   (* Immutable signature-table witnesses also detect Context.restore, which
      need not advance retirement epochs. This only invalidates optional
      hints; it is neither term validation nor proof admission. *)
@@ -1971,7 +1938,6 @@ struct
       val definition_theorem =
         (SmtCircuitSat.balanced_conjunction o
          List.map (Thm.REFL o node_representative)) connective_nodes
-      val _ = observe_sat_target sat_target
       (* This target contains only freshly named Boolean nodes and fixed
          Boolean heads. Its unfolded syntax is linear in the gate list,
          so native comparison cannot enter a large source annotation. *)
@@ -1979,18 +1945,7 @@ struct
         context sat_target
         (fn () => retained_cost)
         (fn () => SmtCircuitSat.prove_cnf (cnf, symbolic (node_id root)))
-      val cnf_theorem =
-        case !(sat_completion_observer ()) of
-          NONE => prove ()
-        | SOME observer =>
-            let
-              val started = Time.now ()
-              val theorem = prove ()
-              val elapsed = Time.- (Time.now (), started)
-              val _ = observer (sat_target, elapsed)
-            in
-              theorem
-            end
+      val cnf_theorem = prove ()
       val target_theorem =
         (fn () =>
           let val supplied_cnf = Thm.EQ_MP cnf_equivalence
@@ -2611,27 +2566,20 @@ struct
                    (node_hits := !node_hits + 1;
                     if Portable.pointer_eq (term, saved) then
                       (node_pointer_hits := !node_pointer_hits + 1;
-                       observe_node_cache NodeCachePointerHit;
                        (theorem, changed))
                     else
                       let
                         val _ = node_reanchor_attempts :=
                           !node_reanchor_attempts + 1
-                        val _ = observe_node_cache
-                          NodeCacheStructuralReanchorAttempt
                         fun fallback () =
                           (node_reanchor_fallbacks :=
                              !node_reanchor_fallbacks + 1;
-                           observe_node_cache
-                             NodeCacheStructuralReanchorFallback;
                            compute children)
                         fun reanchor () =
                           let val result = (exact_left term theorem, changed)
                           in
                             node_reanchor_successes :=
                               !node_reanchor_successes + 1;
-                            observe_node_cache
-                              NodeCacheStructuralReanchorSuccess;
                             result
                           end
                       in

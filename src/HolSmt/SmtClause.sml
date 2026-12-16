@@ -221,8 +221,9 @@ struct
           val destination = from_literals target
             (SmtReplayRuleObservation.ASSUME target_term)
           val source_literals = literals source
-          val mapping = SmtReplayClauseOccurrences.alignment_mapping
-            List.map same boolSyntax.F find destination source_literals
+          val mapping = List.map (fn literal =>
+            if same literal boolSyntax.F then SOME (~1)
+            else find literal destination) source_literals
         in
           if List.all Option.isSome mapping then
             SOME (replace_theorem destination

@@ -7,6 +7,4 @@ sig
   val prove_boolean : context -> Conv.conv
   val convert : context -> Conv.conv
   val prove : context -> Conv.conv
-  val new_context_with_for_test :
-    {bit:Conv.conv -> Conv.conv,boolean:Conv.conv -> Conv.conv} -> context
 end
