@@ -1058,6 +1058,13 @@ local
         apfst_fixed_width "bvsmod"),
       (Term.prim_mk_const {Thy="HolSmt", Name="smt_bvudiv"},
         apfst_fixed_width "bvudiv"),
+      (Term.prim_mk_const {Thy="HolSmt", Name="smt_bv2nat"},
+        apfst_fixed_width "bv2nat"),
+      (Term.prim_mk_const {Thy="HolSmt", Name="smt_int2bv"}, fn (t, ts) =>
+        ("(_ int2bv " ^
+         Arbnum.toString
+           (numeric_word_type_width (instantiated_result_type t)) ^ ")",
+         ts)),
       (wordsSyntax.word_mod_tm, apfst_fixed_width "bvurem"),
       (* shift operations with two bit-vector arguments; the corresponding HOL
          shift operations that take a numeral as their second argument are not
@@ -1397,7 +1404,8 @@ local
 
   val same_const = Library.same_const
 
-  (* Simple, paired and parallel lets, with function bindings fixed up.
+  (* Simple, paired and parallel lets.  A function binding keeps its
+     abstraction as the bound value: `let f x = e` binds f to a lambda.
      Only HOL_ERR triggers a fallback; any other exception propagates. *)
   fun dest_carrier_let term =
     let
@@ -1423,15 +1431,10 @@ local
             let val (variables,body) = pairSyntax.strip_pabs function
             in (zip variables (value :: values),body) end
         end
-      fun fixup (variable,value) =
-        let val (variables,body) = pairSyntax.strip_pabs value
-        in (Term.list_mk_comb (variable,variables),body) end
     in
-      (let
-         val (bindings,body) = fallback (fn () => simple term)
-           (fn () => fallback (fn () => paired term)
-             (fn () => parallel term []))
-       in (List.map fixup bindings,body) end)
+      fallback (fn () => simple term)
+        (fn () => fallback (fn () => paired term)
+          (fn () => parallel term []))
       handle Feedback.HOL_ERR _ => raise not_a_let ()
     end
 
@@ -1560,12 +1563,7 @@ local
   fun is_marked_raw_number tm =
     Redblackset.member (!(current_raw_num_terms ()), tm)
 
-  (* Bool and fixed-width word types have finite SMT-LIB domains.  A
-     polymorphic word remains unsupported until its width is instantiated. *)
-  fun finite_element_type ty =
-    Type.compare (ty, Type.bool) = EQUAL orelse
-    (Lib.can wordsSyntax.dest_word_type ty andalso
-     Lib.can fcpSyntax.dest_numeric_type (wordsSyntax.dest_word_type ty))
+  val finite_element_type = Library.finite_element_type
 
   fun is_set_hol_type ty =
     case Lib.total Type.dom_rng ty of
@@ -1652,7 +1650,11 @@ local
     SmtLib_CollectionMarkers.collect bag_marker_operations
       {propagate_bindings = false, visit_prefix = true}
 
-  fun is_marked_bag_term tm = Redblackset.member (!(current_bag_terms ()), tm)
+  (* Native cvc5 bags emit every bag literal as a Bag, wherever it occurs. *)
+  fun is_marked_bag_term tm =
+    Redblackset.member (!(current_bag_terms ()), tm) orelse
+    (!(current_bag_backend ()) = CVC5NativeBag andalso
+     is_parsed_bag_literal tm)
 
   datatype 'term backend_view =
       BackendVariable | BackendConstant
@@ -1826,13 +1828,27 @@ local
                 (TypeBasePure.constructors_of info)
             | NONE => false)) handle Feedback.HOL_ERR _ => false
         end
+      (* The elements of ALL_DISTINCT over a list literal, which is emitted
+         as SMT-LIB [distinct] rather than as a list. *)
+      fun list_literal current =
+        if same_const current listSyntax.nil_tm then SOME []
+        else case binary listSyntax.cons_tm current of
+            SOME (head,tail) => Option.map (Lib.cons head) (list_literal tail)
+          | NONE => NONE
+      fun distinct_literal_elements current =
+        Option.mapPartial list_literal
+          (unary listSyntax.all_distinct_tm current)
       fun nested_container tag is_collection roots =
         let fun visit current = memoize tag [] current (fn () =>
-              nested_type is_collection (type_of current) orelse
-              (case view current of
-                 BackendApplication (left,right) =>
-                   visit left orelse visit right
-               | BackendAbstraction (_,body) => visit body | _ => false))
+              case distinct_literal_elements current of
+                SOME elements => List.exists visit elements
+              | NONE =>
+                  nested_type is_collection (type_of current) orelse
+                  (case view current of
+                     BackendApplication (left,right) =>
+                       visit left orelse visit right
+                   | BackendAbstraction (_,body) => visit body
+                   | _ => false))
         in List.exists visit roots end
       fun finite_sets assumptions =
         List.mapPartial (unary pred_setSyntax.finite_tm) assumptions
@@ -5849,27 +5865,38 @@ local
         array_collection tm andalso carrier_is_const rator andalso
         List.length rands < carrier_declared_const_arity rator
       end
-    (* A constant body is a const array; any other body is left
-       uninterpreted, keyed by the abstraction, so equal abstractions get
-       one symbol. *)
+    (* A constant body is a const array; any other body defines a named
+       array, keyed by the abstraction, so equal abstractions get one
+       symbol. *)
     fun translate_array_abstraction acc =
       let
-        val body = Lib.snd (carrier_dest_abs tm)
+        val (v, body) = carrier_dest_abs tm
         fun constant (tydict, result) = ((tydict, Lib.snd acc), result)
         val is_set = carrier_is_marked_set_term tm
+        fun defined prefix range element_type =
+          let
+            val (body_bounds, smtvar) = create_bound_name (bounds, v)
+            val (acc, (body_decls, body_name)) =
+              translate_body (acc, (body_bounds, body))
+            fun definition binder = output_concat
+              [output_text ("(let ((" ^ smtvar ^ " "), binder,
+               output_text ")) ", body_name, output_text ")"]
+            val (acc, (decls, name)) = fallback_array_definition prefix
+              range element_type acc tm (SOME definition)
+          in
+            (acc, (body_decls @ decls, name))
+          end
       in
         if is_set andalso carrier_same_const body boolSyntax.F then
           constant (set_constant (Lib.fst acc) tm "false")
         else if is_set andalso carrier_same_const body boolSyntax.T then
           constant (set_constant (Lib.fst acc) tm "true")
         else if is_set then
-          fallback_array_definition "set" "Bool"
-            (carrier_set_element_type tm) acc tm NONE
+          defined "set" "Bool" (carrier_set_element_type tm)
         else if carrier_same_const body numSyntax.zero_tm then
           constant (bag_constant (Lib.fst acc) tm)
         else
-          fallback_array_definition "bag" "Int"
-            (carrier_bag_element_type tm) acc tm NONE
+          defined "bag" "Int" (carrier_bag_element_type tm)
       end
     fun eta_expand_ranked_constant acc applied rator rank rands_count =
       let
@@ -6184,8 +6211,14 @@ local
          | DispatchFailure _ =>
 
     (* cvc5 parses a bag literal as a lambda, but retransmission must retain
-       the Bag operation rather than send that lambda to Array consumers. *)
-    (if carrier_is_parsed_bag_literal tm then translate_parsed_bag_literal acc
+       the Bag operation rather than send that lambda to Array consumers.
+       cvc5's Array backend gives a literal an Array sort only where it is
+       a marked bag; elsewhere, as the element of a nested bag or the
+       argument of an uninterpreted function, it stays a function. *)
+    (if carrier_is_parsed_bag_literal tm andalso
+        (!(current_bag_backend ()) <> CVC5ArrayBag orelse
+         carrier_is_marked_bag_term tm)
+     then translate_parsed_bag_literal acc
      else
        case regime of
          FirstOrder => raise ERR "translate_term" "not first-order"
@@ -8626,12 +8659,27 @@ local
      terms in the goal. Since the resulting list of theorems might require more
      theorems to be added (for the SMT solvers to properly solve the goal), this
      function calls itself recursively until no new theorems are needed anymore. *)
+  fun constants_outside_literals terms =
+    let
+      val consts = ref Term.empty_tmset
+      fun numeric_literal tm =
+        intSyntax.is_int_literal tm orelse realSyntax.is_real_literal tm
+      fun collect atom =
+        (if Term.is_const atom then consts := HOLset.add (!consts, atom)
+         else ();
+         false)
+    in
+      List.app
+        (ignore o Library.exists_shared_atom numeric_literal collect) terms;
+      !consts
+    end
+
   fun get_thms preserve_num ([], acc) = HOLset.listItems acc
     | get_thms preserve_num (terms, acc) =
       let
-        (* Create a set of all the constants used in all the provided terms *)
-        val atoms = Term.all_atomsl terms Term.empty_tmset
-        val consts = HOLset.filter Term.is_const atoms
+        (* Create a set of the constants used in the provided terms.  Numeric
+           literals translate natively, so their injections need no laws. *)
+        val consts = constants_outside_literals terms
 
         (* Generate a set of all the theorems we want to add, based on these
            constants *)
@@ -9468,6 +9516,13 @@ end
        which does not have a native SMT Set translation. *)
     (if simp_let then CHECKED_SET_SIMP_TAC preserve_native_bags
        else NATIVE_SET_SIMP_TAC) THEN
+    (* cvc5 never represents a complement natively, and its array encoding
+       defines one by a quantified formula.  Membership needs neither. *)
+    (if preserve_native_bags then
+       Tactic.RULE_ASSUM_TAC (Rewrite.PURE_REWRITE_RULE
+         [pred_setTheory.IN_COMPL]) THEN
+       Rewrite.PURE_REWRITE_TAC [pred_setTheory.IN_COMPL]
+     else ALL_TAC) THEN
     Tactic.RULE_ASSUM_TAC
       (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV)) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV) THEN
@@ -9487,6 +9542,42 @@ end
 
   fun SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS false simp_let
   fun CVC_SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS true simp_let
+
+  (* The oracle tactics trust the solver's verdict, so they can also
+     translate the Int/bit-vector conversions natively, which checked replay
+     cannot.  Convert them before preprocessing, so that no natural number
+     remains for them, and again after it: the num transfer can introduce
+     &w2n. *)
+  fun NATIVE_INT_BV_SIMP_TAC simp_tac =
+    let
+      val conv = simpLib.SIMP_CONV pureSimps.pure_ss
+        [HolSmtTheory.w2i_smt_bv2nat, Conv.GSYM HolSmtTheory.smt_bv2nat_def,
+         Conv.GSYM HolSmtTheory.smt_int2bv_def]
+      val INT_BV_TAC = Tactical.THEN
+        (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
+    in
+      Tactical.THEN (Tactical.THEN (INT_BV_TAC, simp_tac false), INT_BV_TAC)
+    end
+
+  (* An oracle first asks about the goal with these conversions
+     uninterpreted.  That abstraction is often much easier to solve (wide
+     native conversions are not), and its unsat answer holds for the goal.
+     Otherwise it asks again with the conversions translated natively. *)
+  fun with_native_int_bv oracle simp_tac (goal as (asms, concl)) =
+    let
+      val conversions = [wordsSyntax.w2n_tm, integer_wordSyntax.w2i_tm,
+                         integer_wordSyntax.i2w_tm]
+      fun conversion tm = List.exists (Term.same_const tm) conversions
+      fun mentions tm = Option.isSome (Lib.total (HolKernel.find_term
+        (fn t => Term.is_const t andalso conversion t)) tm)
+    in
+      case oracle (simp_tac false) goal of
+        result as SolverSpec.UNSAT _ => result
+      | result =>
+          if List.exists mentions (concl :: asms) then
+            oracle (NATIVE_INT_BV_SIMP_TAC simp_tac) goal
+          else result
+    end
 
   datatype z3_roundtrip_expansion =
       Z3Inverse of Term.term

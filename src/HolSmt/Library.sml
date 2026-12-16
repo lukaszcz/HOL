@@ -1591,6 +1591,13 @@ struct
   fun type_contains_word ty =
     type_contains_pure wordsSyntax.is_word_type ty
 
+  (* Bool and fixed-width word types have finite SMT-LIB domains.  A
+     polymorphic word remains unsupported until its width is instantiated. *)
+  fun finite_element_type ty =
+    Type.compare (ty, Type.bool) = EQUAL orelse
+    (Lib.can wordsSyntax.dest_word_type ty andalso
+     Lib.can fcpSyntax.dest_numeric_type (wordsSyntax.dest_word_type ty))
+
   (* HOL's own :string, i.e. a char list.  Used by the logic-fragment checker
      to keep a parsed char-list string out of the datatype classification; the
      SMT String sort is 'type_contains_string' below. *)

@@ -285,11 +285,11 @@ structure Z3 = struct
     end
 
   (* Z3 (Linux/Unix), SMT-LIB file format, no proofs *)
-  val Z3_SMT_Oracle =
+  fun z3_smt_oracle_with simp_tac =
     mk_Z3_fun "Z3_SMT_Oracle"
       (fn goal =>
         let
-          val (goal, _) = SolverSpec.simplify (SmtLib.Z3_SIMP_TAC false) goal
+          val (goal, _) = SolverSpec.simplify simp_tac goal
           val (_, strings) =
             goal_to_SmtLib_translation_for_version (configured_version ()) goal
         in
@@ -297,6 +297,9 @@ structure Z3 = struct
         end)
       " -smt2 -file:"
       (Lib.K is_sat_file)
+
+  val z3_smt_oracle =
+    SmtLib.with_native_int_bv z3_smt_oracle_with SmtLib.Z3_SIMP_TAC
 
   (* Only Z3 4.x is supported: legacy 2.x/3.x proof support (PROOF_MODE) has
      been removed, and those binaries reject the 4.x command line outright.
@@ -439,9 +442,10 @@ structure Z3 = struct
           end)
 
   (* Keep the ordinary query first. On UNKNOWN, reduce executable regex
-     replacements and ask Z3 for a certificate for the resulting query.
-     SolverSpec.simplify transports its proof to the original HOL goal. *)
-  fun retry_ground_regex_replace goal original =
+     replacements and ask Z3 again about the resulting query: a checked
+     prover's certificate, which SolverSpec.simplify transports to the
+     original HOL goal, or an oracle's verdict. *)
+  fun retry_ground_regex_replace prover goal original =
     let
       fun ground_replace tm =
         SmtStringProve.ground_regex_replace_conv tm
@@ -460,9 +464,10 @@ structure Z3 = struct
       case normalized of
         NONE => original
       | SOME (query, validate) =>
-          case (z3_smt_prover query handle Feedback.HOL_ERR _ => original) of
+          case (prover query handle Feedback.HOL_ERR _ => original) of
             SolverSpec.UNSAT (SOME theorem) =>
               SolverSpec.UNSAT (SOME (validate [theorem]))
+          | result as SolverSpec.UNSAT NONE => result
           | result as SolverSpec.SAT _ =>
               (case SmtSeqProve.ground_seq_regex_satisfiable goal of
                  SOME _ => result
@@ -470,10 +475,14 @@ structure Z3 = struct
           | _ => original
     end
 
-  fun Z3_SMT_Prover goal =
-    case z3_smt_prover goal of
+  fun with_ground_regex_retry prover goal =
+    case prover goal of
       original as SolverSpec.UNKNOWN _ =>
-        retry_ground_regex_replace goal original
+        retry_ground_regex_replace prover goal original
     | result => result
+
+  val Z3_SMT_Oracle = with_ground_regex_retry z3_smt_oracle
+
+  val Z3_SMT_Prover = with_ground_regex_retry z3_smt_prover
 
 end

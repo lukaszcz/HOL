@@ -1686,9 +1686,16 @@ in
       let
         val z = Term.variant (Term.all_varsl [x, n])
           (Term.mk_var ("bag_literal_x", Term.type_of x))
-        val count = boolSyntax.mk_cond
-          (intSyntax.mk_leq (intSyntax.zero_tm, n), intSyntax.mk_Num n,
-           numSyntax.zero_tm)
+        (* A literal multiplicity is clamped here, so that the bag keeps
+           its numeral shape through num-to-int preprocessing. *)
+        val count =
+          if intSyntax.is_int_literal n then
+            numSyntax.mk_numeral (Arbint.toNat (Arbint.max
+              (Arbint.zero, intSyntax.int_of_term n)))
+          else
+            boolSyntax.mk_cond
+              (intSyntax.mk_leq (intSyntax.zero_tm, n), intSyntax.mk_Num n,
+               numSyntax.zero_tm)
       in
         Term.mk_abs (z, boolSyntax.mk_cond
           (boolSyntax.mk_eq (z, x), count, numSyntax.zero_tm))

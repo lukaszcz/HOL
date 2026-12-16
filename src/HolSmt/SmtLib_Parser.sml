@@ -2453,6 +2453,27 @@ local
       ConstructorSort (ty, _) => pred_setSyntax.is_set_type ty
     | _ => false
 
+  (* Z3 reads (Array I1 ... In E) with n > 1 like a lambda binding n
+     variables. *)
+  fun array_surface [index] element = ArraySort (index, element)
+    | array_surface indices element = map_surface indices element
+
+  (* Distinct variables named after [name], one for each type, avoiding
+     [avoid]. *)
+  fun fresh_binders name avoid tys =
+    List.rev (#1 (List.foldl (fn (ty, (vars, avoid)) =>
+      let val var = Term.variant avoid (Term.mk_var (name, ty))
+      in (var :: vars, var :: avoid) end) ([], avoid) tys))
+
+  (* The domains of one binder group and the sort its application yields. *)
+  fun binder_group surface =
+    case surface of
+      MapSort (1, domain, range) => ([domain], range)
+    | MapSort (_, domain, range) =>
+        let val (domains, element) = binder_group range
+        in (domain :: domains, element) end
+    | _ => ([], surface)
+
   fun z3_array_surface true (ArraySort (domain, range)) =
         MapSort (1, domain, range)
     | z3_array_surface true (surface as ConstructorSort (ty, [domain])) =
@@ -2485,34 +2506,6 @@ local
     then raise ERR "typecheck_definition"
       "nested cvc5 Set/Bag sorts are unsupported"
     else ()
-
-  fun finite_cvc5_set_element_type ty =
-    Type.compare (ty, Type.bool) = EQUAL orelse
-    (Lib.can wordsSyntax.dest_word_type ty andalso
-     Lib.can fcpSyntax.dest_numeric_type (wordsSyntax.dest_word_type ty))
-
-  fun finite_cvc5_set_surface surface =
-    case surface of
-      ConstructorSort (ty, _) =>
-        pred_setSyntax.is_set_type ty andalso
-        finite_cvc5_set_element_type (pred_setSyntax.dest_set_type ty)
-    | RigidSort ty =>
-        pred_setSyntax.is_set_type ty andalso
-        finite_cvc5_set_element_type (pred_setSyntax.dest_set_type ty)
-    | _ => false
-
-  fun finite_cvc5_binder_surface surface =
-    let
-      fun finite ty =
-        finite_cvc5_set_element_type ty orelse
-        (pred_setSyntax.is_set_type ty andalso
-         finite_cvc5_set_element_type (pred_setSyntax.dest_set_type ty))
-    in
-      case surface of
-        ConstructorSort (ty, _) => finite ty
-      | RigidSort ty => finite ty
-      | _ => false
-    end
 
   datatype signature_origin =
     DeclaredSymbol | LocalBinding | PlaceholderConstructor
@@ -2667,15 +2660,20 @@ local
       matches left right orelse matches right left
     end
 
-  (* The index/element pair of anything the target dialect treats as an
+  (* The indices and element of anything the target dialect treats as an
      array. *)
-  fun array_index_element (context : typecheck_context) surface =
+  fun array_indices_element (context : typecheck_context) surface =
     let val z3 = #solver context = SOME "Z3" in
       case z3_array_surface z3 surface of
-        ArraySort (index, element) => SOME (index, element)
-      | MapSort (1, domain, range) => if z3 then SOME (domain, range) else NONE
+        ArraySort (index, element) => SOME ([index], element)
+      | group as MapSort _ => if z3 then SOME (binder_group group) else NONE
       | _ => NONE
     end
+
+  fun array_index_element context surface =
+    case array_indices_element context surface of
+      SOME ([index], element) => SOME (index, element)
+    | _ => NONE
 
   fun surface_bindings z3 (expected, actual) =
     let
@@ -3010,6 +3008,43 @@ local
     List.concat
       (List.map (List.rev o typecheck_frame_local_definitions) (List.rev frames))
 
+  (* cvc5's Set sorts contain infinite sets, which set.complement,
+     set.universe and set.comprehension over an infinite element sort
+     construct.  The finiteness of a declared Set symbol is then not
+     without loss of generality.  These are the element types of the Set
+     values a query computes from such a construction, set.map included. *)
+  fun infinite_set_element_types terms =
+    let
+      val types = ref []
+      fun element tm = pred_setSyntax.dest_set_type (Term.type_of tm)
+      fun record tm =
+        let val ty = element tm in
+          if List.exists (fn seen => Type.compare (seen, ty) = EQUAL)
+               (!types)
+          then () else types := ty :: !types
+        end
+      fun construction tm =
+        (pred_setSyntax.is_compl tm orelse pred_setSyntax.is_univ tm orelse
+         pred_setSyntax.is_set_spec tm) andalso
+        not (Library.finite_element_type (element tm))
+      fun visit tm =
+        let
+          val infinite =
+            if Term.is_comb tm then
+              let val (rator, rand) = Term.dest_comb tm
+              in (visit rator orelse visit rand) orelse construction tm end
+            else if Term.is_abs tm then visit (Term.body tm)
+            else construction tm
+        in
+          if infinite andalso pred_setSyntax.is_set_type (Term.type_of tm)
+          then record tm else ();
+          infinite
+        end
+    in
+      List.app (ignore o visit) terms;
+      !types
+    end
+
   fun typechecked_query_snapshots () =
     let
       (* Share the flattened lists between checks. Dictionary changes can
@@ -3020,14 +3055,52 @@ local
           SOME active => active
         | NONE =>
             let
-              val active = (active_typechecked_assertions state,
-                active_typechecked_local_definitions state,
-                active_typechecked_finite_sets state)
+              val assertions = active_typechecked_assertions state
+              val local_definitions =
+                active_typechecked_local_definitions state
+              val active = (assertions, local_definitions,
+                active_typechecked_finite_sets state,
+                Term.FVL (assertions @ local_definitions) Term.empty_varset)
             in previous := SOME active; active end
+      (* A finiteness hypothesis constrains only its own declared symbol,
+         so one about a symbol the query does not mention cannot change
+         its satisfiability.  Leave those out: their transfer would
+         otherwise burden the solver with quantified side conditions. *)
       fun check_sat state assumptions =
         let
-          val (assertions, local_definitions, transfer_hypotheses) =
+          val (assertions, local_definitions, transfer_hypotheses, used) =
             snapshot state
+          val used = Term.FVL assumptions used
+          fun mentioned hypothesis = List.exists
+            (fn var => HOLset.member (used, var)) (Term.free_vars hypothesis)
+          val mentioned_hypotheses =
+            List.filter mentioned transfer_hypotheses
+          fun finite_set hypothesis =
+            let
+              val (_, body) = boolSyntax.strip_forall hypothesis
+              val result = Lib.snd (boolSyntax.dest_imp body)
+                handle Feedback.HOL_ERR _ => body
+            in
+              if pred_setSyntax.is_finite result then
+                SOME (pred_setSyntax.dest_set_type
+                  (Term.type_of (pred_setSyntax.dest_finite result)))
+              else NONE
+            end
+          val transfer_hypotheses =
+            if List.all (not o isSome o finite_set) mentioned_hypotheses
+            then mentioned_hypotheses
+            else
+              let
+                val infinite = infinite_set_element_types
+                  (assumptions @ assertions @ local_definitions)
+                fun kept hypothesis =
+                  case finite_set hypothesis of
+                    SOME ty => not (List.exists
+                      (fn other => Type.compare (other, ty) = EQUAL) infinite)
+                  | NONE => true
+              in
+                List.filter kept mentioned_hypotheses
+              end
         in
           QueryCheckSat {
             assumptions = assumptions,
@@ -3361,6 +3434,20 @@ local
           if located_string_node head = "->" then
             function_sort (loc_of sort_ast) args
           else if located_string_node head = "Array" andalso
+                  List.length args > 2 andalso #solver context = SOME "Z3"
+          then
+            (* Z3's (Array I1 ... In E) is the curried I1 -> ... -> In -> E,
+               i.e. (Array I1 (... (Array In E))) as a HOL type. *)
+            let val (indices, element) = Lib.front_last (arg_sorts args)
+            in
+              List.foldr (fn (index, element) =>
+                t_with_args tydict "Array" [] [index, element])
+                element indices
+              handle Feedback.HOL_ERR holerr =>
+                type_error "typecheck_sort" context (loc_of sort_ast) NONE
+                  NONE (Feedback.message_of holerr)
+            end
+          else if located_string_node head = "Array" andalso
                   List.length args <> 2 then
             array_sort_arity (loc_of sort_ast) (List.length args)
           else
@@ -3442,11 +3529,10 @@ local
                   let val (domains, range) =
                     Lib.front_last (surfaces checked args)
                   in map_surface domains range end
-                else if name = "Array" andalso List.length args = 2 then
-                  (case surfaces checked args of
-                     [index, element] => ArraySort (index, element)
-                   | _ => raise ERR "surface_sort_of_ast"
-                       "impossible Array arity")
+                else if name = "Array" andalso List.length args >= 2 then
+                  let val (indices, element) =
+                    Lib.front_last (surfaces checked args)
+                  in array_surface indices element end
                 else
                   case Redblackmap.peek (!(surface_aliases ()), name) of
                     SOME (params, body) =>
@@ -3727,19 +3813,60 @@ local
           ("ArraysEx " ^ symbol ^ " arity mismatch: expected " ^
            Int.toString expected ^ " arguments, actual argument count " ^
            Int.toString actual)
-      fun grouped_selection () =
-        case (builtin, args) of
-          ("select", array :: supplied) =>
-            (case z3_array_surface (#solver context = SOME "Z3")
-                (checked_surface_sort array) of
-               MapSort (rank, _, _) =>
-                 if #solver context <> SOME "Z3" orelse rank = 1 then NONE
-                 else if List.length supplied = rank then
-                   SOME (apply_checked_args GroupedSelect fn_name
-                     context loc "ArraysEx select" array supplied)
-                 else arity_mismatch "select" (rank + 1) (List.length args)
-             | _ => NONE)
-        | _ => NONE
+      fun unresolved holerr =
+        type_error fn_name context loc NONE NONE
+          ("could not resolve symbol '" ^ name ^ "' for actual sorts " ^
+           sort_list_to_string (List.map checked_sort args) ^ ": " ^
+           Feedback.message_of holerr)
+      (* Z3 updates a multi-index array one curried index at a time:
+         (store a i j v) is (store a i (store (select a i) j v)). *)
+      fun grouped_store array supplied =
+        let
+          val surface = checked_surface_sort array
+          val (index_surfaces, element) = binder_group surface
+          val expected = index_surfaces @ [element]
+          val _ =
+            if ListPair.allEq (fn (expected, actual) =>
+                 surface_sort_compatible context expected
+                   (checked_surface_sort actual)) (expected, supplied)
+            then ()
+            else type_error fn_name context loc NONE NONE
+              "ArraysEx store surface sort mismatch"
+          val (indices, value) = Lib.front_last
+            (coerce_args_to_expected (List.map surface_sort_type expected)
+               (List.map checked_term supplied))
+          fun update _ [] = value
+            | update selected (index :: rest) =
+                read_builtin tmdict name [] [selected, index,
+                  update (Term.mk_comb (selected, index)) rest]
+        in
+          checked_term_with_surface_sort surface
+            (update (checked_term array) indices)
+          handle SmtLib_Theories.ParseDecline (Feedback.HOL_ERR holerr) =>
+            unresolved holerr
+        end
+      (* A Z3 binder group of rank n takes all n indices at once. *)
+      fun grouped_access () =
+        case args of
+          array :: supplied =>
+            let val value_count = if builtin = "store" then 1 else 0 in
+              if builtin <> "select" andalso builtin <> "store" then NONE
+              else
+                case z3_array_surface (#solver context = SOME "Z3")
+                    (checked_surface_sort array) of
+                  MapSort (rank, _, _) =>
+                    if #solver context <> SOME "Z3" orelse rank = 1 then NONE
+                    else if List.length supplied <> rank + value_count then
+                      arity_mismatch builtin (rank + value_count + 1)
+                        (List.length args)
+                    else if builtin = "store" then
+                      SOME (grouped_store array supplied)
+                    else
+                      SOME (apply_checked_args GroupedSelect fn_name
+                        context loc "ArraysEx select" array supplied)
+                | _ => NONE
+            end
+        | [] => NONE
       fun array_dom_rng symbol array_sort =
         SOME (Type.dom_rng array_sort)
         handle Feedback.HOL_ERR _ =>
@@ -3991,12 +4118,6 @@ local
               if dialect_sorts_equivalent then_sort else_sort then ()
               else type_error fn_name context loc NONE NONE
                 "ite branch surface sort mismatch"
-          | ("set.complement", [set_surface]) =>
-              if #solver context = SOME "cvc5" andalso
-                 not (finite_cvc5_set_surface set_surface) then
-                type_error fn_name context loc NONE NONE
-                  "cvc5 set.complement requires a finite element sort"
-              else ()
           | _ => ())
         end
       fun collection_result_surface element_surface sort =
@@ -4081,15 +4202,10 @@ local
       if List.null indices andalso name = "@bbterm" then
         let
           val arg_terms = List.map checked_term args
-          val arg_sorts = List.map checked_sort args
           val t =
             read_builtin tmdict name [] arg_terms
             handle SmtLib_Theories.ParseDecline
-                (Feedback.HOL_ERR holerr) =>
-              type_error fn_name context loc NONE NONE
-                ("could not resolve symbol '" ^ name ^ "' for actual sorts " ^
-                 sort_list_to_string arg_sorts ^ ": " ^
-                 Feedback.message_of holerr)
+                (Feedback.HOL_ERR holerr) => unresolved holerr
         in
           checked_term_of t
         end
@@ -4098,7 +4214,7 @@ local
            SOME signatures =>
              apply_user_signature fn_name context loc name args signatures
          | NONE =>
-             case grouped_selection () of
+             case grouped_access () of
                SOME result => result
              | NONE =>
              let
@@ -4107,12 +4223,12 @@ local
                val _ = check_array_builtin arg_sorts
                val _ = check_surface_builtin ()
                val sequence_result = sequence_callback_result ()
-               (* Z3 also lexes a leading minus as part of a numeric atom.
-                  Use the logic's ordinary numeral and unary-minus overloads
-                  so signed literals have the same sort as their magnitudes. *)
+               (* Z3 and cvc5 also lex a leading minus as part of a numeric
+                  atom.  Use the logic's ordinary numeral and unary-minus
+                  overloads so signed literals have the same sort as their
+                  magnitudes. *)
                fun parse_builtin () =
-                 if #solver context <> SOME "cvc5" andalso
-                    List.null arg_terms andalso String.size name > 1 andalso
+                 if List.null arg_terms andalso String.size name > 1 andalso
                     String.sub (name, 0) = #"-" andalso
                     Char.isDigit (String.sub (name, 1)) then
                    let val magnitude = String.extract (name, 1, NONE) in
@@ -4158,11 +4274,7 @@ local
                         read_builtin tmdict name [] arg_terms
                   | _ => parse_builtin ())
                  handle SmtLib_Theories.ParseDecline
-                     (Feedback.HOL_ERR holerr) =>
-                   type_error fn_name context loc NONE NONE
-                     ("could not resolve symbol '" ^ name ^
-                      "' for actual sorts " ^ sort_list_to_string arg_sorts ^
-                      ": " ^ Feedback.message_of holerr)
+                     (Feedback.HOL_ERR holerr) => unresolved holerr
              in
                let
                  val result_sort = Term.type_of t
@@ -4170,21 +4282,8 @@ local
                    case sequence_result of
                      SOME surface => surface result_sort
                    | NONE => result_surface_sort result_sort
-                 fun finite_binder surface =
-                   case surface of
-                     MapSort (_, domain, range) =>
-                       finite_cvc5_binder_surface domain andalso
-                       (case range of
-                          MapSort _ => finite_binder range
-                        | _ => true)
-                   | _ => false
                in
-                 if builtin = "set.comprehension" andalso
-                    #solver context = SOME "cvc5" andalso
-                    not (List.all (finite_binder o checked_surface_sort) args)
-                 then type_error fn_name context loc NONE NONE
-                   "cvc5 set.comprehension requires finite binder sorts"
-                 else CheckedTerm {term = t, sort = result_sort,
+                 CheckedTerm {term = t, sort = result_sort,
                    surface_sort = result_surface}
                end
              end)
@@ -4662,12 +4761,13 @@ local
           fun array_arg term =
             let val value = check term
             in
-              case array_index_element context (checked_surface_sort value) of
-                SOME (index, element) => (index, element, value)
+              case array_indices_element context
+                  (checked_surface_sort value) of
+                SOME (indices, element) => (indices, element, value)
               | NONE => reject (loc_of term) "expects Array operands"
             end
           val arrays = List.map array_arg args
-          val (index, _, _) =
+          val (indices, _, _) =
             case arrays of
               first :: _ => first
             | [] => reject loc "expects at least one Array operand"
@@ -4675,7 +4775,8 @@ local
             same_sort (surface_sort_type left) (surface_sort_type right)
             andalso dialect_sorts_equivalent context left right
           val () =
-            if List.all (fn (other, _, _) => exact (index, other)) arrays
+            if List.all (fn (other, _, _) =>
+                 ListPair.allEq exact (indices, other)) arrays
             then ()
             else reject loc "operand index sorts differ"
           val elements = List.map (fn (_, element, _) => element) arrays
@@ -4696,12 +4797,14 @@ local
               SOME entries => List.map #tm entries
             | NONE => []
           val operands = List.map (checked_term o #3) arrays
-          val x = Term.variant (Term.free_varsl (functions @ operands))
-            (Term.mk_var ("array_map_x", surface_sort_type index))
+          val xs = fresh_binders "array_map_x"
+            (Term.free_varsl (functions @ operands))
+            (List.map surface_sort_type indices)
           val selections =
             List.map (fn (_, _, array) =>
-              select_term context (checked_surface_sort array)
-                (checked_term array, x) Term.mk_comb) arrays
+              List.foldl (fn (x, selected) =>
+                select_term context (checked_surface_sort array)
+                  (selected, x) Term.mk_comb) (checked_term array) xs) arrays
           val selected_sorts = List.map surface_sort_type elements
           fun result_matches actual =
             case rank of
@@ -4766,8 +4869,8 @@ local
                     else reject loc "function result sort does not match rank"
                 in (checked_term result, range) end
         in
-          checked_term_with_surface_sort (ArraySort (index, range))
-            (Term.mk_abs (x, body))
+          checked_term_with_surface_sort (array_surface indices range)
+            (Term.list_mk_abs (xs, body))
         end
 
       fun indexed_or_apply loc syntax_loc name indices outer_args =
@@ -4846,25 +4949,36 @@ local
           (peek_signatures (sigdict, "seq.empty")))
       fun as_const_array_or_set (expected, expected_surface) payload =
         let
-          val _ =
+          (* The number of indices and the element of an Array sort. *)
+          val array =
             case expected_surface of
-              ArraySort _ => ()
-            | surface =>
-                if is_set_surface surface then ()
-                else type_error "typecheck_term" context (loc_of term_ast)
-                  NONE (SOME expected)
-                  "const result must have an Array or Set sort"
-          val (domain, range) = Type.dom_rng expected
+              ArraySort (_, element) => SOME (1, element)
+            | MapSort (rank, _, _) =>
+                if z3 andalso rank > 1 then
+                  SOME (rank, #2 (binder_group expected_surface))
+                else NONE
+            | _ => NONE
+          val _ =
+            if Option.isSome array orelse is_set_surface expected_surface
+            then ()
+            else type_error "typecheck_term" context (loc_of term_ast)
+              NONE (SOME expected)
+              "const result must have an Array or Set sort"
+          val (domains, range) =
+            Portable.funpow (case array of SOME (rank, _) => rank | NONE => 1)
+              (fn (domains, ty) =>
+                let val (domain, range) = Type.dom_rng ty
+                in (domains @ [domain], range) end) ([], expected)
             handle Feedback.HOL_ERR _ =>
               type_error "typecheck_term" context (loc_of term_ast)
                 NONE (SOME expected) "Z3 const result must have Array or Set sort"
           val surface_matches =
-            case expected_surface of
-              ArraySort (_, element) =>
-                #solver context <> SOME "Z3" orelse
+            case array of
+              SOME (_, element) =>
+                not z3 orelse
                 surface_sort_compatible context element
                   (checked_surface_sort payload)
-            | _ => true
+            | NONE => true
           val _ =
             if checked_sort payload = range andalso surface_matches then ()
             else type_error "typecheck_term" context (loc_of term_ast)
@@ -4873,17 +4987,14 @@ local
           val result =
             if is_set_surface expected_surface andalso
                Term.aconv (checked_term payload) boolSyntax.F then
-              pred_setSyntax.mk_empty domain
+              pred_setSyntax.mk_empty (List.hd domains)
             else if is_set_surface expected_surface andalso
                     Term.aconv (checked_term payload) boolSyntax.T then
-              pred_setSyntax.mk_univ domain
+              pred_setSyntax.mk_univ (List.hd domains)
             else
-              let
-                val x = Term.variant (Term.all_varsl [checked_term payload])
-                  (Term.mk_var ("array_const_x", domain))
-              in
-                Term.mk_abs (x, checked_term payload)
-              end
+              Term.list_mk_abs (fresh_binders "array_const_x"
+                (Term.all_varsl [checked_term payload]) domains,
+                checked_term payload)
         in
           checked_term_with_surface_sort expected_surface result
         end
@@ -4899,13 +5010,6 @@ local
               NONE (SOME expected)
               (name ^ " result must have Set sort")
           val element = pred_setSyntax.dest_set_type expected
-          val _ =
-            if name = "set.universe" andalso #solver context = SOME "cvc5" andalso
-               not (finite_cvc5_set_element_type element) then
-              type_error "typecheck_term" context (loc_of term_ast) NONE
-                (SOME expected)
-                "cvc5 set.universe requires a finite element sort"
-            else ()
           val set_tm =
             if name = "set.empty" then pred_setSyntax.mk_empty element
             else pred_setSyntax.mk_univ element
@@ -6101,6 +6205,25 @@ local
         case solver of
           SOME target => SmtLib_Logics.parsedicts_of_solver_logic target logic
         | NONE => SmtLib_Logics.parsedicts_of_any_solver_logic logic
+      (* The solvers start in logic ALL when a script, or the part after a
+         reset, has no set-logic. *)
+      val state =
+        if has_active_typecheck_state state orelse not (isSome solver) then
+          state
+        else
+          case node_of command of
+            CmdSetInfo _ => state
+          | CmdSetOption _ => state
+          | CmdSetLogic _ => state
+          | _ =>
+            let
+              val (tydict, tmdict) =
+                parsedicts_for_solver (dictionary_logic "ALL")
+            in
+              surface_aliases () := empty_surface_aliases;
+              surface_alias_frames () := [];
+              SOME (new_typecheck_state_with_queries "ALL" tydict tmdict [])
+            end
       fun context command =
         let
           val {logic, surface_flags, ...} = dest_typecheck_state command state
@@ -6543,12 +6666,15 @@ local
     typecheck_script_recording_apply (fn _ => ()) options script
 
   (* Checked drivers use the wider dictionary only to report fragment
-     violations. Keep the original failure if the wider check also fails,
-     and avoid repeating datatype elaboration that may have defined names. *)
+     violations: the solver's dialect reads the script under ALL, then the
+     dialect-neutral SMT-LIB 2.7 reading, which also has the standard
+     constructs a dialect omits (HO-Core application in Z3's). Keep the
+     original failure if the wider checks also fail, and avoid repeating
+     datatype elaboration that may have defined names. *)
   fun typecheck_script_for_checked_driver solver script =
     let
-      fun check dict_logic = typecheck_script_with_options
-        {dict_logic = dict_logic, solver = SOME solver,
+      fun check solver dict_logic = typecheck_script_with_options
+        {dict_logic = dict_logic, solver = solver,
          elaborate_datatypes = true} script
       fun restricted_logic [] = false
         | restricted_logic (command :: rest) =
@@ -6558,13 +6684,15 @@ local
                 node_of name <> "ALL" orelse restricted_logic rest
             | _ => restricted_logic rest
     in
-      (check NONE, NONE)
+      (check (SOME solver) NONE, NONE)
       handle primary as Feedback.HOL_ERR holerr =>
         if Feedback.top_structure_of holerr = "SmtLib_Datatypes" orelse
            not (restricted_logic script) then raise primary
         else
-          ((check (SOME "ALL"), SOME holerr)
-           handle Feedback.HOL_ERR _ => raise primary)
+          ((check (SOME solver) (SOME "ALL"), SOME holerr)
+           handle Feedback.HOL_ERR _ =>
+             ((check NONE (SOME "ALL"), SOME holerr)
+              handle Feedback.HOL_ERR _ => raise primary))
     end
 
 in

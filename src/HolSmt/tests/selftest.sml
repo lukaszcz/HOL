@@ -481,6 +481,12 @@ in
     (``smtstring$smtstr_lt
          (smtstring$SmtStr [97; 98]) (smtstring$SmtStr [97; 99])``,
       [thm_Z3p_v4, thm_CVCp]),
+    (* Z3 answers unknown until the ground replacement is evaluated. *)
+    (``smtstring$smtstr_replace_re (smtstring$SmtStr [97; 98; 99])
+         (smtstring$reglan_to_re (smtstring$SmtStr [98]))
+         (smtstring$SmtStr [88]) =
+       smtstring$SmtStr [97; 88; 99]``,
+      [thm_Z3_v4, thm_Z3p_v4]),
 
     (* numerals *)
 
@@ -1637,8 +1643,14 @@ in
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``let x = u in let x = x in let y = v in x /\ y <=> u /\ v``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
+    (* A function-valued let binds a lambda. *)
+    (``(let f = \x:int. x + 1 in f 2) = 3``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* lambda abstractions *)
+
+    (* Equal predicates are equal sets. *)
+    (``(!x. f x = g x) ==> ((\x:bool. f x) = (\x. g x))``, [thm_CVC]),
 
     (``(\x. x) = (\y. y)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
@@ -2057,6 +2069,11 @@ in
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
     (``~ 0w >=+ 0w:word32``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* The oracles translate the Int/bit-vector conversions natively. *)
+    (``w2i (x:word8) = -1 ==> x = 255w``, [thm_Z3, thm_CVC]),
+    (``i2w (i:int) = (x:word8) ==> &w2n x = i % 256``, [thm_Z3, thm_CVC]),
+    (``w2i (x:word8) = 5 ==> x = 6w``, [sat_Z3, sat_CVC]),
 
     (* Entangled naturals retain their arithmetic and coercion laws.
        Check CVC replay explicitly: this goal once failed to replay. *)
@@ -3245,6 +3262,44 @@ val parser_rows = [
    {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = false},
    "(set-logic ALL)(declare-const b (Bag Int))(assert (= b b))",
    Declines ""),
+  (* the solvers' own conventions *)
+  ("cvc5 lexes a signed numeral",
+   {dict_logic = NONE, solver = SOME "cvc5", elaborate_datatypes = false},
+   "(set-logic QF_LIA)(declare-const x Int)(assert (= x -1))",
+   Parses 1),
+  ("Z3 starts in logic ALL without set-logic",
+   {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = false},
+   "(declare-const s (Array Int Bool))(assert (select s 0))\
+   \(assert (> (* 2.5 (to_real 2)) 1.0))",
+   Parses 2),
+  ("cvc5 starts in logic ALL without set-logic",
+   {dict_logic = NONE, solver = SOME "cvc5", elaborate_datatypes = false},
+   "(declare-const s (Set Int))(assert (set.member 0 s))",
+   Parses 1),
+  ("plain parsing needs set-logic", plain,
+   "(declare-const x Int)(assert (= x 0))",
+   Declines "before set-logic"),
+  ("Z3 multi-index arrays",
+   {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = false},
+   "(set-logic ALL)(define-sort A () (Array Int Bool Real))\
+   \(declare-const a A)(declare-const i Int)\
+   \(assert (= (select (store a i true 1) i true) 1.0))\
+   \(assert (= ((as const A) 2.5) (lambda ((x Int) (y Bool)) 2.5)))\
+   \(assert (= (select ((_ map (+ (Real Real) Real)) a a) 0 false) 0.0))",
+   Parses 3),
+  ("Z3 multi-index select takes every index",
+   {dict_logic = NONE, solver = SOME "Z3", elaborate_datatypes = false},
+   "(set-logic ALL)(declare-const a (Array Int Int Int))\
+   \(assert (= (select a 0) a))",
+   Declines "ArraysEx select arity mismatch: expected 3"),
+  ("Array sort with three arguments", plain,
+   "(set-logic QF_AX)(declare-sort I 0)(declare-const bad (Array I I I))",
+   Declines "ArraysEx Array sort arity mismatch"),
+  ("cvc5 complement and universe over an infinite sort",
+   {dict_logic = NONE, solver = SOME "cvc5", elaborate_datatypes = false},
+   "(set-logic ALL)(declare-const s (Set Int))\
+   \(assert (= (set.complement s) (as set.universe (Set Int))))",
+   Parses 1),
   (* datatypes *)
   ("recursive datatype declaration", plain,
    "(set-logic ALL)\
@@ -3373,6 +3428,96 @@ val parser_rows = [
    \(declare-datatype D ((mk (v Int))))(declare-fun v (Bool Bool) Bool)",
    Declines "duplicate declaration")
 ]
+
+(* cvc5 Sets may be infinite.  A query that can construct an infinite set
+   of an element sort gets no finiteness hypotheses for its Set symbols of
+   that sort; the others keep theirs. *)
+val _ = block (fn () =>
+  let
+    fun query text =
+      case #queries (#1 (SmtLib_Parser.typecheck_script_for_checked_driver
+             "cvc5" (SmtLib_Parser.parse_script_string text))) of
+        SmtLib_Parser.QueryCheckSat
+          {assertions, local_definitions, transfer_hypotheses, ...} :: _ =>
+          (transfer_hypotheses,
+           boolSyntax.mk_neg
+             (boolSyntax.list_mk_conj (local_definitions @ assertions)))
+      | _ => die "no check-sat query"
+    fun check (label, text, hypotheses, verdict) =
+      let
+        val _ = testutils.tprint ("cvc5 Set finiteness: " ^ label)
+        val goal = query text
+        val outcome =
+          if not (CVC.is_configured ()) then "unconfigured"
+          else
+            (case CVC.CVC_SMT_Oracle goal of
+               SolverSpec.SAT _ => "sat"
+             | SolverSpec.UNSAT _ => "unsat"
+             | SolverSpec.UNKNOWN _ => "unknown")
+            handle Feedback.HOL_ERR e => Feedback.message_of e
+      in
+        if length (#1 goal) <> hypotheses then
+          die (Int.toString (length (#1 goal)) ^ " hypotheses")
+        else if outcome = "unconfigured" orelse
+                String.isSubstring verdict outcome then testutils.OK ()
+        else die outcome
+      end
+  in
+    List.app check [
+      ("the universe is not finite",
+       "(set-logic ALL)(declare-const cs (Set Int))\
+       \(assert (= cs (as set.universe (Set Int))))(check-sat)",
+       0, "sat"),
+      ("a complement is not finite",
+       "(set-logic ALL)(declare-const cs (Set Int))\
+       \(assert (= cs (set.complement (set.singleton 7))))\
+       \(assert (not (set.member 8 cs)))(check-sat)",
+       0, "unsat"),
+      ("other element sorts stay finite",
+       "(set-logic ALL)(declare-const cs (Set Int))\
+       \(declare-const bs (Set Bool))(declare-const rs (Set Real))\
+       \(assert (= cs (set.complement cs)))(assert (set.member 1.0 rs))\
+       \(assert (= bs (set.complement bs)))(check-sat)",
+       2, "unsat"),
+      ("no cardinality of a set that may be infinite",
+       "(set-logic ALL)(declare-const cs (Set Int))\
+       \(assert (= cs (set.complement (set.singleton 7))))\
+       \(assert (= (set.card cs) 1))(check-sat)",
+       0, "requires a finiteness-entailing cvc5 goal"),
+      ("a declared set keeps its finiteness",
+       "(set-logic ALL)(declare-const cs (Set Int))\
+       \(assert (= (set.card cs) 2))(check-sat)",
+       1, "sat")
+    ]
+  end)
+
+(* The checked drivers report a standard construct that the solver's
+   dialect lacks as a logic fragment violation, not as a parse error. *)
+val _ = block (fn () =>
+  let
+    val _ = testutils.tprint
+      "Z3 driver dialect: HO-Core application outside QF_AUFLIA"
+    val script = SmtLib_Parser.parse_script_string
+      "(set-logic QF_AUFLIA)(declare-const f (-> Int Bool))\
+      \(assert (_ f 0))(check-sat)"
+    val (state, error) =
+      SmtLib_Parser.typecheck_script_for_checked_driver "Z3" script
+    val diagnostic =
+      SmtLib_Logics.fragment_violation_diagnostic (#logic state)
+        (#surface_flags state)
+        (SmtLib_Parser.query_fragment_terms (#queries state))
+  in
+    case (diagnostic, error) of
+      (SOME text, SOME _) =>
+        if String.isSubstring
+             "higher-order construct (apply operator) is outside logic \
+             \fragment QF_AUFLIA" text
+        then testutils.OK ()
+        else die text
+    | (NONE, _) => die "no fragment violation"
+    | (_, NONE) => die "accepted under QF_AUFLIA"
+  end
+  handle Feedback.HOL_ERR e => die (Feedback.message_of e))
 
 val _ = block (fn () =>
   let

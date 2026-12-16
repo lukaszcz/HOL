@@ -1,18 +1,9 @@
-(* Command-line checked Z3_TAC driver for SMT-LIB conformance tests. *)
+(* Command-line Z3 driver for SMT-LIB conformance tests: checked Z3_TAC by
+   default; with --oracle, the verdicts of Z3_ORACLE_TAC's solver call on
+   HolSmt's translation of each check-sat query. *)
 
 fun z3_tac_usage () =
-  "Usage: " ^ CommandLine.name () ^ " <input.smt2> <logic>\n"
-
-fun z3_tac_emit status fields =
-  print (String.concatWith "\n" (status :: fields) ^ "\n")
-
-exception Z3_Tac_Exit of OS.Process.status
-
-(* Do not exit below the snapshot finalizer: OS.Process.exit does not unwind
-   it, and would leave a snapshot behind for every diagnostic. *)
-fun z3_tac_die status fields =
-  (z3_tac_emit status fields;
-   raise Z3_Tac_Exit OS.Process.failure)
+  "Usage: " ^ CommandLine.name () ^ " <input.smt2> <logic> [--oracle]\n"
 
 fun z3_tac_extra_args () =
   case !BuildHeap_CLINE.buildheap_extra_data of
@@ -22,7 +13,25 @@ fun z3_tac_extra_args () =
 fun z3_tac_args () =
   case CommandLine.arguments () of
     args as [_, _] => args
+  | args as [_, _, "--oracle"] => args
   | _ => z3_tac_extra_args ()
+
+val z3_tac_oracle =
+  case z3_tac_args () of [_, _, "--oracle"] => true | _ => false
+
+(* Outcomes are PASS, FAIL, UNSUPPORTED or TIMEOUT. *)
+fun z3_tac_emit outcome fields =
+  print (String.concatWith "\n"
+    ((if z3_tac_oracle then "Z3_ORACLE_" else "Z3_TAC_") ^ outcome ::
+     fields) ^ "\n")
+
+exception Z3_Tac_Exit of OS.Process.status
+
+(* Do not exit below the snapshot finalizer: OS.Process.exit does not unwind
+   it, and would leave a snapshot behind for every diagnostic. *)
+fun z3_tac_die outcome fields =
+  (z3_tac_emit outcome fields;
+   raise Z3_Tac_Exit OS.Process.failure)
 
 (* A build heap has no active theory.  Native SMT datatypes create HOL
    types, so establish an ephemeral theory before a driver elaborates them. *)
@@ -290,7 +299,8 @@ fun z3_tac_script_diagnostic script =
           ["seq.fold_left", "seq.fold_lefti"]
       else NONE
     fun scan [] query_names =
-          z3_tac_script_query_diagnostic (List.rev query_names)
+          if z3_tac_oracle then NONE
+          else z3_tac_script_query_diagnostic (List.rev query_names)
       | scan (command :: rest) query_names =
           (case SmtLib_Parser.node_of command of
              SmtLib_Parser.CmdExit => NONE
@@ -483,6 +493,69 @@ fun z3_tac_checked_result higher_order goal =
     | SolverSpec.UNKNOWN message => Z3_TAC_UNKNOWN message
   end
 
+fun z3_tac_common_fields logic (state : SmtLib_Parser.command_state_snapshot)
+    script =
+  ["logic=" ^ logic,
+   "assertions=" ^ Int.toString (List.length (#assertions state)),
+   "local_definitions=" ^
+     Int.toString (List.length (#local_definitions state)),
+   "queries=" ^ Int.toString (List.length (#queries state)),
+   "z3_version=" ^ Z3.version_string ()] @
+  z3_tac_echo_fields script
+
+(* Queries that report on the result of an earlier check-sat. *)
+fun z3_tac_reports_check_sat query =
+  case query of
+    SmtLib_Parser.QueryCheckSat _ => false
+  | SmtLib_Parser.QueryGetInfo _ => false
+  | SmtLib_Parser.QueryGetOption _ => false
+  | SmtLib_Parser.QueryGetAssertions => false
+  | _ => true
+
+(* --oracle: one Z3_ORACLE_TAC verdict per check-sat query, in order.  The
+   oracle exposes no models, proofs or cores, so the queries that report on
+   a check-sat only need one to precede them. *)
+fun z3_tac_oracle_run logic higher_order
+    (state : SmtLib_Parser.command_state_snapshot) script =
+  let
+    val queries = #queries state
+    fun fail diagnostic =
+      z3_tac_die "FAIL" ["logic=" ^ logic, "diagnostic=" ^ diagnostic]
+    val _ =
+      case List.find (fn SmtLib_Parser.QueryCheckSat _ => true
+                       | query => z3_tac_reports_check_sat query) queries of
+        SOME (SmtLib_Parser.QueryCheckSat _) => ()
+      | SOME query =>
+          fail ("raw SMT-LIB query " ^ z3_tac_query_name query ^
+                " has no preceding check-sat")
+      | NONE => fail "no check-sat query in raw SMT-LIB script"
+    fun verdict (query as SmtLib_Parser.QueryCheckSat _) =
+          let
+            val goal = z3_tac_goal [query] (z3_tac_query_assertions [query])
+              (z3_tac_query_transfer_hypotheses [query])
+            val goal =
+              if higher_order then Lib.fst (z3_tac_ho_preprocess goal)
+              else goal
+          in
+            SOME (Z3.Z3_SMT_Oracle goal)
+          end
+      | verdict _ = NONE
+    val verdicts = List.mapPartial verdict queries
+    fun result (SolverSpec.SAT _) = "result=sat"
+      | result (SolverSpec.UNSAT _) = "result=unsat"
+      | result (SolverSpec.UNKNOWN _) = "result=unknown"
+    val fields =
+      z3_tac_common_fields logic state script @ List.map result verdicts
+  in
+    case List.find (fn SolverSpec.UNKNOWN _ => true | _ => false) verdicts of
+      SOME (SolverSpec.UNKNOWN message) =>
+        z3_tac_die "UNSUPPORTED"
+          (fields @
+           ["diagnostic=Z3 oracle returned unknown" ^
+            (case message of NONE => "" | SOME text => ": " ^ text)])
+    | _ => z3_tac_emit "PASS" fields
+  end
+
 fun z3_tac_ok_snapshot text expected_logic =
 let
   val _ = HOLFlags.set_flag (Library.trace_flag, 0)
@@ -491,7 +564,7 @@ let
   val _ =
     case script_diagnostic of
       SOME diagnostic =>
-        z3_tac_die "Z3_TAC_UNSUPPORTED"
+        z3_tac_die "UNSUPPORTED"
           ["logic=" ^ expected_logic,
            "diagnostic=" ^ diagnostic]
     | NONE => ()
@@ -509,21 +582,23 @@ let
       (#surface_flags state) (z3_tac_query_fragment_terms queries)
 in
   if observed_logic <> expected_logic then
-    z3_tac_die "Z3_TAC_FAIL"
+    z3_tac_die "FAIL"
       ["logic=" ^ expected_logic,
        "diagnostic=set-logic " ^ observed_logic ^
        " does not match requested logic " ^ expected_logic]
   else if Option.isSome fragment_diagnostic then
-    z3_tac_die "Z3_TAC_FAIL"
+    z3_tac_die "FAIL"
       ["logic=" ^ observed_logic,
-       "diagnostic=checked mode must reject logic fragment violations before reconstruction: " ^
-         valOf fragment_diagnostic]
+       "diagnostic=logic fragment violations are rejected before " ^
+         "the solver runs: " ^ valOf fragment_diagnostic]
   else if Option.isSome scoped_parse_error then
     raise Feedback.HOL_ERR (valOf scoped_parse_error)
+  else if z3_tac_oracle then
+    z3_tac_oracle_run observed_logic higher_order state script
   else
     case z3_tac_query_diagnostic queries of
       SOME diagnostic =>
-        z3_tac_die "Z3_TAC_UNSUPPORTED"
+        z3_tac_die "UNSUPPORTED"
           ["logic=" ^ observed_logic,
            "diagnostic=" ^ diagnostic,
            "queries=" ^ Int.toString (List.length queries)]
@@ -541,30 +616,25 @@ in
             (raw_observation, z3_tac_checked_result higher_order goal)
           end
           handle Z3_Tac_Raw_Timeout =>
-            z3_tac_die "Z3_TAC_TIMEOUT"
+            z3_tac_die "TIMEOUT"
               ["logic=" ^ observed_logic,
                "diagnostic=raw Z3 invocation exceeded wall timeout"]
         val common_fields =
-          ["logic=" ^ observed_logic,
-           "assertions=" ^ Int.toString (List.length (#assertions state)),
-           "local_definitions=" ^ Int.toString (List.length (#local_definitions state)),
-           "queries=" ^ Int.toString (List.length queries),
-           "z3_version=" ^ Z3.version_string ()] @
+          z3_tac_common_fields observed_logic state script @
           (case raw_observation of
              Z3_Tac_Raw_Result _ => []
-           | Z3_Tac_Raw_Unavailable => ["raw_result=unavailable"]) @
-          z3_tac_echo_fields script
+           | Z3_Tac_Raw_Unavailable => ["raw_result=unavailable"])
         (* A pass reports the same payload whether or not the raw Z3
            observation was available; only 'common_fields' records that. *)
         fun pass_unsat thm =
-          z3_tac_emit "Z3_TAC_PASS"
+          z3_tac_emit "PASS"
             (common_fields @
              ["result=unsat",
               "theorem=" ^ Library.thm_to_string thm] @
              z3_tac_unsat_response_fields thm queries assumptions
                (#named_assertions state))
         fun pass_sat () =
-          z3_tac_emit "Z3_TAC_PASS" (common_fields @ ["result=sat"])
+          z3_tac_emit "PASS" (common_fields @ ["result=sat"])
       in
         case (raw_observation, result) of
           (Z3_Tac_Raw_Result (SolverSpec.UNSAT _), Z3_TAC_UNSAT thm) =>
@@ -580,52 +650,52 @@ in
                     (SmtSeqProve.ground_seq_regex_satisfiable goal)
                 | _ => false)
             then pass_sat ()
-            else z3_tac_die "Z3_TAC_UNSUPPORTED"
+            else z3_tac_die "UNSUPPORTED"
               (common_fields @
                ["expected=unknown",
                 "diagnostic=raw Z3 result is UNKNOWN" ^
                 (case message of NONE => "" | SOME text => ": " ^ text)])
         | (Z3_Tac_Raw_Unavailable, Z3_TAC_UNKNOWN NONE) =>
-            z3_tac_die "Z3_TAC_UNSUPPORTED"
+            z3_tac_die "UNSUPPORTED"
               (common_fields @
                ["result=unknown",
                 "diagnostic=checked lowering produced UNKNOWN"])
         | (Z3_Tac_Raw_Unavailable, Z3_TAC_UNKNOWN (SOME message)) =>
-            z3_tac_die "Z3_TAC_UNSUPPORTED"
+            z3_tac_die "UNSUPPORTED"
               (common_fields @
                ["result=unknown",
                 "diagnostic=checked lowering produced UNKNOWN: " ^ message])
         | (Z3_Tac_Raw_Result (SolverSpec.UNSAT _), Z3_TAC_SAT) =>
-            z3_tac_die "Z3_TAC_FAIL"
+            z3_tac_die "FAIL"
               (common_fields @
                ["expected=unsat", "result=sat",
                 "diagnostic=translated query lost native Z3 unsatisfiability"])
         | (Z3_Tac_Raw_Result (SolverSpec.SAT _), Z3_TAC_UNSAT _) =>
-            z3_tac_die "Z3_TAC_FAIL"
+            z3_tac_die "FAIL"
               (common_fields @
                ["expected=sat", "result=unsat",
                 "diagnostic=translated query changed the native Z3 result"])
         | (Z3_Tac_Raw_Result (SolverSpec.UNSAT _),
              Z3_TAC_UNKNOWN NONE) =>
-            z3_tac_die "Z3_TAC_UNSUPPORTED"
+            z3_tac_die "UNSUPPORTED"
               (common_fields @
                ["expected=unsat", "result=unknown",
                 "diagnostic=UNSAT result has no HOL theorem to reconstruct"])
         | (Z3_Tac_Raw_Result (SolverSpec.UNSAT _),
              Z3_TAC_UNKNOWN (SOME message)) =>
-            z3_tac_die "Z3_TAC_UNSUPPORTED"
+            z3_tac_die "UNSUPPORTED"
               (common_fields @
                ["expected=unsat", "result=unknown",
                 "diagnostic=UNSAT result has no HOL theorem to reconstruct: " ^
                   message])
         | (Z3_Tac_Raw_Result (SolverSpec.SAT _), Z3_TAC_UNKNOWN NONE) =>
-            z3_tac_die "Z3_TAC_UNSUPPORTED"
+            z3_tac_die "UNSUPPORTED"
               (common_fields @
                ["expected=sat", "result=unknown",
                 "diagnostic=SAT result was not reproduced"])
         | (Z3_Tac_Raw_Result (SolverSpec.SAT _),
              Z3_TAC_UNKNOWN (SOME message)) =>
-            z3_tac_die "Z3_TAC_UNSUPPORTED"
+            z3_tac_die "UNSUPPORTED"
               (common_fields @
                ["expected=sat", "result=unknown",
                 "diagnostic=SAT result was not reproduced: " ^ message])
@@ -633,16 +703,16 @@ in
 end
 handle Z3_Tac_Exit status => raise Z3_Tac_Exit status
      | Feedback.HOL_ERR holerr =>
-  z3_tac_die "Z3_TAC_FAIL"
+  z3_tac_die "FAIL"
     ["logic=" ^ expected_logic,
      "diagnostic=" ^ Feedback.message_of holerr]
      | IO.Io {name, function, cause} =>
-  z3_tac_die "Z3_TAC_FAIL"
+  z3_tac_die "FAIL"
     ["logic=" ^ expected_logic,
      "diagnostic=I/O error in " ^ function ^ " for " ^ name ^
      ": " ^ General.exnMessage cause]
      | exn =>
-  z3_tac_die "Z3_TAC_FAIL"
+  z3_tac_die "FAIL"
     ["logic=" ^ expected_logic,
      "diagnostic=" ^ General.exnMessage exn]
 
@@ -653,5 +723,6 @@ fun z3_tac_ok path expected_logic =
 val () =
   (case z3_tac_args () of
      [path, logic] => z3_tac_ok path logic
-   | _ => z3_tac_die "Z3_TAC_FAIL" ["diagnostic=" ^ z3_tac_usage ()])
+   | [path, logic, "--oracle"] => z3_tac_ok path logic
+   | _ => z3_tac_die "FAIL" ["diagnostic=" ^ z3_tac_usage ()])
   handle Z3_Tac_Exit status => OS.Process.exit status

@@ -114,13 +114,23 @@ structure CVC = struct
 
   fun with_timeout_option cmd_stem = timeout_option () ^ cmd_stem
 
-  fun mk_CVC_fun name pre cmd_stem post goal =
+  fun mk_CVC_fun name pre command_stem post goal =
     case configured_executable () of
       SOME file =>
-        SolverSpec.make_solver pre (file ^ with_timeout_option cmd_stem) post
+        SolverSpec.make_solver_with_capture_and_command NONE pre
+          (fn data => file ^ with_timeout_option (command_stem data)) post
           goal
     | NONE =>
       raise Feedback.mk_HOL_ERR "CVC" name error_msg
+
+  (* cvc5 accepts constant arrays only with --arrays-exp, but that option
+     also makes it answer unknown where its set and bag cardinality solver
+     would otherwise answer sat.  Pass it only to queries that need it. *)
+  fun arrays_exp strings =
+    List.exists (String.isSubstring "(as const (Array") strings
+
+  fun arrays_exp_option arrays_exp =
+    if arrays_exp then "--arrays-exp " else ""
 
   fun copy_file source target =
     SolverSpec.with_input_file source (fn input =>
@@ -205,21 +215,25 @@ structure CVC = struct
     cvc_translation true goal
 
   (* cvc5, SMT-LIB file format, no proofs *)
-  val CVC_SMT_Oracle =
+  fun cvc_smt_oracle_with simp_tac =
     mk_CVC_fun "CVC_SMT_Oracle"
       (fn goal =>
         let
-          val (goal, _) = SolverSpec.simplify (SmtLib.CVC_SIMP_TAC false) goal
+          val (goal, _) = SolverSpec.simplify simp_tac goal
           val (_, strings) = goal_to_SmtLib_translation goal
         in
-          ((), strings)
+          (arrays_exp strings, strings)
         end)
       (* Some options were added due to:
          https://github.com/cvc5/cvc5/issues/10293 *)
-      (" --quiet --macros-quant --macros-quant-mode=all " ^
-       "--fp-exp --sets-exp " ^
-       "--arrays-exp --lang smt ")
+      (fn arrays_exp =>
+        " --quiet --macros-quant --macros-quant-mode=all " ^
+        "--fp-exp --sets-exp " ^ arrays_exp_option arrays_exp ^
+        "--lang smt ")
       (Lib.K is_sat_file)
+
+  val CVC_SMT_Oracle =
+    SmtLib.with_native_int_bv cvc_smt_oracle_with SmtLib.CVC_SIMP_TAC
 
   fun proof_pre goal =
     let
@@ -235,11 +249,9 @@ structure CVC = struct
       val (translation, strings) =
         goal_to_SmtLib_with_get_proof_translation goal
       val goal = SmtLib.sent_goal translation goal
-      val arrays_exp = List.exists
-        (fn text => String.isSubstring "(as const (Array" text) strings
     in
       (((goal, validation, finite_hyps),
-        (translation, arrays_exp)), strings)
+        (translation, arrays_exp strings)), strings)
     end
 
   (* CPC replay calls Metis and Grobner internally.  Their default interactive
@@ -327,8 +339,7 @@ structure CVC = struct
     "--proof-granularity=dsl-rewrite --fp-exp --sets-exp --lang smt "
 
   fun cpc_command (_, (_, arrays_exp)) =
-    cpc_proof_cmd ^
-    (if arrays_exp then "--arrays-exp " else "")
+    cpc_proof_cmd ^ arrays_exp_option arrays_exp
 
   val CVC_SMT_CPC_Prover =
     mk_CVC_CPC_fun "CVC_SMT_CPC_Prover" proof_pre cpc_command
