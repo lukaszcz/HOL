@@ -1532,7 +1532,7 @@ local
     else if same_head pred_setSyntax.subset_tm then
       SmtLib_CollectionMarkers.Inclusion
     else if is_empty tm orelse is_univ tm then
-      SmtLib_CollectionMarkers.Empty
+      SmtLib_CollectionMarkers.Literal
     else if same_head boolSyntax.equality then
       SmtLib_CollectionMarkers.Equality {seed = true}
     else if same_head combinSyntax.update_tm then
@@ -1611,41 +1611,34 @@ local
     term_literal_recognizers
   val is_parsed_bag_literal = #is_parsed_bag_literal term_literal_recognizers
 
-  fun classify_bag_marker_with same_head seed_equality tm =
-    if same_head bag_in_tm then
-      SmtLib_CollectionMarkers.Membership
-    else if same_head bagSyntax.BAG_CARD_tm orelse
-            same_head finite_bag_tm then
-      SmtLib_CollectionMarkers.UnaryObservation
-    else if same_head bagSyntax.BAG_INSERT_tm then
-      SmtLib_CollectionMarkers.Insert
-    else if same_head bagSyntax.BAG_UNION_tm orelse
-            same_head bagSyntax.BAG_DIFF_tm orelse
-            same_head bag_merge_tm orelse same_head bag_inter_tm
-    then SmtLib_CollectionMarkers.BinaryConstruction
-    else if same_head bagSyntax.SUB_BAG_tm then
-      SmtLib_CollectionMarkers.Inclusion
-    else if bagSyntax.is_empty tm then
-      SmtLib_CollectionMarkers.Empty
-    else if same_head boolSyntax.equality then
-      SmtLib_CollectionMarkers.Equality {seed = seed_equality tm}
-    else if same_head combinSyntax.update_tm then
-      SmtLib_CollectionMarkers.Update
-    else SmtLib_CollectionMarkers.Other
+  fun classify_bag_marker dialect (tm, rator) =
+    let val same_head = same_const rator in
+      if same_head bag_in_tm then
+        SmtLib_CollectionMarkers.Membership
+      else if same_head bagSyntax.BAG_CARD_tm orelse
+              same_head finite_bag_tm then
+        SmtLib_CollectionMarkers.UnaryObservation
+      else if same_head bagSyntax.BAG_INSERT_tm then
+        SmtLib_CollectionMarkers.Insert
+      else if same_head bagSyntax.BAG_UNION_tm orelse
+              same_head bagSyntax.BAG_DIFF_tm orelse
+              same_head bag_merge_tm orelse same_head bag_inter_tm
+      then SmtLib_CollectionMarkers.BinaryConstruction
+      else if same_head bagSyntax.SUB_BAG_tm then
+        SmtLib_CollectionMarkers.Inclusion
+      (* Z3 emits parsed bag literals as arrays with an Int range. *)
+      else if bagSyntax.is_empty tm orelse
+              (dialect = Z3LambdaArray andalso Term.is_abs tm andalso
+               is_parsed_bag_literal tm) then
+        SmtLib_CollectionMarkers.Literal
+      else if same_head boolSyntax.equality then
+        SmtLib_CollectionMarkers.Equality {seed = (dialect = Standard27)}
+      else if same_head combinSyntax.update_tm then
+        SmtLib_CollectionMarkers.Update
+      else SmtLib_CollectionMarkers.Other
+    end
 
-  fun classify_bag_marker seed_equalities (tm, rator) =
-    let
-      (* Z3's bag arrays have an Int range. Ordinary function equality
-         propagates bag evidence but cannot establish that range on its own. *)
-      fun literal t = Term.is_abs t andalso is_parsed_bag_literal t
-      fun seed_equality eq =
-        seed_equalities orelse
-        (case Lib.total boolSyntax.dest_eq eq of
-           SOME (left, right) => literal left orelse literal right
-         | NONE => false)
-    in classify_bag_marker_with (same_const rator) seed_equality tm end
-
-  fun bag_marker_operations seed_equalities :
+  fun bag_marker_operations dialect :
       Term.term SmtLib_CollectionMarkers.operations =
     {strip_comb = boolSyntax.strip_comb,
      dest_abs = Term.dest_abs,
@@ -1655,12 +1648,12 @@ local
      add = add_bag_term,
      member = mem_aconv,
      is_collection_type = is_bag_type,
-     classify = classify_bag_marker seed_equalities}
+     classify = classify_bag_marker dialect}
   fun collect_bag_markers operations =
     SmtLib_CollectionMarkers.collect operations
       {propagate_bindings = false, visit_prefix = true}
   val collect_native_bag_terms =
-    collect_bag_markers (bag_marker_operations true)
+    collect_bag_markers (bag_marker_operations Standard27)
 
   (* Native cvc5 bags emit every bag literal as a Bag, wherever it occurs. *)
   fun is_marked_bag_term tm =
@@ -2154,7 +2147,7 @@ local
 
   fun query_subterms roots = List.concat (List.map Library.subterms roots)
 
-  fun query_collection_closure seed_bag_equalities roots inventory =
+  fun query_collection_closure dialect roots inventory =
     let
       val closure : Term.term SmtLib_CollectionMarkers.closure_operations =
         {compare=Term.compare,share_symbol=collection_symbol,
@@ -2166,7 +2159,7 @@ local
             operations closure (fn Feedback.HOL_ERR _ => true | _ => false)
             (Susp.force inventory) seeds
       val sets = close set_marker_operations collect_native_set_terms
-      val bag_ops = bag_marker_operations seed_bag_equalities
+      val bag_ops = bag_marker_operations dialect
       val bags = close bag_ops (collect_bag_markers bag_ops)
     in (sets,bags) end
 
@@ -7020,7 +7013,7 @@ local
     val _ = emitted_datatypes () := []
     val roots = t :: original_ts
     val ((set_terms,set_parameters),(bag_terms,bag_parameters)) =
-      query_collection_closure (dialect = Standard27) roots inventory
+      query_collection_closure dialect roots inventory
     val marked_sets = Redblackset.addList (empty_marked_terms, set_terms)
     val marked_bags = Redblackset.addList (empty_marked_terms, bag_terms)
     (* Num retains its HOL-num sort in opaque positions, including beneath

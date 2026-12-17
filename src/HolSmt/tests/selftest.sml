@@ -2690,6 +2690,9 @@ val proved_goals = [
      ``(s:num -> bool) (b:num)``], ``(t:num -> bool) (b:num)``)),
   ([z3], ([concl (INST_TYPE [alpha |-> ``:num -> num``]
                   numeralTheory.bit_initiality)], ``(x:int) < x + 1``)),
+  ([z3], ([``(\i:int. Num (h i)) =
+      (if p then (\i. if i = k then (1:num) else 0)
+       else (\i. if i = j then 1 else 0))``], ``(x:int) < x + 1``)),
   (* Datatypes in function domains, nested and recursive datatypes. *)
   ([z3, cvc], ([``(f:smt_keyed_store -> int) x < f y``],
      ``(x:smt_keyed_store) <> y``)),
