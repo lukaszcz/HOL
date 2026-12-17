@@ -3073,11 +3073,32 @@ local
     List.concat
       (List.map (List.rev o typecheck_frame_local_definitions) (List.rev frames))
 
-  (* Once a comprehension can make a sort infinite, references to that
-     sort carry the same evidence through aliases and applications. *)
+  (* Propagate evidence of possible infiniteness through aliases and
+     applications until all affected element types are known. *)
   fun infinite_set_element_types terms =
     let
       val types = ref (Redblackset.empty Type.compare)
+      fun note_universal_membership tm =
+        if not (boolSyntax.is_forall tm) then ()
+        else
+          let
+            val (vars, body) = boolSyntax.strip_forall tm
+            val unbounded = List.filter
+              (not o Library.finite_element_type o Term.type_of) vars
+            fun note conjunct =
+              case Lib.total pred_setSyntax.dest_in conjunct of
+                SOME (member, _) =>
+                  let val element = Term.type_of member in
+                    if not (Library.finite_element_type element) andalso
+                       List.exists (fn v => Term.free_in v member) unbounded
+                    then types := Redblackset.add (!types, element)
+                    else ()
+                  end
+              | NONE => ()
+          in
+            if null unbounded then ()
+            else List.app note (boolSyntax.strip_conj body)
+          end
       (* Comprehension binds witnesses in GSPEC. The GSPEC used by
          set.filter has a conjunction at the top of its predicate. *)
       fun comprehension tm =
@@ -3092,6 +3113,7 @@ local
           fun visit tm = SmtPointerTable.remember seen inspect tm
           and inspect tm =
             let
+              val () = note_universal_membership tm
               val from_children =
                 if Term.is_comb tm then
                   let
@@ -6331,7 +6353,20 @@ local
     let
       fun parsedicts_for_solver logic =
         case solver of
-          SOME target => SmtLib_Logics.parsedicts_of_solver_logic target logic
+          SOME "cvc5" =>
+            let
+              val (tydict, tmdict) =
+                SmtLib_Logics.parsedicts_of_solver_logic "cvc5" logic
+              val symbol = "set.comprehension"
+              val tmdict =
+                case Redblackmap.peek (tmdict, symbol) of
+                  SOME _ => Redblackmap.insert (tmdict, symbol,
+                    [SmtLib_Theories.CVC5_Set.script_comprehension])
+                | NONE => tmdict
+            in
+              (tydict, tmdict)
+            end
+        | SOME target => SmtLib_Logics.parsedicts_of_solver_logic target logic
         | NONE => SmtLib_Logics.parsedicts_of_any_solver_logic logic
       (* The solvers start in logic ALL when a script, or the part after a
          reset, has no set-logic. *)

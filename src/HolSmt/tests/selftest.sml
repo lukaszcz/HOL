@@ -3623,6 +3623,31 @@ val _ = block (fn () =>
     val () = if null hypotheses andalso not (has_finite assertion)
       then testutils.OK () else die "unexpected finiteness constraint"
 
+    val () = testutils.tprint "cvc5 Set script: universal membership"
+    val () = List.app (fn text =>
+      let val (hypotheses, _) = query text in
+        if null hypotheses then () else die "unexpected finiteness assumption"
+      end)
+      ["(set-logic ALL)\
+       \(assert (forall ((x Int)) (set.member x\
+       \  (as set.universe (Set Int)))))(check-sat)",
+       "(set-logic ALL)(declare-const s (Set Int))\
+       \(assert (forall ((x Int)) (set.member (* 2 x) s)))(check-sat)"]
+    val () = testutils.OK ()
+
+    val () = testutils.tprint "Set script: neutral comprehension guard"
+    val text = "(set-logic HO_ALL)\
+      \(assert (set.member 0 (set.comprehension ((s (Set Int)))\
+      \  (= s (as set.universe (Set Int))) 0)))(check-sat)"
+    val neutral = SmtLib_Parser.typecheck_script_with_options
+      SmtLib_Parser.default_typecheck_options
+      (SmtLib_Parser.parse_script_string text)
+    val (_, assertion) = query text
+    val () =
+      if List.exists has_finite (#assertions neutral) andalso
+         not (has_finite assertion)
+      then testutils.OK () else die "unexpected comprehension guard"
+
     val () = testutils.tprint "cvc5 Set script: infinite mapped alias"
     val (hypotheses, _) = query
       "(set-logic HO_ALL)\
