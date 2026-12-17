@@ -2526,11 +2526,22 @@ local
   type function_signature_dict =
     (string, function_signature list) Redblackmap.dict
 
+  type collection_constraint = {
+    finite: Term.term,
+    declared_set: (Term.term list * Term.term) option
+  }
+
+  type cvc5_sets = {
+    universes: (Type.hol_type, Term.term) Redblackmap.dict ref,
+    deferred_lambda_guards: bool ref
+  }
+
   type typecheck_frame = {
     tydict: Type.hol_type dict,
     tmdict: Term.term dict,
     sigdict: function_signature_dict,
-    finite_sets: Term.term list,
+    finite_sets: collection_constraint list,
+    open_set_lambdas: bool,
     assertions: Term.term list,
     named_assertions: (string * Term.term) list,
     local_definitions: Term.term list
@@ -2551,6 +2562,8 @@ local
     solver: string option,
     surface_flags: surface_flags ref,
     metadata_index: metadata_index,
+    cvc5_sets: cvc5_sets,
+    open_set_lambdas: bool ref,
     record_underscore_apply: source_span -> unit
   }
 
@@ -2751,13 +2764,15 @@ local
       (Redblackmap.mkDict String.compare)
       dictionary_metadata
 
-  fun command_context solver surface_flags metadata_index
-      record_underscore_apply command =
+  fun command_context solver surface_flags metadata_index cvc5_sets
+      open_set_lambdas record_underscore_apply command =
     {
       description = "command '" ^ command ^ "'",
       solver = solver,
       surface_flags = surface_flags,
       metadata_index = metadata_index,
+      cvc5_sets = cvc5_sets,
+      open_set_lambdas = open_set_lambdas,
       record_underscore_apply = record_underscore_apply
     } : typecheck_context
 
@@ -2841,6 +2856,8 @@ local
   fun typecheck_frame_sigdict ({sigdict, ...}: typecheck_frame) = sigdict
   fun typecheck_frame_finite_sets ({finite_sets, ...}: typecheck_frame) =
     finite_sets
+  fun typecheck_frame_open_set_lambdas
+      ({open_set_lambdas, ...}: typecheck_frame) = open_set_lambdas
   fun typecheck_frame_assertions ({assertions, ...}: typecheck_frame) = assertions
   fun typecheck_frame_named_assertions ({named_assertions, ...}: typecheck_frame) =
     named_assertions
@@ -2855,6 +2872,7 @@ local
     tmdict = tmdict,
     sigdict = sigdict,
     finite_sets = [],
+    open_set_lambdas = false,
     assertions = [],
     named_assertions = [],
     local_definitions = []
@@ -2887,18 +2905,21 @@ local
         tmdict = tmdict,
         sigdict = sigdict,
         finite_sets = typecheck_frame_finite_sets frame,
+        open_set_lambdas = typecheck_frame_open_set_lambdas frame,
         assertions = typecheck_frame_assertions frame,
         named_assertions = typecheck_frame_named_assertions frame,
         local_definitions = typecheck_frame_local_definitions frame
       }) state
 
-  fun add_typechecked_assertion assertion name state =
+  fun add_typechecked_assertion assertion name open_set_lambdas state =
     update_current_typecheck_frame
       (fn frame => {
         tydict = typecheck_frame_tydict frame,
         tmdict = typecheck_frame_tmdict frame,
         sigdict = typecheck_frame_sigdict frame,
         finite_sets = typecheck_frame_finite_sets frame,
+        open_set_lambdas =
+          open_set_lambdas orelse typecheck_frame_open_set_lambdas frame,
         assertions = assertion :: typecheck_frame_assertions frame,
         named_assertions =
           (case name of
@@ -2907,13 +2928,15 @@ local
         local_definitions = typecheck_frame_local_definitions frame
       }) state
 
-  fun add_typechecked_definition assertion state =
+  fun add_typechecked_definition assertion open_set_lambdas state =
     update_current_typecheck_frame
       (fn frame => {
         tydict = typecheck_frame_tydict frame,
         tmdict = typecheck_frame_tmdict frame,
         sigdict = typecheck_frame_sigdict frame,
         finite_sets = typecheck_frame_finite_sets frame,
+        open_set_lambdas =
+          open_set_lambdas orelse typecheck_frame_open_set_lambdas frame,
         assertions = typecheck_frame_assertions frame,
         named_assertions = typecheck_frame_named_assertions frame,
         local_definitions = assertion :: typecheck_frame_local_definitions frame
@@ -2929,66 +2952,102 @@ local
       (Term.mk_thy_const {Thy = "bag", Name = "FINITE_BAG",
         Ty = Type.--> (Term.type_of bag_tm, Type.bool)}, bag_tm)
 
-  (* A cvc5 collection result is finite only for finite collection arguments.
-     The native Set/Bag sorts otherwise collapse HOL's arbitrary predicates
-     and multiplicity functions to a stronger problem. *)
-  fun add_typechecked_finite_set set_tm domain domain_surface state =
+  (* The leading | cannot occur at the start of a script identifier. *)
+  fun cvc5_set_universe ({universes, ...}: cvc5_sets) element =
+    case Redblackmap.peek (!universes, element) of
+      SOME universe => universe
+    | NONE =>
+        let
+          val ty = Type.--> (element, Type.bool)
+          val (name, _) = Term.dest_var (Term.genvar ty)
+          val universe = Term.mk_var ("|set_universe" ^ name, ty)
+        in
+          universes := Redblackmap.insert (!universes, element, universe);
+          universe
+        end
+
+  val set_lambda_guard_name = "|set_lambda_guard"
+
+  fun guarded_lambda_body ({deferred_lambda_guards, ...}: cvc5_sets) body =
     let
-      fun mk_vars _ [] = []
-        | mk_vars index (ty :: tys) =
-            Term.mk_var ("finite_set_arg" ^ Int.toString index, ty) ::
-            mk_vars (index + 1) tys
-      val vars = mk_vars 0 domain
+      val ty = Term.type_of body
+      val marker = Term.mk_var (set_lambda_guard_name, Type.--> (ty, ty))
+    in
+      deferred_lambda_guards := true;
+      Term.mk_comb (marker, body)
+    end
+
+  fun lower_set_lambda_guards
+      ({deferred_lambda_guards, ...}: cvc5_sets) open_set_lambdas =
+    if not (!deferred_lambda_guards) then Lib.I
+    else
+      let
+        val lowered = SmtPointerTable.new
+          {hint = SmtResource.pointer_code, initial = 1, plateau = Array.maxLen}
+        fun lower tm = SmtPointerTable.remember lowered rewrite tm
+        and rewrite tm =
+          if Term.is_comb tm then
+            let val (f, x) = Term.dest_comb tm in
+              if Term.is_var f andalso #1 (Term.dest_var f) =
+                 set_lambda_guard_name then
+                lower (if open_set_lambdas
+                       then #2 (boolSyntax.dest_cond x) else x)
+              else
+                let val f' = lower f and x' = lower x in
+                  if Portable.pointer_eq (f, f') andalso
+                     Portable.pointer_eq (x, x') then tm
+                  else Term.mk_comb (f', x')
+                end
+            end
+          else if Term.is_abs tm then
+            let
+              val (var, body) = Term.dest_abs tm
+              val body' = lower body
+            in
+              if Portable.pointer_eq (body, body') then tm
+              else Term.mk_abs (var, body')
+            end
+          else tm
+      in lower end
+
+  (* A finite result only needs to be required on finite Set/Bag inputs. *)
+  fun add_typechecked_collection_finiteness mk_finite is_declared_set
+      collection domain domain_surface state =
+    let
+      val vars = fresh_binders "collection_arg" [collection] domain
       fun guard (var, surface) =
         if is_set_surface surface then SOME (pred_setSyntax.mk_finite var)
         else if is_bag_surface surface then SOME (finite_bag_term var)
         else NONE
       val guards = List.mapPartial guard (ListPair.zip (vars, domain_surface))
-      val result = pred_setSyntax.mk_finite (Term.list_mk_comb (set_tm, vars))
+      val value = Term.list_mk_comb (collection, vars)
+      val result = mk_finite value
       val finite = boolSyntax.list_mk_forall
         (vars, case guards of [] => result
          | _ => boolSyntax.mk_imp (boolSyntax.list_mk_conj guards, result))
+      val constraint = {finite = finite,
+        declared_set = if is_declared_set then SOME (vars, value) else NONE}
     in
       update_current_typecheck_frame
         (fn frame => {
           tydict = typecheck_frame_tydict frame,
           tmdict = typecheck_frame_tmdict frame,
           sigdict = typecheck_frame_sigdict frame,
-          finite_sets = finite :: typecheck_frame_finite_sets frame,
+          finite_sets = constraint :: typecheck_frame_finite_sets frame,
+          open_set_lambdas = typecheck_frame_open_set_lambdas frame,
           assertions = typecheck_frame_assertions frame,
           named_assertions = typecheck_frame_named_assertions frame,
           local_definitions = typecheck_frame_local_definitions frame
         }) state
     end
 
-  fun add_typechecked_finite_bag bag_tm domain domain_surface state =
-    let
-      fun mk_vars _ [] = []
-        | mk_vars index (ty :: tys) =
-            Term.mk_var ("finite_bag_arg" ^ Int.toString index, ty) ::
-            mk_vars (index + 1) tys
-      val vars = mk_vars 0 domain
-      fun guard (var, surface) =
-        if is_set_surface surface then SOME (pred_setSyntax.mk_finite var)
-        else if is_bag_surface surface then SOME (finite_bag_term var)
-        else NONE
-      val guards = List.mapPartial guard (ListPair.zip (vars, domain_surface))
-      val result = finite_bag_term (Term.list_mk_comb (bag_tm, vars))
-      val finite = boolSyntax.list_mk_forall
-        (vars, case guards of [] => result
-         | _ => boolSyntax.mk_imp (boolSyntax.list_mk_conj guards, result))
-    in
-      update_current_typecheck_frame
-        (fn frame => {
-          tydict = typecheck_frame_tydict frame,
-          tmdict = typecheck_frame_tmdict frame,
-          sigdict = typecheck_frame_sigdict frame,
-          finite_sets = finite :: typecheck_frame_finite_sets frame,
-          assertions = typecheck_frame_assertions frame,
-          named_assertions = typecheck_frame_named_assertions frame,
-          local_definitions = typecheck_frame_local_definitions frame
-        }) state
-    end
+  val add_typechecked_finite_set =
+    add_typechecked_collection_finiteness pred_setSyntax.mk_finite
+  val add_typechecked_finite_bag =
+    add_typechecked_collection_finiteness finite_bag_term false
+
+  fun active_open_set_lambdas ({frames, ...}: typecheck_state) =
+    List.exists typecheck_frame_open_set_lambdas frames
 
   fun active_typechecked_assertions ({frames, ...}: typecheck_state) =
     List.concat
@@ -3008,49 +3067,56 @@ local
     List.concat
       (List.map (List.rev o typecheck_frame_local_definitions) (List.rev frames))
 
-  (* cvc5's Set sorts contain infinite sets, which set.complement,
-     set.universe and set.comprehension over an infinite element sort
-     construct.  The finiteness of a declared Set symbol is then not
-     without loss of generality.  These are the element types of the Set
-     values a query computes from such a construction, set.map included. *)
+  (* Once a comprehension can make a sort infinite, references to that
+     sort carry the same evidence through aliases and applications. *)
   fun infinite_set_element_types terms =
     let
-      val types = ref []
-      fun element tm = pred_setSyntax.dest_set_type (Term.type_of tm)
-      fun record tm =
-        let val ty = element tm in
-          if List.exists (fn seen => Type.compare (seen, ty) = EQUAL)
-               (!types)
-          then () else types := ty :: !types
-        end
-      fun construction tm =
-        (pred_setSyntax.is_compl tm orelse pred_setSyntax.is_univ tm orelse
-         pred_setSyntax.is_set_spec tm) andalso
-        not (Library.finite_element_type (element tm))
-      fun visit tm =
+      val types = ref (Redblackset.empty Type.compare)
+      (* Comprehension binds witnesses in GSPEC. The GSPEC used by
+         set.filter has a conjunction at the top of its predicate. *)
+      fun comprehension tm =
+        Term.is_comb tm andalso Term.is_const (Term.rator tm) andalso
+        Term.same_const (Term.rator tm) pred_setSyntax.gspec_tm andalso
+        boolSyntax.is_exists (#2 (pred_setSyntax.dest_set_spec tm))
+      fun scan () =
         let
-          val infinite =
-            if Term.is_comb tm then
-              let
-                val (rator, rand) = Term.dest_comb tm
-                val rator_infinite = visit rator
-                val rand_infinite = visit rand
-              in
-                rator_infinite orelse rand_infinite orelse construction tm
-              end
-            else if Term.is_abs tm then visit (Term.body tm)
-            else construction tm
+          val previous = Redblackset.numItems (!types)
+          val seen = SmtPointerTable.new {hint = SmtResource.pointer_code,
+            initial = 1, plateau = Array.maxLen}
+          fun visit tm = SmtPointerTable.remember seen inspect tm
+          and inspect tm =
+            let
+              val from_children =
+                if Term.is_comb tm then
+                  let
+                    val (rator, rand) = Term.dest_comb tm
+                    val left = visit rator and right = visit rand
+                  in left orelse right end
+                else if Term.is_abs tm then visit (Term.body tm)
+                else false
+              val ty = Term.type_of tm
+            in
+              if pred_setSyntax.is_set_type ty then
+                let
+                  val element = pred_setSyntax.dest_set_type ty
+                  val infinite = not (Library.finite_element_type element)
+                    andalso (from_children orelse
+                      Redblackset.member (!types, element) orelse
+                      comprehension tm)
+                in
+                  if infinite then
+                    (types := Redblackset.add (!types, element); true)
+                  else from_children
+                end
+              else from_children
+            end
+          val () = List.app (ignore o visit) terms
         in
-          if infinite andalso pred_setSyntax.is_set_type (Term.type_of tm)
-          then record tm else ();
-          infinite
+          if Redblackset.numItems (!types) = previous then !types else scan ()
         end
-    in
-      List.app (ignore o visit) terms;
-      !types
-    end
+    in scan () end
 
-  fun typechecked_query_snapshots () =
+  fun typechecked_query_snapshots (cvc5_sets as {universes, ...}: cvc5_sets) =
     let
       (* Share the flattened lists between checks. Dictionary changes can
          replace the top frame without changing any snapshot payload. *)
@@ -3065,21 +3131,41 @@ local
                 active_typechecked_local_definitions state
               val active = (assertions, local_definitions,
                 active_typechecked_finite_sets state,
+                active_open_set_lambdas state,
                 Term.FVL (assertions @ local_definitions) Term.empty_varset)
             in previous := SOME active; active end
       (* A finiteness hypothesis constrains only its own declared symbol,
          so one about a symbol the query does not mention cannot change
          its satisfiability.  Leave those out: their transfer would
          otherwise burden the solver with quantified side conditions. *)
-      fun check_sat state assumptions =
+      fun check_sat state open_set_lambdas assumptions =
         let
-          val (assertions, local_definitions, transfer_hypotheses, used) =
+          val (assertions, local_definitions, constraints, scope_open, used) =
             snapshot state
           val used = Term.FVL assumptions used
           fun mentioned hypothesis = List.exists
             (fn var => HOLset.member (used, var)) (Term.free_vars hypothesis)
+          val used_universes = List.filter
+            (fn (_, universe) => HOLset.member (used, universe))
+            (Redblackmap.listItems (!universes))
           val mentioned_hypotheses =
-            List.filter mentioned transfer_hypotheses
+            List.filter mentioned (List.map #finite constraints) @
+            List.map (pred_setSyntax.mk_finite o #2) used_universes
+          fun universe_subsets (element, universe) =
+            List.mapPartial
+              (fn ({declared_set = SOME (vars, value), ...}
+                     : collection_constraint) =>
+                    if Type.compare (pred_setSyntax.eltype value, element) =
+                       EQUAL then SOME (boolSyntax.list_mk_forall
+                         (vars, pred_setSyntax.mk_subset (value, universe)))
+                    else NONE
+                | _ => NONE) constraints
+          val lower =
+            lower_set_lambda_guards cvc5_sets
+              (open_set_lambdas orelse scope_open)
+          val assumptions = List.map lower assumptions
+          val assertions = List.map lower assertions
+          val local_definitions = List.map lower local_definitions
           fun finite_set hypothesis =
             let
               val (_, body) = boolSyntax.strip_forall hypothesis
@@ -3100,8 +3186,7 @@ local
                   (assumptions @ assertions @ local_definitions)
                 fun kept hypothesis =
                   case finite_set hypothesis of
-                    SOME ty => not (List.exists
-                      (fn other => Type.compare (other, ty) = EQUAL) infinite)
+                    SOME ty => not (Redblackset.member (infinite, ty))
                   | NONE => true
               in
                 List.filter kept mentioned_hypotheses
@@ -3111,7 +3196,9 @@ local
             assumptions = assumptions,
             assertions = assertions,
             local_definitions = local_definitions,
-            transfer_hypotheses = transfer_hypotheses
+            transfer_hypotheses =
+              transfer_hypotheses @ List.concat (List.map universe_subsets
+                used_universes)
           }
         end
       fun same_payloads (old_frame :: old_rest, new_frame :: new_rest) =
@@ -3121,7 +3208,9 @@ local
             Portable.pointer_eq (typecheck_frame_local_definitions old_frame,
               typecheck_frame_local_definitions new_frame) andalso
             Portable.pointer_eq (typecheck_frame_finite_sets old_frame,
-              typecheck_frame_finite_sets new_frame)
+              typecheck_frame_finite_sets new_frame) andalso
+            typecheck_frame_open_set_lambdas old_frame =
+              typecheck_frame_open_set_lambdas new_frame
         | same_payloads _ = false
       (* Empty scopes do not contribute to the assertion snapshot. Follow
          only the changed side of a push or pop to the shared stack tail. *)
@@ -3132,6 +3221,7 @@ local
             List.null (typecheck_frame_assertions frame) andalso
             List.null (typecheck_frame_local_definitions frame) andalso
             List.null (typecheck_frame_finite_sets frame) andalso
+            not (typecheck_frame_open_set_lambdas frame) andalso
             added_empty_frames original rest
         | [] => false
       fun discard_retired command (old: typecheck_state option,
@@ -3182,7 +3272,7 @@ local
     | dest_typecheck_state cmd NONE =
         raise ERR "typecheck_script" ("received " ^ cmd ^ " before set-logic")
 
-  fun finalize_typecheck_state cmd state : command_state_snapshot =
+  fun finalize_typecheck_state cvc5_sets cmd state : command_state_snapshot =
   let
     val command_state as {logic, queries, surface_flags, ...} =
       (case state of
@@ -3191,13 +3281,17 @@ local
            raise ERR "typecheck_script"
              ("received " ^ cmd ^ " before set-logic"))
     val (tydict, tmdict, _) = current_typecheck_dicts command_state
+    val lower =
+      lower_set_lambda_guards cvc5_sets (active_open_set_lambdas command_state)
   in
     {logic = visible_logic logic,
      tydict = tydict,
      tmdict = tmdict,
-     assertions = active_typechecked_assertions command_state,
-     named_assertions = active_typechecked_named_assertions command_state,
-     local_definitions = active_typechecked_local_definitions command_state,
+     assertions = List.map lower (active_typechecked_assertions command_state),
+     named_assertions = List.map (fn (name, tm) => (name, lower tm))
+       (active_typechecked_named_assertions command_state),
+     local_definitions =
+       List.map lower (active_typechecked_local_definitions command_state),
      queries = List.rev queries,
      surface_flags = !surface_flags}
   end
@@ -3251,6 +3345,7 @@ local
         tmdict = typecheck_frame_tmdict frame,
         sigdict = typecheck_frame_sigdict frame,
         finite_sets = typecheck_frame_finite_sets frame,
+        open_set_lambdas = typecheck_frame_open_set_lambdas frame,
         assertions = [],
         named_assertions = [],
         local_definitions = typecheck_frame_local_definitions frame
@@ -4282,6 +4377,20 @@ local
                      (Feedback.HOL_ERR holerr) => unresolved holerr
              in
                let
+                 val t =
+                   if #solver context <> SOME "cvc5" then t
+                   else
+                     case (builtin, arg_terms) of
+                       ("set.universe", []) =>
+                         cvc5_set_universe (#cvc5_sets context)
+                           (pred_setSyntax.eltype t)
+                     | ("set.complement", [s]) =>
+                         pred_setSyntax.mk_diff
+                           (cvc5_set_universe (#cvc5_sets context)
+                              (pred_setSyntax.eltype s), s)
+                     | ("set.comprehension", _) =>
+                         (#open_set_lambdas context := true; t)
+                     | _ => t
                  val result_sort = Term.type_of t
                  val result_surface =
                    case sequence_result of
@@ -5017,6 +5126,8 @@ local
           val element = pred_setSyntax.dest_set_type expected
           val set_tm =
             if name = "set.empty" then pred_setSyntax.mk_empty element
+            else if #solver context = SOME "cvc5" then
+              cvc5_set_universe (#cvc5_sets context) element
             else pred_setSyntax.mk_univ element
         in
           checked_term_with_surface_sort expected_surface set_tm
@@ -5316,6 +5427,8 @@ local
       val vars = List.map (checked_sorted_var context tydict) vars
       val (tmdict, sigdict) =
         List.foldl add_local_signature (tmdict, sigdict) vars
+      val () = if #solver context = SOME "cvc5"
+               then #open_set_lambdas context := true else ()
       val body_checked =
         typecheck_term_with_options elaborate_datatypes context
           (tydict, tmdict, sigdict) body
@@ -5326,7 +5439,8 @@ local
         if #solver context = SOME "cvc5" then
           List.mapPartial
             (fn (_, var, surface) =>
-              if is_set_surface surface then
+              if is_set_surface surface andalso
+                 Library.finite_element_type (pred_setSyntax.eltype var) then
                 SOME (pred_setSyntax.mk_finite var)
               else if is_bag_surface surface then
                 SOME (finite_bag_term var)
@@ -5361,23 +5475,27 @@ local
       val body_checked =
         typecheck_term_with_options elaborate_datatypes context
           (tydict, tmdict, sigdict) body
-      (* cvc5 lambdas range only over finite Set/Bag values.  Make their HOL
-         extension outside that domain uniform, so function equality cannot
-         distinguish cvc5-equivalent lambdas on infinite collections. *)
-      val guards =
-        if #solver context = SOME "cvc5" then
-          List.mapPartial
-            (fn (_, var, surface) =>
-              if is_set_surface surface then SOME (pred_setSyntax.mk_finite var)
-              else if is_bag_surface surface then SOME (finite_bag_term var)
-              else NONE)
-            vars
-        else []
       val body = checked_term body_checked
+      fun guard finite is_collection body =
+        let
+          val guards = List.mapPartial (fn (_, var, surface) =>
+            if is_collection surface then SOME (finite var) else NONE) vars
+        in
+          case guards of
+            [] => body
+          | _ => boolSyntax.mk_cond (boolSyntax.list_mk_conj guards, body,
+                   boolSyntax.mk_arb (Term.type_of body))
+        end
       val body =
-        if List.null guards then body
-        else boolSyntax.mk_cond (boolSyntax.list_mk_conj guards, body,
-          boolSyntax.mk_arb (Term.type_of body))
+        if #solver context = SOME "cvc5" then
+          let
+            val body = guard finite_bag_term is_bag_surface body
+            val guarded = guard pred_setSyntax.mk_finite is_set_surface body
+          in
+            if Portable.pointer_eq (body, guarded) then body
+            else guarded_lambda_body (#cvc5_sets context) guarded
+          end
+        else body
     in
       checked_term_with_surface_sort
         (map_surface (List.map (fn (_, _, domain) => domain) vars)
@@ -6202,7 +6320,7 @@ local
             "assumption literal must have Bool sort"
       end) terms
 
-  fun typecheck_command dictionary_logic metadata_index
+  fun typecheck_command dictionary_logic metadata_index cvc5_sets
       typechecked_check_sat_query record_underscore_apply
       ({solver, elaborate_datatypes, ...}: typecheck_options) command state =
     let
@@ -6229,13 +6347,14 @@ local
               surface_alias_frames () := [];
               SOME (new_typecheck_state_with_queries "ALL" tydict tmdict [])
             end
+      val open_set_lambdas = ref false
       fun context command =
         let
           val {logic, surface_flags, ...} = dest_typecheck_state command state
           val index = metadata_index (dictionary_logic (visible_logic logic))
         in
-          command_context solver surface_flags index
-            record_underscore_apply command
+          command_context solver surface_flags index cvc5_sets
+            open_set_lambdas record_underscore_apply command
         end
       fun finish state = SOME state
       fun cvc5_set_surface surface =
@@ -6262,7 +6381,8 @@ local
           val {tm, domain, domain_surface, range_surface, ...} = sig_entry
         in
           if cvc5_set_surface range_surface then
-            add_typechecked_finite_set tm domain domain_surface command_state
+            add_typechecked_finite_set false tm domain domain_surface
+              command_state
           else if cvc5_bag_surface range_surface then
             add_typechecked_finite_bag tm domain domain_surface command_state
           else command_state
@@ -6277,13 +6397,15 @@ local
               name vars range body (tydict, tmdict, sigdict)
           val command_state = update_current_typecheck_dicts
             (tydict, tmdict, sigdict) command_state
-          val command_state = add_typechecked_definition def command_state
+          val command_state =
+            add_typechecked_definition def (!open_set_lambdas) command_state
         in
           finish (add_finite_definition (located_string_node name) command_state)
         end
       fun add_definitions definitions command_state =
         List.foldl
-          (fn (def, state) => add_typechecked_definition def state)
+          (fn (def, state) =>
+            add_typechecked_definition def (!open_set_lambdas) state)
           command_state definitions
     in
       case node_of command of
@@ -6365,7 +6487,7 @@ local
               (tydict, tmdict, sigdict) command_state
             val command_state =
               if cvc5_set_surface range_surface then
-                add_typechecked_finite_set set_tm [] [] command_state
+                add_typechecked_finite_set true set_tm [] [] command_state
               else if cvc5_bag_surface range_surface then
                 add_typechecked_finite_bag set_tm [] [] command_state
               else command_state
@@ -6402,7 +6524,7 @@ local
               (tydict, tmdict, sigdict) command_state
             val command_state =
               if cvc5_set_surface range_surface then
-                add_typechecked_finite_set set_tm domain domain_surface
+                add_typechecked_finite_set true set_tm domain domain_surface
                   command_state
               else if cvc5_bag_surface range_surface then
                 add_typechecked_finite_bag set_tm domain domain_surface
@@ -6425,7 +6547,8 @@ local
               (tydict, tmdict, sigdict) command_state
           in
             finish (add_finite_definition (located_string_node name)
-              (add_typechecked_definition def command_state))
+              (add_typechecked_definition def (!open_set_lambdas)
+                command_state))
           end
       | CmdDefineFun (name, vars, range, body) =>
           typecheck_define_fun_command "define-fun" name vars range body state
@@ -6442,7 +6565,8 @@ local
               (tydict, tmdict, sigdict) command_state
           in
             finish (add_finite_definition (located_string_node name)
-              (add_typechecked_definition def command_state))
+              (add_typechecked_definition def (!open_set_lambdas)
+                command_state))
           end
       | CmdDefineFunsRec (sigs, bodies) =>
           let
@@ -6506,7 +6630,8 @@ local
                   (SOME Type.bool) (SOME (checked_sort checked))
                   "assert term must have Bool sort"
           in
-            finish (add_typechecked_assertion assertion name command_state)
+            finish (add_typechecked_assertion assertion name (!open_set_lambdas)
+              command_state)
           end
       | CmdPush count =>
           let
@@ -6555,7 +6680,7 @@ local
           let val command_state = dest_typecheck_state "check-sat" state
           in
             finish (add_typechecked_query
-              (typechecked_check_sat_query command_state []) command_state)
+              (typechecked_check_sat_query command_state false []) command_state)
           end
       | CmdCheckSatAssuming assumptions =>
           let
@@ -6567,8 +6692,8 @@ local
               "typecheck_check_sat_assuming" assumptions
           in
             finish (add_typechecked_query
-              (typechecked_check_sat_query command_state assumptions)
-              command_state)
+              (typechecked_check_sat_query command_state (!open_set_lambdas)
+                assumptions) command_state)
           end
       | CmdGetProof =>
           let val command_state = dest_typecheck_state "get-proof" state
@@ -6602,8 +6727,11 @@ local
                 (current_typecheck_dicts command_state)) terms
             val _ = query_warning "get-value"
               "term values are not produced by Z3_TAC"
+            val lower = lower_set_lambda_guards cvc5_sets
+              (!open_set_lambdas orelse active_open_set_lambdas command_state)
           in
-            finish (add_typechecked_query (QueryGetValue terms) command_state)
+            finish (add_typechecked_query (QueryGetValue (List.map lower terms))
+              command_state)
           end
       | CmdGetAssignment =>
           let
@@ -6651,13 +6779,16 @@ local
           SOME (cached_logic, index) =>
             if logic = cached_logic then index else rebuild_index logic
         | NONE => rebuild_index logic
-      val (check_sat, discard_retired) = typechecked_query_snapshots ()
-      val check = typecheck_command dictionary_logic metadata_index
+      val cvc5_sets = {universes = ref (Redblackmap.mkDict Type.compare),
+        deferred_lambda_guards = ref false}
+      val (check_sat, discard_retired) = typechecked_query_snapshots cvc5_sets
+      val check = typecheck_command dictionary_logic metadata_index cvc5_sets
         check_sat record_underscore_apply options
-      fun loop [] state = finalize_typecheck_state "(end-of-stream)" state
+      val finalize = finalize_typecheck_state cvc5_sets
+      fun loop [] state = finalize "(end-of-stream)" state
         | loop (command :: rest) state =
             (case node_of command of
-               CmdExit => finalize_typecheck_state "exit" state
+               CmdExit => finalize "exit" state
              | _ =>
                  let
                    val next = check command state

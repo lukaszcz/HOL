@@ -3457,72 +3457,149 @@ val parser_rows = [
    Declines "duplicate declaration")
 ]
 
-(* cvc5 Sets may be infinite.  A query that can construct an infinite set
-   of an element sort gets no finiteness hypotheses for its Set symbols of
-   that sort; the others keep theirs. *)
+(* The checked driver's cvc5 script translation uses relative universes
+   and retains finiteness only where the query can use it. *)
 val _ = block (fn () =>
   let
+    datatype expectation = Sat | Unsat | RefusesCardinality
+    fun queries text =
+      case SmtLib_Parser.typecheck_script_for_checked_driver
+             "cvc5" (SmtLib_Parser.parse_script_string text) of
+        (state, NONE) => #queries state
+      | (_, SOME e) => raise Feedback.HOL_ERR e
     fun query text =
-      case #queries (#1 (SmtLib_Parser.typecheck_script_for_checked_driver
-             "cvc5" (SmtLib_Parser.parse_script_string text))) of
-        SmtLib_Parser.QueryCheckSat
-          {assertions, local_definitions, transfer_hypotheses, ...} :: _ =>
+      case queries text of
+        [SmtLib_Parser.QueryCheckSat
+          {assertions, local_definitions, transfer_hypotheses, ...}] =>
           (transfer_hypotheses,
            boolSyntax.mk_neg
              (boolSyntax.list_mk_conj (local_definitions @ assertions)))
-      | _ => die "no check-sat query"
-    fun check (label, text, hypotheses, verdict) =
+      | _ => die "expected one check-sat query"
+    fun check (label, text, hypotheses, expected) =
       let
-        val _ = testutils.tprint ("cvc5 Set finiteness: " ^ label)
+        val _ = testutils.tprint ("cvc5 Set script: " ^ label)
         val goal = query text
-        val outcome =
-          if not (CVC.is_configured ()) then "unconfigured"
-          else
-            (case CVC.CVC_SMT_Oracle goal of
-               SolverSpec.SAT _ => "sat"
-             | SolverSpec.UNSAT _ => "unsat"
-             | SolverSpec.UNKNOWN _ => "unknown")
-            handle Feedback.HOL_ERR e => Feedback.message_of e
-      in
-        if length (#1 goal) <> hypotheses then
+        val _ = if length (#1 goal) = hypotheses then () else
           die (Int.toString (length (#1 goal)) ^ " hypotheses")
-        else if outcome = "unconfigured" orelse
-                String.isSubstring verdict outcome then testutils.OK ()
-        else die outcome
+        val matches =
+          if not (CVC.is_configured ()) then true
+          else
+            (case (expected, CVC.CVC_SMT_CPC_Prover goal) of
+               (Sat, SolverSpec.SAT _) => true
+             | (Unsat, SolverSpec.UNSAT (SOME thm)) =>
+                 (Library.check_oracle_tags "selftest" label thm; true)
+             | _ => false)
+            handle Feedback.HOL_ERR e =>
+              case expected of
+                RefusesCardinality =>
+                  String.isSubstring "requires a finiteness-entailing cvc5 goal"
+                    (Feedback.message_of e)
+              | _ => raise Feedback.HOL_ERR e
+      in
+        if matches then testutils.OK () else die "unexpected solver result"
       end
-  in
-    List.app check [
-      ("the universe is not finite",
-       "(set-logic ALL)(declare-const cs (Set Int))\
-       \(assert (= cs (as set.universe (Set Int))))(check-sat)",
-       0, "sat"),
-      ("a complement is not finite",
-       "(set-logic ALL)(declare-const cs (Set Int))\
+    fun has_finite term =
+      Lib.can (HolKernel.find_term pred_setSyntax.is_finite) term
+
+    val () = List.app check [
+      ("relative Int universe",
+       "(set-logic ALL)\
+       \(assert (not (set.member 0 (as set.universe (Set Int)))))\
+       \(check-sat)",
+       1, Sat),
+      ("relative Bool universe",
+       "(set-logic ALL)\
+       \(assert (not (set.member true (as set.universe (Set Bool)))))\
+       \(check-sat)",
+       1, Sat),
+      ("literal need not be in the universe",
+       "(set-logic ALL)\
+       \(assert (not (set.subset (set.singleton 7)\
+       \(as set.universe (Set Int)))))\
+       \(check-sat)",
+       1, Sat),
+      ("declared function results are in the universe",
+       "(set-logic ALL)\
+       \(declare-fun f (Int) (Set Bool))\
+       \(assert (not (set.subset (f 0) (as set.universe (Set Bool)))))\
+       \(check-sat)",
+       3, Unsat),
+      ("a complement can omit unmentioned elements",
+       "(set-logic ALL)\
+       \(declare-const cs (Set Int))\
        \(assert (= cs (set.complement (set.singleton 7))))\
        \(assert (not (set.member 8 cs)))(check-sat)",
-       0, "unsat"),
-      ("complements of different element sorts",
-       "(set-logic ALL)(declare-const a (Set Int))\
+       3, Sat),
+      ("self-complements with a member",
+       "(set-logic ALL)\
+       \(declare-const a (Set Int))\
        \(declare-const b (Set Real))\
        \(assert (and (= a (set.complement a)) (= b (set.complement b))))\
-       \(check-sat)",
-       0, "unsat"),
-      ("other element sorts stay finite",
-       "(set-logic ALL)(declare-const cs (Set Int))\
-       \(declare-const bs (Set Bool))(declare-const rs (Set Real))\
-       \(assert (= cs (set.complement cs)))(assert (set.member 1.0 rs))\
-       \(assert (= bs (set.complement bs)))(check-sat)",
-       2, "unsat"),
+       \(assert (set.member 0 a))(check-sat)",
+       6, Unsat),
       ("no cardinality of a set that may be infinite",
-       "(set-logic ALL)(declare-const cs (Set Int))\
-       \(assert (= cs (set.complement (set.singleton 7))))\
+       "(set-logic HO_ALL)\
+       \(declare-const cs (Set Int))\
+       \(assert (= cs (set.comprehension ((x Int)) true x)))\
        \(assert (= (set.card cs) 1))(check-sat)",
-       0, "requires a finiteness-entailing cvc5 goal"),
-      ("a declared set keeps its finiteness",
-       "(set-logic ALL)(declare-const cs (Set Int))\
-       \(assert (= (set.card cs) 2))(check-sat)",
-       1, "sat")
+       0, RefusesCardinality),
+      ("finite sets constrained by quantified membership",
+       "(set-logic ALL)\
+       \(declare-const s (Set Int))\
+       \(declare-const t (Set Int))\
+       \(assert (forall ((x Int)) (=> (set.member x s) (set.member x t))))\
+       \(assert (> (set.card s) (set.card t)))(check-sat)",
+       2, Unsat)
     ]
+
+    val () = testutils.tprint "cvc5 Set script: unqualified universe"
+    val (hypotheses, assertion) = query
+      "(set-logic ALL)\
+      \(assert (= set.universe (as set.universe (Set Bool))))(check-sat)"
+    val (lhs, rhs) = boolSyntax.dest_eq (boolSyntax.dest_neg assertion)
+    val () = if Term.is_var lhs andalso Term.aconv lhs rhs andalso
+                length hypotheses = 1
+      then testutils.OK () else die "expected the same relative universe"
+
+    val () = testutils.tprint "cvc5 Set script: existential comprehension"
+    val (hypotheses, assertion) = query
+      "(set-logic HO_ALL)\
+      \(assert (exists ((s (Set Int)))\
+      \(= s (set.comprehension ((x Int)) true x))))(check-sat)"
+    val () = if null hypotheses andalso not (has_finite assertion)
+      then testutils.OK () else die "unexpected finiteness constraint"
+
+    val () = testutils.tprint "cvc5 Set script: infinite mapped alias"
+    val (hypotheses, _) = query
+      "(set-logic HO_ALL)\
+      \(declare-const b (Set Real))\
+      \(declare-const a (Set Int))\
+      \(declare-const bs (Set Bool))\
+      \(define-fun alias () (Set Int) a)\
+      \(assert (= b (set.map (lambda ((x Int)) (to_real x)) alias)))\
+      \(assert (= a (set.comprehension ((x Int)) true x)))\
+      \(assert (set.member true bs))(check-sat)"
+    val () = case hypotheses of
+      [hyp] =>
+        if Term.aconv hyp (pred_setSyntax.mk_finite
+          (Term.mk_var ("bs", Type.--> (Type.bool, Type.bool))))
+        then testutils.OK () else die "unexpected finiteness assumption"
+    | _ => die "unexpected number of finiteness assumptions"
+
+    val () = testutils.tprint "cvc5 Set script: lambda guards follow scope"
+    val checks = queries
+      "(set-logic HO_ALL)\
+      \(declare-const a (Set Int))\
+      \(assert (@ (lambda ((s (Set Int))) (set.member 0 s)) a))\
+      \(check-sat)(push 1)\
+      \(assert (= a (set.comprehension ((x Int)) true x)))(check-sat)\
+      \(pop 1)(check-sat)"
+    fun guarded (SmtLib_Parser.QueryCheckSat {assertions, ...}) =
+          List.exists has_finite assertions
+      | guarded _ = die "expected check-sat query"
+  in
+    if List.map guarded checks = [true, false, true] then testutils.OK ()
+    else die "lambda finiteness guards did not follow scope"
   end)
 
 (* The checked drivers report a standard construct that the solver's

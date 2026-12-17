@@ -1524,7 +1524,9 @@ in
           (Term.mk_var ("set_comprehension_x", Term.type_of value_body))
         fun finite_guard var =
           let val ty = Term.type_of var in
-            if pred_setSyntax.is_set_type ty then SOME (pred_setSyntax.mk_finite var)
+            if pred_setSyntax.is_set_type ty andalso
+               Library.finite_element_type (pred_setSyntax.eltype var)
+            then SOME (pred_setSyntax.mk_finite var)
             else if bagSyntax.is_bag_ty ty then
               SOME (Term.mk_comb
                 (Term.mk_thy_const {Thy = "bag", Name = "FINITE_BAG",
