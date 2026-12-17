@@ -307,7 +307,29 @@ val recognition_waivers : waiver list =
     reason =
       "the goal is the negation of [these_empty_eq] " ^
       "(Option.thy:317), and the source proof is [auto] with that " ^
-      "fact alone; the translation states it as Isabelle does"}]
+      "fact alone; the translation states it as Isabelle does"},
+   {id = "list_L6690_distinct_if_distinct_map",
+    theorem = "parityTranslation$source_distinct_map",
+    date = "2026-12-17",
+    reason =
+      "List.thy:6690 is [using inj_on by (simp add: distinct_map)], " ^
+      "and the cited [distinct_map] (List.thy:3826) is translated as " ^
+      "Isabelle states it; the source proof is this one rewrite"},
+   {id = "list_L6761_anon_L6761",
+    theorem = "parityTranslation$source_strict_sorted_equal",
+    date = "2026-12-17",
+    reason =
+      "List.thy:6761 is [by (simp add: Uniq_def strict_sorted_equal)], " ^
+      "and the cited [strict_sorted_equal] (List.thy:6737) is " ^
+      "translated as Isabelle states it; the source proof is this one " ^
+      "step"},
+   {id = "map_L877_map_le_refl",
+    theorem = "parityTranslation$source_map_le_def",
+    date = "2026-12-17",
+    reason =
+      "Map.thy:877 is [by (simp add: map_le_def)], and the cited " ^
+      "[map_le_def] (Map.thy:49) is translated as Isabelle states it; " ^
+      "the source proof is this one unfolding"}]
 
 fun waiver_covers ({id, theorem, ...} : recognition)
                   ({id = waived_id, theorem = waived, ...} : waiver) =
