@@ -2872,6 +2872,22 @@ val plain = SmtLib_Parser.default_typecheck_options
 val elaborating =
   {dict_logic = NONE, solver = NONE, elaborate_datatypes = true}
 
+val _ = block (fn () =>
+  let
+    val _ = testutils.tprint "Z3 keeps a free function distinct from a let bag"
+    val goal =
+      ([``let (f:int -> num) = (\i. if i = k then (1:num) else 0)
+          in f a = f b``, ``(P:(int -> num) -> bool) f``],
+       ``(x:int) < x + 1``)
+    val (_, script) = Z3.goal_to_SmtLib_translation_for_version
+      (SOME "4.15.3") goal
+    val {assertions, ...} = parse_script plain (String.concat script)
+  in
+    if length assertions = 3 then testutils.OK ()
+    else die "expected both assumptions and the negated goal"
+  end
+  handle Feedback.HOL_ERR e => die (Feedback.message_of e))
+
 val parser_rows = [
   (* commands and scopes *)
   ("unterminated command reports its location", plain,

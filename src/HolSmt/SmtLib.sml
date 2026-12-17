@@ -8934,10 +8934,45 @@ in
 
   local
 
-    fun translate_with_preflight preflight
-        ({request, apply_operator, policy, get_proof, target}
-          : smtlib_emit_options) (goal as (asms, concl)) =
+    (* The bag closure opens LET bodies and indexes terms query-wide.
+       Give independent lexical binders distinct keys before it runs. *)
+    fun scope_bag_let_variables (goal as (assumptions, conclusion)) =
       let
+        val roots = conclusion :: assumptions
+      in
+        if List.exists (Library.contains_const boolSyntax.let_tm) roots andalso
+           List.exists (Library.exists_shared_subterm
+             (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
+        then
+          let
+            val used = Term.all_atomsl roots Term.empty_tmset
+            fun fresh_name ty =
+              let val variable = Term.genvar ty in
+                if HOLset.member (used, variable) then fresh_name ty
+                else #1 (Term.dest_var variable)
+              end
+            fun rename tm =
+              if Term.is_abs tm then
+                let
+                  val name = fresh_name (Term.type_of (Term.bvar tm))
+                  val (variable, body) = Term.dest_abs (Term.rename_bvar name tm)
+                in Term.mk_abs (variable, rename body) end
+              else if Term.is_comb tm then
+                let val (rator, rand) = Term.dest_comb tm
+                in Term.mk_comb (rename rator, rename rand) end
+              else tm
+          in (List.map rename assumptions, rename conclusion) end
+        else goal
+      end
+
+    fun translate_with_preflight preflight
+        ({request = request as AutomaticRegime dialect,
+          apply_operator, policy, get_proof, target} : smtlib_emit_options)
+        input =
+      let
+        val goal as (asms, concl) =
+          if dialect = Z3LambdaArray then scope_bag_let_variables input
+          else input
         fun inventory_of terms = Susp.delay (fn () => query_subterms terms)
         val inventory = inventory_of (concl :: asms)
         val sequence_emission = Susp.delay
