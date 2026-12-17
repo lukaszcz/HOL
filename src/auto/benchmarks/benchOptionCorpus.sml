@@ -177,38 +177,35 @@ OPTREL v_P0 v_x0 v_y0``,
  provenance = {file = "src/HOL/Option.thy", line = 257, commit = "f7e02b7e"},
  representative = false},
 {id = "option_L288_these_empty",
- goal = ``(λb_these_source b_these_item. SOME b_these_item ∈ b_these_source) ∅ = ∅``,
+ goal = ``parityTranslation$source_these ∅ = ∅``,
  source_method = "by (simp add: these_def)",
  provenance = {file = "src/HOL/Option.thy", line = 288, commit = "f7e02b7e"},
  representative = false},
 {id = "option_L291_these_insert_None",
- goal = ``(λb_these_source b_these_item. SOME b_these_item ∈ b_these_source)
-  (NONE INSERT v_A0) =
-(λb_these_source b_these_item. SOME b_these_item ∈ b_these_source) v_A0``,
+ goal = ``parityTranslation$source_these (NONE INSERT v_A0) =
+parityTranslation$source_these v_A0``,
  source_method = "by (auto simp add: these_def)",
  provenance = {file = "src/HOL/Option.thy", line = 291, commit = "f7e02b7e"},
  representative = false},
 {id = "option_L311_these_image_Some_eq",
- goal = ``(λb_these_source b_these_item. SOME b_these_item ∈ b_these_source)
-  (IMAGE SOME v_A0) = v_A0``,
+ goal = ``parityTranslation$source_these (IMAGE SOME v_A0) = v_A0``,
  source_method = "by (auto simp add: these_def intro!: image_eqI)",
  provenance = {file = "src/HOL/Option.thy", line = 311, commit = "f7e02b7e"},
  representative = false},
 {id = "option_L314_Some_image_these_eq",
- goal = ``IMAGE SOME
-  ((λb_these_source b_these_item. SOME b_these_item ∈ b_these_source) v_A0) =
+ goal = ``IMAGE SOME (parityTranslation$source_these v_A0) =
 (λb_x. b_x ∈ v_A0 ∧ b_x ≠ NONE)``,
  source_method = "by (auto simp add: these_def image_image intro!: image_eqI)",
  provenance = {file = "src/HOL/Option.thy", line = 314, commit = "f7e02b7e"},
  representative = false},
 {id = "option_L317_these_empty_eq",
- goal = ``(λb_these_source b_these_item. SOME b_these_item ∈ b_these_source) v_B0 = ∅ ⇔
+ goal = ``parityTranslation$source_these v_B0 = ∅ ⇔
 v_B0 = ∅ ∨ v_B0 = {NONE}``,
  source_method = "by (auto simp add: these_def)",
  provenance = {file = "src/HOL/Option.thy", line = 317, commit = "f7e02b7e"},
  representative = false},
 {id = "option_L320_these_not_empty_eq",
- goal = ``(λb_these_source b_these_item. SOME b_these_item ∈ b_these_source) v_B0 ≠ ∅ ⇔
+ goal = ``parityTranslation$source_these v_B0 ≠ ∅ ⇔
 v_B0 ≠ ∅ ∧ v_B0 ≠ {NONE}``,
  source_method = "by (auto simp add: these_empty_eq)",
  provenance = {file = "src/HOL/Option.thy", line = 320, commit = "f7e02b7e"},

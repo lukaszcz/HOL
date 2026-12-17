@@ -2229,22 +2229,7 @@ val _ =
      fn () =>
        let
          val these_empty_eq =
-           Tactical.prove
-             (``!source : 'a option set.
-                  parityTranslation$source_these source = {} <=>
-                  source = {} \/ source = {NONE}``,
-              Tactical.THEN
-                (bossLib.rw
-                   [DB.fetch "parityTranslation" "source_these_def",
-                    pred_setTheory.EXTENSION],
-                 Tactical.THEN
-                   (Tactic.EQ_TAC,
-                    Tactical.THEN
-                      (bossLib.rw [],
-                       Tactical.THEN
-                         (bossLib.fs [optionTheory.FORALL_OPTION],
-                          metisLib.METIS_TAC
-                            [optionTheory.option_nchotomy])))))
+           DB.fetch "parityTranslation" "source_these_empty_eq"
          val goal =
            ``parityTranslation$source_these (bench_b : 'a option set) <> {}
              <=> bench_b <> {} /\ bench_b <> {NONE}``
@@ -4128,7 +4113,7 @@ val _ =
    an updated pin. *)
 val goal_term_pins =
   [("Classical", "DF9E4108"), ("Sets", "7641FC9E"),
-   ("List/map", "507D17D7"), ("Linarith", "3F5B7CE4")]
+   ("List/map", "5E6D6613"), ("Linarith", "3F5B7CE4")]
 
 val _ =
   check

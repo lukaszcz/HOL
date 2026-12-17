@@ -3660,9 +3660,63 @@ Definition source_list_all_def:
   source_list_all predicate xs <=> EVERY predicate xs
 End
 
+(* src/HOL/Option.thy:277 @ f7e02b7e, Isabelle's own definition:
+   [these A = the ` {x : A. x ~= None}].  Isabelle's [the] is option's
+   THE. *)
 Definition source_these_def:
-  source_these domain = {value | SOME value IN domain}
+  source_these domain = IMAGE THE {value | value IN domain /\ value <> NONE}
 End
+
+(* The membership reading, Isabelle's [in_these_eq] (Option.thy:301),
+   which no corpus method cites and Isabelle does not declare simp; the
+   proofs below read the constant through it. *)
+Theorem source_in_these_eq:
+  !domain value. value IN source_these domain <=> SOME value IN domain
+Proof
+  rw[source_these_def, EQ_IMP_THM]
+  >- (Cases_on `x` >> fs[])
+  >> qexists_tac `SOME value`
+  >> simp[]
+QED
+
+(* src/HOL/Option.thy:280 @ f7e02b7e [these_eq], with [Set.filter P A]
+   read as the set former [{x | x IN A /\ P x}]. *)
+Theorem source_these_eq:
+  !domain.
+    source_these domain =
+    IMAGE THE {value | value IN domain /\ ($~ o IS_NONE) value}
+Proof
+  simp[source_these_def, optionTheory.IS_NONE_EQ_NONE]
+QED
+
+(* src/HOL/Option.thy:288, 291, 294 and 311 @ f7e02b7e: [these_empty],
+   [these_insert_None], [these_insert_Some] and [these_image_Some_eq],
+   all declared simp. *)
+Theorem source_these_empty:
+  source_these ({} : 'a option set) = {}
+Proof
+  simp[pred_setTheory.EXTENSION, source_in_these_eq]
+QED
+
+Theorem source_these_insert_None:
+  !domain. source_these (NONE INSERT domain) = source_these domain
+Proof
+  simp[pred_setTheory.EXTENSION, source_in_these_eq]
+QED
+
+Theorem source_these_insert_Some:
+  !value domain.
+    source_these (SOME value INSERT domain) =
+    value INSERT source_these domain
+Proof
+  simp[pred_setTheory.EXTENSION, source_in_these_eq]
+QED
+
+Theorem source_these_image_Some_eq:
+  !domain. source_these (IMAGE SOME domain) = domain
+Proof
+  simp[pred_setTheory.EXTENSION, source_in_these_eq]
+QED
 
 Theorem source_these_list_to_set:
   !xs.
@@ -3670,10 +3724,10 @@ Theorem source_these_list_to_set:
     LIST_TO_SET (source_map_filter I xs)
 Proof
   Induct
-  >- simp[source_these_def, source_map_filter_def]
+  >- simp[source_these_empty, source_map_filter_def]
   >> Cases_on `h`
-  >> fs[source_these_def, source_map_filter_def,
-        combinTheory.o_DEF, pred_setTheory.EXTENSION]
+  >> fs[source_these_insert_None, source_these_insert_Some,
+        source_map_filter_def, combinTheory.o_DEF]
 QED
 
 Definition source_Id_on_def:
@@ -7659,14 +7713,14 @@ Proof
   >> simp[optionTheory.OPTREL_def]
 QED
 
-(* src/HOL/Option.thy: these_empty_eq. *)
+(* src/HOL/Option.thy:317 @ f7e02b7e: these_empty_eq. *)
 Theorem source_these_empty_eq:
   !source : 'a option set.
-    ((\item. SOME item IN source) = {}) <=>
-    (source = {} \/ source = {NONE})
+    source_these source = {} <=> source = {} \/ source = {NONE}
 Proof
   gen_tac
-  >> simp[pred_setTheory.EXTENSION, optionTheory.FORALL_OPTION]
+  >> simp[pred_setTheory.EXTENSION, source_in_these_eq,
+          optionTheory.FORALL_OPTION]
   >> metis_tac[]
 QED
 

@@ -32,8 +32,8 @@ val over_budget =
   ["list_L6138_map_sorted_distinct_set_unique",
    "list_L8999_set_Cons_transfer"]
 
-fun record note id : benchLib.shortfall =
-  {id = id, cause = benchLib.EngineLimitation, date = "2026-08-28",
+fun record date note id : benchLib.shortfall =
+  {id = id, cause = benchLib.EngineLimitation, date = date,
    note =
      if List.exists (fn other => other = id) over_budget then
        note ^ " (the search did not return within the budget rather " ^
@@ -41,8 +41,11 @@ fun record note id : benchLib.shortfall =
      else
        note}
 
-fun classified classification note ids =
-  map (record (classification ^ ": " ^ note)) ids
+(* A record classified on [date]. *)
+fun classified_on date classification note ids =
+  map (record date (classification ^ ": " ^ note)) ids
+
+val classified = classified_on "2026-08-28"
 
 val prefix_from_its_indices =
   classified "prefix from its indices"
@@ -69,10 +72,20 @@ val emptiness_from_disjoint_membership =
      ^ "needs induction on x, which the search does not perform")
     ["list_L1367_append_eq_append_conv_if_disj"]
 
-val list_decomposition_witnesses =
-  classified "list decomposition witnesses"
-    ("the residual needs an existential witness splitting a list "
-     ^ "at a member")
+(* src/HOL/List.thy:8673 @ f7e02b7e.  Isabelle's simp takes both sides
+   to [x : the ` {a : set xs. EX y. a = Some y}] and closes by
+   reflexivity; the step that meets them is [set_map] [simp]
+   (List.thy:1375), which turns the [set (map the ...)] on the right
+   into an image.  Checked 2026-12-16: supplying LIST_TO_SET_MAP or
+   MEM_MAP as an ambient rewrite closes it here (0.05 s). *)
+val list_set_of_a_map =
+  classified_on "2026-12-17" "list set of a map"
+    ("with the cited [these_eq] the left side is the image of [THE] "
+     ^ "over the [SOME] members, as in Isabelle, and the residual "
+     ^ "equates it pointwise with membership in [MAP THE (FILTER ...)]; "
+     ^ "the step that would meet the two is Isabelle's [set_map] "
+     ^ "[simp], which the ambient seeds do not carry (seed gap: "
+     ^ "set_map missing, 2026-12-17)")
     ["list_L8673_these_set_code"]
 
 (* src/HOL/List.thy:6138 @ f7e02b7e.  The recipe runs a live search
@@ -392,24 +405,6 @@ val map_sum_commuted_under_a_fact =
      ^ "out even a budget ten times the measurement's")
     ["map_L810_graph_map_add"]
 
-(* src/HOL/Option.thy:317,320 @ f7e02b7e.  Both goals are set
-   equalities about [these], and taken apart into memberships they
-   leave a residual whose missing step is the goal's own negation:
-   [x' = NONE] is atomic, and what the claset derived about an option
-   is an introduction on [!y. x <> SOME y] and a destruction from it,
-   neither of which meets the goal until it is negated.  Isabelle's
-   [auto] fails on that same subgoal and never reaches it, closing the
-   source lemma from [these_def] instead: the divergence is upstream
-   of the residual, in how the set equality is taken apart, and not a
-   rule the claset lacks. *)
-val these_set_equality_route =
-  classified "these set equality route"
-    ("the set equality is taken apart into memberships and the "
-     ^ "residual needs the goal's own negation, which the rules the "
-     ^ "claset derived about an option meet only once it is negated; "
-     ^ "Isabelle closes the lemma from these_def without reaching it")
-    ["option_L317_these_empty_eq", "option_L320_these_not_empty_eq"]
-
 val character_arithmetic =
   classified "character arithmetic"
     ("the residual is modular arithmetic on character codes; "
@@ -474,7 +469,7 @@ val execution : benchLib.shortfall list =
   prefix_from_its_indices @
   transpose_column_lengths @
   emptiness_from_disjoint_membership @
-  list_decomposition_witnesses @
+  list_set_of_a_map @
   over_budget_with_no_residual @
   the_only_citation_states_the_goal @
   sorted_list_of_a_set @
@@ -497,7 +492,6 @@ val execution : benchLib.shortfall list =
   the_mapped_distinctness_equivalence @
   the_ambient_rule_is_the_goal @
   map_sum_commuted_under_a_fact @
-  these_set_equality_route @
   character_arithmetic @
   sigma_and_times_rule_forms
 

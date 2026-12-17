@@ -984,7 +984,7 @@ val table : (string * (unit -> resolution)) list =
   ("Option.is_none_def",
    library "option" "IS_NONE_DEF"),
   ("Option.these_eq",
-   translated "source_these_def"),
+   translated "source_these_eq"),
   ("UNIV_char_of_nat",
    library "string" "UNIV_IMAGE_CHR_count_256"),
   ("ac_simps",

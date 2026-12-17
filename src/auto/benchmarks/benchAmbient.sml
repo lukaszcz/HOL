@@ -141,6 +141,10 @@ val sorted_wrt_correspondence =
    a set the translation writes out, and has no HOL4 constant to sit
    on.
 
+   Option.thy declares [these_empty] (:288), [these_insert_None]
+   (:291), [these_insert_Some] (:294) and [these_image_Some_eq] (:311)
+   simp, about [these], whose definition it withholds.
+
    [zip_Cons] is the second equation of List.thy:174 [primrec zip],
    which the source takes back out of its simpset at :2743; HOL4's own
    simpset has the other one.
@@ -198,7 +202,11 @@ val declared_results =
        "source_Cons_listrel1_Cons",
        "source_in_measures",
        "source_shuffles_nil_right",
-       "source_zip_Cons"]
+       "source_zip_Cons",
+       "source_these_empty",
+       "source_these_insert_None",
+       "source_these_insert_Some",
+       "source_these_image_Some_eq"]
   end
 
 (* An alias definition is ambient, so by the time one of the lemmas
@@ -433,6 +441,13 @@ val declaration_sites =
    ("parityTranslation$source_shuffles_nil_right",
     "src/HOL/List.thy:318"),
    ("parityTranslation$source_zip_Cons", "src/HOL/List.thy:176"),
+   ("parityTranslation$source_these_empty", "src/HOL/Option.thy:288"),
+   ("parityTranslation$source_these_insert_None",
+    "src/HOL/Option.thy:291"),
+   ("parityTranslation$source_these_insert_Some",
+    "src/HOL/Option.thy:294"),
+   ("parityTranslation$source_these_image_Some_eq",
+    "src/HOL/Option.thy:311"),
    ("parityTranslation$source_the_equality", "src/HOL/HOL.thy:940"),
    ("parityTranslation$source_some_equality",
     "src/HOL/Hilbert_Choice.thy:82")]
