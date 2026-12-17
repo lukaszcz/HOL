@@ -578,16 +578,26 @@ val _ =
    far side only doubles the simplifier's work. *)
 val _ =
   check
-    ("a using fact is not offered across the correspondence",
+    ("a using fact crosses with the goal, not as a second copy",
      fn () =>
        let
          val fact = benchLib.FactAdd sorted_wrt_drop_rule
          val entry = recipe_goal "unit-fact-crossing" crossing_recipe
                        crossing_goal
+         val goal =
+           ``relation$WeakLinearOrder (le : 'a -> 'a -> bool) ==>
+             parityTranslation$source_sorted le
+               (FILTER (\item. item = bench_v) bench_xs) /\
+             parityTranslation$source_sorted le
+               (FILTER (\item. item = bench_w) bench_ys)``
        in
          map benchLib.method_arg_name
            (benchLib.across_correspondence entry [fact]) =
-         [benchLib.method_arg_name fact]
+         [benchLib.method_arg_name fact] andalso
+         recipe_solves
+           (benchDerive.recipe_of "src/HOL/List.thy:6202" goal
+              "using sorted_map_same [of \"\\<lambda>x. x\"] by simp")
+           goal
        end)
 
 val _ =
@@ -888,43 +898,68 @@ val _ =
          List.all (fn name => List.exists (equal name) defined) ambient
        end)
 
-(* A row is in scope strictly below its line, so one dated at a corpus
-   goal's own line is withheld from that goal.  That is right for a
+(* A row is in scope strictly below its line, so one dated at or after a
+   goal's line in the goal's theory, or in a theory the goal's does not
+   import, is withheld from that goal.  That is right for a
    characterisation the goal itself declares -- [less_eq_unit [iff]] is
    Product_Type.thy:140 -- and wrong for the translation's own
-   constants, which spell what Isabelle writes inline: such a row is
-   dated at its latest constituent, which precedes every goal written
-   with it. *)
+   constants, which spell what Isabelle writes inline: a goal written
+   with one shows the construct it spells was there, so the row must be
+   in scope at every goal that mentions the constant it defines. *)
 fun translation_own introduction =
   introduction = benchIsabelleAmbient.Notation orelse
   introduction = benchIsabelleAmbient.Representation orelse
   introduction = benchIsabelleAmbient.Alias
 
+fun defined_constants theorem =
+  List.mapPartial
+    (fn clause =>
+      Lib.total
+        (#1 o Term.dest_const o #1 o boolSyntax.strip_comb o boolSyntax.lhs o
+         snd o boolSyntax.strip_imp_only o snd o boolSyntax.strip_forall)
+        clause)
+    (boolSyntax.strip_conj (Thm.concl theorem))
+
 val _ =
   check
-    ("no translation-own definition is dated at a corpus goal's line",
+    ("a translation-own definition is in scope at every goal using it",
      fn () =>
        let
          val goals =
            benchClassical.goals @ benchSets.goals @ benchListMap.goals @
            benchLinarith.goals
-         val sites =
-           map (fn ({provenance = {file, line, ...}, ...}
-                      : benchLib.corpus_goal) => (file, line))
-             goals
-         val dated =
-           List.filter
-             (fn (_, introduction, where_) =>
-               translation_own introduction andalso
-               List.exists
-                 (equal (benchIsabelleAmbient.parse_location where_))
-                 sites)
-             benchIsabelleAmbient.introductions
+         fun mentions names (entry : benchLib.corpus_goal) =
+           List.exists
+             (fn constant =>
+               List.exists (equal (#1 (Term.dest_const constant))) names)
+             (find_terms Term.is_const (#goal entry))
+         fun site ({provenance = {file, line, ...}, ...}
+                     : benchLib.corpus_goal) =
+           file ^ ":" ^ Int.toString line
+         fun out_of_scope (name, introduction, where_) =
+           if not (translation_own introduction) then []
+           else
+             case List.find (fn {name = defined, ...} : benchLib.named_thm =>
+                              defined = name)
+                    benchAmbient.definitions of
+                 NONE => []
+               | SOME {theorem, ...} =>
+                   map (fn entry => (name, where_, #id entry))
+                     (List.filter
+                        (fn entry =>
+                          mentions (defined_constants theorem) entry andalso
+                          not (benchIsabelleAmbient.in_scope
+                                 {declared = where_, goal = site entry}))
+                        goals)
+         val violations =
+           List.concat
+             (map out_of_scope benchIsabelleAmbient.introductions)
        in
-         List.app (fn (name, _, where_) =>
-                    TextIO.print (" [" ^ name ^ " at " ^ where_ ^ "] "))
-           dated;
-         null dated
+         List.app (fn (name, where_, id) =>
+                    TextIO.print
+                      (" [" ^ name ^ " at " ^ where_ ^ " for " ^ id ^ "] "))
+           violations;
+         null violations
        end)
 
 (* List.thy:2743 [declare zip_Cons [simp del]] takes back the
@@ -2322,6 +2357,30 @@ val _ =
                 arguments) andalso
          List.exists (equal "intro-unsafe(bench_intro)") names andalso
          length (List.filter benchLib.claset_argument arguments) > 1
+       end)
+
+(* Where the table does render the reversed rule, [simp flip:] deletes
+   the rule and keeps its reverse: the antecedent below is the
+   right-hand side of [sorted_key_list_of_set_unique], which only the
+   reversed rule takes to the conjunction the conclusion is part of. *)
+val _ =
+  check
+    ("simp flip: keeps the reversed rule it renders",
+     fn () =>
+       let
+         val goal =
+           ``relation$WeakLinearOrder (le : 'a -> 'a -> bool) ==>
+             FINITE (items : 'a set) ==>
+             parityTranslation$source_sorted_list_of_set le items =
+               target ==>
+             LIST_TO_SET target = items``
+         fun derived modifier =
+           benchDerive.recipe_of "src/HOL/List.thy:9999" goal
+             ("by (auto simp " ^ modifier ^
+              " sorted_list_of_set.sorted_key_list_of_set_unique)")
+       in
+         recipe_solves (derived "flip:") goal andalso
+         not (recipe_solves (derived "del:") goal)
        end)
 
 val _ =

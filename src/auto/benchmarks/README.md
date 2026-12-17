@@ -129,7 +129,11 @@ decides whether a finding is fatal.
   pre-filter; it compares statements up to reordering of conjunctions
   and disjunctions, orientation of equations and equivalences, renaming
   of free variables and type variables, and the translation's wrapper
-  definitions.
+  definitions.  Type variables are renamed in order of first
+  occurrence before free variables are, so a statement at `'b -> 'a`
+  is the same goal as one at `'a -> 'b` (owner-approved 2026-12-17):
+  `OPTION_MAP_EQ_SOME` is withheld from `option_L111` and
+  `LIST_TO_SET_MAP` from `list_L8642`.
 - **A2 provenance**: every `parityTranslation$source_X` argument must be
   named by the entry's Isabelle method, modulo a closed suffix list, or
   be a registered definition of a constant of the goal.
