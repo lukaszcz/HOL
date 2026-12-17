@@ -8945,22 +8945,53 @@ in
              (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
         then
           let
-            val used = Term.all_atomsl roots Term.empty_tmset
+            val used = ref Term.empty_varset
+            fun reserve term =
+              (if Term.is_var term then used := HOLset.add (!used, term)
+               else ();
+               false)
+            val _ = List.app (ignore o
+              Library.exists_shared_atom (Lib.K false) reserve) roots
             fun fresh_name ty =
               let val variable = Term.genvar ty in
-                if HOLset.member (used, variable) then fresh_name ty
+                if HOLset.member (!used, variable) then fresh_name ty
                 else #1 (Term.dest_var variable)
               end
+            val rewritten = SmtPointerTable.new
+              {hint = SmtReplayImport.pointer_code 4, initial = 31,
+               plateau = 4093}
+            fun rename_abs rename_body term =
+              let
+                val name = fresh_name (Term.type_of (Term.bvar term))
+                val (variable, body) = Term.dest_abs (Term.rename_bvar name term)
+              in Term.mk_abs (variable, rename_body body) end
             fun rename tm =
               if Term.is_abs tm then
-                let
-                  val name = fresh_name (Term.type_of (Term.bvar tm))
-                  val (variable, body) = Term.dest_abs (Term.rename_bvar name tm)
-                in Term.mk_abs (variable, rename body) end
+                SmtPointerTable.memo rewritten tm (fn () =>
+                  rename_abs rename tm)
               else if Term.is_comb tm then
                 let val (rator, rand) = Term.dest_comb tm
-                in Term.mk_comb (rename rator, rename rand) end
+                in
+                  if same_const boolSyntax.let_tm rator then
+                    Term.mk_comb (rator, rename_let_function rand)
+                  else SmtPointerTable.memo rewritten tm (fn () =>
+                    Term.mk_comb (rename rator, rename rand))
+                end
               else tm
+            (* Distinct LET applications may share their function. Rename
+               its binder spine per application, including paired lets. *)
+            and rename_let_function tm =
+              if Term.is_abs tm then rename_abs rename_let_function tm
+              else if boolSyntax.is_let tm then
+                let val (function, value) = boolSyntax.dest_let tm
+                in
+                  boolSyntax.mk_let (rename_let_function function, rename value)
+                end
+              else if Term.is_comb tm andalso
+                      same_const pairSyntax.uncurry_tm (Term.rator tm) then
+                Term.mk_comb (Term.rator tm,
+                  rename_let_function (Term.rand tm))
+              else rename tm
           in (List.map rename assumptions, rename conclusion) end
         else goal
       end

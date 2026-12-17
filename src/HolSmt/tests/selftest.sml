@@ -2897,16 +2897,18 @@ val elaborating =
 val _ = block (fn () =>
   let
     val _ = testutils.tprint "Z3 keeps a free function distinct from a let bag"
-    val goal =
-      ([``let (f:int -> num) = (\i. if i = k then (1:num) else 0)
-          in f a = f b``, ``(P:(int -> num) -> bool) f``],
-       ``(x:int) < x + 1``)
+    val bag_let = ``let (f:int -> num) = (\i. if i = k then (1:num) else 0)
+                    in f a = f b``
+    val (binding, _) = boolSyntax.dest_let bag_let
+    val free_let = boolSyntax.mk_let (binding, ``f:int -> num``)
+    val goal = ([bag_let, free_let, ``(P:(int -> num) -> bool) f``],
+                ``(x:int) < x + 1``)
     val (_, script) = Z3.goal_to_SmtLib_translation_for_version
       (SOME "4.15.3") goal
     val {assertions, ...} = parse_script plain (String.concat script)
   in
-    if length assertions = 3 then testutils.OK ()
-    else die "expected both assumptions and the negated goal"
+    if length assertions = 4 then testutils.OK ()
+    else die "expected all assumptions and the negated goal"
   end
   handle Feedback.HOL_ERR e => die (Feedback.message_of e))
 
