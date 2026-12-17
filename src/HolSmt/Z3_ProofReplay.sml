@@ -102,6 +102,7 @@ local
     hole : int -> Type.hol_type -> Term.term,
     bitblast : SmtBitBlastProve.context,
     schema_builder : SmtReplaySchemaBuilder.context,
+    fits_word_dag : Term.term -> bool,
     word_law : Term.term -> (unit -> Thm.thm) -> Thm.thm,
     field_law : Term.term -> (unit -> Thm.thm) -> Thm.thm,
     atomic_law : Term.term -> (unit -> Thm.thm) -> Thm.thm,
@@ -209,6 +210,7 @@ local
       (* Conversion schemas are distinct from closed Boolean word laws.
          Both endpoints are bounded BEFORE any realized operands are inserted.
          The typed source key retains literals and alias roles. *)
+      datatype conversion = Field | Bit | Atom
       fun conversion_law kind source make =
         let
           val _ = refresh ()
@@ -221,19 +223,28 @@ local
               andalso binder_free term end
           val _ = bounded source orelse
             raise ERR "fp_field_law" "unbounded conversion schema"
-          val key = Option.map (fn id=>(kind,id)) (law_key source)
+          val tag = case kind of Field => 0 | Bit => 1 | Atom => 2
+          val key = Option.map (fn id=>(tag,id)) (law_key source)
           val cached = case key of NONE => NONE
             | SOME id => Redblackmap.peek (!field_laws,id)
           fun validate law =
             let
+              (* Bit blasting can introduce finite Cartesian product
+                 abstractions. Require the same tree bound and the typed
+                 index's full binder admission before retaining such a law.
+                 Field laws still require binder-free instantiation. *)
+              val result = Thm.concl law
               val _ = List.null (Thm.hyp law) andalso
-                bounded (Thm.concl law) orelse
+                (bounded result orelse
+                 (kind <> Field andalso
+                  Option.isSome (#raw_size admission 8192 result) andalso
+                  Option.isSome ((!word_index) result))) orelse
                 raise ERR "fp_field_law" "not a bounded closed conversion"
               val _ = Library.check_oracle_tags "Z3_ProofReplay"
                 "fp-field-law" law
             in SmtSkeletonProve.nodewise_exact_left source law end
         in case cached of SOME law =>
-            validate law
+            SmtSkeletonProve.nodewise_exact_left source law
           | NONE => let
               val law = validate (make ())
               val _ = refresh ()
@@ -243,9 +254,9 @@ local
                   field_laws:=Redblackmap.insert (!field_laws,id,law)) else ()
             in law end
         end
-      val field_law=conversion_law 0
-      val bit_law=conversion_law 1
-      val atomic_law=conversion_law 2
+      val field_law=conversion_law Field
+      val bit_law=conversion_law Bit
+      val atomic_law=conversion_law Atom
       fun representation value =
         (refresh ();
          case (!word_index) value of NONE=>NONE
@@ -342,6 +353,8 @@ local
       atoms=atoms,booleans=booleans,hole=hole,word_law=word_law,
       field_law=field_law,atomic_law=atomic_law,bit_law=bit_law,
       bitblast=bitblast,schema_builder=schema_builder,
+      fits_word_dag=SmtResource.new_dag_fits
+        SmtResource.max_skeleton_replay_dag_nodes,
       node_id=(fn term => (refresh (); (!word_index) term)),
       representation=representation,known_generation=known_generation,
       remember=remember,generation=generation,refresh=refresh} end
@@ -4192,6 +4205,11 @@ local
                       (Thm.MK_COMB (Thm.REFL head,source))
                   in SmtSkeletonProve.anchor_left term
                     (Thm.MK_COMB (operator_proof,Thm.REFL index)) end
+                (* Native rounding modes transfer to conditionals. Expose
+                   their branches before reducing equality on constructors. *)
+                fun conditional_mode term =
+                  boolSyntax.is_cond term andalso
+                  Term.type_of term = Term.type_of mode
                 fun scalar term =
                   (scalar_visits := !scalar_visits + 1;
                    if !scalar_visits mod 1000 = 0 then
@@ -4202,6 +4220,14 @@ local
                        in Portable.pointer_eq (left,right) end) then
                     Drule.EQT_INTRO
                       (Thm.REFL (boolSyntax.lhs term))
+                  else if boolSyntax.is_eq term andalso
+                          conditional_mode (boolSyntax.lhs term) then
+                    Conv.THENC
+                      (Conv.RATOR_CONV (Conv.REWR_CONV boolTheory.COND_RAND),
+                       Conv.REWR_CONV boolTheory.COND_RATOR) term
+                  else if boolSyntax.is_eq term andalso
+                          conditional_mode (boolSyntax.rhs term) then
+                    Conv.REWR_CONV boolTheory.COND_RAND term
                   else if boolSyntax.is_cond term andalso
                       (let val (_,yes,no)=boolSyntax.dest_cond term
                        in Portable.pointer_eq (yes,no) end) then
@@ -8415,6 +8441,10 @@ local
       | SemanticProofLocalLookup =>
           (* E1(a): finite checked-state lookup and instantiation is complete. *)
           state_inst_cached_thm state target
+    fun cached_or derive target =
+      (state, profile ("th_lemma[" ^ name ^ "](" ^ cache_rung ^ ")(cache)")
+         cached target)
+      handle Feedback.HOL_ERR _ => derive target
     fun checked_general target =
       let
         fun word_data term =
@@ -8740,23 +8770,26 @@ local
                (List.map Thm.concl thms) t) ()
            handle Feedback.HOL_ERR _ => old_shared target
                 | Conv.UNCHANGED => old_shared target)
-        fun general () =
+        fun derive target =
           case skeleton_general_attempt state target of
             SmtSkeletonDispatch.Proved result =>
               (state, skeleton_general_success result)
           | SmtSkeletonDispatch.Declined =>
               th_lemma_implementation (state, target)
+        (* Shared-word replay owns its schema caches. Only the general
+           prover populates the theorem net, whose lookup needs a separate
+           unfolded-tree admission. Consult it when entering that prover. *)
+        fun general () = cached_or derive target
       in
         if name <> "bv" then general ()
         else
           let
-            val maximum = SmtResource.max_skeleton_replay_dag_nodes
             fun binder_limit error =
               SmtResource.is_limit error andalso
               Feedback.top_function_of error = "term_children"
             datatype admission = Fits | Oversized | BinderLimit | Unknown
             val admitted =
-              (if SmtResource.dag_nodes_up_to maximum target <= maximum
+              (if #fits_word_dag (#fp_context state) target
                then Fits else Oversized)
               handle Feedback.HOL_ERR error =>
                 if binder_limit error then BinderLimit else Unknown
@@ -8803,13 +8836,7 @@ local
             | Unknown => general ()
           end
       end
-    fun general () =
-      ((state,
-        profile ("th_lemma[" ^ name ^ "](" ^ cache_rung ^ ")(cache)")
-          cached t')
-      handle Feedback.HOL_ERR _ =>
-        (* do actual work to derive the theorem *)
-        checked_general t')
+    fun general () = checked_general t'
     val (state, thm) =
       if has_proforma then
         let

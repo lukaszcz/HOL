@@ -1,7 +1,8 @@
-open HolKernel Parse boolLib bossLib;
-open arithmeticTheory logrootTheory smtfloatTheory;
-
-val _ = new_theory "smtfloatReplay";
+Theory smtfloatReplay
+Ancestors
+  arithmetic logroot smtfloat
+Libs
+  wordsLib
 
 Definition smtfp_jam_def:
   smtfp_jam (n : num) (d : num) =
@@ -1291,5 +1292,3 @@ Proof
   qabbrev_tac `trace = smtfp_bounded_addsub_trace subtract x y` >>
   PairCases_on `trace` >> fs [] >> Omega.OMEGA_TAC
 QED
-
-val _ = export_theory ();

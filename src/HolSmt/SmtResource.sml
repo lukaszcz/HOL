@@ -326,7 +326,17 @@ struct
         | NONE =>
             let val id = fresh ()
             in #insert nodes (key,id); id end
-      fun visit term =
+      (* Fresh copies of small terms share an exact structural key but
+         all collide in the physical table. Recompute those keys instead
+         of retaining every copy. Three application levels bound the work
+         by 15 nodes, even for a shared tree. Keep every requested root,
+         binder, and larger subgraph available for physical lookup. *)
+      fun small depth term =
+        if Term.is_comb term then depth > 0 andalso
+          small (depth-1) (Term.rator term) andalso
+          small (depth-1) (Term.rand term)
+        else not (Term.is_abs term)
+      fun visit root term =
           case SmtPointerTable.probe physical term of
             SmtPointerTable.Bound id => SOME id
           | SmtPointerTable.Unbound place =>
@@ -334,6 +344,7 @@ struct
               else
                 let
                   val _ = reserved := !reserved + 1
+                  val start = !next
                   val result =
                     if Term.is_var term then SOME (intern
                       (Variable (#1 (Term.dest_var term),
@@ -344,7 +355,7 @@ struct
                       end
                     else if Term.is_comb term then
                       let val (left, right) = Term.dest_comb term in
-                        case (visit left, visit right) of
+                        case (visit false left, visit false right) of
                           (SOME left_id, SOME right_id) =>
                             SOME (intern (Application (left_id, right_id)))
                         | _ => NONE
@@ -361,9 +372,13 @@ struct
                            end)
                   val _ = case result of
                       NONE => ()
-                    | SOME id => SmtPointerTable.settle physical place term id
+                    | SOME id =>
+                        if not root andalso id < start andalso small 3 term
+                        then
+                          reserved := !reserved - 1
+                        else SmtPointerTable.settle physical place term id
                 in result end
-    in visit end
+    in visit true end
 
   (* Existing term clients retain their original abstraction/Type policy. *)
   fun new_bounded_term_index maximum =
@@ -699,6 +714,36 @@ struct
 
   fun dag_nodes_up_to_with_inspector inspect limit root =
     #dag_nodes (bounded_structure_with_inspector inspect limit root)
+
+  (* A sequence of related terms often shares most of its applications.
+     The union of their physical subterms is an upper bound on each DAG.
+     Only settle completed subtrees, so an interrupted traversal cannot
+     publish a partial bound. On overflow, or at a binder, use the normal
+     single-root admission with its original binder checks. *)
+  fun new_dag_fits limit =
+    let
+      val seen = SmtPointerTable.new
+        {hint = pointer_code, initial = 1, plateau = Array.maxLen}
+      exception Full
+      exception Binder
+      fun fits root =
+        let
+          val count = ref (SmtPointerTable.size seen)
+          fun visit term =
+            case SmtPointerTable.probe seen term of
+              SmtPointerTable.Bound () => ()
+            | SmtPointerTable.Unbound place =>
+                (if !count >= limit then raise Full else count := !count+1;
+                 if Term.is_comb term then
+                   let val (operator,operand) = Term.dest_comb term
+                   in visit operator; visit operand end
+                 else if Term.is_abs term then raise Binder else ();
+                 SmtPointerTable.settle seen place term ())
+        in visit root; true end
+        handle Full => (SmtPointerTable.clear seen;
+                        dag_nodes_up_to limit root <= limit)
+             | Binder => dag_nodes_up_to limit root <= limit
+    in fits end
 
   (* Classification must certify absence over the stored DAG, not enumerate
      every path through its unfolded tree.  Finding a witness ends the scan;

@@ -1,7 +1,6 @@
-open HolKernel Parse boolLib bossLib;
-open wordsTheory smtfloatTheory binary_ieeeTheory realTheory;
-
-val _ = new_theory "smtfloatReplayRounding";
+Theory smtfloatReplayRounding
+Ancestors
+  words smtfloat binary_ieee real
 
 Theorem smtfp_rounding_onehot:
   !mode.
@@ -283,5 +282,3 @@ Proof
   asm_simp_tac std_ss [smtfp_unpack_rounding_def] >>
   EVAL_TAC
 QED
-
-val _ = export_theory ();

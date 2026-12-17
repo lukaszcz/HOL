@@ -6992,6 +6992,12 @@ local
         end
     end
 
+  (* Keep the parameters stable within a replay so that the bounded
+     theorem cache can reuse a constructor law for different input bits. *)
+  val max_constructor_inputs = 16
+  val constructor_laws = ThreadCell.new (fn () =>
+    NONE : (Term.term list * SmtSkeletonProve.sat_context) option)
+
   datatype bv_poly_norm_rungs = Whole_ladder | Operand_schematic_rungs
 
   fun bv_poly_norm_rungs rungs target =
@@ -7229,7 +7235,7 @@ local
             let val identity = structural_id bit in
               if List.exists (fn (saved, _) => saved = identity)
                    (!collected) then ()
-              else if List.length (!collected) = 16 then
+              else if List.length (!collected) = max_constructor_inputs then
                 raise ERR "bv_poly_norm"
                   "word constructor schema exceeds sixteen Boolean inputs"
               else collected := (identity, bit) :: !collected
@@ -7257,7 +7263,10 @@ local
             | _ => ()
           val _ = not (List.null bits) orelse raise ERR "bv_poly_norm"
             "word constructor schema found no Boolean constructors"
-          val variables = List.map (fn _ => Term.genvar Type.bool) bits
+          val laws = !(constructor_laws ())
+          val variables = case laws of
+              NONE => List.map (fn _ => Term.genvar Type.bool) bits
+            | SOME (parameters,_) => List.take (parameters,List.length bits)
           val replacements = ListPair.zipEq (identities, variables)
           fun abstract term =
             let val (identity, template) = node term in
@@ -7286,7 +7295,15 @@ local
                  " shape=" ^ shape 8 template)
             | _ => ()
           val _ = SmtResource.check_limit "bv_poly_norm" 256 template_nodes
-          fun prove_template () =
+          (* The graph already knows the word operations. Expose the
+             additional Boolean gates directly before trying the full
+             word simplifier at every node of the schema. *)
+          fun expand term =
+            xor_conversion term
+            handle Conv.UNCHANGED =>
+              (Conv.REWR_CONV wordsTheory.word_compare_def term
+               handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
+          fun simplify () =
             SmtWordGraph.prove_with_node_conversion
               (simpLib.SIMP_CONV
                 (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
@@ -7295,7 +7312,16 @@ local
               raise ERR "bv_poly_norm" "word-constructor schema is not valid"
                  | HolSatLib.SAT_satisfiable _ =>
               raise ERR "bv_poly_norm" "word-constructor schema is not valid"
-          val template_theorem = prove_template ()
+          fun prove_template () =
+            SmtWordGraph.prove_with_node_conversion expand template
+            handle Feedback.HOL_ERR _ => simplify ()
+                 | Conv.UNCHANGED => simplify ()
+                 | HolSatLib.SAT_cex _ => simplify ()
+                 | HolSatLib.SAT_satisfiable _ => simplify ()
+          val template_theorem = case laws of
+              NONE => prove_template ()
+            | SOME (_,cache) => SmtSkeletonProve.cached_sat_proof
+                cache template template_nodes prove_template
           val substitutions = ListPair.mapEq
             (fn (variable, bit) => {redex = variable, residue = bit})
             (variables, bits)
@@ -10718,25 +10744,64 @@ local
     in convert end
 
   fun normalize_fp_word_data_using retained sources node_conversion term =
-    (* These CPC callbacks decline variables already. With no choice data,
-       retain the original term adapter and its structural law memoization.
-       A small DAG can still have an enormous unfolded word circuit: use
-       local-law realization there, rather than native whole-circuit work.
-       The raw check only routes producers; it is not an admission gate. *)
-    if List.all Term.is_var sources then
-      SmtWordGraph.normalize_with_node_conversion node_conversion term
-    else if SmtResource.dag_nodes_up_to
-        SmtResource.max_skeleton_replay_dag_nodes term <=
-        SmtResource.max_skeleton_replay_dag_nodes andalso
-        Option.isSome (SmtReplayImport.bounded_raw_size
-          SmtResource.max_bitblast_term_nodes term) then
-      SmtWordGraph.normalize_with_node_conversion_stopping
+    (* Use the local-law path for large circuits, even when every input
+       is a variable. Only that path can retry a budgeted graph import.
+       A small DAG can also have an enormous unfolded word circuit. *)
+    let
+      val variables = List.all Term.is_var sources
+      val limit = SmtResource.max_skeleton_replay_dag_nodes
+    in
+      if SmtResource.dag_nodes_up_to limit term > limit orelse
+         (not variables andalso
+          not (Option.isSome (SmtReplayImport.bounded_raw_size
+            SmtResource.max_bitblast_term_nodes term))) then
+        retained sources (fn node => node_conversion node
+          handle SmtFpGraph.Declined _ => raise Conv.UNCHANGED) term
+      else if variables then
+        SmtWordGraph.normalize_with_node_conversion node_conversion term
+      else SmtWordGraph.normalize_with_node_conversion_stopping
         sources node_conversion term
-    else retained sources (fn node => node_conversion node
-        handle SmtFpGraph.Declined _ => raise Conv.UNCHANGED) term
+    end
 
   val normalize_fp_word_data = normalize_fp_word_data_using
     SmtWordGraph.normalize_retaining_sources_with_node_conversion
+
+  (* Choice operands are data. Use the same admission bound as binder
+     opening, separately from the limit on the circuit being compared. *)
+  fun fp_source_limit source =
+    if boolSyntax.is_select source then SmtResource.max_bv_replay_term_nodes
+    else SmtResource.max_bitblast_term_nodes
+
+  (* Checking the type annotations and binder size of an opaque source
+     can dominate a bridge proof. Within one candidate assignment the
+     same immutable operands recur in several circuits. Share completed
+     checks by physical identity, never the result of a comparison. *)
+  fun new_source_checks () =
+    let
+      val signature_at_entry = SmtSkeletonProve.cache_signature ()
+      val checked = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 4093}
+      fun live () =
+        SmtSkeletonProve.cache_signature_matches signature_at_entry
+    in fn source => fn check =>
+      case if live () then SmtPointerTable.lookup checked source else NONE of
+        SOME admitted => admitted
+      | NONE =>
+          let
+            val admitted : bool = check ()
+            val _ = if live () andalso SmtPointerTable.size checked <
+                         SmtResource.max_bitblast_term_nodes then
+              SmtPointerTable.insert checked source admitted else ()
+          in admitted end
+    end
+
+  val fp_source_checks = ThreadCell.new
+    (fn () => NONE : (Term.term -> (unit -> bool) -> bool) option)
+
+  fun source_checks () =
+    case !(fp_source_checks ()) of
+      SOME check => check
+    | NONE => new_source_checks ()
 
   fun admitted_source_alpha admitted left right =
     if admitted left andalso admitted right then
@@ -10831,37 +10896,12 @@ local
         (boolean_dag_bucket_count,
          [] : (Term.term * Term.term * Thm.thm option) list)
       val source_equality_count = ref 0
-      val source_admissions = Array.array
-        (boolean_dag_bucket_count,[] : (Term.term * bool) list)
-      val source_admission_count = ref 0
-      val source_admission_signature = SmtSkeletonProve.cache_signature ()
-      fun admitted_source source =
-        let
-          val index = SmtReplayImport.pointer_bucket
-            4 boolean_dag_bucket_count source
-          fun live () = SmtSkeletonProve.cache_signature_matches
-            source_admission_signature
-          val cached = if live () then List.find (fn (saved,_) =>
-              Portable.pointer_eq (saved,source))
-              (Array.sub (source_admissions,index)) else NONE
-        in case cached of SOME (_,result) => result
-          | NONE =>
-              let
-                (* A pairwise ALPHA transport must still be checked for
-                   every source pair. Its immutable operand admission need
-                   not rescan the same large choice body for every pair. *)
-                val result = Option.isSome (#raw_size circuit_admission
-                    compare_maximum source) andalso
-                  (#admit_abstraction circuit_admission
-                     "cpc-fp-opaque-source-identity" source; true)
-                val _ = if live () andalso
-                    !source_admission_count < compare_maximum then
-                    (source_admission_count := !source_admission_count+1;
-                     Array.update (source_admissions,index,
-                       (source,result)::Array.sub (source_admissions,index)))
-                  else ()
-              in result end
-        end
+      val check_source = source_checks ()
+      fun admitted_source source = check_source source (fn () =>
+        Option.isSome (#raw_size circuit_admission
+          (fp_source_limit source) source) andalso
+        (#admit_abstraction circuit_admission
+          "cpc-fp-opaque-source-identity" source; true))
       fun source_occurrence term = List.exists
         (fn source => Portable.pointer_eq (source,term)) sources
       fun source_equality left right =
@@ -12171,6 +12211,85 @@ local
          | Conv.UNCHANGED =>
              raise ERR "trust" "FP word circuit made no progress"
 
+  (* Stop at FP inputs and never treat a bound variable inside an
+     operand's definition as an independent input to the circuit. *)
+  fun fp_bridge_sources target =
+    let
+      val sources = ref ([] : Term.term list)
+      val seen = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
+      fun collect term =
+        case SmtPointerTable.probe seen term of
+          SmtPointerTable.Bound () => ()
+        | SmtPointerTable.Unbound place =>
+            (if SmtFpGraph.is_fp_input term then
+               if List.exists (Term.aconv term) (!sources) then ()
+               else sources := term :: !sources
+             else if Term.is_comb term then
+               (collect (Term.rator term); collect (Term.rand term))
+             else ();
+             SmtPointerTable.settle seen place term ())
+      val _ = collect target
+    in !sources end
+
+  (* A theory lemma may express congruence as an implication, with
+     redundant equalities among the conjuncts. Prove it at its scope,
+     before any enclosing assumption is discharged. *)
+  fun implication_congruence target =
+    let
+      val (guard, conclusion) = boolSyntax.dest_imp target
+      val (left, right) = boolSyntax.dest_eq conclusion
+      val (f, xs) = boolSyntax.strip_comb left
+      val (g, ys) = boolSyntax.strip_comb right
+      val _ = List.length xs = List.length ys orelse
+        raise ERR "implication_congruence" "different arities"
+      val premises = List.filter (boolSyntax.is_eq o Thm.concl)
+        (Drule.CONJUNCTS (Thm.ASSUME guard))
+      val edges = premises @ List.map Thm.SYM premises
+      (* Follow equalities in either orientation, carrying a kernel proof
+         from the original argument to each reachable endpoint. *)
+      fun equality (x, y) =
+        let
+          fun visit [] _ = raise ERR "implication_congruence"
+                "operand equality absent"
+            | visit (proof :: pending) unused =
+                let val here = boolSyntax.rhs (Thm.concl proof) in
+                  if Term.aconv here y then proof
+                  else
+                    let
+                      val (outgoing, rest) = List.partition
+                        (Term.aconv here o boolSyntax.lhs o Thm.concl) unused
+                      val next = List.map (fn th => Thm.TRANS proof th)
+                        outgoing
+                    in visit (next @ pending) rest end
+                end
+        in visit [Thm.REFL x] edges end
+      val result = ListPair.foldlEq
+        (fn (x, y, th) => Thm.MK_COMB (th, equality (x, y)))
+        (equality (f, g)) (xs, ys)
+    in Thm.DISCH guard result end
+
+  val rounding_type =
+    Type.mk_thy_type {Thy = "smtfloat", Tyop = "smt_rounding", Args = []}
+  fun is_rounding_type ty = ty = rounding_type
+
+  (* A CPC rounding comparison may use the concrete code for either
+     constructor. Evaluate only such codes, leaving symbolic modes opaque. *)
+  fun rounding_comparison target =
+    let
+      val (m, n) = boolSyntax.dest_eq (boolSyntax.lhs target)
+      val law = Drule.SPECL [m, n]
+        smtfloatReplayWordTheory.smtfp_cvc_rounding_compare
+      fun code term =
+        if Term.is_const (Term.rand term) then bossLib.EVAL term
+        else Thm.REFL term
+      val codes = Conv.RAND_CONV (Conv.RAND_CONV
+        (Conv.THENC (Conv.LAND_CONV code, Conv.RAND_CONV code)))
+    in
+      if Term.aconv target (Thm.concl law) then law
+      else SmtSkeletonProve.exact_conclusion target (Conv.CONV_RULE codes law)
+    end
+
   fun replay_trust_admitted_mode_using word_circuit native_bag
       candidate_validation
       admit allow_defer force_fp state prems args =
@@ -12351,27 +12470,9 @@ local
           arith_prove [] target
       fun replay_fp_word_bridge () =
         let
-          fun is_fp_type ty =
-            let val {Thy, Tyop, ...} = Type.dest_thy_type ty
-            in Thy = "smtfloat" andalso Tyop = "smtfp" end
-            handle Feedback.HOL_ERR _ => false
-          fun source_value term =
-            is_fp_type (Term.type_of term) andalso
-            (Term.is_var term orelse boolSyntax.is_select term)
-          val sources = ref ([] : Term.term list)
-          val seen = ref (HOLset.empty Term.compare)
-          fun collect term =
-            if HOLset.member (!seen, term) then ()
-            else
-              (seen := HOLset.add (!seen, term);
-               if source_value term then
-                 if List.exists (fn saved => Term.aconv saved term)
-                     (!sources) then ()
-                 else sources := term :: !sources
-               else List.app collect (SmtResource.term_children term))
-          val _ = collect target
-          val variables = List.map (Term.genvar o Term.type_of) (!sources)
-          val pairs = ListPair.zip (!sources, variables)
+          val sources = fp_bridge_sources target
+          val variables = List.map (Term.genvar o Term.type_of) sources
+          val pairs = ListPair.zip (sources, variables)
           val memo = ref
             (Redblackmap.mkDict Term.compare :
               (Term.term, Term.term) Redblackmap.dict)
@@ -12548,7 +12649,7 @@ local
           val substitutions = ListPair.mapEq
             (fn (source, variable) =>
               {redex = variable, residue = source})
-            (!sources, variables)
+            (sources, variables)
         in observed_inst substitutions schematic_proof end
         handle HolSatLib.SAT_cex _ =>
           raise ERR "trust" "FP/word bridge residue is not valid"
@@ -12661,49 +12762,19 @@ local
                    TextIO.flushOut TextIO.stdOut)
                 else ()
               val _ = trace_start "source collection begin"
-              fun is_fp_type ty =
-                let val {Thy, Tyop, ...} = Type.dest_thy_type ty
-                in Thy = "smtfloat" andalso Tyop = "smtfp" end
-                handle Feedback.HOL_ERR _ => false
-              fun is_rounding_type ty =
-                let val {Thy, Tyop, ...} = Type.dest_thy_type ty
-                in Thy = "smtfloat" andalso Tyop = "smt_rounding" end
-                handle Feedback.HOL_ERR _ => false
               fun source_value term =
-                (is_fp_type (Term.type_of term) orelse
-                 is_rounding_type (Term.type_of term)) andalso
-                (Term.is_var term orelse
-                 (Term.is_comb term andalso
-                  Term.same_const (Term.rator term) boolSyntax.select andalso
-                  Term.is_abs (Term.rand term)))
+                SmtFpGraph.is_fp_input term orelse
+                (is_rounding_type (Term.type_of term) andalso
+                 (Term.is_var term orelse boolSyntax.is_select term orelse
+                  boolSyntax.is_cond term))
               val source_admission =
                 SmtSkeletonProve.new_type_admission_context ()
-              val source_checks = Array.array
-                (boolean_dag_bucket_count,[] : (Term.term * bool) list)
-              fun native_source source =
-                let
-                  val index = SmtReplayImport.pointer_bucket
-                    4 boolean_dag_bucket_count source
-                in
-                  case List.find (fn (saved,_) =>
-                      Portable.pointer_eq (saved,source))
-                      (Array.sub (source_checks,index)) of
-                    SOME (_,admitted) => admitted
-                  | NONE =>
-                      let
-                        (* Optional alias recognition never sends a large
-                           realized DAG to native alpha comparison. *)
-                        val admitted = Option.isSome (#raw_size
-                          source_admission
-                          SmtResource.max_bitblast_term_nodes source)
-                        val _ = if admitted then
-                          #admit_abstraction source_admission
-                            "cpc-fp-source-identity" source
-                          else ()
-                        val _ = Array.update (source_checks,index,
-                          (source,admitted)::Array.sub (source_checks,index))
-                      in admitted end
-                end
+              val check_source = source_checks ()
+              fun native_source source = check_source source (fn () =>
+                Option.isSome (#raw_size source_admission
+                  (fp_source_limit source) source) andalso
+                (#admit_abstraction source_admission
+                  "cpc-fp-source-identity" source; true))
               fun source_equal left right =
                 Portable.pointer_eq (left,right) orelse
                 (#type_id source_admission (Term.type_of left) =
@@ -13681,10 +13752,21 @@ local
             let val (first, second) = boolSyntax.dest_eq term in
               Term.type_of first <> Type.bool andalso
               Term.type_of first = Term.type_of second andalso
-              (fp_head first orelse fp_head second)
+              (fp_head first orelse fp_head second orelse
+               (candidate_validation andalso
+                SmtFpGraph.lower_atom_domain term))
             end
         in Term.type_of left = Type.bool andalso fp_value_equality left end
         handle Feedback.HOL_ERR _ => false
+      fun direct_fp_lemma () =
+        (if boolSyntax.is_imp target then SOME (implication_congruence target)
+         else if boolSyntax.is_eq target andalso
+                 boolSyntax.is_eq (boolSyntax.lhs target) andalso
+                 is_rounding_type (Term.type_of
+                   (boolSyntax.lhs (boolSyntax.lhs target))) then
+           SOME (rounding_comparison target)
+         else NONE)
+        handle Feedback.HOL_ERR _ => NONE
       fun word_equality_target () =
         let val (left, right) = boolSyntax.dest_eq target
         in
@@ -13713,6 +13795,9 @@ local
           (fn () => profile "CPC(rung:trust/fp_deferred)"
             deferred_fp_trust ())
       else if force_fp orelse fp_term_dag target then
+        (case direct_fp_lemma () of
+           SOME proof => proof
+         | NONE =>
         if direct_fp_equality_target () then
           next_fp
             (fn () => profile "CPC(rung:trust/fp)" replay_fp ())
@@ -13782,7 +13867,7 @@ local
               (fn () => next_fp
                 (fn () => profile "CPC(rung:trust/fp)" replay_fp ())
                 (fn () => profile "CPC(rung:trust/fp_deferred)"
-                  deferred_fp_trust ())))
+                  deferred_fp_trust ()))))
       else if (case Lib.total boolSyntax.dest_eq target of
                  SOME (left, _) =>
                    ((let
@@ -15391,6 +15476,100 @@ local
         raise ERR "resolution" "Boolean graph endpoint mismatch"
     in law end) ()
 
+  (* A successful implication of the full target ends the search. There
+     is no later branch to reuse it, so do not index the premise circuit
+     or its opaque operands for publication in the local attempt cache. *)
+  fun complete_implication target theorem =
+    let
+      val source = Thm.concl theorem
+      val law = semantic_tseitin_law source target
+        handle HolSatLib.SAT_satisfiable _ => raise ERR "resolution"
+          "abstract Boolean implication is not valid"
+      val _ = Library.check_oracle_tags "CPC_ProofReplay" "resolution" law
+      val exact = SmtSkeletonProve.exact_conclusion
+        (boolSyntax.mk_imp (source,target)) law
+    in resolution_profile "tseitin/apply" (Thm.MP exact) theorem end
+
+  val demorgan_law = Library.specialised_law boolTheory.DE_MORGAN_THM
+
+  (* A clause gives a contradiction under the complements of its
+     literals. Resolve these refutations by cases on each annotated
+     pivot. The kernel's hypothesis set factors repeated literals,
+     so neither intermediate resolvents nor their order are needed.
+     Only the recorded target and actual premises may close the
+     remaining assumptions. *)
+  fun refute_chain prems signed target =
+    let
+      (* A disjunction used as a pivot must remain a single literal. *)
+      fun stop (pivot, stops) =
+        let val atom = boolSyntax.dest_neg pivot
+              handle Feedback.HOL_ERR _ => pivot
+        in if boolSyntax.is_disj atom then HOLset.add (stops, atom)
+           else stops end
+      val stops = List.foldl stop Term.empty_tmset signed
+      fun clause_pair term =
+        case Lib.total boolSyntax.dest_disj term of
+          NONE => NONE
+        | pair => if HOLset.member (stops, term) then NONE else pair
+      fun table () = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4,
+         initial = 1, plateau = 4093}
+      val proofs = table ()
+      fun refute theorem =
+        let val term = Thm.concl theorem in
+          case clause_pair term of
+            SOME (left, right) =>
+              Thm.DISJ_CASES theorem (branch left) (branch right)
+          | NONE =>
+              if Term.aconv term boolSyntax.F then theorem
+              else case Lib.total boolSyntax.dest_neg term of
+                SOME atom => Thm.MP theorem (Thm.ASSUME atom)
+              | NONE => Thm.MP (Thm.ASSUME (boolSyntax.mk_neg term))
+                  theorem
+        end
+      and branch term =
+        case SmtPointerTable.probe proofs term of
+          SmtPointerTable.Bound proof => proof
+        | SmtPointerTable.Unbound place =>
+            let val proof = refute (Thm.ASSUME term)
+            in SmtPointerTable.settle proofs place term proof; proof end
+      fun step (premise, pivot, current) =
+        let val next = refute premise in
+          case Lib.total boolSyntax.dest_neg pivot of
+            SOME atom => Thm.DISJ_CASES
+              (Thm.SPEC atom boolTheory.EXCLUDED_MIDDLE) current next
+          | NONE => Thm.DISJ_CASES
+              (Thm.SPEC pivot boolTheory.EXCLUDED_MIDDLE) next current
+        end
+      val contradiction = ListPair.foldlEq step
+        (refute (List.hd prems)) (List.tl prems, signed)
+      val seen = table ()
+      fun deny term proof result =
+        if not (SmtPointerTable.mark seen term) then result
+        else case clause_pair term of
+          SOME (left, right) =>
+            let
+              val law = Thm.CONJUNCT2
+                (Library.law_specl demorgan_law [left, right])
+              val both = Thm.EQ_MP law proof
+            in deny right (Thm.CONJUNCT2 both)
+                 (deny left (Thm.CONJUNCT1 both) result) end
+        | NONE =>
+            let val fact = case Lib.total boolSyntax.dest_neg term of
+                SOME atom => Thm.EQ_MP
+                  (Thm.SPEC atom double_negation) proof
+              | NONE => proof
+            in Drule.PROVE_HYP fact result end
+      val result = Thm.CCONTR target
+        (deny target (Thm.ASSUME (boolSyntax.mk_neg target))
+          contradiction)
+      val allowed = List.foldl (fn (th, hyps) =>
+        HOLset.union (Thm.hypset th, hyps)) Term.empty_tmset prems
+    in
+      if HOLset.isSubset (Thm.hypset result, allowed) then result
+      else raise ERR "resolution" "unmatched literal in pivot chain"
+    end
+
   fun replay_resolution stops prems conclusion args =
     let
       (* A proof of T is a neutral resolution premise regardless of which
@@ -15873,7 +16052,7 @@ local
               case dest_disj term of
                 NONE => NONE
               | pair => if stops_here term then NONE else pair
-          fun reorder_to_target theorem =
+          fun reorder_by_weakening theorem =
             let
               val exact_modulus = 1000000007
               fun exact_hash root =
@@ -16124,6 +16303,10 @@ local
                       (branch (Thm.ASSUME right))
                 | NONE => weaken theorem
             in branch theorem end
+          (* A permutation or weakening is a chain with no pivots. *)
+          fun reorder_to_target theorem =
+            refute_chain [theorem] [] target
+            handle Feedback.HOL_ERR _ => reorder_by_weakening theorem
           fun contextual_target theorem =
             Tactical.TAC_PROOF ((Thm.hyp theorem, target),
               bossLib.FULL_SIMP_TAC boolSimps.bool_ss [theorem])
@@ -17696,7 +17879,7 @@ local
                in speculative strengthening attempts.  Ordinary Boolean
                decline leaves the existing theory-aware routes available. *)
             (resolution_profile "complete/raw"
-               (semantic_tseitin_atom target) complete_source
+               (complete_implication target) complete_source
              handle HolSatLib.SAT_cex _ => fallback ()
                   | Conv.UNCHANGED => fallback ()
                   | Feedback.HOL_ERR _ => fallback ())
@@ -22380,6 +22563,32 @@ local
                 | SOME signed_pivots => fold (List.hd premises)
                     (List.tl premises) signed_pivots
             end
+          (* A recorded endpoint lets us check the chain directly, even
+             when some premises lack source occurrence information. *)
+          fun recorded_chain () =
+            let
+              val count = List.length prems - 1
+              val recorded =
+                if #name rule = "chain_resolution" orelse List.length args = 2
+                then Option.map (fn t => (t, args)) located_conclusion
+                else case (located_args, args) of
+                    (target :: _, _ :: annotations) =>
+                      SOME (target, annotations)
+                  | _ => NONE
+            in case recorded of
+                NONE => NONE
+              | SOME (target, annotations) =>
+                  if count < 1 orelse List.length annotations <> 2 * count
+                     orelse Option.getOpt (Option.map (fn located =>
+                       not (Term.aconv (#term located) (#term target)))
+                       located_conclusion, false) then NONE
+                  else case pivots (List.take (annotations, count))
+                      (List.drop (annotations, count)) of
+                    NONE => NONE
+                  | SOME signed => SOME (located_result "resolution"
+                      (refute_chain prems signed (#term target)) target)
+            end
+            handle Feedback.HOL_ERR _ => NONE
           fun run () = case clauses premise_steps of
             NONE => decline "premise-boundaries"
           | SOME clause_prems =>
@@ -22427,9 +22636,7 @@ local
                 | SOME literals =>
                     let
                       val source = SmtCircuitSat.balanced_conjunction prems
-                      val law = semantic_tseitin_law
-                        (Thm.concl source) (#term target)
-                      val theorem = Thm.MP law source
+                      val theorem = complete_implication (#term target) source
                     in SOME (clause_result
                       "complete original-premise Boolean implication"
                       (SmtClause.from_literals literals theorem)) end
@@ -22438,8 +22645,12 @@ local
                  | HolSatLib.SAT_satisfiable _ => NONE
                  | Conv.UNCHANGED => NONE
                  | Feedback.HOL_ERR _ => NONE
+          fun try_recorded () =
+            case profile "CPC(chain:refute)" recorded_chain () of
+              SOME result => SOME result
+            | NONE => run ()
         in
-          case run () of
+          case try_recorded () of
             SOME result => SOME result
           | NONE => if not (!needs_normalization) then NONE
             else if (#name rule = "chain_resolution" orelse
@@ -24219,6 +24430,7 @@ local
     (fp_canonical_fact_laws () := Redblackmap.mkDict Type.compare;
      fp_atom_lowerings () := Redblackmap.mkDict Term.compare;
      fp_boolean_atom_normalizations () := Redblackmap.mkDict Term.compare;
+     fp_source_checks () := NONE;
      fp_atom_bridge_laws () := [])
 
   (* An assignment's checked bridges share hints, but rejected assignments
@@ -24230,19 +24442,26 @@ local
       val lowerings = !(fp_atom_lowerings ())
       val booleans = !(fp_boolean_atom_normalizations ())
       val bridges = !(fp_atom_bridge_laws ())
+      val checks = !(fp_source_checks ())
       fun restore () =
         (fp_canonical_fact_laws () := facts;
          fp_atom_lowerings () := lowerings;
          fp_boolean_atom_normalizations () := booleans;
+         fp_source_checks () := checks;
          fp_atom_bridge_laws () := bridges)
       fun run () =
         (reset_fp_memos ();
+         fp_source_checks () := SOME (new_source_checks ());
          CPC_ProofParser.with_cpc_shell_scope action input)
     in Portable.finally restore run () end
 
   fun reset_replay_memos limit =
     (resolution_literal_normalizations () := Redblackmap.mkDict Term.compare;
      reset_fp_memos ();
+     constructor_laws () := (if Library.no_fastpath () then NONE else
+       SOME (List.tabulate (max_constructor_inputs,
+                            fn _ => Term.genvar Type.bool),
+             SmtSkeletonProve.new_sat_context ()));
      word_graph_tautology_cache () := new_word_graph_tautology_cache limit;
      SmtWordGraph.clear_shared_schemas ())
 
@@ -24472,11 +24691,9 @@ in
 
   (* Older CPC producers omit the operand on private FP components.  Each
      occurrence is a fresh internal bitvector, not the same nullary HOL
-     constant as another occurrence with the same printed spelling.  The
-     checked classification bridges identify the FP operands; search the
-     finite one-to-one assignments of the remaining components to those
-     operands, accepting only an assignment for which every deferred bridge
-     has an independent kernel proof.  No TRUST proposition is assumed. *)
+     constant as another occurrence with the same printed spelling.
+     Classifications and comparisons constrain the possible operands. Only
+     accept an assignment after a kernel proof of every FP bridge. *)
   fun validate_cpc_fp_private_sources allowed =
     (* Without a registered marker there is nothing to find, and the walk
        would copy every binder body it opens. *)
@@ -24489,18 +24706,24 @@ in
         "private FP component occurs in the original proof context"
     else ()
 
-  (* DATA substitution for private-FP candidate goals. Native variable INST
-     below remains the proof rule. Native Term.subst eagerly unfolds shared
-     application DAGs, so using it to prepare a candidate needlessly destroys
-     the producer's sharing before its ten-second checked replay starts. *)
-  fun cpc_fp_term_substitution substitutions original =
-    if List.null substitutions then original else
+  (* A Skolem choice may contain a very large quantified input formula.
+     Do not open its binders to substitute unrelated circuit variables. *)
+  fun fp_binder_affected substitutions binder =
+    let val free = SmtReplayImport.free_variables_dag binder in
+      List.exists (fn {redex, residue} => HOLset.member (free, redex))
+        substitutions
+    end
+
+  (* Build a candidate instance and its conditional equality together.
+     Replaying the exact right side preserves sharing through the cut.
+     Independently rebuilding it at the end can require comparing entire
+     Skolem bodies under each occurrence of a circuit input. *)
+  fun cpc_fp_bridge_equality substitutions original =
     let
       val admission = SmtSkeletonProve.new_type_admission_context ()
       val maximum = SmtResource.max_bitblast_term_nodes
-      val memo = Array.array
-        (boolean_dag_bucket_count,[] : (Term.term * Term.term) list)
-      val bucket = SmtReplayImport.pointer_bucket 4 boolean_dag_bucket_count
+      val memo = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 4093}
       val visited = ref 0
       val _ = List.app (fn {redex,residue} =>
         (if Term.is_var redex then () else raise ERR
@@ -24522,141 +24745,94 @@ in
                   #type_id admission (Term.type_of current)) substitutions of
                SOME {residue,...} => residue
              | NONE => current)
-      fun walk current =
-        let val index = bucket current in
-          case List.find (fn (saved,_) =>
-              Portable.pointer_eq (saved,current)) (Array.sub (memo,index)) of
-            SOME (_,result) => result
-          | NONE =>
-              let
-                val _ = visited := !visited + 1
-                val _ = SmtResource.check_limit "cpc_fp_term_substitution"
-                  maximum (!visited)
-                val result =
-                  if Term.is_var current then variable current
-                  else if Term.is_comb current then
-                    let
-                      val (operator,operand) = Term.dest_comb current
-                      val function = walk operator
-                      val argument = walk operand
-                      val _ = ignore (#full_type admission
-                        (Term.type_of function))
-                      val _ = ignore (#full_type admission
-                        (Term.type_of argument))
-                    in CPC_ProofParser.intern_cpc_shell
-                      (Term.mk_comb (function,argument)) end
-                  else if Term.is_abs current then
-                    let
-                      (* Admit both the range-Type/count-only programme and
-                         all annotation Types before native binder work. *)
-                      val _ = Option.isSome
-                          (#raw_size admission maximum current) orelse
-                        SmtResource.raise_limit "cpc_fp_term_substitution"
-                          ("more than " ^ Int.toString maximum ^ " nodes")
-                      val _ = #admit_abstraction admission
-                        "cpc-fp-substitution-binder" current
-                    in Term.subst substitutions current end
-                  else current
-                val _ = Array.update (memo,index,
-                  (current,result)::Array.sub (memo,index))
-              in result end
-        end
-    in walk original end
-
-  (* A successful witness search already owns proofs of the instantiated
-     bridges. Cut their ORIGINAL hypotheses before native INST: otherwise
-     INST unfolds the entire shared word circuit, even though the sequent's
-     conclusion is just F. Conditional congruence uses only kernel equalities
-     marker = witness, never a semantic assumption about either value. The
-     final small INST makes those equalities reflexive and discharges them. *)
-  fun instantiate_cpc_fp_bridge_instances substitutions instances theorem =
-    let
-      val memo = Array.array (boolean_dag_bucket_count,
-        [] : (Term.term * Thm.thm option) list)
-      val bucket = SmtReplayImport.pointer_bucket 4 boolean_dag_bucket_count
-      val equations = List.map (fn {redex,residue} =>
-        boolSyntax.mk_eq (redex,residue)) substitutions
       fun or_refl term NONE = Thm.REFL term
         | or_refl _ (SOME proof) = proof
-      fun equality term =
-        let val index = bucket term in
-          case List.find (fn (saved,_) => Portable.pointer_eq (saved,term))
-              (Array.sub (memo,index)) of
-            SOME (_,result) => result
-          | NONE =>
-              let
-                val result =
-                  if Term.is_var term then
-                    Option.map (Thm.ASSUME o boolSyntax.mk_eq)
-                      (Option.map (fn {residue,...} => (term,residue))
-                        (List.find (fn {redex,...} =>
-                          Term.aconv redex term) substitutions))
-                  else if Term.is_comb term then
-                    let
-                      val (operator,operand) = Term.dest_comb term
-                      val left = equality operator
-                      val right = equality operand
-                    in case (left,right) of (NONE,NONE) => NONE
-                      | _ => SOME (SmtSkeletonProve.anchor_left term
-                          (Thm.MK_COMB
-                            (or_refl operator left,or_refl operand right)))
-                    end
-                  else if Term.is_abs term then
-                    let
-                      val (binder,body) = Term.dest_abs term
-                    in Option.map (fn proof =>
-                      SmtSkeletonProve.anchor_left term (Thm.ABS binder proof))
-                      (equality body) end
-                  else NONE
-                val _ = Array.update (memo,index,
-                  (term,result)::Array.sub (memo,index))
-              in result end
-        end
-      fun cut ((original,proof),current) =
-        let
-          val transport = SmtSkeletonProve.exact_equality original
-            (Thm.concl proof) (or_refl original (equality original))
-          val conditional = Thm.EQ_MP (Thm.SYM transport) proof
-        in Thm.MP (Thm.DISCH original current) conditional end
-      val reduced = List.foldl cut theorem instances
-      val instantiated = observed_inst substitutions reduced
-      fun remove (equation,current) =
-        let
-          (* Only a single local witness equation enters native INST. *)
-          val instance = Thm.concl
-            (observed_inst substitutions (Thm.ASSUME equation))
-          val (left,right) = boolSyntax.dest_eq instance
-          val reflexive = SmtSkeletonProve.exact_equality left right
-            (Thm.REFL left)
-        in Thm.MP (Thm.DISCH instance current) reflexive end
-    in List.foldl remove instantiated equations end
+      fun walk current =
+        SmtPointerTable.memo memo current (fn () =>
+          let
+            val _ = visited := !visited + 1
+            val _ = SmtResource.check_limit "cpc_fp_term_substitution"
+              maximum (!visited)
+            val result =
+              if Term.is_var current then
+                let val image = variable current in
+                  if Portable.pointer_eq (current,image) then (current,NONE)
+                  else (image,SOME (Thm.ASSUME
+                    (boolSyntax.mk_eq (current,image))))
+                end
+              else if Term.is_comb current then
+                let
+                  val (operator,operand) = Term.dest_comb current
+                  val (function,left) = walk operator
+                  val (argument,right) = walk operand
+                  val _ = ignore (#full_type admission
+                    (Term.type_of function))
+                  val _ = ignore (#full_type admission
+                    (Term.type_of argument))
+                in case (left,right) of
+                    (NONE,NONE) => (current,NONE)
+                  | _ =>
+                      let
+                        val proof = SmtSkeletonProve.anchor_left current
+                          (Thm.MK_COMB (or_refl operator left,
+                                        or_refl operand right))
+                        val image = CPC_ProofParser.intern_cpc_shell
+                          (boolSyntax.rhs (Thm.concl proof))
+                      in (image,SOME (SmtSkeletonProve.anchor_right
+                           image proof)) end
+                end
+              else if Term.is_abs current andalso
+                      fp_binder_affected substitutions current then
+                let
+                  (* Admit both the range-Type/count-only programme and
+                     all annotation Types before native binder work. *)
+                  val _ = Option.isSome
+                      (#raw_size admission maximum current) orelse
+                    SmtResource.raise_limit "cpc_fp_term_substitution"
+                      ("more than " ^ Int.toString maximum ^ " nodes")
+                  val _ = #admit_abstraction admission
+                    "cpc-fp-substitution-binder" current
+                  val (binder,body) = Term.dest_abs current
+                  val proof = SmtSkeletonProve.anchor_left current
+                    (Thm.ABS binder (or_refl body (#2 (walk body))))
+                in (boolSyntax.rhs (Thm.concl proof),SOME proof) end
+              else (current,NONE)
+          in result end)
+    in or_refl original (#2 (walk original)) end
+
+  (* Cut the original hypotheses before INST so only the small witness
+     equations remain. Each resolved witness is independent of the private
+     markers, so the kernel can discharge its equation by reflexivity. *)
+  fun instantiate_cpc_fp_bridge_instances substitutions instances theorem =
+    let
+      val reduced = List.foldl (fn (proof,current) =>
+        Drule.PROVE_HYP proof current) theorem instances
+      val instantiated = Thm.INST substitutions reduced
+      fun remove ({redex,residue},current) =
+        Drule.PROVE_HYP (Thm.REFL residue) current
+    in List.foldl remove instantiated substitutions end
 
   fun instantiate_cpc_fp_unbound_markers state allowed theorem =
-    let
+    case CPC_ProofParser.cpc_fp_private_unbound_markers () of
+      [] => theorem
+    | registered => let
       val kinds =
         ["@fp.SIGN", "@fp.EXPONENT", "@fp.SIGNIFICAND",
          "@fp.ZERO", "@fp.NAN", "@fp.INF"]
-      fun marker_kind term =
-        Option.map #2 (List.find (fn (marker, _) =>
-          Term.aconv marker term)
-          (CPC_ProofParser.cpc_fp_private_unbound_markers ()))
       fun unique terms = List.rev (List.foldl
         (fn (term, kept) =>
           if List.exists (Term.aconv term) kept then kept
           else term :: kept) [] terms)
+      (* Only free components can be instantiated. Share the free-variable
+         scan for each obligation, including its opaque Skolem binders. *)
       fun markers term =
-        let
-          val found = ref ([] : (Term.term * string) list)
-          val _ = SmtResource.app_dag
-            (fn node =>
-              case marker_kind node of
-                SOME kind => found := (node, kind) :: !found
-              | NONE => ()) term
-        in !found end
+        let val vars = SmtReplayImport.free_variables_dag term
+        in List.filter (fn (m, _) => HOLset.member (vars, m)) registered end
       val extra = HOLset.listItems
         (HOLset.difference (Thm.hypset theorem, allowed))
-      val all_markers = unique
-        (List.map #1 (List.concat (List.map markers extra)))
+      val obligations = List.map (fn h => (h, markers h)) extra
+      val all_markers = unique (List.map #1
+        (List.concat (List.map #2 obligations)))
       fun classified_source term =
         let
           val (head, arguments) = boolSyntax.strip_comb term
@@ -24688,7 +24864,6 @@ in
               [anchor left right, anchor right left]
         | NONE => []
       val fixed = List.concat (List.map anchors extra)
-      val sources = unique (List.map #source fixed)
       fun fixed_source marker =
         case List.filter (fn binding =>
             Term.aconv (#marker binding) marker) fixed of
@@ -24699,42 +24874,14 @@ in
               SOME (#source first)
             else raise ERR "instantiate_cpc_fp_unbound_markers"
               "inconsistent private FP classification anchors"
-      fun assignments kind group =
-        let
-          fun choose [] _ chosen = [List.rev chosen]
-            | choose (marker :: remaining) used chosen =
-                let
-                  val available =
-                    case fixed_source marker of
-                      SOME source => [source]
-                    | NONE => sources
-                in
-                  List.concat (List.map (fn source =>
-                    if List.exists (Term.aconv source) used then []
-                    else choose remaining (source :: used)
-                      ({marker = marker, kind = kind,
-                        source = source} :: chosen)) available)
-                end
-        in choose group [] [] end
-      val groups = List.map (fn kind =>
-        (kind, List.filter (fn marker =>
-          marker_kind marker = SOME kind) all_markers)) kinds
-      fun combine [] = [[]]
-        | combine ((kind, group) :: remaining) =
-            let val tails = combine remaining in
-              if null tails then [] else
-                List.concat (List.map (fn bindings =>
-                  List.map (fn tail => bindings @ tail) tails)
-                  (assignments kind group))
-            end
-      val candidates = combine groups
-      fun fp_bridge hypothesis =
+      fun bridge_atom hypothesis =
         case Lib.total boolSyntax.dest_eq hypothesis of
-          SOME (left, right) =>
-            SmtFpGraph.lower_atom_domain left orelse
-            SmtFpGraph.lower_atom_domain right orelse
-            SmtFpGraph.lower_atom_domain hypothesis
-        | NONE => false
+          SOME (left, right) => List.find SmtFpGraph.lower_atom_domain
+            [left, right, hypothesis]
+        | NONE => NONE
+      val atoms = List.mapPartial (fn (hypothesis, fields) =>
+        Option.map (fn atom => (hypothesis, fields, atom))
+          (bridge_atom hypothesis)) obligations
       val operation_costs = SmtPointerTable.new
         {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
       (* Cache subterms by identity, while counting each argument occurrence
@@ -24759,16 +24906,6 @@ in
                 (fn (argument, total) => cost argument + total) 0 arguments
               val _ = SmtPointerTable.insert operation_costs term total
             in total end
-      fun fp_operation_cost hypothesis =
-        let
-          val atom =
-            case Lib.total boolSyntax.dest_eq hypothesis of
-              SOME (left, right) =>
-                if SmtFpGraph.lower_atom_domain left then left
-                else if SmtFpGraph.lower_atom_domain right then right
-                else hypothesis
-            | NONE => hypothesis
-        in cost atom end
       (* Cheap atom bridges filter impossible private-symbol assignments
          before the shared arithmetic circuits are lowered.  Every bridge
          is still checked before a witness assignment can be selected. *)
@@ -24776,27 +24913,24 @@ in
         (fn ((_, left), (_, right)) =>
           Int.compare (Portable.HOLSusp.force left,
                        Portable.HOLSusp.force right))
-        (List.map (fn hypothesis => (hypothesis,
-           Portable.HOLSusp.delay (fn () => fp_operation_cost hypothesis)))
-           (List.filter fp_bridge extra))
+        (List.map (fn (hypothesis, _, atom) => (hypothesis,
+           Portable.HOLSusp.delay (fn () => cost atom))) atoms)
       val trace_full = cpc_trace_full ()
       fun trace_private message =
         if trace_full then
           (Feedback.HOL_MESG ("CPC private FP " ^ message ());
            TextIO.flushOut TextIO.stdOut)
         else ()
-      val checked_bridges = ref ([] : (Term.term * Thm.thm) list)
       fun valid bindings = with_fp_assignment_memos (fn bindings =>
         let
-          val _ = checked_bridges := []
           val substitutions = cpc_fp_private_substitutions bindings
           fun check (hypothesis, cost) =
             let
               val _ = trace_private (fn () =>
                 ("bridge cost=" ^
                  Int.toString (Portable.HOLSusp.force cost) ^ " begin"))
-              val instance = cpc_fp_term_substitution
-                substitutions hypothesis
+              val transport = cpc_fp_bridge_equality substitutions hypothesis
+              val instance = boolSyntax.rhs (Thm.concl transport)
               val proof = SmtResource.within_cpu_time
                 SmtResource.max_hypothesis_entailment_time
                 (fn () => SmtSkeletonProve.exact_conclusion instance
@@ -24810,51 +24944,114 @@ in
             in
               if Term.aconv (Thm.concl proof) instance andalso
                  HOLset.isSubset (Thm.hypset proof, allowed) then
-                (checked_bridges := (hypothesis,proof):: !checked_bridges;
-                 true)
-              else false
+                SOME (Thm.EQ_MP (Thm.SYM transport) proof)
+              else NONE
             end
-        in List.all check bridges end
+          fun prove [] proofs = SOME (substitutions,List.rev proofs)
+            | prove (bridge :: rest) proofs =
+                case check bridge of
+                  NONE => NONE
+                | SOME proof => prove rest (proof :: proofs)
+        in prove bridges [] end
         (* An inconclusive assignment publishes no proof. Another finite
            assignment still needs every bridge independently checked.  A
            bridge past its time budget rejects only this assignment; an
            interrupt, including an outer budget's, propagates. *)
         handle FpBindingCounterexample =>
-          (trace_private (fn () => "bridge abstraction counterexample"); false)
+          (trace_private (fn () => "bridge abstraction counterexample"); NONE)
              | Feedback.HOL_ERR holerr =>
           (trace_private (fn () => "bridge failed: " ^
-             Feedback.message_of holerr); false)
+             Feedback.message_of holerr); NONE)
              | HolSatLib.SAT_cex _ =>
-          (trace_private (fn () => "bridge counterexample"); false)
+          (trace_private (fn () => "bridge counterexample"); NONE)
              | HolSatLib.SAT_satisfiable _ =>
-          (trace_private (fn () => "bridge counterexample"); false)) bindings
+          (trace_private (fn () => "bridge counterexample"); NONE)) bindings
       val candidate_index = ref 0
-      fun find [] = raise ERR "instantiate_cpc_fp_unbound_markers"
-            "no checked assignment discharges private FP bridges"
-        | find (candidate :: remaining) =
-            (candidate_index := !candidate_index + 1;
-             trace_private (fn () => "candidate " ^
-               Int.toString (!candidate_index) ^ "/" ^
-               Int.toString (List.length candidates));
-             if trace_full then
-               List.app (fn binding => trace_private (fn () =>
-                 #kind binding ^ " " ^
-                 Library.term_to_string (#marker binding) ^ " -> " ^
-                 Library.term_to_string (#source binding))) candidate
-             else ();
-             if valid candidate then candidate else find remaining)
+      fun check candidate =
+        (candidate_index := !candidate_index + 1;
+         trace_private (fn () => "candidate " ^
+           Int.toString (!candidate_index));
+         if trace_full then
+           List.app (fn binding => trace_private (fn () =>
+             #kind binding ^ " " ^
+             Library.term_to_string (#marker binding) ^ " -> " ^
+             Library.term_to_string (#source binding))) candidate
+         else ();
+         valid candidate)
+
+      (* A well-formedness obligation for one unpacked value mentions one
+         marker of each kind. Try these components together. A marker can
+         occur in several comparison bridges, so intersect their operand
+         sets. These are only search hints: valid checks every bridge. *)
+      fun tuple (_, fields) =
+        if List.length fields = List.length kinds andalso
+           List.all (fn k => List.exists (fn (_, j) => j = k) fields) kinds
+        then SOME fields else NONE
+      fun supports (_, [], _) = NONE
+        | supports (_, fields, atom) =
+            SOME (List.map #1 fields, fp_bridge_sources atom)
+      fun candidates () =
+        let
+          val tuples = List.mapPartial tuple obligations
+          val covered = List.map #1 (List.concat tuples)
+          val complete = List.length covered = List.length all_markers
+            andalso List.length (unique covered) = List.length all_markers
+          val operands = if complete then List.mapPartial supports atoms else []
+          val sources = unique (List.map #source fixed)
+          fun available fields =
+            let
+              fun relevant (ms, _) = List.exists (fn (m, _) =>
+                List.exists (Term.aconv m) ms) fields
+              val sets = List.map (fn source => [source])
+                  (List.mapPartial (fixed_source o #1) fields) @
+                List.map #2 (List.filter relevant operands)
+              fun intersect (xs, ys) =
+                List.filter (fn y => List.exists (Term.aconv y) xs) ys
+            in case sets of [] => sources
+              | first :: rest => List.foldl intersect first rest end
+          fun search [] chosen = check chosen
+            | search ((fields, choices) :: remaining) chosen =
+              let
+                fun attempt [] = NONE
+                  | attempt (source :: rest) =
+                    let
+                      fun used {kind, source = saved, ...} =
+                        Term.aconv saved source andalso
+                        List.exists (fn (_, k) => kind = k) fields
+                      fun bind (marker, kind) =
+                        {marker = marker, kind = kind, source = source}
+                    in
+                      if List.exists used chosen then attempt rest
+                      else case search remaining
+                          (List.map bind fields @ chosen) of
+                        NONE => attempt rest
+                      | result => result
+                    end
+              in attempt choices end
+          fun separate kind = List.map (fn m =>
+            ([(m, kind)], case fixed_source m of
+                SOME src => [src] | NONE => sources))
+            (List.map #1 (List.filter (fn (m, k) =>
+              k = kind andalso List.exists (Term.aconv m) all_markers)
+              registered))
+          val grouped = if complete then
+              search (List.map (fn t => (t, available t)) tuples) []
+            else NONE
+        in case grouped of SOME result => result
+          | NONE =>
+            case search (List.concat (List.map separate kinds)) [] of
+              SOME result => result
+            | NONE => raise ERR "instantiate_cpc_fp_unbound_markers"
+                "no checked assignment discharges private FP bridges"
+        end
     in
       if List.null all_markers then theorem
-      else if List.null fixed then
-        raise ERR "instantiate_cpc_fp_unbound_markers"
-          "private FP components have no classification anchors"
       else
         let
-          val bindings = find candidates
-          val substitutions = cpc_fp_private_substitutions bindings
+          val (substitutions,proofs) = candidates ()
           val _ = trace_private (fn () => "cutting checked bridge hypotheses")
           val result = instantiate_cpc_fp_bridge_instances substitutions
-            (List.rev (!checked_bridges)) theorem
+            proofs theorem
           val _ = trace_private (fn () => "witness sequent instantiated")
         in result end
     end
@@ -25132,13 +25329,17 @@ in
       val lowerings = !(fp_atom_lowerings ())
       val booleans = !(fp_boolean_atom_normalizations ())
       val bridges = !(fp_atom_bridge_laws ())
+      val checks = !(fp_source_checks ())
+      val constructors = !(constructor_laws ())
       val words = !(word_graph_tautology_cache ())
       fun restore () =
         (resolution_literal_normalizations () := literals;
          fp_canonical_fact_laws () := facts;
          fp_atom_lowerings () := lowerings;
          fp_boolean_atom_normalizations () := booleans;
+         fp_source_checks () := checks;
          fp_atom_bridge_laws () := bridges;
+         constructor_laws () := constructors;
          word_graph_tautology_cache () := words)
       (* Word schemas are shared within this replay only. *)
       fun run () = SmtWordGraph.with_shared_schemas

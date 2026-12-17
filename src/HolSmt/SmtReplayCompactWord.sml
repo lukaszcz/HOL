@@ -130,9 +130,8 @@ fun prepare_program hole =
 exception GeneralMeasure
 fun measure_normalized input =
  let
-  (* Keep the original admitted measurement for binders and large
-     leaf annotations. The fast path computes the same semantic DAG and
-     saturated unfolded-tree counts, including every actual atom interior. *)
+  (* Fall back to the original measurement for large abstractions and
+     annotations. Both paths count the interiors of actual atoms. *)
   fun legacy root =
    let val small_type=new_type_guard ()
        fun inspect term=if Term.is_var term orelse Term.is_const term orelse
@@ -164,6 +163,24 @@ fun measure_normalized input =
         SOME value=>value
       | NONE=>let val value=(Redblackmap.numItems (!nodes),size)
           in nodes:=Redblackmap.insert (!nodes,key,value);value end
+    (* Use kernel alpha-equivalence only for small, admitted abstractions.
+       Check all annotations before comparing, then count the body once
+       per alpha class, in the same index as the surrounding applications. *)
+    fun admit_binder term =
+      let
+        fun check ty = if small_type ty then () else raise GeneralMeasure
+        fun inspect t =
+          let
+            val _ = if Term.is_comb t then ()
+                    else if bounded_name t then check (Term.type_of t)
+                    else raise GeneralMeasure
+          in List.app inspect (SmtSkeletonProve.term_children t) end
+      in
+        case SmtReplayImport.bounded_raw_size_with_type_check
+            check 8192 term of
+          SOME _ => inspect term
+        | NONE => raise GeneralMeasure
+      end
     fun visit term =
      let val bucket=SmtReplayImport.pointer_bucket 4 4093 term
      in case List.find (fn (old,_)=>Portable.pointer_eq (old,term))
@@ -180,7 +197,13 @@ fun measure_normalized input =
                in intern (Application (li,ri))
                     (SmtResource.saturated_add 1
                       (SmtResource.saturated_add ls rs)) end
-             else raise GeneralMeasure
+             else
+               (admit_binder term;
+                case Redblackmap.peek (!nodes,Leaf term) of
+                  SOME value=>value
+                | NONE=>intern (Leaf term) (List.foldl
+                    (fn (t,n)=>SmtResource.saturated_add n (#2 (visit t)))
+                    1 (SmtSkeletonProve.term_children term)))
            val previous=Array.sub (physical,bucket)
            val _=Array.update (physical,bucket,(term,value)::
              (case previous of []=>[] | first::_=>[first]))
@@ -246,14 +269,31 @@ fun prove_schema bit field_law word_law source =
   (* Reuse the complete structural classes computed on the actual
      normalized source. This avoids repeatedly comparing large, equal atom
      interiors; every constructor, annotation and atom was already visited. *)
-  val atom_order=case semantic_index of
-      SOME index=>(fn (left,right)=>Int.compare (index left,index right))
-    | NONE=>SmtSkeletonProve.new_semantic_order ()
-  val atoms=ref (Redblackmap.mkDict atom_order)
-  val constructors=ref (Redblackmap.mkDict
-    (Lib.pair_compare (KernelSig.id_compare,Lib.list_compare Int.compare)))
   val next=ref 0
   fun fresh ()=let val key= !next in next:=key+1;key end
+  (* Compute the structural key once per atom, outside map comparisons. *)
+  fun atom_table order key =
+    let
+      val atoms = ref (Redblackmap.mkDict order)
+      fun name input =
+        let val k = key input in
+          case Redblackmap.peek (!atoms,k) of
+            SOME value => value
+          | NONE =>
+              let
+                val variable = Term.mk_var ("smt_compact_atom_" ^
+                  Int.toString (Redblackmap.numItems (!atoms)),Type.bool)
+                val value = (variable,fresh ())
+                val _ = reverse := (variable |-> input) :: !reverse
+                val _ = atoms := Redblackmap.insert (!atoms,k,value)
+              in value end
+        end
+    in name end
+  val atom = case semantic_index of
+      SOME index => atom_table Int.compare index
+    | NONE => atom_table (SmtSkeletonProve.new_semantic_order ()) Lib.I
+  val constructors=ref (Redblackmap.mkDict
+    (Lib.pair_compare (KernelSig.id_compare,Lib.list_compare Int.compare)))
   val physical=Array.array (4093,[]:(term*(term*int)) list)
   val physical_nodes=ref 0
   fun boolean input =
@@ -262,15 +302,7 @@ fun prove_schema bit field_law word_law source =
        (Array.sub (physical,bucket)) of SOME (_,value)=>value
     | NONE=>let
        val value=case SmtSkeletonProve.skeleton_children input of
-           NONE=>(case Redblackmap.peek (!atoms,input) of
-               SOME value=>value
-             | NONE=>let
-                 val variable=Term.mk_var ("smt_compact_atom_" ^
-                   Int.toString (Redblackmap.numItems (!atoms)),Type.bool)
-                 val value=(variable,fresh ())
-                 val _=reverse:=(variable |-> input):: !reverse
-                 val _=atoms:=Redblackmap.insert (!atoms,input,value)
-                in value end)
+           NONE=>atom input
          | SOME children=>let
              val values=List.map boolean children
              val (head,_)=boolSyntax.strip_comb input

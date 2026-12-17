@@ -392,11 +392,17 @@ supported on the oracle tactics only.
 
 FloatingPoint replay covers goals stated over the canonical-NaN `smtfp`
 carrier.  Native `binary_ieee` goals reach the SMT FloatingPoint sort only
-through the proved `smtfp_intro` transfer kit.  The kit covers record
-literals, binders, special values, classification and sign predicates,
-abs/neg, comparisons, add/sub/mul/div/sqrt/fma, min/max/rem,
-round-to-integral, real and IEEE-bit conversions, and unsigned/signed
-bit-vector conversions.  Its classification boundaries include finite,
+through the proved `smtfp_intro` transfer kit.  The Sterbenz example uses
+`smtfp_eq (smtfp_sub m x y) (smtfp_sub n x y)`.  Its native counterpart
+is `float_equal (SND (float_sub m x y)) (SND (float_sub n x y))`.
+`SND` drops exception flags and `float_equal` equates the two signs of zero.
+Quantifying over native rounding modes covers four modes.  Quantifying
+over `smt_rounding` also covers round-to-nearest with ties away from zero.
+
+The kit covers record literals, binders, special values, classification
+and sign predicates, abs/neg, comparisons, add/sub/mul/div/sqrt/fma,
+min/max/rem, round-to-integral, real and IEEE-bit conversions, and
+signed and unsigned bit-vector conversions.  Classifications include finite,
 signalling and integral values; guarded raw-result transfers preserve source
 zero signs rather than choosing an arbitrary structural zero.
 It does not claim that raw `float` record equality is SMT FloatingPoint

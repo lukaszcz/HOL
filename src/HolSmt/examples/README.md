@@ -64,6 +64,7 @@ discharge them with the checked tactics:
 | `HolSmtArraySwapScript.sml` | Array reasoning: swapping the same two entries twice restores the original array |
 | `HolSmtBitTricksScript.sml` | Bit-level programming tricks over `word32`: the XOR swap and an alignment round trip |
 | `HolSmtWordMidpointScript.sml` | Hacker's Delight midpoint and average identities over `word32`, plus the carry decomposition of `word8` addition |
+| `HolSmtSterbenzScript.sml` | Exact subtraction across all five SMT rounding modes, checked by Z3 and cvc5 |
 | `HolSmtVerificationScript.sml` | Verifier-style proof obligations: binary-search midpoint bounds, a clamp routine, and array swap via the theory of arrays |
 | `HolSmtStringSanitizerScript.sml` | Quote-free string sanitization and concatenation, checked with Z3 and cvc5 |
 | `HolSmtRegexValidationScript.sml` | Natural `[0-9]{2}` validation, with checked Z3/cvc5 arithmetic rows and a reusable HOL regex reduction |

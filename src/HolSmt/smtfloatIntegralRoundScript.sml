@@ -1,10 +1,9 @@
-open HolKernel Parse boolLib bossLib;
-open smtfloatTheory;
-
 (* Kernel certificates used by the ground evaluator for the four IEEE-754
    integral rounding modes.  Keeping these after smtfloatTheory avoids
    coupling the SMT-facing definitions to certificate implementation. *)
-val _ = new_theory "smtfloatIntegralRound";
+Theory smtfloatIntegralRound
+Ancestors
+  smtfloat
 
 Theorem RTZ_positive_closest[local]:
   0 < float_to_real (y : ('t,'w) float) /\
@@ -1221,5 +1220,3 @@ Proof
           realLib.REAL_ASM_ARITH_TAC)
       >- (irule below_minus_largest_integral_closest >> simp []))
 QED
-
-val _ = export_theory ();
