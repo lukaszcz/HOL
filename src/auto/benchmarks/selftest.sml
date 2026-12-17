@@ -2479,6 +2479,59 @@ val _ =
              end
          | _ => false)
 
+(* src/HOL/Set.thy:1607 @ f7e02b7e cites [image_eqI [where ?x = "u -
+   {a}" for u]]: the witness position at a set built from the lemma's
+   fixed [a], with [u] a fresh schematic.  The instance keeps [a] -- the
+   translation's [v_a0] -- free, quantifies [u] with the rule's own
+   variables, and matches the rule's types against the term's. *)
+val _ =
+  check
+    ("a [where ... for u] citation is supplied at its instance",
+     fn () =>
+       case benchNames.theorems
+              "image_eqI[where ?x = \"u - {a}\" for u]" of
+           [{theorem, ...}] =>
+             let
+               val fixed = mk_var ("v_a0", alpha)
+               val expected =
+                 ``bench_e = (bench_f : 'a set -> 'b) (u DIFF {v_a0 : 'a})
+                   ==> u DIFF {v_a0} IN bench_d ==>
+                   bench_e IN IMAGE bench_f bench_d``
+               val body = concl (Drule.SPEC_ALL theorem)
+               fun renames left right =
+                 Lib.can
+                   (Term.match_terml [] (HOLset.singleton Term.compare fixed)
+                      left)
+                   right
+             in
+               renames expected body andalso renames body expected andalso
+               map (fst o dest_var) (free_vars (concl theorem)) = ["v_a0"]
+             end
+         | _ => false)
+
+(* src/HOL/ex/Set_Theory.thy:79 @ f7e02b7e cites [lfp_unfold [OF monoI,
+   of "%X. - g ` (- f ` X)"]]: [monoI] discharges [mono f] by its own
+   pointwise premise, and [of] instantiates [f] at the method's term,
+   beta-reduced as Isabelle's instantiation is, with the lemma's [f]
+   and [g] left free. *)
+val _ =
+  check
+    ("an [OF rule, of term] citation is supplied at its instance",
+     fn () =>
+       case benchNames.theorems
+              ("lfp_unfold[OF monoI, of " ^
+               "\"\\<lambda>X. - g \096 (- f \096 X)\"]") of
+           [{theorem, ...}] =>
+             Term.aconv (concl theorem)
+               ``(!X Y. X SUBSET Y ==>
+                    COMPL (IMAGE (g : 'b -> 'a) (COMPL (IMAGE f X))) SUBSET
+                    COMPL (IMAGE g (COMPL (IMAGE (f : 'a -> 'b) Y)))) ==>
+                 fixedPoint$lfp (\X. COMPL (IMAGE g (COMPL (IMAGE f X)))) =
+                 COMPL (IMAGE g (COMPL (IMAGE f
+                   (fixedPoint$lfp
+                      (\X. COMPL (IMAGE g (COMPL (IMAGE f X))))))))``
+         | _ => false)
+
 val _ =
   check
     ("a deferred citation reaches its goal deferred",
@@ -3065,18 +3118,6 @@ val _ =
             (property : bool option -> bool) NONE /\
             (!value. property value ==> property (SOME T))) ==>
            property (SOME T)``)
-
-(* Only the soundness half of the lfp-witness coverage is tested.
-   [lfp_witness_tac] reduces [?x. x = body x] to a monotonicity
-   subgoal, and BLAST does not discharge that subgoal from general
-   inputs; positive cases belong with a fix for that. *)
-val _ =
-  check
-    ("lfp witness rejects an antitone complement transformer",
-     fn () =>
-       not
-         (recipe_solves blast_recipe
-            ``?fixed : bool set. fixed = COMPL fixed``))
 
 val _ =
   check

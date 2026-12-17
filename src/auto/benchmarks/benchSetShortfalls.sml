@@ -92,45 +92,31 @@ val definite_description_reading =
      ^ "the families, not an engine gap")
     ["set_L1847_is_singleton_the_elem"]
 
-val instantiated_fact_citation =
-  classified "instantiated fact citation"
-    ("the source method instantiates its cited facts with [OF "
-     ^ "...] and [of ...]; the recipe compiler represents a "
-     ^ "citation but not its instantiation")
-    ["set_theory_L79"]
-
-(* src/HOL/Set.thy:1610 and :1607 @ f7e02b7e.  Each source method
-   supplies the existential witness ([blast intro: exI [where ?x = "- u"
-   for u]], [blast intro: image_eqI [where ?x = "u - {a}" for u]]), and
-   the recipe compiler represents a citation but not its instantiation,
-   so the search has to guess it.  A branch guessing a witness leaves a
-   membership whose set it has not decided, and the union eliminations
-   Isabelle declares [elim!] -- [BIGUNION_E_AUTO] among them -- unify
-   with such a literal by deciding it.  Those rules stay: they are what
-   closes [set_L928_subset_image_iff] and [set_theory_L48].  The supply
-   is load-bearing in Isabelle too: its own [blast] does not close
-   [Pow_insert] in 300s without the instantiation. *)
+(* src/HOL/Set.thy:1610 and :1607 @ f7e02b7e. *)
 val witness_the_method_supplies : benchLib.shortfall list =
-  map
-    (fn (id, date) =>
-      {id = id, cause = benchLib.EngineLimitation, date = date,
-       note =
-         "witness the method supplies: the source method instantiates " ^
-         "the introduction with the witness; the recipe compiler " ^
-         "represents a citation but not its instantiation, so the " ^
-         "search guesses it, and the membership rules Isabelle " ^
-         "declares [elim!] meet the undetermined membership the guess " ^
-         "leaves behind (the search exceeded the budget rather than " ^
-         "reporting no proof)"})
-    [("set_L1610_Pow_Compl", "2026-09-12"),
-     ("set_L1607_Pow_insert", "2026-09-21")]
+  [{id = "set_L1610_Pow_Compl", cause = benchLib.EngineLimitation,
+    date = "2026-12-17",
+    note =
+      "native witness: the name table resolves [exI [where ?x = \"- u\" " ^
+      "for u]] as engine-native, so the search guesses the witness " ^
+      "Isabelle's method supplies, and does not find it within the " ^
+      "budget; resolving it at its instance changes the owner-pinned " ^
+      "native set"},
+   {id = "set_L1607_Pow_insert", cause = benchLib.EngineLimitation,
+    date = "2026-12-17",
+    note =
+      "safe image introduction: the cited [image_eqI] instance is " ^
+      "supplied, but the seed's [iff] IN_IMAGE_AUTO yields a safe " ^
+      "existential introduction on image membership that fires before " ^
+      "it and leaves a witness no unification reaches, and the Blast " ^
+      "pipeline's base-simpset pass expands the image the rule needs; " ^
+      "Isabelle declares image_eqI [intro] and imageE [elim!] only"}]
 
 val entries : benchLib.shortfall list =
   translated_fact_unfolded @
   disjnt @
   definite_description_specified @
   definite_description_reading @
-  instantiated_fact_citation @
   witness_the_method_supplies
 
 end

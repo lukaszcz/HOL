@@ -18,6 +18,10 @@ fun named theory theorem =
    wrong one shows up only by reading the two side by side. *)
 fun library theory theorem () = Theorems [named theory theorem]
 
+(* [library] fetches by name, so a theory nothing else the benchmarks
+   load is linked in by naming it here. *)
+val _ = fixedPointTheory.monotone_def
+
 (* A lemma of the translation theory.  Each one cites the Isabelle file
    and lemma it renders at its definition in parityTranslationScript.sml,
    so faithfulness against f7e02b7e is checked there, not restated here. *)
@@ -126,6 +130,70 @@ fun hhf build () =
            {name = name, theorem = atomise_conclusion theorem})
        (resolved build))
 
+(* The instantiating term carries type variables of its own -- the
+   quoted identity parses at [:'a] -- and matching it against the
+   theorem as written identifies the theorem's variable of that name
+   with it, collapsing two independent types wherever the names meet:
+   [zip_map_map[of f xs "\\<lambda>x. x" ys]] otherwise loses the
+   distinction between [f]'s domain and the identity's.  The theorem is
+   renamed apart first, so a binding instantiates only what the method
+   instantiates. *)
+fun renamed_apart terms theorem =
+  let
+    fun variables_of terms =
+      List.foldl
+        (fn (term, seen) => Lib.union (type_vars_in_term term) seen)
+        [] terms
+    val occupied = variables_of terms
+    val own = variables_of (Thm.concl theorem :: Thm.hyp theorem)
+    (* A type variable's name is a quote and alphanumerics, so a fresh
+       one is numbered rather than primed. *)
+    fun fresh taken variable =
+      let
+        val base = dest_vartype variable
+        fun attempt index =
+          let val candidate = mk_vartype (base ^ Int.toString index)
+          in
+            if Lib.mem candidate taken then attempt (index + 1)
+            else candidate
+          end
+      in
+        attempt 1
+      end
+    val (substitution, _) =
+      List.foldl
+        (fn (variable, (substitution, taken)) =>
+          if Lib.mem variable occupied then
+            let val replacement = fresh taken variable
+            in
+              (substitution @ [variable |-> replacement],
+               replacement :: taken)
+            end
+          else
+            (substitution, taken))
+        ([], Lib.union occupied own)
+        own
+  in
+    Thm.INST_TYPE substitution theorem
+  end
+
+(* One binding of an instantiating attribute: the theorem's free
+   variable of that name, matched in term and type against the term. *)
+fun bind caller (name, term) theorem =
+  case List.find (fn variable => fst (dest_var variable) = name)
+         (free_vars (concl theorem)) of
+      NONE =>
+        raise mk_HOL_ERR "benchNames" caller
+          (name ^ " is not a variable of the cited theorem")
+    | SOME variable =>
+        let val (terms, types) = Term.match_term variable term
+        in Thm.INST terms (Thm.INST_TYPE types theorem)
+        end
+
+fun bind_all caller bindings theorem =
+  List.foldl (fn (binding, current) => bind caller binding current)
+    theorem bindings
+
 (* An attribute that only instantiates -- [of ...], [where ...] --
    names the same theorem at particular arguments, and the arguments
    are read off the source method rather than chosen here.  It is not
@@ -134,81 +202,105 @@ fun hhf build () =
    [insort_key f] to [insort] -- HOL4 cannot recover it by matching,
    because the general statement's left-hand side occurs nowhere in
    the goal.  Each binding names a variable of the theorem and the
-   term the method instantiates it with. *)
+   term the method instantiates it with.  The instance's remaining
+   type variables are its own, and INSERT_FACTS_TAC specialises them at
+   the goal each citation is inserted into. *)
 fun instantiated bindings build () =
   let
-    (* The instantiating term carries type variables of its own -- the
-       quoted identity parses at [:'a] -- and matching it against the
-       theorem as written identifies the theorem's variable of that
-       name with it, collapsing two independent types wherever the
-       names meet: [zip_map_map[of f xs "\\<lambda>x. x" ys]] otherwise
-       loses the distinction between [f]'s domain and the identity's.
-       The theorem is renamed apart first, so a binding instantiates
-       only what the method instantiates.  The instance's remaining
-       type variables are its own, and INSERT_FACTS_TAC specialises
-       them at the goal each citation is inserted into. *)
-    fun renamed_apart terms theorem =
-      let
-        fun variables_of terms =
-          List.foldl
-            (fn (term, seen) => Lib.union (type_vars_in_term term) seen)
-            [] terms
-        val occupied = variables_of terms
-        val own = variables_of (Thm.concl theorem :: Thm.hyp theorem)
-        (* A type variable's name is a quote and alphanumerics, so a
-           fresh one is numbered rather than primed. *)
-        fun fresh taken variable =
-          let
-            val base = dest_vartype variable
-            fun attempt index =
-              let val candidate = mk_vartype (base ^ Int.toString index)
-              in
-                if Lib.mem candidate taken then attempt (index + 1)
-                else candidate
-              end
-          in
-            attempt 1
-          end
-        val (substitution, _) =
-          List.foldl
-            (fn (variable, (substitution, taken)) =>
-              if Lib.mem variable occupied then
-                let val replacement = fresh taken variable
-                in
-                  (substitution @ [variable |-> replacement],
-                   replacement :: taken)
-                end
-              else
-                (substitution, taken))
-            ([], Lib.union occupied own)
-            own
-      in
-        Thm.INST_TYPE substitution theorem
-      end
-    fun bind (name, term) theorem =
-      case List.find (fn variable => fst (dest_var variable) = name)
-             (free_vars (concl theorem)) of
-          NONE =>
-            raise mk_HOL_ERR "benchNames" "instantiated"
-              (name ^ " is not a variable of the cited theorem")
-        | SOME variable =>
-            let val (terms, types) = Term.match_term variable term
-            in Thm.INST terms (Thm.INST_TYPE types theorem)
-            end
     fun instance theorem =
       Drule.GEN_ALL
         (Drule.DISCH_ALL
-          (List.foldl (fn (binding, current) => bind binding current)
+          (bind_all "instantiated" bindings
             (Drule.SPEC_ALL
               (Drule.UNDISCH_ALL
                 (Drule.SPEC_ALL
-                  (renamed_apart (map snd bindings) theorem))))
-            bindings))
+                  (renamed_apart (map snd bindings) theorem))))))
   in
     Theorems
       (map (fn {name, theorem} => {name = name, theorem = instance theorem})
         (resolved build))
   end
+
+(* Isabelle's [of] and [where] at terms the method writes in the proof
+   context: [exI [where ?x = "- u" for u]] instantiates [exI]'s witness
+   at the complement of a fresh schematic [u], and
+   [image_eqI [where ?x = "u - {a}" for u]] at a set built from the
+   lemma's fixed [a].  The terms are transcribed in the translation's
+   spelling of the goal's variables -- Isabelle's [a] is [v_a0] -- and
+   name the [for] variables as the method does.  Isabelle normalises an
+   instance by beta reduction, so this one is too; the [for] variables
+   and the theorem's own uninstantiated variables become the instance's
+   schematics, and the goal variables the terms mention stay free, being
+   the ones the proof state has fixed. *)
+fun goal_instance fors bindings build () =
+  let
+    fun instance theorem =
+      let
+        val terms = map snd bindings
+        val instantiated =
+          Conv.CONV_RULE (Conv.DEPTH_CONV Thm.BETA_CONV)
+            (bind_all "goal_instance" bindings
+              (Drule.SPEC_ALL (renamed_apart terms theorem)))
+        val mentioned =
+          List.foldl
+            (fn (term, seen) => Lib.op_union aconv (free_vars term) seen)
+            [] terms
+        val schematic =
+          List.filter (fn v => Lib.mem (fst (dest_var v)) fors) mentioned
+        val own =
+          List.filter (fn v => not (Lib.op_mem aconv v mentioned))
+            (free_vars (concl instantiated))
+      in
+        Thm.GENL (own @ schematic) instantiated
+      end
+  in
+    Theorems
+      (map (fn {name, theorem} => {name = name, theorem = instance theorem})
+        (resolved build))
+  end
+
+(* Isabelle's [OF rule] with the rule in first position: the cited
+   theorem's leading premise is discharged by the rule's conclusion,
+   whose own premises take its place.  [lfp_unfold [OF monoI]] is
+   [lfp_unfold] with [mono f] replaced by [monoI]'s premise, the
+   pointwise monotonicity the search can prove. *)
+fun premise_by rule_build build () =
+  let
+    val rules = map #theorem (resolved rule_build)
+    fun discharged theorem =
+      let
+        val body = Drule.SPEC_ALL theorem
+        val (premise, _) = boolSyntax.dest_imp (concl body)
+        fun through rule =
+          let
+            val specialised = Drule.SPEC_ALL rule
+            val (_, conclusion) = boolSyntax.dest_imp (concl specialised)
+            val (terms, types) = Term.match_term conclusion premise
+          in
+            Drule.GEN_ALL
+              (Drule.IMP_TRANS
+                (Thm.INST terms (Thm.INST_TYPE types specialised)) body)
+          end
+      in
+        Lib.tryfind through rules
+      end
+  in
+    Theorems
+      (map (fn {name, theorem} => {name = name, theorem = discharged theorem})
+        (resolved build))
+  end
+
+(* The introduction direction of a definitional equivalence: what
+   Isabelle's [monoI] is to [mono_def], where HOL4 states only the
+   equivalence. *)
+fun introduction build () =
+  Theorems
+    (map (fn {name, theorem} =>
+            {name = name ^ "[intro]",
+             theorem =
+               Drule.GEN_ALL
+                 (#2 (Thm.EQ_IMP_RULE (Drule.SPEC_ALL theorem)))})
+       (resolved build))
 
 (* The instance itself: each binding names a variable of the HOL4
    statement and builds, from that variable's type, the term standing
@@ -959,9 +1051,11 @@ val table : (string * (unit -> resolution)) list =
   ("image_cong[of M N f g]",
    library "pred_set" "IMAGE_CONG"),
   ("image_eqI",
-   library "pred_set" "IMAGE_IN"),
+   translated "source_image_eqI"),
   ("image_eqI[where ?x = \"u - {a}\" for u]",
-   library "pred_set" "IMAGE_IN"),
+   goal_instance ["u"]
+     [("witness", ``(u : 'a set) DIFF {v_a0 : 'a}``)]
+     (translated "source_image_eqI")),
   ("image_image",
    library "pred_set" "IMAGE_IMAGE"),
   ("in_set_butlastD",
@@ -1019,8 +1113,16 @@ val table : (string * (unit -> resolution)) list =
    translated "source_lexordp_eq_refl"),
   ("lexordp_iff",
    translated "source_lexordp_iff"),
-  ("lfp_unfold[OF monoI, of F]",
-   first_case (library "fixedPoint" "lfp_fixedpoint")),
+  (* Isabelle's [lfp_unfold] is [lfp f = f (lfp f)]; HOL4 states it
+     the other way round as the first clause of [lfp_fixedpoint]. *)
+  ("lfp_unfold[OF monoI, of \"\\<lambda>X. - g \096 (- f \096 X)\"]",
+   symmetric
+     (goal_instance []
+        [("f", ``\X : 'a set.
+                   COMPL (IMAGE (g : 'b -> 'a)
+                            (COMPL (IMAGE (f : 'a -> 'b) X)))``)]
+        (premise_by (introduction (library "fixedPoint" "monotone_def"))
+           (first_case (library "fixedPoint" "lfp_fixedpoint"))))),
   (* src/HOL/List.thy @ f7e02b7e.  [native] would say the engine has the
      rule without being handed it, which holds of a simplification and
      not of a first-order step: that step sees the facts its method

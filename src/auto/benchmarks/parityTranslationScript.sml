@@ -7943,6 +7943,19 @@ Proof
   metis_tac[pred_setTheory.SUBSET_IMAGE]
 QED
 
+(* src/HOL/Set.thy:886 @ f7e02b7e: image_eqI, declared [intro].
+   pred_set's IMAGE_IN is Isabelle's imageI, which fixes the element
+   to the image of its witness; image_eqI leaves an equation between
+   them for the search, which is what an instance of its witness
+   needs. *)
+Theorem source_image_eqI:
+  !element function witness domain.
+    element = function witness ==> witness IN domain ==>
+    element IN IMAGE function domain
+Proof
+  metis_tac[pred_setTheory.IN_IMAGE]
+QED
+
 (* src/HOL/Set.thy: equalityE.  SET_EQ_SUBSET states the same content as
    an equivalence, which the claset cannot take as an elimination rule;
    the corpus goals that name this fact need its rule shape. *)
@@ -8635,17 +8648,6 @@ Theorem source_forall_iffD2:
     predicate item
 Proof
   metis_tac[]
-QED
-
-Theorem source_complement_exI:
-  !value predicate.
-    predicate (COMPL value) ==>
-    ?witness.
-      value = COMPL witness /\ predicate witness
-Proof
-  rpt strip_tac
-  >> qexists_tac `COMPL value`
-  >> simp[]
 QED
 
 (* Difference retains its left operand exactly when the operands are

@@ -1339,38 +1339,6 @@ fun predicate_abstraction_tac goal =
            Thm_cont.DISCH_THEN Tactic.STRIP_ASSUME_TAC]),
      predicate_abstraction_core) goal
 
-(* Construct the least-fixed-point witness for any set-valued equation.
-   The tactic only recognizes the logical pattern [?x. x = body x]; all
-   reasoning about [body] is left as the ordinary monotonicity subgoal. *)
-fun lfp_witness_tac (goal as (_, target)) =
-  let
-    val (fixed, equation) = boolSyntax.dest_exists target
-    val (left, right) = dest_eq equation
-    val _ =
-      if aconv left fixed then ()
-      else raise ERR "lfp_witness_tac" "left side is not the witness"
-    val operator = mk_abs (fixed, right)
-    val fixedpoint =
-      SPEC operator fixedPointTheory.lfp_fixedpoint
-    val (monotone, fixedpoint_conclusion) =
-      boolSyntax.dest_imp (concl fixedpoint)
-    val (fixedpoint_equation, _) =
-      boolSyntax.dest_conj fixedpoint_conclusion
-    val (_, witness) = dest_eq fixedpoint_equation
-    val assumed = ASSUME monotone
-    val equation = SYM (Drule.cj 1 (MP fixedpoint assumed))
-    val rule =
-      Conv.CONV_RULE (Conv.DEPTH_CONV Thm.BETA_CONV)
-        (DISCH monotone equation)
-  in
-    Tactical.THEN
-      (Tactic.EXISTS_TAC witness,
-       Tactical.THEN
-         (Tactical.TRY Tactic.BETA_TAC,
-          Tactic.MATCH_MP_TAC rule)) goal
-  end
-  handle HOL_ERR _ => Tactical.NO_TAC goal
-
 fun recipe_args entry args =
   if List.all (permitted_arg entry) args then args
   else
@@ -1687,24 +1655,19 @@ fun tactic_for simpset goal Simp args exclusions =
           (Tactical.ORELSE
             (direct_supplied,
              Tactical.THEN
-               (Tactical.TRY lfp_witness_tac,
+               (preprocess,
                 Tactical.THEN
-                  (Tactical.TRY
-                     (Tactic.MATCH_MP_TAC boolTheory.SELECT_UNIQUE),
+                  (trace_residual,
                    Tactical.THEN
-                     (preprocess,
+                     (Tactical.TRY Tactic.EQ_TAC,
                       Tactical.THEN
-                        (trace_residual,
-                         Tactical.THEN
-                           (Tactical.TRY Tactic.EQ_TAC,
-                            Tactical.THEN
-                             (Tactical.TRY Tactic.BETA_TAC,
-                              Tactical.ORELSE
-                                (accept_supplied,
-                                 tableauLib.BLAST_TAC
-                                   (all_blast_args args @
-                                    blast_translation_args goal @
-                                    controls exclusions))))))))))
+                        (Tactical.TRY Tactic.BETA_TAC,
+                         Tactical.ORELSE
+                           (accept_supplied,
+                            tableauLib.BLAST_TAC
+                              (all_blast_args args @
+                               blast_translation_args goal @
+                               controls exclusions))))))))
       end
   | tactic_for simpset goal Force args exclusions =
       let

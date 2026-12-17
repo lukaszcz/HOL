@@ -28,7 +28,8 @@ cannot be handed a fact its source proof did not name.
 - `benchNames` maps each cited Isabelle name to HOL4 theorems.  It is
   keyed by the citation alone, never by goal.  A citation resolved
   `[OF assms]` is supplied at the instance the goal's leading
-  antecedents determine.
+  antecedents determine; one with `[of ...]`, `[where ... for u]` or
+  `[OF rule]` at the instance its terms and rule write.
 - `benchAmbient` supplies the ambient context an Isabelle method reads
   without naming it: the translation's definitions Isabelle's simpset
   carries, results it declares `simp`/`iff`, and rules it declares

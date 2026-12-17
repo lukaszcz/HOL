@@ -39,7 +39,8 @@ val example_goals =
      ``(!x. x IN (sets : 'a set set) ==> BIGUNION sets SUBSET x) ==>
        ?z. sets SUBSET {z}``,
    example "set_theory_L79" 79
-     "using lfp_unfold [OF monoI, of F] by blast"
+     ("using lfp_unfold [OF monoI, of " ^
+      "\"\\<lambda>X. - g \096 (- f \096 X)\"] by blast")
      ``?fixed. fixed = COMPL (IMAGE g (COMPL (IMAGE f fixed)))``,
    example "set_theory_L156" 156 "by force"
      ``?aset : int set. !x. x IN aset ==> x <= 0``,
