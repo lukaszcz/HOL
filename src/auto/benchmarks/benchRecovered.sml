@@ -21,12 +21,17 @@ val goals =
          count <= LENGTH xs ==>
          MAP (\index. EL index xs)
            (rich_list$COUNT_LIST count) = TAKE count xs``,
+   (* List.thy:3381,3385 @ f7e02b7e, in complete_lattice: proved
+      [using Inf_set_fold [of "map f xs"] by (simp add: fold_map)] and
+      its Sup twin.  [using] inserts the locale theorem's instance as a
+      premise, which is the proof state the simp step sees, so the
+      instance stands as the goal's premise and the method string
+      keeps the simp step. *)
    entry "list_L3381_anon_L3381" "src/HOL/List.thy" 3381
      "by (simp add: fold_map)"
      ``!aggregate operation top function xs.
-         (!ys.
-            aggregate (LIST_TO_SET ys) =
-            parityTranslation$source_fold operation ys top) ==>
+         aggregate (LIST_TO_SET (MAP function xs)) =
+         parityTranslation$source_fold operation (MAP function xs) top ==>
          parityTranslation$source_INF aggregate function
            (LIST_TO_SET xs) =
          parityTranslation$source_fold
@@ -35,9 +40,9 @@ val goals =
    entry "list_L3385_anon_L3385" "src/HOL/List.thy" 3385
      "by (simp add: fold_map)"
      ``!aggregate operation bottom function xs.
-         (!ys.
-            aggregate (LIST_TO_SET ys) =
-            parityTranslation$source_fold operation ys bottom) ==>
+         aggregate (LIST_TO_SET (MAP function xs)) =
+         parityTranslation$source_fold operation (MAP function xs)
+           bottom ==>
          parityTranslation$source_SUP aggregate function
            (LIST_TO_SET xs) =
          parityTranslation$source_fold

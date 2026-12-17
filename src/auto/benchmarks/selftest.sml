@@ -995,27 +995,45 @@ val _ =
        benchIsabelleAmbient.in_scope
          {declared = "src/HOL/HOL.thy:940", goal = "src/HOL/Set.thy:10"})
 
-(* Hilbert_Choice.thy:82 declares [some_equality [intro]], and Option
-   imports it through Lifting and Transfer while Set and Product_Type do
-   not.  A blast goal reaches the rule where the theory order puts it in
-   scope and nowhere else. *)
+(* Hilbert_Choice.thy is imported by Option, List, Map and String
+   through Lifting and Transfer, and not by Set or Product_Type. *)
 val _ =
   check
-    ("a choice rule reaches blast only where Hilbert_Choice is in scope",
+    ("Hilbert_Choice is in scope only below Lifting and Transfer",
+     fn () =>
+       let
+         fun after goal =
+           benchIsabelleAmbient.in_scope
+             {declared = "src/HOL/Hilbert_Choice.thy:82", goal = goal}
+       in
+         after "src/HOL/List.thy:9999" andalso
+         after "src/HOL/Option.thy:9999" andalso
+         not (after "src/HOL/Set.thy:9999") andalso
+         not (after "src/HOL/Product_Type.thy:9999")
+       end)
+
+(* The corpus reads THE as Hilbert choice, so HOL.thy:940 [the_equality
+   [intro]] is also Hilbert_Choice.thy:82 [some_equality [intro]], and
+   one rule stands for both from HOL.thy on: a blast goal in Set.thy
+   has it, as Isabelle's has [the_equality], and one in List.thy has it
+   once. *)
+val _ =
+  check
+    ("the description rule reaches blast once from HOL.thy on",
      fn () =>
        let
          val goal = ``bench_choice_t : bool``
-         fun carries source =
-           List.exists
-             (equal "intro-unsafe(parityTranslation$source_some_equality)")
-             (map benchLib.method_arg_name
-               (benchLib.recipe_arguments
-                 (benchDerive.recipe_of source goal "by blast")))
+         fun count source =
+           length
+             (List.filter
+               (String.isSubstring "source_the_equality")
+               (map benchLib.method_arg_name
+                 (benchLib.recipe_arguments
+                   (benchDerive.recipe_of source goal "by blast"))))
        in
-         carries "src/HOL/List.thy:9999" andalso
-         carries "src/HOL/Option.thy:9999" andalso
-         not (carries "src/HOL/Set.thy:9999") andalso
-         not (carries "src/HOL/Product_Type.thy:9999")
+         count "src/HOL/Set.thy:9999" = 1 andalso
+         count "src/HOL/Product_Type.thy:9999" = 1 andalso
+         count "src/HOL/List.thy:9999" = 1
        end)
 
 (* The set is a context rather than a list, so what has to hold is that
@@ -2716,9 +2734,8 @@ val _ =
    about a translated constant, which its simp step has and a context
    of definitions alone does not.  That is the source's own context and
    never a goal's answer.  Two Isabelle facts can translate onto one
-   HOL4 theorem, so a declared result can be a corpus goal's statement
-   -- [map_add_find_right] is map_L887 once [map_le] is unfolded -- and
-   what has to hold is that the goal is then measured without it, the
+   HOL4 theorem, so a declared result can be a corpus goal's statement,
+   and what has to hold is that the goal is then measured without it, the
    same test rule A1 applies to a supplied fact. *)
 val _ =
   check
@@ -4156,8 +4173,8 @@ val _ =
    statement moved, which needs an explicit owner decision rather than
    an updated pin. *)
 val goal_term_pins =
-  [("Classical", "DF9E4108"), ("Sets", "7641FC9E"),
-   ("List/map", "5E6D6613"), ("Linarith", "3F5B7CE4")]
+  [("Classical", "DF9E4108"), ("Sets", "B31AAFD8"),
+   ("List/map", "F2B88154"), ("Linarith", "3F5B7CE4")]
 
 val _ =
   check

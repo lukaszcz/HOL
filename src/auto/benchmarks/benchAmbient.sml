@@ -46,8 +46,7 @@ val sorted_wrt_correspondence =
    on one reaches a residual that is the declared result itself, stated
    and out of reach.  Every entry cites the declaration it transplants.
    An entry may be a corpus goal's statement -- two Isabelle facts can
-   translate onto one HOL4 theorem, and [map_add_find_right] is
-   map_L887 once [map_le] is unfolded -- and the measurement then
+   translate onto one HOL4 theorem -- and the measurement then
    withholds it on that one goal, exactly as it withholds a citation
    that states its goal.  The list is the source's own ambient context
    and never a goal's answer.
@@ -143,7 +142,18 @@ val sorted_wrt_correspondence =
 
    Option.thy declares [these_empty] (:288), [these_insert_None]
    (:291), [these_insert_Some] (:294) and [these_image_Some_eq] (:311)
-   simp, about [these], whose definition it withholds.
+   simp, about [these], whose definition it withholds, and Set.thy:1844
+   declares [the_elem_eq] simp about [the_elem].
+
+   Set.thy:1251 [insert_disjoint] and :1256 [disjoint_insert] are simp
+   about a constant HOL4 has, the intersection, and pred_set states
+   them only through DISJOINT; the translation of [disjnt] unfolds to
+   an intersection, and the facts are what Isabelle's simp reads it
+   with.
+
+   String.thy:141 declares [inj_on_char_of_nat] simp, which is how
+   [card_image]'s premise is discharged where a source proof counts
+   the characters.
 
    [zip_Cons] is the second equation of List.thy:174 [primrec zip],
    which the source takes back out of its simpset at :2743; HOL4's own
@@ -206,8 +216,27 @@ val declared_results =
        "source_these_empty",
        "source_these_insert_None",
        "source_these_insert_Some",
-       "source_these_image_Some_eq"]
+       "source_these_image_Some_eq",
+       "source_the_elem_eq",
+       "source_insert_disjoint",
+       "source_disjoint_insert",
+       "source_inj_on_char_of_nat"]
   end
+
+(* Isabelle's type classes form a hierarchy its simpset reads without
+   being told: a rule stated for [monoid_add] applies to every
+   [comm_monoid_add], because Groups.thy:293 declares the one a subclass
+   of the other.  The translation renders a class as an explicit HOL4
+   structure, whose library states its facts about the weakest
+   structure that has them -- [monoidTheory.monoid_lid], the neutral law
+   Isabelle declares simp for [monoid_add], is about [Monoid] -- so the
+   subclass relation is carried as the implication between the two
+   structures, and a simp step discharges the rule's condition with it
+   as Isabelle's class reasoning does. *)
+val class_hierarchy =
+  [{name = "parityTranslation$source_abelian_monoid_is_monoid",
+    theorem =
+      DB.fetch "parityTranslation" "source_abelian_monoid_is_monoid"}]
 
 (* An alias definition is ambient, so by the time one of the lemmas
    above is tried the goal no longer spells the alias: [source_of_char]
@@ -234,7 +263,8 @@ fun through_aliases ({name, theorem} : benchLib.named_thm) =
      Rewrite.PURE_REWRITE_RULE (map #theorem alias_definitions) theorem}
 
 val ambient_lemmas =
-  map through_aliases (sorted_wrt_correspondence :: declared_results)
+  map through_aliases
+    (sorted_wrt_correspondence :: class_hierarchy @ declared_results)
 
 (* Isabelle's simpset carries a [fun]'s equations and not a plain
    [definition]'s, so the ambient set is the translation's definitions
@@ -309,11 +339,11 @@ val declared_rules =
      named benchLib.ElimAdd benchLib.SafeRule "source_Cons_listrel1E2",
      named benchLib.IntroAdd benchLib.SafeRule
        "source_Cons_acc_listrel1I",
-     (* src/HOL/HOL.thy:940 [the_equality], declared [intro]. *)
-     named benchLib.IntroAdd benchLib.UnsafeRule "source_the_equality",
-     (* src/HOL/Hilbert_Choice.thy:82 [some_equality], declared
-        [intro]. *)
-     named benchLib.IntroAdd benchLib.UnsafeRule "source_some_equality"]
+     (* src/HOL/HOL.thy:940 [the_equality], declared [intro].  The
+        corpus reads THE as Hilbert choice, so this is also
+        Hilbert_Choice.thy:82 [some_equality], declared [intro] later
+        in every theory that has it. *)
+     named benchLib.IntroAdd benchLib.UnsafeRule "source_the_equality"]
   end
 
 (* Isabelle's [iff] declares one theorem into both its simpset and its
@@ -368,6 +398,8 @@ val _ = benchLib.set_ambient_citations arguments
 val declaration_sites =
   [("parityTranslation$source_sorted_wrt_bridge",
     "src/HOL/List.thy:409"),
+   ("parityTranslation$source_abelian_monoid_is_monoid",
+    "src/HOL/Groups.thy:293"),
    ("parityTranslation$source_fun_upd_apply", "src/HOL/Fun.thy:872"),
    ("parityTranslation$source_fun_upd_upd", "src/HOL/Fun.thy:883"),
    ("parityTranslation$source_fun_upd_triv", "src/HOL/Fun.thy:869"),
@@ -389,8 +421,8 @@ val declaration_sites =
     "src/HOL/Map.thy:363"),
    ("parityTranslation$source_map_add_assoc", "src/HOL/Map.thy:352"),
    ("parityTranslation$source_map_add_None", "src/HOL/Map.thy:366"),
-   ("parityTranslation$source_map_le_refl", "src/HOL/Map.thy:846"),
-   ("parityTranslation$source_map_le_map_add", "src/HOL/Map.thy:856"),
+   ("parityTranslation$source_map_le_refl", "src/HOL/Map.thy:877"),
+   ("parityTranslation$source_map_le_map_add", "src/HOL/Map.thy:887"),
    ("parityTranslation$source_mem_Sigma_iff",
     "src/HOL/Product_Type.thy:1069"),
    ("parityTranslation$source_rel_image_singleton",
@@ -449,8 +481,11 @@ val declaration_sites =
    ("parityTranslation$source_these_image_Some_eq",
     "src/HOL/Option.thy:311"),
    ("parityTranslation$source_the_equality", "src/HOL/HOL.thy:940"),
-   ("parityTranslation$source_some_equality",
-    "src/HOL/Hilbert_Choice.thy:82")]
+   ("parityTranslation$source_the_elem_eq", "src/HOL/Set.thy:1844"),
+   ("parityTranslation$source_insert_disjoint", "src/HOL/Set.thy:1251"),
+   ("parityTranslation$source_disjoint_insert", "src/HOL/Set.thy:1256"),
+   ("parityTranslation$source_inj_on_char_of_nat",
+    "src/HOL/String.thy:141")]
 
 (* Where the source takes a declaration back: from a [declare X [simp
    del]] on, a goal reads the context without it, as it never had it

@@ -650,7 +650,7 @@ val table : (string * (unit -> resolution)) list =
   ("sorted_wrt01",
    translated "source_sorted_wrt_length01"),
   ("strict_sorted_equal",
-   translated "source_strict_sorted_equal_unique"),
+   translated "source_strict_sorted_equal"),
   ("sorted_replicate",
    translated "source_sorted_replicate"),
   ("sorted_sort_id",
@@ -933,11 +933,10 @@ val table : (string * (unit -> resolution)) list =
   ("lists_accI[THEN Cons_in_lists_iff[THEN iffD1, THEN conjunct1]]",
    translated "source_lists_accI"),
   ("possible_bit_def", unrepresented),
-  (* HOL4 states the same relation by its graph -- a set of pairs whose
-     projections are the two sides -- rather than by Isabelle's two
-     bounded quantifiers.  It is still the definition of the constant
-     the translated goal is stated with. *)
-  ("rel_set_def", library "list" "SET_REL_def"),
+  (* HOL4 defines the same relation by its graph -- a set of pairs whose
+     projections are the two sides -- and [SET_REL_THM] states it by
+     Isabelle's two bounded quantifiers, which is [rel_set_def]. *)
+  ("rel_set_def", library "list" "SET_REL_THM"),
   ("set_takeWhileD",
    translated "source_set_takeWhileD"),
   ("takeWhile_nth", library "list" "EL_takeWhile"),
@@ -1013,7 +1012,7 @@ val table : (string * (unit -> resolution)) list =
   ("card_distinct",
    library "list" "CARD_LIST_TO_SET_ALL_DISTINCT"),
   ("card_image",
-   library "pred_set" "CARD_IMAGE_INJ"),
+   translated "source_card_image"),
   ("card_mono",
    library "pred_set" "CARD_SUBSET"),
   ("case_prod_eta",
@@ -1033,8 +1032,7 @@ val table : (string * (unit -> resolution)) list =
   ("distinct_conv_nth",
    library "list" "EL_ALL_DISTINCT_EL_EQ"),
   ("distinct_map",
-   bundle [library "list" "ALL_DISTINCT_MAP",
-           library "list" "ALL_DISTINCT_MAP_INJ"]),
+   translated "source_distinct_map"),
   ("drop_Cons'",
    library "list" "DROP_def"),
   ("drop_map",
@@ -1263,7 +1261,7 @@ val table : (string * (unit -> resolution)) list =
   ("take_map",
    symmetric (library "list" "MAP_TAKE")),
   ("the_elem_def",
-   library "pred_set" "CHOICE_DEF"),
+   translated "source_the_elem_def"),
   ("top_fun_def",
    library "pred_set" "UNIV_DEF"),
   ("trans_def",

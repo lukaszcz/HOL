@@ -43,11 +43,10 @@ val goals =
    entry "list_L8701_trancl_set_ntrancl" 8701
      "by (simp add: finite_trancl_ntranl)"
      ``!pairs.
-         relation$TC
-           (parityTranslation$source_list_relation pairs) =
+         relation$TC (set_relation$reln_to_rel (LIST_TO_SET pairs)) =
          parityTranslation$source_ntrancl
            (CARD (LIST_TO_SET pairs) - 1)
-           (parityTranslation$source_list_relation pairs)``,
+           (set_relation$reln_to_rel (LIST_TO_SET pairs))``,
    entry "list_L9009_null_transfer" 9009
      "unfolding rel_fun_def by auto"
      ``!relation xs ys.

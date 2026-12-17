@@ -110,13 +110,17 @@ val over_budget_with_no_residual =
    word for word, so rule A1 withholds it and the recipe runs without
    it.  [Uniq_def], the method's other citation, is inlined and carries
    no fact. *)
-val the_only_citation_states_the_goal =
-  classified "the only citation states the goal"
-    ("the source method's only fact-bearing citation is represented "
-     ^ "and withheld by rule A1 as the goal's own statement, so the "
-     ^ "recipe reaches the goal with the ambient context and nothing "
-     ^ "else.  What is left is that two strictly sorted listings of "
-     ^ "one set are equal")
+(* src/HOL/List.thy:6761 @ f7e02b7e. *)
+val a_class_parameter_only_a_condition_binds =
+  classified_on "2026-12-17" "a class parameter only a condition binds"
+    ("the cited [strict_sorted_equal] is stated as Isabelle states "
+     ^ "it and is supplied, and the residual is that lemma itself.  "
+     ^ "Its order [le] is a variable only the condition binds, where "
+     ^ "Isabelle's [<] is the class constant, so the simplifier's "
+     ^ "[simp_argument_can_fire] drops it, and the witness subgoaler "
+     ^ "matches the condition against whole context theorems and "
+     ^ "never splits the goal's conjunctive antecedent (engine gap "
+     ^ "E2, 2026-12-17)")
     ["list_L6761_anon_L6761"]
 
 (* src/HOL/List.thy:6669,6770,6847 @ f7e02b7e.  The residual is stated
@@ -218,33 +222,14 @@ val the_cited_characterisation_has_no_counterpart =
      ^ "instead")
     ["list_L7247_lex_conv", "list_L7321_lex_append_rightI"]
 
-val a_set_relation_stated_by_its_graph =
-  classified "a set relation stated by its graph"
-    ("the method unfolds [rel_set_def], and HOL4's [SET_REL] is "
-     ^ "stated the other way round -- as a set of pairs whose two "
-     ^ "projections are the two sides -- so unfolding it leaves that "
-     ^ "set to be built where Isabelle's unfolding leaves two bounded "
-     ^ "quantifiers to be read off the cons rules")
+(* src/HOL/List.thy:8999 @ f7e02b7e. *)
+val a_search_per_forall_exists_hypothesis =
+  classified_on "2026-12-17" "a search per forall-exists hypothesis"
+    ("the cited [rel_set_def] is list's [SET_REL_THM], Isabelle's two "
+     ^ "bounded forall-exists conjuncts, and the search the method runs "
+     ^ "on what it exposes grows with each such hypothesis until the "
+     ^ "budget is gone (engine gap E6, 2026-12-17)")
     ["list_L8999_set_Cons_transfer"]
-
-val an_injectivity_premise_no_ambient_fact_reaches =
-  classified "an injectivity premise no ambient fact reaches"
-    ("Isabelle discharges the cited [card_image]'s premise from its "
-     ^ "ambient [inj_on_char_of_nat], String.thy:141, an atom its "
-     ^ "simpset rewrites to T.  Both HOL4 counterparts state that "
-     ^ "premise in a shape no ambient fact reaches: [CARD_IMAGE_INJ] "
-     ^ "writes it out as a quantified implication, which the "
-     ^ "condition solver discharges from an assumption but not from "
-     ^ "a rewrite, and [INJ_CARD_IMAGE] states it as [INJ f s t] "
-     ^ "whose [t] the left-hand side does not determine, so the "
-     ^ "condition arrives existentially closed.  The shape is what "
-     ^ "is missing and not the solver's strength: Isabelle's own "
-     ^ "simplifier likewise leaves a conditional rule unfired where "
-     ^ "the conditions stand as earlier conjuncts "
-     ^ "of the antecedent -- in the membership spelling and in the "
-     ^ "bound one alike -- and fires it once they stand as "
-     ^ "assumptions, which is what HOL4's solver does here too")
-    ["string_L178_card_UNIV_char"]
 
 (* [source_foldr] is FOLDR.  The FOLDL over a REVERSE comes from the
    cited [foldr_conv_fold], which is what Isabelle's own proofs rewrite
@@ -270,12 +255,15 @@ val a_point_free_law_stated_applied =
      ^ "unfold once [fold_map] is stated point-free")
     ["list_L3427_foldr_map", "list_L3430_foldr_filter"]
 
-val fold_against_a_set_aggregate =
-  classified "fold against a set aggregate"
-    ("the goal relates a set-valued aggregate to a fold over any list "
-     ^ "with that set, and the residual still carries the aggregate: "
-     ^ "nothing turns the hypothesis about every list into the "
-     ^ "instance the goal needs")
+(* src/HOL/List.thy:3381,3385 @ f7e02b7e. *)
+val list_set_of_a_mapped_list =
+  classified_on "2026-12-17" "list set of a mapped list"
+    ("the premise is the cited [Inf_set_fold] at [map f xs], as the "
+     ^ "source's [using] gives it, and the residual is that premise "
+     ^ "beside the goal: one aggregates [set (map f xs)], the other "
+     ^ "[f ` set xs].  Isabelle meets the two by [set_map] [simp], "
+     ^ "which the ambient seeds do not carry (seed gap: set_map "
+     ^ "missing, 2026-12-17)")
     ["list_L3381_anon_L3381", "list_L3385_anon_L3385"]
 
 (* src/HOL/List.thy:6053 @ f7e02b7e. *)
@@ -312,28 +300,6 @@ val numeral_against_Suc =
      ^ "work rather than engine work")
     ["list_L5301_nth_rotate1"]
 
-(* The fact the source method names is, in Isabelle too, the goal's
-   own statement -- except for [list_L1921_in_set_conv_nth].
-   Isabelle's [set_conv_nth] is a set equation, and its own
-   [in_set_conv_nth] follows by rewriting [set xs] inside [x : set xs].
-   The translation renders list membership as MEM, which is HOL4's
-   normal form and what every other goal is stated in, so a goal that
-   says MEM carries no [set xs] for that equation to rewrite; the
-   citation is therefore carried in the MEM spelling, where it is the
-   goal.  Recovering the source's route means spelling the corpus's
-   list membership through [IN set] instead, which is every list goal's
-   statement and not one goal's fix. *)
-val characterisation_is_the_goal =
-  classified "characterisation is the goal"
-    ("the HOL4 theorem that is this goal -- the one the Isabelle "
-     ^ "method cites, or one the simpset carries, or one a seed file "
-     ^ "declares -- is withheld as the goal's own statement, by A1 or "
-     ^ "by the recipe's self-citation filter, up to the orientation "
-     ^ "of an equation or an equivalence or the unfolding of a "
-     ^ "constant the translation introduces, and the assigned tactic "
-     ^ "has no second route")
-    ["list_L1921_in_set_conv_nth"]
-
 val integer_interval_emptiness =
   classified "integer interval emptiness"
     ("the residual is [j < i ==> source_upto i j = []], which the "
@@ -354,39 +320,45 @@ val rotation_by_iteration =
      ^ "never as the single step the goal carries")
     ["list_L5207_rotate1_rotate_swap"]
 
-val definitional_unfolding_stops_short =
-  classified "definitional unfolding stops short"
-    ("the cited definition unfolds one constant and nothing "
-     ^ "reduces what it exposes")
-    ["list_L5441_distinct_set_subseqs", "list_L8701_trancl_set_ntrancl"]
+(* src/HOL/List.thy:5441 @ f7e02b7e. *)
+val distinctness_through_a_mapped_set =
+  classified_on "2026-12-17" "distinctness through a mapped set"
+    ("the residual is [ALL_DISTINCT (MAP set (subseqs xs))].  Isabelle "
+     ^ "fires the cited [card_distinct] by simplifying its side "
+     ^ "condition, and its first step there is [set_map] [simp], "
+     ^ "which the ambient seeds do not carry (seed gap: set_map "
+     ^ "missing, 2026-12-17)")
+    ["list_L5441_distinct_set_subseqs"]
 
 
-val the_mapped_distinctness_equivalence =
-  classified "the mapped distinctness equivalence"
-    ("Isabelle's [distinct_map] is the equivalence whose left side is "
-     ^ "this goal's antecedent, so rewriting the antecedent closes "
-     ^ "it.  The name table answers the citation with HOL4's two "
-     ^ "readings: [ALL_DISTINCT_MAP], which is this goal and A1 "
-     ^ "withholds, and [ALL_DISTINCT_MAP_INJ], whose premise is "
-     ^ "injectivity everywhere where Isabelle's is injectivity on the "
-     ^ "list's own elements.  Nothing decomposes the antecedent, and "
-     ^ "the tactic returns it beside the goal in 0.156s without "
-     ^ "searching")
-    ["list_L6690_distinct_if_distinct_map"]
+(* src/HOL/Map.thy:880 @ f7e02b7e.  [map_le_def] is Isabelle's
+   [!a : dom m. m a = m' a] since 2026-12-17, and this goal closed
+   before only on the earlier [SOME]-valued reading. *)
+val a_value_only_a_condition_binds =
+  classified_on "2026-12-17" "a value only a condition binds"
+    ("with the cited [map_le_def] and [dom_def] unfolded, the "
+     ^ "residual holds [m1 key = SOME x] and the two unfolded "
+     ^ "hypotheses [!key. (?y. m key = SOME y) ==> m key = m' key], "
+     ^ "and needs [m2 key = m3 key].  Each hypothesis is a rewrite "
+     ^ "whose condition binds a value its sides do not mention, so "
+     ^ "the simplifier weakens it to [<=> T] instead of instantiating "
+     ^ "the condition from the context (engine gap E2, 2026-12-17)")
+    ["map_L880_map_le_trans"]
 
-
-(* src/HOL/Map.thy:363 @ f7e02b7e.  Isabelle closes this one from its
-   simpset, by [map_add_find_right], and that declaration's translated
-   statement is this goal once [map_le] is unfolded -- two source facts
-   onto one HOL4 theorem.  The measurement withholds a rule that states
-   the goal it is offered on, so the goal runs without the fact the
-   source proof read. *)
-val the_ambient_rule_is_the_goal =
-  classified "the ambient rule is the goal"
-    ("Isabelle reads this from its simpset as map_add_find_right, "
-     ^ "whose translated statement is the goal, so the measurement "
-     ^ "withholds it here")
-    ["map_L887_map_le_map_add"]
+(* src/HOL/Map.thy:730 @ f7e02b7e.  Closed in 0.6-0.8s until
+   2026-12-17, at the edge of the budget.  The search is the same and
+   the ambient context grows by faithful Set.thy facts in scope here
+   ([insert_disjoint], [disjoint_insert], [the_elem_eq]) and the
+   Groups.thy class bridge; withholding any one of them, or the
+   unrelated [these] rows, closes it again in about 0.6s. *)
+val a_shared_budget_at_its_edge =
+  classified_on "2026-12-17" "a shared budget at its edge"
+    ("FORCE_TAC stops at its candidate limit (100000 candidates, "
+     ^ "5460 rule applications, 96629 normalisations) on a goal it "
+     ^ "closes in 0.6s with any one ambient rewrite fewer: force's "
+     ^ "fixed shared budget decides the outcome (engine gap E5, "
+     ^ "2026-12-17)")
+    ["map_L730_ran_map_upd_Some"]
 
 (* src/HOL/Map.thy:810 @ f7e02b7e.  [map_add_comm] goes in as a fact,
    so it stands as a universal assumption with a domain-disjointness
@@ -471,26 +443,24 @@ val execution : benchLib.shortfall list =
   emptiness_from_disjoint_membership @
   list_set_of_a_map @
   over_budget_with_no_residual @
-  the_only_citation_states_the_goal @
+  a_class_parameter_only_a_condition_binds @
   sorted_list_of_a_set @
   a_composed_predicate_at_a_function_argument @
   indexing_through_list_constructors @
   the_codomain_the_source_predicate_has_not @
   the_cited_facts_have_no_counterpart @
   the_cited_characterisation_has_no_counterpart @
-  a_set_relation_stated_by_its_graph @
-  an_injectivity_premise_no_ambient_fact_reaches @
+  a_search_per_forall_exists_hypothesis @
   a_point_free_law_stated_applied @
-  fold_against_a_set_aggregate @
+  list_set_of_a_mapped_list @
   reflexivity_from_an_order_premise @
   numeral_against_Suc @
-  characterisation_is_the_goal @
   restatements @
   integer_interval_emptiness @
   rotation_by_iteration @
-  definitional_unfolding_stops_short @
-  the_mapped_distinctness_equivalence @
-  the_ambient_rule_is_the_goal @
+  distinctness_through_a_mapped_set @
+  a_value_only_a_condition_binds @
+  a_shared_budget_at_its_edge @
   map_sum_commuted_under_a_fact @
   character_arithmetic @
   sigma_and_times_rule_forms

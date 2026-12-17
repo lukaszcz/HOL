@@ -336,15 +336,16 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem source_strict_sorted_equal_unique:
+(* src/HOL/List.thy:6737 @ f7e02b7e [strict_sorted_equal], in
+   linorder: two strictly sorted lists with one set are equal. *)
+Theorem source_strict_sorted_equal:
   !le : 'a -> 'a -> bool.
     relation$WeakLinearOrder le ==>
-    !domain xs ys.
+    !xs ys.
       source_strict_sorted le xs /\
-      LIST_TO_SET xs = domain /\
       source_strict_sorted le ys /\
-      LIST_TO_SET ys = domain ==>
-      xs = ys
+      LIST_TO_SET ys = LIST_TO_SET xs ==>
+      ys = xs
 Proof
   metis_tac[source_strict_sorted_iff, source_sorted_bridge,
             source_weak_linear_transitive,
@@ -1529,6 +1530,19 @@ Proof
   simp[source_inj_on_def]
 QED
 
+(* src/HOL/List.thy:3826 @ f7e02b7e [distinct_map]:
+   [distinct (map f xs) = (distinct xs & inj_on f (set xs))]. *)
+Theorem source_distinct_map:
+  !function xs.
+    ALL_DISTINCT (MAP function xs) <=>
+    ALL_DISTINCT xs /\ source_inj_on function (LIST_TO_SET xs)
+Proof
+  gen_tac
+  >> Induct
+  >> rw[source_inj_on_def, listTheory.MEM_MAP]
+  >> metis_tac[]
+QED
+
 Theorem source_all_distinct_map_sorted_key_list_of_set:
   !le function source domain.
     source_inj_on function source ==>
@@ -2208,51 +2222,30 @@ Proof
   simp[source_fold_FOLDL, rich_listTheory.FOLDL_MAP]
 QED
 
-Theorem source_aggregate_image_set_fold:
-  !aggregate operation initial function xs.
-    (!ys.
-       aggregate (LIST_TO_SET ys) =
-       source_fold operation ys initial) ==>
-    aggregate (IMAGE function (LIST_TO_SET xs)) =
-    source_fold
-      (\value current. operation (function value) current)
-      xs initial
-Proof
-  rpt strip_tac
-  >> first_x_assum (qspec_then `MAP function xs` mp_tac)
-  >> simp[listTheory.LIST_TO_SET_MAP, source_fold_map]
-QED
-
 Theorem source_INF_set_fold:
   !aggregate operation top function xs.
-    (!ys.
-       aggregate (LIST_TO_SET ys) =
-       source_fold operation ys top) ==>
+    aggregate (LIST_TO_SET (MAP function xs)) =
+    source_fold operation (MAP function xs) top ==>
     source_INF aggregate function (LIST_TO_SET xs) =
     source_fold
       (\value current. operation (function value) current)
       xs top
 Proof
   rpt strip_tac
-  >> first_x_assum (qspec_then `MAP function xs` mp_tac)
-  >> simp[source_INF_def, listTheory.LIST_TO_SET_MAP,
-          source_fold_map]
+  >> fs[source_INF_def, listTheory.LIST_TO_SET_MAP, source_fold_map]
 QED
 
 Theorem source_SUP_set_fold:
   !aggregate operation bottom function xs.
-    (!ys.
-       aggregate (LIST_TO_SET ys) =
-       source_fold operation ys bottom) ==>
+    aggregate (LIST_TO_SET (MAP function xs)) =
+    source_fold operation (MAP function xs) bottom ==>
     source_SUP aggregate function (LIST_TO_SET xs) =
     source_fold
       (\value current. operation (function value) current)
       xs bottom
 Proof
   rpt strip_tac
-  >> first_x_assum (qspec_then `MAP function xs` mp_tac)
-  >> simp[source_SUP_def, listTheory.LIST_TO_SET_MAP,
-          source_fold_map]
+  >> fs[source_SUP_def, listTheory.LIST_TO_SET_MAP, source_fold_map]
 QED
 
 Theorem source_fold_commute:
@@ -2561,14 +2554,19 @@ QED
    Isabelle's [set_conv_nth] is a rewrite the source proofs hand to
    [auto]; a set-applied statement matches nothing in a goal that says
    [MEM], so the citation would be carried and never fire. *)
+(* src/HOL/List.thy:1907 @ f7e02b7e [set_conv_nth], the set equation
+   [set xs = {xs!i | i. i < length xs}]. *)
 Theorem source_set_conv_nth:
-  !xs value.
-    MEM value xs <=>
-    ?index. value = EL index xs /\ index < LENGTH xs
+  !xs. LIST_TO_SET xs = {EL index xs | index | index < LENGTH xs}
 Proof
-  ACCEPT_TAC
-    (PURE_ONCE_REWRITE_RULE [boolTheory.CONJ_COMM] listTheory.MEM_EL)
+  simp[pred_setTheory.EXTENSION, listTheory.MEM_EL]
+  >> metis_tac[]
 QED
+
+(* Membership in a list read off its indices, which the proofs below
+   take apart. *)
+val mem_conv_nth =
+  PURE_ONCE_REWRITE_RULE [boolTheory.CONJ_COMM] listTheory.MEM_EL
 
 Theorem source_update_zip:
   !xs ys index pair.
@@ -2588,13 +2586,13 @@ Theorem source_set_zip_leftD:
     (left, right) IN LIST_TO_SET (ZIP (xs, ys)) ==>
     left IN LIST_TO_SET xs
 Proof
-  simp[source_set_conv_nth]
+  simp[mem_conv_nth]
   >> rpt gen_tac
   >> strip_tac
-  >> qexists_tac `index`
+  >> qexists_tac `n`
   >> fs[]
-  >> `EL index (ZIP (xs, ys)) =
-      (EL index xs, EL index ys)` by
+  >> `EL n (ZIP (xs, ys)) =
+      (EL n xs, EL n ys)` by
        (irule source_el_zip_min >> simp[])
   >> fs[]
 QED
@@ -2604,13 +2602,13 @@ Theorem source_set_zip_rightD:
     (left, right) IN LIST_TO_SET (ZIP (xs, ys)) ==>
     right IN LIST_TO_SET ys
 Proof
-  simp[source_set_conv_nth]
+  simp[mem_conv_nth]
   >> rpt gen_tac
   >> strip_tac
-  >> qexists_tac `index`
+  >> qexists_tac `n`
   >> fs[]
-  >> `EL index (ZIP (xs, ys)) =
-      (EL index xs, EL index ys)` by
+  >> `EL n (ZIP (xs, ys)) =
+      (EL n xs, EL n ys)` by
        (irule source_el_zip_min >> simp[])
   >> fs[]
 QED
@@ -5214,34 +5212,19 @@ Proof
 QED
 
 (* Isabelle/HOL f7e02b7e1f311d9c41ee075d22ff788b3e0de6db,
-   src/HOL/Set.thy:994-995.  The source comm_monoid_add constraint is
-   interpreted by HOL4's explicit AbelianMonoid record. *)
+   src/HOL/Set.thy:994-995.  The source type class comm_monoid_add is
+   interpreted by HOL4's explicit AbelianMonoid record whose carrier is
+   the whole type: a type class constrains a type, and every element of
+   the type is in its structure. *)
 Definition source_add_image_def:
   source_add_image (g : 'a monoid) set =
     IMAGE (g.op g.id) set
 End
 
-Theorem source_add_image_bridge:
-  !g set.
-    source_add_image g set =
-    IMAGE (g.op g.id) set
-Proof
-  simp[source_add_image_def]
-QED
-
-Theorem source_add_image_preimage:
-  !g : 'a monoid.
-    Monoid g ==>
-    !set. set SUBSET g.carrier ==>
-    !x. x IN set ==>
-      ?y. x = g.op g.id y /\ y IN set
-Proof
-  rpt strip_tac
-  >> qexists_tac `x`
-  >> metis_tac[monoidTheory.monoid_lid,
-               pred_setTheory.SUBSET_DEF]
-QED
-
+(* src/HOL/Groups.thy:293: [comm_monoid_add] is a subclass of
+   [monoid_add], whose simp rules (the neutral law [add_0_left] among
+   them, through [sublocale add: monoid] at :281) every
+   [comm_monoid_add] therefore has. *)
 Theorem source_abelian_monoid_is_monoid:
   !g : 'a monoid. AbelianMonoid g ==> Monoid g
 Proof
@@ -5250,15 +5233,14 @@ QED
 
 Theorem source_image_add_zero:
   !g : 'a monoid.
-    AbelianMonoid g ==>
-    !set. set SUBSET g.carrier ==>
-      source_add_image g set = set
+    AbelianMonoid g /\ g.carrier = UNIV ==>
+    !set. source_add_image g set = set
 Proof
   rw[source_add_image_def, pred_setTheory.EXTENSION,
      pred_setTheory.IN_IMAGE]
   >> metis_tac[monoidTheory.AbelianMonoid_def,
                monoidTheory.monoid_lid,
-               pred_setTheory.SUBSET_DEF]
+               pred_setTheory.IN_UNIV]
 QED
 
 (* Isabelle/HOL f7e02b7e1f311d9c41ee075d22ff788b3e0de6db,
@@ -6951,9 +6933,8 @@ QED
    only by naming [map_add_def] or [map_le_def].  [source_map_add] is
    stated at two arguments, as Isabelle states it, so its equation
    rewrites the partial application the goals carry.  [source_map_le]
-   keeps the translated body -- Isabelle's bounded quantifier over
-   [dom m1] says exactly this about a map the translation renders as a
-   function into option. *)
+   is Map.thy:49's own body, the bounded quantifier over [dom m1], with
+   [dom] written inline as the corpus writes it. *)
 Definition source_map_add_def:
   source_map_add left right =
     \key. option_CASE (right key) (left key) SOME
@@ -6961,7 +6942,7 @@ End
 
 Definition source_map_le_def:
   source_map_le left right <=>
-    !key value. left key = SOME value ==> right key = SOME value
+    !key. key IN (\func k. func k <> NONE) left ==> left key = right key
 End
 
 (* src/HOL/Map.thy: map_le_antisym and map_add_le_mapI. *)
@@ -6971,16 +6952,10 @@ Theorem source_map_le_antisym:
     source_map_le right left ==>
     left = right
 Proof
-  rpt gen_tac
-  >> rewrite_tac[source_map_le_def]
-  >> strip_tac
-  >> strip_tac
-  >> simp[boolTheory.FUN_EQ_THM]
-  >> gen_tac
-  >> Cases_on `left x`
-  >> Cases_on `right x`
-  >> res_tac
-  >> fs[]
+  rw[source_map_le_def, boolTheory.FUN_EQ_THM, pred_setTheory.IN_ABS]
+  >> Cases_on `left x = NONE`
+  >> Cases_on `right x = NONE`
+  >> metis_tac[]
 QED
 
 Theorem source_map_add_le_mapI:
@@ -6989,13 +6964,10 @@ Theorem source_map_add_le_mapI:
     source_map_le right upper ==>
     source_map_le (source_map_add left right) upper
 Proof
-  rpt gen_tac
-  >> rewrite_tac[source_map_le_def, source_map_add_def]
-  >> strip_tac
-  >> strip_tac
-  >> rpt gen_tac
+  rw[source_map_le_def, source_map_add_def, pred_setTheory.IN_ABS]
   >> Cases_on `right key`
   >> fs[]
+  >> metis_tac[optionTheory.NOT_NONE_SOME]
 QED
 
 (* Isabelle/HOL src/HOL/Map.thy:359 [map_add_SomeD], declared [dest!]
@@ -7157,40 +7129,21 @@ Proof
   >> simp[]
 QED
 
-(* Isabelle/HOL src/HOL/Map.thy:846 [map_le_refl], declared [simp]. *)
+(* Isabelle/HOL src/HOL/Map.thy:877 @ f7e02b7e [map_le_refl], declared
+   [simp]. *)
 Theorem source_map_le_refl:
   !mapping. source_map_le mapping mapping
 Proof
-  rw[source_map_le_def]
+  rw[source_map_le_def, pred_setTheory.IN_ABS]
 QED
 
-(* Isabelle/HOL src/HOL/Map.thy:856 [map_le_map_add], declared [simp].
-   Isabelle proves it from [map_add_find_right], and the two say the
-   same thing once [map_le] is unfolded; the corpus states it as
-   map_L887, which is why the measurement withholds the ambient reading
-   there. *)
+(* Isabelle/HOL src/HOL/Map.thy:887 @ f7e02b7e [map_le_map_add],
+   declared [simp]. *)
 Theorem source_map_le_map_add:
   !left right. source_map_le right (source_map_add left right)
 Proof
-  rw[source_map_le_def, source_map_add_def]
-QED
-
-Theorem source_map_add_subsumed_step:
-  !left right.
-    source_map_le left right ==>
-    !key.
-      (right key = NONE /\ left key = right key) \/
-      (?value.
-         right key = SOME value /\
-         SOME value = right key)
-Proof
-  rpt gen_tac
-  >> rewrite_tac[source_map_le_def]
-  >> strip_tac
-  >> gen_tac
-  >> Cases_on `left key`
+  rw[source_map_le_def, source_map_add_def, pred_setTheory.IN_ABS]
   >> Cases_on `right key`
-  >> res_tac
   >> fs[]
 QED
 
@@ -7394,10 +7347,6 @@ QED
    src/HOL/List.thy:8701-8703.  A set of pairs is represented by its
    characteristic, curried relation.  This is the executable code
    equation for ntrancl: paths of between one and SUC bound steps. *)
-Definition source_list_relation_def:
-  source_list_relation pairs left right = MEM (left, right) pairs
-End
-
 Definition source_ntrancl_def:
   (source_ntrancl 0 relation left right = relation left right) /\
   (source_ntrancl (SUC bound) relation left right =
@@ -7509,41 +7458,6 @@ Proof
   >> simp[]
 QED
 
-Theorem source_lrc_list_relation_bound:
-  !pairs path left right.
-    list$LRC (source_list_relation pairs) path left right /\
-    ALL_DISTINCT path ==>
-    LENGTH path <= CARD (LIST_TO_SET pairs)
-Proof
-  rpt gen_tac
-  >> strip_tac
-  >> drule source_lrc_edges
-  >> strip_tac
-  >> `ALL_DISTINCT edges`
-       by metis_tac[listTheory.ALL_DISTINCT_MAP]
-  >> `LIST_TO_SET edges SUBSET LIST_TO_SET pairs`
-       by (fs[listTheory.EVERY_MEM, source_list_relation_def,
-              pred_setTheory.SUBSET_DEF]
-           >> metis_tac[])
-  >> `CARD (LIST_TO_SET edges) <= CARD (LIST_TO_SET pairs)`
-       by metis_tac[pred_setTheory.CARD_SUBSET,
-                    listTheory.FINITE_LIST_TO_SET]
-  >> `LENGTH edges = LENGTH path`
-       by metis_tac[listTheory.LENGTH_MAP]
-  >> `CARD (LIST_TO_SET edges) = LENGTH edges`
-       by metis_tac[listTheory.ALL_DISTINCT_CARD_LIST_TO_SET]
-  >> Omega.OMEGA_TAC
-QED
-
-Theorem source_list_relation_set:
-  !pairs.
-    source_list_relation pairs =
-    set_relation$reln_to_rel (LIST_TO_SET pairs)
-Proof
-  simp[FUN_EQ_THM, source_list_relation_def,
-       set_relationTheory.reln_to_rel_def]
-QED
-
 Theorem source_lrc_finite_relation_bound:
   !pairs path left right.
     FINITE pairs ==>
@@ -7613,39 +7527,11 @@ QED
 
 Theorem source_trancl_set_ntrancl:
   !pairs.
-    relation$TC (source_list_relation pairs) =
+    relation$TC (set_relation$reln_to_rel (LIST_TO_SET pairs)) =
     source_ntrancl (CARD (LIST_TO_SET pairs) - 1)
-      (source_list_relation pairs)
+      (set_relation$reln_to_rel (LIST_TO_SET pairs))
 Proof
-  gen_tac
-  >> simp[FUN_EQ_THM, EQ_IMP_THM]
-  >> rpt gen_tac
-  >> conj_tac
-  >- (rpt strip_tac
-      >> fs[arithmeticTheory.TC_eq_NRC]
-      >> drule (iffLR listTheory.NRC_LRC)
-      >> strip_tac
-      >> drule source_lrc_simple
-      >> strip_tac
-      >> `ls <> []` by (Cases_on `ls` >> fs[])
-      >> `simple <> []` by metis_tac[]
-      >> drule source_lrc_list_relation_bound
-      >> impl_tac
-      >- simp[]
-      >> strip_tac
-      >> Cases_on `simple`
-      >- fs[]
-      >> rw[source_ntrancl_nrc]
-      >> qexists_tac `LENGTH t`
-      >> conj_tac
-      >- (fs[] >> Omega.OMEGA_TAC)
-      >> simp[listTheory.NRC_LRC]
-      >> qexists_tac `h::t`
-      >> simp[])
-  >> rpt strip_tac
-  >> fs[source_ntrancl_nrc, arithmeticTheory.TC_eq_NRC]
-  >> qexists_tac `extra`
-  >> metis_tac[]
+  simp[source_finite_tc_ntrancl]
 QED
 
 Theorem source_abort_cong:
@@ -7724,45 +7610,28 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem source_no_some_member_none:
-  !source value.
-    value IN source ==>
-    (!item. SOME item NOTIN source) ==>
-    NONE IN source
+(* src/HOL/Finite_Set.thy:2330 [card_image]: [inj_on f A ==> card (f ` A) =
+   card A].  HOL4's CARD says nothing of an infinite set, where
+   Isabelle's card is 0, so the finiteness Isabelle's statement does
+   without is a premise here. *)
+Theorem source_card_image:
+  !function domain.
+    FINITE domain /\ source_inj_on function domain ==>
+    CARD (IMAGE function domain) = CARD domain
 Proof
-  rpt gen_tac
-  >> Cases_on `value`
-  >> simp[]
+  rw[source_inj_on_def]
+  >> irule pred_setTheory.CARD_IMAGE_INJ
   >> metis_tac[]
 QED
 
-(* src/HOL/String.thy: card_image on the character representation. *)
-Theorem source_chr_inj_count:
-  !limit left right.
-    limit <= 256 ==>
-    left IN count limit ==>
-    right IN count limit ==>
-    CHR left = CHR right ==>
-    left = right
+(* src/HOL/String.thy:141 @ f7e02b7e [inj_on_char_of_nat], declared
+   simp: [inj_on char_of {0::nat..<256}], with [char_of] on that range
+   read as CHR, as the name table reads [UNIV_char_of_nat]. *)
+Theorem source_inj_on_char_of_nat:
+  source_inj_on CHR (count 256)
 Proof
-  rpt strip_tac
-  >> fs[]
-  >> `left < 256 /\ right < 256` by Omega.OMEGA_TAC
+  rw[source_inj_on_def]
   >> metis_tac[stringTheory.CHR_11]
-QED
-
-Theorem source_card_image_chr_count:
-  !limit.
-    limit <= 256 ==>
-    CARD (IMAGE CHR (count limit)) = limit
-Proof
-  rpt strip_tac
-  >> `CARD (IMAGE CHR (count limit)) = CARD (count limit)` by
-       (match_mp_tac pred_setTheory.CARD_IMAGE_INJ
-        >> conj_tac
-        >- metis_tac[source_chr_inj_count]
-        >> simp[])
-  >> simp[]
 QED
 
 (* src/HOL/List.thy uses list.split as a local simplifier split rule. *)
@@ -7876,7 +7745,7 @@ Theorem source_set_zip:
 Proof
   simpLib.SIMP_TAC (clasimpLib.clasimp_ss ())
     [pred_setTheory.EXTENSION, pred_setTheory.IN_ABS,
-     pairTheory.FORALL_PROD, source_set_conv_nth,
+     pairTheory.FORALL_PROD, mem_conv_nth,
      listTheory.LENGTH_ZIP_MIN, source_el_zip_min,
      source_fst_el_zip_min, source_snd_el_zip_min,
      simpLib.Cong source_rev_conj_cong]
@@ -7944,21 +7813,6 @@ QED
 Definition source_product_def:
   source_product left right = source_Sigma left (\unused. right)
 End
-
-(* src/HOL/Product_Type.thy: unique pair selection used by The_split_eq. *)
-Theorem source_choice_unique_pair:
-  !predicate first second.
-    (!left right.
-       predicate left right <=> first = left /\ second = right) ==>
-    CHOICE (UNCURRY predicate) = (first, second)
-Proof
-  rpt strip_tac >>
-  `UNCURRY predicate = {(first, second)}` by
-    (simp[pred_setTheory.EXTENSION, pairTheory.FORALL_PROD,
-          pairTheory.PAIR_EQ] >>
-     metis_tac[]) >>
-  simp[]
-QED
 
 (* src/HOL/Product_Type.thy: pair-predicate monotonicity. *)
 Theorem source_uncurry_subset_mono:
@@ -8120,23 +7974,22 @@ Proof
   metis_tac[]
 QED
 
-(* src/HOL/HOL.thy:940 [the_equality], declared [intro]: a description
-   is its unique witness.  Isabelle's [THE x. P x] is CHOICE on the
-   predicate read as a set, which is how the translation writes it. *)
-Theorem source_the_equality:
-  !P (a : 'a). P a ==> (!x. P x ==> x = a) ==> CHOICE P = a
-Proof
-  rpt strip_tac
-  >> first_x_assum irule
-  >> `P <> {}` by (simp[pred_setTheory.EXTENSION] >> metis_tac[IN_DEF])
-  >> metis_tac[pred_setTheory.CHOICE_DEF, IN_DEF]
-QED
+(* Isabelle's definite description [THE x. P x] is translated as
+   Hilbert choice, [@x. P x], throughout the corpus.  The two agree
+   wherever [P] has exactly one witness, which is the only case
+   Isabelle's own facts about THE speak of, and HOL4's simpset reads
+   @ the way Isabelle's reads THE: SELECT_REFL and SELECT_REFL_2 are
+   HOL.thy's [the_eq_trivial] and [the_sym_eq_trivial], both simp
+   there.  CHOICE, by contrast, is a specification that no rewrite
+   unfolds.
 
-(* src/HOL/Hilbert_Choice.thy:82 [some_equality], declared [intro]: a
-   choice is the unique witness of its predicate.  boolTheory's
-   SELECT_UNIQUE states it with the uniqueness as one equivalence,
-   which is not the rule shape Isabelle's claset is given. *)
-Theorem source_some_equality:
+   src/HOL/HOL.thy:940 [the_equality], declared [intro]: a description
+   is its unique witness.  Under that translation it is also
+   Hilbert_Choice.thy:82 [some_equality], whose statement is the same
+   rule; boolTheory's SELECT_UNIQUE states it with the uniqueness as
+   one equivalence, which is not the rule shape Isabelle's claset is
+   given. *)
+Theorem source_the_equality:
   !P (a : 'a). P a ==> (!x. P x ==> x = a) ==> $@ P = a
 Proof
   rpt strip_tac
@@ -8887,20 +8740,6 @@ Proof
   >> metis_tac[]
 QED
 
-(* Choice from an arbitrary set with a proved unique member. *)
-Theorem source_choice_unique_member:
-  !source element.
-    element IN source /\
-    (!candidate. candidate IN source ==> candidate = element) ==>
-    CHOICE source = element
-Proof
-  rpt strip_tac
-  >> `CHOICE source IN source` by
-       metis_tac[pred_setTheory.CHOICE_DEF,
-                 pred_setTheory.MEMBER_NOT_EMPTY]
-  >> metis_tac[]
-QED
-
 Theorem source_pow_insert_image_witness:
   !element set subset.
     subset IN POW (element INSERT set) ==>
@@ -9111,19 +8950,36 @@ Proof
   >> metis_tac[pred_setTheory.UNIQUE_MEMBER_SING]
 QED
 
-Theorem source_is_singleton_choice:
-  !source.
-    pred_set$SING source <=>
-    source = {CHOICE source}
+(* src/HOL/Set.thy:1251 and :1256 @ f7e02b7e: [insert_disjoint] and
+   [disjoint_insert], both declared simp.  pred_set states the same
+   facts only through DISJOINT, which the translation of Isabelle's
+   [disjnt] uses, so they are restated here in the intersection
+   vocabulary Isabelle states them in. *)
+Theorem source_insert_disjoint:
+  (!a A B. (a INSERT A) INTER B = {} <=> a NOTIN B /\ A INTER B = {}) /\
+  (!a A B. {} = (a INSERT A) INTER B <=> a NOTIN B /\ {} = A INTER B)
 Proof
-  gen_tac
-  >> eq_tac
-  >- (strip_tac
-      >> fs[pred_setTheory.SING_DEF])
-  >> strip_tac
-  >> simp[pred_setTheory.SING_DEF]
-  >> qexists_tac `CHOICE source`
-  >> simp[]
+  simp[pred_setTheory.EXTENSION] >> metis_tac[]
+QED
+
+Theorem source_disjoint_insert:
+  (!a A B. B INTER (a INSERT A) = {} <=> a NOTIN B /\ B INTER A = {}) /\
+  (!b A B. {} = A INTER (b INSERT B) <=> b NOTIN A /\ {} = A INTER B)
+Proof
+  simp[pred_setTheory.EXTENSION] >> metis_tac[]
+QED
+
+(* src/HOL/Set.thy:1841 @ f7e02b7e: [the_elem X = (THE x. X = {x})],
+   with THE read as Hilbert choice. *)
+Definition source_the_elem_def:
+  source_the_elem X = @x. X = {x}
+End
+
+(* src/HOL/Set.thy:1844 @ f7e02b7e: [the_elem_eq], declared simp. *)
+Theorem source_the_elem_eq:
+  !x. source_the_elem {x} = x
+Proof
+  simp[source_the_elem_def]
 QED
 
 Theorem source_subset_sandwich:
