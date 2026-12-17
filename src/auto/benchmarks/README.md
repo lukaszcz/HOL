@@ -148,7 +148,13 @@ decides whether a finding is fatal.
   occurrence before free variables are, so a statement at `'b -> 'a`
   is the same goal as one at `'a -> 'b` (owner-approved 2026-12-17):
   `OPTION_MAP_EQ_SOME` is withheld from `option_L111` and
-  `LIST_TO_SET_MAP` from `list_L8642`.
+  `LIST_TO_SET_MAP` from `list_L8642`.  A finding on a faithful
+  translation of a fact the source method names, closing the goal in
+  the one step the source proof takes with it, is not recognition; the
+  owner rules on each, and `benchGuards.recognition_waivers` records
+  the ruling, dated and reasoned.  The sweep reports a waived finding
+  apart and does not count it, and reports a waiver whose goal no
+  longer yields its finding as stale.
 - **A2 provenance**: every `parityTranslation$source_X` argument must be
   named by the entry's Isabelle method, modulo a closed suffix list, or
   be a registered definition of a constant of the goal.

@@ -33,6 +33,19 @@ sig
      the unfolding that lets it apply. *)
   val relevant_definitions : term -> thm list
   val ambient_candidates : benchLib.corpus_goal -> benchLib.named_thm list
+
+  (* A finding the owner has ruled is no recognition: a faithful
+     translation of a fact the source method names, closing the goal in
+     the one step the source proof takes with it.  [judged waivers swept
+     found] reports a recognition a waiver covers under detector
+     ["A1 waived"] with the waiver's date and reason, every other one
+     under ["A1"], and a waiver for a goal in [swept] that covers
+     nothing in [found] under ["A1 stale waiver"]. *)
+  type recognition =
+    {id : string, theorem : string, route : string, ambient : bool}
+  type waiver = {id : string, theorem : string, date : string, reason : string}
+  val recognition_waivers : waiver list
+  val judged : waiver list -> string list -> recognition list -> finding list
   val recognition_findings : benchLib.corpus_goal list -> finding list
 
   (* A2.  Every parityTranslation$source_X argument must be named by the

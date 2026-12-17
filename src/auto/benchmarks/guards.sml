@@ -87,20 +87,28 @@ type family_findings = {
   goals : int,
   hash : string,
   a1 : benchGuards.finding list,
+  a1_waived : benchGuards.finding list,
   a2 : benchGuards.finding list,
   a3 : benchGuards.finding list,
   a4 : benchGuards.finding list
 }
 
+(* A waived A1 finding is listed, with its date and reason, and not
+   counted; a stale waiver is a finding like any other. *)
+fun waived ({detector, ...} : benchGuards.finding) = detector = "A1 waived"
+
 fun sweep ({name, goals, ...} : parityLib.family) : family_findings =
   let
     val goals = truncated (chosen goals)
     val _ = TextIO.print ("sweeping " ^ name ^ "\n")
+    val a1 =
+      detector_findings "A1"
+        (fn () => per_goal "A1" benchGuards.recognition_findings goals)
   in
     {name = name, goals = length goals,
      hash = benchGuards.family_hash goals,
-     a1 = detector_findings "A1"
-            (fn () => per_goal "A1" benchGuards.recognition_findings goals),
+     a1 = List.filter (not o waived) a1,
+     a1_waived = List.filter waived a1,
      a2 = detector_findings "A2"
             (fn () => benchGuards.provenance_findings goals),
      a3 = detector_findings "A3"
@@ -143,10 +151,12 @@ fun summary rows alias =
   "A5 alias audit: " ^ number (length alias) ^ " hand-mapped display " ^
   "names reported.\n\n"
 
-fun family_report ({name, goals, hash, a1, a2, a3, a4} : family_findings) =
+fun family_report
+      ({name, goals, hash, a1, a1_waived, a2, a3, a4} : family_findings) =
   "## " ^ name ^ " (" ^ number goals ^ " goals)\n\n" ^
   "Goal-term hash (A6): `" ^ hash ^ "`\n\n" ^
   section "A1 recognition" a1 ^
+  section "A1 waived by the owner (not counted)" a1_waived ^
   section "A2 provenance" a2 ^
   section "A3 search work" a3 ^
   section "A4 single-use translation lemmas" a4

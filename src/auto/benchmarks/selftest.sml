@@ -1970,6 +1970,50 @@ val _ =
             [guard_entry "unit-a1-ambient" "by simp" []
                (Thm.concl ambient_rule)]))
 
+(* A waiver covers one theorem on one goal.  A recognition it covers is
+   reported as waived, one it does not cover stays a finding, and a
+   waiver for a swept goal that no longer reports its theorem is stale;
+   a waiver for a goal the sweep did not reach says nothing. *)
+val _ =
+  check
+    ("A1 reports waived recognitions apart and stale waivers as findings",
+     fn () =>
+       let
+         fun waiver id theorem : benchGuards.waiver =
+           {id = id, theorem = theorem, date = "2026-12-17",
+            reason = "the source proof is this one step"}
+         val waivers =
+           [waiver "unit-a1-waived" "thy$fact",
+            waiver "unit-a1-stale" "thy$gone",
+            waiver "unit-a1-unswept" "thy$other"]
+         val found : benchGuards.recognition list =
+           [{id = "unit-a1-waived", theorem = "thy$fact",
+             route = "SIMP_TAC bool_ss", ambient = false},
+            {id = "unit-a1-open", theorem = "thy$fact",
+             route = "REWRITE_TAC", ambient = true}]
+       in
+         map (fn ({id, detector, ...} : benchGuards.finding) =>
+               (id, detector))
+           (benchGuards.judged waivers
+              ["unit-a1-waived", "unit-a1-stale", "unit-a1-open"] found) =
+         [("unit-a1-waived", "A1 waived"), ("unit-a1-open", "A1"),
+          ("unit-a1-stale", "A1 stale waiver")]
+       end)
+
+(* Each waiver is the owner's ruling on one corpus goal, so it names
+   one, and says when and why. *)
+val _ =
+  check
+    ("every A1 waiver names a corpus goal, a date and a reason",
+     fn () =>
+       List.all
+         (fn ({id, date, reason, ...} : benchGuards.waiver) =>
+           List.exists
+             (fn ({id = goal, ...} : benchLib.corpus_goal) => goal = id)
+             (List.concat (map #goals parityLib.families)) andalso
+           size date = size "2026-12-17" andalso size reason >= 20)
+         benchGuards.recognition_waivers)
+
 val translation_fact =
   benchLib.FactAdd
     {name = "parityTranslation$source_widget_iff",

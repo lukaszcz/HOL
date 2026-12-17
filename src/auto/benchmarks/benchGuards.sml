@@ -128,7 +128,10 @@ fun recognition_route goal theorem =
 
 fun recognises goal theorem = Option.isSome (recognition_route goal theorem)
 
-fun supplied_findings entry =
+type recognition =
+  {id : string, theorem : string, route : string, ambient : bool}
+
+fun supplied_recognitions entry =
   let val controls = controls_for ()
   in
     List.mapPartial
@@ -137,8 +140,8 @@ fun supplied_findings entry =
             NONE => NONE
           | SOME route =>
               SOME
-                {id = #id entry, detector = "A1",
-                 detail = name ^ " closes the goal via " ^ route})
+                {id = #id entry, theorem = name, route = route,
+                 ambient = false})
       (supplied_theorems entry)
   end
 
@@ -258,7 +261,7 @@ fun ambient_candidates entry =
     distinct_by_name (rules @ rewrites)
   end
 
-fun ambient_findings entry =
+fun ambient_recognitions entry =
   let
     val definitions = relevant_definitions (#goal entry)
     fun with_definitions theorems = definitions @ theorems
@@ -274,18 +277,70 @@ fun ambient_findings entry =
             NONE => NONE
           | SOME route =>
               SOME
-                {id = #id entry, detector = "A1",
-                 detail =
-                   "ambient " ^ name ^ " closes the goal via " ^ route})
+                {id = #id entry, theorem = name, route = route,
+                 ambient = true})
       (ambient_candidates entry)
   end
 
-fun recognition_findings goals =
+fun recognitions goals =
   List.concat
     (map
       (fn (entry : benchLib.corpus_goal) =>
-        supplied_findings entry @ ambient_findings entry)
+        supplied_recognitions entry @ ambient_recognitions entry)
       goals)
+
+type waiver = {id : string, theorem : string, date : string, reason : string}
+
+(* A faithful translation of a fact the source method names can close
+   its goal in one step, because the source proof is that one step:
+   Isabelle's own method applies the fact and nothing else.  That is
+   not recognition, and the owner rules on each such finding.  A waiver
+   names the goal and the theorem, says when and why, and is consumed
+   here: the finding it covers is reported as waived, and a waiver
+   whose goal was swept and no longer reports that theorem is reported
+   as stale, so a waiver cannot outlive the finding it was granted
+   for. *)
+val recognition_waivers : waiver list =
+  [{id = "option_L320_these_not_empty_eq",
+    theorem = "parityTranslation$source_these_empty_eq",
+    date = "2026-12-17",
+    reason =
+      "the goal is the negation of [these_empty_eq] " ^
+      "(Option.thy:317), and the source proof is [auto] with that " ^
+      "fact alone; the translation states it as Isabelle does"}]
+
+fun waiver_covers ({id, theorem, ...} : recognition)
+                  ({id = waived_id, theorem = waived, ...} : waiver) =
+  id = waived_id andalso theorem = waived
+
+fun recognition_detail ({theorem, route, ambient, ...} : recognition) =
+  (if ambient then "ambient " else "") ^ theorem ^
+  " closes the goal via " ^ route
+
+fun judged waivers swept found =
+  let
+    fun judge (item as {id, ...} : recognition) =
+      case List.find (waiver_covers item) waivers of
+          NONE =>
+            {id = id, detector = "A1", detail = recognition_detail item}
+        | SOME ({date, reason, ...} : waiver) =>
+            {id = id, detector = "A1 waived",
+             detail = recognition_detail item ^ "; waived " ^ date ^
+                      ": " ^ reason}
+    fun stale (waiver as {id, theorem, date, ...} : waiver) =
+      if List.exists (equal id) swept andalso
+         not (List.exists (fn item => waiver_covers item waiver) found)
+      then
+        SOME {id = id, detector = "A1 stale waiver",
+              detail = theorem ^ " no longer closes the goal; the " ^
+                       "waiver of " ^ date ^ " is stale"}
+      else NONE
+  in
+    map judge found @ List.mapPartial stale waivers
+  end
+
+fun recognition_findings goals =
+  judged recognition_waivers (map #id goals) (recognitions goals)
 
 (* ------------------------------------------------------------------ *)
 (* A2 -- provenance                                                    *)
