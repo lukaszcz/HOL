@@ -3553,6 +3553,12 @@ val _ = block (fn () =>
        \(assert (= cs (set.complement (set.singleton 7))))\
        \(assert (not (set.member 8 cs)))(check-sat)",
        3, Sat),
+      ("unconstrained self-complements",
+       "(set-logic ALL)(declare-const a (Set Int))\
+       \(declare-const b (Set Real))\
+       \(assert (and (= a (set.complement a)) (= b (set.complement b))))\
+       \(check-sat)",
+       6, Sat),
       ("self-complements with a member",
        "(set-logic ALL)\
        \(declare-const a (Set Int))\
@@ -3566,6 +3572,10 @@ val _ = block (fn () =>
        \(assert (= cs (set.comprehension ((x Int)) true x)))\
        \(assert (= (set.card cs) 1))(check-sat)",
        0, RefusesCardinality),
+      ("cardinality of a declared finite set",
+       "(set-logic ALL)(declare-const cs (Set Int))\
+       \(assert (= (set.card cs) 2))(check-sat)",
+       1, Sat),
       ("finite sets constrained by quantified membership",
        "(set-logic ALL)\
        \(declare-const s (Set Int))\
