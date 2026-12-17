@@ -302,7 +302,10 @@ val declared_rules =
      named benchLib.IntroAdd benchLib.SafeRule
        "source_Cons_acc_listrel1I",
      (* src/HOL/HOL.thy:940 [the_equality], declared [intro]. *)
-     named benchLib.IntroAdd benchLib.UnsafeRule "source_the_equality"]
+     named benchLib.IntroAdd benchLib.UnsafeRule "source_the_equality",
+     (* src/HOL/Hilbert_Choice.thy:82 [some_equality], declared
+        [intro]. *)
+     named benchLib.IntroAdd benchLib.UnsafeRule "source_some_equality"]
   end
 
 (* Isabelle's [iff] declares one theorem into both its simpset and its
@@ -430,7 +433,9 @@ val declaration_sites =
    ("parityTranslation$source_shuffles_nil_right",
     "src/HOL/List.thy:318"),
    ("parityTranslation$source_zip_Cons", "src/HOL/List.thy:176"),
-   ("parityTranslation$source_the_equality", "src/HOL/HOL.thy:940")]
+   ("parityTranslation$source_the_equality", "src/HOL/HOL.thy:940"),
+   ("parityTranslation$source_some_equality",
+    "src/HOL/Hilbert_Choice.thy:82")]
 
 (* Where the source takes a declaration back: from a [declare X [simp
    del]] on, a goal reads the context without it, as it never had it

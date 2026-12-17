@@ -8078,6 +8078,18 @@ Proof
   >> metis_tac[pred_setTheory.CHOICE_DEF, IN_DEF]
 QED
 
+(* src/HOL/Hilbert_Choice.thy:82 [some_equality], declared [intro]: a
+   choice is the unique witness of its predicate.  boolTheory's
+   SELECT_UNIQUE states it with the uniqueness as one equivalence,
+   which is not the rule shape Isabelle's claset is given. *)
+Theorem source_some_equality:
+  !P (a : 'a). P a ==> (!x. P x ==> x = a) ==> $@ P = a
+Proof
+  rpt strip_tac
+  >> irule boolTheory.SELECT_UNIQUE
+  >> metis_tac[]
+QED
+
 (* src/HOL/Set.thy:886 @ f7e02b7e: image_eqI, declared [intro].
    pred_set's IMAGE_IN is Isabelle's imageI, which fixes the element
    to the image of its witness; image_eqI leaves an equation between

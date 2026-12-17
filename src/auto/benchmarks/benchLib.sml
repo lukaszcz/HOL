@@ -1237,8 +1237,12 @@ fun all_blast_args args = List.concat (map blast_arg args)
 (* The translation writes a set of pairs as a predicate over a pair
    variable, so a goal can need [PAIR] where the Isabelle source it came
    from never wrote a pair down.  It is support for that spelling and not
-   a fact the source method names, so a goal with no pair in it is given
-   it neither faithfully nor usefully: it arrives as an assumption, which
+   a fact the source method names: Isabelle's [blast] takes the tuple
+   pattern apart with Product_Type's [case_prodI] [intro!] and
+   [case_prodE] [elim!] (Product_Type.thy:604-635), which precede every
+   corpus goal with a pair in it, and the translation has no pattern
+   for them to apply to.  A goal with no pair in it is given it
+   neither faithfully nor usefully: it arrives as an assumption, which
    is a universal the search instantiates afresh on every branch it
    opens. *)
 fun type_mentions_pair ty =
@@ -1258,8 +1262,7 @@ fun mentions_pair term =
     | LAMB (bound, body) => mentions_pair bound orelse mentions_pair body
 
 fun blast_translation_args goal =
-  (if mentions_pair goal then [pairTheory.PAIR] else []) @
-  [clasetLib.Intro boolTheory.SELECT_UNIQUE]
+  if mentions_pair goal then [pairTheory.PAIR] else []
 
 (* A [simp add:] argument the simplifier can make no firing rewrite of is
    not passed to one.  The invocations below reach their simpsets twice --

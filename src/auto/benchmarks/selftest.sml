@@ -960,6 +960,29 @@ val _ =
        benchIsabelleAmbient.in_scope
          {declared = "src/HOL/HOL.thy:940", goal = "src/HOL/Set.thy:10"})
 
+(* Hilbert_Choice.thy:82 declares [some_equality [intro]], and Option
+   imports it through Lifting and Transfer while Set and Product_Type do
+   not.  A blast goal reaches the rule where the theory order puts it in
+   scope and nowhere else. *)
+val _ =
+  check
+    ("a choice rule reaches blast only where Hilbert_Choice is in scope",
+     fn () =>
+       let
+         val goal = ``bench_choice_t : bool``
+         fun carries source =
+           List.exists
+             (equal "intro-unsafe(parityTranslation$source_some_equality)")
+             (map benchLib.method_arg_name
+               (benchLib.recipe_arguments
+                 (benchDerive.recipe_of source goal "by blast")))
+       in
+         carries "src/HOL/List.thy:9999" andalso
+         carries "src/HOL/Option.thy:9999" andalso
+         not (carries "src/HOL/Set.thy:9999") andalso
+         not (carries "src/HOL/Product_Type.thy:9999")
+       end)
+
 (* The set is a context rather than a list, so what has to hold is that
    a method consulting a simpset is handed the mined definitions and
    stops at the line: [sorted_wrt] is Isabelle's [fun], [map_filter] its
