@@ -58,7 +58,10 @@ fun resolved build =
         raise mk_HOL_ERR "benchNames" "resolved"
           "a derived entry was built from one that names no theorem"
 
-(* What an Isabelle fact-list name abbreviates. *)
+(* What an Isabelle fact-list name abbreviates, or a class lemma at
+   each carrier the translation states its class on: Isabelle resolves
+   [less_le] at the type of whatever it rewrites, so [unfolding less_le]
+   reads every strict order in the goal, sets and numbers alike. *)
 fun bundle builds () = Theorems (List.concat (map resolved builds))
 
 fun symmetric build () =
@@ -672,9 +675,9 @@ val table : (string * (unit -> resolution)) list =
   ("inj_on",
    translated "source_inj_on_def"),
   ("sorted_list_of_set.sorted_key_list_of_set_unique",
-   translated "source_sorted_key_list_of_set_unique"),
+   translated "source_sorted_list_of_set_unique_iff"),
   ("sorted_list_of_set.sorted_key_list_of_set_unique[symmetric]",
-   symmetric (translated "source_sorted_key_list_of_set_unique")),
+   symmetric (translated "source_sorted_list_of_set_unique_iff")),
   ("greaterThanAtMost_def",
    translated "source_greaterThanAtMost_def"),
   (* Set_Interval.thy's [atLeastLessThan_iff] [simp] is the ambient
@@ -908,7 +911,9 @@ val table : (string * (unit -> resolution)) list =
   ("bit_simps", unrepresented),
   ("bit_take_bit_iff", unrepresented),
   ("distinct_zipI1", translated "source_distinct_zipI1"),
-  ("div_mult2_numeral_eq", library "arithmetic" "DIV_DIV_DIV_MULT"),
+  ("div_mult2_numeral_eq",
+   bundle [library "arithmetic" "DIV_DIV_DIV_MULT",
+           translated "source_div_mult2_numeral_eq_int"]),
   ("dropWhile_append3", library "list" "dropWhile_APPEND_NOT"),
   ("dropWhile_eq_Cons_conv",
    translated "source_dropWhile_eq_cons_conv"),
@@ -972,7 +977,8 @@ val table : (string * (unit -> resolution)) list =
   ("Diff_eq[symmetric]",
    translated "source_Diff_eq_symmetric"),
   ("Min_in",
-   first_case (library "pred_set" "MIN_SET_LEM")),
+   bundle [first_case (library "pred_set" "MIN_SET_LEM"),
+           translated "source_Min_in"]),
   ("Nat.gr0_conv_Suc",
    translated "source_gr0_conv_Suc"),
   ("Option.is_none_def",
@@ -1109,7 +1115,9 @@ val table : (string * (unit -> resolution)) list =
   ("less_eq_unit_def",
    translated "source_unit_le_def"),
   ("less_le",
-   library "pred_set" "PSUBSET_DEF"),
+   bundle [library "pred_set" "PSUBSET_DEF",
+           library "relation" "STRORD",
+           library "arithmetic" "LT_LE"]),
   ("lexord_same_pref_iff",
    translated "source_lexord_same_prefix_iff"),
   ("lexordp_conv_lexordp_eq",

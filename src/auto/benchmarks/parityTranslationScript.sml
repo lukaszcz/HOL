@@ -1194,6 +1194,53 @@ Definition source_minimum_def:
     HD (source_sorted_list_of_set le domain)
 End
 
+(* src/HOL/Lattices_Big.thy [Min_in]: a nonempty finite set contains
+   its least element.  Isabelle states it for any linorder, where the
+   order is the type's; HOL4's least element of a set is the head of
+   its sorted listing, which is a member whatever the order. *)
+Theorem source_Min_in:
+  !le (items : 'a set).
+    FINITE items ==> items <> EMPTY ==>
+    source_minimum le items IN items
+Proof
+  rpt strip_tac
+  >> `LIST_TO_SET (source_sorted_list_of_set le items) = items`
+       by simp[source_set_sorted_list_of_set]
+  >> simp[source_minimum_def]
+  >> Cases_on `source_sorted_list_of_set le items`
+  >> gvs[]
+QED
+
+(* src/HOL/List.thy:6770 [sorted_key_list_of_set_unique] at the
+   [sorted_list_of_set] interpretation (:6817), whose key is the
+   identity and whose carrier is the whole type, so its inclusion
+   premise is trivial. *)
+Theorem source_sorted_list_of_set_unique_iff:
+  !le : 'a -> 'a -> bool.
+    relation$WeakLinearOrder le ==>
+    !items target.
+      FINITE items ==>
+      (source_strict_sorted le (MAP (\x. x) target) /\
+       LIST_TO_SET target = items /\
+       LENGTH target = CARD items <=>
+       source_sorted_list_of_set le items = target)
+Proof
+  rpt strip_tac
+  >> `MAP (\x. x) target = target` by simp[listTheory.MAP_ID]
+  >> simp[source_strict_sorted_iff]
+  >> eq_tac
+  >- (strip_tac
+      >> irule source_sorted_list_of_set_unique
+      >> simp[])
+  >> strip_tac
+  >> gvs[source_sorted_sorted_list_of_set,
+         source_all_distinct_sorted_list_of_set,
+         source_set_sorted_list_of_set]
+  >> metis_tac[listTheory.ALL_DISTINCT_CARD_LIST_TO_SET,
+               source_all_distinct_sorted_list_of_set,
+               source_set_sorted_list_of_set]
+QED
+
 Theorem source_sorted_list_of_set_nonempty:
   !le : 'a -> 'a -> bool.
     relation$WeakLinearOrder le ==>
@@ -7954,6 +8001,61 @@ Theorem source_subset_imageE:
     conclusion
 Proof
   metis_tac[pred_setTheory.SUBSET_IMAGE]
+QED
+
+(* Euclidean_Rings.thy [div_mult2_numeral_eq] is stated for every
+   euclidean semiring with numerals; its num instance is arithmetic's
+   DIV_DIV_DIV_MULT, and this is its int instance.  A numeral is
+   positive, which is the premise both state. *)
+Theorem source_int_div_bound[local]:
+  !r1 r2 (k : int) l.
+    0 <= r1 /\ r1 < k /\ 0 <= r2 /\ r2 < l ==>
+    0 <= r2 * k + r1 /\ r2 * k + r1 < k * l
+Proof
+  rpt gen_tac >> strip_tac
+  >> `0 < k /\ 0 <= k /\ r2 + 1 <= l` by
+       (rpt (qpat_x_assum `_` mp_tac) >> intLib.ARITH_TAC)
+  >> `0 <= r2 * k` by metis_tac[integerTheory.INT_LE_MUL]
+  >> `r2 * k + r1 < r2 * k + k` by simp[integerTheory.INT_LT_LADD]
+  >> `(r2 + 1) * k <= l * k` by
+       metis_tac[integerTheory.INT_LE_MONO, integerTheory.INT_MUL_COMM]
+  >> `r2 * k + k = (r2 + 1) * k` by simp[integerTheory.INT_RDISTRIB]
+  >> conj_tac
+  >- metis_tac[integerTheory.INT_LE_ADD]
+  >> metis_tac[integerTheory.INT_LTE_TRANS, integerTheory.INT_MUL_COMM]
+QED
+
+Theorem source_int_div_ring[local]:
+  !a q1 r1 q r2 (k : int) l.
+    a = q1 * k + r1 ==> q1 = q * l + r2 ==>
+    a = q * (k * l) + (r2 * k + r1)
+Proof
+  rpt strip_tac >> rw[] >> intLib.INT_RING_TAC
+QED
+
+Theorem source_div_mult2_numeral_eq_int:
+  !a (k : int) l. 0 < k /\ 0 < l ==> a / k / l = a / (k * l)
+Proof
+  rpt strip_tac
+  >> `k <> 0` by (strip_tac >> fs[])
+  >> `l <> 0` by (strip_tac >> fs[])
+  >> `0 < k * l` by
+       metis_tac[REWRITE_RULE [integerTheory.INT_0] integerTheory.INT_LT_MUL]
+  >> CONV_TAC (REWR_CONV EQ_SYM_EQ)
+  >> irule integerTheory.INT_DIV_UNIQUE
+  >> `~(k * l < 0)` by metis_tac[integerTheory.INT_LT_ANTISYM]
+  >> simp[]
+  >> qexists_tac `int_mod (int_div a k) l * k + int_mod a k`
+  >> `~(k < 0) /\ ~(l < 0)` by metis_tac[integerTheory.INT_LT_ANTISYM]
+  >> qspec_then `k` mp_tac integerTheory.INT_DIVISION >> simp[]
+  >> disch_then (qspec_then `a` strip_assume_tac)
+  >> qspec_then `l` mp_tac integerTheory.INT_DIVISION >> simp[]
+  >> disch_then (qspec_then `a / k` strip_assume_tac)
+  >> rpt conj_tac
+  >- (irule source_int_div_ring >> qexists_tac `a / k` >> metis_tac[])
+  >> qspecl_then [`int_mod a k`, `int_mod (int_div a k) l`, `k`, `l`]
+       mp_tac source_int_div_bound
+  >> simp[]
 QED
 
 (* src/HOL/HOL.thy:940 [the_equality], declared [intro]: a description

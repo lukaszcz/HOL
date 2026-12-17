@@ -2863,6 +2863,38 @@ val cited_instances =
    ("takeWhile_eq_Nil_iff[of P xs]",
     ``takeWhile v_P0 v_xs0 = [] <=> v_xs0 = [] \/ ~v_P0 (HD v_xs0)``)]
 
+(* [less_le] is a lemma of Isabelle's order class, and [unfolding
+   less_le] reads every strict order the goal has at its own type: a
+   set's proper inclusion, a number's [<] and an order variable's
+   strict part alike.  [div_mult2_numeral_eq] is a lemma of the
+   euclidean semirings, cited at int as well as at nat.  A citation
+   through an interpretation -- [sorted_list_of_set.X] -- is the
+   lemma at that interpretation's parameters. *)
+val _ =
+  check
+    ("a class lemma resolves at each carrier the translation has",
+     fn () =>
+       let
+         fun names citation = map #name (benchNames.theorems citation)
+         fun at_int citation =
+           List.exists
+             (fn {theorem, ...} : benchLib.named_thm =>
+               Lib.can (find_term
+                          (fn t => Term.type_of t = intSyntax.int_ty))
+                 (Thm.concl theorem))
+             (benchNames.theorems citation)
+       in
+         names "less_le" =
+           ["pred_set$PSUBSET_DEF", "relation$STRORD",
+            "arithmetic$LT_LE"] andalso
+         at_int "div_mult2_numeral_eq" andalso
+         List.exists (equal "parityTranslation$source_Min_in")
+           (names "Min_in") andalso
+         (* The interpretation prefix names the instance. *)
+         names "sorted_list_of_set.sorted_key_list_of_set_unique" =
+           ["parityTranslation$source_sorted_list_of_set_unique_iff"]
+       end)
+
 val _ =
   check
     ("an instantiating citation resolves to the instance it names",

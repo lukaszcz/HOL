@@ -28,11 +28,14 @@ sig
      the selftest rejects a repeat. *)
 
   datatype resolution =
-      (* More than one theorem in two cases only: the Isabelle name
+      (* More than one theorem in three cases only: the Isabelle name
          abbreviates a fact list -- [option.splits], [ac_simps] -- in
          which case the entry lists what that abbreviation stands for;
-         or one Isabelle lemma's content is spread over several HOL4
-         theorems, as [set_takeWhileD]'s conjunctive conclusion is. *)
+         one Isabelle lemma's content is spread over several HOL4
+         theorems, as [set_takeWhileD]'s conjunctive conclusion is; or
+         the lemma is a class lemma -- [less_le], [Min_in] -- and the
+         entry lists its instance at each carrier the translation
+         states the class on. *)
       Theorems of benchLib.named_thm list
     (* An Isar context fact -- [assms], [that], or a label bound by the
        enclosing lemma's [assumes].  The translated goal already carries
