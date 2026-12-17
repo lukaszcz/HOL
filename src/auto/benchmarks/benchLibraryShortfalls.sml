@@ -377,13 +377,16 @@ val map_sum_commuted_under_a_fact =
      ^ "out even a budget ten times the measurement's")
     ["map_L810_graph_map_add"]
 
-val character_arithmetic =
-  classified "character arithmetic"
-    ("the residual is modular arithmetic on character codes; "
-     ^ "HOL4's char is a numeral typedef and the source proof "
-     ^ "reasons about bits")
-    ["string_L344_char_of_integer_code",
-     "string_L60_char_of_take_bit_eq"]
+(* src/HOL/String.thy:344 @ f7e02b7e. *)
+val a_paired_let_left_standing =
+  classified_on "2026-12-17" "a paired let left standing"
+    ("with the cited facts the left side is [Char] of the eight bits "
+     ^ "[(number / 2 ** i) % 2 = 1] and the right side the same bits "
+     ^ "bound by eight nested [let (q, b) = (q / 2, q % 2 = 1)]: "
+     ^ "Isabelle's simp reduces a paired let on an explicit pair, and "
+     ^ "HOL4's simpset leaves it standing (engine gap E8, "
+     ^ "2026-12-17)")
+    ["string_L344_char_of_integer_code"]
 
 val sigma_and_times_rule_forms =
   classified "Sigma and Times rule forms"
@@ -462,7 +465,7 @@ val execution : benchLib.shortfall list =
   a_value_only_a_condition_binds @
   a_shared_budget_at_its_edge @
   map_sum_commuted_under_a_fact @
-  character_arithmetic @
+  a_paired_let_left_standing @
   sigma_and_times_rule_forms
 
 end

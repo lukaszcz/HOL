@@ -55,6 +55,11 @@ sig
          instead -- there the selector equations Isabelle's simpset does
          carry have no HOL4 counterpart but the encoding. *)
     | Constructor
+      (* A datatype selector rendered through the translation's
+         encoding.  Isabelle's simpset has the selector's equations on
+         the constructor, which the ambient set transplants as declared
+         results, and never a definition to unfold. *)
+    | Selector
 
   (* Definition theorem name, how Isabelle introduces the constant it
      defines, and the Isabelle line that says so. *)

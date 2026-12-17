@@ -155,6 +155,11 @@ val sorted_wrt_correspondence =
    [card_image]'s premise is discharged where a source proof counts
    the characters.
 
+   String.thy:24 [datatype char] gives its simpset [char.inject] and
+   [char.sel] and no equation for the constructor [Char]: a source
+   proof reads a character's digits off the constructor and never
+   unfolds it.
+
    [zip_Cons] is the second equation of List.thy:174 [primrec zip],
    which the source takes back out of its simpset at :2743; HOL4's own
    simpset has the other one.
@@ -220,7 +225,9 @@ val declared_results =
        "source_the_elem_eq",
        "source_insert_disjoint",
        "source_disjoint_insert",
-       "source_inj_on_char_of_nat"]
+       "source_inj_on_char_of_nat",
+       "source_char_inject",
+       "source_char_sel"]
   end
 
 (* Isabelle's type classes form a hierarchy its simpset reads without
@@ -485,7 +492,9 @@ val declaration_sites =
    ("parityTranslation$source_insert_disjoint", "src/HOL/Set.thy:1251"),
    ("parityTranslation$source_disjoint_insert", "src/HOL/Set.thy:1256"),
    ("parityTranslation$source_inj_on_char_of_nat",
-    "src/HOL/String.thy:141")]
+    "src/HOL/String.thy:141"),
+   ("parityTranslation$source_char_inject", "src/HOL/String.thy:24"),
+   ("parityTranslation$source_char_sel", "src/HOL/String.thy:24")]
 
 (* Where the source takes a declaration back: from a [declare X [simp
    del]] on, a goal reads the context without it, as it never had it

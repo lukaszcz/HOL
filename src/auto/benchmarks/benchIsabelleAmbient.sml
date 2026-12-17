@@ -14,6 +14,7 @@ datatype introduction =
   | SimpDeleted
   | Characterisation
   | Constructor
+  | Selector
 
 (* Isabelle's default simpset carries the equations of a [fun], a
    [primrec] and a datatype's selectors and predicator, and carries a
@@ -49,7 +50,7 @@ datatype introduction =
    is Isabelle's [(+) 0 ` S], in scope wherever [image] is. *)
 val introductions =
   [
-   ("source_Char_def", Representation, "src/HOL/String.thy:24"),
+   ("source_Char_def", Constructor, "src/HOL/String.thy:24"),
    ("source_INF_def", Notation, "src/HOL/Complete_Lattices.thy:24"),
    ("source_Id_on_def", Definition, "src/HOL/Relation.thy:1090"),
    ("source_Literal_def", Constructor, "src/HOL/String.thy:522"),
@@ -69,11 +70,15 @@ val introductions =
    ("source_ball_def", Definition, "src/HOL/Set.thy:207"),
    ("source_bex_def", Definition, "src/HOL/Set.thy:210"),
    ("source_bit_cut_integer_def", Definition, "src/HOL/Code_Numeral.thy:715"),
+   ("source_bit_def", Definition, "src/HOL/Bit_Operations.thy:426"),
    ("source_bool_num_def", Representation, "src/HOL/String.thy:24"),
    ("source_can_select_def", Simp, "src/HOL/Set.thy:1903"),
    ("source_char_of_def", Definition, "src/HOL/String.thy:57"),
+   ("source_char_of_int_def", Definition, "src/HOL/String.thy:57"),
    ("source_char_of_integer_def", Definition, "src/HOL/String.thy:338"),
+   ("source_digit_def", Selector, "src/HOL/String.thy:24"),
    ("source_distinct_adj_def", Definition, "src/HOL/List.thy:259"),
+   ("source_drop_bit_def", Definition, "src/HOL/Bit_Operations.thy:1845"),
    ("source_equiv_def", Definition, "src/HOL/Equiv_Relations.thy:13"),
    ("source_extract_def", Definition, "src/HOL/List.thy:217"),
    ("source_fold_def", Primrec, "src/HOL/List.thy:109"),
@@ -90,6 +95,7 @@ val introductions =
    ("source_insort_insert_def", Notation, "src/HOL/List.thy:432"),
    ("source_insort_insert_key_def", Definition, "src/HOL/List.thy:426"),
    ("source_insort_key_def", Primrec, "src/HOL/List.thy:418"),
+   ("source_int_bit_def", Definition, "src/HOL/Bit_Operations.thy:561"),
    ("source_int_horner8_def", Representation, "src/HOL/String.thy:24"),
    ("source_integer_of_char_def", Definition, "src/HOL/String.thy:341"),
    ("source_last_def", Primrec, "src/HOL/List.thy:70"),
@@ -171,6 +177,7 @@ fun ambient introduction =
     | SimpDeleted => false
     | Characterisation => false
     | Constructor => false
+    | Selector => false
 
 fun is_ambient name =
   case List.find (fn (entry, _, _) => entry = name) introductions of

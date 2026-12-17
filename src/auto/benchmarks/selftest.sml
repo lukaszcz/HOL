@@ -906,6 +906,27 @@ val _ =
    constants, which spell what Isabelle writes inline: a goal written
    with one shows the construct it spells was there, so the row must be
    in scope at every goal that mentions the constant it defines. *)
+(* A datatype's constructor and selectors are opaque to Isabelle's
+   simpset, which has the selector equations on the constructor and the
+   constructor's injectivity instead: String.thy:24 [datatype char]
+   declares [char.sel] and [char.inject], and neither [Char] nor a digit
+   selector unfolds. *)
+val _ =
+  check
+    ("a constructor and its selectors stay folded under their equations",
+     fn () =>
+       let
+         fun declared name =
+           List.exists
+             (fn {name = other, ...} : benchLib.named_thm =>
+               other = "parityTranslation$" ^ name)
+             benchAmbient.declared_results
+       in
+         not (benchIsabelleAmbient.is_ambient "source_Char_def") andalso
+         not (benchIsabelleAmbient.is_ambient "source_digit_def") andalso
+         declared "source_char_sel" andalso declared "source_char_inject"
+       end)
+
 fun translation_own introduction =
   introduction = benchIsabelleAmbient.Notation orelse
   introduction = benchIsabelleAmbient.Representation orelse

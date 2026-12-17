@@ -5280,10 +5280,134 @@ Proof
   >> simp[source_horner8_def, source_bool_num_def]
 QED
 
+(* src/HOL/String.thy:24 [datatype char], whose constructor [Char]
+   is rendered through HOL4's char.  Isabelle's simpset has no equation
+   for the constructor; it has the datatype's [char.inject] and
+   [char.sel], stated below. *)
 Definition source_Char_def:
   source_Char b0 b1 b2 b3 b4 b5 b6 b7 =
     CHR (source_horner8 b0 b1 b2 b3 b4 b5 b6 b7)
 End
+
+(* src/HOL/Bit_Operations.thy:426 [bit_nat_def]. *)
+Definition source_bit_def:
+  source_bit (number : num) index <=> ODD (number DIV 2 ** index)
+End
+
+Theorem source_bit_BIT:
+  !number index. source_bit number index <=> BIT index number
+Proof
+  simp[source_bit_def, bitTheory.BIT_def, bitTheory.BITS_THM,
+       bitTheory.ODD_MOD2_LEM]
+QED
+
+Theorem source_horner8_bits:
+  !b0 b1 b2 b3 b4 b5 b6 b7.
+    BIT 0 (source_horner8 b0 b1 b2 b3 b4 b5 b6 b7) = b0 /\
+    BIT 1 (source_horner8 b0 b1 b2 b3 b4 b5 b6 b7) = b1 /\
+    BIT 2 (source_horner8 b0 b1 b2 b3 b4 b5 b6 b7) = b2 /\
+    BIT 3 (source_horner8 b0 b1 b2 b3 b4 b5 b6 b7) = b3 /\
+    BIT 4 (source_horner8 b0 b1 b2 b3 b4 b5 b6 b7) = b4 /\
+    BIT 5 (source_horner8 b0 b1 b2 b3 b4 b5 b6 b7) = b5 /\
+    BIT 6 (source_horner8 b0 b1 b2 b3 b4 b5 b6 b7) = b6 /\
+    BIT 7 (source_horner8 b0 b1 b2 b3 b4 b5 b6 b7) = b7
+Proof
+  rpt Cases
+  >> simp[source_horner8_def, source_bool_num_def, bitTheory.BIT_def,
+          bitTheory.BITS_THM]
+QED
+
+Theorem source_bool_num_odd:
+  !number. source_bool_num (ODD number) = number MOD 2
+Proof
+  gen_tac
+  >> Cases_on `ODD number`
+  >> simp[source_bool_num_def]
+  >- fs[bitTheory.ODD_MOD2_LEM]
+  >> fs[arithmeticTheory.ODD_EVEN, arithmeticTheory.EVEN_MOD2]
+QED
+
+Theorem source_mod_double:
+  !k number.
+    0 < k ==>
+    number MOD (2 * k) =
+    source_bool_num (ODD number) + 2 * ((number DIV 2) MOD k)
+Proof
+  rpt strip_tac
+  >> `(number DIV 2) MOD k = (number MOD (2 * k)) DIV 2`
+       by (irule arithmeticTheory.DIV_MOD_MOD_DIV >> fs[])
+  >> `(number MOD (2 * k)) MOD 2 = number MOD 2`
+       by (irule arithmeticTheory.MOD_MULT_MOD >> fs[])
+  >> REWRITE_TAC [source_bool_num_odd]
+  >> qpat_x_assum `_ DIV 2 MOD k = _` SUBST1_TAC
+  >> qpat_x_assum `_ MOD 2 = number MOD 2` (SUBST1_TAC o SYM)
+  >> CONV_TAC
+       (LAND_CONV
+          (REWR_CONV
+             (CONJUNCT1
+                (Q.SPEC `number MOD (2 * k)`
+                   (MP (Q.SPEC `2` arithmeticTheory.DIVISION)
+                      (DECIDE ``0n < 2``))))))
+  >> simp[]
+QED
+
+(* The low byte of a number is the Horner sum of its low eight bits. *)
+Theorem source_horner8_bit:
+  !number.
+    number MOD 256 =
+    source_horner8
+      (source_bit number 0) (source_bit number 1)
+      (source_bit number 2) (source_bit number 3)
+      (source_bit number 4) (source_bit number 5)
+      (source_bit number 6) (source_bit number 7)
+Proof
+  gen_tac
+  >> REWRITE_TAC [source_horner8_def, source_bit_def]
+  >> CONV_TAC numLib.REDUCE_CONV
+  >> REWRITE_TAC [arithmeticTheory.DIV_1]
+  >> REWRITE_TAC
+       (map (fn k => REWRITE_RULE []
+                       (numLib.REDUCE_RULE (Q.SPEC k source_mod_double)))
+            [`128`, `64`, `32`, `16`, `8`, `4`, `2`, `1`])
+  >> simp[arithmeticTheory.DIV_DIV_DIV_MULT, arithmeticTheory.MOD_1]
+QED
+
+(* src/HOL/String.thy:24: the selectors [digit0] .. [digit7] of
+   [datatype char]; [digitN c] is [source_digit N c]. *)
+Definition source_digit_def:
+  source_digit index character = source_bit (ORD character) index
+End
+
+(* src/HOL/String.thy:24 [char.sel], simp. *)
+Theorem source_char_sel:
+  !b0 b1 b2 b3 b4 b5 b6 b7.
+    source_digit 0 (source_Char b0 b1 b2 b3 b4 b5 b6 b7) = b0 /\
+    source_digit 1 (source_Char b0 b1 b2 b3 b4 b5 b6 b7) = b1 /\
+    source_digit 2 (source_Char b0 b1 b2 b3 b4 b5 b6 b7) = b2 /\
+    source_digit 3 (source_Char b0 b1 b2 b3 b4 b5 b6 b7) = b3 /\
+    source_digit 4 (source_Char b0 b1 b2 b3 b4 b5 b6 b7) = b4 /\
+    source_digit 5 (source_Char b0 b1 b2 b3 b4 b5 b6 b7) = b5 /\
+    source_digit 6 (source_Char b0 b1 b2 b3 b4 b5 b6 b7) = b6 /\
+    source_digit 7 (source_Char b0 b1 b2 b3 b4 b5 b6 b7) = b7
+Proof
+  simp[source_digit_def, source_Char_def, source_bit_BIT,
+       stringTheory.ORD_CHR_RWT, source_horner8_bound,
+       source_horner8_bits]
+QED
+
+(* src/HOL/String.thy:24 [char.inject], simp. *)
+Theorem source_char_inject:
+  !b0 b1 b2 b3 b4 b5 b6 b7 c0 c1 c2 c3 c4 c5 c6 c7.
+    source_Char b0 b1 b2 b3 b4 b5 b6 b7 =
+    source_Char c0 c1 c2 c3 c4 c5 c6 c7 <=>
+    b0 = c0 /\ b1 = c1 /\ b2 = c2 /\ b3 = c3 /\
+    b4 = c4 /\ b5 = c5 /\ b6 = c6 /\ b7 = c7
+Proof
+  rpt gen_tac
+  >> eq_tac
+  >- (strip_tac >> metis_tac[source_char_sel])
+  >> rw[]
+QED
 
 Theorem source_Char_ascii_bound:
   !b0 b1 b2 b3 b4 b5 b6.
@@ -5298,13 +5422,61 @@ Definition source_of_char_def:
   source_of_char (character : char) = ORD character
 End
 
+(* src/HOL/String.thy:31 [of_char_def]: [of_char c] is the Horner sum
+   of [c]'s eight digits. *)
+Theorem source_of_char_digits:
+  !character.
+    source_of_char character =
+    source_horner8
+      (source_digit 0 character) (source_digit 1 character)
+      (source_digit 2 character) (source_digit 3 character)
+      (source_digit 4 character) (source_digit 5 character)
+      (source_digit 6 character) (source_digit 7 character)
+Proof
+  simp[source_of_char_def, source_digit_def, GSYM source_horner8_bit,
+       stringTheory.ORD_BOUND, arithmeticTheory.LESS_MOD]
+QED
+
+(* src/HOL/String.thy:57 [char_of_def], at nat. *)
 Definition source_char_of_def:
-  source_char_of number = CHR (number MOD 256)
+  source_char_of number =
+    source_Char
+      (source_bit number 0) (source_bit number 1)
+      (source_bit number 2) (source_bit number 3)
+      (source_bit number 4) (source_bit number 5)
+      (source_bit number 6) (source_bit number 7)
 End
+
+Theorem source_char_of_mod:
+  !number. source_char_of number = CHR (number MOD 256)
+Proof
+  simp[source_char_of_def, source_Char_def, GSYM source_horner8_bit]
+QED
 
 Definition source_take_bit_def:
   source_take_bit width number = number MOD (2 ** width)
 End
+
+(* src/HOL/Bit_Operations.thy:969 [bit_take_bit_iff], at nat. *)
+Theorem source_bit_take_bit_iff:
+  !width number index.
+    source_bit (source_take_bit width number) index <=>
+    index < width /\ source_bit number index
+Proof
+  REWRITE_TAC [source_bit_BIT, source_take_bit_def]
+  >> rpt gen_tac
+  >> Cases_on `width`
+  >- simp[bitTheory.BIT_ZERO]
+  >> REWRITE_TAC [GSYM bitTheory.BITS_ZERO3]
+  >> Cases_on `index < SUC n`
+  >- (ASM_REWRITE_TAC []
+      >> qspecl_then [`index`, `n`, `0`, `number`] mp_tac
+           bitTheory.BIT_OF_BITS_THM
+      >> simp[])
+  >> ASM_REWRITE_TAC []
+  >> irule bitTheory.BIT_OF_BITS_THM2
+  >> fs[]
+QED
 
 Definition source_ascii_of_def:
   source_ascii_of character = CHR (ORD character MOD 128)
@@ -5321,14 +5493,14 @@ QED
 Theorem source_char_roundtrip:
   !character. source_char_of (source_of_char character) = character
 Proof
-  simp[source_char_of_def, source_of_char_def,
+  simp[source_char_of_mod, source_of_char_def,
        arithmeticTheory.LESS_MOD, stringTheory.ORD_BOUND]
 QED
 
 Theorem source_code_roundtrip:
   !number. source_of_char (source_char_of number) = number MOD 256
 Proof
-  simp[source_char_of_def, source_of_char_def,
+  simp[source_char_of_mod, source_of_char_def,
        stringTheory.ORD_CHR_RWT, arithmeticTheory.MOD_LESS]
 QED
 
@@ -5338,7 +5510,7 @@ Theorem source_char_of_take_bit_eq:
     source_char_of (source_take_bit width number) =
     source_char_of number
 Proof
-  rw[source_char_of_def, source_take_bit_def]
+  rw[source_char_of_mod, source_take_bit_def]
   >> fs[arithmeticTheory.LESS_EQ_EXISTS]
   >> simp[arithmeticTheory.EXP_ADD, arithmeticTheory.MOD_MULT_MOD]
 QED
@@ -5384,7 +5556,7 @@ Theorem source_char_of_eq_iff:
     source_char_of number = character <=>
     source_take_bit 8 number = source_of_char character
 Proof
-  simp[source_char_of_def, source_take_bit_def, source_of_char_def,
+  simp[source_char_of_mod, source_take_bit_def, source_of_char_def,
        GSYM stringTheory.ORD_11, stringTheory.ORD_CHR_RWT,
        arithmeticTheory.MOD_LESS]
 QED
@@ -5651,6 +5823,61 @@ Proof
        source_literal_append_valid]
 QED
 
+(* src/HOL/Parity.thy:720 [div_mult2_numeral_eq] is stated for every
+   euclidean semiring with numerals; its num instance is arithmetic's
+   DIV_DIV_DIV_MULT, and this is its int instance.  A numeral is
+   positive, which is the premise both state. *)
+Theorem source_int_div_bound[local]:
+  !r1 r2 (k : int) l.
+    0 <= r1 /\ r1 < k /\ 0 <= r2 /\ r2 < l ==>
+    0 <= r2 * k + r1 /\ r2 * k + r1 < k * l
+Proof
+  rpt gen_tac >> strip_tac
+  >> `0 < k /\ 0 <= k /\ r2 + 1 <= l` by
+       (rpt (qpat_x_assum `_` mp_tac) >> intLib.ARITH_TAC)
+  >> `0 <= r2 * k` by metis_tac[integerTheory.INT_LE_MUL]
+  >> `r2 * k + r1 < r2 * k + k` by simp[integerTheory.INT_LT_LADD]
+  >> `(r2 + 1) * k <= l * k` by
+       metis_tac[integerTheory.INT_LE_MONO, integerTheory.INT_MUL_COMM]
+  >> `r2 * k + k = (r2 + 1) * k` by simp[integerTheory.INT_RDISTRIB]
+  >> conj_tac
+  >- metis_tac[integerTheory.INT_LE_ADD]
+  >> metis_tac[integerTheory.INT_LTE_TRANS, integerTheory.INT_MUL_COMM]
+QED
+
+Theorem source_int_div_ring[local]:
+  !a q1 r1 q r2 (k : int) l.
+    a = q1 * k + r1 ==> q1 = q * l + r2 ==>
+    a = q * (k * l) + (r2 * k + r1)
+Proof
+  rpt strip_tac >> rw[] >> intLib.INT_RING_TAC
+QED
+
+Theorem source_div_mult2_numeral_eq_int:
+  !a (k : int) l. 0 < k /\ 0 < l ==> a / k / l = a / (k * l)
+Proof
+  rpt strip_tac
+  >> `k <> 0` by (strip_tac >> fs[])
+  >> `l <> 0` by (strip_tac >> fs[])
+  >> `0 < k * l` by
+       metis_tac[REWRITE_RULE [integerTheory.INT_0] integerTheory.INT_LT_MUL]
+  >> CONV_TAC (REWR_CONV EQ_SYM_EQ)
+  >> irule integerTheory.INT_DIV_UNIQUE
+  >> `~(k * l < 0)` by metis_tac[integerTheory.INT_LT_ANTISYM]
+  >> simp[]
+  >> qexists_tac `int_mod (int_div a k) l * k + int_mod a k`
+  >> `~(k < 0) /\ ~(l < 0)` by metis_tac[integerTheory.INT_LT_ANTISYM]
+  >> qspec_then `k` mp_tac integerTheory.INT_DIVISION >> simp[]
+  >> disch_then (qspec_then `a` strip_assume_tac)
+  >> qspec_then `l` mp_tac integerTheory.INT_DIVISION >> simp[]
+  >> disch_then (qspec_then `a / k` strip_assume_tac)
+  >> rpt conj_tac
+  >- (irule source_int_div_ring >> qexists_tac `a / k` >> metis_tac[])
+  >> qspecl_then [`int_mod a k`, `int_mod (int_div a k) l`, `k`, `l`]
+       mp_tac source_int_div_bound
+  >> simp[]
+QED
+
 (* The source code-generator integer is represented by HOL4's signed
    integers.  Euclidean division by two exposes one low bit at a time,
    including for negative inputs. *)
@@ -5659,28 +5886,47 @@ Definition source_bit_cut_integer_def:
     (number / 2, number % 2 = 1)
 End
 
+(* src/HOL/Bit_Operations.thy:561 [bit_int_def], with [odd] read as
+   a remainder of one, as [source_bit_cut_integer] reads it. *)
+Definition source_int_bit_def:
+  source_int_bit (number : int) index <=>
+    (number / &(2 ** index)) % 2 = 1
+End
+
+(* src/HOL/Bit_Operations.thy:1845 [drop_bit_int_def], which at int is
+   also the class's [drop_bit_eq_div] (:631). *)
+Definition source_drop_bit_def:
+  source_drop_bit index (number : int) = number / &(2 ** index)
+End
+
+(* src/HOL/Bit_Operations.thy:651 [bit_iff_odd_drop_bit], at int. *)
+Theorem source_bit_iff_odd_drop_bit:
+  !number index.
+    source_int_bit number index <=> source_drop_bit index number % 2 = 1
+Proof
+  simp[source_int_bit_def, source_drop_bit_def]
+QED
+
+(* src/HOL/String.thy:57 [char_of_def], at int, the type the source's
+   code-generator integer is rendered as. *)
+Definition source_char_of_int_def:
+  source_char_of_int number =
+    source_Char
+      (source_int_bit number 0) (source_int_bit number 1)
+      (source_int_bit number 2) (source_int_bit number 3)
+      (source_int_bit number 4) (source_int_bit number 5)
+      (source_int_bit number 6) (source_int_bit number 7)
+End
+
+(* src/HOL/String.thy:338 [char_of_integer_def]:
+   [char_of_integer = char_of]. *)
 Definition source_char_of_integer_def:
-  source_char_of_integer (number : int) =
-    CHR (Num (number % 256))
+  source_char_of_integer = source_char_of_int
 End
 
 Definition source_integer_of_char_def:
   source_integer_of_char character = &(ORD character)
 End
-
-Theorem source_integer_byte_bounds:
-  !number : int.
-    Num (number % 256) < 256
-Proof
-  gen_tac
-  >> `0 <= number % 256 /\ number % 256 < (256 : int)`
-       by (mp_tac (Q.SPECL [`number`, `256`]
-             integerTheory.INT_MOD_BOUNDS)
-           >> simp[])
-  >> `Num (number % 256) < Num (&(256 : num))`
-       by simp[integerTheory.NUM_LT]
-  >> fs[integerTheory.NUM_OF_INT]
-QED
 
 Theorem source_integer_low_bit:
   !number : int.
@@ -5850,47 +6096,12 @@ Proof
           source_integer_mod_256_horner]
 QED
 
-Theorem source_char_of_integer_eq_iff:
-  !number b0 b1 b2 b3 b4 b5 b6 b7.
-    source_char_of_integer number =
-    source_Char b0 b1 b2 b3 b4 b5 b6 b7 <=>
-    Num (number % 256) =
-    source_horner8 b0 b1 b2 b3 b4 b5 b6 b7
+Theorem source_char_of_integer_mod:
+  !number. source_char_of_integer number = CHR (Num (number % 256))
 Proof
-  simp[source_char_of_integer_def, source_Char_def,
-       GSYM stringTheory.ORD_11, stringTheory.ORD_CHR_RWT,
-       source_integer_byte_bounds, source_horner8_bound]
-QED
-
-Theorem source_char_of_integer_code:
-  !number : int.
-    source_char_of_integer number =
-    (let (q0, b0) = source_bit_cut_integer number in
-     let (q1, b1) = source_bit_cut_integer q0 in
-     let (q2, b2) = source_bit_cut_integer q1 in
-     let (q3, b3) = source_bit_cut_integer q2 in
-     let (q4, b4) = source_bit_cut_integer q3 in
-     let (q5, b5) = source_bit_cut_integer q4 in
-     let (q6, b6) = source_bit_cut_integer q5 in
-     let (q7, b7) = source_bit_cut_integer q6 in
-       source_Char b0 b1 b2 b3 b4 b5 b6 b7)
-Proof
-  gen_tac
-  >> simp[source_char_of_integer_def, source_bit_cut_integer_def,
-          source_Char_def, GSYM stringTheory.ORD_11,
-          stringTheory.ORD_CHR_RWT, source_horner8_bound,
-          source_integer_byte_bounds]
-  >> SIMP_TAC bool_ss [GSYM integerTheory.INT_INJ]
-  >> `0 <= number % 256`
-       by (mp_tac (Q.SPECL [`number`, `256`]
-             integerTheory.INT_MOD_BOUNDS)
-           >> simp[])
-  >> `&Num (number % 256) = number % 256`
-       by metis_tac[integerTheory.INT_OF_NUM]
-  >> pop_assum (fn theorem => ONCE_REWRITE_TAC [theorem])
-  >> SIMP_TAC bool_ss
-       [source_horner8_int, source_integer_low_bit]
-  >> simp[source_integer_mod_256_horner]
+  simp[source_char_of_integer_def, source_char_of_int_def,
+       source_Char_def, source_int_bit_def, source_num_mod_256_horner,
+       source_div_mult2_numeral_eq_int]
 QED
 
 Theorem source_integer_of_char_code:
@@ -5907,7 +6118,7 @@ Theorem source_char_of_integer_of_char:
   !character.
     source_char_of_integer (&source_of_char character) = character
 Proof
-  simp[source_char_of_integer_def, source_of_char_def,
+  simp[source_char_of_integer_mod, source_of_char_def,
        integerTheory.INT_MOD, arithmeticTheory.LESS_MOD,
        stringTheory.ORD_BOUND, stringTheory.CHR_ORD]
 QED
@@ -7909,61 +8120,6 @@ Theorem source_subset_imageE:
     conclusion
 Proof
   metis_tac[pred_setTheory.SUBSET_IMAGE]
-QED
-
-(* Euclidean_Rings.thy [div_mult2_numeral_eq] is stated for every
-   euclidean semiring with numerals; its num instance is arithmetic's
-   DIV_DIV_DIV_MULT, and this is its int instance.  A numeral is
-   positive, which is the premise both state. *)
-Theorem source_int_div_bound[local]:
-  !r1 r2 (k : int) l.
-    0 <= r1 /\ r1 < k /\ 0 <= r2 /\ r2 < l ==>
-    0 <= r2 * k + r1 /\ r2 * k + r1 < k * l
-Proof
-  rpt gen_tac >> strip_tac
-  >> `0 < k /\ 0 <= k /\ r2 + 1 <= l` by
-       (rpt (qpat_x_assum `_` mp_tac) >> intLib.ARITH_TAC)
-  >> `0 <= r2 * k` by metis_tac[integerTheory.INT_LE_MUL]
-  >> `r2 * k + r1 < r2 * k + k` by simp[integerTheory.INT_LT_LADD]
-  >> `(r2 + 1) * k <= l * k` by
-       metis_tac[integerTheory.INT_LE_MONO, integerTheory.INT_MUL_COMM]
-  >> `r2 * k + k = (r2 + 1) * k` by simp[integerTheory.INT_RDISTRIB]
-  >> conj_tac
-  >- metis_tac[integerTheory.INT_LE_ADD]
-  >> metis_tac[integerTheory.INT_LTE_TRANS, integerTheory.INT_MUL_COMM]
-QED
-
-Theorem source_int_div_ring[local]:
-  !a q1 r1 q r2 (k : int) l.
-    a = q1 * k + r1 ==> q1 = q * l + r2 ==>
-    a = q * (k * l) + (r2 * k + r1)
-Proof
-  rpt strip_tac >> rw[] >> intLib.INT_RING_TAC
-QED
-
-Theorem source_div_mult2_numeral_eq_int:
-  !a (k : int) l. 0 < k /\ 0 < l ==> a / k / l = a / (k * l)
-Proof
-  rpt strip_tac
-  >> `k <> 0` by (strip_tac >> fs[])
-  >> `l <> 0` by (strip_tac >> fs[])
-  >> `0 < k * l` by
-       metis_tac[REWRITE_RULE [integerTheory.INT_0] integerTheory.INT_LT_MUL]
-  >> CONV_TAC (REWR_CONV EQ_SYM_EQ)
-  >> irule integerTheory.INT_DIV_UNIQUE
-  >> `~(k * l < 0)` by metis_tac[integerTheory.INT_LT_ANTISYM]
-  >> simp[]
-  >> qexists_tac `int_mod (int_div a k) l * k + int_mod a k`
-  >> `~(k < 0) /\ ~(l < 0)` by metis_tac[integerTheory.INT_LT_ANTISYM]
-  >> qspec_then `k` mp_tac integerTheory.INT_DIVISION >> simp[]
-  >> disch_then (qspec_then `a` strip_assume_tac)
-  >> qspec_then `l` mp_tac integerTheory.INT_DIVISION >> simp[]
-  >> disch_then (qspec_then `a / k` strip_assume_tac)
-  >> rpt conj_tac
-  >- (irule source_int_div_ring >> qexists_tac `a / k` >> metis_tac[])
-  >> qspecl_then [`int_mod a k`, `int_mod (int_div a k) l`, `k`, `l`]
-       mp_tac source_int_div_bound
-  >> simp[]
 QED
 
 (* src/HOL/HOL.thy:501 [exI]: a witness proves an existential.  HOL4 states
