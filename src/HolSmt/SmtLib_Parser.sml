@@ -3078,15 +3078,52 @@ local
   fun infinite_set_element_types terms =
     let
       val types = ref (Redblackset.empty Type.compare)
-      fun note_universal_membership tm =
-        if not (boolSyntax.is_forall tm) then ()
-        else
-          let
-            val (vars, body) = boolSyntax.strip_forall tm
-            val unbounded = List.filter
-              (not o Library.finite_element_type o Term.type_of) vars
-            fun note conjunct =
-              case Lib.total pred_setSyntax.dest_in conjunct of
+      fun binder_guard vars guard =
+        Term.is_comb guard andalso
+        let val var = Term.rand guard in
+          List.exists (Term.aconv var) vars andalso
+          ((pred_setSyntax.is_finite guard andalso
+            Library.finite_element_type (pred_setSyntax.eltype var)) orelse
+           (bagSyntax.is_bag_ty (Term.type_of var) andalso
+            Term.aconv guard (finite_bag_term var)))
+        end
+      (* Only membership required by an assertion supplies this evidence.
+         The generated binder guards restrict the domains of quantifiers. *)
+      fun note_universal_membership vars =
+        let
+          val unbounded = List.filter
+            (not o Library.finite_element_type o Term.type_of) vars
+          val seen = SmtPointerTable.new {hint = SmtResource.pointer_code,
+            initial = 1, plateau = Array.maxLen}
+          fun visit tm =
+            if SmtPointerTable.mark seen tm then inspect tm else ()
+          and inspect tm =
+            if boolSyntax.is_forall tm then
+              let val (bound, body) = boolSyntax.strip_forall tm in
+                note_universal_membership (bound @ vars) body
+              end
+            else if boolSyntax.is_exists tm then
+              visit (#2 (boolSyntax.strip_exists tm))
+            else if boolSyntax.is_conj tm then
+              let val (left, right) = boolSyntax.dest_conj tm in
+                visit left; visit right
+              end
+            else if boolSyntax.is_let tm then
+              let
+                val (bindings, body) = pairSyntax.dest_anylet tm
+                val subst = map (fn (var, value) =>
+                  {redex = var, residue = value}) bindings
+              in
+                visit (Term.subst subst body)
+              end
+            else if boolSyntax.is_imp tm then
+              let val (guard, body) = boolSyntax.dest_imp tm in
+                if List.all (binder_guard vars) (boolSyntax.strip_conj guard)
+                then visit body else ()
+              end
+            else if null unbounded then ()
+            else
+              case Lib.total pred_setSyntax.dest_in tm of
                 SOME (member, _) =>
                   let val element = Term.type_of member in
                     if not (Library.finite_element_type element) andalso
@@ -3095,10 +3132,10 @@ local
                     else ()
                   end
               | NONE => ()
-          in
-            if null unbounded then ()
-            else List.app note (boolSyntax.strip_conj body)
-          end
+        in
+          visit
+        end
+      val () = List.app (note_universal_membership []) terms
       (* Comprehension binds witnesses in GSPEC. The GSPEC used by
          set.filter has a conjunction at the top of its predicate. *)
       fun comprehension tm =
@@ -3113,7 +3150,6 @@ local
           fun visit tm = SmtPointerTable.remember seen inspect tm
           and inspect tm =
             let
-              val () = note_universal_membership tm
               val from_children =
                 if Term.is_comb tm then
                   let

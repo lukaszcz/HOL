@@ -3581,6 +3581,7 @@ val _ = block (fn () =>
        \(declare-const s (Set Int))\
        \(declare-const t (Set Int))\
        \(assert (forall ((x Int)) (=> (set.member x s) (set.member x t))))\
+       \(assert (not (forall ((x Int)) (set.member x t))))\
        \(assert (> (set.card s) (set.card t)))(check-sat)",
        2, Unsat)
     ]
@@ -3632,7 +3633,14 @@ val _ = block (fn () =>
        \(assert (forall ((x Int)) (set.member x\
        \  (as set.universe (Set Int)))))(check-sat)",
        "(set-logic ALL)(declare-const s (Set Int))\
-       \(assert (forall ((x Int)) (set.member (* 2 x) s)))(check-sat)"]
+       \(assert (forall ((x Int)) (set.member (* 2 x) s)))(check-sat)",
+       "(set-logic ALL)(assert (forall ((x Int) (b (Set Bool)))\
+       \  (and (set.member x (as set.universe (Set Int)))\
+       \       (or (set.member true b) (not (set.member true b))))))\
+       \(check-sat)",
+       "(set-logic ALL)(assert (forall ((x Int))\
+       \  (let ((u (as set.universe (Set Int))) (y x)) (set.member y u))))\
+       \(check-sat)"]
     val () = testutils.OK ()
 
     val () = testutils.tprint "Set script: neutral comprehension guard"
