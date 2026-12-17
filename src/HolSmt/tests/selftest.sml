@@ -2716,6 +2716,11 @@ val proved_goals = [
      ``3 * a + 2 * b = 12 /\ b = a + 1 ==> ((f:num -> num) a = f 2)``)),
   ([z3, cvc], ([``!x:num. x IN (s:num -> bool) ==> x IN (t:num -> bool)``,
      ``(s:num -> bool) (b:num)``], ``(t:num -> bool) (b:num)``)),
+  ([z3], ([concl (INST_TYPE [alpha |-> ``:num -> num``]
+                  numeralTheory.bit_initiality)], ``(x:int) < x + 1``)),
+  ([z3], ([``(\i:int. Num (h i)) =
+      (if p then (\i. if i = k then (1:num) else 0)
+       else (\i. if i = j then 1 else 0))``], ``(x:int) < x + 1``)),
   (* Datatypes in function domains, nested and recursive datatypes. *)
   ([z3, cvc], ([``(f:smt_keyed_store -> int) x < f y``],
      ``(x:smt_keyed_store) <> y``)),
@@ -2888,6 +2893,24 @@ val _ = SmtLib_Datatypes.empty_name_map
 val plain = SmtLib_Parser.default_typecheck_options
 val elaborating =
   {dict_logic = NONE, solver = NONE, elaborate_datatypes = true}
+
+val _ = block (fn () =>
+  let
+    val _ = testutils.tprint "Z3 keeps a free function distinct from a let bag"
+    val bag_let = ``let (f:int -> num) = (\i. if i = k then (1:num) else 0)
+                    in f a = f b``
+    val (binding, _) = boolSyntax.dest_let bag_let
+    val free_let = boolSyntax.mk_let (binding, ``f:int -> num``)
+    val goal = ([bag_let, free_let, ``(P:(int -> num) -> bool) f``],
+                ``(x:int) < x + 1``)
+    val (_, script) = Z3.goal_to_SmtLib_translation_for_version
+      (SOME "4.15.3") goal
+    val {assertions, ...} = parse_script plain (String.concat script)
+  in
+    if length assertions = 4 then testutils.OK ()
+    else die "expected all assumptions and the negated goal"
+  end
+  handle Feedback.HOL_ERR e => die (Feedback.message_of e))
 
 val parser_rows = [
   (* commands and scopes *)
