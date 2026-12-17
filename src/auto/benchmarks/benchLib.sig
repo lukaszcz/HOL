@@ -136,7 +136,9 @@ sig
      offered on both sides of each one, in the same role: the goal is
      rewritten across the correspondence and a rule stated on the
      translated side would otherwise no longer meet it.  A conditional
-     correspondence is instantiated at each occurrence it crosses.
+     correspondence is instantiated at each occurrence it crosses.  A
+     [using] fact is not offered across: it enters the goal and crosses
+     with it.
      With nothing installed a recipe carries exactly the rules it
      cites. *)
   val set_correspondences : thm list -> unit

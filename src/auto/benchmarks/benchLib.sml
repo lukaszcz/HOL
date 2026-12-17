@@ -1387,7 +1387,8 @@ fun recipe_args entry args =
    and the condition the equivalence rests on is kept as the rule's last
    premise -- after the rule's own, so a destruction rule's major
    premise stays first -- for the search to discharge rather than
-   assumed here.
+   assumed here.  A [using] fact is not offered: it is inserted into
+   the goal, and whatever rewrites the goal across rewrites it too.
 
    Installed rather than read, for the reason the definitional context
    is: the translation theory is built above this module. *)
@@ -1484,7 +1485,6 @@ fun crossed_arg arg =
     | DestAdd (strength, entry) =>
         Option.map (fn crossing => DestAdd (strength, crossing))
           (crossed entry)
-    | FactAdd entry => Option.map FactAdd (crossed entry)
     | _ => NONE
 
 (* A crossing that states the goal is dropped rather than reported: it

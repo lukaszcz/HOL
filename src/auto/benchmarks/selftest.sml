@@ -572,6 +572,24 @@ val _ =
            | _ => false
        end)
 
+(* src/HOL/List.thy:6202: [using sorted_map_same [of ...] by simp].  A
+   [using] fact is inserted into the goal, and the method's own pass
+   takes it across the bridge with the goal, so a second copy on the
+   far side only doubles the simplifier's work. *)
+val _ =
+  check
+    ("a using fact is not offered across the correspondence",
+     fn () =>
+       let
+         val fact = benchLib.FactAdd sorted_wrt_drop_rule
+         val entry = recipe_goal "unit-fact-crossing" crossing_recipe
+                       crossing_goal
+       in
+         map benchLib.method_arg_name
+           (benchLib.across_correspondence entry [fact]) =
+         [benchLib.method_arg_name fact]
+       end)
+
 val _ =
   check
     ("the crossed rule is what closes a goal on the far side",
