@@ -3,9 +3,11 @@ struct
 
 open HolKernel
 
-(* Isabelle's [arith] and [presburger] decide more than linear
-   arithmetic, but [LINARITH_TAC] is the layer's one arithmetic tactic,
-   so it is what every arithmetic method stands for. *)
+(* [linarith] is [LINARITH_TAC], the layer's port of Fast_Lin_Arith.
+   [presburger] is the composite [benchLib] builds after cooper.ML --
+   the facts as antecedents, a [bool_ss] pass, then intLib's Omega and
+   Cooper -- and [arith] is [LINARITH_TAC] falling back to it, which is
+   Isabelle's own order. *)
 val table : (string * benchLib.tactic_id) list =
   [("simp", benchLib.Simp),
    ("simp_all", benchLib.Simp),
@@ -18,9 +20,9 @@ val table : (string * benchLib.tactic_id) list =
    ("clarsimp", benchLib.Clarsimp),
    ("metis", benchLib.Metis),
    ("meson", benchLib.Metis),
-   ("arith", benchLib.Linarith),
+   ("arith", benchLib.Arith),
    ("linarith", benchLib.Linarith),
-   ("presburger", benchLib.Linarith)]
+   ("presburger", benchLib.Presburger)]
 
 fun tactic name =
   case List.find (fn (covered, _) => covered = name) table of

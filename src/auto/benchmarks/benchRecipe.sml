@@ -205,10 +205,14 @@ fun parse_modifiers source head tokens =
             let val (names, rest') = named source "simp del:" rest
             in go rest' (SimpDelete names :: acc)
             end
-        (* [simp flip: X] is [simp add:] of X read right to left. *)
+        (* [simp flip: X] takes X out of the simpset and puts it back
+           read right to left (raw_simplifier.ML [flip_simps]):
+           [simp del:] of X and [simp add:] of X[symmetric]. *)
         | Word "simp" :: Key "flip:" :: rest =>
             let val (names, rest') = named source "simp flip:" rest
-            in go rest' (SimpAdd (map flipped names) :: acc)
+            in
+              go rest'
+                (SimpAdd (map flipped names) :: SimpDelete names :: acc)
             end
         | Key key :: rest =>
             let val (names, rest') = named source key rest
@@ -492,10 +496,32 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
        context.  The line is mined provenance, so this is still one
        context for the corpus and not a per-goal field. *)
     val in_scope = ambient source
+    (* A [simp del:] or [simp flip:] takes the rule out of the simpset
+       the method reads, and an ambient rule is part of that simpset:
+       the context goes without it, as the native simpset goes without
+       the rule the deletion names. *)
+    fun deleted modifiers =
+      List.concat
+        (map (fn SimpDelete names => List.concat (map cited names)
+               | _ => [])
+             modifiers)
+    fun kept gone argument =
+      case benchLib.named_theorem argument of
+          SOME {theorem, ...} =>
+            not (List.exists
+                   (fn ({theorem = deletion, ...} : benchLib.named_thm) =>
+                     aconv (Thm.concl deletion) (Thm.concl theorem))
+                   gone)
+        | NONE => true
     fun step modifiers identifier =
       let
+        val gone = deleted modifiers
         val context =
-          List.filter (benchLib.argument_reaches identifier) in_scope
+          List.filter
+            (fn argument =>
+              benchLib.argument_reaches identifier argument andalso
+              kept gone argument)
+            in_scope
       in
         benchLib.Invoke
           (identifier,

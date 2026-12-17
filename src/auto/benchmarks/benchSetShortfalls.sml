@@ -22,18 +22,16 @@ fun record note id : benchLib.shortfall =
 fun classified classification note ids =
   map (record (classification ^ ": " ^ note)) ids
 
-val translated_fact_unfolded =
-  classified "translated fact unfolded"
-    ("the goal withholds no ambient analogue at all, so excluding "
-     ^ "the goal's own characterisation does not leave it without a "
-     ^ "second route.  What comes back in 0.331s is a residual in "
-     ^ "which the translation's own [source_add_image] stands "
-     ^ "folded, with nothing stated on "
-     ^ "it for the search to meet -- the recipe its [by auto] method "
-     ^ "compiles to carries [source_image_def] and no equation for "
-     ^ "[source_add_image] at all: the obstruction is the shape of "
-     ^ "the translated fact and not the strength of the method")
-    ["set_L994_image_add_0"]
+(* src/HOL/Set.thy:994 @ f7e02b7e. *)
+val translated_fact_unfolded : benchLib.shortfall list =
+  [{id = "set_L994_image_add_0", cause = benchLib.EngineLimitation,
+    date = "2026-12-17",
+    note =
+      "monoid identity: [source_add_image] now unfolds to the image of " ^
+      "the monoid's operation at its identity, and the residual is " ^
+      "[x IN set ==> #e * x IN set] and its converse; Isabelle's " ^
+      "[comm_monoid_add] simpset has [add_0] and the translation's " ^
+      "AbelianMonoid record carries no ambient identity law"}]
 
 val disjnt =
   classified "disjnt"

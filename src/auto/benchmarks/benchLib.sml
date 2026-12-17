@@ -23,6 +23,8 @@ datatype tactic_id =
   | Aesop
   | Metis
   | Linarith
+  | Arith
+  | Presburger
 
 type named_thm = {name : string, theorem : thm}
 
@@ -113,6 +115,8 @@ fun tactic_name Simp = "simp"
   | tactic_name Aesop = "AESOP_TAC"
   | tactic_name Metis = "AMBIENT_METIS_TAC"
   | tactic_name Linarith = "LINARITH_TAC"
+  | tactic_name Arith = "LINARITH_TAC else presburger"
+  | tactic_name Presburger = "presburger"
 
 fun strength_name SafeRule = "safe"
   | strength_name UnsafeRule = "unsafe"
@@ -282,8 +286,9 @@ fun strip_truth_equivalence term =
 
 (* A statement is unchanged when a conjunction or a disjunction is
    reordered, when an equation or an equivalence is turned round, and
-   when its free variables are renamed.  A supplied theorem that is
-   the goal under those three symmetries is the goal, and comparing
+   when its free variables or its type variables are renamed.  A
+   supplied theorem that is the goal under those symmetries is the
+   goal, and comparing
    the two terms as written misses it: a translation lemma whose
    conjuncts happen to stand in the other order would close its own
    goal with nothing to report.
@@ -295,9 +300,37 @@ fun strip_truth_equivalence term =
    orders are not identified.  That direction is the safe one -- a
    missed identification leaves the syntactic comparison in charge,
    and an identification that fires drops a citation, which can only
-   ask HOL4 for more. *)
+   ask HOL4 for more.
+
+   A statement is polymorphic in its type variables as it is general in
+   its free ones, so they are numbered too: [LIST_TO_SET_MAP] at
+   [f : 'a -> 'b] states the goal that calls the same function's type
+   ['b -> 'a], turned round. *)
+fun type_variables_lr term =
+  let
+    fun of_type (ty, seen) =
+      if Type.is_vartype ty then
+        if Lib.mem ty seen then seen else ty :: seen
+      else List.foldl of_type seen (#2 (Type.dest_type ty))
+    fun of_term (current, seen) =
+      case Term.dest_term current of
+          VAR (_, ty) => of_type (ty, seen)
+        | CONST {Ty, ...} => of_type (Ty, seen)
+        | COMB (rator, rand) => of_term (rand, of_term (rator, seen))
+        | LAMB (binder, body) => of_term (body, of_term (binder, seen))
+  in
+    List.rev (of_term (term, []))
+  end
+
 fun rename_free term =
   let
+    fun numbered_type (variable, (index, substitution)) =
+      (index + 1,
+       (variable |-> Type.mk_vartype ("'bench" ^ Int.toString index)) ::
+       substitution)
+    val (_, types) =
+      List.foldl numbered_type (0, []) (type_variables_lr term)
+    val term = Term.inst types term
     fun numbered (variable, (index, substitution)) =
       (index + 1,
        (variable |->
@@ -1374,12 +1407,36 @@ fun correspondence_head theorem =
   end
   handle HOL_ERR _ => NONE
 
+(* A conditional correspondence is instantiated at each occurrence it
+   crosses, so its condition is stated about the term that occurrence
+   is about: [source_sorted_wrt_bridge] crosses a rule stated at [le]
+   with [transitive le].  Stored with its variables free, the
+   correspondence would only cross an order spelled like its own
+   variable. *)
+fun crossing_conversion theorem =
+  if boolSyntax.is_imp_only (Thm.concl theorem) then
+    fn term =>
+      Drule.UNDISCH_ALL
+        (Drule.PART_MATCH
+          (boolSyntax.lhs o snd o boolSyntax.strip_imp_only) theorem term)
+  else Conv.REWR_CONV theorem
+
+val crossing = ref (Conv.ALL_CONV : conv)
+
 fun set_correspondences theorems =
-  (correspondences := map (Drule.UNDISCH_ALL o Drule.SPEC_ALL) theorems;
-   correspondence_heads :=
-     HOLset.addList
-       (HOLset.empty String.compare,
-        List.mapPartial correspondence_head theorems))
+  let
+    val readings =
+      List.concat
+        (map (Drule.CONJUNCTS o Drule.SPEC_ALL) theorems)
+  in
+    correspondences := readings;
+    crossing :=
+      Conv.TOP_DEPTH_CONV (Conv.FIRST_CONV (map crossing_conversion readings));
+    correspondence_heads :=
+      HOLset.addList
+        (HOLset.empty String.compare,
+         List.mapPartial correspondence_head theorems)
+  end
 
 fun crossed ({name, theorem} : named_thm) =
   if List.null (!correspondences) orelse
@@ -1389,7 +1446,9 @@ fun crossed ({name, theorem} : named_thm) =
   else
     let
       val specialised = Drule.SPEC_ALL theorem
-      val rewritten = Rewrite.REWRITE_RULE (!correspondences) specialised
+      val rewritten =
+        Rewrite.REWRITE_RULE []
+          (Conv.CONV_RULE (Conv.CHANGED_CONV (!crossing)) specialised)
       val crossed_conclusion = Thm.concl rewritten
     in
       if aconv crossed_conclusion (Thm.concl specialised) orelse
@@ -1443,55 +1502,83 @@ fun across_correspondence entry args = args @ crossing_arguments entry args
    conclusion, which is where the difference is felt. *)
 (* The set-equality pass below reads an equation as a membership,
    which is the reading HOL4's set and list facts are stated on.  It
-   stands down in two cases, both of them the engines' own -- the pass
-   runs before [FULL_SIMP_TAC] and so before the engine ever sees the
-   equation, and run first it puts the equation out of the other
-   reading's reach for good.
+   reaches the conclusion only -- the antecedents of a goal are its
+   premises, which the engines simplify as assumptions with their own
+   reading -- and of each equation it reaches it asks two questions,
+   both of them the engines' own: the pass runs before [FULL_SIMP_TAC]
+   and so before the engine ever sees the equation, and run first it
+   puts the equation out of the other reading's reach for good.
 
    The first is the method's own rewrite: where it named one that states
    a reading of the equation, that is the one meant, and [fun_eq_iff]
    names the applied reading outright.  Only a rewrite of equations
    between functions states one, which is what keeps the ambient
    rewrites -- supplied to every goal, and between them matching almost
-   any statement -- out of the decision.
+   any statement -- out of the decision.  [these_empty_eq] states when
+   [these B] is empty, so the equation [these B = {}] inside the goal
+   is its to read, wherever it stands.
 
    The second is the equation's own shape: the membership reading is the
    right one only where a side is headed by a constant the simpset
    states a membership fact about, which is what
    [clasimpLib.reads_as_membership] decides.  A constant-headed side
    that is a predicate short of an argument, and no set, meets none of
-   the facts the predicate's own are stated on.  This one is asked of
-   each equation the pass reaches rather than of the goal: the pass
-   descends, and a source lemma stating when two sets are equal -- an
-   iff between set equations -- has no equation at its conclusion at
-   all.
+   the facts the predicate's own are stated on.  A source lemma stating
+   when two sets are equal -- an iff between set equations -- has no
+   equation at its conclusion at all, and its sides are reached in
+   turn.
 
    Both are the decisions [clasimpLib.extensional_normalize] takes
-   inside the engines.  The test reads the goal's own shape against the
-   rewrites the method named, as [preprocess_fires] below decides its
-   pass. *)
-fun reading_is_supplied goal rewrites =
-  clasimpLib.reads_as_supplied rewrites (forall_body goal)
+   inside the engines. *)
+fun conclusion_conv conv term =
+  if boolSyntax.is_forall term then
+    Conv.QUANT_CONV (conclusion_conv conv) term
+  else if boolSyntax.is_imp_only term then
+    Conv.RAND_CONV (conclusion_conv conv) term
+  else conv term
 
-fun set_equality_pass simpset goal rewrites =
-  if reading_is_supplied goal rewrites then Tactical.ALL_TAC
-  else
-    let
-      (* What the invocation states on membership comes from both its
-         simpset and its supplied rewrites. Isabelle's [iff] declarations
-         such as [mem_Sigma_iff] reach this pass as arguments. *)
-      val stated =
-        if null rewrites then simpset
-        else simpLib.++ (simpset, simpLib.rewrites rewrites)
-      val reads_as_membership = clasimpLib.reads_as_membership stated
-      fun take_to_membership term =
-        if reads_as_membership term then hurdUtils.SET_EQ_CONV term
-        else raise ERR "set_equality_pass" "the equation is read applied"
-    in
-      Tactical.TRY
-        (Tactic.CONV_TAC
-           (Conv.CHANGED_CONV (Conv.ONCE_DEPTH_CONV take_to_membership)))
-    end
+fun set_equality_pass simpset rewrites =
+  let
+    (* What the invocation states on membership comes from both its
+       simpset and its supplied rewrites. Isabelle's [iff] declarations
+       such as [mem_Sigma_iff] reach this pass as arguments. *)
+    val stated =
+      if null rewrites then simpset
+      else simpLib.++ (simpset, simpLib.rewrites rewrites)
+    val reads_as_membership = clasimpLib.reads_as_membership stated
+    fun take_to_membership term =
+      if clasimpLib.reads_as_supplied rewrites term then
+        raise ERR "set_equality_pass" "a supplied rewrite reads the equation"
+      else if reads_as_membership term then hurdUtils.SET_EQ_CONV term
+      else raise ERR "set_equality_pass" "the equation is read applied"
+  in
+    Tactical.TRY
+      (Tactic.CONV_TAC
+         (Conv.CHANGED_CONV
+            (conclusion_conv (Conv.ONCE_DEPTH_CONV take_to_membership))))
+  end
+
+fun linarith_tac args =
+  with_facts args (linarithLib.LINARITH_TAC (all_class_args args))
+
+(* Isabelle's [presburger] is cooper.ML's [tac]: the chained facts are
+   inserted as antecedents, [simp_tac] with [HOL_ss] -- whose [imp_cong]
+   makes each antecedent a contextual rewrite of what follows it --
+   normalises, and the decision procedure runs on what is left.  The
+   simp stage is [bool_ss] here and the procedure intLib's, Omega and
+   then Cooper.  A [presburger] that closes a goal by its facts closes
+   it in the first two stages, which no arithmetic tactic has.
+
+   Isabelle's [arith] is [linarith] and then the Arith_Data tactics,
+   [presburger] among them, which is the order [Arith] keeps:
+   [presburger_L102]'s nine nested [ABS] splits are linarith's and time
+   intLib out. *)
+fun presburger_tac facts =
+  Tactical.THEN
+    (Tactical.MAP_EVERY Tactic.MP_TAC facts,
+     Tactical.THEN
+       (simpLib.SIMP_TAC boolSimps.bool_ss [],
+        Tactical.ORELSE (intLib.ARITH_TAC, intLib.COOPER_TAC)))
 
 fun tactic_for simpset goal Simp args exclusions =
       let
@@ -1513,7 +1600,7 @@ fun tactic_for simpset goal Simp args exclusions =
             (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2})
             (all_class_args args @ controls_for_simp)
         val simps = List.mapPartial simp_arg args
-        val set_equality = set_equality_pass simpset goal simps
+        val set_equality = set_equality_pass simpset simps
       in
         with_facts args
           (Tactical.ORELSE
@@ -1675,7 +1762,7 @@ fun tactic_for simpset goal Simp args exclusions =
         val controls_for_simp = simp_controls goal exclusions
         val prepare =
           Tactical.THEN
-            (set_equality_pass simpset goal simps,
+            (set_equality_pass simpset simps,
              simpLib.FULL_SIMP_TAC simpset
                (simps @ controls_for_simp))
       in
@@ -1688,7 +1775,7 @@ fun tactic_for simpset goal Simp args exclusions =
   | tactic_for simpset goal Fastforce args exclusions =
       with_facts args
         (Tactical.THEN
-          (set_equality_pass simpset goal (List.mapPartial simp_arg args),
+          (set_equality_pass simpset (List.mapPartial simp_arg args),
            processed_clasimp simpset clasimpLib.CS_FASTFORCE_TAC
              (all_class_args args @ simp_controls goal exclusions)))
   | tactic_for _ _ Safe args exclusions =
@@ -1713,10 +1800,13 @@ fun tactic_for simpset goal Simp args exclusions =
      does not state its lemmas in, so the facts enter in both. *)
   | tactic_for _ _ Metis args _ =
       benchMetis.AMBIENT_METIS_TAC (List.mapPartial fact_arg args)
-  | tactic_for _ _ Linarith args _ =
-      with_facts args
-        (linarithLib.LINARITH_TAC
-          (all_class_args args))
+  | tactic_for _ _ Linarith args _ = linarith_tac args
+  | tactic_for _ _ Arith args _ =
+      Tactical.ORELSE
+        (linarith_tac args,
+         presburger_tac (List.mapPartial fact_arg args))
+  | tactic_for _ _ Presburger args _ =
+      presburger_tac (List.mapPartial fact_arg args)
 
 (* The simpset is prepared once for the goal and handed to every
    tactic the recipe composes.  A recipe cannot change what it would
@@ -1917,6 +2007,8 @@ fun uses_simpset Safe = false
   | uses_simpset Clarify = false
   | uses_simpset Metis = false
   | uses_simpset Linarith = false
+  | uses_simpset Arith = false
+  | uses_simpset Presburger = false
   | uses_simpset _ = true
 
 fun run_goal budget recipe =

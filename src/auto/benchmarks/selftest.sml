@@ -535,6 +535,43 @@ val _ =
            | _ => false
        end)
 
+(* src/HOL/List.thy:409: Isabelle's [sorted] abbreviates
+   [sorted_wrt (<=)], so the cited [sorted_insort_key] is a [sorted_wrt]
+   statement, which the bridge takes to SORTED.  The translation states
+   it on [source_sorted] and at an order it calls [le], so the crossing
+   reads it through the notation and instantiates the bridge at [le]. *)
+val _ =
+  check
+    ("a rule stated through notation crosses at its own order",
+     fn () =>
+       let
+         val rule =
+           {name = "parityTranslation$source_sorted_insort_key",
+            theorem =
+              DB.fetch "parityTranslation" "source_sorted_insort_key"}
+         val entry = recipe_goal "unit-notation-crossing" crossing_recipe
+                       crossing_goal
+         fun constants term =
+           map (#1 o Term.dest_const) (find_terms Term.is_const term)
+       in
+         case benchLib.across_correspondence entry
+                [benchLib.RewriteAdd rule] of
+             [_, benchLib.RewriteAdd {theorem, ...}] =>
+               let
+                 val (premises, conclusion) =
+                   boolSyntax.strip_imp_only
+                     (snd (boolSyntax.strip_forall (Thm.concl theorem)))
+                 val body = snd (boolSyntax.strip_forall conclusion)
+               in
+                 map constants premises =
+                   [["WeakLinearOrder"], ["transitive"]] andalso
+                 List.exists (equal "SORTED") (constants body) andalso
+                 not (List.exists (String.isPrefix "source_sorted")
+                        (constants body))
+               end
+           | _ => false
+       end)
+
 val _ =
   check
     ("the crossed rule is what closes a goal on the far side",
@@ -832,6 +869,78 @@ val _ =
          length ambient < length defined andalso
          List.all (fn name => List.exists (equal name) defined) ambient
        end)
+
+(* A row is in scope strictly below its line, so one dated at a corpus
+   goal's own line is withheld from that goal.  That is right for a
+   characterisation the goal itself declares -- [less_eq_unit [iff]] is
+   Product_Type.thy:140 -- and wrong for the translation's own
+   constants, which spell what Isabelle writes inline: such a row is
+   dated at its latest constituent, which precedes every goal written
+   with it. *)
+fun translation_own introduction =
+  introduction = benchIsabelleAmbient.Notation orelse
+  introduction = benchIsabelleAmbient.Representation orelse
+  introduction = benchIsabelleAmbient.Alias
+
+val _ =
+  check
+    ("no translation-own definition is dated at a corpus goal's line",
+     fn () =>
+       let
+         val goals =
+           benchClassical.goals @ benchSets.goals @ benchListMap.goals @
+           benchLinarith.goals
+         val sites =
+           map (fn ({provenance = {file, line, ...}, ...}
+                      : benchLib.corpus_goal) => (file, line))
+             goals
+         val dated =
+           List.filter
+             (fn (_, introduction, where_) =>
+               translation_own introduction andalso
+               List.exists
+                 (equal (benchIsabelleAmbient.parse_location where_))
+                 sites)
+             benchIsabelleAmbient.introductions
+       in
+         List.app (fn (name, _, where_) =>
+                    TextIO.print (" [" ^ name ^ " at " ^ where_ ^ "] "))
+           dated;
+         null dated
+       end)
+
+(* List.thy:2743 [declare zip_Cons [simp del]] takes back the
+   equation :176 declared, so a goal between the two reads it and one
+   below them -- in List.thy or in a theory importing it -- does not. *)
+val _ =
+  check
+    ("a [simp del] ends a declaration's scope",
+     fn () =>
+       let
+         fun carries goal =
+           List.exists
+             (fn argument =>
+               benchLib.argument_name argument =
+               "parityTranslation$source_zip_Cons")
+             (benchAmbient.arguments_at goal)
+       in
+         carries "src/HOL/List.thy:2740" andalso
+         not (carries "src/HOL/List.thy:2786") andalso
+         not (carries "src/HOL/Map.thy:100")
+       end)
+
+(* HOL.thy is the root of every theory the corpus draws from, so what it
+   declares -- [the_equality [intro]] at :940 -- is in scope for every
+   goal outside it. *)
+val _ =
+  check
+    ("HOL.thy's declarations are in scope below it",
+     fn () =>
+       benchIsabelleAmbient.in_scope
+         {declared = "src/HOL/HOL.thy:940",
+          goal = "src/HOL/Product_Type.thy:688"} andalso
+       benchIsabelleAmbient.in_scope
+         {declared = "src/HOL/HOL.thy:940", goal = "src/HOL/Set.thy:10"})
 
 (* The set is a context rather than a list, so what has to hold is that
    a method consulting a simpset is handed the mined definitions and
@@ -1290,6 +1399,18 @@ val _ =
        benchLib.theorem_is_goal subset_goal subset_flipped andalso
        benchGuards.recognition_route subset_goal subset_flipped =
        SOME "syntactic")
+
+(* [LIST_TO_SET_MAP] states its function at ['a -> 'b]; the goal
+   below is the same statement turned round, with the function at
+   ['b -> 'a].  Renaming the type variables is a symmetry of a
+   statement as renaming its free variables is. *)
+val _ =
+  check
+    ("a theorem turned round at renamed type variables is the goal",
+     fn () =>
+       benchLib.theorem_is_goal
+         ``IMAGE (f : 'b -> 'a) (set xs) = set (MAP f xs)``
+         listTheory.LIST_TO_SET_MAP)
 
 (* The shape this guards against: a translation lemma stating a
    membership characterisation with its conjuncts in the other order
@@ -2014,11 +2135,74 @@ val _ =
 
 val _ =
   check
-    ("simp flip: reads its names right to left",
+    ("simp flip: deletes its names and adds them right to left",
      fn () =>
        modifiers_of "by (auto simp flip: sorted_key_list_of_set_unique)"
-       = [benchRecipe.SimpAdd
+       = [benchRecipe.SimpDelete ["sorted_key_list_of_set_unique"],
+          benchRecipe.SimpAdd
             ["sorted_key_list_of_set_unique[symmetric]"]])
+
+(* Set_Interval.thy's [atLeastLessThan_iff] is ambient [simp], and a
+   method that flips it no longer has it: the goal below is that
+   rewrite's instance, closed by [auto] and left by [simp flip:], whose
+   reversed rule the table does not render. *)
+(* Option.thy:320 [these_not_empty_eq] is proved [by (auto simp add:
+   these_empty_eq)], and the cited rule is a reading of the equation
+   [these B = {}] that stands under the goal's negation.  The pass that
+   takes set equations to membership stands down on that equation as
+   on a conclusion that is one, or the rule has nothing to match. *)
+val _ =
+  check
+    ("a supplied rewrite keeps a nested set equation from the pass",
+     fn () =>
+       let
+         val these_empty_eq =
+           Tactical.prove
+             (``!source : 'a option set.
+                  parityTranslation$source_these source = {} <=>
+                  source = {} \/ source = {NONE}``,
+              Tactical.THEN
+                (bossLib.rw
+                   [DB.fetch "parityTranslation" "source_these_def",
+                    pred_setTheory.EXTENSION],
+                 Tactical.THEN
+                   (Tactic.EQ_TAC,
+                    Tactical.THEN
+                      (bossLib.rw [],
+                       Tactical.THEN
+                         (bossLib.fs [optionTheory.FORALL_OPTION],
+                          metisLib.METIS_TAC
+                            [optionTheory.option_nchotomy])))))
+         val goal =
+           ``parityTranslation$source_these (bench_b : 'a option set) <> {}
+             <=> bench_b <> {} /\ bench_b <> {NONE}``
+       in
+         recipe_solves
+           (benchLib.Invoke
+             (benchLib.Auto,
+              [benchLib.RewriteAdd
+                 {name = "these_empty_eq", theorem = these_empty_eq}]))
+           goal
+       end)
+
+val _ =
+  check
+    ("simp flip: takes the flipped rule out of the ambient simpset",
+     fn () =>
+       let
+         val goal =
+           ``!lower upper (value : num).
+               value IN
+                 parityTranslation$source_atLeastLessThan ($<=) ($<)
+                   lower upper <=>
+               lower <= value /\ value < upper``
+         fun derived method = benchDerive.recipe_of
+               "src/HOL/List.thy:9999" goal method
+       in
+         recipe_solves (derived "by auto") goal andalso
+         not (recipe_solves
+                (derived "by (auto simp flip: atLeastLessThan_iff)") goal)
+       end)
 
 val _ =
   check
@@ -3002,6 +3186,29 @@ val _ =
 val linarith_recipe = benchLib.Invoke (benchLib.Linarith, [])
 val blast_recipe = benchLib.Invoke (benchLib.Blast, [])
 val auto_recipe = benchLib.Invoke (benchLib.Auto, [])
+
+(* cooper.ML's [presburger] simplifies with its chained facts as
+   antecedents before any arithmetic: the cited length law rewrites the
+   goal to a reflexive equation, and the procedure has nothing left to
+   do.  Without the fact the length is an atom it cannot see into. *)
+val _ =
+  check
+    ("presburger closes a goal its facts rewrite, and needs them",
+     fn () =>
+       let
+         val goal = ``LENGTH (REPLICATE n (x : 'a)) + 1 = n + 1``
+         val fact =
+           benchLib.FactAdd
+             {name = "rich_list$LENGTH_REPLICATE",
+              theorem = rich_listTheory.LENGTH_REPLICATE}
+       in
+         benchTactics.tactic "presburger" = benchLib.Presburger andalso
+         benchTactics.tactic "arith" = benchLib.Arith andalso
+         recipe_solves (benchLib.Invoke (benchLib.Presburger, [fact])) goal
+         andalso
+         not (recipe_solves (benchLib.Invoke (benchLib.Presburger, []))
+                goal)
+       end)
 
 val satisfiable_absolute_value_goal : benchLib.corpus_goal =
   {id = "unit-satisfiable-absolute-value",

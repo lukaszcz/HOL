@@ -44,7 +44,9 @@ datatype introduction =
    [sort], [insort], [insort_insert] -- is expanded by the parser, so
    an Isabelle goal carries the abbreviated application and not the
    name; the translation's equation for it is Notation, and the
-   abbreviated constant's own introduction is a separate row. *)
+   abbreviated constant's own introduction is a separate row.  A
+   Notation row is dated at its latest constituent: [source_add_image]
+   is Isabelle's [(+) 0 ` S], in scope wherever [image] is. *)
 val introductions =
   [
    ("source_Char_def", Representation, "src/HOL/String.thy:24"),
@@ -56,7 +58,7 @@ val introductions =
    ("source_Sigma_def", Definition, "src/HOL/Product_Type.thy:1005"),
    ("source_abort_def", Simp, "src/HOL/String.thy:914"),
    ("source_abort_empty_set_def", Simp, "src/HOL/List.thy:3307"),
-   ("source_add_image_def", Notation, "src/HOL/Set.thy:994"),
+   ("source_add_image_def", Notation, "src/HOL/Set.thy:880"),
    ("source_alookup_def", Primrec, "src/HOL/Map.thy:90"),
    ("source_ascii_of_def", Definition, "src/HOL/String.thy:373"),
    ("source_asym_def", Definition, "src/HOL/Relation.thy:361"),
@@ -99,7 +101,7 @@ val introductions =
    ("source_lexordp_eq_def", Simp, "src/HOL/List.thy:7576"),
    ("source_list_all_def", Datatype, "src/HOL/List.thy:17"),
    ("source_list_ex1_def", Definition, "src/HOL/List.thy:8118"),
-   ("source_list_relation_def", Notation, "src/HOL/List.thy:8701"),
+   ("source_list_relation_def", Notation, "src/HOL/List.thy:13"),
    ("source_listrel1_def", Definition, "src/HOL/List.thy:7735"),
    ("source_lists_def", Definition, "src/HOL/List.thy:6857"),
    ("source_literal_append_def", Definition, "src/HOL/String.thy:634"),
@@ -204,6 +206,7 @@ val declaring_theories =
    "src/HOL/Complete_Lattices.thy",
    "src/HOL/Equiv_Relations.thy",
    "src/HOL/Fun.thy",
+   "src/HOL/HOL.thy",
    "src/HOL/Lattices_Big.thy",
    "src/HOL/List.thy",
    "src/HOL/Map.thy",
@@ -225,15 +228,17 @@ val ancestry =
     val after_everything = declaring_theories
   in
     [("src/HOL/HOL.thy", []),
-     ("src/HOL/Set.thy", []),
+     ("src/HOL/Set.thy", ["src/HOL/HOL.thy"]),
      ("src/HOL/Product_Type.thy",
       ["src/HOL/Complete_Lattices.thy",
        "src/HOL/Fun.thy",
+       "src/HOL/HOL.thy",
        "src/HOL/Set.thy"]),
      ("src/HOL/Option.thy",
       ["src/HOL/Complete_Lattices.thy",
        "src/HOL/Equiv_Relations.thy",
        "src/HOL/Fun.thy",
+       "src/HOL/HOL.thy",
        "src/HOL/Nat.thy",
        "src/HOL/Product_Type.thy",
        "src/HOL/Relation.thy",
@@ -244,6 +249,7 @@ val ancestry =
       ["src/HOL/Complete_Lattices.thy",
        "src/HOL/Equiv_Relations.thy",
        "src/HOL/Fun.thy",
+       "src/HOL/HOL.thy",
        "src/HOL/Lattices_Big.thy",
        "src/HOL/Nat.thy",
        "src/HOL/Num.thy",
@@ -258,6 +264,7 @@ val ancestry =
       ["src/HOL/Complete_Lattices.thy",
        "src/HOL/Equiv_Relations.thy",
        "src/HOL/Fun.thy",
+       "src/HOL/HOL.thy",
        "src/HOL/Lattices_Big.thy",
        "src/HOL/List.thy",
        "src/HOL/Nat.thy",
@@ -275,6 +282,7 @@ val ancestry =
        "src/HOL/Complete_Lattices.thy",
        "src/HOL/Equiv_Relations.thy",
        "src/HOL/Fun.thy",
+       "src/HOL/HOL.thy",
        "src/HOL/Lattices_Big.thy",
        "src/HOL/List.thy",
        "src/HOL/Map.thy",

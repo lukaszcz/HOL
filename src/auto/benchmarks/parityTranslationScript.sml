@@ -2370,6 +2370,19 @@ Proof
   >> simp[source_num_genlist_distinct]
 QED
 
+(* src/HOL/List.thy:176 [zip_Cons], the second equation of [primrec
+   zip] and simp until :2743 [declare zip_Cons [simp del]].  HOL4's
+   ZIP is the same truncating zip, and its simpset has the first
+   equation and the cons-cons case, but not this one, which recurses
+   on the second list and leaves the first to a case split. *)
+Theorem source_zip_Cons:
+  !xs (y : 'b) ys.
+    ZIP (xs : 'a list, y :: ys) =
+    list_CASE xs [] (\z zs. (z, y) :: ZIP (zs, ys))
+Proof
+  Cases >> simp[listTheory.ZIP_def]
+QED
+
 (* Isabelle/HOL f7e02b7e1f311d9c41ee075d22ff788b3e0de6db,
    src/HOL/List.thy, [zip_append1] and [zip_append2].  Isabelle's [zip]
    truncates against the shorter list and so does HOL4's -- ZIP is
@@ -7941,6 +7954,18 @@ Theorem source_subset_imageE:
     conclusion
 Proof
   metis_tac[pred_setTheory.SUBSET_IMAGE]
+QED
+
+(* src/HOL/HOL.thy:940 [the_equality], declared [intro]: a description
+   is its unique witness.  Isabelle's [THE x. P x] is CHOICE on the
+   predicate read as a set, which is how the translation writes it. *)
+Theorem source_the_equality:
+  !P (a : 'a). P a ==> (!x. P x ==> x = a) ==> CHOICE P = a
+Proof
+  rpt strip_tac
+  >> first_x_assum irule
+  >> `P <> {}` by (simp[pred_setTheory.EXTENSION] >> metis_tac[IN_DEF])
+  >> metis_tac[pred_setTheory.CHOICE_DEF, IN_DEF]
 QED
 
 (* src/HOL/Set.thy:886 @ f7e02b7e: image_eqI, declared [intro].

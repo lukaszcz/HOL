@@ -16,6 +16,8 @@ sig
     | Aesop
     | Metis
     | Linarith
+    | Arith
+    | Presburger
 
   type named_thm = {name : string, theorem : thm}
 
@@ -114,8 +116,8 @@ sig
 
   (* A term with its conjunctions and disjunctions reordered, its
      equations and equivalences turned round, and its free variables
-     numbered by first occurrence.  Two terms with the same normal
-     form state the same thing. *)
+     and type variables numbered by first occurrence.  Two terms with
+     the same normal form state the same thing. *)
   val statement_normal_form : term -> term
 
   (* The translation's definitional equations.  [benchAmbient] installs
@@ -133,8 +135,10 @@ sig
      it installs the definitional context.  A recipe's own rules are
      offered on both sides of each one, in the same role: the goal is
      rewritten across the correspondence and a rule stated on the
-     translated side would otherwise no longer meet it.  With nothing
-     installed a recipe carries exactly the rules it cites. *)
+     translated side would otherwise no longer meet it.  A conditional
+     correspondence is instantiated at each occurrence it crosses.
+     With nothing installed a recipe carries exactly the rules it
+     cites. *)
   val set_correspondences : thm list -> unit
   val across_correspondence :
     corpus_goal -> method_arg list -> method_arg list

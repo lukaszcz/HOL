@@ -74,8 +74,8 @@ val source_index =
 fun representative number =
   List.exists (equal number) [1, 3, 5, 19]
 
-(* PresburgerEx.thy's one [arith] proof; its [presburger] proofs name
-   a procedure the layer does not have and are not in the corpus. *)
+(* PresburgerEx.thy's one [arith] proof.  Its 23 [by presburger] and
+   2 [(presburger elim)] proofs are not translated yet. *)
 val presburger_ex_arith : benchLib.source_goal =
   {id = "presburger_L102",
    goal =

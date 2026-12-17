@@ -262,18 +262,6 @@ val fold_against_a_set_aggregate =
      ^ "instance the goal needs")
     ["list_L3381_anon_L3381", "list_L3385_anon_L3385"]
 
-(* The ambient bridge has crossed, so the residual is stated on HOL4's
-   own adjacent SORTED with nothing of the all-pairs reading left in
-   it: the class is what the engine cannot do with SORTED once it has
-   it. *)
-val sortedness_beyond_the_bridge =
-  classified "sortedness beyond the bridge"
-    ("the residual is stated on HOL4's adjacent SORTED, so the "
-     ^ "ambient bridge has crossed; what is left is SORTED's closure "
-     ^ "under a list operation, which needs an induction the search "
-     ^ "does not perform")
-    ["list_L6384_sorted_insort_insert_key"]
-
 (* src/HOL/List.thy:6053 @ f7e02b7e.  The assigned tactic leaves the
    residual
    [right < LENGTH xs, left <= right, !l r. l < r ==> r < LENGTH xs ==>
@@ -362,14 +350,6 @@ val rotation_by_iteration =
      ^ "never as the single step the goal carries")
     ["list_L5207_rotate1_rotate_swap"]
 
-val decision_procedure_scope =
-  classified "decision procedure scope"
-    ("the goal is outside what the HOL4 counterpart of the cited "
-     ^ "decision procedure decides: the cited facts are supplied and "
-     ^ "the procedure rejects what is left of the goal")
-    ["list_L6315_sort_replicate",
-     "list_L6835_sorted_list_of_set_lessThan_Suc"]
-
 val definitional_unfolding_stops_short =
   classified "definitional unfolding stops short"
     ("the cited definition unfolds one constant and nothing "
@@ -449,29 +429,9 @@ val character_arithmetic =
 
 val sigma_and_times_rule_forms =
   classified "Sigma and Times rule forms"
-    ("the goal equates a set written as a paired abstraction with one "
-     ^ "written another way -- a Sigma on one side, a choice over the "
-     ^ "abstraction on the other -- and nothing relates the two "
-     ^ "spellings")
-    ["product_type_L1088_Collect_case_prod_Sigma",
-     "product_type_L688_The_split_eq"]
-
-(* A goal that one conjunct of a conjunctive rule states: the simpset
-   splits the rule into one rewrite per conjunct, so the circularity
-   guard withholds it, and the goal is left to the rest of the layer.
-   [list_L2740_zip_Cons_Cons] is one conjunct of [listTheory.ZIP] and
-   has no second route; goals of the same shape that a seed or a
-   citation reaches another way close. *)
-val a_reading_of_the_characterisation_is_the_goal =
-  map
-    (fn id =>
-      {id = id, cause = benchLib.EngineLimitation, date = "2026-09-03",
-       note =
-         "a reading of the characterisation is the goal: the HOL4 " ^
-         "rule that reaches this goal states it as one conjunct of a " ^
-         "conjunction, and A1 withholds the conjunction; the " ^
-         "assigned tactic has no second route"} : benchLib.shortfall)
-    ["list_L2740_zip_Cons_Cons"]
+    ("the goal equates a set written as a paired abstraction with a "
+     ^ "Sigma, and nothing relates the two spellings")
+    ["product_type_L1088_Collect_case_prod_Sigma"]
 
 val execution : benchLib.shortfall list =
   prefix_from_its_indices @
@@ -489,20 +449,17 @@ val execution : benchLib.shortfall list =
   an_injectivity_premise_no_ambient_fact_reaches @
   a_point_free_law_stated_applied @
   fold_against_a_set_aggregate @
-  sortedness_beyond_the_bridge @
   the_order_split_the_citation_supplies @
   numeral_against_Suc @
   characterisation_is_the_goal @
   integer_interval_emptiness @
   rotation_by_iteration @
-  decision_procedure_scope @
   definitional_unfolding_stops_short @
   the_mapped_distinctness_equivalence @
   the_ambient_rule_is_the_goal @
   map_sum_commuted_under_a_fact @
   these_set_equality_route @
   character_arithmetic @
-  sigma_and_times_rule_forms @
-  a_reading_of_the_characterisation_is_the_goal
+  sigma_and_times_rule_forms
 
 end

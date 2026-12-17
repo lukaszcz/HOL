@@ -23,8 +23,11 @@ cannot be handed a fact its source proof did not name.
 - `benchRecipe` parses the method string.  A string it does not
   understand is an error, never a fallback to a bare tactic.
 - `benchTactics` maps each Isabelle method name to a `src/auto`
-  tactic; an unmapped method raises.  `arith`, `linarith` and
-  `presburger` all stand for `LINARITH_TAC`.
+  tactic; an unmapped method raises.  `linarith` stands for
+  `LINARITH_TAC`.  `presburger` stands for cooper.ML's pipeline: the
+  facts as antecedents, `SIMP_TAC bool_ss`, then `intLib.ARITH_TAC`
+  falling back to `intLib.COOPER_TAC`.  `arith` is `LINARITH_TAC`
+  falling back to that pipeline.
 - `benchNames` maps each cited Isabelle name to HOL4 theorems.  It is
   keyed by the citation alone, never by goal.  A citation resolved
   `[OF assms]` is supplied at the instance the goal's leading
@@ -36,9 +39,12 @@ cannot be handed a fact its source proof did not name.
   `intro`/`elim`/`dest`.  `benchIsabelleAmbient` records how Isabelle
   introduces each translated constant and the theory order;
   `benchAmbient.arguments_at` cuts the context to what was in scope at
-  the goal's source line (`benchIsabelleAmbient.in_scope_at`).  Rewrites
-  reach only the methods for which `benchLib.consults_simpset` holds,
-  classical rules only those for which `benchLib.consults_claset` holds.
+  the goal's source line (`benchIsabelleAmbient.in_scope_at`), from a
+  declaration's line to a later `[simp del]` of it.  A method's own
+  `simp del:` or `simp flip:` takes the rule out of that context too.
+  Rewrites reach only the methods for which `benchLib.consults_simpset`
+  holds, classical rules only those for which
+  `benchLib.consults_claset` holds.
 - A citation or ambient result that states the goal itself is withheld
   on that goal (`benchLib.permitted_for`); `benchDerive.self_supplied`
   names those citations for the report.
@@ -119,7 +125,8 @@ decides whether a finding is fatal.
   recipe's arguments.  `benchLib.theorem_is_goal` is the cheap syntactic
   pre-filter; it compares statements up to reordering of conjunctions
   and disjunctions, orientation of equations and equivalences, renaming
-  of free variables, and the translation's wrapper definitions.
+  of free variables and type variables, and the translation's wrapper
+  definitions.
 - **A2 provenance**: every `parityTranslation$source_X` argument must be
   named by the entry's Isabelle method, modulo a closed suffix list, or
   be a registered definition of a constant of the goal.

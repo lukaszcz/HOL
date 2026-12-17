@@ -75,7 +75,7 @@ sig
   (* Loading this structure installs [wrapper_definitions] as
      benchLib's definitional context, so that a rule stating a goal
      under the translation's constants is recognised as stating it, and
-     installs [source_sorted_wrt_bridge] and the alias definitions as
-     benchLib's ambient correspondences, so a recipe's own rules are
-     offered on both sides of them. *)
+     installs [source_sorted_wrt_bridge] and the alias and Notation
+     definitions as benchLib's ambient correspondences, so a recipe's
+     own rules are offered on both sides of them. *)
 end

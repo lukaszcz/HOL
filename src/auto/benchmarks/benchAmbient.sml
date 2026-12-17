@@ -141,6 +141,10 @@ val sorted_wrt_correspondence =
    a set the translation writes out, and has no HOL4 constant to sit
    on.
 
+   [zip_Cons] is the second equation of List.thy:174 [primrec zip],
+   which the source takes back out of its simpset at :2743; HOL4's own
+   simpset has the other one.
+
    The last row is not a declaration but an equation: List.thy:315
    states [shuffles xs [] = {xs}] at a list variable, and HOL4 takes
    the definition's rows apart to make them disjoint, so the equation
@@ -193,7 +197,8 @@ val declared_results =
        "source_not_listrel1_Nil",
        "source_Cons_listrel1_Cons",
        "source_in_measures",
-       "source_shuffles_nil_right"]
+       "source_shuffles_nil_right",
+       "source_zip_Cons"]
   end
 
 (* An alias definition is ambient, so by the time one of the lemmas
@@ -295,7 +300,9 @@ val declared_rules =
      named benchLib.ElimAdd benchLib.SafeRule "source_Cons_listrel1E1",
      named benchLib.ElimAdd benchLib.SafeRule "source_Cons_listrel1E2",
      named benchLib.IntroAdd benchLib.SafeRule
-       "source_Cons_acc_listrel1I"]
+       "source_Cons_acc_listrel1I",
+     (* src/HOL/HOL.thy:940 [the_equality], declared [intro]. *)
+     named benchLib.IntroAdd benchLib.UnsafeRule "source_the_equality"]
   end
 
 (* Isabelle's [iff] declares one theorem into both its simpset and its
@@ -421,7 +428,15 @@ val declaration_sites =
    ("parityTranslation$source_Cons_acc_listrel1I",
     "src/HOL/List.thy:7834"),
    ("parityTranslation$source_shuffles_nil_right",
-    "src/HOL/List.thy:318")]
+    "src/HOL/List.thy:318"),
+   ("parityTranslation$source_zip_Cons", "src/HOL/List.thy:176"),
+   ("parityTranslation$source_the_equality", "src/HOL/HOL.thy:940")]
+
+(* Where the source takes a declaration back: from a [declare X [simp
+   del]] on, a goal reads the context without it, as it never had it
+   above the declaration. *)
+val withdrawal_sites =
+  [("parityTranslation$source_zip_Cons", "src/HOL/List.thy:2743")]
 
 fun declaration_site name =
   case List.find (fn (entry, _) => entry = name) declaration_sites of
@@ -461,12 +476,20 @@ val arguments_in_file =
 fun arguments_at goal =
   let
     val site = benchIsabelleAmbient.parse_location goal
+    fun in_scope declared =
+      benchIsabelleAmbient.in_scope_at {declared = declared, goal = site}
+    fun withdrawn argument =
+      case List.find (fn (name, _) => name = benchLib.argument_name argument)
+                     withdrawal_sites of
+          SOME (_, where_) =>
+            in_scope (benchIsabelleAmbient.parse_location where_)
+        | NONE => false
     fun before_goal (argument, NONE) = SOME argument
       | before_goal (argument, SOME declared) =
-          if benchIsabelleAmbient.in_scope_at {declared = declared, goal = site}
-          then SOME argument else NONE
+          if in_scope declared then SOME argument else NONE
   in
-    List.mapPartial before_goal (arguments_in_file site)
+    List.filter (not o withdrawn)
+      (List.mapPartial before_goal (arguments_in_file site))
   end
 
 (* A definition unfolds one constant; a characterisation relates
@@ -517,10 +540,26 @@ val _ = benchLib.set_definitional_context (map #theorem wrapper_definitions)
    mention; across the correspondence the goal closes.  Crossed
    rather than read through, because the ambient context is cut to
    what was in scope at the goal's own line: a goal above the
-   definition does not carry it and still spells the alias. *)
+   definition does not carry it and still spells the alias.
+
+   The Notation definitions cross for the same reason.  Isabelle's
+   [sorted] is an abbreviation of [sorted_wrt (<=)], so a cited lemma
+   about a sorted list is a [sorted_wrt] statement, and the ambient
+   bridge then takes it to SORTED; stated on [source_sorted], it would
+   meet neither the goal the bridge has rewritten nor the bridge. *)
+val notation_definitions =
+  List.filter
+    (fn {name, ...} : benchLib.named_thm =>
+      List.exists
+        (fn (entry, introduction, _) =>
+          entry = name andalso
+          introduction = benchIsabelleAmbient.Notation)
+        benchIsabelleAmbient.introductions)
+    definitions
+
 val _ =
   benchLib.set_correspondences
     (#theorem sorted_wrt_correspondence ::
-     map #theorem alias_definitions)
+     map #theorem (alias_definitions @ notation_definitions))
 
 end

@@ -671,10 +671,17 @@ val table : (string * (unit -> resolution)) list =
    translated "source_sort_key_stable"),
   ("inj_on",
    translated "source_inj_on_def"),
-  ("sorted_list_of_set.sorted_key_list_of_set_unique[symmetric]",
+  ("sorted_list_of_set.sorted_key_list_of_set_unique",
    translated "source_sorted_key_list_of_set_unique"),
+  ("sorted_list_of_set.sorted_key_list_of_set_unique[symmetric]",
+   symmetric (translated "source_sorted_key_list_of_set_unique")),
   ("greaterThanAtMost_def",
    translated "source_greaterThanAtMost_def"),
+  (* Set_Interval.thy's [atLeastLessThan_iff] [simp] is the ambient
+     row this definition stands for; a method deleting the one deletes
+     the other. *)
+  ("atLeastLessThan_iff",
+   translated "source_atLeastLessThan_def"),
   ("map_filter_def",
    translated "source_map_filter_def"),
   ("subseqs_powset",
