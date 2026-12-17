@@ -262,28 +262,19 @@ val fold_against_a_set_aggregate =
      ^ "instance the goal needs")
     ["list_L3381_anon_L3381", "list_L3385_anon_L3385"]
 
-(* src/HOL/List.thy:6053 @ f7e02b7e.  The assigned tactic leaves the
-   residual
-   [right < LENGTH xs, left <= right, !l r. l < r ==> r < LENGTH xs ==>
-    le xs[l] xs[r], WeakLinearOrder le |- le xs[left] xs[right]]
-   open, and closes it once [left < right \/ left = right] is handed
-   over as an assumption.  Reflexivity is reachable from the order
-   premise and the split is provable where it is the goal, so neither
-   half is the obstruction -- what is missing is the step that takes a
-   [<=] standing in the assumptions to the disjunction.  The source
-   method gets it from the cited [nat_less_le], which rewrites the
-   quantified premise's [<] into [<= /\ <>]; the name table pins that
-   citation engine-native, and the ambient simpset leaves [a < b]
-   unchanged. *)
-val the_order_split_the_citation_supplies =
-  classified "the order split the citation supplies"
-    ("the residual needs a [<=] assumption split into its strict and "
-     ^ "equal cases; handed that disjunction the assigned tactic "
-     ^ "closes the goal in 0.102s, and both halves are reachable on "
-     ^ "their own.  Isabelle gets the split from the cited "
-     ^ "[nat_less_le], which the name table records as engine-native, "
-     ^ "and nothing in the ambient layer performs it")
-    ["list_L6053_sorted_iff_nth_mono"]
+(* src/HOL/List.thy:6053 @ f7e02b7e. *)
+val the_order_split_the_citation_supplies : benchLib.shortfall list =
+  [{id = "list_L6053_sorted_iff_nth_mono",
+    cause = benchLib.EngineLimitation, date = "2026-12-17",
+    note =
+      "claset transport loop: the cited [nat_less_le] is supplied as " ^
+      "LT_LE, and rewriting the claset's rule statements with it " ^
+      "cycles against the seed NOT_ZERO_AUTO ([0 < m] to [m <> 0] and " ^
+      "back) until the normalisation limit aborts the whole AUTO_TAC " ^
+      "call; Isabelle rewrites no rule statements.  Past that, the " ^
+      "case [left = right] needs [le x x] from the WeakLinearOrder " ^
+      "premise, which no claset rule supplies where Isabelle has " ^
+      "[order_refl [iff]]"}]
 
 val numeral_against_Suc =
   classified "numeral against Suc"

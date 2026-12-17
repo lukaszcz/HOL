@@ -8058,6 +8058,14 @@ Proof
   >> simp[]
 QED
 
+(* src/HOL/HOL.thy:501 [exI]: a witness proves an existential.  HOL4 states
+   the rule as the primitive EXISTS and has no theorem of it. *)
+Theorem source_exI:
+  !P (x : 'a). P x ==> ?y. P y
+Proof
+  metis_tac[]
+QED
+
 (* src/HOL/HOL.thy:940 [the_equality], declared [intro]: a description
    is its unique witness.  Isabelle's [THE x. P x] is CHOICE on the
    predicate read as a set, which is how the translation writes it. *)

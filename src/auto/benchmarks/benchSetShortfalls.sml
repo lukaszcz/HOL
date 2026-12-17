@@ -90,17 +90,9 @@ val definite_description_reading =
      ^ "the families, not an engine gap")
     ["set_L1847_is_singleton_the_elem"]
 
-(* src/HOL/Set.thy:1610 and :1607 @ f7e02b7e. *)
+(* src/HOL/Set.thy:1607 @ f7e02b7e. *)
 val witness_the_method_supplies : benchLib.shortfall list =
-  [{id = "set_L1610_Pow_Compl", cause = benchLib.EngineLimitation,
-    date = "2026-12-17",
-    note =
-      "native witness: the name table resolves [exI [where ?x = \"- u\" " ^
-      "for u]] as engine-native, so the search guesses the witness " ^
-      "Isabelle's method supplies, and does not find it within the " ^
-      "budget; resolving it at its instance changes the owner-pinned " ^
-      "native set"},
-   {id = "set_L1607_Pow_insert", cause = benchLib.EngineLimitation,
+  [{id = "set_L1607_Pow_insert", cause = benchLib.EngineLimitation,
     date = "2026-12-17",
     note =
       "safe image introduction: the cited [image_eqI] instance is " ^

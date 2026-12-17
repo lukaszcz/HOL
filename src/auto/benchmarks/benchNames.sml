@@ -881,11 +881,9 @@ val table : (string * (unit -> resolution)) list =
   (* ---- Rules a HOL4 engine or the ambient context supplies
          without an argument ---- *)
   ("classical", native),
-  ("exI[where ?x = \"- u\" for u]", native),
   ("if_split_asm", native),
   ("if_splits", native),
   ("arg_cong2[where f=nths, OF refl]", native),
-  ("nat_less_le", native),
 
   (* ---- Isabelle facts with no HOL4 counterpart ---- *)
   ("Pow_top", unrepresented),
@@ -1114,6 +1112,10 @@ val table : (string * (unit -> resolution)) list =
    symmetric (library "list" "CARD_LIST_TO_SET_EQN")),
   ("less_eq_unit_def",
    translated "source_unit_le_def"),
+  ("exI[where ?x = \"- u\" for u]",
+   goal_instance ["u"] [("x", ``COMPL (u : 'a set)``)]
+     (translated "source_exI")),
+  ("nat_less_le", library "arithmetic" "LT_LE"),
   ("less_le",
    bundle [library "pred_set" "PSUBSET_DEF",
            library "relation" "STRORD",

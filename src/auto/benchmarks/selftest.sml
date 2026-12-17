@@ -2502,8 +2502,7 @@ val _ =
      fn () =>
        Portable.sort (fn a => fn b => String.<= (a, b)) native_citations =
        ["arg_cong2[where f=nths, OF refl]", "classical",
-        "exI[where ?x = \"- u\" for u]", "if_split_asm", "if_splits",
-        "nat_less_le", "pairwiseI"])
+        "if_split_asm", "if_splits", "pairwiseI"])
 
 (* The ambient context carries a few results Isabelle declares simp
    about a translated constant, which its simp step has and a context
