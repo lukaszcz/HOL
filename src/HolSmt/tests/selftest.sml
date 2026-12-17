@@ -2470,6 +2470,12 @@ in
     (``(option_CASE (value:int option) n s <=> n) ==>
         value = NONE \/ ?x. value = SOME x``, [thm_CVCp_all]),
     (``((x : word32) || y) || z = x || y || z``, [thm_CVCp_all]),
+    (* CPC bit-blasting under quantifiers. Check mixed bitwise gates and
+       the ordering of the bits across unequal slices. *)
+    (``!x y z : word16. x && (y ?? z) = (x && y) ?? (x && z)``,
+      [thm_CVCp_all]),
+    (``!x : bool[13]. (x && 31w = 0w) <=> ((x >>> 5) << 5 = x)``,
+      [thm_CVCp_all]),
     (``((p : bool) ==> q) /\ (q ==> p) ==> (p = q)``, [thm_CVCp]),
     (``MAX (x : num) y >= y``, [thm_CVCp_all]),
 
