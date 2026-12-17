@@ -1401,8 +1401,6 @@ fun recipe_args entry args =
 
    Installed rather than read, for the reason the definitional context
    is: the translation theory is built above this module. *)
-val correspondences : thm list ref = ref []
-
 val correspondence_heads : string HOLset.set ref =
   ref (HOLset.empty String.compare)
 
@@ -1439,7 +1437,6 @@ fun set_correspondences theorems =
       List.concat
         (map (Drule.CONJUNCTS o Drule.SPEC_ALL) theorems)
   in
-    correspondences := readings;
     crossing :=
       Conv.TOP_DEPTH_CONV (Conv.FIRST_CONV (map crossing_conversion readings));
     correspondence_heads :=
@@ -1449,8 +1446,7 @@ fun set_correspondences theorems =
   end
 
 fun crossed ({name, theorem} : named_thm) =
-  if List.null (!correspondences) orelse
-     not (mentions_constant_names (!correspondence_heads) (Thm.concl theorem))
+  if not (mentions_constant_names (!correspondence_heads) (Thm.concl theorem))
   then
     NONE
   else
@@ -1461,9 +1457,7 @@ fun crossed ({name, theorem} : named_thm) =
           (Conv.CONV_RULE (Conv.CHANGED_CONV (!crossing)) specialised)
       val crossed_conclusion = Thm.concl rewritten
     in
-      if aconv crossed_conclusion (Thm.concl specialised) orelse
-         aconv crossed_conclusion boolSyntax.T
-      then
+      if aconv crossed_conclusion boolSyntax.T then
         NONE
       else
         let
@@ -1538,13 +1532,8 @@ fun across_correspondence entry args = args @ crossing_arguments entry args
    turn.
 
    Both are the decisions [clasimpLib.extensional_normalize] takes
-   inside the engines. *)
-fun conclusion_conv conv term =
-  if boolSyntax.is_forall term then
-    Conv.QUANT_CONV (conclusion_conv conv) term
-  else if boolSyntax.is_imp_only term then
-    Conv.RAND_CONV (conclusion_conv conv) term
-  else conv term
+   inside the engines, and the conclusion is the one
+   [clasimpLib.with_extensionality] reaches. *)
 
 fun set_equality_pass simpset rewrites =
   let
@@ -1564,7 +1553,8 @@ fun set_equality_pass simpset rewrites =
     Tactical.TRY
       (Tactic.CONV_TAC
          (Conv.CHANGED_CONV
-            (conclusion_conv (Conv.ONCE_DEPTH_CONV take_to_membership))))
+            (clasimpLib.conclusion_conv
+               (Conv.ONCE_DEPTH_CONV take_to_membership))))
   end
 
 fun linarith_tac args =

@@ -272,6 +272,12 @@ sig
      rewrites it at the root. *)
   val reads_as_supplied : thm list -> term -> bool
 
+  (* [conclusion_conv conv] applies [conv] to the conclusion under the
+     term's leading universal quantifiers and implications, and leaves
+     the antecedents alone: where [with_extensionality] looks for the
+     equation it takes pointwise. *)
+  val conclusion_conv : conv -> conv
+
   (* Simplification with the assumptions.  Each application binds the
      theorem arguments once, suspending the ambient rewrites that are
      their converses, simplifies with the raw simpset and retries the

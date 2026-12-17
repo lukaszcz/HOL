@@ -2264,12 +2264,16 @@ fun reads_as_membership ss =
    The equation is looked for under the goal's leading quantifiers and
    implications, which is where simplification leaves it, and taking it
    pointwise strips one arrow, so the step applies finitely often. *)
-fun pointwise_conv heads term =
+fun conclusion_conv conv term =
   if boolSyntax.is_forall term then
-    Conv.QUANT_CONV (pointwise_conv heads) term
+    Conv.QUANT_CONV (conclusion_conv conv) term
   else if boolSyntax.is_imp_only term then
-    Conv.RAND_CONV (pointwise_conv heads) term
-  else Conv.REWR_CONV (extensional_rule heads term) term
+    Conv.RAND_CONV (conclusion_conv conv) term
+  else conv term
+
+fun pointwise_conv heads =
+  conclusion_conv
+    (fn term => Conv.REWR_CONV (extensional_rule heads term) term)
 
 fun pointwise heads = Tactic.CONV_TAC (pointwise_conv heads)
 

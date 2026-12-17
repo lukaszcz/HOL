@@ -275,11 +275,11 @@ fun premise_by rule_build build () =
     fun discharged theorem =
       let
         val body = Drule.SPEC_ALL theorem
-        val (premise, _) = boolSyntax.dest_imp (concl body)
+        val (premise, _) = boolSyntax.dest_imp_only (concl body)
         fun through rule =
           let
             val specialised = Drule.SPEC_ALL rule
-            val (_, conclusion) = boolSyntax.dest_imp (concl specialised)
+            val (_, conclusion) = boolSyntax.dest_imp_only (concl specialised)
             val (terms, types) = Term.match_term conclusion premise
           in
             Drule.GEN_ALL

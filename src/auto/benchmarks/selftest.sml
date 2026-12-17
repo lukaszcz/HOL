@@ -2183,10 +2183,6 @@ val _ =
           benchRecipe.SimpAdd
             ["sorted_key_list_of_set_unique[symmetric]"]])
 
-(* Set_Interval.thy's [atLeastLessThan_iff] is ambient [simp], and a
-   method that flips it no longer has it: the goal below is that
-   rewrite's instance, closed by [auto] and left by [simp flip:], whose
-   reversed rule the table does not render. *)
 (* Option.thy:320 [these_not_empty_eq] is proved [by (auto simp add:
    these_empty_eq)], and the cited rule is a reading of the equation
    [these B = {}] that stands under the goal's negation.  The pass that
@@ -2226,6 +2222,23 @@ val _ =
            goal
        end)
 
+(* The pass that takes set equations to membership rewrites the
+   conclusion only.  An equation among the antecedents is a hypothesis
+   to substitute, and read pointwise it no longer says the two sets are
+   the same set. *)
+val _ =
+  check
+    ("the set-equality pass leaves antecedents alone",
+     fn () =>
+       recipe_solves (benchLib.Invoke (benchLib.Auto, []))
+         ``(bench_eq_s : 'a set) = bench_eq_t UNION bench_eq_u ==>
+           bench_eq_P bench_eq_s ==>
+           bench_eq_P (bench_eq_t UNION bench_eq_u)``)
+
+(* Set_Interval.thy's [atLeastLessThan_iff] is ambient [simp], and a
+   method that flips it no longer has it: the goal below is that
+   rewrite's instance, closed by [auto] and left by [simp flip:], whose
+   reversed rule the table does not render. *)
 val _ =
   check
     ("simp flip: takes the flipped rule out of the ambient simpset",

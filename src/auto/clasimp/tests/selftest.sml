@@ -4005,6 +4005,19 @@ val _ =
 
 val _ =
   check
+    ("conclusion_conv reaches the conclusion and no antecedent",
+     fn () =>
+       let
+         val goal = ``!x : num. x = 1 /\ T ==> x = 1 /\ T``
+         val result =
+           clasimpLib.conclusion_conv (Rewrite.REWRITE_CONV []) goal
+       in
+         aconv (boolSyntax.rhs (Thm.concl result))
+           ``!x : num. x = 1 /\ T ==> x = 1``
+       end)
+
+val _ =
+  check
     ("an equation between sets meets the rules stated on membership",
      fn () =>
        valid_closes
