@@ -1,10 +1,10 @@
-open HolKernel Parse boolLib bossLib;
-open arithmeticTheory bitTheory wordsTheory;
-open smtfloatReplayTheory;
-
 (* Word-level replay primitives with width-independent count semantics. *)
 
-val _ = new_theory "smtfloatReplayWord";
+Theory smtfloatReplayWord
+Ancestors
+  arithmetic bit words smtfloatReplay
+Libs
+  wordsLib
 
 (* SymFPU's five-bit rounding-mode encoding is one-hot in this order. *)
 Definition smtfp_cvc_rounding_bits_def:
@@ -327,5 +327,3 @@ Proof
      fs [dimword_def, bitTheory.LT_TWOEXP]) >>
   simp [w2n_n2w, LESS_MOD]
 QED
-
-val _ = export_theory ();

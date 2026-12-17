@@ -1,8 +1,8 @@
-open HolKernel Parse boolLib bossLib;
-open arithmeticTheory bitTheory wordsTheory;
-open smtfloatTheory smtfloatReplayTheory smtfloatReplayWordTheory;
-
-val _ = new_theory "smtfloatReplayEncodeWord";
+Theory smtfloatReplayEncodeWord
+Ancestors
+  arithmetic bit words smtfloat smtfloatReplay smtfloatReplayWord
+Libs
+  wordsLib
 
 Definition smtfp_word_encode_exponent_def:
   smtfp_word_encode_exponent (format : ('t,'e) smtfp)
@@ -919,5 +919,3 @@ Proof
   simp [smtfp_word_encode_fields_def,smtfp_word_encode_qrd_def,
         smtfp_word_round_def,smtfp_word_round_up_def]
 QED
-
-val _ = export_theory ();
