@@ -34,7 +34,8 @@ cannot be handed a fact its source proof did not name.
   keyed by the citation alone, never by goal.  A citation resolved
   `[OF assms]` is supplied at the instance the goal's leading
   antecedents determine; one with `[of ...]`, `[where ... for u]` or
-  `[OF rule]` at the instance its terms and rule write.
+  `[OF rule]` at the instance its terms and rule write, its goal
+  variables taken at the citing goal's types.
 - `benchAmbient` supplies the ambient context an Isabelle method reads
   without naming it: the translation's definitions Isabelle's simpset
   carries, results it declares `simp`/`iff`, and rules it declares

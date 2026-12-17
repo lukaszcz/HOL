@@ -229,8 +229,10 @@ fun instantiated bindings build () =
    at the complement of a fresh schematic [u], and
    [image_eqI [where ?x = "u - {a}" for u]] at a set built from the
    lemma's fixed [a].  The terms are transcribed in the translation's
-   spelling of the goal's variables -- Isabelle's [a] is [v_a0] -- and
-   name the [for] variables as the method does.  Isabelle normalises an
+   spelling of the goal's variables -- Isabelle's [a] is [v_a0] -- at
+   type variables, and the goal that cites the string fixes their types
+   ([benchRecipe.to_recipe]); the [for] variables are named as the
+   method names them.  Isabelle normalises an
    instance by beta reduction, so this one is too; the [for] variables
    and the theorem's own uninstantiated variables become the instance's
    schematics, and the goal variables the terms mention stay free, being

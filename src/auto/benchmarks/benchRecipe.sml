@@ -449,6 +449,50 @@ fun at_assumptions citation goal theorem =
             (citation, "no leading assumption of the goal matches a premise")
   end
 
+(* A citation instantiated at terms over the source lemma's variables
+   -- [image_eqI [where ?x = "u - {a}" for u]] -- is written once in the
+   name table, over the translation's names for those variables and at
+   type variables, and it is the goal citing it that says what the
+   variables are.  Each variable the instance leaves free is the goal's
+   variable of that name, at that variable's type; a name the goal does
+   not have is an error naming the citation, since the instance would
+   otherwise state a fact about a variable the proof state has never
+   seen.  A citation without an [of] or [where] attribute names its
+   theorem as stated, and whatever that leaves free is the theorem's
+   own. *)
+fun instantiating citation =
+  List.exists (fn attribute => String.isSubstring attribute citation)
+    ["[of ", "[where ", ", of ", ", where "]
+
+fun at_goal_types citation goal theorem =
+  case free_vars (Thm.concl theorem) of
+      [] => theorem
+    | free =>
+        let
+          val (bound, body) = boolSyntax.strip_forall goal
+          val variables = bound @ free_vars body
+          fun goal_variable variable =
+            case List.find (fn candidate =>
+                             fst (dest_var candidate) =
+                             fst (dest_var variable))
+                   variables of
+                SOME found => found
+              | NONE =>
+                  raise Unparseable
+                    (citation,
+                     fst (dest_var variable) ^
+                     " is not a variable of the goal")
+          val shape = boolSyntax.list_mk_fun (map type_of free, Type.bool)
+          val target =
+            boolSyntax.list_mk_fun
+              (map (type_of o goal_variable) free, Type.bool)
+        in
+          Thm.INST_TYPE (Type.match_type shape target) theorem
+          handle HOL_ERR _ =>
+            raise Unparseable
+              (citation, "its instance does not fit the goal's types")
+        end
+
 fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
               {goal, source} ({facts, unfolded, methods} : parsed) =
   let
@@ -457,13 +501,16 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
        that resolution determines; every other citation is the entry as
        it stands. *)
     fun cited name =
-      if String.isSuffix assumption_resolution name then
-        map
-          (fn {name = label, theorem} =>
-            {name = label, theorem = at_assumptions name goal theorem})
-          (theorems name)
-      else
-        theorems name
+      map
+        (fn {name = label, theorem} =>
+          {name = label,
+           theorem =
+             if String.isSuffix assumption_resolution name then
+               at_assumptions name goal theorem
+             else if instantiating name then
+               at_goal_types name goal theorem
+             else theorem})
+        (theorems name)
     (* [using] premises enter as facts, [unfolding] names as rewrites.
        Neither becomes a DefinitionAdd: that constructor exists only to
        unlock the escape hatch in [permitted_for], and a derived recipe

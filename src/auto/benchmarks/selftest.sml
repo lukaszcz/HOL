@@ -2245,6 +2245,38 @@ val _ =
                 (derived "by (auto simp flip: atLeastLessThan_iff)") goal)
        end)
 
+(* A citation instantiated at a term over the source lemma's variables
+   is one table entry, and each goal citing it supplies its variables:
+   [a] is the goal's [v_a0] at whatever type that goal gives it, and a
+   goal with no [a] cannot cite the instance at all. *)
+val _ =
+  check
+    ("an instance over the lemma's variables takes the citing goal's",
+     fn () =>
+       let
+         val method =
+           "by (blast intro: image_eqI [where ?x = \"u - {a}\" for u])"
+         fun instance_at goal =
+           List.mapPartial
+             (fn benchLib.IntroAdd (_, {name, theorem}) =>
+                   if name = "parityTranslation$source_image_eqI"
+                   then SOME theorem
+                   else NONE
+               | _ => NONE)
+             (benchLib.recipe_arguments
+               (benchDerive.recipe_of "src/HOL/Set.thy:1607" goal method))
+         val numeric =
+           ``(v_a0 : num) IN bench_inst_s ==>
+             bench_inst_s SUBSET IMAGE (\u. u) bench_inst_s``
+         val a = mk_var ("v_a0", numSyntax.num)
+       in
+         (case instance_at numeric of
+              [theorem] => Lib.op_mem aconv a (free_vars (concl theorem))
+            | _ => false) andalso
+         ((instance_at ``(bench_inst_b : num) IN bench_inst_s``; false)
+          handle benchRecipe.Unparseable _ => true)
+       end)
+
 (* [simp del:] edits the simpset and nothing else.  An ambient [iff]
    row is a simp rule and a set of claset rules at once, so the deletion
    leaves its claset half; a classical row it does not touch. *)
