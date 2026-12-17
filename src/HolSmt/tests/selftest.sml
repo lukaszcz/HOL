@@ -2688,6 +2688,8 @@ val proved_goals = [
      ``3 * a + 2 * b = 12 /\ b = a + 1 ==> ((f:num -> num) a = f 2)``)),
   ([z3, cvc], ([``!x:num. x IN (s:num -> bool) ==> x IN (t:num -> bool)``,
      ``(s:num -> bool) (b:num)``], ``(t:num -> bool) (b:num)``)),
+  ([z3], ([concl (INST_TYPE [alpha |-> ``:num -> num``]
+                  numeralTheory.bit_initiality)], ``(x:int) < x + 1``)),
   (* Datatypes in function domains, nested and recursive datatypes. *)
   ([z3, cvc], ([``(f:smt_keyed_store -> int) x < f y``],
      ``(x:smt_keyed_store) <> y``)),

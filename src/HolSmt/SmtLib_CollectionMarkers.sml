@@ -3,7 +3,7 @@ structure SmtLib_CollectionMarkers :> SmtLib_CollectionMarkers =
 struct
   datatype role = Membership | UnaryObservation | Insert | Delete | Update
                 | BinaryConstruction | UnaryConstruction | Inclusion
-                | Empty | Equality | Other
+                | Literal | Equality of {seed : bool} | Other
 
   type 'term operations =
     {strip_comb : 'term -> 'term * 'term list,
@@ -64,14 +64,15 @@ struct
         | Inclusion =>
             (case rands of [left, right] => mark left (mark right terms)
              | _ => terms)
-        | Empty => (#add operations) term terms
-        | Equality =>
+        | Literal => (#add operations) term terms
+        | Equality {seed = true} =>
             (case rands of [left, right] =>
                if (#is_collection_type operations) left andalso
                   (#is_collection_type operations) right then
                  mark left (mark right terms)
                else terms
              | _ => terms)
+        | Equality {seed = false} => terms
         | Update => terms
         | Other => terms
       (* The application prefixes of [term], longest first, ending with its
@@ -156,7 +157,10 @@ struct
         | NONE => terms
       val (head,args) = (#strip_comb operations) term
       val terms = case (#classify operations) (term,head) of
-          Update => (case args of
+          Equality {seed = false} => (case args of
+              [left,right] => connect [left,right] terms
+            | _ => terms)
+        | Update => (case args of
               [_,_,base] => connect [term,base] terms
             | _ => terms)
         | _ => terms

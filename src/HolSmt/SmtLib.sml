@@ -1532,9 +1532,9 @@ local
     else if same_head pred_setSyntax.subset_tm then
       SmtLib_CollectionMarkers.Inclusion
     else if is_empty tm orelse is_univ tm then
-      SmtLib_CollectionMarkers.Empty
+      SmtLib_CollectionMarkers.Literal
     else if same_head boolSyntax.equality then
-      SmtLib_CollectionMarkers.Equality
+      SmtLib_CollectionMarkers.Equality {seed = true}
     else if same_head combinSyntax.update_tm then
       SmtLib_CollectionMarkers.Update
     else SmtLib_CollectionMarkers.Other
@@ -1611,7 +1611,7 @@ local
     term_literal_recognizers
   val is_parsed_bag_literal = #is_parsed_bag_literal term_literal_recognizers
 
-  fun classify_bag_marker_with same_head is_empty tm =
+  fun classify_bag_marker_with same_head is_literal tm =
     if same_head bag_in_tm then
       SmtLib_CollectionMarkers.Membership
     else if same_head bagSyntax.BAG_CARD_tm orelse
@@ -1625,15 +1625,18 @@ local
     then SmtLib_CollectionMarkers.BinaryConstruction
     else if same_head bagSyntax.SUB_BAG_tm then
       SmtLib_CollectionMarkers.Inclusion
-    else if is_empty tm then SmtLib_CollectionMarkers.Empty
+    else if is_literal tm then SmtLib_CollectionMarkers.Literal
     else if same_head boolSyntax.equality then
-      SmtLib_CollectionMarkers.Equality
+      (* Equality also compares ordinary num-valued functions. *)
+      SmtLib_CollectionMarkers.Equality {seed = false}
     else if same_head combinSyntax.update_tm then
       SmtLib_CollectionMarkers.Update
     else SmtLib_CollectionMarkers.Other
 
   fun classify_bag_marker (tm, rator) =
-    classify_bag_marker_with (same_const rator) bagSyntax.is_empty tm
+    classify_bag_marker_with (same_const rator)
+      (fn t => bagSyntax.is_empty t orelse
+               (Term.is_abs t andalso is_parsed_bag_literal t)) tm
 
   val bag_marker_operations :
       Term.term SmtLib_CollectionMarkers.operations =
