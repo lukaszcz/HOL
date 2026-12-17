@@ -6,10 +6,14 @@ built independently.
 
 ## Prerequisites
 
-Install an official supported Z3 4.x release and set
-`$HOL4_Z3_EXECUTABLE` to its path. Install an official supported cvc5 release
-as well to build the cvc5 example. HolSmt checks
-`$HOL4_CVC_EXECUTABLE`, then `$CVC5`, then looks for `cvc5` on `$PATH`.
+Install an official supported Z3 4.x release, and an official supported cvc5
+release as well to build the examples that use cvc5.  If `z3` and `cvc5` are on
+`$PATH`, no further configuration is needed.  HolSmt looks for each solver in
+this order, ignoring empty variables:
+
+  - Z3: `$HOL4_Z3_EXECUTABLE`, then `$Z3`, then `z3` on `$PATH`
+  - cvc5: `$HOL4_CVC_EXECUTABLE`, then `$CVC5`, then `cvc5` on `$PATH`
+
 The exact tested solver versions and feature coverage are documented in the
 parent [`README`](../README).
 
@@ -25,7 +29,8 @@ To build one example while experimenting, name its theory:
 Holmake HolSmtArithmeticTheory
 ```
 
-For example, a shell session using explicit solver paths might start with:
+To use solvers that are not on `$PATH`, or to select a particular version, set
+the paths explicitly:
 
 ```sh
 export HOL4_Z3_EXECUTABLE=/path/to/z3
