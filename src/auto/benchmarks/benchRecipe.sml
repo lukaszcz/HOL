@@ -499,29 +499,39 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
     (* A [simp del:] or [simp flip:] takes the rule out of the simpset
        the method reads, and an ambient rule is part of that simpset:
        the context goes without it, as the native simpset goes without
-       the rule the deletion names. *)
+       the rule the deletion names.  The claset is not the simpset: an
+       [iff] row keeps the rules it gave the claset, and a classical
+       row is untouched. *)
     fun deleted modifiers =
       List.concat
         (map (fn SimpDelete names => List.concat (map cited names)
                | _ => [])
              modifiers)
-    fun kept gone argument =
-      case benchLib.named_theorem argument of
-          SOME {theorem, ...} =>
-            not (List.exists
-                   (fn ({theorem = deletion, ...} : benchLib.named_thm) =>
-                     aconv (Thm.concl deletion) (Thm.concl theorem))
-                   gone)
-        | NONE => true
+    fun survivors gone argument =
+      let
+        fun deleted_by ({theorem, ...} : benchLib.named_thm) =
+          List.exists
+            (fn ({theorem = deletion, ...} : benchLib.named_thm) =>
+              aconv (Thm.concl deletion) (Thm.concl theorem))
+            gone
+      in
+        case (argument, benchLib.named_theorem argument) of
+            (benchLib.IffAdd entry, _) =>
+              if deleted_by entry then benchLib.iff_claset_half entry
+              else [argument]
+          | (_, SOME entry) =>
+              if not (benchLib.claset_argument argument) andalso
+                 deleted_by entry
+              then []
+              else [argument]
+          | (_, NONE) => [argument]
+      end
     fun step modifiers identifier =
       let
         val gone = deleted modifiers
         val context =
-          List.filter
-            (fn argument =>
-              benchLib.argument_reaches identifier argument andalso
-              kept gone argument)
-            in_scope
+          List.filter (benchLib.argument_reaches identifier)
+            (List.concat (map (survivors gone) in_scope))
       in
         benchLib.Invoke
           (identifier,

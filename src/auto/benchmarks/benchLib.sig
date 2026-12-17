@@ -184,6 +184,12 @@ sig
      filter the ambient context passes through. *)
   val argument_reaches : tactic_id -> method_arg -> bool
 
+  (* The claset half of an [iff] declaration: the introduction,
+     elimination and destruction rules it derives, as arguments.  A
+     [simp del:] of the declaration takes its simp half away and leaves
+     these. *)
+  val iff_claset_half : named_thm -> method_arg list
+
   (* False of an argument whose theorem is the goal being measured --
      the check [validate_raw_goal] raises on.  Exported so that a
      caller deriving a recipe can drop such an argument rather than

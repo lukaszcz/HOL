@@ -1145,20 +1145,24 @@ fun prepare_goal recipe
    declaration itself and derives them for both halves.  Dropping the
    declaration instead would leave the claset without rules Isabelle's
    had; passing it on would be rejected, a claset alone having nowhere
-   to put the equivalence. *)
-fun iff_markers ({name, theorem} : named_thm) =
+   to put the equivalence.  [iff_claset_half] is that half as recipe
+   arguments, which is also what a [simp del:] of the declaration
+   leaves behind. *)
+fun iff_claset_half ({name, theorem} : named_thm) =
   map
-    (fn ({kind, safe, ...} : clasetLib.rulespec, (_, rule)) =>
-      case kind of
-          clasetRules.Intro =>
-            if safe then clasetLib.SIntro rule else clasetLib.Intro rule
-        | clasetRules.Elim =>
-            if safe then clasetLib.SElim rule else clasetLib.Elim rule
-        | clasetRules.Dest =>
-            if safe then clasetLib.SDest rule else clasetLib.Dest rule
-        | _ =>
-            raise mk_HOL_ERR "benchLib" "iff_markers"
-              ("[iff] derived a rule no classical marker names: " ^ name))
+    (fn ({kind, safe, ...} : clasetLib.rulespec, (rule_name, rule)) =>
+      let
+        val strength = if safe then SafeRule else UnsafeRule
+        val entry = {name = rule_name, theorem = rule}
+      in
+        case kind of
+            clasetRules.Intro => IntroAdd (strength, entry)
+          | clasetRules.Elim => ElimAdd (strength, entry)
+          | clasetRules.Dest => DestAdd (strength, entry)
+          | _ =>
+              raise mk_HOL_ERR "benchLib" "iff_claset_half"
+                ("[iff] derived a rule no classical marker names: " ^ name)
+      end)
     (clasetLib.iff_rules name theorem)
 
 fun class_args (RewriteAdd {theorem, ...}) = [clasetLib.Simp theorem]
@@ -1204,7 +1208,8 @@ fun classical_arg (RewriteDelete name) =
       [clasetLib.SDest theorem]
   | classical_arg (DestAdd (UnsafeRule, {theorem, ...})) =
       [clasetLib.Dest theorem]
-  | classical_arg (IffAdd named) = iff_markers named
+  | classical_arg (IffAdd named) =
+      List.concat (map classical_arg (iff_claset_half named))
   | classical_arg _ = []
 
 fun all_classical_args args = List.concat (map classical_arg args)
@@ -1228,7 +1233,8 @@ fun blast_arg (IntroAdd (SafeRule, {theorem, ...})) =
       [clasetLib.SDest theorem]
   | blast_arg (DestAdd (UnsafeRule, {theorem, ...})) =
       [clasetLib.Dest theorem]
-  | blast_arg (IffAdd named) = iff_markers named
+  | blast_arg (IffAdd named) =
+      List.concat (map classical_arg (iff_claset_half named))
   | blast_arg (FactAdd _) = []
   | blast_arg _ = []
 

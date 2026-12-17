@@ -2245,6 +2245,40 @@ val _ =
                 (derived "by (auto simp flip: atLeastLessThan_iff)") goal)
        end)
 
+(* [simp del:] edits the simpset and nothing else.  An ambient [iff]
+   row is a simp rule and a set of claset rules at once, so the deletion
+   leaves its claset half; a classical row it does not touch. *)
+val _ =
+  check
+    ("simp del: of an iff row leaves the rules it gave the claset",
+     fn () =>
+       let
+         val iff =
+           {name = "bench_iff", theorem = pred_setTheory.IN_INSERT}
+         val intro =
+           {name = "bench_intro", theorem = pred_setTheory.IN_INSERT}
+         val resolver : benchRecipe.resolver =
+           {theorems = fn "bench_iff" => [iff]
+                        | name => raise Fail name,
+            normalised_subject = K false,
+            tactic = benchTactics.tactic,
+            ambient =
+              K [benchLib.IffAdd iff,
+                 benchLib.IntroAdd (benchLib.UnsafeRule, intro)]}
+         val arguments =
+           benchLib.recipe_arguments
+             (benchRecipe.to_recipe resolver
+                {goal = ``bench_iff_x IN bench_iff_s``,
+                 source = "src/HOL/Set.thy:1"}
+                (parses "by (auto simp del: bench_iff)"))
+         val names = map benchLib.method_arg_name arguments
+       in
+         not (List.exists (fn benchLib.IffAdd _ => true | _ => false)
+                arguments) andalso
+         List.exists (equal "intro-unsafe(bench_intro)") names andalso
+         length (List.filter benchLib.claset_argument arguments) > 1
+       end)
+
 val _ =
   check
     ("the parser attaches an attribute to the name it qualifies",
