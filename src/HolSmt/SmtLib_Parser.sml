@@ -3142,6 +3142,7 @@ local
         let
           val (assertions, local_definitions, constraints, scope_open, used) =
             snapshot state
+          val unbounded_sets = open_set_lambdas orelse scope_open
           val used = Term.FVL assumptions used
           fun mentioned hypothesis = List.exists
             (fn var => HOLset.member (used, var)) (Term.free_vars hypothesis)
@@ -3160,9 +3161,7 @@ local
                          (vars, pred_setSyntax.mk_subset (value, universe)))
                     else NONE
                 | _ => NONE) constraints
-          val lower =
-            lower_set_lambda_guards cvc5_sets
-              (open_set_lambdas orelse scope_open)
+          val lower = lower_set_lambda_guards cvc5_sets unbounded_sets
           val assumptions = List.map lower assumptions
           val assertions = List.map lower assertions
           val local_definitions = List.map lower local_definitions
@@ -3178,7 +3177,8 @@ local
               else NONE
             end
           val transfer_hypotheses =
-            if List.all (not o isSome o finite_set) mentioned_hypotheses
+            if not unbounded_sets orelse
+               List.all (not o isSome o finite_set) mentioned_hypotheses
             then mentioned_hypotheses
             else
               let
