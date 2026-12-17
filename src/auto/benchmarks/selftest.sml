@@ -3282,6 +3282,48 @@ val _ =
                 goal)
        end)
 
+(* cooper.ML's [tac] takes [add:] and [del:] into the simpset of its
+   simp stage, and nothing else: the method's parser has no other
+   modifier.  Isabelle's [arith] has none at all.  An argument either
+   cannot take is an error in the recipe, not one to leave out. *)
+val _ =
+  check
+    ("presburger simplifies with its add: rules",
+     fn () =>
+       recipe_solves
+         (benchLib.Invoke
+           (benchLib.Presburger,
+            [benchLib.RewriteAdd
+               {name = "rich_list$LENGTH_REPLICATE",
+                theorem = rich_listTheory.LENGTH_REPLICATE}]))
+         ``LENGTH (REPLICATE n (x : 'a)) + 1 = n + 1``)
+
+val _ =
+  check
+    ("presburger and arith refuse an argument they have no place for",
+     fn () =>
+       let
+         val goal = ``(bench_arith_x : num) + 0 = bench_arith_x``
+         val rule =
+           {name = "arithmetic$MULT_COMM",
+            theorem = arithmeticTheory.MULT_COMM}
+         fun refused recipe =
+           case benchLib.run_goal (Time.fromSeconds 5) recipe
+                  (recipe_goal "unit-arith-arguments" recipe goal) of
+               benchLib.FAILED message =>
+                 String.isSubstring "no counterpart" message
+             | _ => false
+       in
+         recipe_solves (benchLib.Invoke (benchLib.Presburger, [])) goal
+         andalso
+         refused
+           (benchLib.Invoke
+             (benchLib.Presburger,
+              [benchLib.IntroAdd (benchLib.UnsafeRule, rule)])) andalso
+         refused
+           (benchLib.Invoke (benchLib.Arith, [benchLib.RewriteAdd rule]))
+       end)
+
 val satisfiable_absolute_value_goal : benchLib.corpus_goal =
   {id = "unit-satisfiable-absolute-value",
    goal = ``ABS (x : int) = x``, source_method = "arith soundness",

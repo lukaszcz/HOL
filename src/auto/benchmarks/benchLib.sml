@@ -1565,23 +1565,47 @@ fun linarith_tac args =
   with_facts args (linarithLib.LINARITH_TAC (all_class_args args))
 
 (* Isabelle's [presburger] is cooper.ML's [tac]: the chained facts are
-   inserted as antecedents, [simp_tac] with [HOL_ss] -- whose [imp_cong]
-   makes each antecedent a contextual rewrite of what follows it --
-   normalises, and the decision procedure runs on what is left.  The
-   simp stage is [bool_ss] here and the procedure intLib's, Omega and
-   then Cooper.  A [presburger] that closes a goal by its facts closes
-   it in the first two stages, which no arithmetic tactic has.
+   inserted as antecedents in their order, [simp_tac] -- whose
+   [imp_cong] makes each antecedent a contextual rewrite of what
+   follows it -- normalises with the method's [add:] rules in its
+   simpset and its [del:] rules out of it, and the decision procedure
+   runs on what is left.  The simp stage is [bool_ss] here and the
+   procedure intLib's, Omega and then Cooper.  A [presburger] that
+   closes a goal by its facts closes it in the first two stages, which
+   no arithmetic tactic has.  The method's parser has no other
+   modifier, so any other argument is a recipe error. *)
+fun presburger_rewrite (RewriteAdd {theorem, ...}) = theorem
+  | presburger_rewrite (RewriteAddBottomUp {theorem, ...}) = theorem
+  | presburger_rewrite (RewriteDelete name) = rewrite_exclusion name
+  | presburger_rewrite argument =
+      raise ERR "presburger_tac"
+        (method_arg_name argument ^
+         " has no counterpart in presburger's add: and del:")
 
-   Isabelle's [arith] is [linarith] and then the Arith_Data tactics,
-   [presburger] among them, which is the order [Arith] keeps:
+fun presburger_tac args =
+  let
+    val facts = List.mapPartial fact_arg args
+    val rewrites =
+      map presburger_rewrite
+        (List.filter (not o Option.isSome o fact_arg) args)
+  in
+    Tactical.THEN
+      (Tactical.MAP_EVERY Tactic.MP_TAC (List.rev facts),
+       Tactical.THEN
+         (simpLib.SIMP_TAC boolSimps.bool_ss rewrites,
+          Tactical.ORELSE (intLib.ARITH_TAC, intLib.COOPER_TAC)))
+  end
+
+(* Isabelle's [arith] is [linarith] and then the Arith_Data tactics,
+   [presburger] among them, which is the order kept here:
    [presburger_L102]'s nine nested [ABS] splits are linarith's and time
-   intLib out. *)
-fun presburger_tac facts =
-  Tactical.THEN
-    (Tactical.MAP_EVERY Tactic.MP_TAC facts,
-     Tactical.THEN
-       (simpLib.SIMP_TAC boolSimps.bool_ss [],
-        Tactical.ORELSE (intLib.ARITH_TAC, intLib.COOPER_TAC)))
+   intLib out.  The method takes chained facts and no modifier. *)
+fun arith_tac args =
+  case List.find (not o Option.isSome o fact_arg) args of
+      SOME argument =>
+        raise ERR "arith_tac"
+          (method_arg_name argument ^ " has no counterpart in arith")
+    | NONE => Tactical.ORELSE (linarith_tac args, presburger_tac args)
 
 fun tactic_for simpset goal Simp args exclusions =
       let
@@ -1804,12 +1828,8 @@ fun tactic_for simpset goal Simp args exclusions =
   | tactic_for _ _ Metis args _ =
       benchMetis.AMBIENT_METIS_TAC (List.mapPartial fact_arg args)
   | tactic_for _ _ Linarith args _ = linarith_tac args
-  | tactic_for _ _ Arith args _ =
-      Tactical.ORELSE
-        (linarith_tac args,
-         presburger_tac (List.mapPartial fact_arg args))
-  | tactic_for _ _ Presburger args _ =
-      presburger_tac (List.mapPartial fact_arg args)
+  | tactic_for _ _ Arith args _ = arith_tac args
+  | tactic_for _ _ Presburger args _ = presburger_tac args
 
 (* The simpset is prepared once for the goal and handed to every
    tactic the recipe composes.  A recipe cannot change what it would
