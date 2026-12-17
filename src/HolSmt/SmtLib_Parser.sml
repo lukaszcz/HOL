@@ -2528,11 +2528,11 @@ local
 
   type collection_constraint = {
     finite: Term.term,
-    declared_set: (Term.term list * Term.term) option
+    declared_set: (surface_sort * Term.term list * Term.term) option
   }
 
   type cvc5_sets = {
-    universes: (Type.hol_type, Term.term) Redblackmap.dict ref,
+    universes: (surface_sort * Term.term) list ref,
     deferred_lambda_guards: bool ref
   }
 
@@ -2952,17 +2952,23 @@ local
       (Term.mk_thy_const {Thy = "bag", Name = "FINITE_BAG",
         Ty = Type.--> (Term.type_of bag_tm, Type.bool)}, bag_tm)
 
+  (* Array and function sorts can have the same HOL type. *)
+  fun same_universe_sort left right =
+    same_sort (surface_sort_type left) (surface_sort_type right) andalso
+    surface_sort_matches
+      {ranked = false, array_alias = false, string_alias = false} left right
+
   (* The leading | cannot occur at the start of a script identifier. *)
-  fun cvc5_set_universe ({universes, ...}: cvc5_sets) element =
-    case Redblackmap.peek (!universes, element) of
-      SOME universe => universe
+  fun cvc5_set_universe ({universes, ...}: cvc5_sets) surface =
+    case List.find (same_universe_sort surface o #1) (!universes) of
+      SOME (_, universe) => universe
     | NONE =>
         let
-          val ty = Type.--> (element, Type.bool)
+          val ty = surface_sort_type surface
           val (name, _) = Term.dest_var (Term.genvar ty)
           val universe = Term.mk_var ("|set_universe" ^ name, ty)
         in
-          universes := Redblackmap.insert (!universes, element, universe);
+          universes := (surface, universe) :: !universes;
           universe
         end
 
@@ -3011,7 +3017,7 @@ local
       in lower end
 
   (* A finite result only needs to be required on finite Set/Bag inputs. *)
-  fun add_typechecked_collection_finiteness mk_finite is_declared_set
+  fun add_typechecked_collection_finiteness mk_finite declared_sort
       collection domain domain_surface state =
     let
       val vars = fresh_binders "collection_arg" [collection] domain
@@ -3026,7 +3032,7 @@ local
         (vars, case guards of [] => result
          | _ => boolSyntax.mk_imp (boolSyntax.list_mk_conj guards, result))
       val constraint = {finite = finite,
-        declared_set = if is_declared_set then SOME (vars, value) else NONE}
+        declared_set = Option.map (fn sort => (sort, vars, value)) declared_sort}
     in
       update_current_typecheck_frame
         (fn frame => {
@@ -3044,7 +3050,7 @@ local
   val add_typechecked_finite_set =
     add_typechecked_collection_finiteness pred_setSyntax.mk_finite
   val add_typechecked_finite_bag =
-    add_typechecked_collection_finiteness finite_bag_term false
+    add_typechecked_collection_finiteness finite_bag_term NONE
 
   fun active_open_set_lambdas ({frames, ...}: typecheck_state) =
     List.exists typecheck_frame_open_set_lambdas frames
@@ -3144,23 +3150,25 @@ local
             snapshot state
           val unbounded_sets = open_set_lambdas orelse scope_open
           val used = Term.FVL assumptions used
-          fun mentioned hypothesis = List.exists
-            (fn var => HOLset.member (used, var)) (Term.free_vars hypothesis)
           val used_universes = List.filter
             (fn (_, universe) => HOLset.member (used, universe))
-            (Redblackmap.listItems (!universes))
-          val mentioned_hypotheses =
-            List.filter mentioned (List.map #finite constraints) @
-            List.map (pred_setSyntax.mk_finite o #2) used_universes
-          fun universe_subsets (element, universe) =
+            (List.rev (!universes))
+          fun universe_subsets (surface, universe) =
             List.mapPartial
-              (fn ({declared_set = SOME (vars, value), ...}
+              (fn ({declared_set = SOME (declared, vars, value), ...}
                      : collection_constraint) =>
-                    if Type.compare (pred_setSyntax.eltype value, element) =
-                       EQUAL then SOME (boolSyntax.list_mk_forall
+                    if same_universe_sort surface declared then
+                      SOME (boolSyntax.list_mk_forall
                          (vars, pred_setSyntax.mk_subset (value, universe)))
                     else NONE
                 | _ => NONE) constraints
+          val subsets = List.concat (List.map universe_subsets used_universes)
+          val used = Term.FVL subsets used
+          fun mentioned hypothesis = List.exists
+            (fn var => HOLset.member (used, var)) (Term.free_vars hypothesis)
+          val mentioned_hypotheses =
+            List.filter mentioned (List.map #finite constraints) @
+            List.map (pred_setSyntax.mk_finite o #2) used_universes
           val lower = lower_set_lambda_guards cvc5_sets unbounded_sets
           val assumptions = List.map lower assumptions
           val assertions = List.map lower assertions
@@ -3196,9 +3204,7 @@ local
             assumptions = assumptions,
             assertions = assertions,
             local_definitions = local_definitions,
-            transfer_hypotheses =
-              transfer_hypotheses @ List.concat (List.map universe_subsets
-                used_universes)
+            transfer_hypotheses = transfer_hypotheses @ subsets
           }
         end
       fun same_payloads (old_frame :: old_rest, new_frame :: new_rest) =
@@ -4377,25 +4383,24 @@ local
                      (Feedback.HOL_ERR holerr) => unresolved holerr
              in
                let
-                 val t =
-                   if #solver context <> SOME "cvc5" then t
-                   else
-                     case (builtin, arg_terms) of
-                       ("set.universe", []) =>
-                         cvc5_set_universe (#cvc5_sets context)
-                           (pred_setSyntax.eltype t)
-                     | ("set.complement", [s]) =>
-                         pred_setSyntax.mk_diff
-                           (cvc5_set_universe (#cvc5_sets context)
-                              (pred_setSyntax.eltype s), s)
-                     | ("set.comprehension", _) =>
-                         (#open_set_lambdas context := true; t)
-                     | _ => t
                  val result_sort = Term.type_of t
                  val result_surface =
                    case sequence_result of
                      SOME surface => surface result_sort
                    | NONE => result_surface_sort result_sort
+                 val t =
+                   if #solver context <> SOME "cvc5" then t
+                   else
+                     case (builtin, arg_terms) of
+                       ("set.universe", []) =>
+                         cvc5_set_universe (#cvc5_sets context) result_surface
+                     | ("set.complement", [s]) =>
+                         pred_setSyntax.mk_diff
+                           (cvc5_set_universe (#cvc5_sets context) result_surface,
+                            s)
+                     | ("set.comprehension", _) =>
+                         (#open_set_lambdas context := true; t)
+                     | _ => t
                in
                  CheckedTerm {term = t, sort = result_sort,
                    surface_sort = result_surface}
@@ -5127,7 +5132,7 @@ local
           val set_tm =
             if name = "set.empty" then pred_setSyntax.mk_empty element
             else if #solver context = SOME "cvc5" then
-              cvc5_set_universe (#cvc5_sets context) element
+              cvc5_set_universe (#cvc5_sets context) expected_surface
             else pred_setSyntax.mk_univ element
         in
           checked_term_with_surface_sort expected_surface set_tm
@@ -6381,7 +6386,7 @@ local
           val {tm, domain, domain_surface, range_surface, ...} = sig_entry
         in
           if cvc5_set_surface range_surface then
-            add_typechecked_finite_set false tm domain domain_surface
+            add_typechecked_finite_set NONE tm domain domain_surface
               command_state
           else if cvc5_bag_surface range_surface then
             add_typechecked_finite_bag tm domain domain_surface command_state
@@ -6487,7 +6492,8 @@ local
               (tydict, tmdict, sigdict) command_state
             val command_state =
               if cvc5_set_surface range_surface then
-                add_typechecked_finite_set true set_tm [] [] command_state
+                add_typechecked_finite_set (SOME range_surface) set_tm [] []
+                  command_state
               else if cvc5_bag_surface range_surface then
                 add_typechecked_finite_bag set_tm [] [] command_state
               else command_state
@@ -6524,8 +6530,8 @@ local
               (tydict, tmdict, sigdict) command_state
             val command_state =
               if cvc5_set_surface range_surface then
-                add_typechecked_finite_set true set_tm domain domain_surface
-                  command_state
+                add_typechecked_finite_set (SOME range_surface) set_tm domain
+                  domain_surface command_state
               else if cvc5_bag_surface range_surface then
                 add_typechecked_finite_bag set_tm domain domain_surface
                   command_state
@@ -6779,7 +6785,7 @@ local
           SOME (cached_logic, index) =>
             if logic = cached_logic then index else rebuild_index logic
         | NONE => rebuild_index logic
-      val cvc5_sets = {universes = ref (Redblackmap.mkDict Type.compare),
+      val cvc5_sets = {universes = ref [],
         deferred_lambda_guards = ref false}
       val (check_sat, discard_retired) = typechecked_query_snapshots cvc5_sets
       val check = typecheck_command dictionary_logic metadata_index cvc5_sets

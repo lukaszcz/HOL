@@ -3536,11 +3536,11 @@ val _ = block (fn () =>
        \(check-sat)",
        1, Sat),
       ("literal need not be in the universe",
-       "(set-logic ALL)\
+       "(set-logic ALL)(declare-const s (Set Int))\
        \(assert (not (set.subset (set.singleton 7)\
        \(as set.universe (Set Int)))))\
        \(check-sat)",
-       1, Sat),
+       3, Sat),
       ("declared function results are in the universe",
        "(set-logic ALL)\
        \(declare-fun f (Int) (Set Bool))\
@@ -3593,6 +3593,27 @@ val _ = block (fn () =>
     val () = if Term.is_var lhs andalso Term.aconv lhs rhs andalso
                 length hypotheses = 1
       then testutils.OK () else die "expected the same relative universe"
+
+    val () = testutils.tprint "cvc5 Set script: distinct surface sorts"
+    val () = case queries
+      "(set-logic HO_ALL)(declare-const a (Array Int Bool))\
+      \(declare-const s (Set (Array Int Bool)))(assert (set.member a s))\
+      \(assert (= (as set.universe (Set (Array Int Bool))) s))\
+      \(assert (= (as set.universe (Set (-> Int Bool)))\
+      \          (as set.empty (Set (-> Int Bool)))))(check-sat)" of
+      [SmtLib_Parser.QueryCheckSat
+        {assertions = [_, array_eq, function_eq], transfer_hypotheses, ...}] =>
+        let
+          val (array_universe, s) = boolSyntax.dest_eq array_eq
+          val (function_universe, _) = boolSyntax.dest_eq function_eq
+          val subsets = List.filter pred_setSyntax.is_subset transfer_hypotheses
+        in
+          if not (Term.aconv array_universe function_universe) andalso
+             ListPair.allEq (Lib.uncurry Term.aconv)
+               (subsets, [pred_setSyntax.mk_subset (s, array_universe)])
+          then testutils.OK () else die "distinct surface sorts share a universe"
+        end
+    | _ => die "expected one check-sat with three assertions"
 
     val () = testutils.tprint "cvc5 Set script: existential comprehension"
     val (hypotheses, assertion) = query
