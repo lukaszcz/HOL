@@ -85,9 +85,16 @@ sig
 
   datatype outcome = SOLVED of Time.time | TIMEOUT | FAILED of string
 
+  (* Why a source result is not among the assigned tactic's solutions.
+     A [Restatement] is an executable goal that restates a fact its
+     Isabelle proof cites (or reads from its simpset): Isabelle fails
+     the same way once that fact is withheld, so the goal measures no
+     automation, and it is out of the limitation count and the parity
+     denominator.  A [TranslationGap] has no executable goal at all. *)
   datatype cause =
       AcceptedGap
     | EngineLimitation
+    | Restatement
     | TranslationGap
     | UnderIteration
 

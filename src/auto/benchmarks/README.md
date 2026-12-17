@@ -58,6 +58,21 @@ root cause.  `benchSetShortfalls` and `benchLibraryShortfalls` hold
 them.  The selftest checks the solved set against these records in both
 directions: an unexpected failure and an unrecorded success both fail.
 
+A *restatement* (cause `Restatement`) is a goal that restates a fact
+its Isabelle proof cites, so it measures no automation: the source
+proof is that one fact, cited or read from the simpset, and Isabelle
+fails the same way once the fact is withheld.  HOL4 withholds the fact
+because it is the goal.  A restatement still runs and is still expected
+not to close, but the report counts it neither as an assigned-tactic
+limitation nor in the measured goals, the denominator the solved count
+is read against, and lists it with its evidence.  The set is pinned by
+identifier in `selftest.sml`, as the translation gaps are; it is
+`list_L6444_stable_sort_key_sort_key`, `list_L8167_list_all_iff`,
+`list_L8642_image_set`, `list_L8660_card_set`,
+`list_L8683_can_select_set_list_ex1`,
+`option_L361_equal_None_code_unfold_1`, `string_L728_anon_L728` and
+`list_L9013_list_all_transfer`.
+
 ## Running
 
 From this directory:

@@ -30,8 +30,7 @@ val translation : benchLib.shortfall list =
 
 val over_budget =
   ["list_L6138_map_sorted_distinct_set_unique",
-   "list_L8999_set_Cons_transfer",
-   "list_L9013_list_all_transfer"]
+   "list_L8999_set_Cons_transfer"]
 
 fun record note id : benchLib.shortfall =
   {id = id, cause = benchLib.EngineLimitation, date = "2026-08-28",
@@ -93,26 +92,19 @@ val over_budget_with_no_residual =
      ^ "one as the other leaves the goal unclosed")
     ["list_L6138_map_sorted_distinct_set_unique"]
 
-(* src/HOL/List.thy:9013,6761 @ f7e02b7e.  [list_all_transfer] is
-   proved [using list.pred_transfer by blast], and [list.pred_transfer]
-   is the [list] BNF's own predicator transfer rule: the two statements
-   are the same one, so the source proof is the citation and nothing
-   else.  [list_L6761] reaches the same place by the other road -- its
-   citation is represented, as [source_strict_sorted_equal_unique], and
-   is the goal word for word, so rule A1 withholds it and the recipe
-   runs without it.  [Uniq_def], the method's other citation, is
-   inlined and carries no fact. *)
+(* src/HOL/List.thy:6761 @ f7e02b7e.  The method's citation is
+   represented, as [source_strict_sorted_equal_unique], and is the goal
+   word for word, so rule A1 withholds it and the recipe runs without
+   it.  [Uniq_def], the method's other citation, is inlined and carries
+   no fact. *)
 val the_only_citation_states_the_goal =
   classified "the only citation states the goal"
-    ("the source method's only fact-bearing citation is the goal's "
-     ^ "own statement -- recorded unrepresented by the name table, or "
-     ^ "represented and withheld by rule A1 -- so the recipe reaches "
-     ^ "the goal with the ambient context and nothing else.  What is "
-     ^ "left is an induction and not a step any classical or simp "
-     ^ "method takes: for [list_L9013] EVERY at two predicates across "
-     ^ "a LIST_REL, and for [list_L6761] that two strictly sorted "
-     ^ "listings of one set are equal")
-    ["list_L9013_list_all_transfer", "list_L6761_anon_L6761"]
+    ("the source method's only fact-bearing citation is represented "
+     ^ "and withheld by rule A1 as the goal's own statement, so the "
+     ^ "recipe reaches the goal with the ambient context and nothing "
+     ^ "else.  What is left is that two strictly sorted listings of "
+     ^ "one set are equal")
+    ["list_L6761_anon_L6761"]
 
 (* src/HOL/List.thy:6669,6770,6847 @ f7e02b7e.  The residual is stated
    on the translated [sorted_key_list_of_set], which is a sort of the
@@ -327,12 +319,7 @@ val characterisation_is_the_goal =
      ^ "of an equation or an equivalence or the unfolding of a "
      ^ "constant the translation introduces, and the assigned tactic "
      ^ "has no second route")
-    ["list_L1921_in_set_conv_nth",
-     "list_L6444_stable_sort_key_sort_key",
-     "list_L8167_list_all_iff",
-     "list_L8642_image_set", "list_L8660_card_set",
-     "list_L8683_can_select_set_list_ex1",
-     "option_L361_equal_None_code_unfold_1", "string_L728_anon_L728"]
+    ["list_L1921_in_set_conv_nth"]
 
 val integer_interval_emptiness =
   classified "integer interval emptiness"
@@ -437,6 +424,52 @@ val sigma_and_times_rule_forms =
      ^ "Sigma, and nothing relates the two spellings")
     ["product_type_L1088_Collect_case_prod_Sigma"]
 
+(* Goals that restate a fact their Isabelle proof cites, or reads
+   from its simpset: the proof is that one fact and nothing else, and
+   Isabelle2025-2 fails the same way once the fact is withheld
+   (checked on 2026-12-16 by running each source method beside the
+   same method with the fact deleted).  HOL4 withholds the fact here
+   because it is the goal, so the goal measures no automation, and it
+   is counted apart from the assigned tactic's limitations and out of
+   the parity denominator. *)
+fun restatement (id, note) : benchLib.shortfall =
+  {id = id, cause = benchLib.Restatement, date = "2026-12-17",
+   note = "the goal restates a fact its Isabelle proof cites, so it " ^
+          "measures no automation: " ^ note}
+
+val restatements =
+  map restatement
+    [("list_L6444_stable_sort_key_sort_key",
+      "unfolding the cited [stable_sort_key_def] leaves exactly the "
+      ^ "cited [sort_key_stable]; without it Isabelle's simp leaves "
+      ^ "that lemma, the residual HOL4 leaves"),
+     ("list_L8167_list_all_iff",
+      "the cited [list.pred_set] is [list_all P x = Ball (set x) P], "
+      ^ "the goal; Isabelle's simp and auto both fail without it"),
+     ("list_L8642_image_set",
+      "the proof is [by simp] through [set_map] [simp] (List.thy:1375), "
+      ^ "the goal reversed; Isabelle's simp fails with [set_map] "
+      ^ "deleted"),
+     ("list_L8660_card_set",
+      "the cited [length_remdups_card_conv] is the goal reversed; "
+      ^ "Isabelle's simp fails without it"),
+     ("list_L8683_can_select_set_list_ex1",
+      "the cited [list_ex1_iff] is the definition of [list_ex1], the "
+      ^ "goal reversed; without it Isabelle's simp leaves the residual "
+      ^ "HOL4 leaves"),
+     ("option_L361_equal_None_code_unfold_1",
+      "the cited [is_none_def] is [is_none x = (x = None)], the goal "
+      ^ "once [equal] is inlined; without it Isabelle's auto leaves "
+      ^ "[is_none x ==> x = None], the residual HOL4 leaves"),
+     ("string_L728_anon_L728",
+      "the proof is [by simp] through [Literal'_def] [simp] "
+      ^ "(String.thy:712), the goal reversed; Isabelle's simp fails "
+      ^ "with it deleted"),
+     ("list_L9013_list_all_transfer",
+      "the cited [list.pred_transfer] is the same transfer rule; "
+      ^ "Isabelle's blast fails without it, and HOL4's search spends "
+      ^ "the budget")]
+
 val execution : benchLib.shortfall list =
   prefix_from_its_indices @
   transpose_column_lengths @
@@ -457,6 +490,7 @@ val execution : benchLib.shortfall list =
   reflexivity_from_an_order_premise @
   numeral_against_Suc @
   characterisation_is_the_goal @
+  restatements @
   integer_interval_emptiness @
   rotation_by_iteration @
   definitional_unfolding_stops_short @

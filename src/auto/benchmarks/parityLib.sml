@@ -163,11 +163,13 @@ fun cost_row (name, times, work) =
   end
 
 fun primary_row
-      ({name, size, slice, gated, ...} : measured_family) =
+      ({name, size, slice, gated, shortfalls, ...} : measured_family) =
   let
     fun number value = Int.toString value
+    val restated = count_cause benchLib.Restatement shortfalls
   in
-    "| " ^ name ^ " | " ^ number size ^ " | " ^
+    "| " ^ name ^ " | " ^ number size ^ " | " ^ number restated ^
+    " | " ^ number (size - restated) ^ " | " ^
     number (solved gated) ^ " | " ^ number slice ^ " |\n"
   end
 
@@ -176,13 +178,14 @@ fun accounting_row
   let
     val accepted = count_cause benchLib.AcceptedGap shortfalls
     val engine = count_cause benchLib.EngineLimitation shortfalls
+    val restated = count_cause benchLib.Restatement shortfalls
     val translation = count_cause benchLib.TranslationGap shortfalls
     val under = count_cause benchLib.UnderIteration shortfalls
     fun number value = Int.toString value
   in
     "| " ^ name ^ " | " ^ number accepted ^ " | " ^
-    number engine ^ " | " ^ number translation ^ " | " ^
-    number under ^ " |\n"
+    number engine ^ " | " ^ number restated ^ " | " ^
+    number translation ^ " | " ^ number under ^ " |\n"
   end
 
 fun observation_row (name, (auto, blast, aesop)) =
@@ -279,6 +282,40 @@ fun unrepresented_section () =
      else map (fn text => "- `" ^ text ^ "`\n") absent @ ["\n"])
   end
 
+(* A goal that restates a fact its Isabelle proof cites measures no
+   automation in either system: the proof is that one fact, and
+   Isabelle fails the same way without it.  The records name the fact
+   and the evidence; the report lists them, since they leave the
+   limitation count and the parity denominator. *)
+fun restatement_section rows =
+  let
+    val restated =
+      List.concat
+        (map
+          (fn ({shortfalls, ...} : measured_family) =>
+            List.filter
+              (fn ({cause, ...} : benchLib.shortfall) =>
+                cause = benchLib.Restatement)
+              shortfalls)
+          rows)
+  in
+    ["## Restatements\n\n",
+     "A **restatement** is an executable goal that restates a fact its ",
+     "Isabelle proof cites, so it measures no automation: the source ",
+     "proof is that one fact, read from the method's citations or its ",
+     "simpset, and Isabelle fails the same way once the fact is ",
+     "withheld. HOL4 withholds the fact because it is the goal. These ",
+     "goals still run and are still expected not to close, but they ",
+     "are counted neither as assigned-tactic limitations nor in the ",
+     "measured goals the solved count is read against.\n\n"] @
+    (if null restated then ["No goal is a restatement.\n\n"]
+     else
+       map
+         (fn ({id, note, ...} : benchLib.shortfall) =>
+           "- `" ^ id ^ "`: " ^ note ^ "\n")
+         restated @ ["\n"])
+  end
+
 fun withheld_section () =
   let
     val dropped = List.concat (map dropped_citations families)
@@ -317,6 +354,7 @@ fun render () =
     val accepted = number (total_cause benchLib.AcceptedGap rows)
     val limitations =
       number (total_cause benchLib.EngineLimitation rows)
+    val restated = total_cause benchLib.Restatement rows
     val unavailable =
       number (total_cause benchLib.TranslationGap rows)
     val unaccounted =
@@ -404,6 +442,10 @@ fun render () =
       "that starts succeeding without its record being updated.\n\n",
       "## Results from the assigned tactics\n\n",
       "**Executable goals** is the number of runnable HOL4 statements. ",
+      "**Restatements** are executable goals that restate a fact their ",
+      "Isabelle proof cites (see the section below). **Measured goals** ",
+      "is executable goals less restatements, and is the denominator ",
+      "the solved count is read against. ",
       "**Solved by assigned tactic** counts statements proved by the ",
       "HOL4 counterpart selected for their Isabelle method, with the ",
       "ambient context described above. ",
@@ -417,13 +459,15 @@ fun render () =
       "and product types.\n",
       "- **Linarith** contains linear arithmetic over natural numbers, ",
       "integers, real numbers, and rational numbers.\n\n",
-      "| Family | Executable goals | Solved by assigned tactic | ",
-      "Routine selftest goals |\n",
-      "|---|---:|---:|---:|\n"] @
+      "| Family | Executable goals | Restatements | Measured goals | ",
+      "Solved by assigned tactic | Routine selftest goals |\n",
+      "|---|---:|---:|---:|---:|---:|\n"] @
      map primary_row rows @
-     ["| **Total** | **", executable, "** | **", assigned_solved,
-      "** | **", routine, "** |\n\n",
-      "## Cost of the solutions\n\n",
+     ["| **Total** | **", executable, "** | **", number restated,
+      "** | **", number (total_size rows - restated), "** | **",
+      assigned_solved, "** | **", routine, "** |\n\n"] @
+     restatement_section rows @
+     ["## Cost of the solutions\n\n",
       "A solve at 28 seconds is not the same result as a solve in ",
       "milliseconds, and the count above cannot tell them apart. The ",
       "columns below split the solved goals by elapsed time and report ",
@@ -456,6 +500,9 @@ fun render () =
       "a dated record naming its root cause, in ",
       "`benchmarks/benchSetShortfalls.sml` or ",
       "`benchmarks/benchLibraryShortfalls.sml`.\n",
+      "- **Restatements** are the executable goals listed above, which ",
+      "restate a fact their Isabelle proof cites. They are not ",
+      "limitations and are not in the measured goals.\n",
       "- **Unavailable translations** are source results that could not ",
       "be represented faithfully as HOL4 goals. They are not included ",
       "in the executable-goal count.\n",
@@ -463,15 +510,16 @@ fun render () =
       "neither executable nor documented as unavailable. This number ",
       "must remain zero.\n\n",
       "| Family | Accepted scope exclusions | Assigned-tactic ",
-      "limitations | Unavailable translations | Unaccounted source ",
-      "results |\n",
-      "|---|---:|---:|---:|---:|\n"] @
+      "limitations | Restatements | Unavailable translations | ",
+      "Unaccounted source results |\n",
+      "|---|---:|---:|---:|---:|---:|\n"] @
      map accounting_row rows @
      ["| **Total** | **", accepted, "** | **", limitations,
-      "** | **", unavailable, "** | **", unaccounted, "** |\n\n",
+      "** | **", number restated, "** | **", unavailable, "** | **",
+      unaccounted, "** |\n\n",
       "For every family, executable goals equal assigned-tactic ",
       "solutions plus accepted scope exclusions plus assigned-tactic ",
-      "limitations.\n\n",
+      "limitations plus restatements.\n\n",
       "## Goals another tactic would have closed\n\n",
       "The exhaustive run also tries general-purpose HOL4 tactics on ",
       "every goal whose recipe does not already use them: `AESOP_TAC` ",

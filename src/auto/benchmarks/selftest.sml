@@ -4048,15 +4048,24 @@ val all_shortfalls =
    result out of the measurement, so the set is pinned by identifier
    rather than counted: declaring a new one is a failing test until it
    is signed here.  That such a record carries no executable goal is
-   [benchLib.validate_corpus]'s check, not this one. *)
+   [benchLib.validate_corpus]'s check, not this one.  A [Restatement]
+   takes a goal out of the parity denominator, so it is pinned the same
+   way: each was signed by the owner on 2026-12-17 against Isabelle's
+   own failure once the restated fact is withheld. *)
 val translation_gaps =
   ["list_L8259_anon_L8259", "list_L8273_anon_L8273"]
 
-fun translation_gap_ids shortfalls =
+val restatements =
+  ["list_L6444_stable_sort_key_sort_key", "list_L8167_list_all_iff",
+   "list_L8642_image_set", "list_L8660_card_set",
+   "list_L8683_can_select_set_list_ex1",
+   "option_L361_equal_None_code_unfold_1", "string_L728_anon_L728",
+   "list_L9013_list_all_transfer"]
+
+fun cause_ids cause shortfalls =
   map (#id : benchLib.shortfall -> string)
     (List.filter
-      (fn ({cause, ...} : benchLib.shortfall) =>
-        cause = benchLib.TranslationGap)
+      (fn ({cause = item, ...} : benchLib.shortfall) => item = cause)
       shortfalls)
 
 fun same_identifiers left right =
@@ -4073,8 +4082,11 @@ val _ =
     ("every shortfall record names a cause, a date and a reason",
      fn () =>
        count_cause benchLib.UnderIteration all_shortfalls = 0 andalso
-       same_identifiers (translation_gap_ids all_shortfalls)
+       same_identifiers
+         (cause_ids benchLib.TranslationGap all_shortfalls)
          translation_gaps andalso
+       same_identifiers (cause_ids benchLib.Restatement all_shortfalls)
+         restatements andalso
        List.all dated_and_explained all_shortfalls)
 
 val _ =

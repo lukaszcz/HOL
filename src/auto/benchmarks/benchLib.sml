@@ -74,6 +74,7 @@ datatype outcome = SOLVED of Time.time | TIMEOUT | FAILED of string
 datatype cause =
     AcceptedGap
   | EngineLimitation
+  | Restatement
   | TranslationGap
   | UnderIteration
 
@@ -170,6 +171,7 @@ fun recipe_has_tactic wanted = recipe_uses (equal wanted)
 
 fun cause_name AcceptedGap = "accepted-gap"
   | cause_name EngineLimitation = "engine-limitation"
+  | cause_name Restatement = "restatement"
   | cause_name TranslationGap = "translation-gap"
   | cause_name UnderIteration = "under-iteration"
 
