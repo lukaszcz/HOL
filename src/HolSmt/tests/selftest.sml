@@ -361,6 +361,10 @@ in
       [thm_CVCp]),
 
     (* propositional logic *)
+    (``(p \/ q \/ p) /\ (~q \/ r) /\ (~p \/ s) ==> s \/ r``,
+      [thm_CVCp_all, thm_Z3p]),
+    (``((a \/ b) \/ p) /\ (~(a \/ b) \/ q) ==> q \/ p``,
+      [thm_CVCp_all, thm_Z3p]),
     (``!w:word16. w && 0xFFF8w = word_lsl (word_lsr w 3) 3``,
       [thm_CVCp_all]),
     (``!w:word16. word_1comp w = 0w ==> w = -1w``,
@@ -1735,6 +1739,8 @@ in
     (``x:word5 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word6 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word7 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``!x y:word7. x + y = (x ?? y) + ((x && y) << 1)``,
+      [thm_CVCp_all, thm_Z3p]),
     (``x:word8 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word12 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word16 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),

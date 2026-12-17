@@ -209,6 +209,7 @@ local
       (* Conversion schemas are distinct from closed Boolean word laws.
          Both endpoints are bounded BEFORE any realized operands are inserted.
          The typed source key retains literals and alias roles. *)
+      datatype conversion = Field | Bit | Atom
       fun conversion_law kind source make =
         let
           val _ = refresh ()
@@ -221,19 +222,28 @@ local
               andalso binder_free term end
           val _ = bounded source orelse
             raise ERR "fp_field_law" "unbounded conversion schema"
-          val key = Option.map (fn id=>(kind,id)) (law_key source)
+          val tag = case kind of Field => 0 | Bit => 1 | Atom => 2
+          val key = Option.map (fn id=>(tag,id)) (law_key source)
           val cached = case key of NONE => NONE
             | SOME id => Redblackmap.peek (!field_laws,id)
           fun validate law =
             let
+              (* Bit blasting can introduce finite Cartesian product
+                 abstractions. Require the same tree bound and the typed
+                 index's full binder admission before retaining such a law.
+                 Field laws still require binder-free instantiation. *)
+              val result = Thm.concl law
               val _ = List.null (Thm.hyp law) andalso
-                bounded (Thm.concl law) orelse
+                (bounded result orelse
+                 (kind <> Field andalso
+                  Option.isSome (#raw_size admission 8192 result) andalso
+                  Option.isSome ((!word_index) result))) orelse
                 raise ERR "fp_field_law" "not a bounded closed conversion"
               val _ = Library.check_oracle_tags "Z3_ProofReplay"
                 "fp-field-law" law
             in SmtSkeletonProve.nodewise_exact_left source law end
         in case cached of SOME law =>
-            validate law
+            SmtSkeletonProve.nodewise_exact_left source law
           | NONE => let
               val law = validate (make ())
               val _ = refresh ()
@@ -243,9 +253,9 @@ local
                   field_laws:=Redblackmap.insert (!field_laws,id,law)) else ()
             in law end
         end
-      val field_law=conversion_law 0
-      val bit_law=conversion_law 1
-      val atomic_law=conversion_law 2
+      val field_law=conversion_law Field
+      val bit_law=conversion_law Bit
+      val atomic_law=conversion_law Atom
       fun representation value =
         (refresh ();
          case (!word_index) value of NONE=>NONE
@@ -8428,6 +8438,10 @@ local
       | SemanticProofLocalLookup =>
           (* E1(a): finite checked-state lookup and instantiation is complete. *)
           state_inst_cached_thm state target
+    fun cached_or derive target =
+      (state, profile ("th_lemma[" ^ name ^ "](" ^ cache_rung ^ ")(cache)")
+         cached target)
+      handle Feedback.HOL_ERR _ => derive target
     fun checked_general target =
       let
         fun word_data term =
@@ -8753,12 +8767,16 @@ local
                (List.map Thm.concl thms) t) ()
            handle Feedback.HOL_ERR _ => old_shared target
                 | Conv.UNCHANGED => old_shared target)
-        fun general () =
+        fun derive target =
           case skeleton_general_attempt state target of
             SmtSkeletonDispatch.Proved result =>
               (state, skeleton_general_success result)
           | SmtSkeletonDispatch.Declined =>
               th_lemma_implementation (state, target)
+        (* Shared-word replay owns its schema caches. Only the general
+           prover populates the theorem net, whose lookup needs a separate
+           unfolded-tree admission. Consult it when entering that prover. *)
+        fun general () = cached_or derive target
       in
         if name <> "bv" then general ()
         else
@@ -8816,13 +8834,7 @@ local
             | Unknown => general ()
           end
       end
-    fun general () =
-      ((state,
-        profile ("th_lemma[" ^ name ^ "](" ^ cache_rung ^ ")(cache)")
-          cached t')
-      handle Feedback.HOL_ERR _ =>
-        (* do actual work to derive the theorem *)
-        checked_general t')
+    fun general () = checked_general t'
     val (state, thm) =
       if has_proforma then
         let
