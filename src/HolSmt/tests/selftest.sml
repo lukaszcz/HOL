@@ -1741,6 +1741,9 @@ in
     (``x:word7 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``!x y:word7. x + y = (x ?? y) + ((x && y) << 1)``,
       [thm_CVCp_all, thm_Z3p]),
+    (* Both unsigned comparisons use the same sum and carry chain. *)
+    (``!x y:bool[9]. (x + y <+ x) <=> (x + y <+ y)``,
+      [thm_CVCp_all, thm_Z3p]),
     (``x:word8 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word12 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word16 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
@@ -2338,7 +2341,7 @@ in
     (``smtfp_lt (x : (4,3) smtfp) y ==> ~smtfp_lt y x``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_lt (x : (4,3) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
-      [thm_CVCp]),
+      [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_CVCp]),
     (* The binary32 comparison needs the large word-circuit path even
        though both FP operands are variables. *)

@@ -102,6 +102,7 @@ local
     hole : int -> Type.hol_type -> Term.term,
     bitblast : SmtBitBlastProve.context,
     schema_builder : SmtReplaySchemaBuilder.context,
+    fits_word_dag : Term.term -> bool,
     word_law : Term.term -> (unit -> Thm.thm) -> Thm.thm,
     field_law : Term.term -> (unit -> Thm.thm) -> Thm.thm,
     atomic_law : Term.term -> (unit -> Thm.thm) -> Thm.thm,
@@ -352,6 +353,8 @@ local
       atoms=atoms,booleans=booleans,hole=hole,word_law=word_law,
       field_law=field_law,atomic_law=atomic_law,bit_law=bit_law,
       bitblast=bitblast,schema_builder=schema_builder,
+      fits_word_dag=SmtResource.new_dag_fits
+        SmtResource.max_skeleton_replay_dag_nodes,
       node_id=(fn term => (refresh (); (!word_index) term)),
       representation=representation,known_generation=known_generation,
       remember=remember,generation=generation,refresh=refresh} end
@@ -8781,13 +8784,12 @@ local
         if name <> "bv" then general ()
         else
           let
-            val maximum = SmtResource.max_skeleton_replay_dag_nodes
             fun binder_limit error =
               SmtResource.is_limit error andalso
               Feedback.top_function_of error = "term_children"
             datatype admission = Fits | Oversized | BinderLimit | Unknown
             val admitted =
-              (if SmtResource.dag_nodes_up_to maximum target <= maximum
+              (if #fits_word_dag (#fp_context state) target
                then Fits else Oversized)
               handle Feedback.HOL_ERR error =>
                 if binder_limit error then BinderLimit else Unknown

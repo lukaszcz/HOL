@@ -7295,7 +7295,15 @@ local
                  " shape=" ^ shape 8 template)
             | _ => ()
           val _ = SmtResource.check_limit "bv_poly_norm" 256 template_nodes
-          fun prove_template () =
+          (* The graph already knows the word operations. Expose the
+             additional Boolean gates directly before trying the full
+             word simplifier at every node of the schema. *)
+          fun expand term =
+            xor_conversion term
+            handle Conv.UNCHANGED =>
+              (Conv.REWR_CONV wordsTheory.word_compare_def term
+               handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
+          fun simplify () =
             SmtWordGraph.prove_with_node_conversion
               (simpLib.SIMP_CONV
                 (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
@@ -7304,6 +7312,12 @@ local
               raise ERR "bv_poly_norm" "word-constructor schema is not valid"
                  | HolSatLib.SAT_satisfiable _ =>
               raise ERR "bv_poly_norm" "word-constructor schema is not valid"
+          fun prove_template () =
+            SmtWordGraph.prove_with_node_conversion expand template
+            handle Feedback.HOL_ERR _ => simplify ()
+                 | Conv.UNCHANGED => simplify ()
+                 | HolSatLib.SAT_cex _ => simplify ()
+                 | HolSatLib.SAT_satisfiable _ => simplify ()
           val template_theorem = case laws of
               NONE => prove_template ()
             | SOME (_,cache) => SmtSkeletonProve.cached_sat_proof
@@ -15462,6 +15476,20 @@ local
         raise ERR "resolution" "Boolean graph endpoint mismatch"
     in law end) ()
 
+  (* A successful implication of the full target ends the search. There
+     is no later branch to reuse it, so do not index the premise circuit
+     or its opaque operands for publication in the local attempt cache. *)
+  fun complete_implication target theorem =
+    let
+      val source = Thm.concl theorem
+      val law = semantic_tseitin_law source target
+        handle HolSatLib.SAT_satisfiable _ => raise ERR "resolution"
+          "abstract Boolean implication is not valid"
+      val _ = Library.check_oracle_tags "CPC_ProofReplay" "resolution" law
+      val exact = SmtSkeletonProve.exact_conclusion
+        (boolSyntax.mk_imp (source,target)) law
+    in resolution_profile "tseitin/apply" (Thm.MP exact) theorem end
+
   val demorgan_law = Library.specialised_law boolTheory.DE_MORGAN_THM
 
   (* A clause gives a contradiction under the complements of its
@@ -17851,7 +17879,7 @@ local
                in speculative strengthening attempts.  Ordinary Boolean
                decline leaves the existing theory-aware routes available. *)
             (resolution_profile "complete/raw"
-               (semantic_tseitin_atom target) complete_source
+               (complete_implication target) complete_source
              handle HolSatLib.SAT_cex _ => fallback ()
                   | Conv.UNCHANGED => fallback ()
                   | Feedback.HOL_ERR _ => fallback ())
@@ -22608,9 +22636,7 @@ local
                 | SOME literals =>
                     let
                       val source = SmtCircuitSat.balanced_conjunction prems
-                      val law = semantic_tseitin_law
-                        (Thm.concl source) (#term target)
-                      val theorem = Thm.MP law source
+                      val theorem = complete_implication (#term target) source
                     in SOME (clause_result
                       "complete original-premise Boolean implication"
                       (SmtClause.from_literals literals theorem)) end
