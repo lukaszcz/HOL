@@ -5545,6 +5545,29 @@ local
   fun replay_aci_norm args = replay_aci_norm_admitted
     (SmtDatatypeProve.default_admission ()) args
 
+  (* Bound the input tree, DAG and word widths before expanding bits.
+     A decline leaves the original checked procedure available. *)
+  fun try_word_proof name prove fallback target =
+    let
+      fun checked tm =
+        let
+          val admission = SmtWordGraph.new_type_admission ()
+          fun admit t = SmtWordGraph.admit_primitive_type admission
+            (Term.type_of t)
+          val _ = SmtResource.check_nodes name
+            (SmtResource.dag_nodes_up_to_with_inspector admit)
+            SmtResource.max_skeleton_replay_dag_nodes tm
+        in profile name prove tm end
+      val result = Library.optional_fastpath name target checked target
+        handle Feedback.HOL_ERR _ => NONE
+             | Conv.UNCHANGED => NONE
+             | HolSatLib.SAT_cex _ => NONE
+             | HolSatLib.SAT_satisfiable _ => NONE
+    in case result of SOME th => th | NONE => fallback target end
+
+  val blast_word_rewrite = try_word_proof "CPC(rung:word/blast_rewrite)"
+    Library.replay_BBLAST_PROVE
+
   fun replay_bv_word_rewrite name args =
     let
       fun natural term = Arbint.toNat (intSyntax.int_of_term term)
@@ -5628,7 +5651,9 @@ local
       val open_operands = List.filter
         (Library.exists_shared_subterm Term.is_var) operands
     in
-      schematic prove open_operands target
+      if wordsSyntax.is_word_concat (boolSyntax.rhs target) then
+        schematic (blast_word_rewrite prove) open_operands target
+      else schematic prove open_operands target
     end
 
   fun zero_word_like word = wordsSyntax.mk_word
@@ -5919,6 +5944,11 @@ local
   (* |- word_msb (if c then y >> t else y) <=> word_msb y *)
   val asr_stage_msb = Library.specialised_law HolSmtTheory.WORD_ASR_STAGE_MSB
 
+  (* Projection checks wiring and bitwise gates over already blasted
+     operands. It treats purified arithmetic operands as opaque words
+     with bit selectors. Only ArithmeticCircuit rebuilds their circuits. *)
+  datatype circuit_mode = Projection | ArithmeticCircuit
+
   (* |- x * y = w, |- (h >< l) x = w, |- smt_bvudiv x y = w,
      |- word_mod x y = w, |- x + y = w, |- -x = w and |- x <<~ b = w
      (>>>~, >>~) for cvc5's bit-blasted multiplication, extraction,
@@ -5936,9 +5966,14 @@ local
      The kernel's SPEC, INST and BETA_CONV walk the whole term they
      substitute into, so operands and circuits enter only through INST of
      small schemas over variables and through MK_COMB. *)
-  fun word_circuit_equation target =
+  fun word_circuit_equation mode target =
     let
-      val (left, right) = boolSyntax.dest_eq target
+      (* The evidence for a word comparison is a conjunction of bit
+         comparisons. Other steps equate two words with the same bits. *)
+      val (lhs, rhs) = boolSyntax.dest_eq target
+      val comparison = boolSyntax.is_eq lhs
+      val (left, right) = if comparison then boolSyntax.dest_eq lhs
+                          else (lhs, rhs)
       val width = Arbnum.toInt (wordsSyntax.size_of left)
       val word_type = Term.type_of left
       val dimension_type = wordsSyntax.dim_of left
@@ -5997,6 +6032,31 @@ local
       val cond_clauses = Drule.SPEC_ALL boolTheory.COND_CLAUSES
       val xor_gates = HolSmtTheory.BSUM_BCARRY_XOR
       val singletons = HolSmtTheory.WORD_SINGLETON_INDEX
+      (* bitwise_equation lists bits from high to low with a final T.
+         CPC lists them from low to high. Reverse over fresh variables,
+         then check the actual bit equalities against the certificate. *)
+      fun ascending_bit_test tested bits =
+        let
+          val variables =
+            List.tabulate (width, fn _ => Term.genvar Type.bool)
+          val descending = boolSyntax.list_mk_conj
+            (List.rev (boolSyntax.T :: variables))
+          val ascending = boolSyntax.list_mk_conj variables
+          val reordered = Drule.IMP_ANTISYM_RULE
+            (Thm.DISCH descending (Drule.LIST_CONJ (List.drop (List.rev
+               (Drule.CONJUNCTS (Thm.ASSUME descending)), 1))))
+            (Thm.DISCH ascending (Drule.LIST_CONJ (List.rev
+               (boolTheory.TRUTH :: Drule.CONJUNCTS
+                  (Thm.ASSUME ascending)))))
+          val reordered = Thm.INST (ListPair.map (fn (variable, atom) =>
+              {redex = variable, residue = atom})
+            (List.rev variables, boolSyntax.strip_conj
+               (boolSyntax.rhs (Thm.concl tested)))) reordered
+        in
+          Thm.TRANS (Thm.TRANS tested reordered)
+            (SmtSkeletonProve.nodewise_equality
+               (boolSyntax.rhs (Thm.concl reordered)) bits)
+        end
       (* Schemas over variables x, y (operands) and a, p (an adder stage's
          sum so far and partial product):
            product   |- x * y = ((0w + P_0) + P_1) + ... + P_(n-1),
@@ -6297,8 +6357,8 @@ local
          names it, one theorem per bit of word: the bits of a
          concatenation of singletons if b then 1w else 0w and of a literal
          (all bits constant), an extraction's bits of its operand, the
-         circuit of a product, a division, a sum, a negation or a shift
-         at the target's width, a bitwise word's
+         circuit (in ArithmeticCircuit mode) of a product, a division,
+         a sum, a negation or a shift at the target's width, a bitwise word's
          gates over its operands' bits, and word_bit i w for any other
          word w.  These match cvc5's bits only where they are w's
          selectors (mk_bbterm's name for such a word): w a variable or a
@@ -6334,26 +6394,28 @@ local
           Vector.fromList [Thm.INST
             [{redex = singleton_variable,
               residue = #1 (boolSyntax.dest_cond word)}] singleton_index]
-        else if wordsSyntax.is_word_mul word then product_bits word
-        else if wordsSyntax.is_word_add word then sum_bits word
-        else if wordsSyntax.is_word_2comp word then negation_bits word
-        else if is_shift word then shift_bits word
         else if wordsSyntax.is_word_extract word then extract_bits word
         else if wordsSyntax.is_word_literal word then literal_bits word
         else if wordsSyntax.is_word_and word then bitwise_bits And_gate word
         else if wordsSyntax.is_word_or word then bitwise_bits Or_gate word
         else if wordsSyntax.is_word_xor word then bitwise_bits Xor_gate word
         else if wordsSyntax.is_word_1comp word then bitwise_bits Not_gate word
-        else
-          let
-            val (word_width, bound) = word_bounds word
-            val variable = Term.genvar (Term.type_of word)
-            val rule = Drule.ISPEC variable wordsTheory.word_bit
-            val theta = [{redex = variable, residue = word}]
-          in
-            Vector.tabulate (word_width, fn i => Thm.INST theta
-              (Thm.MP (Thm.SPEC (numeral i) rule) (bound i)))
-          end
+        else if mode = Projection then selector_bits word
+        else if wordsSyntax.is_word_mul word then product_bits word
+        else if wordsSyntax.is_word_add word then sum_bits word
+        else if wordsSyntax.is_word_2comp word then negation_bits word
+        else if is_shift word then shift_bits word
+        else selector_bits word
+      and selector_bits word =
+        let
+          val (word_width, bound) = word_bounds word
+          val variable = Term.genvar (Term.type_of word)
+          val rule = Drule.ISPEC variable wordsTheory.word_bit
+          val theta = [{redex = variable, residue = word}]
+        in
+          Vector.tabulate (word_width, fn i => Thm.INST theta
+            (Thm.MP (Thm.SPEC (numeral i) rule) (bound i)))
+        end
       (* |- (v && w) ' i = v_i /\ w_i, and so on for ||, ?? and ~ through
          kind's conjunct of WORD_BITWISE_INDEX over variables v and w, from
          the operands' bits v_i and w_i. *)
@@ -6870,24 +6932,7 @@ local
              reordered over variables p_i, instantiated with its conjuncts
              and checked against Z node by node. *)
           val tested = zero_bitwise y y_bits
-          val variables =
-            List.tabulate (width, fn _ => Term.genvar Type.bool)
-          val descending = boolSyntax.list_mk_conj
-            (List.rev (boolSyntax.T :: variables))
-          val ascending = boolSyntax.list_mk_conj variables
-          val reordered = Drule.IMP_ANTISYM_RULE
-            (Thm.DISCH descending (Drule.LIST_CONJ (List.drop (List.rev
-               (Drule.CONJUNCTS (Thm.ASSUME descending)), 1))))
-            (Thm.DISCH ascending (Drule.LIST_CONJ (List.rev
-               (boolTheory.TRUTH :: Drule.CONJUNCTS
-                  (Thm.ASSUME ascending)))))
-          val reordered = Thm.INST (ListPair.map (fn (variable, atom) =>
-              {redex = variable, residue = atom})
-            (List.rev variables, boolSyntax.strip_conj
-               (boolSyntax.rhs (Thm.concl tested)))) reordered
-          val is_zero = Thm.TRANS (Thm.TRANS tested reordered)
-            (SmtSkeletonProve.nodewise_equality
-               (boolSyntax.rhs (Thm.concl reordered)) zero_test)
+          val is_zero = ascending_bit_test tested zero_test
           val operands = [{redex = x_var, residue = x}, divisor]
           val conditions =
             Drule.ISPECL [x_var, y_var] HolSmtTheory.WORD_DIVMOD_INDEX
@@ -6922,7 +6967,7 @@ local
       val right_bits = project right
       (* A bit-blasted division's first bit tests the divisor for zero. *)
       val left_bits =
-        if is_division left then
+        if mode = ArithmeticCircuit andalso is_division left then
           let
             val first = boolSyntax.rhs (Thm.concl (Vector.sub (right_bits, 0)))
           in
@@ -6937,11 +6982,14 @@ local
       fun reflexive k tail = if k = width then tail
         else reflexive (k + 1) (Thm.CONJ (Thm.REFL
           (boolSyntax.rhs (Thm.concl (Vector.sub (right_bits, k))))) tail)
-      val circuits = reflexive 0 boolTheory.TRUTH
     in
-      Thm.EQ_MP (Thm.SYM blasted) (Thm.EQ_MP
-        (SmtSkeletonProve.nodewise_equality (Thm.concl circuits)
-          (boolSyntax.rhs (Thm.concl blasted))) circuits)
+      if comparison then ascending_bit_test blasted rhs
+      else
+        let val circuits = reflexive 0 boolTheory.TRUTH in
+          Thm.EQ_MP (Thm.SYM blasted) (Thm.EQ_MP
+            (SmtSkeletonProve.nodewise_equality (Thm.concl circuits)
+              (boolSyntax.rhs (Thm.concl blasted))) circuits)
+        end
     end
 
   datatype bv_poly_norm_rungs = Whole_ladder | Operand_schematic_rungs
@@ -7870,7 +7918,7 @@ local
         in
           if is_shape left andalso is_right right then
             profile "CPC(rung:word/poly_norm_word_circuit)"
-              word_circuit_equation target
+              (word_circuit_equation ArithmeticCircuit) target
           else raise ERR "bv_poly_norm" "not a word circuit of this shape"
         end
       fun schematic_circuit () =
@@ -8007,6 +8055,28 @@ local
     | (name, SmtWordGraph.Refuted) =>
         raise ERR "bv_poly_norm" (name ^ " refuted the target")
 
+  fun is_word_projection word =
+    wordsSyntax.is_word_concat word orelse wordsSyntax.is_word_extract word
+    orelse wordsSyntax.is_word_and word orelse wordsSyntax.is_word_or word
+    orelse wordsSyntax.is_word_xor word orelse wordsSyntax.is_word_1comp word
+
+  (* mk_bbterm may already have recovered the exact word. Otherwise
+     check the projected bits of the two operands against one another
+     or against the certificate's explicit bit comparisons. *)
+  fun replay_bv_bitblast_step args =
+    let
+      val target = expect_one_arg "bv_bitblast_step" args
+      val (left, right) = boolSyntax.dest_eq target
+      fun fallback tm = replay_bv_poly_norm [tm]
+    in
+      Thm.ALPHA left right
+      handle Feedback.HOL_ERR _ =>
+        if boolSyntax.is_eq left orelse is_word_projection left then
+          try_word_proof "CPC(rung:word/project_bits)"
+            (word_circuit_equation Projection) fallback target
+        else fallback target
+    end
+
   fun replay_bv_bitwise_slicing args =
     let
       val target = expect_one_arg "bv-bitwise-slicing" args
@@ -8025,25 +8095,15 @@ local
         if not (wordsSyntax.is_word_type (Term.type_of term)) then term
         else if wordsSyntax.is_n2w term andalso
                 numSyntax.is_numeral (Term.rand term) then term
-        else
-          let
-            val (head, operands) = boolSyntax.strip_comb term
-            val allowed =
-              case Lib.total Term.dest_thy_const head of
-                SOME {Thy = "words", Name, ...} =>
-                  List.exists (fn name => name = Name)
-                    ["word_and", "word_or", "word_xor", "word_1comp",
-                     "word_concat", "word_extract"]
-              | _ => false
-          in
-            if allowed then
-              Term.list_mk_comb (head, List.map abstract operands)
-            else atom term
-          end
+        else if is_word_projection term then
+          let val (head, operands) = boolSyntax.strip_comb term
+          in Term.list_mk_comb (head, List.map abstract operands) end
+        else atom term
       (* Slicing is independent of the arithmetic producing each operand.
          Keep that arithmetic schematic rather than expanding its bit circuit. *)
       val schematic = boolSyntax.mk_eq (abstract left, abstract right)
-      val theorem = replay_bv_poly_norm [schematic]
+      val theorem = blast_word_rewrite
+        (fn tm => replay_bv_poly_norm [tm]) schematic
       val substitutions = List.map
         (fn (term, variable) => {redex = variable, residue = term})
         (Redblackmap.listItems (!atoms))
@@ -8560,12 +8620,16 @@ local
     in derive premise end
 
   (* The laws are stated over p and q; replay instantiates both at once. *)
-  val equivalence_clause_laws =
+  val binary_clause_laws =
     (Term.mk_var ("p", Type.bool), Term.mk_var ("q", Type.bool),
      [("cnf_equiv_neg1", HolSmtTheory.cnf_equiv_neg1),
       ("cnf_equiv_neg2", HolSmtTheory.cnf_equiv_neg2),
       ("cnf_equiv_pos1", HolSmtTheory.cnf_equiv_pos1),
-      ("cnf_equiv_pos2", HolSmtTheory.cnf_equiv_pos2)])
+      ("cnf_equiv_pos2", HolSmtTheory.cnf_equiv_pos2),
+      ("cnf_xor_neg1", HolSmtTheory.cnf_xor_neg1),
+      ("cnf_xor_neg2", HolSmtTheory.cnf_xor_neg2),
+      ("cnf_xor_pos1", HolSmtTheory.cnf_xor_pos1),
+      ("cnf_xor_pos2", HolSmtTheory.cnf_xor_pos2)])
 
   (* The kernel comparison preserves physical DAG sharing and uses an
      operation-local identity memo.  Reuse it rather than retain a second
@@ -9572,10 +9636,13 @@ local
       fun equality tm = boolSyntax.dest_eq tm
       fun neg tm = boolSyntax.mk_neg tm
       fun xor tm =
-        let
-          val (f, right) = Term.dest_comb tm
-          val (_, left) = Term.dest_comb f
-        in (left, right) end
+        case boolSyntax.strip_comb tm of
+          (head, [left, right]) =>
+            if Term.same_const head
+                (Term.prim_mk_const {Thy = "HolSmt", Name = "xor"})
+            then (left, right)
+            else raise ERR name "expected XOR"
+        | _ => raise ERR name "expected binary XOR"
       fun ite tm = boolSyntax.dest_cond tm
       val literals =
         case (name, args) of
@@ -9634,55 +9701,18 @@ local
             let val (_, then_term, else_term) = ite if_term
             in [if_term, neg then_term, neg else_term] end
         | _ => raise ERR name "unsupported CPC CNF rule argument shape"
-      fun schematic_equivalence_clause () =
-        case args of
-          [equality] =>
-            let
-              val (left, right) = boolSyntax.dest_eq equality
-              val (left_variable, right_variable, laws) =
-                equivalence_clause_laws
-              val law = case List.find (fn (rule, _) => rule = name) laws of
-                  SOME (_, law) => law
-                | NONE => raise ERR name "not an equivalence CNF rule"
-            in
-              observed_inst
-                [{redex = left_variable, residue = left},
-                 {redex = right_variable, residue = right}] law
-            end
-        | _ => raise ERR name "expected one equality argument"
-      fun schematic_xor_clause () =
-        case args of
-          [x] =>
-            let
-              val (left, right) = xor x
-              val (head, _) = boolSyntax.strip_comb x
-              val left_variable = Term.genvar Type.bool
-              val right_variable = Term.genvar Type.bool
-              val generic_xor = Term.list_mk_comb
-                (head, [left_variable, right_variable])
-              val clause =
-                case name of
-                  "cnf_xor_pos1" => mk_disj_terms
-                    [boolSyntax.mk_neg generic_xor,
-                     left_variable, right_variable]
-                | "cnf_xor_pos2" => mk_disj_terms
-                    [boolSyntax.mk_neg generic_xor,
-                     boolSyntax.mk_neg left_variable,
-                     boolSyntax.mk_neg right_variable]
-                | "cnf_xor_neg1" => mk_disj_terms
-                    [generic_xor, boolSyntax.mk_neg left_variable,
-                     right_variable]
-                | "cnf_xor_neg2" => mk_disj_terms
-                    [generic_xor, left_variable,
-                     boolSyntax.mk_neg right_variable]
-                | _ => raise ERR name "not an XOR CNF rule"
-              val law = xor_tautology clause
-            in
-              observed_inst
-                [{redex = left_variable, residue = left},
-                 {redex = right_variable, residue = right}] law
-            end
-        | _ => raise ERR name "expected one XOR argument"
+      fun binary_clause dest =
+        let
+          val (left, right) = dest (List.hd args)
+          val (p, q, laws) = binary_clause_laws
+          val law = case List.find (fn (rule, _) => rule = name) laws of
+              SOME (_, law) => law
+            | NONE => raise ERR name "unknown binary CNF rule"
+        in
+          (* SmtClause already retains and checks the literal occurrences. *)
+          Thm.INST
+            [{redex = p, residue = left}, {redex = q, residue = right}] law
+        end
       fun schematic_tree_clause destructor constructor aggregate negated =
         let
           fun build term instances =
@@ -9718,9 +9748,9 @@ local
         schematic_tree_clause boolSyntax.dest_disj boolSyntax.mk_disj
           (List.hd args) false
       else if String.isPrefix "cnf_equiv_" name then
-        schematic_equivalence_clause ()
+        binary_clause equality
       else if String.isPrefix "cnf_xor_" name then
-        schematic_xor_clause ()
+        binary_clause xor
       else
         let
           (* cnf_ite_* and cnf_implies_*: the clause is built from the
@@ -23540,7 +23570,11 @@ local
                  | _ => opaque theorem
                end
            | HBvPolyNorm =>
-               let val theorem = replay_bv_poly_norm args in
+               let val theorem =
+                 if #name rule = "bv_bitblast_step" then
+                   replay_bv_bitblast_step args
+                 else replay_bv_poly_norm args
+               in
                  case located_args of
                    [target] => located_result
                      "bv_poly_norm exact target" theorem target

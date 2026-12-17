@@ -280,11 +280,29 @@ struct
       val (_, reversed) = projections (List.length sources) sources
         (SmtReplayRuleObservation.ASSUME root) []
       val schema_premises = List.rev reversed
+      (* Intermediate resolvents can contain several copies of the next
+         pivot. With an explicit destination we can factor those copies
+         before resolving and still check the final occurrence list.
+         Preserve multiplicity when it determines the inferred result. *)
+      fun factor pivot (clause as Clause {literals, index, ...}) =
+        if not (Option.isSome destination) then clause
+        else
+          let
+            val bucket = Option.getOpt (Redblackmap.peek (index, hash 6 pivot),
+                                        [])
+          in
+            case List.filter (fn (lit, _) => same lit pivot) bucket of
+              _ :: _ :: _ =>
+                let val rest = List.filter (fn lit => not (same lit pivot))
+                      literals
+                in Option.getOpt (align (pivot :: rest) clause, clause) end
+            | _ => clause
+          end
       val result = case schema_premises of
           [] => raise ERR "resolve_chain" "empty premise list"
         | first :: rest => List.foldl
             (fn ((next, pivot), accumulated) =>
-              resolve_or_weaken pivot accumulated next)
+              resolve_or_weaken pivot (factor pivot accumulated) next)
             first (ListPair.zip (rest, signed_pivots))
       val aligned = case destination of
           NONE => SOME result

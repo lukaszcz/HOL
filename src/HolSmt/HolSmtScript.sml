@@ -3461,7 +3461,7 @@ Proof
   tautLib.TAUT_TAC
 QED
 
-(* cvc5 CNF equivalence clauses (CPC_ProofReplay) *)
+(* cvc5 CNF equivalence and XOR clauses (CPC_ProofReplay) *)
 Theorem cnf_equiv_neg1:
   p \/ q \/ (p <=> q)
 Proof
@@ -3484,6 +3484,30 @@ Theorem cnf_equiv_pos2:
   p \/ ~q \/ ~(p <=> q)
 Proof
   tautLib.TAUT_TAC
+QED
+
+Theorem cnf_xor_neg1:
+  xor p q \/ ~p \/ q
+Proof
+  REWRITE_TAC [xor_def] >> tautLib.TAUT_TAC
+QED
+
+Theorem cnf_xor_neg2:
+  xor p q \/ p \/ ~q
+Proof
+  REWRITE_TAC [xor_def] >> tautLib.TAUT_TAC
+QED
+
+Theorem cnf_xor_pos1:
+  ~xor p q \/ p \/ q
+Proof
+  REWRITE_TAC [xor_def] >> tautLib.TAUT_TAC
+QED
+
+Theorem cnf_xor_pos2:
+  ~xor p q \/ ~p \/ ~q
+Proof
+  REWRITE_TAC [xor_def] >> tautLib.TAUT_TAC
 QED
 
 Theorem NEGATED_IMPLICATION_ANTECEDENT:
