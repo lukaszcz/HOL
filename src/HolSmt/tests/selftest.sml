@@ -3473,6 +3473,12 @@ val _ = block (fn () =>
        \(assert (= cs (set.complement (set.singleton 7))))\
        \(assert (not (set.member 8 cs)))(check-sat)",
        0, "unsat"),
+      ("complements of different element sorts",
+       "(set-logic ALL)(declare-const a (Set Int))\
+       \(declare-const b (Set Real))\
+       \(assert (and (= a (set.complement a)) (= b (set.complement b))))\
+       \(check-sat)",
+       0, "unsat"),
       ("other element sorts stay finite",
        "(set-logic ALL)(declare-const cs (Set Int))\
        \(declare-const bs (Set Bool))(declare-const rs (Set Real))\

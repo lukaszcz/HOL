@@ -3031,8 +3031,13 @@ local
         let
           val infinite =
             if Term.is_comb tm then
-              let val (rator, rand) = Term.dest_comb tm
-              in (visit rator orelse visit rand) orelse construction tm end
+              let
+                val (rator, rand) = Term.dest_comb tm
+                val rator_infinite = visit rator
+                val rand_infinite = visit rand
+              in
+                rator_infinite orelse rand_infinite orelse construction tm
+              end
             else if Term.is_abs tm then visit (Term.body tm)
             else construction tm
         in
