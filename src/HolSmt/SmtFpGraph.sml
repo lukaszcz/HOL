@@ -67,12 +67,17 @@ struct
       Option.isSome (registered_name supported_producers term)
     end
 
-  fun semantic_fp_producer term =
-    is_fp_type (Term.type_of term) andalso
-    (case head_name term of
-       SOME ("smtfloat", _) => true
-     | SOME ("bool", "COND") => true
-     | _ => false)
+  (* An injected native value is an opaque input, just like a variable
+     or a Skolem term. Its fields come from the usual representation law. *)
+  fun opaque_head term =
+    case head_name term of
+      SOME ("smtfloat", "smtfp_intro") => true
+    | SOME ("smtfloat", _) => false
+    | SOME ("bool", "COND") => false
+    | _ => true
+
+  fun is_fp_input term =
+    is_fp_type (Term.type_of term) andalso opaque_head term
 
   fun bits_fields term =
     case boolSyntax.strip_comb term of
@@ -199,8 +204,10 @@ struct
         (if Term.is_abs node then
            #admit_abstraction admission "fp-graph-stage1" node
          else ignore (#intern admission (Term.type_of node));
-         if semantic_fp_producer node andalso
-            not (supported_producer node) then unsupported := true else ())
+         if is_fp_type (Term.type_of node) andalso
+            not (opaque_head node orelse supported_producer node) then
+           unsupported := true
+         else ())
       val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
         SmtResource.max_bv_replay_term_nodes term
       (* A scan truncated at the DAG cap means more tree nodes than the

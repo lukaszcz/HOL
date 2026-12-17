@@ -2327,10 +2327,16 @@ in
     (``(smtfp_to_ubv RTZ
          (smtfp_bits 0w 4w 8w : (4,3) smtfp) : word4) = 3w``,
       [thm_Z3p_v4]),
-    (* Z3 lowers this symbolic FP relation
-       to a packed word plus its coherent Boolean bit allocation. *)
+    (* Comparison-only CPC proofs can omit the operands of private FP
+       components and need not contain any classification predicates. *)
     (``smtfp_lt (x : (4,3) smtfp) y ==> ~smtfp_lt y x``,
-      [thm_Z3p_v4]),
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_lt (x : (4,3) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
+      [thm_CVCp]),
+    (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_CVCp]),
+    (* The binary32 comparison needs the large word-circuit path even
+       though both FP operands are variables. *)
+    (``smtfp_lt (x : (23,8) smtfp) y ==> ~smtfp_lt y x``, [thm_CVCp]),
     (``!x : (4,3) smtfp. ~smtfp_lt x x``,
       [thm_Z3p_v4, thm_CVCp]),
 
@@ -2346,7 +2352,14 @@ in
        transfer kit and then replays over the SMT FloatingPoint sort.  This
        is the evidence for the support record's checked-replay claim. *)
     (``float_less_than (x : (4,3) binary_ieee$float) y ==>
-       ~float_less_than y x``, [thm_Z3p_v4]),
+       ~float_less_than y x``, [thm_Z3p_v4, thm_CVCp]),
+
+    (* Native symbolic rounding modes are translated to conditionals.
+       Subtracting equal finite values may change the sign of zero. *)
+    (``!m n x y : (3,3) binary_ieee$float.
+         float_is_finite x /\ float_is_finite y /\ float_equal x y ==>
+         float_equal (SND (float_sub m x y)) (SND (float_sub n x y))``,
+      [thm_Z3p_v4, thm_CVCp]),
 
     (* Each proved expansion/transfer family reaches a checked
        solver verdict through the public native-float preprocessing path. *)

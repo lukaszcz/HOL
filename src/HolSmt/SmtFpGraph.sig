@@ -9,6 +9,9 @@ sig
     {value : term, sign : term, exponent : term, fraction : term,
      representation : thm}
 
+  (* Opaque FP operands, including native values injected by smtfp_intro. *)
+  val is_fp_input : term -> bool
+
   (* The representation theorem states that value is smtfp_bits of the three
      fields.  Selected constants have concrete fields; NaN uses sign zero and
      all-ones exponent/fraction as one checked representative of the abstract

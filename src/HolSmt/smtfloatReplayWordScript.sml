@@ -16,6 +16,15 @@ Definition smtfp_cvc_rounding_bits_def:
      else 16w : 5 word)
 End
 
+Theorem smtfp_cvc_rounding_compare:
+  !m n. (m = n) <=>
+    (1w = word_compare (smtfp_cvc_rounding_bits m)
+                       (smtfp_cvc_rounding_bits n))
+Proof
+  Cases >> Cases >> simp [smtfp_cvc_rounding_bits_def, word_compare_def] >>
+  wordsLib.WORD_DECIDE_TAC
+QED
+
 Definition smtfp_word_jam_def:
   smtfp_word_jam (w : 'a word) d =
     let q = w >>> d in

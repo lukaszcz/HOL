@@ -4192,6 +4192,11 @@ local
                       (Thm.MK_COMB (Thm.REFL head,source))
                   in SmtSkeletonProve.anchor_left term
                     (Thm.MK_COMB (operator_proof,Thm.REFL index)) end
+                (* Native rounding modes transfer to conditionals. Expose
+                   their branches before reducing equality on constructors. *)
+                fun conditional_mode term =
+                  boolSyntax.is_cond term andalso
+                  Term.type_of term = Term.type_of mode
                 fun scalar term =
                   (scalar_visits := !scalar_visits + 1;
                    if !scalar_visits mod 1000 = 0 then
@@ -4202,6 +4207,14 @@ local
                        in Portable.pointer_eq (left,right) end) then
                     Drule.EQT_INTRO
                       (Thm.REFL (boolSyntax.lhs term))
+                  else if boolSyntax.is_eq term andalso
+                          conditional_mode (boolSyntax.lhs term) then
+                    Conv.THENC
+                      (Conv.RATOR_CONV (Conv.REWR_CONV boolTheory.COND_RAND),
+                       Conv.REWR_CONV boolTheory.COND_RATOR) term
+                  else if boolSyntax.is_eq term andalso
+                          conditional_mode (boolSyntax.rhs term) then
+                    Conv.REWR_CONV boolTheory.COND_RAND term
                   else if boolSyntax.is_cond term andalso
                       (let val (_,yes,no)=boolSyntax.dest_cond term
                        in Portable.pointer_eq (yes,no) end) then
