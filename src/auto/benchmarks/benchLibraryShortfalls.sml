@@ -188,19 +188,30 @@ val the_codomain_the_source_predicate_has_not =
     ["list_L3919_bij_betw_nth"]
 
 
+(* src/HOL/List.thy:5409 @ f7e02b7e. *)
+val the_cited_facts_have_no_counterpart : benchLib.shortfall list =
+  [{id = "list_L5409_nths_drop", cause = benchLib.EngineLimitation,
+    date = "2026-12-17",
+    note =
+      "the cited facts have no counterpart: the method's simp facts " ^
+      "[drop_eq_nths] and [nths_nths] are unrepresented in the name " ^
+      "table, its [intro: arg_cong2 [where f=nths, OF refl]] is " ^
+      "engine-native, and its [simp flip: atLeastLessThan_iff] deletes " ^
+      "the ambient [atLeastLessThan_iff] row while the reversed rule " ^
+      "is unrepresented too, so the recipe is the ambient context less " ^
+      "that row"}]
+
 val the_cited_characterisation_has_no_counterpart =
   classified "the cited characterisation has no counterpart"
     ("every fact the source method names is one the name table "
      ^ "records as unrepresented, so the recipe reaches the goal with "
-     ^ "the ambient context and nothing else: [nths_drop] cites "
-     ^ "[drop_eq_nths], [nths_nths] and [atLeastLessThan_iff], and "
-     ^ "the two lex goals cite [lexn_conv], which characterises "
+     ^ "the ambient context and nothing else: the two lex goals cite "
+     ^ "[lexn_conv], which characterises "
      ^ "Isabelle's length-indexed [lexn] by a common prefix and a "
      ^ "related pair after it -- a constant HOL4 does not have, and "
      ^ "a reading of [LLEX] that [LLEX_EL_THM] states at an index "
      ^ "instead")
-    ["list_L5409_nths_drop", "list_L7247_lex_conv",
-     "list_L7321_lex_append_rightI"]
+    ["list_L7247_lex_conv", "list_L7321_lex_append_rightI"]
 
 val a_set_relation_stated_by_its_graph =
   classified "a set relation stated by its graph"
@@ -263,18 +274,20 @@ val fold_against_a_set_aggregate =
     ["list_L3381_anon_L3381", "list_L3385_anon_L3385"]
 
 (* src/HOL/List.thy:6053 @ f7e02b7e. *)
-val the_order_split_the_citation_supplies : benchLib.shortfall list =
+val reflexivity_from_an_order_premise : benchLib.shortfall list =
   [{id = "list_L6053_sorted_iff_nth_mono",
     cause = benchLib.EngineLimitation, date = "2026-12-17",
     note =
-      "claset transport loop: the cited [nat_less_le] is supplied as " ^
-      "LT_LE, and rewriting the claset's rule statements with it " ^
-      "cycles against the seed NOT_ZERO_AUTO ([0 < m] to [m <> 0] and " ^
-      "back) until the normalisation limit aborts the whole AUTO_TAC " ^
-      "call; Isabelle rewrites no rule statements.  Past that, the " ^
-      "case [left = right] needs [le x x] from the WeakLinearOrder " ^
-      "premise, which no claset rule supplies where Isabelle has " ^
-      "[order_refl [iff]]"}]
+      "reflexivity from an order premise: with the cited [nat_less_le] " ^
+      "supplied as LT_LE, AUTO_TAC stops at the normalisation limit; " ^
+      "with the seed NOT_ZERO_AUTO deleted it returns instead, leaving " ^
+      "[left <= right, right <= LENGTH xs, right <> LENGTH xs, " ^
+      "!l r. l <= r /\\ l <> r ==> ... ==> le xs[l] xs[r], " ^
+      "WeakLinearOrder le |- le xs[left] xs[right]], whose case " ^
+      "[left = right] is [le x x].  Supplying [WeakLinearOrder R ==> " ^
+      "R x x] as an introduction closes the goal in 0.2s with the " ^
+      "seed or without it.  Isabelle's claset has [order_refl [iff]]; " ^
+      "no HOL4 claset rule takes an order premise to reflexivity"}]
 
 val numeral_against_Suc =
   classified "numeral against Suc"
@@ -435,12 +448,13 @@ val execution : benchLib.shortfall list =
   a_composed_predicate_at_a_function_argument @
   indexing_through_list_constructors @
   the_codomain_the_source_predicate_has_not @
+  the_cited_facts_have_no_counterpart @
   the_cited_characterisation_has_no_counterpart @
   a_set_relation_stated_by_its_graph @
   an_injectivity_premise_no_ambient_fact_reaches @
   a_point_free_law_stated_applied @
   fold_against_a_set_aggregate @
-  the_order_split_the_citation_supplies @
+  reflexivity_from_an_order_premise @
   numeral_against_Suc @
   characterisation_is_the_goal @
   integer_interval_emptiness @

@@ -8090,7 +8090,7 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/Set.thy:886 @ f7e02b7e: image_eqI, declared [intro].
+(* src/HOL/Set.thy:886 @ f7e02b7e: image_eqI, declared [simp, intro].
    pred_set's IMAGE_IN is Isabelle's imageI, which fixes the element
    to the image of its witness; image_eqI leaves an equation between
    them for the search, which is what an instance of its witness

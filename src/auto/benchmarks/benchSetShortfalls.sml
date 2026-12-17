@@ -22,16 +22,21 @@ fun record note id : benchLib.shortfall =
 fun classified classification note ids =
   map (record (classification ^ ": " ^ note)) ids
 
-(* src/HOL/Set.thy:994 @ f7e02b7e. *)
-val translated_fact_unfolded : benchLib.shortfall list =
+(* src/HOL/Set.thy:994 @ f7e02b7e.  The gap is the ambient context's,
+   not the engine's; the record carries the one class an executable
+   goal's record can, [TranslationGap] being reserved for a source
+   result with no HOL4 goal at all. *)
+val identity_law_not_ambient : benchLib.shortfall list =
   [{id = "set_L994_image_add_0", cause = benchLib.EngineLimitation,
     date = "2026-12-17",
     note =
-      "monoid identity: [source_add_image] now unfolds to the image of " ^
-      "the monoid's operation at its identity, and the residual is " ^
-      "[x IN set ==> #e * x IN set] and its converse; Isabelle's " ^
-      "[comm_monoid_add] simpset has [add_0] and the translation's " ^
-      "AbelianMonoid record carries no ambient identity law"}]
+      "identity law not ambient: [source_add_image] unfolds to the " ^
+      "image of the monoid's operation at its identity, and the " ^
+      "residual is [x IN set ==> #e * x IN set] and its converse.  " ^
+      "Isabelle's simpset has [add_0] [simp] for every " ^
+      "[comm_monoid_add], and the ambient context has no counterpart " ^
+      "of it for the translation's AbelianMonoid record: a gap in " ^
+      "the translated context, not in the engine"}]
 
 val disjnt =
   classified "disjnt"
@@ -91,22 +96,25 @@ val definite_description_reading =
     ["set_L1847_is_singleton_the_elem"]
 
 (* src/HOL/Set.thy:1607 @ f7e02b7e. *)
-val witness_the_method_supplies : benchLib.shortfall list =
+val safe_image_introduction : benchLib.shortfall list =
   [{id = "set_L1607_Pow_insert", cause = benchLib.EngineLimitation,
     date = "2026-12-17",
     note =
-      "safe image introduction: the cited [image_eqI] instance is " ^
-      "supplied, but the seed's [iff] IN_IMAGE_AUTO yields a safe " ^
-      "existential introduction on image membership that fires before " ^
-      "it and leaves a witness no unification reaches, and the Blast " ^
-      "pipeline's base-simpset pass expands the image the rule needs; " ^
-      "Isabelle declares image_eqI [intro] and imageE [elim!] only"}]
+      "safe image introduction: the search exceeds the budget with the " ^
+      "cited [image_eqI] instance supplied.  Measured 2026-12-16 by " ^
+      "subgoal decomposition: the seed's [iff] IN_IMAGE_AUTO gives a " ^
+      "safe existential introduction on image membership that fires " ^
+      "before the supplied rule and leaves a witness no unification " ^
+      "reaches, and with that introduction half removed each " ^
+      "direction closes in at most 33ms.  Isabelle declares " ^
+      "[image_eqI] [simp, intro] (Set.thy:886) and [imageE] [elim!], " ^
+      "and [image_iff] is not [iff]"}]
 
 val entries : benchLib.shortfall list =
-  translated_fact_unfolded @
+  identity_law_not_ambient @
   disjnt @
   definite_description_specified @
   definite_description_reading @
-  witness_the_method_supplies
+  safe_image_introduction
 
 end
