@@ -178,6 +178,47 @@ val _ = (tprint "native converse detection reuses RHS subtree inventories";
          if converse_index_fixture () then OK ()
          else die "converse detection exhausted an indexed binding budget");
 
+(* One cache serves a simpset rebuilt around the rewrites it last
+   indexed: here a fragment holding the converse is added, filtered out
+   again, and kept while an older fragment is filtered out instead.
+   Each binding suspends the converse exactly when the simpset it is
+   given holds it. *)
+val _ =
+  check
+    ("converse detection follows a rebuilt simpset",
+     fn () =>
+       let
+         val converse = listTheory.APPEND_ASSOC
+         val rule = GSYM converse
+         fun is_converse theorem =
+           aconv (concl (SPEC_ALL theorem)) (concl (SPEC_ALL converse))
+         val older = boolTheory.AND_CLAUSES
+         val base =
+           simpLib.++ (pureSimps.pure_ss, simpLib.rewrites [older])
+         val added = simpLib.++ (base, simpLib.rewrites [converse])
+         val dropped =
+           simpLib.filter_rewrites (not o is_converse o #2) added
+         val older_dropped =
+           simpLib.filter_rewrites
+             (fn (_, theorem) =>
+               not (aconv (concl theorem) (concl older)))
+             added
+         val cache = clasimpLib.make_supplied_converse_cache ()
+         fun suspended ss =
+           map (#2 o simpLib.source_rewrite)
+             (clasimpLib.supplied_converse_suspended
+               (cache (fn () => ()) ss
+                 (clasimpLib.prepare_supplied_rules ss [rule])))
+         fun holds_converse ss =
+           case suspended ss of
+               [theorem] => is_converse theorem
+             | _ => false
+       in
+         null (suspended base) andalso holds_converse added andalso
+         null (suspended dropped) andalso holds_converse older_dropped
+         andalso holds_converse added
+       end)
+
 end
 
 (* Prepared inputs retain tactic controls without turning them into rules. *)

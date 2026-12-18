@@ -1007,19 +1007,55 @@ val no_converse_rewriters : converse_rewriter HOLset.set =
 (* Net.match conservatively indexes the same first-order patterns as
    REWR_CONV. Keep the type for the converse walk's compatibility check
    and share the matcher for each origin. Force it only after charging. *)
-fun rewrite_pattern_index sources = List.foldl
-  (fn (source,index) =>
-    let
-      val theorem = Drule.SPEC_ALL (#2 (simpLib.source_rewrite source))
-      val left = boolSyntax.lhs
-        (#2 (boolSyntax.strip_imp_only (concl theorem)))
-      val rewrite =
-        if HOLset.isEmpty (hypset theorem) andalso
-           boolSyntax.is_eq (concl theorem) then
-          SOME (Susp.delay (fn () => Conv.REWR_CONV theorem))
-        else NONE
-    in Net.insert (left,((source,rewrite),type_of left)) index end)
-  Net.empty sources
+fun pattern_key source =
+  let
+    val theorem = Drule.SPEC_ALL (#2 (simpLib.source_rewrite source))
+  in
+    (theorem, boolSyntax.lhs (#2 (boolSyntax.strip_imp_only (concl theorem))))
+  end
+
+fun enter_pattern (source,index) =
+  let
+    val (theorem,left) = pattern_key source
+    val rewrite =
+      if HOLset.isEmpty (hypset theorem) andalso
+         boolSyntax.is_eq (concl theorem) then
+        SOME (Susp.delay (fn () => Conv.REWR_CONV theorem))
+      else NONE
+  in Net.insert (left,((source,rewrite),type_of left)) index end
+
+fun remove_pattern (source,index) =
+  Net.delete
+    (#2 (pattern_key source),
+     fn ((indexed,_),_) => simpLib.same_rewrite_source (indexed,source))
+    index
+
+fun rewrite_pattern_index sources = List.foldl enter_pattern Net.empty sources
+
+(* The index of [sources], given the index of [previous].  A simpset
+   rebuilt for one invocation -- a fragment a directive adds, a rewrite
+   a filter drops -- keeps most of its rewrites, and the ones it keeps
+   are the older ones, which end the list.  The tail the two lists share
+   stays indexed: what comes before it in [previous] is removed and what
+   comes before it in [sources] entered, and indexing every rewrite
+   again is the expense this avoids. *)
+fun updated_pattern_index previous index sources =
+  let
+    val (n,m) = (length sources,length previous)
+    val width = Int.min (n,m)
+    (* Pairs aligned at the end; the shared tail is the run of equal
+       pairs that closes the zip. *)
+    val shared = ListPair.foldl
+      (fn (left,right,run) =>
+        if simpLib.same_rewrite_source (left,right) then run + 1 else 0)
+      0 (List.drop (sources,n - width),List.drop (previous,m - width))
+  in
+    if shared = 0 then rewrite_pattern_index sources
+    else
+      List.foldl enter_pattern
+        (List.foldl remove_pattern index (List.take (previous,m - shared)))
+        (List.take (sources,n - shared))
+  end
 
 fun table_source_index entries =
   List.foldl
@@ -1455,8 +1491,11 @@ datatype supplied_converse_binding = SuppliedConverseBinding of
    suspended : simpLib.rewrite_source list,charge : unit -> unit,
    normalization : int,derived : int,memoized : int}
 
+(* [index] names the patterns, which depend on the rewrites alone;
+   [generation] names the simpset, whose other parts a suspension
+   keeps. *)
 type converse_inventory =
-  {simpset : simpLib.simpset,generation : int,
+  {simpset : simpLib.simpset,generation : int,index : int,
    positions : abstraction_position HOLset.set,
    patterns : rewrite_pattern_index}
 
@@ -1466,18 +1505,38 @@ fun make_supplied_converse_cache () =
     val generation = ref 0
     val memo = ref ([] : supplied_view_memo list)
     val masked = ref ([] : (int * source_set * simpLib.simpset) list)
+    (* The last index built and the rewrites it indexes, which the
+       next simpset's index starts from. *)
+    val last_index = ref (NONE :
+      (simpLib.rewrite_source list * int * rewrite_pattern_index) option)
+    fun index_of ss =
+      let
+        val handles = simpLib.rewrite_source_handles ss
+        val positions =
+          positions_of_sources (#1 (simpLib.rewrite_sources ss []))
+        val (index,patterns) =
+          case !last_index of
+              SOME (previous,index,patterns) =>
+                if Portable.pointer_eq (previous,handles) then
+                  (index,patterns)
+                else
+                  (generation := !generation + 1;
+                   (!generation,
+                    updated_pattern_index previous patterns handles))
+            | NONE =>
+                (generation := !generation + 1;
+                 (!generation,rewrite_pattern_index handles))
+        val _ = last_index := SOME (handles,index,patterns)
+      in (index,positions,patterns) end
     fun inventory ss =
       case List.find (fn (data : converse_inventory) =>
         Portable.pointer_eq (#simpset data,ss)) (!inventories) of
           SOME data => data
         | NONE =>
             let
-              val patterns = rewrite_pattern_index
-                (simpLib.rewrite_source_handles ss)
-              val positions = positions_of_sources
-                (#1 (simpLib.rewrite_sources ss []))
+              val (index,positions,patterns) = index_of ss
               val _ = generation := !generation + 1
-              val data = {simpset=ss,generation= !generation,
+              val data = {simpset=ss,generation= !generation,index=index,
                           patterns=patterns,positions=positions}
               val kept = List.take
                 (!inventories,Int.min (7,length (!inventories)))
@@ -1511,7 +1570,7 @@ fun make_supplied_converse_cache () =
         fun detect (data : converse_inventory) (theorem,sources) =
           let
             fun matches (entry : supplied_view_memo) =
-              #generation entry = #generation data andalso
+              #generation entry = #index data andalso
               Portable.pointer_eq (#theorem entry,theorem) andalso
               HOLset.equal (#positions entry,initial_positions) andalso
               ListPair.allEq compatible_supplied_source
@@ -1529,7 +1588,7 @@ fun make_supplied_converse_cache () =
                     val suspended = HOLset.listItems (converse_sources charge
                       (#patterns data) sources)
                     val entry =
-                      {generation= #generation data,theorem=theorem,
+                      {generation= #index data,theorem=theorem,
                        positions=initial_positions,
                        sources=map simpLib.source_rewrite sources,entries=NONE,
                        converses=SOME (suspended,!charged-start)}
