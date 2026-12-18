@@ -3496,14 +3496,17 @@ local
             thy_const_named "pred_set" set_names tm orelse
             thy_const_named "bool" ["IN"] tm
           fun is_native_bag_const tm = thy_const_named "bag" bag_names tm
-          val sequences = (#sequence_emission state) () andalso
-            (subterm_types (fn ty => is_native_sequence_type ty orelse
-               Option.isSome (seq_reglan_element ty)) orelse
-             List.exists (fn tm =>
-               let val head = head_of tm in
-                 is_native_sequence_const head andalso
-                 not (has_recursive_list_signature (type_of head))
-               end) all_subterms)
+          (* RegEx always emits a Seq sort, even when no list operation
+             selects the native encoding for ordinary HOL lists. *)
+          val sequences =
+            ((#sequence_emission state) () andalso
+             (subterm_types is_native_sequence_type orelse
+              List.exists (fn tm =>
+                let val head = head_of tm in
+                  is_native_sequence_const head andalso
+                  not (has_recursive_list_signature (type_of head))
+                end) all_subterms)) orelse
+            emitted_types (type_contains (Option.isSome o seq_reglan_element))
           (* Finite-set hypotheses select cvc5's native Set sort and are
              removed before this scan. Backend selection is a Set feature. *)
           val sets = (#has_set_terms state) () orelse

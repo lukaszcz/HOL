@@ -5181,6 +5181,17 @@ local
             apply_z3_name (loc_of term_ast) "const" (SOME expected) [arg]
           else as_const_array_or_set expected arg
         end
+      fun ascribe checked (expected, expected_surface) =
+        if checked_sort checked = expected andalso
+           surface_sort_matches
+             {ranked = z3, array_alias = false, string_alias = false}
+             expected_surface (checked_surface_sort checked) then
+          checked_term_with_surface_sort expected_surface
+            (checked_term checked)
+        else
+          type_error "typecheck_term" context (loc_of term_ast)
+            (SOME expected) (SOME (checked_sort checked))
+            "qualified identifier sort ascription mismatch"
       fun apply_head loc head args =
         case node_of head of
           TermIdentifier name =>
@@ -5228,23 +5239,8 @@ local
               in
                 result
               end
-      fun ascribe term sort =
-        let
-          val checked = check term
-          val (expected, expected_surface) =
-            typecheck_sort_and_surface context tydict sort
-        in
-          if checked_sort checked = expected andalso
-             surface_sort_matches
-               {ranked = z3, array_alias = false, string_alias = false}
-               expected_surface (checked_surface_sort checked) then
-            checked_term_with_surface_sort expected_surface
-              (checked_term checked)
-          else
-            type_error "typecheck_term" context (loc_of term_ast)
-              (SOME expected) (SOME (checked_sort checked))
-              "qualified identifier sort ascription mismatch"
-        end
+      fun ascribe_term term sort =
+        ascribe (check term) (typecheck_sort_and_surface context tydict sort)
     in
       case node_of term_ast of
         TermIdentifier "seq.empty" =>
@@ -5308,6 +5304,20 @@ local
       | TermApply (_, []) =>
           type_error "typecheck_term" context (loc_of term_ast) NONE NONE
             "function application requires at least one argument"
+      | TermApply (head as Located
+          {node = TermAscribed (identifier, sort), ...}, args) =>
+          if z3 then apply_head (loc_of term_ast) head args
+          else
+            (* A qualified identifier constrains the result of the
+               application. A higher-order head may instead carry its
+               own map sort. *)
+            let val expected = typecheck_sort_and_surface context tydict sort
+            in
+              case #2 expected of
+                MapSort _ => apply_head (loc_of term_ast) head args
+              | _ => ascribe (apply_head (loc_of term_ast) identifier args)
+                       expected
+            end
       | TermApply (head, args) =>
           apply_head (loc_of term_ast) head args
       | TermApplyOperator (operator, head, args) =>
@@ -5325,8 +5335,8 @@ local
           else if name = "bag.empty" andalso not (shadowed name) andalso
                   cvc5_or_neutral () then
             as_cvc5_bag_empty sort
-          else ascribe ascribed sort
-      | TermAscribed (term, sort) => ascribe term sort
+          else ascribe_term ascribed sort
+      | TermAscribed (term, sort) => ascribe_term term sort
       | TermLet (bindings, body) =>
           let
             val checked_bindings =

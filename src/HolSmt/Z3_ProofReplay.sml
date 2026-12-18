@@ -2306,12 +2306,15 @@ local
   val assertion_sequence_rewrites =
     [HolSmtTheory.smt_seq_at_def, HolSmtTheory.smt_seq_extract_def]
 
+  (* Some Z3 releases echo nested implications with a conjunction in
+     the antecedent, including under quantifiers. Curry both forms with
+     a proved equivalence before matching against the original inputs. *)
   val assertion_encoding_conv =
     Conv.QCONV (Conv.DEPTH_CONV (Conv.FIRST_CONV
       (ALL_DISTINCT_CONV :: assertion_word_literal_conv ::
        assertion_char_literal_conv ::
        List.map Conv.REWR_CONV
-         (wordsTheory.w2w_id :: assertion_unit_rewrites @
+         (wordsTheory.w2w_id :: AND_IMP_INTRO_SYM :: assertion_unit_rewrites @
           assertion_set_rewrites @ assertion_sequence_rewrites))))
 
   fun z3_asserted (state : state, t) =

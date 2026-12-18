@@ -2935,6 +2935,18 @@ val _ = block (fn () =>
   end
   handle Feedback.HOL_ERR e => die (Feedback.message_of e))
 
+val _ = block (fn () =>
+  let
+    val _ = testutils.tprint "A RegEx sort alone requires sequence support"
+    val (_, script) = Z3.goal_to_SmtLib_translation_for_version
+      (SOME "4.15.3") ([], ``(r : int smtseq_reglan) = s``)
+    val text = String.concat script
+  in
+    if String.isSubstring "(set-logic ALL)" text andalso
+       String.isSubstring "(RegEx (Seq Int))" text then testutils.OK ()
+    else die text
+  end)
+
 val parser_rows = [
   (* commands and scopes *)
   ("unterminated command reports its location", plain,
@@ -2999,6 +3011,13 @@ val parser_rows = [
   ("compound term in an as ascription", plain,
    "(set-logic QF_LIA)(assert (= (as (+ 1 2) Int) 3))",
    Declines "expected '_', found '+'"),
+  ("qualified function result", plain,
+   "(set-logic QF_UF)(declare-fun f (Bool) Bool)(assert ((as f Bool) true))",
+   Parses 1),
+  ("qualified result has the wrong element sort", plain,
+   "(set-logic ALL)(assert (seq.in.re (seq.unit 1) \
+   \((as seq.to.re (RegEx (Seq Bool))) (seq.unit 1))))",
+   Declines "qualified identifier sort ascription mismatch"),
   ("@-prefixed user function", plain,
    "(set-logic ALL) (declare-const Bool Bool) \
    \(declare-fun @const (Int Bool) Bool) (assert (@const 0 Bool))",
@@ -3880,6 +3899,37 @@ val _ = block (fn () =>
     Portable.bracket OS.FileSys.tmpName OS.FileSys.remove
       (fn path => List.app (check path) [65535, 65536, 131073]);
     testutils.OK ()
+  end)
+
+(* Exercise both spellings of a quantified implication independently of
+   which one the installed solver prints in its proof. *)
+val _ = block (fn () =>
+  let
+    open Z3_Proof
+    val _ = testutils.tprint "Replaying regrouped implication premises"
+    val input = ``!x:bool. P x ==> Q x ==> R x``
+    val echo = ``!x:bool. P x /\ Q x ==> R x``
+    fun replay assumption =
+      let
+        val proof = empty_proof "4.13.0"
+        val root = UNIT_RESOLUTION
+          ([ASSERTED echo, ASSERTED (boolSyntax.mk_neg echo)], boolSyntax.F)
+        val steps = Redblackmap.insert (proof_steps proof, 0, root)
+      in
+        Z3_ProofReplay.check_proof
+          ([assumption], echo, update_proof_steps proof steps)
+      end
+    val th = replay input
+    val _ = check_oracle_tags "regrouped implication" th
+    val _ = if List.exists (Term.aconv input) (Thm.hyp th) then ()
+            else die "lost original hypothesis"
+  in
+    (ignore (replay ``!x:bool. P x \/ Q x ==> R x``);
+     die "accepted wrong premise")
+    handle Feedback.HOL_ERR e =>
+      if String.isSubstring "HOLSMT_TRANSLATION_ASSERTED_MEMBERSHIP"
+           (Feedback.message_of e)
+      then testutils.OK () else die (Feedback.message_of e)
   end)
 
 val () =
