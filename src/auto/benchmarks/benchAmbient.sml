@@ -230,20 +230,48 @@ val declared_results =
        "source_char_sel"]
   end
 
-(* Isabelle's type classes form a hierarchy its simpset reads without
-   being told: a rule stated for [monoid_add] applies to every
-   [comm_monoid_add], because Groups.thy:293 declares the one a subclass
-   of the other.  The translation renders a class as an explicit HOL4
-   structure, whose library states its facts about the weakest
-   structure that has them -- [monoidTheory.monoid_lid], the neutral law
-   Isabelle declares simp for [monoid_add], is about [Monoid] -- so the
-   subclass relation is carried as the implication between the two
-   structures, and a simp step discharges the rule's condition with it
-   as Isabelle's class reasoning does. *)
-val class_hierarchy =
+(* Class facts.  The translation renders an Isabelle type class as an
+   explicit HOL4 structure, and a goal about a class operator as a goal
+   with the structure as a premise: [sorted] over a [linorder] is
+   [WeakLinearOrder le ==> ...].  What Isabelle's simpset and claset
+   hold about a class are then facts about the premise, and they are
+   carried stated on it, each dated at the class declaration, in scope
+   by theory order like any other ambient result, and reaching only
+   the methods that read a simpset or a claset.  Two kinds occur:
+
+   - A subclass inclusion.  A rule stated for [monoid_add] applies to
+     every [comm_monoid_add], because Groups.thy:293 declares the one a
+     subclass of the other.  HOL4's library states its facts about the
+     weakest structure that has them -- [monoidTheory.monoid_lid], the
+     neutral law Isabelle declares simp for [monoid_add], is about
+     [Monoid] -- so the inclusion is the implication between the two
+     structures, a rewrite with which a simp step discharges the rule's
+     condition as Isabelle's class reasoning does.
+
+   - A class axiom Isabelle declares [simp], [iff] or [intro].
+     Orderings.thy:208 declares [order_refl] [iff], [x <= x], for every
+     [preorder].  Stated on the premise it is [WeakLinearOrder le ==>
+     !x. le x x], an unsafe destruction rule: it turns the premise into
+     reflexivity of that one [le], which both halves of the [iff] then
+     read as an assumption.  As an introduction or a rewrite the
+     conclusion [le x x] would be headed by a variable and match every
+     application of a binary function to two equal arguments.
+
+   No other class axiom is carried, because no goal is shown to need
+   one: the two goals with a [StrongLinearOrder] premise close without
+   [less_irrefl] [iff] (Orderings.thy:228), and the open goals with a
+   class premise stay open with [order_refl], on causes their records
+   name. *)
+val class_inclusions =
   [{name = "parityTranslation$source_abelian_monoid_is_monoid",
     theorem =
       DB.fetch "parityTranslation" "source_abelian_monoid_is_monoid"}]
+
+val class_rules =
+  [benchLib.DestAdd
+     (benchLib.UnsafeRule,
+      {name = "parityTranslation$source_weak_linear_refl",
+       theorem = DB.fetch "parityTranslation" "source_weak_linear_refl"})]
 
 (* An alias definition is ambient, so by the time one of the lemmas
    above is tried the goal no longer spells the alias: [source_of_char]
@@ -271,7 +299,7 @@ fun through_aliases ({name, theorem} : benchLib.named_thm) =
 
 val ambient_lemmas =
   map through_aliases
-    (sorted_wrt_correspondence :: class_hierarchy @ declared_results)
+    (sorted_wrt_correspondence :: class_inclusions @ declared_results)
 
 (* Isabelle's simpset carries a [fun]'s equations and not a plain
    [definition]'s, so the ambient set is the translation's definitions
@@ -393,7 +421,7 @@ fun ambient_argument (named as {name, ...} : benchLib.named_thm) =
 
 val arguments =
   map ambient_argument (ambient_definitions @ ambient_lemmas) @
-  declared_rules
+  declared_rules @ class_rules
 
 val _ = benchLib.set_ambient_citations arguments
 
@@ -407,6 +435,8 @@ val declaration_sites =
     "src/HOL/List.thy:409"),
    ("parityTranslation$source_abelian_monoid_is_monoid",
     "src/HOL/Groups.thy:293"),
+   ("parityTranslation$source_weak_linear_refl",
+    "src/HOL/Orderings.thy:208"),
    ("parityTranslation$source_fun_upd_apply", "src/HOL/Fun.thy:872"),
    ("parityTranslation$source_fun_upd_upd", "src/HOL/Fun.thy:883"),
    ("parityTranslation$source_fun_upd_triv", "src/HOL/Fun.thy:869"),

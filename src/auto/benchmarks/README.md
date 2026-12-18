@@ -38,9 +38,17 @@ cannot be handed a fact its source proof did not name.
   variables taken at the citing goal's types.
 - `benchAmbient` supplies the ambient context an Isabelle method reads
   without naming it: the translation's definitions Isabelle's simpset
-  carries, results it declares `simp`/`iff`, and rules it declares
-  `intro`/`elim`/`dest`.  `benchIsabelleAmbient` records how Isabelle
-  introduces each translated constant and the theory order;
+  carries, results it declares `simp`/`iff`, rules it declares
+  `intro`/`elim`/`dest`, and class facts.  A class fact is what
+  Isabelle holds about a type class, stated on the structure the
+  translation makes the class's premise (`WeakLinearOrder le` for a
+  `linorder`): a subclass inclusion (Groups.thy:293, `AbelianMonoid g
+  ==> Monoid g`), or a class axiom declared `simp`/`iff`/`intro`
+  (Orderings.thy:208 `order_refl [iff]`, as the unsafe destruction rule
+  `WeakLinearOrder le ==> !x. le x x`).  Each is dated at its class
+  declaration like any other ambient result.  `benchIsabelleAmbient`
+  records how Isabelle introduces each translated constant and the
+  theory order;
   `benchAmbient.arguments_at` cuts the context to what was in scope at
   the goal's source line (`benchIsabelleAmbient.in_scope_at`), from a
   declaration's line to a later `[simp del]` of it.  A method's own

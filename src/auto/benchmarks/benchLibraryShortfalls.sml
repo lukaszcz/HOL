@@ -261,22 +261,6 @@ val list_set_of_a_mapped_list =
      ^ "missing, 2026-12-17)")
     ["list_L3381_anon_L3381", "list_L3385_anon_L3385"]
 
-(* src/HOL/List.thy:6053 @ f7e02b7e. *)
-val reflexivity_from_an_order_premise : benchLib.shortfall list =
-  [{id = "list_L6053_sorted_iff_nth_mono",
-    cause = benchLib.EngineLimitation, date = "2026-12-17",
-    note =
-      "reflexivity from an order premise: with the cited [nat_less_le] " ^
-      "supplied as LT_LE, AUTO_TAC stops at the normalisation limit; " ^
-      "with the seed NOT_ZERO_AUTO deleted it returns instead, leaving " ^
-      "[left <= right, right <= LENGTH xs, right <> LENGTH xs, " ^
-      "!l r. l <= r /\\ l <> r ==> ... ==> le xs[l] xs[r], " ^
-      "WeakLinearOrder le |- le xs[left] xs[right]], whose case " ^
-      "[left = right] is [le x x].  Supplying [WeakLinearOrder R ==> " ^
-      "R x x] as an introduction closes the goal in 0.2s with the " ^
-      "seed or without it.  Isabelle's claset has [order_refl [iff]]; " ^
-      "no HOL4 claset rule takes an order premise to reflexivity"}]
-
 val numeral_against_Suc =
   classified "numeral against Suc"
     ("two mismatches block this residual and each blocks it on its "
@@ -438,7 +422,6 @@ val execution : benchLib.shortfall list =
   a_search_per_forall_exists_hypothesis @
   a_point_free_law_stated_applied @
   list_set_of_a_mapped_list @
-  reflexivity_from_an_order_premise @
   numeral_against_Suc @
   restatements @
   integer_interval_emptiness @

@@ -135,6 +135,8 @@ Proof
        relationTheory.WeakOrder]
 QED
 
+(* src/HOL/Orderings.thy:208 @ f7e02b7e: [order_refl] [iff], stated on
+   the premise the translation makes of the class. *)
 Theorem source_weak_linear_refl:
   !le : 'a -> 'a -> bool.
     relation$WeakLinearOrder le ==> !value. le value value

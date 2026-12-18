@@ -23,10 +23,13 @@ sig
   val ambient_definitions : benchLib.named_thm list
 
   (* The whole ambient context as recipe arguments:
-     [ambient_definitions], the correspondence [source_sorted_wrt_bridge]
-     and [declared_results], then [declared_rules].  The rewrites reach
-     only the methods that read a simpset, the classical rules only
-     those that read a claset ([benchLib.argument_reaches]). *)
+     [ambient_definitions], the correspondence [source_sorted_wrt_bridge],
+     the subclass inclusions and [declared_results], then
+     [declared_rules] and the class rules: the class facts, what Isabelle
+     holds about a type class, are stated on the structure the
+     translation makes the class's premise (see benchAmbient.sml).  The
+     rewrites reach only the methods that read a simpset, the classical
+     rules only those that read a claset ([benchLib.argument_reaches]). *)
   val arguments : benchLib.method_arg list
 
   (* [arguments] cut to what was in scope where the goal was proved,
