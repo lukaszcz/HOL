@@ -1532,9 +1532,9 @@ local
     else if same_head pred_setSyntax.subset_tm then
       SmtLib_CollectionMarkers.Inclusion
     else if is_empty tm orelse is_univ tm then
-      SmtLib_CollectionMarkers.Empty
+      SmtLib_CollectionMarkers.Literal
     else if same_head boolSyntax.equality then
-      SmtLib_CollectionMarkers.Equality
+      SmtLib_CollectionMarkers.Equality {seed = true}
     else if same_head combinSyntax.update_tm then
       SmtLib_CollectionMarkers.Update
     else SmtLib_CollectionMarkers.Other
@@ -1611,31 +1611,34 @@ local
     term_literal_recognizers
   val is_parsed_bag_literal = #is_parsed_bag_literal term_literal_recognizers
 
-  fun classify_bag_marker_with same_head is_empty tm =
-    if same_head bag_in_tm then
-      SmtLib_CollectionMarkers.Membership
-    else if same_head bagSyntax.BAG_CARD_tm orelse
-            same_head finite_bag_tm then
-      SmtLib_CollectionMarkers.UnaryObservation
-    else if same_head bagSyntax.BAG_INSERT_tm then
-      SmtLib_CollectionMarkers.Insert
-    else if same_head bagSyntax.BAG_UNION_tm orelse
-            same_head bagSyntax.BAG_DIFF_tm orelse
-            same_head bag_merge_tm orelse same_head bag_inter_tm
-    then SmtLib_CollectionMarkers.BinaryConstruction
-    else if same_head bagSyntax.SUB_BAG_tm then
-      SmtLib_CollectionMarkers.Inclusion
-    else if is_empty tm then SmtLib_CollectionMarkers.Empty
-    else if same_head boolSyntax.equality then
-      SmtLib_CollectionMarkers.Equality
-    else if same_head combinSyntax.update_tm then
-      SmtLib_CollectionMarkers.Update
-    else SmtLib_CollectionMarkers.Other
+  fun classify_bag_marker dialect (tm, rator) =
+    let val same_head = same_const rator in
+      if same_head bag_in_tm then
+        SmtLib_CollectionMarkers.Membership
+      else if same_head bagSyntax.BAG_CARD_tm orelse
+              same_head finite_bag_tm then
+        SmtLib_CollectionMarkers.UnaryObservation
+      else if same_head bagSyntax.BAG_INSERT_tm then
+        SmtLib_CollectionMarkers.Insert
+      else if same_head bagSyntax.BAG_UNION_tm orelse
+              same_head bagSyntax.BAG_DIFF_tm orelse
+              same_head bag_merge_tm orelse same_head bag_inter_tm
+      then SmtLib_CollectionMarkers.BinaryConstruction
+      else if same_head bagSyntax.SUB_BAG_tm then
+        SmtLib_CollectionMarkers.Inclusion
+      (* Z3 emits parsed bag literals as arrays with an Int range. *)
+      else if bagSyntax.is_empty tm orelse
+              (dialect = Z3LambdaArray andalso Term.is_abs tm andalso
+               is_parsed_bag_literal tm) then
+        SmtLib_CollectionMarkers.Literal
+      else if same_head boolSyntax.equality then
+        SmtLib_CollectionMarkers.Equality {seed = (dialect = Standard27)}
+      else if same_head combinSyntax.update_tm then
+        SmtLib_CollectionMarkers.Update
+      else SmtLib_CollectionMarkers.Other
+    end
 
-  fun classify_bag_marker (tm, rator) =
-    classify_bag_marker_with (same_const rator) bagSyntax.is_empty tm
-
-  val bag_marker_operations :
+  fun bag_marker_operations dialect :
       Term.term SmtLib_CollectionMarkers.operations =
     {strip_comb = boolSyntax.strip_comb,
      dest_abs = Term.dest_abs,
@@ -1645,10 +1648,12 @@ local
      add = add_bag_term,
      member = mem_aconv,
      is_collection_type = is_bag_type,
-     classify = classify_bag_marker}
-  val collect_native_bag_terms =
-    SmtLib_CollectionMarkers.collect bag_marker_operations
+     classify = classify_bag_marker dialect}
+  fun collect_bag_markers operations =
+    SmtLib_CollectionMarkers.collect operations
       {propagate_bindings = false, visit_prefix = true}
+  val collect_native_bag_terms =
+    collect_bag_markers (bag_marker_operations Standard27)
 
   (* Native cvc5 bags emit every bag literal as a Bag, wherever it occurs. *)
   fun is_marked_bag_term tm =
@@ -2142,7 +2147,7 @@ local
 
   fun query_subterms roots = List.concat (List.map Library.subterms roots)
 
-  fun query_collection_closure roots inventory =
+  fun query_collection_closure dialect roots inventory =
     let
       val closure : Term.term SmtLib_CollectionMarkers.closure_operations =
         {compare=Term.compare,share_symbol=collection_symbol,
@@ -2154,7 +2159,8 @@ local
             operations closure (fn Feedback.HOL_ERR _ => true | _ => false)
             (Susp.force inventory) seeds
       val sets = close set_marker_operations collect_native_set_terms
-      val bags = close bag_marker_operations collect_native_bag_terms
+      val bag_ops = bag_marker_operations dialect
+      val bags = close bag_ops (collect_bag_markers bag_ops)
     in (sets,bags) end
 
   (* One grammar serves the ordinary emitter and authenticated graph
@@ -6995,7 +7001,8 @@ local
         let val indexed = HOLset.addList (Term.empty_tmset, assumptions)
         in fn assumption => HOLset.member (indexed, assumption) end
 
-  fun goal_to_SmtLib_aux_inner request apply_operator
+  fun goal_to_SmtLib_aux_inner (request as AutomaticRegime dialect)
+      apply_operator
       (policy : logic_selection_policy) target emit_sequences
       inventory refused (goal as (original_ts, t))
       : translation * string list =
@@ -7006,7 +7013,7 @@ local
     val _ = emitted_datatypes () := []
     val roots = t :: original_ts
     val ((set_terms,set_parameters),(bag_terms,bag_parameters)) =
-      query_collection_closure roots inventory
+      query_collection_closure dialect roots inventory
     val marked_sets = Redblackset.addList (empty_marked_terms, set_terms)
     val marked_bags = Redblackset.addList (empty_marked_terms, bag_terms)
     (* Num retains its HOL-num sort in opaque positions, including beneath
@@ -8927,10 +8934,76 @@ in
 
   local
 
-    fun translate_with_preflight preflight
-        ({request, apply_operator, policy, get_proof, target}
-          : smtlib_emit_options) (goal as (asms, concl)) =
+    (* The bag closure opens LET bodies and indexes terms query-wide.
+       Give independent lexical binders distinct keys before it runs. *)
+    fun scope_bag_let_variables (goal as (assumptions, conclusion)) =
       let
+        val roots = conclusion :: assumptions
+      in
+        if List.exists (Library.contains_const boolSyntax.let_tm) roots andalso
+           List.exists (Library.exists_shared_subterm
+             (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
+        then
+          let
+            val used = ref Term.empty_varset
+            fun reserve term =
+              (if Term.is_var term then used := HOLset.add (!used, term)
+               else ();
+               false)
+            val _ = List.app (ignore o
+              Library.exists_shared_atom (Lib.K false) reserve) roots
+            fun fresh_name ty =
+              let val variable = Term.genvar ty in
+                if HOLset.member (!used, variable) then fresh_name ty
+                else #1 (Term.dest_var variable)
+              end
+            val rewritten = SmtPointerTable.new
+              {hint = SmtReplayImport.pointer_code 4, initial = 31,
+               plateau = 4093}
+            fun rename_abs rename_body term =
+              let
+                val name = fresh_name (Term.type_of (Term.bvar term))
+                val (variable, body) = Term.dest_abs (Term.rename_bvar name term)
+              in Term.mk_abs (variable, rename_body body) end
+            fun rename tm =
+              if Term.is_abs tm then
+                SmtPointerTable.memo rewritten tm (fn () =>
+                  rename_abs rename tm)
+              else if Term.is_comb tm then
+                let val (rator, rand) = Term.dest_comb tm
+                in
+                  if same_const boolSyntax.let_tm rator then
+                    Term.mk_comb (rator, rename_let_function rand)
+                  else SmtPointerTable.memo rewritten tm (fn () =>
+                    Term.mk_comb (rename rator, rename rand))
+                end
+              else tm
+            (* Distinct LET applications may share their function. Rename
+               its binder spine per application, including paired lets. *)
+            and rename_let_function tm =
+              if Term.is_abs tm then rename_abs rename_let_function tm
+              else if boolSyntax.is_let tm then
+                let val (function, value) = boolSyntax.dest_let tm
+                in
+                  boolSyntax.mk_let (rename_let_function function, rename value)
+                end
+              else if Term.is_comb tm andalso
+                      same_const pairSyntax.uncurry_tm (Term.rator tm) then
+                Term.mk_comb (Term.rator tm,
+                  rename_let_function (Term.rand tm))
+              else rename tm
+          in (List.map rename assumptions, rename conclusion) end
+        else goal
+      end
+
+    fun translate_with_preflight preflight
+        ({request = request as AutomaticRegime dialect,
+          apply_operator, policy, get_proof, target} : smtlib_emit_options)
+        input =
+      let
+        val goal as (asms, concl) =
+          if dialect = Z3LambdaArray then scope_bag_let_variables input
+          else input
         fun inventory_of terms = Susp.delay (fn () => query_subterms terms)
         val inventory = inventory_of (concl :: asms)
         val sequence_emission = Susp.delay
