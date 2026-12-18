@@ -152,6 +152,19 @@ sig
   val across_correspondence :
     corpus_goal -> method_arg list -> method_arg list
 
+  (* The facts carried for the translation's type classes, each stated
+     [!r. C r ==> P r] with the class as its premise.  A goal's premise
+     [C t] is its sort: [run_goal] fixes it with the goal's parameters,
+     and [at_class_premises] replaces each carried fact among the
+     arguments by its instance at every fixed premise of that class,
+     [C t |- P t], declared under the argument's own attribute.  A
+     fact of a class the goal has no premise of is dropped;
+     [class_instances] is the same on one named theorem, and leaves
+     any other theorem as it is. *)
+  val set_class_facts : thm list -> unit
+  val class_instances : term -> named_thm -> named_thm list
+  val at_class_premises : term -> method_arg list -> method_arg list
+
   (* [term] with the installed definitions unfolded, to a fixed depth. *)
   val unfolded : term -> term
 

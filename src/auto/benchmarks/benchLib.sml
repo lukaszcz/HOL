@@ -1190,8 +1190,8 @@ fun class_args (RewriteAdd {theorem, ...}) = [clasetLib.Simp theorem]
 
 fun all_class_args args = List.concat (map class_args args)
 
-(* The ambient classical rules -- the [intro]/[elim]/[dest] declarations
-   and the class facts the ambient context carries -- are the same
+(* The ambient classical rules -- the [intro]/[elim]/[dest]
+   declarations the ambient context carries -- are the same
    theorems for every goal in their scope.  As markers they would be
    declared afresh at every invocation, each rule's canonical forms
    derived again; they are added instead to the claset the invocation
@@ -1738,6 +1738,37 @@ fun set_equality_pass simpset rewrites =
               goal))
   end
 
+(* HOL4 has no sorts, so the translation states a type class as a
+   premise on the operation the class provides: Isabelle's [linorder]
+   'a, read through its <=, is the premise [WeakLinearOrder le].  The
+   premise is the goal's sort, and is fixed with its parameters: moved
+   to the assumptions, wherever the goal states it, its relation
+   becoming a parameter too when a binder inside the goal introduces
+   it.  A fact Isabelle declares for the class -- stated here as
+   [!r. C r ==> P r] -- then holds of that relation as of Isabelle's
+   [<=] at the fixed type, and is declared at it, under the attribute
+   Isabelle gives the fact.  [set_class_facts] installs the carried
+   facts; their outermost premises name the classes. *)
+val class_facts = ref ([] : thm list)
+
+fun class_of fact =
+  #1 (boolSyntax.strip_comb
+        (#1 (boolSyntax.dest_imp_only
+               (#2 (boolSyntax.dest_forall (Thm.concl fact))))))
+
+val class_constants = ref ([] : term list)
+
+fun set_class_facts facts =
+  (class_facts := facts;
+   class_constants := Lib.op_mk_set Term.same_const (map class_of facts))
+
+fun is_class_premise term =
+  case Lib.total Term.dest_comb term of
+      SOME (head, _) =>
+        List.exists (fn class => Term.same_const class head)
+          (!class_constants)
+    | NONE => false
+
 fun linarith_tac args =
   with_facts args (linarithLib.LINARITH_TAC (all_class_args args))
 
@@ -1749,8 +1780,11 @@ fun linarith_tac args =
    runs on what is left.  The simp stage is [bool_ss] here and the
    procedure intLib's, Omega and then Cooper.  A [presburger] that
    closes a goal by its facts closes it in the first two stages, which
-   no arithmetic tactic has.  The method's parser has no other
-   modifier, so any other argument is a recipe error. *)
+   no arithmetic tactic has.  [simp_tac] reads no premise, but it
+   knows the goal's sorts, which discharge a fact's class constraint
+   by type; the class premises fixed as the goal's sort enter its
+   simpset for that.  The method's parser has no other modifier, so
+   any other argument is a recipe error. *)
 fun presburger_rewrite (RewriteAdd {theorem, ...}) = theorem
   | presburger_rewrite (RewriteAddBottomUp {theorem, ...}) = theorem
   | presburger_rewrite (RewriteDelete name) = rewrite_exclusion name
@@ -1759,9 +1793,10 @@ fun presburger_rewrite (RewriteAdd {theorem, ...}) = theorem
         (method_arg_name argument ^
          " has no counterpart in presburger's add: and del:")
 
-fun presburger_tac args =
+fun presburger_tac args (goal as (assumptions, _)) =
   let
     val facts = List.mapPartial fact_arg args
+    val sorts = map Thm.ASSUME (List.filter is_class_premise assumptions)
     val rewrites =
       map presburger_rewrite
         (List.filter (not o Option.isSome o fact_arg) args)
@@ -1769,8 +1804,9 @@ fun presburger_tac args =
     Tactical.THEN
       (Tactical.MAP_EVERY Tactic.MP_TAC (List.rev facts),
        Tactical.THEN
-         (simpLib.SIMP_TAC boolSimps.bool_ss rewrites,
+         (simpLib.SIMP_TAC boolSimps.bool_ss (sorts @ rewrites),
           Tactical.ORELSE (intLib.ARITH_TAC, intLib.COOPER_TAC)))
+      goal
   end
 
 (* Isabelle's [arith] is [linarith] and then the Arith_Data tactics,
@@ -2147,7 +2183,102 @@ fun within_budget budget work =
    the generated corpus files write out by hand, stating a source
    result with free variables; this is the same goal for the entries
    that state it closed. *)
-val fix_parameters = Tactical.REPEAT Tactic.GEN_TAC
+(* The goal [term] with its class premises removed, the premises, and
+   the justification taking a proof of the first, under the premises,
+   to a proof of [term].  A binder whose variable a class premise
+   mentions is removed too, its variable renamed apart from [avoid]. *)
+fun without_class_premises avoid term =
+  case Lib.total boolSyntax.dest_forall term of
+      SOME (variable, body) =>
+        let
+          val fixed = Term.variant avoid variable
+          val (premises, rest, justify) =
+            without_class_premises (fixed :: avoid)
+              (Term.subst [variable |-> fixed] body)
+        in
+          if List.exists (Term.free_in fixed) premises then
+            (premises, rest, Thm.GEN fixed o justify)
+          else
+            (premises, boolSyntax.mk_forall (fixed, rest),
+             fn theorem => Thm.GEN fixed (justify (Thm.SPEC fixed theorem)))
+        end
+    | NONE =>
+        case Lib.total boolSyntax.dest_imp_only term of
+            SOME (premise, conclusion) =>
+              let
+                val (premises, rest, justify) =
+                  without_class_premises avoid conclusion
+              in
+                if is_class_premise premise then
+                  (premise :: premises, rest, Thm.DISCH premise o justify)
+                else
+                  (premises, boolSyntax.mk_imp (premise, rest),
+                   fn theorem =>
+                     Thm.DISCH premise (justify (Drule.UNDISCH theorem)))
+              end
+          | NONE => ([], term, Lib.I)
+
+fun fix_class_premises (assumptions, conclusion) =
+  let
+    val (premises, rest, justify) =
+      without_class_premises (free_varsl (conclusion :: assumptions))
+        conclusion
+    val fixed = Lib.op_mk_set aconv (rev premises)
+  in
+    if null premises then Tactical.ALL_TAC (assumptions, conclusion)
+    else
+      fn _ =>
+        ([(fixed @ assumptions, rest)],
+         fn [theorem] => justify theorem
+          | _ => raise ERR "fix_class_premises" "one subgoal expected")
+  end
+
+val fix_parameters =
+  Tactical.THEN (Tactical.REPEAT Tactic.GEN_TAC, fix_class_premises)
+
+(* The class premises the goal's proof state assumes once
+   [fix_parameters] has run: the relations a class fact is declared
+   at. *)
+fun fixed_class_premises goal =
+  case fix_parameters ([], goal) (Context.snapshot ()) of
+      ([(assumptions, _)], _) => List.filter is_class_premise assumptions
+    | _ => []
+
+fun class_instances goal (entry as {name, theorem} : named_thm) =
+  if List.exists (fn fact => Portable.pointer_eq (fact, theorem))
+       (!class_facts)
+  then
+    List.mapPartial
+      (fn premise =>
+        if Term.same_const (class_of theorem)
+             (#1 (boolSyntax.strip_comb premise))
+        then
+          SOME {name = name,
+                theorem =
+                  Drule.UNDISCH
+                    (Drule.ISPEC (Term.rand premise) theorem)}
+        else NONE)
+      (fixed_class_premises goal)
+  else [entry]
+
+fun at_class_premises goal arguments =
+  let
+    fun instances make entry = map make (class_instances goal entry)
+    fun at argument =
+      case argument of
+          RewriteAdd entry => instances RewriteAdd entry
+        | RewriteAddBottomUp entry => instances RewriteAddBottomUp entry
+        | IffAdd entry => instances IffAdd entry
+        | IntroAdd (strength, entry) =>
+            instances (fn e => IntroAdd (strength, e)) entry
+        | ElimAdd (strength, entry) =>
+            instances (fn e => ElimAdd (strength, e)) entry
+        | DestAdd (strength, entry) =>
+            instances (fn e => DestAdd (strength, e)) entry
+        | _ => [argument]
+  in
+    List.concat (map at arguments)
+  end
 
 (* What is timed, and what the budget is spent on, is the tactic.
    Preparing the goal's simpset is neither: it asks the circularity

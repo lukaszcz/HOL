@@ -541,8 +541,12 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
        what it imports, so a declaration below the proof or in a
        theory that imports the proof's was not in that proof's
        context.  The line is mined provenance, so this is still one
-       context for the corpus and not a per-goal field. *)
-    val in_scope = ambient source
+       context for the corpus and not a per-goal field.
+
+       A class fact in it is declared at the goal's sort: at each class
+       premise the goal states, whatever the goal is ([at_class_premises]),
+       as Isabelle declares it at the type the lemma fixes. *)
+    val in_scope = benchLib.at_class_premises goal (ambient source)
     (* A [simp del:] or [simp flip:] takes the rule out of the simpset
        the method reads, and an ambient rule is part of that simpset:
        the context goes without it, as the native simpset goes without
@@ -551,7 +555,10 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
        row is untouched. *)
     fun deleted modifiers =
       List.concat
-        (map (fn SimpDelete names => List.concat (map cited names)
+        (map (fn SimpDelete names =>
+                   List.concat
+                     (map (benchLib.class_instances goal)
+                        (List.concat (map cited names)))
                | _ => [])
              modifiers)
     fun survivors gone argument =

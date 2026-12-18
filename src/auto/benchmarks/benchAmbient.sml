@@ -248,14 +248,16 @@ val declared_results =
      structures, a rewrite with which a simp step discharges the rule's
      condition as Isabelle's class reasoning does.
 
-   - A class fact Isabelle declares [simp], [iff] or [intro], stated
-     on the premise as an unsafe destruction rule: it turns the premise
-     into the fact about that one relation, which both halves of an
-     [iff] then read as an assumption.  As an introduction or a rewrite
-     the conclusion would be headed by a variable and match every
-     application of a binary function to two equal arguments.  Only the
-     claset methods are handed it, so the simp half reaches the [simp]
-     method nowhere.
+   - A class fact Isabelle declares [simp], [iff] or [intro].  It is
+     stated on the premise, [!r. C r ==> P r], and declared under
+     Isabelle's attribute at the goal's sort: at each premise [C t] the
+     goal states, with [t] fixed ([benchLib.set_class_facts]).  The
+     instance's head is the goal's own relation, as Isabelle's is the
+     operator at the fixed type, so it neither matches an unrelated
+     application nor leaves a side condition: Isabelle's [iff] on
+     [~(x < x)] is a rewrite to False and a safe elimination, on
+     [x <= x] a rewrite to True and a safe introduction, and so is the
+     instance's.
 
    Every such fact of the classes the premises render is carried, and
    none is chosen by what a goal needs.  For the order classes
@@ -266,7 +268,9 @@ val declared_results =
    - Orderings.thy:208 [order_refl] [iff], x <= x, carried as
      [WeakLinearOrder le ==> !x. le x x];
    - Orderings.thy:228 [less_irrefl] [iff], ~(x < x), carried as
-     [StrongLinearOrder lt ==> !x. ~lt x x].
+     [StrongLinearOrder lt ==> !x. ~lt x x];
+
+   both [iff], as Isabelle declares them.
 
    Its other [simp] facts are not class facts the premises cover:
    [extremum] and [extremum_strict] (:151, :162) and :1109-1158 are
@@ -279,20 +283,22 @@ val declared_results =
    and the inclusion above reaches.
 
    The kind was approved by the owner on 2026-12-18 ("Ambient class
-   facts"). *)
+   facts"); declaring the facts at the goal's sort, rather than as
+   destruction rules on the premise, is the coordinator decision of
+   the same day, which supersedes that form. *)
 val class_inclusions =
   [{name = "parityTranslation$source_abelian_monoid_is_monoid",
     theorem =
       DB.fetch "parityTranslation" "source_abelian_monoid_is_monoid"}]
 
-val class_rules =
+val class_facts =
   map
     (fn name =>
-      benchLib.DestAdd
-        (benchLib.UnsafeRule,
-         {name = "parityTranslation$" ^ name,
-          theorem = DB.fetch "parityTranslation" name}))
+      {name = "parityTranslation$" ^ name,
+       theorem = DB.fetch "parityTranslation" name})
     ["source_weak_linear_refl", "source_strong_linear_irrefl"]
+
+val _ = benchLib.set_class_facts (map #theorem class_facts)
 
 (* An alias definition is ambient, so by the time one of the lemmas
    above is tried the goal no longer spells the alias: [source_of_char]
@@ -442,7 +448,7 @@ fun ambient_argument (named as {name, ...} : benchLib.named_thm) =
 
 val arguments =
   map ambient_argument (ambient_definitions @ ambient_lemmas) @
-  declared_rules @ class_rules
+  declared_rules @ map benchLib.IffAdd class_facts
 
 val _ = benchLib.set_ambient_citations arguments
 

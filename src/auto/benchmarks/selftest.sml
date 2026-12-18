@@ -1303,35 +1303,67 @@ val _ =
          carries "src/HOL/Map.thy:1" fold_append
        end)
 
-(* A class fact is a classical rule on the class premise: dated at the
-   class's declaration, in scope wherever Orderings.thy is (Set.thy
-   imports it, HOL.thy does not), and handed to the claset methods
-   only. *)
+(* A class premise is the goal's sort, and a class fact is declared at
+   it with Isabelle's attribute: [order_refl] and [less_irrefl] are
+   [iff], so [simp] rewrites with the instance and [safe] and [blast]
+   use the safe rules it derives.  Every premise gets every fact of its
+   class -- two of one class, one of each, and one whose relation a
+   binder inside the goal introduces -- and the facts are in scope
+   wherever Orderings.thy is (Set.thy imports it, HOL.thy does not).
+   The goals need [less_irrefl]: HOL4's own simpset already proves
+   [le x x] from [WeakLinearOrder le], at any line. *)
+fun class_goal_solves source method goal =
+  let
+    val recipe = benchDerive.recipe_of source goal method
+  in
+    benchLib.outcome_solved
+      (benchLib.run_goal (Time.fromSeconds 5) recipe
+        (recipe_goal "unit-class-fact" recipe goal))
+  end
+
+val class_goals =
+  [("by simp",
+    ``!le lt (x : 'a).
+        relation$WeakLinearOrder le ==> relation$StrongLinearOrder lt ==>
+        le x x /\ ~lt x x``),
+   ("by simp",
+    ``!first second (x : 'a) (y : 'b).
+        relation$StrongLinearOrder first ==>
+        relation$StrongLinearOrder second ==> ~first x x /\ ~second y y``),
+   ("by simp",
+    ``!(x : 'a). (x = x) ==>
+        !lt. relation$StrongLinearOrder lt ==> ~lt x x``),
+   ("by safe",
+    ``!lt (x : 'a) (p : bool).
+        relation$StrongLinearOrder lt ==> lt x x ==> p``),
+   ("by blast",
+    ``!lt (x : 'a) (p : bool).
+        relation$StrongLinearOrder lt ==> lt x x ==> p``)]
+
 val _ =
   check
-    ("a class fact reaches the claset methods in its scope only",
+    ("a class fact is declared at every class premise of the goal",
      fn () =>
-       let
-         val goal = ``(bench_class_p : bool) ==> bench_class_p``
-         fun carried source method name =
-           List.exists (equal name o benchLib.argument_name)
-             (benchLib.recipe_arguments
-                (benchDerive.recipe_of source goal method))
-         fun class_fact (name, site) =
-           let val name = "parityTranslation$" ^ name
-           in
-             benchAmbient.declaration_site name = site andalso
-             List.all
-               (fn method => carried "src/HOL/Set.thy:100" method name)
-               ["by auto", "by blast", "by force", "by clarsimp"] andalso
-             not (carried "src/HOL/Set.thy:100" "by simp" name) andalso
-             not (carried "src/HOL/HOL.thy:100" "by auto" name)
-           end
-       in
-         List.all class_fact
-           [("source_weak_linear_refl", "src/HOL/Orderings.thy:208"),
-            ("source_strong_linear_irrefl", "src/HOL/Orderings.thy:228")]
-       end)
+       List.all
+         (fn (method, goal) =>
+           class_goal_solves "src/HOL/Set.thy:100" method goal)
+         class_goals)
+
+val _ =
+  check
+    ("a class fact is in scope where its class's theory is",
+     fn () =>
+       List.all
+         (fn (name, site) =>
+           benchAmbient.declaration_site ("parityTranslation$" ^ name) =
+             site)
+         [("source_weak_linear_refl", "src/HOL/Orderings.thy:208"),
+          ("source_strong_linear_irrefl", "src/HOL/Orderings.thy:228")]
+       andalso
+       not (List.exists
+              (fn (method, goal) =>
+                class_goal_solves "src/HOL/HOL.thy:100" method goal)
+              class_goals))
 
 (* The cut is what a method reads, not just what a table says.  The
    goal below is not a corpus entry: it takes a Sigma apart and builds
@@ -3607,6 +3639,33 @@ val _ =
                {name = "rich_list$LENGTH_REPLICATE",
                 theorem = rich_listTheory.LENGTH_REPLICATE}]))
          ``LENGTH (REPLICATE n (x : 'a)) + 1 = n + 1``)
+
+(* A fact about a class carries the class as a premise here, which
+   Isabelle's sort discharges by type in [simp_tac], a simp reading no
+   premise.  The goal's class premise is fixed as its sort, and
+   presburger's simp discharges the facts' premise with it, as in
+   list_L6315. *)
+val _ =
+  check
+    ("presburger discharges a fact's class premise by the goal's sort",
+     fn () =>
+       let
+         fun fact name =
+           benchLib.FactAdd
+             {name = "parityTranslation$" ^ name,
+              theorem = DB.fetch "parityTranslation" name}
+       in
+         recipe_solves
+           (benchLib.Invoke
+             (benchLib.Presburger,
+              [fact "source_sorted_replicate",
+               fact "source_sorted_sort_id"]))
+           ``!le : 'a -> 'a -> bool.
+               relation$WeakLinearOrder le ==>
+               !count value.
+                 parityTranslation$source_sort le
+                   (REPLICATE count value) = REPLICATE count value``
+       end)
 
 val _ =
   check
