@@ -646,7 +646,8 @@ val table : (string * (unit -> resolution)) list =
   ("sorted_distinct_set_unique",
    translated "source_sorted_all_distinct_unique"),
   ("sorted_map_same[of \"\\<lambda>x. x\"]",
-   translated "source_sorted_same"),
+   instantiated [("function", ``combin$I``)]
+     (translated "source_sorted_map_same")),
   ("sorted_wrt01",
    translated "source_sorted_wrt_length01"),
   ("strict_sorted_equal",

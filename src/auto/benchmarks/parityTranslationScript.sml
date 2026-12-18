@@ -298,6 +298,20 @@ Proof
   >> metis_tac[source_weak_linear_refl]
 QED
 
+(* src/HOL/List.thy:6191 @ f7e02b7e: [sorted_map_same]. *)
+Theorem source_sorted_map_same:
+  !le : 'b -> 'b -> bool.
+    relation$WeakLinearOrder le ==>
+    !function selector xs.
+      source_sorted le
+        (MAP function (FILTER (\item. function item = selector xs) xs))
+Proof
+  rpt strip_tac
+  >> drule source_sorted_same
+  >> disch_then (qspecl_then [`selector xs`, `MAP function xs`] mp_tac)
+  >> simp[rich_listTheory.FILTER_MAP, combinTheory.o_DEF]
+QED
+
 Theorem source_genlist_el_take:
   !xs count.
     count <= LENGTH xs ==>
