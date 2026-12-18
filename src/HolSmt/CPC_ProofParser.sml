@@ -47,33 +47,34 @@ local
 
   fun term_intern_hash term =
     let
-      fun string_hash string =
-        let
-          fun loop index hash =
-            if index = String.size string then hash
-            else loop (index + 1)
-              ((hash * 33 + Char.ord (String.sub (string, index))) mod
-               term_intern_bucket_count)
-        in loop 0 5381 end
+      (* Mix in machine words and reduce only at the bucket boundary.
+         Use names for constants too: declarations from saved theories
+         can share an epoch. Collisions still need an exact comparison. *)
+      fun name_hash name =
+        CharVector.foldl
+          (fn (c,h) => h * 0w33 + Word.fromInt (Char.ord c))
+          0w5381 name
       fun head_hash tm =
-        if Term.is_var tm then string_hash (#1 (Term.dest_var tm))
+        if Term.is_var tm then name_hash (#1 (Term.dest_var tm))
         else if Term.is_const tm then
-          string_hash (#Name (Term.dest_thy_const tm))
-        else if Term.is_comb tm then 17
-        else if Term.is_abs tm then 19
-        else 23
+          name_hash (#Name (Term.dest_thy_const tm))
+        else if Term.is_comb tm then 0w17
+        else if Term.is_abs tm then 0w19
+        else 0w23
       fun bounded 0 tm = head_hash tm
         | bounded depth tm =
             if Term.is_comb tm then
               let val (operator, operand) = Term.dest_comb tm in
-                (bounded (depth - 1) operator * 37 +
-                 bounded (depth - 1) operand * 17 + 3) mod
-                  term_intern_bucket_count
+                bounded (depth - 1) operator * 0w37 +
+                bounded (depth - 1) operand * 0w17 + 0w3
               end
             (* A bucket hash is not an abstraction observation. Opening
                here can traverse/rebuild a shared body on stock kernels. *)
             else head_hash tm
-    in bounded 6 term end
+    in
+      Word.toInt
+        (Word.mod (bounded 6 term, Word.fromInt term_intern_bucket_count))
+    end
 
   (* Applications are interned bottom-up by their canonical children.
      Abstractions remain opaque: CPC alpha_equiv mappings name their
@@ -210,18 +211,15 @@ local
                     if Portable.pointer_eq (operator, operator') andalso
                        Portable.pointer_eq (operand, operand') then candidate
                     else Term.mk_comb (operator', operand')
-                  (* Child canonicalization needs a new hash only when it
-                     actually rebuilt the candidate. *)
-                  val rebuilt_bucket =
-                    if Portable.pointer_eq (candidate, rebuilt) then bucket
-                    else term_intern_hash rebuilt
+                  (* Interning only changes sharing. All leaves and
+                     application nodes sampled by the hash are unchanged. *)
                   val result =
                     if uses_latest (operator', operand') then
-                      insert rebuilt_bucket rebuilt
+                      insert bucket rebuilt
                     else
-                      case lookup rebuilt_bucket rebuilt of
+                      case lookup bucket rebuilt of
                         SOME saved => saved
-                      | NONE => insert rebuilt_bucket rebuilt
+                      | NONE => insert bucket rebuilt
                   val _ = if outer orelse
                     Portable.pointer_eq (candidate, result) then ()
                     else remember bucket candidate result

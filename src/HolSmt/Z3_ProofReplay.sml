@@ -3242,6 +3242,41 @@ local
           structural_prove ()
         end) target
 
+  (* A clause can be false propositionally exactly when its literals
+     impose consistent truth values on their atoms. In that case TAUT_PROVE
+     would run SAT and construct a counterexample, only to discard it.
+     Leave other Boolean shapes and unindexed terms to the usual prover. *)
+  fun falsifiable_clause target =
+    let
+      val limit = SmtResource.max_skeleton_replay_dag_nodes
+      val index = SmtSkeletonProve.new_cache_index limit
+      val values = ref (Redblackmap.mkDict Int.compare)
+      val remaining = ref limit
+      fun assign value atom =
+        case index atom of
+          NONE => false
+        | SOME key =>
+            (case Redblackmap.peek (!values,key) of
+               SOME previous => previous = value
+             | NONE => (values := Redblackmap.insert (!values,key,value);
+                        true))
+      fun require value term =
+        if !remaining = 0 then false
+        else
+          (remaining := !remaining - 1;
+           case SmtSkeletonProve.skeleton_children term of
+             NONE => not (boolSyntax.is_forall term) andalso assign value term
+           | SOME [] => Term.aconv term boolSyntax.T = value
+           | SOME [arg] => require (not value) arg
+           | SOME [left,right] =>
+               if not value andalso boolSyntax.is_imp term then
+                 require true left andalso require false right
+               else (if value then boolSyntax.is_conj term
+                     else boolSyntax.is_disj term) andalso
+                    require value left andalso require value right
+           | _ => false)
+    in require false target end
+
   (* TAUT_PROVE as one of several methods: past its size limit or budget it
      fails with a HOL_ERR. *)
   fun bounded_taut_prove case_id target =
@@ -3252,7 +3287,9 @@ local
           val _ = SmtResource.check_nodes "bounded_taut_prove"
             SmtResource.dag_nodes_up_to maximum target
         in
-          tautLib.TAUT_PROVE target
+          if falsifiable_clause target then
+            raise ERR "bounded_taut_prove" "not a propositional tautology"
+          else tautLib.TAUT_PROVE target
         end) target
 
   fun bounded_conditional_word_prove target =
@@ -8695,7 +8732,11 @@ local
            handle Feedback.HOL_ERR _ => old_shared target
                 | Conv.UNCHANGED => old_shared target)
         fun derive target =
-          case skeleton_general_attempt state target of
+          (* The arithmetic dispatcher has already tried the skeleton
+             prover on this implication before entering the wrapper.
+             Neither proforma nor cache lookup changes the target. *)
+          if name = "arith" then th_lemma_implementation (state, target)
+          else case skeleton_general_attempt state target of
             SmtSkeletonDispatch.Proved result =>
               (state, skeleton_general_success result)
           | SmtSkeletonDispatch.Declined =>

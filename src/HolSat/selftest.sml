@@ -725,6 +725,16 @@ local
       in List.all check [``(p /\ (q \/ r)) /\ (~p /\ s)``,
                          ``((p /\ (q \/ r)) /\ ~p) /\ s``]
       end)
+  val _ = control "CNF numbering respects alpha equivalence and collisions"
+    (fn () =>
+      let
+        val source = ``(x:bool) /\ l /\ (!a:bool. P a) /\ ~(!b:bool. P b)``
+        val (_,count,_,clauses) = def_cnf.explicit_cnf NONE (mk_neg source)
+        val reverse = dimacsTools.number_dimacs_clauses count clauses
+        fun matches (i,t) = dimacsTools.lookup_sat_num reverse i ~~ t
+      in count = 3 andalso
+         List.all matches [(1,``x:bool``),(2,``l:bool``),(3,``!c:bool. P c``)]
+      end)
   val _ = control "proof-only missing-proof fallback preserves explicit CNF"
     (fn () => checked (mk_neg cnf)
         (GEN_SAT_PROVE_ONLY (set_proof missing (config cnf))) andalso
@@ -1092,16 +1102,19 @@ local
              val roots = Array.tabulate (Array.length clauses,fn i =>
                let val clause = Array.sub (clauses,i)
                in (clause,ASSUME clause) end)
-             val (tmp,generated,sva,_) =
-               generateDimacs (SOME 2) T (SOME roots) (SOME 2)
-             val streamed =
+             fun streamed (tmp,generated,sva) =
                with_cleanup (fn () => clean_files [tmp,generated])
                  (fn () => contents generated = expected generated andalso
                            lookup_sat_num sva 1 ~~ y andalso
                            lookup_sat_num sva 2 ~~ x) ()
+             val (tmp,generated,sva,_) =
+               generateDimacs (SOME 2) T (SOME roots) (SOME 2)
+             val both = streamed (tmp,generated,sva)
+             val reverse = streamed (write_dimacs_clauses 2 roots)
            in rejected andalso contents path = expected path andalso
               parsed ~~ expected_term andalso
-              Portable.pointer_eq (short_neg,wide_neg) andalso streamed
+              Portable.pointer_eq (short_neg,wide_neg) andalso
+              both andalso reverse
            end) ()
       end)
 

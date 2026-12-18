@@ -76,6 +76,12 @@ fun rbmcomp (t0,t1) =
    sat_var_map
 *)
 
+fun set_sat_var sva (c,s) =
+    Array.update (sva,c,s)
+    handle Subscript =>
+      failwith ("lookup_sat_varError: " ^ term_to_string s ^ "::" ^
+                Int.toString c ^ "\n")
+
 fun lookup_sat_var svm sva s =
  let val (c,svm1) = svm
      val respeek = SVM.peek(svm1,s)
@@ -85,10 +91,7 @@ fun lookup_sat_var svm sva s =
      | NONE      =>
        let val svm2 = SVM.insert(svm1,s,(s,c))
            val svm' = (c+1,svm2)
-           val _    = Array.update(sva,c,s)
-                      handle Subscript =>
-                        (failwith ("lookup_sat_varError: " ^ term_to_string s ^
-                                   "::" ^ Int.toString c ^ "\n"))
+           val _    = set_sat_var sva (c,s)
        in (c,svm')
        end
  end;
@@ -261,7 +264,7 @@ val tmp_name = ThreadCell.new (fn () => "undefined");
 *)
 
 local
-fun fold_numbered_clause sva collect clause initial svm =
+fun fold_numbered_clause lookup collect clause initial svm =
     let
       fun walk literal pending numbered svm =
           if is_comb literal then
@@ -279,8 +282,8 @@ fun fold_numbered_clause sva collect clause initial svm =
           else add false literal pending numbered svm
       and add negative atom pending numbered svm =
           let
-            val (number,svm') = number_atom svm sva negative atom
-            val numbered' = collect (number,numbered)
+            val (n,svm') = lookup svm negative atom
+            val numbered' = collect (n,numbered)
           in
             case pending of
                 [] => (numbered',svm')
@@ -292,7 +295,8 @@ fun fold_numbered_clause sva collect clause initial svm =
        walk clause [] initial svm end
 
 fun number_clause sva clause svm =
-    fold_numbered_clause sva (op ::) clause [] svm
+    fold_numbered_clause (fn m => number_atom m sva) (op ::)
+      clause [] svm
 
 fun fold_clauses count clause_at step initial =
     let fun loop i state =
@@ -400,14 +404,37 @@ fun termToDimacsFile fname clause_count var_count clauses =
     term_to_dimacs_file fname clause_count var_count (Array.length clauses)
       (fn i => Array.sub (clauses,i))
 
-(* Explicit certificates use the solver's numbering without a CNF file. *)
+(* Signed models and certificate replay need only the reverse map.
+   Use the same literal walk as the public two-way DIMACS interface. *)
+local
+fun reverse_numbering var_count =
+    let
+      val sva = Array.array (var_count+1,T)
+      val (number,_) = atom_numbering var_count (set_sat_var sva)
+      fun lookup () negative atom = ((negative,number atom),())
+    in (sva,fold_numbered_clause lookup) end
+in
 fun number_dimacs_clauses var_count clauses =
     let
-      val (svm,sva) = numbering var_count
-      fun number ((clause,_),svm) =
-          #2 (fold_numbered_clause sva (fn _ => ()) clause () svm)
-      val _ = Array.foldl number svm clauses
-    in sva end
+      val (sva,fold) = reverse_numbering var_count
+      fun number (clause,_) = ignore (fold (fn _ => ()) clause () ())
+    in Array.app number clauses; sva end
+
+fun write_dimacs_clauses var_count clauses =
+    let
+      val (sva,fold) = reverse_numbering var_count
+      fun stream add_clause buffer =
+          let fun add ((clause,_),pending) =
+                add_clause (#1 (fold (op ::) clause [] ()),pending)
+          in ((),Array.foldl add buffer clauses) end
+    in
+      if var_count = 0 then ("","",sva)
+      else
+        let val (tmp,cnf,(),_) =
+              write_dimacs NONE (Array.length clauses) var_count sva stream
+        in (tmp,cnf,sva) end
+    end
+end
 
 (*Write out DIMACS file and build svm and sva*)
 fun generateDimacs vc t clauseth nr =

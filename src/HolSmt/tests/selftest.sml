@@ -728,6 +728,12 @@ in
     (``~(6 * (x:int) - 4 * y = 3)``, [thm_Z3p]),
     (``6 * (x:int) - 4 * y = 2 /\ y <= 1 ==> x <= 1``,
       [thm_Z3p, thm_CVCp_all]),
+    (* Clauses requiring arithmetic even though their Boolean atoms can
+       consistently be assigned so as to falsify the conclusion. *)
+    (``(x:int) <= y /\ y <= z ==> x < z \/ x = z``,
+      [thm_Z3p, thm_CVCp_all]),
+    (``(x:int) <= y /\ y <= z ==> x < z \/ x = z + 1``,
+      [sat_Z3p, sat_CVCp]),
 
     (* Z3 is sent AUFNIRA (quantifier, arrays, 3 * a); its proof's Int
        sums and products must parse as Int, not reach the Real sugar. *)

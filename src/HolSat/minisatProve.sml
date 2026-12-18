@@ -296,14 +296,23 @@ fun gen_sat_with check_sat_model conf =
                          solve ("",sva,NONE)
                     end
                   else
-                    let val (tmpname,in_name,sva,svm) = profile_stage "dimacs"
-                              (generateDimacs (SOME vc) tm (SOME clauseth))
-                              (SOME nr)
+                    let
+                      fun write clauses =
+                          if complete_model then
+                            let val (tmp,name,sva,svm) =
+                                  generateDimacs (SOME vc) tm
+                                    (SOME clauses) (SOME nr)
+                            in (tmp,name,sva,SOME svm) end
+                          else
+                            let val (tmp,name,sva) =
+                                  write_dimacs_clauses vc clauses
+                            in (tmp,name,sva,NONE) end
+                      val (tmpname,in_name,sva,svm) =
+                          profile_stage "dimacs" write clauseth
                     in with_cleanup
                          (fn () => cleanup_solver_files trace_files solver
                                                         tmpname in_name)
-                         solve (in_name,sva,
-                                if complete_model then SOME svm else NONE)
+                         solve (in_name,sva,svm)
                     end
           else with_cleanup (fn () => clean_files trace_files)
                             solve_internal ()

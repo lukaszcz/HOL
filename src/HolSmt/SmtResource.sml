@@ -514,8 +514,12 @@ struct
      length. *)
   fun structure_walk children_at inspect within root : bounded_structure =
     let
-      datatype frame = Enter of Term.term * int
-        | Leave of Term.term * (Term.term, unit) SmtPointerTable.place
+      (* Descend directly into the first child. Keep only the parent
+         and the remaining children on an explicit stack, reusing the
+         list provided by children_at. *)
+      datatype frame = Done
+        | Resume of Term.term * (Term.term, unit) SmtPointerTable.place *
+                    int * Term.term list * frame
       val seen = SmtPointerTable.new
         {hint = pointer_code, initial = 1, plateau = Array.maxLen}
       fun identifier_bytes term =
@@ -523,47 +527,45 @@ struct
         else if Term.is_const term then
           String.size (#Name (Term.dest_thy_const term))
         else 0
-      fun loop ([], nodes, edges, depth, identifier) =
+      fun resume (Done, nodes, edges, depth, identifier) =
             {dag_nodes = nodes, edges = edges, max_binder_depth = depth,
              max_identifier_bytes = identifier, complete = true}
-        | loop (Leave (term, place) :: pending, nodes, edges, depth,
-            identifier) =
+        | resume (Resume (term, place, _, [], pending),
+                  nodes, edges, depth, identifier) =
             (SmtPointerTable.settle seen place term ();
-             loop (pending, nodes, edges, depth, identifier))
-        | loop (Enter (term, binder_depth) :: pending, nodes, edges,
-            depth, identifier) =
-            case SmtPointerTable.probe seen term of
-              SmtPointerTable.Bound () =>
-                loop (pending, nodes, edges, depth, identifier)
-            | SmtPointerTable.Unbound place =>
-              let
-                val _ = inspect term
-                val nodes = nodes + 1
-                val children = children_at binder_depth term
-                val edges = saturated_add edges (List.length children)
-                val depth = Int.max (depth, binder_depth)
-                val identifier = Int.max
-                  (identifier, identifier_bytes term)
-                val next_depth =
-                  if Term.is_abs term then binder_depth + 1
-                  else binder_depth
-                val pending =
-                  if List.null children then
-                    (SmtPointerTable.settle seen place term (); pending)
-                  else
-                    List.foldr
-                      (fn (child, rest) => Enter (child, next_depth) :: rest)
-                      (Leave (term, place) :: pending) children
-              in
-                if not (within nodes) then
-                  {dag_nodes = nodes, edges = edges,
-                   max_binder_depth = depth,
-                   max_identifier_bytes = identifier, complete = false}
-                else
-                  loop (pending, nodes, edges, depth, identifier)
-              end
+             resume (pending, nodes, edges, depth, identifier))
+        | resume (Resume (term, place, level, child :: rest, pending),
+                  nodes, edges, depth, identifier) =
+            enter (child, level, Resume (term, place, level, rest, pending),
+                   nodes, edges, depth, identifier)
+      and enter (term, level, pending, nodes, edges, depth, identifier) =
+        case SmtPointerTable.probe seen term of
+          SmtPointerTable.Bound () =>
+            resume (pending, nodes, edges, depth, identifier)
+        | SmtPointerTable.Unbound place =>
+          let
+            val _ = inspect term
+            val nodes = nodes + 1
+            val children = children_at level term
+            val edges = saturated_add edges (List.length children)
+            val depth = Int.max (depth, level)
+            val identifier = Int.max (identifier, identifier_bytes term)
+          in
+            if not (within nodes) then
+              {dag_nodes = nodes, edges = edges, max_binder_depth = depth,
+               max_identifier_bytes = identifier, complete = false}
+            else case children of
+              [] =>
+                (SmtPointerTable.settle seen place term ();
+                 resume (pending, nodes, edges, depth, identifier))
+            | child :: rest =>
+                let val next = if Term.is_abs term then level + 1 else level
+                    val stack = Resume (term, place, next, rest, pending)
+                in enter (child, next, stack, nodes, edges, depth, identifier)
+                end
+          end
     in
-      loop ([Enter (root, 0)], 0, 0, 0, 0)
+      enter (root, 0, Done, 0, 0, 0, 0)
   end
 
   (* The scan with a hard distinct-node bound. *)

@@ -593,6 +593,9 @@ struct
       val lengths = distinct_numerals dest_seq_length_numeral target
       val positions =
         distinct_numerals dest_seq_position_numeral conclusion
+      val _ = null lengths andalso null positions andalso
+        raise ERR "replay_parametric_seq_prove"
+          "no concrete length or sequence-position numeral"
       fun eval_genlist tm =
         let
           val (_, length) = listSyntax.dest_genlist tm
@@ -622,25 +625,23 @@ struct
              smtstringz3Theory.seq_concat_position,
              smtstringz3Theory.seq_tail_step_guard,
              smtstringz3Theory.seq_tail_step]) positions)
-      fun canonicalize rewrites theorem =
+      fun orient theorem =
         let
           val equality = simpLib.SIMP_RULE boolSimps.bool_ss
             [smtstringz3Theory.seq_eq_def] theorem
-          val oriented = Conv.CONV_RULE
+        in
+          Conv.CONV_RULE
             (Conv.QCONV (Conv.TOP_DEPTH_CONV
               SmtReplayCanon.reorient_equality_conv)) equality
-        in
-          Drule.SPEC_ALL
-            (simpLib.SIMP_RULE (bossLib.srw_ss())
-              rewrites oriented)
         end
+      fun canonicalize rewrites oriented =
+        Drule.SPEC_ALL (simpLib.SIMP_RULE (bossLib.srw_ss()) rewrites oriented)
+      val oriented = List.map orient
+        (length_instances @ position_instances)
       val instances = List.map
-        (canonicalize seq_instance_normalizations)
-        (length_instances @ position_instances)
-      val fallback_instances = List.map
-        (canonicalize seq_alias_normalizations)
-        (length_instances @ position_instances)
-      val support = List.map (canonicalize seq_alias_normalizations) [
+        (canonicalize seq_instance_normalizations) oriented
+      val alias = canonicalize seq_alias_normalizations
+      val support = List.map (alias o orient) [
         smtstringTheory.smtstr_len_nonnegative,
         integerTheory.INT_LE_ANTISYM,
         smtstringz3Theory.seq_head_tail_int_zero_left,
@@ -649,9 +650,6 @@ struct
         smtstringTheory.smtstr_concat_middle_singleton,
         smtstringTheory.smtstr_singleton_concat_middle
       ]
-      val _ = null instances andalso
-        raise ERR "replay_parametric_seq_prove"
-          "no concrete length or sequence-position numeral"
       val normalization =
         seq_normalization seq_instance_normalizations target
       val normalized_target = boolSyntax.rhs (Thm.concl normalization)
@@ -672,6 +670,7 @@ struct
         SOME proof => Thm.EQ_MP (Thm.SYM normalization) proof
       | NONE =>
           let
+            val fallback_instances = List.map alias oriented
             val fallback_normalization =
               seq_alias_normalization target
             val fallback_target =
