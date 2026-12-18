@@ -2533,6 +2533,7 @@ local
 
   type cvc5_sets = {
     universes: (surface_sort * Term.term) list ref,
+    quantifier_guards: (Term.term * surface_sort * bool) list ref,
     deferred_lambda_guards: bool ref
   }
 
@@ -2972,6 +2973,41 @@ local
           universe
         end
 
+  fun active_set_universes ({universes, ...}: cvc5_sets) used =
+    List.filter (fn (_, universe) => HOLset.member (used, universe))
+      (List.rev (!universes))
+
+  fun set_universes_in_terms (sets as {universes, ...}: cvc5_sets) terms =
+    if null (!universes) then []
+    else active_set_universes sets (Term.FVL terms Term.empty_varset)
+
+  fun relativize_set_guard true = boolSyntax.mk_imp
+    | relativize_set_guard false = boolSyntax.mk_conj
+
+  (* The marker carries the surface sort without using its universe. *)
+  fun guard_set_binder ({quantifier_guards, ...}: cvc5_sets)
+      universal (var, surface) body =
+    if not (is_set_surface surface) then body
+    else
+      let
+        val marker =
+          case List.find (fn (_, sort, all) =>
+                  all = universal andalso same_universe_sort surface sort)
+                 (!quantifier_guards) of
+            SOME (marker, _, _) => marker
+          | NONE =>
+              let
+                val ty = Type.--> (Term.type_of var,
+                  Type.--> (Type.bool, Type.bool))
+                val (name, _) = Term.dest_var (Term.genvar ty)
+                val marker = Term.mk_var ("|set_quant_guard" ^ name, ty)
+              in
+                quantifier_guards :=
+                  (marker, surface, universal) :: !quantifier_guards;
+                marker
+              end
+      in Term.list_mk_comb (marker, [var, body]) end
+
   val set_lambda_guard_name = "|set_lambda_guard"
 
   fun guarded_lambda_body ({deferred_lambda_guards, ...}: cvc5_sets) body =
@@ -2983,11 +3019,23 @@ local
       Term.mk_comb (marker, body)
     end
 
-  fun lower_set_lambda_guards
-      ({deferred_lambda_guards, ...}: cvc5_sets) open_set_lambdas =
-    if not (!deferred_lambda_guards) then Lib.I
+  fun lower_set_guards ({deferred_lambda_guards, quantifier_guards, ...}
+      : cvc5_sets) open_set_lambdas used_universes =
+    if not (!deferred_lambda_guards) andalso null (!quantifier_guards) then
+      Lib.I
     else
       let
+        val guards = !quantifier_guards
+        fun bound_set f =
+          if Term.is_comb f andalso Term.is_var (Term.rator f) then
+            let val (marker, var) = Term.dest_comb f in
+              case List.find (fn (key, _, _) => Term.aconv key marker) guards of
+                SOME (_, surface, universal) =>
+                  SOME (var, universal,
+                    List.find (same_universe_sort surface o #1) used_universes)
+              | NONE => NONE
+            end
+          else NONE
         val lowered = SmtPointerTable.new
           {hint = SmtResource.pointer_code, initial = 1, plateau = Array.maxLen}
         fun lower tm = SmtPointerTable.remember lowered rewrite tm
@@ -2999,11 +3047,17 @@ local
                 lower (if open_set_lambdas
                        then #2 (boolSyntax.dest_cond x) else x)
               else
-                let val f' = lower f and x' = lower x in
-                  if Portable.pointer_eq (f, f') andalso
-                     Portable.pointer_eq (x, x') then tm
-                  else Term.mk_comb (f', x')
-                end
+                case bound_set f of
+                  SOME (var, universal, SOME (_, universe)) =>
+                    relativize_set_guard universal
+                      (pred_setSyntax.mk_subset (var, universe), lower x)
+                | SOME (_, _, NONE) => lower x
+                | NONE =>
+                    let val f' = lower f and x' = lower x in
+                      if Portable.pointer_eq (f, f') andalso
+                         Portable.pointer_eq (x, x') then tm
+                      else Term.mk_comb (f', x')
+                    end
             end
           else if Term.is_abs tm then
             let
@@ -3073,152 +3127,7 @@ local
     List.concat
       (List.map (List.rev o typecheck_frame_local_definitions) (List.rev frames))
 
-  (* Propagate evidence of possible infiniteness through aliases and
-     applications until all affected element types are known. *)
-  fun infinite_set_element_types formulas definitions =
-    let
-      val types = ref (Redblackset.empty Type.compare)
-      fun index_definition (definition, index) =
-        let val (params, equation) = boolSyntax.strip_forall definition in
-          case Lib.total boolSyntax.dest_eq equation of
-            SOME (lhs, body) =>
-              let val (head, args) = boolSyntax.strip_comb lhs in
-                if Term.is_var head andalso Term.type_of lhs = Type.bool andalso
-                   ListPair.allEq (Lib.uncurry Term.aconv) (args, params)
-                then Redblackmap.insert (index, head, (params, body))
-                else index
-              end
-          | NONE => index
-        end
-      val bool_definitions = List.foldl index_definition
-        (Redblackmap.mkDict Term.compare) definitions
-      fun binder_guard vars guard =
-        Term.is_comb guard andalso
-        let val var = Term.rand guard in
-          List.exists (Term.aconv var) vars andalso
-          ((pred_setSyntax.is_finite guard andalso
-            Library.finite_element_type (pred_setSyntax.eltype var)) orelse
-           (bagSyntax.is_bag_ty (Term.type_of var) andalso
-            Term.aconv guard (finite_bag_term var)))
-        end
-      (* Keep opened variables distinct under shadowing and from the
-         free variables of definitions expanded under the quantifier. *)
-      fun open_quantifier dest tm =
-        let
-          val (var, body) = dest tm
-          val fresh = Term.genvar (Term.type_of var)
-        in
-          (fresh, Term.subst [{redex = var, residue = fresh}] body)
-        end
-      (* Only membership required by an assertion supplies this evidence.
-         The generated binder guards restrict the domains of quantifiers. *)
-      fun note_universal_membership expanded vars =
-        let
-          val unbounded = List.filter
-            (not o Library.finite_element_type o Term.type_of) vars
-          val seen = SmtPointerTable.new {hint = SmtResource.pointer_code,
-            initial = 1, plateau = Array.maxLen}
-          fun visit tm =
-            if SmtPointerTable.mark seen tm then inspect tm else ()
-          and inspect tm =
-            if boolSyntax.is_forall tm then
-              let
-                val (var, body) = open_quantifier boolSyntax.dest_forall tm
-              in
-                note_universal_membership expanded (var :: vars) body
-              end
-            else if boolSyntax.is_exists tm then
-              visit (#2 (open_quantifier boolSyntax.dest_exists tm))
-            else if boolSyntax.is_conj tm then
-              let val (left, right) = boolSyntax.dest_conj tm in
-                visit left; visit right
-              end
-            else if boolSyntax.is_let tm then
-              visit (boolSyntax.rhs (Thm.concl
-                (PairedLambda.GEN_LET_CONV tm)))
-            else if boolSyntax.is_imp tm then
-              let val (guard, body) = boolSyntax.dest_imp tm in
-                if List.all (binder_guard vars) (boolSyntax.strip_conj guard)
-                then visit body else ()
-              end
-            else
-              case Lib.total pred_setSyntax.dest_in tm of
-                SOME (member, _) =>
-                  let val element = Term.type_of member in
-                    if not (Library.finite_element_type element) andalso
-                       List.exists (fn v => Term.free_in v member) unbounded
-                    then types := Redblackset.add (!types, element)
-                    else ()
-                  end
-              | NONE =>
-                  let val (head, args) = boolSyntax.strip_comb tm in
-                    case Redblackmap.peek (bool_definitions, head) of
-                      SOME (params, body) =>
-                        if HOLset.member (expanded, head) orelse
-                           length args <> length params
-                        then ()
-                        else
-                          let val bindings = ListPair.mapEq
-                            (fn (param, arg) => {redex = param, residue = arg})
-                            (params, args)
-                          in
-                            note_universal_membership
-                              (HOLset.add (expanded, head)) vars
-                              (Term.subst bindings body)
-                          end
-                    | NONE => ()
-                  end
-        in
-          visit
-        end
-      val () = List.app
-        (note_universal_membership Term.empty_varset []) formulas
-      val terms = formulas @ definitions
-      (* Comprehension binds witnesses in GSPEC. The GSPEC used by
-         set.filter has a conjunction at the top of its predicate. *)
-      fun comprehension tm =
-        Term.is_comb tm andalso Term.is_const (Term.rator tm) andalso
-        Term.same_const (Term.rator tm) pred_setSyntax.gspec_tm andalso
-        boolSyntax.is_exists (#2 (pred_setSyntax.dest_set_spec tm))
-      fun scan () =
-        let
-          val previous = Redblackset.numItems (!types)
-          val seen = SmtPointerTable.new {hint = SmtResource.pointer_code,
-            initial = 1, plateau = Array.maxLen}
-          fun visit tm = SmtPointerTable.remember seen inspect tm
-          and inspect tm =
-            let
-              val from_children =
-                if Term.is_comb tm then
-                  let
-                    val (rator, rand) = Term.dest_comb tm
-                    val left = visit rator and right = visit rand
-                  in left orelse right end
-                else if Term.is_abs tm then visit (Term.body tm)
-                else false
-              val ty = Term.type_of tm
-            in
-              if pred_setSyntax.is_set_type ty then
-                let
-                  val element = pred_setSyntax.dest_set_type ty
-                  val infinite = not (Library.finite_element_type element)
-                    andalso (from_children orelse
-                      Redblackset.member (!types, element) orelse
-                      comprehension tm)
-                in
-                  if infinite then
-                    (types := Redblackset.add (!types, element); true)
-                  else from_children
-                end
-              else from_children
-            end
-          val () = List.app (ignore o visit) terms
-        in
-          if Redblackset.numItems (!types) = previous then !types else scan ()
-        end
-    in scan () end
-
-  fun typechecked_query_snapshots (cvc5_sets as {universes, ...}: cvc5_sets) =
+  fun typechecked_query_snapshots cvc5_sets =
     let
       (* Share the flattened lists between checks. Dictionary changes can
          replace the top frame without changing any snapshot payload. *)
@@ -3246,9 +3155,7 @@ local
             snapshot state
           val unbounded_sets = open_set_lambdas orelse scope_open
           val used = Term.FVL assumptions used
-          val used_universes = List.filter
-            (fn (_, universe) => HOLset.member (used, universe))
-            (List.rev (!universes))
+          val used_universes = active_set_universes cvc5_sets used
           fun universe_subsets (surface, universe) =
             List.mapPartial
               (fn ({declared_set = SOME (declared, vars, value), ...}
@@ -3265,41 +3172,25 @@ local
           val mentioned_hypotheses =
             List.filter mentioned (List.map #finite constraints) @
             List.map (pred_setSyntax.mk_finite o #2) used_universes
-          val lower = lower_set_lambda_guards cvc5_sets unbounded_sets
-          val assumptions = List.map lower assumptions
-          val assertions = List.map lower assertions
-          val local_definitions = List.map lower local_definitions
-          fun finite_set hypothesis =
+          val lower = lower_set_guards cvc5_sets unbounded_sets used_universes
+          fun keep_finite hypothesis =
             let
               val (_, body) = boolSyntax.strip_forall hypothesis
-              val result = Lib.snd (boolSyntax.dest_imp body)
-                handle Feedback.HOL_ERR _ => body
+              val result = if boolSyntax.is_imp body
+                           then #2 (boolSyntax.dest_imp body) else body
             in
-              if pred_setSyntax.is_finite result then
-                SOME (pred_setSyntax.dest_set_type
-                  (Term.type_of (pred_setSyntax.dest_finite result)))
-              else NONE
+              not (pred_setSyntax.is_finite result) orelse
+              Library.finite_element_type
+                (pred_setSyntax.eltype (pred_setSyntax.dest_finite result))
             end
           val transfer_hypotheses =
-            if not unbounded_sets orelse
-               List.all (not o isSome o finite_set) mentioned_hypotheses
-            then mentioned_hypotheses
-            else
-              let
-                val infinite = infinite_set_element_types
-                  (assumptions @ assertions) local_definitions
-                fun kept hypothesis =
-                  case finite_set hypothesis of
-                    SOME ty => not (Redblackset.member (infinite, ty))
-                  | NONE => true
-              in
-                List.filter kept mentioned_hypotheses
-              end
+            if unbounded_sets then List.filter keep_finite mentioned_hypotheses
+            else mentioned_hypotheses
         in
           QueryCheckSat {
-            assumptions = assumptions,
-            assertions = assertions,
-            local_definitions = local_definitions,
+            assumptions = List.map lower assumptions,
+            assertions = List.map lower assertions,
+            local_definitions = List.map lower local_definitions,
             transfer_hypotheses = transfer_hypotheses @ subsets
           }
         end
@@ -3383,17 +3274,19 @@ local
            raise ERR "typecheck_script"
              ("received " ^ cmd ^ " before set-logic"))
     val (tydict, tmdict, _) = current_typecheck_dicts command_state
-    val lower =
-      lower_set_lambda_guards cvc5_sets (active_open_set_lambdas command_state)
+    val assertions = active_typechecked_assertions command_state
+    val definitions = active_typechecked_local_definitions command_state
+    val lower = lower_set_guards cvc5_sets
+      (active_open_set_lambdas command_state)
+      (set_universes_in_terms cvc5_sets (assertions @ definitions))
   in
     {logic = visible_logic logic,
      tydict = tydict,
      tmdict = tmdict,
-     assertions = List.map lower (active_typechecked_assertions command_state),
+     assertions = List.map lower assertions,
      named_assertions = List.map (fn (name, tm) => (name, lower tm))
        (active_typechecked_named_assertions command_state),
-     local_definitions =
-       List.map lower (active_typechecked_local_definitions command_state),
+     local_definitions = List.map lower definitions,
      queries = List.rev queries,
      surface_flags = !surface_flags}
   end
@@ -4474,6 +4367,24 @@ local
                         end
                       else
                         read_builtin tmdict name [] arg_terms
+                  | ("set.comprehension", [predicate, value]) =>
+                      if #solver context = SOME "cvc5" then
+                        let
+                          val (domains, _) =
+                            binder_group (checked_surface_sort predicate)
+                          val (vars, body) =
+                            boolSyntax.strip_abs (checked_term predicate)
+                          val guarded = ListPair.foldr
+                            (fn (var, surface, body) =>
+                              guard_set_binder (#cvc5_sets context) false
+                                (var, surface) body)
+                            body (vars, domains)
+                        in
+                          read_builtin tmdict name []
+                            [Term.list_mk_abs (vars, guarded),
+                             checked_term value]
+                        end
+                      else parse_builtin ()
                   | _ => parse_builtin ())
                  handle SmtLib_Theories.ParseDecline
                      (Feedback.HOL_ERR holerr) => unresolved holerr
@@ -5503,14 +5414,10 @@ local
             scrutinee branches
       | TermForall (vars, body) =>
           typecheck_binder_with_options elaborate_datatypes context env
-            term_ast vars body boolSyntax.list_mk_forall
-            (fn (guards, body) =>
-              boolSyntax.mk_imp (boolSyntax.list_mk_conj guards, body))
+            term_ast vars body true
       | TermExists (vars, body) =>
           typecheck_binder_with_options elaborate_datatypes context env
-            term_ast vars body boolSyntax.list_mk_exists
-            (fn (guards, body) =>
-              boolSyntax.mk_conj (boolSyntax.list_mk_conj guards, body))
+            term_ast vars body false
       | TermLambda (vars, body) =>
           let
             val _ = note_surface_event context LambdaUsed
@@ -5523,21 +5430,33 @@ local
     end
 
   and typecheck_binder_with_options elaborate_datatypes context
-      (tydict, tmdict, sigdict) term_ast vars body mk_binder relativize =
+      (tydict, tmdict, sigdict) term_ast vars body universal =
     let
       val vars = List.map (checked_sorted_var context tydict) vars
       val (tmdict, sigdict) =
         List.foldl add_local_signature (tmdict, sigdict) vars
-      val () = if #solver context = SOME "cvc5"
-               then #open_set_lambdas context := true else ()
+      val cvc5 = #solver context = SOME "cvc5"
+      val () =
+        if cvc5 andalso List.exists
+          (fn (_, var, _) =>
+            not (Library.finite_element_type (Term.type_of var)))
+          vars then #open_set_lambdas context := true else ()
       val body_checked =
         typecheck_term_with_options elaborate_datatypes context
           (tydict, tmdict, sigdict) body
       val body = expect_checked_sort "typecheck_binder" context (loc_of body)
         Type.bool body_checked
       val bound_vars = List.map (fn (_, var, _) => var) vars
+      val body =
+        if cvc5 then
+          List.foldr
+            (fn ((_, var, surface), body) =>
+              guard_set_binder (#cvc5_sets context) universal
+                (var, surface) body)
+            body vars
+        else body
       val guards =
-        if #solver context = SOME "cvc5" then
+        if cvc5 then
           List.mapPartial
             (fn (_, var, surface) =>
               if is_set_surface surface andalso
@@ -5548,7 +5467,10 @@ local
               else NONE)
             vars
         else []
-      val body = if List.null guards then body else relativize (guards, body)
+      val body = if null guards then body else
+        relativize_set_guard universal (boolSyntax.list_mk_conj guards, body)
+      val mk_binder = if universal then boolSyntax.list_mk_forall
+                      else boolSyntax.list_mk_exists
     in
       checked_term_of
         (mk_binder (bound_vars, body))
@@ -6842,8 +6764,12 @@ local
                 (current_typecheck_dicts command_state)) terms
             val _ = query_warning "get-value"
               "term values are not produced by Z3_TAC"
-            val lower = lower_set_lambda_guards cvc5_sets
+            val used_universes = set_universes_in_terms cvc5_sets
+              (terms @ active_typechecked_assertions command_state @
+               active_typechecked_local_definitions command_state)
+            val lower = lower_set_guards cvc5_sets
               (!open_set_lambdas orelse active_open_set_lambdas command_state)
+              used_universes
           in
             finish (add_typechecked_query (QueryGetValue (List.map lower terms))
               command_state)
@@ -6895,6 +6821,7 @@ local
             if logic = cached_logic then index else rebuild_index logic
         | NONE => rebuild_index logic
       val cvc5_sets = {universes = ref [],
+        quantifier_guards = ref [],
         deferred_lambda_guards = ref false}
       val (check_sat, discard_retired) = typechecked_query_snapshots cvc5_sets
       val check = typecheck_command dictionary_logic metadata_index cvc5_sets

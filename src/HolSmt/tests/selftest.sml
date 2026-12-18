@@ -3484,7 +3484,7 @@ val parser_rows = [
    and retains finiteness only where the query can use it. *)
 val _ = block (fn () =>
   let
-    datatype expectation = Sat | Unsat | RefusesCardinality
+    datatype expectation = Sat | Unsat | Unknown | RefusesCardinality
     fun queries text =
       case SmtLib_Parser.typecheck_script_for_checked_driver
              "cvc5" (SmtLib_Parser.parse_script_string text) of
@@ -3509,6 +3509,7 @@ val _ = block (fn () =>
           else
             (case (expected, CVC.CVC_SMT_CPC_Prover goal) of
                (Sat, SolverSpec.SAT _) => true
+             | (Unknown, SolverSpec.UNKNOWN _) => true
              | (Unsat, SolverSpec.UNSAT (SOME thm)) =>
                  (Library.check_oracle_tags "selftest" label thm; true)
              | _ => false)
@@ -3576,7 +3577,7 @@ val _ = block (fn () =>
        "(set-logic ALL)(declare-const cs (Set Int))\
        \(assert (= (set.card cs) 2))(check-sat)",
        1, Sat),
-      ("finite sets constrained by quantified membership",
+      ("quantified membership does not establish finiteness",
        "(set-logic ALL)\
        \(declare-const s (Set Int))\
        \(declare-const t (Set Int))\
@@ -3584,7 +3585,47 @@ val _ = block (fn () =>
        \(assert (not (forall ((x Int)) (set.member x t))))\
        \(assert (forall ((x Int)) (exists ((x Int)) (set.member x t))))\
        \(assert (> (set.card s) (set.card t)))(check-sat)",
-       2, Unsat)
+       0, RefusesCardinality),
+      ("finite-sort cardinality in a quantified query",
+       "(set-logic ALL)(declare-const s (Set Bool))\
+       \(assert (forall ((x Int)) (= x x)))\
+       \(assert (= (set.card s) 2))(check-sat)",
+       1, Sat),
+      ("quantified Set witnesses belong to the universe",
+       "(set-logic ALL)(assert (exists ((s (Set Bool)))\
+       \  (not (set.subset s (as set.universe (Set Bool))))))(check-sat)",
+       1, Unsat),
+      ("negated existential membership",
+       "(set-logic ALL)(assert (not (exists ((x Int))\
+       \  (not (set.member x (as set.universe (Set Int)))))))(check-sat)",
+       0, Unknown),
+      ("guarded universal membership",
+       "(set-logic ALL)(declare-const s (Set Int))\
+       \(assert (forall ((x Int)) (=> (>= x 0) (set.member x s))))\
+       \(check-sat)",
+       0, Unknown),
+      ("negated existential with an arithmetic guard",
+       "(set-logic ALL)(declare-const s (Set Int))\
+       \(assert (not (exists ((x Int)) (and (>= x 0)\
+       \  (not (set.member x s))))))(check-sat)",
+       0, Unknown),
+      ("finite-result comprehension with an infinite input sort",
+       "(set-logic HO_ALL)(declare-const s (Set Int))\
+       \(assert (not (set.member true (set.comprehension ((x Int))\
+       \  (not (set.member x s)) true))))(check-sat)",
+       0, Unknown),
+      ("comprehension with a cross-sort predicate",
+       "(set-logic HO_ALL)(declare-const s (Set Real))\
+       \(assert (= (set.comprehension ((x Int))\
+       \  (not (set.member (to_real x) s)) 0) (as set.empty (Set Int))))\
+       \(check-sat)",
+       0, Unknown),
+      ("comprehension Set witnesses belong to the universe",
+       "(set-logic HO_ALL)(assert (set.member 0\
+       \  (set.comprehension ((s (Set Bool)))\
+       \    (not (set.subset s (as set.universe (Set Bool)))) 0)))\
+       \(check-sat)",
+       1, Unsat)
     ]
 
     val () = testutils.tprint "cvc5 Set script: unqualified universe"
@@ -3682,10 +3723,41 @@ val _ = block (fn () =>
         then testutils.OK () else die "unexpected finiteness assumption"
     | _ => die "unexpected number of finiteness assumptions"
 
+    val () = testutils.tprint "cvc5 Set script: quantified universes in scope"
+    val checks = queries
+      "(set-logic HO_ALL)\
+      \(assert (forall ((a (Set (Array Int Bool)))\
+      \                 (f (Set (-> Int Bool)))) (= a a)))\
+      \(check-sat)(push 1)\
+      \(assert (= (as set.universe (Set (Array Int Bool)))\
+      \           (as set.empty (Set (Array Int Bool)))))\
+      \(check-sat)(push 1)\
+      \(assert (= (as set.universe (Set (-> Int Bool)))\
+      \           (as set.empty (Set (-> Int Bool)))))\
+      \(check-sat)(pop 2)(check-sat)"
+    fun correct_guards (count, SmtLib_Parser.QueryCheckSat
+          {assertions = quantifier :: universe_eqs, ...}) =
+          let
+            val (vars, body) = boolSyntax.strip_forall quantifier
+            val (guards, _) = boolSyntax.strip_imp body
+            val expected = ListPair.map
+              (fn (var, eq) => pred_setSyntax.mk_subset
+                (var, boolSyntax.lhs eq)) (vars, universe_eqs)
+          in
+            length universe_eqs = count andalso
+            ListPair.allEq (Lib.uncurry Term.aconv) (guards, expected)
+          end
+      | correct_guards _ = false
+    val () =
+      if ListPair.allEq correct_guards ([0, 1, 2, 0], checks) then
+        testutils.OK ()
+      else die "unexpected quantified universe guard"
+
     val () = testutils.tprint "cvc5 Set script: lambda guards follow scope"
     val checks = queries
       "(set-logic HO_ALL)\
       \(declare-const a (Set Int))\
+      \(assert (forall ((p Bool)) (= p p)))\
       \(assert (@ (lambda ((s (Set Int))) (set.member 0 s)) a))\
       \(check-sat)(push 1)\
       \(assert (= a (set.comprehension ((x Int)) true x)))(check-sat)\
