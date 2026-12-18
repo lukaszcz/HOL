@@ -177,10 +177,12 @@ decides whether a finding is fatal.
     faithful step, as Isabelle's simpset does;
   - a search method is closed by simplification alone, as Isabelle's
     is;
-  - a search method is closed without search where Isabelle's
-    `clarsimp` (safe steps and simp, no search) with the same facts
-    closes it, checked in Isabelle2025-2 with the goal lemma deleted
-    from the simpset (ruling of 2026-12-18).
+  - a search method is closed without search where Isabelle closes
+    it with the same facts by simp and safe steps only, in any order
+    and with no search (`clarsimp`, or `simp` followed by `safe`),
+    checked in Isabelle2025-2 with the goal lemma deleted from the
+    simpset (ruling of 2026-12-18, extended the same day from
+    `clarsimp` alone).
 
   A waiver matches only its goal and its whole finding: for A1 the
   theorem, the route and the origin (cited by the method, declared in

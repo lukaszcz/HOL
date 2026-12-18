@@ -324,8 +324,10 @@ fun claim_detector (Recognition _) = "A1"
      faithful step, as Isabelle's simpset does;
    - a search method is closed by simplification alone, as it is in
      Isabelle;
-   - a search method is closed without search where Isabelle's
-     clarsimp with the same facts, the goal lemma deleted, closes it.
+   - a search method is closed without search where Isabelle closes
+     it with the same facts by simp and safe steps only, in any order
+     and with no search (clarsimp, or simp then safe), the goal lemma
+     deleted.
    A waiver names the goal and the finding precisely and says when and
    why.  It is consumed twice.  The sweep reports the finding it covers
    as waived, and a waiver whose goal was swept without that finding as
@@ -440,6 +442,17 @@ val waivers : waiver list =
       "also declares [IS_NONE_EQ_NONE] [simp] (optionTheory), so " ^
       "[AUTO_TAC []] closes the goal uncited, where Isabelle's [auto] " ^
       "without [is_none_def] fails"},
+   {id = "list_L6375_set_insort_insert",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "List.thy:6375 is [by (auto simp add: insort_insert_key_def " ^
+      "set_insort_key)]; Isabelle's [simp] with those facts, then " ^
+      "[safe], closes it with no search and [set_insort_insert] " ^
+      "itself deleted (checked in Isabelle2025-2, .agent-files/" ^
+      "evidence/parity-2026-12-16/W2a/r4/isa/W2aR4.thy), as HOL4's " ^
+      "simp and safe steps do; simp alone and [clarsimp] leave " ^
+      "set xs = insert x (set xs) (W2a/r3/isa/W2aR3c.thy)"},
    {id = "list_L412_sorted_simps_1",
     claim = NoSearchWork,
     date = "2026-12-18",
