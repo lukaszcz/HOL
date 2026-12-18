@@ -221,9 +221,12 @@ val the_cited_characterisation_has_no_counterpart =
 val a_search_per_forall_exists_hypothesis =
   classified_on "2026-12-17" "a search per forall-exists hypothesis"
     ("the cited [rel_set_def] is list's [SET_REL_THM], Isabelle's two "
-     ^ "bounded forall-exists conjuncts, and the search the method runs "
-     ^ "on what it exposes grows with each such hypothesis until the "
-     ^ "budget is gone (engine gap E6, 2026-12-17)")
+     ^ "bounded forall-exists conjuncts, and the unfolded goal has four "
+     ^ "such hypotheses.  Measured 2026-12-16 by FASTFORCE_TAC on the "
+     ^ "unfolded goal: the forward half closes in 0.4 s given the two "
+     ^ "hypotheses it needs and not in 60 s given all four, and the "
+     ^ "whole goal not in 120 s.  What the search spends on the two "
+     ^ "it does not need is not established")
     ["list_L8999_set_Cons_transfer"]
 
 (* [source_foldr] is FOLDR.  The FOLDL over a REVERSE comes from the
