@@ -1303,6 +1303,36 @@ val _ =
          carries "src/HOL/Map.thy:1" fold_append
        end)
 
+(* A class fact is a classical rule on the class premise: dated at the
+   class's declaration, in scope wherever Orderings.thy is (Set.thy
+   imports it, HOL.thy does not), and handed to the claset methods
+   only. *)
+val _ =
+  check
+    ("a class fact reaches the claset methods in its scope only",
+     fn () =>
+       let
+         val goal = ``(bench_class_p : bool) ==> bench_class_p``
+         fun carried source method name =
+           List.exists (equal name o benchLib.argument_name)
+             (benchLib.recipe_arguments
+                (benchDerive.recipe_of source goal method))
+         fun class_fact (name, site) =
+           let val name = "parityTranslation$" ^ name
+           in
+             benchAmbient.declaration_site name = site andalso
+             List.all
+               (fn method => carried "src/HOL/Set.thy:100" method name)
+               ["by auto", "by blast", "by force", "by clarsimp"] andalso
+             not (carried "src/HOL/Set.thy:100" "by simp" name) andalso
+             not (carried "src/HOL/HOL.thy:100" "by auto" name)
+           end
+       in
+         List.all class_fact
+           [("source_weak_linear_refl", "src/HOL/Orderings.thy:208"),
+            ("source_strong_linear_irrefl", "src/HOL/Orderings.thy:228")]
+       end)
+
 (* The cut is what a method reads, not just what a table says.  The
    goal below is not a corpus entry: it takes a Sigma apart and builds
    another one over a wider fibre, which needs both declared rules and

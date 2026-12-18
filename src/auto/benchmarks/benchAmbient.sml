@@ -248,30 +248,51 @@ val declared_results =
      structures, a rewrite with which a simp step discharges the rule's
      condition as Isabelle's class reasoning does.
 
-   - A class axiom Isabelle declares [simp], [iff] or [intro].
-     Orderings.thy:208 declares [order_refl] [iff], [x <= x], for every
-     [preorder].  Stated on the premise it is [WeakLinearOrder le ==>
-     !x. le x x], an unsafe destruction rule: it turns the premise into
-     reflexivity of that one [le], which both halves of the [iff] then
-     read as an assumption.  As an introduction or a rewrite the
-     conclusion [le x x] would be headed by a variable and match every
-     application of a binary function to two equal arguments.
+   - A class fact Isabelle declares [simp], [iff] or [intro], stated
+     on the premise as an unsafe destruction rule: it turns the premise
+     into the fact about that one relation, which both halves of an
+     [iff] then read as an assumption.  As an introduction or a rewrite
+     the conclusion would be headed by a variable and match every
+     application of a binary function to two equal arguments.  Only the
+     claset methods are handed it, so the simp half reaches the [simp]
+     method nowhere.
 
-   No other class axiom is carried, because no goal is shown to need
-   one: the two goals with a [StrongLinearOrder] premise close without
-   [less_irrefl] [iff] (Orderings.thy:228), and the open goals with a
-   class premise stay open with [order_refl], on causes their records
-   name. *)
+   Every such fact of the classes the premises render is carried, and
+   none is chosen by what a goal needs.  For the order classes
+   ([preorder], [order], [linorder]: WeakLinearOrder le renders a
+   [linorder]'s <=, StrongLinearOrder lt its <) Orderings.thy declares
+   two:
+
+   - Orderings.thy:208 [order_refl] [iff], x <= x, carried as
+     [WeakLinearOrder le ==> !x. le x x];
+   - Orderings.thy:228 [less_irrefl] [iff], ~(x < x), carried as
+     [StrongLinearOrder lt ==> !x. ~lt x x].
+
+   Its other [simp] facts are not class facts the premises cover:
+   [extremum] and [extremum_strict] (:151, :162) and :1109-1158 are
+   about the bottom and top of [order_bot] and [order_top], which no
+   premise has; [max_min_same] (:1075) is about [max] and [min], which
+   the translation does not render over a premise; :1348-1357 are the
+   bool instance.  For [comm_monoid_add] the class's [simp] facts are
+   the neutral laws of [sublocale add: monoid] (Groups.thy:72-73,
+   :281), which HOL4's [monoid_lid] and [monoid_rid] state for [Monoid]
+   and the inclusion above reaches.
+
+   The kind was approved by the owner on 2026-12-18 ("Ambient class
+   facts"). *)
 val class_inclusions =
   [{name = "parityTranslation$source_abelian_monoid_is_monoid",
     theorem =
       DB.fetch "parityTranslation" "source_abelian_monoid_is_monoid"}]
 
 val class_rules =
-  [benchLib.DestAdd
-     (benchLib.UnsafeRule,
-      {name = "parityTranslation$source_weak_linear_refl",
-       theorem = DB.fetch "parityTranslation" "source_weak_linear_refl"})]
+  map
+    (fn name =>
+      benchLib.DestAdd
+        (benchLib.UnsafeRule,
+         {name = "parityTranslation$" ^ name,
+          theorem = DB.fetch "parityTranslation" name}))
+    ["source_weak_linear_refl", "source_strong_linear_irrefl"]
 
 (* An alias definition is ambient, so by the time one of the lemmas
    above is tried the goal no longer spells the alias: [source_of_char]
@@ -437,6 +458,8 @@ val declaration_sites =
     "src/HOL/Groups.thy:293"),
    ("parityTranslation$source_weak_linear_refl",
     "src/HOL/Orderings.thy:208"),
+   ("parityTranslation$source_strong_linear_irrefl",
+    "src/HOL/Orderings.thy:228"),
    ("parityTranslation$source_fun_upd_apply", "src/HOL/Fun.thy:872"),
    ("parityTranslation$source_fun_upd_upd", "src/HOL/Fun.thy:883"),
    ("parityTranslation$source_fun_upd_triv", "src/HOL/Fun.thy:869"),

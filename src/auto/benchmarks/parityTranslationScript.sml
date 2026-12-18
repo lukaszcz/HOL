@@ -146,6 +146,16 @@ Proof
   >> simp[relationTheory.reflexive_def]
 QED
 
+(* src/HOL/Orderings.thy:228 @ f7e02b7e: [less_irrefl] [iff], stated on
+   the premise the translation makes of the class. *)
+Theorem source_strong_linear_irrefl:
+  !lt : 'a -> 'a -> bool.
+    relation$StrongLinearOrder lt ==> !value. ~lt value value
+Proof
+  simp[relationTheory.StrongLinearOrder, relationTheory.StrongOrder,
+       relationTheory.irreflexive_def]
+QED
+
 Theorem source_sorted_wrt_dropWhile:
   !relation predicate xs.
     source_sorted_wrt relation xs ==>

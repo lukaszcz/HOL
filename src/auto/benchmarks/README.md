@@ -43,10 +43,16 @@ cannot be handed a fact its source proof did not name.
   Isabelle holds about a type class, stated on the structure the
   translation makes the class's premise (`WeakLinearOrder le` for a
   `linorder`): a subclass inclusion (Groups.thy:293, `AbelianMonoid g
-  ==> Monoid g`), or a class axiom declared `simp`/`iff`/`intro`
-  (Orderings.thy:208 `order_refl [iff]`, as the unsafe destruction rule
-  `WeakLinearOrder le ==> !x. le x x`).  Each is dated at its class
-  declaration like any other ambient result.  `benchIsabelleAmbient`
+  ==> Monoid g`), or a class fact declared `simp`/`iff`/`intro`, as an
+  unsafe destruction rule (Orderings.thy:208 `order_refl [iff]` as
+  `WeakLinearOrder le ==> !x. le x x`, Orderings.thy:228 `less_irrefl
+  [iff]` as `StrongLinearOrder lt ==> !x. ~lt x x`).  Such a rule
+  reaches only the claset methods, so of an `iff` the `simp` method
+  gets neither half.  Every such fact of the classes the premises
+  render is carried; `benchAmbient.sml` lists those left out and why.
+  The kind was approved by the owner on 2026-12-18 ("Ambient class
+  facts").  Each is dated at its class declaration like any other
+  ambient result.  `benchIsabelleAmbient`
   records how Isabelle introduces each translated constant and the
   theory order;
   `benchAmbient.arguments_at` cuts the context to what was in scope at

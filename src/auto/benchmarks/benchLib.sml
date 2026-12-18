@@ -1110,12 +1110,6 @@ fun preserve_target tactic (original as (_, target)) ctxt =
     (goals, restore)
   end
 
-fun processed_clasimp simpset body arguments =
-  clasimpLib.process_clasimp_args
-    (fn claset => fn processed_simpset => fn _ =>
-      preserve_target (body claset processed_simpset))
-    (clasetLib.the_claset ()) simpset arguments
-
 (* Preparation derives only the clean invocation-local context.  Raw recipe
    validation happens before any ambient declarations are inspected, so a
    forbidden argument is an error rather than something preparation hides. *)
@@ -1195,6 +1189,57 @@ fun class_args (RewriteAdd {theorem, ...}) = [clasetLib.Simp theorem]
   | class_args (IffAdd {theorem, ...}) = [clasetLib.Iff theorem]
 
 fun all_class_args args = List.concat (map class_args args)
+
+(* The ambient classical rules -- the [intro]/[elim]/[dest] declarations
+   and the class facts the ambient context carries -- are the same
+   theorems for every goal in their scope.  As markers they would be
+   declared afresh at every invocation, each rule's canonical forms
+   derived again; they are added instead to the claset the invocation
+   starts from, once per claset and scope, ahead of the invocation's
+   own rules.  An argument is ambient when it is the very theorem
+   [set_ambient_citations] registered under its name. *)
+fun ambient_rule argument =
+  let
+    fun rule kind strength ({name, theorem} : named_thm) =
+      case Symtab.lookup (!ambient_citations) name of
+          SOME (statement, _) =>
+            if Portable.pointer_eq (Thm.concl theorem, statement) then
+              SOME ({kind = kind, safe = strength = SafeRule, prio = NONE},
+                    (name, theorem))
+            else NONE
+        | NONE => NONE
+  in
+    case argument of
+        IntroAdd (strength, named) => rule clasetRules.Intro strength named
+      | ElimAdd (strength, named) => rule clasetRules.Elim strength named
+      | DestAdd (strength, named) => rule clasetRules.Dest strength named
+      | _ => NONE
+  end
+
+val claset_with_rules =
+  memoUtil.keyed_memo
+    (fn (claset, rules) => fn (claset', rules') =>
+       Portable.pointer_eq (claset, claset') andalso
+       Lib.list_eq
+         (fn (_, (_, theorem)) => fn (_, (_, theorem')) =>
+            Portable.pointer_eq (theorem, theorem'))
+         rules rules')
+    (fn (claset, rules) =>
+       List.foldl
+         (fn ((spec, named), claset) => clasetLib.add_rule spec named claset)
+         claset rules)
+
+fun processed_clasimp simpset body args controls =
+  let
+    val ambient = List.mapPartial ambient_rule args
+    val own = List.filter (not o Option.isSome o ambient_rule) args
+  in
+    clasimpLib.process_clasimp_args
+      (fn claset => fn processed_simpset => fn _ =>
+        preserve_target (body claset processed_simpset))
+      (claset_with_rules (clasetLib.the_claset (), ambient)) simpset
+      (all_class_args own @ controls)
+  end
 
 fun classical_arg (RewriteDelete name) =
       map clasetLib.Del (claset_names name)
@@ -1722,7 +1767,7 @@ fun tactic_for simpset goal Simp args exclusions =
         val automatic =
           processed_clasimp simpset
             (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2})
-            (all_class_args args @ controls_for_simp)
+            args controls_for_simp
         val simps = List.mapPartial simp_arg args
         val set_equality = set_equality_pass simpset simps
       in
@@ -1887,14 +1932,14 @@ fun tactic_for simpset goal Simp args exclusions =
           (Tactical.THEN
             (prepare,
              processed_clasimp simpset clasimpLib.CS_FORCE_TAC
-               (all_class_args args @ controls_for_simp)))
+               args controls_for_simp))
       end
   | tactic_for simpset goal Fastforce args exclusions =
       with_facts args
         (Tactical.THEN
           (set_equality_pass simpset (List.mapPartial simp_arg args),
            processed_clasimp simpset clasimpLib.CS_FASTFORCE_TAC
-             (all_class_args args @ simp_controls goal exclusions)))
+             args (simp_controls goal exclusions)))
   | tactic_for _ _ Safe args exclusions =
       with_facts args
         (classicalLib.SAFE_TAC
@@ -1906,12 +1951,12 @@ fun tactic_for simpset goal Simp args exclusions =
   | tactic_for simpset goal Clarsimp args exclusions =
       with_facts args
         (processed_clasimp simpset clasimpLib.CS_CLARSIMP_TAC
-          (all_class_args args @ simp_controls goal exclusions))
+          args (simp_controls goal exclusions))
   | tactic_for simpset goal Aesop args exclusions =
       with_facts args
         (processed_clasimp simpset
           (aesopLib.CS_AESOP_TAC aesopLib.default_config)
-          (all_class_args args @ simp_controls goal exclusions))
+          args (simp_controls goal exclusions))
   (* Isabelle's metis reads its facts in the normal form its simp leaves
      goals in; the ambient simpset here imposes normal forms the library
      does not state its lemmas in, so the facts enter in both. *)
