@@ -323,7 +323,9 @@ fun claim_detector (Recognition _) = "A1"
    - an ambient fact Isabelle also declares closes the goal in one
      faithful step, as Isabelle's simpset does;
    - a search method is closed by simplification alone, as it is in
-     Isabelle.
+     Isabelle;
+   - a search method is closed without search where Isabelle's
+     clarsimp with the same facts, the goal lemma deleted, closes it.
    A waiver names the goal and the finding precisely and says when and
    why.  It is consumed twice.  The sweep reports the finding it covers
    as waived, and a waiver whose goal was swept without that finding as
@@ -411,23 +413,39 @@ val waivers : waiver list =
     date = "2026-12-18",
     reason =
       "Option.thy:320 is [by (auto simp add: these_empty_eq)]; " ^
-      "Isabelle's [simp add: these_empty_eq] alone closes it (checked " ^
-      "in Isabelle2025-2), so [auto] closes it in its simplification " ^
+      "Isabelle's [simp add: these_empty_eq] alone closes it with " ^
+      "[these_not_empty_eq] itself deleted (checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W2a-r2-review/isa/" ^
+      "R2Review.thy), so [auto] closes it in its simplification " ^
       "stage, as HOL4's does"},
    {id = "set_L1973_disjnt_self_iff_empty",
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
       "Set.thy:1973 is [by (auto simp: disjnt_def)]; Isabelle's " ^
-      "[simp add: disjnt_def] alone closes it (checked in " ^
-      "Isabelle2025-2), so [auto] closes it in its simplification " ^
-      "stage, as HOL4's does"}]
+      "[simp add: disjnt_def] alone closes it with " ^
+      "[disjnt_self_iff_empty] itself deleted (checked in " ^
+      "Isabelle2025-2, .agent-files/evidence/parity-2026-12-16/" ^
+      "W2a-r2-review/isa/R2Review.thy), so [auto] closes it in its " ^
+      "simplification stage, as HOL4's does"},
+   {id = "option_L208_the_map_option",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "Option.thy:208 is [by (auto simp add: is_none_def)]; Isabelle's " ^
+      "[clarsimp simp add: is_none_def], safe steps and simp without " ^
+      "search, closes it with [the_map_option] itself deleted (checked " ^
+      "in Isabelle2025-2, .agent-files/evidence/parity-2026-12-16/W2a/" ^
+      "r3/isa/W2aR3.thy), as HOL4's safe steps and simp do.  HOL4 " ^
+      "also declares [IS_NONE_EQ_NONE] [simp] (optionTheory), so " ^
+      "[AUTO_TAC []] closes the goal uncited, where Isabelle's [auto] " ^
+      "without [is_none_def] fails"}]
 
 fun claim_detail (Recognition {theorem, route, origin}) =
       (case origin of
            Cited => ""
          | Declared => "declared "
-         | Seeded => "ambient ") ^
+         | Seeded => "seeded ") ^
       theorem ^ " closes the goal via " ^ route
   | claim_detail NoSearchWork = "solved with no search work"
 

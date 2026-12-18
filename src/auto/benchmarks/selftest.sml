@@ -2028,11 +2028,11 @@ val ambient_rule =
 
 val _ =
   check
-    ("A1 reports an ambient rule that states the goal",
+    ("A1 reports a seeded rule that states the goal",
      fn () =>
        List.exists
          (fn ({detector, detail, ...} : benchGuards.finding) =>
-           detector = "A1" andalso String.isPrefix "ambient " detail)
+           detector = "A1" andalso String.isPrefix "seeded " detail)
          (benchGuards.recognition_findings
             [guard_entry "unit-a1-ambient" "by simp" []
                (Thm.concl ambient_rule)]))
