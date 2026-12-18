@@ -1494,6 +1494,28 @@ val _ =
                 substituted_hypothesis_goal))
        end)
 
+(* The pass the clasimp methods run first leaves such an equation to
+   them where the goal also uses the set as a value: their safe steps
+   substitute [A = {x}] once it is a hypothesis, and [the_elem_eq]
+   closes what is left, which is Isabelle's route.  Taken to membership
+   first, [A] is a set no substitution names and [the_elem A] a term no
+   rewrite reaches.  The goal is Set.thy:1847 with its sides exchanged,
+   so not a corpus entry. *)
+val _ =
+  check
+    ("an equation the clasimp methods substitute survives their pre-pass",
+     fn () =>
+       recipe_solves
+         (benchLib.Invoke
+           (benchLib.Auto,
+            [benchLib.RewriteAdd
+               {name = "the_elem_eq",
+                theorem = parityTranslationTheory.source_the_elem_eq}]))
+         ``!bench_unit_a : 'a set.
+             (bench_unit_a =
+              {parityTranslation$source_the_elem bench_unit_a}) <=>
+             ?bench_unit_x. bench_unit_a = {bench_unit_x}``)
+
 (* ---- Corpus integrity detectors ---------------------------------- *)
 
 fun guard_entry id method arguments goal : benchLib.corpus_goal =

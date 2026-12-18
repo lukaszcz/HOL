@@ -1537,6 +1537,89 @@ fun across_correspondence entry args = args @ crossing_arguments entry args
    inside the engines, and the conclusion is the one
    [clasimpLib.with_extensionality] reaches. *)
 
+(* An equation with a variable on a side the other side does not
+   mention is one the engines eliminate by substituting it, where it is
+   a hypothesis: blast's [HypSubst], and the safe [hyp_subst] of the
+   clasimp methods. *)
+fun substituted_variable term =
+  case Lib.total boolSyntax.dest_eq term of
+      NONE => NONE
+    | SOME (left, right) =>
+        if Term.is_var left andalso not (Term.free_in left right) then
+          SOME left
+        else if Term.is_var right andalso not (Term.free_in right left)
+        then SOME right
+        else NONE
+
+val substitutable = Option.isSome o substituted_variable
+
+(* Where a formula stands in a goal decides whether a proof can make it
+   a hypothesis: the operand of a negation and the antecedent of an
+   implication can be, a side of an equivalence can be either. *)
+datatype polarity = Positive | Negative | Mixed
+
+fun opposite Positive = Negative
+  | opposite Negative = Positive
+  | opposite Mixed = Mixed
+
+(* [leaf] at each formula the connectives and quantifiers of [term]
+   lead to, with the polarity it stands at. *)
+fun polar_conv leaf polarity term =
+  let
+    val same = polar_conv leaf polarity
+  in
+    if boolSyntax.is_neg term then
+      Conv.RAND_CONV (polar_conv leaf (opposite polarity)) term
+    else if boolSyntax.is_imp_only term then
+      Conv.THENC
+        (Conv.LAND_CONV (polar_conv leaf (opposite polarity)),
+         Conv.RAND_CONV same) term
+    else if boolSyntax.is_conj term orelse boolSyntax.is_disj term then
+      Conv.BINOP_CONV same term
+    else if boolSyntax.is_forall term orelse boolSyntax.is_exists term then
+      Conv.QUANT_CONV same term
+    else if boolSyntax.is_eq term andalso
+            Type.compare (type_of (boolSyntax.lhs term), Type.bool) =
+              EQUAL then
+      Conv.BINOP_CONV (polar_conv leaf Mixed) term
+    else leaf polarity term
+  end
+
+(* Whether [term] uses the set [variable] other than through its
+   members: as an argument of a function the simpset states nothing
+   about membership of, such as [the_elem].  A membership reading of an
+   equation for the set reaches only the uses read through membership
+   -- [x IN A], [A x], [A UNION B], an equation between sets -- and
+   leaves the others no term to rewrite. *)
+fun used_as_value reads_as_membership variable =
+  let
+    fun read_through_membership application =
+      Term.aconv (fst (boolSyntax.strip_comb application)) variable orelse
+      (case Lib.total pred_setSyntax.dest_in application of
+           SOME (element, set) =>
+             Term.aconv set variable andalso
+             not (Term.aconv element variable)
+         | NONE => false) orelse
+      boolSyntax.is_eq application orelse
+      reads_as_membership (boolSyntax.mk_eq (application, application))
+      handle HOL_ERR _ => false
+    fun walk term =
+      case Term.dest_term term of
+          Term.LAMB (_, body) => walk body
+        | Term.COMB _ =>
+            let
+              val (head, arguments) = boolSyntax.strip_comb term
+            in
+              (List.exists (fn argument => Term.aconv argument variable)
+                 arguments andalso
+               not (read_through_membership term)) orelse
+              walk head orelse List.exists walk arguments
+            end
+        | _ => false
+  in
+    walk
+  end
+
 fun set_equality_pass simpset rewrites =
   let
     (* What the invocation states on membership comes from both its
@@ -1551,12 +1634,28 @@ fun set_equality_pass simpset rewrites =
         raise ERR "set_equality_pass" "a supplied rewrite reads the equation"
       else if reads_as_membership term then hurdUtils.SET_EQ_CONV term
       else raise ERR "set_equality_pass" "the equation is read applied"
+    val anywhere = Conv.ONCE_DEPTH_CONV take_to_membership
+    (* An equation the engines would substitute, standing where the
+       proof can make it a hypothesis, is left for them where the goal
+       also uses the set as a value: taking it to membership would leave
+       that use no term to rewrite, where substituting it rewrites every
+       use.  Isabelle's [auto] substitutes it there. *)
+    fun at goal polarity term =
+      if polarity <> Positive andalso
+         (case substituted_variable term of
+              SOME variable =>
+                used_as_value reads_as_membership variable goal
+            | NONE => false)
+      then Conv.SUB_CONV anywhere term
+      else anywhere term
   in
     Tactical.TRY
       (Tactic.CONV_TAC
-         (Conv.CHANGED_CONV
-            (clasimpLib.conclusion_conv
-               (Conv.ONCE_DEPTH_CONV take_to_membership))))
+         (fn goal =>
+            Conv.CHANGED_CONV
+              (clasimpLib.conclusion_conv
+                 (polar_conv (at goal) Positive))
+              goal))
   end
 
 fun linarith_tac args =
@@ -1662,13 +1761,6 @@ fun tactic_for simpset goal Simp args exclusions =
            to match the search is blind.  What the pass is for is
            the equation no substitution reaches, which is the one with
            the same variable on both sides. *)
-        fun substitutable term =
-          case Lib.total boolSyntax.dest_eq term of
-              NONE => false
-            | SOME (left, right) =>
-                (Term.is_var left andalso not (Term.free_in left right))
-                orelse
-                (Term.is_var right andalso not (Term.free_in right left))
         fun set_eq_conv term =
           if substitutable term then
             raise ERR "tactic_for" "the search substitutes the equation"
