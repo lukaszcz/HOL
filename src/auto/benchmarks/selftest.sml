@@ -2443,25 +2443,6 @@ val _ =
            goal
        end)
 
-(* [OF rule] discharges an implication's premise.  A negation has none:
-   read as an implication into falsity, [~R] would take the rule
-   [Q ==> R] and yield [Q ==> F], a theorem the citation never stated. *)
-val _ =
-  check
-    ("[OF rule] does not read a negation as an implication",
-     fn () =>
-       let
-         val rule =
-           Thm.ASSUME
-             ``(bench_of_q : bool) ==> (bench_of_r : bool)``
-         val negated = Thm.ASSUME ``~(bench_of_r : bool)``
-         fun build theorem () =
-           benchNames.Theorems [{name = "unit$fact", theorem = theorem}]
-       in
-         raises
-           (fn () => benchNames.premise_by (build rule) (build negated) ())
-       end)
-
 (* Set_Interval.thy's [atLeastLessThan_iff] is ambient [simp], and a
    method that flips it no longer has it: the goal below is that
    rewrite's instance, closed by [auto] and left by [simp flip:], whose

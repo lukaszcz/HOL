@@ -54,13 +54,6 @@ sig
        translation-limited rather than pretending otherwise. *)
     | Unrepresented
 
-  (* Isabelle's [OF rule] with the rule in first position: each theorem
-     of the second build has its leading premise discharged by a rule of
-     the first, whose own premises take its place.  Only an implication
-     has a premise: a negation [~P] is not read as [P ==> F]. *)
-  val premise_by :
-    (unit -> resolution) -> (unit -> resolution) -> unit -> resolution
-
   val lookup : string -> resolution option
   (* Raises, naming the citation, when the table does not cover it. *)
   val resolve : string -> resolution

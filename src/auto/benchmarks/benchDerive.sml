@@ -33,10 +33,14 @@ fun without_self goal recipe =
     strip recipe
   end
 
-fun recipe_of source goal source_method =
-  without_self goal
-    (benchRecipe.to_recipe resolver {goal = goal, source = source}
-      (benchRecipe.parse source_method))
+fun derived_recipe resolver source goal source_method =
+  benchRecipe.to_recipe resolver {goal = goal, source = source}
+    (benchRecipe.parse source_method)
+
+fun recipe_with resolver source goal source_method =
+  without_self goal (derived_recipe resolver source goal source_method)
+
+val recipe_of = recipe_with resolver
 
 (* One recipe can carry a theorem twice -- an [unfolding] naming it and
    the ambient context repeating it under a qualified spelling -- and
@@ -60,8 +64,7 @@ fun self_supplied_of source goal source_method =
     (distinct_arguments
       (List.filter (not o benchLib.permitted_for goal)
         (benchLib.recipe_arguments
-          (benchRecipe.to_recipe resolver {goal = goal, source = source}
-            (benchRecipe.parse source_method)))))
+          (derived_recipe resolver source goal source_method))))
 
 fun self_supplied (entry : benchLib.source_goal) =
   self_supplied_of (source_of (#provenance entry)) (#goal entry)
@@ -77,14 +80,13 @@ fun recipe (entry : benchLib.source_goal) =
 fun cited (entry : benchLib.corpus_goal) =
   map benchLib.argument_name
     (benchLib.recipe_arguments
-      (without_self (#goal entry)
-        (benchRecipe.to_recipe
-          {theorems = #theorems resolver,
-           normalised_subject = #normalised_subject resolver,
-           tactic = #tactic resolver,
-           ambient = fn _ => []}
-          {goal = #goal entry, source = source_of (#provenance entry)}
-          (benchRecipe.parse (#source_method entry)))))
+      (recipe_with
+        {theorems = #theorems resolver,
+         normalised_subject = #normalised_subject resolver,
+         tactic = #tactic resolver,
+         ambient = fn _ => []}
+        (source_of (#provenance entry)) (#goal entry)
+        (#source_method entry)))
 
 (* [family] names the corpus in the error a bad entry raises; the check
    itself is [benchLib.prepare_goal]'s, one goal at a time. *)
