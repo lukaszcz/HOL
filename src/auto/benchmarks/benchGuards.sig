@@ -34,19 +34,36 @@ sig
   val relevant_definitions : term -> thm list
   val ambient_candidates : benchLib.corpus_goal -> benchLib.named_thm list
 
-  (* A finding the owner has ruled is no recognition: a faithful
-     translation of a fact the source method names, closing the goal in
-     the one step the source proof takes with it.  [judged waivers swept
-     found] reports a recognition a waiver covers under detector
-     ["A1 waived"] with the waiver's date and reason, every other one
-     under ["A1"], and a waiver for a goal in [swept] that covers
-     nothing in [found] under ["A1 stale waiver"]. *)
+  (* Where a recognised theorem came from: the method's own citations
+     ([Cited]), the ambient context the recipe carries ([Declared]), or
+     the HOL4 context every goal runs in ([Seeded]). *)
+  datatype origin = Cited | Declared | Seeded
   type recognition =
-    {id : string, theorem : string, route : string, ambient : bool}
-  type waiver = {id : string, theorem : string, date : string, reason : string}
-  val recognition_waivers : waiver list
-  val judged : waiver list -> string list -> recognition list -> finding list
+    {id : string, theorem : string, route : string, origin : origin}
   val recognition_findings : benchLib.corpus_goal list -> finding list
+
+  (* A finding the owner has ruled is not what its detector exists to
+     catch: a faithful one-step citation or declared fact, an ambient
+     fact Isabelle also declares, or a search method closed by
+     simplification alone as in Isabelle.  A waiver matches a finding
+     only on the goal and the whole claim -- theorem, route and origin
+     for A1.  [judged waivers swept observed] reports a finding a waiver
+     covers under "<detector> waived" with its date and reason, every
+     other one under its detector, and a waiver for a goal in [swept]
+     that matches nothing in [observed] under
+     "<detector> stale waiver".  [waiver_findings goals] recomputes each
+     waived finding alone and reports every waiver that no longer holds,
+     or names no goal in [goals], as stale. *)
+  datatype claim =
+      Recognition of {theorem : string, route : string, origin : origin}
+    | NoSearchWork
+  type waiver =
+    {id : string, claim : claim, date : string, reason : string}
+  val waivers : waiver list
+  val judged :
+    waiver list -> string list -> (string * claim * string) list ->
+    finding list
+  val waiver_findings : benchLib.corpus_goal list -> finding list
 
   (* A2.  Every parityTranslation$source_X argument must be named by the
      entry's Isabelle method, or be a registered definition of a constant

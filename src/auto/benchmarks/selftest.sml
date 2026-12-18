@@ -2009,49 +2009,67 @@ val _ =
             [guard_entry "unit-a1-ambient" "by simp" []
                (Thm.concl ambient_rule)]))
 
-(* A waiver covers one theorem on one goal.  A recognition it covers is
-   reported as waived, one it does not cover stays a finding, and a
-   waiver for a swept goal that no longer reports its theorem is stale;
-   a waiver for a goal the sweep did not reach says nothing. *)
+(* A waiver covers one finding on one goal, matched on the whole claim:
+   theorem, route and origin.  A finding it covers is reported as
+   waived; the same theorem by another route or from another origin
+   stays a finding; a waiver for a swept goal that no longer reports its
+   finding is stale; a waiver for a goal the sweep did not reach says
+   nothing. *)
 val _ =
   check
-    ("A1 reports waived recognitions apart and stale waivers as findings",
+    ("waivers match a finding precisely and report stale ones",
      fn () =>
        let
-         fun waiver id theorem : benchGuards.waiver =
-           {id = id, theorem = theorem, date = "2026-12-17",
+         fun claim theorem route origin =
+           benchGuards.Recognition
+             {theorem = theorem, route = route, origin = origin}
+         fun waiver id claim : benchGuards.waiver =
+           {id = id, claim = claim, date = "2026-12-17",
             reason = "the source proof is this one step"}
+         val fact = claim "thy$fact" "SIMP_TAC bool_ss" benchGuards.Cited
          val waivers =
-           [waiver "unit-a1-waived" "thy$fact",
-            waiver "unit-a1-stale" "thy$gone",
-            waiver "unit-a1-unswept" "thy$other"]
-         val found : benchGuards.recognition list =
-           [{id = "unit-a1-waived", theorem = "thy$fact",
-             route = "SIMP_TAC bool_ss", ambient = false},
-            {id = "unit-a1-open", theorem = "thy$fact",
-             route = "REWRITE_TAC", ambient = true}]
+           [waiver "unit-waived" fact,
+            waiver "unit-other-route" fact,
+            waiver "unit-other-origin" fact,
+            waiver "unit-stale" (claim "thy$gone" "REWRITE_TAC"
+                                   benchGuards.Cited),
+            waiver "unit-unswept" fact,
+            waiver "unit-search" benchGuards.NoSearchWork]
+         val observed =
+           [("unit-waived", fact, "d"),
+            ("unit-other-route",
+             claim "thy$fact" "REWRITE_TAC" benchGuards.Cited, "d"),
+            ("unit-other-origin",
+             claim "thy$fact" "SIMP_TAC bool_ss" benchGuards.Seeded, "d"),
+            ("unit-search", benchGuards.NoSearchWork, "d")]
        in
          map (fn ({id, detector, ...} : benchGuards.finding) =>
                (id, detector))
            (benchGuards.judged waivers
-              ["unit-a1-waived", "unit-a1-stale", "unit-a1-open"] found) =
-         [("unit-a1-waived", "A1 waived"), ("unit-a1-open", "A1"),
-          ("unit-a1-stale", "A1 stale waiver")]
+              ["unit-waived", "unit-other-route", "unit-other-origin",
+               "unit-stale", "unit-search"]
+              observed) =
+         [("unit-waived", "A1 waived"), ("unit-other-route", "A1"),
+          ("unit-other-origin", "A1"), ("unit-search", "A3 waived"),
+          ("unit-other-route", "A1 stale waiver"),
+          ("unit-other-origin", "A1 stale waiver"),
+          ("unit-stale", "A1 stale waiver")]
        end)
 
-(* Each waiver is the owner's ruling on one corpus goal, so it names
-   one, and says when and why. *)
+(* Each waiver is the owner's ruling on one corpus goal: it says when
+   and why, and the finding it rules on is still there.  Only the waived
+   finding is recomputed, so this costs a few routes and one run. *)
 val _ =
   check
-    ("every A1 waiver names a corpus goal, a date and a reason",
+    ("every waiver is dated, reasoned and still matches its finding",
      fn () =>
        List.all
-         (fn ({id, date, reason, ...} : benchGuards.waiver) =>
-           List.exists
-             (fn ({id = goal, ...} : benchLib.corpus_goal) => goal = id)
-             (List.concat (map #goals parityLib.families)) andalso
+         (fn ({date, reason, ...} : benchGuards.waiver) =>
            size date = size "2026-12-17" andalso size reason >= 20)
-         benchGuards.recognition_waivers)
+         benchGuards.waivers andalso
+       null
+         (benchGuards.waiver_findings
+            (List.concat (map #goals parityLib.families))))
 
 val translation_fact =
   benchLib.FactAdd

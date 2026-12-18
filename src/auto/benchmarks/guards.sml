@@ -87,15 +87,16 @@ type family_findings = {
   goals : int,
   hash : string,
   a1 : benchGuards.finding list,
-  a1_waived : benchGuards.finding list,
   a2 : benchGuards.finding list,
   a3 : benchGuards.finding list,
+  waived : benchGuards.finding list,
   a4 : benchGuards.finding list
 }
 
-(* A waived A1 finding is listed, with its date and reason, and not
+(* A waived finding is listed, with its date and reason, and not
    counted; a stale waiver is a finding like any other. *)
-fun waived ({detector, ...} : benchGuards.finding) = detector = "A1 waived"
+fun is_waived ({detector, ...} : benchGuards.finding) =
+  String.isSuffix " waived" detector
 
 fun sweep ({name, goals, ...} : parityLib.family) : family_findings =
   let
@@ -104,18 +105,20 @@ fun sweep ({name, goals, ...} : parityLib.family) : family_findings =
     val a1 =
       detector_findings "A1"
         (fn () => per_goal "A1" benchGuards.recognition_findings goals)
+    val a3 =
+      detector_findings "A3"
+        (fn () =>
+          per_goal "A3"
+            (benchGuards.search_work_findings benchLib.default_budget)
+            goals)
   in
     {name = name, goals = length goals,
      hash = benchGuards.family_hash goals,
-     a1 = List.filter (not o waived) a1,
-     a1_waived = List.filter waived a1,
+     a1 = List.filter (not o is_waived) a1,
      a2 = detector_findings "A2"
             (fn () => benchGuards.provenance_findings goals),
-     a3 = detector_findings "A3"
-            (fn () =>
-              per_goal "A3"
-                (benchGuards.search_work_findings benchLib.default_budget)
-                goals),
+     a3 = List.filter (not o is_waived) a3,
+     waived = List.filter is_waived (a1 @ a3),
      a4 = detector_findings "A4"
             (fn () => benchGuards.single_use_findings goals)}
   end
@@ -152,13 +155,13 @@ fun summary rows alias =
   "names reported.\n\n"
 
 fun family_report
-      ({name, goals, hash, a1, a1_waived, a2, a3, a4} : family_findings) =
+      ({name, goals, hash, a1, a2, a3, waived, a4} : family_findings) =
   "## " ^ name ^ " (" ^ number goals ^ " goals)\n\n" ^
   "Goal-term hash (A6): `" ^ hash ^ "`\n\n" ^
   section "A1 recognition" a1 ^
-  section "A1 waived by the owner (not counted)" a1_waived ^
   section "A2 provenance" a2 ^
   section "A3 search work" a3 ^
+  section "Waived by the owner (not counted)" waived ^
   section "A4 single-use translation lemmas" a4
 
 val header =

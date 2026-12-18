@@ -33,7 +33,7 @@ benchProductCorpus.uo: parityTranslationTheory.uo
 benchMapCorpus.uo: parityTranslationTheory.uo
 benchStringCorpus.uo: parityTranslationTheory.uo
 benchExplicit.uo: benchLib.uo parityTranslationTheory.uo
-benchGuards.uo: benchLib.uo benchExplicit.uo
+benchGuards.uo: benchLib.uo benchExplicit.uo benchDerive.uo
 benchRecipe.uo: benchLib.uo
 benchNames.uo: benchLib.uo
 benchTactics.uo: benchLib.uo

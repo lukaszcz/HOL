@@ -148,13 +148,25 @@ decides whether a finding is fatal.
   occurrence before free variables are, so a statement at `'b -> 'a`
   is the same goal as one at `'a -> 'b` (owner-approved 2026-12-17):
   `OPTION_MAP_EQ_SOME` is withheld from `option_L111` and
-  `LIST_TO_SET_MAP` from `list_L8642`.  A finding on a faithful
-  translation of a fact the source method names, closing the goal in
-  the one step the source proof takes with it, is not recognition; the
-  owner rules on each, and `benchGuards.recognition_waivers` records
-  the ruling, dated and reasoned.  The sweep reports a waived finding
-  apart and does not count it, and reports a waiver whose goal no
-  longer yields its finding as stale.
+  `LIST_TO_SET_MAP` from `list_L8642`.
+- **Waivers**: some A1 and A3 findings are not what the detector
+  exists to catch, and the owner rules on each one
+  (`benchGuards.waivers`, dated and reasoned; rulings of 2026-12-17
+  and 2026-12-18):
+  - a faithful translation of a fact the source method names closes
+    the goal in the one step the source proof takes with it;
+  - an ambient fact Isabelle also declares closes the goal in one
+    faithful step, as Isabelle's simpset does;
+  - a search method is closed by simplification alone, as Isabelle's
+    is.
+
+  A waiver matches only its goal and its whole finding: for A1 the
+  theorem, the route and the origin (cited by the method, declared in
+  the ambient context the recipe carries, or seeded in the HOL4
+  context).  The sweep lists a waived finding apart and does not count
+  it, and reports a waiver whose swept goal lacks its finding as
+  stale.  The selftest recomputes every waived finding on its own and
+  fails on a waiver that no longer holds.
 - **A2 provenance**: every `parityTranslation$source_X` argument must be
   named by the entry's Isabelle method, modulo a closed suffix list, or
   be a registered definition of a constant of the goal.

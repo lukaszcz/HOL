@@ -30,6 +30,11 @@ sig
      already been prepared. *)
   val self_supplied_of : string -> Term.term -> string -> string list
 
+  (* The names of the arguments the entry's method citations resolve
+     to, without the ambient context: what the source proof named, as
+     opposed to what its simpset or claset carried. *)
+  val cited : benchLib.corpus_goal -> string list
+
   (* Every authored goal of one family, with its derived recipe and
      exclusions attached and checked.  This is the only route from what
      a corpus file writes to what the harness runs; [family] appears in

@@ -71,6 +71,21 @@ fun recipe (entry : benchLib.source_goal) =
   recipe_of (source_of (#provenance entry)) (#goal entry)
     (#source_method entry)
 
+(* What the method's own citations resolve to, before the ambient
+   context is added: the recipe [recipe_of] derives under a resolver
+   that has no ambient context. *)
+fun cited (entry : benchLib.corpus_goal) =
+  map benchLib.argument_name
+    (benchLib.recipe_arguments
+      (without_self (#goal entry)
+        (benchRecipe.to_recipe
+          {theorems = #theorems resolver,
+           normalised_subject = #normalised_subject resolver,
+           tactic = #tactic resolver,
+           ambient = fn _ => []}
+          {goal = #goal entry, source = source_of (#provenance entry)}
+          (benchRecipe.parse (#source_method entry)))))
+
 (* [family] names the corpus in the error a bad entry raises; the check
    itself is [benchLib.prepare_goal]'s, one goal at a time. *)
 fun prepare family entries =

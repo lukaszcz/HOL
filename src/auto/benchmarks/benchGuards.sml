@@ -128,11 +128,20 @@ fun recognition_route goal theorem =
 
 fun recognises goal theorem = Option.isSome (recognition_route goal theorem)
 
-type recognition =
-  {id : string, theorem : string, route : string, ambient : bool}
+datatype origin = Cited | Declared | Seeded
 
+type recognition =
+  {id : string, theorem : string, route : string, origin : origin}
+
+(* A recipe argument is [Cited] when the method's own citations resolve
+   to it, and [Declared] when only the ambient context the recipe carries
+   supplies it. *)
 fun supplied_recognitions entry =
-  let val controls = controls_for ()
+  let
+    val controls = controls_for ()
+    val cited = benchDerive.cited entry
+    fun origin name =
+      if List.exists (equal name) cited then Cited else Declared
   in
     List.mapPartial
       (fn ({name, theorem} : benchLib.named_thm) =>
@@ -141,7 +150,7 @@ fun supplied_recognitions entry =
           | SOME route =>
               SOME
                 {id = #id entry, theorem = name, route = route,
-                 ambient = false})
+                 origin = origin name})
       (supplied_theorems entry)
   end
 
@@ -261,15 +270,20 @@ fun ambient_candidates entry =
     distinct_by_name (rules @ rewrites)
   end
 
-fun ambient_recognitions entry =
+fun ambient_controls entry =
   let
     val definitions = relevant_definitions (#goal entry)
     fun with_definitions theorems = definitions @ theorems
-    val controls =
-      map
-        (fn (name, route) =>
-          (name, fn theorems => route (with_definitions theorems), ref NONE))
-        routes
+  in
+    map
+      (fn (name, route) =>
+        (name, fn theorems => route (with_definitions theorems), ref NONE))
+      routes
+  end
+
+fun ambient_recognitions entry =
+  let
+    val controls = ambient_controls entry
   in
     List.mapPartial
       (fn ({name, theorem} : benchLib.named_thm) =>
@@ -278,7 +292,7 @@ fun ambient_recognitions entry =
           | SOME route =>
               SOME
                 {id = #id entry, theorem = name, route = route,
-                 ambient = true})
+                 origin = Seeded})
       (ambient_candidates entry)
   end
 
@@ -289,34 +303,59 @@ fun recognitions goals =
         supplied_recognitions entry @ ambient_recognitions entry)
       goals)
 
-type waiver = {id : string, theorem : string, date : string, reason : string}
+(* What a waiver rules on: one recognition, exactly as the sweep reports
+   it -- theorem, route and origin -- or a search method closed with no
+   search work. *)
+datatype claim =
+    Recognition of {theorem : string, route : string, origin : origin}
+  | NoSearchWork
 
-(* A faithful translation of a fact the source method names can close
-   its goal in one step, because the source proof is that one step:
-   Isabelle's own method applies the fact and nothing else.  That is
-   not recognition, and the owner rules on each such finding.  A waiver
-   names the goal and the theorem, says when and why, and is consumed
-   here: the finding it covers is reported as waived, and a waiver
-   whose goal was swept and no longer reports that theorem is reported
-   as stale, so a waiver cannot outlive the finding it was granted
-   for. *)
-val recognition_waivers : waiver list =
+type waiver =
+  {id : string, claim : claim, date : string, reason : string}
+
+fun claim_detector (Recognition _) = "A1"
+  | claim_detector NoSearchWork = "A3"
+
+(* Some findings are not what the detector exists to catch, and the
+   owner rules on each one:
+   - a faithful translation of a fact the source method names closes
+     its goal in one step, because the source proof is that one step;
+   - an ambient fact Isabelle also declares closes the goal in one
+     faithful step, as Isabelle's simpset does;
+   - a search method is closed by simplification alone, as it is in
+     Isabelle.
+   A waiver names the goal and the finding precisely and says when and
+   why.  It is consumed twice.  The sweep reports the finding it covers
+   as waived, and a waiver whose goal was swept without that finding as
+   stale.  [waiver_findings] re-establishes every waived finding on its
+   own, which the selftest requires, so a waiver cannot outlive the
+   finding it was granted for. *)
+fun recognised theorem route origin =
+  Recognition {theorem = theorem, route = route, origin = origin}
+
+val waivers : waiver list =
   [{id = "option_L320_these_not_empty_eq",
-    theorem = "parityTranslation$source_these_empty_eq",
+    claim =
+      recognised "parityTranslation$source_these_empty_eq"
+        "SIMP_TAC bool_ss" Cited,
     date = "2026-12-17",
     reason =
-      "the goal is the negation of [these_empty_eq] " ^
-      "(Option.thy:317), and the source proof is [auto] with that " ^
-      "fact alone; the translation states it as Isabelle does"},
+      "the goal is the negation of [these_empty_eq] (Option.thy:317), " ^
+      "and the source proof is [auto simp add: these_empty_eq] with " ^
+      "that fact alone; the translation states it as Isabelle does"},
    {id = "list_L6690_distinct_if_distinct_map",
-    theorem = "parityTranslation$source_distinct_map",
+    claim =
+      recognised "parityTranslation$source_distinct_map"
+        "SIMP_TAC bool_ss" Cited,
     date = "2026-12-17",
     reason =
       "List.thy:6690 is [using inj_on by (simp add: distinct_map)], " ^
       "and the cited [distinct_map] (List.thy:3826) is translated as " ^
       "Isabelle states it; the source proof is this one rewrite"},
    {id = "list_L6761_anon_L6761",
-    theorem = "parityTranslation$source_strict_sorted_equal",
+    claim =
+      recognised "parityTranslation$source_strict_sorted_equal"
+        "METIS_TAC" Cited,
     date = "2026-12-17",
     reason =
       "List.thy:6761 is [by (simp add: Uniq_def strict_sorted_equal)], " ^
@@ -324,45 +363,101 @@ val recognition_waivers : waiver list =
       "translated as Isabelle states it; the source proof is this one " ^
       "step"},
    {id = "map_L877_map_le_refl",
-    theorem = "parityTranslation$source_map_le_def",
+    claim =
+      recognised "parityTranslation$source_map_le_def" "REWRITE_TAC"
+        Cited,
     date = "2026-12-17",
     reason =
       "Map.thy:877 is [by (simp add: map_le_def)], and the cited " ^
       "[map_le_def] (Map.thy:49) is translated as Isabelle states it; " ^
-      "the source proof is this one unfolding"}]
+      "the source proof is this one unfolding"},
+   {id = "set_L1844_the_elem_eq",
+    claim = recognised "pred_set$EQUAL_SING" "SIMP_TAC bool_ss" Seeded,
+    date = "2026-12-18",
+    reason =
+      "Set.thy:1844 is [by (simp add: the_elem_def)]; once the cited " ^
+      "definition unfolds, Isabelle's simpset closes it with " ^
+      "[singleton_insert_inj_eq] [iff] (Set.thy:842), of which " ^
+      "[EQUAL_SING] is the instance at the empty set"},
+   {id = "set_L1844_the_elem_eq",
+    claim =
+      recognised "pred_setAutoSeed$EQUAL_SING_AUTO" "SIMP_TAC bool_ss"
+        Seeded,
+    date = "2026-12-18",
+    reason =
+      "the seed's copy of [EQUAL_SING], declared [iff] as Isabelle " ^
+      "declares [singleton_insert_inj_eq] (Set.thy:842); the source " ^
+      "proof is [simp add: the_elem_def] through that fact"},
+   {id = "set_L1847_is_singleton_the_elem",
+    claim =
+      recognised "parityTranslation$source_the_elem_eq" "METIS_TAC"
+        Declared,
+    date = "2026-12-18",
+    reason =
+      "[the_elem_eq] is [simp] at Set.thy:1844, above the goal, and " ^
+      "the source proof [auto simp: is_singleton_def] closes the goal " ^
+      "through it once [is_singleton] unfolds; the translation states " ^
+      "it as Isabelle does"},
+   {id = "set_L994_image_add_0",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "Set.thy:994 is [by auto]; Isabelle's [simp] alone closes it " ^
+      "with [image_add_0] itself deleted (checked in Isabelle2025-2), " ^
+      "so [auto] closes it in its simplification stage, as HOL4's " ^
+      "does"}]
 
-fun waiver_covers ({id, theorem, ...} : recognition)
-                  ({id = waived_id, theorem = waived, ...} : waiver) =
-  id = waived_id andalso theorem = waived
+fun claim_detail (Recognition {theorem, route, origin}) =
+      (case origin of
+           Cited => ""
+         | Declared => "declared "
+         | Seeded => "ambient ") ^
+      theorem ^ " closes the goal via " ^ route
+  | claim_detail NoSearchWork = "solved with no search work"
 
-fun recognition_detail ({theorem, route, ambient, ...} : recognition) =
-  (if ambient then "ambient " else "") ^ theorem ^
-  " closes the goal via " ^ route
+fun recognition_claim ({theorem, route, origin, ...} : recognition) =
+  recognised theorem route origin
 
-fun judged waivers swept found =
+(* [observed] pairs each finding's goal with the claim it makes and the
+   detail the report prints. *)
+fun judged waivers swept observed =
   let
-    fun judge (item as {id, ...} : recognition) =
-      case List.find (waiver_covers item) waivers of
-          NONE =>
-            {id = id, detector = "A1", detail = recognition_detail item}
+    fun judge (id, claim, detail) =
+      case List.find
+             (fn ({id = waived, claim = ruled, ...} : waiver) =>
+               waived = id andalso ruled = claim)
+             waivers of
+          NONE => {id = id, detector = claim_detector claim, detail = detail}
         | SOME ({date, reason, ...} : waiver) =>
-            {id = id, detector = "A1 waived",
-             detail = recognition_detail item ^ "; waived " ^ date ^
-                      ": " ^ reason}
-    fun stale (waiver as {id, theorem, date, ...} : waiver) =
+            {id = id, detector = claim_detector claim ^ " waived",
+             detail = detail ^ "; waived " ^ date ^ ": " ^ reason}
+    fun stale ({id, claim, date, ...} : waiver) =
       if List.exists (equal id) swept andalso
-         not (List.exists (fn item => waiver_covers item waiver) found)
+         not (List.exists
+                (fn (found, observed_claim, _) =>
+                  found = id andalso observed_claim = claim)
+                observed)
       then
-        SOME {id = id, detector = "A1 stale waiver",
-              detail = theorem ^ " no longer closes the goal; the " ^
-                       "waiver of " ^ date ^ " is stale"}
+        SOME {id = id, detector = claim_detector claim ^ " stale waiver",
+              detail = "no longer found: " ^ claim_detail claim ^
+                       "; the waiver of " ^ date ^ " is stale"}
       else NONE
   in
-    map judge found @ List.mapPartial stale waivers
+    map judge observed @ List.mapPartial stale waivers
   end
 
+fun waivers_for detector =
+  List.filter (fn ({claim, ...} : waiver) =>
+                claim_detector claim = detector)
+    waivers
+
 fun recognition_findings goals =
-  judged recognition_waivers (map #id goals) (recognitions goals)
+  judged (waivers_for "A1") (map #id goals)
+    (map
+      (fn item as {id, ...} : recognition =>
+        (id, recognition_claim item,
+         claim_detail (recognition_claim item)))
+      (recognitions goals))
 
 (* ------------------------------------------------------------------ *)
 (* A2 -- provenance                                                    *)
@@ -486,25 +581,81 @@ fun measured_run budget (entry : benchLib.corpus_goal) =
   searchWork.measure
     (fn () => benchLib.run_goal budget (#recipe entry) entry)
 
+fun search_free budget (entry : benchLib.corpus_goal) =
+  if not (is_search_method (#source_method entry)) then NONE
+  else
+    let val (outcome, work) = measured_run budget entry
+    in
+      if benchLib.outcome_solved outcome andalso
+         searchWork.total work < work_floor
+      then SOME work
+      else NONE
+    end
+
 fun search_work_findings budget goals =
-  List.mapPartial
-    (fn (entry : benchLib.corpus_goal) =>
-      if not (is_search_method (#source_method entry)) then NONE
-      else
-        let val (outcome, work) = measured_run budget entry
+  judged (waivers_for "A3") (map #id goals)
+    (List.mapPartial
+      (fn (entry : benchLib.corpus_goal) =>
+        Option.map
+          (fn work =>
+            (#id entry, NoSearchWork,
+             #source_method entry ^ " solved with no search work (" ^
+             searchWork.render work ^ "), " ^
+             Int.toString (length (supplied_theorems entry)) ^
+             " supplied theorem(s)"))
+          (search_free budget entry))
+      goals)
+
+(* ------------------------------------------------------------------ *)
+(* Waivers, re-established one at a time                              *)
+(* ------------------------------------------------------------------ *)
+
+(* Only the waived finding is recomputed: the waived theorem's routes
+   against the goal, or the goal's one measured run.  A cited or
+   declared theorem must be a recipe argument of that origin, and a
+   seeded one an ambient candidate. *)
+fun waiver_holds (entry : benchLib.corpus_goal) claim =
+  case claim of
+      NoSearchWork =>
+        Option.isSome (search_free benchLib.default_budget entry)
+    | Recognition {theorem, route, origin} =>
+        let
+          fun named ({name, ...} : benchLib.named_thm) = name = theorem
+          val cited = List.exists (equal theorem) (benchDerive.cited entry)
+          val (candidates, controls) =
+            case origin of
+                Seeded => (ambient_candidates entry, ambient_controls entry)
+              | Cited =>
+                  (if cited then supplied_theorems entry else [],
+                   controls_for ())
+              | Declared =>
+                  (if cited then [] else supplied_theorems entry,
+                   controls_for ())
         in
-          if not (benchLib.outcome_solved outcome) then NONE
-          else if searchWork.total work >= work_floor then NONE
-          else
-            SOME
-              {id = #id entry, detector = "A3",
-               detail =
-                 #source_method entry ^ " solved with no search work (" ^
-                 searchWork.render work ^ "), " ^
-                 Int.toString (length (supplied_theorems entry)) ^
-                 " supplied theorem(s)"}
-        end)
-    goals
+          case List.find named candidates of
+              NONE => false
+            | SOME {theorem = candidate, ...} =>
+                recognition_route_with controls (#goal entry) candidate =
+                SOME route
+        end
+
+fun waiver_findings goals =
+  List.mapPartial
+    (fn ({id, claim, date, ...} : waiver) =>
+      let
+        fun finding detail =
+          SOME {id = id, detector = claim_detector claim ^ " stale waiver",
+                detail = detail ^ "; the waiver of " ^ date ^ " is stale"}
+      in
+        case List.find
+               (fn ({id = goal, ...} : benchLib.corpus_goal) => goal = id)
+               goals of
+            NONE => finding "no corpus goal has this id"
+          | SOME entry =>
+              if waiver_holds entry claim then NONE
+              else finding ("no longer found: " ^ claim_detail claim)
+      end)
+    waivers
 
 (* ------------------------------------------------------------------ *)
 (* A4 -- single-use translation lemmas                                 *)
