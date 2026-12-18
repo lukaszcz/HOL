@@ -219,6 +219,44 @@ val _ =
          andalso holds_converse added
        end)
 
+(* The same, removing from the middle of six rewrites while the ones
+   after it stay shared: the converse itself, then another rewrite
+   with the converse kept, each time from and back to all six. *)
+val _ =
+  check
+    ("converse detection follows a removal from the middle",
+     fn () =>
+       let
+         val converse = listTheory.APPEND_ASSOC
+         val rule = GSYM converse
+         val other = listTheory.LENGTH_APPEND
+         fun same theorem theorem' =
+           aconv (concl (SPEC_ALL theorem)) (concl (SPEC_ALL theorem'))
+         val all =
+           simpLib.++
+             (pureSimps.pure_ss,
+              simpLib.rewrites
+                [listTheory.APPEND_NIL, listTheory.MAP_APPEND, other,
+                 converse, listTheory.REVERSE_APPEND,
+                 listTheory.FLAT_APPEND])
+         fun without theorem =
+           simpLib.filter_rewrites (not o same theorem o #2) all
+         val cache = clasimpLib.make_supplied_converse_cache ()
+         fun suspended ss =
+           map (#2 o simpLib.source_rewrite)
+             (clasimpLib.supplied_converse_suspended
+               (cache (fn () => ()) ss
+                 (clasimpLib.prepare_supplied_rules ss [rule])))
+         fun holds_converse ss =
+           case suspended ss of
+               [theorem] => same theorem converse
+             | _ => false
+       in
+         holds_converse all andalso null (suspended (without converse))
+         andalso holds_converse all
+         andalso holds_converse (without other) andalso holds_converse all
+       end)
+
 end
 
 (* Prepared inputs retain tactic controls without turning them into rules. *)
