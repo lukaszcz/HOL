@@ -1510,7 +1510,7 @@ in
         strip tm ([], tm)
       end
 
-    fun mk_set_comprehension (predicate, value) =
+    fun mk_set_comprehension allow_infinite (predicate, value) =
       let
         val (predicate_vars, predicate_body) = strip_abs predicate
         val (value_vars, value_body) = strip_abs value
@@ -1524,7 +1524,10 @@ in
           (Term.mk_var ("set_comprehension_x", Term.type_of value_body))
         fun finite_guard var =
           let val ty = Term.type_of var in
-            if pred_setSyntax.is_set_type ty then SOME (pred_setSyntax.mk_finite var)
+            if pred_setSyntax.is_set_type ty andalso
+               (not allow_infinite orelse
+                Library.finite_element_type (pred_setSyntax.eltype var))
+            then SOME (pred_setSyntax.mk_finite var)
             else if bagSyntax.is_bag_ty ty then
               SOME (Term.mk_comb
                 (Term.mk_thy_const {Thy = "bag", Name = "FINITE_BAG",
@@ -1615,8 +1618,11 @@ in
         (K_zero_one mk_set_is_singleton),
       cvc_term "set.comprehension" no_attributes
         ["(set.comprehension ((x A)) Bool A (Set A))"]
-        (K_zero_two mk_set_comprehension)
+        (K_zero_two (mk_set_comprehension false))
     ]
+
+    fun script_comprehension dict =
+      K_zero_two (mk_set_comprehension true) dict
 
     val tydict = dictionary_of_entries tyentries
     val tmdict = dictionary_of_entries tmentries
