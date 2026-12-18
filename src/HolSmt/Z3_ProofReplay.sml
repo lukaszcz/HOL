@@ -17,6 +17,14 @@ local
   fun profile name f x =
     Profile.profile_with_exn_name name f x
 
+  (* For short rules, reading two timers for the rule and again for its
+     endpoint can cost more than the kernel inferences themselves. *)
+  val {get = profile_steps, ...} = HOLFlags.create_btrace
+    ({group = "HolSmtLib", name = "z3_profile_steps"}, false)
+
+  fun profile_step name f x =
+    if profile_steps () then profile name f x else f x
+
   open Z3_Proof
 
   val op ++ = bossLib.++
@@ -56,7 +64,6 @@ local
   val imp_antisym_law = Library.specialised_law boolTheory.IMP_ANTISYM_AX
   val NOT_NOT_INTRO = HolSmtTheory.NOT_NOT_INTRO
   val NOT_REVERSE = HolSmtTheory.NOT_REVERSE
-  val NOT_FALSE = HolSmtTheory.NOT_FALSE
   val NEG_IFF_1_1 = HolSmtTheory.NEG_IFF_1_1
   val NEG_IFF_1_2 = HolSmtTheory.NEG_IFF_1_2
   val NEG_IFF_2_1 = HolSmtTheory.NEG_IFF_2_1
@@ -917,8 +924,11 @@ local
     handle Feedback.HOL_ERR _ =>
       Redblackmap.insert (dict, disj, thm)
     fun prove_from_disj dict disj =
-      Redblackmap.find (dict, disj)
-      handle Redblackmap.NotFound =>
+      if Term.aconv disj boolSyntax.F then
+        Thm.CCONTR t (Thm.ASSUME boolSyntax.F)
+      else case Redblackmap.peek (dict, disj) of
+        SOME th => th
+      | NONE =>
         let
           val (l, r) = boolSyntax.dest_disj disj
           val l_th = prove_from_disj dict l
@@ -931,22 +941,17 @@ local
     val dict = List.foldl (fn (th, dict) =>
       let
         val lit = Thm.concl th
-        val (is_neg, neg_lit) = (true, boolSyntax.dest_neg lit)
-          handle Feedback.HOL_ERR _ =>
-            (false, boolSyntax.mk_neg lit)
-        (* |- neg_lit ==> F *)
-        val th = if is_neg then
-            Thm.NOT_ELIM th
-          else
-            Thm.MP (Thm.SPEC lit NOT_FALSE) th
-        (* neg_lit |- t *)
-        val th = Thm.CCONTR t (Thm.MP th (Thm.ASSUME neg_lit))
+        (* MP accepts negation directly. Contradict the complementary
+           literal without instantiating an intermediate implication. *)
+        val (neg_lit, contradiction) =
+          case Lib.total boolSyntax.dest_neg lit of
+            SOME atom => (atom, Thm.MP th (Thm.ASSUME atom))
+          | NONE =>
+              let val neg = boolSyntax.mk_neg lit
+              in (neg, Thm.MP (Thm.ASSUME neg) th) end
       in
-        Redblackmap.insert (dict, neg_lit, th)
+        Redblackmap.insert (dict, neg_lit, Thm.CCONTR t contradiction)
       end) dict (List.tl thms)
-    (* derive 't' from ``F`` (just in case ``F`` is a disjunct) *)
-    val dict = Redblackmap.insert
-      (dict, boolSyntax.F, Thm.CCONTR t (Thm.ASSUME boolSyntax.F))
     val clause = Thm.concl (List.hd thms)
     val clause_imp_t = prove_from_disj dict clause
   in
@@ -10141,7 +10146,7 @@ local
       (continuation : (state * proof) * Thm.thm -> (state * proof) * Thm.thm)
       : (state * proof) * Thm.thm =
   let
-       val (state, thm) = profile name z3_rule_fn (state, concl)
+    val (state, thm) = profile_step name z3_rule_fn (state, concl)
       handle Feedback.HOL_ERR holerr =>
         raise_replay_error name state name [] concl [] holerr
            | HolSatLib.SAT_cex cex =>
@@ -10151,7 +10156,7 @@ local
            "parsed HOL conclusion: " ^ term_diag concl ^ "\n" ^
            "replay state: " ^ state_summary state ^ "\n" ^
            "counterexample theorem: " ^ thm_diag cex)
-    val _ = profile "check_thm" check_thm (name, thm, concl)
+    val _ = profile_step "check_thm" check_thm (name, thm, concl)
       handle Feedback.HOL_ERR holerr =>
         raise_replay_error "check_thm" state name [] concl [thm] holerr
   in
@@ -10165,10 +10170,10 @@ local
       (continuation : (state * proof) * Thm.thm -> (state * proof) * Thm.thm)
       : (state * proof) * Thm.thm =
   let
-    val (state, thm) = profile name z3_rule_fn (state, arg, concl)
+    val (state, thm) = profile_step name z3_rule_fn (state, arg, concl)
       handle Feedback.HOL_ERR holerr =>
         raise_replay_error name state name [] concl [] holerr
-    val _ = profile "check_thm" check_thm (name, thm, concl)
+    val _ = profile_step "check_thm" check_thm (name, thm, concl)
       handle Feedback.HOL_ERR holerr =>
         raise_replay_error "check_thm" state name [] concl [thm] holerr
   in
@@ -10184,10 +10189,10 @@ local
     thm_of_proofterm (state_proof, pt) (continuation o
       (fn ((state, proof), thm) =>
         let
-          val (state, thm) = profile name z3_rule_fn (state, thm, concl)
+          val (state, thm) = profile_step name z3_rule_fn (state, thm, concl)
             handle Feedback.HOL_ERR holerr =>
               raise_replay_error name state name [pt] concl [thm] holerr
-          val _ = profile "check_thm" check_thm (name, thm, concl)
+          val _ = profile_step "check_thm" check_thm (name, thm, concl)
             handle Feedback.HOL_ERR holerr =>
               raise_replay_error "check_thm" state name [pt] concl [thm] holerr
         in
@@ -10213,11 +10218,11 @@ local
       thm_of_proofterm (state_proof, body) (continuation o
         (fn ((state, proof), thm) =>
           let
-            val (state, thm) = profile name z3_rule_fn
+            val (state, thm) = profile_step name z3_rule_fn
               (state, vars, thm, concl)
               handle Feedback.HOL_ERR holerr =>
                 raise_replay_error name state name [pt] concl [thm] holerr
-            val _ = profile "check_thm" check_thm (name, thm, concl)
+            val _ = profile_step "check_thm" check_thm (name, thm, concl)
               handle Feedback.HOL_ERR holerr =>
                 raise_replay_error "check_thm" state name [pt] concl
                   [thm] holerr
@@ -10236,12 +10241,12 @@ local
       (fn (state_proof, thm1) =>
         thm_of_proofterm (state_proof, pt2) (fn ((state, proof), thm2) =>
           let
-            val (state, thm) = profile name z3_rule_fn
+            val (state, thm) = profile_step name z3_rule_fn
               (state, thm1, thm2, concl)
                 handle Feedback.HOL_ERR holerr =>
                   raise_replay_error name state name [pt1, pt2] concl
                     [thm1, thm2] holerr
-            val _ = profile "check_thm" check_thm (name, thm, concl)
+            val _ = profile_step "check_thm" check_thm (name, thm, concl)
               handle Feedback.HOL_ERR holerr =>
                 raise_replay_error "check_thm" state name [pt1, pt2] concl
                   [thm1, thm2, thm] holerr
@@ -10258,10 +10263,10 @@ local
       : (state * proof) * Thm.thm =
     let
       val acc = List.rev acc
-      val (state, thm) = profile name z3_rule_fn (state, acc, concl)
+      val (state, thm) = profile_step name z3_rule_fn (state, acc, concl)
         handle Feedback.HOL_ERR holerr =>
           raise_replay_error name state name [] concl acc holerr
-      val _ = profile "check_thm" check_thm (name, thm, concl)
+      val _ = profile_step "check_thm" check_thm (name, thm, concl)
         handle Feedback.HOL_ERR holerr =>
           raise_replay_error "check_thm" state name [] concl (thm :: acc) holerr
     in
@@ -10290,10 +10295,10 @@ local
     let
       val acc = List.rev acc
       val thms = List.map Lib.snd acc
-      val (state, thm) = profile name z3_rule_fn (state, acc, concl)
+      val (state, thm) = profile_step name z3_rule_fn (state, acc, concl)
         handle Feedback.HOL_ERR holerr =>
           raise_replay_error name state name [] concl thms holerr
-      val _ = profile "check_thm" check_thm (name, thm, concl)
+      val _ = profile_step "check_thm" check_thm (name, thm, concl)
         handle Feedback.HOL_ERR holerr =>
           raise_replay_error "check_thm" state name [] concl
             (thm :: thms) holerr

@@ -365,6 +365,12 @@ in
       [thm_CVCp_all, thm_Z3p]),
     (``((a \/ b) \/ p) /\ (~(a \/ b) \/ q) ==> q \/ p``,
       [thm_CVCp_all, thm_Z3p]),
+    (* Use a disjunction both as a unit and through its two branches.
+       Dropping one branch must leave a counterexample. *)
+    (``((a \/ b) <=> r) /\ (r \/ s) /\ (r \/ ~s) /\
+       (~a \/ p) /\ (~b \/ p) ==> p``, [thm_CVCp_all, thm_Z3p]),
+    (``((a \/ b) <=> r) /\ (r \/ s) /\ (r \/ ~s) /\
+       (~a \/ p) ==> p``, [sat_CVCp, sat_Z3p]),
     (``!w:word16. w && 0xFFF8w = word_lsl (word_lsr w 3) 3``,
       [thm_CVCp_all]),
     (``!w:word16. word_1comp w = 0w ==> w = -1w``,
@@ -1743,6 +1749,8 @@ in
       [thm_CVCp_all, thm_Z3p]),
     (* Both unsigned comparisons use the same sum and carry chain. *)
     (``!x y:bool[9]. (x + y <+ x) <=> (x + y <+ y)``,
+      [thm_CVCp_all, thm_Z3p]),
+    (``!x y z:word6. x <+ y ==> x + z <+ y + z \/ y + z <+ z``,
       [thm_CVCp_all, thm_Z3p]),
     (``x:word8 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word12 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),

@@ -784,6 +784,11 @@ procedures remain enabled, so a D-mode failure identifies an E1(c) path that
 has accidentally become coverage-bearing.  It does not disable every retained
 shortcut.
 
+Z3 replay records overall and ladder timings in Profile. To also time
+every proof rule and conclusion check, enable the per-step timers with
+`HOLFlags.set_trace "HolSmtLib.z3_profile_steps" 1`. They are off by
+default because the timer calls can dominate short inferences.
+
 The Z3 rewrite and th-lemma ladders use integer-sequential profile rungs.
 Each classified rung is recorded in the replay source as an E1(a) complete
 procedure for a named decidable fragment, an E1(b) general-family procedure

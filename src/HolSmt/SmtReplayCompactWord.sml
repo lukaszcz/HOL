@@ -142,27 +142,29 @@ fun measure_normalized input =
        val {complete,...}=SmtResource.bounded_structure_with_children
          SmtSkeletonProve.term_children inspect
          SmtResource.max_bv_replay_term_nodes root
-   in if complete then SmtResource.term_measure root
-      else SmtSkeletonProve.term_measure root end
-   handle GeneralMeasure=>SmtSkeletonProve.term_measure root
+   in if complete then SmtResource.dag_nodes root
+      else #dag_nodes (SmtSkeletonProve.term_measure root) end
+   handle GeneralMeasure => #dag_nodes (SmtSkeletonProve.term_measure root)
   fun fast () =
    let
     (* Intern semantic child IDs before comparing applications. Physical
        hints have fixed capacity: repeated fresh closure wrappers must not
        turn an optional memo bucket into a growing linear search. *)
-    datatype key=Leaf of term | Application of int*int
-    fun compare (Leaf a,Leaf b)=Term.compare (a,b)
-      | compare (Leaf _,_) = LESS
-      | compare (_,Leaf _) = GREATER
-      | compare (Application a,Application b)=
-          Lib.pair_compare (Int.compare,Int.compare) (a,b)
-    val nodes=ref (Redblackmap.mkDict compare)
-    val physical=Array.array (4093,[]:(term*(int*int)) list)
+    val leaves = ref (Redblackmap.mkDict Term.compare)
+    val applications = SmtResource.new_key_map
+      (Lib.pair_compare (Int.compare,Int.compare))
+      SmtResource.integer_pair_hash
+    val physical = Array.array (4093,[] : (term * int) list)
     val small_type=new_type_guard ()
-    fun intern key size=case Redblackmap.peek (!nodes,key) of
-        SOME value=>value
-      | NONE=>let val value=(Redblackmap.numItems (!nodes),size)
-          in nodes:=Redblackmap.insert (!nodes,key,value);value end
+    (* Admission only needs the DAG cardinality. Number both tables in
+       one space without computing the size of the unfolded tree. *)
+    val next = ref 0
+    fun fresh () = let val id = !next in next := id + 1; id end
+    fun application key =
+      case #peek applications key of
+        SOME id => id
+      | NONE => let val id = fresh ()
+                in #insert applications (key,id); id end
     (* Use kernel alpha-equivalence only for small, admitted abstractions.
        Check all annotations before comparing, then count the body once
        per alpha class, in the same index as the surrounding applications. *)
@@ -187,31 +189,33 @@ fun measure_normalized input =
           (Array.sub (physical,bucket)) of
          SOME (_,value)=>value
        | NONE=>let
-           val value=if Term.is_var term orelse Term.is_const term then
-               if small_type (Term.type_of term) andalso bounded_name term
-               then intern (Leaf term) 1 else raise GeneralMeasure
-             else if Term.is_comb term then
-               let val (left,right)=Term.dest_comb term
-                   val (li,ls)=visit left
-                   val (ri,rs)=visit right
-               in intern (Application (li,ri))
-                    (SmtResource.saturated_add 1
-                      (SmtResource.saturated_add ls rs)) end
+           val value = if Term.is_comb term then
+               let val (left,right) = Term.dest_comb term
+               in application (visit left,visit right) end
              else
-               (admit_binder term;
-                case Redblackmap.peek (!nodes,Leaf term) of
-                  SOME value=>value
-                | NONE=>intern (Leaf term) (List.foldl
-                    (fn (t,n)=>SmtResource.saturated_add n (#2 (visit t)))
-                    1 (SmtSkeletonProve.term_children term)))
+               let
+                 val binder = Term.is_abs term
+                 val _ = if binder then admit_binder term
+                         else if small_type (Term.type_of term) andalso
+                                 bounded_name term then ()
+                         else raise GeneralMeasure
+               in case Redblackmap.peek (!leaves,term) of
+                    SOME id => id
+                  | NONE =>
+                      let
+                        val _ = if binder then List.app (ignore o visit)
+                          (SmtSkeletonProve.term_children term) else ()
+                        val id = fresh ()
+                      in leaves := Redblackmap.insert (!leaves,term,id);
+                         id end
+               end
            val previous=Array.sub (physical,bucket)
            val _=Array.update (physical,bucket,(term,value)::
              (case previous of []=>[] | first::_=>[first]))
          in value end
      end
-    val size= #2 (visit input)
-   in ({tree_nodes=size,dag_nodes=Redblackmap.numItems (!nodes)},
-       SOME (fn term=> #1 (visit term))) end
+    val _ = visit input
+   in (!next,SOME visit) end
 
  in Profile.profile_with_exn_name "program/measure-structural" fast ()
     handle GeneralMeasure=>(Profile.profile_with_exn_name
@@ -260,10 +264,10 @@ fun prove_schema bit field_law word_law source =
   val converted=Profile.profile_with_exn_name "program/boolean-lowering"
     convert source
   val residue=boolSyntax.rhs (Thm.concl converted)
-  val (measure,semantic_index)=
+  val (dag_nodes,semantic_index)=
     Profile.profile_with_exn_name "program/sat-measure"
       measure_normalized residue
-  val _= #dag_nodes measure<=SmtResource.max_bv_replay_term_nodes
+  val _= dag_nodes<=SmtResource.max_bv_replay_term_nodes
     orelse raise Declined
   val reverse=ref ([]:{redex:term,residue:term} list)
   (* Reuse the complete structural classes computed on the actual

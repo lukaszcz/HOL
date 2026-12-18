@@ -564,10 +564,24 @@ local
     clause : SmtClause.clause option
   }
 
+  (* A clause may be split differently when a later chain uses one of
+     its disjunctions as a pivot. Record just these decisions, sharing
+     subtrees in the same way as the branch proofs. *)
+  datatype clause_view =
+      Literal
+    | OpaqueDisjunction of Term.term
+    | SplitDisjunction of Term.term * clause_view * clause_view * unit ref ref
+
   type replayed_step = {
     rule_name : string,
-    result : replay_result
+    result : replay_result,
+    refutation : (Thm.thm * clause_view) option ref
   }
+
+  (* A refutation belongs to the exact premise, including its hypotheses.
+     Replacing or retiring the live step also retires its refutation. *)
+  fun replayed_step name result : replayed_step =
+    {rule_name = name, result = result, refutation = ref NONE}
 
   fun result_theorem ({thm, ...} : replay_result) = thm
 
@@ -732,7 +746,7 @@ local
     private_const_hyps = #private_const_hyps state,
     translation_definitions = #translation_definitions state,
     steps = Redblackmap.insert (#steps state, id,
-      {rule_name = rule_name, result = result}),
+      replayed_step rule_name result),
     thm_cache = #thm_cache state,
     cache_stats = stats
   } end
@@ -2096,8 +2110,8 @@ local
                | _ => step_provenance premise_step)
         in
           if use_exposed then
-            {rule_name = #rule_name premise_step,
-             result = exact_result provenance exposed}
+            replayed_step (#rule_name premise_step)
+              (exact_result provenance exposed)
           else premise_step
         end
 
@@ -7789,7 +7803,9 @@ local
             (fn (term, variable) => {redex = variable, residue = term})
             atoms
         in Thm.INST substitutions (Drule.EQT_ELIM normalized) end
-      (* Abstract the nonconstant bits of singleton word operands.
+      (* Abstract the nonconstant bits of singleton word operands and
+         the witnesses of recovered words. A choice is a single operand:
+         do not descend into its predicate or abstract under its binder.
          Index the whole target immediately for equality, but index only
          the left operand until the operand_bits rung admits the shape. *)
       fun abstract_operand_bits {index_target, operands} =
@@ -7805,6 +7821,10 @@ local
           val atoms = ref (Redblackmap.mkDict Int.compare :
             (int, Term.term * Term.term) Redblackmap.dict)
           val seen = ref (Redblackmap.mkDict Int.compare)
+          fun atom id term =
+            if Option.isSome (Redblackmap.peek (!atoms, id)) then ()
+            else atoms := Redblackmap.insert (!atoms, id,
+              (term, Term.genvar (Term.type_of term)))
           fun collect term =
             let val id = identity term in
               if Option.isSome (Redblackmap.peek (!seen, id)) then ()
@@ -7814,15 +7834,10 @@ local
                    SOME bit =>
                      if Term.aconv bit boolSyntax.T orelse
                         Term.aconv bit boolSyntax.F then ()
-                     else
-                       let val bit_id = identity bit in
-                         if Option.isSome
-                              (Redblackmap.peek (!atoms, bit_id)) then ()
-                         else atoms := Redblackmap.insert (!atoms, bit_id,
-                           (bit, Term.genvar Type.bool))
-                       end
+                     else atom (identity bit) bit
                  | NONE =>
-                     if Term.is_comb term then
+                     if boolSyntax.is_select term then atom id term
+                     else if Term.is_comb term then
                        (collect (Term.rator term); collect (Term.rand term))
                      else ())
             end
@@ -15515,26 +15530,52 @@ local
         {hint = SmtReplayImport.pointer_code 4,
          initial = 1, plateau = 4093}
       val proofs = table ()
+      val chain = ref ()
       fun refute theorem =
-        let val term = Thm.concl theorem in
-          case clause_pair term of
-            SOME (left, right) =>
-              Thm.DISJ_CASES theorem (branch left) (branch right)
-          | NONE =>
-              if Term.aconv term boolSyntax.F then theorem
-              else case Lib.total boolSyntax.dest_neg term of
-                SOME atom => Thm.MP theorem (Thm.ASSUME atom)
-              | NONE => Thm.MP (Thm.ASSUME (boolSyntax.mk_neg term))
-                  theorem
+        let
+          val term = Thm.concl theorem
+          fun literal () =
+            if Term.aconv term boolSyntax.F then theorem
+            else case Lib.total boolSyntax.dest_neg term of
+              SOME atom => Thm.MP theorem (Thm.ASSUME atom)
+            | NONE => Thm.MP (Thm.ASSUME (boolSyntax.mk_neg term)) theorem
+        in
+          case Lib.total boolSyntax.dest_disj term of
+            NONE => (literal (), Literal)
+          | SOME (left,right) =>
+              if HOLset.member (stops,term) then
+                (literal (), OpaqueDisjunction term)
+              else
+                let
+                  val (l,ls) = branch left
+                  val (r,rs) = branch right
+                in (Thm.DISJ_CASES theorem l r,
+                    SplitDisjunction (term,ls,rs,ref chain)) end
         end
       and branch term =
-        case SmtPointerTable.probe proofs term of
-          SmtPointerTable.Bound proof => proof
-        | SmtPointerTable.Unbound place =>
-            let val proof = refute (Thm.ASSUME term)
-            in SmtPointerTable.settle proofs place term proof; proof end
+        SmtPointerTable.memo proofs term (fn () => refute (Thm.ASSUME term))
+
+      (* Mark the view, not the term: two uses of the same disjunction
+         can have different splits. Only a complete check for this chain
+         lets us skip a second walk down a shared branch. *)
+      fun matches Literal = true
+        | matches (OpaqueDisjunction term) = HOLset.member (stops,term)
+        | matches (SplitDisjunction (term,left,right,checked)) =
+            !checked = chain orelse
+            (not (HOLset.member (stops,term)) andalso
+             matches left andalso matches right andalso
+             (checked := chain; true))
+      fun premise_proof (theorem, saved) =
+        let
+          fun build () =
+            let val entry = refute theorem
+            in saved := SOME entry; #1 entry end
+        in case !saved of
+             SOME (proof,view) => if matches view then proof else build ()
+           | NONE => build ()
+        end
       fun step (premise, pivot, current) =
-        let val next = refute premise in
+        let val next = premise_proof premise in
           case Lib.total boolSyntax.dest_neg pivot of
             SOME atom => Thm.DISJ_CASES
               (Thm.SPEC atom boolTheory.EXCLUDED_MIDDLE) current next
@@ -15542,7 +15583,7 @@ local
               (Thm.SPEC pivot boolTheory.EXCLUDED_MIDDLE) next current
         end
       val contradiction = ListPair.foldlEq step
-        (refute (List.hd prems)) (List.tl prems, signed)
+        (premise_proof (List.hd prems)) (List.tl prems, signed)
       val seen = table ()
       fun deny term proof result =
         if not (SmtPointerTable.mark seen term) then result
@@ -15563,7 +15604,7 @@ local
       val result = Thm.CCONTR target
         (deny target (Thm.ASSUME (boolSyntax.mk_neg target))
           contradiction)
-      val allowed = List.foldl (fn (th, hyps) =>
+      val allowed = List.foldl (fn ((th, _), hyps) =>
         HOLset.union (Thm.hypset th, hyps)) Term.empty_tmset prems
     in
       if HOLset.isSubset (Thm.hypset result, allowed) then result
@@ -16305,7 +16346,7 @@ local
             in branch theorem end
           (* A permutation or weakening is a chain with no pivots. *)
           fun reorder_to_target theorem =
-            refute_chain [theorem] [] target
+            refute_chain [(theorem, ref NONE)] [] target
             handle Feedback.HOL_ERR _ => reorder_by_weakening theorem
           fun contextual_target theorem =
             Tactical.TAC_PROOF ((Thm.hyp theorem, target),
@@ -22585,8 +22626,13 @@ local
                   else case pivots (List.take (annotations, count))
                       (List.drop (annotations, count)) of
                     NONE => NONE
-                  | SOME signed => SOME (located_result "resolution"
-                      (refute_chain prems signed (#term target)) target)
+                  | SOME signed =>
+                      let
+                        val inputs = List.map
+                          (fn step => (step_theorem step, #refutation step))
+                          premise_steps
+                      in SOME (located_result "resolution"
+                        (refute_chain inputs signed (#term target)) target) end
             end
             handle Feedback.HOL_ERR _ => NONE
           fun run () = case clauses premise_steps of
@@ -22753,9 +22799,8 @@ local
                       (Thm.concl normalized_theorem)
                       (step_provenance premise_step)
                 in
-                  {rule_name = #rule_name premise_step,
-                   result = exact_result normalized_provenance
-                     normalized_theorem}
+                  replayed_step (#rule_name premise_step)
+                    (exact_result normalized_provenance normalized_theorem)
                 end
               val normalized_steps = ListPair.mapEq normalized_step
                 (premise_steps, normalized_prems)
@@ -22964,9 +23009,8 @@ local
                   (Thm.concl normalized_theorem)
                   polynomial_premise_provenance
             in
-              {rule_name = #rule_name premise_step,
-               result = exact_result normalized_premise_provenance
-                 normalized_theorem}
+              replayed_step (#rule_name premise_step)
+                (exact_result normalized_premise_provenance normalized_theorem)
             end
             handle Feedback.HOL_ERR holerr =>
               raise ERR "cong_provenance"

@@ -855,6 +855,16 @@ local
       trace_proves (roots @ backward) cnf andalso
       trace_proves (roots @ forward) ``(p \/ p) /\ ~p`` andalso
       trace_proves (roots @ [3,0] @ forward) cnf)
+  val _ = control "mixed-sign clause refutation needs every complement"
+    (fn () =>
+      let
+        val problem = ``(p \/ ~q \/ p \/ r \/ ~s) /\ s /\ ~r /\ q /\ ~p``
+        (* Right-to-left numbering gives s, r, p, q. MiniSat factors p. *)
+        val clauses = [2,1,1,2,3,0, 4,0,0, 6,3,0, 8,6,0, 10,5,0]
+        val chain = clauses @ [11,1,4,4,3,7,2]
+      in trace_proves (chain @ [6,1,0]) problem andalso
+         bad_trace (chain @ [0]) problem
+      end)
   val _ = control "explicit certificate reuses DIMACS numbering without a file"
     (fn () =>
       let
