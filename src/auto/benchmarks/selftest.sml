@@ -1529,6 +1529,22 @@ val _ =
            (benchLib.run_goal (Time.fromSeconds 10) (#recipe goal) goal)
        end)
 
+(* A class premise is the goal's sort: no simp rewrites it away from
+   the rules after it.  list_L6029's [auto] simplifies, and then its
+   classical steps need [WeakLinearOrder le] for the ambient ordering
+   facts. *)
+val _ =
+  check
+    ("auto keeps the goal's sort for the rules after its simp",
+     fn () =>
+       let
+         val entry =
+           goal_named "list_L6029_sorted2" benchListMap.goals
+       in
+         benchLib.outcome_solved
+           (benchLib.run_goal (Time.fromSeconds 10) (#recipe entry) entry)
+       end)
+
 (* The pass takes an equation to its membership form; an equation with
    a variable on a side is one the search eliminates by substituting
    it instead, which is what [blastSearch]'s [HypSubst] is for.

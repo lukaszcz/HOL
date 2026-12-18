@@ -1771,14 +1771,16 @@ fun is_class_premise term =
 
 (* A simp reading no premise still knows the goal's sorts, by which
    Isabelle discharges a rule's class constraint.  These are the class
-   premises fixed as the goal's sort, for such a simp to rewrite by. *)
+   premises fixed as the goal's sort, for such a simp to rewrite by.
+   A simp reading the premises has them already, and must not rewrite
+   them away from the rules that read them after it. *)
 fun sort_rewrites assumptions =
   map Thm.ASSUME (List.filter is_class_premise assumptions)
 
 (* Nor does a simp simplify a sort.  [FULL_SIMP_TAC] simplifies every
    assumption, processing its rewrite list again for each, so it runs
-   beside the class premises: they stay in each subgoal, and its simpset
-   reads them through [sort_rewrites]. *)
+   beside the class premises: they stay in each subgoal, and it reads
+   them through [sort_rewrites]. *)
 fun full_simp_beside_sorts simpset theorems (assumptions, conclusion) =
   case List.partition is_class_premise assumptions of
       ([], _) => simpLib.FULL_SIMP_TAC simpset theorems
@@ -1787,7 +1789,8 @@ fun full_simp_beside_sorts simpset theorems (assumptions, conclusion) =
         fn context =>
           let
             val (goals, validation) =
-              simpLib.FULL_SIMP_TAC simpset theorems (others, conclusion)
+              simpLib.FULL_SIMP_TAC simpset
+                (sort_rewrites sorts @ theorems) (others, conclusion)
                 context
           in
             (map (fn (subgoal_assumptions, subgoal) =>
@@ -2320,18 +2323,11 @@ fun run_goal_with_timing {now, prepare} budget recipe
        else String.concatWith ", " (map Parse.term_to_string assumptions) ^
             " |- ") ^
       Parse.term_to_string conclusion
-    (* Every simp the recipe runs knows the goal's [sort_rewrites]. *)
-    fun at_sorts (goal as (assumptions, _)) =
-      let
-        val sorted =
-          case sort_rewrites assumptions of
-              [] => simpset
-            | sorts => simpLib.++ (simpset, simpLib.rewrites sorts)
-      in
-        preserve_target (compile_recipe sorted entry recipe) goal
-      end
     fun run () =
-      case Tactical.VALID (Tactical.THEN (fix_parameters, at_sorts))
+      case Tactical.VALID
+             (Tactical.THEN
+                (fix_parameters,
+                 preserve_target (compile_recipe simpset entry recipe)))
              ([], #goal entry) ctxt of
           ([], _) => true
         | (goals, _) =>
