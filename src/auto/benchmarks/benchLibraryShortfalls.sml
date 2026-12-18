@@ -105,11 +105,6 @@ val over_budget_with_no_residual =
      ^ "one as the other leaves the goal unclosed")
     ["list_L6138_map_sorted_distinct_set_unique"]
 
-(* src/HOL/List.thy:6761 @ f7e02b7e.  The method's citation is
-   represented, as [source_strict_sorted_equal_unique], and is the goal
-   word for word, so rule A1 withholds it and the recipe runs without
-   it.  [Uniq_def], the method's other citation, is inlined and carries
-   no fact. *)
 (* src/HOL/List.thy:6761 @ f7e02b7e. *)
 val a_class_parameter_only_a_condition_binds =
   classified_on "2026-12-17" "a class parameter only a condition binds"
@@ -394,14 +389,15 @@ val sigma_and_times_rule_forms =
      ^ "Sigma, and nothing relates the two spellings")
     ["product_type_L1088_Collect_case_prod_Sigma"]
 
-(* Goals that restate a fact their Isabelle proof cites, or reads
-   from its simpset: the proof is that one fact and nothing else, and
-   Isabelle2025-2 fails the same way once the fact is withheld
-   (checked on 2026-12-16 by running each source method beside the
-   same method with the fact deleted).  HOL4 withholds the fact here
-   because it is the goal, so the goal measures no automation, and it
-   is counted apart from the assigned tactic's limitations and out of
-   the parity denominator. *)
+(* Goals whose Isabelle proof is a fact it cites, or reads from its
+   simpset, that states the goal -- directly or once a cited definition
+   is unfolded -- and that Isabelle2025-2 fails the same way once the
+   fact is withheld (checked on 2026-12-16 by running each source
+   method beside the same method with the fact deleted).  Where HOL4
+   has the fact, it is withheld because it states the goal; where HOL4
+   lacks it, nothing is withheld.  The goal measures no automation, so
+   it is not run, and it is counted apart from the assigned tactic's
+   limitations and out of the parity denominator. *)
 fun restatement (id, note) : benchLib.shortfall =
   {id = id, cause = benchLib.Restatement, date = "2026-12-17",
    note = "the goal restates a fact its Isabelle proof cites, so it " ^
@@ -419,7 +415,8 @@ val restatements =
      ("list_L8642_image_set",
       "the proof is [by simp] through [set_map] [simp] (List.thy:1375), "
       ^ "the goal reversed; Isabelle's simp fails with [set_map] "
-      ^ "deleted"),
+      ^ "deleted.  HOL4's ambient context has no [set_map], so nothing "
+      ^ "is withheld"),
      ("list_L8660_card_set",
       "the cited [length_remdups_card_conv] is the goal reversed; "
       ^ "Isabelle's simp fails without it"),
@@ -437,8 +434,8 @@ val restatements =
       ^ "with it deleted"),
      ("list_L9013_list_all_transfer",
       "the cited [list.pred_transfer] is the same transfer rule; "
-      ^ "Isabelle's blast fails without it, and HOL4's search spends "
-      ^ "the budget")]
+      ^ "Isabelle's blast fails without it.  The name table records it "
+      ^ "as unrepresented, so nothing is withheld")]
 
 val execution : benchLib.shortfall list =
   prefix_from_its_indices @

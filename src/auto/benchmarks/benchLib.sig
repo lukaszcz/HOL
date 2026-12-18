@@ -234,7 +234,10 @@ sig
     gated : (string * outcome) list
   } -> unit
 
-  (* [run_family] measures the family it is given.  [run_corpus_family]
+  (* [run_family] measures the family it is given, except that a goal
+     recorded as a [Restatement] is not run: it measures no automation,
+     and its outcome is reported as a failure the record accounts for.
+     [run_corpus_family]
      first drops the goals the run's environment restricts it to --
      HOLBENCHSHORTFALLSONLY and HOLBENCHFAMILY with HOLBENCHGOAL -- so
      a debugging restriction reaches the corpus and not the families

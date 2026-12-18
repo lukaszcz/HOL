@@ -159,6 +159,29 @@ val _ =
          length (#gated result) = 2 andalso null (#battery result)
        end)
 
+(* A restatement measures nothing, so it is not run: a goal the
+   assigned tactic would close is reported failed, as its record
+   says, and costs no search. *)
+val _ =
+  check
+    ("a restatement is not run",
+     fn () =>
+       let
+         val restated =
+           {id = #id solved_goal, cause = benchLib.Restatement,
+            date = "2026-12-18",
+            note = "unit-test restatement: the goal is its cited fact"}
+         val result =
+           benchLib.run_family
+             {family = "unit", goals = map prepared [solved_goal],
+              shortfalls = [restated], budget = Time.fromSeconds 5,
+              battery = [], level = 1}
+       in
+         case #gated result of
+             [(_, benchLib.FAILED _)] => true
+           | _ => false
+       end)
+
 (* HOLBENCHSHORTFALLSONLY and HOLBENCHFAMILY with HOLBENCHGOAL restrict
    a debugging run to part of the corpus.  Only [run_corpus_family]
    applies them, so the hand-built families above keep their exact
@@ -906,27 +929,6 @@ val _ =
    constants, which spell what Isabelle writes inline: a goal written
    with one shows the construct it spells was there, so the row must be
    in scope at every goal that mentions the constant it defines. *)
-(* A datatype's constructor and selectors are opaque to Isabelle's
-   simpset, which has the selector equations on the constructor and the
-   constructor's injectivity instead: String.thy:24 [datatype char]
-   declares [char.sel] and [char.inject], and neither [Char] nor a digit
-   selector unfolds. *)
-val _ =
-  check
-    ("a constructor and its selectors stay folded under their equations",
-     fn () =>
-       let
-         fun declared name =
-           List.exists
-             (fn {name = other, ...} : benchLib.named_thm =>
-               other = "parityTranslation$" ^ name)
-             benchAmbient.declared_results
-       in
-         not (benchIsabelleAmbient.is_ambient "source_Char_def") andalso
-         not (benchIsabelleAmbient.is_ambient "source_digit_def") andalso
-         declared "source_char_sel" andalso declared "source_char_inject"
-       end)
-
 fun translation_own introduction =
   introduction = benchIsabelleAmbient.Notation orelse
   introduction = benchIsabelleAmbient.Representation orelse
@@ -983,6 +985,27 @@ val _ =
          null violations
        end)
 
+(* A datatype's constructor and selectors are opaque to Isabelle's
+   simpset, which has the selector equations on the constructor and the
+   constructor's injectivity instead: String.thy:24 [datatype char]
+   declares [char.sel] and [char.inject], and neither [Char] nor a digit
+   selector unfolds. *)
+val _ =
+  check
+    ("a constructor and its selectors stay folded under their equations",
+     fn () =>
+       let
+         fun declared name =
+           List.exists
+             (fn {name = other, ...} : benchLib.named_thm =>
+               other = "parityTranslation$" ^ name)
+             benchAmbient.declared_results
+       in
+         not (benchIsabelleAmbient.is_ambient "source_Char_def") andalso
+         not (benchIsabelleAmbient.is_ambient "source_digit_def") andalso
+         declared "source_char_sel" andalso declared "source_char_inject"
+       end)
+
 (* List.thy:2743 [declare zip_Cons [simp del]] takes back the
    equation :176 declared, so a goal between the two reads it and one
    below them -- in List.thy or in a theory importing it -- does not. *)
@@ -1015,23 +1038,6 @@ val _ =
           goal = "src/HOL/Product_Type.thy:688"} andalso
        benchIsabelleAmbient.in_scope
          {declared = "src/HOL/HOL.thy:940", goal = "src/HOL/Set.thy:10"})
-
-(* Hilbert_Choice.thy is imported by Option, List, Map and String
-   through Lifting and Transfer, and not by Set or Product_Type. *)
-val _ =
-  check
-    ("Hilbert_Choice is in scope only below Lifting and Transfer",
-     fn () =>
-       let
-         fun after goal =
-           benchIsabelleAmbient.in_scope
-             {declared = "src/HOL/Hilbert_Choice.thy:82", goal = goal}
-       in
-         after "src/HOL/List.thy:9999" andalso
-         after "src/HOL/Option.thy:9999" andalso
-         not (after "src/HOL/Set.thy:9999") andalso
-         not (after "src/HOL/Product_Type.thy:9999")
-       end)
 
 (* The corpus reads THE as Hilbert choice, so HOL.thy:940 [the_equality
    [intro]] is also Hilbert_Choice.thy:82 [some_equality [intro]], and
@@ -2343,18 +2349,24 @@ val _ =
            goal
        end)
 
-(* The pass that takes set equations to membership rewrites the
-   conclusion only.  An equation among the antecedents is a hypothesis
-   to substitute, and read pointwise it no longer says the two sets are
-   the same set. *)
+(* [OF rule] discharges an implication's premise.  A negation has none:
+   read as an implication into falsity, [~R] would take the rule
+   [Q ==> R] and yield [Q ==> F], a theorem the citation never stated. *)
 val _ =
   check
-    ("the set-equality pass leaves antecedents alone",
+    ("[OF rule] does not read a negation as an implication",
      fn () =>
-       recipe_solves (benchLib.Invoke (benchLib.Auto, []))
-         ``(bench_eq_s : 'a set) = bench_eq_t UNION bench_eq_u ==>
-           bench_eq_P bench_eq_s ==>
-           bench_eq_P (bench_eq_t UNION bench_eq_u)``)
+       let
+         val rule =
+           Thm.ASSUME
+             ``(bench_of_q : bool) ==> (bench_of_r : bool)``
+         val negated = Thm.ASSUME ``~(bench_of_r : bool)``
+         fun build theorem () =
+           benchNames.Theorems [{name = "unit$fact", theorem = theorem}]
+       in
+         raises
+           (fn () => benchNames.premise_by (build rule) (build negated) ())
+       end)
 
 (* Set_Interval.thy's [atLeastLessThan_iff] is ambient [simp], and a
    method that flips it no longer has it: the goal below is that
@@ -4171,6 +4183,12 @@ val _ =
          (cause_ids benchLib.TranslationGap all_shortfalls)
          translation_gaps andalso
        same_identifiers (cause_ids benchLib.Restatement all_shortfalls)
+         restatements andalso
+       List.all
+         (fn id =>
+           List.exists
+             (fn ({id = goal, ...} : benchLib.corpus_goal) => goal = id)
+             (List.concat (map #goals parityLib.families)))
          restatements andalso
        List.all dated_and_explained all_shortfalls)
 

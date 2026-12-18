@@ -5893,11 +5893,18 @@ Definition source_int_bit_def:
     (number / &(2 ** index)) % 2 = 1
 End
 
-(* src/HOL/Bit_Operations.thy:1845 [drop_bit_int_def], which at int is
-   also the class's [drop_bit_eq_div] (:631). *)
+(* src/HOL/Bit_Operations.thy:1845 [drop_bit_int_def]. *)
 Definition source_drop_bit_def:
   source_drop_bit index (number : int) = number / &(2 ** index)
 End
+
+(* src/HOL/Bit_Operations.thy:631 [drop_bit_eq_div], an axiom of class
+   [semiring_bits], at int: there it is what [drop_bit_int_def] says. *)
+Theorem source_drop_bit_eq_div:
+  !index (number : int). source_drop_bit index number = number / &(2 ** index)
+Proof
+  simp[source_drop_bit_def]
+QED
 
 (* src/HOL/Bit_Operations.thy:651 [bit_iff_odd_drop_bit], at int. *)
 Theorem source_bit_iff_odd_drop_bit:
@@ -7836,13 +7843,23 @@ Proof
 QED
 
 (* src/HOL/String.thy:141 @ f7e02b7e [inj_on_char_of_nat], declared
-   simp: [inj_on char_of {0::nat..<256}], with [char_of] on that range
-   read as CHR, as the name table reads [UNIV_char_of_nat]. *)
+   simp: [inj_on char_of {0::nat..<256}]. *)
 Theorem source_inj_on_char_of_nat:
-  source_inj_on CHR (count 256)
+  source_inj_on source_char_of (count 256)
 Proof
-  rw[source_inj_on_def]
-  >> metis_tac[stringTheory.CHR_11]
+  rw[source_inj_on_def, source_char_of_mod]
+  >> metis_tac[stringTheory.CHR_11, arithmeticTheory.LESS_MOD]
+QED
+
+(* src/HOL/String.thy:169 @ f7e02b7e [UNIV_char_of_nat]:
+   [UNIV = char_of ` {0::nat..<256}]. *)
+Theorem source_UNIV_char_of_nat:
+  univ(:char) = IMAGE source_char_of (count 256)
+Proof
+  rw[pred_setTheory.EXTENSION, source_char_of_mod]
+  >> qexists_tac `ORD x`
+  >> simp[stringTheory.ORD_BOUND, stringTheory.CHR_ORD,
+          arithmeticTheory.LESS_MOD]
 QED
 
 (* src/HOL/List.thy uses list.split as a local simplifier split rule. *)

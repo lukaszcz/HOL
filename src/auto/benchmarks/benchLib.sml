@@ -2306,7 +2306,20 @@ fun run_family {family, goals, shortfalls, budget, battery, level} =
       in
         (#id goal, result, work)
       end
-    val measured = map run_gated selected_goals
+    (* A restatement measures no automation, so it is not run: its
+       record, which says why, stands in for the outcome. *)
+    val restated =
+      id_set
+        (List.mapPartial
+          (fn ({id, cause, ...} : shortfall) =>
+            if cause = Restatement then SOME id else NONE)
+          selected_shortfalls)
+    fun is_restated goal = HOLset.member (restated, #id goal)
+    fun measure goal =
+      if is_restated goal then
+        (#id goal, FAILED "a restatement, not run", searchWork.zero)
+      else run_gated goal
+    val measured = map measure selected_goals
     val gated = map (fn (id, result, _) => (id, result)) measured
     val work_done = map (fn (id, _, work) => (id, work)) measured
     val _ =
@@ -2353,7 +2366,7 @@ fun run_family {family, goals, shortfalls, budget, battery, level} =
                    (fn tactic_id =>
                      not (recipe_has_tactic tactic_id (#recipe goal)))
                    battery))
-            selected_goals)
+            (List.filter (not o is_restated) selected_goals))
   in
     {gated = gated, work = work_done, battery = battery_results}
   end

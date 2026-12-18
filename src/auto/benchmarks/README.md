@@ -58,15 +58,19 @@ root cause.  `benchSetShortfalls` and `benchLibraryShortfalls` hold
 them.  The selftest checks the solved set against these records in both
 directions: an unexpected failure and an unrecorded success both fail.
 
-A *restatement* (cause `Restatement`) is a goal that restates a fact
-its Isabelle proof cites, so it measures no automation: the source
-proof is that one fact, cited or read from the simpset, and Isabelle
-fails the same way once the fact is withheld.  HOL4 withholds the fact
-because it is the goal.  A restatement still runs and is still expected
-not to close, but the report counts it neither as an assigned-tactic
-limitation nor in the measured goals, the denominator the solved count
-is read against, and lists it with its evidence.  The set is pinned by
-identifier in `selftest.sml`, as the translation gaps are; it is
+A *restatement* (cause `Restatement`) is a goal whose Isabelle proof
+is a fact it cites or reads from its simpset that states the goal,
+directly or once a cited definition is unfolded, and Isabelle fails
+the same way once that fact is withheld; so the goal measures no
+automation.  Where HOL4 has the fact, it is withheld because it states
+the goal (`benchLib.permitted_for`).  Where HOL4 lacks it, nothing is
+withheld: the ambient context has no `set_map` for `list_L8642`, and
+`list.pred_transfer`, cited by `list_L9013`, is not represented.  A
+restatement is not run.  The report counts it neither as an
+assigned-tactic limitation nor in the measured goals, the denominator
+the solved count is read against, and lists it with its evidence.  The
+set is pinned by identifier in `selftest.sml`, as the translation gaps
+are; it is
 `list_L6444_stable_sort_key_sort_key`, `list_L8167_list_all_iff`,
 `list_L8642_image_set`, `list_L8660_card_set`,
 `list_L8683_can_select_set_list_ex1`,

@@ -300,14 +300,16 @@ fun restatement_section rows =
           rows)
   in
     ["## Restatements\n\n",
-     "A **restatement** is an executable goal that restates a fact its ",
-     "Isabelle proof cites, so it measures no automation: the source ",
-     "proof is that one fact, read from the method's citations or its ",
-     "simpset, and Isabelle fails the same way once the fact is ",
-     "withheld. HOL4 withholds the fact because it is the goal. These ",
-     "goals still run and are still expected not to close, but they ",
-     "are counted neither as assigned-tactic limitations nor in the ",
-     "measured goals the solved count is read against.\n\n"] @
+     "A **restatement** is an executable goal whose Isabelle proof is ",
+     "a fact it cites or reads from its simpset that states the goal, ",
+     "directly or once a cited definition is unfolded, and Isabelle ",
+     "fails the same way once that fact is withheld, so the goal ",
+     "measures no automation. Where HOL4 has the fact it is withheld ",
+     "because it states the goal; where HOL4 lacks it, as for ",
+     "`list_L8642` and `list_L9013` below, nothing is withheld. These ",
+     "goals are not run, and they are counted neither as ",
+     "assigned-tactic limitations nor in the measured goals the solved ",
+     "count is read against.\n\n"] @
     (if null restated then ["No goal is a restatement.\n\n"]
      else
        map
