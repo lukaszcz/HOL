@@ -1769,6 +1769,32 @@ fun is_class_premise term =
           (!class_constants)
     | NONE => false
 
+(* A simp reading no premise still knows the goal's sorts, by which
+   Isabelle discharges a rule's class constraint.  These are the class
+   premises fixed as the goal's sort, for such a simp to rewrite by. *)
+fun sort_rewrites assumptions =
+  map Thm.ASSUME (List.filter is_class_premise assumptions)
+
+(* Nor does a simp simplify a sort.  [FULL_SIMP_TAC] simplifies every
+   assumption, processing its rewrite list again for each, so it runs
+   beside the class premises: they stay in each subgoal, and its simpset
+   reads them through [sort_rewrites]. *)
+fun full_simp_beside_sorts simpset theorems (assumptions, conclusion) =
+  case List.partition is_class_premise assumptions of
+      ([], _) => simpLib.FULL_SIMP_TAC simpset theorems
+                   (assumptions, conclusion)
+    | (sorts, others) =>
+        fn context =>
+          let
+            val (goals, validation) =
+              simpLib.FULL_SIMP_TAC simpset theorems (others, conclusion)
+                context
+          in
+            (map (fn (subgoal_assumptions, subgoal) =>
+                    (sorts @ subgoal_assumptions, subgoal)) goals,
+             validation)
+          end
+
 fun linarith_tac args =
   with_facts args (linarithLib.LINARITH_TAC (all_class_args args))
 
@@ -1780,10 +1806,8 @@ fun linarith_tac args =
    runs on what is left.  The simp stage is [bool_ss] here and the
    procedure intLib's, Omega and then Cooper.  A [presburger] that
    closes a goal by its facts closes it in the first two stages, which
-   no arithmetic tactic has.  [simp_tac] reads no premise, but it
-   knows the goal's sorts, which discharge a fact's class constraint
-   by type; the class premises fixed as the goal's sort enter its
-   simpset for that.  The method's parser has no other modifier, so
+   no arithmetic tactic has.  Its simp takes the goal's
+   [sort_rewrites].  The method's parser has no other modifier, so
    any other argument is a recipe error. *)
 fun presburger_rewrite (RewriteAdd {theorem, ...}) = theorem
   | presburger_rewrite (RewriteAddBottomUp {theorem, ...}) = theorem
@@ -1796,7 +1820,7 @@ fun presburger_rewrite (RewriteAdd {theorem, ...}) = theorem
 fun presburger_tac args (goal as (assumptions, _)) =
   let
     val facts = List.mapPartial fact_arg args
-    val sorts = map Thm.ASSUME (List.filter is_class_premise assumptions)
+    val sorts = sort_rewrites assumptions
     val rewrites =
       map presburger_rewrite
         (List.filter (not o Option.isSome o fact_arg) args)
@@ -1851,7 +1875,7 @@ fun tactic_for simpset goal Simp args exclusions =
                Tactical.THEN
                  (Tactical.THEN
                     (set_equality,
-                     simpLib.FULL_SIMP_TAC simpset
+                     full_simp_beside_sorts simpset
                        (simps @ controls_for_simp)),
                   Tactical.ORELSE (predicate_abstraction_tac, automatic))))
       end
@@ -1996,7 +2020,7 @@ fun tactic_for simpset goal Simp args exclusions =
         val prepare =
           Tactical.THEN
             (set_equality_pass simpset simps,
-             simpLib.FULL_SIMP_TAC simpset
+             full_simp_beside_sorts simpset
                (simps @ controls_for_simp))
       in
         with_facts args
@@ -2296,11 +2320,18 @@ fun run_goal_with_timing {now, prepare} budget recipe
        else String.concatWith ", " (map Parse.term_to_string assumptions) ^
             " |- ") ^
       Parse.term_to_string conclusion
+    (* Every simp the recipe runs knows the goal's [sort_rewrites]. *)
+    fun at_sorts (goal as (assumptions, _)) =
+      let
+        val sorted =
+          case sort_rewrites assumptions of
+              [] => simpset
+            | sorts => simpLib.++ (simpset, simpLib.rewrites sorts)
+      in
+        preserve_target (compile_recipe sorted entry recipe) goal
+      end
     fun run () =
-      case Tactical.VALID
-             (Tactical.THEN
-                (fix_parameters,
-                 preserve_target (compile_recipe simpset entry recipe)))
+      case Tactical.VALID (Tactical.THEN (fix_parameters, at_sorts))
              ([], #goal entry) ctxt of
           ([], _) => true
         | (goals, _) =>
