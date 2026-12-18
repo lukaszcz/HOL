@@ -361,6 +361,14 @@ in
       [thm_CVCp]),
 
     (* propositional logic *)
+    (* A wide clause with a repeated literal and permuted units. Leaving
+       one alternative open admits a counterexample. *)
+    (``(p1 \/ p2 \/ p3 \/ p4 \/ p5 \/ p6 \/ p7 \/ p8 \/ p9 \/ p1 \/ q) /\
+       ~p9 /\ ~p3 /\ ~p1 /\ ~p5 /\ ~p7 /\ ~p2 /\ ~p4 /\ ~p8 /\ ~p6
+       ==> q``, [thm_CVCp_all, thm_Z3p]),
+    (``(p1 \/ p2 \/ p3 \/ p4 \/ p5 \/ p6 \/ p7 \/ p8 \/ p9 \/ p1 \/ q) /\
+       ~p9 /\ ~p3 /\ ~p1 /\ ~p5 /\ ~p7 /\ ~p2 /\ ~p4 /\ ~p8
+       ==> q``, [sat_CVCp, sat_Z3p]),
     (``(p \/ q \/ p) /\ (~q \/ r) /\ (~p \/ s) ==> s \/ r``,
       [thm_CVCp_all, thm_Z3p]),
     (``((a \/ b) \/ p) /\ (~(a \/ b) \/ q) ==> q \/ p``,

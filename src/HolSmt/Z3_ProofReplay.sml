@@ -911,9 +911,24 @@ local
     val _ = if List.null thms then
         raise ERR "unit_resolution" ""
       else ()
+    (* Short clauses need only a few comparisons. Promote to an ordered
+       map for larger clauses, keeping the latest proof of each literal. *)
+    datatype proofs = Short of (Term.term * Thm.thm) list
+                    | Long of (Term.term, Thm.thm) Redblackmap.dict
+    fun insert ((literal, proof), dict) =
+      Redblackmap.insert (dict, literal, proof)
+    fun add (Long dict) entry = Long (insert (entry,dict))
+      | add (Short entries) entry =
+          if List.length entries < 8 then Short (entry :: entries)
+          else Long (List.foldr insert (Redblackmap.mkDict Term.compare)
+                       (entry :: entries))
+    fun lookup (Long dict) term = Redblackmap.peek (dict,term)
+      | lookup (Short entries) term =
+          Option.map #2 (List.find
+            (fn (literal,_) => Term.term_eq literal term) entries)
     fun disjuncts dict (disj, thm) =
       case satCommonTools.dest_disjunction disj of
-        NONE => Redblackmap.insert (dict, disj, thm)
+        NONE => add dict (disj, thm)
       | SOME (l, r) =>
         let
           (* |- l \/ r ==> ... *)
@@ -926,7 +941,7 @@ local
     fun prove_from_disj dict disj =
       if Term.aconv disj boolSyntax.F then
         Thm.CCONTR t (Thm.ASSUME boolSyntax.F)
-      else case Redblackmap.peek (dict, disj) of
+      else case lookup dict disj of
         SOME th => th
       | NONE =>
         let
@@ -936,7 +951,7 @@ local
         in
           Thm.DISJ_CASES (Thm.ASSUME disj) l_th r_th
         end
-    val dict = disjuncts (Redblackmap.mkDict Term.compare) (t, Thm.ASSUME t)
+    val dict = disjuncts (Short []) (t, Thm.ASSUME t)
     (* derive 't' from each negated resolvent *)
     val dict = List.foldl (fn (th, dict) =>
       let
@@ -944,15 +959,13 @@ local
         (* MP accepts negation directly. Contradict the complementary
            literal without instantiating an intermediate implication. *)
         val (neg_lit, contradiction) =
-          if Term.is_comb lit andalso
-             Term.same_const boolSyntax.negation (Term.rator lit) then
-            let val atom = Term.rand lit
-            in (atom, Thm.MP th (Thm.ASSUME atom)) end
-          else
+          case satCommonTools.dest_negation lit of
+            SOME atom => (atom, Thm.MP th (Thm.ASSUME atom))
+          | NONE =>
             let val neg = boolSyntax.mk_neg lit
             in (neg, Thm.MP (Thm.ASSUME neg) th) end
       in
-        Redblackmap.insert (dict, neg_lit, Thm.CCONTR t contradiction)
+        add dict (neg_lit, Thm.CCONTR t contradiction)
       end) dict (List.tl thms)
     val clause = Thm.concl (List.hd thms)
     val clause_imp_t = prove_from_disj dict clause
@@ -4929,8 +4942,8 @@ local
           SOME operands => operands
         | NONE => raise OutsideGrammar
     in
-      (ignore (SmtResource.structure_walk children
-        (fn _ => ()) (fn _ => true) target); true)
+      (ignore (SmtResource.walk_dag children ignore (fn _ => true) target);
+       true)
       handle OutsideGrammar => false
     end
 

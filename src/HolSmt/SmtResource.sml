@@ -512,7 +512,8 @@ struct
      path (in an acyclic graph a node met again has been left): an
      unshared chain, whose nodes the hint cannot tell apart, costs its
      length. *)
-  fun structure_walk children_at inspect within root : bounded_structure =
+  local
+  fun scan metrics children_at inspect within root : bounded_structure =
     let
       (* Descend directly into the first child. Keep only the parent
          and the remaining children on an explicit stack, reusing the
@@ -547,9 +548,11 @@ struct
             val _ = inspect term
             val nodes = nodes + 1
             val children = children_at level term
-            val edges = saturated_add edges (List.length children)
-            val depth = Int.max (depth, level)
-            val identifier = Int.max (identifier, identifier_bytes term)
+            val edges = if metrics then
+                saturated_add edges (List.length children) else edges
+            val depth = if metrics then Int.max (depth, level) else depth
+            val identifier = if metrics then
+                Int.max (identifier, identifier_bytes term) else identifier
           in
             if not (within nodes) then
               {dag_nodes = nodes, edges = edges, max_binder_depth = depth,
@@ -567,6 +570,22 @@ struct
     in
       enter (root, 0, Done, 0, 0, 0, 0)
   end
+
+  in
+  fun structure_walk children inspect within root =
+    scan true children inspect within root
+
+  (* Visitors and node limits need neither identifier strings nor edge
+     counts. Keep the same traversal order, binder guards and stop point. *)
+  fun walk_dag children inspect within root =
+    #dag_nodes (scan false children inspect within root)
+  end
+
+  fun dag_nodes_up_to_with_inspector inspect limit =
+    walk_dag (fn depth => term_children_under (depth > 0)) inspect
+      (fn nodes => nodes <= limit)
+
+  fun dag_nodes_up_to limit = dag_nodes_up_to_with_inspector ignore limit
 
   (* The scan with a hard distinct-node bound. *)
   fun bounded_structure_with_children_at children_at inspect limit =
@@ -589,7 +608,7 @@ struct
       fun inspect node = if prune node then () else visit node
       fun children depth node =
         if prune node then [] else term_children_under (depth > 0) node
-    in ignore (structure_walk children inspect (fn _ => true) root) end
+    in ignore (walk_dag children inspect (fn _ => true) root) end
 
   val app_dag = app_dag_with_pruning (fn _ => false)
 
@@ -706,17 +725,6 @@ struct
 
   fun dag_nodes term = #dag_nodes (term_measure term)
 
-  (* Admission needs only to distinguish an in-budget physical DAG from an
-     oversized one.  [bounded_structure] uses pointer identity, so equal but
-     independently rebuilt subgraphs remain distinct and the scan stops at
-     the first node beyond the limit without computing an unfolded-tree
-     metric. *)
-  fun dag_nodes_up_to limit root =
-    #dag_nodes (bounded_structure limit root)
-
-  fun dag_nodes_up_to_with_inspector inspect limit root =
-    #dag_nodes (bounded_structure_with_inspector inspect limit root)
-
   (* A sequence of related terms often shares most of its applications.
      The union of their physical subterms is an upper bound on each DAG.
      Only settle completed subtrees, so an interrupted traversal cannot
@@ -761,10 +769,9 @@ struct
         if prune node then [] else term_children_under (depth > 0) node
     in
       (let
-         val summary = bounded_structure_with_children_at
-           children inspect maximum root
+         val nodes = walk_dag children inspect (fn n => n <= maximum) root
        in
-         if #complete summary then false
+         if nodes <= maximum then false
          else raise_limit "contains_with_pruning"
            ("DAG of more than " ^ Int.toString maximum ^ " nodes")
        end)

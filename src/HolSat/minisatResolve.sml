@@ -130,8 +130,9 @@ fun dualise_entry lfn roots orc (clause,th) =
       val _ = aconv clause (concl root) orelse
               failwith "dualise: clause/theorem mismatch"
       fun literal term proof =
-          if is_neg term then MP proof (ASSUME (dest_neg term))
-          else MP (ASSUME (mk_neg term)) proof
+          case dest_negation term of
+              SOME atom => MP proof (ASSUME atom)
+            | NONE => MP (ASSUME (mk_neg term)) proof
       fun refute term proof =
           case dest_disjunction term of
               NONE => literal term proof

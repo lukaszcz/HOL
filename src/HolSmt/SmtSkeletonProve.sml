@@ -340,6 +340,21 @@ struct
   datatype admission_type_node = AdmissionTypeNode of
     {id : int, tree_nodes : int, comparison_nodes : IntInf.int}
 
+  (* This tree bound includes repeated occurrences. Stop at the first
+     over-budget child even for very wide or heavily shared Types. *)
+  fun type_fits limit ty =
+    let
+      fun walk 0 _ = NONE
+        | walk fuel ty =
+            if Type.is_vartype ty then SOME (fuel - 1)
+            else children (fuel - 1) (#Args (Type.dest_thy_typeid ty))
+      and children fuel [] = SOME fuel
+        | children fuel (ty :: rest) =
+            case walk fuel ty of
+              NONE => NONE
+            | SOME fuel => children fuel rest
+    in Option.isSome (walk limit ty) end
+
   fun new_type_admission_context () =
     let
       val maximum = SmtResource.max_bv_replay_term_nodes
@@ -531,56 +546,37 @@ struct
         else physical := (ty,node) :: prefix 7
           (List.filter (fn (saved,_) =>
             not (Portable.pointer_eq (ty,saved))) (!physical))
+      (* The recent window contains both small and large Types. Classify
+         only misses. Older large Types remain in the complete memo. *)
       fun compact_type ty =
-        let
-          fun small 0 _ = NONE
-            | small fuel ty =
-                if Type.is_vartype ty then SOME (fuel - 1)
-                else small_children (fuel - 1)
-                  (#Args (Type.dest_thy_typeid ty))
-          and small_children fuel [] = SOME fuel
-            | small_children fuel (ty :: rest) =
-                case small fuel ty of
-                  NONE => NONE
-                | SOME fuel => small_children fuel rest
-          fun recent_small ty =
+        case SmtResource.recent_pointer_lookup physical ty of
+          SOME node => node
+        | NONE =>
             let
-              fun seek 0 _ _ = NONE
-                | seek _ _ [] = NONE
-                | seek fuel prior ((entry as (saved, node)) :: rest) =
-                    if Portable.pointer_eq (ty, saved) then
-                      (physical := entry :: List.revAppend (prior, rest);
-                       SOME node)
-                    else seek (fuel - 1) (entry :: prior) rest
-            in seek 8 [] (!physical) end
-          val is_small = Option.isSome (small 16 ty)
-          val saved = if is_small then recent_small ty
-            else SmtResource.recent_pointer_lookup large_physical ty
-        in
-          case saved of
-            SOME node =>
-              if is_small orelse (case !physical of
-                  (saved,_) :: _ => Portable.pointer_eq (ty,saved)
-                | [] => false) then node
-              else (remember_type_hint ty node; node)
-          | NONE =>
-              let
-                val arguments = if Type.is_vartype ty then []
-                  else #Args (Type.dest_thy_typeid ty)
-                val children = List.map compact_type arguments
-                val node = canonical ty children
-                val _ = edges := saturated_add (!edges)
-                  (List.length children)
-                val _ = observations := !observations + 1
-                val _ = remember_type_hint ty node
-                val _ = if is_small then () else
-                  large_physical := (ty,node) :: !large_physical
-              in node end
-        end
+              val is_small = type_fits 16 ty
+              val saved = if is_small then NONE
+                else SmtResource.recent_pointer_lookup large_physical ty
+            in
+              case saved of
+                SOME node => (remember_type_hint ty node; node)
+              | NONE =>
+                  let
+                    val arguments = if Type.is_vartype ty then []
+                      else #Args (Type.dest_thy_typeid ty)
+                    val children = List.map compact_type arguments
+                    val node = canonical ty children
+                    val _ = edges := saturated_add (!edges)
+                      (List.length children)
+                    val _ = observations := !observations + 1
+                    val _ = remember_type_hint ty node
+                    val _ = if is_small then () else
+                      large_physical := (ty,node) :: !large_physical
+                  in node end
+            end
       (* REFL only classifies the visited prefix. Never build metadata or
          even probe a cache for the unused suffix. Count exactly native
          classification visits, so this gate introduces no new refusal. *)
-      fun intern root =
+      fun classify root =
         let
           val memo = ref ([] : (hol_type * (bool * int)) list)
           val probes = ref maximum
@@ -611,19 +607,17 @@ struct
                in result end)
           val (_,work) = visit 1 root
         in check work end
+      (* REFL often sees the same result Type on many circuit nodes.
+         Remember only completed root checks. Subtree visits still charge
+         their full multiplicity to the enclosing classification. *)
+      val classified = ref ([] : hol_type list)
+      fun intern ty =
+        if List.exists (fn old => Portable.pointer_eq (ty,old)) (!classified)
+        then ()
+        else (classify ty; classified := ty :: prefix 7 (!classified))
       (* A Type tree of at most this many nodes passes every check here,
          without metering. *)
-      fun small_type ty =
-        let
-          exception Big
-          fun walk budget ty =
-            if budget <= 0 then raise Big
-            else if Type.is_vartype ty then budget - 1
-            else List.foldl (fn (ty,budget) => walk budget ty) (budget - 1)
-              (#Args (Type.dest_thy_typeid ty))
-        in (ignore (walk (Int.min (4096,maximum)) ty);true)
-           handle Big => false
-        end
+      val small_type = type_fits (Int.min (4096,maximum))
       (* Opening/alpha comparison can inspect all annotation Types. Unlike
          REFL's classification, this is intentionally a full traversal. *)
       (* Binder admission checks the Type of every nested abstraction, a
@@ -730,7 +724,7 @@ struct
          In particular a cheap polymorphic prefix may hide a suffix too
          large even for a metered full DAG walk. Do not refuse its checked
          shared-variable/redex proof just because metadata is unavailable. *)
-      val summary =
+      fun summary () =
         case metadata left_type of
           NONE => NONE
         | SOME (node as AdmissionTypeNode {id = left_id, ...}) =>
@@ -739,12 +733,16 @@ struct
             | SOME (AdmissionTypeNode {id = right_id, ...}) =>
                 if left_id = right_id then SOME node
                 else raise Feedback.mk_HOL_ERR "Thm" "TRANS" ""
-      val large_shared = case summary of NONE => true
-        | SOME (AdmissionTypeNode {tree_nodes, ...}) =>
-            tree_nodes > SmtResource.max_bv_replay_term_nodes
-      val large_comparison = case summary of NONE => true
-        | SOME (AdmissionTypeNode {comparison_nodes, ...}) =>
-            comparison_nodes > SmtReplayLeafProof.native_tree_switch
+      (* Small annotations fit both native comparisons. The kernel
+         checks equality directly, without interning two Type DAGs. *)
+      val (large_shared,large_comparison) =
+        if type_fits 64 left_type andalso type_fits 64 right_type then
+          (false,false)
+        else case summary () of
+          NONE => (true,true)
+        | SOME (AdmissionTypeNode {tree_nodes,comparison_nodes,...}) =>
+            (tree_nodes > SmtResource.max_bv_replay_term_nodes,
+             comparison_nodes > SmtReplayLeafProof.native_tree_switch)
       (* Pair routing has its own bounded observations/probes. Exhaustion
          selects the checked redex route, never a semantic refusal. *)
       fun large_pair () =
@@ -1380,19 +1378,11 @@ struct
         | raw_hash (RawApplication children) =
             SmtResource.integer_pair_hash children
       val raw_ids = SmtResource.new_key_map raw_key_compare raw_hash
-      val physical_bucket_count = 4093
-      val raw_physical = Array.array
-        (physical_bucket_count, [] : (term * raw_node) list)
-      val physical_bucket = SmtResource.pointer_bucket physical_bucket_count
-      fun physical_find buckets term =
-        List.find
-          (fn (saved, _) => Portable.pointer_eq (term, saved))
-          (Array.sub (buckets, physical_bucket term))
-      fun physical_insert buckets term node =
-        let val bucket = physical_bucket term in
-          Array.update (buckets, bucket,
-            (term, node) :: Array.sub (buckets, bucket))
-        end
+      (* Retain the lookup position across child visits. Most small
+         graphs fit in the initial list without hashing any terms. *)
+      fun physical_table () = SmtPointerTable.new
+        {hint = SmtResource.pointer_code, initial = 1, plateau = 4093}
+      val raw_physical = physical_table ()
       val abstractions = ref ([] : raw_node list)
       val next_raw_id = ref 0
       val raw_nodes = ref 0
@@ -1482,9 +1472,9 @@ struct
               in abstractions := saved :: !abstractions; saved end
         end
       and intern_raw occurrence =
-        case physical_find raw_physical occurrence of
-          SOME (_, saved) => saved
-        | NONE =>
+        case SmtPointerTable.probe raw_physical occurrence of
+          SmtPointerTable.Bound saved => saved
+        | SmtPointerTable.Unbound place =>
             let
               val saved =
                 if Term.is_var occurrence then
@@ -1559,7 +1549,8 @@ struct
                   intern_abstraction occurrence
                 else raise ERR "build_cnf_graph"
                   "unknown raw term constructor"
-              val _ = physical_insert raw_physical occurrence saved
+              val _ = SmtPointerTable.settle raw_physical place
+                occurrence saved
             in
               saved
             end
@@ -1579,8 +1570,7 @@ struct
           | GraphConditional (test,yes,no) => add (pair (test,yes),no)
         end
       val graph_ids = SmtResource.new_key_map graph_kind_compare graph_hash
-      val graph_physical = Array.array
-        (physical_bucket_count, [] : (term * graph_node) list)
+      val graph_physical = physical_table ()
       val graph_observations = ref 0
       val graph_entries = ref ([] : graph_node list)
       val next_graph_id = ref 0
@@ -1650,9 +1640,9 @@ struct
             (Conv.TRY_CONV gate_reduction_conv) schematic
         in anchor_left rebuilt (Thm.INST (!substitution) theorem) end
       fun visit occurrence =
-        case physical_find graph_physical occurrence of
-          SOME (_, saved) => saved
-        | NONE =>
+        case SmtPointerTable.probe graph_physical occurrence of
+          SmtPointerTable.Bound saved => saved
+        | SmtPointerTable.Unbound place =>
             let
               val saved =
                 if Term.aconv occurrence boolSyntax.T then
@@ -1752,7 +1742,8 @@ struct
                         else add_graph (connective_kind rebuilt child_ids)
                           rebuilt congruence tree_nodes
                       end
-              val _ = physical_insert graph_physical occurrence saved
+              val _ = SmtPointerTable.settle graph_physical place
+                occurrence saved
               val _ = graph_observations := !graph_observations + 1
             in
               saved

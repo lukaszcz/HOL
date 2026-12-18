@@ -414,7 +414,9 @@ val cnfv_ref = ref "SP"
    map used by termToDimacs. *)
 fun cnf_atom_count clauses =
     let
-      val (number,count) = atom_numbering (Array.length clauses) ignore
+      (* Clause count can far exceed atom count on this first pass. *)
+      val estimate = Int.min (4093,Array.length clauses)
+      val (number,count) = atom_numbering estimate ignore
       fun add (atom,()) = ignore (number atom)
       val _ = Array.app (fn (clause,_) => fold_clause_atoms add clause ())
                         clauses

@@ -15410,7 +15410,14 @@ local
         (boolSyntax.mk_imp (source,target)) law
     in resolution_profile "tseitin/apply" (Thm.MP exact) theorem end
 
-  val demorgan_law = Library.specialised_law boolTheory.DE_MORGAN_THM
+  (* Only the disjunction half is needed, at a fixed Boolean type. *)
+  val deny_disjunction =
+    let
+      val (parameters, law) = Library.specialised_law boolTheory.DE_MORGAN_THM
+      val split = Thm.CONJUNCT2 law
+    in fn operands => Thm.INST (ListPair.mapEq
+      (fn (variable, term) => {redex = variable, residue = term})
+      (parameters, operands)) split end
 
   (* A clause gives a contradiction under the complements of its
      literals. Resolve these refutations by cases on each annotated
@@ -15422,13 +15429,13 @@ local
     let
       (* A disjunction used as a pivot must remain a single literal. *)
       fun stop (pivot, stops) =
-        let val atom = boolSyntax.dest_neg pivot
-              handle Feedback.HOL_ERR _ => pivot
-        in if boolSyntax.is_disj atom then HOLset.add (stops, atom)
+        let val atom = Option.getOpt (satCommonTools.dest_negation pivot,pivot)
+        in if Option.isSome (satCommonTools.dest_disjunction atom)
+           then HOLset.add (stops, atom)
            else stops end
       val stops = List.foldl stop Term.empty_tmset signed
       fun clause_pair term =
-        case Lib.total boolSyntax.dest_disj term of
+        case satCommonTools.dest_disjunction term of
           NONE => NONE
         | pair => if HOLset.member (stops, term) then NONE else pair
       fun table () = SmtPointerTable.new
@@ -15441,11 +15448,11 @@ local
           val term = Thm.concl theorem
           fun literal () =
             if Term.aconv term boolSyntax.F then theorem
-            else case Lib.total boolSyntax.dest_neg term of
+            else case satCommonTools.dest_negation term of
               SOME atom => Thm.MP theorem (Thm.ASSUME atom)
             | NONE => Thm.MP (Thm.ASSUME (boolSyntax.mk_neg term)) theorem
         in
-          case Lib.total boolSyntax.dest_disj term of
+          case satCommonTools.dest_disjunction term of
             NONE => (literal (), Literal)
           | SOME (left,right) =>
               if HOLset.member (stops,term) then
@@ -15485,7 +15492,7 @@ local
         Thm.MP (Thm.DISCH atom positive) (Thm.CCONTR atom negative)
       fun step (premise, pivot, current) =
         let val next = premise_proof premise in
-          case Lib.total boolSyntax.dest_neg pivot of
+          case satCommonTools.dest_negation pivot of
             SOME atom => resolve atom current next
           | NONE => resolve pivot next current
         end
@@ -15497,24 +15504,28 @@ local
         else case clause_pair term of
           SOME (left, right) =>
             let
-              val law = Thm.CONJUNCT2
-                (Library.law_specl demorgan_law [left, right])
+              val law = deny_disjunction [left, right]
               val both = Thm.EQ_MP law proof
             in deny right (Thm.CONJUNCT2 both)
                  (deny left (Thm.CONJUNCT1 both) result) end
         | NONE =>
-            let val fact = case Lib.total boolSyntax.dest_neg term of
+            let val fact = case satCommonTools.dest_negation term of
                 SOME atom => Thm.EQ_MP
                   (Thm.SPEC atom double_negation) proof
               | NONE => proof
             in Drule.PROVE_HYP fact result end
+      (* A positive unit already has the hypothesis CCONTR discharges.
+         Replacing it by ASSUME of that same hypothesis does no work. *)
       val result = Thm.CCONTR target
-        (deny target (Thm.ASSUME (boolSyntax.mk_neg target))
-          contradiction)
-      val allowed = List.foldl (fn ((th, _), hyps) =>
+        (if Option.isSome (clause_pair target) orelse
+            Option.isSome (satCommonTools.dest_negation target) then
+           deny target (Thm.ASSUME (boolSyntax.mk_neg target)) contradiction
+         else contradiction)
+      fun allowed () = List.foldl (fn ((th, _), hyps) =>
         HOLset.union (Thm.hypset th, hyps)) Term.empty_tmset prems
     in
-      if HOLset.isSubset (Thm.hypset result, allowed) then result
+      if HOLset.isEmpty (Thm.hypset result) orelse
+         HOLset.isSubset (Thm.hypset result, allowed ()) then result
       else raise ERR "resolution" "unmatched literal in pivot chain"
     end
 

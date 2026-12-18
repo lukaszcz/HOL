@@ -320,23 +320,22 @@ fun write_dimacs fname clause_count var_count sva write_clauses =
       val cnfname = case fname of SOME path => path | NONE => tmp ^ ".cnf"
       fun write_file () =
           let
-            (* Cache the trailing space with the spelling so each cached
-               occurrence takes one slot in the output buffer. *)
+            (* Cache both signs with the trailing space. Consecutive gates
+               tend to use nearby variables, even far into a large CNF.
+               A collision replaces the spelling, never the number. *)
             val capacity = Int.min (Array.length sva,4096)
-            val spellings = Array.array (capacity,NONE)
-            fun prepend (literal as (negative,number)) parts =
-                if number >= capacity then
-                  " " :: LiteralToString literal :: parts
-                else
-                  let val (pos,neg) =
-                        case Array.sub (spellings,number) of
-                            SOME pair => pair
-                          | NONE =>
-                              let val pos = Int.toString number ^ " "
-                                  val pair = (pos,"-" ^ pos)
-                              in Array.update (spellings,number,SOME pair);
-                                 pair end
-                  in (if negative then neg else pos) :: parts end
+            val spellings = Array.array (capacity,(~1,"",""))
+            fun spelling (negative,number) =
+                let val slot = number mod capacity
+                    val (saved,pos,neg) = Array.sub (spellings,slot)
+                in
+                  if saved = number then (if negative then neg else pos)
+                  else
+                    let val pos = Int.toString number ^ " "
+                        val neg = "-" ^ pos
+                    in Array.update (spellings,slot,(number,pos,neg));
+                       if negative then neg else pos end
+                end
             val outstr = TextIO.openOut cnfname
             fun out s = TextIO.output (outstr,s)
             fun flush parts = out (String.concat (List.rev parts))
@@ -347,7 +346,7 @@ fun write_dimacs fname clause_count var_count sva write_clauses =
                 if count = chunk_size then (flush parts; ([],0))
                 else (parts,count)
             fun add_literal (literal,(parts,count)) =
-                emit (prepend literal parts) (count+1)
+                emit (spelling literal :: parts) (count+1)
             fun add_clause (literals,buffer) =
                 let val (parts,count) =
                       List.foldl add_literal buffer literals

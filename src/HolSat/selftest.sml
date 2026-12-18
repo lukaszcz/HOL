@@ -1118,6 +1118,28 @@ local
            end) ()
       end)
 
+  val _ = control "DIMACS spellings survive collisions and sign changes"
+    (fn () =>
+      let
+        open dimacsTools
+        val n = 4097
+        fun variable i = mk_var ("dimacs_" ^ Int.toString i,bool)
+        val first = variable 1
+        val last = variable n
+        val tail = list_mk_disj [mk_neg first,last,first,mk_neg last]
+        val roots = Array.tabulate (n+1,fn i =>
+          let val term = if i = n then tail else variable (i+1)
+          in (term,ASSUME term) end)
+        val (tmp,path,sva) = write_dimacs_clauses n roots
+      in with_cleanup (fn () => clean_files [tmp,path]) (fn () =>
+           let val text = Portable.bracket (fn () => TextIO.openIn path)
+                 TextIO.closeIn TextIO.inputAll
+           in String.isSuffix "4097 \n0\n-1 4097 1 -4097 \n0\n" text andalso
+              lookup_sat_num sva 1 ~~ first andalso
+              lookup_sat_num sva n ~~ last
+           end) ()
+      end)
+
   val _ = control "DIMACS reader preserves clause order and association"
     (fn () =>
       let
