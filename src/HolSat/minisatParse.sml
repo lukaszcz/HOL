@@ -15,8 +15,6 @@ fun sat_fileopen s = BinIO.openIn s
 
 fun sat_fileclose is = BinIO.closeIn is
 
-local open Word in
-
 (*read in the next byte*)
 fun sat_getChar is =
     let val v = BinIO.input1 is
@@ -24,57 +22,28 @@ fun sat_getChar is =
        then Word8.toLargeWord(valOf v)
        else raise Domain end
 
-infix orb
-infix andb
-infix <<
-infix >>
+(* MiniSat File::getUInt. The short forms have at most 29 value bits.
+   Fetch payload bytes in order so the same decoder works on streams
+   and on a contiguous slice of the input buffer. *)
+fun short_uint tag at =
+    if tag < 160 then (2, (tag-128)*256 + at 1)
+    else if tag < 192 then (3, (tag-160)*65536 + at 1*256 + at 2)
+    else (4, (tag-192)*16777216 + at 1*65536 + at 2*256 + at 3)
 
-(* adapted from Minisat-p_v1.14::File::getUInt*)
-(* reads the next int, which may be encoded in 8, 16, 32 or 64 bits*)
-(* FIXME: Currently this is untested and will likely crash on 64 bit archs*)
 fun sat_getint_using next_byte =
- let val  byte0 = next_byte ()
- in  if ((byte0 andb (0wx80))=(0wx0)) (* 8 *)
-        then toInt(byte0)
-        else
-        case toInt((byte0 andb (0wx60)) >> (Word.fromInt 5)) of
-         0 => let val byte1 = next_byte ()
-              in toInt(((byte0 andb (0wx1F)) << (Word.fromInt 8)) orb byte1)
-              end (* 16 *)
-        | 1 => let val byte1 = next_byte ()
-                   val byte2 = next_byte ()
-               in  toInt((((byte0 andb (0wx1F)) << (Word.fromInt 16))
-                            orb (byte1 << (Word.fromInt 8))) orb byte2)
-               end
-        | 2 => let val byte1 = next_byte ()
-                   val byte2 = next_byte ()
-                   val byte3 = next_byte ()
-               in toInt(((((byte0 andb (0wx1F)) << (Word.fromInt 24))
-                            orb (byte1 << (Word.fromInt 16)))
-                           orb (byte2 << (Word.fromInt 8))) orb byte3)
-               end
-        (* default case is only place where int64 is needed since we
-           do a << 32*)
-        | _ => let val byte0 = next_byte ()
-                   val byte1 = next_byte ()
-                   val byte2 = next_byte ()
-                   val byte3 = next_byte ()
-                   val byte4 = next_byte ()
-                   val byte5 = next_byte ()
-                   val byte6 = next_byte ()
-                   val byte7 = next_byte ()
-               in toInt((((byte0 << (Word.fromInt 24))
-                              orb (byte1 << (Word.fromInt 16))
-                              orb (byte2 << (Word.fromInt 8))
-                              orb byte3) << (Word.fromInt 32))
-                            orb ((byte4 << (Word.fromInt 24))
-                                     orb (byte5 << (Word.fromInt 16))
-                                     orb (byte6 << (Word.fromInt 8)) orb byte7))
-            end
-        end
+    let
+      val tag = Word.toInt (next_byte ())
+      fun payload 0 acc = Word.toInt acc
+        | payload n acc = payload (n-1)
+            (Word.orb (Word.<< (acc,0w8),next_byte ()))
+    in
+      if tag < 128 then tag
+      else if tag < 224 then
+        #2 (short_uint tag (fn _ => Word.toInt (next_byte ())))
+      else payload 8 0w0
+    end
 
 fun sat_getint is = sat_getint_using (fn () => sat_getChar is)
-end
 
 (* bitwise rightshift by 1 bit*)
 fun rshift w = Word.toInt((op Word.>>) (Word.fromInt w,Word.fromInt 1))
@@ -194,9 +163,28 @@ fun buffered_input fin =
            if !position = Word8Vector.length (!buffer) then raise Domain
            else let val value = Word8Vector.sub (!buffer,!position)
                 in position := !position+1; Word8.toLargeWord value end)
+      (* Decode the common 1-4 byte forms with one cursor update. Leave
+         the cursor at the first byte for split and extended encodings,
+         including truncated integers, so the stream decoder handles them. *)
+      fun next () =
+          let
+            val data = !buffer
+            val i = !position
+            fun at j = Word8.toInt (Word8Vector.sub (data,i+j))
+          in
+            if Word8Vector.length data - i < 4 then sat_getint_using byte
+            else
+              let val tag = at 0 in
+                if tag < 128 then (position := i+1; tag)
+                else if tag < 224 then
+                  let val (n,v) = short_uint tag at
+                  in position := i+n; v end
+                else sat_getint_using byte
+              end
+          end
       fun ended () = !position = Word8Vector.length (!buffer) andalso
                      BinIO.endOfStream fin
-    in {next=fn () => sat_getint_using byte,ended=ended} end
+    in {next=next,ended=ended} end
 
 exception Unordered
 

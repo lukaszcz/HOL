@@ -855,6 +855,21 @@ local
       trace_proves (roots @ backward) cnf andalso
       trace_proves (roots @ forward) ``(p \/ p) /\ ~p`` andalso
       trace_proves (roots @ [3,0] @ forward) cnf)
+  val _ = control "binary resolution across buffers and integer widths"
+    (fn () =>
+      let
+        (* Leave one byte in the first block after the roots and
+           deletion records. Encode the same chain in every width. *)
+        val padding = [128,3,0] @
+          List.concat (List.tabulate (4091,fn _ => [3,0]))
+        val chain = [192,0,0,5,160,0,2,128,1,0]
+        val extended = [224,0,0,0,0,0,0,0,5,2,1,0]
+        fun check prefix =
+          trace_proves (prefix @ chain) cnf andalso
+          trace_proves (prefix @ extended) cnf andalso
+          List.all (fn partial => bad_trace (prefix @ partial) cnf)
+            [[128],[160,0],[192,0,0],[224,0,0,0,0,0,0,0]]
+      in check roots andalso check (roots @ padding) end)
   val _ = control "mixed-sign clause refutation needs every complement"
     (fn () =>
       let

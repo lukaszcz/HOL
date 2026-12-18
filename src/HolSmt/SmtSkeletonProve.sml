@@ -1131,10 +1131,35 @@ struct
   fun bounded_nodewise_equality maximum =
     nodewise_equality_with_limit (SOME maximum)
 
-  (* Required transport must not turn an optional cache allowance into a
-     semantic refusal. Application work is nodewise; native binder/Type
-     work retains its original admission in the common implementation. *)
-  val nodewise_equality = nodewise_equality_with_limit NONE
+  (* For required transport the kernel can compare small endpoints
+     directly. Bound the unfolded comparison including leaf Types.
+     Shared subtrees need only their result Type checked, as in visit
+     above. Application result Types are subtrees of the operator Type.
+     Fall back to the full nodewise proof for larger comparisons and
+     for binders that would need opening. *)
+  fun small_comparison left right =
+    let
+      val remaining = ref 1024
+      fun spend () = (remaining := !remaining - 1; !remaining >= 0)
+      fun small ty = spend () andalso
+        (Type.is_vartype ty orelse
+         List.all small (#Args (Type.dest_thy_typeid ty)))
+      fun visit (l,r) =
+        spend () andalso
+        (if Portable.pointer_eq (l,r) then small (Term.type_of l)
+         else if Term.is_comb l andalso Term.is_comb r then
+           let val (f,x) = Term.dest_comb l
+               val (g,y) = Term.dest_comb r
+           in visit (f,g) andalso visit (x,y) end
+         else not (Term.is_comb l orelse Term.is_comb r orelse
+                   Term.is_abs l orelse Term.is_abs r) andalso
+              small (Term.type_of l) andalso small (Term.type_of r))
+    in visit (left,right) end
+
+  fun nodewise_equality left right =
+    if small_comparison left right then
+      Thm.TRANS (Thm.REFL left) (Thm.REFL right)
+    else nodewise_equality_with_limit NONE left right
 
   fun exact_conclusion target theorem =
     if Portable.pointer_eq (Thm.concl theorem, target) then theorem

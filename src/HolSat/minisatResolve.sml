@@ -121,7 +121,7 @@ fun root_entry clauseth orc ci =
     handle Subscript => failwith("dualise"^(int_to_string (ci))^"\n")
 
 (* Refute a clause under the complements of its literals. Positive
-   literals use [p ==> F], exactly the hypothesis discharged by resolve.
+   literals use [~p], exactly the hypothesis discharged by CCONTR.
    Only follow the right spine, as in the original OR_DUAL rules. *)
 fun dualise_entry lfn roots orc (clause,th) =
     let
@@ -131,7 +131,7 @@ fun dualise_entry lfn roots orc (clause,th) =
               failwith "dualise: clause/theorem mismatch"
       fun literal term proof =
           if is_neg term then MP proof (ASSUME (dest_neg term))
-          else MP (ASSUME (mk_imp (term,F))) proof
+          else MP (ASSUME (mk_neg term)) proof
       fun refute term proof =
           case dest_disjunction term of
               NONE => literal term proof
@@ -215,10 +215,8 @@ fun getClause cl ci = Dynarray.sub(cl,ci)
 (* if n0 then v negated in c0 (but remember we are working with dualised
    clauses)*)
 fun resolve v n0 rth0 rth1 =
-    let
-        val th' = if n0 then DISCH v rth0 else DISCH v rth1
-        val th = PROVE_HYP th' (if n0 then rth1 else rth0)
-     in th end
+    if n0 then MP (DISCH v rth0) (CCONTR v rth1)
+    else MP (DISCH v rth1) (CCONTR v rth0)
 
 val counter = ThreadCell.new (fn () => 0)
 

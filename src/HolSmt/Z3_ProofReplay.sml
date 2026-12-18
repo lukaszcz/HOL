@@ -912,17 +912,17 @@ local
         raise ERR "unit_resolution" ""
       else ()
     fun disjuncts dict (disj, thm) =
-    let
-      val (l, r) = boolSyntax.dest_disj disj
-      (* |- l \/ r ==> ... *)
-      val thm = Thm.DISCH disj thm
-      val l_imp_concl = Thm.MP thm (Thm.DISJ1 (Thm.ASSUME l) r)
-      val r_imp_concl = Thm.MP thm (Thm.DISJ2 l (Thm.ASSUME r))
-    in
-      disjuncts (disjuncts dict (l, l_imp_concl)) (r, r_imp_concl)
-    end
-    handle Feedback.HOL_ERR _ =>
-      Redblackmap.insert (dict, disj, thm)
+      case satCommonTools.dest_disjunction disj of
+        NONE => Redblackmap.insert (dict, disj, thm)
+      | SOME (l, r) =>
+        let
+          (* |- l \/ r ==> ... *)
+          val thm = Thm.DISCH disj thm
+          val l_imp_concl = Thm.MP thm (Thm.DISJ1 (Thm.ASSUME l) r)
+          val r_imp_concl = Thm.MP thm (Thm.DISJ2 l (Thm.ASSUME r))
+        in
+          disjuncts (disjuncts dict (l, l_imp_concl)) (r, r_imp_concl)
+        end
     fun prove_from_disj dict disj =
       if Term.aconv disj boolSyntax.F then
         Thm.CCONTR t (Thm.ASSUME boolSyntax.F)
@@ -944,11 +944,13 @@ local
         (* MP accepts negation directly. Contradict the complementary
            literal without instantiating an intermediate implication. *)
         val (neg_lit, contradiction) =
-          case Lib.total boolSyntax.dest_neg lit of
-            SOME atom => (atom, Thm.MP th (Thm.ASSUME atom))
-          | NONE =>
-              let val neg = boolSyntax.mk_neg lit
-              in (neg, Thm.MP (Thm.ASSUME neg) th) end
+          if Term.is_comb lit andalso
+             Term.same_const boolSyntax.negation (Term.rator lit) then
+            let val atom = Term.rand lit
+            in (atom, Thm.MP th (Thm.ASSUME atom)) end
+          else
+            let val neg = boolSyntax.mk_neg lit
+            in (neg, Thm.MP (Thm.ASSUME neg) th) end
       in
         Redblackmap.insert (dict, neg_lit, Thm.CCONTR t contradiction)
       end) dict (List.tl thms)
@@ -2087,52 +2089,7 @@ local
         if intSyntax.is_less t then SOME (intSyntax.dest_less t, true)
         else if intSyntax.is_leq t then SOME (intSyntax.dest_leq t, false)
         else NONE
-      (* Inspect small affine comparisons as well as native variable
-         comparisons. Rewrites often put both variables on the left. *)
-      fun difference left right =
-        let
-          val remaining = ref 10
-          exception NonAffine
-          fun add variable weight (offset, coefficients) =
-            let
-              val previous = Option.getOpt (Redblackmap.peek
-                (coefficients, variable), Arbint.zero)
-            in (offset, Redblackmap.insert (coefficients, variable,
-                  Arbint.+ (weight, previous))) end
-          fun atom sign term (state as (offset, coefficients)) =
-            let
-              val _ = remaining := !remaining - 1
-              val _ = if !remaining < 0 then raise NonAffine else ()
-              fun add_children (left,right) =
-                atom sign right (atom sign left state)
-              fun scale (left,right) =
-                if intSyntax.is_int_literal left then
-                  atom (Arbint.* (sign,intSyntax.int_of_term left)) right state
-                else if intSyntax.is_int_literal right then
-                  atom (Arbint.* (sign,intSyntax.int_of_term right)) left state
-                else raise NonAffine
-            in
-              if Term.is_var term then add term sign state
-              else if intSyntax.is_int_literal term then
-                (Arbint.+ (offset, Arbint.* (sign,intSyntax.int_of_term term)),
-                 coefficients)
-              else if intSyntax.is_plus term then
-                add_children (intSyntax.dest_plus term)
-              else if intSyntax.is_minus term then
-                let val (left,right) = intSyntax.dest_minus term in
-                  atom (Arbint.~ sign) right (atom sign left state)
-                end
-              else if intSyntax.is_negated term then
-                atom (Arbint.~ sign) (intSyntax.dest_negated term) state
-              else if intSyntax.is_mult term then
-                scale (intSyntax.dest_mult term)
-              else raise NonAffine
-            end
-          val start = (Arbint.zero, Redblackmap.mkDict Term.compare)
-        in
-          SOME (atom (Arbint.~ Arbint.one) right (atom Arbint.one left start))
-          handle NonAffine => NONE
-        end
+      val difference = SmtSkeletonDispatch.affine_difference 10
       fun evaluate valuation (offset,coefficients) =
         List.foldl (fn ((variable,coefficient),sum) =>
           Arbint.+ (sum, Arbint.* (coefficient, valuation variable))) offset
@@ -8489,83 +8446,119 @@ local
                 graph scope) plan
           in phase "anchor" (SmtSkeletonProve.exact_conclusion target)
             theorem end
+        (* Both word proofs abstract a shared DAG over typed variables.
+           Assign each hole once, in traversal order. The program proof
+           exposes conditionals and first collects Boolean arguments.
+           The ordinary proof can often skip that extra traversal. *)
+        fun abstract_schema {program, keep_boolean} target =
+          let
+            val context = #fp_context state
+            val id = SmtReplaySchemaBuilder.node_ids_for_call
+              (fn term => case #node_id context term of SOME key => key
+                | NONE => raise ERR "bv_word_schema"
+                  "unindexed template input")
+            val memo = ref (Redblackmap.mkDict Int.compare)
+            val substitutions = ref []
+            val count = ref 0
+            fun conditional term = wordsSyntax.is_word_type (Term.type_of term)
+              andalso boolSyntax.is_cond term
+            fun opaque_bool term = Term.type_of term = Type.bool andalso
+              not (Term.is_var term) andalso
+              not (Option.isSome (SmtSkeletonProve.skeleton_children term))
+              andalso not (case Lib.total boolSyntax.dest_eq term of
+                SOME (left,_) => wordsSyntax.is_word_type (Term.type_of left)
+              | NONE => let val (head,_) = boolSyntax.strip_comb term
+                            val {Thy,...} = Term.dest_thy_const head
+                        in Thy = "words" orelse Thy = "fcp" end)
+            fun data term =
+              if Term.is_var term then
+                wordsSyntax.is_word_type (Term.type_of term)
+              else if program then
+                (word_data term andalso not (conditional term)) orelse
+                opaque_bool term
+              else word_data term
+            fun remember key result =
+              (memo := Redblackmap.insert (!memo,key,result); result)
+            fun hole term =
+              let val variable = #hole context (!count) (Term.type_of term) in
+                count := !count + 1;
+                substitutions := (variable |-> term) :: !substitutions;
+                variable
+              end
+            fun boolean_argument term =
+              Term.type_of term = Type.bool andalso
+              not (Term.aconv term boolSyntax.T orelse
+                   Term.aconv term boolSyntax.F)
+            fun retain term =
+              if boolean_argument term then
+                let val key = id term in
+                  case Redblackmap.peek (!memo,key) of
+                    SOME _ => ()
+                  | NONE => ignore (remember key (hole term))
+                end
+              else ()
+            val seen = ref (HOLset.empty Int.compare)
+            fun collect term =
+              let val key = id term in
+                if HOLset.member (!seen,key) then ()
+                else (seen := HOLset.add (!seen,key);
+                  if data term then ()
+                  else if program andalso conditional term then
+                    let val (guard,yes,no) = boolSyntax.dest_cond term
+                    in collect yes; collect no; collect guard end
+                  else if Term.is_comb term then
+                    let
+                      val ty = Term.type_of term
+                      val _ = if ty <> Type.bool andalso
+                          not (Lib.can Type.dom_rng ty) then
+                        List.app retain (#2 (boolSyntax.strip_comb term))
+                      else ()
+                    in collect (Term.rator term); collect (Term.rand term) end
+                  else ())
+              end
+            exception NeedsBoolean
+            fun returns_boolean ty =
+              case Lib.total Type.dom_rng ty of NONE => ty = Type.bool
+              | SOME (_,range) => returns_boolean range
+            fun abstract fast term =
+              let val key = id term in
+                case Redblackmap.peek (!memo,key) of
+                  SOME result => result
+                | NONE => remember key
+                    (if data term then hole term
+                     else if Term.is_comb term then
+                       let
+                         val (operator,operand) = Term.dest_comb term
+                         val _ = if fast andalso boolean_argument operand
+                             andalso not (returns_boolean
+                               (Term.type_of operator))
+                           then raise NeedsBoolean else ()
+                         val left = abstract fast operator
+                         val right = abstract fast operand
+                       in
+                         if Portable.pointer_eq (operator,left) andalso
+                            Portable.pointer_eq (operand,right) then term
+                         else SmtReplaySchemaBuilder.application
+                           (#schema_builder context) (left,right)
+                       end
+                     else term)
+              end
+            val _ = if program then collect target else ()
+            val label = if program then "program-abstract" else "abstract"
+            val schema = profile ("th_lemma[bv](schema-" ^ label ^ ")")
+              (fn () => abstract keep_boolean target handle NeedsBoolean =>
+                (memo := Redblackmap.mkDict Int.compare;
+                 substitutions := []; count := 0;
+                 collect target; abstract false target)) ()
+          in (schema,!substitutions) end
         fun schematic keep_boolean target =
           let
             fun phase name action = profile
               ("th_lemma[bv](schema-" ^ name ^ ")") action
-            val context= #fp_context state
-            val id=SmtReplaySchemaBuilder.node_ids_for_call
-              (fn term=>case #node_id context term of SOME key=>key
-                | NONE=>raise ERR "bv_word_schema"
-                  "unindexed template input")
-            val memo = ref (Redblackmap.mkDict Int.compare)
-            val substitutions = ref []
-            val data=fn term=>word_data term orelse
-              (Term.is_var term andalso
-               wordsSyntax.is_word_type (Term.type_of term))
-            fun retain term = case Redblackmap.peek (!memo,id term) of
-                SOME variable => variable
-              | NONE => let
-                  val variable = #hole (#fp_context state)
-                    (List.length (!substitutions)) (Term.type_of term)
-                  in substitutions := (variable |-> term) :: !substitutions;
-                    memo:=Redblackmap.insert (!memo,id term,variable);
-                    variable end
-            val seen = ref (HOLset.empty Int.compare)
-            fun collect term =
-              if HOLset.member (!seen,id term) then ()
-              else (seen:=HOLset.add (!seen,id term);
-                if data term then ()
-                else if Term.is_comb term then
-                  let
-                    val (_,arguments)=boolSyntax.strip_comb term
-                    val ty=Term.type_of term
-                    val _ = if ty<>Type.bool andalso
-                        not (Lib.can Type.dom_rng ty) then
-                      List.app (fn argument =>
-                        if Term.type_of argument=Type.bool andalso
-                           not (Term.aconv argument boolSyntax.T orelse
-                                Term.aconv argument boolSyntax.F) then
-                          ignore (retain argument) else ()) arguments
-                      else ()
-                  in collect (Term.rator term); collect (Term.rand term) end
-                else ())
-            exception NeedsBoolean
-            val fast=ref keep_boolean
-            fun returns_boolean ty =
-              case Lib.total Type.dom_rng ty of NONE=>ty=Type.bool
-              | SOME (_,range)=>returns_boolean range
-            fun abstract term = case Redblackmap.peek (!memo,id term) of
-                SOME result => result
-              | NONE =>
-                let
-                  val result = if data term then retain term
-                    else if Term.is_comb term then
-                      let
-                        val operator=Term.rator term
-                        val operand=Term.rand term
-                        val _=if !fast andalso
-                            Term.type_of operand=Type.bool andalso
-                            not (Term.aconv operand boolSyntax.T orelse
-                                 Term.aconv operand boolSyntax.F) andalso
-                            not (returns_boolean (Term.type_of operator))
-                          then raise NeedsBoolean else ()
-                        val left=abstract operator
-                        val right=abstract operand
-                      in
-                        if Portable.pointer_eq (operator,left) andalso
-                            Portable.pointer_eq (operand,right) then term
-                        else SmtReplaySchemaBuilder.application
-                          (#schema_builder context) (left,right)
-                      end
-                    else term
-                  val _ = memo := Redblackmap.insert (!memo,id term,result)
-                in result end
-            val schema = phase "abstract" (fn () =>
-              abstract target handle NeedsBoolean=>
-                (fast:=false;memo:=Redblackmap.mkDict Int.compare;
-                 substitutions:=[];collect target;abstract target)) ()
-            val _ = not (List.null (!substitutions)) orelse
+            val context = #fp_context state
+            val (schema,substitutions) = abstract_schema
+              {program=false, keep_boolean=keep_boolean} target
+            val _ = not (List.null substitutions) orelse
               raise ERR "bv_word_schema" "no retained word data"
             fun binder_free term=not (Term.is_abs term) andalso
               List.all binder_free (SmtResource.term_children term)
@@ -8638,92 +8631,18 @@ local
                 SmtResource.max_bv_replay_term_nodes (Thm.concl law)) andalso
                 binder_free (Thm.concl law) orelse
               raise ERR "bv_word_schema" "template needs graph realization") ()
-            val theorem = phase "inst" (Thm.INST (!substitutions)) law
+            val theorem = phase "inst" (Thm.INST substitutions) law
           in phase "anchor" (SmtSkeletonProve.exact_conclusion target)
             theorem end
         fun conditional_schematic target =
           let
-            fun phase name action = profile
-              ("th_lemma[bv](schema-" ^ name ^ ")") action
-            val context= #fp_context state
-            val id=SmtReplaySchemaBuilder.node_ids_for_call
-              (fn term=>case #node_id context term of SOME key=>key
-                | NONE=>raise ERR "bv_word_schema"
-                  "unindexed template input")
-            val memo = ref (Redblackmap.mkDict Int.compare)
-            val substitutions = ref []
-            val exposed=ref false
-            fun conditional term=wordsSyntax.is_word_type (Term.type_of term)
-              andalso boolSyntax.is_cond term
-            fun opaque_bool term=Term.type_of term=Type.bool andalso
-              not (Term.is_var term) andalso
-              not (Option.isSome (SmtSkeletonProve.skeleton_children term))
-              andalso not (case Lib.total boolSyntax.dest_eq term of
-                SOME (left,_)=>wordsSyntax.is_word_type (Term.type_of left)
-              | NONE=>let val (head,_)=boolSyntax.strip_comb term
-                          val {Thy,...}=Term.dest_thy_const head
-                      in Thy="words" orelse Thy="fcp" end)
-            fun data term=(word_data term andalso not (conditional term))
-              orelse opaque_bool term
-            fun retain term = case Redblackmap.peek (!memo,id term) of
-                SOME variable => variable
-              | NONE => let
-                  val variable = #hole (#fp_context state)
-                    (List.length (!substitutions)) (Term.type_of term)
-                  in substitutions := (variable |-> term) :: !substitutions;
-                    memo:=Redblackmap.insert (!memo,id term,variable);
-                    variable end
-            val seen = ref (HOLset.empty Int.compare)
-            fun collect term =
-              if HOLset.member (!seen,id term) then ()
-              else (seen:=HOLset.add (!seen,id term);
-                if data term then ()
-                else if conditional term then
-                  let val (guard,yes,no)=boolSyntax.dest_cond term
-                  in exposed:=true;collect yes;collect no;collect guard end
-                else if Term.is_comb term then
-                  let
-                    val (_,arguments)=boolSyntax.strip_comb term
-                    val ty=Term.type_of term
-                    val _ = if ty<>Type.bool andalso
-                        not (Lib.can Type.dom_rng ty) then
-                      List.app (fn argument =>
-                        if Term.type_of argument=Type.bool andalso
-                           not (Term.aconv argument boolSyntax.T orelse
-                                Term.aconv argument boolSyntax.F) then
-                          ignore (retain argument) else ()) arguments
-                      else ()
-                  in collect (Term.rator term); collect (Term.rand term) end
-                else ())
-            val _=collect target
-            fun abstract term = case Redblackmap.peek (!memo,id term) of
-                SOME result => result
-              | NONE =>
-                let
-                  val result = if data term orelse
-                      (Term.is_var term andalso
-                       wordsSyntax.is_word_type (Term.type_of term))
-                    then retain term
-                    else if Term.is_comb term then
-                      let
-                        val operator=Term.rator term
-                        val operand=Term.rand term
-                        val left=abstract operator
-                        val right=abstract operand
-                      in
-                        if Portable.pointer_eq (operator,left) andalso
-                            Portable.pointer_eq (operand,right) then term
-                        else SmtReplaySchemaBuilder.application
-                          (#schema_builder context) (left,right)
-                      end
-                    else term
-                  val _ = memo := Redblackmap.insert (!memo,id term,result)
-                in result end
-            val schema = phase "program-abstract" abstract target
+            val context = #fp_context state
+            val (schema,substitutions) = abstract_schema
+              {program=true, keep_boolean=false} target
           in SmtReplayCompactWord.prove_in (#sat context)
             (SmtReplayCompactWord.prove_schema (#bitblast context)
                (#atomic_law context) (#word_law context))
-            (#hole context) target (!substitutions) schema end
+            (#hole context) target substitutions schema end
         (* This rung bit-blasts words over 32 bits whole, where the
            skeleton route is cheaper, so there that route goes first. *)
         val wide_word = SmtResource.contains (fn t =>

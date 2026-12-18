@@ -720,6 +720,15 @@ in
     (``((x:int) + y = 0) = (x = ~y)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
 
+    (* Affine comparisons can be constant after cancellation, impossible
+       by divisibility, or provable only with the surrounding premises. *)
+    (``3 * (x:int) - y < x + (2 * x - y) + 1``,
+      [thm_Z3p, thm_CVCp_all]),
+    (* cvc5 emits the unsupported CPC rule arith-int-eq-conflict. *)
+    (``~(6 * (x:int) - 4 * y = 3)``, [thm_Z3p]),
+    (``6 * (x:int) - 4 * y = 2 /\ y <= 1 ==> x <= 1``,
+      [thm_Z3p, thm_CVCp_all]),
+
     (* Z3 is sent AUFNIRA (quantifier, arrays, 3 * a); its proof's Int
        sums and products must parse as Int, not reach the Real sugar. *)
     (``(!x. 0 <= (f:int -> int) x) /\ 3 * (a:int) + 2 * b = 12 /\

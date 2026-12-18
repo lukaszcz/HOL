@@ -57,44 +57,13 @@ local
 
   fun provenance_term_summary limit root =
     let
-      (* The walk records at most the fixed node cap plus one miss. *)
-      val bucket_count = 257
-      val seen = Array.array (bucket_count, [] : Term.term list)
-      fun string_hash string =
-        let
-          fun loop index hash =
-            if index = String.size string then hash
-            else loop (index + 1)
-              ((hash * 33 + Char.ord (String.sub (string, index))) mod
-               bucket_count)
-        in loop 0 5381 end
-      fun hash depth term =
-        if Term.is_var term then
-          (string_hash (Lib.fst (Term.dest_var term)) + 11) mod bucket_count
-        else if Term.is_const term then
-          (string_hash (#Name (Term.dest_thy_const term)) + 17) mod
-          bucket_count
-        (* Opening an abstraction would copy its whole body. *)
-        else if Term.is_abs term then 23
-        else if depth = 0 then 29
-        else
-          let val (operator, operand) = Term.dest_comb term in
-            (31 * hash (depth - 1) operator +
-             hash (depth - 1) operand + 41) mod bucket_count
-          end
-      fun seen_term term =
-        let
-          val index = hash 2 term
-          val bucket = Array.sub (seen, index)
-        in
-          if List.exists (fn saved => Portable.pointer_eq (term, saved))
-               bucket then true
-          else (Array.update (seen, index, term :: bucket); false)
-        end
+      val seen = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 2, initial = 1, plateau = 257}
       fun visit [] count = (false, count, true)
         | visit (term :: pending) count =
             if Term.is_abs term then (true, count, true)
-            else if seen_term term then visit pending count
+            else if not (SmtPointerTable.mark seen term) then
+              visit pending count
             else if count >= limit then (false, count, false)
             else visit
               (List.revAppend (SmtResource.term_children term, pending))
@@ -1222,44 +1191,16 @@ local
      rewriting oracle. *)
   fun replace_first_with_mode occurrence_only old replacement root =
     let
-      val bucket_count = 4093
-      val failed_buckets =
-        Array.array (bucket_count, [] : Term.term list)
-      fun name_hash name =
-        let
-          fun loop index hash =
-            if index = String.size name then hash
-            else loop (index + 1)
-              ((hash * 33 + Char.ord (String.sub (name, index))) mod
-               bucket_count)
-        in loop 0 5381 end
-      fun hash term =
-        if Term.is_var term then name_hash (#1 (Term.dest_var term))
-        else if Term.is_const term then
-          name_hash (#Name (Term.dest_thy_const term))
-        else if Term.is_abs term then 17
-        else
-          let val (operator, _) = Term.dest_comb term in
-            (23 + (if Term.is_const operator then
-                     name_hash (#Name (Term.dest_thy_const operator))
-                   else 29)) mod bucket_count
-          end
-          handle Feedback.HOL_ERR _ => 31
-      fun was_failed term =
-        let val bucket = Array.sub (failed_buckets, hash term)
-        in List.exists (fn saved => Portable.pointer_eq (saved, term)) bucket end
-      fun record_failed term =
-        let val index = hash term
-        in Array.update
-             (failed_buckets, index,
-              term :: Array.sub (failed_buckets, index)) end
+      val failed = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 4093}
       fun search tm =
         if Portable.pointer_eq (tm, old) orelse
            (not occurrence_only andalso Term.aconv tm old) then
           SOME (if occurrence_only orelse
                     Portable.pointer_eq (old, replacement) then tm
                 else replacement)
-        else if was_failed tm then NONE
+        else if not (Term.is_comb tm orelse Term.is_abs tm) then NONE
+        else if Option.isSome (SmtPointerTable.lookup failed tm) then NONE
         else
           let
             val result =
@@ -1282,7 +1223,9 @@ local
                         else Term.mk_comb (rator, rand')) (search rand)
                 end
                 handle Feedback.HOL_ERR _ => NONE
-            val _ = case result of NONE => record_failed tm | SOME _ => ()
+            val _ = case result of
+                NONE => SmtPointerTable.insert failed tm ()
+              | SOME _ => ()
           in result end
     in search root end
 
@@ -1350,35 +1293,9 @@ local
                   end
             end
           val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
-          val failed = Array.array (4093, [] : Term.term list)
-          fun string_hash string =
-            let
-              fun loop index hash =
-                if index = String.size string then hash
-                else loop (index + 1)
-                  ((hash * 33 + Char.ord (String.sub (string, index))) mod
-                   4093)
-            in loop 0 5381 end
-          fun spine (term, arity) =
-            if Term.is_comb term then spine (Term.rator term, arity + 1)
-            else (term, arity)
-          fun pointer_hash term =
-            let val (head, arity) = spine (term, 0) in
-              if Term.is_const head then
-                (37 * string_hash (#Name (Term.dest_thy_const head)) + arity)
-                mod 4093
-              else if Term.is_var head then
-                (41 * string_hash (#1 (Term.dest_var head)) + arity) mod 4093
-              else (43 + arity) mod 4093
-            end
-          fun known_failed term =
-            List.exists (fn saved => Portable.pointer_eq (saved, term))
-              (Array.sub (failed, pointer_hash term))
-          fun record_failed term =
-            let val index = pointer_hash term in
-              Array.update (failed, index,
-                term :: Array.sub (failed, index))
-            end
+          val failed = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4,
+             initial = 1, plateau = 4093}
           fun anchor term theorem = retain
             (if Portable.pointer_eq
                  (boolSyntax.lhs (Thm.concl theorem), term) then theorem
@@ -1386,7 +1303,9 @@ local
           fun lift term =
             if Portable.pointer_eq (term, left) then
               SOME (anchor term premise)
-            else if known_failed term then NONE
+            else if not (Term.is_comb term orelse Term.is_abs term) then NONE
+            else if Option.isSome (SmtPointerTable.lookup failed term) then
+              NONE
             else
               let
                 val result =
@@ -1411,7 +1330,7 @@ local
                     end
                     handle Feedback.HOL_ERR _ => NONE
                 val _ = case result of
-                    NONE => record_failed term
+                    NONE => SmtPointerTable.insert failed term ()
                   | SOME _ => ()
               in result end
         in
@@ -2397,24 +2316,16 @@ local
      selector describes a term class, not recorded proof shapes. *)
   fun prove_from_prems_abstracting prove is_atom prems target =
     let
-      val visited = Array.array (2039, [] : Term.term list)
+      val visited = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 2039}
       fun collect tm atoms =
-        let
-          val bucket = SmtReplayImport.pointer_bucket 4 2039 tm
-          val prior = Array.sub (visited,bucket)
-        in
-        if List.exists (fn old => Portable.pointer_eq (tm,old)) prior then atoms
-        else (Array.update (visited,bucket,tm :: prior);
-        if is_atom tm then tm :: atoms
-        else
-          (case Lib.total Term.dest_comb tm of
-             SOME (operator, operand) =>
-               collect operand (collect operator atoms)
-           | NONE =>
-               (case Lib.total Term.dest_abs tm of
-                  SOME (_, body) => collect body atoms
-                | NONE => atoms)))
-        end
+        if not (SmtPointerTable.mark visited tm) then atoms
+        else if is_atom tm then tm :: atoms
+        else if Term.is_comb tm then
+          let val (operator, operand) = Term.dest_comb tm
+          in collect operand (collect operator atoms) end
+        else if Term.is_abs tm then collect (#2 (Term.dest_abs tm)) atoms
+        else atoms
       val atoms = List.foldl
         (fn (theorem, accumulated) =>
           collect (Thm.concl theorem) accumulated)
@@ -5761,19 +5672,12 @@ local
      node once. *)
   fun mentions_word term =
     let
-      val buckets = 8191
-      val seen = Array.array (buckets, [] : Term.term list)
+      val seen = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 8191}
       fun visit term =
-        let val index = SmtResource.pointer_bucket buckets term
-            val bucket = Array.sub (seen, index)
-        in
-          if List.exists (fn saved => Portable.pointer_eq (saved, term))
-               bucket then false
-          else
-            (Array.update (seen, index, term :: bucket);
-             wordsSyntax.is_word_type (Term.type_of term) orelse
-             List.exists visit (SmtResource.term_children term))
-        end
+        SmtPointerTable.mark seen term andalso
+        (wordsSyntax.is_word_type (Term.type_of term) orelse
+         List.exists visit (SmtResource.term_children term))
     in visit term end
 
   (* The ripple-carry unfolding of an adder |- s = FCP i. BSUM i X Y c
