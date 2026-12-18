@@ -1608,34 +1608,63 @@ fun opposite Positive = Negative
   | opposite Mixed = Mixed
 
 (* [leaf] at each formula the connectives and quantifiers of [term]
-   lead to, with the polarity it stands at. *)
-fun polar_conv leaf polarity term =
+   lead to, with the polarity it stands at and the quantifiers it
+   stands under, innermost first, each with the body it binds in. *)
+fun polar_conv leaf polarity binders term =
   let
-    val same = polar_conv leaf polarity
+    val same = polar_conv leaf polarity binders
   in
     if boolSyntax.is_neg term then
-      Conv.RAND_CONV (polar_conv leaf (opposite polarity)) term
+      Conv.RAND_CONV (polar_conv leaf (opposite polarity) binders) term
     else if boolSyntax.is_imp_only term then
       Conv.THENC
-        (Conv.LAND_CONV (polar_conv leaf (opposite polarity)),
+        (Conv.LAND_CONV (polar_conv leaf (opposite polarity) binders),
          Conv.RAND_CONV same) term
     else if boolSyntax.is_conj term orelse boolSyntax.is_disj term then
       Conv.BINOP_CONV same term
     else if boolSyntax.is_forall term orelse boolSyntax.is_exists term then
-      Conv.QUANT_CONV same term
+      Conv.QUANT_CONV
+        (polar_conv leaf polarity (Term.dest_abs (Term.rand term) :: binders))
+        term
     else if boolSyntax.is_eq term andalso
             Type.compare (type_of (boolSyntax.lhs term), Type.bool) =
               EQUAL then
-      Conv.BINOP_CONV (polar_conv leaf Mixed) term
-    else leaf polarity term
+      Conv.BINOP_CONV (polar_conv leaf Mixed binders) term
+    else leaf polarity binders term
   end
 
-(* Whether [term] uses the set [variable] other than through its
-   members: as an argument of a function the simpset states nothing
-   about membership of, such as [the_elem].  A membership reading of an
-   equation for the set reaches only the uses read through membership
-   -- [x IN A], [A x], [A UNION B], an equation between sets -- and
-   leaves the others no term to rewrite. *)
+(* The term [variable] is bound in, standing at a formula under
+   [binders] in [goal]: the body of the innermost of them that binds it,
+   or else of the innermost quantifier of the goal's own outer prefix
+   that does -- [clasimpLib.conclusion_conv] has gone under those --
+   or else the goal, where it is free. *)
+fun scope_of goal binders variable =
+  case List.find (fn (bound, _) => Term.aconv bound variable) binders of
+      SOME (_, body) => body
+    | NONE =>
+        let
+          fun prefix term found =
+            if boolSyntax.is_forall term then
+              let val (bound, body) = boolSyntax.dest_forall term
+              in
+                prefix body
+                  (if Term.aconv bound variable then body else found)
+              end
+            else if boolSyntax.is_imp_only term then
+              prefix (Term.rand term) found
+            else found
+        in
+          prefix goal goal
+        end
+
+(* Whether [term], the scope [variable] is bound in, uses the set
+   [variable] other than through its members: as an argument of a
+   function the simpset states nothing about membership of, such as
+   [the_elem].  A membership reading of an equation for the set reaches
+   only the uses read through membership -- [x IN A], [A x],
+   [A UNION B], an equation between sets -- and leaves the others no
+   term to rewrite.  A binder of the same name inside the scope starts
+   another variable's, whose uses are not this one's. *)
 fun used_as_value reads_as_membership variable =
   let
     fun read_through_membership application =
@@ -1650,7 +1679,8 @@ fun used_as_value reads_as_membership variable =
       handle HOL_ERR _ => false
     fun walk term =
       case Term.dest_term term of
-          Term.LAMB (_, body) => walk body
+          Term.LAMB (bound, body) =>
+            not (Term.aconv bound variable) andalso walk body
         | Term.COMB _ =>
             let
               val (head, arguments) = boolSyntax.strip_comb term
@@ -1684,12 +1714,17 @@ fun set_equality_pass simpset rewrites =
        proof can make it a hypothesis, is left for them where the goal
        also uses the set as a value: taking it to membership would leave
        that use no term to rewrite, where substituting it rewrites every
-       use.  Isabelle's [auto] substitutes it there. *)
-    fun at goal polarity term =
+       use.  Isabelle's [auto] substitutes it there.  Where the goal
+       reads the set only through its members the membership reading
+       stays: leaving every such equation to the engines doubles
+       set_L872 and set_L875 (0.71 -> 1.50 s and 0.67 -> 1.34 s, eleven
+       alternating runs) for under 5 ms saved anywhere else. *)
+    fun at goal polarity binders term =
       if polarity <> Positive andalso
          (case substituted_variable term of
               SOME variable =>
-                used_as_value reads_as_membership variable goal
+                used_as_value reads_as_membership variable
+                  (scope_of goal binders variable)
             | NONE => false)
       then Conv.SUB_CONV anywhere term
       else anywhere term
@@ -1699,7 +1734,7 @@ fun set_equality_pass simpset rewrites =
          (fn goal =>
             Conv.CHANGED_CONV
               (clasimpLib.conclusion_conv
-                 (polar_conv (at goal) Positive))
+                 (polar_conv (at goal) Positive []))
               goal))
   end
 

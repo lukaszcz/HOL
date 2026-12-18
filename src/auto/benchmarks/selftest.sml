@@ -1546,6 +1546,48 @@ val _ =
               {parityTranslation$source_the_elem bench_unit_a}) <=>
              ?bench_unit_x. bench_unit_a = {bench_unit_x}``)
 
+(* A quantifier that rebinds a name binds another variable: the inner
+   [A] below is no use of the outer one, which the goal reads only
+   through membership and equations.  The goal is treated exactly as
+   its renamed variant is, down to the kernel inferences of a run. *)
+val _ =
+  check
+    ("the pre-pass reads a goal up to renaming of bound variables",
+     fn () =>
+       let
+         val recipe = benchLib.Invoke (benchLib.Auto, [])
+         fun inferences goal =
+           let
+             val entry = recipe_goal "unit-shadowed-binder" recipe goal
+             fun run () =
+               let
+                 val _ = Count.counting_thms true
+                 val _ = Count.reset_thm_count ()
+                 val outcome =
+                   benchLib.run_goal (Time.fromSeconds 5) recipe entry
+                 val count = #total (Count.thm_count ())
+                 val _ = Count.counting_thms false
+               in
+                 (benchLib.outcome_solved outcome, count)
+               end
+             val _ = run ()
+           in
+             run ()
+           end
+         val (shadowed_solved, shadowed) =
+           inferences
+             ``!bench_a (bench_x : 'a).
+                 ((bench_a = {bench_x}) <=> (bench_a = {bench_x})) /\
+                 !bench_a : 'a set. CARD bench_a = CARD bench_a``
+         val (renamed_solved, renamed) =
+           inferences
+             ``!bench_a (bench_x : 'a).
+                 ((bench_a = {bench_x}) <=> (bench_a = {bench_x})) /\
+                 !bench_c : 'a set. CARD bench_c = CARD bench_c``
+       in
+         shadowed_solved andalso renamed_solved andalso shadowed = renamed
+       end)
+
 (* ---- Corpus integrity detectors ---------------------------------- *)
 
 fun guard_entry id method arguments goal : benchLib.corpus_goal =
