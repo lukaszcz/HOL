@@ -439,7 +439,168 @@ val waivers : waiver list =
       "r3/isa/W2aR3.thy), as HOL4's safe steps and simp do.  HOL4 " ^
       "also declares [IS_NONE_EQ_NONE] [simp] (optionTheory), so " ^
       "[AUTO_TAC []] closes the goal uncited, where Isabelle's [auto] " ^
-      "without [is_none_def] fails"}]
+      "without [is_none_def] fails"},
+   {id = "list_L412_sorted_simps_1",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "List.thy:412 is [by auto]; Isabelle's [simp] alone closes " ^
+      "it with [sorted_simps] itself deleted (checked in " ^
+      "Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
+      "so [auto] closes it in its simplification stage, as HOL4's " ^
+      "does"},
+   {id = "list_L412_sorted_simps_2",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "List.thy:412 is [by auto]; Isabelle's [simp] alone closes " ^
+      "it with [sorted_simps] itself deleted (checked in " ^
+      "Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
+      "so [auto] closes it in its simplification stage, as HOL4's " ^
+      "does"},
+   {id = "list_L415_strict_sorted_simps_1",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "List.thy:415 is [by auto]; Isabelle's [simp] alone closes " ^
+      "it with [strict_sorted_simps] itself deleted (checked in " ^
+      "Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
+      "so [auto] closes it in its simplification stage, as HOL4's " ^
+      "does"},
+   {id = "list_L415_strict_sorted_simps_2",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "List.thy:415 is [by auto]; Isabelle's [simp] alone closes " ^
+      "it with [strict_sorted_simps] itself deleted (checked in " ^
+      "Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
+      "so [auto] closes it in its simplification stage, as HOL4's " ^
+      "does"},
+   {id = "list_L441_strict_sorted_imp_sorted",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "List.thy:441 is [by (auto simp: strict_sorted_iff)]; " ^
+      "Isabelle's [simp add: strict_sorted_iff] alone closes it " ^
+      "with [strict_sorted_imp_sorted] itself deleted (checked in " ^
+      "Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
+      "so [auto] closes it in its simplification stage, as HOL4's " ^
+      "does"},
+   {id = "list_L6057_sorted_nth_mono",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "List.thy:6057 is [by (auto simp: sorted_iff_nth_mono)]; " ^
+      "Isabelle's [simp add: sorted_iff_nth_mono] alone closes it " ^
+      "with [sorted_nth_mono] itself deleted (checked in " ^
+      "Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
+      "so [auto] closes it in its simplification stage, as HOL4's " ^
+      "does"},
+   {id = "list_L6146_sorted_dropWhile",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "List.thy:6146 is [by (auto dest: sorted_wrt_drop simp add: " ^
+      "dropWhile_eq_drop)]; Isabelle's [simp add: " ^
+      "dropWhile_eq_drop] alone closes it with [sorted_dropWhile] " ^
+      "itself deleted (checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
+      "so [auto] closes it in its simplification stage, as HOL4's " ^
+      "does"},
+   {id = "string_L178_card_UNIV_char",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "String.thy:178 is [by (auto simp add: UNIV_char_of_nat " ^
+      "card_image)]; Isabelle's [simp add: UNIV_char_of_nat " ^
+      "card_image] alone closes it with [card_UNIV_char] itself " ^
+      "deleted (checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
+      "so [auto] closes it in its simplification stage, as HOL4's " ^
+      "does"},
+   {id = "list_L441_strict_sorted_imp_sorted",
+    claim =
+      recognised "parityTranslation$source_strict_sorted_iff"
+        "SIMP_TAC bool_ss" Cited,
+    date = "2026-12-18",
+    reason =
+      "List.thy:441 is [by (auto simp: strict_sorted_iff)], and " ^
+      "the cited [strict_sorted_iff] (List.thy:438) is translated " ^
+      "as Isabelle states it; the source proof is this one step"},
+   {id = "list_L6057_sorted_nth_mono",
+    claim =
+      recognised "parityTranslation$source_sorted_iff_nth_mono"
+        "SIMP_TAC bool_ss" Cited,
+    date = "2026-12-18",
+    reason =
+      "List.thy:6057 is [by (auto simp: sorted_iff_nth_mono)], " ^
+      "and the cited [sorted_iff_nth_mono] (List.thy:6053) is " ^
+      "translated as Isabelle states it; the source proof is this " ^
+      "one step"},
+   {id = "list_L6359_insort_insert_key_triv",
+    claim =
+      recognised "parityTranslation$source_insort_insert_key_def"
+        "SIMP_TAC bool_ss" Cited,
+    date = "2026-12-18",
+    reason =
+      "List.thy:6359 is [by (simp add: insort_insert_key_def)], " ^
+      "the cited definition translated as Isabelle states it; the " ^
+      "source proof is this one rewrite"},
+   {id = "list_L6367_insort_insert_insort_key",
+    claim =
+      recognised "parityTranslation$source_insort_insert_key_def"
+        "SIMP_TAC bool_ss" Cited,
+    date = "2026-12-18",
+    reason =
+      "List.thy:6367 is [by (simp add: insort_insert_key_def)], " ^
+      "the cited definition translated as Isabelle states it; the " ^
+      "source proof is this one rewrite"},
+   {id = "set_L2012_pairwise_disjnt_iff",
+    claim =
+      recognised "pred_set$IN_DISJOINT"
+        "METIS_TAC" Cited,
+    date = "2026-12-18",
+    reason =
+      "Set.thy:2012 is [by (auto simp: Uniq_def disjnt_iff " ^
+      "pairwise_def)], and the cited [disjnt_iff] resolves to " ^
+      "HOL4's [IN_DISJOINT], the same statement with the " ^
+      "quantifier taken through the negation; the source proof is " ^
+      "this one step"},
+   {id = "set_L772_insertI1",
+    claim =
+      recognised "pred_set$IN_INSERT"
+        "REWRITE_TAC" Seeded,
+    date = "2026-12-18",
+    reason =
+      "Set.thy:772 is [by simp] through [insert_iff] [simp] " ^
+      "(Set.thy:769), whose HOL4 statement this is; Isabelle's " ^
+      "simpset closes the goal in the same one step"},
+   {id = "set_L772_insertI1",
+    claim =
+      recognised "pred_setAutoSeed$IN_INSERT_AUTO"
+        "REWRITE_TAC" Seeded,
+    date = "2026-12-18",
+    reason =
+      "the seed's copy of [IN_INSERT], declared [iff] as Isabelle " ^
+      "declares [insert_iff] [simp] (Set.thy:769); the source " ^
+      "proof [by simp] closes the goal through that fact in one " ^
+      "step"},
+   {id = "set_L772_insertI1",
+    claim =
+      recognised "pred_setAutoSeed$IN_INSERT_AUTO.__clasimp_iff_intro"
+        "SIMP_TAC bool_ss" Seeded,
+    date = "2026-12-18",
+    reason =
+      "the introduction rule the seed's [iff] declaration of " ^
+      "[IN_INSERT] derives, the HOL4 statement of [insert_iff] " ^
+      "[simp] (Set.thy:769); the source proof [by simp] closes " ^
+      "the goal through that fact in one step"}]
 
 fun claim_detail (Recognition {theorem, route, origin}) =
       (case origin of
