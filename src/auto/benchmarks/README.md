@@ -203,4 +203,10 @@ make a run green is the defect they exist to catch.
 family name as the parity report spells it), `HOLGUARDSGOAL` (comma-separated
 goal ids) and `HOLGUARDSLIMIT` (goals per family) restrict the sweep,
 and the report header records each restriction.  `HOLGUARDSPROGRESS=1`
-names each goal as it is swept.
+names each goal as it is swept.  The sweep keeps nothing between
+goals -- about 100 MB of live heap after each -- but its recognition
+routes allocate fast, and Poly/ML grows its heap toward whatever bound
+it is given before collecting: with `--maxheap 5G` one `map_L730`
+sweep peaks at 7 GB resident.  Under a memory cap, run it as
+`hol --gcthreads=1 --maxheap 3G run guards`, which peaks under 5 GB
+and takes the same time.
