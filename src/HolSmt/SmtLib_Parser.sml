@@ -3075,9 +3075,23 @@ local
 
   (* Propagate evidence of possible infiniteness through aliases and
      applications until all affected element types are known. *)
-  fun infinite_set_element_types terms =
+  fun infinite_set_element_types formulas definitions =
     let
       val types = ref (Redblackset.empty Type.compare)
+      fun index_definition (definition, index) =
+        let val (params, equation) = boolSyntax.strip_forall definition in
+          case Lib.total boolSyntax.dest_eq equation of
+            SOME (lhs, body) =>
+              let val (head, args) = boolSyntax.strip_comb lhs in
+                if Term.is_var head andalso Term.type_of lhs = Type.bool andalso
+                   ListPair.allEq (Lib.uncurry Term.aconv) (args, params)
+                then Redblackmap.insert (index, head, (params, body))
+                else index
+              end
+          | NONE => index
+        end
+      val bool_definitions = List.foldl index_definition
+        (Redblackmap.mkDict Term.compare) definitions
       fun binder_guard vars guard =
         Term.is_comb guard andalso
         let val var = Term.rand guard in
@@ -3087,9 +3101,18 @@ local
            (bagSyntax.is_bag_ty (Term.type_of var) andalso
             Term.aconv guard (finite_bag_term var)))
         end
+      (* Keep opened variables distinct under shadowing and from the
+         free variables of definitions expanded under the quantifier. *)
+      fun open_quantifier dest tm =
+        let
+          val (var, body) = dest tm
+          val fresh = Term.genvar (Term.type_of var)
+        in
+          (fresh, Term.subst [{redex = var, residue = fresh}] body)
+        end
       (* Only membership required by an assertion supplies this evidence.
          The generated binder guards restrict the domains of quantifiers. *)
-      fun note_universal_membership vars =
+      fun note_universal_membership expanded vars =
         let
           val unbounded = List.filter
             (not o Library.finite_element_type o Term.type_of) vars
@@ -3099,29 +3122,25 @@ local
             if SmtPointerTable.mark seen tm then inspect tm else ()
           and inspect tm =
             if boolSyntax.is_forall tm then
-              let val (bound, body) = boolSyntax.strip_forall tm in
-                note_universal_membership (bound @ vars) body
+              let
+                val (var, body) = open_quantifier boolSyntax.dest_forall tm
+              in
+                note_universal_membership expanded (var :: vars) body
               end
             else if boolSyntax.is_exists tm then
-              visit (#2 (boolSyntax.strip_exists tm))
+              visit (#2 (open_quantifier boolSyntax.dest_exists tm))
             else if boolSyntax.is_conj tm then
               let val (left, right) = boolSyntax.dest_conj tm in
                 visit left; visit right
               end
             else if boolSyntax.is_let tm then
-              let
-                val (bindings, body) = pairSyntax.dest_anylet tm
-                val subst = map (fn (var, value) =>
-                  {redex = var, residue = value}) bindings
-              in
-                visit (Term.subst subst body)
-              end
+              visit (boolSyntax.rhs (Thm.concl
+                (PairedLambda.GEN_LET_CONV tm)))
             else if boolSyntax.is_imp tm then
               let val (guard, body) = boolSyntax.dest_imp tm in
                 if List.all (binder_guard vars) (boolSyntax.strip_conj guard)
                 then visit body else ()
               end
-            else if null unbounded then ()
             else
               case Lib.total pred_setSyntax.dest_in tm of
                 SOME (member, _) =>
@@ -3131,11 +3150,30 @@ local
                     then types := Redblackset.add (!types, element)
                     else ()
                   end
-              | NONE => ()
+              | NONE =>
+                  let val (head, args) = boolSyntax.strip_comb tm in
+                    case Redblackmap.peek (bool_definitions, head) of
+                      SOME (params, body) =>
+                        if HOLset.member (expanded, head) orelse
+                           length args <> length params
+                        then ()
+                        else
+                          let val bindings = ListPair.mapEq
+                            (fn (param, arg) => {redex = param, residue = arg})
+                            (params, args)
+                          in
+                            note_universal_membership
+                              (HOLset.add (expanded, head)) vars
+                              (Term.subst bindings body)
+                          end
+                    | NONE => ()
+                  end
         in
           visit
         end
-      val () = List.app (note_universal_membership []) terms
+      val () = List.app
+        (note_universal_membership Term.empty_varset []) formulas
+      val terms = formulas @ definitions
       (* Comprehension binds witnesses in GSPEC. The GSPEC used by
          set.filter has a conjunction at the top of its predicate. *)
       fun comprehension tm =
@@ -3249,7 +3287,7 @@ local
             else
               let
                 val infinite = infinite_set_element_types
-                  (assumptions @ assertions @ local_definitions)
+                  (assumptions @ assertions) local_definitions
                 fun kept hypothesis =
                   case finite_set hypothesis of
                     SOME ty => not (Redblackset.member (infinite, ty))

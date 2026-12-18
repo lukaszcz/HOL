@@ -3582,6 +3582,7 @@ val _ = block (fn () =>
        \(declare-const t (Set Int))\
        \(assert (forall ((x Int)) (=> (set.member x s) (set.member x t))))\
        \(assert (not (forall ((x Int)) (set.member x t))))\
+       \(assert (forall ((x Int)) (exists ((x Int)) (set.member x t))))\
        \(assert (> (set.card s) (set.card t)))(check-sat)",
        2, Unsat)
     ]
@@ -3640,6 +3641,14 @@ val _ = block (fn () =>
        \(check-sat)",
        "(set-logic ALL)(assert (forall ((x Int))\
        \  (let ((u (as set.universe (Set Int))) (y x)) (set.member y u))))\
+       \(check-sat)",
+       "(set-logic ALL)\
+       \(define-fun covers () Bool (forall ((x Int))\
+       \  (set.member x (as set.universe (Set Int)))))\
+       \(assert covers)(check-sat)",
+       "(set-logic HO_ALL)(assert (forall ((x Int))\
+       \  (let ((f (lambda ((n Int)) (+ x n))))\
+       \    (set.member (@ f 0) (as set.universe (Set Int))))))\
        \(check-sat)"]
     val () = testutils.OK ()
 
