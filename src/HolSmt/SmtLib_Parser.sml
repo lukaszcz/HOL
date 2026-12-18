@@ -5432,10 +5432,24 @@ local
   and typecheck_binder_with_options elaborate_datatypes context
       (tydict, tmdict, sigdict) term_ast vars body universal =
     let
+      val cvc5 = #solver context = SOME "cvc5"
       val vars = List.map (checked_sorted_var context tydict) vars
+      (* Keep guards for a shadowed binder on its own HOL variable. *)
+      fun freshen ((name, var, surface), (vars, seen)) =
+        if HOLset.member (seen, var) then
+          let
+            val ty = Term.type_of var
+            val (fresh, _) = Term.dest_var (Term.genvar ty)
+            val var = Term.mk_var ("|set_binder" ^ fresh, ty)
+          in
+            ((name, var, surface) :: vars, seen)
+          end
+        else ((name, var, surface) :: vars, HOLset.add (seen, var))
+      val vars =
+        if cvc5 then #1 (List.foldr freshen ([], Term.empty_varset) vars)
+        else vars
       val (tmdict, sigdict) =
         List.foldl add_local_signature (tmdict, sigdict) vars
-      val cvc5 = #solver context = SOME "cvc5"
       val () =
         if cvc5 andalso List.exists
           (fn (_, var, _) =>

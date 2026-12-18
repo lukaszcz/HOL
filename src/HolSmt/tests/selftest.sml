@@ -3595,6 +3595,13 @@ val _ = block (fn () =>
        "(set-logic ALL)(assert (exists ((s (Set Bool)))\
        \  (not (set.subset s (as set.universe (Set Bool))))))(check-sat)",
        1, Unsat),
+      ("an Array binder shadows a Set Bool binder",
+       "(set-logic ALL)\
+       \(assert (not (set.member true (as set.universe (Set Bool)))))\
+       \(assert (not (set.member false (as set.universe (Set Bool)))))\
+       \(assert (exists ((s (Set Bool)) (s (Array Bool Bool)))\
+       \  (select s true)))(check-sat)",
+       1, Sat),
       ("negated existential membership",
        "(set-logic ALL)(assert (not (exists ((x Int))\
        \  (not (set.member x (as set.universe (Set Int)))))))(check-sat)",
