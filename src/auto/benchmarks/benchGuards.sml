@@ -405,7 +405,23 @@ val waivers : waiver list =
       "Set.thy:994 is [by auto]; Isabelle's [simp] alone closes it " ^
       "with [image_add_0] itself deleted (checked in Isabelle2025-2), " ^
       "so [auto] closes it in its simplification stage, as HOL4's " ^
-      "does"}]
+      "does"},
+   {id = "option_L320_these_not_empty_eq",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "Option.thy:320 is [by (auto simp add: these_empty_eq)]; " ^
+      "Isabelle's [simp add: these_empty_eq] alone closes it (checked " ^
+      "in Isabelle2025-2), so [auto] closes it in its simplification " ^
+      "stage, as HOL4's does"},
+   {id = "set_L1973_disjnt_self_iff_empty",
+    claim = NoSearchWork,
+    date = "2026-12-18",
+    reason =
+      "Set.thy:1973 is [by (auto simp: disjnt_def)]; Isabelle's " ^
+      "[simp add: disjnt_def] alone closes it (checked in " ^
+      "Isabelle2025-2), so [auto] closes it in its simplification " ^
+      "stage, as HOL4's does"}]
 
 fun claim_detail (Recognition {theorem, route, origin}) =
       (case origin of
