@@ -3270,6 +3270,31 @@ val _ =
          Term.aconv (Thm.concl theorem) public_p
        end)
 
+(* Traverse gives the solver the invocation's rules as well as the
+   assumptions in force.  A quantified rule, or one stated over free
+   variables without hypotheses, is not a fact the search can use, so
+   it neither makes a non-arithmetic side condition refutable nor costs
+   the budget anything. *)
+val _ =
+  check
+    ("lin_arith solver does not search the rules it is given",
+     fn () =>
+       let
+         val budget = searchBudget.unbounded ()
+         val {solve, ...} =
+           linarithLib.linarith_solver_budgeted (Context.snapshot ()) budget
+         val rule = prim_recTheory.LESS_SUC_REFL
+         val declined =
+           (ignore
+              (solve
+                {stack = [], context_thms = [rule, Drule.SPEC_ALL rule],
+                 recurse = Conv.NO_CONV} public_p);
+            false)
+           handle Feedback.HOL_ERR _ => true
+       in
+         declined andalso #candidates (searchBudget.usage budget) = 0
+       end)
+
 (* The [arith] tests below drive the table through the export the
    attribute itself uses, so what they exercise is the table a user's
    annotation reaches rather than a private hook.  NONE is "this

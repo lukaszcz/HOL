@@ -592,6 +592,37 @@ val _ =
          closed andalso #candidates used > 0 andalso cutoff
        end)
 
+(* The rules an invocation is given reach the arithmetic solver's
+   context as well as its simpset.  A rule is no fact the solver can
+   search, so one that never fires costs the same whether or not it is
+   about arithmetic: [K x y = x] at num and at bool list differ only
+   there.  The side condition clasimp_q a of the assumption stays open,
+   and the solver is asked about it under each. *)
+val _ =
+  check
+    ("an arithmetic rule that never fires costs the solver nothing",
+     fn () =>
+       let
+         val goal =
+           ([], ``(!x:'a. clasimp_q x ==> (clasimp_g x = x)) ==>
+                  (clasimp_g (clasimp_a:'a) = clasimp_a)``)
+         fun at ty =
+           Thm.INST_TYPE [alpha |-> ty, beta |-> ty] combinTheory.K_THM
+         fun run rule =
+           let
+             val budget = searchBudget.unbounded ()
+             val residues =
+               #1 (Tactical.VALID
+                     (clasimpLib.CLARSIMP_TAC_BUDGETED budget [rule]) goal)
+           in
+             (residues, searchBudget.usage budget)
+           end
+         val (other, other_used) = run (at ``:bool list``)
+         val (arithmetic, arithmetic_used) = run (at ``:num``)
+       in
+         same_goals other arithmetic andalso other_used = arithmetic_used
+       end)
+
 val _ =
   check
     ("CLARSIMP charges literal fact insertion to its invocation",

@@ -340,21 +340,6 @@ val a_value_only_a_condition_binds =
      ^ "the condition from the context (engine gap E2, 2026-12-17)")
     ["map_L880_map_le_trans"]
 
-(* src/HOL/Map.thy:730 @ f7e02b7e.  Closed in 0.6-0.8s until
-   2026-12-17, at the edge of the budget.  The search is the same and
-   the ambient context grows by faithful Set.thy facts in scope here
-   ([insert_disjoint], [disjoint_insert], [the_elem_eq]) and the
-   Groups.thy class bridge; withholding any one of them, or the
-   unrelated [these] rows, closes it again in about 0.6s. *)
-val a_shared_budget_at_its_edge =
-  classified_on "2026-12-17" "a shared budget at its edge"
-    ("FORCE_TAC stops at its candidate limit (100000 candidates, "
-     ^ "5460 rule applications, 96629 normalisations) on a goal it "
-     ^ "closes in 0.6s with any one ambient rewrite fewer: force's "
-     ^ "fixed shared budget decides the outcome (engine gap E5, "
-     ^ "2026-12-17)")
-    ["map_L730_ran_map_upd_Some"]
-
 (* src/HOL/Map.thy:810 @ f7e02b7e.  [map_add_comm] goes in as a fact,
    so it stands as a universal assumption with a domain-disjointness
    condition, and the simplifier the search runs before each unsafe
@@ -460,7 +445,6 @@ val execution : benchLib.shortfall list =
   rotation_by_iteration @
   distinctness_through_a_mapped_set @
   a_value_only_a_condition_binds @
-  a_shared_budget_at_its_edge @
   map_sum_commuted_under_a_fact @
   a_paired_let_left_standing @
   sigma_and_times_rule_forms

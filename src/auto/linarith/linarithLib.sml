@@ -1363,15 +1363,20 @@ fun contains_forall sense tm =
     | EQUIV _ => false
     | ATOM => false
 
-fun admissible theorem =
+(* A fact about the goal's terms rather than a rule: not stated over
+   free variables without hypotheses, and with no quantifier the search
+   would have to instantiate. *)
+fun ground_fact theorem =
   let
     val conclusion = Thm.concl theorem
   in
     (not (null (Thm.hyp theorem)) orelse
      null (Term.free_vars conclusion)) andalso
-    not (contains_forall true conclusion) andalso
-    linarithDecomp.is_relevant conclusion
+    not (contains_forall true conclusion)
   end
+
+fun admissible theorem =
+  ground_fact theorem andalso linarithDecomp.is_relevant (Thm.concl theorem)
 
 (* A fact list split into literals, and each literal assumed.  The
    facts are the only input, so the pair is derived once per fact list
@@ -1597,16 +1602,27 @@ val LINARITH_ss = linarith_ss LINARITH_REDUCER
 fun LINARITH_ss_with facts =
   linarith_ss (linarith_reducer (cached_decide_from (fixed_envelope facts)))
 
-(* Whether a context could refute F at all.  Every row the procedure
-   builds comes from a premise it can decompose, and the nonnegativity
-   rows come from the atoms of those premises, so a context with no
-   arithmetic in it yields no rows and refutes nothing.  The test is
-   shell_relevant, the one the search itself filters assumptions by; it
-   over-approximates what the procedure can use -- any boolean
-   equation, any term with a subterm at a registered type -- so what it
-   declines is declined for cause.
+(* The context the solver searches, and whether it could refute F at
+   all.
 
-   The answer is remembered because a no is the expensive answer (every
+   The context is the simplifier's context theorems split into
+   conjuncts, keeping the ground facts.  Traverse gives the solver the
+   theorems the invocation was given as well as the assumptions in
+   force, and a rule is no fact about the goal's terms: the reducer
+   drops rules too (admissible).  Isabelle's solver reads the premises
+   alone (fast_lin_arith.ML:727, Simplifier.prems_of).  Searching every
+   rule made each side condition's search grow with rewrites that never
+   fire.
+
+   Every row the procedure builds comes from a premise it can
+   decompose, and the nonnegativity rows come from the atoms of those
+   premises, so a context with no arithmetic in it yields no rows and
+   refutes nothing.  The test is shell_relevant, the one the search
+   itself filters assumptions by; it over-approximates what the
+   procedure can use -- any boolean equation, any term with a subterm
+   at a registered type -- so what it declines is declined for cause.
+
+   Both are remembered because a no is the expensive answer (every
    context theorem walked, every subterm's type looked up), and
    Traverse offers the solver every side condition of every conditional
    rewrite against the same region context.  The key is the context,
@@ -1615,18 +1631,26 @@ fun LINARITH_ss_with facts =
    reducer_context @ solver_context still hits.  A single entry
    suffices, since the context does not move between the side
    conditions of one region.  The registry generation is in the key
-   too, because shell_relevant reads the registry. *)
+   too, because shell_relevant reads the registry.  The fact list is
+   returned as stored, so a hit hands the search the same list and its
+   caches keyed on that list hit too. *)
 fun same_context_key (left_generation : int, left_thms)
                      (right_generation, right_thms) =
   left_generation = right_generation andalso
   Lib.list_eq (Lib.curry Portable.pointer_eq) left_thms right_thms
 
-val refutable_for_key =
+val solver_facts_for_key =
   memoUtil.keyed_memo same_context_key
-    (fn (_, theorems) => List.exists (shell_relevant o Thm.concl) theorems)
+    (fn (_, theorems) =>
+      let
+        val facts =
+          List.filter ground_fact (List.concat (map CONJUNCTS theorems))
+      in
+        (facts, List.exists (shell_relevant o Thm.concl) facts)
+      end)
 
-fun refutable_context theorems =
-  refutable_for_key (linarithData.generation (), theorems)
+fun solver_facts theorems =
+  solver_facts_for_key (linarithData.generation (), theorems)
 
 (* Mirrors Isabelle's solver setup at lin_arith.ML:949.  Arithmetic side
    conditions share the reducer's cache; cached_with_source is a
@@ -1640,9 +1664,9 @@ fun refutable_context theorems =
    its negation alongside the context is refuting the context alone.
    It is discharged only from a contradictory context: ask for F
    (which cache_check admits, so through the cache) and apply CONTR,
-   but only of a context refutable_context says could answer.
+   but only of a context solver_facts says could answer.
 
-   refutable_context looks at the simplifier's context alone, not the
+   solver_facts looks at the simplifier's context alone, not the
    [arith] table the refutation would also see.  The table's facts hold
    together, so they refute nothing without a context theorem that
    carries arithmetic; counting the table would make the guard true in
@@ -1652,11 +1676,13 @@ fun refutable_context theorems =
 fun linarith_solver_core prove : Traverse.ssolver =
   {name = linarith_solver_name,
    solve = fn {context_thms, ...} => fn tm =>
-     (if cache_check tm then prove context_thms tm
-      else if refutable_context context_thms then
-        CONTR tm (prove context_thms boolSyntax.F)
-      else raise ERR linarith_solver_name "no arithmetic in the context")
-     handle Declined _ => raise ERR linarith_solver_name search_failed}
+     let val (context, refutable) = solver_facts context_thms
+     in
+       (if cache_check tm then prove context tm
+        else if refutable then CONTR tm (prove context boolSyntax.F)
+        else raise ERR linarith_solver_name "no arithmetic in the context")
+       handle Declined _ => raise ERR linarith_solver_name search_failed
+     end}
 
 fun linarith_solver_from source =
   linarith_solver_core
