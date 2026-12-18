@@ -12,23 +12,9 @@ fun boolean_eligible source =
  let
   fun boolean term =
     if Term.is_var term then Term.type_of term=Type.bool
-    else if Term.term_eq term boolSyntax.T orelse
-      Term.term_eq term boolSyntax.F then true
-    else if boolSyntax.is_neg term then boolean (boolSyntax.dest_neg term)
-    else if boolSyntax.is_cond term then
-      let val (a,b,c)=boolSyntax.dest_cond term
-      in boolean a andalso boolean b andalso boolean c end
-    else
-      let val pair=if boolSyntax.is_conj term then
-              SOME (boolSyntax.dest_conj term)
-            else if boolSyntax.is_disj term then
-              SOME (boolSyntax.dest_disj term)
-            else if boolSyntax.is_imp term then
-              SOME (boolSyntax.dest_imp term)
-            else if boolSyntax.is_eq term then
-              SOME (boolSyntax.dest_eq term) else NONE
-      in case pair of NONE=>false | SOME (a,b)=>
-           boolean a andalso boolean b end
+    else case SmtSkeletonProve.skeleton_children term of
+        NONE => false
+      | SOME children => List.all boolean children
  in SmtResource.term_nodes_up_to 8193 source<=8192 andalso boolean source end;
 fun prove source =
  if not (boolean_eligible source) then Unknown else

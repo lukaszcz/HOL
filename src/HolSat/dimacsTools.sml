@@ -506,9 +506,9 @@ fun insert_dimacs_var (c,svm) sva v i =
                 failwith ("update_mapsError: " ^ term_to_string v ^ "::" ^
                           int_to_string i ^ "\n")
     in (next,svm') end
-fun get_int_clause remember sva state get src =
+fun get_int_clause remember sva state next src =
     let fun loop src (acc,state) =
-            case getInt get src of
+            case next src of
                 SOME(i, src) => if i = 0 then SOME((acc,state), src)
                                 else
                                     let val ai = Int.abs i
@@ -528,14 +528,16 @@ fun count_int_clause sva count =
     get_int_clause (fn sva => fn v => fn i => fn count =>
       (Array.update (sva,i,v); count+1)) sva count
 
+fun map_int_clause sva svm =
+    get_int_clause (fn sva => fn v => fn i => fn svm =>
+      insert_dimacs_var svm sva v i) sva svm
+
 in
 
 fun update_maps svm sva s i =
     if is_T (Array.sub (sva,i)) then insert_dimacs_var svm sva s i else svm
 
-fun getIntClause sva svm =
-    get_int_clause (fn sva => fn v => fn i => fn svm =>
-      insert_dimacs_var svm sva v i) sva svm
+fun getIntClause sva svm get = map_int_clause sva svm (getInt get)
 
 (* This implementation is inspired by (and hopefully faithful to)
 ** dimacsToTerm.
@@ -554,7 +556,7 @@ fun get_terms read_clause build sva state get src =
          | NONE          => NONE
     end;
 
-fun read_terms read_clause state get src =
+fun read_terms read_clause state get next src =
     case stripPreamble get src of
         SOME (src,var_count) =>
                   let val sva = Array.array(var_count+1,T) (* sat_var_arr *)
@@ -577,20 +579,57 @@ fun read_terms read_clause state get src =
                               else cached
                             end
                   in get_terms read_clause (build_clause literal)
-                       sva state get src
+                       sva state next src
                   end
       | NONE     => NONE
 
-fun read_dimacs scan filename =
+(* Use immutable positions so Int.scan can retry at the original byte.
+   Advance the owning stream too, so it can release earlier blocks. *)
+fun file_char ins (block,i,rest) =
+    if i < String.size block then SOME (String.sub (block,i),(block,i+1,rest))
+    else let val (block,rest) = TextIO.StreamIO.input rest in
+           TextIO.setInstream (ins,rest);
+           if String.size block = 0 then NONE else file_char ins (block,0,rest)
+         end
+
+(* Common DIMACS integers fit in one block. Leave split, nonstandard
+   and longer spellings to the ordinary scanner. Nine decimal digits
+   fit even in a 31-bit Int. *)
+fun file_integer get (src as (block,start,rest)) =
+    let
+      val limit = String.size block
+      fun slow () = getInt get src
+      fun digits negative first i n =
+          if i = limit then slow ()
+          else
+            let val c = String.sub (block,i) in
+              if Char.isDigit c then
+                if i-first = 9 then slow ()
+                else digits negative first (i+1)
+                  (10*n + (Char.ord c - Char.ord #"0"))
+              else if i = first then slow ()
+              else SOME (if negative then ~n else n,(block,i,rest))
+            end
+      fun skip i =
+          if i = limit then slow ()
+          else case String.sub (block,i) of
+              #"-" => digits true (i+1) (i+1) 0
+            | c => if Char.isSpace c then skip (i+1)
+                   else digits false i i 0
+    in skip start end
+
+fun read_dimacs read_clause state filename =
  let val fullfilename = Path.mkAbsolute{path = filename,
                                         relativeTo = FileSys.getDir()}
      val ins          = TextIO.openIn fullfilename
+     val get          = file_char ins
  in  with_cleanup (fn () => TextIO.closeIn ins)
        (fn () =>
-         case TextIO.scanStream scan ins of
-             SOME (last::earlier,state,sva) =>
+         case read_terms read_clause state get (file_integer get)
+                ("",0,TextIO.getInstream ins) of
+             SOME ((last::earlier,state,sva),_) =>
                (List.foldl mk_conj last earlier,state,sva)
-           | SOME ([],state,sva) => (list_mk_conj [],state,sva)
+           | SOME (([],state,sva),_) => (list_mk_conj [],state,sva)
            | NONE => raise readDimacsError) ()
  end;
 
@@ -598,11 +637,11 @@ in
 fun getTerms sva = get_terms getIntClause (buildMappedClause sva) sva
 
 fun readTerms get src =
-    read_terms getIntClause (0,SVM.mkDict rbmcomp) get src
+    read_terms map_int_clause (0,SVM.mkDict rbmcomp) get (getInt get) src
 
-val genReadDimacs = read_dimacs readTerms
+val genReadDimacs = read_dimacs map_int_clause (0,SVM.mkDict rbmcomp)
 
-val readDimacsWithCount = read_dimacs (read_terms count_int_clause 0)
+val readDimacsWithCount = read_dimacs count_int_clause 0
 
 fun readDimacs filename = #1 (readDimacsWithCount filename)
 end

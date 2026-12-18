@@ -7107,11 +7107,12 @@ local
              equal variables, constants and application structure.  An
              abstraction is its own identity: the pointer table answers a
              repeated object before a new id is drawn.  A node's entry also
-             keeps its template once abstracted.  Both pointer tables
-             (nodes, and the bits seen) take this shape. *)
-          val pointer_table = {hint = SmtReplayImport.pointer_code 64,
-            initial = 31, plateau = 4093}
-          val nodes = SmtPointerTable.new pointer_table
+             keeps its template once abstracted. Use deeper samples only
+             when many distinct nodes have the same shallow hint. *)
+          fun memo () = SmtPointerTable.memo_deepening
+            {hint = SmtReplayImport.pointer_code, same = Portable.pointer_eq,
+             depth = 4, initial = 31, plateau = 4093}
+          val nodes = memo ()
           val atom_ids = ref (Redblackmap.mkDict Term.compare)
           (* Keyed by the operator's and the operand's identities. *)
           val application_ids = SmtPointerTable.new
@@ -7133,7 +7134,7 @@ local
                 in atom_ids := Redblackmap.insert (!atom_ids, term, identity);
                    identity end
           fun node term =
-            SmtPointerTable.memo nodes term (fn () =>
+            nodes term (fn () =>
               (if Term.is_var term orelse Term.is_const term then
                  atom_id term
                else if Term.is_comb term then
@@ -7146,7 +7147,7 @@ local
                else fresh_id (),
                ref (NONE : Term.term option)))
           and structural_id term = #1 (node term)
-          val seen = SmtPointerTable.new pointer_table
+          val seen = memo ()
           (* Each bit with its structural identity, newest first. *)
           val collected = ref ([] : (int * Term.term) list)
           fun add_bit bit =
@@ -7161,12 +7162,12 @@ local
           (* A bit is a conditional, so a leaf is neither a bit nor holds
              one. *)
           fun collect term =
-            if Term.is_comb term andalso SmtPointerTable.mark seen term then
+            if Term.is_comb term then seen term (fn () =>
               case singleton_bit term of
                 SOME bit => add_bit bit
               | NONE =>
                   let val (operator, operand) = Term.dest_comb term
-                  in collect operator; collect operand end
+                  in collect operator; collect operand end)
             else ()
           val constructor_source =
             case singleton_bit left_word of
@@ -15478,13 +15479,15 @@ local
              SOME (proof,view) => if matches view then proof else build ()
            | NONE => build ()
         end
+      (* Both refutations conclude F. Discharge the positive hypothesis
+         and use the other refutation to prove it by contradiction. *)
+      fun resolve atom positive negative =
+        Thm.MP (Thm.DISCH atom positive) (Thm.CCONTR atom negative)
       fun step (premise, pivot, current) =
         let val next = premise_proof premise in
           case Lib.total boolSyntax.dest_neg pivot of
-            SOME atom => Thm.DISJ_CASES
-              (Thm.SPEC atom boolTheory.EXCLUDED_MIDDLE) current next
-          | NONE => Thm.DISJ_CASES
-              (Thm.SPEC pivot boolTheory.EXCLUDED_MIDDLE) next current
+            SOME atom => resolve atom current next
+          | NONE => resolve pivot next current
         end
       val contradiction = ListPair.foldlEq step
         (premise_proof (List.hd prems)) (List.tl prems, signed)

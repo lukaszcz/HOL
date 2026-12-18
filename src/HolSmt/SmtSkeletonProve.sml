@@ -209,30 +209,38 @@ struct
     live_check_with_hints (cache_signature ()) (new_live_memo ())
   val saturated_add = SmtResource.saturated_add
 
-  fun skeleton_children term =
-    if Term.aconv term boolSyntax.T orelse
-       Term.aconv term boolSyntax.F then SOME []
-    else if boolSyntax.is_neg term then
-      SOME [boolSyntax.dest_neg term]
-    else if boolSyntax.is_conj term then
-      let val (left, right) = boolSyntax.dest_conj term
-      in SOME [left, right] end
-    else if boolSyntax.is_disj term then
-      let val (left, right) = boolSyntax.dest_disj term
-      in SOME [left, right] end
-    else if boolSyntax.is_imp term then
-      let val (left, right) = boolSyntax.dest_imp term
-      in SOME [left, right] end
-    else if boolSyntax.is_cond term andalso Term.type_of term = Type.bool then
-      let val (test, yes, no) = boolSyntax.dest_cond term
-      in SOME [test, yes, no] end
-    else if boolSyntax.is_eq term then
-      let val (left, right) = boolSyntax.dest_eq term
-      in
-        if Term.type_of left = Type.bool then SOME [left, right]
-        else NONE
+  (* Inspect at most the three application nodes of a conditional.
+     Equality and COND are polymorphic: only their Boolean instances
+     belong to the propositional skeleton. *)
+  fun skeleton_view term =
+    if not (Term.is_comb term) then
+      if Term.aconv term boolSyntax.T orelse Term.aconv term boolSyntax.F
+      then SOME (term,[]) else NONE
+    else
+      let val (operator,right) = Term.dest_comb term in
+        if Term.same_const operator boolSyntax.negation then
+          SOME (operator,[right])
+        else if not (Term.is_comb operator) then NONE
+        else
+          let val (head,left) = Term.dest_comb operator in
+            if Term.same_const head boolSyntax.conjunction orelse
+               Term.same_const head boolSyntax.disjunction orelse
+               Term.same_const head boolSyntax.implication orelse
+               (Term.same_const head boolSyntax.equality andalso
+                Term.type_of left = Type.bool) then
+              SOME (head,[left,right])
+            else if not (Term.is_comb head) then NONE
+            else
+              let val (conditional,test) = Term.dest_comb head in
+                if Term.same_const conditional boolSyntax.conditional andalso
+                   Term.type_of term = Type.bool then
+                  SOME (conditional,[test,left,right])
+                else NONE
+              end
+          end
       end
-    else NONE
+
+  fun skeleton_children term = Option.map #2 (skeleton_view term)
 
   fun connective_congruence term child_theorems =
     let

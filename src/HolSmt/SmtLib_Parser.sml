@@ -276,29 +276,15 @@ local
   val open_paren = Token {text = "(", kind = AtomToken, loc = unlocated_span}
   val close_paren = Token {text = ")", kind = AtomToken, loc = unlocated_span}
 
-  fun make_tokenizer_from_input track_locations cpc_lexical_policy
-      z3_quoted_escapes token_byte_gate
-      (input: unit -> char option) : unit -> located_token option =
+  fun make_tokenizer track_locations cpc_lexical_policy
+      (input: unit -> string) : unit -> located_token option =
   let
-    datatype lookahead = NeedChar | NextChar of char | EndOfInput
-
-    val lookahead = ref NeedChar
+    val block = ref ""
+    val cursor = ref 0
+    val eof = ref false
     val index = ref 0
     val line = ref 1
     val column = ref 1
-    val (begin_token, add_token_char) =
-      case token_byte_gate of
-        NONE => (fn _ => (), fn c => fn chars => c :: chars)
-      | SOME gate =>
-          let
-            val token_bytes = ref 0
-            fun begin bytes = token_bytes := bytes
-            fun add c chars =
-              let val bytes = !token_bytes + 1
-              in token_bytes := bytes; gate bytes; c :: chars end
-          in
-            (begin, add)
-          end
 
     fun pos () = {line = !line, column = !column, offset = !index}
 
@@ -311,19 +297,17 @@ local
       if track_locations then SourceSpan {start = start, stop = pos ()}
       else unlocated_span
 
-    fun peek () =
-      case !lookahead of
-        NextChar c => SOME c
-      | EndOfInput => NONE
-      | NeedChar =>
-          (case input () of
-             SOME c => (lookahead := NextChar c; SOME c)
-           | NONE => (lookahead := EndOfInput; NONE))
+    fun available () =
+      !cursor < String.size (!block) orelse
+      (not (!eof) andalso
+       (block := input (); cursor := 0;
+        eof := String.size (!block) = 0; not (!eof)))
 
-    (* Consume the byte already returned by peek without looking it up
-       again. EOF stays cached and never advances the source position. *)
+    fun peek () =
+      if available () then SOME (String.sub (!block,!cursor)) else NONE
+
     fun consume c =
-      (lookahead := NeedChar;
+      (cursor := !cursor + 1;
        index := !index + 1;
        if c = #"\n" then (line := !line + 1; column := 1)
        else column := !column + 1)
@@ -369,34 +353,42 @@ local
         Token {text = text, kind = kind, loc = token_span start}
       end
 
-    fun atom start chars =
-      case peek () of
-        NONE => token AtomToken start chars
-      | SOME c =>
-          if c = #" " orelse c = #"\t" orelse c = #"\n" orelse
-             c = #"\r" orelse c = #"(" orelse c = #")" orelse c = #";"
-          then token AtomToken start chars
-          else (consume c; atom start (add_token_char c chars))
+    (* Plain atoms have neither escapes nor newlines. Copy a contiguous
+       atom once, and join slices only for tokens spanning input blocks.
+       Leave the delimiter for the next token, even in a fresh block. *)
+    fun atom start =
+      let
+        fun delimiter c =
+          c = #" " orelse c = #"\t" orelse c = #"\n" orelse
+          c = #"\r" orelse c = #"(" orelse c = #")" orelse c = #";"
+        fun scan parts =
+          let
+            val data = !block
+            val first = !cursor
+            val limit = String.size data
+            fun stop i =
+              if i = limit orelse delimiter (String.sub (data,i)) then i
+              else stop (i+1)
+            val last = stop first
+            val length = last - first
+            val _ = cursor := last
+            val _ = index := !index + length
+            val _ = column := !column + length
+            val piece = String.substring (data,first,length)
+          in
+            if last = limit andalso available () then scan (piece :: parts)
+            else case parts of [] => piece
+              | _ => String.concat (List.rev (piece :: parts))
+          end
+        val text = scan []
+      in Token {text = text, kind = AtomToken, loc = token_span start} end
 
     fun quoted_symbol start chars =
       case advance () of
         NONE => syntax_error "get_token" (mk_point_span (pos ()))
           "unterminated quoted symbol"
       | SOME #"|" => token QuotedSymbolToken start chars
-      | SOME #"\\" =>
-          if not z3_quoted_escapes then
-            quoted_symbol start (add_token_char #"\\" chars)
-          else
-            (case advance () of
-               SOME #"\\" => quoted_symbol start (add_token_char #"\\" chars)
-             | SOME #"|" => quoted_symbol start (add_token_char #"|" chars)
-             | SOME escaped =>
-                 syntax_error "get_token" (mk_point_span (pos ()))
-                   ("unsupported Z3 quoted-symbol escape '\\" ^
-                    String.str escaped ^ "'")
-             | NONE => syntax_error "get_token" (mk_point_span (pos ()))
-                 "truncated Z3 quoted-symbol escape")
-      | SOME c => quoted_symbol start (add_token_char c chars)
+      | SOME c => quoted_symbol start (c :: chars)
 
     fun string_lit start chars =
       case advance () of
@@ -406,12 +398,12 @@ local
           (case peek () of
              SOME #"\"" =>
                (consume #"\"";
-                string_lit start (add_token_char #"\"" chars))
+                string_lit start (#"\"" :: chars))
            | _ => token StringToken start chars)
       (* SMT-LIB 2.6 string literals have no backslash escapes; the only
          in-string escape is a doubled quote ("") handled above, so every
          other character (backslash included) is taken literally. *)
-      | SOME c => string_lit start (add_token_char c chars)
+      | SOME c => string_lit start (c :: chars)
 
     fun punctuation c (tok as Token {text, ...}) =
       if track_locations then
@@ -432,35 +424,24 @@ local
        | SOME #"|" =>
            let val start = token_start ()
                val _ = consume #"|"
-               val _ = begin_token 0
            in SOME (quoted_symbol start []) end
        | SOME #"\"" =>
            let val start = token_start ()
                val _ = consume #"\""
-               val _ = begin_token 0
            in SOME (string_lit start []) end
-       | SOME c =>
-           (* Plain atoms only need a start position for a located token. *)
-           let val start = if track_locations then token_start ()
-                           else unlocated_pos
-               val _ = consume c
-               val _ = begin_token 1
-           in SOME (atom start [c]) end)
+       | SOME _ =>
+           SOME (atom (if track_locations then token_start ()
+                       else unlocated_pos)))
   end
 
-  fun make_located_tokenizer (text: string) : unit -> located_token option =
-  let
-    val len = String.size text
-    val index = ref 0
+  fun make_located_tokenizer text =
+    let val pending = ref text
+    in make_tokenizer true false
+         (fn () => let val data = !pending in pending := ""; data end)
+    end
 
-    fun input () =
-      if !index >= len then NONE
-      else
-        let val c = String.sub (text, !index)
-        in index := !index + 1; SOME c end
-  in
-    make_tokenizer_from_input true false false NONE input
-  end
+  fun make_stream_tokenizer located cpc instream =
+    make_tokenizer located cpc (fn () => TextIO.inputN (instream,65536))
 
   (* Proof tokens reach the legacy proof dictionaries as plain strings.
      Mark token kinds with prefixes no SMT-LIB symbol can carry: control
@@ -474,11 +455,9 @@ local
     String.isPrefix proof_string_token_prefix text orelse
     String.isPrefix proof_quoted_symbol_token_prefix text
 
-  fun make_proof_tokenizer_with_eof preserve_quoted cpc_lexical_policy
-      z3_quoted_escapes token_byte_gate eof input =
+  fun proof_tokenizer cpc instream =
     let
-      val next_token = make_tokenizer_from_input false cpc_lexical_policy
-        z3_quoted_escapes token_byte_gate input
+      val next_token = make_stream_tokenizer false cpc instream
     in
       fn () =>
         case next_token () of
@@ -489,50 +468,17 @@ local
               raise ERR "make_proof_tokenizer_from_input"
                 ("symbol '" ^ token_text tok ^
                  "' collides with a proof token marker")
-            else if token_kind tok = QuotedSymbolToken andalso
-                    preserve_quoted then
+            else if token_kind tok = QuotedSymbolToken andalso cpc then
               proof_quoted_symbol_token_prefix ^ token_text tok
             else
               token_text tok
-        | NONE => eof ()
+        | NONE =>
+            if cpc then raise CPCProofEOF
+            else raise ERR "make_proof_tokenizer_from_input" "end of stream"
     end
 
-  fun make_proof_tokenizer_from_input preserve_quoted cpc_eof
-      z3_quoted_escapes token_byte_gate =
-    make_proof_tokenizer_with_eof preserve_quoted cpc_eof
-      z3_quoted_escapes token_byte_gate
-      (fn () => if cpc_eof then raise CPCProofEOF
-        else raise ERR "make_proof_tokenizer_from_input" "end of stream")
-
-  fun make_stream_input instream =
-  let
-    val chunk = ref ""
-    val index = ref 0
-
-    fun input () =
-      if !index < String.size (!chunk) then
-        let val c = String.sub (!chunk, !index)
-        in index := !index + 1; SOME c end
-      else
-        let val next = TextIO.inputN (instream, 65536)
-        in
-          if String.size next = 0 then NONE
-          else
-            (chunk := next;
-             index := 1;
-             SOME (String.sub (next, 0)))
-        end
-  in input end
-
-  fun make_proof_stream_tokenizer_with_policy preserve_quoted cpc_eof
-      z3_quoted_escapes token_byte_gate instream =
-    make_proof_tokenizer_from_input preserve_quoted cpc_eof
-      z3_quoted_escapes token_byte_gate (make_stream_input instream)
-
-  val make_proof_stream_tokenizer =
-    make_proof_stream_tokenizer_with_policy false false false NONE
-  val make_cpc_proof_stream_tokenizer =
-    make_proof_stream_tokenizer_with_policy true true false NONE
+  val make_proof_stream_tokenizer = proof_tokenizer false
+  val make_cpc_proof_stream_tokenizer = proof_tokenizer true
 
   fun decoded_proof_token prefix token =
     if String.isPrefix prefix token then
@@ -1502,8 +1448,7 @@ local
   fun parse_script_file path =
     Portable.bracket (fn () => TextIO.openIn path) TextIO.closeIn
       (fn instream => parse_script_tokens
-        (make_tokenizer_from_input true false false NONE
-          (make_stream_input instream)))
+        (make_stream_tokenizer true false instream))
 
   (***************************************************************************)
   (* parsing of types/terms                                                  *)

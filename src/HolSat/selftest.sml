@@ -1140,6 +1140,32 @@ local
            end) ()
       end)
 
+  val _ = control "DIMACS file and stream scans agree across blocks"
+    (fn () =>
+      let
+        open dimacsTools
+        val path = OS.FileSys.tmpName ()
+        val header = "c signs and padding\np cnf 123 2\n"
+        val spaces = CharVector.tabulate (65536,fn _ => #" ")
+        fun check split =
+          let
+            val padding = String.extract (spaces,size header + split,NONE)
+            val text = header ^ padding ^ "-123\t+2 0\r\n~3 00000000001 0"
+            val _ = Portable.bracket (fn () => TextIO.openOut path)
+              TextIO.closeOut (fn out => TextIO.output (out,text))
+            val SOME (terms,_,_) = Portable.bracket
+              (fn () => TextIO.openIn path) TextIO.closeIn
+              (TextIO.scanStream readTerms)
+            val (mapped,_,_) = genReadDimacs path
+            val (plain,count,_) = readDimacsWithCount path
+            val expected = mk_conj (buildClause [2,~123],buildClause [1,~3])
+          in count = 4 andalso mapped ~~ expected andalso plain ~~ expected
+             andalso ListPair.allEq (op ~~) (rev terms,strip_conj expected)
+          end
+      in with_cleanup (fn () => clean_files [path])
+           (List.all check) [0,1,2,3,4]
+      end)
+
   val _ = control "ordinary DIMACS endpoints and caller-owned files"
     (fn () =>
       let val input = OS.FileSys.tmpName ()

@@ -3851,6 +3851,37 @@ val _ = block (fn () =>
     List.app check parser_rows
   end)
 
+val _ = block (fn () =>
+  let
+    open SmtLib_Parser
+    val _ = testutils.tprint "SMT-LIB file tokens and spans across blocks"
+    val prefix = "(declare-const "
+    fun check path stop =
+      let
+        val name = CharVector.tabulate (stop - size prefix, fn _ => #"x")
+        val text = prefix ^ name ^ ";comment\n Bool)\n(echo \"a\"\"b\")"
+        val _ = Portable.bracket (fn () => TextIO.openOut path)
+          TextIO.closeOut (fn out => TextIO.output (out, text))
+        val script = parse_script_file path
+      in
+        if script <> parse_script_string text then die "file spans differ"
+        else case script of
+          [Located {node = CmdDeclareConst (Located {node = id,
+             loc = SourceSpan {start, stop = last}}, _), ...},
+           Located {node = CmdEcho (Located {node = msg, ...}), ...}] =>
+            if id = name andalso msg = "a\"b" andalso
+               start = {line = 1, column = size prefix + 1,
+                        offset = size prefix} andalso
+               last = {line = 1, column = stop + 1, offset = stop}
+            then () else die "wrong token or source span"
+        | _ => die "wrong commands"
+      end
+  in
+    Portable.bracket OS.FileSys.tmpName OS.FileSys.remove
+      (fn path => List.app (check path) [65535, 65536, 131073]);
+    testutils.OK ()
+  end)
+
 val () =
   case List.rev (!failures) of
     [] => print "\n done, all tests successful.\n"
