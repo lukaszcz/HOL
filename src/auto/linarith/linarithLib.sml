@@ -1360,23 +1360,33 @@ fun contains_forall sense tm =
         contains_forall sense right
     | FORALL (_, body) => sense orelse contains_forall sense body
     | EXISTS (_, body) => not sense orelse contains_forall sense body
-    | EQUIV _ => false
+    | EQUIV (left, right) =>
+        (* each side occurs under both senses *)
+        List.exists
+          (fn side =>
+             contains_forall sense side orelse
+             contains_forall (not sense) side)
+          [left, right]
     | ATOM => false
 
-(* A fact about the goal's terms rather than a rule: not stated over
-   free variables without hypotheses, and with no quantifier the search
-   would have to instantiate. *)
-fun ground_fact theorem =
+(* A theorem the search can use as it stands: no universal quantifier
+   it would have to instantiate (a positive !, a negative ?).  Free
+   variables are no quantifier: an instance at the goal's terms,
+   |- 0 < FACT n, is a fact about n. *)
+fun searchable_fact theorem =
+  not (contains_forall true (Thm.concl theorem))
+
+(* The reducer's context: in addition, nothing stated over free
+   variables without hypotheses. *)
+fun admissible theorem =
   let
     val conclusion = Thm.concl theorem
   in
     (not (null (Thm.hyp theorem)) orelse
      null (Term.free_vars conclusion)) andalso
-    not (contains_forall true conclusion)
+    searchable_fact theorem andalso
+    linarithDecomp.is_relevant conclusion
   end
-
-fun admissible theorem =
-  ground_fact theorem andalso linarithDecomp.is_relevant (Thm.concl theorem)
 
 (* A fact list split into literals, and each literal assumed.  The
    facts are the only input, so the pair is derived once per fact list
@@ -1606,13 +1616,15 @@ fun LINARITH_ss_with facts =
    all.
 
    The context is the simplifier's context theorems split into
-   conjuncts, keeping the ground facts.  Traverse gives the solver the
+   conjuncts, keeping those with no universal quantifier to
+   instantiate (searchable_fact).  Traverse gives the solver the
    theorems the invocation was given as well as the assumptions in
-   force, and a rule is no fact about the goal's terms: the reducer
-   drops rules too (admissible).  Isabelle's solver reads the premises
-   alone (fast_lin_arith.ML:727, Simplifier.prems_of).  Searching every
-   rule made each side condition's search grow with rewrites that never
-   fire.
+   force.  A quantified rule is no fact the search can use, and
+   searching every one made each side condition's search grow with
+   rewrites that never fire.  A given theorem without one -- an
+   instance such as |- 0 < FACT n -- is kept, hypotheses or not, so the
+   solver reads more than Isabelle's, which reads the premises alone
+   (fast_lin_arith.ML:727, Simplifier.prems_of).
 
    Every row the procedure builds comes from a premise it can
    decompose, and the nonnegativity rows come from the atoms of those
@@ -1644,7 +1656,8 @@ val solver_facts_for_key =
     (fn (_, theorems) =>
       let
         val facts =
-          List.filter ground_fact (List.concat (map CONJUNCTS theorems))
+          List.filter searchable_fact
+            (List.concat (map CONJUNCTS theorems))
       in
         (facts, List.exists (shell_relevant o Thm.concl) facts)
       end)

@@ -3271,13 +3271,13 @@ val _ =
        end)
 
 (* Traverse gives the solver the invocation's rules as well as the
-   assumptions in force.  A quantified rule, or one stated over free
-   variables without hypotheses, is not a fact the search can use, so
-   it neither makes a non-arithmetic side condition refutable nor costs
-   the budget anything. *)
+   assumptions in force.  A quantified rule is not a fact the search
+   can use, so it neither makes a non-arithmetic side condition
+   refutable nor costs the budget anything -- nor does one whose
+   quantifier sits under an equivalence. *)
 val _ =
   check
-    ("lin_arith solver does not search the rules it is given",
+    ("lin_arith solver does not search the quantified rules it is given",
      fn () =>
        let
          val budget = searchBudget.unbounded ()
@@ -3287,12 +3287,33 @@ val _ =
          val declined =
            (ignore
               (solve
-                {stack = [], context_thms = [rule, Drule.SPEC_ALL rule],
+                {stack = [], context_thms = [rule, Drule.EQT_INTRO rule],
                  recurse = Conv.NO_CONV} public_p);
             false)
            handle Feedback.HOL_ERR _ => true
        in
          declined andalso #candidates (searchBudget.usage budget) = 0
+       end)
+
+(* An instance at the goal's terms is a fact, hypotheses or not:
+   |- 0 < FACT n discharges SUB_ADD's side condition 1 <= FACT n. *)
+val _ =
+  check
+    ("lin_arith solver uses an instance it is given",
+     fn () =>
+       let
+         val n = Term.mk_var ("n", numSyntax.num)
+         val instance = Thm.SPEC n arithmeticTheory.FACT_LESS
+         val ss =
+           simpLib.add_unsafe_solver linarithLib.linarith_solver
+             boolSimps.bool_ss
+         val goal =
+           Parse.Term [QUOTE "FACT n - 1 + 1 = FACT n"]
+         val theorem =
+           Conv.QCONV
+             (simpLib.SIMP_CONV ss [arithmeticTheory.SUB_ADD, instance]) goal
+       in
+         Term.aconv (boolSyntax.rhs (Thm.concl theorem)) boolSyntax.T
        end)
 
 (* The [arith] tests below drive the table through the export the
