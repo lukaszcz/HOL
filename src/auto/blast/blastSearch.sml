@@ -1123,7 +1123,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
          mayUndoAt=fn _ => mayUndo,
          normAt=fn _ => norm,
          mergeUnsafe=appendPlain,
-         initialFormulasOf=blastRule.initialBranch,
+         initialFormulasOf=blastRule.initialBranch rule_cache,
          initialBranchOf=initSearchBranch freshToken,
          cleanupRun=fn _ => ()}
       end
@@ -1338,7 +1338,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                  (* The search polls once per formula it takes in. *)
                  initialFormulasOf=fn goal =>
                    mapMeasured checkpoint Lib.I
-                     (blastRule.initialBranchMeasured checkpoint goal),
+                     (blastRule.initialBranchMeasured checkpoint rule_cache
+                        goal),
                  initialBranchOf=initSearchBranchMeasured
                    checkpoint freshToken,
                  cleanupRun=fn exn => cleanupException exn state 0}

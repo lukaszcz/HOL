@@ -37,9 +37,11 @@ sig
      failures in Isabelle's fromSubgoal are vacuous here: free term
      variables become nullary Skolems and free type variables stay rigid. *)
   val fromGoalTerm : hol_term -> pterm
-  val initialBranch : goal -> pterm list
+  (* The goal's free variables are translated once per search: a rule
+     carrying hypotheses meets them as the same terms. *)
+  val initialBranch : cache -> goal -> pterm list
   val initialBranchMeasured :
-    (unit -> unit) -> goal -> pterm list
+    (unit -> unit) -> cache -> goal -> pterm list
 
   (* Conversion hooks are public for focused tests and diagnostics.  Normal
      clients acquire clauses through safeRules and unsafeRules. *)

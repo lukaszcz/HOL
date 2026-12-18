@@ -677,6 +677,39 @@ val _ =
            | _ => false
        end)
 
+(* A rule derived from one of the goal's assumptions carries it as a
+   hypothesis, and the variables it shares with the goal are the goal's:
+   [DISJOINT s t] gives the destruction rule below about this [s] and
+   [t].  Nothing else in the empty claset reaches DISJOINT, so the goal
+   closes only if the rule meets the goal's [s] and [t]. *)
+val _ =
+  test
+    ("blast applies a rule whose hypotheses fix the goal's variables",
+     fn () =>
+       let
+         val s = mk_var ("hyp_rule_s", ``:'a set``)
+         val t = mk_var ("hyp_rule_t", ``:'a set``)
+         val a = mk_var ("hyp_rule_a", alpha)
+         val q = mk_var ("hyp_rule_q", bool)
+         val disjoint = ``DISJOINT ^s ^t``
+         val rule =
+           Drule.UNDISCH
+             (prove (``^disjoint ==> !x. x IN ^s ==> ~(x IN ^t)``,
+                     REWRITE_TAC [IN_DISJOINT] THEN PROVE_TAC []))
+         val goal =
+           ([disjoint, ``^a IN ^s``, ``^a IN ^t``], q)
+       in
+         case
+           clasetLib.with_claset clasetLib.empty_cs
+             (fn () =>
+               Tactical.VALID (tableauLib.BLAST_TAC [clasetLib.SDest rule])
+                 goal) ()
+         of
+             ([], _) => true
+           | _ => false
+       end
+       handle HOL_ERR _ => false)
+
 val _ =
   test
     ("goal intake uses conclusion then assumptions in head-first order",
@@ -686,7 +719,8 @@ val _ =
          val q = mk_var ("q", bool)
          val r = mk_var ("r", bool)
        in
-         case blastRule.initialBranch ([p, q], r) of
+         case blastRule.initialBranch (blastRule.newCache traceUtil.silent)
+                ([p, q], r) of
              [Goal $ Skolem (rname, []), Skolem (pname, []),
               Skolem (qname, [])] =>
                pname <> qname andalso pname <> rname andalso

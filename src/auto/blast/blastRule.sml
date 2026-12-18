@@ -135,10 +135,14 @@ fun formula_tag view head_tag formula =
 fun containsZeroMeasured checkpoint =
   existsMeasured checkpoint (fn i => i = 0)
 
+(* [goal_terms] is how the search's goal translated its free
+   variables, which a rule carrying hypotheses shares: see
+   [canonical_dataMeasured]. *)
 datatype cache = Cache of
   {contents :
      {entries : (cache_key, entry list) Redblackmap.dict,
       newest : entry option} ref,
+   goal_terms : (hol_term, pterm) Redblackmap.dict ref,
    conversions : int ref,
    hits : int ref,
    level : traceUtil.level}
@@ -147,6 +151,7 @@ fun newCache level =
   Cache
     {contents = ref
        {entries = Redblackmap.mkDict cache_key_compare, newest = NONE},
+     goal_terms = ref (Redblackmap.mkDict Term.compare),
      conversions = ref 0, hits = ref 0,
      level = level}
 
@@ -187,10 +192,8 @@ fun member_term_measured checkpoint tm =
   existsMeasured checkpoint (Term.aconv tm)
 
 fun translatorMeasured checkpoint
-      {rigid_types, goal_frees, rule_vars} =
+      {rigid_types, goal_frees, rule_vars, term_map, fixed} =
   let
-    val term_map : (hol_term, pterm) Redblackmap.dict ref =
-      ref (Redblackmap.mkDict Term.compare)
     val type_map : (hol_type, pterm) Redblackmap.dict ref =
       ref (Redblackmap.mkDict Type.compare)
 
@@ -273,7 +276,9 @@ fun translatorMeasured checkpoint
                fresh_variable tm
                  (fn () => Skolem (freshName () "*Free*", []))
              else
-               let val (name, _) = dest_var tm in Fvar name end)
+               case fixed tm of
+                   SOME goal_term => goal_term
+                 | NONE => let val (name, _) = dest_var tm in Fvar name end)
 
     fun from depth bounds tm =
       let
@@ -344,15 +349,20 @@ fun crossed_with is_hole tm =
 (* A goal carries no holes; a rule's schematic variables are its own. *)
 fun crossed tm = crossed_with (fn _ => false) tm
 
+fun no_fixed _ = NONE
+
 fun fromGoalTerm tm =
   translatorMeasured (fn () => ())
-    {rigid_types = true, goal_frees = true, rule_vars = []} tm
+    {rigid_types = true, goal_frees = true, rule_vars = [],
+     term_map = ref (Redblackmap.mkDict Term.compare), fixed = no_fixed} tm
 
-fun initialBranchMeasured checkpoint (assumptions, conclusion) =
+fun initialBranchMeasured checkpoint (Cache {goal_terms, ...})
+      (assumptions, conclusion) =
   let
     val from =
       translatorMeasured checkpoint
-        {rigid_types = true, goal_frees = true, rule_vars = []}
+        {rigid_types = true, goal_frees = true, rule_vars = [],
+         term_map = goal_terms, fixed = no_fixed}
     val _ = checkpoint ()
     val conclusion' = from (crossed conclusion)
   in
@@ -361,7 +371,7 @@ fun initialBranchMeasured checkpoint (assumptions, conclusion) =
         assumptions
   end
 
-fun initialBranch goal = initialBranchMeasured (fn () => ()) goal
+fun initialBranch cache goal = initialBranchMeasured (fn () => ()) cache goal
 
 fun proto_imp ((Const ({Thy = "min", Name = "==>"}, _) $ left) $ right) =
       SOME (left, right)
@@ -415,7 +425,7 @@ fun is_false_var term =
            | _ => false)
     | _ => false
 
-fun compute_canonical_data checkpoint is_elim theorem =
+fun compute_canonical_data checkpoint fixed is_elim theorem =
   let
     val kind = if is_elim then clasetRules.Elim else clasetRules.Intro
     val form =
@@ -433,7 +443,8 @@ fun compute_canonical_data checkpoint is_elim theorem =
     val cross = crossed_with hole
     val from =
       translatorMeasured checkpoint
-        {rigid_types = false, goal_frees = false, rule_vars = outer}
+        {rigid_types = false, goal_frees = false, rule_vars = outer,
+         term_map = ref (Redblackmap.mkDict Term.compare), fixed = fixed}
     val premises =
       mapMeasured checkpoint (from o cross) (#prems form)
     val _ = checkpoint ()
@@ -508,10 +519,16 @@ fun copy_canonical checkpoint
 
 (* Only hypothesis-free theorems are memoised.  A rule carrying
    hypotheses, such as one derived from a supplied fact with support, is
-   converted afresh. *)
-fun canonical_dataMeasured checkpoint is_elim theorem =
+   converted afresh, in the search's goal: its hypotheses are the goal's
+   assumptions, so a free variable it shares with the goal is the
+   goal's, as it is in Isabelle, where a rule and a goal mentioning
+   one Free mention one term.  A rule derived from an assumption about
+   a goal relation [r] is about [r], not about a constant named r. *)
+fun canonical_dataMeasured checkpoint (Cache {goal_terms, ...}) is_elim
+      theorem =
   if not (List.null (Thm.hyp theorem)) then
-    compute_canonical_data checkpoint is_elim theorem
+    compute_canonical_data checkpoint
+      (fn tm => Redblackmap.peek (!goal_terms, tm)) is_elim theorem
   else
     let
       val key = (is_elim, Thm.concl theorem)
@@ -521,7 +538,8 @@ fun canonical_dataMeasured checkpoint is_elim theorem =
           SOME data => copy_canonical checkpoint data
         | NONE =>
             let
-              val data = compute_canonical_data checkpoint is_elim theorem
+              val data =
+                compute_canonical_data checkpoint no_fixed is_elim theorem
               val stored = copy_canonical checkpoint data
             in
               canonical_memo :=
@@ -537,7 +555,7 @@ fun convertIntroMeasured checkpoint cache vars theorem =
   let
     val _ = countConversion cache
     val {premises, conclusion, ...} =
-      canonical_dataMeasured checkpoint false theorem
+      canonical_dataMeasured checkpoint cache false theorem
     fun convert premise =
       convertPremMeasured checkpoint
         (skoPremMeasured checkpoint cache vars premise)
@@ -603,7 +621,7 @@ fun delete_concl_measured checkpoint formulas =
 fun convertElimMeasured checkpoint cache vars theorem =
   let
     val _ = countConversion cache
-    val data = canonical_dataMeasured checkpoint true theorem
+    val data = canonical_dataMeasured checkpoint cache true theorem
     val outer = #outer data
     val hol_conclusion = #hol_conclusion data
     val premises = #premises data
