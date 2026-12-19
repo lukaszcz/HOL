@@ -5463,7 +5463,10 @@ val pelletier_corpus : (int * Term.term) list =
           (!x. (~p a \/ p x \/ p (f (f x))) /\
                (~p a \/ ~p (f x) \/ p (f (f x))))”)]
 
-val pelletier_budget = Time.fromSeconds 30
+(* The bytecode interpreter is slower on the Pelletier corpus. *)
+val pelletier_budget_seconds =
+  if Systeml.ML_SYSNAME = "mosml" then 240 else 30
+val pelletier_budget = Time.fromSeconds pelletier_budget_seconds
 val pelletier_solved = ref 0
 
 (* Problems the tableau search does not yet solve within the budget.
@@ -5505,7 +5508,8 @@ fun run_pelletier (number, proposition) =
       else (pelletier_solved := !pelletier_solved + 1; OK ())
     else if expected then OK ()
     else if !timed_out orelse not within then
-      die (name ^ " exceeded its 30 second budget")
+      die (name ^ " exceeded its " ^ Int.toString pelletier_budget_seconds ^
+           " second budget")
     else
       die (name ^ " did not solve the goal")
   end
