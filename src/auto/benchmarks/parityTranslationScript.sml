@@ -4232,6 +4232,25 @@ Proof
           source_sorted_def, source_sorted_upt]
 QED
 
+(* List.thy:3658 @ f7e02b7e [length_upto], declared simp.  Isabelle's
+   [nat] is [Num] of the integer clamped at zero, as the corpus writes
+   it elsewhere. *)
+Theorem source_length_upto:
+  !i j. LENGTH (source_upto i j) = Num (int_max (j - i + 1) 0)
+Proof
+  rw[source_upto_closed, integerTheory.INT_MAX]
+  >> intLib.ARITH_TAC
+QED
+
+(* List.thy:3668 @ f7e02b7e [nth_upto], declared simp. *)
+Theorem source_nth_upto:
+  !i j k. i + &k <= j ==> EL k (source_upto i j) = i + &k
+Proof
+  rpt strip_tac
+  >> `~(j < i) /\ k < SUC (Num (j - i))` by intLib.ARITH_TAC
+  >> simp[source_upto_closed, listTheory.EL_GENLIST]
+QED
+
 (* List.thy:3661 @ f7e02b7e [set_upto], declared simp. *)
 Theorem source_set_upto_interval:
   !i j. LIST_TO_SET (source_upto i j) = source_atLeastAtMost ($<=) i j
