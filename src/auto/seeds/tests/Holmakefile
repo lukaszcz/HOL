@@ -11,6 +11,7 @@ ifdef POLY
 INCLUDES += $(HOLDIR)/src/auto/testsupport/poly
 else
 INCLUDES += $(HOLDIR)/src/auto/testsupport/mosml
+INCLUDES += $(HOLDIR)/src/bag
 endif
 
 all: selftest.exe
