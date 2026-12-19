@@ -1312,8 +1312,8 @@ val claset_with_rules =
     (fn (claset, rules) => fn (claset', rules') =>
        Portable.pointer_eq (claset, claset') andalso
        Lib.list_eq
-         (fn (_, (_, theorem)) => fn (_, (_, theorem')) =>
-            Portable.pointer_eq (theorem, theorem'))
+         (fn (spec, (_, theorem)) => fn (spec', (_, theorem')) =>
+            spec = spec' andalso Portable.pointer_eq (theorem, theorem'))
          rules rules')
     (fn (claset, rules) =>
        List.foldl

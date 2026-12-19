@@ -1824,6 +1824,30 @@ val _ =
                T ==> bench_f (EVEN (bench_m + bench_m)) = (bench_f T : num)``
        end)
 
+(* The claset an invocation starts from is the ambient rules added to
+   the context's, each in its own role: [clarsimp]'s safe steps take a
+   safe introduction rule and not an unsafe one, whichever of the two
+   the same theorem was declared as for an earlier goal. *)
+val _ =
+  check
+    ("an ambient rule's claset role is its own declaration's",
+     fn () =>
+       let
+         val rule = {name = "unit_ambient_tc_subset",
+                     theorem = relationTheory.TC_SUBSET}
+         fun clarsimp strength =
+           benchLib.Invoke
+             (benchLib.Clarsimp,
+              [benchLib.Ambient (benchLib.IntroAdd (strength, rule))])
+         val goal =
+           ``(!y. (bench_r : num -> num -> bool) bench_a y) ==>
+             TC bench_r bench_a bench_b``
+       in
+         not (recipe_solves (clarsimp benchLib.UnsafeRule) goal) andalso
+         recipe_solves (clarsimp benchLib.SafeRule) goal andalso
+         not (recipe_solves (clarsimp benchLib.UnsafeRule) goal)
+       end)
+
 (* What is ambient is the context [benchRecipe.to_recipe] adds, not a
    theorem that happens to be a row: a method citing a row out of the
    goal's scope -- or the rule the row states -- supplies it, so
