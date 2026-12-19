@@ -94,7 +94,7 @@ fun converse_index_fixture () =
                 val head = fst (dest_comb
                   (lhs (concl (SPEC x (hd identity)))))
                 val goal = ([support],mk_comb (head,support))
-                val (remaining,validate) = SelfTesttest_valid
+                val (remaining,validate) = Tactical.VALID
                   (clasimpLib.asm_full_simp_bound false state []) goal
                   (Context.snapshot ())
                 val theorem = validate (map (fn residual =>
@@ -240,7 +240,7 @@ fun bound_input_controls_fixture () =
     val ss = pureSimps.pure_ss
     fun checked tactic (original as (assumptions,target)) =
       let
-        val (goals,validate) = SelfTesttest_valid tactic original
+        val (goals,validate) = Tactical.VALID tactic original
           (Context.snapshot ())
         val theorem = validate (map (fn residual =>
           Tactical.prove_goal
@@ -1096,7 +1096,7 @@ val recursion_step = Drule.SPEC_ALL recursion
 
 val recursion_unfolded =
   Lib.total
-    (Timeout.apply (Time.fromSeconds 30)
+    (autoTestTimeout.apply (Time.fromSeconds 30)
        (Conv.QCONV
           (simpLib.SIMP_CONV (clasimpLib.clasimp_ss ()) [recursion])))
     (boolSyntax.lhs (concl recursion_step))
@@ -2819,7 +2819,7 @@ val _ =
               simpLib.rewrites [source])
        in
          Lib.total
-           (Timeout.apply (Time.fromSeconds 5)
+           (autoTestTimeout.apply (Time.fromSeconds 5)
               (tactic_fails
                  (clasimpLib.CS_AUTO_TAC {blast = 2, depth = 1}
                     cs ss)))
@@ -3143,7 +3143,7 @@ fun auto_trace_messages ambient level goal =
       HOLFlags.set_flagC (traceUtil.flag clasimpLib.tracer, level)
         (Context.snapshot ())
     fun run () =
-      SOME (#1 (SelfTesttest_valid (clasimpLib.AUTO_TAC []) goal ctxt))
+      SOME (#1 (Tactical.VALID (clasimpLib.AUTO_TAC []) goal ctxt))
       handle HOL_ERR _ => NONE
     val residues =
       HOLFlags.with_flags [(traceUtil.flag clasimpLib.tracer, ambient)]
@@ -3450,7 +3450,7 @@ val _ =
     ("FORCE closes a partial-map goal its tableau leg does not return on",
      fn () =>
        Lib.total
-         (Timeout.apply (Time.fromSeconds 30)
+         (autoTestTimeout.apply (Time.fromSeconds 30)
             (valid_closes (clasimpLib.FORCE_TAC [])))
          force_partial_map_goal = SOME true)
 
@@ -3702,8 +3702,8 @@ val _ =
            (ignore (clasimpLib.AUTO_TAC [] cascade_cycle_goal); true)
            handle HOL_ERR _ => true
        in
-         Timeout.apply (Time.fromSeconds 30) run ()
-         handle Timeout.TIMEOUT _ => false
+         autoTestTimeout.apply (Time.fromSeconds 30) run ()
+         handle autoTestTimeout.TIMEOUT _ => false
        end)
 
 (* The order procedure is in the stack.  This goal is closed by
@@ -3960,11 +3960,11 @@ val _ =
 (* A tactic that reports no proof has come back, which is what the bound
    below is about; only the timeout distinguishes the two outcomes. *)
 fun terminates_within seconds tactic goal =
-  (Timeout.apply (Time.fromSeconds seconds)
+  (autoTestTimeout.apply (Time.fromSeconds seconds)
      (fn () => (ignore (test_valid tactic goal) handle HOL_ERR _ => ()))
      ();
    true)
-  handle Timeout.TIMEOUT _ => false
+  handle autoTestTimeout.TIMEOUT _ => false
 
 (* A case analysis on a walk leaves an equation that reproduces its own
    left-hand side among the assumptions.  Read as the invocation's own
@@ -7090,7 +7090,7 @@ local
       val two = ``dq_flag x /\ dq_flag y /\ ^guard``
       fun closes args target =
         let
-          val (goals,validate) = SelfTesttest_valid
+          val (goals,validate) = Tactical.VALID
             (clasimpLib.asm_full_simp ss args) ([],target) (Context.snapshot ())
           val proofs = map (fn goal => Tactical.prove_goal
             (goal,Rewrite.REWRITE_TAC [g,h,c,k,flag] THEN Tactic.BETA_TAC THEN

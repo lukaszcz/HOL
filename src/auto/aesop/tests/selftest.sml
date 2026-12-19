@@ -241,7 +241,7 @@ val aesop_bu_view_def =
     ("aesop_bu_view_def", ``aesop_bu_view (n:num) = ~(n = 0)``)
 
 val aesop_bu_rule =
-  SelfTestTactical.prove
+  Tactical.prove
     (``!n. ~aesop_bu_wrap n <=> aesop_bu_view n``,
      Rewrite.REWRITE_TAC [aesop_bu_wrap_def, aesop_bu_view_def])
 
@@ -4736,7 +4736,7 @@ val _ =
                phase = aesopRule.RNorm ~100,
                tactic = NTactical.LIFT observer};
             case
-              SelfTesttest_valid
+              Tactical.VALID
                 (aesopLib.CS_AESOP_TAC aesopLib.default_config
                    clasetLib.empty_cs simpLib.empty_ss)
                 goal supplied
@@ -5112,12 +5112,12 @@ val aesop_sw_goal =
   ``(Q:num->bool) x ==> Q (aesop_sw b x x)``
 
 fun aesop_sw_closed ctxt =
-  null (#1 (SelfTesttest_valid (aesopLib.AESOP_TAC [])
+  null (#1 (Tactical.VALID (aesopLib.AESOP_TAC [])
               ([], aesop_sw_goal) ctxt))
   handle Feedback.HOL_ERR _ => false
 
 fun aesop_sw_safe_closed ctxt =
-  null (#1 (SelfTesttest_valid (aesopLib.AESOP_SAFE_TAC [])
+  null (#1 (Tactical.VALID (aesopLib.AESOP_SAFE_TAC [])
               ([], aesop_sw_goal) ctxt))
   handle Feedback.HOL_ERR _ => false
 

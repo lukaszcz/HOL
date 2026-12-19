@@ -214,8 +214,8 @@ val _ =
                  (clasetMeta.walk store boolSyntax.T) boolSyntax.T andalso
                walk (remaining - 1)
        in
-         Timeout.apply (Time.fromSeconds 3) walk 20000
-         handle Timeout.TIMEOUT _ => false
+         autoTestTimeout.apply (Time.fromSeconds 3) walk 20000
+         handle autoTestTimeout.TIMEOUT _ => false
        end)
 
 val _ =
@@ -6310,11 +6310,11 @@ fun run_pelletier_fast (number, proposition) =
     val timed_out = ref false
     val result =
       SOME
-        (Timeout.apply pelletier_fast_budget
+        (autoTestTimeout.apply pelletier_fast_budget
           (fn () =>
             test_valid
               (classicalLib.FAST_TAC []) ([], proposition)) ())
-      handle Timeout.TIMEOUT _ => (timed_out := true; NONE)
+      handle autoTestTimeout.TIMEOUT _ => (timed_out := true; NONE)
            | HOL_ERR _ => NONE
     val elapsed = Time.- (Time.now (), start)
     val solved =
@@ -7997,7 +7997,7 @@ local
          (boolSyntax.mk_eq (redex_g, mk_abs (redex_x, boolSyntax.T)),
           mk_comb (redex_g, redex_b))))
   fun closes tactic =
-    case SelfTesttest_valid tactic redex_goal (Context.snapshot()) of
+    case Tactical.VALID tactic redex_goal (Context.snapshot()) of
         ([], validation) => (ignore (validation []); true)
       | _ => false
 in
@@ -8021,7 +8021,7 @@ local
      boolSyntax.mk_forall
        (posed_b, mk_comb (mk_abs (posed_x, boolSyntax.T), posed_b)))
   fun closes tactic =
-    case SelfTesttest_valid tactic posed_goal (Context.snapshot()) of
+    case Tactical.VALID tactic posed_goal (Context.snapshot()) of
         ([], validation) => (ignore (validation []); true)
       | _ => false
 in
@@ -8920,7 +8920,7 @@ val _ =
            clasetReplay.append (clasetReplay.empty 1) record
          val grounded = clasetReplay.ground clasetMeta.empty script
        in
-         case SelfTesttest_valid
+         case Tactical.VALID
                 (clasetReplay.REPLAY_TAC grounded)
                 ([], boolSyntax.T) ctxt of
              ([], validation) =>
@@ -8958,7 +8958,7 @@ val _ =
          val grounded = clasetReplay.ground clasetMeta.empty script
          val target = boolSyntax.mk_conj (boolSyntax.T, boolSyntax.T)
        in
-         case SelfTesttest_valid
+         case Tactical.VALID
                 (clasetReplay.REPLAY_TAC grounded) ([], target) ctxt of
              ([], validation) =>
                Term.aconv (Thm.concl (validation [])) target andalso

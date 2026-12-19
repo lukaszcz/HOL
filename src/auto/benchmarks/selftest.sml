@@ -2,17 +2,22 @@ open HolKernel testutils
 
 (* [VALID] and [TAC_PROOF] at the current context, so the checks below
    need not pass one. *)
-fun test_valid tactic goal =
-  Tactical.VALID tactic goal (Context.snapshot())
-fun test_tac_proof (goal, tactic) =
-  let
-    val (goals, validation) =
-      Tactical.VALID tactic goal (Context.snapshot())
-  in
-    if null goals then validation []
-    else raise Fail "unsolved goals"
-  end
-fun test_prove (term, tactic) = test_tac_proof (([], term), tactic)
+structure SelfTestTactical = Tactical
+structure Tactical =
+struct
+  open SelfTestTactical
+  fun VALID tactic goal =
+    SelfTestTactical.VALID tactic goal (Context.snapshot())
+  fun TAC_PROOF (goal, tactic) =
+    let
+      val (goals, validation) =
+        SelfTestTactical.VALID tactic goal (Context.snapshot())
+    in
+      if null goals then validation []
+      else raise Fail "unsolved goals"
+    end
+  fun prove (term, tactic) = TAC_PROOF (([], term), tactic)
+end
 
 fun check (name, predicate) =
   (tprint name;
@@ -1116,7 +1121,7 @@ val _ =
                [right; left] IN
                  parityTranslation$source_shuffles [left] [right]``
          fun closes rules =
-           Lib.can test_tac_proof
+           Lib.can Tactical.TAC_PROOF
              (([], interleaved),
               simpLib.SIMP_TAC (BasicProvers.srw_ss ()) rules)
        in
@@ -1154,7 +1159,7 @@ val _ =
          case roundtrip of
              NONE => false
            | SOME {theorem, ...} =>
-               Lib.can test_tac_proof
+               Lib.can Tactical.TAC_PROOF
                  (([], residual),
                   simpLib.SIMP_TAC boolSimps.bool_ss [theorem])
        end)
@@ -1186,7 +1191,7 @@ val _ =
          case indexed of
              NONE => false
            | SOME {theorem, ...} =>
-               Lib.can test_tac_proof
+               Lib.can Tactical.TAC_PROOF
                  (([], goal),
                   simpLib.SIMP_TAC (simpLib.++ (boolSimps.bool_ss,
                     pairSimps.PAIR_ss)) [theorem])
@@ -1219,7 +1224,7 @@ val _ =
                  (parityTranslation$source_map_add middle right) key =
                SOME value``
          fun closes rules =
-           Lib.can test_tac_proof
+           Lib.can Tactical.TAC_PROOF
              (([], goal),
               Tactical.THEN
                 (Tactical.REPEAT Tactic.STRIP_TAC,
@@ -1737,7 +1742,7 @@ val wrapped_goal =
       source_lexord R xs ys``
 
 val unwrapped_rule =
-  test_prove
+  Tactical.prove
     (``!R xs ys. LLEX R xs ys /\ LLEX R ys xs ==> LLEX R xs ys``,
      bossLib.metis_tac [])
 
@@ -1784,7 +1789,7 @@ val _ =
          (fn () =>
            let
              val name = "unit$wrapped_ambient"
-             val theorem = test_prove (wrapped_goal, bossLib.metis_tac [])
+             val theorem = Tactical.prove (wrapped_goal, bossLib.metis_tac [])
              val claset = clasetLib.add_rule analogue_spec
                (name, theorem) clasetLib.empty_cs
              (* The declaration may curry the theorem's conjunctive
@@ -3040,7 +3045,7 @@ val decomposition_membership_goal : Abbrev.goal =
            xs = prefix ++ value::suffix ==> MEM value xs``)
 
 fun metis_closes theorems =
-  (case test_valid (metisLib.METIS_TAC theorems)
+  (case Tactical.VALID (metisLib.METIS_TAC theorems)
           decomposition_membership_goal of
        ([], _) => true
      | _ => false)
@@ -3071,7 +3076,7 @@ val _ =
   check
     ("a library result reaches the translated walk",
      fn () =>
-       (case test_valid
+       (case Tactical.VALID
                (clasimpLib.AUTO_TAC
                   [parityTranslationTheory.source_takeWhile_def,
                    listTheory.LENGTH_takeWhile_LESS_EQ])
@@ -3097,7 +3102,7 @@ val symmetry_through_a_moved_bound : Abbrev.goal =
                 !index. index < measure left ==> relation index index)``)
 
 fun simp_closes theorems =
-  (case test_valid
+  (case Tactical.VALID
           (simpLib.SIMP_TAC (clasimpLib.clasimp_ss ()) theorems)
           symmetry_through_a_moved_bound of
        ([], _) => true
@@ -3130,7 +3135,7 @@ val _ =
   check
     ("the source's stopped walk reads its head as the library's",
      fn () =>
-       (case test_valid
+       (case Tactical.VALID
                (clasimpLib.AUTO_TAC
                   [parityTranslationTheory.source_dropWhile_eq_self_iff])
                translated_head_goal of
@@ -3835,7 +3840,7 @@ val _ =
        end)
 
 val bool_negation_period =
-  test_prove
+  Tactical.prove
     (``FUNPOW (\value : bool. ~value) 2 T = T``,
      bossLib.simp[arithmeticTheory.FUNPOW_2])
 

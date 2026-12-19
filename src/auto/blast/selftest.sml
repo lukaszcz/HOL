@@ -4597,8 +4597,8 @@ fun blast_exceeds budget tactic goal =
   let
     val started = Time.now ()
     val solved =
-      Timeout.apply budget (fn () => not (blast_fails tactic goal)) ()
-      handle Timeout.TIMEOUT _ => false
+      autoTestTimeout.apply budget (fn () => not (blast_fails tactic goal)) ()
+      handle autoTestTimeout.TIMEOUT _ => false
   in
     not (solved andalso Time.< (Time.- (Time.now (), started), budget))
   end
@@ -5209,7 +5209,7 @@ val _ =
                HOLFlags.set_flagC (traceUtil.flag blastRule.tracer, level)
                  (Context.snapshot ())
              fun run () =
-               SelfTesttest_valid
+               Tactical.VALID
                  (tableauLib.BLAST_DEPTH_TAC 1 rules) goal ctxt
              val (residues, _) =
                HOLFlags.with_flags
@@ -5487,13 +5487,13 @@ fun run_pelletier (number, proposition) =
     val start = Time.now ()
     val timed_out = ref false
     val solved =
-      Timeout.apply pelletier_budget
+      autoTestTimeout.apply pelletier_budget
         (fn () =>
           case test_valid (tableauLib.BLAST_TAC [])
                  ([], proposition) of
               ([], validation) => (ignore (validation []); true)
             | _ => false) ()
-      handle Timeout.TIMEOUT _ => (timed_out := true; false)
+      handle autoTestTimeout.TIMEOUT _ => (timed_out := true; false)
            | HOL_ERR _ => false
     val elapsed = Time.- (Time.now (), start)
     val within = Time.< (elapsed, pelletier_budget)
@@ -5532,9 +5532,9 @@ fun timed_blast name budget tactic goal =
     val started = Time.now ()
     val timed_out = ref false
     val solved =
-      Timeout.apply budget
+      autoTestTimeout.apply budget
         (fn () => blast_solves tactic goal) ()
-      handle Timeout.TIMEOUT _ => (timed_out := true; false)
+      handle autoTestTimeout.TIMEOUT _ => (timed_out := true; false)
            | HOL_ERR _ => false
     val elapsed = Time.- (Time.now (), started)
   in
@@ -5550,12 +5550,12 @@ fun timed_blast_result name budget tactic goal =
     val _ = tprint name
     val started = Time.now ()
     val solved =
-      Timeout.apply budget
+      autoTestTimeout.apply budget
         (fn () =>
           case total tactic goal of
               SOME ([], _) => true
             | _ => false) ()
-      handle Timeout.TIMEOUT _ => false
+      handle autoTestTimeout.TIMEOUT _ => false
   in
     if solved andalso Time.< (Time.- (Time.now (), started), budget) then
       OK ()
@@ -6033,11 +6033,11 @@ val _ =
          val goal = ([], “?f:'a -> 'a. f x = x”)
          val started = Time.now ()
          val failed =
-           Timeout.apply blast_regression_budget
+           autoTestTimeout.apply blast_regression_budget
              (fn () =>
                 blast_fails
                   (tableauLib.BLAST_DEPTH_TAC 2 []) goal) ()
-           handle Timeout.TIMEOUT _ => false
+           handle autoTestTimeout.TIMEOUT _ => false
        in
          failed andalso
          Time.< (Time.- (Time.now (), started),
