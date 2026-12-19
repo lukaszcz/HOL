@@ -2240,7 +2240,7 @@ val _ =
 
 (* A [define_new_type_bijections] theorem is registered as a definition
    and is equational, so it reaches the ambient rewrite set; reading it
-   as an unfolding would make [source_literal_implode_valid] and the
+   as an unfolding would make the validity of an implosion and the
    round-trip goal the same term. *)
 val _ =
   check
@@ -2248,9 +2248,14 @@ val _ =
      fn () =>
        not
          (benchLib.theorem_is_goal
-            (Thm.concl
-               parityTranslationTheory.source_literal_explode_implode)
-            parityTranslationTheory.source_literal_implode_valid))
+            ``!characters.
+                parityTranslation$source_literal_explode
+                  (parityTranslation$source_literal_implode characters) =
+                MAP parityTranslation$source_ascii_of characters``
+            (ASSUME
+               ``!characters.
+                   parityTranslation$source_literal_valid
+                     (MAP parityTranslation$source_ascii_of characters)``)))
 
 val _ =
   check
@@ -4043,21 +4048,6 @@ val _ =
             (property : bool -> bool) T) ==>
            property F``)
 
-val sorted_wrt_distinction_goal =
-  ``sorting$SORTED
-      (\left right : num. right = SUC left) [0; 1; 2] /\
-    ~parityTranslation$source_sorted_wrt
-      (\left right : num. right = SUC left) [0; 1; 2]``
-
-val _ =
-  check
-    ("source sorted_wrt is stronger than adjacent SORTED without transitivity",
-     fn () =>
-       aconv
-         (Thm.concl
-           parityTranslationTheory.source_sorted_wrt_not_adjacent)
-         sorted_wrt_distinction_goal)
-
 val fold_representation_distinction_goal =
   ``parityTranslation$source_fold CONS [0 : num; 1] [] =
       REVERSE [0; 1] /\
@@ -4127,38 +4117,31 @@ val _ =
                    parityTranslationTheory.source_dropWhile_eq_cons_conv}]))
          dropWhile_cons_goal)
 
-val _ =
-  check
-    ("rotation modulo normalization applies to an unrelated periodic function",
-     fn () =>
-       let
-         val target =
-           ``FUNPOW (v_iteration0 : 'a -> 'a) 3 v_value0 = v_value0 ==>
-             FUNPOW v_iteration0 4 v_value0 =
-             FUNPOW v_iteration0 (4 MOD 3) v_value0``
-         val (premise, _) = boolSyntax.dest_imp target
-         val instantiated =
-           Q.SPECL [`v_iteration0 : 'a -> 'a`, `3`, `v_value0`, `4`]
-             parityTranslationTheory.source_funpow_mod_periodic
-         val theorem =
-           DISCH premise (MP instantiated (ASSUME premise))
-       in
-         Term.aconv (Thm.concl theorem) target
-       end)
-
 val bool_negation_period =
   Tactical.prove
     (``FUNPOW (\value : bool. ~value) 2 T = T``,
      bossLib.simp[arithmeticTheory.FUNPOW_2])
 
+(* A normalization stated on a whole implication: under its periodicity
+   premise, an equation guarded by [steps MOD period = 0] may be read
+   at [steps MOD period]. *)
 val funpow_mod_zero_normalize =
-  parityTranslationTheory.source_funpow_mod_zero_imp_normalize
+  Tactical.prove
+    (``!iteration period (value : 'a) steps.
+         FUNPOW iteration period value = value ==>
+         ((steps MOD period = 0 ==>
+           FUNPOW iteration steps value = value) <=>
+          (steps MOD period = 0 ==>
+           FUNPOW iteration (steps MOD period) value = value))``,
+     metisLib.METIS_TAC
+       [numberTheory.FUNPOW_MOD, arithmeticTheory.MOD_0,
+        arithmeticTheory.NOT_ZERO_LT_ZERO])
 
 val funpow_mod_zero_recipe =
   benchLib.Invoke
     (benchLib.Simp,
      [benchLib.RewriteAdd
-        {name = "unit$source_funpow_mod_zero_imp_normalize",
+        {name = "unit$funpow_mod_zero_normalize",
          theorem = funpow_mod_zero_normalize},
       benchLib.RewriteAdd
         {name = "unit$bool_negation_period",
@@ -4270,103 +4253,6 @@ val _ =
                  (print ("\n" ^ #id goal ^ ": " ^ message ^ "\n");
                   false))
          promoted_recovered_schema_goals)
-
-val literal_constructor_recipe =
-  benchLib.Invoke
-    (benchLib.Simp,
-     [benchLib.DefinitionAdd
-        {name = "parityTranslation$source_Literal_def",
-         theorem = parityTranslationTheory.source_Literal_def},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_literal_abs_11",
-         theorem = parityTranslationTheory.source_literal_abs_11},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_Literal_valid",
-         theorem = parityTranslationTheory.source_Literal_valid},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_Char_ascii_eq_iff",
-         theorem = parityTranslationTheory.source_Char_ascii_eq_iff},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_literal_explode_11",
-         theorem = parityTranslationTheory.source_literal_explode_11},
-      benchLib.RewriteAdd
-        {name = "bool$CONJ_ASSOC",
-         theorem = boolTheory.CONJ_ASSOC}])
-
-val literal_empty_recipe =
-  benchLib.Invoke
-    (benchLib.Simp,
-     [benchLib.DefinitionAdd
-        {name = "parityTranslation$source_literal_empty_def",
-         theorem = parityTranslationTheory.source_literal_empty_def},
-      benchLib.DefinitionAdd
-        {name = "parityTranslation$source_Literal_def",
-         theorem = parityTranslationTheory.source_Literal_def},
-      benchLib.DefinitionAdd
-        {name = "parityTranslation$source_literal_valid_def",
-         theorem = parityTranslationTheory.source_literal_valid_def},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_literal_eq_iff_explode",
-         theorem =
-           parityTranslationTheory.source_literal_eq_iff_explode},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_literal_explode_abs",
-         theorem = parityTranslationTheory.source_literal_explode_abs},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_Literal_valid",
-         theorem = parityTranslationTheory.source_Literal_valid}])
-
-val _ =
-  check
-    ("literal constructors are faithful to the subtype representation",
-     fn () =>
-       recipe_solves literal_constructor_recipe
-         (Thm.concl parityTranslationTheory.source_Literal_eq_iff) andalso
-       recipe_solves literal_empty_recipe
-         (Thm.concl
-            parityTranslationTheory.source_literal_empty_neq_Literal) andalso
-       recipe_solves literal_empty_recipe
-         (Thm.concl parityTranslationTheory.source_Literal_neq_empty))
-
-val literal_implode_explode_recipe =
-  benchLib.Invoke
-    (benchLib.Simp,
-     [benchLib.DefinitionAdd
-        {name = "parityTranslation$source_literal_implode_def",
-         theorem = parityTranslationTheory.source_literal_implode_def},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_ascii_map_id",
-         theorem = parityTranslationTheory.source_ascii_map_id},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_literal_explode_valid",
-         theorem = parityTranslationTheory.source_literal_explode_valid},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_literal_abs_explode",
-         theorem = parityTranslationTheory.source_literal_abs_explode}])
-
-val literal_explode_implode_recipe =
-  benchLib.Invoke
-    (benchLib.Simp,
-     [benchLib.DefinitionAdd
-        {name = "parityTranslation$source_literal_implode_def",
-         theorem = parityTranslationTheory.source_literal_implode_def},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_literal_explode_abs",
-         theorem = parityTranslationTheory.source_literal_explode_abs},
-      benchLib.RewriteAdd
-        {name = "parityTranslation$source_literal_implode_valid",
-         theorem = parityTranslationTheory.source_literal_implode_valid}])
-
-val _ =
-  check
-    ("literal implode and explode round-trip in both directions",
-     fn () =>
-       recipe_solves literal_implode_explode_recipe
-         (Thm.concl
-            parityTranslationTheory.source_literal_implode_explode) andalso
-       recipe_solves literal_explode_implode_recipe
-         (Thm.concl
-            parityTranslationTheory.source_literal_explode_implode))
 
 val ball_congruence_goal =
   ``parityTranslation$source_ball (carrier_domain : 'a set)

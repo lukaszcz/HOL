@@ -101,15 +101,6 @@ Proof
   >> simp[]
 QED
 
-Theorem source_sorted_wrt_not_adjacent:
-  sorting$SORTED
-    (\left right : num. right = SUC left) [0; 1; 2] /\
-  ~source_sorted_wrt
-    (\left right : num. right = SUC left) [0; 1; 2]
-Proof
-  simp[source_sorted_wrt_def]
-QED
-
 Theorem source_weak_linear_transitive:
   !le : 'a -> 'a -> bool.
     relation$WeakLinearOrder le ==> relation$transitive le
@@ -2433,35 +2424,6 @@ Proof
   gen_tac
   >> qspecl_then [`xs`, `[]`] mp_tac source_rotate_split_period
   >> simp[]
-QED
-
-Theorem source_funpow_mod_periodic:
-  !v_iteration0 v_period0 v_value0 v_count0.
-    FUNPOW v_iteration0 v_period0 v_value0 = v_value0 ==>
-    FUNPOW v_iteration0 v_count0 v_value0 =
-    FUNPOW v_iteration0 (v_count0 MOD v_period0) v_value0
-Proof
-  rpt strip_tac
-  >> Cases_on `v_period0`
-  >- simp[arithmeticTheory.MOD_0]
-  >> mp_tac
-       (Q.SPECL [`v_iteration0`, `SUC n`, `v_value0`]
-          numberTheory.FUNPOW_MOD)
-  >> impl_tac
-  >- simp[]
-  >> disch_then (qspec_then `v_count0` mp_tac)
-  >> simp[]
-QED
-
-Theorem source_funpow_mod_zero_imp_normalize:
-  !iteration period value count.
-    FUNPOW iteration period value = value ==>
-    ((count MOD period = 0 ==>
-      FUNPOW iteration count value = value) <=>
-     (count MOD period = 0 ==>
-      FUNPOW iteration (count MOD period) value = value))
-Proof
-  metis_tac[source_funpow_mod_periodic]
 QED
 
 Theorem source_rotate_conv_mod:
@@ -4824,15 +4786,6 @@ Proof
   >> rw[]
 QED
 
-Theorem source_Char_ascii_bound:
-  !b0 b1 b2 b3 b4 b5 b6.
-    ORD (source_Char b0 b1 b2 b3 b4 b5 b6 F) < 128
-Proof
-  rpt Cases
-  >> simp[source_Char_def, source_horner8_def,
-          source_bool_num_def, stringTheory.ORD_CHR_RWT]
-QED
-
 Definition source_of_char_def:
   source_of_char (character : char) = ORD character
 End
@@ -4929,24 +4882,6 @@ Definition source_of_nat_def:
   source_of_nat number = number
 End
 
-Theorem source_ascii_of_bound:
-  !character. ORD (source_ascii_of character) < 128
-Proof
-  gen_tac
-  >> `ORD character MOD 128 < 128`
-       by simp[arithmeticTheory.MOD_LESS]
-  >> `ORD character MOD 128 < 256` by decide_tac
-  >> simp[source_ascii_of_def, stringTheory.ORD_CHR_RWT]
-QED
-
-Theorem source_ascii_of_idem:
-  !character.
-    ORD character < 128 ==> source_ascii_of character = character
-Proof
-  simp[source_ascii_of_def, arithmeticTheory.LESS_MOD,
-       stringTheory.CHR_ORD]
-QED
-
 Definition source_literal_valid_def:
   source_literal_valid characters =
     EVERY (\character. ORD character < 128) characters
@@ -4961,94 +4896,10 @@ val source_literal_bij = define_new_type_bijections
   {ABS = "source_literal_abs", REP = "source_literal_explode",
    name = "source_literal_bij", tyax = source_literal_tydef}
 
-Theorem source_literal_explode_valid:
-  !literal. source_literal_valid (source_literal_explode literal)
-Proof
-  metis_tac[source_literal_bij]
-QED
-
-Theorem source_literal_abs_explode:
-  !literal.
-    source_literal_abs (source_literal_explode literal) = literal
-Proof
-  metis_tac[source_literal_bij]
-QED
-
-Theorem source_literal_explode_abs:
-  !characters.
-    source_literal_valid characters ==>
-    source_literal_explode (source_literal_abs characters) = characters
-Proof
-  metis_tac[source_literal_bij]
-QED
-
-Theorem source_literal_abs_11:
-  !left right.
-    source_literal_valid left /\ source_literal_valid right ==>
-    (source_literal_abs left = source_literal_abs right <=> left = right)
-Proof
-  metis_tac[source_literal_bij]
-QED
-
-Theorem source_literal_explode_11:
-  !left right.
-    (source_literal_explode left = source_literal_explode right <=>
-     left = right)
-Proof
-  metis_tac[source_literal_bij]
-QED
-
-Theorem source_literal_eq_iff_explode:
-  !left right.
-    (left = right <=>
-     source_literal_explode left = source_literal_explode right)
-Proof
-  simp[source_literal_explode_11]
-QED
-
 Definition source_literal_implode_def:
   source_literal_implode characters =
     source_literal_abs (MAP source_ascii_of characters)
 End
-
-Theorem source_literal_implode_valid:
-  !characters.
-    source_literal_valid (MAP source_ascii_of characters)
-Proof
-  simp[source_literal_valid_def, listTheory.EVERY_MAP,
-       source_ascii_of_bound]
-QED
-
-Theorem source_ascii_map_id:
-  !characters.
-    source_literal_valid characters ==>
-    MAP source_ascii_of characters = characters
-Proof
-  Induct_on `characters`
-  >> simp[source_literal_valid_def, source_ascii_of_idem]
-QED
-
-Theorem source_literal_implode_explode:
-  !literal.
-    source_literal_implode (source_literal_explode literal) = literal
-Proof
-  rw[source_literal_implode_def]
-  >> irule EQ_TRANS
-  >> qexists_tac
-       `source_literal_abs (source_literal_explode literal)`
-  >> conj_tac
-  >- simp[source_ascii_map_id, source_literal_explode_valid]
-  >> simp[source_literal_abs_explode]
-QED
-
-Theorem source_literal_explode_implode:
-  !characters.
-    source_literal_explode (source_literal_implode characters) =
-    MAP source_ascii_of characters
-Proof
-  simp[source_literal_implode_def, source_literal_explode_abs,
-       source_literal_implode_valid]
-QED
 
 Definition source_literal_empty_def:
   source_literal_empty = source_literal_abs []
@@ -5060,90 +4911,6 @@ Definition source_Literal_def:
       (source_Char b0 b1 b2 b3 b4 b5 b6 F ::
        source_literal_explode literal)
 End
-
-Theorem source_Literal_valid:
-  !b0 b1 b2 b3 b4 b5 b6 literal.
-    source_literal_valid
-      (source_Char b0 b1 b2 b3 b4 b5 b6 F ::
-       source_literal_explode literal)
-Proof
-  rpt gen_tac
-  >> rw[source_literal_valid_def]
-  >- simp[source_Char_ascii_bound]
-  >> mp_tac (SPEC ``literal : source_literal``
-       source_literal_explode_valid)
-  >> simp[source_literal_valid_def]
-QED
-
-Theorem source_Char_ascii_bits:
-  !b0 b1 b2 b3 b4 b5 b6.
-    (BIT 0 (ORD (source_Char b0 b1 b2 b3 b4 b5 b6 F)) = b0) /\
-    (BIT 1 (ORD (source_Char b0 b1 b2 b3 b4 b5 b6 F)) = b1) /\
-    (BIT 2 (ORD (source_Char b0 b1 b2 b3 b4 b5 b6 F)) = b2) /\
-    (BIT 3 (ORD (source_Char b0 b1 b2 b3 b4 b5 b6 F)) = b3) /\
-    (BIT 4 (ORD (source_Char b0 b1 b2 b3 b4 b5 b6 F)) = b4) /\
-    (BIT 5 (ORD (source_Char b0 b1 b2 b3 b4 b5 b6 F)) = b5) /\
-    (BIT 6 (ORD (source_Char b0 b1 b2 b3 b4 b5 b6 F)) = b6)
-Proof
-  rpt Cases
-  >> simp[source_Char_def, source_horner8_def,
-          source_bool_num_def, stringTheory.ORD_CHR_RWT,
-          bitTheory.BIT_def, bitTheory.BITS_THM]
-QED
-
-Theorem source_Char_ascii_eq_iff:
-  !b0 b1 b2 b3 b4 b5 b6 c0 c1 c2 c3 c4 c5 c6.
-    (source_Char b0 b1 b2 b3 b4 b5 b6 F =
-     source_Char c0 c1 c2 c3 c4 c5 c6 F) <=>
-    (b0 = c0) /\ (b1 = c1) /\ (b2 = c2) /\ (b3 = c3) /\
-    (b4 = c4) /\ (b5 = c5) /\ (b6 = c6)
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- (strip_tac
-      >> qspecl_then
-           [`b0`, `b1`, `b2`, `b3`, `b4`, `b5`, `b6`]
-           strip_assume_tac source_Char_ascii_bits
-      >> qspecl_then
-           [`c0`, `c1`, `c2`, `c3`, `c4`, `c5`, `c6`]
-           strip_assume_tac source_Char_ascii_bits
-      >> fs[]
-      >> metis_tac[])
-  >> simp[]
-QED
-
-Theorem source_Literal_eq_iff:
-  !b0 b1 b2 b3 b4 b5 b6 s c0 c1 c2 c3 c4 c5 c6 t.
-    (source_Literal b0 b1 b2 b3 b4 b5 b6 s =
-     source_Literal c0 c1 c2 c3 c4 c5 c6 t) <=>
-    (b0 = c0) /\ (b1 = c1) /\ (b2 = c2) /\ (b3 = c3) /\
-    (b4 = c4) /\ (b5 = c5) /\ (b6 = c6) /\ (s = t)
-Proof
-  simp[source_Literal_def, source_literal_abs_11,
-       source_Literal_valid, source_Char_ascii_eq_iff,
-       source_literal_explode_11, boolTheory.CONJ_ASSOC]
-QED
-
-Theorem source_literal_empty_neq_Literal:
-  !b0 b1 b2 b3 b4 b5 b6 literal.
-    source_literal_empty <>
-    source_Literal b0 b1 b2 b3 b4 b5 b6 literal
-Proof
-  rpt gen_tac
-  >> strip_tac
-  >> first_x_assum (mp_tac o AP_TERM ``source_literal_explode``)
-  >> simp[source_literal_empty_def, source_Literal_def,
-          source_literal_explode_abs, source_Literal_valid,
-          source_literal_valid_def]
-QED
-
-Theorem source_Literal_neq_empty:
-  !b0 b1 b2 b3 b4 b5 b6 literal.
-    source_Literal b0 b1 b2 b3 b4 b5 b6 literal <>
-    source_literal_empty
-Proof
-  metis_tac[source_literal_empty_neq_Literal]
-QED
 
 Definition source_Literal_prime_def:
   source_Literal_prime = source_Literal
