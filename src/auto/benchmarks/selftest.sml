@@ -2765,6 +2765,45 @@ val _ =
             | _ => false)
        end)
 
+(* An attribute that instantiates a lemma or discharges its premises
+   names the same lemma: the instance carries the lemma's own name.
+   [OF refl] discharges the premise with a rule that has none of its
+   own, and a class lemma's premises are discharged at the carrier the
+   citing goal is at. *)
+val _ =
+  check
+    ("an instance discharged by a premise-free rule keeps the lemma's name",
+     fn () =>
+       case benchNames.theorems "arg_cong2[where f=nths, OF refl]" of
+           [{name, theorem}] =>
+             name = "parityTranslation$source_arg_cong2" andalso
+             (case Lib.total boolSyntax.dest_imp_only
+                     (concl (Drule.SPEC_ALL theorem)) of
+                  SOME (_, conclusion) =>
+                    let val (left, right) = boolSyntax.dest_eq conclusion
+                    in
+                      not (boolSyntax.is_imp_only conclusion) andalso
+                      aconv (rator left) (rator right)
+                    end
+                | NONE => false)
+         | _ => false)
+
+val _ =
+  check
+    ("a class lemma at its carrier keeps the lemma's name",
+     fn () =>
+       case benchNames.theorems
+              "filter_equals_takeWhile_sorted_rev[OF sorted, of i]" of
+           [{name, theorem}] =>
+             name =
+               "parityTranslation$source_filter_equals_takeWhile_sorted_rev"
+             andalso
+             not (can (find_term (fn term =>
+                         is_const term andalso
+                         fst (dest_const term) = "WeakLinearOrder"))
+                    (concl theorem))
+         | _ => false)
+
 (* [simp del:] edits the simpset and nothing else.  An ambient [iff]
    row is a simp rule and a set of claset rules at once, so the deletion
    leaves its claset half; a classical row it does not touch. *)

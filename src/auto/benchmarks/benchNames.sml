@@ -284,7 +284,8 @@ fun goal_instance fors bindings build () =
 
 (* Isabelle's [OF rule] with the rule in first position: the cited
    theorem's leading premise is discharged by the rule's conclusion,
-   whose own premises take its place.  [lfp_unfold [OF monoI]] is
+   whose own premises take its place; a rule with none discharges it
+   outright, as [OF refl] does.  [lfp_unfold [OF monoI]] is
    [lfp_unfold] with [mono f] replaced by [monoI]'s premise, the
    pointwise monotonicity the search can prove. *)
 fun premise_by rule_build build () =
@@ -294,15 +295,24 @@ fun premise_by rule_build build () =
       let
         val body = Drule.SPEC_ALL theorem
         val (premise, _) = boolSyntax.dest_imp_only (concl body)
+        fun instance conclusion rule =
+          let val (terms, types) = Term.match_term conclusion premise
+          in Thm.INST terms (Thm.INST_TYPE types rule)
+          end
         fun through rule =
           let
             val specialised = Drule.SPEC_ALL rule
-            val (_, conclusion) = boolSyntax.dest_imp_only (concl specialised)
-            val (terms, types) = Term.match_term conclusion premise
           in
-            Drule.GEN_ALL
-              (Drule.IMP_TRANS
-                (Thm.INST terms (Thm.INST_TYPE types specialised)) body)
+            case Lib.total boolSyntax.dest_imp_only (concl specialised) of
+                SOME (_, conclusion) =>
+                  Drule.GEN_ALL
+                    (Drule.IMP_TRANS (instance conclusion specialised) body)
+              | NONE =>
+                  Drule.GEN_ALL
+                    (Thm.MP body
+                      (instance (concl rule) rule
+                       handle HOL_ERR _ =>
+                         instance (concl specialised) specialised))
           end
       in
         Lib.tryfind through rules
@@ -442,6 +452,13 @@ fun context () = Context
 fun inlined () = Inlined
 fun native () = Native
 fun unrepresented () = Unrepresented
+
+(* The linear order at [nat], which discharges a linorder lemma's class
+   premises there, as Isabelle's unification picks the class instance. *)
+val nat_linear_order =
+  bundle
+    [translated "source_num_weak_linear_order",
+     translated "source_less_le_not_le"]
 
 val table : (string * (unit -> resolution)) list =
 [
@@ -892,11 +909,17 @@ val table : (string * (unit -> resolution)) list =
   ("nth_transpose[OF i]", translated "source_nth_transpose"),
   (* [OF sorted] discharges the premise with the goal's own hypothesis,
      as above, and [of i] then fixes the threshold at the goal's [i],
-     which it calls [column]; the goal is at [nat], so the instance is
-     the one at [nat]. *)
+     which it calls [column]; the goal is at [nat], where Isabelle's
+     unification picks the class instance, so the lemma's class
+     premises are discharged at [nat]. *)
   ("filter_equals_takeWhile_sorted_rev[OF sorted, of i]",
    goal_instance [] [("threshold", ``column : num``)]
-     (translated "source_filter_equals_takeWhile_sorted_rev_nat")),
+     (premise_by nat_linear_order
+       (premise_by nat_linear_order
+         (instantiated
+           [("le", ``$<= : num -> num -> bool``),
+            ("lt", ``$< : num -> num -> bool``)]
+           (translated "source_filter_equals_takeWhile_sorted_rev"))))),
 
   (* ---- Isabelle definitions the translated goal writes out in full ---- *)
   ("List.insert_def", inlined),
@@ -949,7 +972,13 @@ val table : (string * (unit -> resolution)) list =
      (translated "source_dom_map_option")),
   ("drop_eq_nths", translated "source_drop_eq_nths"),
   ("arg_cong2[where f=nths, OF refl]",
-   translated "source_arg_cong2_nths_refl"),
+   premise_by (library "bool" "EQ_REFL")
+     (goal_instance ["xs"]
+       [("f",
+         ``parityTranslation$source_nths : 'a list -> num set -> 'a list``),
+        ("a", ``xs : 'a list``),
+        ("b", ``xs : 'a list``)]
+       (translated "source_arg_cong2"))),
   ("inj_on_apfst[of f UNIV]",
    goal_instance []
      [("function", ``v_f0 : 'a -> 'c``), ("domain", ``UNIV : 'a set``)]

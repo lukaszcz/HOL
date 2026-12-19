@@ -2688,11 +2688,9 @@ Proof
   >> fs[]
 QED
 
-(* src/HOL/HOL.thy:311 @ f7e02b7e [arg_cong2], at [f = nths] with its
-   first premise discharged by [refl]. *)
-Theorem source_arg_cong2_nths_refl:
-  !xs left right.
-    left = right ==> source_nths (xs : 'a list) left = source_nths xs right
+(* src/HOL/HOL.thy:311 @ f7e02b7e [arg_cong2]. *)
+Theorem source_arg_cong2:
+  !f a b c d. a = b ==> c = d ==> f a c = f b d
 Proof
   simp[]
 QED
@@ -2865,20 +2863,12 @@ Proof
   >> metis_tac[relationTheory.transitive_def]
 QED
 
-(* Its instance at [nat], where Isabelle's unification picks the class
-   instance and HOL4 discharges the class premises. *)
-Theorem source_filter_equals_takeWhile_sorted_rev_nat:
-  !(function : 'b -> num) xs threshold.
-    source_sorted ($<=) (REVERSE (MAP function xs)) ==>
-    FILTER (\x. threshold < function x) xs =
-    takeWhile (\x. threshold < function x) xs
+(* src/HOL/Orderings.thy:116 @ f7e02b7e [less_le_not_le], the order
+   class's axiom, at [nat]. *)
+Theorem source_less_le_not_le:
+  !x y : num. x < y <=> x <= y /\ ~(y <= x)
 Proof
-  MATCH_ACCEPT_TAC
-    (MP (MP (ISPECL [``$<= : num -> num -> bool``,
-                     ``$< : num -> num -> bool``]
-               source_filter_equals_takeWhile_sorted_rev)
-            source_num_weak_linear_order)
-        (DECIDE ``!x y : num. x < y <=> x <= y /\ ~(y <= x)``))
+  DECIDE_TAC
 QED
 
 Theorem source_less_than_count:
