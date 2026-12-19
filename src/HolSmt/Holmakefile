@@ -50,7 +50,3 @@ smtreplayheap: $(HOLHEAP) $(REPLAY_OBJECTS)
 		buildheap $(DEBUG_FLAG) -o $@ \
 		-b $(protect $(HOLHEAP)) $(REPLAY_DEPS)
 endif
-
-# Holdep does not see modules named only in structure aliases
-# (structure X = M); these are not implied by other dependencies.
-Z3_ProofReplay.uo: SmtReplayDefinitionEnvironment.uo SmtReplayPackedSCC.uo
