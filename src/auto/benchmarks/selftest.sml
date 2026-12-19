@@ -3808,6 +3808,17 @@ val _ =
                 goal)
        end)
 
+(* cooper.ML's procedure is Cooper's quantifier elimination, which
+   decides the [DIV] a witness for the other disjunct makes irrelevant;
+   the Omega test does not return on this goal
+   (PresburgerEx.thy:32). *)
+val _ =
+  check
+    ("presburger decides by Cooper's procedure",
+     fn () =>
+       recipe_solves (benchLib.Invoke (benchLib.Presburger, []))
+         ``!x : num. ?y : num. y = 5 + x \/ x DIV 6 + 1 = 2``)
+
 (* cooper.ML's [tac] takes [add:] and [del:] into the simpset of its
    simp stage, and nothing else: the method's parser has no other
    modifier.  Isabelle's [arith] has none at all.  An argument either

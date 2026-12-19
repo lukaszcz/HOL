@@ -2013,7 +2013,9 @@ fun linarith_tac args =
    follows it -- normalises with the method's [add:] rules in its
    simpset and its [del:] rules out of it, and the decision procedure
    runs on what is left.  The simp stage is [bool_ss] here and the
-   procedure intLib's, Omega and then Cooper.  A [presburger] that
+   procedure intLib's Cooper, the algorithm cooper.ML implements; the
+   Omega test is another procedure, and one that does not return on
+   PresburgerEx.thy:32.  A [presburger] that
    closes a goal by its facts closes it in the first two stages, which
    no arithmetic tactic has.  Its simp takes the goal's
    [sort_rewrites].  The method's parser has no other modifier, so
@@ -2038,7 +2040,7 @@ fun presburger_tac args (goal as (assumptions, _)) =
       (Tactical.MAP_EVERY Tactic.MP_TAC (List.rev facts),
        Tactical.THEN
          (simpLib.SIMP_TAC boolSimps.bool_ss (sorts @ rewrites),
-          Tactical.ORELSE (intLib.ARITH_TAC, intLib.COOPER_TAC)))
+          intLib.COOPER_TAC))
       goal
   end
 

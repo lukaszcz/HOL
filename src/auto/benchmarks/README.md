@@ -27,7 +27,7 @@ cannot be handed a fact its source proof did not name.
   `LINARITH_TAC`.  `presburger` stands for cooper.ML's pipeline: the
   facts as antecedents in their order, `SIMP_TAC bool_ss` with the
   method's `add:` rules and without its `del:` rules, then
-  `intLib.ARITH_TAC` falling back to `intLib.COOPER_TAC`.  `arith` is
+  `intLib.COOPER_TAC`.  `arith` is
   `LINARITH_TAC` falling back to that pipeline and takes facts only.
   An argument either method has no place for is an error.
 - `benchNames` maps each cited Isabelle name to HOL4 theorems.  It is
