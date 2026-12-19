@@ -1230,6 +1230,40 @@ val _ =
          cost [citation] = cost []
        end)
 
+(* The budgeted procedure that AUTO and FORCE install reads a citation
+   the same way at an atom a schematic order is about. *)
+val _ =
+  check
+    ("budgeted ORDER_ss reads a citation with concrete relations at no cost",
+     fn () =>
+       let
+         val budget =
+           searchBudget.create
+             {candidates = NONE, applications = NONE, normalization = NONE}
+         val {addcontext, apply, initial, ...} =
+           Traverse.dest_reducer
+             (hd (#dprocs (simpLib.dest_ssfrag
+                             (ORDER_ss_budgeted budget))))
+         val order = Drule.SPEC_ALL relationTheory.TC_TRANSITIVE
+         val citation = Drule.SPEC_ALL arithmeticTheory.LESS_EQ_ADD
+         val atom = ``TC (lt:num->num->bool) x y``
+         fun cost theorems =
+           let
+             val context = addcontext (initial, order :: theorems)
+             fun ask () =
+               ignore
+                 (apply
+                    {solver = K Thm.REFL, conv = K Thm.REFL,
+                     context = context, stack = [],
+                     relation = (boolSyntax.equality, Thm.REFL)} atom)
+               handle Feedback.HOL_ERR _ => ()
+           in
+             #2 (count_primitives ask ())
+           end
+       in
+         cost [citation] = cost []
+       end)
+
 (* An order read off an assumption is fixed by it: an atom about another
    relation cannot be one of its literals, whatever the types allow. *)
 val _ =

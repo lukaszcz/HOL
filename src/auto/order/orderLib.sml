@@ -112,8 +112,7 @@ fun order_fact_views_with _ _ _ [] = []
        schematic view itself: the source with its loose variables
        renamed apart, which relates no term the source does not relate.
        Only a pattern with a loose variable or type variable can give a
-       view the source lacks, so the unbudgeted reader matches only
-       those. *)
+       view the source lacks, so only those are matched. *)
     fun binds entry =
       let
         val fixed =
@@ -126,10 +125,7 @@ fun order_fact_views_with _ _ _ [] = []
           List.exists (fn ty => not (Lib.mem ty fixed_types))
             (type_vars_in_term pattern)
       end
-    val matched_patterns =
-      case budget of
-          NONE => (fn entry => List.filter (binds entry))
-        | SOME _ => (fn _ => I)
+    fun matched_patterns entry = List.filter (binds entry)
     fun schematic_views entry =
       let
         val schematic = #theorem (clasetFacts.schematic_view entry)
@@ -168,8 +164,7 @@ fun order_fact_views_with _ _ _ [] = []
       (* Matching preserves support and the fixed conclusion variables.
          Variables bound in the original theorem cannot be instantiated
          by a substitution for free variables at a selected site. *)
-      if not (Option.isSome budget) andalso
-         not (clasetFacts.has_schematic_variables entry andalso
+      if not (clasetFacts.has_schematic_variables entry andalso
               can_bind entry)
       then [clasetFacts.source entry]
       else schematic_views entry
