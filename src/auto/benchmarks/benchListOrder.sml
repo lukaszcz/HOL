@@ -247,19 +247,18 @@ val goals =
    entry "list_L6487_nth_nth_transpose_sorted" 6487
      ("using j filter_equals_takeWhile_sorted_rev[OF sorted, of i] " ^
       "nth_transpose[OF i] nth_map[OF j] by (simp add: takeWhile_nth)")
-     ``!rows : 'a list list.
+     ``!(rows : 'a list list) column row.
          parityTranslation$source_sorted ($<=)
            (REVERSE (MAP LENGTH rows)) ==>
-         !column row.
-           column < LENGTH
-             (parityTranslation$source_transpose rows) ==>
-           row < LENGTH
-             (FILTER
-               (\items. column < LENGTH items) rows) ==>
-           EL row
-             (EL column
-               (parityTranslation$source_transpose rows)) =
-           EL column (EL row rows)``,
+         column < LENGTH
+           (parityTranslation$source_transpose rows) ==>
+         row < LENGTH
+           (FILTER
+             (\items. column < LENGTH items) rows) ==>
+         EL row
+           (EL column
+             (parityTranslation$source_transpose rows)) =
+         EL column (EL row rows)``,
    entry "list_L6669_sorted_key_list_of_set_eq_Nil_iff" 6669
      "using assms by (auto simp: fold_insort_key.remove)"
      ``!le : 'b -> 'b -> bool.

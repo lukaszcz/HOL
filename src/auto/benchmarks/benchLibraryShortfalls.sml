@@ -139,16 +139,6 @@ val the_nat_instance_of_less_le =
      ^ "set does not carry for the translation's minimum")
     ["list_L6847_sorted_list_of_set_nonempty"]
 
-val indexing_through_list_constructors =
-  classified "indexing through list constructors"
-    ("the goal characterises a list operation by index.  The "
-     ^ "simpset pushes EL through MAP, ZIP, LUPDATE, TAKE, DROP and "
-     ^ "a cons, so what is left is a side condition on one of those "
-     ^ "rules that the goal does not supply, or the index "
-     ^ "characterisation itself, which neither simplification nor "
-     ^ "search reduces")
-    ["list_L6487_nth_nth_transpose_sorted"]
-
 (* src/HOL/Fun.thy:140-141,196-201 @ f7e02b7e.  The layer's ambient INJ
    unfolding is the owner's decision, so this goal keeps a record. *)
 val the_codomain_the_source_predicate_has_not =
@@ -334,7 +324,6 @@ val execution : benchLib.shortfall list =
   a_class_parameter_only_a_condition_binds @
   a_variable_only_a_condition_binds @
   the_nat_instance_of_less_le @
-  indexing_through_list_constructors @
   the_codomain_the_source_predicate_has_not @
   the_cited_facts_have_no_counterpart @
   a_search_per_forall_exists_hypothesis @

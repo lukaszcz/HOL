@@ -3795,6 +3795,51 @@ Proof
        relationTheory.antisymmetric_def,
        relationTheory.trichotomous]
 QED
+(* src/HOL/List.thy:6167 @ f7e02b7e [filter_equals_takeWhile_sorted_rev],
+   stated in linorder.  The class's [<] is [lt], tied to its [<=] by
+   the axiom [less_le_not_le] (Orderings.thy:116). *)
+Theorem source_filter_equals_takeWhile_sorted_rev:
+  !le lt.
+    relation$WeakLinearOrder le ==>
+    (!x y. lt x y <=> le x y /\ ~le y x) ==>
+    !(function : 'b -> 'a) xs threshold.
+      source_sorted le (REVERSE (MAP function xs)) ==>
+      FILTER (\x. lt threshold (function x)) xs =
+      takeWhile (\x. lt threshold (function x)) xs
+Proof
+  rpt gen_tac >> rpt disch_tac
+  >> drule source_weak_linear_transitive >> strip_tac
+  >> `!a b. le a b \/ le b a`
+       by gvs[relationTheory.WeakLinearOrder_dichotomy]
+  >> gen_tac
+  >> Induct >- simp[listTheory.takeWhile_def]
+  >> rpt gen_tac
+  >> simp[source_sorted_bridge, sortingTheory.SORTED_APPEND,
+          listTheory.MEM_REVERSE, listTheory.MEM_MAP, PULL_EXISTS,
+          listTheory.takeWhile_def]
+  >> strip_tac
+  >> Cases_on `le threshold (function h) /\ ~le (function h) threshold`
+  >> simp[]
+  >> Cases_on `xs` >> gvs[listTheory.takeWhile_def]
+  >> `le (function h) threshold` by metis_tac[]
+  >> metis_tac[relationTheory.transitive_def]
+QED
+
+(* Its instance at [nat], where Isabelle's unification picks the class
+   instance and HOL4 discharges the class premises. *)
+Theorem source_filter_equals_takeWhile_sorted_rev_nat:
+  !(function : 'b -> num) xs threshold.
+    source_sorted ($<=) (REVERSE (MAP function xs)) ==>
+    FILTER (\x. threshold < function x) xs =
+    takeWhile (\x. threshold < function x) xs
+Proof
+  MATCH_ACCEPT_TAC
+    (MP (MP (ISPECL [``$<= : num -> num -> bool``,
+                     ``$< : num -> num -> bool``]
+               source_filter_equals_takeWhile_sorted_rev)
+            source_num_weak_linear_order)
+        (DECIDE ``!x y : num. x < y <=> x <= y /\ ~(y <= x)``))
+QED
 
 Theorem source_less_than_count:
   !bound.

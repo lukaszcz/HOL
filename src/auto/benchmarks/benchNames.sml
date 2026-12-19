@@ -866,6 +866,13 @@ val table : (string * (unit -> resolution)) list =
      Isar block bound, and the translated goal carries that label's
      content as a hypothesis, so the citation is the general theorem. *)
   ("nth_transpose[OF i]", translated "source_nth_transpose"),
+  (* [OF sorted] discharges the premise with the goal's own hypothesis,
+     as above, and [of i] then fixes the threshold at the goal's [i],
+     which it calls [column]; the goal is at [nat], so the instance is
+     the one at [nat]. *)
+  ("filter_equals_takeWhile_sorted_rev[OF sorted, of i]",
+   goal_instance [] [("threshold", ``column : num``)]
+     (translated "source_filter_equals_takeWhile_sorted_rev_nat")),
 
   (* ---- Isabelle definitions the translated goal writes out in full ---- *)
   ("List.insert_def", inlined),
@@ -911,7 +918,6 @@ val table : (string * (unit -> resolution)) list =
       ("mapping", ``v_m0 : 'a -> 'b option``)]
      (translated "source_dom_map_option")),
   ("drop_eq_nths", unrepresented),
-  ("filter_equals_takeWhile_sorted_rev[OF sorted, of i]", unrepresented),
   ("inj_on_apfst[of f UNIV]",
    goal_instance []
      [("function", ``v_f0 : 'a -> 'c``), ("domain", ``UNIV : 'a set``)]
