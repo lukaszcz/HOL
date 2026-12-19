@@ -143,6 +143,20 @@ val sorted_wrt_correspondence =
    a set the translation writes out, and has no HOL4 constant to sit
    on.
 
+   List.thy:6618-6777 is the locale [folding_insort_key], whose
+   assumption [inj_on f S] fixes the key of [sorted_key_list_of_set],
+   and inside it Isabelle declares simp the fold's [empty], [infinite]
+   and [insert] (:6631, from Finite_Set.thy:1604-1610) and :6663
+   [sorted_key_list_of_set_insert_remove], :6669 [..._eq_Nil_iff],
+   :6674 [set_...], :6680 [sorted_...], :6693 [distinct_...], :6703
+   [length_...] and :6727 [strict_sorted_...].  The translation states
+   each with the locale's assumption as a premise, and they are in
+   scope only up to the locale's [end] at :6777.  The [sorted_list_of_set]
+   interpretation at :6788 declares the same facts at the identity key
+   and the whole type for every linorder.  Those that need the order
+   carry the linorder premise and are class facts, declared at the
+   goal's sort; the others are stated without it.
+
    Option.thy declares [these_empty] (:288), [these_insert_None]
    (:291), [these_insert_Some] (:294) and [these_image_Some_eq] (:311)
    simp, about [these], whose definition it withholds, and Set.thy:1844
@@ -254,8 +268,40 @@ val declared_results =
        "source_disjoint_insert",
        "source_inj_on_char_of_nat",
        "source_char_inject",
-       "source_char_sel"]
+       "source_char_sel",
+       "source_fold_insort_key_empty",
+       "source_fold_insort_key_infinite",
+       "source_fold_insort_key_insert",
+       "source_sorted_key_list_of_set_insert_remove",
+       "source_sorted_key_list_of_set_eq_Nil_iff",
+       "source_set_sorted_key_list_of_set_in_locale",
+       "source_sorted_sorted_key_list_of_set_in_locale",
+       "source_distinct_sorted_key_list_of_set",
+       "source_length_sorted_key_list_of_set_in_locale",
+       "source_strict_sorted_key_list_of_set",
+       "source_sorted_list_of_set_empty",
+       "source_sorted_list_of_set_infinite",
+       "source_sorted_list_of_set_insert",
+       "source_sorted_list_of_set_insert_remove",
+       "source_sorted_list_of_set_eq_Nil_iff",
+       "source_set_sorted_list_of_set",
+       "source_sorted_sorted_list_of_set",
+       "source_all_distinct_sorted_list_of_set",
+       "source_length_sorted_list_of_set",
+       "source_strict_sorted_list_of_set"]
   end
+
+(* The declared results above that hold only of an order, stated on
+   the linorder premise and declared at the goal's sort. *)
+val class_results =
+  ["parityTranslation$source_fold_insort_key_insert",
+   "parityTranslation$source_sorted_key_list_of_set_insert_remove",
+   "parityTranslation$source_sorted_sorted_key_list_of_set_in_locale",
+   "parityTranslation$source_strict_sorted_key_list_of_set",
+   "parityTranslation$source_sorted_list_of_set_insert",
+   "parityTranslation$source_sorted_list_of_set_insert_remove",
+   "parityTranslation$source_sorted_sorted_list_of_set",
+   "parityTranslation$source_strict_sorted_list_of_set"]
 
 (* Class facts.  The translation renders an Isabelle type class as an
    explicit HOL4 structure, and a goal about a class operator as a goal
@@ -325,7 +371,6 @@ val class_facts =
        theorem = DB.fetch "parityTranslation" name})
     ["source_weak_linear_refl", "source_strong_linear_irrefl"]
 
-val _ = benchLib.set_class_facts (map #theorem class_facts)
 
 (* An alias definition is ambient, so by the time one of the lemmas
    above is tried the goal no longer spells the alias: [source_of_char]
@@ -354,6 +399,14 @@ fun through_aliases ({name, theorem} : benchLib.named_thm) =
 val ambient_lemmas =
   map through_aliases
     (sorted_wrt_correspondence :: class_inclusions @ declared_results)
+
+val _ =
+  benchLib.set_class_facts
+    (map #theorem class_facts @
+     List.mapPartial
+       (fn {name, theorem} : benchLib.named_thm =>
+         if Lib.mem name class_results then SOME theorem else NONE)
+       ambient_lemmas)
 
 (* Isabelle's simpset carries a [fun]'s equations and not a plain
    [definition]'s, so the ambient set is the translation's definitions
@@ -606,14 +659,66 @@ val declaration_sites =
    ("parityTranslation$source_inj_on_char_of_nat",
     "src/HOL/String.thy:141"),
    ("parityTranslation$source_char_inject", "src/HOL/String.thy:24"),
-   ("parityTranslation$source_char_sel", "src/HOL/String.thy:24")]
+   ("parityTranslation$source_char_sel", "src/HOL/String.thy:24"),
+   ("parityTranslation$source_fold_insort_key_empty",
+    "src/HOL/List.thy:6631"),
+   ("parityTranslation$source_fold_insort_key_infinite",
+    "src/HOL/List.thy:6631"),
+   ("parityTranslation$source_fold_insort_key_insert",
+    "src/HOL/List.thy:6631"),
+   ("parityTranslation$source_sorted_key_list_of_set_insert_remove",
+    "src/HOL/List.thy:6663"),
+   ("parityTranslation$source_sorted_key_list_of_set_eq_Nil_iff",
+    "src/HOL/List.thy:6669"),
+   ("parityTranslation$source_set_sorted_key_list_of_set_in_locale",
+    "src/HOL/List.thy:6674"),
+   ("parityTranslation$source_sorted_sorted_key_list_of_set_in_locale",
+    "src/HOL/List.thy:6680"),
+   ("parityTranslation$source_distinct_sorted_key_list_of_set",
+    "src/HOL/List.thy:6693"),
+   ("parityTranslation$source_length_sorted_key_list_of_set_in_locale",
+    "src/HOL/List.thy:6703"),
+   ("parityTranslation$source_strict_sorted_key_list_of_set",
+    "src/HOL/List.thy:6727"),
+   ("parityTranslation$source_sorted_list_of_set_empty",
+    "src/HOL/List.thy:6788"),
+   ("parityTranslation$source_sorted_list_of_set_infinite",
+    "src/HOL/List.thy:6788"),
+   ("parityTranslation$source_sorted_list_of_set_insert",
+    "src/HOL/List.thy:6788"),
+   ("parityTranslation$source_sorted_list_of_set_insert_remove",
+    "src/HOL/List.thy:6788"),
+   ("parityTranslation$source_sorted_list_of_set_eq_Nil_iff",
+    "src/HOL/List.thy:6788"),
+   ("parityTranslation$source_set_sorted_list_of_set",
+    "src/HOL/List.thy:6788"),
+   ("parityTranslation$source_sorted_sorted_list_of_set",
+    "src/HOL/List.thy:6788"),
+   ("parityTranslation$source_all_distinct_sorted_list_of_set",
+    "src/HOL/List.thy:6788"),
+   ("parityTranslation$source_length_sorted_list_of_set",
+    "src/HOL/List.thy:6788"),
+   ("parityTranslation$source_strict_sorted_list_of_set",
+    "src/HOL/List.thy:6788")]
 
 (* Where the source takes a declaration back: from a [declare X [simp
    del]] on, a goal reads the context without it, as it never had it
    above the declaration. *)
 val withdrawal_sites =
   [("parityTranslation$source_zip_Cons", "src/HOL/List.thy:2743"),
-   ("source_partition_def", "src/HOL/List.thy:1843")]
+   ("source_partition_def", "src/HOL/List.thy:1843")] @
+  (* The end of the folding_insort_key locale's context. *)
+  map (fn name => ("parityTranslation$" ^ name, "src/HOL/List.thy:6777"))
+    ["source_fold_insort_key_empty",
+     "source_fold_insort_key_infinite",
+     "source_fold_insort_key_insert",
+     "source_sorted_key_list_of_set_insert_remove",
+     "source_sorted_key_list_of_set_eq_Nil_iff",
+     "source_set_sorted_key_list_of_set_in_locale",
+     "source_sorted_sorted_key_list_of_set_in_locale",
+     "source_distinct_sorted_key_list_of_set",
+     "source_length_sorted_key_list_of_set_in_locale",
+     "source_strict_sorted_key_list_of_set"]
 
 fun declaration_site name =
   case List.find (fn (entry, _) => entry = name) declaration_sites of

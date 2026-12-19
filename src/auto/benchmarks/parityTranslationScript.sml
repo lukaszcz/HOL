@@ -1097,14 +1097,20 @@ Proof
   >> simp[source_sort_key_def, source_insort_key_not_nil]
 QED
 
+(* src/HOL/List.thy:6614 and 6782 @ f7e02b7e.  Isabelle folds the
+   key's insertion over the set with [Finite_Set.fold], which is the
+   start value [[]] at an infinite set.  At a finite one the locale's
+   commuting insertions make the order of the fold irrelevant, so it is
+   the sort of any listing of the set. *)
 Definition source_sorted_key_list_of_set_def:
   source_sorted_key_list_of_set le function domain =
-    source_sort_key le function (SET_TO_LIST domain)
+    if FINITE domain then source_sort_key le function (SET_TO_LIST domain)
+    else []
 End
 
 Definition source_sorted_list_of_set_def:
   source_sorted_list_of_set le domain =
-    source_sort le (SET_TO_LIST domain)
+    if FINITE domain then source_sort le (SET_TO_LIST domain) else []
 End
 
 Theorem source_set_sorted_key_list_of_set:
@@ -1129,13 +1135,12 @@ QED
 
 Theorem source_all_distinct_sorted_key_list_of_set:
   !le function domain.
-    FINITE domain ==>
     ALL_DISTINCT
       (source_sorted_key_list_of_set le function domain)
 Proof
-  simp[source_sorted_key_list_of_set_def,
-       source_all_distinct_sort_key,
-       listTheory.ALL_DISTINCT_SET_TO_LIST]
+  rw[source_sorted_key_list_of_set_def,
+     source_all_distinct_sort_key,
+     listTheory.ALL_DISTINCT_SET_TO_LIST]
 QED
 
 Theorem source_sorted_sorted_key_list_of_set:
@@ -1146,8 +1151,10 @@ Theorem source_sorted_sorted_key_list_of_set:
         (MAP function
           (source_sorted_key_list_of_set le function domain))
 Proof
-  simp[source_sorted_key_list_of_set_def,
-       source_sorted_sort_key]
+  rpt strip_tac
+  >> rw[source_sorted_key_list_of_set_def]
+  >- metis_tac[source_sorted_sort_key, source_sorted_def]
+  >> simp[source_sorted_def, source_sorted_wrt_def]
 QED
 
 Theorem source_set_sorted_list_of_set:
@@ -1168,14 +1175,15 @@ Proof
        source_length_sort_key, listTheory.SET_TO_LIST_CARD]
 QED
 
+(* src/HOL/List.thy:6693 @ f7e02b7e [distinct_sorted_key_list_of_set]
+   at the [sorted_list_of_set] interpretation (:6788), simp there. *)
 Theorem source_all_distinct_sorted_list_of_set:
   !le domain.
-    FINITE domain ==>
     ALL_DISTINCT (source_sorted_list_of_set le domain)
 Proof
-  simp[source_sorted_list_of_set_def, source_sort_def,
-       source_all_distinct_sort_key,
-       listTheory.ALL_DISTINCT_SET_TO_LIST]
+  rw[source_sorted_list_of_set_def, source_sort_def,
+     source_all_distinct_sort_key,
+     listTheory.ALL_DISTINCT_SET_TO_LIST]
 QED
 
 Theorem source_sorted_sorted_list_of_set:
@@ -1183,7 +1191,10 @@ Theorem source_sorted_sorted_list_of_set:
     relation$WeakLinearOrder le ==>
     !domain. source_sorted le (source_sorted_list_of_set le domain)
 Proof
-  simp[source_sorted_list_of_set_def, source_sorted_sort]
+  rpt strip_tac
+  >> rw[source_sorted_list_of_set_def]
+  >- metis_tac[source_sorted_sort, source_sorted_def]
+  >> simp[source_sorted_def, source_sorted_wrt_def]
 QED
 
 Theorem source_sorted_list_of_set_unique:
@@ -1205,16 +1216,6 @@ Proof
             sortingTheory.SORTED_ALL_DISTINCT_LIST_TO_SET_EQ]
 QED
 
-Theorem source_sorted_key_list_of_set_eq_nil:
-  !le function domain.
-    FINITE domain ==>
-    (source_sorted_key_list_of_set le function domain = [] <=>
-     domain = EMPTY)
-Proof
-  simp[source_sorted_key_list_of_set_def,
-       source_sort_key_eq_nil,
-       listTheory.SET_TO_LIST_EMPTY_IFF]
-QED
 
 Definition source_minimum_def:
   source_minimum le domain =
@@ -1284,10 +1285,7 @@ Proof
   >> strip_tac
   >> qabbrev_tac `xs = source_sorted_list_of_set le items`
   >> Cases_on `xs`
-  >- metis_tac[source_sorted_key_list_of_set_eq_nil,
-                source_sorted_list_of_set_def,
-                source_sort_def,
-                source_sorted_key_list_of_set_def]
+  >- metis_tac[source_set_sorted_list_of_set, listTheory.LIST_TO_SET]
   >> `source_minimum le items = h` by
        simp[source_minimum_def]
   >> simp[]
@@ -1840,6 +1838,289 @@ Proof
                 source_sorted_sorted_key_list_of_set,
                 source_set_sorted_key_list_of_set,
                 source_length_sorted_key_list_of_set]
+QED
+
+(* src/HOL/List.thy:6636 @ f7e02b7e [idem_if_sorted_distinct], in
+   the folding_insort_key locale, whose assumption [inj_on f S] is the
+   leading premise. *)
+Theorem source_idem_if_sorted_distinct:
+  !le : 'b -> 'b -> bool.
+    relation$WeakLinearOrder le ==>
+    !source function xs.
+      source_inj_on function source ==>
+      LIST_TO_SET xs SUBSET source ==>
+      source_sorted le (MAP function xs) ==>
+      ALL_DISTINCT xs ==>
+      source_sorted_key_list_of_set le function (LIST_TO_SET xs) = xs
+Proof
+  rpt strip_tac
+  >> irule source_sorted_key_list_of_set_eq
+  >> rpt conj_tac
+  >> simp[]
+  >> TRY (qexists_tac `source` >> simp[])
+  >> irule listTheory.ALL_DISTINCT_MAP_INJ
+  >> fs[source_inj_on_def, pred_setTheory.SUBSET_DEF]
+QED
+
+(* src/HOL/Finite_Set.thy:1621 @ f7e02b7e [folding_on.remove], at its
+   [fold_insort_key] interpretation (List.thy:6629): the fold is the
+   key's insertion and the start value [[]]. *)
+Theorem source_fold_insort_key_remove:
+  !le : 'b -> 'b -> bool.
+    relation$WeakLinearOrder le ==>
+    !source function items x.
+      source_inj_on function source ==>
+      items SUBSET source ==>
+      FINITE items ==>
+      x IN items ==>
+      source_sorted_key_list_of_set le function items =
+      source_insort_key le function x
+        (source_sorted_key_list_of_set le function (items DIFF {x}))
+Proof
+  rpt strip_tac
+  >> `items DIFF {x} SUBSET source /\ FINITE (items DIFF {x})` by
+       fs[pred_setTheory.SUBSET_DEF]
+  >> irule source_sorted_key_list_of_set_eq
+  >> simp[source_set_insort_key, source_sorted_insort_key,
+          source_sorted_sorted_key_list_of_set,
+          source_set_sorted_key_list_of_set]
+  >> rpt conj_tac
+  >- (simp[source_map_insort_key, source_insort_def,
+           source_all_distinct_insort_key]
+      >> conj_tac
+      >- (simp[listTheory.MEM_MAP, source_set_sorted_key_list_of_set]
+          >> fs[source_inj_on_def, pred_setTheory.SUBSET_DEF]
+          >> metis_tac[])
+      >> metis_tac[source_all_distinct_map_sorted_key_list_of_set])
+  >- (rw[pred_setTheory.EXTENSION] >> metis_tac[])
+  >> metis_tac[]
+QED
+
+(* The folding_insort_key locale's simp declarations, List.thy:6618-6777
+   @ f7e02b7e.  Each carries the locale's assumption [inj_on f S] as a
+   premise, and its own [A <= S] where Isabelle states one; those that
+   need the order carry the linorder premise.  HOL4's CARD says nothing
+   of an infinite set, so [length_sorted_key_list_of_set] is stated at
+   a finite one, as [source_card_image] is.
+
+   Finite_Set.thy:1604 [empty], :1607 [infinite] and :1610 [insert],
+   all [simp], as [fold_insort_key] interprets them at List.thy:6631. *)
+Theorem source_fold_insort_key_empty:
+  !le source function.
+    source_inj_on function source ==>
+    source_sorted_key_list_of_set le function {} = []
+Proof
+  simp[source_sorted_key_list_of_set_def, source_sort_key_def]
+QED
+
+Theorem source_fold_insort_key_infinite:
+  !le source function items.
+    source_inj_on function source ==>
+    ~FINITE items ==>
+    source_sorted_key_list_of_set le function items = []
+Proof
+  simp[source_sorted_key_list_of_set_def]
+QED
+
+Theorem source_fold_insort_key_insert:
+  !le : 'b -> 'b -> bool.
+    relation$WeakLinearOrder le ==>
+    !source function x items.
+      source_inj_on function source ==>
+      x INSERT items SUBSET source ==>
+      FINITE items ==>
+      x NOTIN items ==>
+      source_sorted_key_list_of_set le function (x INSERT items) =
+      source_insort_key le function x
+        (source_sorted_key_list_of_set le function items)
+Proof
+  rpt strip_tac
+  >> `(x INSERT items) DIFF {x} = items` by
+       (rw[pred_setTheory.EXTENSION] >> metis_tac[])
+  >> metis_tac[source_fold_insort_key_remove, pred_setTheory.FINITE_INSERT,
+               pred_setTheory.IN_INSERT]
+QED
+
+(* List.thy:6663 @ f7e02b7e [sorted_key_list_of_set_insert_remove]. *)
+Theorem source_sorted_key_list_of_set_insert_remove:
+  !le : 'b -> 'b -> bool.
+    relation$WeakLinearOrder le ==>
+    !source function x items.
+      source_inj_on function source ==>
+      x INSERT items SUBSET source ==>
+      FINITE items ==>
+      source_sorted_key_list_of_set le function (x INSERT items) =
+      source_insort_key le function x
+        (source_sorted_key_list_of_set le function (items DIFF {x}))
+Proof
+  rpt strip_tac
+  >> `(x INSERT items) DIFF {x} = items DIFF {x}` by
+       (rw[pred_setTheory.EXTENSION] >> metis_tac[])
+  >> metis_tac[source_fold_insort_key_remove, pred_setTheory.FINITE_INSERT,
+               pred_setTheory.IN_INSERT]
+QED
+
+(* List.thy:6669 @ f7e02b7e [sorted_key_list_of_set_eq_Nil_iff]. *)
+Theorem source_sorted_key_list_of_set_eq_Nil_iff:
+  !le source function items.
+    source_inj_on function source ==>
+    items SUBSET source ==>
+    FINITE items ==>
+    (source_sorted_key_list_of_set le function items = [] <=>
+     items = {})
+Proof
+  simp[source_sorted_key_list_of_set_def, source_sort_key_eq_nil,
+       listTheory.SET_TO_LIST_EMPTY_IFF]
+QED
+
+(* List.thy:6674 @ f7e02b7e [set_sorted_key_list_of_set]. *)
+Theorem source_set_sorted_key_list_of_set_in_locale:
+  !le source function items.
+    source_inj_on function source ==>
+    items SUBSET source ==>
+    FINITE items ==>
+    LIST_TO_SET (source_sorted_key_list_of_set le function items) = items
+Proof
+  simp[source_set_sorted_key_list_of_set]
+QED
+
+(* List.thy:6680 @ f7e02b7e [sorted_sorted_key_list_of_set]. *)
+Theorem source_sorted_sorted_key_list_of_set_in_locale:
+  !le : 'b -> 'b -> bool.
+    relation$WeakLinearOrder le ==>
+    !source function items.
+      source_inj_on function source ==>
+      items SUBSET source ==>
+      source_sorted le
+        (MAP function (source_sorted_key_list_of_set le function items))
+Proof
+  simp[source_sorted_sorted_key_list_of_set]
+QED
+
+(* List.thy:6693 @ f7e02b7e [distinct_sorted_key_list_of_set]. *)
+Theorem source_distinct_sorted_key_list_of_set:
+  !le source function items.
+    source_inj_on function source ==>
+    items SUBSET source ==>
+    ALL_DISTINCT
+      (MAP function (source_sorted_key_list_of_set le function items))
+Proof
+  rpt strip_tac
+  >> Cases_on `FINITE items`
+  >- metis_tac[source_all_distinct_map_sorted_key_list_of_set]
+  >> simp[source_sorted_key_list_of_set_def]
+QED
+
+(* List.thy:6703 @ f7e02b7e [length_sorted_key_list_of_set]. *)
+Theorem source_length_sorted_key_list_of_set_in_locale:
+  !le source function items.
+    source_inj_on function source ==>
+    items SUBSET source ==>
+    FINITE items ==>
+    LENGTH (source_sorted_key_list_of_set le function items) = CARD items
+Proof
+  simp[source_length_sorted_key_list_of_set]
+QED
+
+(* List.thy:6727 @ f7e02b7e [strict_sorted_key_list_of_set]. *)
+Theorem source_strict_sorted_key_list_of_set:
+  !le : 'b -> 'b -> bool.
+    relation$WeakLinearOrder le ==>
+    !source function items.
+      source_inj_on function source ==>
+      items SUBSET source ==>
+      source_strict_sorted le
+        (MAP function (source_sorted_key_list_of_set le function items))
+Proof
+  rpt strip_tac
+  >> simp[source_strict_sorted_iff, source_sorted_sorted_key_list_of_set]
+  >> metis_tac[source_distinct_sorted_key_list_of_set]
+QED
+
+(* The [sorted_list_of_set] interpretation of the locale, List.thy:6788
+   @ f7e02b7e, at the identity key and the whole type, which declares
+   the locale's simp facts there for every linorder.  Those true of
+   any order are stated without the linorder premise, as the ones
+   already above are ([source_set_sorted_list_of_set],
+   [source_all_distinct_sorted_list_of_set],
+   [source_length_sorted_list_of_set]); [source_sorted_sorted_list_of_set]
+   carries it. *)
+Theorem source_sorted_list_of_set_key:
+  !le items.
+    source_sorted_list_of_set le items =
+    source_sorted_key_list_of_set le I items
+Proof
+  rw[source_sorted_list_of_set_def, source_sorted_key_list_of_set_def,
+     source_sort_def]
+QED
+
+Theorem source_sorted_list_of_set_empty:
+  !le. source_sorted_list_of_set le {} = []
+Proof
+  simp[source_sorted_list_of_set_def, source_sort_def, source_sort_key_def]
+QED
+
+Theorem source_sorted_list_of_set_infinite:
+  !le items.
+    ~FINITE items ==> source_sorted_list_of_set le items = []
+Proof
+  simp[source_sorted_list_of_set_def]
+QED
+
+Theorem source_sorted_list_of_set_insert:
+  !le : 'a -> 'a -> bool.
+    relation$WeakLinearOrder le ==>
+    !x items.
+      FINITE items ==>
+      x NOTIN items ==>
+      source_sorted_list_of_set le (x INSERT items) =
+      source_insort le x (source_sorted_list_of_set le items)
+Proof
+  rpt strip_tac
+  >> simp[source_sorted_list_of_set_key, source_insort_def]
+  >> irule source_fold_insort_key_insert
+  >> simp[]
+  >> qexists_tac `UNIV`
+  >> simp[source_inj_on_def]
+QED
+
+Theorem source_sorted_list_of_set_insert_remove:
+  !le : 'a -> 'a -> bool.
+    relation$WeakLinearOrder le ==>
+    !x items.
+      FINITE items ==>
+      source_sorted_list_of_set le (x INSERT items) =
+      source_insort le x (source_sorted_list_of_set le (items DIFF {x}))
+Proof
+  rpt strip_tac
+  >> simp[source_sorted_list_of_set_key, source_insort_def]
+  >> irule source_sorted_key_list_of_set_insert_remove
+  >> simp[]
+  >> qexists_tac `UNIV`
+  >> simp[source_inj_on_def]
+QED
+
+Theorem source_sorted_list_of_set_eq_Nil_iff:
+  !le items.
+    FINITE items ==>
+    (source_sorted_list_of_set le items = [] <=> items = {})
+Proof
+  rpt strip_tac
+  >> simp[source_sorted_list_of_set_key]
+  >> irule source_sorted_key_list_of_set_eq_Nil_iff
+  >> simp[]
+  >> qexists_tac `UNIV`
+  >> simp[source_inj_on_def]
+QED
+
+Theorem source_strict_sorted_list_of_set:
+  !le : 'a -> 'a -> bool.
+    relation$WeakLinearOrder le ==>
+    !items. source_strict_sorted le (source_sorted_list_of_set le items)
+Proof
+  rpt strip_tac
+  >> simp[source_strict_sorted_iff, source_sorted_sorted_list_of_set,
+          source_all_distinct_sorted_list_of_set]
 QED
 
 Theorem source_sorted_key_list_of_set_canonical:

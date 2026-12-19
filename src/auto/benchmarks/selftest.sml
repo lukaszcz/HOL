@@ -1026,6 +1026,32 @@ val _ =
          not (carries "src/HOL/Map.thy:100")
        end)
 
+(* List.thy:6618-6777 is the folding_insort_key locale: what it declares
+   simp holds in its own context and ends with it, and the
+   [sorted_list_of_set] interpretation at :6788 declares the same facts
+   for every linorder from there on. *)
+val _ =
+  check
+    ("a locale's declarations end with its context",
+     fn () =>
+       let
+         fun carries goal name =
+           List.exists
+             (fn argument =>
+               benchLib.argument_name argument = "parityTranslation$" ^ name)
+             (benchAmbient.arguments_at goal)
+         val in_locale = "source_set_sorted_key_list_of_set_in_locale"
+         val interpreted = "source_sorted_list_of_set_insert"
+       in
+         carries "src/HOL/List.thy:6700" in_locale andalso
+         not (carries "src/HOL/List.thy:6660" in_locale) andalso
+         not (carries "src/HOL/List.thy:6800" in_locale) andalso
+         not (carries "src/HOL/Map.thy:100" in_locale) andalso
+         carries "src/HOL/List.thy:6800" interpreted andalso
+         not (carries "src/HOL/List.thy:6780" interpreted) andalso
+         carries "src/HOL/Map.thy:100" interpreted
+       end)
+
 (* HOL.thy is the root of every theory the corpus draws from, so what it
    declares -- [the_equality [intro]] at :940 -- is in scope for every
    goal outside it. *)
@@ -2723,7 +2749,9 @@ val _ =
 (* Where the table does render the reversed rule, [simp flip:] deletes
    the rule and keeps its reverse: the antecedent below is the
    right-hand side of [sorted_key_list_of_set_unique], which only the
-   reversed rule takes to the conjunction the conclusion is part of. *)
+   reversed rule takes to the conjunction the conclusion is part of.
+   The goal sits above List.thy:6788, whose interpretation declares
+   each conjunct simp on its own. *)
 val _ =
   check
     ("simp flip: keeps the reversed rule it renders",
@@ -2736,7 +2764,7 @@ val _ =
                target ==>
              LIST_TO_SET target = items``
          fun derived modifier =
-           benchDerive.recipe_of "src/HOL/List.thy:9999" goal
+           benchDerive.recipe_of "src/HOL/List.thy:6785" goal
              ("by (auto simp " ^ modifier ^
               " sorted_list_of_set.sorted_key_list_of_set_unique)")
        in

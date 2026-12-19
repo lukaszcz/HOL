@@ -108,24 +108,36 @@ val a_class_parameter_only_a_condition_binds =
      ^ "E2, 2026-12-17)")
     ["list_L6761_anon_L6761"]
 
-(* src/HOL/List.thy:6669,6770,6847 @ f7e02b7e.  The residual is stated
-   on the translated [sorted_key_list_of_set], which is a sort of the
-   set's elements in an arbitrary listing.  The source's facts about it
-   are the locale lemmas of the fold that builds it -- its head is the
-   least element, and it is empty exactly when the set is -- and HOL4
-   has no constant of its own to state them on, so a sort at a set
-   known only to be finite reduces nowhere.  [list_L6770] belongs here
-   by its residual: both halves of its iff are left, and what each turns on is
-   [source_sorted_key_list_of_set le function domain = target], the
-   same sort at the same kind of set. *)
-val sorted_list_of_a_set =
-  classified "sorted list of a set"
-    ("the residual is a sort over a set's elements, which the source "
-     ^ "reads through the locale lemmas of the fold that builds it "
-     ^ "and HOL4 states on no constant of its own")
-    ["list_L6669_sorted_key_list_of_set_eq_Nil_iff",
-     "list_L6770_sorted_key_list_of_set_unique",
-     "list_L6847_sorted_list_of_set_nonempty"]
+(* src/HOL/List.thy:6669 @ f7e02b7e.  The method's one fact,
+   [fold_insort_key.remove], is translated and the locale's simp facts
+   are ambient.  Checked 2026-12-19: with the SET_EQ_EMPTY_AUTO pair
+   withheld the [A = {}] direction closes, and the other is left. *)
+val a_variable_only_a_condition_binds =
+  classified_on "2026-12-19" "a variable only a condition binds"
+    ("the cited [fold_insort_key.remove] names its element only in "
+     ^ "the condition [x : A], and the residual [x : A, "
+     ^ "sorted_key_list_of_set f A = [] |- F] is where Isabelle "
+     ^ "instantiates it from the hypothesis and rewrites the list to an "
+     ^ "insertion, which is never empty; the witness subgoaler does not "
+     ^ "(engine gap E2, 2026-12-19).  The other direction is left "
+     ^ "because the SET_EQ_EMPTY_AUTO seed turns [A = {}] into "
+     ^ "[!x. x NOTIN A] where Isabelle substitutes it and closes with "
+     ^ "[fold_insort_key.empty]")
+    ["list_L6669_sorted_key_list_of_set_eq_Nil_iff"]
+
+(* src/HOL/List.thy:6847 @ f7e02b7e.  Checked 2026-12-19 by taking the
+   method's facts out one at a time: only without LT_LE does the run
+   end in a residual. *)
+val the_nat_instance_of_less_le =
+  classified_on "2026-12-19" "the nat instance of less_le"
+    ("the method's [simp: less_le] carries the nat instance LT_LE with "
+     ^ "the order's, and with it the simp step's condition matching "
+     ^ "spends the normalisation budget (LimitReached Normalization, "
+     ^ "engine gap E2, 2026-12-19); without it the residual is "
+     ^ "[le (Min A) x] at a member [x], Lattices_Big.thy:574 [Min_le], "
+     ^ "declared simp with the rest of Min's facts, which the ambient "
+     ^ "set does not carry for the translation's minimum")
+    ["list_L6847_sorted_list_of_set_nonempty"]
 
 val indexing_through_list_constructors =
   classified "indexing through list constructors"
@@ -320,7 +332,8 @@ val execution : benchLib.shortfall list =
   list_set_of_a_map @
   over_budget_with_no_residual @
   a_class_parameter_only_a_condition_binds @
-  sorted_list_of_a_set @
+  a_variable_only_a_condition_binds @
+  the_nat_instance_of_less_le @
   indexing_through_list_constructors @
   the_codomain_the_source_predicate_has_not @
   the_cited_facts_have_no_counterpart @

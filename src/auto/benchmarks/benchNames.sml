@@ -942,10 +942,12 @@ val table : (string * (unit -> resolution)) list =
   ("dropWhile_eq_drop", library "list" "dropWhile_eq_DROP"),
   ("drop_bit_eq_div", translated "source_drop_bit_eq_div"),
   ("drop_bit_of_nat", unrepresented),
-  ("fold_insort_key.remove", unrepresented),
+  ("fold_insort_key.remove",
+   translated "source_fold_insort_key_remove"),
   ("greaterThanLessThan_eq",
    translated "source_greaterThanLessThan_eq"),
-  ("idem_if_sorted_distinct", unrepresented),
+  ("idem_if_sorted_distinct",
+   translated "source_idem_if_sorted_distinct"),
   ("listrel_subset", translated "source_listrel_subset"),
   (* Isabelle's [Wellfounded.acc] is [relationTheory.WFP]; both lemmas
      are about the accessible part of its [lists] set, which the
