@@ -850,6 +850,11 @@ fun named_theorem (RewriteAdd theorem) = SOME theorem
 val ambient_citations :
     (term * comparison_statement) Symtab.table ref = ref Symtab.empty
 
+(* The same readings for the crossings, which recur as their rows do; a
+   crossing is registered here when [crossed] makes it. *)
+val crossing_citations :
+    (term * comparison_statement) Symtab.table ref = ref Symtab.empty
+
 (* What is derived from the registered rows below; see [ambient_derived]. *)
 val ambient_derivations : (thm * method_arg list) list Symtab.table ref =
   ref Symtab.empty
@@ -879,12 +884,22 @@ fun is_ambient ({name, theorem} : named_thm) =
     | NONE => false
 
 fun argument_is_goal goal ({name, theorem} : named_thm) =
-  case Symtab.lookup (!ambient_citations) name of
-      SOME (statement, citation) =>
-        if Portable.pointer_eq (Thm.concl theorem, statement)
-        then compare_with_goal goal citation
-        else theorem_is_goal goal theorem
-    | NONE => theorem_is_goal goal theorem
+  let
+    fun registered table =
+      case Symtab.lookup (!table) name of
+          SOME (statement, citation) =>
+            if Portable.pointer_eq (Thm.concl theorem, statement)
+            then SOME citation
+            else NONE
+        | NONE => NONE
+  in
+    case registered ambient_citations of
+        SOME citation => compare_with_goal goal citation
+      | NONE =>
+          (case registered crossing_citations of
+               SOME citation => compare_with_goal goal citation
+             | NONE => theorem_is_goal goal theorem)
+  end
 
 (* A direct analogue is excluded by theorem shape as well as by its
    persistent name.  This check happens before controls are appended, so a
@@ -1589,6 +1604,7 @@ fun set_correspondences theorems =
         (map (Drule.CONJUNCTS o Drule.SPEC_ALL) theorems)
   in
     crossings_made := Symtab.empty;
+    crossing_citations := Symtab.empty;
     crossing :=
       Conv.TOP_DEPTH_CONV (Conv.FIRST_CONV (map crossing_conversion readings));
     correspondence_heads :=
@@ -1635,6 +1651,16 @@ fun crossed (entry as {name, theorem} : named_thm) =
         in
           crossings_made :=
             Symtab.cons_list (name, (theorem, crossing)) (!crossings_made);
+          Option.app
+            (fn {name, theorem} =>
+               let val statement = Thm.concl theorem
+               in
+                 crossing_citations :=
+                   Symtab.update
+                     (name, (statement, memoized_citation statement))
+                     (!crossing_citations)
+               end)
+            crossing;
           crossing
         end
 

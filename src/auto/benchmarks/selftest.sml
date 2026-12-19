@@ -1696,7 +1696,8 @@ val _ =
    it, and a method reads it from the simpset.  An ambient row is the
    same rule as the one a method supplies, so it proves what that one
    proves; and it is not prepared again at each invocation, so rows a
-   goal does not use cost it nothing. *)
+   goal does not use cost it nothing -- the row about [sorted_wrt] and
+   its crossing alike. *)
 local
   val power_goal =
     ``(bench_p : num -> bool) (bench_x ** (bench_m + bench_n)) ==>
@@ -1710,7 +1711,11 @@ local
        ("unit_ambient_reverse_append", listTheory.REVERSE_APPEND),
        ("unit_ambient_filter_append", listTheory.FILTER_APPEND_DISTRIB),
        ("unit_ambient_flat_append", listTheory.FLAT_APPEND),
-       ("unit_ambient_every_append", listTheory.EVERY_APPEND)]
+       ("unit_ambient_every_append", listTheory.EVERY_APPEND),
+       (* crossed by the [sorted_wrt] correspondence, and about a
+          wrapper definition the comparison with the goal unfolds *)
+       ("unit_ambient_sorted_upto",
+        parityTranslationTheory.source_sorted_wrt_mono_rel_upto)]
   fun with_ambient rows thunk =
     let
       val _ = benchLib.set_ambient_citations (map benchLib.RewriteAdd rows)
