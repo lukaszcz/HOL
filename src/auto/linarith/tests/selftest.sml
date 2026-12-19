@@ -2713,6 +2713,54 @@ val zero_pipeline_rounds : linarithLib.linarith_config =
 val nine_pipeline_rounds : linarithLib.linarith_config =
   {neq_limit = 9, split_limit = 9}
 
+val sub_split_premises =
+  [``~(a:num < b)``, ``c = (a:num) - b``]
+val sub_split_target = ``(b:num) + (c+d) = d+a``
+val sub_split_predicate = ``P:num->bool``
+fun unrelated_subtraction i =
+  Term.mk_comb
+    (sub_split_predicate,
+     numSyntax.mk_minus
+       (``a:num``, Term.mk_var ("sub_split_x" ^ Int.toString i, numSyntax.num)))
+
+val _ =
+  check
+    ("refutation after a subtraction split precedes unrelated splits",
+     fn () =>
+       let
+         val noise = unrelated_subtraction 0
+         val goals = [(noise :: sub_split_premises, sub_split_target),
+                      (sub_split_premises @ [noise], sub_split_target)]
+         fun closes goal =
+           valid_closes
+             (linarithLib.CFG_LINARITH_TAC one_pipeline_round []) goal andalso
+           valid_closes
+             (linarithLib.CFG_LINARITH_TAC_BUDGETED (searchBudget.unbounded ())
+               one_pipeline_round []) goal
+       in
+         List.all closes goals
+       end)
+
+val _ =
+  check
+    ("full LINARITH closes before exhausting irrelevant subtraction splits",
+     fn () =>
+       let
+         val premises =
+           List.tabulate (10, unrelated_subtraction) @ sub_split_premises
+         val goal = (premises, sub_split_target)
+         val statement = boolSyntax.list_mk_imp goal
+         fun original theorem =
+           null (Thm.hyp theorem) andalso Term.aconv (Thm.concl theorem) statement
+       in
+         valid_closes (linarithLib.LINARITH_TAC []) goal andalso
+         original (linarithLib.LINARITH_PROVE statement) andalso
+         (case linarithLib.LINARITH_PROVE_BUDGETED_IN (Context.snapshot ())
+                 (searchBudget.unbounded ()) statement of
+              linarithLib.LinarithProved theorem => original theorem
+            | _ => false)
+       end)
+
 val _ =
   check
     ("default_config freezes both public limits at nine",
