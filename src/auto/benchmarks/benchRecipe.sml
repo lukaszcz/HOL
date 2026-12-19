@@ -545,14 +545,29 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
 
        A class fact in it is declared at the goal's sort: at each class
        premise the goal states, whatever the goal is ([at_class_premises]),
-       as Isabelle declares it at the type the lemma fixes. *)
-    val in_scope = benchLib.at_class_premises goal (ambient source)
+       as Isabelle declares it at the type the lemma fixes.  Each other
+       row is marked [Ambient], which is what the invocation reads to
+       install it where the method starts from; the class facts at the
+       goal's sort are handed to it, as the method's own arguments are.
+       Each argument here is paired with whether it is such a row. *)
+    val in_scope =
+      List.concat
+        (map
+          (fn row =>
+             case benchLib.named_theorem row of
+                 SOME named =>
+                   if benchLib.is_class_fact named then
+                     map (fn instance => (false, instance))
+                       (benchLib.at_class_premises goal [row])
+                   else [(true, row)]
+               | NONE => [(true, row)])
+          (ambient source))
     (* A [simp del:] or [simp flip:] takes the rule out of the simpset
        the method reads, and an ambient rule is part of that simpset:
        the context goes without it, as the native simpset goes without
        the rule the deletion names.  The claset is not the simpset: an
-       [iff] row keeps the rules it gave the claset, and a classical
-       row is untouched. *)
+       [iff] row keeps the rules it gave the claset, handed to the
+       invocation, and a classical row is untouched. *)
     fun deleted modifiers =
       List.concat
         (map (fn SimpDelete names =>
@@ -561,8 +576,9 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
                         (List.concat (map cited names)))
                | _ => [])
              modifiers)
-    fun survivors gone argument =
+    fun survivors gone (row, argument) =
       let
+        fun marked kept = if row then benchLib.Ambient kept else kept
         fun deleted_by ({theorem, ...} : benchLib.named_thm) =
           List.exists
             (fn ({theorem = deletion, ...} : benchLib.named_thm) =>
@@ -572,13 +588,13 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
         case (argument, benchLib.named_theorem argument) of
             (benchLib.IffAdd entry, _) =>
               if deleted_by entry then benchLib.iff_claset_half entry
-              else [argument]
+              else [marked argument]
           | (_, SOME entry) =>
               if not (benchLib.claset_argument argument) andalso
                  deleted_by entry
               then []
-              else [argument]
-          | (_, NONE) => [argument]
+              else [marked argument]
+          | (_, NONE) => [marked argument]
       end
     fun step modifiers identifier =
       let

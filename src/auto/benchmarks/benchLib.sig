@@ -48,6 +48,11 @@ sig
          the simpset and the rules derived from it in the claset, so
          the argument reaches a method reading either half. *)
     | IffAdd of named_thm
+      (* A row of the ambient context rather than an argument of the
+         method: [benchRecipe.to_recipe] marks the rows it adds, and
+         the invocation installs them in the simpset and the claset it
+         starts from.  [recipe_arguments] reads through the mark. *)
+    | Ambient of method_arg
 
   (* [Repeat] is Isabelle's method combinator [+]: the recipe runs once
      and then as often as it keeps applying. *)
@@ -162,8 +167,10 @@ sig
      [C t |- P t], declared under the argument's own attribute.  A
      fact of a class the goal has no premise of is dropped;
      [class_instances] is the same on one named theorem, and leaves
-     any other theorem as it is. *)
+     any other theorem as it is.  [is_class_fact] says whether a
+     theorem is one of the carried facts. *)
   val set_class_facts : thm list -> unit
+  val is_class_fact : named_thm -> bool
   val class_instances : term -> named_thm -> named_thm list
   val at_class_premises : term -> method_arg list -> method_arg list
 

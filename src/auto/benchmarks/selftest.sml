@@ -1752,9 +1752,10 @@ local
       benchLib.set_ambient_citations benchAmbient.arguments;
       result
     end
-  fun run tactic rows =
+  fun run mark tactic rows =
     let
-      val recipe = benchLib.Invoke (tactic, map benchLib.RewriteAdd rows)
+      val recipe =
+        benchLib.Invoke (tactic, map (mark o benchLib.RewriteAdd) rows)
       val entry = recipe_goal "unit-ambient-scope" recipe power_goal
       fun once () =
         let
@@ -1778,9 +1779,9 @@ val _ =
        List.all
          (fn tactic =>
             #1 (with_ambient [needed]
-                  (fn () => run tactic [needed])) andalso
-            #1 (with_ambient [] (fn () => run tactic [needed])) andalso
-            not (#1 (with_ambient [] (fn () => run tactic []))))
+                  (fn () => run benchLib.Ambient tactic [needed])) andalso
+            #1 (with_ambient [] (fn () => run I tactic [needed])) andalso
+            not (#1 (with_ambient [] (fn () => run I tactic []))))
          [benchLib.Simp, benchLib.Auto, benchLib.Force])
 
 val _ =
@@ -1791,14 +1792,36 @@ val _ =
          (fn tactic =>
             let
               val (alone_solved, alone) =
-                with_ambient [needed] (fn () => run tactic [needed])
+                with_ambient [needed]
+                  (fn () => run benchLib.Ambient tactic [needed])
               val (beside_solved, beside) =
                 with_ambient (needed :: unrelated)
-                  (fn () => run tactic (needed :: unrelated))
+                  (fn () =>
+                     run benchLib.Ambient tactic (needed :: unrelated))
             in
               alone_solved andalso beside_solved andalso alone = beside
             end)
          [benchLib.Simp, benchLib.Auto, benchLib.Force])
+
+(* What is ambient is the context [benchRecipe.to_recipe] adds, not a
+   theorem that happens to be a row: a method citing a row out of the
+   goal's scope -- or the rule the row states -- supplies it, so
+   [blast]'s [unfolding] still unfolds it. *)
+val _ =
+  check
+    ("a cited theorem that is also an ambient row keeps its supplied role",
+     fn () =>
+       let
+         val unfolded =
+           {name = "unit_ambient_null_eq", theorem = listTheory.NULL_EQ}
+       in
+         with_ambient [unfolded]
+           (fn () =>
+              recipe_solves
+                (benchLib.Invoke
+                   (benchLib.Blast, [benchLib.RewriteAdd unfolded]))
+                ``NULL ([] : num list)``)
+       end)
 end
 
 (* ---- Corpus integrity detectors ---------------------------------- *)
@@ -3671,6 +3694,7 @@ fun argument_theorem (benchLib.RewriteAdd {theorem, ...}) = SOME theorem
       if registered_definition theorem then NONE else SOME theorem
   | argument_theorem (benchLib.IffAdd {theorem, ...}) = SOME theorem
   | argument_theorem (benchLib.RewriteDelete _) = NONE
+  | argument_theorem (benchLib.Ambient argument) = argument_theorem argument
 
 fun argument_name (benchLib.RewriteAdd {name, ...}) = SOME name
   | argument_name (benchLib.RewriteAddBottomUp {name, ...}) = SOME name
@@ -3683,6 +3707,7 @@ fun argument_name (benchLib.RewriteAdd {name, ...}) = SOME name
   | argument_name (benchLib.DefinitionAdd {name, ...}) = SOME name
   | argument_name (benchLib.IffAdd {name, ...}) = SOME name
   | argument_name (benchLib.RewriteDelete _) = NONE
+  | argument_name (benchLib.Ambient argument) = argument_name argument
 
 fun recipe_theorems (benchLib.Invoke (_, arguments)) =
       List.mapPartial argument_theorem arguments
