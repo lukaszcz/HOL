@@ -433,7 +433,7 @@ fun limit_exceeded (work : work) function limit =
 
 (* One theorem per conclusion, compared by Term.compare (that is, up
    to aconv), in order of first occurrence -- an order
-   compute_split_rules below depends on. *)
+   compute_splitter below depends on. *)
 fun distinct_thms_with work theorems =
   listUtil.distinct_by
     (fn pair => (candidate work; Term.compare pair))
@@ -443,18 +443,51 @@ fun distinct_thms_with work theorems =
 fun distinct_thms theorems =
   distinct_thms_with (free_work traceUtil.silent) theorems
 
-fun compute_split_rules extra splits =
+fun compute_splitter extra splits =
   let
     val seeds =
       List.concat (map #pre_split (linarithData.all_instances ()))
-    val source =
-      distinct_thms (splits @ extra @ seeds)
+    val source = distinct_thms (splits @ extra @ seeds)
+    val rules = List.concat (map splitLib.split_forms source)
+    (* split_forms has already validated the P-form here. *)
+    fun redex theorem =
+      let
+        val (_, body) = boolSyntax.strip_forall (Thm.concl theorem)
+        val (left, _) = boolSyntax.dest_eq body
+        val pattern = Term.rand left
+      in
+        (#1 (strip_comb pattern), pattern)
+      end
+    val patterns = map redex source
+    val keys = listUtil.distinct_by Term.compare I (map #1 patterns)
+    fun has_direct work atom =
+      if null patterns then false
+      else
+        let val (head, _) = strip_comb atom
+        in
+          candidate work;
+          Term.is_const head andalso
+          List.exists
+            (fn (key, pattern) =>
+              (candidate work;
+               Term.same_const key head andalso
+               Lib.can (Term.match_term pattern) atom)) patterns
+        end
+    fun mentions_split work tm =
+      if null keys then false
+      else
+        (candidate work;
+         if Term.is_const tm then
+           List.exists (fn key => Term.same_const key tm) keys
+         else if Term.is_comb tm then
+           mentions_split work (Term.rator tm) orelse
+           mentions_split work (Term.rand tm)
+         else if Term.is_abs tm then
+           mentions_split work (Term.body tm)
+         else false)
   in
-    (* splitLib.split_forms answers the rules already analysed, so a
-       source theorem is walked once here rather than once to ask
-       whether it splits an assumption, once again to derive the form
-       that does, and once more when the tactic below is built. *)
-    List.concat (map splitLib.split_forms source)
+    {tac = splitLib.SPLIT_RULE_TAC rules, has_direct = has_direct,
+     mentions_split = mentions_split}
   end
 
 (* Without caller-supplied rules the rules are a pure function of the
@@ -477,14 +510,11 @@ fun compute_split_rules extra splits =
    it a tactic applied to twenty subgoals derives and analyses the
    whole rule set twenty times, since the derivation has to happen
    where the tactic is applied rather than where it is built. *)
-val cached_split_tac =
-  linarithData.memo_with_splits
-    (splitLib.SPLIT_RULE_TAC o compute_split_rules [])
+val cached_splitter =
+  linarithData.memo_with_splits (compute_splitter [])
 
-fun split_tactic [] = cached_split_tac
-  | split_tactic extra =
-      linarithData.memo_with_splits
-        (splitLib.SPLIT_RULE_TAC o compute_split_rules extra)
+fun splitter [] = cached_splitter
+  | splitter extra = linarithData.memo_with_splits (compute_splitter extra)
 
 fun decomp_atoms tm =
   case linarithDecomp.decomp tm of
@@ -497,7 +527,7 @@ fun decomp_atoms tm =
    operator whose ordinary atoms already occur elsewhere is more likely
    to expose a contradiction before independent operators are split.  Ties
    retain the incoming order, and only the assumption order changes. *)
-fun connected_split_goal (assumptions, conclusion) =
+fun connected_split_entries assumptions =
   let
     fun atoms assumption =
       listUtil.distinct_by Term.compare I (decomp_atoms assumption)
@@ -516,13 +546,13 @@ fun connected_split_goal (assumptions, conclusion) =
            occurrence_count counts atom - 1 + total)
         0 entry_atoms
     val scored =
-      map (fn (i, entry) => (score entry, i, #1 entry))
+      map (fn (i, entry) => (score entry, i, entry))
         (Lib.enumerate 0 entries)
     fun compare ((s1, i1, _), (s2, i2, _)) =
       case Int.compare (s2, s1) of EQUAL => Int.compare (i1, i2) | ord => ord
     val ordered = Listsort.sort compare scored
   in
-    (map #3 ordered, conclusion)
+    map #3 ordered
   end
 
 (* A conditional is opaque to the decomposition: until the condition is
@@ -931,7 +961,8 @@ fun complementary_implications_tac_with work config cache ctxt
 type search_branch =
   {splits : int, augmentations : int, processed : Termtab.set}
 
-fun split_on_demand_with work function config split_tac =
+fun split_on_demand_with work function config
+                         {tac = split_tac, has_direct, mentions_split} =
   let
     val limit = #split_limit config
     val _ = normalization work
@@ -972,31 +1003,53 @@ fun split_on_demand_with work function config split_tac =
       case refutation_with work config goal of
           SOME tactic => tactic goal ctxt
         | NONE => branch hint spent goal ctxt
-    and branch hint (spent as {splits, augmentations, processed}) goal ctxt =
+    and branch hint (spent as {splits, augmentations, processed})
+               (goal as (assumptions, conclusion)) ctxt =
       let
-        val ordered_goal = connected_split_goal goal
+        val ordered = connected_split_entries assumptions
+        val ordered_goal = (map #1 ordered, conclusion)
       in
         case Lib.total (disj_elim_tac_with work config) ordered_goal of
             SOME split => expand node hint spent split ctxt
           | NONE =>
-              (case (candidate work;
-                     Lib.total
-                       (fn split_goal => split_tac split_goal ctxt))
-                      ordered_goal of
-                   SOME split =>
-                     if splits >= limit then limit_exceeded work function limit
-                     else
-                       let
-                         val continue =
-                           if has_successor_split ctxt split then open_node
-                           else node
-                       in
-                         expand continue hint
-                           {splits = splits + 1,
-                            augmentations = augmentations,
-                            processed = processed} split ctxt
-                       end
-                 | NONE => augment hint spent goal ctxt)
+              let
+                (* Move only the first direct split ahead of earlier buried
+                   candidates, preserving the remaining assumption order. *)
+                fun direct (_, atoms) = List.exists (has_direct work) atoms
+                fun take_direct _ [] = NONE
+                  | take_direct before_entry (entry :: rest) =
+                      if direct entry then
+                        SOME (entry, List.revAppend (before_entry, rest))
+                      else take_direct (entry :: before_entry) rest
+                fun prioritize _ [] = ordered
+                  | prioritize prefix (entry :: rest) =
+                      if direct entry then ordered
+                      else if mentions_split work (#1 entry) then
+                        (case take_direct [] rest of
+                             SOME (first, tail) =>
+                               List.revAppend (prefix, first :: entry :: tail)
+                           | NONE => ordered)
+                      else prioritize (entry :: prefix) rest
+                val priority_goal = (map #1 (prioritize [] ordered), conclusion)
+              in
+                case (candidate work;
+                      Lib.total (fn split_goal => split_tac split_goal ctxt))
+                       priority_goal of
+                    SOME split =>
+                      if splits >= limit then limit_exceeded work function limit
+                      else
+                        let
+                          val continue =
+                            if has_successor_split ctxt split then open_node
+                            else node
+                        in
+                          expand continue hint
+                            {splits = splits + 1,
+                             augmentations = augmentations,
+                             processed = processed} split ctxt
+                        end
+                  | NONE => augment hint spent goal ctxt
+              end
       end
     and augment hint {splits, augmentations, processed}
                 (goal as (assumptions, _)) ctxt =
@@ -1054,7 +1107,7 @@ fun cfg_linarith_tac_with make_work function config arguments =
   let
     val (argument_facts, argument_splits) =
       full_arguments function arguments
-    val split_tac = split_tactic argument_splits
+    val split = splitter argument_splits
   in
     fn goal => fn ctxt =>
       let val work = make_work (traceUtil.level_of linarithData.tracer ctxt)
@@ -1065,7 +1118,7 @@ fun cfg_linarith_tac_with make_work function config arguments =
             (linarithData.arith_facts_of ctxt @ argument_facts),
           let
             val search =
-              split_on_demand_with work function config (split_tac ctxt)
+              split_on_demand_with work function config (split ctxt)
           in
             fn inner as (_, conclusion) =>
               full_search work search conclusion inner
@@ -1103,7 +1156,7 @@ fun forward_search_with work ctxt conclusion =
     val _ = normalization work
     val search =
       split_on_demand_with work forward_search_name
-        linarithData.default_config (cached_split_tac ctxt)
+        linarithData.default_config (cached_splitter ctxt)
   in
     full_search work search conclusion
   end
