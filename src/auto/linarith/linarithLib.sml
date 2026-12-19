@@ -1390,8 +1390,14 @@ fun context_fact theorem =
      linarithDecomp.is_relevant conclusion)
   end
 
-(* The reducer's context: in addition, nothing stated over free
-   variables without hypotheses. *)
+(* The reducer's context is narrower: the context facts the procedure
+   decomposes, and of those with free variables only the ones with
+   hypotheses -- the premises, Isabelle's reading.  The reducer is
+   offered every boolean subterm of a simplification, so a lemma the
+   simplifier was given over free variables, |- x <= x * x, would
+   decide the terms that spell its statement, which is the rewriter's
+   work.  The solver also searches such an instance: it only answers
+   side conditions. *)
 fun admissible theorem =
   let
     val conclusion = Thm.concl theorem

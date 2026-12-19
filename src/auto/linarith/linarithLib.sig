@@ -39,6 +39,13 @@ sig
   (* Name of the solver linarith_solver and its variants carry. *)
   val linarith_solver_name : string
   val CACHED_LINARITH : thm list -> conv
+  (* The reducer (of LINARITH_ss and its variants) decides from fewer
+     context theorems than linarith_solver searches: the arithmetic
+     literals among them, and of those with free variables only the
+     ones with hypotheses, so not the instance |- 0 < FACT n.  It is
+     offered every boolean subterm, and a lemma given to the simplifier
+     over free variables would decide the terms that spell its own
+     statement. *)
   val LINARITH_REDUCER : Traverse.reducer
   val LINARITH_ss : simpLib.ssfrag
   val LINARITH_ss_with : thm list -> simpLib.ssfrag
