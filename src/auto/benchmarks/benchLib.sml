@@ -2271,10 +2271,12 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
    ambient rows of the invocation's scope installed ([scope_split]).  A
    recipe cannot change what it would contain: it is derived from the
    goal and the ambient declarations, and compiling a recipe reads both
-   without touching either. *)
+   without touching either.  The preparations are listed in the order
+   the recipe's invocations are met left to right, which is the order
+   [compile_recipe] takes them in. *)
 type prepared_invocation =
-  {arguments : method_arg list, rewrites : thm list,
-   handed : (origin * method_arg) list, simpset : simpLib.simpset}
+  {rewrites : thm list, handed : (origin * method_arg) list,
+   simpset : simpLib.simpset}
 
 fun prepared_invocations simpset_for entry recipe =
   let
@@ -2283,7 +2285,7 @@ fun prepared_invocations simpset_for entry recipe =
             val (rewrites, handed) =
               scope_split entry tactic_id (recipe_args entry args)
           in
-            {arguments = args, rewrites = rewrites, handed = handed,
+            {rewrites = rewrites, handed = handed,
              simpset = simpset_for rewrites} :: tail
           end
       | collect (Then (left, right)) tail = collect left (collect right tail)
@@ -2295,34 +2297,39 @@ fun prepared_invocations simpset_for entry recipe =
   end
 
 fun compile_recipe (prepared : prepared_invocation list) entry recipe =
-  case recipe of
-      Invoke (tactic_id, args) =>
-        let
-          val {rewrites, handed, simpset, ...} =
-            valOf
-              (List.find
-                 (fn ({arguments, ...} : prepared_invocation) =>
-                    Portable.pointer_eq (arguments, args))
-                 prepared)
-        in
-          tactic_for (with_normalised_subjects simpset (map #2 handed))
-            (#goal entry) tactic_id handed (map #2 handed)
-            (not (null rewrites)) (#excl entry)
-        end
-    | Then (left, right) =>
-        Tactical.THEN1
-          (compile_recipe prepared entry left,
-           compile_recipe prepared entry right)
-    | AllGoals (left, right) =>
-        Tactical.THEN
-          (compile_recipe prepared entry left,
-           compile_recipe prepared entry right)
-    (* Isabelle's [+] applies its method once and then repeats it, so a
-       recipe that never applies fails rather than passing the goal on. *)
-    | Repeat inner =>
-        let val step = compile_recipe prepared entry inner
-        in Tactical.THEN (step, Tactical.REPEAT step)
-        end
+  let
+    fun compile (Invoke (tactic_id, _))
+                (({rewrites, handed, simpset} : prepared_invocation) :: rest) =
+          (tactic_for (with_normalised_subjects simpset (map #2 handed))
+             (#goal entry) tactic_id handed (map #2 handed)
+             (not (null rewrites)) (#excl entry),
+           rest)
+      | compile (Invoke _) [] =
+          raise ERR "compile_recipe" "an invocation was not prepared"
+      | compile (Then (left, right)) prepared =
+          let
+            val (first, rest) = compile left prepared
+            val (second, rest) = compile right rest
+          in
+            (Tactical.THEN1 (first, second), rest)
+          end
+      | compile (AllGoals (left, right)) prepared =
+          let
+            val (first, rest) = compile left prepared
+            val (second, rest) = compile right rest
+          in
+            (Tactical.THEN (first, second), rest)
+          end
+      (* Isabelle's [+] applies its method once and then repeats it, so
+         a recipe that never applies fails rather than passing the goal
+         on. *)
+      | compile (Repeat inner) prepared =
+          let val (step, rest) = compile inner prepared
+          in (Tactical.THEN (step, Tactical.REPEAT step), rest)
+          end
+  in
+    #1 (compile recipe prepared)
+  end
 
 (* Compare the declarations that would survive deletion. This check
    needs their names and statements, so the rule indexes can stay shared. *)

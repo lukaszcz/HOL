@@ -1803,6 +1803,27 @@ val _ =
             end)
          [benchLib.Simp, benchLib.Auto, benchLib.Force])
 
+(* Each invocation of a recipe runs with what was prepared for it, even
+   where two invocations share their argument list: [safe] is handed an
+   [iff] row's claset half, and [simp] after it the equivalence in its
+   simpset. *)
+val _ =
+  check
+    ("invocations sharing an argument list run with their own preparation",
+     fn () =>
+       let
+         val row = {name = "unit_ambient_even_add",
+                    theorem = arithmeticTheory.EVEN_ADD}
+         val arguments = [benchLib.Ambient (benchLib.IffAdd row)]
+       in
+         recipe_solves
+           (benchLib.AllGoals
+              (benchLib.Invoke (benchLib.Safe, arguments),
+               benchLib.Invoke (benchLib.Simp, arguments)))
+           ``!(bench_m : num).
+               T ==> bench_f (EVEN (bench_m + bench_m)) = (bench_f T : num)``
+       end)
+
 (* What is ambient is the context [benchRecipe.to_recipe] adds, not a
    theorem that happens to be a row: a method citing a row out of the
    goal's scope -- or the rule the row states -- supplies it, so
