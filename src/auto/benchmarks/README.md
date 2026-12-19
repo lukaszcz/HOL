@@ -54,14 +54,15 @@ cannot be handed a fact its source proof did not name.
   as `iff`, a rewrite to true and a safe introduction headed by the
   goal's own `le`.  An `AbelianMonoid` premise is not fixed: the
   translation states it in a conjunction with `g.carrier = UNIV`
-  (`set_L994_image_add_0`), and only the inclusion is carried for it.  Every simp knows the sort, by its
-  form (`benchLib.sort_rewrites`): one that reads the goal's
-  assumptions reads it there, and nothing rewrites it; one that reads
-  none of them takes it as a rewrite (presburger's, and blast's pass
-  and the normaliser of its facts); and the `FULL_SIMP_TAC` pass of
-  `auto` and `force`, which simplifies each assumption against a
-  rewrite list built again for each, runs beside it, since a sort has
-  nothing to simplify, and takes it as a rewrite.  Every such fact of
+  (`set_L994_image_add_0`), and only the inclusion is carried for
+  it.  Every simp knows the sort, by its form
+  (`benchLib.sort_rewrites`): one that reads the goal's assumptions
+  reads it there, and nothing rewrites it; one that reads none of them
+  takes it as a rewrite (presburger's, and blast's pass and the
+  normaliser of its facts); and the `FULL_SIMP_TAC` pass of `auto` and
+  `force`, which simplifies each assumption against a rewrite list
+  built again for each, runs beside it, since a sort has nothing to
+  simplify, and takes it as a rewrite.  Every such fact of
   the classes the premises render is carried; `benchAmbient.sml` lists
   those left out and why.  The kind was approved by the owner on
   2026-12-18 ("Ambient class facts"); declaring the facts at the sort
