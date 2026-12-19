@@ -966,7 +966,7 @@ fun split_on_demand_with work function config split_tac =
            SOME split => expand node hint spent split ctxt
          | NONE =>
              (normalization work;
-              Tactical.THEN (flatten, branch hint spent) goal ctxt))
+              Tactical.THEN (flatten, decide hint spent) goal ctxt))
     and decide hint spent goal ctxt =
       case refutation_with work config goal of
           SOME tactic => tactic goal ctxt
