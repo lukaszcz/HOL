@@ -3940,6 +3940,93 @@ val _ = block (fn () =>
       then testutils.OK () else die (Feedback.message_of e)
   end)
 
+(* A split preserves the compound pivot as one clause literal. *)
+val _ = block (fn () =>
+  let
+    fun replay goal steps =
+      CPC_ProofParser.with_cpc_checked_post_scope (fn () =>
+        let
+          val (translation, _) = CVC.goal_to_SmtLib_translation ([], goal)
+          val dicts = SmtLib.parser_dicts_for_solver_translation
+            "cvc5" translation
+          val proof = Portable.bracket
+            (fn () => TextIO.openString ("(" ^ steps ^ ")"))
+            TextIO.closeIn
+            (CPC_ProofParser.with_cpc_fp_private_source_terms [goal]
+              (CPC_ProofParser.parse_stream_with_version dicts "1.3.4"))
+          val contradiction = CPC_ProofReplay.check_proof_with_definitions
+            (SmtLib.translation_definitions translation) ([], goal, proof)
+        in Thm.CCONTR goal contradiction end) ()
+    val atom = ``p \/ ~p``
+    val assumed = "(assume @p1 (not (or v0 (not v0))))"
+    val contra = "(step @p3 false :rule contra :premises (@p2 @p1))"
+    fun check (label, goal, steps) =
+      let
+        val _ = testutils.tprint ("CPC split: " ^ label)
+        val theorem = replay goal steps
+        val _ = check_oracle_tags label theorem
+      in
+        if Term.aconv goal (Thm.concl theorem) andalso null (Thm.hyp theorem)
+        then testutils.OK () else die "unexpected split theorem"
+      end
+    fun atomic step = assumed ^ step ^ contra
+    val _ = check ("declared conclusion", atom, atomic
+      "(step @p2 (or v0 (not v0)) :rule split :args (v0))")
+    val _ = check ("omitted conclusion", atom, atomic
+      "(step @p2 :rule split :args (v0))")
+    val compound = ``~(a \/ b) ==> ~(a \/ b)``
+    val _ = Profile.reset_all ()
+    val _ = check ("compound occurrence", compound,
+      "(assume @a0 (not (=> (not (or v0 v1)) (not (or v0 v1)))))" ^
+      "(step @u1 (not (or v0 v1)) :rule not_implies_elim1 :premises (@a0))" ^
+      "(step @u2 (not (not (or v0 v1))) :rule not_implies_elim2 " ^
+        ":premises (@a0))" ^
+      "(step @s :rule split :args ((or v0 v1)))" ^
+      "(step @r :rule resolution :premises (@s @u1) :args (true (or v0 v1)))" ^
+      "(step @c false :rule contra :premises (@r @u2))")
+    val profile = Profile.results ()
+    val _ = case List.find
+      (fn (name, _) => name = "CPC(rung:resolution/occurrences)") profile of
+        SOME (_, {n = 1, ...}) => ()
+      | _ => die "split did not feed occurrence resolution"
+    val _ = if List.exists (String.isPrefix "CPC(occurrence-decline:" o #1)
+        profile then die "compound split occurrence resolution declined"
+      else ()
+    fun reject (label, goal, steps, expected) =
+      let
+        val _ = testutils.tprint ("CPC split rejects: " ^ label)
+        val _ = (ignore (replay goal steps); die "accepted malformed split")
+          handle Feedback.HOL_ERR e =>
+            if String.isSubstring expected (Feedback.message_of e) then ()
+            else die (Feedback.message_of e)
+      in testutils.OK () end
+    val shape_error = "split expects no premises and one Boolean argument"
+    val conclusion_error = "CPC rule split produced a conclusion different"
+    val compound_atom = ``(a \/ b) \/ ~(a \/ b)``
+    val _ = List.app reject [
+      ("zero arguments", atom,
+       atomic "(step @p2 :rule split :args ())", shape_error),
+      ("two arguments", atom,
+       atomic "(step @p2 :rule split :args (v0 v0))", shape_error),
+      ("premise", atom,
+       atomic "(step @p2 :rule split :args (v0) :premises (@p1))",
+       shape_error),
+      ("integer argument", ``(i:int) = i``,
+       "(assume @p1 (not (= v0 v0)))" ^
+       "(step @p2 :rule split :args (v0))" ^ contra, shape_error),
+      ("swapped conclusion", atom,
+       atomic "(step @p2 (or (not v0) v0) :rule split :args (v0))",
+       conclusion_error),
+      ("flattened conclusion", compound_atom,
+       "(assume @p1 (not (or (or v0 v1) (not (or v0 v1)))))" ^
+       "(step @p2 (or v0 v1 (not (or v0 v1))) :rule split " ^
+         ":args ((or v0 v1)))" ^ contra, conclusion_error)]
+  in
+    if CVC.is_configured () then
+      thm_CVCp_all ``a <= 5 ==> a * b <= 5 * (b:num)``
+    else ()
+  end)
+
 val () =
   case List.rev (!failures) of
     [] => print "\n done, all tests successful.\n"

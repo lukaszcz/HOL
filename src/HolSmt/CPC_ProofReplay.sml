@@ -23559,6 +23559,17 @@ local
                            "reordering lacks one recorded target" theorem end
                end
            | HExistsElim => opaque ( replay_rare_rewrite "exists-elim" args)
+           | HSplit =>
+               (case (prems, args) of
+                  ([], [p]) =>
+                    if Term.type_of p = Type.bool then
+                      clause_result "CPC split has explicit occurrences"
+                        (SmtClause.from_literals [p, boolSyntax.mk_neg p]
+                          (Thm.SPEC p boolTheory.EXCLUDED_MIDDLE))
+                    else raise ERR "replay_split"
+                      "split expects no premises and one Boolean argument"
+                | _ => raise ERR "replay_split"
+                    "split expects no premises and one Boolean argument")
            | HCnf =>
                let val (theorem, literals) =
                  replay_cnf_with_literals (#name rule) args
