@@ -78,21 +78,16 @@ val list_set_of_a_map =
      ^ "set_map missing, 2026-12-17)")
     ["list_L8673_these_set_code"]
 
-(* src/HOL/List.thy:6138 @ f7e02b7e.  The recipe runs a live search
-   with both of the method's citations in front of it, leaves no
-   residual, and spends the budget.  The two spellings of Isabelle's
-   one [inj_on] -- [source_inj_on] at this goal, [INJ _ _ UNIV] at the
-   cited [source_map_inj_on] -- are not the cause: restating the goal
-   leaves it where it was, and restating the fact costs
-   [list_L1193_inj_on_map_eq_map] and [list_L1213_inj_on_mapI], whose
-   hypotheses are written the way the ambient INJ unfolding reads. *)
+(* src/HOL/List.thy:6138 @ f7e02b7e.  Since 2026-12-19 the cited
+   [sorted_distinct_set_unique] carries its linorder premise, which the
+   goal's sort discharges, and [map_inj_on] resolves at both of the
+   corpus's spellings of [inj_on]. *)
 val over_budget_with_no_residual =
-  classified "over budget with no residual"
+  classified_on "2026-12-19" "over budget with no residual"
     ("the recipe runs a live search with both of the method's "
-     ^ "citations in front of it -- expansions=256, no residual -- "
-     ^ "and spends the budget; the two spellings of the cited "
-     ^ "injectivity premise are not the cause, since restating either "
-     ^ "one as the other leaves the goal unclosed")
+     ^ "citations in front of it, as Isabelle states them, and spends "
+     ^ "the normalisation budget after some 6,600 rule applications "
+     ^ "without leaving a residual (LimitReached Normalization)")
     ["list_L6138_map_sorted_distinct_set_unique"]
 
 (* src/HOL/List.thy:6761 @ f7e02b7e. *)

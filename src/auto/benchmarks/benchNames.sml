@@ -494,8 +494,13 @@ val table : (string * (unit -> resolution)) list =
    translated "source_hd_append"),
   ("tl_append",
    translated "source_tl_append"),
+  (* The corpus spells Isabelle's one [inj_on] two ways, as
+     [INJ _ _ UNIV] and as [source_inj_on], so the citation resolves to
+     the lemma at both, as [refl_on_def] does. *)
   ("map_inj_on",
-   translated "source_map_inj_on"),
+   bundle
+     [translated "source_map_inj_on",
+      translated "source_map_inj_on_source_inj_on"]),
   ("map_injective",
    translated "source_map_injective"),
   ("inj_mapD",

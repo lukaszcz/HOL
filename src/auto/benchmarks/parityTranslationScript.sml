@@ -379,10 +379,11 @@ Proof
             sortingTheory.SORTED_ALL_DISTINCT_LIST_TO_SET_EQ]
 QED
 
+(* src/HOL/List.thy:6123 @ f7e02b7e [sorted_distinct_set_unique], stated
+   in linorder (:6015). *)
 Theorem source_sorted_all_distinct_unique:
   !le : 'a -> 'a -> bool.
-    relation$transitive le ==>
-    relation$antisymmetric le ==>
+    relation$WeakLinearOrder le ==>
     !xs ys.
       source_sorted le xs ==>
       ALL_DISTINCT xs ==>
@@ -391,7 +392,8 @@ Theorem source_sorted_all_distinct_unique:
       LIST_TO_SET xs = LIST_TO_SET ys ==>
       xs = ys
 Proof
-  metis_tac[source_sorted_bridge,
+  metis_tac[source_sorted_bridge, source_weak_linear_transitive,
+            source_weak_linear_antisymmetric,
             sortingTheory.SORTED_ALL_DISTINCT_LIST_TO_SET_EQ]
 QED
 
@@ -407,7 +409,8 @@ Theorem source_sorted_all_distinct_unique_exists:
     LIST_TO_SET xs = LIST_TO_SET ys ==>
     xs = ys
 Proof
-  metis_tac[source_sorted_all_distinct_unique]
+  metis_tac[source_sorted_bridge,
+            sortingTheory.SORTED_ALL_DISTINCT_LIST_TO_SET_EQ]
 QED
 
 (* Isabelle/HOL src/HOL/List.thy:6222-6400.  The source insertion
@@ -1733,7 +1736,7 @@ Proof
       >> qexists_tac `function`
       >> simp[]
       >> fs[pred_setTheory.INJ_DEF, source_inj_on_def])
-  >> irule source_sorted_all_distinct_unique
+  >> irule source_sorted_all_distinct_unique_exists
   >> simp[listTheory.LIST_TO_SET_MAP]
   >> qexists_tac `le`
   >> simp[]
@@ -9320,6 +9323,19 @@ Theorem source_map_inj_on:
     xs = ys
 Proof
   metis_tac[listTheory.INJ_MAP_EQ]
+QED
+
+(* The same at the translation's other spelling of [inj_on]. *)
+Theorem source_map_inj_on_source_inj_on:
+  !function xs ys.
+    MAP function xs = MAP function ys ==>
+    source_inj_on function (LIST_TO_SET xs UNION LIST_TO_SET ys) ==>
+    xs = ys
+Proof
+  rpt strip_tac
+  >> irule source_map_inj_on
+  >> fs[pred_setTheory.INJ_DEF, source_inj_on_def]
+  >> metis_tac[]
 QED
 
 Theorem source_map_injective:
