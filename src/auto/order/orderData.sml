@@ -88,13 +88,19 @@ val order_names =
     (#Name o dest_thy_const o rator o lhs o snd o strip_forall o concl)
     order_definitions
 
+(* Opening an abstraction rebuilds its body, so a walk by dest_term costs
+   the square of the nesting depth.  The fold reads the term as it is
+   stored. *)
 fun names_order names tm =
-  case dest_term tm of
-      COMB (rator, rand) =>
-        names_order names rator orelse names_order names rand
-    | LAMB (_, body) => names_order names body
-    | CONST {Thy = "relation", Name, ...} => Lib.mem Name names
-    | _ => false
+  raw_fold
+    {atom = fn _ => fn atom =>
+       is_const atom andalso
+       (case dest_thy_const atom of
+            {Thy = "relation", Name, ...} => Lib.mem Name names
+          | _ => false),
+     bv = fn _ => fn _ => false,
+     comb = fn _ => fn left => fn right => left orelse right,
+     abs = fn _ => fn _ => fn body => body} 0 tm
 
 val expand_order_axioms = PURE_REWRITE_RULE order_definitions
 

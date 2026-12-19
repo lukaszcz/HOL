@@ -1264,6 +1264,28 @@ val _ =
          cost [citation] = cost []
        end)
 
+(* A term is read as it is stored: opening each abstraction would cost
+   the square of the nesting depth. *)
+val _ =
+  check
+    ("ORDER_ss reads a deeply nested fact in linear time",
+     fn () =>
+       let
+         val {addcontext, initial, ...} = Traverse.dest_reducer ORDER_REDUCER
+         val nested =
+           Term.list_mk_abs
+             (List.tabulate
+                (20000,
+                 fn i => Term.mk_var ("v" ^ Int.toString i, Type.bool)),
+              boolSyntax.T)
+         val fact = Thm.REFL nested
+         val timer = Timer.startCPUTimer ()
+         val _ = addcontext (initial, [fact])
+         val {usr, ...} = Timer.checkCPUTimer timer
+       in
+         Time.< (usr, Time.fromMilliseconds 250)
+       end)
+
 (* An order read off an assumption is fixed by it: an atom about another
    relation cannot be one of its literals, whatever the types allow. *)
 val _ =
