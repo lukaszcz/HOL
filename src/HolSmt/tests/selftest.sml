@@ -3917,7 +3917,7 @@ val _ = block (fn () =>
     val _ = testutils.tprint "Replaying regrouped implication premises"
     val input = ``!x:bool. P x ==> Q x ==> R x``
     val echo = ``!x:bool. P x /\ Q x ==> R x``
-    fun replay assumption =
+    fun replay assumption echo =
       let
         val proof = empty_proof "4.13.0"
         val root = UNIT_RESOLUTION
@@ -3927,12 +3927,21 @@ val _ = block (fn () =>
         Z3_ProofReplay.check_proof
           ([assumption], echo, update_proof_steps proof steps)
       end
-    val th = replay input
-    val _ = check_oracle_tags "regrouped implication" th
-    val _ = if List.exists (Term.aconv input) (Thm.hyp th) then ()
-            else die "lost original hypothesis"
+    fun check (input, echo) =
+      let
+        val th = replay input echo
+          handle Feedback.HOL_ERR e => die (Feedback.message_of e)
+        val _ = check_oracle_tags "regrouped implication" th
+      in
+        if List.exists (Term.aconv input) (Thm.hyp th) then ()
+        else die "lost original hypothesis"
+      end
+    val _ = List.app check
+      [(input, echo),
+       (``!x:bool. P x ==> Q x ==> R x ==> conclusion x``,
+        ``!x:bool. P x /\ (Q x /\ R x) ==> conclusion x``)]
   in
-    (ignore (replay ``!x:bool. P x \/ Q x ==> R x``);
+    (ignore (replay ``!x:bool. P x \/ Q x ==> R x`` echo);
      die "accepted wrong premise")
     handle Feedback.HOL_ERR e =>
       if String.isSubstring "HOLSMT_TRANSLATION_ASSERTED_MEMBERSHIP"
