@@ -109,7 +109,9 @@ val _ =
             (benchLib.Invoke (benchLib.Simp, [])) solved_goal))
 
 (* On the fake clock, simpset preparation alone exceeds the budget.
-   The real tactic runs with the normal timeout and reports one tick. *)
+   The real tactic runs with the normal timeout and reports one tick;
+   the preparation is reported apart, from the reading before it to
+   the clock's start. *)
 val _ =
   check
     ("the time reported for a goal is not the time spent preparing it",
@@ -123,7 +125,7 @@ val _ =
          fun prepare build =
            let val simpset = build ()
            in clock := Time.+ (!clock, Time.fromSeconds 10); simpset end
-         val outcome =
+         val {outcome, preparation} =
            benchLib.run_goal_with_timing {now = now, prepare = prepare}
              (Time.fromSeconds 5)
              (benchLib.Invoke (benchLib.Simp, [])) solved_goal
@@ -131,7 +133,8 @@ val _ =
          case outcome of
              benchLib.SOLVED reported =>
                Time.compare (reported, tick) = EQUAL andalso
-               Time.compare (!clock, Time.fromSeconds 12) = EQUAL
+               Time.compare (preparation, Time.fromSeconds 11) = EQUAL andalso
+               Time.compare (!clock, Time.fromSeconds 13) = EQUAL
            | _ => false
        end)
 

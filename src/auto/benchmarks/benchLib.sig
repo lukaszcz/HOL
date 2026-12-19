@@ -116,6 +116,10 @@ sig
        solve at 28 seconds is not parity with a method that returns in
        milliseconds, and the outcome alone cannot tell them apart. *)
     work : (string * searchWork.work) list,
+    (* What preparing each goal that ran took, before its clock started:
+       its context's simpset with the goal filtered out, and each
+       invocation's scope ([run_goal_with_timing]). *)
+    preparation : (string * Time.time) list,
     battery : (string * tactic_id * outcome) list
   }
 
@@ -243,11 +247,13 @@ sig
   val within_budget : Time.time -> (unit -> 'a) -> 'a option
   val run_goal : Time.time -> method_recipe -> corpus_goal -> outcome
   (* Uses the same execution and timeout path as run_goal with a
-     supplied clock and wrapper around simpset preparation. *)
+     supplied clock and wrapper around simpset preparation, and also
+     reports what the preparation before the clock took. *)
   val run_goal_with_timing :
     {now : unit -> Time.time,
      prepare : (unit -> simpLib.simpset) -> simpLib.simpset} ->
-    Time.time -> method_recipe -> corpus_goal -> outcome
+    Time.time -> method_recipe -> corpus_goal ->
+    {outcome : outcome, preparation : Time.time}
 
   val assert_accounting : {
     family : string,

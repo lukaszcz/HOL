@@ -89,6 +89,7 @@ type shortfall = {
 type family_result = {
   gated : (string * outcome) list,
   work : (string * searchWork.work) list,
+  preparation : (string * Time.time) list,
   battery : (string * tactic_id * outcome) list
 }
 
@@ -2557,6 +2558,7 @@ fun run_goal_with_timing {now, prepare} budget recipe
   let
     val ctxt = Context.snapshot ()
     val invocations = ref []
+    val preparing = now ()
     fun build () =
       let
         val base = clean_simpset ctxt (#goal entry)
@@ -2604,12 +2606,16 @@ fun run_goal_with_timing {now, prepare} budget recipe
                   Feedback.exn_to_string exn)
     val elapsed = Time.- (now (), started)
   in
-    if !timed_out orelse not (Time.< (elapsed, budget)) then TIMEOUT
-    else if solved then SOLVED elapsed
-    else FAILED (!residual)
+    {outcome =
+       if !timed_out orelse not (Time.< (elapsed, budget)) then TIMEOUT
+       else if solved then SOLVED elapsed
+       else FAILED (!residual),
+     preparation = Time.- (started, preparing)}
   end
   handle Portable.Interrupt => raise Portable.Interrupt
-       | exn => FAILED (Feedback.exn_to_string exn)
+       | exn =>
+           {outcome = FAILED (Feedback.exn_to_string exn),
+            preparation = Time.zeroTime}
 
 fun uses_simpset Safe = false
   | uses_simpset Clarify = false
@@ -2619,7 +2625,7 @@ fun uses_simpset Safe = false
   | uses_simpset Presburger = false
   | uses_simpset _ = true
 
-fun run_goal budget recipe =
+fun run_goal_measured budget recipe =
   let
     val prepare =
       if recipe_uses uses_simpset recipe then fn build => build ()
@@ -2627,6 +2633,9 @@ fun run_goal budget recipe =
   in
     run_goal_with_timing {now = Time.now, prepare = prepare} budget recipe
   end
+
+fun run_goal budget recipe goal =
+  #outcome (run_goal_measured budget recipe goal)
 
 fun id_set ids = HOLset.fromList String.compare ids
 
@@ -2834,9 +2843,9 @@ fun run_family {family, goals, shortfalls, budget, battery, level} =
         val diagnostic_timer =
           if diagnostics_enabled () then SOME (Timer.startRealTimer ())
           else NONE
-        val (result, work) =
+        val ({outcome = result, preparation}, work) =
           searchWork.measure
-            (fn () => run_goal budget (#recipe goal) goal)
+            (fn () => run_goal_measured budget (#recipe goal) goal)
         val _ =
           case diagnostic_timer of
               NONE => ()
@@ -2891,7 +2900,7 @@ fun run_family {family, goals, shortfalls, budget, battery, level} =
           else
             ()
       in
-        (#id goal, result, work)
+        (#id goal, result, work, SOME preparation)
       end
     (* A restatement measures no automation, so it is not run: its
        record, which says why, stands in for the outcome. *)
@@ -2904,11 +2913,16 @@ fun run_family {family, goals, shortfalls, budget, battery, level} =
     fun is_restated goal = HOLset.member (restated, #id goal)
     fun measure goal =
       if is_restated goal then
-        (#id goal, FAILED "a restatement, not run", searchWork.zero)
+        (#id goal, FAILED "a restatement, not run", searchWork.zero, NONE)
       else run_gated goal
     val measured = map measure selected_goals
-    val gated = map (fn (id, result, _) => (id, result)) measured
-    val work_done = map (fn (id, _, work) => (id, work)) measured
+    val gated = map (fn (id, result, _, _) => (id, result)) measured
+    val work_done = map (fn (id, _, work, _) => (id, work)) measured
+    val preparation =
+      List.mapPartial
+        (fn (id, _, _, prepared) =>
+          Option.map (fn time => (id, time)) prepared)
+        measured
     val _ =
       assert_validated_accounting
         {family = family, goals = selected_goals,
@@ -2955,7 +2969,8 @@ fun run_family {family, goals, shortfalls, budget, battery, level} =
                    battery))
             (List.filter (not o is_restated) selected_goals))
   in
-    {gated = gated, work = work_done, battery = battery_results}
+    {gated = gated, work = work_done, preparation = preparation,
+     battery = battery_results}
   end
 
 (* A corpus family is measured under whatever restriction the run asked

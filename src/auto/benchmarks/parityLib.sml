@@ -48,6 +48,7 @@ type measured_family = {
   shortfalls : benchLib.shortfall list,
   gated : (string * benchLib.outcome) list,
   work : (string * searchWork.work) list,
+  preparation : (string * Time.time) list,
   battery : (string * benchLib.tactic_id * benchLib.outcome) list
 }
 
@@ -84,7 +85,8 @@ fun measure_family ({name, size, slice, shortfalls, run, ...} : family) =
   in
     {name = name, size = size, slice = slice,
      shortfalls = shortfalls, gated = #gated result,
-     work = #work result, battery = #battery result}
+     work = #work result, preparation = #preparation result,
+     battery = #battery result}
   end
 
 (* Milliseconds each solved goal took.  A goal that overran the budget
@@ -141,14 +143,22 @@ fun assigned_outcomes gated =
     List.foldr index Symtab.empty gated
   end
 
-fun samples ({name, gated, work, battery, ...} : measured_family) =
+fun prepared_milliseconds preparation =
+  Int.fromLarge
+    (Time.toMilliseconds
+       (List.foldl (fn ((_, time), total) => Time.+ (time, total))
+          Time.zeroTime preparation))
+
+fun samples
+      ({name, gated, work, preparation, battery, ...} : measured_family) =
   let val assigned = assigned_outcomes gated
   in
-    ((name, solved_milliseconds gated, solved_work assigned work),
+    ((name, solved_milliseconds gated, solved_work assigned work,
+      prepared_milliseconds preparation),
      (name, battery_counts assigned battery))
   end
 
-fun cost_row (name, times, work) =
+fun cost_row (name, times, work, preparation) =
   let
     fun number value = Int.toString value
   in
@@ -159,7 +169,8 @@ fun cost_row (name, times, work) =
     number (within 10000 1000000000 times) ^ " | " ^
     seconds (largest times) ^ " | " ^
     number (median work) ^ " | " ^
-    number (largest work) ^ " |\n"
+    number (largest work) ^ " | " ^
+    seconds preparation ^ " |\n"
   end
 
 fun primary_row
@@ -348,6 +359,7 @@ fun render () =
     val (costs, observations) = ListPair.unzip (map samples rows)
     val times = List.concat (map #2 costs)
     val work = List.concat (map #3 costs)
+    val preparation = List.foldl op+ 0 (map #4 costs)
     val (auto, blast, aesop) = total_battery observations
     fun number value = Int.toString value
     val executable = number (total_size rows)
@@ -478,13 +490,16 @@ fun render () =
       "summed. Zero search work means the goal was closed by rewriting ",
       "rather than by search. The time is the tactic's alone: deriving ",
       "the goal's invocation-local simpset is the harness reading its ",
-      "own declarations, and it happens before the clock starts. Goals ",
+      "own declarations, and it happens before the clock starts. ",
+      "**Preparation** reports it separately: the seconds every goal ",
+      "that ran, solved or not, spent before its clock, summed. Goals ",
       "that overran the budget are counted as limitations, not here, ",
       "so this distribution is bounded by the budget by ",
       "construction.\n\n",
       "| Family | Solved | < 0.1 s | 0.1-1 s | 1-10 s | > 10 s | ",
-      "Slowest | Median search work | Largest search work |\n",
-      "|---|---:|---:|---:|---:|---:|---:|---:|---:|\n"] @
+      "Slowest | Median search work | Largest search work | ",
+      "Preparation |\n",
+      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"] @
      map cost_row costs @
      ["| **Total** | **", number (length times), "** | **",
       number (within 0 100 times), "** | **",
@@ -493,7 +508,8 @@ fun render () =
       number (within 10000 1000000000 times), "** | **",
       seconds (largest times), "** | **",
       number (median work), "** | **",
-      number (largest work), "** |\n\n",
+      number (largest work), "** | **",
+      seconds preparation, "** |\n\n",
       "## Documented results not solved by the assigned tactic\n\n",
       "- **Accepted scope exclusions** are executable goals deliberately ",
       "outside the supported tactic scope, with a recorded reason.\n",
