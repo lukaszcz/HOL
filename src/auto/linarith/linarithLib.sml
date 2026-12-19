@@ -1040,7 +1040,7 @@ fun unabbrev_assumptions work (goal as (assumptions, _)) ctxt =
        assumptions
   then
     (normalization work;
-     Tactical.THEN (Tactic.RULE_ASSUM_TAC unabbrev_rule,
+     Tactical.THEN (Tactic.RULE_L_ASSUM_TAC (fn th => [unabbrev_rule th]),
                     Tactical.TRY opposite_tac) goal ctxt)
   else Tactical.ALL_TAC goal ctxt
 

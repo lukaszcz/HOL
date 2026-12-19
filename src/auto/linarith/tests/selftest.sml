@@ -2347,6 +2347,20 @@ val _ =
 
 val _ =
   check
+    ("marked hidden complements still match after NNF",
+     fn () =>
+       let
+         val hidden = ``marker$hide (tag:bool) (marker$Abbrev ((a:num) = b+1))``
+       in
+         valid_closes (linarithLib.LINARITH_TAC [])
+           ([hidden], boolSyntax.mk_disj (hidden, ``(a:num)<b``)) andalso
+         valid_closes (linarithLib.LINARITH_TAC [])
+           ([hidden, boolSyntax.mk_conj (boolSyntax.mk_neg hidden,
+                                         ``(c:num)<=d``)], boolSyntax.F)
+       end)
+
+val _ =
+  check
     ("budgeted LINARITH handles abbreviation markers",
      fn () =>
        valid_closes
