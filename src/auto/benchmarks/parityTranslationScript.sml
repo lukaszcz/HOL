@@ -6392,16 +6392,14 @@ Proof
   metis_tac[listTheory.INJ_MAP_EQ]
 QED
 
-(* The same at the translation's other spelling of [inj_on]. *)
-Theorem source_map_inj_on_source_inj_on:
-  !function xs ys.
-    MAP function xs = MAP function ys ==>
-    source_inj_on function (LIST_TO_SET xs UNION LIST_TO_SET ys) ==>
-    xs = ys
+(* The corpus's two spellings of Isabelle's [inj_on]: the generated
+   goals write [INJ _ _ UNIV], the hand-written ones the translated
+   constant. *)
+Theorem source_inj_on_INJ:
+  !function source.
+    source_inj_on function source <=> INJ function source UNIV
 Proof
-  rpt strip_tac
-  >> irule source_map_inj_on
-  >> fs[pred_setTheory.INJ_DEF, source_inj_on_def]
+  rw[source_inj_on_def, pred_setTheory.INJ_DEF]
   >> metis_tac[]
 QED
 

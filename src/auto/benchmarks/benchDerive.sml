@@ -2,7 +2,7 @@ structure benchDerive :> benchDerive =
 struct
 
 val resolver =
-  {theorems = benchNames.theorems,
+  {theorems = benchNames.theorems_at,
    normalised_subject = benchNames.normalised_subject,
    tactic = benchTactics.tactic,
    ambient = benchAmbient.arguments_at}

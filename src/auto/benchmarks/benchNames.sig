@@ -37,6 +37,13 @@ sig
          entry lists its instance at each carrier the translation
          states the class on. *)
       Theorems of benchLib.named_thm list
+    (* One Isabelle lemma about a constant the corpus spells two ways --
+       [inj_on] as [INJ _ _ UNIV] and as [source_inj_on] -- stated once
+       in each spelling.  A goal is given the spelling its own statement
+       uses ([theorems_at]): an alternative whose own constants, those
+       the other alternatives lack, all occur in the goal.  A goal that
+       uses none of them is given every alternative. *)
+    | Spellings of benchLib.named_thm list list
     (* An Isar context fact -- [assms], [that], or a label bound by the
        enclosing lemma's [assumes].  The translated goal already carries
        it as a hypothesis, so it contributes no argument. *)
@@ -61,6 +68,9 @@ sig
      resolution that names no theorem, an exception for an unknown
      citation. *)
   val theorems : string -> benchLib.named_thm list
+  (* The same at a goal: a [Spellings] citation answers with the
+     spelling the goal uses. *)
+  val theorems_at : Term.term -> string -> benchLib.named_thm list
   val names : string list
 
   (* Whether a citation's analogue is installed so that the traversal

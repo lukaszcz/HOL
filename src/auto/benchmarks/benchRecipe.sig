@@ -58,8 +58,10 @@ sig
      Isar context fact, whose content the translated goal already
      carries as a hypothesis -- and holds more than one theorem where
      the Isabelle name abbreviates a fact list, as [option.splits]
-     does.  An unknown citation is the resolver's error to raise, not
-     a silent empty list.
+     does.  It is asked at the citing goal, for a citation whose
+     answer depends on the goal's own spelling of a constant
+     ([benchNames.theorems_at]).  An unknown citation is the resolver's
+     error to raise, not a silent empty list.
 
      [ambient] is the context the source proof had in scope without
      anyone naming it, at the Isabelle line the proof sits on.  It
@@ -67,7 +69,7 @@ sig
      for the whole corpus, cut by mined provenance rather than chosen
      per goal, which is what keeps it from becoming a hint. *)
   type resolver = {
-    theorems : string -> benchLib.named_thm list,
+    theorems : Term.term -> string -> benchLib.named_thm list,
     (* Whether a citation's analogue is installed so that the traversal
        offers it a normalised subject: a property of the rule, answered
        the same way wherever a citation becomes a rewrite -- [simp add:]

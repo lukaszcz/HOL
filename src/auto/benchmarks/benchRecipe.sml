@@ -350,7 +350,7 @@ fun method_heads ({methods, ...} : parsed) = map #name methods
 (* ------------------------------------------------------------------ *)
 
 type resolver = {
-  theorems : string -> benchLib.named_thm list,
+  theorems : term -> string -> benchLib.named_thm list,
   normalised_subject : string -> bool,
   tactic : string -> benchLib.tactic_id,
   ambient : string -> benchLib.method_arg list
@@ -510,7 +510,7 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
              else if instantiating name then
                at_goal_types name goal theorem
              else theorem})
-        (theorems name)
+        (theorems goal name)
     (* [using] premises enter as facts, [unfolding] names as rewrites.
        Neither becomes a DefinitionAdd: that constructor exists only to
        unlock the escape hatch in [permitted_for], and a derived recipe

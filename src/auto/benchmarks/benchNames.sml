@@ -5,6 +5,7 @@ open HolKernel
 
 datatype resolution =
     Theorems of benchLib.named_thm list
+  | Spellings of benchLib.named_thm list list
   | Context
   | Inlined
   | Native
@@ -63,6 +64,23 @@ fun resolved build =
    [less_le] at the type of whatever it rewrites, so [unfolding less_le]
    reads every strict order in the goal, sets and numbers alike. *)
 fun bundle builds () = Theorems (List.concat (map resolved builds))
+
+(* One lemma in each of the corpus's spellings of a constant. *)
+fun spellings builds () = Spellings (map resolved builds)
+
+(* The lemma in the corpus's other spelling of a constant: [equation]
+   states the other spelling equal to the one the lemma uses, and the
+   lemma is rewritten into it. *)
+fun respelled equation build () =
+  let
+    val respell =
+      Rewrite.PURE_REWRITE_RULE
+        (map (Conv.GSYM o #theorem) (resolved equation))
+  in
+    Theorems
+      (map (fn {name, theorem} => {name = name, theorem = respell theorem})
+        (resolved build))
+  end
 
 fun symmetric build () =
   Theorems
@@ -495,12 +513,13 @@ val table : (string * (unit -> resolution)) list =
   ("tl_append",
    translated "source_tl_append"),
   (* The corpus spells Isabelle's one [inj_on] two ways, as
-     [INJ _ _ UNIV] and as [source_inj_on], so the citation resolves to
-     the lemma at both, as [refl_on_def] does. *)
+     [INJ _ _ UNIV] and as [source_inj_on], and a goal is given the
+     lemma in the one it uses. *)
   ("map_inj_on",
-   bundle
+   spellings
      [translated "source_map_inj_on",
-      translated "source_map_inj_on_source_inj_on"]),
+      respelled (translated "source_inj_on_INJ")
+        (translated "source_map_inj_on")]),
   ("map_injective",
    translated "source_map_injective"),
   ("inj_mapD",
@@ -847,10 +866,10 @@ val table : (string * (unit -> resolution)) list =
      (src/HOL/Relation.thy:155), so a [refl] premise is a [refl_on]
      premise and this citation unfolds it.  The translation renders the
      abbreviation as HOL4's own [reflexive], which the translated
-     definition says nothing about, so the citation resolves to both
-     spellings of the one constant it unfolds in Isabelle. *)
+     definition says nothing about, so the citation resolves to the
+     definition in the spelling the goal uses. *)
   ("refl_on_def",
-   bundle
+   spellings
      [translated "source_refl_on_def",
       library "relation" "reflexive_def"]),
   ("remove1_commute", translated "source_remove1_commute"),
@@ -1359,7 +1378,38 @@ fun resolve citation =
 fun theorems citation =
   case resolve citation of
       Theorems found => found
+    | Spellings alternatives => List.concat alternatives
     | _ => []
+
+fun theorems_at goal citation =
+  case resolve citation of
+      Spellings alternatives =>
+        let
+          fun constants alternative =
+            Lib.op_mk_set Term.same_const
+              (List.concat
+                (map (fn ({theorem, ...} : benchLib.named_thm) =>
+                       find_terms is_const (concl theorem))
+                  alternative))
+          val readings = map constants alternatives
+          fun shared constant =
+            List.all (Lib.op_mem Term.same_const constant) readings
+          fun occurs constant =
+            can (find_term (fn term =>
+                  is_const term andalso Term.same_const term constant))
+              goal
+          val used =
+            List.mapPartial
+              (fn (alternative, reading) =>
+                if List.all occurs
+                     (List.filter (not o shared) reading)
+                then SOME alternative
+                else NONE)
+              (ListPair.zip (alternatives, readings))
+        in
+          List.concat (if null used then alternatives else used)
+        end
+    | _ => theorems citation
 
 val names = map #1 table
 

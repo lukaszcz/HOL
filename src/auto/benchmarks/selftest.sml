@@ -2718,6 +2718,53 @@ val _ =
           handle benchRecipe.Unparseable _ => true)
        end)
 
+(* The corpus spells Isabelle's one [inj_on] two ways, and a citation
+   of a lemma about it resolves to the lemma at each.  A goal is given
+   the spelling its own statement uses, read off its form. *)
+val _ =
+  check
+    ("a citation at two spellings gives a goal the spelling it uses",
+     fn () =>
+       let
+         val method = "by (blast dest: map_inj_on)"
+         fun cited goal =
+           List.mapPartial
+             (fn benchLib.DestAdd (_, {name, theorem}) =>
+                   if String.isPrefix "parityTranslation$source_map_inj_on"
+                        name
+                   then SOME (concl theorem)
+                   else NONE
+               | _ => NONE)
+             (benchLib.recipe_arguments
+               (benchDerive.recipe_of "src/HOL/List.thy:1193" goal method))
+         fun mentions name term =
+           can (find_term (fn t => is_const t andalso
+                                   fst (dest_const t) = name)) term
+         val library_spelling =
+           ``INJ (bench_spell_f : 'a -> 'b)
+               (set bench_spell_xs UNION set bench_spell_ys) UNIV ==>
+             (MAP bench_spell_f bench_spell_xs =
+              MAP bench_spell_f bench_spell_ys <=>
+              bench_spell_xs = bench_spell_ys)``
+         val translation_spelling =
+           ``parityTranslation$source_inj_on (bench_spell_f : 'a -> 'b)
+               (set bench_spell_xs UNION set bench_spell_ys) ==>
+             (MAP bench_spell_f bench_spell_xs =
+              MAP bench_spell_f bench_spell_ys <=>
+              bench_spell_xs = bench_spell_ys)``
+       in
+         (case cited library_spelling of
+              [statement] =>
+                mentions "INJ" statement andalso
+                not (mentions "source_inj_on" statement)
+            | _ => false) andalso
+         (case cited translation_spelling of
+              [statement] =>
+                mentions "source_inj_on" statement andalso
+                not (mentions "INJ" statement)
+            | _ => false)
+       end)
+
 (* [simp del:] edits the simpset and nothing else.  An ambient [iff]
    row is a simp rule and a set of claset rules at once, so the deletion
    leaves its claset half; a classical row it does not touch. *)
@@ -2731,8 +2778,8 @@ val _ =
          val intro =
            {name = "bench_intro", theorem = pred_setTheory.IN_INSERT}
          val resolver : benchRecipe.resolver =
-           {theorems = fn "bench_iff" => [iff]
-                        | name => raise Fail name,
+           {theorems = fn _ => fn "bench_iff" => [iff]
+                                 | name => raise Fail name,
             normalised_subject = K false,
             tactic = benchTactics.tactic,
             ambient =
