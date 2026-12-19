@@ -2761,6 +2761,48 @@ val _ =
             | _ => false)
        end)
 
+fun opaque_subtraction_pair i =
+  let
+    val z = Term.mk_var ("z" ^ Int.toString i, numSyntax.num)
+    val x = Term.mk_var ("x" ^ Int.toString i, numSyntax.num)
+    val atom = Term.mk_comb
+      (``f:num->num``, numSyntax.mk_minus (``a:num``, x))
+  in
+    [boolSyntax.mk_eq (z, atom),
+     numSyntax.mk_leq (``1:num``, numSyntax.mk_plus (z, atom))]
+  end
+
+val _ =
+  check
+    ("direct subtraction splits precede higher-frequency opaque atoms",
+     fn () =>
+       let
+         val noise = List.concat (List.tabulate (10, opaque_subtraction_pair))
+         val full_goal = (noise @ sub_split_premises, sub_split_target)
+         val statement = boolSyntax.list_mk_imp full_goal
+         val short_goal =
+           (opaque_subtraction_pair 0 @ sub_split_premises, sub_split_target)
+       in
+         valid_closes (linarithLib.LINARITH_TAC []) full_goal andalso
+         valid_closes (linarithLib.LINARITH_TAC [])
+           (sub_split_premises @ noise, sub_split_target) andalso
+         valid_closes (linarithLib.CFG_LINARITH_TAC one_pipeline_round [])
+           short_goal andalso
+         valid_closes
+           (linarithLib.CFG_LINARITH_TAC_BUDGETED (searchBudget.unbounded ())
+              one_pipeline_round []) short_goal andalso
+         Term.aconv
+           (Thm.concl (linarithLib.LINARITH_PROVE statement)) statement
+       end)
+
+val _ =
+  check
+    ("subtraction strictly inside a predicate is still split when needed",
+     fn () =>
+       valid_closes (linarithLib.CFG_LINARITH_TAC one_pipeline_round [])
+         ([``(P:num->bool) (a-b)``, ``~(P:num->bool) (0:num)``,
+           ``(a:num) < b``], ``F``))
+
 val _ =
   check
     ("default_config freezes both public limits at nine",

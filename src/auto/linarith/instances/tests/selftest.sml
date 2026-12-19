@@ -565,6 +565,50 @@ val _ =
 
 val _ =
   check
+    ("direct splits survive injection and linear arithmetic decomposition",
+     fn () =>
+       let
+         val noise = [``z = (f:num->num) (a-x)``,
+                      ``1 <= (z:num) + f (a-x:num)``]
+         val strong_noise = ``2 <= (z:num) + f (a-x:num)`` :: noise
+         val guard = ``~(a:num < b)``
+         val one = linarithLib.CFG_LINARITH_TAC
+           {neq_limit = 9, split_limit = 1} []
+       in
+         valid_closes one
+           (noise @ [guard, ``(c:int) = &(a-b:num)``],
+            ``(&b:int) + (c+d) = d + &a``) andalso
+         valid_closes one
+           (strong_noise @ [guard, ``(c:int) = &(e+(a-b):num)``],
+            ``(&b:int) + c = &e + &a``) andalso
+         valid_closes one
+           (noise @ [guard, ``(c:real) = real_of_int (&(a-b:num):int)``],
+            ``real_of_int (&b:int) + c = real_of_int (&a:int)``)
+       end)
+
+val _ =
+  check
+    ("injecting an opaque function does not promote its internal split",
+     fn () =>
+       let
+         fun noisy_pair i =
+           let
+             val z = Term.mk_var ("z" ^ Int.toString i, intSyntax.int_ty)
+             val x = Term.mk_var ("x" ^ Int.toString i, numSyntax.num)
+             val atom = intSyntax.mk_injected (Term.mk_comb
+               (``f:num->num``, numSyntax.mk_minus (``a:num``, x)))
+           in
+             [boolSyntax.mk_eq (z, atom), ileq i2 (iplus z atom)]
+           end
+         val noise = List.concat (List.tabulate (10, noisy_pair))
+       in
+         valid_closes (linarithLib.LINARITH_TAC [])
+           (noise @ [``~(a:num < b)``, ``(c:int) = &(a-b:num)``],
+            ``(&b:int) + (c+d) = d + &a``)
+       end)
+
+val _ =
+  check
     ("Nonneg of injected atoms strengthens all target carriers",
      fn () =>
        valid_closes (linarithLib.SIMPLE_LINARITH_TAC [])
