@@ -3366,32 +3366,41 @@ fun support_preserved original derived =
 
 (* Keep the original declaration and add a certified view for the
    simpset's representation. Exclude a rule's own rewrite statement or
-   an equivalence of which the rule is one direction. *)
+   an equivalence of which the rule is one direction.  The rules an [iff]
+   declaration contributes all exclude its rewrites, so the simpset
+   without them, which filtering rebuilds from the whole history, is
+   built once for the rewrites it leaves out, not once per rule. *)
 fun transport_claset_rules budget policy ss rules cs =
   let
     fun rule_body theorem =
       boolSyntax.strip_imp_only (concl (Drule.SPEC_ALL theorem))
     fun equation theorem = boolSyntax.dest_eq (#2 (rule_body theorem))
-    fun index_rewrite (rewrite, (statements, directions)) =
+    (* The same raw fragment entries the history filter reads, each with
+       its equation, read once for all the rules. *)
+    val rewrites = Susp.delay (fn () =>
+      map (fn rewrite =>
+            (rewrite,
+             Susp.delay (fn () => SOME (equation rewrite)
+                                  handle HOL_ERR _ => NONE)))
+        (List.concat (map simpLib.frag_rewrites (simpLib.ssfrags_of ss))))
+    fun index_rewrite ((rewrite, sides), (statements, directions)) =
       let
         val statements = HOLset.add (statements, concl rewrite)
         val directions =
-          let val (left, right) = equation rewrite
-          in HOLset.add (HOLset.add (directions, (left, right)), (right, left))
-          end
-          handle HOL_ERR _ => directions
+          case Susp.force sides of
+              SOME (left, right) =>
+                HOLset.add (HOLset.add (directions, (left, right)),
+                            (right, left))
+            | NONE => directions
       in
         (statements, directions)
       end
-    (* Index the same raw fragment entries the history filter reads.
-       Most candidates have no source to exclude. *)
+    (* Most candidates have no source to exclude. *)
     val inventory = Susp.delay (fn () =>
-      List.foldl
-        (fn (fragment, index) =>
-          List.foldl index_rewrite index (simpLib.frag_rewrites fragment))
+      List.foldl index_rewrite
         (Term.empty_tmset,
          HOLset.empty (Lib.pair_compare (Term.compare, Term.compare)))
-        (simpLib.ssfrags_of ss))
+        (Susp.force rewrites))
     fun may_exclude statement result premises =
       case rules of
           _ :: _ :: _ =>
@@ -3403,26 +3412,34 @@ fun transport_claset_rules budget policy ss rules cs =
             end
         | _ => true
     val ambient = Susp.delay (fn () => bound_rule_normal_form_conv policy ss)
+    val without =
+      memoUtil.bounded_memo (length rules)
+        (Lib.list_eq (Lib.curry Portable.pointer_eq))
+        (fn excluded =>
+           bound_rule_normal_form_conv policy
+             (simpLib.filter_rewrites_preserving_controls
+               (fn (_, rewrite) =>
+                 not (List.exists (Lib.curry Portable.pointer_eq rewrite)
+                        excluded)) ss))
     fun conversion theorem =
       let
         val statement = concl theorem
         val (premises, result) = rule_body theorem
-        fun own_direction rewrite =
-          let
-            val (left, right) = equation rewrite
-          in
-            (aconv result left andalso boolSyntax.tmem right premises)
-            orelse
-            (aconv result right andalso boolSyntax.tmem left premises)
-          end
-          handle HOL_ERR _ => false
+        fun own_direction sides =
+          case Susp.force sides of
+              SOME (left, right) =>
+                (aconv result left andalso boolSyntax.tmem right premises)
+                orelse
+                (aconv result right andalso boolSyntax.tmem left premises)
+            | NONE => false
+        fun excludes (rewrite, sides) =
+          aconv (concl rewrite) statement orelse
+          (not (null premises) andalso own_direction sides)
       in
         if may_exclude statement result premises then
-          bound_rule_normal_form_conv policy
-            (simpLib.filter_rewrites_preserving_controls
-              (fn (_, rewrite) =>
-                not (aconv (concl rewrite) statement) andalso
-                (null premises orelse not (own_direction rewrite))) ss)
+          case map #1 (List.filter excludes (Susp.force rewrites)) of
+              [] => Susp.force ambient
+            | excluded => without excluded
         else Susp.force ambient
       end
     fun add (source, state as (added, from)) =

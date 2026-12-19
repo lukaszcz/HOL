@@ -2783,6 +2783,51 @@ val _ =
          tactic_fails (auto base) goal andalso valid_closes (auto ss) goal
        end)
 
+(* Both directions of an equivalence leave out the same rewrite, so they
+   are transported in one simpset without it. *)
+val _ =
+  check
+    ("the two directions of an equivalence share one transport simpset",
+     fn () =>
+       let
+         val intro =
+           Tactical.prove
+             (``!n. transport_q n ==> transport_p n``,
+              Rewrite.REWRITE_TAC [transport_p_def, transport_q_def])
+         val dest =
+           Tactical.prove
+             (``!n. transport_p n ==> transport_q n``,
+              Rewrite.REWRITE_TAC [transport_p_def, transport_q_def])
+         val ss =
+           simpLib.++
+             (clasimpLib.clasimp_ss (), simpLib.rewrites [transport_bridge])
+         val goal =
+           ([``transport_r (n:num)``],
+            ``transport_p (n:num) \/ transport_r (SUC n)``)
+         fun cost cs =
+           let
+             val tactic = clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss
+             fun run () =
+               ignore (Tactical.VALID tactic goal)
+               handle Feedback.HOL_ERR _ => ()
+             val _ = run ()
+             val meter = Count.mk_meter ()
+             val _ = run () handle e => (Count.counting_thms false; raise e)
+             val {prims, ...} = Count.read meter
+             val _ = Count.counting_thms false
+           in
+             prims
+           end
+         val none = cost clasetLib.empty_cs
+         val one = cost (add_sintros [("intro", intro)] clasetLib.empty_cs)
+         val other = cost (add_sdests [("dest", dest)] clasetLib.empty_cs)
+         val both =
+           cost (add_sdests [("dest", dest)]
+                   (add_sintros [("intro", intro)] clasetLib.empty_cs))
+       in
+         both - none < (one - none) + (other - none)
+       end)
+
 val _ =
   check
     ("contextual FORCE uses a persistent rule's certified view",
