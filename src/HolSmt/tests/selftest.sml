@@ -4022,9 +4022,7 @@ val _ = block (fn () =>
        "(step @p2 (or v0 v1 (not (or v0 v1))) :rule split " ^
          ":args ((or v0 v1)))" ^ contra, conclusion_error)]
   in
-    if CVC.is_configured () then
-      thm_CVCp_all ``a <= 5 ==> a * b <= 5 * (b:num)``
-    else ()
+    proves cvc ([], ``a <= 5 ==> a * b <= 5 * (b:num)``)
   end)
 
 val () =
