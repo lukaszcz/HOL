@@ -2286,7 +2286,8 @@ local
   val assertion_unit_rewrites =
     List.take (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.AND_CLAUSES), 2) @
     List.take (List.drop
-      (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.OR_CLAUSES), 2), 2)
+      (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.OR_CLAUSES), 2), 2) @
+    [Thm.CONJUNCT1 (Drule.SPEC_ALL boolTheory.IMP_CLAUSES)]
 
   fun assertion_word_literal_conv target =
     if wordsSyntax.is_w2w target andalso

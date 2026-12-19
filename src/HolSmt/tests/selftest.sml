@@ -3909,8 +3909,7 @@ val _ = block (fn () =>
     testutils.OK ()
   end)
 
-(* Exercise both spellings of a quantified implication independently of
-   which one the installed solver prints in its proof. *)
+(* Exercise regrouped echoes independently of the installed solver. *)
 val _ = block (fn () =>
   let
     open Z3_Proof
@@ -3932,14 +3931,22 @@ val _ = block (fn () =>
         val th = replay input echo
           handle Feedback.HOL_ERR e => die (Feedback.message_of e)
         val _ = check_oracle_tags "regrouped implication" th
+        val hyps = Thm.hyp th
       in
-        if List.exists (Term.aconv input) (Thm.hyp th) then ()
-        else die "lost original hypothesis"
+        if Term.aconv (Thm.concl th) boolSyntax.F andalso
+           length hyps = 2 andalso
+           List.all (fn h => List.exists (Term.aconv h) hyps)
+             [input, boolSyntax.mk_neg echo]
+        then () else die "wrong regrouped implication sequent"
       end
     val _ = List.app check
       [(input, echo),
        (``!x:bool. P x ==> Q x ==> R x ==> conclusion x``,
-        ``!x:bool. P x /\ (Q x /\ R x) ==> conclusion x``)]
+        ``!x:bool. P x /\ (Q x /\ R x) ==> conclusion x``),
+       (``!x:bool. T ==> Q x ==> R x``,
+        ``!x:bool. T /\ Q x ==> R x``),
+       (``!x:bool. P x ==> T ==> Q x ==> R x``,
+        ``!x:bool. P x /\ (T /\ Q x) ==> R x``)]
   in
     (ignore (replay ``!x:bool. P x \/ Q x ==> R x`` echo);
      die "accepted wrong premise")
