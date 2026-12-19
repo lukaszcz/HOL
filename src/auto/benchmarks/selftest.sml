@@ -4457,7 +4457,7 @@ val _ =
            count_cause benchLib.TranslationGap benchSets.shortfalls +
            count_cause benchLib.TranslationGap benchListMap.shortfalls
        in
-         source_outcomes = 1029
+         source_outcomes = 1051
        end)
 
 val all_shortfalls =
@@ -4560,7 +4560,7 @@ val _ =
    an updated pin. *)
 val goal_term_pins =
   [("Classical", "DF9E4108"), ("Sets", "27113C9D"),
-   ("List/map", "4C1C9466"), ("Linarith", "3F5B7CE4")]
+   ("List/map", "4C1C9466"), ("Linarith", "29B3F16A")]
 
 val _ =
   check

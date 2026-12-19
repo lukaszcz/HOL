@@ -74,8 +74,7 @@ val source_index =
 fun representative number =
   List.exists (equal number) [1, 3, 5, 19]
 
-(* PresburgerEx.thy's one [arith] proof.  Its 23 [by presburger] and
-   2 [(presburger elim)] proofs are not translated yet. *)
+(* PresburgerEx.thy's one [arith] proof. *)
 val presburger_ex_arith : benchLib.source_goal =
   {id = "presburger_L102",
    goal =
@@ -89,11 +88,72 @@ val presburger_ex_arith : benchLib.source_goal =
      {file = "src/HOL/ex/PresburgerEx.thy", line = 102, commit = commit},
    representative = false}
 
+(* PresburgerEx.thy's [by presburger] proofs, each at its lemma's line.
+   The lemmas at lines 14 and 64 state lines 12's and 61's again,
+   letter for letter, and are not repeated.  The two
+   [apply (presburger elim) oops] at lines 50 and 57 prove nothing and
+   are not goals.  Free variables stay free, as in the source, and
+   premise brackets become curried implications, as at line 102. *)
+val presburger_ex_goals =
+  [(11,
+    ``!m n ja ia.
+        ~(m <= j) ==> ~((n:num) <= i) ==> (e:num) <> 0 ==> SUC j <= ja ==>
+        ?m. !ja ia. m <= ja ==> (if j = ja /\ i = ia then e else 0) = 0``),
+   (12,
+    ``(0:num) < emBits MOD 8 ==>
+      8 + emBits DIV 8 * 8 - emBits = 8 - emBits MOD 8``),
+   (17, ``(!y:int. 3 int_divides y) ==> !x:int. b < x ==> a <= x``),
+   (20,
+    ``!(y:int) (z:int) (n:int).
+        3 int_divides z ==> 2 int_divides y ==>
+        (?x:int. 2 * x = y) /\ (?k:int. 3 * k = z)``),
+   (24,
+    ``!(y:int) (z:int) n.
+        SUC (n:num) < 6 ==> 3 int_divides z ==> 2 int_divides y ==>
+        (?x:int. 2 * x = y) /\ (?k:int. 3 * k = z)``),
+   (28, ``!x:num. ?y:num. 0n <= 5 ==> y = 5 + x``),
+   (32, ``!x:num. ?y:num. y = 5 + x \/ x DIV 6 + 1 = 2``),
+   (35, ``?x:int. 0 < x``),
+   (38, ``!(x:int) y. x < y ==> 2 * x + 1 < 2 * y``),
+   (41, ``!(x:int) y. 2 * x + 1 <> 2 * y``),
+   (44, ``?(x:int) y. 0 < x /\ 0 <= y /\ 3 * x - 5 * y = 1``),
+   (47, ``~(?(x:int) (y:int) (z:int). 4 * x + -6 * y = 1)``),
+   (54, ``~(?x:int. F)``),
+   (61, ``!x:int. 2 int_divides x ==> ?y:int. x = 2 * y``),
+   (67, ``!x:int. 2 int_divides x <=> ?y:int. x = 2 * y``),
+   (70, ``!x:int. (2 int_divides x <=> !y:int. x <> 2 * y + 1)``),
+   (73,
+    ``~(!x:int.
+          ((2 int_divides x <=> !y:int. x <> 2 * y + 1) \/
+           (?(q:int) (u:int) i. 3 * i + 2 * q - u < 17)) ==>
+          0 < x \/ ~(3 int_divides x) /\ x + 8 = 0)``),
+   (79,
+    ``~(!i:int.
+          4 <= i ==> ?x y. 0 <= x /\ 0 <= y /\ 3 * x + 5 * y = i)``),
+   (82,
+    ``!i:int. 8 <= i ==> ?x y. 0 <= x /\ 0 <= y /\ 3 * x + 5 * y = i``),
+   (85,
+    ``?j:int. !i. j <= i ==>
+        ?x y. 0 <= x /\ 0 <= y /\ 3 * x + 5 * y = i``),
+   (88,
+    ``~(!j (i:int).
+          j <= i ==> ?x y. 0 <= x /\ 0 <= y /\ 3 * x + 5 * y = i)``),
+   (91, ``(?m:num. n = 2 * m) ==> (n + 1) DIV 2 = n DIV 2``)]
+
+fun presburger_entry (line, goal) : benchLib.source_goal =
+  {id = "presburger_L" ^ Int.toString line, goal = goal,
+   source_method = "by presburger",
+   provenance =
+     {file = "src/HOL/ex/PresburgerEx.thy", line = line,
+      commit = commit},
+   representative = false}
+
 val raw_goals =
   map
     (fn (number, line) => entry number line (representative number))
     source_index @
-  [presburger_ex_arith]
+  [presburger_ex_arith] @
+  map presburger_entry presburger_ex_goals
 
 val goals = benchDerive.prepare "linarith" raw_goals
 
