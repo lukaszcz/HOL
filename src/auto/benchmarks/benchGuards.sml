@@ -353,7 +353,8 @@ val waivers : waiver list =
         "SIMP_TAC bool_ss" Cited,
     date = "2026-12-17",
     reason =
-      "List.thy:6690 is [using inj_on by (simp add: distinct_map)], " ^
+      "List.thy:6690 @ f7e02b7e is [using inj_on by (simp add: " ^
+      "distinct_map)], " ^
       "and the cited [distinct_map] (List.thy:3826) is translated as " ^
       "Isabelle states it; the source proof is this one rewrite"},
    {id = "list_L6761_anon_L6761",
@@ -362,7 +363,8 @@ val waivers : waiver list =
         "METIS_TAC" Cited,
     date = "2026-12-17",
     reason =
-      "List.thy:6761 is [by (simp add: Uniq_def strict_sorted_equal)], " ^
+      "List.thy:6761 @ f7e02b7e is [by (simp add: Uniq_def " ^
+      "strict_sorted_equal)], " ^
       "and the cited [strict_sorted_equal] (List.thy:6737) is " ^
       "translated as Isabelle states it; the source proof is this one " ^
       "step"},
@@ -372,14 +374,15 @@ val waivers : waiver list =
         Cited,
     date = "2026-12-17",
     reason =
-      "Map.thy:877 is [by (simp add: map_le_def)], and the cited " ^
+      "Map.thy:877 @ f7e02b7e is [by (simp add: map_le_def)], and the cited " ^
       "[map_le_def] (Map.thy:49) is translated as Isabelle states it; " ^
       "the source proof is this one unfolding"},
    {id = "set_L1844_the_elem_eq",
     claim = recognised "pred_set$EQUAL_SING" "SIMP_TAC bool_ss" Seeded,
     date = "2026-12-18",
     reason =
-      "Set.thy:1844 is [by (simp add: the_elem_def)]; once the cited " ^
+      "Set.thy:1844 @ f7e02b7e is [by (simp add: the_elem_def)]; once the " ^
+      "cited " ^
       "definition unfolds, Isabelle's simpset closes it with " ^
       "[singleton_insert_inj_eq] [iff] (Set.thy:842), of which " ^
       "[EQUAL_SING] is the instance at the empty set"},
@@ -406,7 +409,8 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "Set.thy:994 is [by auto]; Isabelle's [simp] alone closes it " ^
+      "Set.thy:994 @ f7e02b7e is [by auto]; Isabelle's [simp] alone closes " ^
+      "it " ^
       "with [image_add_0] itself deleted (checked in Isabelle2025-2), " ^
       "so [auto] closes it in its simplification stage, as HOL4's " ^
       "does"},
@@ -414,7 +418,7 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "Option.thy:320 is [by (auto simp add: these_empty_eq)]; " ^
+      "Option.thy:320 @ f7e02b7e is [by (auto simp add: these_empty_eq)]; " ^
       "Isabelle's [simp add: these_empty_eq] alone closes it with " ^
       "[these_not_empty_eq] itself deleted (checked in Isabelle2025-2, " ^
       ".agent-files/evidence/parity-2026-12-16/W2a-r2-review/isa/" ^
@@ -424,7 +428,7 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "Set.thy:1973 is [by (auto simp: disjnt_def)]; Isabelle's " ^
+      "Set.thy:1973 @ f7e02b7e is [by (auto simp: disjnt_def)]; Isabelle's " ^
       "[simp add: disjnt_def] alone closes it with " ^
       "[disjnt_self_iff_empty] itself deleted (checked in " ^
       "Isabelle2025-2, .agent-files/evidence/parity-2026-12-16/" ^
@@ -434,7 +438,8 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "Option.thy:208 is [by (auto simp add: is_none_def)]; Isabelle's " ^
+      "Option.thy:208 @ f7e02b7e is [by (auto simp add: is_none_def)]; " ^
+      "Isabelle's " ^
       "[clarsimp simp add: is_none_def], safe steps and simp without " ^
       "search, closes it with [the_map_option] itself deleted (checked " ^
       "in Isabelle2025-2, .agent-files/evidence/parity-2026-12-16/W2a/" ^
@@ -446,7 +451,8 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "List.thy:6375 is [by (auto simp add: insort_insert_key_def " ^
+      "List.thy:6375 @ f7e02b7e is [by (auto simp add: " ^
+      "insort_insert_key_def " ^
       "set_insort_key)]; Isabelle's [simp] with those facts, then " ^
       "[safe], closes it with no search and [set_insort_insert] " ^
       "itself deleted (checked in Isabelle2025-2, .agent-files/" ^
@@ -457,7 +463,7 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "List.thy:412 is [by auto]; Isabelle's [simp] alone closes " ^
+      "List.thy:412 @ f7e02b7e is [by auto]; Isabelle's [simp] alone closes " ^
       "it with [sorted_simps] itself deleted (checked in " ^
       "Isabelle2025-2, " ^
       ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
@@ -467,7 +473,7 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "List.thy:412 is [by auto]; Isabelle's [simp] alone closes " ^
+      "List.thy:412 @ f7e02b7e is [by auto]; Isabelle's [simp] alone closes " ^
       "it with [sorted_simps] itself deleted (checked in " ^
       "Isabelle2025-2, " ^
       ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
@@ -477,7 +483,7 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "List.thy:415 is [by auto]; Isabelle's [simp] alone closes " ^
+      "List.thy:415 @ f7e02b7e is [by auto]; Isabelle's [simp] alone closes " ^
       "it with [strict_sorted_simps] itself deleted (checked in " ^
       "Isabelle2025-2, " ^
       ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
@@ -487,7 +493,7 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "List.thy:415 is [by auto]; Isabelle's [simp] alone closes " ^
+      "List.thy:415 @ f7e02b7e is [by auto]; Isabelle's [simp] alone closes " ^
       "it with [strict_sorted_simps] itself deleted (checked in " ^
       "Isabelle2025-2, " ^
       ".agent-files/evidence/parity-2026-12-16/W2a/r3/isa/W2aR3c.thy), " ^
@@ -497,7 +503,7 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "List.thy:441 is [by (auto simp: strict_sorted_iff)]; " ^
+      "List.thy:441 @ f7e02b7e is [by (auto simp: strict_sorted_iff)]; " ^
       "Isabelle's [simp add: strict_sorted_iff] alone closes it " ^
       "with [strict_sorted_imp_sorted] itself deleted (checked in " ^
       "Isabelle2025-2, " ^
@@ -508,7 +514,7 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "List.thy:6057 is [by (auto simp: sorted_iff_nth_mono)]; " ^
+      "List.thy:6057 @ f7e02b7e is [by (auto simp: sorted_iff_nth_mono)]; " ^
       "Isabelle's [simp add: sorted_iff_nth_mono] alone closes it " ^
       "with [sorted_nth_mono] itself deleted (checked in " ^
       "Isabelle2025-2, " ^
@@ -519,7 +525,8 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "List.thy:6146 is [by (auto dest: sorted_wrt_drop simp add: " ^
+      "List.thy:6146 @ f7e02b7e is [by (auto dest: sorted_wrt_drop simp " ^
+      "add: " ^
       "dropWhile_eq_drop)]; Isabelle's [simp add: " ^
       "dropWhile_eq_drop] alone closes it with [sorted_dropWhile] " ^
       "itself deleted (checked in Isabelle2025-2, " ^
@@ -530,7 +537,7 @@ val waivers : waiver list =
     claim = NoSearchWork,
     date = "2026-12-18",
     reason =
-      "String.thy:178 is [by (auto simp add: UNIV_char_of_nat " ^
+      "String.thy:178 @ f7e02b7e is [by (auto simp add: UNIV_char_of_nat " ^
       "card_image)]; Isabelle's [simp add: UNIV_char_of_nat " ^
       "card_image] alone closes it with [card_UNIV_char] itself " ^
       "deleted (checked in Isabelle2025-2, " ^
@@ -543,7 +550,7 @@ val waivers : waiver list =
         "SIMP_TAC bool_ss" Cited,
     date = "2026-12-18",
     reason =
-      "List.thy:441 is [by (auto simp: strict_sorted_iff)], and " ^
+      "List.thy:441 @ f7e02b7e is [by (auto simp: strict_sorted_iff)], and " ^
       "the cited [strict_sorted_iff] (List.thy:438) is translated " ^
       "as Isabelle states it; the source proof is this one step"},
    {id = "list_L6057_sorted_nth_mono",
@@ -552,7 +559,7 @@ val waivers : waiver list =
         "SIMP_TAC bool_ss" Cited,
     date = "2026-12-18",
     reason =
-      "List.thy:6057 is [by (auto simp: sorted_iff_nth_mono)], " ^
+      "List.thy:6057 @ f7e02b7e is [by (auto simp: sorted_iff_nth_mono)], " ^
       "and the cited [sorted_iff_nth_mono] (List.thy:6053) is " ^
       "translated as Isabelle states it; the source proof is this " ^
       "one step"},
@@ -562,7 +569,7 @@ val waivers : waiver list =
         "SIMP_TAC bool_ss" Cited,
     date = "2026-12-18",
     reason =
-      "List.thy:6359 is [by (simp add: insort_insert_key_def)], " ^
+      "List.thy:6359 @ f7e02b7e is [by (simp add: insort_insert_key_def)], " ^
       "the cited definition translated as Isabelle states it; the " ^
       "source proof is this one rewrite"},
    {id = "list_L6367_insort_insert_insort_key",
@@ -571,7 +578,7 @@ val waivers : waiver list =
         "SIMP_TAC bool_ss" Cited,
     date = "2026-12-18",
     reason =
-      "List.thy:6367 is [by (simp add: insort_insert_key_def)], " ^
+      "List.thy:6367 @ f7e02b7e is [by (simp add: insort_insert_key_def)], " ^
       "the cited definition translated as Isabelle states it; the " ^
       "source proof is this one rewrite"},
    {id = "set_L2012_pairwise_disjnt_iff",
@@ -580,7 +587,7 @@ val waivers : waiver list =
         "METIS_TAC" Cited,
     date = "2026-12-18",
     reason =
-      "Set.thy:2012 is [by (auto simp: Uniq_def disjnt_iff " ^
+      "Set.thy:2012 @ f7e02b7e is [by (auto simp: Uniq_def disjnt_iff " ^
       "pairwise_def)], and the cited [disjnt_iff] resolves to " ^
       "HOL4's [IN_DISJOINT], the same statement with the " ^
       "quantifier taken through the negation; the source proof is " ^
@@ -591,7 +598,7 @@ val waivers : waiver list =
         "REWRITE_TAC" Seeded,
     date = "2026-12-18",
     reason =
-      "Set.thy:772 is [by simp] through [insert_iff] [simp] " ^
+      "Set.thy:772 @ f7e02b7e is [by simp] through [insert_iff] [simp] " ^
       "(Set.thy:769), whose HOL4 statement this is; Isabelle's " ^
       "simpset closes the goal in the same one step"},
    {id = "set_L772_insertI1",

@@ -1349,6 +1349,60 @@ val _ =
            class_goal_solves "src/HOL/Set.thy:100" method goal)
          class_goals)
 
+(* The instance is the fact at the premise's relation, beta-reduced as
+   Isabelle's is at the fixed type: a premise on a lambda relation gives
+   a rewrite whose left side is the goal's own term. *)
+val _ =
+  check
+    ("a class fact is declared beta-reduced at a lambda relation",
+     fn () =>
+       class_goal_solves "src/HOL/Set.thy:100" "by simp"
+         ``!lt (x : 'a) y.
+             relation$StrongLinearOrder (\a b. lt b a) ==>
+             ~lt x x /\ ~lt y y``)
+
+(* Every simp knows the sort, and blast's pass and the normaliser of its
+   facts read no assumption, so they take it as a rewrite: the rule
+   below is conditional on the sort.  The pass discharges it on the
+   goal, and the normaliser on the fact, whose premise the search
+   could not otherwise meet. *)
+local
+  val transitive =
+    {name = "unit_weak_linear_transitive",
+     theorem = DB.fetch "parityTranslation" "source_weak_linear_transitive"}
+  val le = mk_var ("le", ``:'a -> 'a -> bool``)
+  val chain =
+    {name = "unit_transitive_chain",
+     theorem =
+       #1 (Thm.EQ_IMP_RULE
+             (Drule.ISPEC le relationTheory.transitive_def))}
+  fun blast_solves arguments goal =
+    let
+      val recipe = benchLib.Invoke (benchLib.Blast, arguments)
+    in
+      benchLib.outcome_solved
+        (benchLib.run_goal (Time.fromSeconds 5) recipe
+           (recipe_goal "unit-blast-sort" recipe goal))
+    end
+in
+val _ =
+  check
+    ("blast's pass takes the sort as a rewrite",
+     fn () =>
+       blast_solves [benchLib.RewriteAdd transitive]
+         ``!(le : 'a -> 'a -> bool) (p : bool).
+             relation$WeakLinearOrder le ==>
+             (relation$transitive le ==> p) ==> p``)
+
+val _ =
+  check
+    ("blast's fact normaliser takes the sort as a rewrite",
+     fn () =>
+       blast_solves [benchLib.RewriteAdd transitive, benchLib.FactAdd chain]
+         ``!le (x : 'a) y z.
+             relation$WeakLinearOrder le ==> le x y ==> le y z ==> le x z``)
+end
+
 val _ =
   check
     ("a class fact is in scope where its class's theory is",

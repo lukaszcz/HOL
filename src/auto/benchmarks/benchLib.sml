@@ -1947,18 +1947,20 @@ fun is_class_premise term =
           (!class_constants)
     | NONE => false
 
-(* A simp reading no premise still knows the goal's sorts, by which
-   Isabelle discharges a rule's class constraint.  These are the class
-   premises fixed as the goal's sort, for such a simp to rewrite by.
-   A simp reading the premises has them already, and must not rewrite
-   them away from the rules that read them after it. *)
+(* Every simp knows the goal's sort, by which Isabelle discharges a
+   rule's class constraint, and which form it knows it in follows from
+   the simp's own form.  One that reads the goal's assumptions reads
+   the sort there, and no rule rewrites it.  One that reads none of
+   them -- presburger's, and blast's pass and the normaliser of its
+   facts -- takes the class premises fixed as the sort as rewrites:
+   these. *)
 fun sort_rewrites assumptions =
   map Thm.ASSUME (List.filter is_class_premise assumptions)
 
-(* Nor does a simp simplify a sort.  [FULL_SIMP_TAC] simplifies every
-   assumption, processing its rewrite list again for each, so it runs
-   beside the class premises: they stay in each subgoal, and it reads
-   them through [sort_rewrites]. *)
+(* [FULL_SIMP_TAC] simplifies every assumption, processing its rewrite
+   list again for each, and a sort has nothing to simplify: the pass
+   runs beside the class premises, which stay in each subgoal, and
+   reads them through [sort_rewrites]. *)
 fun full_simp_beside_sorts simpset theorems (assumptions, conclusion) =
   case List.partition is_class_premise assumptions of
       ([], _) => simpLib.FULL_SIMP_TAC simpset theorems
@@ -2061,7 +2063,11 @@ fun tactic_for simpset goal Simp args _ exclusions =
                   Tactical.ORELSE (predicate_abstraction_tac, automatic))))
       end
   | tactic_for simpset goal Blast args _ exclusions =
+      (fn state as (assumptions, _) =>
       let
+        (* Neither the pass nor the normaliser of the facts reads an
+           assumption, so both take the sort as rewrites. *)
+        val sorts = sort_rewrites assumptions
         (* Isabelle's [blast] has no [iff:] modifier, so an [iff]
            argument here is ambient and reaches the search as the
            rules the declaration derived, never as an equivalence.
@@ -2102,7 +2108,8 @@ fun tactic_for simpset goal Simp args _ exclusions =
                (accept_supplied,
                 Tactical.THEN (Tactic.EQ_TAC, accept_supplied)))
         val controls_for_simp = simp_controls goal exclusions
-        val simplify = simpLib.SIMP_TAC simpset (simps @ controls_for_simp)
+        val simplify =
+          simpLib.SIMP_TAC simpset (sorts @ simps @ controls_for_simp)
         (* Isabelle's [blast] never simplifies, so the pass below is
            the [unfolding] the method asked for and nothing else: it
            runs unconditionally exactly where there is a rewrite to run
@@ -2145,7 +2152,8 @@ fun tactic_for simpset goal Simp args _ exclusions =
             (Conv.THENC
               (Conv.TRY_CONV
                  (Conv.ONCE_DEPTH_CONV set_eq_conv),
-               simpLib.SIMP_CONV simpset (rewrites @ controls_for_simp)))
+               simpLib.SIMP_CONV simpset
+                 (sorts @ rewrites @ controls_for_simp)))
         fun normalised_by conversion theorem =
           case Lib.total (Conv.CONV_RULE conversion) theorem of
               SOME normalised => normalised
@@ -2195,7 +2203,8 @@ fun tactic_for simpset goal Simp args _ exclusions =
                               (all_blast_args args @
                                blast_translation_args goal @
                                controls exclusions))))))))
-      end
+          state
+      end)
   | tactic_for simpset goal Force args _ exclusions =
       let
         val simps = List.mapPartial simp_arg args
@@ -2491,8 +2500,9 @@ fun class_instances goal (entry as {name, theorem} : named_thm) =
         then
           SOME {name = name,
                 theorem =
-                  Drule.UNDISCH
-                    (Drule.ISPEC (Term.rand premise) theorem)}
+                  Conv.BETA_RULE
+                    (Drule.UNDISCH
+                       (Drule.ISPEC (Term.rand premise) theorem))}
         else NONE)
       (fixed_class_premises goal)
   else [entry]

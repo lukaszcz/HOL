@@ -46,23 +46,29 @@ cannot be handed a fact its source proof did not name.
   ==> Monoid g`), or a class fact declared `simp`/`iff`/`intro`
   (Orderings.thy:208 `order_refl [iff]`, stated `WeakLinearOrder le
   ==> !x. le x x`, and Orderings.thy:228 `less_irrefl [iff]`, stated
-  `StrongLinearOrder lt ==> !x. ~lt x x`).  A class premise is the
-  goal's sort: `benchLib.run_goal` fixes it with the goal's parameters,
-  and a class fact is declared at each premise of its class the goal
-  states, under Isabelle's attribute (`benchLib.at_class_premises`):
-  `[WeakLinearOrder le] |- !x. le x x` as `iff`, a rewrite to true and
-  a safe introduction headed by the goal's own `le`.  As in Isabelle,
-  no simp simplifies the sort, and a simp that reads no premise
-  (presburger's, auto's and force's first pass) still discharges a
-  class constraint by it (`benchLib.sort_rewrites`).  Every such fact
-  of the classes the premises render is carried; `benchAmbient.sml`
-  lists those left out and why.  The kind was approved by the owner on
+  `StrongLinearOrder lt ==> !x. ~lt x x`).  A premise of a class whose
+  facts are carried is the goal's sort: `benchLib.run_goal` fixes it
+  with the goal's parameters, and a class fact is declared at each
+  premise of its class the goal states, under Isabelle's attribute
+  (`benchLib.at_class_premises`): `[WeakLinearOrder le] |- !x. le x x`
+  as `iff`, a rewrite to true and a safe introduction headed by the
+  goal's own `le`.  An `AbelianMonoid` premise is not fixed: the
+  translation states it in a conjunction with `g.carrier = UNIV`
+  (`set_L994_image_add_0`), and only the inclusion is carried for it.  Every simp knows the sort, by its
+  form (`benchLib.sort_rewrites`): one that reads the goal's
+  assumptions reads it there, and nothing rewrites it; one that reads
+  none of them takes it as a rewrite (presburger's, and blast's pass
+  and the normaliser of its facts); and the `FULL_SIMP_TAC` pass of
+  `auto` and `force`, which simplifies each assumption against a
+  rewrite list built again for each, runs beside it, since a sort has
+  nothing to simplify, and takes it as a rewrite.  Every such fact of
+  the classes the premises render is carried; `benchAmbient.sml` lists
+  those left out and why.  The kind was approved by the owner on
   2026-12-18 ("Ambient class facts"); declaring the facts at the sort
   is the coordinator decision of the same day, superseding their first
   form as unsafe destruction rules on the premise, which grew the
   search and slowed `list_L7752`.  Each is dated at its class
-  declaration like any other
-  ambient result.  `benchIsabelleAmbient`
+  declaration like any other ambient result.  `benchIsabelleAmbient`
   records how Isabelle introduces each translated constant and the
   theory order;
   `benchAmbient.arguments_at` cuts the context to what was in scope at
