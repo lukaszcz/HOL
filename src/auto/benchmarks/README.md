@@ -74,7 +74,12 @@ cannot be handed a fact its source proof did not name.
   theory order;
   `benchAmbient.arguments_at` cuts the context to what was in scope at
   the goal's source line (`benchIsabelleAmbient.in_scope_at`), from a
-  declaration's line to a later `[simp del]` of it.  A method's own
+  declaration's line to a later `[simp del]` of it.  A goal stated
+  before a declaration is measured without it, as Isabelle proves it:
+  `product_type_L1070` precedes `mem_Sigma_iff` (Product_Type.thy:1073)
+  and `auto` closes it without that rewrite, a faithful-scope change
+  that costs it time against the context it had before scoping
+  (coordinator ruling of 2026-12-19).  A method's own
   `simp del:` or `simp flip:` takes the rule out of that context too.
   Rewrites reach only the methods for which `benchLib.consults_simpset`
   holds, classical rules only those for which
