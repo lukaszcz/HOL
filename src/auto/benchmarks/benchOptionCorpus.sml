@@ -216,22 +216,8 @@ v_B0 ≠ ∅ ∧ v_B0 ≠ {NONE}``,
  provenance = {file = "src/HOL/Option.thy", line = 328, commit = "f7e02b7e"},
  representative = false},
 {id = "option_L337_option_bind_transfer",
- goal = ``(λb_rel_left b_rel_right b_rel_left_function b_rel_right_function.
-     ∀b_rel_x b_rel_y.
-       b_rel_left b_rel_x b_rel_y ⇒
-       b_rel_right (b_rel_left_function b_rel_x)
-         (b_rel_right_function b_rel_y)) (OPTREL v_A0)
-  ((λb_rel_left b_rel_right b_rel_left_function b_rel_right_function.
-        ∀b_rel_x b_rel_y.
-          b_rel_left b_rel_x b_rel_y ⇒
-          b_rel_right (b_rel_left_function b_rel_x)
-            (b_rel_right_function b_rel_y))
-     ((λb_rel_left b_rel_right b_rel_left_function b_rel_right_function.
-           ∀b_rel_x b_rel_y.
-             b_rel_left b_rel_x b_rel_y ⇒
-             b_rel_right (b_rel_left_function b_rel_x)
-               (b_rel_right_function b_rel_y)) v_A0 (OPTREL v_B0))
-     (OPTREL v_B0)) OPTION_BIND OPTION_BIND``,
+ goal = ``(OPTREL v_A0 ===> (v_A0 ===> OPTREL v_B0) ===> OPTREL v_B0)
+  OPTION_BIND OPTION_BIND``,
  source_method = "unfolding rel_fun_def split_option_all by simp",
  provenance = {file = "src/HOL/Option.thy", line = 337, commit = "f7e02b7e"},
  representative = false},

@@ -1272,8 +1272,8 @@ val _ =
 
 (* Isabelle reads a theory in order and sees only the theories it
    imports, so the ambient context is cut by where the goal sits.
-   [Sigma] is introduced at Product_Type.thy:1005 and its two classical
-   rules at :1027 and :1030; Product_Type imports Fun and Fun imports
+   [Sigma] is introduced at Product_Type.thy:1006 and its two classical
+   rules at :1028 and :1031; Product_Type imports Fun and Fun imports
    Set, so a Set.thy proof had none of them, and a List.thy proof had
    nothing [Map] declares.  Both halves are cut: an out-of-scope rewrite
    is a fact the source proof did not have, and an out-of-scope rule is
@@ -4520,8 +4520,8 @@ val _ =
    statement moved, which needs an explicit owner decision rather than
    an updated pin. *)
 val goal_term_pins =
-  [("Classical", "DF9E4108"), ("Sets", "B31AAFD8"),
-   ("List/map", "FC98CFD5"), ("Linarith", "3F5B7CE4")]
+  [("Classical", "DF9E4108"), ("Sets", "27113C9D"),
+   ("List/map", "9D968B34"), ("Linarith", "3F5B7CE4")]
 
 val _ =
   check

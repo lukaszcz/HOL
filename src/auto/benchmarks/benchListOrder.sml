@@ -273,7 +273,8 @@ val goals =
             domain = EMPTY)``,
    entry "list_L6690_distinct_if_distinct_map" 6690
      "using inj_on by (simp add: distinct_map)"
-     ``!function xs.
+     ``!source function xs.
+         parityTranslation$source_inj_on function source ==>
          ALL_DISTINCT (MAP function xs) ==> ALL_DISTINCT xs``,
    entry "list_L6761_anon_L6761" 6761
      "by (simp add: Uniq_def strict_sorted_equal)"

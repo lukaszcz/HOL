@@ -338,8 +338,10 @@ fun at_goal_instance caller bindings build () =
         val pairs = map paired bindings
         fun instantiated variable =
           List.exists (fn (bound, _) => aconv bound variable) pairs
+        (* Isabelle normalises an instance by beta reduction. *)
         val specialised =
-          Thm.INST (map (fn (bound, term) => bound |-> term) pairs) body
+          Conv.CONV_RULE (Conv.DEPTH_CONV Thm.BETA_CONV)
+            (Thm.INST (map (fn (bound, term) => bound |-> term) pairs) body)
       in
         Thm.GENL (List.filter (not o instantiated) variables) specialised
       end
@@ -432,9 +434,11 @@ val table : (string * (unit -> resolution)) list =
   ("b", context),
   ("d", context),
   ("j", context),
+  (* The folding_insort_key locale's assumption [inj_on f S]. *)
+  ("inj_on", context),
 
   (* ---- Set.thy ---------------------------------------------------- *)
-  ("set_eqI", library "pred_set" "EXTENSION"),
+  ("set_eqI", introduction (library "pred_set" "EXTENSION")),
   ("equalityE", translated "source_equalityE"),
   ("less_eq_set_def", library "pred_set" "SUBSET_DEF"),
   ("bot_set_def", library "pred_set" "EMPTY_DEF"),
@@ -442,14 +446,14 @@ val table : (string * (unit -> resolution)) list =
   ("top_set_def", library "pred_set" "UNIV_DEF"),
   ("UNIV_def", library "pred_set" "UNIV_DEF"),
   ("Pow_def", library "pred_set" "POW_DEF"),
-  ("uminus_set_def", library "pred_set" "COMPL_DEF"),
+  ("uminus_set_def", translated "source_uminus_set_def"),
   ("inf_set_def", library "pred_set" "INTER_DEF"),
   ("sup_set_def", library "pred_set" "UNION_DEF"),
   ("Un_def", library "pred_set" "UNION_DEF"),
   ("minus_set_def", library "pred_set" "DIFF_DEF"),
   ("insert_compr", library "pred_set" "INSERT_DEF"),
   ("image_constant", translated "source_image_constant"),
-  ("subset_insert_iff", library "pred_set" "SUBSET_INSERT_DELETE"),
+  ("subset_insert_iff", translated "source_subset_insert_iff"),
   ("psubset_eq", library "pred_set" "PSUBSET_DEF"),
   ("subset_antisym", library "pred_set" "SUBSET_ANTISYM"),
   ("vimage_def", library "pred_set" "PREIMAGE_def"),
@@ -460,10 +464,10 @@ val table : (string * (unit -> resolution)) list =
   ("pairwise_def", inlined),
   ("disjnt_def", library "pred_set" "DISJOINT_DEF"),
   ("disjnt_iff", library "pred_set" "IN_DISJOINT"),
-  ("disjoint_iff", library "pred_set" "IN_DISJOINT"),
+  ("disjoint_iff", translated "source_disjoint_iff"),
   ("sym", library "bool" "EQ_SYM"),
   ("all_conj_distrib", library "bool" "FORALL_AND_THM"),
-  ("bind_def", library "option" "OPTION_BIND_def"),
+  ("bind_def", translated "source_set_bind_def"),
 
   (* ---- Names the translation theory renders ----------------------- *)
   ("Ball_def",
@@ -561,10 +565,14 @@ val table : (string * (unit -> resolution)) list =
   ("zip_append1",
    translated "source_zip_append1"),
   ("zip_map_map[of f xs \"\\<lambda>x. x\" ys]",
-   instantiated [("g", ``combin$I``)]
+   goal_instance []
+     [("f", ``v_f0 : 'a -> 'c``), ("xs", ``v_xs0 : 'a list``),
+      ("g", ``\x : 'b. x``), ("ys", ``v_ys0 : 'b list``)]
      (translated "source_zip_map_map")),
   ("zip_map_map[of \"\\<lambda>x. x\" xs f ys]",
-   instantiated [("f", ``combin$I``)]
+   goal_instance []
+     [("f", ``\x : 'a. x``), ("xs", ``v_xs0 : 'a list``),
+      ("g", ``v_f0 : 'b -> 'c``), ("ys", ``v_ys0 : 'b list``)]
      (translated "source_zip_map_map")),
   ("zip_map1",
    translated "source_zip_map1"),
@@ -675,8 +683,6 @@ val table : (string * (unit -> resolution)) list =
    translated "source_stable_sort_key_def"),
   ("sort_key_stable",
    translated "source_sort_key_stable"),
-  ("inj_on",
-   translated "source_inj_on_def"),
   ("sorted_list_of_set.sorted_key_list_of_set_unique",
    translated "source_sorted_list_of_set_unique_iff"),
   ("sorted_list_of_set.sorted_key_list_of_set_unique[symmetric]",
@@ -801,8 +807,12 @@ val table : (string * (unit -> resolution)) list =
      proposition, the premise first: [n], [xs], then the rotation count.
      Only the count is a term the citation brings; the other two name the
      goal's own variables and instantiate to themselves. *)
+  (* The goal's own [n] and [xs], which it calls [index] and [xs]. *)
   ("nth_rotate[of n xs 1]",
-   instantiated [("steps", ``1n``)] (translated "source_nth_rotate")),
+   goal_instance []
+     [("index", ``index : num``), ("xs", ``xs : 'a list``),
+      ("steps", ``1n``)]
+     (translated "source_nth_rotate")),
   ("sorted_wrt_mono_rel[OF _ sorted_wrt_upt]",
    translated "source_sorted_wrt_mono_rel_upt"),
   ("sorted_wrt_mono_rel[OF _ sorted_wrt_upto]",
@@ -893,13 +903,23 @@ val table : (string * (unit -> resolution)) list =
   ("arg_cong2[where f=nths, OF refl]", native),
 
   (* ---- Isabelle facts with no HOL4 counterpart ---- *)
-  ("Pow_top", unrepresented),
+  ("Pow_top", translated "source_Pow_top"),
   ("atLeastLessThan_iff[symmetric]", unrepresented),
-  ("dom_map_option[of \"\\<lambda>_. g\" m]", unrepresented),
+  ("dom_map_option[of \"\\<lambda>_. g\" m]",
+   goal_instance []
+     [("function", ``\_ : 'a. (v_g0 : 'b -> 'c)``),
+      ("mapping", ``v_m0 : 'a -> 'b option``)]
+     (translated "source_dom_map_option")),
   ("drop_eq_nths", unrepresented),
   ("filter_equals_takeWhile_sorted_rev[OF sorted, of i]", unrepresented),
-  ("inj_on_apfst[of f UNIV]", unrepresented),
-  ("inj_on_apsnd[of f UNIV]", unrepresented),
+  ("inj_on_apfst[of f UNIV]",
+   goal_instance []
+     [("function", ``v_f0 : 'a -> 'c``), ("domain", ``UNIV : 'a set``)]
+     (translated "source_inj_on_apfst")),
+  ("inj_on_apsnd[of f UNIV]",
+   goal_instance []
+     [("function", ``v_f0 : 'b -> 'c``), ("domain", ``UNIV : 'b set``)]
+     (translated "source_inj_on_apsnd")),
   ("lexn_conv", translated "source_lexn_conv"),
   ("list.pred_transfer", unrepresented),
   ("nth_sorted_list_of_set_greaterThanLessThan[of n \"Suc j\" i]",
@@ -926,7 +946,7 @@ val table : (string * (unit -> resolution)) list =
   ("greaterThanLessThan_eq",
    translated "source_greaterThanLessThan_eq"),
   ("idem_if_sorted_distinct", unrepresented),
-  ("listrel_subset", translated "source_LIST_REL_in_lists"),
+  ("listrel_subset", translated "source_listrel_subset"),
   (* Isabelle's [Wellfounded.acc] is [relationTheory.WFP]; both lemmas
      are about the accessible part of its [lists] set, which the
      translation states pointwise.  The second is cited already
@@ -939,7 +959,7 @@ val table : (string * (unit -> resolution)) list =
   (* HOL4 defines the same relation by its graph -- a set of pairs whose
      projections are the two sides -- and [SET_REL_THM] states it by
      Isabelle's two bounded quantifiers, which is [rel_set_def]. *)
-  ("rel_set_def", library "list" "SET_REL_THM"),
+  ("rel_set_def", translated "source_rel_set_def"),
   ("set_takeWhileD",
    translated "source_set_takeWhileD"),
   ("takeWhile_nth", library "list" "EL_takeWhile"),
@@ -947,13 +967,17 @@ val table : (string * (unit -> resolution)) list =
 
   (* ---- Names resolved to a HOL4 theorem ---- *)
   ("Int_def", library "pred_set" "INTER_DEF"),
-  ("insert_def", library "pred_set" "INSERT_DEF"),
-  ("bij_betw_def", library "pred_set" "BIJ_DEF"),
+  ("insert_def", translated "source_insert_def"),
+  ("bij_betw_def", translated "source_bij_betw_def"),
   ("le0", library "arithmetic" "ZERO_LESS_EQ"),
   ("nth_map[OF j]", library "list" "EL_MAP"),
   ("list_all2_Cons1", library "list" "LIST_REL_CONS1"),
   ("list_all2_Cons2", library "list" "LIST_REL_CONS2"),
-  ("append_same_eq[of _ _ \"[]\"]", library "list" "APPEND_11"),
+  (* Isabelle's [ys @ xs = zs @ xs] with [zs] the empty list: the
+     second clause of APPEND_11. *)
+  ("append_same_eq[of _ _ \"[]\"]",
+   instantiated [("l3", ``[] : 'a list``)]
+     (later_cases (library "list" "APPEND_11"))),
   ("set_take_subset", library "list" "LIST_TO_SET_TAKE"),
   ("dropWhile_eq_Nil_conv", library "list" "dropWhile_eq_nil"),
   ("split_option_all", library "option" "FORALL_OPTION"),
@@ -989,11 +1013,17 @@ val table : (string * (unit -> resolution)) list =
    translated "source_these_eq"),
   ("UNIV_char_of_nat",
    translated "source_UNIV_char_of_nat"),
+  (* Groups.thy's [ac_simps] collects each commutative operation's
+     [assoc], [commute] and [left_commute]; the entry carries their
+     [nat] instances, [assoc] in the source's orientation, which is the
+     converse of HOL4's ADD_ASSOC and MULT_ASSOC. *)
   ("ac_simps",
-   bundle [library "arithmetic" "ADD_ASSOC",
+   bundle [symmetric (library "arithmetic" "ADD_ASSOC"),
            library "arithmetic" "ADD_COMM",
-           library "arithmetic" "MULT_ASSOC",
-           library "arithmetic" "MULT_COMM"]),
+           translated "source_add_left_commute",
+           symmetric (library "arithmetic" "MULT_ASSOC"),
+           library "arithmetic" "MULT_COMM",
+           library "arithmetic" "MULT_COMM_ASSOC"]),
   (* Groups.thy:215 states [(a + b) + c = a + (b + c)]; HOL4's
      ADD_ASSOC is the other way round. *)
   ("add.assoc",
@@ -1035,7 +1065,7 @@ val table : (string * (unit -> resolution)) list =
   ("distinct_card[symmetric]",
    symmetric (library "list" "ALL_DISTINCT_CARD_LIST_TO_SET")),
   ("distinct_conv_nth",
-   library "list" "EL_ALL_DISTINCT_EL_EQ"),
+   translated "source_distinct_conv_nth"),
   ("distinct_map",
    translated "source_distinct_map"),
   ("drop_Cons'",
@@ -1049,11 +1079,11 @@ val table : (string * (unit -> resolution)) list =
   ("filter_map",
    library "rich_list" "FILTER_MAP"),
   ("finite_imageD",
-   library "pred_set" "INJECTIVE_IMAGE_FINITE"),
+   translated "source_finite_imageD"),
   ("finite_trancl_ntranl",
    translated "source_finite_tc_ntrancl"),
   ("fun_Compl_def",
-   library "pred_set" "COMPL_DEF"),
+   translated "source_fun_Compl_def"),
   ("fun_diff_def",
    library "pred_set" "DIFF_DEF"),
   ("fun_eq_iff",
@@ -1064,8 +1094,13 @@ val table : (string * (unit -> resolution)) list =
    translated "source_funpow_swap1"),
   ("hd_conv_nth",
    symmetric (first_case (library "list" "EL"))),
+  (* The goal's own [M N f g]: [left right function function']. *)
   ("image_cong[of M N f g]",
-   library "pred_set" "IMAGE_CONG"),
+   goal_instance []
+     (map (fn (name, ty) => (name, mk_var (name, ty)))
+        [("left", ``:'a set``), ("right", ``:'a set``),
+         ("function", ``:'a -> 'b``), ("function'", ``:'a -> 'b``)])
+     (translated "source_image_cong")),
   ("image_eqI",
    translated "source_image_eqI"),
   ("image_eqI[where ?x = \"u - {a}\" for u]",
@@ -1090,11 +1125,11 @@ val table : (string * (unit -> resolution)) list =
   ("inf_fun_def",
    library "pred_set" "INTER_DEF"),
   ("inj_Some",
-   library "option" "SOME_11"),
+   translated "source_inj_Some"),
   ("inj_eq",
-   library "string" "ORD_11"),
+   translated "source_inj_eq"),
   ("inj_of_char",
-   library "string" "ORD_11"),
+   translated "source_inj_of_char"),
   ("irrefl_def",
    library "relation" "irreflexive_def"),
   ("is_none_def",
@@ -1151,7 +1186,7 @@ val table : (string * (unit -> resolution)) list =
      names and no ambient context at all, so a citation that is a
      theorem resolves to the theorem. *)
   ("list.distinct(1)",
-   library "list" "NOT_CONS_NIL"),
+   library "list" "NOT_NIL_CONS"),
 
   ("list.pred_set",
    library "list" "EVERY_MEM"),
@@ -1178,7 +1213,7 @@ val table : (string * (unit -> resolution)) list =
   (* HOL4 states the cons introduction only as the second conjunct of
      LIST_REL_rules. *)
   ("listrel.intros",
-   bundle [library "list" "LIST_REL_NIL",
+   bundle [first_case (library "list" "LIST_REL_rules"),
            later_cases (library "list" "LIST_REL_rules")]),
   ("listrel1E",
    translated "source_listrel1E"),
@@ -1200,14 +1235,18 @@ val table : (string * (unit -> resolution)) list =
    translated "source_LIST_REL_transitive"),
   ("map_nth_upt",
    translated "source_map_nth_upt"),
+  (* src/HOL/Map.thy:185 @ f7e02b7e, declared [simp] there and seeded
+     [iff] here: the seed is the ambient rule a [simp del:] of it takes
+     out. *)
   ("map_of_eq_Some_iff",
-   library "alist" "ALOOKUP_ALL_DISTINCT_MEM"),
+   library "finite_mapAutoSeed" "ALOOKUP_EQ_SOME_DISTINCT_AUTO"),
   ("map_of_eq_Some_iff[symmetric]",
-   symmetric (library "alist" "ALOOKUP_ALL_DISTINCT_MEM")),
+   symmetric
+     (library "finite_mapAutoSeed" "ALOOKUP_EQ_SOME_DISTINCT_AUTO")),
   ("mono_def",
    library "fixedPoint" "monotone_def"),
   ("nth_Cons'",
-   library "rich_list" "EL_CONS"),
+   translated "source_nth_Cons'"),
   ("nth_append",
    library "list" "EL_APPEND_EQN"),
   ("nth_equalityI",
@@ -1232,7 +1271,7 @@ val table : (string * (unit -> resolution)) list =
   ("prod_eq_iff",
    library "pair" "PAIR_FST_SND_EQ"),
   ("rel_fun_def",
-   library "quotient" "FUN_REL"),
+   translated "source_rel_fun_def"),
   ("removeAll_filter_not_eq",
    translated "source_removeAll_filter"),
   ("rev_filter",

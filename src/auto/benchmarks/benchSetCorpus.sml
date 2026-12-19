@@ -1593,51 +1593,37 @@ v_A0 = {parityTranslation$source_the_elem v_A0}``,
  provenance = {file = "src/HOL/Set.thy", line = 1847, commit = "f7e02b7e"},
  representative = false},
 {id = "set_L1870_bind_bind",
- goal = ``(λb_bind_result.
-     ∃b_bind_source.
-       (λb_bind_result.
-            ∃b_bind_source.
-              v_P0 b_bind_source ∧ v_Q0 b_bind_source b_bind_result)
-         b_bind_source ∧ v_R0 b_bind_source b_bind_result) =
-(λb_bind_result.
-     ∃b_bind_source.
-       v_P0 b_bind_source ∧
-       (λb_x b_bind_result.
-            ∃b_bind_source.
-              v_Q0 b_x b_bind_source ∧ v_R0 b_bind_source b_bind_result)
-         b_bind_source b_bind_result)``,
+ goal = ``parityTranslation$source_set_bind
+  (parityTranslation$source_set_bind (v_A0 : 'a set) (v_B0 : 'a -> 'b set))
+  (v_C0 : 'b -> 'c set) =
+parityTranslation$source_set_bind v_A0
+  (λb_x. parityTranslation$source_set_bind (v_B0 b_x) v_C0)``,
  source_method = "by (auto simp: bind_def)",
  provenance = {file = "src/HOL/Set.thy", line = 1870, commit = "f7e02b7e"},
  representative = false},
 {id = "set_L1874_empty_bind",
- goal = ``(λb_bind_result.
-     ∃b_bind_source. b_bind_source ∈ ∅ ∧ b_bind_result ∈ v_f0 b_bind_source) =
-∅``,
+ goal = ``parityTranslation$source_set_bind ∅ (v_f0 : 'a -> 'b set) = ∅``,
  source_method = "by (simp add: bind_def)",
  provenance = {file = "src/HOL/Set.thy", line = 1874, commit = "f7e02b7e"},
  representative = false},
 {id = "set_L1877_nonempty_bind_const",
  goal = ``v_A0 ≠ ∅ ⇒
-(λb_bind_result.
-     ∃b_bind_source.
-       b_bind_source ∈ v_A0 ∧ b_bind_result ∈ (λb_uu_. v_B0) b_bind_source) =
+parityTranslation$source_set_bind (v_A0 : 'a set) (λb_uu_. (v_B0 : 'b set)) =
 v_B0``,
  source_method = "by (auto simp: bind_def)",
  provenance = {file = "src/HOL/Set.thy", line = 1877, commit = "f7e02b7e"},
  representative = false},
 {id = "set_L1880_bind_const",
- goal = ``(λb_bind_result.
-     ∃b_bind_source.
-       b_bind_source ∈ v_A0 ∧ b_bind_result ∈ (λb_uu_. v_B0) b_bind_source) =
+ goal = ``parityTranslation$source_set_bind (v_A0 : 'a set)
+  (λb_uu_. (v_B0 : 'b set)) =
 if v_A0 = ∅ then ∅ else v_B0``,
  source_method = "by (auto simp: bind_def)",
  provenance = {file = "src/HOL/Set.thy", line = 1880, commit = "f7e02b7e"},
  representative = false},
 {id = "set_L1883_bind_singleton_conv_image",
- goal = ``(λb_bind_result.
-     ∃b_bind_source.
-       b_bind_source ∈ v_A0 ∧
-       b_bind_result ∈ (λb_x. {v_f0 b_x}) b_bind_source) = IMAGE v_f0 v_A0``,
+ goal = ``parityTranslation$source_set_bind (v_A0 : 'a set)
+  (λb_x. {(v_f0 : 'a -> 'b) b_x}) =
+IMAGE v_f0 v_A0``,
  source_method = "by (auto simp: bind_def)",
  provenance = {file = "src/HOL/Set.thy", line = 1883, commit = "f7e02b7e"},
  representative = false},
@@ -1845,7 +1831,7 @@ v_B0 ⊆ v_A0 ⇒
  representative = false},
 {id = "set_L2006_disjnt_Diff2",
  goal = ``v_X0 ⊆ v_V0 ⇒ DISJOINT (v_U0 DIFF v_V0) (v_X0 DIFF v_Y0)``,
- source_method = "by (auto simp: disjnt_def)",
+ source_method = "using that by (auto simp: disjnt_def)",
  provenance = {file = "src/HOL/Set.thy", line = 2006, commit = "f7e02b7e"},
  representative = false},
 {id = "set_L2012_pairwise_disjnt_iff",

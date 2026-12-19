@@ -725,8 +725,7 @@ set (FILTER (λb_x. b_x ∈ v_A0) v_xs0)``,
  representative = false},
 {id = "list_L3340_inter_coset_fold",
  goal = ``v_A0 ∩ (λb_coset_list. COMPL (set b_coset_list)) v_xs0 =
-(λb_fold_function b_fold_list b_fold_initial.
-     FOLDR b_fold_function b_fold_initial b_fold_list)
+parityTranslation$source_fold
   (λb_remove_item b_remove_set. b_remove_set DELETE b_remove_item) v_xs0 v_A0``,
  source_method = "by (simp add: Diff_eq [symmetric] minus_set_fold)",
  provenance = {file = "src/HOL/List.thy", line = 3340, commit = "f7e02b7e"},

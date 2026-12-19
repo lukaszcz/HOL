@@ -67,7 +67,7 @@ val sorted_wrt_correspondence =
    neither line was mined into the corpus, so transplanting them hands
    no goal its own statement.
 
-   List.thy:2789 declares [nth_zip] simp, which is how a source proof
+   List.thy:2826 declares [nth_zip] simp, which is how a source proof
    that indexes into a zip never names it; HOL4's [EL_ZIP] asks for
    equal lengths instead of the two bounds the truncating ZIP needs,
    so the translation states Isabelle's form.
@@ -101,17 +101,17 @@ val sorted_wrt_correspondence =
    right-hand map, reassociates two of them, and settles the order
    between a map and a sum it is part of.
 
-   Fun.thy declares [fun_upd_apply] (:872) and [fun_upd_upd] (:883)
-   simp and [fun_upd_triv] (:869) iff, about [fun_upd], whose
+   Fun.thy declares [fun_upd_apply] (:881) and [fun_upd_upd] (:892)
+   simp and [fun_upd_triv] (:878) iff, about [fun_upd], whose
    definition it withholds.  They are what a source proof about an
    update runs on: the first takes the constant apart wherever the
    proof reaches a point, and the other two are the only two shapes
    Isabelle collapses without one.
 
-   List.thy introduces [lists] as an inductive set (:6857) and leaves
-   its definition folded, declaring instead [lists.Nil] (:6861) and
-   [lists_Int_eq] (:6890), [lists_empty] (:6922) and [lists_UNIV]
-   (:6925) simp.  Reading the definition as ambient instead -- which is
+   List.thy introduces [lists] as an inductive set (:6913) and leaves
+   its definition folded, declaring instead [lists.Nil] (:6917) and
+   [lists_Int_eq] (:6946), [lists_empty] (:6978) and [lists_UNIV]
+   (:6981) simp.  Reading the definition as ambient instead -- which is
    what a set whose introduction rules carry simp otherwise means -- is
    generous in one direction and disarming in the other: Isabelle's simp
    takes a nil or a cons apart and never touches a [lists] at a list
@@ -121,20 +121,20 @@ val sorted_wrt_correspondence =
    [lists A SUBSET lists B] from [A SUBSET B] is settled by the three
    declarations and not by any rewrite.
 
-   List.thy:7713 introduces [measures] by a plain definition and
-   declares its two recursion clauses, :7719 [in_measures], simp.  The
+   List.thy:7769 introduces [measures] by a plain definition and
+   declares its two recursion clauses, :7775 [in_measures], simp.  The
    translation introduces it the same way, so the clauses are a
    consequence here too, and that transplant is the whole simpset a
    source proof about a list of measure functions runs in.  It unfolds
-   to Isabelle's equal-length [lex], whose own ambient facts -- :7227
-   and :7230 [iff], :7233 and :7295 [simp] -- have no HOL4 constant to
+   to Isabelle's equal-length [lex], whose own ambient facts -- :7283
+   and :7286 [iff], :7289 and :7351 [simp] -- have no HOL4 constant to
    sit on: LLEX is the prefix order and SHORTLEX compares lengths
    first, so neither one's declarations reach two lists already known
    to be the same length.
 
-   List.thy:7064 introduces [lenlex] by a plain definition of the same
+   List.thy:7120 introduces [lenlex] by a plain definition of the same
    shape -- an [inv_image] of the pair product of [less_than] and that
-   same [lex] -- and declares :7244 [Nil_lenlex_iff1] and :7245
+   same [lex] -- and declares :7300 [Nil_lenlex_iff1] and :7301
    [Nil_lenlex_iff2] simp.  The pair product carries an ambient fact
    of its own, Wellfounded.thy:1318 [asym_lex_prod], which is what
    takes the asymmetry of the two components across it.  HOL4 has the
@@ -399,30 +399,30 @@ val declared_rules =
   in
     [(* src/HOL/Map.thy:359 [map_add_SomeD], declared [dest!]. *)
      named benchLib.DestAdd benchLib.UnsafeRule "source_map_add_SomeD",
-     (* src/HOL/Product_Type.thy:1027 [SigmaI], declared [intro!]. *)
+     (* src/HOL/Product_Type.thy:1028 [SigmaI], declared [intro!]. *)
      named benchLib.IntroAdd benchLib.SafeRule "source_SigmaI",
-     (* src/HOL/Product_Type.thy:1030 [SigmaE], declared [elim!]. *)
+     (* src/HOL/Product_Type.thy:1031 [SigmaE], declared [elim!]. *)
      named benchLib.ElimAdd benchLib.SafeRule "source_SigmaE",
-     (* src/HOL/List.thy:6861 [lists.Nil], declared [intro!] as well as
+     (* src/HOL/List.thy:6917 [lists.Nil], declared [intro!] as well as
         simp. *)
      named benchLib.IntroAdd benchLib.SafeRule "source_lists_Nil",
-     (* src/HOL/List.thy:6909 [in_listsD], declared [dest!]. *)
+     (* src/HOL/List.thy:6965 [in_listsD], declared [dest!]. *)
      named benchLib.DestAdd benchLib.SafeRule "source_in_listsD",
-     (* src/HOL/List.thy:6914 [in_listsI], declared [intro!]. *)
+     (* src/HOL/List.thy:6970 [in_listsI], declared [intro!]. *)
      named benchLib.IntroAdd benchLib.SafeRule "source_in_listsI",
-     (* src/HOL/List.thy:7083 [wf_lex], declared [intro!].  HOL4 has no
+     (* src/HOL/List.thy:7139 [wf_lex], declared [intro!].  HOL4 has no
         equal-length lexicographic order to state it about, so unlike
         [wf_inv_image] and [wf_less_than] -- seeded on WF_inv_image and
         WF_LESS -- this one has nowhere to sit but the translation. *)
      named benchLib.IntroAdd benchLib.SafeRule "source_wf_lex",
-     (* src/HOL/List.thy:7197 [wf_lenlex], declared [intro!], and
-        :7223 [lenlex_transI], declared [intro].  [lenlex] composes in
+     (* src/HOL/List.thy:7253 [wf_lenlex], declared [intro!], and
+        :7279 [lenlex_transI], declared [intro].  [lenlex] composes in
         the source as well, so neither rule has a HOL4 carrier once it
         is stated that way. *)
      named benchLib.IntroAdd benchLib.SafeRule "source_wf_lenlex",
      named benchLib.IntroAdd benchLib.UnsafeRule "source_lenlex_transI",
-     (* src/HOL/List.thy:7773 [Cons_listrel1E1] and :7780
-        [Cons_listrel1E2], both declared [elim!]; :7834
+     (* src/HOL/List.thy:7829 [Cons_listrel1E1] and :7836
+        [Cons_listrel1E2], both declared [elim!]; :7890
         [Cons_acc_listrel1I], declared [intro!]. *)
      named benchLib.ElimAdd benchLib.SafeRule "source_Cons_listrel1E1",
      named benchLib.ElimAdd benchLib.SafeRule "source_Cons_listrel1E2",
@@ -448,21 +448,21 @@ val iff_declarations =
   ["parityTranslation$source_map_add_None",
    "parityTranslation$source_rel_image_singleton",
    "parityTranslation$source_mem_Sigma_iff",
-   (* src/HOL/List.thy:6898 [append_in_lists_conv], declared [iff]. *)
+   (* src/HOL/List.thy:6954 [append_in_lists_conv], declared [iff]. *)
    "parityTranslation$source_append_in_lists_conv",
-   (* src/HOL/List.thy:6892 [Cons_in_lists_iff] is declared simp alone,
+   (* src/HOL/List.thy:6948 [Cons_in_lists_iff] is declared simp alone,
       and the claset halves the equivalence yields here are Isabelle's
-      own two declarations about the same shape: :6862 [lists.Cons]
-      [intro!] is its right-to-left reading and :6864 [listsE] [elim!]
+      own two declarations about the same shape: :6918 [lists.Cons]
+      [intro!] is its right-to-left reading and :6920 [listsE] [elim!]
       its left-to-right one.  Carrying it as an [iff] is those three
       declarations together and not more than Isabelle has. *)
    "parityTranslation$source_Cons_in_lists_iff",
-   (* src/HOL/List.thy:7227 [Nil_notin_lex] and :7230 [Nil2_notin_lex],
+   (* src/HOL/List.thy:7283 [Nil_notin_lex] and :7286 [Nil2_notin_lex],
       both declared [iff]. *)
    "parityTranslation$source_Nil_notin_lex",
    "parityTranslation$source_Nil2_notin_lex",
-   (* src/HOL/List.thy:7750 [not_Nil_listrel1], :7753
-      [not_listrel1_Nil] and :7756 [Cons_listrel1_Cons], all three
+   (* src/HOL/List.thy:7806 [not_Nil_listrel1], :7809
+      [not_listrel1_Nil] and :7812 [Cons_listrel1_Cons], all three
       declared [iff]. *)
    "parityTranslation$source_not_Nil_listrel1",
    "parityTranslation$source_not_listrel1_Nil",
@@ -493,15 +493,15 @@ val declaration_sites =
     "src/HOL/Orderings.thy:208"),
    ("parityTranslation$source_strong_linear_irrefl",
     "src/HOL/Orderings.thy:228"),
-   ("parityTranslation$source_fun_upd_apply", "src/HOL/Fun.thy:872"),
-   ("parityTranslation$source_fun_upd_upd", "src/HOL/Fun.thy:883"),
-   ("parityTranslation$source_fun_upd_triv", "src/HOL/Fun.thy:869"),
-   ("parityTranslation$source_fold_append", "src/HOL/List.thy:3231"),
+   ("parityTranslation$source_fun_upd_apply", "src/HOL/Fun.thy:881"),
+   ("parityTranslation$source_fun_upd_upd", "src/HOL/Fun.thy:892"),
+   ("parityTranslation$source_fun_upd_triv", "src/HOL/Fun.thy:878"),
+   ("parityTranslation$source_fold_append", "src/HOL/List.thy:3268"),
    ("parityTranslation$source_takeWhile_append1",
-    "src/HOL/List.thy:2500"),
+    "src/HOL/List.thy:2537"),
    ("parityTranslation$source_takeWhile_append2",
-    "src/HOL/List.thy:2504"),
-   ("parityTranslation$source_nth_zip", "src/HOL/List.thy:2789"),
+    "src/HOL/List.thy:2541"),
+   ("parityTranslation$source_nth_zip", "src/HOL/List.thy:2826"),
    ("parityTranslation$source_set_upt", "src/HOL/List.thy:1381"),
    ("parityTranslation$source_upt_rec_numeral", "src/HOL/List.thy:3465"),
    ("parityTranslation$source_upt_conv_Nil", "src/HOL/List.thy:3467"),
@@ -543,52 +543,52 @@ val declaration_sites =
    ("parityTranslation$source_map_le_refl", "src/HOL/Map.thy:877"),
    ("parityTranslation$source_map_le_map_add", "src/HOL/Map.thy:887"),
    ("parityTranslation$source_mem_Sigma_iff",
-    "src/HOL/Product_Type.thy:1069"),
+    "src/HOL/Product_Type.thy:1073"),
    ("parityTranslation$source_rel_image_singleton",
     "src/HOL/Relation.thy:1572"),
    ("parityTranslation$source_char_roundtrip", "src/HOL/String.thy:64"),
    ("parityTranslation$source_code_roundtrip", "src/HOL/String.thy:91"),
    ("parityTranslation$source_map_add_SomeD", "src/HOL/Map.thy:359"),
    ("parityTranslation$source_SigmaI",
-    "src/HOL/Product_Type.thy:1027"),
+    "src/HOL/Product_Type.thy:1028"),
    ("parityTranslation$source_SigmaE",
-    "src/HOL/Product_Type.thy:1030"),
-   ("parityTranslation$source_lists_Nil", "src/HOL/List.thy:6861"),
-   ("parityTranslation$source_lists_Int_eq", "src/HOL/List.thy:6890"),
+    "src/HOL/Product_Type.thy:1031"),
+   ("parityTranslation$source_lists_Nil", "src/HOL/List.thy:6917"),
+   ("parityTranslation$source_lists_Int_eq", "src/HOL/List.thy:6946"),
    ("parityTranslation$source_Cons_in_lists_iff",
-    "src/HOL/List.thy:6892"),
+    "src/HOL/List.thy:6948"),
    ("parityTranslation$source_append_in_lists_conv",
-    "src/HOL/List.thy:6898"),
-   ("parityTranslation$source_in_listsD", "src/HOL/List.thy:6909"),
-   ("parityTranslation$source_in_listsI", "src/HOL/List.thy:6914"),
-   ("parityTranslation$source_lists_empty", "src/HOL/List.thy:6922"),
-   ("parityTranslation$source_lists_UNIV", "src/HOL/List.thy:6925"),
-   ("parityTranslation$source_Nil_notin_lex", "src/HOL/List.thy:7227"),
-   ("parityTranslation$source_Nil2_notin_lex", "src/HOL/List.thy:7230"),
-   ("parityTranslation$source_Cons_in_lex", "src/HOL/List.thy:7233"),
-   ("parityTranslation$source_lexl_not_refl", "src/HOL/List.thy:7295"),
-   ("parityTranslation$source_in_measures", "src/HOL/List.thy:7719"),
-   ("parityTranslation$source_wf_lex", "src/HOL/List.thy:7083"),
-   ("parityTranslation$source_wf_lenlex", "src/HOL/List.thy:7197"),
-   ("parityTranslation$source_lenlex_transI", "src/HOL/List.thy:7223"),
+    "src/HOL/List.thy:6954"),
+   ("parityTranslation$source_in_listsD", "src/HOL/List.thy:6965"),
+   ("parityTranslation$source_in_listsI", "src/HOL/List.thy:6970"),
+   ("parityTranslation$source_lists_empty", "src/HOL/List.thy:6978"),
+   ("parityTranslation$source_lists_UNIV", "src/HOL/List.thy:6981"),
+   ("parityTranslation$source_Nil_notin_lex", "src/HOL/List.thy:7283"),
+   ("parityTranslation$source_Nil2_notin_lex", "src/HOL/List.thy:7286"),
+   ("parityTranslation$source_Cons_in_lex", "src/HOL/List.thy:7289"),
+   ("parityTranslation$source_lexl_not_refl", "src/HOL/List.thy:7351"),
+   ("parityTranslation$source_in_measures", "src/HOL/List.thy:7775"),
+   ("parityTranslation$source_wf_lex", "src/HOL/List.thy:7139"),
+   ("parityTranslation$source_wf_lenlex", "src/HOL/List.thy:7253"),
+   ("parityTranslation$source_lenlex_transI", "src/HOL/List.thy:7279"),
    ("parityTranslation$source_Nil_lenlex_iff1",
-    "src/HOL/List.thy:7244"),
+    "src/HOL/List.thy:7300"),
    ("parityTranslation$source_Nil_lenlex_iff2",
-    "src/HOL/List.thy:7245"),
+    "src/HOL/List.thy:7301"),
    ("parityTranslation$source_asym_lex_prod",
     "src/HOL/Wellfounded.thy:1318"),
    ("parityTranslation$source_not_Nil_listrel1",
-    "src/HOL/List.thy:7750"),
+    "src/HOL/List.thy:7806"),
    ("parityTranslation$source_not_listrel1_Nil",
-    "src/HOL/List.thy:7753"),
+    "src/HOL/List.thy:7809"),
    ("parityTranslation$source_Cons_listrel1_Cons",
-    "src/HOL/List.thy:7756"),
+    "src/HOL/List.thy:7812"),
    ("parityTranslation$source_Cons_listrel1E1",
-    "src/HOL/List.thy:7773"),
+    "src/HOL/List.thy:7829"),
    ("parityTranslation$source_Cons_listrel1E2",
-    "src/HOL/List.thy:7780"),
+    "src/HOL/List.thy:7836"),
    ("parityTranslation$source_Cons_acc_listrel1I",
-    "src/HOL/List.thy:7834"),
+    "src/HOL/List.thy:7890"),
    ("parityTranslation$source_shuffles_nil_right",
     "src/HOL/List.thy:318"),
    ("parityTranslation$source_zip_Cons", "src/HOL/List.thy:176"),

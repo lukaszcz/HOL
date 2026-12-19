@@ -459,6 +459,35 @@ val waivers : waiver list =
       "evidence/parity-2026-12-16/W2a/r4/isa/W2aR4.thy), as HOL4's " ^
       "simp and safe steps do; simp alone and [clarsimp] leave " ^
       "set xs = insert x (set xs) (W2a/r3/isa/W2aR3c.thy)"},
+   {id = "list_L990_append_self_conv2",
+    claim = NoSearchWork,
+    date = "2026-12-19",
+    reason =
+      "List.thy:990 @ f7e02b7e is [using append_same_eq [of _ _ \"[]\"] " ^
+      "by auto]; Isabelle's [simp] alone closes it with that fact and " ^
+      "[append_self_conv2] itself deleted (checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W2b/isa/W2bAB.thy), so " ^
+      "[auto] closes it in its simplification stage, as HOL4's does"},
+   {id = "map_L801_graph_restrictD_1",
+    claim = NoSearchWork,
+    date = "2026-12-19",
+    reason =
+      "Map.thy:801 @ f7e02b7e is [using assms unfolding graph_def by " ^
+      "(auto simp: restrict_map_def split: if_splits)]; Isabelle's " ^
+      "[simp] with those facts alone closes it (checked in " ^
+      "Isabelle2025-2, .agent-files/evidence/parity-2026-12-16/W2b/isa/" ^
+      "W2bAB.thy), so [auto] closes it in its simplification stage, as " ^
+      "HOL4's does"},
+   {id = "map_L801_graph_restrictD_2",
+    claim = NoSearchWork,
+    date = "2026-12-19",
+    reason =
+      "Map.thy:801 @ f7e02b7e is [using assms unfolding graph_def by " ^
+      "(auto simp: restrict_map_def split: if_splits)]; Isabelle's " ^
+      "[simp] with those facts alone closes it (checked in " ^
+      "Isabelle2025-2, .agent-files/evidence/parity-2026-12-16/W2b/isa/" ^
+      "W2bAB.thy), so [auto] closes it in its simplification stage, as " ^
+      "HOL4's does"},
    {id = "list_L412_sorted_simps_1",
     claim = NoSearchWork,
     date = "2026-12-18",

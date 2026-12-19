@@ -204,7 +204,7 @@ val numeral_against_Suc =
      ^ "[rotate 1] meets the goal's [rotate1] through the ambient "
      ^ "[rotate_Suc] and [rotate0], so what is left is "
      ^ "[EL ((index + 1) MOD LENGTH xs) xs = EL (SUC index MOD LENGTH "
-     ^ "xs) xs]")
+     ^ "xs) xs] (engine gap E8, 2026-12-19)")
     ["list_L5301_nth_rotate1"]
 
 (* src/HOL/List.thy:5441 @ f7e02b7e. *)

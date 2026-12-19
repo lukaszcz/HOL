@@ -1591,6 +1591,47 @@ Definition source_inj_on_def:
       function left = function right ==> left = right
 End
 
+(* src/HOL/Option.thy:46 @ f7e02b7e: [inj_Some], declared [simp]. *)
+Theorem source_inj_Some:
+  !domain. source_inj_on SOME domain
+Proof
+  simp[source_inj_on_def]
+QED
+
+(* src/HOL/Fun.thy:190 @ f7e02b7e: [inj_eq], whose [inj f] abbreviates
+   [inj_on f UNIV]. *)
+Theorem source_inj_eq:
+  !function x y.
+    source_inj_on function UNIV ==>
+    (function x = function y <=> x = y)
+Proof
+  rw[source_inj_on_def]
+  >> metis_tac[]
+QED
+
+(* src/HOL/Fun.thy:143 @ f7e02b7e: [bij_betw_def]; the translation
+   writes [bij_betw] as HOL4's [BIJ]. *)
+Theorem source_bij_betw_def:
+  !function domain target.
+    BIJ function domain target <=>
+    source_inj_on function domain /\ IMAGE function domain = target
+Proof
+  rw[pred_setTheory.BIJ_DEF, pred_setTheory.INJ_DEF,
+     pred_setTheory.SURJ_DEF, source_inj_on_def, pred_setTheory.EXTENSION]
+  >> metis_tac[]
+QED
+
+(* src/HOL/Finite_Set.thy:310 @ f7e02b7e: [finite_imageD]. *)
+Theorem source_finite_imageD:
+  !function domain.
+    FINITE (IMAGE function domain) ==>
+    source_inj_on function domain ==>
+    FINITE domain
+Proof
+  rw[source_inj_on_def]
+  >> metis_tac[pred_setTheory.FINITE_IMAGE_INJ']
+QED
+
 Theorem source_inj_on_bridge:
   !function set.
     source_inj_on function set <=>
@@ -2218,27 +2259,27 @@ Proof
   >> rw[]
 QED
 
+(* src/HOL/List.thy:3243 @ f7e02b7e: [fold_cong], declared
+   [fundef_cong]. *)
 Theorem source_fold_cong:
-  !left right xs initial.
-    (!current value.
-       MEM value xs ==>
-       left value current = right value current) ==>
-    source_fold left xs initial = source_fold right xs initial
+  !initial initial' xs ys function function'.
+    initial = initial' ==> xs = ys ==>
+    (!x. MEM x xs ==> function x = function' x) ==>
+    source_fold function xs initial = source_fold function' ys initial'
 Proof
-  rpt strip_tac
-  >> rw[source_fold_FOLDL]
+  rw[source_fold_FOLDL]
   >> irule listTheory.FOLDL_CONG
   >> simp[]
 QED
 
+(* src/HOL/List.thy:3289 @ f7e02b7e: [fold_append_concat_rev], stated
+   between functions as the source states it. *)
 Theorem source_fold_append_concat_rev:
-  !xss.
-    FLAT xss = source_fold APPEND (REVERSE xss) []
+  !xss. source_fold APPEND xss = APPEND (FLAT (REVERSE xss))
 Proof
-  Induct
-  >- simp[source_fold_FOLDL]
-  >> simp[source_fold_FOLDL, listTheory.REVERSE_DEF,
-          rich_listTheory.FOLDL_APPEND]
+  simp[FUN_EQ_THM]
+  >> Induct
+  >> simp[source_fold_def, listTheory.FLAT_APPEND]
 QED
 
 Definition source_INF_def:
@@ -2587,7 +2628,7 @@ Proof
   >> simp[source_el_zip_min]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:2789 [nth_zip], declared [simp]: the
+(* Isabelle/HOL src/HOL/List.thy:2826 [nth_zip], declared [simp]: the
    simpset takes an index through a zip with no method naming it.
    Stated with two bounds, as Isabelle states it -- HOL4's [EL_ZIP]
    asks instead for equal lengths, which the truncating ZIP does not
@@ -2663,6 +2704,34 @@ Proof
       (EL n xs, EL n ys)` by
        (irule source_el_zip_min >> simp[])
   >> fs[]
+QED
+
+(* src/HOL/Groups.thy:60 @ f7e02b7e: [left_commute] of a commutative
+   semigroup, which [ac_simps] collects, at [nat]'s addition. *)
+Theorem source_add_left_commute:
+  !a b c : num. b + (a + c) = a + (b + c)
+Proof
+  simp[]
+QED
+
+(* src/HOL/List.thy:3586 @ f7e02b7e: [nth_Cons']. *)
+Theorem source_nth_Cons':
+  !x xs index.
+    EL index (x::xs) = if index = 0 then x else EL (index - 1) xs
+Proof
+  Cases_on `index`
+  >> simp[]
+QED
+
+(* src/HOL/List.thy:3898 @ f7e02b7e: [distinct_conv_nth]. *)
+Theorem source_distinct_conv_nth:
+  !xs.
+    ALL_DISTINCT xs <=>
+    !i. i < LENGTH xs ==>
+        !j. j < LENGTH xs ==> i <> j ==> EL i xs <> EL j xs
+Proof
+  rw[listTheory.EL_ALL_DISTINCT_EL_EQ]
+  >> metis_tac[]
 QED
 
 Theorem source_inj_on_nth:
@@ -2865,7 +2934,7 @@ Proof
   metis_tac[arithmeticTheory.FUNPOW, arithmeticTheory.FUNPOW_SUC]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:5141 [rotate_add].  Stated on
+(* Isabelle/HOL src/HOL/List.thy:5197 [rotate_add].  Stated on
    [source_rotate], as Isabelle states it: a method citing it reads a
    fact about rotation, not one about FUNPOW that only reaches the
    goal once the definition is unfolded. *)
@@ -3304,7 +3373,7 @@ Proof
   >> simp[source_length_filter_count_index]
 QED
 
-(* src/HOL/List.thy:1664 @ f7e02b7e: [length_filter_less].  HOL4's
+(* src/HOL/List.thy:1713 @ f7e02b7e: [length_filter_less].  HOL4's
    rich_listTheory.LENGTH_FILTER_LESS carries the same content with the
    premise packed as an EXISTS over the negated predicate; Isabelle
    names the element the predicate fails at, and states the two
@@ -3465,7 +3534,7 @@ Proof
        pred_setTheory.EXTENSION]
 QED
 
-(* src/HOL/List.thy:6775 @ f7e02b7e.  [sorted_list_of_set_range] is simp
+(* src/HOL/List.thy:6831 @ f7e02b7e.  [sorted_list_of_set_range] is simp
    there.  Its three side conditions -- the interval is finite, the
    interval list is sorted and repeats nothing, and it enumerates the
    interval -- are what the uniqueness theorem asks for, and are stated
@@ -3496,7 +3565,7 @@ Proof
   >> strip_tac >> qexists_tac `x - lower` >> simp[]
 QED
 
-(* List.thy:3466 [upt_conv_Nil]. *)
+(* List.thy:3467 [upt_conv_Nil]. *)
 Theorem source_upt_conv_Nil:
   !start finish. finish <= start ==> source_upt start finish = []
 Proof
@@ -3505,7 +3574,7 @@ Proof
   >> simp[]
 QED
 
-(* List.thy:3469 [upt_eq_Nil_conv]. *)
+(* List.thy:3470 [upt_eq_Nil_conv]. *)
 Theorem source_upt_eq_Nil_conv:
   !start finish.
     (source_upt start finish = []) <=> finish = 0 \/ finish <= start
@@ -3530,7 +3599,7 @@ Proof
   simp[source_upt_genlist, listTheory.EL_GENLIST]
 QED
 
-(* List.thy:3459 [upt_rec], cited rather than declared. *)
+(* List.thy:3461 [upt_rec], cited rather than declared. *)
 Theorem source_upt_rec:
   !start finish.
     source_upt start finish =
@@ -3545,7 +3614,7 @@ Proof
   >> simp[]
 QED
 
-(* List.thy:3463 [upt_rec_numeral], declared simp: [upt_rec] at two
+(* List.thy:3465 [upt_rec_numeral], declared simp: [upt_rec] at two
    numerals. *)
 Theorem source_upt_rec_numeral:
   !m n.
@@ -3661,7 +3730,7 @@ Proof
           source_sorted_upt]
 QED
 
-(* List.thy:3479 [upt_Suc_append], cited. *)
+(* List.thy:3481 [upt_Suc_append], cited. *)
 Theorem source_upt_Suc_append:
   !start finish.
     start <= finish ==>
@@ -3670,7 +3739,7 @@ Proof
   simp[source_upt_def]
 QED
 
-(* List.thy:3483 [upt_conv_Cons], cited. *)
+(* List.thy:3485 [upt_conv_Cons], cited. *)
 Theorem source_upt_conv_Cons:
   !start finish.
     start < finish ==>
@@ -4050,9 +4119,10 @@ Proof
         source_map_filter_def, combinTheory.o_DEF]
 QED
 
+(* src/HOL/Relation.thy:1090 @ f7e02b7e: [Id_on A] is the union over
+   [A] of the singleton diagonals. *)
 Definition source_Id_on_def:
-  source_Id_on domain =
-    {pair | ?value. value IN domain /\ pair = (value, value)}
+  source_Id_on domain = BIGUNION (IMAGE (\value. {(value, value)}) domain)
 End
 
 (* Isabelle/HOL src/HOL/List.thy:7790-7870.  A set of pairs is
@@ -4092,7 +4162,7 @@ Proof
   metis_tac[source_listrel1_def]
 QED
 
-(* src/HOL/List.thy:7750 [not_Nil_listrel1] and :7753
+(* src/HOL/List.thy:7806 [not_Nil_listrel1] and :7809
    [not_listrel1_Nil], both declared [iff].  A one-step rewrite of a
    list is a rewrite of one of its positions, so neither end of it can
    be empty. *)
@@ -4116,7 +4186,7 @@ Proof
   >> fs[]
 QED
 
-(* src/HOL/List.thy:7756 [Cons_listrel1_Cons], declared [iff]: the step
+(* src/HOL/List.thy:7812 [Cons_listrel1_Cons], declared [iff]: the step
    is either at the head or inside the tail. *)
 Theorem source_Cons_listrel1_Cons:
   !relation x xs y ys.
@@ -4137,7 +4207,7 @@ Proof
   >> simp[]
 QED
 
-(* src/HOL/List.thy:7773 [Cons_listrel1E1] and :7780 [Cons_listrel1E2],
+(* src/HOL/List.thy:7829 [Cons_listrel1E1] and :7836 [Cons_listrel1E2],
    both declared [elim!]: the two case splits the equivalence above
    supports when only one side is known to be a cons. *)
 Theorem source_Cons_listrel1E1:
@@ -4255,7 +4325,7 @@ Proof
   >> simp[rich_listTheory.TAKE_DROP_SUC]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:7064.  [lenlex] composes there -- two
+(* Isabelle/HOL src/HOL/List.thy:7120.  [lenlex] composes there -- two
    lists are compared by their lengths and, at equal length, by [lex]
    -- and every source result about it is proved by unfolding this one
    definition.  Stated as SHORTLEX -- the same order -- the citation
@@ -4377,7 +4447,7 @@ Proof
   gen_tac >> Induct >> rw[source_lexordp_eq_def]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:7719. *)
+(* Isabelle/HOL src/HOL/List.thy:7775. *)
 Theorem source_lexordp_eq_antisym:
   !relation xs ys.
     relation$StrongLinearOrder relation ==>
@@ -4451,7 +4521,7 @@ Proof
             arithmeticTheory.LESS_OR_EQ]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:7227, 7230, 7233 and 7295.  Everything
+(* Isabelle/HOL src/HOL/List.thy:7283, 7286, 7289 and 7351.  Everything
    Isabelle's ambient context carries about [lex]: two [iff] rules, a
    [simp] rule taking a pair of conses apart, and the irreflexive
    reading.  HOL4 has no equal-length lexicographic order for them to
@@ -4493,7 +4563,7 @@ Proof
   >> fs[relationTheory.irreflexive_def, listTheory.LLEX_THM]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:7083 [wf_lex], a safe introduction
+(* Isabelle/HOL src/HOL/List.thy:7139 [wf_lex], a safe introduction
    there.  HOL4 has no equal-length lexicographic order of its own to
    carry the rule, so the translation states it about [source_lex];
    SHORTLEX is the same order once the lengths agree. *)
@@ -4529,7 +4599,7 @@ Proof
                 arithmeticTheory.LESS_OR_EQ]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:7189 [lex_transI], which carries no
+(* Isabelle/HOL src/HOL/List.thy:7242 [lex_transI], which carries no
    attribute there: it is what [lenlex_transI] below is proved from. *)
 Theorem source_lex_transI:
   !relation.
@@ -4543,8 +4613,8 @@ Proof
   >> metis_tac[]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:7197 [wf_lenlex], a safe introduction
-   there, and :7223 [lenlex_transI], an unsafe one. *)
+(* Isabelle/HOL src/HOL/List.thy:7253 [wf_lenlex], a safe introduction
+   there, and :7279 [lenlex_transI], an unsafe one. *)
 Theorem source_wf_lenlex:
   !relation.
     relation$WF relation ==> relation$WF (source_lenlex relation)
@@ -4568,7 +4638,7 @@ Proof
   >> simp[source_lex_transI, relationTheory.transitive_def]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:7244 and :7245, both simp. *)
+(* Isabelle/HOL src/HOL/List.thy:7300 and :7301, both simp. *)
 Theorem source_Nil_lenlex_iff1:
   !relation xs. source_lenlex relation [] xs <=> xs <> []
 Proof
@@ -4606,7 +4676,7 @@ QED
 
 (* Isabelle/HOL src/HOL/Relation.thy:1677 [asym_inv_image],
    src/HOL/Wellfounded.thy:987 [asym_less_than] and
-   src/HOL/List.thy:7511 [asym_lex] -- the three facts the source
+   src/HOL/List.thy:7567 [asym_lex] -- the three facts the source
    proves [asym_lenlex] from, none of them attributed there -- and
    src/HOL/Wellfounded.thy:1318 [asym_lex_prod], which is simp and is
    what carries those three across the pair product [lenlex] composes
@@ -4689,7 +4759,7 @@ Proof
   >> metis_tac[]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:7713.  The source composes: a list of
+(* Isabelle/HOL src/HOL/List.thy:7769.  The source composes: a list of
    measure functions is read off a value and the readings are compared
    by [lex less_than], so what settles the well-foundedness of
    [measures] is the ambient [wf_inv_image], [wf_lex] and
@@ -4700,7 +4770,7 @@ Definition source_measures_def:
       (\value. MAP (\function. function value) functions)
 End
 
-(* Isabelle/HOL src/HOL/List.thy:7719 [in_measures], declared simp:
+(* Isabelle/HOL src/HOL/List.thy:7775 [in_measures], declared simp:
    the recursion clauses are a consequence of the composite and not
    the definition. *)
 Theorem source_in_measures:
@@ -4829,9 +4899,9 @@ Proof
   simp[source_lists_def]
 QED
 
-(* src/HOL/List.thy:6892, [Cons_in_lists_iff], declared [simp]; its two
-   halves are src/HOL/List.thy:6862 [lists.Cons], declared [intro!], and
-   src/HOL/List.thy:6864 [listsE], declared [elim!]. *)
+(* src/HOL/List.thy:6948, [Cons_in_lists_iff], declared [simp]; its two
+   halves are src/HOL/List.thy:6918 [lists.Cons], declared [intro!], and
+   src/HOL/List.thy:6920 [listsE], declared [elim!]. *)
 Theorem source_Cons_in_lists_iff:
   !item items domain.
     item::items IN source_lists domain <=>
@@ -4840,7 +4910,7 @@ Proof
   simp[source_lists_def] >> metis_tac[]
 QED
 
-(* src/HOL/List.thy:6898, [append_in_lists_conv], declared [iff]. *)
+(* src/HOL/List.thy:6954, [append_in_lists_conv], declared [iff]. *)
 Theorem source_append_in_lists_conv:
   !left right domain.
     left ++ right IN source_lists domain <=>
@@ -4849,7 +4919,7 @@ Proof
   simp[source_lists_def] >> metis_tac[]
 QED
 
-(* src/HOL/List.thy:6909, [in_listsD], declared [dest!]. *)
+(* src/HOL/List.thy:6965, [in_listsD], declared [dest!]. *)
 Theorem source_in_listsD:
   !domain items.
     items IN source_lists domain ==>
@@ -4858,7 +4928,7 @@ Proof
   simp[source_lists_def, listTheory.EVERY_MEM]
 QED
 
-(* src/HOL/List.thy:6914, [in_listsI], declared [intro!]. *)
+(* src/HOL/List.thy:6970, [in_listsI], declared [intro!]. *)
 Theorem source_in_listsI:
   !domain items.
     (!item. MEM item items ==> item IN domain) ==>
@@ -4867,7 +4937,7 @@ Proof
   simp[source_lists_def, listTheory.EVERY_MEM]
 QED
 
-(* src/HOL/List.thy:6890, [lists_Int_eq], declared [simp]. *)
+(* src/HOL/List.thy:6946, [lists_Int_eq], declared [simp]. *)
 Theorem source_lists_Int_eq:
   !left right.
     source_lists (left INTER right) =
@@ -4878,7 +4948,7 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/List.thy:6922, [lists_empty], declared [simp]. *)
+(* src/HOL/List.thy:6978, [lists_empty], declared [simp]. *)
 Theorem source_lists_empty:
   source_lists {} = {[]}
 Proof
@@ -4888,7 +4958,7 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/List.thy:6925, [lists_UNIV], declared [simp]. *)
+(* src/HOL/List.thy:6981, [lists_UNIV], declared [simp]. *)
 Theorem source_lists_UNIV:
   source_lists UNIV = UNIV
 Proof
@@ -4913,7 +4983,7 @@ QED
    statement into.  The three results below are stated in the source
    over its [lists] set, and the pointwise [source_lists] is that set. *)
 
-(* src/HOL/List.thy:7834 [Cons_acc_listrel1I], declared [intro!]. *)
+(* src/HOL/List.thy:7890 [Cons_acc_listrel1I], declared [intro!]. *)
 Theorem source_Cons_acc_listrel1I:
   !relation item items.
     relation$WFP relation item ==>
@@ -4941,7 +5011,7 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/List.thy:7846 [lists_accD], attributed to no set. *)
+(* src/HOL/List.thy:7902 [lists_accD], attributed to no set. *)
 Theorem source_lists_accD:
   !relation items.
     items IN source_lists {value | relation$WFP relation value} ==>
@@ -4958,7 +5028,7 @@ Proof
   >> fs[]
 QED
 
-(* src/HOL/List.thy:7857 [lists_accI], attributed to no set.  A
+(* src/HOL/List.thy:7913 [lists_accI], attributed to no set.  A
    predecessor of a list under [listrel1] is that list with one member
    replaced by something the relation puts below it, so the induction
    hypothesis reaches every member. *)
@@ -4987,7 +5057,7 @@ Proof
 QED
 
 (* [lists_accI] resolved through :6892 [Cons_in_lists_iff], which is
-   how src/HOL/List.thy:7866 [wf_listrel1_iff] cites it: read at a cons,
+   how src/HOL/List.thy:7922 [wf_listrel1_iff] cites it: read at a cons,
    it says the head of an accessible list is itself accessible. *)
 Theorem source_lists_accI:
   !relation item items.
@@ -4999,12 +5069,15 @@ Proof
   >> simp[source_Cons_in_lists_iff]
 QED
 
-(* Isabelle states this as [listrel r <= lists A <*> lists A], and the
-   pointwise rendering of that conclusion is membership: the applied form
+(* src/HOL/List.thy:7961 @ f7e02b7e: [listrel_subset], [r <= A <*> A ==>
+   listrel r <= lists A <*> lists A].  A relation is its curried
+   predicate here, and [source_equiv_def] states its [r <= A <*> A]
+   pointwise, so both inclusions are stated that way.  The pointwise
+   rendering of the conclusion is membership: the applied form
    [source_lists carrier xs] is the same term through [IN_DEF] but is not
    the one [source_equiv_def] and [source_LIST_REL_refl_on] spell, so no
    goal stated in this theory's own vocabulary ever met it. *)
-Theorem source_LIST_REL_in_lists:
+Theorem source_listrel_subset:
   !carrier relation xs ys.
     (!left right.
        relation left right ==>
@@ -5120,11 +5193,11 @@ Proof
   >> fs[source_equiv_def, source_refl_on_def]
   >> rw[source_equiv_def, source_refl_on_def]
   >- (qspecl_then [`carrier`, `relation`, `left`, `right`]
-        mp_tac source_LIST_REL_in_lists
+        mp_tac source_listrel_subset
       >> simp[source_lists_def]
       >> metis_tac[])
   >- (qspecl_then [`carrier`, `relation`, `left`, `right`]
-        mp_tac source_LIST_REL_in_lists
+        mp_tac source_listrel_subset
       >> simp[source_lists_def]
       >> metis_tac[])
   >- (irule
@@ -5140,6 +5213,29 @@ Proof
   >> rw[relationTheory.transitive_def]
   >> irule listTheory.LIST_REL_trans_same
   >> metis_tac[]
+QED
+
+(* src/HOL/BNF_Def.thy:27 @ f7e02b7e: [rel_fun_def], the relator
+   itself, as the source defines it; HOL4's is transfer's [===>]. *)
+Theorem source_rel_fun_def:
+  !left right.
+    (left ===> right) =
+    (\function function'.
+       !x y. left x y ==> right (function x) (function' y))
+Proof
+  simp[FUN_EQ_THM, transferTheory.FUN_REL_def]
+QED
+
+(* src/HOL/BNF_Def.thy:50 @ f7e02b7e: [rel_set_def], the relator
+   itself. *)
+Theorem source_rel_set_def:
+  !relation.
+    list$SET_REL relation =
+    (\left right.
+       (!x. x IN left ==> ?y. y IN right /\ relation x y) /\
+       (!y. y IN right ==> ?x. x IN left /\ relation x y))
+Proof
+  simp[FUN_EQ_THM, listTheory.SET_REL_THM]
 QED
 
 (* Isabelle/HOL src/HOL/List.thy:8999-9003. *)
@@ -5518,13 +5614,14 @@ Definition source_bex_def:
     ?x. x IN set /\ predicate x
 End
 
-Definition source_image_def:
+Definition source_image_alias_def:
   source_image (function : 'a -> 'b) set = IMAGE function set
 End
 
-(* Isabelle/HOL src/HOL/Set.thy:883-884.  Isabelle's image definition
-   exposes the bounded-domain premise before the value equality. *)
-Theorem source_image_expansion:
+(* Isabelle/HOL src/HOL/Set.thy:883 @ f7e02b7e: [image_def], at the
+   translation's [IMAGE].  Isabelle's image definition exposes the
+   bounded-domain premise before the value equality. *)
+Theorem source_image_def:
   !function set.
     IMAGE function set =
     (\value. ?argument. argument IN set /\ value = function argument)
@@ -5532,6 +5629,58 @@ Proof
   simp[pred_setTheory.EXTENSION, pred_setTheory.IN_IMAGE,
        boolTheory.CONJ_COMM]
 QED
+
+(* src/HOL/Set.thy:733 @ f7e02b7e: [insert_def], whose
+   [{x. x = a}] is the predicate itself, as the translation reads
+   [Collect]. *)
+Theorem source_insert_def:
+  !item rest. item INSERT rest = (\x. x = item) UNION rest
+Proof
+  rw[pred_setTheory.EXTENSION, pred_setTheory.IN_ABS]
+QED
+
+(* src/HOL/Set.thy:785 @ f7e02b7e: [subset_insert_iff]. *)
+Theorem source_subset_insert_iff:
+  !A x B.
+    A SUBSET x INSERT B <=>
+    if x IN A then A DIFF {x} SUBSET B else A SUBSET B
+Proof
+  rpt gen_tac
+  >> Cases_on `x IN A`
+  >> rw[pred_setTheory.SUBSET_DEF]
+  >> metis_tac[]
+QED
+
+(* src/HOL/Set.thy:1297 @ f7e02b7e: [disjoint_iff]. *)
+Theorem source_disjoint_iff:
+  !A B. A INTER B = {} <=> !x. x IN A ==> x NOTIN B
+Proof
+  rw[pred_setTheory.EXTENSION]
+  >> metis_tac[]
+QED
+
+(* src/HOL/Lattices.thy:686 @ f7e02b7e: [fun_Compl_def], the complement
+   of a function into a boolean algebra, taken at [bool], whose
+   complement is [Not] (Boolean_Algebras.thy:410). *)
+Definition source_fun_Compl_def:
+  source_fun_Compl (predicate : 'a -> bool) = \x. ~predicate x
+End
+
+(* src/HOL/Set.thy:136 @ f7e02b7e: [uminus_set_def], [- A] being
+   [Collect (- (\x. member x A))]; [Collect] is the identity on the
+   translation's sets. *)
+Theorem source_uminus_set_def:
+  !set. COMPL set = source_fun_Compl (\x. x IN set)
+Proof
+  rw[pred_setTheory.EXTENSION, source_fun_Compl_def, pred_setTheory.IN_ABS]
+QED
+
+(* src/HOL/Set.thy:1865 @ f7e02b7e: [Set.bind], a plain definition;
+   its [Collect] is the predicate itself. *)
+Definition source_set_bind_def:
+  source_set_bind (set : 'a set) (function : 'a -> 'b set) =
+    \x. ?part. part IN IMAGE function set /\ x IN part
+End
 
 Theorem source_ball_bridge:
   !set predicate.
@@ -5553,7 +5702,7 @@ QED
 Theorem source_image_bridge:
   !function set. source_image function set = IMAGE function set
 Proof
-  simp[source_image_def]
+  simp[source_image_alias_def]
 QED
 
 Theorem source_ball_cong_simp:
@@ -5575,13 +5724,24 @@ Proof
   >> metis_tac[]
 QED
 
+(* src/HOL/Set.thy:968 @ f7e02b7e: image_cong, curried as Isabelle
+   states it; pred_set's IMAGE_CONG conjoins the two premises. *)
+Theorem source_image_cong:
+  !left right function function'.
+    left = right ==>
+    (!x. x IN right ==> function x = function' x) ==>
+    IMAGE function left = IMAGE function' right
+Proof
+  rw[] >> irule pred_setTheory.IMAGE_CONG >> simp[]
+QED
+
 Theorem source_image_cong_simp:
   !left right function function'.
     left = right ==>
     (!x. x IN right ==> function x = function' x) ==>
     source_image function left = source_image function' right
 Proof
-  rw[source_image_def]
+  rw[source_image_alias_def]
   >> irule pred_setTheory.IMAGE_CONG
   >> simp[]
 QED
@@ -5796,6 +5956,13 @@ QED
 Definition source_of_char_def:
   source_of_char (character : char) = ORD character
 End
+
+(* src/HOL/String.thy:72 @ f7e02b7e: [inj_of_char]. *)
+Theorem source_inj_of_char:
+  source_inj_on source_of_char UNIV
+Proof
+  simp[source_inj_on_def, source_of_char_def, stringTheory.ORD_11]
+QED
 
 (* src/HOL/String.thy:31 [of_char_def]: [of_char c] is the Horner sum
    of [c]'s eight digits. *)
@@ -6306,8 +6473,12 @@ Definition source_char_of_integer_def:
   source_char_of_integer = source_char_of_int
 End
 
+(* src/HOL/String.thy:341 @ f7e02b7e [integer_of_char_def]:
+   [integer_of_char = of_char], [of_char] taken at [integer]; the
+   translation's [of_char] is the natural-number one, and its integer
+   instance is that number's embedding. *)
 Definition source_integer_of_char_def:
-  source_integer_of_char character = &(ORD character)
+  source_integer_of_char character = &(source_of_char character)
 End
 
 Theorem source_integer_low_bit:
@@ -6492,7 +6663,7 @@ Theorem source_integer_of_char_code:
       (source_Char b0 b1 b2 b3 b4 b5 b6 b7) =
     &source_horner8 b0 b1 b2 b3 b4 b5 b6 b7
 Proof
-  simp[source_integer_of_char_def, source_Char_def,
+  simp[source_integer_of_char_def, source_of_char_def, source_Char_def,
        source_horner8_bound, stringTheory.ORD_CHR_RWT]
 QED
 
@@ -6544,7 +6715,7 @@ Theorem source_literal_character_code_roundtrip:
       (source_char_of_integer (source_integer_of_char character)) =
     character
 Proof
-  simp[source_integer_of_char_def, GSYM source_of_char_def,
+  simp[source_integer_of_char_def,
        source_char_of_integer_of_char, source_ascii_of_idem]
 QED
 
@@ -6891,7 +7062,7 @@ Proof
   >> simp[]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:2566-2574. *)
+(* Isabelle/HOL src/HOL/List.thy:2603-2611. *)
 Theorem source_dropWhile_append1:
   !predicate (items : 'a list) suffix item.
     MEM item items ==>
@@ -6947,12 +7118,12 @@ Proof
   >> metis_tac[]
 QED
 
-(* Isabelle/HOL src/HOL/Fun.thy:831 [fun_upd], a plain definition, and
+(* Isabelle/HOL src/HOL/Fun.thy:840 [fun_upd], a plain definition, and
    the whole of a maplet: src/HOL/Map.thy:74 makes [m(a |-> b)] syntax
    for it.  It is a constant there -- a method reaches its body only by
    naming [fun_upd_def] -- and Map.thy states result after result of the
    unapplied constant simp: [map_add_upd] at :369, [restrict_fun_upd] at
-   :441, [dom_fun_upd] at :581, [fun_upd_None_if_notin_dom] at :707.
+   :441, [dom_fun_upd] at :581, [fun_upd_None_if_notin_dom] at :727.
    Against the body none of them can be stated at all: the body is a
    conditional, and the weak conditional congruence Isabelle and this
    layer both keep leaves a branch alone, so no rewrite reaches the map
@@ -6962,9 +7133,9 @@ Definition source_fun_upd_def:
     \query. if query = key then value else func query
 End
 
-(* src/HOL/Fun.thy:872 [fun_upd_apply], declared [simp] -- the equation
+(* src/HOL/Fun.thy:881 [fun_upd_apply], declared [simp] -- the equation
    that takes the constant apart again wherever a method reaches a
-   point; :883 [fun_upd_upd], also [simp]; and :869 [fun_upd_triv],
+   point; :892 [fun_upd_upd], also [simp]; and :878 [fun_upd_triv],
    declared [iff].  Between them they are the whole of what Isabelle's
    simpset reads about an update whose definition it withholds. *)
 Theorem source_fun_upd_apply:
@@ -7698,10 +7869,10 @@ Proof
   >> simp[]
 QED
 
-(* Isabelle/HOL src/HOL/Map.thy:610 [map_add_comm].  A map sum
+(* Isabelle/HOL src/HOL/Map.thy:619 [map_add_comm].  A map sum
    commutes where the two domains are disjoint.  The statement needs
    [map_add] as a constant rather than a beta-redex; map_L810 names it,
-   and Map.thy:610 is not itself a corpus goal.  [dom] stays inlined,
+   and Map.thy:619 is not itself a corpus goal.  [dom] stays inlined,
    as the corpus renders it -- the goal that cites this states its own
    hypothesis that way. *)
 Theorem source_map_add_comm:
@@ -7762,6 +7933,16 @@ Proof
   fs[]
 QED
 
+(* Isabelle/HOL f7e02b7e1f311d9c41ee075d22ff788b3e0de6db,
+   src/HOL/Map.thy:304.  [dom] is inlined. *)
+Theorem source_dom_map_option:
+  !function mapping.
+    (\key. OPTION_MAP (function key) (mapping key) <> NONE) =
+    (\key. mapping key <> NONE)
+Proof
+  simp[FUN_EQ_THM]
+QED
+
 Theorem source_domI:
   !function key value.
     function key = SOME value ==>
@@ -7770,7 +7951,7 @@ Proof
   simp[]
 QED
 
-(* Isabelle/HOL src/HOL/Map.thy:793.  [graph] and [dom] are both
+(* Isabelle/HOL src/HOL/Map.thy:813.  [graph] and [dom] are both
    inlined, so the equation is stated between the two sets the
    translation writes out. *)
 Theorem source_graph_eq_to_snd_dom:
@@ -8203,7 +8384,7 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/Finite_Set.thy:2330 [card_image]: [inj_on f A ==> card (f ` A) =
+(* src/HOL/Finite_Set.thy:2360 [card_image]: [inj_on f A ==> card (f ` A) =
    card A].  HOL4's CARD says nothing of an infinite set, where
    Isabelle's card is 0, so the finiteness Isabelle's statement does
    without is a premise here. *)
@@ -8354,19 +8535,33 @@ Proof
      simpLib.Cong source_rev_conj_cong]
 QED
 
-(* Isabelle/HOL src/HOL/Product_Type.thy:1005 [Sigma], a plain
+(* Isabelle/HOL src/HOL/Product_Type.thy:1006 [Sigma], a plain
    definition.  It is a constant there and a method reaches its body
    only by naming [Sigma_def]; carrying the body instead would hand
    every Sigma goal an unfolding its source proof never saw.  Stated
-   at two arguments, as Isabelle states it.  [Times] is an
-   abbreviation for [Sigma A (\_. B)] and stays inlined, as Isabelle
-   inlines it. *)
+   at two arguments, as Isabelle states it, by the same union of
+   singletons.  [Times] is an abbreviation for [Sigma A (\_. B)] and
+   stays inlined, as Isabelle inlines it. *)
 Definition source_Sigma_def:
   source_Sigma domain fibre =
-    \pair. FST pair IN domain /\ SND pair IN fibre (FST pair)
+    BIGUNION
+      (IMAGE
+         (\first. BIGUNION (IMAGE (\second. {(first, second)}) (fibre first)))
+         domain)
 End
 
-(* src/HOL/Product_Type.thy:1027 [SigmaI], declared [intro!], and :1030
+Theorem source_Sigma_membership:
+  !domain fibre.
+    source_Sigma domain fibre =
+    \pair. FST pair IN domain /\ SND pair IN fibre (FST pair)
+Proof
+  rw[Once pred_setTheory.EXTENSION, source_Sigma_def, pairTheory.FORALL_PROD]
+  >> simp[pred_setTheory.IN_BIGUNION, pred_setTheory.IN_IMAGE, PULL_EXISTS,
+          pred_setTheory.IN_ABS]
+  >> metis_tac[]
+QED
+
+(* src/HOL/Product_Type.thy:1028 [SigmaI], declared [intro!], and :1031
    [SigmaE], declared [elim!] -- the pair Isabelle's classical search
    reads about the constant without naming it.  Between them they are
    the whole of what a claset knows about a Sigma: one builds a member
@@ -8378,7 +8573,7 @@ Theorem source_SigmaI:
     second IN fibre first ==>
     (first,second) IN source_Sigma domain fibre
 Proof
-  rw[source_Sigma_def, boolTheory.IN_DEF]
+  rw[source_Sigma_membership, boolTheory.IN_DEF]
 QED
 
 Theorem source_SigmaE:
@@ -8391,12 +8586,12 @@ Theorem source_SigmaE:
        consequence) ==>
     consequence
 Proof
-  rw[source_Sigma_def, boolTheory.IN_DEF]
+  rw[source_Sigma_membership, boolTheory.IN_DEF]
   >> first_x_assum (qspecl_then [`FST member`, `SND member`] mp_tac)
   >> simp[pairTheory.PAIR]
 QED
 
-(* src/HOL/Product_Type.thy:1069 [mem_Sigma_iff], declared [iff].  It is
+(* src/HOL/Product_Type.thy:1073 [mem_Sigma_iff], declared [iff].  It is
    what Isabelle's simpset reads about a [Sigma] whose definition it
    withholds: the membership of a pair literal, and of nothing else. *)
 Theorem source_mem_Sigma_iff:
@@ -8404,7 +8599,7 @@ Theorem source_mem_Sigma_iff:
     (first,second) IN source_Sigma domain fibre <=>
     first IN domain /\ second IN fibre first
 Proof
-  rw[source_Sigma_def, boolTheory.IN_DEF]
+  rw[source_Sigma_membership, boolTheory.IN_DEF]
 QED
 
 (* src/HOL/Product_Type.thy:1238 [Product_Type.product], a qualified
@@ -8542,6 +8737,38 @@ Theorem source_the_equality:
 Proof
   rpt strip_tac
   >> irule boolTheory.SELECT_UNIQUE
+  >> metis_tac[]
+QED
+
+(* src/HOL/Set.thy:648 @ f7e02b7e: Pow_top. *)
+Theorem source_Pow_top:
+  !set. set IN POW set
+Proof
+  simp[pred_setTheory.IN_POW]
+QED
+
+(* src/HOL/Product_Type.thy:1223 and :1229 @ f7e02b7e: inj_on_apfst and
+   inj_on_apsnd, both [simp].  [inj_on] is inlined as INJ into the
+   universe and [apfst]/[apsnd] as the functions they are. *)
+Theorem source_inj_on_apfst:
+  !function domain.
+    INJ (\pair. (function (FST pair), SND pair))
+      (domain CROSS UNIV) UNIV <=>
+    INJ function domain UNIV
+Proof
+  rw[pred_setTheory.INJ_DEF, pairTheory.FORALL_PROD,
+     pred_setTheory.IN_CROSS]
+  >> metis_tac[]
+QED
+
+Theorem source_inj_on_apsnd:
+  !function domain.
+    INJ (\pair. (FST pair, function (SND pair)))
+      (UNIV CROSS domain) UNIV <=>
+    INJ function domain UNIV
+Proof
+  rw[pred_setTheory.INJ_DEF, pairTheory.FORALL_PROD,
+     pred_setTheory.IN_CROSS]
   >> metis_tac[]
 QED
 
@@ -8940,7 +9167,7 @@ Proof
      listTheory.EVERY_MEM]
 QED
 
-(* src/HOL/List.thy: Diff_eq [symmetric] and minus_set_fold. *)
+(* src/HOL/Set.thy: Diff_eq [symmetric]. *)
 Theorem source_Diff_eq_symmetric:
   !left right.
     left INTER COMPL right = left DIFF right
@@ -8949,25 +9176,15 @@ Proof
        pred_setTheory.DIFF_DEF]
 QED
 
-Theorem source_fold_delete_commute:
-  !items source item.
-    FOLDR (\removed result. result DELETE removed)
-      (source DELETE item) items =
-    FOLDR (\removed result. result DELETE removed)
-      source items DELETE item
-Proof
-  Induct
-  >> simp[pred_setTheory.DELETE_COMM]
-QED
-
+(* src/HOL/List.thy:3324 @ f7e02b7e: [minus_set_fold], Isabelle's
+   [Set.remove x A] being [A - {x}]. *)
 Theorem source_minus_set_fold:
-  !items source.
+  !source items.
     source DIFF LIST_TO_SET items =
-    FOLDR (\item result. result DELETE item) source items
+    source_fold (\item remaining. remaining DELETE item) items source
 Proof
-  Induct
-  >> simp[pred_setTheory.DIFF_INSERT,
-          source_fold_delete_commute]
+  Induct_on `items`
+  >> simp[source_fold_def, pred_setTheory.DIFF_INSERT]
 QED
 
 Theorem source_mem_fold_delete:
@@ -9527,7 +9744,7 @@ Proof
   rw[rich_listTheory.FRONT_APPEND_NOT_NIL]
 QED
 
-(* Isabelle/HOL src/HOL/Product_Type.thy:781, [curry_def].  Isabelle
+(* Isabelle/HOL src/HOL/Product_Type.thy:782, [curry_def].  Isabelle
    defines the constant unapplied -- [curry = (%c x y. c (x, y))] --
    where HOL4's [CURRY_DEF] states the applied equation, which is
    L785's goal.  Rendered as HOL4 defines it, the citation a method
@@ -9540,7 +9757,7 @@ Proof
   simp[FUN_EQ_THM, pairTheory.CURRY_DEF]
 QED
 
-(* Isabelle/HOL src/HOL/Nat.thy:714, [gr0_conv_Suc].  An equivalence
+(* Isabelle/HOL src/HOL/Nat.thy:712, [gr0_conv_Suc].  An equivalence
    between a positivity and the successor form of the same number.
    HOL4's [num_CASES] is the case split, which states neither side of
    it: a method that rewrites with the equivalence turns a positivity

@@ -34,20 +34,21 @@ datatype introduction =
    the source takes its equation back out with
    [declare upto.simps[simp del]] at List.thy:3577, so it is ambient
    nowhere.  [transpose] is [Characterisation]: the source's equations
-   are ambient from the [termination transpose] at List.thy:5643, but
+   are ambient from the [termination transpose] at List.thy:5699, but
    the translation states the constant by its index reading --
    Isabelle's own [nth_transpose] and [length_transpose], which it
    declares nowhere -- so the two sides have no equation in common and
    this one would give a goal what the source did not have.
 
-   Cited lines are Isabelle2025-2, the sources the corpus commit
-   f7e02b7e belongs to.  An Isabelle [abbreviation] -- [sorted],
-   [sort], [insort], [insort_insert] -- is expanded by the parser, so
-   an Isabelle goal carries the abbreviated application and not the
-   name; the translation's equation for it is Notation, and the
-   abbreviated constant's own introduction is a separate row.  A
-   Notation row is dated at its latest constituent: [source_add_image]
-   is Isabelle's [(+) 0 ` S], in scope wherever [image] is. *)
+   Cited lines are f7e02b7e's, the revision the corpus goals'
+   provenance cites, so a row's line and a goal's line compare.  An
+   Isabelle [abbreviation] -- [sorted], [sort], [insort],
+   [insort_insert] -- is expanded by the parser, so an Isabelle goal
+   carries the abbreviated application and not the name; the
+   translation's equation for it is Notation, and the abbreviated
+   constant's own introduction is a separate row.  A Notation row is
+   dated at its latest constituent: [source_add_image] is Isabelle's
+   [(+) 0 ` S], in scope wherever [image] is. *)
 val introductions =
   [
    ("source_Char_def", Constructor, "src/HOL/String.thy:24"),
@@ -56,10 +57,10 @@ val introductions =
    ("source_Literal_def", Constructor, "src/HOL/String.thy:522"),
    ("source_Literal_prime_def", Simp, "src/HOL/String.thy:712"),
    ("source_SUP_def", Notation, "src/HOL/Complete_Lattices.thy:24"),
-   ("source_Sigma_def", Definition, "src/HOL/Product_Type.thy:1005"),
+   ("source_Sigma_def", Definition, "src/HOL/Product_Type.thy:1006"),
    ("source_abort_def", Simp, "src/HOL/String.thy:914"),
-   ("source_abort_empty_set_def", Simp, "src/HOL/List.thy:3307"),
-   ("source_add_image_def", Notation, "src/HOL/Set.thy:880"),
+   ("source_abort_empty_set_def", Simp, "src/HOL/List.thy:3344"),
+   ("source_add_image_def", Notation, "src/HOL/Set.thy:883"),
    ("source_alookup_def", Primrec, "src/HOL/Map.thy:90"),
    ("source_ascii_of_def", Definition, "src/HOL/String.thy:373"),
    ("source_asym_def", Definition, "src/HOL/Relation.thy:361"),
@@ -72,7 +73,7 @@ val introductions =
    ("source_bit_cut_integer_def", Definition, "src/HOL/Code_Numeral.thy:715"),
    ("source_bit_def", Definition, "src/HOL/Bit_Operations.thy:426"),
    ("source_bool_num_def", Representation, "src/HOL/String.thy:24"),
-   ("source_can_select_def", Simp, "src/HOL/Set.thy:1903"),
+   ("source_can_select_def", Simp, "src/HOL/Set.thy:1906"),
    ("source_char_of_def", Definition, "src/HOL/String.thy:57"),
    ("source_char_of_int_def", Definition, "src/HOL/String.thy:57"),
    ("source_char_of_integer_def", Definition, "src/HOL/String.thy:338"),
@@ -83,15 +84,16 @@ val introductions =
    ("source_extract_def", Definition, "src/HOL/List.thy:217"),
    ("source_fold_def", Primrec, "src/HOL/List.thy:109"),
    ("source_foldr_def", Primrec, "src/HOL/List.thy:113"),
-   ("source_fun_upd_def", Definition, "src/HOL/Fun.thy:831"),
+   ("source_fun_Compl_def", Definition, "src/HOL/Lattices.thy:686"),
+   ("source_fun_upd_def", Definition, "src/HOL/Fun.thy:840"),
    ("source_greaterThanAtMost_def", Simp, "src/HOL/Set_Interval.thy:201"),
    ("source_greaterThanLessThan_def", Simp,
     "src/HOL/Set_Interval.thy:195"),
    ("source_greaterThan_def", Simp, "src/HOL/Set_Interval.thy:110"),
    ("source_hd_def", Datatype, "src/HOL/List.thy:13"),
    ("source_horner8_def", Representation, "src/HOL/String.thy:24"),
-   ("source_image_def", Alias, "src/HOL/Set.thy:880"),
-   ("source_indexed_from_def", Simp, "src/HOL/List.thy:5077"),
+   ("source_image_alias_def", Alias, "src/HOL/Set.thy:883"),
+   ("source_indexed_from_def", Simp, "src/HOL/List.thy:5131"),
    ("source_inj_on_def", Definition, "src/HOL/Fun.thy:140"),
    ("source_insort_def", Notation, "src/HOL/List.thy:431"),
    ("source_insort_insert_def", Notation, "src/HOL/List.thy:432"),
@@ -101,29 +103,29 @@ val introductions =
    ("source_int_horner8_def", Representation, "src/HOL/String.thy:24"),
    ("source_integer_of_char_def", Definition, "src/HOL/String.thy:341"),
    ("source_last_def", Primrec, "src/HOL/List.thy:70"),
-   ("source_lenlex_def", Definition, "src/HOL/List.thy:7064"),
+   ("source_lenlex_def", Definition, "src/HOL/List.thy:7120"),
    ("source_lessThan_def", Simp, "src/HOL/Set_Interval.thy:100"),
-   ("source_lex_def", Definition, "src/HOL/List.thy:7061"),
+   ("source_lex_def", Definition, "src/HOL/List.thy:7117"),
    ("source_lexn_def", Primrec, "src/HOL/List.thy:7111"),
-   ("source_lexord_def", Alias, "src/HOL/List.thy:7305"),
-   ("source_lexordp_def", Simp, "src/HOL/List.thy:7565"),
-   ("source_lexordp_eq_def", Simp, "src/HOL/List.thy:7576"),
+   ("source_lexord_def", Alias, "src/HOL/List.thy:7361"),
+   ("source_lexordp_def", Simp, "src/HOL/List.thy:7621"),
+   ("source_lexordp_eq_def", Simp, "src/HOL/List.thy:7632"),
    ("source_list_all_def", Datatype, "src/HOL/List.thy:17"),
-   ("source_list_ex1_def", Definition, "src/HOL/List.thy:8118"),
-   ("source_listrel1_def", Definition, "src/HOL/List.thy:7735"),
-   ("source_lists_def", Definition, "src/HOL/List.thy:6857"),
-   ("source_literal_append_def", Definition, "src/HOL/String.thy:634"),
-   ("source_literal_asciis_def", Definition, "src/HOL/String.thy:399"),
-   ("source_literal_bij", Representation, "src/HOL/String.thy:366"),
+   ("source_list_ex1_def", Definition, "src/HOL/List.thy:8174"),
+   ("source_listrel1_def", Definition, "src/HOL/List.thy:7791"),
+   ("source_lists_def", Definition, "src/HOL/List.thy:6913"),
+   ("source_literal_append_def", Definition, "src/HOL/String.thy:543"),
+   ("source_literal_asciis_def", Definition, "src/HOL/String.thy:652"),
+   ("source_literal_bij", Representation, "src/HOL/String.thy:416"),
    ("source_literal_empty_def", Definition, "src/HOL/String.thy:522"),
-   ("source_literal_implode_def", Definition, "src/HOL/String.thy:590"),
-   ("source_literal_of_asciis_def", Definition, "src/HOL/String.thy:404"),
-   ("source_literal_valid_def", Representation, "src/HOL/String.thy:366"),
+   ("source_literal_implode_def", Definition, "src/HOL/String.thy:425"),
+   ("source_literal_of_asciis_def", Definition, "src/HOL/String.thy:665"),
+   ("source_literal_valid_def", Representation, "src/HOL/String.thy:416"),
    ("source_map_add_def", Definition, "src/HOL/Map.thy:26"),
-   ("source_map_filter_def", Definition, "src/HOL/List.thy:8474"),
+   ("source_map_filter_def", Definition, "src/HOL/List.thy:8530"),
    ("source_map_le_def", Definition, "src/HOL/Map.thy:49"),
    ("source_map_upds_def", Definition, "src/HOL/Map.thy:99"),
-   ("source_measures_def", Definition, "src/HOL/List.thy:7713"),
+   ("source_measures_def", Definition, "src/HOL/List.thy:7769"),
    ("source_minimum_def", Definition, "src/HOL/Lattices_Big.thy:460"),
    ("source_minus_list_mset_def", Definition, "src/HOL/List.thy:241"),
    ("source_minus_list_set_def", Definition, "src/HOL/List.thy:244"),
@@ -140,31 +142,32 @@ val introductions =
    ("source_removeAll_def", Primrec, "src/HOL/List.thy:237"),
    ("source_rotate1_def", Primrec, "src/HOL/List.thy:285"),
    ("source_rotate_def", Definition, "src/HOL/List.thy:289"),
-   ("source_set_Cons_def", Definition, "src/HOL/List.thy:6976"),
+   ("source_set_Cons_def", Definition, "src/HOL/List.thy:7032"),
+   ("source_set_bind_def", Definition, "src/HOL/Set.thy:1865"),
    ("source_shuffles_def", Function, "src/HOL/List.thy:318"),
    ("source_sort_def", Notation, "src/HOL/List.thy:430"),
-   ("source_sort_key_def", Simp, "src/HOL/List.thy:6191"),
+   ("source_sort_key_def", Simp, "src/HOL/List.thy:6247"),
    ("source_sorted_def", Notation, "src/HOL/List.thy:409"),
-   ("source_sorted_key_list_of_set_def", Definition, "src/HOL/List.thy:6558"),
-   ("source_sorted_list_of_set_def", Definition, "src/HOL/List.thy:6726"),
+   ("source_sorted_key_list_of_set_def", Definition, "src/HOL/List.thy:6614"),
+   ("source_sorted_list_of_set_def", Definition, "src/HOL/List.thy:6782"),
    ("source_sorted_wrt_def", Fun, "src/HOL/List.thy:400"),
    ("source_stable_sort_key_def", Definition, "src/HOL/List.thy:434"),
    ("source_strict_sorted_def", Notation, "src/HOL/List.thy:400"),
    ("source_subseqs_def", Primrec, "src/HOL/List.thy:295"),
    ("source_successively_def", Fun, "src/HOL/List.thy:254"),
-   ("source_superset_def", Simp, "src/HOL/List.thy:8188"),
+   ("source_superset_def", Simp, "src/HOL/List.thy:8244"),
    ("source_takeWhile_def", Primrec, "src/HOL/List.thy:166"),
    ("source_take_bit_def", Definition, "src/HOL/Bit_Operations.thy:622"),
    ("source_the_elem_def", Definition, "src/HOL/Set.thy:1841"),
    ("source_these_def", Definition, "src/HOL/Option.thy:277"),
-   ("source_trans_list_step_def", Definition, "src/HOL/List.thy:6996"),
-   ("source_transpose_def", Characterisation, "src/HOL/List.thy:5590"),
+   ("source_trans_list_step_def", Definition, "src/HOL/List.thy:7052"),
+   ("source_transpose_def", Characterisation, "src/HOL/List.thy:5646"),
    ("source_unit_le_def", Simp, "src/HOL/Product_Type.thy:140"),
    ("source_unit_lt_def", Simp, "src/HOL/Product_Type.thy:146"),
    ("source_unrotate1_def", Notation, "src/HOL/List.thy:285"),
    ("source_upt_def", Primrec, "src/HOL/List.thy:194"),
-   ("source_upto_aux_def", Definition, "src/HOL/List.thy:3643"),
-   ("source_upto_def", SimpDeleted, "src/HOL/List.thy:3572")
+   ("source_upto_aux_def", Definition, "src/HOL/List.thy:3692"),
+   ("source_upto_def", SimpDeleted, "src/HOL/List.thy:3621")
   ]
 
 fun ambient introduction =
@@ -200,7 +203,7 @@ fun location name =
 (* Isabelle's ambient context is what the goal's own theory has declared
    by the goal's line together with what its ancestors declare, and not
    what the library declares somewhere.  [Pow_Compl] is proved at
-   Set.thy:1610 and [Sigma] is introduced at Product_Type.thy:1005;
+   Set.thy:1610 and [Sigma] is introduced at Product_Type.thy:1006;
    Product_Type imports Fun and Fun imports Set, so nothing about
    [Sigma] was in scope for that proof.  Handing it those rules anyway
    is handing it a claset its source method never read.
