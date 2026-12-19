@@ -1,12 +1,7 @@
 open HolKernel testutils
 
-structure SelfTestTactical = Tactical
-structure Tactical =
-struct
-  open SelfTestTactical
-  fun VALID tactic goal =
-    SelfTestTactical.VALID tactic goal (Context.snapshot())
-end
+fun test_valid tactic goal =
+  Tactical.VALID tactic goal (Context.snapshot())
 
 (* check and residual come from linarithCorpus, which states the
    assertion helpers once for the suites that reach linear arithmetic;
@@ -150,7 +145,7 @@ val _ =
      fn () => List.all (fn target =>
        let
          val (residues, validation) =
-           Tactical.VALID (aesopLib.AESOP_TAC []) ([], target)
+           test_valid (aesopLib.AESOP_TAC []) ([], target)
        in
          null residues andalso Term.aconv (concl (validation [])) target
        end)
@@ -203,7 +198,7 @@ val _ =
     ("AESOP refutes narrow and wide constructor clashes without hints",
      fn () => List.all (fn equality =>
        let
-         val (residues, validation) = Tactical.VALID
+         val (residues, validation) = test_valid
            (aesopLib.AESOP_TAC []) ([equality], ``p:bool``)
        in
          null residues andalso Term.aconv (concl (validation [])) ``p:bool``
@@ -2916,7 +2911,7 @@ val _ =
          | _ => false)
 
 fun kernel_replays tree (goal as (_, target)) =
-  case Tactical.VALID (aesopSearch.REPLAY_TAC tree) goal of
+  case test_valid (aesopSearch.REPLAY_TAC tree) goal of
       ([], validation) => aconv (concl (validation [])) target
     | _ => false
 
@@ -3384,7 +3379,7 @@ val _ =
               predicate)
          val goal = ([assumption], Term.mk_comb (predicate, witness))
        in
-         null (#1 (Tactical.VALID (aesopLib.AESOP_TAC []) goal))
+         null (#1 (test_valid (aesopLib.AESOP_TAC []) goal))
        end)
 
 val surface_global_rules =
@@ -4199,7 +4194,7 @@ val _ =
          val (solved, work) =
            searchWork.measure
              (fn () =>
-               case Lib.total (Tactical.VALID (aesopLib.AESOP_TAC [])) goal of
+               case Lib.total (test_valid (aesopLib.AESOP_TAC [])) goal of
                    SOME ([], validation) => (ignore (validation []); true)
                  | _ => false)
        in
@@ -4741,7 +4736,7 @@ val _ =
                phase = aesopRule.RNorm ~100,
                tactic = NTactical.LIFT observer};
             case
-              SelfTestTactical.VALID
+              SelfTesttest_valid
                 (aesopLib.CS_AESOP_TAC aesopLib.default_config
                    clasetLib.empty_cs simpLib.empty_ss)
                 goal supplied
@@ -5117,12 +5112,12 @@ val aesop_sw_goal =
   ``(Q:num->bool) x ==> Q (aesop_sw b x x)``
 
 fun aesop_sw_closed ctxt =
-  null (#1 (SelfTestTactical.VALID (aesopLib.AESOP_TAC [])
+  null (#1 (SelfTesttest_valid (aesopLib.AESOP_TAC [])
               ([], aesop_sw_goal) ctxt))
   handle Feedback.HOL_ERR _ => false
 
 fun aesop_sw_safe_closed ctxt =
-  null (#1 (SelfTestTactical.VALID (aesopLib.AESOP_SAFE_TAC [])
+  null (#1 (SelfTesttest_valid (aesopLib.AESOP_SAFE_TAC [])
               ([], aesop_sw_goal) ctxt))
   handle Feedback.HOL_ERR _ => false
 

@@ -1,17 +1,12 @@
 open HolKernel boolSyntax testutils blastTerm
 open clasetSeedTheory pred_setTheory
 
-structure SelfTestTactical = Tactical
-structure Tactical =
-struct
-  open SelfTestTactical
-  fun VALID tactic goal =
-    SelfTestTactical.VALID tactic goal (Context.snapshot())
-  fun TAC_PROOF (goal, tactic) =
-    case SelfTestTactical.VALID tactic goal (Context.snapshot()) of
-        ([], validation) => validation []
-      | _ => raise Fail "test proof left goals"
-end
+fun test_valid tactic goal =
+  Tactical.VALID tactic goal (Context.snapshot())
+fun test_tac_proof (goal, tactic) =
+  case Tactical.VALID tactic goal (Context.snapshot()) of
+      ([], validation) => validation []
+    | _ => raise Fail "test proof left goals"
 
 (* Rule additions under one spec, as the tests below build clasets. *)
 val add_sintros =
@@ -22,7 +17,7 @@ val add_elims =
   clasetLib.add_rules {kind = clasetRules.Elim, safe = false, prio = NONE}
 
 fun prove (proposition, tactic) =
-  Tactical.TAC_PROOF (([], proposition), tactic)
+  test_tac_proof (([], proposition), tactic)
   handle error =>
     (print ("failed local rule: " ^ Parse.term_to_string proposition ^ "\n");
      raise error)
@@ -44,12 +39,12 @@ val level_one =
 fun test_name Name = {Thy = "blast_selftest", Name = Name}
 
 fun blast_solves tactic goal =
-  case total (Tactical.VALID tactic) goal of
+  case total (test_valid tactic) goal of
       SOME ([], validation) => (ignore (validation []); true)
     | _ => false
 
 fun blast_fails tactic goal =
-  not (Option.isSome (total (Tactical.VALID tactic) goal))
+  not (Option.isSome (total (test_valid tactic) goal))
 
 (* Fixed-depth search and reconstruction as the tactics run them. *)
 fun search_goal ctxt cs depth goal cont =
@@ -3590,7 +3585,7 @@ val _ =
              same_goal_list (moved_goals, expected_moved) andalso
              let
                val (validated, _) =
-                 Tactical.VALID
+                 test_valid
                    (fn _ => fn _ =>
                      (before_goals, clasetStep.validation_of record))
                    goal
@@ -3598,7 +3593,7 @@ val _ =
                  clasetReplay.ground (clasetGoal.store next)
                    (clasetGoal.replay next)
                val (replayed, _) =
-                 Tactical.VALID (clasetReplay.REPLAY_TAC grounded) goal
+                 test_valid (clasetReplay.REPLAY_TAC grounded) goal
              in
                same_goal_list (validated, before_goals) andalso
                same_goal_list (replayed, before_goals)
@@ -4783,7 +4778,7 @@ val _ =
      fn () => List.all (fn target =>
        let
          val (residues, validation) =
-           Tactical.VALID (tableauLib.BLAST_TAC []) ([], target)
+           test_valid (tableauLib.BLAST_TAC []) ([], target)
        in
          null residues andalso Term.aconv (concl (validation [])) target
        end)
@@ -4797,7 +4792,7 @@ val _ =
     ("BLAST refutes narrow and wide constructor clashes without hints",
      fn () => List.all (fn equality =>
        let
-         val (residues, validation) = Tactical.VALID
+         val (residues, validation) = test_valid
            (tableauLib.BLAST_TAC []) ([equality], ``p:bool``)
        in
          null residues andalso Term.aconv (concl (validation [])) ``p:bool``
@@ -4847,7 +4842,7 @@ val _ =
          val conclusion = mk_exists (x, mk_exists (y, body))
          val goal = ([], conclusion)
          val theorem =
-           Tactical.TAC_PROOF
+           test_tac_proof
              (goal, tableauLib.BLAST_DEPTH_TAC 2 [])
          val wrapped = clasetLib.SIntro theorem
          val raw =
@@ -4878,7 +4873,7 @@ val _ =
          val body = mk_conj (mk_eq (x, x), mk_eq (y, y))
          val goal = ([], mk_exists (x, mk_exists (y, body)))
          val theorem =
-           Tactical.TAC_PROOF
+           test_tac_proof
              (goal, tableauLib.BLAST_DEPTH_TAC 2 [])
          val delayed_deepen = tableauLib.BLAST_TAC []
          val delayed_fixed = tableauLib.BLAST_DEPTH_TAC 0 []
@@ -4959,7 +4954,7 @@ val _ =
          val conclusion = mk_exists (x, mk_exists (y, body))
          val goal = ([], conclusion)
          val theorem =
-           Tactical.TAC_PROOF
+           test_tac_proof
              (goal, tableauLib.BLAST_DEPTH_TAC 2 [])
          val generic =
            [markerLib.Cong boolTheory.TRUTH,
@@ -5214,7 +5209,7 @@ val _ =
                HOLFlags.set_flagC (traceUtil.flag blastRule.tracer, level)
                  (Context.snapshot ())
              fun run () =
-               SelfTestTactical.VALID
+               SelfTesttest_valid
                  (tableauLib.BLAST_DEPTH_TAC 1 rules) goal ctxt
              val (residues, _) =
                HOLFlags.with_flags
@@ -5494,7 +5489,7 @@ fun run_pelletier (number, proposition) =
     val solved =
       Timeout.apply pelletier_budget
         (fn () =>
-          case Tactical.VALID (tableauLib.BLAST_TAC [])
+          case test_valid (tableauLib.BLAST_TAC [])
                  ([], proposition) of
               ([], validation) => (ignore (validation []); true)
             | _ => false) ()
