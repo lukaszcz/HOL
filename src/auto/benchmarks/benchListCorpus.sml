@@ -153,18 +153,14 @@ MAP v_f0 v_xs0 = MAP v_g0 v_ys0``,
 {id = "list_L1384_atMost_upto",
  goal = ``(λb_at_most b_at_most_item. b_at_most_item ≤ b_at_most) v_n0 =
 set
-  ((λb_upt_start b_upt_end.
-        GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-          (b_upt_end − b_upt_start)) 0 (SUC v_n0))``,
+  (parityTranslation$source_upt 0 (SUC v_n0))``,
  source_method = "by auto",
  provenance = {file = "src/HOL/List.thy", line = 1384, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L1388_atLeast_upt",
  goal = ``(λb_less_than b_less_item. b_less_item < b_less_than) v_n0 =
 set
-  ((λb_upt_start b_upt_end.
-        GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-          (b_upt_end − b_upt_start)) 0 v_n0)``,
+  (parityTranslation$source_upt 0 v_n0)``,
  source_method = "by auto",
  provenance = {file = "src/HOL/List.thy", line = 1388, commit = "f7e02b7e"},
  representative = false},
@@ -172,9 +168,7 @@ set
  goal = ``(λb_open_left b_open_right b_open_item.
      b_open_left < b_open_item ∧ b_open_item < b_open_right) v_n0 v_m0 =
 set
-  ((λb_upt_start b_upt_end.
-        GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-          (b_upt_end − b_upt_start)) (SUC v_n0) v_m0)``,
+  (parityTranslation$source_upt (SUC v_n0) v_m0)``,
  source_method = "by auto",
  provenance = {file = "src/HOL/List.thy", line = 1392, commit = "f7e02b7e"},
  representative = false},
@@ -183,9 +177,7 @@ set
      b_interval_left ≤ b_interval_item ∧ b_interval_item < b_interval_right)
   v_i0 v_j0 =
 set
-  ((λb_upt_start b_upt_end.
-        GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-          (b_upt_end − b_upt_start)) v_i0 v_j0)``,
+  (parityTranslation$source_upt v_i0 v_j0)``,
  source_method = "by auto",
  provenance = {file = "src/HOL/List.thy", line = 1396, commit = "f7e02b7e"},
  representative = false},
@@ -194,9 +186,7 @@ set
      b_interval_left < b_interval_item ∧ b_interval_item ≤ b_interval_right)
   v_n0 v_m0 =
 set
-  ((λb_upt_start b_upt_end.
-        GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-          (b_upt_end − b_upt_start)) (SUC v_n0) (SUC v_m0))``,
+  (parityTranslation$source_upt (SUC v_n0) (SUC v_m0))``,
  source_method = "by auto",
  provenance = {file = "src/HOL/List.thy", line = 1400, commit = "f7e02b7e"},
  representative = false},
@@ -205,9 +195,7 @@ set
      b_closed_left ≤ b_closed_item ∧ b_closed_item ≤ b_closed_right) v_n0
   v_m0 =
 set
-  ((λb_upt_start b_upt_end.
-        GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-          (b_upt_end − b_upt_start)) v_n0 (SUC v_m0))``,
+  (parityTranslation$source_upt v_n0 (SUC v_m0))``,
  source_method = "by auto",
  provenance = {file = "src/HOL/List.thy", line = 1404, commit = "f7e02b7e"},
  representative = false},
@@ -302,10 +290,7 @@ else
  provenance = {file = "src/HOL/List.thy", line = 1789, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L1838_partition_filter_conv",
- goal = ``(λb_partition_predicate b_partition_list.
-     (FILTER b_partition_predicate b_partition_list,
-      FILTER (λb_partition_item. ¬b_partition_predicate b_partition_item)
-        b_partition_list)) v_f0 v_xs0 =
+ goal = ``parityTranslation$source_partition v_f0 v_xs0 =
 (FILTER v_f0 v_xs0,FILTER ((λb_not. ¬b_not) ∘ v_f0) v_xs0)``,
  source_method = "unfolding partition_filter2[symmetric] unfolding partition_filter1[symmetric] by simp",
  provenance = {file = "src/HOL/List.thy", line = 1838, commit = "f7e02b7e"},
@@ -831,44 +816,30 @@ FOLDL (λb_a b_x. v_g0 b_a (v_f0 b_x)) v_a0 v_xs0``,
  representative = false},
 {id = "list_L3481_upt_Suc_append",
  goal = ``v_i0 ≤ v_j0 ⇒
-(λb_upt_start b_upt_end.
-     GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-       (b_upt_end − b_upt_start)) v_i0 (SUC v_j0) =
-(λb_upt_start b_upt_end.
-     GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-       (b_upt_end − b_upt_start)) v_i0 v_j0 ++ [v_j0]``,
+parityTranslation$source_upt v_i0 (SUC v_j0) =
+parityTranslation$source_upt v_i0 v_j0 ++ [v_j0]``,
  source_method = "by simp",
  provenance = {file = "src/HOL/List.thy", line = 3481, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L3485_upt_conv_Cons",
  goal = ``v_i0 < v_j0 ⇒
-(λb_upt_start b_upt_end.
-     GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-       (b_upt_end − b_upt_start)) v_i0 v_j0 =
+parityTranslation$source_upt v_i0 v_j0 =
 v_i0::
-  (λb_upt_start b_upt_end.
-       GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-         (b_upt_end − b_upt_start)) (SUC v_i0) v_j0``,
+  parityTranslation$source_upt (SUC v_i0) v_j0``,
  source_method = "by (simp add: upt_rec)",
  provenance = {file = "src/HOL/List.thy", line = 3485, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L3506_hd_upt",
  goal = ``v_i0 < v_j0 ⇒
 HD
-  ((λb_upt_start b_upt_end.
-        GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-          (b_upt_end − b_upt_start)) v_i0 v_j0) = v_i0``,
+  (parityTranslation$source_upt v_i0 v_j0) = v_i0``,
  source_method = "by(simp add:upt_conv_Cons)",
  provenance = {file = "src/HOL/List.thy", line = 3506, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L3509_tl_upt",
  goal = ``TL
-  ((λb_upt_start b_upt_end.
-        GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-          (b_upt_end − b_upt_start)) v_m0 v_n0) =
-(λb_upt_start b_upt_end.
-     GENLIST (λb_upt_offset. b_upt_start + b_upt_offset)
-       (b_upt_end − b_upt_start)) (SUC v_m0) v_n0``,
+  (parityTranslation$source_upt v_m0 v_n0) =
+parityTranslation$source_upt (SUC v_m0) v_n0``,
  source_method = "by (simp add: upt_rec)",
  provenance = {file = "src/HOL/List.thy", line = 3509, commit = "f7e02b7e"},
  representative = false},
@@ -1161,7 +1132,7 @@ v_P0 v_xs0❲v_i0❳ v_xs0❲v_j0❳``,
  representative = false},
 {id = "list_L6208_sorted_upt",
  goal = ``source_sorted_wrt (λb_order_left b_order_right. b_order_left ≤ b_order_right)
-  (GENLIST (λb_upt_offset. v_m0 + b_upt_offset) (v_n0 − v_m0))``,
+  (parityTranslation$source_upt v_m0 v_n0)``,
  source_method = "by(simp add: sorted_wrt_mono_rel[OF _ sorted_wrt_upt])",
  provenance = {file = "src/HOL/List.thy", line = 6208, commit = "f7e02b7e"},
  representative = false},

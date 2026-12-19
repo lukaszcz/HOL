@@ -47,16 +47,6 @@ fun classified_on date classification note ids =
 
 val classified = classified_on "2026-08-28"
 
-val prefix_from_its_indices =
-  classified "prefix from its indices"
-    ("the cited [map_nth_upt] has no HOL4 counterpart: the name table "
-     ^ "answers it with [rich_listTheory.MAP_COUNT_LIST], which fuses "
-     ^ "the MAP into a GENLIST and says nothing about a prefix, so "
-     ^ "what is left is [GENLIST (\\index. EL index xs) count = TAKE "
-     ^ "count xs] -- an equation between a list built from the indices "
-     ^ "it is read at and a prefix, which neither simpset carries")
-    ["list_L3566_map_nth_upt0"]
-
 val transpose_column_lengths =
   classified "transpose column lengths"
     ("the residual is that the column lengths of a transpose "
@@ -137,27 +127,6 @@ val sorted_list_of_a_set =
      "list_L6770_sorted_key_list_of_set_unique",
      "list_L6847_sorted_list_of_set_nonempty"]
 
-(* src/HOL/List.thy:1838 @ f7e02b7e.  The source proof folds both
-   filters back into [partition] through partition_filter1 and
-   partition_filter2 and closes by reflexivity.  HOL4 has no constant
-   the translation could name there, so the goal arrives with
-   [partition] inlined as a lambda and the two citations resolve to
-   nothing.  What is left equates FILTER at [\item. ~f item] with
-   FILTER at [$~ o f]: the same function pointwise, in an argument
-   position where neither is applied, so identifying them is an
-   extensionality step.  Isabelle's own simp does not take it either --
-   [filter (%x. ~ f x) xs = filter (Not o f) xs] fails under plain simp
-   in Isabelle2025-2. *)
-val a_composed_predicate_at_a_function_argument =
-  classified "a composed predicate at a function argument"
-    ("the residual equates FILTER at a negated lambda with FILTER at "
-     ^ "the composition [$~ o f].  The two agree pointwise and stand "
-     ^ "in an argument position where neither is applied, so they are "
-     ^ "identified only by extensionality.  The source method never "
-     ^ "meets the residual: its citations fold both filters back into "
-     ^ "the [partition] the translation had to inline")
-    ["list_L1838_partition_filter_conv"]
-
 val indexing_through_list_constructors =
   classified "indexing through list constructors"
     ("the goal characterises a list operation by index.  The "
@@ -166,9 +135,7 @@ val indexing_through_list_constructors =
      ^ "rules that the goal does not supply, or the index "
      ^ "characterisation itself, which neither simplification nor "
      ^ "search reduces")
-    ["list_L3168_list_eq_iff_zip_eq",
-     "list_L6487_nth_nth_transpose_sorted",
-     "list_L6873_nth_sorted_list_of_set_greaterThanAtMost"]
+    ["list_L6487_nth_nth_transpose_sorted"]
 
 (* src/HOL/Fun.thy:140-141,196-201 @ f7e02b7e.  The layer's ambient INJ
    unfolding is the owner's decision, so this goal keeps a record. *)
@@ -205,18 +172,6 @@ val the_cited_facts_have_no_counterpart : benchLib.shortfall list =
       "is unrepresented too, so the recipe is the ambient context less " ^
       "that row"}]
 
-val the_cited_characterisation_has_no_counterpart =
-  classified "the cited characterisation has no counterpart"
-    ("every fact the source method names is one the name table "
-     ^ "records as unrepresented, so the recipe reaches the goal with "
-     ^ "the ambient context and nothing else: the two lex goals cite "
-     ^ "[lexn_conv], which characterises "
-     ^ "Isabelle's length-indexed [lexn] by a common prefix and a "
-     ^ "related pair after it -- a constant HOL4 does not have, and "
-     ^ "a reading of [LLEX] that [LLEX_EL_THM] states at an index "
-     ^ "instead")
-    ["list_L7247_lex_conv", "list_L7321_lex_append_rightI"]
-
 (* src/HOL/List.thy:8999 @ f7e02b7e. *)
 val a_search_per_forall_exists_hypothesis =
   classified_on "2026-12-17" "a search per forall-exists hypothesis"
@@ -228,30 +183,6 @@ val a_search_per_forall_exists_hypothesis =
      ^ "whole goal not in 120 s.  What the search spends on the two "
      ^ "it does not need is not established")
     ["list_L8999_set_Cons_transfer"]
-
-(* [source_foldr] is FOLDR.  The FOLDL over a REVERSE comes from the
-   cited [foldr_conv_fold], which is what Isabelle's own proofs rewrite
-   with, and the append law the source route needs is the ambient
-   [source_fold_append]. *)
-val a_point_free_law_stated_applied =
-  classified "a point-free law stated applied"
-    ("Isabelle states [fold_map] and [fold_filter] at the function "
-     ^ "level -- [fold (g o f)] and [fold (%x. if P x then f x else "
-     ^ "id)] -- which is the spelling the goal's own right-hand side "
-     ^ "carries, so the citation lands on it.  The translation states "
-     ^ "both applied to the accumulator, so what the citation leaves "
-     ^ "is that right-hand side against a lambda that agrees with it "
-     ^ "pointwise: [\\value. g (f value)] against [g o f], and the "
-     ^ "guarded step against [\\x. if P x then f x else I].  The "
-     ^ "layer's extensionality step has already taken the equation "
-     ^ "pointwise in the accumulator, and the pair that is left "
-     ^ "stands in an argument position of the fold, where no "
-     ^ "extensionality reaches it.  Unfolding the composition would "
-     ^ "close the first, and neither system declares that unfolding: "
-     ^ "Isabelle's own proofs cite [comp_def] by hand where they need "
-     ^ "it, and this method does not, there being nothing left to "
-     ^ "unfold once [fold_map] is stated point-free")
-    ["list_L3427_foldr_map", "list_L3430_foldr_filter"]
 
 (* src/HOL/List.thy:3381,3385 @ f7e02b7e. *)
 val list_set_of_a_mapped_list =
@@ -265,42 +196,16 @@ val list_set_of_a_mapped_list =
     ["list_L3381_anon_L3381", "list_L3385_anon_L3385"]
 
 val numeral_against_Suc =
-  classified "numeral against Suc"
-    ("two mismatches block this residual and each blocks it on its "
-     ^ "own.  The successor is in both spellings -- "
-     ^ "[index + 1] in the cited fact and [SUC index] in the goal -- "
-     ^ "and neither is HOL4's normal form for the other, where "
-     ^ "Isabelle's arithmetic simp takes [1 + n] to [Suc n] and the "
-     ^ "two meet; and the fact is stated of [rotate 1] where the goal "
-     ^ "states [rotate1], which Isabelle bridges from its own "
-     ^ "[rotate_Suc] and [rotate0], both simp at List.thy:5135,5138, "
-     ^ "while the translation defines [source_rotate] through FUNPOW "
-     ^ "and declares neither clause.  Supplying both -- the "
-     ^ "definition and [ADD1] -- closes the residual in 0.014s, and "
-     ^ "supplying either alone leaves the other standing.  The second "
-     ^ "is a declaration on a translation constant, so it is corpus "
-     ^ "work rather than engine work")
+  classified_on "2026-12-19" "numeral against Suc"
+    ("the successor is in both spellings -- [index + 1] in the cited "
+     ^ "fact and [SUC index] in the goal -- and neither is HOL4's "
+     ^ "normal form for the other, where Isabelle's arithmetic simp "
+     ^ "takes [1 + n] to [Suc n] and the two meet.  The fact's "
+     ^ "[rotate 1] meets the goal's [rotate1] through the ambient "
+     ^ "[rotate_Suc] and [rotate0], so what is left is "
+     ^ "[EL ((index + 1) MOD LENGTH xs) xs = EL (SUC index MOD LENGTH "
+     ^ "xs) xs]")
     ["list_L5301_nth_rotate1"]
-
-val integer_interval_emptiness =
-  classified "integer interval emptiness"
-    ("the residual is [j < i ==> source_upto i j = []], which the "
-     ^ "source method does not name and no simpset carries")
-    ["list_L3695_upto_aux_rec"]
-
-(* The successor clause is seeded (arithmetic's FUNPOW_SUC, which HOL4
-   declares to no simpset, where the source's is a primrec equation and
-   simp).  What is missing is the other half, a statement rather than
-   a declaration: HOL4 has no single-step swap under any name, and the
-   name table's [FUNPOW_COMM] is the commuting law between two
-   iterations, which the goal's shape does not meet. *)
-val rotation_by_iteration =
-  classified "rotation by iteration"
-    ("the iteration unfolds and the residual is a FUNPOW law HOL4 "
-     ^ "does not have where the source does: the swap, which HOL4 "
-     ^ "states only as the commuting law between two iterations and "
-     ^ "never as the single step the goal carries")
-    ["list_L5207_rotate1_rotate_swap"]
 
 (* src/HOL/List.thy:5441 @ f7e02b7e. *)
 val distinctness_through_a_mapped_set =
@@ -410,25 +315,19 @@ val restatements =
       ^ "as unrepresented, so nothing is withheld")]
 
 val execution : benchLib.shortfall list =
-  prefix_from_its_indices @
   transpose_column_lengths @
   emptiness_from_disjoint_membership @
   list_set_of_a_map @
   over_budget_with_no_residual @
   a_class_parameter_only_a_condition_binds @
   sorted_list_of_a_set @
-  a_composed_predicate_at_a_function_argument @
   indexing_through_list_constructors @
   the_codomain_the_source_predicate_has_not @
   the_cited_facts_have_no_counterpart @
-  the_cited_characterisation_has_no_counterpart @
   a_search_per_forall_exists_hypothesis @
-  a_point_free_law_stated_applied @
   list_set_of_a_mapped_list @
   numeral_against_Suc @
   restatements @
-  integer_interval_emptiness @
-  rotation_by_iteration @
   distinctness_through_a_mapped_set @
   a_value_only_a_condition_binds @
   map_sum_commuted_under_a_fact @

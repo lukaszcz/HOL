@@ -72,13 +72,16 @@ val sorted_wrt_correspondence =
    equal lengths instead of the two bounds the truncating ZIP needs,
    so the translation states Isabelle's form.
 
-   List.thy:3788 declares [distinct_upt] simp, List.thy:3478
-   [take_upt] and List.thy:3485 [drop_upt], which is how a source proof
-   that asks whether an interval repeats, or cuts one at a length,
-   never names them.  HOL4's list library answers the first with an
-   injectivity condition and carries neither of the other two, so the
-   three transplants below are what its interval vocabulary lacks
-   against Isabelle's.
+   List.thy declares simp the results about [upt] that a source proof
+   about an interval never names: what its set, length, elements, head,
+   tail, last element, prefixes and suffixes are, when it is empty,
+   that it is distinct and sorted, and that removing duplicates from it
+   or sorting it changes nothing (:1381, :3463-3522, :3837, :4294,
+   :5989, :6208, :6412), and that the sorted list of a half-open
+   interval of numbers is the interval (:6831).  [upt] is a constant of
+   the translation, so none of them comes from HOL4's library.  The
+   sites below are the lines at the corpus commit f7e02b7e, where the
+   goals' own lines are counted.
 
    Map.thy:91-92 states [map_of]'s clauses as equations between
    functions, and Map.thy declares [map_add_empty] (:346),
@@ -184,9 +187,33 @@ val declared_results =
        "source_takeWhile_append1",
        "source_takeWhile_append2",
        "source_nth_zip",
-       "source_distinct_upt",
+       "source_set_upt",
+       "source_upt_conv_Nil",
+       "source_upt_eq_Nil_conv",
+       "source_upt_rec_numeral",
+       "source_length_upt",
+       "source_nth_upt",
+       "source_hd_upt",
+       "source_tl_upt",
+       "source_last_upt",
        "source_take_upt",
        "source_drop_upt",
+       "source_distinct_upt",
+       "source_remdups_upt",
+       "source_sorted_wrt_upt",
+       "source_sorted_upt",
+       "source_sort_upt",
+       "source_sorted_list_of_set_range",
+       "source_partition_filter_conv",
+       "source_upto_rec_numeral",
+       "source_upto_empty",
+       "source_upto_single",
+       "source_upto_nil",
+       "source_upto_nil2",
+       "source_set_upto_interval",
+       "source_sorted_wrt_upto",
+       "source_rotate0",
+       "source_rotate_Suc",
        "source_map_of_Nil",
        "source_map_add_empty",
        "source_map_of_Cons",
@@ -475,9 +502,35 @@ val declaration_sites =
    ("parityTranslation$source_takeWhile_append2",
     "src/HOL/List.thy:2504"),
    ("parityTranslation$source_nth_zip", "src/HOL/List.thy:2789"),
-   ("parityTranslation$source_distinct_upt", "src/HOL/List.thy:3788"),
-   ("parityTranslation$source_take_upt", "src/HOL/List.thy:3478"),
-   ("parityTranslation$source_drop_upt", "src/HOL/List.thy:3485"),
+   ("parityTranslation$source_set_upt", "src/HOL/List.thy:1381"),
+   ("parityTranslation$source_upt_rec_numeral", "src/HOL/List.thy:3465"),
+   ("parityTranslation$source_upt_conv_Nil", "src/HOL/List.thy:3467"),
+   ("parityTranslation$source_upt_eq_Nil_conv", "src/HOL/List.thy:3470"),
+   ("parityTranslation$source_length_upt", "src/HOL/List.thy:3500"),
+   ("parityTranslation$source_nth_upt", "src/HOL/List.thy:3503"),
+   ("parityTranslation$source_hd_upt", "src/HOL/List.thy:3506"),
+   ("parityTranslation$source_tl_upt", "src/HOL/List.thy:3509"),
+   ("parityTranslation$source_last_upt", "src/HOL/List.thy:3512"),
+   ("parityTranslation$source_take_upt", "src/HOL/List.thy:3515"),
+   ("parityTranslation$source_drop_upt", "src/HOL/List.thy:3522"),
+   ("parityTranslation$source_distinct_upt", "src/HOL/List.thy:3837"),
+   ("parityTranslation$source_remdups_upt", "src/HOL/List.thy:4294"),
+   ("parityTranslation$source_sorted_wrt_upt", "src/HOL/List.thy:5989"),
+   ("parityTranslation$source_sorted_upt", "src/HOL/List.thy:6208"),
+   ("parityTranslation$source_sort_upt", "src/HOL/List.thy:6412"),
+   ("parityTranslation$source_sorted_list_of_set_range",
+    "src/HOL/List.thy:6831"),
+   ("parityTranslation$source_partition_filter_conv",
+    "src/HOL/List.thy:1838"),
+   ("parityTranslation$source_upto_rec_numeral", "src/HOL/List.thy:3629"),
+   ("parityTranslation$source_upto_empty", "src/HOL/List.thy:3635"),
+   ("parityTranslation$source_upto_single", "src/HOL/List.thy:3638"),
+   ("parityTranslation$source_upto_nil", "src/HOL/List.thy:3641"),
+   ("parityTranslation$source_upto_nil2", "src/HOL/List.thy:3644"),
+   ("parityTranslation$source_set_upto_interval", "src/HOL/List.thy:3661"),
+   ("parityTranslation$source_sorted_wrt_upto", "src/HOL/List.thy:5992"),
+   ("parityTranslation$source_rotate0", "src/HOL/List.thy:5191"),
+   ("parityTranslation$source_rotate_Suc", "src/HOL/List.thy:5194"),
    ("parityTranslation$source_map_of_Nil", "src/HOL/Map.thy:91"),
    ("parityTranslation$source_map_add_empty", "src/HOL/Map.thy:346"),
    ("parityTranslation$source_map_of_Cons", "src/HOL/Map.thy:92"),
@@ -559,7 +612,8 @@ val declaration_sites =
    del]] on, a goal reads the context without it, as it never had it
    above the declaration. *)
 val withdrawal_sites =
-  [("parityTranslation$source_zip_Cons", "src/HOL/List.thy:2743")]
+  [("parityTranslation$source_zip_Cons", "src/HOL/List.thy:2743"),
+   ("source_partition_def", "src/HOL/List.thy:1843")]
 
 fun declaration_site name =
   case List.find (fn (entry, _) => entry = name) declaration_sites of

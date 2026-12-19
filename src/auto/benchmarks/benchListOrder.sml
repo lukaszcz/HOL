@@ -131,9 +131,9 @@ val goals =
              (FILTER (\item. item = g xs) xs)``,
    entry "list_L6211_sorted_upto" 6211
      "by(simp add: sorted_wrt_mono_rel[OF _ sorted_wrt_upto])"
-     ``!lower upper.
+     ``!lower upper : int.
          parityTranslation$source_sorted ($<=)
-           (parityTranslation$source_num_upto lower upper)``,
+           (parityTranslation$source_upto lower upper)``,
    entry "list_L6292_sorted_insort" 6292
      "using sorted_insort_key [where f=\"\<lambda>x. x\"] by simp"
      ``!le : 'a -> 'a -> bool.

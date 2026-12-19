@@ -1379,6 +1379,51 @@ Proof
   rw[Once source_upto_def]
 QED
 
+(* List.thy:3644 @ f7e02b7e [upto_Nil2], declared simp, as are
+   [upto_empty], [upto_single] and [upto_Nil] above. *)
+Theorem source_upto_nil2:
+  !i j. [] = source_upto i j <=> j < i
+Proof
+  metis_tac[source_upto_nil]
+QED
+
+(* List.thy:3622 @ f7e02b7e [upto.simps], in Isabelle's orientation. *)
+Theorem source_upto_simps:
+  !i j. source_upto i j = if i <= j then i :: source_upto (i + 1) j else []
+Proof
+  rw[Once source_upto_def]
+  >> intLib.ARITH_TAC
+QED
+
+(* List.thy:3629 @ f7e02b7e [upto_rec_numeral], declared simp: the
+   equation at the four numeral sign patterns. *)
+Theorem source_upto_rec_numeral:
+  (!m n.
+     source_upto (&NUMERAL m) (&NUMERAL n) =
+     if &NUMERAL m <= (&NUMERAL n : int) then
+       &NUMERAL m :: source_upto (&NUMERAL m + 1) (&NUMERAL n)
+     else []) /\
+  (!m n.
+     source_upto (&NUMERAL m) (-&NUMERAL n) =
+     if &NUMERAL m <= (-&NUMERAL n : int) then
+       &NUMERAL m :: source_upto (&NUMERAL m + 1) (-&NUMERAL n)
+     else []) /\
+  (!m n.
+     source_upto (-&NUMERAL m) (&NUMERAL n) =
+     if -&NUMERAL m <= (&NUMERAL n : int) then
+       -&NUMERAL m :: source_upto (-&NUMERAL m + 1) (&NUMERAL n)
+     else []) /\
+  (!m n.
+     source_upto (-&NUMERAL m) (-&NUMERAL n) =
+     if -&NUMERAL m <= (-&NUMERAL n : int) then
+       -&NUMERAL m :: source_upto (-&NUMERAL m + 1) (-&NUMERAL n)
+     else [])
+Proof
+  rpt conj_tac
+  >> rpt gen_tac
+  >> MATCH_ACCEPT_TAC source_upto_simps
+QED
+
 Theorem source_upto_rec1:
   !i j. i <= j ==>
     source_upto i j = i :: source_upto (i + 1) j
@@ -2161,48 +2206,16 @@ Proof
           rich_listTheory.APPEND_FOLDR]
 QED
 
+(* List.thy:3274 [fold_filter], an equation between functions as
+   Isabelle states it; its [id] is [I]. *)
 Theorem source_fold_filter:
-  !operation predicate xs initial.
-    source_fold operation (FILTER predicate xs) initial =
-    source_fold
-      (\value current.
-         if predicate value then operation value current else current)
-      xs initial
+  !operation predicate xs.
+    source_fold operation (FILTER predicate xs) =
+    source_fold (\value. if predicate value then operation value else I) xs
 Proof
-  simp[source_fold_FOLDL, rich_listTheory.FOLDL_FILTER]
-QED
-
-Theorem source_fold_map_eta:
-  !operation function xs initial.
-    source_fold
-      (\value current. operation (function value) current) xs initial =
-    source_fold (\value. operation (function value)) xs initial
-Proof
-  rpt gen_tac
-  >> `(\value current. operation (function value) current) =
-      (\value. operation (function value))` by
-       simp[FUN_EQ_THM]
-  >> simp[]
-QED
-
-Theorem source_fold_filter_eta:
-  !operation predicate xs initial.
-    source_fold
-      (\value current.
-         if predicate value then operation value current else current)
-      xs initial =
-    source_fold
-      (\value. if predicate value then operation value else I)
-      xs initial
-Proof
-  rpt gen_tac
-  >> `(\value current.
-         if predicate value then operation value current else current) =
-      (\value. if predicate value then operation value else I)` by
-       (rw[FUN_EQ_THM]
-        >> Cases_on `predicate value`
-        >> simp[])
-  >> simp[]
+  rw[FUN_EQ_THM, source_fold_FOLDL, rich_listTheory.FOLDL_FILTER]
+  >> irule listTheory.FOLDL_CONG
+  >> rw[]
 QED
 
 Theorem source_fold_cong:
@@ -2238,40 +2251,15 @@ Definition source_SUP_def:
     aggregate (IMAGE function domain)
 End
 
+(* List.thy:3271 [fold_map], an equation between functions as Isabelle
+   states it. *)
 Theorem source_fold_map:
-  !operation function xs initial.
-    source_fold operation (MAP function xs) initial =
-    source_fold
-      (\value current. operation (function value) current)
-      xs initial
+  !operation function xs.
+    source_fold operation (MAP function xs) =
+    source_fold (operation o function) xs
 Proof
-  simp[source_fold_FOLDL, rich_listTheory.FOLDL_MAP]
-QED
-
-Theorem source_INF_set_fold:
-  !aggregate operation top function xs.
-    aggregate (LIST_TO_SET (MAP function xs)) =
-    source_fold operation (MAP function xs) top ==>
-    source_INF aggregate function (LIST_TO_SET xs) =
-    source_fold
-      (\value current. operation (function value) current)
-      xs top
-Proof
-  rpt strip_tac
-  >> fs[source_INF_def, listTheory.LIST_TO_SET_MAP, source_fold_map]
-QED
-
-Theorem source_SUP_set_fold:
-  !aggregate operation bottom function xs.
-    aggregate (LIST_TO_SET (MAP function xs)) =
-    source_fold operation (MAP function xs) bottom ==>
-    source_SUP aggregate function (LIST_TO_SET xs) =
-    source_fold
-      (\value current. operation (function value) current)
-      xs bottom
-Proof
-  rpt strip_tac
-  >> fs[source_SUP_def, listTheory.LIST_TO_SET_MAP, source_fold_map]
+  rw[FUN_EQ_THM, source_fold_FOLDL, rich_listTheory.FOLDL_MAP,
+     combinTheory.o_DEF]
 QED
 
 Theorem source_fold_commute:
@@ -2364,6 +2352,31 @@ Definition source_extract_def:
         SOME (takeWhile ($~ o predicate) xs, head, tail)
 End
 
+(* Isabelle/HOL src/HOL/List.thy:194 @ f7e02b7e: [primrec upt], the
+   half-open interval [[i..<j]], with its two equations [upt_0] and
+   [upt_Suc]. *)
+Definition source_upt_def:
+  (source_upt (start : num) 0 = []) /\
+  (source_upt start (SUC finish) =
+     if start <= finish then source_upt start finish ++ [finish] else [])
+End
+
+(* The interval as HOL4's list library writes it, which is what the
+   proofs below reason about. *)
+Theorem source_upt_genlist:
+  !start finish.
+    source_upt start finish = GENLIST ($+ start) (finish - start)
+Proof
+  gen_tac
+  >> Induct
+  >- simp[source_upt_def]
+  >> rw[source_upt_def]
+  >- (`SUC finish - start = SUC (finish - start)` by decide_tac
+      >> simp[listTheory.GENLIST, listTheory.SNOC_APPEND])
+  >> `SUC finish - start = 0` by decide_tac
+  >> simp[]
+QED
+
 (* Isabelle/HOL f7e02b7e1f311d9c41ee075d22ff788b3e0de6db,
    src/HOL/List.thy:247-248 and 5125-5182. *)
 Definition source_indexed_from_def:
@@ -2385,6 +2398,19 @@ Proof
   >> simp[]
   >> rw[listTheory.GENLIST_FUN_EQ]
   >> decide_tac
+QED
+
+(* src/HOL/List.thy:283 @ f7e02b7e: [indexed_from_eq_zip], the
+   definition of [indexed_from]. *)
+Theorem source_indexed_from_eq_zip:
+  !start xs.
+    source_indexed_from start xs =
+    ZIP (source_upt start (start + LENGTH xs), xs)
+Proof
+  rpt gen_tac
+  >> `start + LENGTH xs - start = LENGTH xs` by decide_tac
+  >> `(\offset. start + offset) = $+ start` by simp[FUN_EQ_THM]
+  >> asm_simp_tac bool_ss [source_upt_genlist, source_indexed_from_bridge]
 QED
 
 Theorem source_indexed_from_append_bridge:
@@ -2707,23 +2733,6 @@ Proof
   >> simp[sortingTheory.SORTED_GENLIST_PLUS]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:6208-6212. *)
-Definition source_num_upto_def:
-  source_num_upto lower upper =
-    if upper < lower then []
-    else GENLIST ($+ lower) (SUC (upper - lower))
-End
-
-Theorem source_sorted_num_upto:
-  !lower upper.
-    source_sorted ($<=) (source_num_upto lower upper)
-Proof
-  rw[source_num_upto_def, source_sorted_bridge]
-  >> irule sortingTheory.SORTED_weaken
-  >> qexists_tac `$<`
-  >> simp[sortingTheory.SORTED_GENLIST_PLUS]
-QED
-
 Theorem source_sorted_upt_weaken:
   !relation.
     (!left right : num. left < right ==> relation left right) ==>
@@ -2742,15 +2751,6 @@ Proof
   >> simp[]
 QED
 
-Theorem source_sorted_upt:
-  !start length.
-    sorting$SORTED (\left right : num. left <= right)
-      (GENLIST (\offset. start + offset) length)
-Proof
-  rpt gen_tac
-  >> irule source_sorted_upt_weaken
-  >> simp[]
-QED
 
 Theorem source_sorted_upt_section:
   !start length.
@@ -2772,56 +2772,44 @@ Proof
   >> simp[]
 QED
 
-Theorem source_sorted_wrt_upt:
-  !start length.
-    source_sorted_wrt (\left right : num. left <= right)
-      (GENLIST (\offset. start + offset) length)
+(* List.thy:5992 @ f7e02b7e [sorted_wrt_upto], declared simp, and the
+   membership fact [set_upto] it rests on. *)
+Theorem source_set_upto:
+  !i j x. MEM x (source_upto i j) <=> i <= x /\ x <= j
 Proof
-  rpt gen_tac
-  >> `relation$transitive
-        (\left right : num. left <= right)` by
-       simp[relationTheory.transitive_def]
-  >> metis_tac[source_sorted_wrt_bridge, source_sorted_upt]
+  ho_match_mp_tac source_upto_ind
+  >> rw[]
+  >> rw[Once source_upto_def]
+  >> fs[]
+  >> intLib.ARITH_TAC
+QED
+
+Theorem source_sorted_wrt_upto:
+  !i j. source_sorted_wrt ($<) (source_upto i j)
+Proof
+  ho_match_mp_tac source_upto_ind
+  >> rw[]
+  >> rw[Once source_upto_def, source_sorted_wrt_def, source_set_upto]
+  >> fs[]
+  >> intLib.ARITH_TAC
 QED
 
 (* Isabelle cites [sorted_wrt_mono_rel] with its second premise already
-   discharged, by [sorted_wrt_upt] here and by [sorted_wrt_upto] below.
-   An instance reached that way is its own citation, so it is stated as
-   its own theorem rather than left to be recombined.  The interval is
-   written [$+ start], the eta-contracted form the goals arrive in. *)
-Theorem source_sorted_wrt_mono_rel_upt:
-  !relation start length.
-    (!left right.
-       MEM left (GENLIST ($+ start) length) ==>
-       MEM right (GENLIST ($+ start) length) ==>
-       left < right ==> relation left right) ==>
-    source_sorted_wrt relation (GENLIST ($+ start) length)
-Proof
-  rpt strip_tac
-  >> irule source_sorted_wrt_mono_rel
-  >> qexists_tac `$<`
-  >> `relation$transitive ($< : num -> num -> bool)`
-       by simp[relationTheory.transitive_def]
-  >> simp[source_sorted_wrt_bridge, sortingTheory.SORTED_GENLIST_PLUS]
-  >> metis_tac[]
-QED
-
+   discharged by [sorted_wrt_upto].  An instance reached that way is its
+   own citation, so it is stated as its own theorem rather than left to
+   be recombined. *)
 Theorem source_sorted_wrt_mono_rel_upto:
   !relation lower upper.
     (!left right.
-       MEM left (source_num_upto lower upper) ==>
-       MEM right (source_num_upto lower upper) ==>
+       MEM left (source_upto lower upper) ==>
+       MEM right (source_upto lower upper) ==>
        left < right ==> relation left right) ==>
-    source_sorted_wrt relation (source_num_upto lower upper)
+    source_sorted_wrt relation (source_upto lower upper)
 Proof
   rpt strip_tac
   >> irule source_sorted_wrt_mono_rel
   >> qexists_tac `$<`
-  >> `relation$transitive ($< : num -> num -> bool)`
-       by simp[relationTheory.transitive_def]
-  >> simp[source_sorted_wrt_bridge, source_num_upto_def]
-  >> rw[sortingTheory.SORTED_GENLIST_PLUS]
-  >> metis_tac[]
+  >> simp[source_sorted_wrt_upto]
 QED
 
 (* Isabelle/HOL src/HOL/List.thy:5185-5327. *)
@@ -2834,6 +2822,48 @@ Definition source_rotate_def:
   source_rotate count (xs : 'a list) =
     FUNPOW source_rotate1 count xs
 End
+
+(* List.thy:289 @ f7e02b7e: [rotate n = rotate1 ^^ n], the definition
+   as Isabelle states it, between functions. *)
+Theorem source_rotate_funpow:
+  !count. source_rotate count = FUNPOW source_rotate1 count
+Proof
+  simp[FUN_EQ_THM, source_rotate_def]
+QED
+
+(* List.thy:5191 and 5194 @ f7e02b7e [rotate0] and [rotate_Suc], both
+   declared simp; [id] is [I]. *)
+Theorem source_rotate0:
+  source_rotate 0 = I
+Proof
+  simp[FUN_EQ_THM, source_rotate_def]
+QED
+
+Theorem source_rotate_Suc:
+  !count xs.
+    source_rotate (SUC count) xs = source_rotate1 (source_rotate count xs)
+Proof
+  simp[source_rotate_def, arithmeticTheory.FUNPOW_SUC]
+QED
+
+(* Nat.thy:1506 @ f7e02b7e [funpow_add], between functions as Isabelle
+   states it. *)
+Theorem source_funpow_add:
+  !function left right.
+    FUNPOW function (left + right) =
+    FUNPOW function left o FUNPOW function right
+Proof
+  simp[FUN_EQ_THM, arithmeticTheory.FUNPOW_ADD]
+QED
+
+(* Nat.thy:1513 @ f7e02b7e [funpow_swap1]. *)
+Theorem source_funpow_swap1:
+  !function count value.
+    function (FUNPOW function count value) =
+    FUNPOW function count (function value)
+Proof
+  metis_tac[arithmeticTheory.FUNPOW, arithmeticTheory.FUNPOW_SUC]
+QED
 
 (* Isabelle/HOL src/HOL/List.thy:5141 [rotate_add].  Stated on
    [source_rotate], as Isabelle states it: a method citing it reads a
@@ -3117,25 +3147,24 @@ Proof
   simp[pred_setTheory.BIJ_DEF]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:5329-5411. *)
-(* [0..<size xs] is written GENLIST rather than COUNT_LIST: both denote
-   the index list, but GENLIST's base case is a simp rule, so a [nths]
-   at a known list reduces the way Isabelle's does. *)
+(* Isabelle/HOL src/HOL/List.thy:292-293 (the definition) and
+   5329-5411. *)
 Definition source_nths_def:
   source_nths (xs : 'a list) (indices : num set) =
     MAP FST
       (FILTER (\pair. SND pair IN indices)
-        (ZIP (xs, GENLIST (\index. index) (LENGTH xs))))
+        (ZIP (xs, source_upt 0 (LENGTH xs))))
 End
 
 Theorem source_nths_index_zip:
   !xs : 'a list.
-    ZIP (xs, GENLIST (\index. index) (LENGTH xs)) =
+    ZIP (xs, source_upt 0 (LENGTH xs)) =
     MAP (\index. (EL index xs, index))
       (GENLIST (\index. index) (LENGTH xs))
 Proof
-  simp[listTheory.LIST_EQ_REWRITE, listTheory.LENGTH_ZIP,
-       listTheory.EL_ZIP, listTheory.EL_MAP, listTheory.EL_GENLIST]
+  simp[source_upt_genlist, listTheory.LIST_EQ_REWRITE,
+       listTheory.LENGTH_ZIP, listTheory.EL_ZIP, listTheory.EL_MAP,
+       listTheory.EL_GENLIST]
 QED
 
 Theorem source_nths_filter_bridge:
@@ -3357,6 +3386,11 @@ Definition source_greaterThan_def:
   source_greaterThan lt bound = {value | lt bound value}
 End
 
+Definition source_greaterThanLessThan_def:
+  source_greaterThanLessThan lt lower upper =
+    {value | lt lower value /\ lt value upper}
+End
+
 Definition source_atLeastAtMost_def:
   source_atLeastAtMost le lower upper =
     {value | le lower value /\ le value upper}
@@ -3446,34 +3480,296 @@ Proof
   >> rw[pred_setTheory.SUBSET_DEF, pred_setTheory.count_def]
 QED
 
-(* src/HOL/List.thy:1381 @ f7e02b7e: set_upt. *)
-Theorem source_set_atLeastLessThan:
-  !lower upper : num.
-    LIST_TO_SET (GENLIST ($+ lower) (upper - lower)) =
+(* The results src/HOL/List.thy @ f7e02b7e declares simp about
+   [upt]. *)
+
+(* List.thy:1381 [set_upt]. *)
+Theorem source_set_upt:
+  !lower upper.
+    LIST_TO_SET (source_upt lower upper) =
     source_atLeastLessThan ($<=) ($<) lower upper
 Proof
-  rw[source_atLeastLessThan_def, pred_setTheory.EXTENSION,
-     listTheory.MEM_GENLIST]
+  rw[source_upt_genlist, source_atLeastLessThan_def,
+     pred_setTheory.EXTENSION, listTheory.MEM_GENLIST]
   >> eq_tac
   >- (strip_tac >> simp[])
   >> strip_tac >> qexists_tac `x - lower` >> simp[]
 QED
 
+(* List.thy:3466 [upt_conv_Nil]. *)
+Theorem source_upt_conv_Nil:
+  !start finish. finish <= start ==> source_upt start finish = []
+Proof
+  rw[source_upt_genlist]
+  >> `finish - start = 0` by decide_tac
+  >> simp[]
+QED
+
+(* List.thy:3469 [upt_eq_Nil_conv]. *)
+Theorem source_upt_eq_Nil_conv:
+  !start finish.
+    (source_upt start finish = []) <=> finish = 0 \/ finish <= start
+Proof
+  rw[source_upt_genlist, listTheory.GENLIST_EQ_NIL]
+  >> decide_tac
+QED
+
+(* List.thy:3500 [length_upt]. *)
+Theorem source_length_upt:
+  !start finish. LENGTH (source_upt start finish) = finish - start
+Proof
+  simp[source_upt_genlist]
+QED
+
+(* List.thy:3503 [nth_upt]. *)
+Theorem source_nth_upt:
+  !start offset finish.
+    start + offset < finish ==>
+    EL offset (source_upt start finish) = start + offset
+Proof
+  simp[source_upt_genlist, listTheory.EL_GENLIST]
+QED
+
+(* List.thy:3459 [upt_rec], cited rather than declared. *)
+Theorem source_upt_rec:
+  !start finish.
+    source_upt start finish =
+    if start < finish then start :: source_upt (SUC start) finish
+    else []
+Proof
+  rw[source_upt_genlist]
+  >- (`finish - start = SUC (finish - SUC start)` by decide_tac
+      >> simp[listTheory.GENLIST_CONS, listTheory.GENLIST_FUN_EQ,
+              combinTheory.o_DEF])
+  >> `finish - start = 0` by decide_tac
+  >> simp[]
+QED
+
+(* List.thy:3463 [upt_rec_numeral], declared simp: [upt_rec] at two
+   numerals. *)
+Theorem source_upt_rec_numeral:
+  !m n.
+    source_upt (NUMERAL m) (NUMERAL n) =
+    if NUMERAL m < NUMERAL n then
+      NUMERAL m :: source_upt (SUC (NUMERAL m)) (NUMERAL n)
+    else []
+Proof
+  rpt gen_tac
+  >> MATCH_ACCEPT_TAC source_upt_rec
+QED
+
+(* List.thy:3506 [hd_upt]. *)
+Theorem source_hd_upt:
+  !start finish. start < finish ==> HD (source_upt start finish) = start
+Proof
+  rw[Once source_upt_rec]
+QED
+
+(* List.thy:3509 [tl_upt]. *)
+Theorem source_tl_upt:
+  !start finish.
+    TL (source_upt start finish) = source_upt (SUC start) finish
+Proof
+  rw[Once source_upt_rec]
+  >> rw[source_upt_conv_Nil]
+QED
+
+(* List.thy:3512 [last_upt]. *)
+Theorem source_last_upt:
+  !start finish.
+    start < finish ==> LAST (source_upt start finish) = finish - 1
+Proof
+  rpt strip_tac
+  >> Cases_on `finish`
+  >- fs[]
+  >> rw[source_upt_def, listTheory.LAST_APPEND_CONS, listTheory.LAST_DEF]
+QED
+
+(* List.thy:3515 [take_upt]. *)
+Theorem source_take_upt:
+  !start amount finish.
+    start + amount <= finish ==>
+    TAKE amount (source_upt start finish) =
+    source_upt start (start + amount)
+Proof
+  rw[source_upt_genlist, listTheory.TAKE_GENLIST]
+  >> `MIN amount (finish - start) = amount`
+       by (rw[arithmeticTheory.MIN_DEF] >> decide_tac)
+  >> simp[]
+QED
+
+(* List.thy:3522 [drop_upt]. *)
+Theorem source_drop_upt:
+  !amount start finish.
+    DROP amount (source_upt start finish) =
+    source_upt (start + amount) finish
+Proof
+  rw[source_upt_genlist, listTheory.DROP_GENLIST, combinTheory.o_DEF,
+     listTheory.GENLIST_FUN_EQ]
+  >> decide_tac
+QED
+
+(* List.thy:3837 [distinct_upt]. *)
+Theorem source_distinct_upt:
+  !start finish. ALL_DISTINCT (source_upt start finish)
+Proof
+  rw[source_upt_genlist, listTheory.ALL_DISTINCT_GENLIST]
+QED
+
+(* List.thy:4294 [remdups_upt]. *)
+Theorem source_remdups_upt:
+  !start finish. nub (source_upt start finish) = source_upt start finish
+Proof
+  simp[source_distinct_upt, listTheory.all_distinct_nub_id]
+QED
+
+(* List.thy:5989 [sorted_wrt_upt]. *)
+Theorem source_sorted_wrt_upt:
+  !start finish. source_sorted_wrt ($<) (source_upt start finish)
+Proof
+  rpt gen_tac
+  >> `relation$transitive ($< : num -> num -> bool)`
+       by simp[relationTheory.transitive_def]
+  >> simp[source_sorted_wrt_bridge, source_upt_genlist,
+          sortingTheory.SORTED_GENLIST_PLUS]
+QED
+
+(* List.thy:6208 [sorted_upt], [sorted [m..<n]]: Isabelle's [sorted]
+   abbreviates [sorted_wrt (<=)], so that is the statement. *)
+Theorem source_sorted_upt:
+  !start finish. source_sorted_wrt ($<=) (source_upt start finish)
+Proof
+  rpt gen_tac
+  >> `relation$transitive ($<= : num -> num -> bool)`
+       by simp[relationTheory.transitive_def]
+  >> simp[source_sorted_wrt_bridge, source_upt_genlist]
+  >> irule sortingTheory.SORTED_weaken
+  >> qexists_tac `$<`
+  >> simp[sortingTheory.SORTED_GENLIST_PLUS]
+QED
+
+(* List.thy:6412 [sort_upt], [sort [m..<n] = [m..<n]]: [sort] abbreviates
+   [sort_key (%x. x)]. *)
+Theorem source_sort_upt:
+  !start finish.
+    source_sort_key ($<=) I (source_upt start finish) =
+    source_upt start finish
+Proof
+  rpt gen_tac
+  >> irule source_sort_key_id_if_sorted
+  >> simp[source_num_weak_linear_order, source_sorted_def,
+          source_sorted_upt]
+QED
+
+(* List.thy:3479 [upt_Suc_append], cited. *)
+Theorem source_upt_Suc_append:
+  !start finish.
+    start <= finish ==>
+    source_upt start (SUC finish) = source_upt start finish ++ [finish]
+Proof
+  simp[source_upt_def]
+QED
+
+(* List.thy:3483 [upt_conv_Cons], cited. *)
+Theorem source_upt_conv_Cons:
+  !start finish.
+    start < finish ==>
+    source_upt start finish = start :: source_upt (SUC start) finish
+Proof
+  metis_tac[source_upt_rec]
+QED
+
+(* List.thy:3557 [map_nth_upt], cited: [map (nth xs) [m..<n]]. *)
+Theorem source_map_nth_upt:
+  !xs start finish.
+    finish <= LENGTH xs ==>
+    MAP (\index. EL index xs) (source_upt start finish) =
+    TAKE (finish - start) (DROP start xs)
+Proof
+  rw[source_upt_genlist, listTheory.LIST_EQ_REWRITE, listTheory.EL_MAP,
+     listTheory.EL_GENLIST, listTheory.EL_TAKE, listTheory.EL_DROP]
+  >> rw[arithmeticTheory.MIN_DEF]
+  >> decide_tac
+QED
+
+(* Isabelle cites [sorted_wrt_mono_rel] with its second premise already
+   discharged by List.thy:5989 [sorted_wrt_upt].  An instance reached
+   that way is its own citation, so it is stated as its own theorem
+   rather than left to be recombined. *)
+Theorem source_sorted_wrt_mono_rel_upt:
+  !relation start finish.
+    (!left right.
+       MEM left (source_upt start finish) ==>
+       MEM right (source_upt start finish) ==>
+       left < right ==> relation left right) ==>
+    source_sorted_wrt relation (source_upt start finish)
+Proof
+  rpt strip_tac
+  >> irule source_sorted_wrt_mono_rel
+  >> qexists_tac `$<`
+  >> simp[source_sorted_wrt_upt]
+  >> metis_tac[]
+QED
+
+(* List.thy:6831 [sorted_list_of_set_range], declared simp. *)
 Theorem source_sorted_list_of_set_range:
   !lower upper : num.
     source_sorted_list_of_set ($<=)
       (source_atLeastLessThan ($<=) ($<) lower upper) =
-    GENLIST ($+ lower) (upper - lower)
+    source_upt lower upper
 Proof
   rpt gen_tac
   >> irule source_sorted_list_of_set_unique
-  >> rw[source_atLeastLessThan_finite, source_set_atLeastLessThan,
-        source_sorted_bridge, sortingTheory.SORTED_EL_SUC,
-        listTheory.ALL_DISTINCT_GENLIST,
-        relationTheory.WeakLinearOrder, relationTheory.WeakOrder,
-        relationTheory.trichotomous, relationTheory.reflexive_def,
-        relationTheory.antisymmetric_def]
-  >> simp[]
+  >> simp[source_atLeastLessThan_finite, source_set_upt,
+          source_num_weak_linear_order, source_distinct_upt,
+          source_sorted_def, source_sorted_upt]
+QED
+
+(* List.thy:3661 @ f7e02b7e [set_upto], declared simp. *)
+Theorem source_set_upto_interval:
+  !i j. LIST_TO_SET (source_upto i j) = source_atLeastAtMost ($<=) i j
+Proof
+  rw[pred_setTheory.EXTENSION, source_atLeastAtMost_def, source_set_upto]
+QED
+
+(* Set_Interval.thy:56 [greaterThanAtMost_def], Isabelle's defining
+   equation: the translation defines the constant by its membership
+   reading, [greaterThanAtMost_iff]. *)
+Theorem source_greaterThanAtMost_inter:
+  !le lt lower upper.
+    source_greaterThanAtMost le lt lower upper =
+    source_greaterThan lt lower INTER source_atMost le upper
+Proof
+  rw[source_greaterThanAtMost_def, source_greaterThan_def,
+     source_atMost_def, pred_setTheory.EXTENSION]
+QED
+
+(* Set_Interval.thy:211 [greaterThanLessThan_eq]. *)
+Theorem source_greaterThanLessThan_eq:
+  !lt lower upper.
+    source_greaterThanLessThan lt lower upper =
+    source_greaterThan lt lower INTER source_lessThan lt upper
+Proof
+  rw[source_greaterThanLessThan_def, source_greaterThan_def,
+     source_lessThan_def, pred_setTheory.EXTENSION]
+QED
+
+(* List.thy:6869 @ f7e02b7e [nth_sorted_list_of_set_greaterThanLessThan]
+   at [of n "Suc j" i]. *)
+Theorem source_nth_sorted_list_of_set_greaterThanLessThan_Suc:
+  !index lower upper.
+    index < SUC upper - SUC lower ==>
+    EL index
+      (source_sorted_list_of_set ($<=)
+        (source_greaterThanLessThan ($<) lower (SUC upper))) =
+    SUC (lower + index)
+Proof
+  rpt strip_tac
+  >> `source_greaterThanLessThan ($<) lower (SUC upper) =
+      source_atLeastLessThan ($<=) ($<) (SUC lower) (SUC upper)`
+       by rw[source_greaterThanLessThan_def, source_atLeastLessThan_def,
+             pred_setTheory.EXTENSION]
+  >> simp[source_sorted_list_of_set_range, source_nth_upt]
 QED
 
 Theorem source_lessThan_Suc_atMost:
@@ -3874,13 +4170,90 @@ Proof
   >> metis_tac[]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:7247-7760.  Isabelle's [lex] is
-   equal-length lexicographic order, [lenlex] is shortlex, and
-   [lexord] is the prefix-aware lexicographic order. *)
-Definition source_lex_def:
-  source_lex relation xs ys <=>
-    LENGTH xs = LENGTH ys /\ list$LLEX relation xs ys
+(* Isabelle/HOL src/HOL/List.thy:7111 @ f7e02b7e: [primrec lexn], the
+   lexicographic order on lists of one given length, read as a relation:
+   a pair in [map_prod (%(x, xs). x#xs) (%(x, xs). x#xs) ` (r <*lex*>
+   lexn r n)] is two conses whose heads and tails are related by the
+   pair order. *)
+Definition source_lexn_def:
+  (source_lexn relation 0 (xs : 'a list) ys <=> F) /\
+  (source_lexn relation (SUC n) xs ys <=>
+     (?x xs' y ys'.
+        xs = x::xs' /\ ys = y::ys' /\
+        pair$LEX relation (source_lexn relation n) (x, xs') (y, ys')) /\
+     LENGTH xs = SUC n /\ LENGTH ys = SUC n)
 End
+
+(* List.thy:7149 [lexn_conv]. *)
+Theorem source_lexn_conv:
+  !relation n xs ys.
+    source_lexn relation n xs ys <=>
+    LENGTH xs = n /\ LENGTH ys = n /\
+    ?prefix left right xs' ys'.
+      xs = prefix ++ (left::xs') /\
+      ys = prefix ++ (right::ys') /\
+      relation left right
+Proof
+  gen_tac
+  >> Induct
+  >- (rw[source_lexn_def]
+      >> spose_not_then strip_assume_tac
+      >> fs[])
+  >> rw[source_lexn_def, pairTheory.LEX_DEF]
+  >> eq_tac
+  >- (rw[]
+      >- (map_every qexists_tac [`[]`, `x`, `y`, `xs'`, `ys'`] >> simp[])
+      >> map_every qexists_tac [`x::prefix`, `left`, `right`, `xs''`, `ys''`]
+      >> simp[])
+  >> rw[]
+  >> Cases_on `prefix`
+  >- simp[]
+  >> fs[]
+  >> metis_tac[]
+QED
+
+(* List.thy:7117: [lex r = (UN n. lexn r n)], the equal-length
+   lexicographic order.  [lenlex] is shortlex, and [lexord] is the
+   prefix-aware lexicographic order. *)
+Definition source_lex_def:
+  source_lex relation xs ys <=> ?n. source_lexn relation n xs ys
+End
+
+(* List.thy:7247 [lex_conv]. *)
+Theorem source_lex_conv:
+  !relation xs ys.
+    source_lex relation xs ys <=>
+    LENGTH xs = LENGTH ys /\
+    ?prefix left right xs' ys'.
+      xs = prefix ++ (left::xs') /\
+      ys = prefix ++ (right::ys') /\
+      relation left right
+Proof
+  rw[source_lex_def, source_lexn_conv]
+  >> metis_tac[]
+QED
+
+(* The same order as HOL4's library states it. *)
+Theorem source_lex_llex:
+  !relation xs ys.
+    source_lex relation xs ys <=>
+    LENGTH xs = LENGTH ys /\ list$LLEX relation xs ys
+Proof
+  rpt gen_tac
+  >> rw[source_lex_conv, listTheory.LLEX_EL_THM]
+  >> eq_tac
+  >- (rw[]
+      >> qexists_tac `LENGTH prefix`
+      >> simp[listTheory.EL_APPEND_EQN,
+              rich_listTheory.TAKE_APPEND1,
+              rich_listTheory.TAKE_LENGTH_APPEND])
+  >> rw[]
+  >> `n < LENGTH xs` by fs[]
+  >> map_every qexists_tac
+       [`TAKE n xs`, `EL n xs`, `EL n ys`,
+        `DROP (SUC n) xs`, `DROP (SUC n) ys`]
+  >> simp[rich_listTheory.TAKE_DROP_SUC]
+QED
 
 (* Isabelle/HOL src/HOL/List.thy:7064.  [lenlex] composes there -- two
    lists are compared by their lengths and, at equal length, by [lex]
@@ -4054,30 +4427,6 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem source_lex_conv:
-  !relation xs ys.
-    source_lex relation xs ys <=>
-    LENGTH xs = LENGTH ys /\
-    ?prefix left right xs' ys'.
-      xs = prefix ++ (left::xs') /\
-      ys = prefix ++ (right::ys') /\
-      relation left right
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- (rw[source_lex_def, listTheory.LLEX_EL_THM]
-      >> `n < LENGTH xs` by fs[]
-      >> map_every qexists_tac
-           [`TAKE n xs`, `EL n xs`, `EL n ys`,
-            `DROP (SUC n) xs`, `DROP (SUC n) ys`]
-      >> simp[rich_listTheory.TAKE_DROP_SUC])
-  >> rw[source_lex_def, listTheory.LLEX_EL_THM]
-  >> qexists_tac `LENGTH prefix`
-  >> simp[listTheory.EL_APPEND_EQN,
-          rich_listTheory.TAKE_APPEND1,
-          rich_listTheory.TAKE_LENGTH_APPEND]
-QED
-
 Theorem source_shortlex_equal_length:
   !relation xs ys.
     LENGTH xs = LENGTH ys ==>
@@ -4112,7 +4461,7 @@ Theorem source_Nil_notin_lex:
 Proof
   rpt gen_tac
   >> Cases_on `ys`
-  >> simp[source_lex_def]
+  >> simp[source_lex_llex]
 QED
 
 Theorem source_Nil2_notin_lex:
@@ -4120,7 +4469,7 @@ Theorem source_Nil2_notin_lex:
 Proof
   rpt gen_tac
   >> Cases_on `xs`
-  >> simp[source_lex_def]
+  >> simp[source_lex_llex]
 QED
 
 Theorem source_Cons_in_lex:
@@ -4129,7 +4478,7 @@ Theorem source_Cons_in_lex:
     (relation left right /\ LENGTH lefts = LENGTH rights) \/
     (left = right /\ source_lex relation lefts rights)
 Proof
-  rw[source_lex_def]
+  rw[source_lex_llex]
   >> metis_tac[]
 QED
 
@@ -4139,7 +4488,7 @@ Theorem source_lexl_not_refl:
 Proof
   rpt gen_tac
   >> strip_tac
-  >> simp[source_lex_def]
+  >> simp[source_lex_llex]
   >> Induct_on `xs`
   >> fs[relationTheory.irreflexive_def, listTheory.LLEX_THM]
 QED
@@ -4155,7 +4504,7 @@ Proof
   rpt strip_tac
   >> irule relationTheory.WF_SUBSET
   >> qexists_tac `list$SHORTLEX relation`
-  >> simp[listTheory.WF_SHORTLEX, source_lex_def]
+  >> simp[listTheory.WF_SHORTLEX, source_lex_llex]
   >> metis_tac[source_shortlex_equal_length]
 QED
 
@@ -4173,7 +4522,7 @@ Theorem source_lenlex_shortlex:
   !relation xs ys.
     source_lenlex relation xs ys <=> list$SHORTLEX relation xs ys
 Proof
-  simp[source_lenlex_conv, source_lex_def]
+  simp[source_lenlex_conv, source_lex_llex]
   >> metis_tac[source_shortlex_equal_length,
                 listTheory.LENGTH_LT_SHORTLEX,
                 listTheory.SHORTLEX_LENGTH_LE,
@@ -4190,7 +4539,7 @@ Proof
   rpt strip_tac
   >> `relation$transitive (list$LLEX relation)` by
        simp[listTheory.LLEX_transitive]
-  >> fs[relationTheory.transitive_def, source_lex_def]
+  >> fs[relationTheory.transitive_def, source_lex_llex]
   >> metis_tac[]
 QED
 
@@ -4280,7 +4629,7 @@ Theorem source_asym_lex:
   !relation.
     source_asym relation ==> source_asym (source_lex relation)
 Proof
-  simp[source_asym_def, source_lex_def]
+  simp[source_asym_def, source_lex_llex]
   >> gen_tac
   >> strip_tac
   >> Induct_on `left`
@@ -4363,7 +4712,7 @@ Theorem source_in_measures:
       source_measures functions left right))
 Proof
   simp[source_measures_def, relationTheory.inv_image_def,
-       source_lex_def, listTheory.LLEX_THM]
+       source_lex_llex, listTheory.LLEX_THM]
   >> metis_tac[]
 QED
 
@@ -8632,85 +8981,6 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/List.thy: upt_rec and upt_conv_Cons.  Isabelle's half-open
-   interval [start..<finish] is represented by the GENLIST expression
-   below throughout the executable corpus. *)
-(* src/HOL/List.thy: upt_Suc_append.  The interval is written
-   [$+ start], the eta-contracted form the goals arrive in. *)
-Theorem source_upt_suc_append:
-  !start finish.
-    start <= finish ==>
-    GENLIST ($+ start) (SUC finish - start) =
-    GENLIST ($+ start) (finish - start) ++ [finish]
-Proof
-  rpt strip_tac
-  >> `SUC finish - start = SUC (finish - start)` by decide_tac
-  >> simp[listTheory.GENLIST, listTheory.SNOC_APPEND]
-QED
-
-Theorem source_upt_rec:
-  !start finish.
-    GENLIST (\offset. start + offset) (finish - start) =
-    if start < finish then
-      start ::
-        GENLIST (\offset. SUC start + offset) (finish - SUC start)
-    else []
-Proof
-  rpt gen_tac
-  >> Cases_on `start < finish`
-  >- (`finish - start = SUC (finish - SUC start)` by decide_tac
-      >> SRW_TAC[ARITH_ss]
-           [listTheory.GENLIST_CONS, listTheory.GENLIST_FUN_EQ])
-  >> `finish - start = 0` by decide_tac
-  >> simp[]
-QED
-
-(* src/HOL/List.thy declares [distinct_upt] (:3788), [take_upt] (:3478)
-   and [drop_upt] (:3485) simp, so a source proof that takes an interval
-   apart or asks whether one repeats never names them.  HOL4's own
-   [ALL_DISTINCT_GENLIST] is an injectivity condition rather than a
-   fact, and its list library carries no law at all for a prefix or a
-   suffix of an interval; each of the three is stated here in the
-   eta-contracted [$+ start] form the goals arrive in. *)
-Theorem source_distinct_upt:
-  !start length. ALL_DISTINCT (GENLIST ($+ start) length)
-Proof
-  rw[listTheory.ALL_DISTINCT_GENLIST]
-QED
-
-Theorem source_take_upt:
-  !start amount length.
-    amount <= length ==>
-    TAKE amount (GENLIST ($+ start) length) = GENLIST ($+ start) amount
-Proof
-  rpt strip_tac
-  >> `MIN amount length = amount`
-       by (rw[arithmeticTheory.MIN_DEF] >> decide_tac)
-  >> simp[listTheory.TAKE_GENLIST]
-QED
-
-Theorem source_drop_upt:
-  !start amount length.
-    DROP amount (GENLIST ($+ start) length) =
-    GENLIST ($+ (start + amount)) (length - amount)
-Proof
-  rw[listTheory.DROP_GENLIST, combinTheory.o_DEF,
-     listTheory.GENLIST_FUN_EQ]
-  >> decide_tac
-QED
-
-Theorem source_tl_num_genlist:
-  !start length.
-    TL (GENLIST (\offset. start + offset) length) =
-    GENLIST (\offset. SUC start + offset) (PRE length)
-Proof
-  rpt gen_tac
-  >> Cases_on `length`
-  >- simp[]
-  >> simp[listTheory.TL_GENLIST, listTheory.GENLIST_FUN_EQ,
-          combinTheory.o_DEF]
-QED
-
 (* src/HOL/List.thy: le_Suc_eq and length_Suc_conv at the one-element
    boundary. *)
 Theorem source_length_le_one:
@@ -9280,4 +9550,52 @@ Theorem source_gr0_conv_Suc:
   !number. 0 < number <=> ?predecessor. number = SUC predecessor
 Proof
   Cases >> simp[]
+QED
+
+(* Isabelle/HOL src/HOL/List.thy:1808 @ f7e02b7e: [primrec partition],
+   whose equations List.thy:1843 takes back out of the simpset. *)
+Definition source_partition_def:
+  (source_partition predicate ([] : 'a list) = ([], [])) /\
+  (source_partition predicate (head::tail) =
+     let (yes, no) = source_partition predicate tail in
+       if predicate head then (head::yes, no) else (yes, head::no))
+End
+
+(* List.thy:1814 [partition_filter1]. *)
+Theorem source_partition_filter1:
+  !predicate xs.
+    FST (source_partition predicate xs) = FILTER predicate xs
+Proof
+  gen_tac
+  >> Induct
+  >> rw[source_partition_def, pairTheory.UNCURRY]
+QED
+
+(* List.thy:1817 [partition_filter2]; Isabelle's [Not] is [$~]. *)
+Theorem source_partition_filter2:
+  !predicate xs.
+    SND (source_partition predicate xs) =
+    FILTER ($~ o predicate) xs
+Proof
+  gen_tac
+  >> Induct
+  >> rw[source_partition_def, pairTheory.UNCURRY]
+QED
+
+(* List.thy:1838 [partition_filter_conv], declared simp. *)
+Theorem source_partition_filter_conv:
+  !predicate xs.
+    source_partition predicate xs =
+    (FILTER predicate xs, FILTER ($~ o predicate) xs)
+Proof
+  metis_tac[pairTheory.PAIR, source_partition_filter1,
+            source_partition_filter2]
+QED
+
+(* List.thy:3164 @ f7e02b7e [list_all2_eq], pointwise and from the
+   equation to the relation, as Isabelle states it. *)
+Theorem source_list_all2_eq:
+  !xs ys. xs = ys <=> LIST_REL $= xs ys
+Proof
+  simp[listTheory.LIST_REL_eq]
 QED

@@ -21,7 +21,7 @@ val goals =
      "by (simp add: indexed_from_eq_zip)"
      ``!start xs.
          MAP FST (parityTranslation$source_indexed_from start xs) =
-         GENLIST (\offset. start + offset) (LENGTH xs)``,
+         parityTranslation$source_upt start (start + LENGTH xs)``,
    entry "list_L5144_map_snd_indexed_from" 5144
      "by (simp add: indexed_from_eq_zip)"
      ``!start xs.

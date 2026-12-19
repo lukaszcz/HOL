@@ -20,7 +20,7 @@ val goals =
      ``!xs count.
          count <= LENGTH xs ==>
          MAP (\index. EL index xs)
-           (rich_list$COUNT_LIST count) = TAKE count xs``,
+           (parityTranslation$source_upt 0 count) = TAKE count xs``,
    (* List.thy:3381,3385 @ f7e02b7e, in complete_lattice: proved
       [using Inf_set_fold [of "map f xs"] by (simp add: fold_map)] and
       its Sup twin.  [using] inserts the locale theorem's instance as a
@@ -34,9 +34,7 @@ val goals =
          parityTranslation$source_fold operation (MAP function xs) top ==>
          parityTranslation$source_INF aggregate function
            (LIST_TO_SET xs) =
-         parityTranslation$source_fold
-           (\value current. operation (function value) current)
-           xs top``,
+         parityTranslation$source_fold (operation o function) xs top``,
    entry "list_L3385_anon_L3385" "src/HOL/List.thy" 3385
      "by (simp add: fold_map)"
      ``!aggregate operation bottom function xs.
@@ -45,9 +43,7 @@ val goals =
            bottom ==>
          parityTranslation$source_SUP aggregate function
            (LIST_TO_SET xs) =
-         parityTranslation$source_fold
-           (\value current. operation (function value) current)
-           xs bottom``,
+         parityTranslation$source_fold (operation o function) xs bottom``,
    entry "product_type_L1061_Sigma_insert"
      "src/HOL/Product_Type.thy" 1061 "by auto"
      ``!value domain fibres.
