@@ -536,8 +536,10 @@ val _ =
              (fn benchLib.DestAdd (_, {name, ...}) =>
                    name = "parityTranslation$source_sorted_wrt_drop[bridged]"
                | _ => false)
-             (benchLib.across_correspondence entry
-               [benchLib.DestAdd (benchLib.UnsafeRule, sorted_wrt_drop_rule)])
+             (map #2
+               (benchLib.crossings entry
+                 [benchLib.DestAdd
+                    (benchLib.UnsafeRule, sorted_wrt_drop_rule)]))
        in
          case crossings of
              [benchLib.DestAdd (_, {theorem, ...})] =>
@@ -577,9 +579,8 @@ val _ =
          fun constants term =
            map (#1 o Term.dest_const) (find_terms Term.is_const term)
        in
-         case benchLib.across_correspondence entry
-                [benchLib.RewriteAdd rule] of
-             [_, benchLib.RewriteAdd {theorem, ...}] =>
+         case benchLib.crossings entry [benchLib.RewriteAdd rule] of
+             [(_, benchLib.RewriteAdd {theorem, ...})] =>
                let
                  val (premises, conclusion) =
                    boolSyntax.strip_imp_only
@@ -614,9 +615,7 @@ val _ =
              parityTranslation$source_sorted le
                (FILTER (\item. item = bench_w) bench_ys)``
        in
-         map benchLib.method_arg_name
-           (benchLib.across_correspondence entry [fact]) =
-         [benchLib.method_arg_name fact] andalso
+         null (benchLib.crossings entry [fact]) andalso
          recipe_solves
            (benchDerive.recipe_of "src/HOL/List.thy:6202" goal
               "using sorted_map_same [of \"\\<lambda>x. x\"] by simp")

@@ -149,8 +149,10 @@ sig
      With nothing installed a recipe carries exactly the rules it
      cites. *)
   val set_correspondences : thm list -> unit
-  val across_correspondence :
-    corpus_goal -> method_arg list -> method_arg list
+  (* Each argument that has a crossing, paired with it: what
+     an invocation is offered beside the argument. *)
+  val crossings :
+    corpus_goal -> method_arg list -> (method_arg * method_arg) list
 
   (* The facts carried for the translation's type classes, each stated
      [!r. C r ==> P r] with the class as its premise.  A goal's premise

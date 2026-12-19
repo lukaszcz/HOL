@@ -1681,13 +1681,18 @@ fun crossed_arg arg =
           (crossed entry)
     | _ => NONE
 
-(* A crossing that states the goal is dropped rather than reported: it
-   is derived here, not cited, so it is not a recipe supplying its own
-   answer. *)
-fun crossing_arguments entry args =
-  List.filter (permitted_arg entry) (List.mapPartial crossed_arg args)
-
-fun across_correspondence entry args = args @ crossing_arguments entry args
+(* Each argument with its crossing, where it has one.  A crossing that
+   states the goal is dropped rather than reported: it is derived here,
+   not cited, so it is not a recipe supplying its own answer. *)
+fun crossings entry args =
+  List.mapPartial
+    (fn argument =>
+       case crossed_arg argument of
+           SOME crossed =>
+             if permitted_arg entry crossed then SOME (argument, crossed)
+             else NONE
+         | NONE => NONE)
+    args
 
 (* Isabelle installs a [simp] declaration in its simpset once, where the
    theory declares it; a method reads it there, and neither re-prepares
@@ -1734,18 +1739,14 @@ fun scope_split entry identifier args =
         in (rewrites @ more, kept @ rules)
         end
       else (rewrites, kept @ [argument])
-    fun crossing (argument, (rewrites, kept)) =
-      case crossed_arg argument of
-          NONE => (rewrites, kept)
-        | SOME crossed =>
-            if not (permitted_arg entry crossed) then (rewrites, kept)
-            else if ambient_origin argument then
-              let val (more, rules) = scoped crossed
-              in (rewrites @ more, kept @ rules)
-              end
-            else (rewrites, kept @ [crossed])
+    fun crossing ((argument, crossed), (rewrites, kept)) =
+      if ambient_origin argument then
+        let val (more, rules) = scoped crossed
+        in (rewrites @ more, kept @ rules)
+        end
+      else (rewrites, kept @ [crossed])
   in
-    List.foldl crossing (List.foldl own ([], []) args) args
+    List.foldl crossing (List.foldl own ([], []) args) (crossings entry args)
   end
 
 (* The layer's own [asm_full_simp] is the analogue of the method being
