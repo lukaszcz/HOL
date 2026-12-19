@@ -4552,7 +4552,7 @@ val _ =
     ("linear-arithmetic representative slice is exact",
      fn () =>
        not (family_selected "linarith") orelse family_ok
-         (if benchLib.selftest_level () >= 2 then 47 else 4)
+         (if benchLib.selftest_level () >= 2 then 69 else 4)
          benchLinarith.run)
 
 (* A6.  Goal statements are owner-signed: a changed hash means a goal
